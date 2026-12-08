@@ -106,10 +106,6 @@
       "once_dyn": 1,
       "by": "W3.11 (judgement: once W3.7 folds admin in, the slot names its concrete type)"
     },
-    "crates/busbar-kernel/src/plane_driver/money/observations.rs": {
-      "attach": 1,
-      "by": "W6.6 (judgement: a domain re-bind of a unit's observation scope, not a seam; the unit rewrite folds it)"
-    },
     "crates/busbar-kernel/src/state.rs": {
       "attach": 1,
       "by": "W3.11"

@@ -83,8 +83,13 @@ fn a_single_member_walk_needs_the_members_own_grant() {
     }
     assert_eq!(
         forwarded(&routes, 214, pool_scoped("server", &["m1"]), "m9").err(),
+        Some(AdmissionError::Scope),
+        "a name no walk holds, outside the key's grant, is refused as not granted (v1.5.5 ACL first)"
+    );
+    assert_eq!(
+        forwarded(&routes, 217, pool_scoped("server", &["m9"]), "m9").err(),
         Some(AdmissionError::Route),
-        "a name no walk holds routes nowhere"
+        "a name no walk holds, inside the key's grant, routes nowhere"
     );
     let commands = section_routes("server");
     assert_eq!(

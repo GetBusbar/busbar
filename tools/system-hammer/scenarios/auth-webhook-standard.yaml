@@ -1,0 +1,59 @@
+name: auth-webhook-standard
+group: auth
+description: "Signed webhook ingress through busbar-auth-webhook-signature (Standard Webhooks, HMAC-SHA256 over id.timestamp.body): the llm plane's OpenAI Responses receiver bound to the verifier, every delivery signed afresh by the driver with its own message id (a message is admitted once) and the clock's timestamp, acknowledged 200. A second case sends deliveries signed under another secret."
+plugins: [busbar-auth-webhook-signature]
+env:
+  HAMMER_WEBHOOK_SECRET: "whsec_{RANDOM_KEY_B64}"
+config: |
+  config_version: 1
+  listen: "{LISTEN}"
+  admin_listen: "{ADMIN}"
+  listen_insecure_transport: { accept: [plaintext], reason: "loopback hammer node" }
+  admin_listen_insecure_transport: { accept: [plaintext], reason: "loopback hammer node" }
+  admin_require_mtls: false
+  public_url: "http://{LISTEN}"
+  store: { module: memory }
+  identity-providers:
+    admin-tokens: { module: admin-tokens, settings: { sha256: "{ADMIN_BEARER_SHA256}" } }
+    keys: { module: keys, settings: { carriers: [authorization, x-api-key, x-goog-api-key] } }
+    openai-webhooks:
+      module: webhook-signature
+      settings:
+        variant: standard-webhooks
+        signing_secret: { env: HAMMER_WEBHOOK_SECRET }
+  auth:
+    chain: [keys]
+    admin_auth: [admin-tokens]
+    signing_key: { file: "{WORK}/signing.key" }
+  providers:
+    openai: { api_key: { env: HAMMER_UPSTREAM_KEY } }
+  pools:
+    insecure_transport: { accept: plaintext, reason: "loopback hammer mock" }
+    webhooks: { openai_responses: true }
+    routes:
+      "11": { auth_instances: [openai-webhooks] }
+    models:
+      m-openai: { provider: openai }
+  plugins:
+    enabled: true
+    dir: "{WORK}/plugins"
+    trust: { allow_unsigned: true }
+providers: |
+  openai: { protocol: openai, base_url: "{MOCK}", error_map: {} }
+cases:
+  - name: standard-webhooks signed delivery
+    shape: { closed: 32 }
+    requests:
+      - path: /v1/llm/webhooks/openai
+        headers: { content-type: application/json }
+        body: '{"id":"evt_hammer_1","object":"event","type":"response.completed","created_at":1,"data":{"id":"resp_hammer_1"}}'
+        sign: { signed_delivery: { secret: "whsec_{RANDOM_KEY_B64}", signature_header: webhook-signature } }
+        contains: '"received":true'
+  - name: standard-webhooks delivery signed under another secret
+    shape: { closed: 8 }
+    requests:
+      - path: /v1/llm/webhooks/openai
+        headers: { content-type: application/json }
+        body: '{"id":"evt_hammer_1","object":"event","type":"response.completed","created_at":1,"data":{"id":"resp_hammer_1"}}'
+        sign: { signed_delivery: { secret: "whsec_{RANDOM_KEY_B64}", signature_header: webhook-signature, corrupt: true } }
+        expect: 401

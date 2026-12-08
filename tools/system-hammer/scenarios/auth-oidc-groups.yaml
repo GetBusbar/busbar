@@ -1,0 +1,89 @@
+name: auth-oidc-groups
+group: auth
+description: "Inbound OIDC bearer verification through busbar-auth-oidc against the mock IdP's real JWKS: RS256 tokens minted per run with the plugin's conformance claims (exp 1.9e9, kid k1), the group claim mapped to a role. One case admits the valid token; one cycles the three refusals (wrong audience, expired, tampered signature) so every request runs the verifier."
+plugins: [busbar-auth-oidc]
+mock:
+  jwks:
+    /jwks: "{jwks:k1}"
+jwt:
+  - name: caller-1
+    header: '{"alg":"RS256","typ":"JWT","kid":"k1"}'
+    claims: '{"iss":"https://idp.example.com","aud":"api://busbar","sub":"user-1","name":"Ada","groups":["g1","g2"],"exp":1900000000}'
+  - name: caller-2
+    header: '{"alg":"RS256","typ":"JWT","kid":"k1"}'
+    claims: '{"iss":"https://idp.example.com","aud":"api://elsewhere","sub":"u","exp":1900000000}'
+  - name: caller-3
+    header: '{"alg":"RS256","typ":"JWT","kid":"k1"}'
+    claims: '{"iss":"https://idp.example.com","aud":"api://busbar","sub":"u","exp":1700000000}'
+  - name: caller-4
+    header: '{"alg":"RS256","typ":"JWT","kid":"k1"}'
+    claims: '{"iss":"https://idp.example.com","aud":"api://busbar","sub":"user-1","name":"Ada","groups":["g1","g2"],"exp":1900000000}'
+    tamper: 'signature'
+config: |
+  config_version: 1
+  listen: "{LISTEN}"
+  admin_listen: "{ADMIN}"
+  listen_insecure_transport: { accept: [plaintext], reason: "loopback hammer node" }
+  admin_listen_insecure_transport: { accept: [plaintext], reason: "loopback hammer node" }
+  admin_require_mtls: false
+  public_url: "http://{LISTEN}"
+  store: { module: memory }
+  outbound: { block_private_addresses: false }
+  identity-providers:
+    admin-tokens: { module: admin-tokens, settings: { sha256: "{ADMIN_BEARER_SHA256}" } }
+    keys: { module: keys, settings: { carriers: [authorization, x-api-key, x-goog-api-key] } }
+    corp-oidc:
+      module: oidc
+      insecure_transport: { accept: plaintext, reason: "loopback hammer IdP" }
+      settings:
+        issuer: "https://idp.example.com"
+        audience: "api://busbar"
+        jwks_url: "{MOCK}/jwks"
+        authorization_endpoint: "{MOCK}/authorize"
+        token_endpoint: "{MOCK}/token"
+  auth:
+    chain: [keys, corp-oidc]
+    admin_auth: [admin-tokens]
+    signing_key: { file: "{WORK}/signing.key" }
+    role_bindings:
+      corp-oidc:
+        g1: { allowed_pools: ["*"], group: bench }
+  groups:
+    bench:
+      limits:
+        - { requests: 1000000000, per: minute }
+  providers:
+    openai: { api_key: { env: HAMMER_UPSTREAM_KEY } }
+  pools:
+    insecure_transport: { accept: plaintext, reason: "loopback hammer mock" }
+    models:
+      m-openai: { provider: openai }
+  plugins:
+    enabled: true
+    dir: "{WORK}/plugins"
+    trust: { allow_unsigned: true }
+providers: |
+  openai: { protocol: openai, base_url: "{MOCK}", error_map: {} }
+cases:
+  - name: oidc bearer (groups claim) openai>openai
+    shape: { closed: 32 }
+    requests:
+      - path: /v1/chat/completions
+        headers: { authorization: "Bearer {jwt:caller-1}", content-type: application/json }
+        body: '{"model":"m-openai","messages":[{"role":"user","content":"hello"}],"max_tokens":16}'
+        contains: hammer-ok
+  - name: oidc refused bearers (audience, expiry, signature)
+    shape: { closed: 16 }
+    requests:
+      - path: /v1/chat/completions
+        headers: { authorization: "Bearer {jwt:caller-2}", content-type: application/json }
+        body: '{"model":"m-openai","messages":[{"role":"user","content":"hello"}],"max_tokens":16}'
+        expect: 401
+      - path: /v1/chat/completions
+        headers: { authorization: "Bearer {jwt:caller-3}", content-type: application/json }
+        body: '{"model":"m-openai","messages":[{"role":"user","content":"hello"}],"max_tokens":16}'
+        expect: 401
+      - path: /v1/chat/completions
+        headers: { authorization: "Bearer {jwt:caller-4}", content-type: application/json }
+        body: '{"model":"m-openai","messages":[{"role":"user","content":"hello"}],"max_tokens":16}'
+        expect: 401

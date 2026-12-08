@@ -381,12 +381,30 @@ impl Drop for Gateway {
 #[derive(Debug)]
 pub struct Resp {
     pub status: u16,
+    /// Lower-cased names, in the order received (a repeated header appears once per line).
+    pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
 }
 
 impl Resp {
     pub fn text(&self) -> String {
         String::from_utf8_lossy(&self.body).into_owned()
+    }
+
+    /// The first value of header `name` (lower-case), if present.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
+    }
+
+    /// Every value of header `name` (lower-case).
+    pub fn header_all<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a str> {
+        self.headers
+            .iter()
+            .filter(move |(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
     }
 }
 
@@ -484,7 +502,11 @@ fn parse_response(raw: &[u8]) -> Result<Resp, String> {
     } else {
         rest.to_vec()
     };
-    Ok(Resp { status, body })
+    Ok(Resp {
+        status,
+        headers,
+        body,
+    })
 }
 
 fn dechunk(mut b: &[u8]) -> Result<Vec<u8>, String> {
@@ -565,6 +587,20 @@ mod tests {
         assert_eq!(r.body, b"abcde");
         let r = parse_response(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok").unwrap();
         assert_eq!(r.text(), "ok");
+    }
+
+    #[test]
+    fn a_response_keeps_its_headers_with_repeats() {
+        let r = parse_response(
+            b"HTTP/1.1 302 Found\r\nLocation: http://x/a?state=s1\r\nSet-Cookie: a=1; Path=/\r\nset-cookie: b=2\r\ncontent-length: 0\r\n\r\n",
+        )
+        .unwrap();
+        assert_eq!(r.header("location"), Some("http://x/a?state=s1"));
+        assert_eq!(
+            r.header_all("set-cookie").collect::<Vec<_>>(),
+            ["a=1; Path=/", "b=2"]
+        );
+        assert_eq!(r.header("absent"), None);
     }
 
     #[test]
