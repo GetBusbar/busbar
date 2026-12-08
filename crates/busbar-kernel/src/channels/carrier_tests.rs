@@ -1244,3 +1244,36 @@ async fn a_per_caller_hold_cannot_use_only_an_anonymous_or_forged_scope() {
     );
     assert_eq!(f.wires.opened.load(Ordering::SeqCst), 0);
 }
+
+// ---- PD-LIM2TA: the channel key bound (carrier MAX_KEY) at and over its boundary ----
+
+#[tokio::test]
+async fn lim_max_key_carrier_at_limit_accepted() {
+    let up = Arc::new(upstream(300));
+    let f = fixture(up.clone()).await;
+    let key = "x".repeat(super::carrier::MAX_KEY);
+    let a = attach(&f, &up, req(&f.budget, &f.authority, 1, &key, 0))
+        .await
+        .expect("a channel key of MAX_KEY bytes attaches");
+    assert!(a.greet, "the attach opened its generation");
+    assert_eq!(f.wires.opened.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn lim_max_key_carrier_over_limit_refused() {
+    let up = Arc::new(upstream(300));
+    let f = fixture(up.clone()).await;
+    let key = "x".repeat(super::carrier::MAX_KEY + 1);
+    assert!(
+        matches!(
+            attach(&f, &up, req(&f.budget, &f.authority, 1, &key, 0)).await,
+            Err(RecordsDenied::Invalid)
+        ),
+        "a channel key one byte over MAX_KEY is invalid"
+    );
+    assert_eq!(
+        f.wires.opened.load(Ordering::SeqCst),
+        0,
+        "and nothing is opened"
+    );
+}

@@ -940,4 +940,42 @@ mod tests {
             "slot 0 was the victim"
         );
     }
+
+    // ---- PD-LIM2TA: MAX_LEADS (every shard's leads together) at and over its boundary ----
+
+    /// Every lead the table holds: `LEADS_PER_SHARD` standing leads in each of the `SHARDS` shards.
+    fn lim_all_leads(cache: &Verdicts<Who, Answer>) -> Vec<VerdictLead<'_, Who, Answer>> {
+        let mut held = Vec::with_capacity(MAX_LEADS);
+        for shard in 0..SHARDS {
+            let byte = u8::try_from(shard).expect("16 shards");
+            for instance in 0..LEADS_PER_SHARD as u64 {
+                held.push(lead(cache.start(key(instance, byte), 0)));
+            }
+        }
+        held
+    }
+
+    #[test]
+    fn lim_max_leads_at_limit_accepted() {
+        let cache = book(4_096);
+        let held = lim_all_leads(&cache);
+        assert_eq!(
+            held.len(),
+            MAX_LEADS,
+            "MAX_LEADS standing leads, spread over every shard, all lead"
+        );
+    }
+
+    #[test]
+    fn lim_max_leads_over_limit_refused() {
+        let cache = book(4_096);
+        let _held = lim_all_leads(&cache);
+        let over = MAX_LEADS as u64 + 1;
+        for byte in 0..=u8::MAX {
+            assert!(
+                matches!(cache.start(key(over, byte), 0), VerdictGet::Bypass),
+                "with MAX_LEADS leads standing no further lead is taken (credential byte {byte})"
+            );
+        }
+    }
 }

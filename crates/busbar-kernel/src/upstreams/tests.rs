@@ -496,3 +496,23 @@ fn the_table_answers_by_name_and_collects_every_refusal() {
     assert!(why[1].contains("`upstreams.b`"), "{why:?}");
     assert!(why[2].contains("`upstreams.ghost`"), "{why:?}");
 }
+
+// ---- PD-LIM2TA: an upstream name's bound (MAX_NAME) at and over its boundary ----
+
+#[test]
+fn lim_max_name_at_limit_accepted() {
+    let name = "u".repeat(super::MAX_NAME);
+    let def = typed(&name, json!({"url": "https://agent.example/rpc"}))
+        .expect("an upstream name of MAX_NAME bytes is accepted");
+    assert_eq!(&*def.name, name.as_str());
+}
+
+#[test]
+fn lim_max_name_over_limit_refused() {
+    let name = "u".repeat(super::MAX_NAME + 1);
+    let why = refusals(&name, json!({"url": "https://agent.example/rpc"}));
+    assert!(
+        why.contains(&format!("an upstream name is 1 to {} of", super::MAX_NAME)),
+        "a name one byte over MAX_NAME is refused with the bound: {why}"
+    );
+}

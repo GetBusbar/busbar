@@ -684,3 +684,29 @@ fn a_decodable_but_unusable_certificate_is_refused_as_a_trust_anchor_at_boot_and
         }
     }
 }
+
+// ---- PD-LIM2TA: a dest's `keep` bound (binder MAX_KEEP, host_disk::MAX_KEEP) at and over it ----
+
+#[test]
+fn lim_max_keep_binder_at_limit_accepted() {
+    let b = binder("unused");
+    let keep = crate::host_disk::MAX_KEEP;
+    let cfg = json!({"sink": {"path": "/x", "keep": keep}});
+    let out = read(
+        &b.bind(5, &bytes(&cfg), &[], &[], &["/sink"], &[])
+            .expect("a dest keeping MAX_KEEP files binds"),
+    );
+    assert_eq!(out, json!({"sink": {"$dest": 1}}));
+    assert_eq!(b.dest(5, 1).expect("bound").keep, keep);
+}
+
+#[test]
+fn lim_max_keep_binder_over_limit_refused() {
+    let b = binder("unused");
+    let keep = crate::host_disk::MAX_KEEP + 1;
+    let cfg = json!({"sink": {"path": "/x", "keep": keep}});
+    assert!(matches!(
+        b.bind(5, &bytes(&cfg), &[], &[], &["/sink"], &[]),
+        Err(BindError::BadDest { pointer }) if &*pointer == "/sink"
+    ));
+}
