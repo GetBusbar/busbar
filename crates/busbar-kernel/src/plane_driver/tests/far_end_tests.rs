@@ -5452,6 +5452,73 @@ async fn an_outbound_framer_fault_before_the_answer_is_refused_as_internal_and_n
     assert_eq!(errors.load(Ordering::SeqCst), 1, "exactly one diagnostic");
 }
 
+/// The text of every ERROR event, `name=value` per field.
+#[derive(Clone, Default)]
+struct ErrorText(Arc<std::sync::Mutex<Vec<String>>>);
+
+struct ErrorFields<'a>(&'a mut String);
+
+impl tracing::field::Visit for ErrorFields<'_> {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        use std::fmt::Write as _;
+        let _ = write!(self.0, " {}={:?}", field.name(), value);
+    }
+}
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for ErrorText {
+    fn on_event(&self, e: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        if *e.metadata().level() == tracing::Level::ERROR {
+            let mut line = String::new();
+            e.record(&mut ErrorFields(&mut line));
+            self.0.lock().unwrap().push(line);
+        }
+    }
+}
+
+/// BUSBAR-5052: the host's own outbound framer fault is logged once at error with the code, the
+/// member set, the member and the framing fault text; a far end's framer fault (not `outbound`)
+/// never logs it.
+#[tokio::test]
+async fn an_outbound_framer_fault_logs_busbar_5052_naming_the_member_and_the_fault() {
+    use tracing_subscriber::layer::SubscriberExt;
+    for (outbound, logged) in [(true, 1usize), (false, 0usize)] {
+        let errors = ErrorText::default();
+        let _logs =
+            tracing::subscriber::set_default(tracing_subscriber::registry().with(errors.clone()));
+        let hosts: &[(&'static str, Script)] = &[(
+            "a.test",
+            Script::ReadFault(ConnCause {
+                stage: CAUSE_FRAMER,
+                text: "stream 5052 already carries a request".into(),
+                outbound,
+                untrusted: None,
+            }),
+        )];
+        let r = rig(hosts, OnExhausted::Status503, None);
+        let t = token();
+        let far = r.egress.unit(route());
+        let _ = far.member(&t, 1).await;
+        assert!(far.send(&t, request()).await);
+        let _ = far.next(&t).await;
+        let _ = far.member(&t, 2).await;
+        let lines = errors.0.lock().unwrap().clone();
+        let coded: Vec<&String> = lines
+            .iter()
+            .filter(|l| l.contains("diag=BUSBAR-5052"))
+            .collect();
+        assert_eq!(coded.len(), logged, "outbound {outbound}: {lines:?}");
+        if outbound {
+            assert!(
+                coded[0].contains("stream 5052 already carries a request")
+                    && coded[0].contains("member_set=")
+                    && coded[0].contains("member=m0"),
+                "the log names the member set, the member and the fault: {}",
+                coded[0]
+            );
+        }
+    }
+}
+
 /// THE DIRECTION SPLIT, pinned at the walk: a framer fault that is NOT the host's outbound emit
 /// (the framer rejected the far end's bytes, a resume failed, or a carried socket read failed:
 /// `CAUSE_FRAMER` without `outbound`) stays the member's failure. The walk fails over to the next

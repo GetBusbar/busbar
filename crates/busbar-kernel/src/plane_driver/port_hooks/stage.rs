@@ -1922,4 +1922,94 @@ mod tests {
             "a policy that ranked the pool again re-arms the warning"
         );
     }
+
+    /// 1.6.0 (BUSBAR-6021): a REWRITE core refuses before the plane logs BUSBAR-6021 with the
+    /// hook's name once per hook (a warning), the repeats at debug, and a REWRITE that passes again
+    /// re-arms the warning.
+    #[test]
+    fn a_refused_rewrite_logs_busbar_6021_with_the_hook_name_once_until_one_passes() {
+        use super::super::tests::configured;
+        use crate::config::{PromptAccess, UserAccess};
+        use std::sync::{Arc, Mutex};
+        use tracing_subscriber::layer::SubscriberExt as _;
+
+        struct Idle;
+        impl busbar_ports::hook::HookPort for Idle {
+            fn points(&self) -> u32 {
+                0
+            }
+            fn facts(&self) -> u64 {
+                0
+            }
+            fn on<'a>(
+                &'a self,
+                _: busbar_ports::CallCx,
+                _: u32,
+                _: &'a busbar_ports::hook::HookView<'a>,
+            ) -> busbar_ports::hook::HookCall<'a> {
+                unreachable!("a refusal never calls the hook")
+            }
+        }
+        #[derive(Clone, Default)]
+        struct Lines(Arc<Mutex<Vec<(tracing::Level, String)>>>);
+        struct Text<'a>(&'a mut String);
+        impl tracing::field::Visit for Text<'_> {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                use std::fmt::Write as _;
+                let _ = write!(self.0, " {}={:?}", field.name(), value);
+            }
+        }
+        impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Lines {
+            fn on_event(
+                &self,
+                event: &tracing::Event<'_>,
+                _: tracing_subscriber::layer::Context<'_, S>,
+            ) {
+                let mut text = String::new();
+                event.record(&mut Text(&mut text));
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push((*event.metadata().level(), text));
+            }
+        }
+
+        let mut hook = configured(Arc::new(Idle), PromptAccess::Rw, UserAccess::No);
+        Arc::get_mut(&mut hook).unwrap().name = Arc::from("hook-6021-test");
+        let lines = Lines::default();
+        let _guard =
+            tracing::subscriber::set_default(tracing_subscriber::registry().with(lines.clone()));
+        let seen = |level: tracing::Level| {
+            lines
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(l, t)| *l == level && t.contains("BUSBAR-6021"))
+                .count()
+        };
+
+        super::rewrite_refused(&hook);
+        assert_eq!(seen(tracing::Level::WARN), 1, "the first refusal warns");
+        assert!(
+            lines
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(_, t)| t.contains("diag=BUSBAR-6021") && t.contains("hook-6021-test")),
+            "the warning names the hook: {:?}",
+            lines.0.lock().unwrap()
+        );
+        super::rewrite_refused(&hook);
+        assert_eq!(seen(tracing::Level::WARN), 1, "once per hook");
+        assert_eq!(seen(tracing::Level::DEBUG), 1, "the repeat is at debug");
+        super::REWRITE_REFUSALS.close(&hook.name, "");
+        super::rewrite_refused(&hook);
+        assert_eq!(
+            seen(tracing::Level::WARN),
+            2,
+            "an accepted rewrite re-arms the warning"
+        );
+    }
 }
