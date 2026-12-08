@@ -1536,3 +1536,248 @@ fn a_rewrite_drops_every_plane_field_the_plane_does_not_restate() {
         [("max_tokens", "32")]
     );
 }
+
+/// Every event that carries a `diag` field (the BUSBAR-NNNN banner the diagnostic macros attach),
+/// with its level, in the order emitted: what an operator's log shows of the registered codes.
+#[derive(Clone, Default)]
+pub(crate) struct Diags(Arc<Mutex<Vec<(tracing::Level, String)>>>);
+impl Diags {
+    /// A subscriber that records into this capture and nothing else.
+    pub(crate) fn subscriber(&self) -> impl tracing::Subscriber + Send + Sync + 'static {
+        use tracing_subscriber::layer::SubscriberExt as _;
+        tracing_subscriber::registry().with(self.clone())
+    }
+    /// The levels `diagnostic` was logged at, in order.
+    pub(crate) fn of(&self, diagnostic: &crate::diagnostics::Diagnostic) -> Vec<tracing::Level> {
+        let banner = diagnostic.banner().to_string();
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, code)| *code == banner)
+            .map(|(level, _)| *level)
+            .collect()
+    }
+    /// Every code captured, in order.
+    pub(crate) fn codes(&self) -> Vec<String> {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, code)| code.clone())
+            .collect()
+    }
+}
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Diags {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        struct Code(Option<String>);
+        impl tracing::field::Visit for Code {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                if field.name() == "diag" {
+                    self.0 = Some(format!("{value:?}"));
+                }
+            }
+        }
+        let mut code = Code(None);
+        event.record(&mut code);
+        if let Some(code) = code.0 {
+            self.0
+                .lock()
+                .unwrap()
+                .push((*event.metadata().level(), code));
+        }
+    }
+}
+
+/// A routing hook that is down: every decision it is asked for is an error.
+struct Down;
+impl HookPort for Down {
+    fn points(&self) -> u32 {
+        1 << abi::POINT_ROUTE
+    }
+    fn facts(&self) -> u64 {
+        0
+    }
+    fn on<'a>(&'a self, _: CallCx, _: u32, _: &'a HookView<'a>) -> HookCall<'a> {
+        HookCall::Done(Err(busbar_ports::PortError::Refused {
+            code: busbar_plugin_sdk::fail::refused::R_UNSUPPORTED,
+            text: "the hook is down".into(),
+            error: None,
+        }))
+    }
+}
+
+/// A routing hook that abstains, but only after 300 ms: past a 20 ms timeout.
+struct Slow;
+impl HookPort for Slow {
+    fn points(&self) -> u32 {
+        1 << abi::POINT_ROUTE
+    }
+    fn facts(&self) -> u64 {
+        0
+    }
+    fn on<'a>(&'a self, _: CallCx, _: u32, _: &'a HookView<'a>) -> HookCall<'a> {
+        std::thread::sleep(Duration::from_millis(300));
+        HookCall::Done(Ok(abstain()))
+    }
+}
+
+/// `port` configured as the routing hook `name` (`on_error: weighted`, the default) with `timeout`.
+fn routing_hook(port: Arc<dyn HookPort>, name: &str, timeout: Duration) -> Arc<Call> {
+    let mut call = configured(port, PromptAccess::No, UserAccess::No);
+    let held = Arc::get_mut(&mut call).unwrap();
+    held.name = Arc::from(name);
+    held.timeout = timeout;
+    call
+}
+
+/// One route decision of `primary` (and its fallbacks), with every registered code it logged.
+async fn decide_logging(primary: &Arc<Call>, diags: &Diags) -> Result<Arc<Call>, call::Failed> {
+    use tracing::instrument::WithSubscriber as _;
+    let fixture = Fixture::new();
+    let projection = Projection::default();
+    let lent = Lent::of(&fixture, Vec::new(), Vec::new());
+    let input = lent.input(&projection, &fixture);
+    let mut ran = Vec::new();
+    call::chain(primary, abi::POINT_ROUTE, &input, &mut ran)
+        .with_subscriber(diags.subscriber())
+        .await
+        .map(|(called, _)| called)
+}
+
+/// BUSBAR-5005: a routing hook that returns an error is logged under its code, at WARN the first
+/// time (its fault window opens) and at debug while the window stays open; `on_error` decides.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn err_busbar_5005_a_failing_routing_hook_warns_its_code_once_then_logs_at_debug() {
+    use crate::diagnostics::ROUTING_POLICY_FAILED_ON_ERROR_FALLBACK as CODE;
+    let gate = routing_hook(Arc::new(Down), "err5005-gate", Duration::from_secs(1));
+    let diags = Diags::default();
+    for _ in 0..2 {
+        let decided = decide_logging(&gate, &diags).await;
+        assert!(
+            decided.is_ok(),
+            "on_error: weighted passes the request on its own terms"
+        );
+    }
+    assert_eq!(CODE.banner().to_string(), "BUSBAR-5005");
+    assert_eq!(
+        diags.of(&CODE),
+        vec![tracing::Level::WARN, tracing::Level::DEBUG],
+        "warned once per fault window, at debug after: {:?}",
+        diags.codes()
+    );
+}
+
+/// BUSBAR-5006: a routing hook that does not answer within its timeout is logged under the
+/// deadline code (not 5005) at WARN.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn err_busbar_5006_a_routing_hook_past_its_timeout_warns_its_code() {
+    use crate::diagnostics::ROUTING_POLICY_DEADLINE_EXCEEDED as CODE;
+    let gate = routing_hook(Arc::new(Slow), "err5006-gate", Duration::from_millis(20));
+    let diags = Diags::default();
+    assert!(decide_logging(&gate, &diags).await.is_ok());
+    assert_eq!(CODE.banner().to_string(), "BUSBAR-5006");
+    assert_eq!(
+        diags.of(&CODE),
+        vec![tracing::Level::WARN],
+        "{:?}",
+        diags.codes()
+    );
+    assert!(
+        diags
+            .of(&crate::diagnostics::ROUTING_POLICY_FAILED_ON_ERROR_FALLBACK)
+            .is_empty(),
+        "a timeout is not logged as an error answer"
+    );
+}
+
+/// BUSBAR-5007: after the routing hook failed, its on_error fallback that answers is logged under
+/// the recovery code (at debug: benign recurring) and decides the request.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn err_busbar_5007_an_answering_fallback_hook_logs_its_code() {
+    use crate::diagnostics::ON_ERROR_FALLBACK_ANSWERED as CODE;
+    let mut gate = routing_hook(Arc::new(Down), "err5007-gate", Duration::from_secs(1));
+    let spy = Arc::new(Spy {
+        facts: 0,
+        seen: Mutex::default(),
+    });
+    Arc::get_mut(&mut gate)
+        .unwrap()
+        .fallbacks
+        .push(routing_hook(
+            spy,
+            "err5007-fallback",
+            Duration::from_secs(1),
+        ));
+    let diags = Diags::default();
+    let Ok(called) = decide_logging(&gate, &diags).await else {
+        panic!("the fallback answers for the failed gate")
+    };
+    assert_eq!(&*called.name, "err5007-fallback");
+    assert_eq!(CODE.banner().to_string(), "BUSBAR-5007");
+    assert_eq!(
+        diags.of(&CODE),
+        vec![tracing::Level::DEBUG],
+        "{:?}",
+        diags.codes()
+    );
+    assert_eq!(
+        diags.of(&crate::diagnostics::ROUTING_POLICY_FAILED_ON_ERROR_FALLBACK),
+        vec![tracing::Level::WARN],
+        "the failed primary is named under its own code"
+    );
+}
+
+/// BUSBAR-5008: an on_error fallback hook that itself returns an error is logged under its code
+/// at WARN, after the primary's 5005; the chain then ends at `on_error`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn err_busbar_5008_a_failing_fallback_hook_warns_its_code() {
+    use crate::diagnostics::ON_ERROR_FALLBACK_HOOK_FAILED as CODE;
+    let mut gate = routing_hook(Arc::new(Down), "err5008-gate", Duration::from_secs(1));
+    Arc::get_mut(&mut gate)
+        .unwrap()
+        .fallbacks
+        .push(routing_hook(
+            Arc::new(Down),
+            "err5008-fallback",
+            Duration::from_secs(1),
+        ));
+    let diags = Diags::default();
+    let Ok(called) = decide_logging(&gate, &diags).await else {
+        panic!("on_error: weighted decides once the chain is spent")
+    };
+    assert_eq!(
+        &*called.name, "err5008-gate",
+        "on_error answers as the gate"
+    );
+    assert_eq!(CODE.banner().to_string(), "BUSBAR-5008");
+    assert_eq!(
+        diags.codes(),
+        vec!["BUSBAR-5005".to_string(), "BUSBAR-5008".to_string()]
+    );
+    assert_eq!(diags.of(&CODE), vec![tracing::Level::WARN]);
+}
+
+/// BUSBAR-5009: an on_error fallback hook past its timeout is logged under the fallback deadline
+/// code at WARN, after the primary's 5005.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn err_busbar_5009_a_fallback_hook_past_its_timeout_warns_its_code() {
+    use crate::diagnostics::ON_ERROR_FALLBACK_DEADLINE_EXCEEDED as CODE;
+    let mut gate = routing_hook(Arc::new(Down), "err5009-gate", Duration::from_secs(1));
+    Arc::get_mut(&mut gate)
+        .unwrap()
+        .fallbacks
+        .push(routing_hook(
+            Arc::new(Slow),
+            "err5009-fallback",
+            Duration::from_millis(20),
+        ));
+    let diags = Diags::default();
+    assert!(decide_logging(&gate, &diags).await.is_ok());
+    assert_eq!(CODE.banner().to_string(), "BUSBAR-5009");
+    assert_eq!(
+        diags.codes(),
+        vec!["BUSBAR-5005".to_string(), "BUSBAR-5009".to_string()]
+    );
+    assert_eq!(diags.of(&CODE), vec![tracing::Level::WARN]);
+}
