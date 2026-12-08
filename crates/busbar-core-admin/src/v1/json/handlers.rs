@@ -1678,6 +1678,7 @@ pub(crate) async fn reset_overlay_section(
 
 
 
+            let name = section.as_str();
             let overlay_empty = match snapshot.overlay_path.as_deref() {
                 None => true,
                 Some(p) => match busbar_kernel::config::overlay::read_state_async(p).await {
@@ -1691,22 +1692,21 @@ pub(crate) async fn reset_overlay_section(
 
 
                     busbar_kernel::config::overlay::OverlayReadState::Unreadable => {
-                        return Err(AdminError::Validation(format!(
-                            "the config overlay at '{}' is present but unreadable/corrupt; refusing \
-                             to reset section `{}` (a reset probe over corrupt state cannot tell \
-                             whether this section still carries live overrides). Fix or remove the \
-                             Store overlay, or restore it from backup, before resetting",
-                            p.display(),
-                            section.as_str()
+                        return Err(AdminError::Validation(busbar_kernel::diagnostics::coded(
+                            &busbar_kernel::diagnostics::CONFIG_OVERLAY_CORRUPT_REFUSE_WRITE,
+                            format_args!(
+                                "the Store config overlay is unreadable/corrupt; refusing to reset section `{name}` \
+                                 (a probe over corrupt state cannot tell if it holds live overrides): repair or restore it first"
+                            ),
                         )));
                     }
                     busbar_kernel::config::overlay::OverlayReadState::VersionTooNew(v) => {
-                        return Err(AdminError::Validation(format!(
-                            "the config overlay at '{}' was written by a NEWER busbar (version {v}) \
-                             than this one; refusing to reset section `{}` rather than silently \
-                             ignoring overrides this process cannot understand",
-                            p.display(),
-                            section.as_str()
+                        return Err(AdminError::Validation(busbar_kernel::diagnostics::coded(
+                            &busbar_kernel::diagnostics::CONFIG_OVERLAY_VERSION_TOO_NEW_RMW,
+                            format_args!(
+                                "the Store config overlay version {v} was written by a newer busbar; refusing to reset \
+                                 section `{name}` rather than ignore overrides this process cannot understand"
+                            ),
                         )));
                     }
                 },
