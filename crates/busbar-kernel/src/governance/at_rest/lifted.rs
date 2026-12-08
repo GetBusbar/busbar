@@ -7,6 +7,7 @@ use super::{AtRestKeys, AEAD};
 use busbar_contract::confined_path::{ConfinedRoot, TrustedPath};
 use busbar_contract::records::{CredentialMeta, SecretForm};
 use busbar_contract::secure::{SecureArray, SecureString};
+use std::borrow::Cow;
 use std::io::{self, ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
@@ -27,21 +28,21 @@ const MAX_LINKS: usize = 40;
 /// all resolved. A chain that loops, is longer than [`MAX_LINKS`] or ends at no file is refused.
 fn protected_dirs(protected: &Path) -> io::Result<Vec<PathBuf>> {
     let mut dirs = Vec::new();
-    let mut hop = protected.to_path_buf();
+    let mut hop = Cow::Borrowed(protected);
     while dirs.len() <= MAX_LINKS {
         let parent = hop.parent().ok_or_else(invalid)?;
         let here = parent.as_os_str().is_empty();
         let dir = if here { Path::new(".") } else { parent }.canonicalize()?;
-        let linked = match hop.symlink_metadata() {
+        let symlink = match hop.symlink_metadata() {
             // A protected file not yet written (a planned sealed slot) is judged by its own directory.
             Err(e) if e.kind() == ErrorKind::NotFound && dirs.is_empty() => false,
             meta => meta?.is_symlink(),
         };
-        if !linked {
+        if !symlink {
             dirs.push(dir);
             return Ok(dirs);
         }
-        hop = dir.join(hop.read_link()?);
+        hop = Cow::Owned(dir.join(hop.read_link()?));
         dirs.push(dir);
     }
     Err(invalid())
