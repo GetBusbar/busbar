@@ -4,11 +4,12 @@
 //! Authenticated files for credential slots lifted from historical configuration.
 
 use super::{AtRestKeys, AEAD};
+use busbar_contract::confined_path::{ConfinedRoot, TrustedPath};
 use busbar_contract::records::{CredentialMeta, SecretForm};
 use busbar_contract::secure::{SecureArray, SecureString};
-use std::fs::File;
+use std::borrow::Cow;
 use std::io::{self, ErrorKind, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub const KEY_ENV: &str = "BUSBAR_MIGRATION_RECOVERY_KEY_FILE";
 pub const EXTENSION: &str = "busbar-sealed";
@@ -20,18 +21,54 @@ fn invalid() -> io::Error {
     ErrorKind::InvalidData.into()
 }
 
-/// Load an exact 32-byte deployment recovery key from outside the protected file's directory.
-pub fn keys(protected: &Path, external: &Path) -> io::Result<AtRestKeys> {
-    let dir = protected
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."))
-        .canonicalize()?;
-    let key = external.canonicalize()?;
-    if key.starts_with(dir) || !key.metadata()?.is_file() {
-        return Err(invalid());
+/// The most symbolic links followed from a protected file's name to the file (Linux's own limit).
+const MAX_LINKS: usize = 40;
+
+/// Every directory that holds `protected`: each link's on the way to the file, then the file's own,
+/// all resolved. A chain that loops, is longer than [`MAX_LINKS`] or ends at no file is refused.
+fn protected_dirs(protected: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut dirs = Vec::new();
+    let mut hop = Cow::Borrowed(protected);
+    while dirs.len() <= MAX_LINKS {
+        let parent = hop.parent().ok_or_else(invalid)?;
+        let here = parent.as_os_str().is_empty();
+        let dir = if here { Path::new(".") } else { parent }.canonicalize()?;
+        let symlink = match hop.symlink_metadata() {
+            // A protected file not yet written (a planned sealed slot) is judged by its own directory.
+            Err(e) if e.kind() == ErrorKind::NotFound && dirs.is_empty() => false,
+            meta => meta?.is_symlink(),
+        };
+        if !symlink {
+            dirs.push(dir);
+            return Ok(dirs);
+        }
+        hop = Cow::Owned(dir.join(hop.read_link()?));
+        dirs.push(dir);
     }
-    let mut file = File::open(key)?;
+    Err(invalid())
+}
+
+/// Load an exact 32-byte deployment recovery key from outside every directory that holds the
+/// protected file (`protected_dirs`).
+///
+/// The key path is operator configuration ([`KEY_ENV`]). It is resolved once and refused if it
+/// lands in a protected directory; the open is then confined to the directory it resolved into,
+/// never follows a link at its name and keeps only the inode that was checked, so a link swapped
+/// in after the check cannot carry the read anywhere else.
+pub fn keys(protected: &Path, external: &Path) -> io::Result<AtRestKeys> {
+    let dirs = protected_dirs(protected)?;
+    let inside = |p: &Path| dirs.iter().any(|dir| p.starts_with(dir));
+    let key = external.canonicalize()?;
+    let (Some(parent), Some(name)) = (key.parent(), key.file_name()) else {
+        return Err(invalid());
+    };
+    // Operator configuration, not request data: the custody directory the key resolved into.
+    let custody = ConfinedRoot::new(TrustedPath::internal(parent).as_path())?;
+    if inside(&key) || inside(custody.as_path()) {
+        let why = "the key is inside a protected directory: keep it apart from the protected file";
+        return Err(io::Error::new(ErrorKind::InvalidData, why));
+    }
+    let mut file = custody.open(name)?;
     let meta = file.metadata()?;
     if !meta.is_file() || meta.len() != 32 {
         return Err(invalid());
@@ -92,3 +129,8 @@ pub fn open_with_keys(path: &Path, bytes: &[u8], keys: &AtRestKeys) -> io::Resul
         .map(|(value, _)| value)
         .ok_or_else(invalid)
 }
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "b")]
+#[path = "lifted_tests.rs"]
+mod tests;

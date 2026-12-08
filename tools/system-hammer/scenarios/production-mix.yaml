@@ -2,7 +2,7 @@ name: production-mix
 group: mix
 description: "Everything the default build links, on at once: keys auth, a ranking hook over a priced pool, LLM (four providers: openai, anthropic, gemini, bedrock; whole and streamed), MCP, A2A, decisions, streams mint, with admin ops in the background. No export sinks: 1.6 ships the 1.5.5 exporters as separately installed plugins."
 env:
-  HAMMER_BEDROCK_KEY: "AKIAHAMMERACCESSKEY:hammer-secret-access-key"
+  HAMMER_BEDROCK_KEY: "{RANDOM_AWS_ACCESS_KEY_ID}:{RANDOM_AWS_SECRET_KEY}"
 config: |
   config_version: 1
   listen: "{LISTEN}"

@@ -1062,3 +1062,22 @@ mod run_book_commit {
             .expect("the committed receipt settled the run and freed its slot");
     }
 }
+
+/// MAX_PENDING_TAILS is 262_144: the node's latch admits a request while the flusher's count of
+/// held tails is 262_143 and refuses it from the count 262_144.
+#[test]
+fn max_pending_tails_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(super::MAX_PENDING_TAILS, 262_144);
+    let latch = super::new_latch();
+    latch.publish_outbox(262_143);
+    assert!(latch.admit(), "262143 held tails leave room for one more");
+    latch.publish_outbox(262_144);
+    assert!(!latch.admit(), "262144 held tails is the bound: refused");
+    latch.publish_outbox(262_145);
+    assert!(!latch.admit(), "past the bound stays refused");
+    latch.publish_outbox(262_143);
+    assert!(
+        latch.admit(),
+        "the flag clears when the count falls under the bound"
+    );
+}

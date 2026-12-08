@@ -1,0 +1,44 @@
+name: export-file-rotate
+group: exports
+description: "openai and anthropic ingress (whole and streamed) with the request-log file sink rotating before every append (`rotate_mb: 0`, three archives), so every delivery takes the rotate-and-prune path. 1.6 ships this exporter as a separately installed plugin (`busbar-export-file`), so the scenario needs its tarball from --plugins-dir."
+plugins: [busbar-export-file]
+config: |
+  config_version: 1
+  listen: "{LISTEN}"
+  admin_listen: "{ADMIN}"
+  listen_insecure_transport: { accept: [plaintext], reason: "loopback hammer node" }
+  admin_listen_insecure_transport: { accept: [plaintext], reason: "loopback hammer node" }
+  admin_require_mtls: false
+  public_url: "http://{LISTEN}"
+  store: { module: memory }
+  identity-providers:
+    admin-tokens: { module: admin-tokens, settings: { sha256: "{ADMIN_BEARER_SHA256}" } }
+    # 1.6 reads a key from `authorization` alone unless the keys instance names its carriers:
+    # the anthropic and gemini clients present theirs in `x-api-key` and `x-goog-api-key`.
+    keys: { module: keys, settings: { carriers: [authorization, x-api-key, x-goog-api-key] } }
+  auth:
+    chain: [keys]
+    admin_auth: [admin-tokens]
+    signing_key: { file: "{WORK}/signing.key" }
+  groups:
+    bench:
+      limits:
+        - { requests: 1000000000, per: minute }
+  providers:
+    openai: { api_key: { env: HAMMER_UPSTREAM_KEY } }
+  pools:
+    insecure_transport: { accept: plaintext, reason: "loopback hammer mock" }
+    models:
+      m-openai: { provider: openai }
+  plugins:
+    enabled: true
+    dir: "{WORK}/plugins"
+    trust: { allow_unsigned: true }
+  export:
+    req-log: { module: request-log-file, settings: { path: "{WORK}/rotating.jsonl", rotate_mb: 0, keep: 3 } }
+providers: |
+  openai: { protocol: openai, base_url: "{MOCK}", error_map: {} }
+setup:
+  - mint_key: { as: KEY, group: bench, allow: [pools] }
+matrix:
+  - { ingress: [openai, anthropic], egress: [openai], stream: [false, true], key: "{KEY}", shape: { closed: 16 } }

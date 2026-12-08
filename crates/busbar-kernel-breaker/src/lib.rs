@@ -740,7 +740,12 @@ impl BreakerUnit {
         owner: ProbeOwner,
     ) -> bool {
         match outcome {
-            Outcome::RecordNothing => false,
+            Outcome::RecordNothing => {
+                // A caller's fault: counted beside the breaker (the `client_fault` count), never
+                // charged to it.
+                self.count_client_fault(destination);
+                false
+            }
             Outcome::HardDown => self.hard_down_all(destination, now),
             Outcome::Success => {
                 let _ = self.on_cell(member_set, destination, |cell| {

@@ -2459,3 +2459,42 @@ async fn a_terminal_end_after_a_shrink_codes_every_rider_the_handed_batch_carrie
     );
     assert!(stored(&store).await.is_empty(), "nothing applied");
 }
+
+/// A watermark row is exactly 49 bytes (version, node 8, sequence 8, digest 32): 49 decodes, 48 and 50 do not.
+#[test]
+fn watermark_bytes_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(WATERMARK_BYTES, 1 + 8 + 8 + 32);
+    assert_eq!(WATERMARK_BYTES, 49);
+    let mark = Watermark {
+        seq: 9,
+        digest: [5; 32],
+    };
+    let bytes = mark.encode(77);
+    assert_eq!(bytes.len(), 49);
+    assert_eq!(Watermark::decode(77, &bytes), Some(mark));
+    assert_eq!(Watermark::decode(77, &bytes[..48]), None);
+    let mut longer = bytes.clone();
+    longer.push(0);
+    assert_eq!(longer.len(), 50);
+    assert_eq!(Watermark::decode(77, &longer), None);
+}
+
+/// The fresh-node take is sent at most 8 times: a store that never decides sees exactly 8 sends, then `open`
+/// gives up with its undecided error and sends no 9th.
+#[tokio::test]
+async fn take_attempts_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(TAKE_ATTEMPTS, 8);
+    let faults = Faults::new(None);
+    let store = writer(&faults).await;
+    let from = faults.commits();
+    // Every commit parks past the attempt timeout: nothing applies and the outcome is unknown.
+    *faults.attempt_timeout.lock().unwrap() = Some(Duration::from_millis(20));
+    faults.pause(true);
+    let opened = open_again(&store, 301).await;
+    assert!(
+        matches!(&opened, Err(MoneyCommitError::Take(why)) if why == "undecided after every attempt"),
+        "{:?}",
+        opened.err()
+    );
+    assert_eq!(faults.commits() - from, 8, "eight sends, no ninth");
+}

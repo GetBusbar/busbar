@@ -70,6 +70,17 @@ fn the_same_origin_refresh_rule_against_1_5_5s() {
     }
 }
 
+/// AUTH-REFRESH: the hosted handler's rule as shipped rotates a key only on a same-origin
+/// navigation. A cross-site, same-site, typed (`none`) or header-less `refresh=1` does not rotate.
+#[test]
+fn the_shipped_refresh_rule_rotates_only_on_a_same_origin_navigation() {
+    for site in [Some("cross-site"), Some("same-site"), Some("none"), None] {
+        assert!(!refresh_rotates(true, site), "{site:?}");
+    }
+    assert!(refresh_rotates(true, Some("same-origin")));
+    assert!(!refresh_rotates(false, Some("same-origin")));
+}
+
 #[test]
 fn begin_with_an_unrepresentable_authorize_url_fails_closed_not_panics() {
     for bad in [
@@ -2782,4 +2793,48 @@ async fn a_credential_submission_past_the_node_ceiling_is_refused_before_its_sta
         "every submission past the ceiling is throttled before its state check"
     );
     assert_eq!(door.claims(), 0, "a foreign state never reaches the claim");
+}
+
+/// A login cookie's `iat` may run 60 s ahead of this node's clock (another node's clock): 60 s
+/// ahead it is taken, 61 s ahead it is refused.
+#[test]
+fn login_cookie_skew_secs_fires_at_its_published_value() {
+    assert_eq!(LOGIN_COOKIE_SKEW_SECS, 60);
+    let honest = door_cookie().encode(&seal());
+    let at = |now: u64| CookieSeal {
+        key: Arc::new(StateKey::derive(&[7; 32])),
+        now,
+    };
+    assert!(
+        LoginCookie::decode(&honest, &at(NOW - 60)).is_some(),
+        "an issue time 60 s ahead is inside the skew"
+    );
+    assert!(
+        LoginCookie::decode(&honest, &at(NOW - 61)).is_none(),
+        "an issue time 61 s ahead is past the skew"
+    );
+}
+
+/// An outage that states no Retry-After is answered `Retry-After: 5`; a stated one is sent as
+/// stated, so the 5 is the default exactly where none was stated.
+#[test]
+fn provider_retry_after_secs_holds_at_its_boundary() {
+    assert_eq!(PROVIDER_RETRY_AFTER_SECS, 5);
+    assert_eq!(provider_retry_after(None), 5);
+    let page = provider_unreachable(None);
+    assert_eq!(page.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        page.headers()
+            .get(header::RETRY_AFTER)
+            .map(|v| v.to_str().unwrap()),
+        Some("5"),
+        "no stated Retry-After: the default 5"
+    );
+    for stated in [4, 5, 6] {
+        assert_eq!(
+            provider_retry_after(Some(stated)),
+            stated,
+            "a stated {stated} is sent as stated"
+        );
+    }
 }

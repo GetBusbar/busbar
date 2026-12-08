@@ -2098,3 +2098,26 @@ fn the_attest_file_is_read_by_the_wire_rules_and_written_into_every_entry() {
     .unwrap();
     assert_eq!(read.doc.targets[0].attest, Some(claim));
 }
+
+/// A plugin's settings schema could hang the packaging tool: a NON-cyclic `$ref` chain (200
+/// `$defs` entries, each referring to the next) closes no cycle, so only the resolver's own depth
+/// bound stops it. Such a schema is refused with a diagnostic naming the cause.
+#[test]
+fn a_non_cyclic_ref_chain_deeper_than_the_bound_is_refused_not_walked() {
+    let mut defs = serde_json::Map::new();
+    for at in 0..200 {
+        let body = if at == 199 {
+            serde_json::json!({"type": "string"})
+        } else {
+            serde_json::json!({"$ref": format!("#/$defs/D{}", at + 1)})
+        };
+        defs.insert(format!("D{at}"), body);
+    }
+    let chain = serde_json::json!({
+        "$schema": SCHEMA_2020_12,
+        "$ref": "#/$defs/D0",
+        "$defs": serde_json::Value::Object(defs),
+    });
+    let err = validate_secret_fields(&chain).unwrap_err();
+    assert!(err.contains("nests deeper than 64 levels"), "got {err}");
+}

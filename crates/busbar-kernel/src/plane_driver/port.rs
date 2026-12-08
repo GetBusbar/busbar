@@ -198,7 +198,7 @@ impl LineBody {
         let mut line = self;
         for item in items {
             match item {
-                ToClient::Body(bytes) => line.append(bytes)?,
+                ToClient::Body(bytes) => line.append(Vec::from(bytes))?,
                 ToClient::Msg { .. } => return Err(LineRefused::Session(SessionError::NotDriven)),
                 ToClient::Head { .. } | ToClient::Trailers(_) | ToClient::End => {}
             }
@@ -278,7 +278,7 @@ impl ClientSink for LineAnswer {
             match item {
                 ToClient::Body(bytes) => {
                     if let Some(Ok(line)) = state.line.as_mut() {
-                        if let Err(error) = line.append(bytes) {
+                        if let Err(error) = line.append(Vec::from(bytes)) {
                             state.line = Some(Err(error));
                             state.ready = None;
                             return Poll::Ready(false);
@@ -3329,7 +3329,7 @@ mod forward_span {
             super::LineBody::empty(Some(&request)).unwrap(),
         ));
         effects.client = Some(sink.clone());
-        let mut partial = vec![ToClient::Body(vec![b'p'; 48])];
+        let mut partial = vec![ToClient::Body(bytes::Bytes::from(vec![b'p'; 48]))];
         assert!(std::future::poll_fn(|cx| sink.poll_items(cx, &mut partial)).await);
         assert_eq!(budget.used(), (48, 48));
         let req = PlaneIn {

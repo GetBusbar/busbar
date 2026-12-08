@@ -67,6 +67,7 @@ mod templates;
 pub use change::Grammar;
 
 pub use attempt::{attempt_file, write_with_attempt, write_with_records, ATTEMPT_SUFFIX};
+pub use files::check_recovery_key;
 pub use overlay::{Selected, SelectedBy};
 pub use settle::{
     apply_settled, section as core_cfg_section, write_secrets, write_secrets_with_key, Applied,
@@ -192,9 +193,11 @@ pub use busbar_kernel::governance::at_rest::lifted::KEY_ENV as RECOVERY_KEY_FILE
 /// Restore the authenticated, original 1.5.5 configuration under the migration lock.
 ///
 /// # Errors
-/// Refuses missing, malformed, unauthenticated or newer-format backups before replacement.
+/// Refuses missing, malformed, unauthenticated or newer-format backups, and a key inside a
+/// directory that holds the configuration, before replacement.
 pub fn restore_original(config: &Path, key: &Path) -> Result<(), Refusal> {
     let _held = lock::Held::take(config)?;
+    files::check_recovery_key(config, key)?;
     let backup = backup_path(config);
     let original = files::original(&backup, key)?;
     let text = original.as_str();
@@ -559,6 +562,9 @@ pub fn plan(inputs: &Inputs<'_>) -> Result<Plan, Refusal> {
         )));
     }
     files::probe_in_place(inputs.path)?;
+    if let Some(key) = &inputs.facts.recovery_key_file {
+        files::check_recovery_key(inputs.path, key)?;
+    }
     let mut report = Vec::new();
     let mut warnings = Vec::new();
     // 1b: only a 1.5.5 source had an overlay file.
@@ -891,7 +897,7 @@ pub(crate) fn write_attempted(
             "set {RECOVERY_KEY_FILE} to an external 32-byte recovery key before upgrading"
         ))
     })?;
-    files::check_recovery_key(&backup, key)?;
+    files::check_recovery_key(&plan.path, key)?;
     files::backup_absent_or_equal(&backup, now.as_bytes(), Some(key))?;
     if let Some(read) = &read {
         overlay::backup_absent_or_equal(&plan.path, now.as_bytes(), read, Some(key))?;

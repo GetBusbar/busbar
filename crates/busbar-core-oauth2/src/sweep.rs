@@ -534,3 +534,7 @@ impl Shared {
         Ok(removed)
     }
 }
+
+#[cfg(test)]
+#[path = "tests/sweep_tests.rs"]
+mod sweep_tests;

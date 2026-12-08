@@ -3025,6 +3025,11 @@ mod worker_threads_tests;
 
 #[cfg(test)]
 #[cfg(busbar_unit_tests = "c")]
+#[path = "tests/documented_defaults_tests.rs"]
+mod documented_defaults_tests;
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/usage_flush_tests.rs"]
 mod usage_flush_tests;
 

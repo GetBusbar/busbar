@@ -3862,3 +3862,157 @@ mod accept_read_screen_tests;
 
 #[path = "emit_after_writes_tests.rs"]
 mod emit_after_writes_tests;
+
+/// MAX_ROUNDS: a stage resolves 64 rounds of intents (the request's own and each answer's); the 65th
+/// is refused as an intent storm. Round 1 is the request's lookup, each answer carrying a lookup is
+/// one round more.
+#[test]
+fn max_rounds_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(super::MAX_ROUNDS, 64);
+    for (answers, settles) in [(63usize, true), (64, false)] {
+        let script = Script {
+            request: vec![lookup(b"k")],
+            ..Script::default()
+        }
+        .answering((0..answers).map(|_| vec![lookup(b"k")]).collect());
+        let outcome = run(&script, &Host::default(), None);
+        if settles {
+            assert!(outcome.is_ok(), "64 rounds are admitted");
+        } else {
+            assert!(
+                matches!(
+                    outcome,
+                    Err(SessionError::Violation(
+                        crate::plane_driver::port_session::Violation::IntentStorm
+                    ))
+                ),
+                "the 65th round is refused as an intent storm"
+            );
+        }
+    }
+}
+
+/// C-45: the far end's description is refused by core in the answer that accepted the session (its plane
+/// states RV_REMOTE and the session fee together, then ends in order). Nothing was metered, so the hold is
+/// released; a metered unit stated in that same answer, or a description core takes, keeps the fee. So does a
+/// leg that had simply ended before the description came, whether core still holds it or let it go.
+#[tokio::test]
+async fn a_remote_description_core_refuses_before_any_metered_unit_releases_the_hold() {
+    use crate::plane_driver::port_serve::{Books, UnitBooks};
+    use crate::plane_driver::port_upstream::tests::SessionMoney;
+    use crate::plane_driver::usage::{Ending, SessionUsage};
+    use busbar_contract::plane::PER_SESSION;
+
+    /// The session's usage goes to the money as the session loop shows it.
+    struct Shown<'a>(&'a UnitBooks<'a>);
+    impl Effects for Shown<'_> {
+        fn emit(&self, _: u64, _: &[u8]) {}
+        fn observed_usage(&self, usage: &SessionUsage) {
+            let _ = self.0.running(usage);
+        }
+    }
+
+    /// A leg that ended while core still held it: it takes no description (`DatagramLeg`: a closed leg).
+    struct Ended;
+    impl Held for Ended {
+        fn send<'a>(&'a mut self, _: &'a [u8], _: bool) -> BoxFut<'a, Result<(), RecordsDenied>> {
+            Box::pin(std::future::ready(Err(RecordsDenied::Unavailable)))
+        }
+        fn ready(&mut self, _: &[u8]) -> Result<(), RecordsDenied> {
+            Ok(())
+        }
+        fn remote<'a>(&'a mut self, _: &'a str) -> BoxFut<'a, Result<(), RecordsDenied>> {
+            Box::pin(std::future::ready(Err(RecordsDenied::Unavailable)))
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Leg {
+        Takes,
+        Refuses,
+        Ended,
+        LetGo,
+    }
+    let both = SessionMoney::FEE + SessionMoney::SEVENTY_TOKENS;
+    for (leg, metered, charged) in [
+        (Leg::Refuses, false, 0),
+        (Leg::Refuses, true, both),
+        (Leg::Takes, false, SessionMoney::FEE),
+        (Leg::Ended, false, SessionMoney::FEE),
+        (Leg::LetGo, false, SessionMoney::FEE),
+    ] {
+        for native in [false, true] {
+            let mut accepted = vec![
+                It::Leg { mirror: "4" },
+                It::Rendezvous {
+                    exchange: 0,
+                    flags: RV_REMOTE,
+                    description: "far answer",
+                },
+                It::Usage {
+                    class: PER_SESSION,
+                    amount: 1,
+                },
+            ];
+            if metered {
+                accepted.push(It::Usage {
+                    class: "text_tokens_in",
+                    amount: 70,
+                });
+            }
+            let script = Script {
+                request: vec![It::Rendezvous {
+                    exchange: 4,
+                    flags: RV_ACCEPT,
+                    description: "offer",
+                }],
+                media: declared(),
+                classes: ["text_tokens_in", PER_SESSION]
+                    .into_iter()
+                    .map(|class| busbar_ports::plane::UsageClass {
+                        class: class.into(),
+                        expected_units: None,
+                    })
+                    .collect(),
+                ..Script::default()
+            }
+            .answering(vec![accepted]);
+            let host = media_host(&[0]);
+            let rig = SessionMoney::new(native).await;
+            {
+                let books = rig.books();
+                let effects = Shown(&books);
+                let (mut task, first) = Task::begin(&script, &req(), b"", &effects).unwrap();
+                let bridge = |mirrored| {
+                    Box::new(Bridge {
+                        log: host.calls.clone(),
+                        mirrored,
+                    })
+                };
+                let held: Option<Box<dyn Held>> = match leg {
+                    Leg::Takes => Some(bridge(None)),
+                    Leg::Refuses => Some(bridge(Some("the lines do not mirror"))),
+                    Leg::Ended => Some(Box::new(Ended)),
+                    Leg::LetGo => None,
+                };
+                if let Some(held) = held {
+                    task.held.insert(0, held);
+                }
+                let resolver = Resolver::new(&host, None)
+                    .with_principal("alice", &[])
+                    .with_books(&books);
+                task.resolve(first, &mut Vec::new(), &resolver, &effects)
+                    .await
+                    .unwrap();
+                let told = script.got().iter().any(|piece| piece.1 == P_RV_FAILED);
+                assert_eq!(told, leg != Leg::Takes, "{leg:?}: the plane is told");
+                books.ended(Ending::End, task.usage());
+            }
+            let spent = rig.settle(201).await;
+            assert_eq!(
+                spent, charged,
+                "leg={leg:?} metered={metered} native={native}"
+            );
+        }
+    }
+}

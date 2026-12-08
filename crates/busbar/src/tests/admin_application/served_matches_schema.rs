@@ -179,9 +179,11 @@ fn token(text: &str) -> String {
     text.replace('~', "~0").replace('/', "~1")
 }
 
-fn compile(schema: &Value) -> Result<busbar_contract::json::SchemaCheck, String> {
+/// The admin document uses the whole JSON Schema language (`format`, `$ref` into components): the test-only
+/// full validator, not the shipped in-house subset, which refuses such a document by design.
+fn compile(schema: &Value) -> Result<busbar_plugin_test::full_schema::SchemaCheck, String> {
     let bytes = json::to_vec(schema).map_err(|e| e.to_string())?;
-    busbar_contract::json::SchemaCheck::new(&bytes).map_err(|e| e.to_string())
+    busbar_plugin_test::full_schema::SchemaCheck::new(&bytes)
 }
 
 /// `schema` with its `$ref`s followed to the component they name.

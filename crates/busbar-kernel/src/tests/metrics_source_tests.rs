@@ -501,3 +501,76 @@ fn snapshot_keeps_series_ordered_at_insert_and_never_sorts() {
         "snapshot() runs on the scrape path and must not sort; order series at insert"
     );
 }
+
+#[test]
+fn families_come_out_by_kind_then_name_and_series_by_labels() {
+    const PREFIX: &str = "busbar_order_probe_";
+    let source = identity_source();
+
+    metrics::with_local_recorder(&source, || {
+        metrics::counter!("busbar_order_probe_b_total", "k" => "z").increment(1);
+        metrics::counter!("busbar_order_probe_b_total", "k" => "a").increment(2);
+        metrics::counter!("busbar_order_probe_a_total").increment(3);
+        metrics::gauge!("busbar_order_probe_0_gauge").set(4.0);
+        metrics::histogram!("busbar_order_probe_a_seconds").record(5.0);
+    });
+    for _ in [(), ()] {
+        let families = source.snapshot().unwrap();
+        let ours: Vec<_> = families
+            .iter()
+            .filter(|family| family.name.starts_with(PREFIX))
+            .collect();
+        assert_eq!(
+            ours.iter()
+                .map(|family| (family.kind, family.name.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                (SCRAPE_KIND_COUNTER, "busbar_order_probe_a_total"),
+                (SCRAPE_KIND_COUNTER, "busbar_order_probe_b_total"),
+                (SCRAPE_KIND_GAUGE, "busbar_order_probe_0_gauge"),
+                (SCRAPE_KIND_SUMMARY, "busbar_order_probe_a_seconds"),
+            ],
+            "the engine's families come out by kind, then by name"
+        );
+        assert_eq!(
+            ours[1]
+                .samples
+                .iter()
+                .map(|sample| (sample.labels.clone(), sample.value.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                (vec![("k".to_string(), "a".to_string())], "2"),
+                (vec![("k".to_string(), "z".to_string())], "1"),
+            ],
+            "series come out by their labels with names, labels and values unchanged"
+        );
+        let summary: Vec<_> = ours[3]
+            .samples
+            .iter()
+            .map(|sample| {
+                let quantile = sample
+                    .labels
+                    .iter()
+                    .find(|(key, _)| key == QUANTILE_LABEL)
+                    .map(|(_, value)| value.as_str());
+                (sample.name.as_str(), quantile)
+            })
+            .collect();
+        let name = "busbar_order_probe_a_seconds";
+        assert_eq!(
+            summary,
+            [
+                (name, Some("0")),
+                (name, Some("0.5")),
+                (name, Some("0.9")),
+                (name, Some("0.95")),
+                (name, Some("0.99")),
+                (name, Some("0.999")),
+                (name, Some("1")),
+                ("busbar_order_probe_a_seconds_sum", None),
+                ("busbar_order_probe_a_seconds_count", None),
+            ],
+            "a summary's lines stay together: quantiles ascending, then _sum, then _count"
+        );
+    }
+}
