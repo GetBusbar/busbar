@@ -1483,7 +1483,22 @@ fn a_written_allow_private_is_audited_by_provider() {
         audit_rows(&[line]),
         [(
             "migrate.private_reach_added",
-            "provider:ollama:allow_private=true".to_owned()
+            "provider:ollama:allow_private=true:base_url".to_owned()
+        )]
+    );
+}
+
+/// A write triggered by a private catalog `token_url` is audited with that origin in its resource.
+#[test]
+fn a_written_allow_private_for_a_token_url_is_audited_with_its_origin() {
+    let line = "providers.oauth.allow_private was written by the migration to keep 1.5.5's reach: \
+                its catalog token_url (127.0.0.1:7) is a private or loopback address"
+        .to_owned();
+    assert_eq!(
+        audit_rows(&[line]),
+        [(
+            "migrate.private_reach_added",
+            "provider:oauth:allow_private=true:token_url".to_owned()
         )]
     );
 }
