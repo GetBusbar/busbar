@@ -52,6 +52,9 @@ struct RouteSpec {
     path: Vec<String>,
     #[serde(default)]
     prefix: Vec<String>,
+    /// The route answers only a request whose body holds one of these; empty = any body.
+    #[serde(default)]
+    body_contains: Vec<String>,
     #[serde(default = "status_ok")]
     status: u16,
     #[serde(default = "json_type")]
@@ -108,6 +111,7 @@ pub struct Route {
     method: Method,
     path: Vec<String>,
     prefix: Vec<String>,
+    body_contains: Vec<Vec<u8>>,
     status: u16,
     content_type: HeaderValue,
     reply: Prepared,
@@ -177,9 +181,32 @@ impl FarEnds {
         Ok(out)
     }
 
-    /// The first route that answers `method` at `path`.
-    pub fn find(&self, method: &Method, path: &str) -> Option<&Route> {
-        self.routes.iter().find(|r| r.matches(method, path))
+    /// Serve this run's public keys from the selected issuer's fixed route.
+    pub fn set_jwks(&mut self, replies: &BTreeMap<String, String>) -> Result<(), String> {
+        for (path, jwks) in replies {
+            let route = self
+                .routes
+                .iter_mut()
+                .find(|route| {
+                    route.body_contains.is_empty() && route.matches(&Method::GET, path, &[])
+                })
+                .ok_or_else(|| format!("no mock JWKS route for {path}"))?;
+            let Prepared::Fixed(bodies) = &mut route.reply else {
+                return Err(format!("{path} is not a fixed mock reply"));
+            };
+            let body = Bytes::copy_from_slice(jwks.as_bytes());
+            bodies.fill(body);
+        }
+        Ok(())
+    }
+
+    /// The route that answers `method` at `path` with `body`: the first of those that name a body
+    /// (`body_contains`, the narrower match) that matches, else the first of the rest.
+    pub fn find(&self, method: &Method, path: &str, body: &[u8]) -> Option<&Route> {
+        let hit = |r: &&Route| r.matches(method, path, body);
+        let named = self.routes.iter().filter(|r| !r.body_contains.is_empty());
+        let plain = self.routes.iter().filter(|r| r.body_contains.is_empty());
+        named.chain(plain).find(hit)
     }
 }
 
@@ -242,6 +269,11 @@ impl Route {
             method,
             path: spec.path,
             prefix: spec.prefix,
+            body_contains: spec
+                .body_contains
+                .into_iter()
+                .map(String::into_bytes)
+                .collect(),
             status: spec.status,
             content_type,
             reply,
@@ -249,10 +281,12 @@ impl Route {
         })
     }
 
-    fn matches(&self, method: &Method, path: &str) -> bool {
+    fn matches(&self, method: &Method, path: &str, body: &[u8]) -> bool {
         self.method == method
             && (self.path.iter().any(|p| p == path)
                 || self.prefix.iter().any(|p| path.starts_with(p.as_str())))
+            && (self.body_contains.is_empty()
+                || self.body_contains.iter().any(|s| contains(body, s)))
     }
 
     /// The `n`th body of a `count` route.
@@ -290,6 +324,11 @@ impl Route {
             body,
         }
     }
+}
+
+/// Whether `hay` holds `needle`.
+fn contains(hay: &[u8], needle: &[u8]) -> bool {
+    needle.is_empty() || hay.windows(needle.len()).any(|w| w == needle)
 }
 
 /// A JSON-RPC 2.0 response: the request's `id` (already valid JSON) spliced around a fixed result.
@@ -387,13 +426,65 @@ mod tests {
     }
 
     #[test]
+    fn a_route_that_names_a_body_wins_the_path_it_shares() {
+        let fe = FarEnds::load(BASES).unwrap();
+        // aws-sm and a2a both answer POST / ; the GetSecretValue body tells them apart.
+        let aws = fe
+            .find(&Method::POST, "/", br#"{"SecretId":"prod/api-key"}"#)
+            .unwrap();
+        let a2a = fe
+            .find(&Method::POST, "/", br#"{"jsonrpc":"2.0"}"#)
+            .unwrap();
+        assert_ne!(aws.counter, a2a.counter);
+        let v: Value = sonic_rs::from_slice(&aws.answer(b"", false).body).unwrap();
+        assert_eq!(v["Name"], "prod/api-key");
+    }
+
+    #[test]
+    fn the_cloud_secret_far_ends_answer_what_their_plugins_ask() {
+        let fe = FarEnds::load(BASES).unwrap();
+        let get = |m: &Method, p: &str| fe.find(m, p, b"").unwrap().answer(b"", false).body;
+        let akv: Value = sonic_rs::from_slice(&get(&Method::GET, "/secrets/akv-key")).unwrap();
+        assert_eq!(
+            akv["id"],
+            "http://127.0.0.1:9/secrets/akv-key/00112233445566778899aabbccddeeff"
+        );
+        let token = get(
+            &Method::POST,
+            "/11111111-2222-3333-4444-555555555555/oauth2/v2.0/token",
+        );
+        assert!(!token.is_empty());
+        let login = get(
+            &Method::POST,
+            "/authn/hammer/host%2Fbusbar%2Fengine/authenticate",
+        );
+        assert!(!login.is_empty());
+        let var = get(&Method::GET, "/secrets/hammer/variable/prod%2Fai%2Fkey");
+        assert_eq!(&var[..], b"hammer-conjur-key");
+        let ccp: Value =
+            sonic_rs::from_slice(&get(&Method::GET, "/AIMWebService/api/Accounts")).unwrap();
+        assert_eq!(ccp["Content"], "hammer-ccp-key");
+        let gsm: Value = sonic_rs::from_slice(&get(
+            &Method::GET,
+            "/v1/projects/hammer-proj/secrets/gsm-key/versions/latest:access",
+        ))
+        .unwrap();
+        assert_eq!(gsm["payload"]["data"], "aGFtbWVyLWdzbS1rZXk=");
+        assert!(!get(
+            &Method::GET,
+            "/computeMetadata/v1/instance/service-accounts/default/token"
+        )
+        .is_empty());
+    }
+
+    #[test]
     fn a_signed_body_is_canonical_and_carries_its_signature() {
         let fe = FarEnds::from_text(
             "far_ends:\n  - name: x\n    routes:\n      - method: GET\n        path: [/d]\n        reply: signed\n        body: '{\"u\":\"{BASE}/\",\"a\":1}'\n",
             BASES,
         )
         .unwrap();
-        let r = fe.find(&Method::GET, "/d").unwrap();
+        let r = fe.find(&Method::GET, "/d", b"").unwrap();
         let plain = r.answer(b"", false).body;
         let tls = r.answer(b"", true).body;
         let v: Value = sonic_rs::from_slice(&plain).unwrap();

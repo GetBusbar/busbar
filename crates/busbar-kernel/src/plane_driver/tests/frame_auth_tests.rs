@@ -166,6 +166,14 @@ fn bind(rig: &mut Rig, port: &Arc<FramePort>) {
     }
 }
 
+/// Every message `rig` sends is signed first, and the signing never answers (`stalls`) or is refused.
+pub(super) fn signing_fails(rig: &mut Rig, stalls: bool) {
+    let port = Arc::new(FramePort::default());
+    port.stall.store(stalls, Ordering::SeqCst);
+    port.refuse.store(true, Ordering::SeqCst);
+    bind(rig, &port);
+}
+
 fn opening(body: &[u8]) -> OutboundRequest {
     OutboundRequest {
         open_body: true,

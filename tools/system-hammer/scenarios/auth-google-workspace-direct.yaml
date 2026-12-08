@@ -1,0 +1,162 @@
+name: auth-google-workspace-direct
+group: auth
+description: "Inbound Google Workspace ID-token verification through busbar-auth-google-workspace, directory direct. The plugin's fixed hosts (www.googleapis.com key set, oauth2.googleapis.com service-account token, admin.googleapis.com Directory) are reached through the engine's egress proxy and a test CA; the mock serves the key set, the token and the Directory answers. ID tokens are RS256 with a fresh scenario key and the claim shapes of its tests; the service-account key is a fresh one (rsa_service_account). One case admits eight valid tokens (users.get, groups.list, org-unit and group roles); one cycles the refusals so every request runs the verifier."
+plugins: [busbar-auth-google-workspace]
+env:
+  HTTPS_PROXY: "{MOCK_PROXY}"
+  NO_PROXY: ""
+  GWS_SA: "{GWS_SA}"
+setup:
+  - rsa_service_account: { as: GWS_SA, token_uri: "https://oauth2.googleapis.com/token" }
+mock:
+  jwks:
+    /oauth2/v3/certs: "{jwks:k1}"
+jwt:
+  - name: caller-1
+    header: '{"alg":"RS256","typ":"JWT","kid":"k1"}'
+    claims: '{"iss":"https://accounts.google.com","aud":"1234-web.apps.googleusercontent.com","azp":"1234-web.apps.googleusercontent.com","sub":"1234567890","hd":"example.com","email":"ada@example.com","email_verified":true,"name":"Ada 1","iat":1700000000,"exp":1990000000}'
+  - name: caller-2
+    header: '{"alg":"RS256","typ":"JWT","kid":"k1"}'
+    claims: '{"iss":"https://accounts.google.com","aud":"1234-web.apps.googleusercontent.com","azp":"1234-web.apps.googleusercontent.com","sub":"1234567890","hd":"example.com","email":"ada@example.com","email_verified":true,"name":"Ada 2","iat":1700000000,"exp":1990000000}'
+  - name: caller-3
+    header: '{"alg":"RS256","typ":"JWT","kid":"k1"}'
+    claims: '{"iss":"https://accounts.google.com","aud":"1234-web.apps.googleusercontent.com","azp":"1234-web.apps.googleusercontent.com","sub":"1234567890","hd":"example.com","email":"ada@example.com","email_verified":true,"name":"Ada 3","iat":1700000000,"exp":1990000000}'
+  - name: caller-4
+    header: '{"alg":"RS256","typ":"JWT","kid":"k1"}'
+    claims: '{"iss":"https://accounts.google.com","aud":"1234-web.apps.googleusercontent.com","azp":"1234-web.apps.googleusercontent.com","sub":"1234567890","hd":"example.com","email":"ada@example.com","email_verified":true,"name":"Ada 4","iat":1700000000,"exp":1990000000}'
+  - name: caller-5
+    header: '{"alg":"RS256","typ":"JWT","kid":"k1"}'
+    claims: '{"iss":"https://accounts.google.com","aud":"1234-web.apps.googleusercontent.com","azp":"1234-web.apps.googleusercontent.com","sub":"1234567890","hd":"example.com","email":"ada@example.com","email_verified":true,"name":"Ada 5","iat":1700000000,"exp":1990000000}'
+  - name: caller-6
+    header: '{"alg":"RS256","typ":"JWT","kid":"k1"}'
+    claims: '{"iss":"https://accounts.google.com","aud":"1234-web.apps.googleusercontent.com","azp":"1234-web.apps.googleusercontent.com","sub":"1234567890","hd":"example.com","email":"ada@example.com","email_verified":true,"name":"Ada 6","iat":1700000000,"exp":1990000000}'
+  - name: caller-7
+    header: '{"alg":"RS256","typ":"JWT","kid":"k1"}'
+    claims: '{"iss":"https://accounts.google.com","aud":"1234-web.apps.googleusercontent.com","azp":"1234-web.apps.googleusercontent.com","sub":"1234567890","hd":"example.com","email":"ada@example.com","email_verified":true,"name":"Ada 7","iat":1700000000,"exp":1990000000}'
+  - name: caller-8
+    header: '{"alg":"RS256","typ":"JWT","kid":"k1"}'
+    claims: '{"iss":"https://accounts.google.com","aud":"1234-web.apps.googleusercontent.com","azp":"1234-web.apps.googleusercontent.com","sub":"1234567890","hd":"example.com","email":"ada@example.com","email_verified":true,"name":"Ada 8","iat":1700000000,"exp":1990000000}'
+  - name: caller-9
+    header: '{"alg":"RS256","typ":"JWT","kid":"k1"}'
+    claims: '{"iss":"https://accounts.google.com","aud":"1234-web.apps.googleusercontent.com","azp":"1234-web.apps.googleusercontent.com","sub":"1234567890","hd":"evil.example","email":"ada@example.com","email_verified":true,"name":"Eve","iat":1700000000,"exp":1990000000}'
+  - name: caller-10
+    header: '{"alg":"RS256","typ":"JWT","kid":"k1"}'
+    claims: '{"iss":"https://accounts.google.com","aud":"1234-web.apps.googleusercontent.com","azp":"1234-web.apps.googleusercontent.com","sub":"1234567890","hd":"example.com","email":"ada@example.com","email_verified":true,"name":"Ada","iat":1700000000,"exp":1700003600}'
+  - name: caller-11
+    header: '{"alg":"RS256","typ":"JWT","kid":"k1"}'
+    claims: '{"iss":"https://accounts.google.com","aud":"other-web.apps.googleusercontent.com","azp":"other-web.apps.googleusercontent.com","sub":"1234567890","hd":"example.com","email":"ada@example.com","email_verified":true,"name":"Ada","iat":1700000000,"exp":1990000000}'
+  - name: caller-12
+    header: '{"alg":"RS256","typ":"JWT","kid":"k1"}'
+    claims: '{"iss":"https://accounts.google.com","aud":"1234-web.apps.googleusercontent.com","azp":"1234-web.apps.googleusercontent.com","sub":"1234567890","hd":"example.com","email":"ada@example.com","email_verified":true,"name":"Ada","iat":1700000000,"exp":1990000000}'
+    tamper: 'signature'
+config: |
+  config_version: 1
+  listen: "{LISTEN}"
+  admin_listen: "{ADMIN}"
+  listen_insecure_transport: { accept: [plaintext], reason: "loopback hammer node" }
+  admin_listen_insecure_transport: { accept: [plaintext], reason: "loopback hammer node" }
+  admin_require_mtls: false
+  public_url: "http://{LISTEN}"
+  store: { module: memory }
+  outbound:
+    block_private_addresses: false
+    proxy_resolution: proxy
+    tls: { trust_anchors: [{MOCK_CA_ROOT_PEM_JSON}] }
+  identity-providers:
+    admin-tokens: { module: admin-tokens, settings: { sha256: "{ADMIN_BEARER_SHA256}" } }
+    keys: { module: keys, settings: { carriers: [authorization, x-api-key, x-goog-api-key] } }
+    corp-gws:
+      module: google-workspace
+      settings:
+        license_secret: { env: BUSBAR_PLUGIN_LICENCE }
+        client_id: "1234-web.apps.googleusercontent.com"
+        allowed_domains: ["example.com"]
+        customer_id: "C0123abc"
+        directory: direct
+        google_credential: { env: GWS_SA }
+        delegated_admin: "admin@example.com"
+        role_group_ids: ["g1"]
+        ou_roles: true
+  auth:
+    chain: [keys, corp-gws]
+    admin_auth: [admin-tokens]
+    signing_key: { file: "{WORK}/signing.key" }
+    role_bindings:
+      corp-gws:
+        "group-id:g1": { allowed_pools: ["*"], group: bench }
+        "ou:/Engineering": { allowed_pools: ["*"], group: bench }
+  groups:
+    bench:
+      limits:
+        - { requests: 1000000000, per: minute }
+  providers:
+    openai: { api_key: { env: HAMMER_UPSTREAM_KEY } }
+  pools:
+    insecure_transport: { accept: plaintext, reason: "loopback hammer mock" }
+    models:
+      m-openai: { provider: openai }
+  plugins:
+    enabled: true
+    dir: "{WORK}/plugins"
+    trust: { allow_unsigned: true }
+providers: |
+  openai: { protocol: openai, base_url: "{MOCK}", error_map: {} }
+cases:
+  - name: gws bearer (directory direct) openai>openai
+    shape: { closed: 32 }
+    requests:
+      - path: /v1/chat/completions
+        headers: { authorization: "Bearer {jwt:caller-1}", content-type: application/json }
+        body: '{"model":"m-openai","messages":[{"role":"user","content":"hello"}],"max_tokens":16}'
+        contains: hammer-ok
+      - path: /v1/chat/completions
+        headers: { authorization: "Bearer {jwt:caller-2}", content-type: application/json }
+        body: '{"model":"m-openai","messages":[{"role":"user","content":"hello"}],"max_tokens":16}'
+        contains: hammer-ok
+      - path: /v1/chat/completions
+        headers: { authorization: "Bearer {jwt:caller-3}", content-type: application/json }
+        body: '{"model":"m-openai","messages":[{"role":"user","content":"hello"}],"max_tokens":16}'
+        contains: hammer-ok
+      - path: /v1/chat/completions
+        headers: { authorization: "Bearer {jwt:caller-4}", content-type: application/json }
+        body: '{"model":"m-openai","messages":[{"role":"user","content":"hello"}],"max_tokens":16}'
+        contains: hammer-ok
+      - path: /v1/chat/completions
+        headers: { authorization: "Bearer {jwt:caller-5}", content-type: application/json }
+        body: '{"model":"m-openai","messages":[{"role":"user","content":"hello"}],"max_tokens":16}'
+        contains: hammer-ok
+      - path: /v1/chat/completions
+        headers: { authorization: "Bearer {jwt:caller-6}", content-type: application/json }
+        body: '{"model":"m-openai","messages":[{"role":"user","content":"hello"}],"max_tokens":16}'
+        contains: hammer-ok
+      - path: /v1/chat/completions
+        headers: { authorization: "Bearer {jwt:caller-7}", content-type: application/json }
+        body: '{"model":"m-openai","messages":[{"role":"user","content":"hello"}],"max_tokens":16}'
+        contains: hammer-ok
+      - path: /v1/chat/completions
+        headers: { authorization: "Bearer {jwt:caller-8}", content-type: application/json }
+        body: '{"model":"m-openai","messages":[{"role":"user","content":"hello"}],"max_tokens":16}'
+        contains: hammer-ok
+  - name: gws refused bearers (domain, expiry, audience, signature, not a jwt)
+    shape: { closed: 16 }
+    requests:
+      - path: /v1/chat/completions
+        headers: { authorization: "Bearer {jwt:caller-9}", content-type: application/json }
+        body: '{"model":"m-openai","messages":[{"role":"user","content":"hello"}],"max_tokens":16}'
+        expect: 401
+      - path: /v1/chat/completions
+        headers: { authorization: "Bearer {jwt:caller-10}", content-type: application/json }
+        body: '{"model":"m-openai","messages":[{"role":"user","content":"hello"}],"max_tokens":16}'
+        expect: 401
+      - path: /v1/chat/completions
+        headers: { authorization: "Bearer {jwt:caller-11}", content-type: application/json }
+        body: '{"model":"m-openai","messages":[{"role":"user","content":"hello"}],"max_tokens":16}'
+        expect: 401
+      - path: /v1/chat/completions
+        headers: { authorization: "Bearer {jwt:caller-12}", content-type: application/json }
+        body: '{"model":"m-openai","messages":[{"role":"user","content":"hello"}],"max_tokens":16}'
+        expect: 401
+      - path: /v1/chat/completions
+        headers: { authorization: "Bearer not-a-jwt", content-type: application/json }
+        body: '{"model":"m-openai","messages":[{"role":"user","content":"hello"}],"max_tokens":16}'
+        expect: 401

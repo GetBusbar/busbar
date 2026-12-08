@@ -687,7 +687,13 @@ impl NativeConnection {
         flags: u32,
     ) -> Poll<Result<usize, NativeFailure>> {
         self.drive();
-        if let Err(failure) = self.progress(cx) {
+        let progressed = self.progress(cx);
+        // C-45: the far end's close is in hand, so the message goes nowhere. It is taken, never failed: a failure
+        // would drop what its reader has yet to read, the far end's last messages and the code it closed with.
+        if self.far_end_closed(Some(stream)) {
+            return Poll::Ready(Ok(bytes.len()));
+        }
+        if let Err(failure) = progressed {
             return Poll::Ready(Err(failure));
         }
         let Some(open) = self.lanes.get(&stream) else {
@@ -717,7 +723,12 @@ impl NativeConnection {
         stream: u64,
     ) -> Poll<Result<(), NativeFailure>> {
         self.drive();
-        if let Err(failure) = self.progress(cx) {
+        let progressed = self.progress(cx);
+        // C-45: as for a message, the far end's close in hand ends the session: nothing is emitted, nothing fails.
+        if self.far_end_closed(Some(stream)) {
+            return Poll::Ready(Ok(()));
+        }
+        if let Err(failure) = progressed {
             return Poll::Ready(Err(failure));
         }
         self.wire.emitting_end(stream);
@@ -795,6 +806,32 @@ mod tests {
         ));
         assert_eq!(failed.cause.stage, CAUSE_PROXY);
         assert!(!failed.cause.outbound);
+    }
+
+    /// The published proxy stage is cause stage 9 (`stage::PROXY` = `CAUSE_PROXY`): a proxy failure
+    /// is reported at exactly 9 and read as the proxy's; stage 10 is not the proxy's, and no other
+    /// published stage shares 9.
+    #[test]
+    fn proxy_stage_is_cause_nine_and_only_nine_is_the_proxys() {
+        assert_eq!(super::super::stage::PROXY, 9);
+        assert_eq!(CAUSE_PROXY, 9);
+        let failed = proxy_failure(ProxyFailure("the proxy refused the tunnel".into()));
+        assert_eq!(failed.cause.stage, 9);
+        assert_eq!(ended_of(&failed, None, false), Ended::Proxy);
+        assert_eq!(ended_of(&failure(9, false), None, true), Ended::Proxy);
+        assert_eq!(
+            ended_of(&failure(10, false), None, true),
+            Ended::Connection,
+            "stage 10 is not the proxy's"
+        );
+        for other in [
+            stage::CONNECT,
+            stage::SECURITY,
+            stage::DEADLINE,
+            stage::FRAMER,
+        ] {
+            assert_ne!(other, 9, "no other published stage is 9");
+        }
     }
 
     /// THE DIAL DRIVEN TO A REAL FAR END (P095-36): a native dial of a loopback far end with a framer whose
