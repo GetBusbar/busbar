@@ -165,8 +165,11 @@ pub(crate) struct NativeSlot {
     upgrade_carrier: Option<ServedTransport>,
     /// The candidate's data chain: what judges a request no route matched, and a core keyed route.
     data_chain: Option<Arc<NativeChain>>,
-    /// Every mounted plane route's `(methods, pattern)`: what a wrong method on a known path is.
-    patterns: Vec<(u32, Box<str>)>,
+    /// The lines a head no line matched is judged against (`methods_at`): every plane line and
+    /// every open or keyed core line. An operator line is never listed (its surface is judged at
+    /// the admin door alone; a plane's ROUTE_ADMIN routes are mounted on the admin router, never on
+    /// a data line, `port_routes::plan`).
+    known: Vec<Arc<RouteBinding>>,
     /// The audiences of the seats that hold caller connections: what a visit to core's `/auth/connect` is admitted on besides a key bound to none.
     connect_audiences: Vec<Box<str>>,
 }
@@ -190,18 +193,26 @@ impl NativeSlot {
         &self.connect_audiences
     }
 
-    /// The methods mask of every mounted route whose pattern matches `path` (0 = no such path).
-    pub(crate) fn methods_at(&self, path: &str) -> u32 {
-        self.patterns
-            .iter()
-            .filter(|(_, pattern)| {
-                busbar_contract::route::path_matches(
-                    busbar_contract::route::PATH_PATTERN,
-                    pattern,
-                    path,
-                )
-            })
-            .fold(0, |mask, (methods, _)| mask | methods)
+    /// The methods `request`'s path accepts here, when its head missed every line by its method
+    /// alone (1.5.5: a verified `POST /healthz` is 405): the lines whose path and fields hold, as
+    /// the plan matches them, name methods and the request's own is none of them. `None`: an
+    /// unknown path, a path not in its normal spelling, or a core route the request's generation's
+    /// issuer serves nothing at (bound as no route, as the plan binds its right method).
+    pub(crate) fn methods_at(&self, request: &RequestBinding) -> Option<u32> {
+        let (head, issuer) = (request.head(), request.app().issuer());
+        let fields: Vec<(&str, &[u8])> = head.fields.iter().collect();
+        let mut allow = 0;
+        for known in &self.known {
+            let route = &known.line().route;
+            let core = matches!(known.target(), RouteTarget::Core(_));
+            if route.view().path_and_fields_match(&head.target, &fields)
+                && !(core && busbar_kernel::issuer::seam::no_route(issuer, &route.path))
+            {
+                allow |= route.methods;
+            }
+        }
+        let normal = busbar_kernel::guest::normal_path(&head.target);
+        (normal && allow != 0 && allow & method_bit(&head.method) == 0).then_some(allow)
     }
 
     pub(crate) fn slot(&self) -> &str {
@@ -706,15 +717,16 @@ pub(crate) fn assemble_slot(
         owners.auth.data_chain(owners.epoch, names)
     })?;
     let data_chain = Some(data_chain);
-    let patterns = plan
+    let known = plan
         .routes()
         .iter()
-        .filter_map(|binding| match binding.target() {
-            RouteTarget::Plane(target) => {
-                Some((target.mounted().methods, target.mounted().pattern.clone()))
-            }
-            _ => None,
+        .filter(|binding| {
+            matches!(
+                binding.target(),
+                RouteTarget::Plane(_) | RouteTarget::Core(RouteAuth::None | RouteAuth::Key)
+            )
         })
+        .cloned()
         .collect();
     let prepared = prepared
         .with_physical(plan)
@@ -733,7 +745,7 @@ pub(crate) fn assemble_slot(
         signed,
         upgrade_carrier,
         data_chain,
-        patterns,
+        known,
         connect_audiences,
     }))
 }
@@ -833,7 +845,7 @@ pub(crate) fn assemble_admin_slot(
         signed: Vec::new(),
         upgrade_carrier: None,
         data_chain: None,
-        patterns: Vec::new(),
+        known: Vec::new(),
         connect_audiences: Vec::new(),
     }))
 }

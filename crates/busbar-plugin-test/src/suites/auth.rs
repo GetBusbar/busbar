@@ -161,7 +161,9 @@ fn responder_said(
     }
 }
 
-/// One plugin `verify` invocation, driven to its answer.
+/// One plugin `verify` invocation, driven to its answer. As in core (busbar-kernel `auth::chain_run::verify`), an
+/// instance that declares a credential header and no need of the body is handed its declared headers and the cookie
+/// lines only, and no body.
 fn call(
     harness: &Harness,
     port: &dyn AuthPort,
@@ -169,7 +171,24 @@ fn call(
     req: &AuthIn<'_>,
     issued: Option<&[u8]>,
 ) -> Result<VerifyAnswer, PortError> {
-    match port.verify(cx(request_id), req, issued) {
+    let mut handed = AuthIn { ..*req };
+    let covers_body = port.facts() & (abi::FB_NEEDS_BODY | abi::FB_NEEDS_BODY_HASH) != 0;
+    let names = port.cred_headers();
+    let declared: Vec<_> = req
+        .headers
+        .iter()
+        .filter(|pair| {
+            let name = pair.name.get();
+            name.eq_ignore_ascii_case("cookie")
+                || names.iter().any(|n| n.eq_ignore_ascii_case(name))
+        })
+        .copied()
+        .collect();
+    if !names.is_empty() && !covers_body {
+        handed.headers = &declared;
+        handed.body = &[];
+    }
+    match port.verify(cx(request_id), &handed, issued) {
         Verify::Done(done) => done,
         Verify::Io(chain) => harness.block_on(chain),
     }

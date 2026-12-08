@@ -172,6 +172,26 @@ mod tests {
         assert!(!b.allow(1, t1));
     }
 
+    /// The published rolling window is 1 s: with the cap spent at `t0`, a send one nanosecond short of a second
+    /// later is refused and the send at exactly one second is allowed.
+    #[test]
+    fn window_is_exactly_its_published_value() {
+        assert_eq!(super::WINDOW, Duration::from_secs(1));
+        let t0 = Instant::now();
+        let mut b = UnprovenBudget::new();
+        for _ in 0..UNPROVEN_PER_SECOND {
+            assert!(b.allow(1, t0));
+        }
+        assert!(
+            !b.allow(1, t0 + Duration::from_secs(1) - Duration::from_nanos(1)),
+            "one tick short of the window"
+        );
+        assert!(
+            b.allow(1, t0 + Duration::from_secs(1)),
+            "at exactly one second"
+        );
+    }
+
     #[test]
     fn a_refused_send_does_not_consume_budget() {
         let t0 = Instant::now();

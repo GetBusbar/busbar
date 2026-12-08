@@ -37,6 +37,8 @@ pub struct Scenario {
     pub docker: Vec<DockerService>,
     #[serde(default)]
     pub mock: MockConfig,
+    #[serde(default)]
+    pub jwt: Vec<crate::idp_tokens::JwtSpec>,
     pub config: String,
     #[serde(default)]
     pub config_1_5: Option<String>,
@@ -137,6 +139,24 @@ pub enum Step {
         /// that binds one admits only a key minted for it.
         #[serde(default)]
         audience: Option<String>,
+        /// Credential kinds the mint issues beside the token (`issue: [<kind>]`).
+        #[serde(default)]
+        issue: Vec<String>,
+        /// Variables bound to fields of the first issued credential (`public_id`, `secret`): the
+        /// AWS access key id and secret access key of an issued AWS credential.
+        #[serde(default)]
+        save_issued: BTreeMap<String, String>,
+    },
+    /// Hosted browser sign-in, `repeat` times: `GET /auth/token?method=<method>` (the redirect
+    /// and its login cookie), then the provider's return `GET /auth/token?code=<code>&state=<the
+    /// state of the redirect>` with that cookie. Every return must answer `expect`.
+    HostedLogin {
+        method: String,
+        code: String,
+        #[serde(default = "one")]
+        repeat: usize,
+        #[serde(default = "ok200")]
+        expect: u16,
     },
     /// The audience-bound bearer a plane's own ingress takes: the minted key's
     /// claims plus `a: <aud>`, re-signed with the node signing key.
@@ -246,6 +266,10 @@ pub struct ReqSpec {
     pub login_form: Option<String>,
     #[serde(default = "w1")]
     pub weight: u32,
+    /// Sign each send (an AWS V4 signature, a signed delivery): a credential that is a signature over the
+    /// request, fresh per request. See `sign.rs`.
+    #[serde(default)]
+    pub sign: Option<crate::sign::SignSpec>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -330,6 +354,51 @@ pub(crate) fn yaml<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, serd
         with_snippet: false,
     };
     serde_saphyr::from_str_with_options(text, options)
+}
+
+impl Scenario {
+    /// Mint the credentials and matching mock responses used when compiling this scenario's requests.
+    pub fn auth_fixture_vars(
+        &self,
+        mock: &mut MockConfig,
+    ) -> Result<BTreeMap<String, String>, String> {
+        let mut vars = crate::idp_tokens::vars(&self.jwt, &mut mock.jwks)
+            .map_err(|error| format!("test JWTs: {error}"))?;
+        {
+            use aws_lc_rs::rand::{SecureRandom, SystemRandom};
+            use base64::Engine as _;
+            let mut bytes = [0u8; 32];
+            SystemRandom::new()
+                .fill(&mut bytes)
+                .map_err(|_| "generating the mock signing key failed")?;
+            let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+            vars.insert("RANDOM_KEY_B64".into(), encoded);
+        }
+        let (key_id, secret) = random_aws_credentials()?;
+        vars.insert("RANDOM_AWS_ACCESS_KEY_ID".into(), key_id);
+        vars.insert("RANDOM_AWS_SECRET_KEY".into(), secret);
+        Ok(vars)
+    }
+}
+
+/// An AWS access key id and secret access key in AWS's formats, drawn for this run only: the far
+/// ends and the gateway's AWS signers need well-formed values, and no AWS credential (real or the
+/// documentation's example) is written in the tree.
+fn random_aws_credentials() -> Result<(String, String), String> {
+    use aws_lc_rs::rand::{SecureRandom, SystemRandom};
+    use base64::Engine as _;
+    const BASE32: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+    let mut id = [0u8; 16];
+    let mut secret = [0u8; 30];
+    let rng = SystemRandom::new();
+    rng.fill(&mut id)
+        .and_then(|()| rng.fill(&mut secret))
+        .map_err(|_| "generating the mock AWS credentials failed")?;
+    let mut key_id = String::with_capacity(20);
+    key_id.push_str("AKIA");
+    key_id.extend(id.iter().map(|b| char::from(BASE32[usize::from(b & 31)])));
+    let secret = base64::engine::general_purpose::STANDARD.encode(secret);
+    Ok((key_id, secret))
 }
 
 pub fn scenarios_dir() -> PathBuf {
@@ -437,6 +506,12 @@ pub fn to_req(r: &ReqSpec, vars: &BTreeMap<String, String>) -> Result<Req, Strin
     }
     let path = fill(&r.path, &v);
     crate::driver::check_path(&path)?;
+    let sign = match &r.sign {
+        Some(spec) => Some(std::sync::Arc::new(crate::sign::Signer::from_spec(
+            spec.filled(|t| fill(t, &v)),
+        )?)),
+        None => None,
+    };
     Ok(Req {
         method,
         path,
@@ -453,6 +528,7 @@ pub fn to_req(r: &ReqSpec, vars: &BTreeMap<String, String>) -> Result<Req, Strin
             None => None,
         },
         weight: r.weight,
+        sign,
     })
 }
 
@@ -516,6 +592,7 @@ pub fn expand_matrix(m: &Matrix) -> Result<Vec<CaseSpec>, String> {
                             pad,
                             expect: 200,
                             contains: Some(contains.into()),
+                            sign: None,
                             login_form: None,
                             weight: 1,
                         };
@@ -532,6 +609,7 @@ pub fn expand_matrix(m: &Matrix) -> Result<Vec<CaseSpec>, String> {
                             contains: None,
                             login_form: None,
                             weight: 1,
+                            sign: None,
                         };
                         out.push(CaseSpec {
                             name,
@@ -564,6 +642,169 @@ mod tests {
     use super::*;
 
     #[test]
+    fn idp_scenarios_declare_claims_for_the_per_run_keys() {
+        for name in [
+            "auth-entra-roles",
+            "auth-entra-graph-groups",
+            "auth-google-workspace-direct",
+            "auth-google-workspace-nested",
+            "auth-oidc-groups",
+            "auth-oidc-roles",
+        ] {
+            let source = std::fs::read_to_string(scenarios_dir().join(format!("{name}.yaml")))
+                .expect("scenario");
+            assert!(
+                source.lines().any(|line| line == "jwt:"),
+                "{name} needs runtime token declarations"
+            );
+            assert!(
+                !source.contains(&["Bearer ", "eyJ"].concat()),
+                "{name} embeds a complete bearer token"
+            );
+        }
+    }
+
+    /// Every file of the hammer's tree that a secret scanner reads: the scenarios, the far-end
+    /// table and the sources (tests included).
+    fn hammer_text_files() -> Vec<(PathBuf, String)> {
+        fn walk(dir: &Path, out: &mut Vec<(PathBuf, String)>) {
+            let mut entries: Vec<_> = std::fs::read_dir(dir)
+                .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
+                .map(|e| e.unwrap().path())
+                .collect();
+            entries.sort();
+            for p in entries {
+                if p.is_dir() {
+                    walk(&p, out);
+                } else if matches!(
+                    p.extension().and_then(|x| x.to_str()),
+                    Some("rs" | "yaml" | "yml" | "toml" | "md")
+                ) {
+                    let text = std::fs::read_to_string(&p).unwrap();
+                    out.push((p, text));
+                }
+            }
+        }
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut out = Vec::new();
+        walk(&root.join("scenarios"), &mut out);
+        walk(&root.join("src"), &mut out);
+        walk(&root.join("tests"), &mut out);
+        for f in ["far-ends.yaml", "README.md", "Cargo.toml"] {
+            let p = root.join(f);
+            let text = std::fs::read_to_string(&p).unwrap();
+            out.push((p, text));
+        }
+        out
+    }
+
+    /// The places in `text` where `prefix` is followed by at least `min` bytes that `body` accepts.
+    fn shaped(text: &str, prefix: &str, min: usize, body: fn(u8) -> bool) -> Vec<String> {
+        let mut hits = Vec::new();
+        let mut from = 0;
+        while let Some(at) = text[from..].find(prefix) {
+            let start = from + at;
+            let tail = &text.as_bytes()[start + prefix.len()..];
+            let n = tail.iter().take_while(|b| body(**b)).count();
+            if n >= min {
+                hits.push(text[start..start + prefix.len() + n].to_string());
+            }
+            from = start + prefix.len();
+        }
+        hits
+    }
+
+    /// No credential-shaped literal is written in the hammer's tree: AWS access key ids, AWS's
+    /// documentation secret, webhook and GitHub secrets, private keys and bearer JWTs are drawn per
+    /// run (`{RANDOM_AWS_ACCESS_KEY_ID}`, `{RANDOM_AWS_SECRET_KEY}`, `{RANDOM_KEY_B64}`, `jwt:`).
+    /// The needles are assembled here so this test does not match itself.
+    #[test]
+    fn no_secret_shaped_literal_is_in_the_hammer_tree() {
+        let upper = |b: u8| b.is_ascii_uppercase() || b.is_ascii_digit();
+        let b64 = |b: u8| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'=';
+        let word = |b: u8| b.is_ascii_alphanumeric();
+        let aws_doc_secret = ["EXAMPLE", "KEY"].concat();
+        let private_key = ["PRIVATE", " KEY-----"].concat();
+        let bearer_jwt = ["Bearer ", "eyJ"].concat();
+        let mut found = Vec::new();
+        for (path, text) in hammer_text_files() {
+            let mut hits = Vec::new();
+            for prefix in ["AKIA", "ASIA", "AKID"] {
+                hits.extend(shaped(&text, prefix, 7, upper));
+            }
+            hits.extend(shaped(&text, "whsec_", 12, b64));
+            for prefix in ["gho_", "ghp_", "ghs_", "ghu_"] {
+                hits.extend(shaped(&text, prefix, 8, word));
+            }
+            for needle in [&aws_doc_secret, &private_key, &bearer_jwt] {
+                if text.contains(needle.as_str()) {
+                    hits.push(needle.clone());
+                }
+            }
+            // A compact JWT (header.payload...) anywhere, not only after `Bearer `.
+            let jwt = ["e", "yJ"].concat();
+            let mut from = 0;
+            while let Some(at) = text[from..].find(&jwt) {
+                let start = from + at;
+                let n = text.as_bytes()[start..]
+                    .iter()
+                    .take_while(|b| b.is_ascii_alphanumeric() || **b == b'-' || **b == b'_')
+                    .count();
+                if n >= 12 && text[start + n..].starts_with(&format!(".{jwt}")) {
+                    hits.push(text[start..start + n].to_string());
+                }
+                from = start + jwt.len();
+            }
+            let yaml = path.extension().is_some_and(|x| x == "yaml");
+            for line in text.lines().filter(|_| yaml) {
+                let t = line.trim_start().to_ascii_lowercase();
+                for key in ["secret_key:", "secret_access_key:", "hammer_aws_secret:"] {
+                    if let Some(i) = t.find(key) {
+                        let v = t[i + key.len()..].trim_start();
+                        if !(v.is_empty() || v.starts_with('{') || v.starts_with("\"{")) {
+                            hits.push(t.to_string());
+                        }
+                    }
+                }
+            }
+            for h in hits {
+                found.push(format!("{}: {h}", path.display()));
+            }
+        }
+        assert!(
+            found.is_empty(),
+            "credential-shaped literals in the hammer tree (draw them per run):\n{}",
+            found.join("\n")
+        );
+    }
+
+    /// Every AWS credential a scenario hands the gateway or a signer is drawn per run (an issued
+    /// sigv4 key is the gateway's own, saved as `{AKID}`/`{SKEY}`).
+    #[test]
+    fn every_aws_credential_a_scenario_uses_is_drawn_per_run() {
+        let dir = scenarios_dir();
+        for n in all_names(&dir).unwrap() {
+            let text = std::fs::read_to_string(dir.join(format!("{n}.yaml"))).unwrap();
+            for line in text.lines() {
+                let t = line.trim_start();
+                let env_key = (t.starts_with("HAMMER_BEDROCK_KEY:")
+                    || t.starts_with("HAMMER_AWS_KEY_ID:")
+                    || t.starts_with("HAMMER_AWS_SECRET:"))
+                    && !t.contains("{RANDOM_AWS_");
+                let signer = t.contains("aws_v4:")
+                    && !(t.contains("access_key: \"{RANDOM_AWS_ACCESS_KEY_ID}\"")
+                        && t.contains("secret_key: \"{RANDOM_AWS_SECRET_KEY}\"")
+                        || t.contains("access_key: \"{AKID}\"")
+                            && t.contains("secret_key: \"{SKEY}\""));
+                assert!(
+                    !env_key && !signer,
+                    "{n}: an AWS credential not drawn per run: {t}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn every_scenario_file_parses_and_every_suite_names_real_scenarios() {
         let dir = scenarios_dir();
         let names = all_names(&dir).unwrap();
@@ -585,9 +826,11 @@ mod tests {
             for m in &s.matrix {
                 expand_matrix(m).unwrap();
             }
+            let mut mock = s.mock.clone();
+            let vars = s.auth_fixture_vars(&mut mock).unwrap();
             for c in &s.cases {
                 for r in &c.requests {
-                    to_req(r, &BTreeMap::new()).unwrap();
+                    to_req(r, &vars).unwrap();
                 }
             }
             // The mix scenario's description claims coverage of every
