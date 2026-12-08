@@ -4,6 +4,7 @@
 //! The admin list `cursor` decoder on a client's untrusted query value: it never panics, and a
 //! cursor it reads encodes back to one that decodes to the same operation, filter and key.
 
+#![forbid(unsafe_code)]
 #![no_main]
 
 use busbar_core_admin::v1::json::cursor::fuzz_entry::{decode, encode};
