@@ -4,6 +4,7 @@
 //! The audit chain's journal-body decoder on untrusted bytes: it never panics, and a record it
 //! reads goes through chain verification without panicking.
 
+#![forbid(unsafe_code)]
 #![no_main]
 
 use busbar_kernel_audit::linked_record::{chain_record_from_journal_body, verify_chained_rows};

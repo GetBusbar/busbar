@@ -8,7 +8,7 @@ use crate::driver::{self, pct_us, Outcome, Plan, Proto, Shape};
 use crate::gateway::{self, BootSpec, Gateway};
 use crate::mock::Mock;
 use crate::procstat;
-use crate::scenario::{self, CaseSpec, Listener, ReqSpec, Scenario, Step};
+use crate::scenario::{self, CaseSpec, DockerService, Listener, ReqSpec, Scenario, Step};
 use serde::Serialize;
 use sonic_rs::{JsonContainerTrait as _, JsonValueTrait as _, Value};
 use std::collections::BTreeMap;
@@ -177,11 +177,17 @@ fn failed(s: &Scenario, case: &str, why: String) -> CaseResult {
     }
 }
 
-/// Running docker containers, removed on drop.
-struct Containers(Vec<String>);
+/// Running docker containers and the shell commands that run before they are removed (a bind
+/// mount the container filled with files the hammer's user cannot delete), removed on drop.
+struct Containers(Vec<String>, Vec<String>);
 
 impl Drop for Containers {
     fn drop(&mut self) {
+        for cmd in &self.1 {
+            if let Err(e) = run_sh(cmd, &std::env::temp_dir(), Duration::from_secs(30)) {
+                eprintln!("docker cleanup: {e}");
+            }
+        }
         for id in &self.0 {
             match gateway::bounded_output(
                 Command::new("docker").args(["rm", "-f", id]),
@@ -198,24 +204,81 @@ impl Drop for Containers {
     }
 }
 
-fn start_docker(s: &Scenario, vars: &mut BTreeMap<String, String>) -> Result<Containers, String> {
-    let mut started = Containers(Vec::new());
+/// Run a scenario's shell command (`sh -c`, in the work dir) and return its trimmed stdout. The
+/// command text is the scenario file's own (a reviewed repository file), with placeholders filled.
+fn run_sh(cmd: &str, cwd: &Path, limit: Duration) -> Result<String, String> {
+    let mut c = Command::new("sh");
+    c.arg("-c").arg(cmd).current_dir(cwd);
+    let out = gateway::bounded_output(&mut c, limit).map_err(|e| format!("sh: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "`{}` ({}): {}",
+            cmd.lines().next().unwrap_or(""),
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// The `docker run` argument list of one service: detached, named, published on loopback (the
+/// same port in and out when `same_port` chose `host`), env, options, image, image arguments.
+/// Placeholders in env, options and arguments are filled from `vars`.
+fn docker_run_args(
+    svc: &DockerService,
+    vars: &BTreeMap<String, String>,
+    name: &str,
+    host: Option<u16>,
+) -> Vec<String> {
+    let mut a: Vec<String> = ["run", "-d", "--name", name, "-p"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    a.push(match host {
+        Some(p) => format!("127.0.0.1:{p}:{p}"),
+        None => format!("127.0.0.1::{}", svc.port),
+    });
+    for (k, v) in &svc.env {
+        a.push("-e".into());
+        a.push(format!("{k}={}", scenario::fill(v, vars)));
+    }
+    a.extend(svc.opts.iter().map(|o| scenario::fill(o, vars)));
+    a.push(svc.image.clone());
+    a.extend(svc.args.iter().map(|o| scenario::fill(o, vars)));
+    a
+}
+
+fn start_docker(
+    s: &Scenario,
+    vars: &mut BTreeMap<String, String>,
+    work: &Path,
+) -> Result<Containers, String> {
+    let mut started = Containers(Vec::new(), Vec::new());
     for svc in &s.docker {
+        let limit = Duration::from_secs(svc.timeout_secs);
+        for cmd in &svc.pre {
+            run_sh(&scenario::fill(cmd, vars), work, limit).map_err(|e| format!("pre: {e}"))?;
+        }
         // Register a unique name before launch, so a timed-out client cannot orphan its container.
         let mut nonce = [0u8; 16];
         aws_lc_rs::rand::SecureRandom::fill(&aws_lc_rs::rand::SystemRandom::new(), &mut nonce)
             .map_err(|_| "container name: system RNG failed".to_string())?;
         let id = format!("hammer-{}-{}", std::process::id(), hex(&nonce));
+        vars.insert(format!("{}_CONTAINER", svc.var), id.clone());
+        let same = if svc.same_port {
+            let held = gateway::Ports::reserve(1)?;
+            let p = held.ports[0];
+            held.release();
+            vars.insert(svc.var.clone(), p.to_string());
+            Some(p)
+        } else {
+            None
+        };
         // Docker options must precede the image and its arguments.
         let mut launch = Command::new("docker");
-        launch.args(["run", "-d", "--name", &id, "-p"]);
-        launch.arg(format!("127.0.0.1::{}", svc.port));
-        for (k, v) in &svc.env {
-            launch.args(["-e", &format!("{k}={v}")]);
-        }
-        launch.arg(&svc.image).args(&svc.args);
+        launch.args(docker_run_args(svc, vars, &id, same));
         started.0.push(id.clone());
-        let out = gateway::bounded_output(&mut launch, Duration::from_secs(90))
+        let out = gateway::bounded_output(&mut launch, limit.max(Duration::from_secs(90)))
             .map_err(|e| format!("docker: {e}"))?;
         if !out.status.success() {
             return Err(format!(
@@ -224,26 +287,32 @@ fn start_docker(s: &Scenario, vars: &mut BTreeMap<String, String>) -> Result<Con
                 String::from_utf8_lossy(&out.stderr).trim()
             ));
         }
-        let port_out = gateway::bounded_output(
-            Command::new("docker").args(["port", &id, &svc.port.to_string()]),
-            Duration::from_secs(10),
-        )
-        .map_err(|e| e.to_string())?;
-        if !port_out.status.success() {
-            return Err(format!(
-                "docker port {id}: {}",
-                String::from_utf8_lossy(&port_out.stderr)
-            ));
-        }
-        let text = String::from_utf8_lossy(&port_out.stdout);
-        let port = text
-            .lines()
-            .next()
-            .and_then(|l| l.rsplit(':').next())
-            .and_then(|p| p.trim().parse::<u16>().ok())
-            .ok_or(format!("docker port {}: {text}", svc.image))?;
-        vars.insert(svc.var.clone(), port.to_string());
-        let deadline = Instant::now() + Duration::from_secs(90);
+        let port = match same {
+            Some(p) => p,
+            None => {
+                let port_out = gateway::bounded_output(
+                    Command::new("docker").args(["port", &id, &svc.port.to_string()]),
+                    Duration::from_secs(10),
+                )
+                .map_err(|e| e.to_string())?;
+                if !port_out.status.success() {
+                    return Err(format!(
+                        "docker port {id}: {}",
+                        String::from_utf8_lossy(&port_out.stderr)
+                    ));
+                }
+                let text = String::from_utf8_lossy(&port_out.stdout);
+                let port = text
+                    .lines()
+                    .next()
+                    .and_then(|l| l.rsplit(':').next())
+                    .and_then(|p| p.trim().parse::<u16>().ok())
+                    .ok_or(format!("docker port {}: {text}", svc.image))?;
+                vars.insert(svc.var.clone(), port.to_string());
+                port
+            }
+        };
+        let deadline = Instant::now() + limit;
         loop {
             let ready = match &svc.ready_log {
                 Some(needle) => log_ready(
@@ -268,9 +337,25 @@ fn start_docker(s: &Scenario, vars: &mut BTreeMap<String, String>) -> Result<Con
                 break;
             }
             if Instant::now() > deadline {
-                return Err(format!("{} not ready after 90 s", svc.image));
+                return Err(format!(
+                    "{} not ready after {} s",
+                    svc.image,
+                    limit.as_secs()
+                ));
             }
             std::thread::sleep(Duration::from_millis(250));
+        }
+        for cmd in &svc.cleanup {
+            started.1.push(scenario::fill(cmd, vars));
+        }
+        for cmd in &svc.init {
+            run_sh(&scenario::fill(cmd, vars), work, limit).map_err(|e| format!("init: {e}"))?;
+        }
+        for (name, cmd) in &svc.capture_json {
+            let text = run_sh(&scenario::fill(cmd, vars), work, limit)
+                .map_err(|e| format!("capture {name}: {e}"))?;
+            let json = sonic_rs::to_string(&text).map_err(|e| format!("capture {name}: {e}"))?;
+            vars.insert(name.clone(), json);
         }
     }
     Ok(started)
@@ -874,7 +959,8 @@ pub fn run_scenario(env: &Env, s: &Scenario, log: &mut dyn FnMut(&str)) -> Vec<C
         Ok(vars) => vars,
         Err(e) => return vec![failed(s, "-", e)],
     };
-    let _containers = match start_docker(s, &mut vars) {
+    vars.insert("WORK".into(), work_var(&work));
+    let _containers = match start_docker(s, &mut vars, &work) {
         Ok(c) => c,
         Err(e) => return vec![failed(s, "-", format!("docker: {e}"))],
     };
@@ -939,7 +1025,6 @@ pub fn run_scenario(env: &Env, s: &Scenario, log: &mut dyn FnMut(&str)) -> Vec<C
         "MOCK_CA_PEM_JSON".into(),
         sonic_rs::to_string(&mock.cert_pem).unwrap_or_default(),
     );
-    vars.insert("WORK".into(), work_var(&work));
     // The far ends' own variables (`far-ends.yaml`), the signing key's included.
     vars.extend(mock.vars.iter().cloned());
     vars.insert("ADMIN_BEARER_SHA256".into(), sha256_hex(&bearer));
@@ -1339,6 +1424,7 @@ mod tests {
                 body: bytes::Bytes::new(),
                 expect_status: 200,
                 expect_contains: Some(b"marker".to_vec()),
+                form_begin: None,
                 weight: 1,
                 sign: None,
             };
@@ -1365,6 +1451,89 @@ mod tests {
                 format!("{}/{}", out.body_miss, out.body_total)
             );
         });
+    }
+
+    fn service(yaml: &str) -> DockerService {
+        scenario::yaml(yaml).unwrap()
+    }
+
+    /// The run line puts every docker option before the image, fills placeholders in env, options
+    /// and image arguments, and publishes the same port in and out for a `same_port` service.
+    #[test]
+    fn docker_run_args_order_and_placeholders() {
+        let svc = service(
+            "{ var: MG_PORT, image: img, port: 1, same_port: true, env: { A: \"x-{WORK}\" }, \
+             opts: [\"--platform\", \"linux/amd64\", \"-v\", \"{WORK}/t:/tls:ro\"], \
+             args: [\"--port\", \"{MG_PORT}\"] }",
+        );
+        let mut vars = BTreeMap::new();
+        vars.insert("WORK".to_string(), "/w".to_string());
+        vars.insert("MG_PORT".to_string(), "4242".to_string());
+        let a = docker_run_args(&svc, &vars, "n", Some(4242));
+        assert_eq!(
+            a,
+            [
+                "run",
+                "-d",
+                "--name",
+                "n",
+                "-p",
+                "127.0.0.1:4242:4242",
+                "-e",
+                "A=x-/w",
+                "--platform",
+                "linux/amd64",
+                "-v",
+                "/w/t:/tls:ro",
+                "img",
+                "--port",
+                "4242"
+            ]
+        );
+        let plain = service("{ var: P, image: img, port: 5432 }");
+        let a = docker_run_args(&plain, &vars, "n", None);
+        assert_eq!(a[5], "127.0.0.1::5432");
+        assert_eq!(a.last().unwrap(), "img");
+    }
+
+    /// The new fields default so the existing one-line `docker:` entries stay as they were.
+    #[test]
+    fn docker_service_defaults_are_the_old_behaviour() {
+        let svc = service("{ var: P, image: img, port: 1 }");
+        assert!(!svc.same_port);
+        assert!(svc.opts.is_empty() && svc.pre.is_empty() && svc.init.is_empty());
+        assert!(svc.capture_json.is_empty() && svc.cleanup.is_empty());
+        assert_eq!(svc.timeout_secs, 90);
+    }
+
+    /// A step's stdout is returned trimmed, a failing step is an error that names its stderr.
+    #[cfg(unix)]
+    #[test]
+    fn run_sh_returns_trimmed_stdout_and_reports_failure() {
+        let d = std::env::temp_dir();
+        assert_eq!(
+            run_sh("printf 'a\\nb\\n\\n'", &d, Duration::from_secs(5)).unwrap(),
+            "a\nb"
+        );
+        let e = run_sh("echo nope >&2; exit 3", &d, Duration::from_secs(5)).unwrap_err();
+        assert!(e.contains("nope"), "{e}");
+    }
+
+    /// A captured multi-line PEM is saved as a JSON string a YAML flow scalar reads back whole.
+    #[cfg(unix)]
+    #[test]
+    fn captured_pem_round_trips_through_a_yaml_flow_scalar() {
+        let pem = run_sh(
+            "printf -- '-----BEGIN CERTIFICATE-----\\nAAAA\\n-----END CERTIFICATE-----\\n'",
+            &std::env::temp_dir(),
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let mut vars = BTreeMap::new();
+        vars.insert("CA_JSON".to_string(), sonic_rs::to_string(&pem).unwrap());
+        let text = scenario::fill("{ tls_ca: {CA_JSON} }", &vars);
+        let parsed: BTreeMap<String, String> = scenario::yaml(&text).unwrap();
+        assert_eq!(parsed["tls_ca"], pem);
     }
 
     /// `docker logs` that cannot run, or that fails (the container is gone), is an error the

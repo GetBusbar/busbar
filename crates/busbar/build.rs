@@ -44,6 +44,8 @@
 // src/linked_gen.rs, `include!`d below and by the test that judges `main.rs` against the same tables
 // (tests/composition_root_names_no_linked_plugin.rs), so what it decides is asserted there.
 
+#![forbid(unsafe_code)]
+
 use std::env;
 
 include!("src/build_stamp.rs");

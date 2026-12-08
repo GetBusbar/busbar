@@ -129,12 +129,12 @@ fn bounded_reply_preserves_status_fields_and_body_order() {
             status: 201,
             fields: vec![(b"x".to_vec(), b"y".to_vec())]
         },
-        ToClient::Body(b"ab".to_vec())
+        ToClient::Body(bytes::Bytes::from_static(b"ab"))
     ]));
     assert!(reply.items(vec![
         ToClient::Msg {
             flags: 0,
-            bytes: b"cd".to_vec()
+            bytes: bytes::Bytes::from_static(b"cd"),
         },
         ToClient::End
     ]));
@@ -155,7 +155,7 @@ fn reply_bound_covers_headers_and_body_and_cannot_recover_after_overflow() {
         status: 200,
         fields: vec![(b"x".to_vec(), b"y".to_vec())]
     }]));
-    assert!(!reply.items(vec![ToClient::Body(b"abc".to_vec())]));
+    assert!(!reply.items(vec![ToClient::Body(bytes::Bytes::from_static(b"abc"))]));
     assert!(!reply.items(vec![ToClient::End]));
     assert_eq!(reply.answer(), NestReply::Failed(NEST_UNREAD));
 }
@@ -262,7 +262,7 @@ fn nested_child_with_a_forged_principal_is_refused() {
 #[test]
 fn a_body_without_a_head_is_not_a_successful_reply() {
     let reply = reply(4);
-    assert!(reply.items(vec![ToClient::Body(b"abc".to_vec())]));
+    assert!(reply.items(vec![ToClient::Body(bytes::Bytes::from_static(b"abc"))]));
     assert_eq!(reply.answer(), NestReply::Failed(NEST_UNREAD));
 }
 
@@ -2041,7 +2041,7 @@ mod nest_custody {
                 status: 200,
                 fields: vec![(b"opaque field".to_vec(), b"\0value".to_vec())],
             },
-            ToClient::Body(b"one piece".to_vec()),
+            ToClient::Body(bytes::Bytes::from_static(b"one piece")),
         ]));
         assert_eq!(rig.money.open_units(), 2, "parent and live child");
         drop(collector);
@@ -2656,4 +2656,31 @@ mod child_grants {
             "{err}"
         );
     }
+}
+
+/// NEST_REPLY_MAX is 16 MiB (16777216): a nested reply gathering exactly 16 * 1024 * 1024 bytes is
+/// answered, one byte more overflows it and the child's answer is unread.
+#[test]
+fn nest_reply_max_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(NEST_REPLY_MAX, 16_777_216);
+    let head = || ToClient::Head {
+        status: 200,
+        fields: vec![],
+    };
+    let at_cap = reply(NEST_REPLY_MAX);
+    assert!(at_cap.items(vec![head(), ToClient::Body(vec![0; 16_777_216])]));
+    assert!(
+        matches!(at_cap.answer(), NestReply::Answered { status: 200, .. }),
+        "a reply of exactly 16 MiB is answered"
+    );
+    let over = reply(NEST_REPLY_MAX);
+    assert!(!over.items(vec![head(), ToClient::Body(vec![0; 16_777_217])]));
+    assert_eq!(over.answer(), NestReply::Failed(NEST_UNREAD));
+    let split = reply(NEST_REPLY_MAX);
+    assert!(split.items(vec![head(), ToClient::Body(vec![0; 16_777_216])]));
+    assert!(
+        !split.items(vec![ToClient::Body(vec![0; 1])]),
+        "one byte past 16 MiB"
+    );
+    assert_eq!(split.answer(), NestReply::Failed(NEST_UNREAD));
 }

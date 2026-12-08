@@ -4,6 +4,7 @@
 //! The journal record decoder on untrusted stored bytes: it never panics, and a record it reads
 //! encodes back to bytes that decode to the same record.
 
+#![forbid(unsafe_code)]
 #![no_main]
 
 use busbar_kernel_wal::journal::JournalRecord;
