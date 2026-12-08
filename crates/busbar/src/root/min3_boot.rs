@@ -79,6 +79,17 @@ pub(crate) const CORE_SECRET_DEADLINE: Duration = Duration::from_secs(30);
 /// The budget of one native call (a hook call, a provisioning call) whose instance states no
 /// `timeout_ms` of its own: the one second the old dispatcher's default call budget gave.
 pub(crate) const DEFAULT_CALL_BUDGET: Duration = Duration::from_secs(1);
+
+/// The timeout of one native call: `call_budget` when the instance states no `timeout_ms`, else
+/// the smaller of the two.
+pub(crate) fn call_timeout(call_budget: Duration, timeout_ms: u32) -> Duration {
+    if timeout_ms == 0 {
+        call_budget
+    } else {
+        call_budget.min(Duration::from_millis(u64::from(timeout_ms)))
+    }
+}
+
 /// Core's own secrets, resolved at boot through the secret kind into owned values (IF §11.2: the operator token,
 /// the signing key). `None` = the config states no such reference.
 #[derive(Default)]

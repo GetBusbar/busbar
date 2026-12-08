@@ -21,8 +21,8 @@ const FIRST_RETRY: Duration = Duration::from_millis(1);
 const MAX_RETRY: Duration = Duration::from_secs(1);
 const ALERT_AFTER: u32 = 3;
 
-/// The wait after `backoff`: doubled, never past [`MAX_RETRY`].
-fn next_retry(backoff: Duration) -> Duration {
+/// The wait after a retryable failure: twice the one before it, never above `MAX_RETRY`.
+pub(crate) fn grown(backoff: Duration) -> Duration {
     (backoff * 2).min(MAX_RETRY)
 }
 
@@ -84,6 +84,11 @@ impl BootPreparation {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn backoff(&self) -> Duration {
+        self.backoff
+    }
+
     /// Run until every original is confirmed. The owning task concurrently watches shutdown;
     /// cancellation leaves staged originals in journal custody and never enables live signing.
     pub(crate) async fn run(&mut self) -> Result<u64, String> {
@@ -102,7 +107,7 @@ impl BootPreparation {
                             reason = %reason, "audit boot signing or confirmation failed; live pages remain blocked");
                     }
                     tokio::time::sleep(self.backoff).await;
-                    self.backoff = next_retry(self.backoff);
+                    self.backoff = grown(self.backoff);
                 }
             }
         }
@@ -290,17 +295,17 @@ mod tests {
     #[test]
     fn the_boot_retry_backoff_reaches_max_retry_and_never_passes_it() {
         assert_eq!(MAX_RETRY, Duration::from_secs(1));
-        assert_eq!(next_retry(Duration::from_millis(500)), MAX_RETRY);
+        assert_eq!(grown(Duration::from_millis(500)), MAX_RETRY);
         assert_eq!(
-            next_retry(Duration::from_millis(501)),
+            grown(Duration::from_millis(501)),
             MAX_RETRY,
             "1002 ms is held to 1 s"
         );
-        assert_eq!(next_retry(MAX_RETRY), MAX_RETRY);
+        assert_eq!(grown(MAX_RETRY), MAX_RETRY);
         let mut backoff = FIRST_RETRY;
         let mut waits = Vec::new();
         for _ in 0..12 {
-            backoff = next_retry(backoff);
+            backoff = grown(backoff);
             waits.push(backoff.as_millis());
         }
         assert_eq!(

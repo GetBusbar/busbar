@@ -48,6 +48,11 @@ const SIGN_FAILURES_ALERT: u32 = 3;
 /// The wait after an unresolved journal cut while it is re-driven at stop (§3.9 "At shutdown").
 const CUT_SETTLE_RETRY: Duration = Duration::from_millis(50);
 
+/// The wait after an unresolved cut at stop.
+async fn cut_settle_pause() {
+    tokio::time::sleep(CUT_SETTLE_RETRY).await;
+}
+
 /// THE CUT'S FLOOR (b) (SEALING-FIX §3.9): the WAL `node_seq` of the oldest audit line a pending,
 /// recovered or held checkpoint still names, read once per cut trigger off the request path.
 pub(crate) type FloorHints = Arc<dyn Fn() -> Option<u64> + Send + Sync>;
@@ -662,7 +667,7 @@ impl Notary {
                 .journal_cut_retained
                 .store(true, Ordering::Relaxed);
             match cut.settle().await {
-                CutProgress::Retained => tokio::time::sleep(CUT_SETTLE_RETRY).await,
+                CutProgress::Retained => cut_settle_pause().await,
                 progress => self.on_cut(&cut, progress),
             }
         }
@@ -1373,3 +1378,7 @@ mod lim_tests {
         assert_eq!(next_backoff(MAX_BACKOFF, EVERY), MAX_BACKOFF);
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/cut_settle_pause.rs"]
+mod cut_settle_pause_tests;

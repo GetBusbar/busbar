@@ -307,3 +307,28 @@ async fn a_second_live_submit_while_busy_is_refused() {
         "the refused page never reached the thread"
     );
 }
+
+/// FIRST_RETRY: the boot queue's first wait after a retryable failure is 1 ms, and each following
+/// wait doubles until it reaches the 1 s ceiling.
+#[tokio::test]
+async fn boot_retry_backoff_starts_at_one_millisecond_and_doubles_to_one_second() {
+    use crate::root::durability::boot_jobs::{grown, BootPreparation};
+    use crate::root::durability::tests::NativeFixture;
+    use std::time::Duration;
+    let fixture = NativeFixture::new(42).await;
+    let book = Arc::new(Mutex::new(fixture.book().await));
+    let rig = rig(true);
+    let preparation = BootPreparation::new(rig.signers.boot, book, Vec::new(), None);
+    assert_eq!(preparation.backoff(), Duration::from_millis(1));
+    let mut waits = vec![preparation.backoff()];
+    for _ in 0..11 {
+        let next = grown(*waits.last().unwrap());
+        waits.push(next);
+    }
+    let millis: Vec<u128> = waits.iter().map(Duration::as_millis).collect();
+    assert_eq!(
+        millis,
+        [1u128, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1000, 1000],
+        "1 ms first, doubling, held at 1 s"
+    );
+}
