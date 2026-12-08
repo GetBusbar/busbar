@@ -89,3 +89,60 @@ fn signing_keys_verify_only_is_optional_with_an_empty_default() {
         "the rotation limits are in Notes: {cells:?}"
     );
 }
+
+const FAILOVER_MD: &str = include_str!("../../../../docs/failover.md");
+const CIRCUIT_BREAKER_MD: &str = include_str!("../../../../docs/circuit-breaker.md");
+
+/// The line of `page` that contains `needle`.
+fn line_with<'a>(page: &'a str, needle: &str) -> &'a str {
+    let lines: Vec<&str> = page.lines().filter(|line| line.contains(needle)).collect();
+    assert_eq!(
+        lines.len(),
+        1,
+        "expected one line with `{needle}`: {lines:?}"
+    );
+    lines[0]
+}
+
+/// Core reads no size from a context-length refusal (`far_end_tests`
+/// `a_context_length_refusal_excludes_only_the_member_that_refused`): only the member that refused is
+/// left out of the walk, so the failover page may not promise exclusion by `context_max`.
+#[test]
+fn failover_page_says_only_the_refusing_member_is_left_out() {
+    assert!(
+        !FAILOVER_MD.contains("whose declared `context_max`"),
+        "the page promises context_max-based exclusion"
+    );
+    assert!(
+        !FAILOVER_MD.contains("larger (or unknown-context)"),
+        "the page promises a retry to a larger member"
+    );
+    assert!(
+        FAILOVER_MD
+            .contains("The member that refused is left out of the rest of this request's walk"),
+        "the page states what is excluded"
+    );
+}
+
+#[test]
+fn no_page_claims_a_context_length_failover_to_a_larger_context_member() {
+    for (name, page) in [
+        ("circuit-breaker.md", CIRCUIT_BREAKER_MD),
+        ("configuration.md", CONFIGURATION_MD),
+        ("failover.md", FAILOVER_MD),
+    ] {
+        assert!(
+            !page.to_ascii_lowercase().contains("larger-context member"),
+            "{name} claims a failover to a larger-context member"
+        );
+    }
+}
+
+#[test]
+fn the_context_max_row_does_not_promise_failover_by_size() {
+    let row = line_with(CONFIGURATION_MD, "| `context_max` |");
+    assert!(
+        row.contains("core does not exclude members by it"),
+        "context_max row: {row}"
+    );
+}
