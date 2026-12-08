@@ -221,3 +221,17 @@ pub(crate) fn in_wire_format(
     answer.body = body;
     answer
 }
+
+/// Normalize the cold refusal's allocation before `Bytes` hides its capacity, so the native
+/// listener's length-based storage credit accounts for the complete retained allocation.
+#[cold]
+pub(crate) fn into_items(answer: CoreAnswer) -> Vec<ToClient> {
+    vec![
+        ToClient::Head {
+            status: answer.status,
+            fields: answer.fields,
+        },
+        ToClient::Body(bytes::Bytes::from(answer.body.into_boxed_slice())),
+        ToClient::End,
+    ]
+}

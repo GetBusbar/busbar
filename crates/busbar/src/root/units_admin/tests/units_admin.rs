@@ -5651,3 +5651,40 @@ async fn a_correction_naming_no_class_or_sum_of_the_lane_is_refused_and_appends_
     .await
     .expect("a class the entry prices through its sum is a unit of the lane");
 }
+
+/// `rows` rate rows, each its own lane so none repeats a (lane, class) cell.
+#[cfg(test)]
+fn distinct_rate_rows(rows: usize) -> Vec<String> {
+    (0..rows)
+        .map(|n| format!(r#"{{"lane":"lane{n}","class":"input","micro_per_unit":1.0}}"#))
+        .collect()
+}
+
+/// MAX_AMEND_RATES is 1024: a correction naming exactly 1024 rate rows is accepted; 1025 rows are
+/// refused (validation) and nothing is appended or recorded.
+#[tokio::test]
+async fn max_amend_rates_admits_1024_rows_and_refuses_1025() {
+    assert_eq!(MAX_AMEND_RATES, 1024);
+    let history = a_seeded_history();
+    let rows = distinct_rate_rows(1024);
+    let (result, records) = amend_at(&history, &a_rates_correction(&rows), ARRIVED * 1_000).await;
+    assert!(
+        result.is_ok(),
+        "1024 distinct rows is at the cap and must be accepted: {result:?}"
+    );
+    assert_eq!(
+        (history.len(), records),
+        (2, 1),
+        "the correction was applied"
+    );
+
+    let history = a_seeded_history();
+    let rows = distinct_rate_rows(1025);
+    let (result, records) = amend_at(&history, &a_rates_correction(&rows), ARRIVED * 1_000).await;
+    assert!(
+        matches!(result, Err(GovernanceError::Validation)),
+        "1025 rows is past the cap and must be refused: {result:?}"
+    );
+    assert_eq!(history.len(), 1, "nothing appended");
+    assert_eq!(records, 0, "nothing recorded in the journal");
+}

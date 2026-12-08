@@ -10,8 +10,11 @@
 //! abi-canon diff <old canonical.txt> <new canonical.txt>        the text diff of two renderings
 //! abi-canon check [--repo <dir>]                                the sdk's include/busbar/*.h == the rendering
 //! abi-canon write [--repo <dir>]                                writes the rendering into include/busbar/
+//! abi-canon classify [--repo <dir>] [--rev <base> --rev <head>]  the ABI lock (R1): include/busbar/ against the
+//!                                                               frozen abi/base/, or two engine shas
 //! ```
-//! Exit 0: done (diff: no change; check: equal); 1: a difference; 2: usage or read error.
+//! Exit 0: done (diff: no change; check: equal; classify: no finding); 1: a difference or a finding; 2: usage or
+//! read error.
 
 #![forbid(unsafe_code)]
 #![doc(test(attr(forbid(unsafe_code))))]
@@ -20,7 +23,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use busbar_abi_canon::{
-    diff::diff, fp, from_dir, from_rev, joined, sdk_dir, section_file, Section,
+    classify::{classify, sections_in_dir},
+    diff::diff,
+    fp, from_dir, from_rev, joined, sdk_dir, section_file, Section,
 };
 
 struct Args {
@@ -76,7 +81,7 @@ fn fingerprints(s: &[Section]) -> String {
 fn run(argv: &[String]) -> Result<bool, String> {
     let (cmd, rest) = argv
         .split_first()
-        .ok_or("usage: abi-canon render|diff|check|write [..]")?;
+        .ok_or("usage: abi-canon render|diff|check|write|classify [..]")?;
     let a = parse(rest)?;
     match cmd.as_str() {
         "render" => {
@@ -135,6 +140,27 @@ fn run(argv: &[String]) -> Result<bool, String> {
             }
             print!("{}", fingerprints(&s));
             Ok(equal)
+        }
+        "classify" => {
+            let (base, head) = match a.revs.as_slice() {
+                [] => {
+                    let dir = sdk_dir(&a.repo);
+                    (
+                        sections_in_dir(&dir.join("abi/base"))?,
+                        sections_in_dir(&dir.join("include/busbar"))?,
+                    )
+                }
+                [b, h] => (sections(&a, Some(b))?, sections(&a, Some(h))?),
+                _ => return Err("classify takes no --rev or two".into()),
+            };
+            let verdict = classify(&base, &head);
+            for line in &verdict.report {
+                println!("report: {line}");
+            }
+            for line in &verdict.findings {
+                println!("FINDING: {line}");
+            }
+            Ok(verdict.findings.is_empty())
         }
         other => Err(format!("unknown command {other}")),
     }

@@ -22,6 +22,8 @@
 //! RUSTFLAGS change (`--cfg busbar_loom`) rebuilds the script, so it reruns (the loom job has its own
 //! target directory and passes no `--target`).
 
+#![forbid(unsafe_code)]
+
 const SHARDS: [&str; 4] = ["a", "b", "c", "d"];
 
 fn main() {

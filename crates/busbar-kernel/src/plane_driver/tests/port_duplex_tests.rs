@@ -1367,7 +1367,7 @@ fn a_nested_declared_length_reply_stops_its_producer_at_the_existing_bound() {
                 status: 200,
                 fields: vec![(b"content-length".to_vec(), b"5".to_vec())],
             },
-            ToClient::Body(b"1".to_vec()),
+            ToClient::Body(bytes::Bytes::from_static(b"1")),
         ],
         "the taker holds only what fit its bound"
     );
@@ -1454,7 +1454,7 @@ fn a_text_message_of_the_far_end_reaches_the_caller_as_text_and_a_binary_one_as_
         .side_items
         .iter()
         .filter_map(|item| match item {
-            ToClient::Msg { flags, bytes } => Some((*flags, bytes.clone())),
+            ToClient::Msg { flags, bytes } => Some((*flags, bytes.to_vec())),
             _ => None,
         })
         .collect();

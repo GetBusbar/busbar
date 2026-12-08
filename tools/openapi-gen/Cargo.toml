@@ -22,6 +22,8 @@ serde_json = { workspace = true }
 jsonschema = { workspace = true }
 
 [dev-dependencies]
+# The issuer owner, whose `issuer:` grammar the document publishes (tests/committed_file.rs installs it).
+busbar-core-oauth2 = { path = "../../crates/busbar-core-oauth2" }
 busbar-kernel = { path = "../../crates/busbar-kernel", default-features = false, features = ["openapi-schema", "test-support"] }
 # The admin document tests moved here with the generator (tests/admin_document): a few render an
 # admin error envelope and read its body.

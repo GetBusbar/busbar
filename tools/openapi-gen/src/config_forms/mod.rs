@@ -286,11 +286,7 @@ fn export_schema() -> Value {
 }
 
 pub(super) fn extension() -> Value {
-    let scope_kinds: std::collections::BTreeSet<_> =
-        busbar_kernel::plane_driver::registry::plane_decls()
-            .iter()
-            .flat_map(|declaration| declaration.scope_kinds.iter().copied())
-            .collect();
+    let scope_kinds = crate::plane_facts::current().scope_kinds;
     let mut extension = json!({"version":1,"context":"user_configuration","reference_base":"schema","schema":schema_document(),
         "declared_plane_scope_kinds":scope_kinds,
         "admin_verbs":busbar_core_admin::verb::admin_grant_rows().map(|row|json!({"name":row.name,"scope":row.scope.as_str()})).collect::<Vec<_>>(),

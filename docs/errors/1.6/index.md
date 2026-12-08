@@ -206,7 +206,7 @@ The thousands digit is the area.
 | [BUSBAR-4022](/docs/1.6/errors/BUSBAR-4022/) | Scheduled trust sweep panicked (job continues) — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-4023](/docs/1.6/errors/BUSBAR-4023/) | Token issuer expired-record sweep failed (retrying next tick) | 1.6.0 |
 | [BUSBAR-4024](/docs/1.6/errors/BUSBAR-4024/) | Request-signing HMAC-SHA256 init failed — RETIRED *(retired)* | 1.6.0 |
-| [BUSBAR-4025](/docs/1.6/errors/BUSBAR-4025/) | The token issuer generated an ephemeral ES256 signing key (tokens die on restart) | 1.6.0 |
+| [BUSBAR-4025](/docs/1.6/errors/BUSBAR-4025/) | The token issuer generated its signing key and keeps it in the core store (no signing_key set) | 1.6.0 |
 | [BUSBAR-4026](/docs/1.6/errors/BUSBAR-4026/) | admin_auth chain is EMPTY (it identifies no one; 1.6.0 has no open admin posture) | 1.6.0 |
 | [BUSBAR-4027](/docs/1.6/errors/BUSBAR-4027/) | create_key request body failed to parse (client 400) | 1.6.0 |
 | [BUSBAR-4028](/docs/1.6/errors/BUSBAR-4028/) | create_key allowed_<root term> names an unconfigured member set (key still created) — RETIRED *(retired)* | 1.6.0 |
