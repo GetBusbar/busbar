@@ -280,15 +280,23 @@ pub(crate) async fn revoke(
         .await;
     match revoked {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(RevokeRefusal::NotFound | RevokeRefusal::ForeignAuthority) => {
+        Err(refusal) => revoke_refused(&refusal),
+    }
+}
+
+/// The status and stable code of one revoke refusal: 404 for an id that is not the caller root's,
+/// 429 rate, 503 store.
+fn revoke_refused(refusal: &RevokeRefusal) -> Response {
+    match refusal {
+        RevokeRefusal::NotFound | RevokeRefusal::ForeignAuthority => {
             StatusCode::NOT_FOUND.into_response()
         }
-        Err(RevokeRefusal::RateLimited) => refused(
+        RevokeRefusal::RateLimited => refused(
             StatusCode::TOO_MANY_REQUESTS,
             &crate::diagnostics::DELEGATE_RATE_LIMITED,
             "rate limited",
         ),
-        Err(RevokeRefusal::Store(_)) => refused(
+        RevokeRefusal::Store(_) => refused(
             StatusCode::SERVICE_UNAVAILABLE,
             &crate::diagnostics::DELEGATE_REVOKE_STORE_UNAVAILABLE,
             "delegate revoke store unavailable",
