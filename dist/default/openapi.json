@@ -869,7 +869,7 @@
             ]
           },
           "outcome": {
-            "description": "Stable outcome token: `applied` (mutation committed) | `rejected` (validation/conflict, nothing\nchanged).",
+            "description": "Stable outcome token: `applied` (mutation committed) | `rejected` (validation/conflict, nothing\nchanged) | `degraded` (the engine recorded a fault or reduced function; no write was refused).",
             "type": "string"
           },
           "prev_hash": {
