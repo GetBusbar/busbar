@@ -192,6 +192,10 @@ unicode-normalization = "0.1.25"
 
 # Every member takes these with `[lints] workspace = true`.
 [workspace.lints.rust]
+# The unsafe rule (owner, 2 Dec 2026: "tests only, and 1 ffi crate. NO unsafe anywhere else"): every package
+# forbids unsafe code; busbar-ffi alone does not inherit this table. Checked from outside this repository by the
+# injected `unsafe-rule` job (busbar-bad-patterns --only unsafe).
+unsafe_code = "forbid"
 # busbar: the default distribution's build script sets a `linked_section_<section>` cfg per linked
 # plane door; core's source gates a few tests on two of them, and core alone sets none.
 # busbar-core-connector: mio's poll(2) backend switch, mirrored by the short-transfer readiness gate.
@@ -267,14 +271,16 @@ granit-parser = { git = "https://github.com/MattJackson/granit-parser", rev = "6
 # upstream: https://github.com/cloudwego/sonic-rs/pull/270
 # upstream: pending to_writer_io (prepared on MattJackson/sonic-rs upstream/to-writer-io; owner files it)
 sonic-rs = { git = "https://github.com/MattJackson/sonic-rs", rev = "1241c129cef83686109f820825206f56ff470f67" }
-# DTLS (core #288, DATAGRAM-CARRIER D3): dimpl 0.9.0 as published plus one change, every random byte (handshake
+# DTLS (core #288, DATAGRAM-CARRIER D3): dimpl 0.9.0 as published plus three upstream changes merged after it
+# (algesten/dimpl#217, #218, #219), the last of them every random byte (handshake
 # Random, cookie secret, GCM explicit nonce, timer jitter, certificate serial) drawn through the crypto provider's
 # SecureRandom (the backend's DRBG) and `rand` out of its production dependencies. From the MattJackson/dimpl fork
-# (branch busbar/0.9.0-provider-random: tag 0.9.0 plus that change); it also replaces the str0m stack's dimpl. A patch applies only at the workspace root.
+# (branch pin/0.9.0-backports: tag 0.9.0 plus those changes); it also replaces the str0m stack's dimpl. A patch applies only at the workspace root.
 # upstream: https://github.com/algesten/dimpl/pull/217
+# upstream: https://github.com/algesten/dimpl/pull/218
 # upstream: https://github.com/algesten/dimpl/pull/219
 # release: 0.9.1
-dimpl = { git = "https://github.com/MattJackson/dimpl", rev = "d9acecefd7bf5f8bcd866e6b6b3200cb8656a0c6" }
+dimpl = { git = "https://github.com/MattJackson/dimpl", rev = "472c6c5667ac6dd24ea9ede9f447575a4c329d11" }
 # tikv-jemalloc-ctl 0.6.1 as published plus one change: its `paste` dependency is the maintained drop-in pastey 0.2.3
 # (paste is unmaintained, RUSTSEC-2024-0436). Upstream removed paste in tikv/jemallocator#189 (merged 25 Sep 2026,
 # unreleased; 0.7.0 still takes paste). From the MattJackson/jemallocator fork (branch busbar/pin-jemalloc-ctl: the 0.6.1

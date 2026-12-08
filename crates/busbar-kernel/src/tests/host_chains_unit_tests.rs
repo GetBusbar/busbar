@@ -393,6 +393,23 @@ fn a_relinked_record_is_a_link_break() {
 }
 
 #[test]
+fn a_reordered_entry_is_a_break_and_the_chain_is_still_answered() {
+    // Two honest records with their bodies swapped between their keys: each body is a real sealed record, but
+    // the chain read in key order no longer links from genesis.
+    let mut rows = stored();
+    let first = rows[0].1.clone();
+    rows[0].1 = std::mem::replace(&mut rows[1].1, first);
+    let read = verified("inst", EV, rows, LP_SCOPED);
+    assert_eq!(
+        read[0].0,
+        SCOPE.as_bytes(),
+        "the reordered chain is named as broken, not served as intact"
+    );
+    assert!(!read[0].1.is_empty(), "the break says what broke");
+    assert_eq!(read.len(), 3, "and both records are still answered");
+}
+
+#[test]
 fn a_stored_body_round_trips_and_a_foreign_one_is_none() {
     let (e1, e2) = sealed();
     let body = encode(&e2).unwrap();
@@ -443,4 +460,56 @@ fn a_scope_is_never_a_record_key() {
     assert_eq!(scope_of(b""), None);
     assert_eq!(scope_of(b"\xff"), None);
     assert_eq!(scope_of(&chain_key(b"t1", 1)), None);
+}
+
+/// A won position claim is held for 60 s: one second before its deadline it is still held, at exactly the
+/// deadline it is gone.
+#[test]
+fn claim_secs_fires_at_its_published_value() {
+    assert_eq!(CLAIM_SECS, 60);
+    let rows = RetryRows::default();
+    let book = ChainBook::default();
+    let instance: Arc<str> = Arc::from("inst");
+    rows.fail_put
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let before = busbar_kernel::store::now();
+    assert!(book
+        .append(&rows, &instance, EV, SCOPE, b"event", LP_SCOPED)
+        .is_err());
+    let after = busbar_kernel::store::now();
+    let (at, token, expires_at) = {
+        let claimed = book.claimed.lock().unwrap();
+        let (at, held) = claimed.iter().next().expect("the won claim is retained");
+        (at.clone(), held.token.as_str().to_string(), held.expires_at)
+    };
+    assert!(
+        (before + 60..=after + 60).contains(&expires_at),
+        "the claim expires 60 s after it was won: {before}..{after} -> {expires_at}"
+    );
+    assert_eq!(rows.claims.lock().unwrap().get(&token), Some(&expires_at));
+    assert_eq!(book.holds(&at, &token, expires_at - 1), Some(expires_at));
+    assert_eq!(book.holds(&at, &token, expires_at), None);
+}
+
+/// A node retains at most 65_536 won claims: the 65_536th distinct position is kept, the 65_537th is not, and a
+/// position already held can still be re-held.
+#[test]
+fn positions_cap_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(POSITIONS_CAP, 65_536);
+    let book = ChainBook::default();
+    let position =
+        |n: usize| -> Position { (Arc::from("inst"), EV.as_str().to_string(), format!("s{n}")) };
+    for n in 0..65_536 {
+        book.hold(&position(n), "token".to_string(), 100);
+    }
+    assert_eq!(book.claimed.lock().unwrap().len(), 65_536);
+    book.hold(&position(65_536), "token".to_string(), 100);
+    assert_eq!(
+        book.claimed.lock().unwrap().len(),
+        65_536,
+        "the 65_537th position is not retained"
+    );
+    assert_eq!(book.holds(&position(65_536), "token", 1), None);
+    book.hold(&position(0), "renewed".to_string(), 200);
+    assert_eq!(book.holds(&position(0), "renewed", 1), Some(200));
 }

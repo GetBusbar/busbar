@@ -933,6 +933,18 @@ impl AsRef<[u8]> for ChargedBytes {
     }
 }
 
+/// A body piece the plane produced, shared (never copied) with the response body, holding its storage credit
+/// until the last clone of the piece is dropped.
+struct ChargedBody {
+    bytes: Bytes,
+    _credit: StorageCredit,
+}
+impl AsRef<[u8]> for ChargedBody {
+    fn as_ref(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
 struct RefusalBody {
     items: std::vec::IntoIter<ToClient>,
     credit: StorageCredit,
@@ -954,9 +966,9 @@ impl http_body::Body for RefusalBody {
         let result = match self.items.next() {
             Some(ToClient::Body(bytes)) if !self.trailers => self
                 .credit
-                .split(bytes.capacity())
+                .split(bytes.len())
                 .map(|credit| {
-                    Frame::data(Bytes::from_owner(ChargedBytes {
+                    Frame::data(Bytes::from_owner(ChargedBody {
                         bytes,
                         _credit: credit,
                     }))
@@ -1035,7 +1047,7 @@ pub(super) fn refusal_response(
                         .ok_or(InputError::Capacity)
                 },
             )?,
-            ToClient::Body(bytes) | ToClient::Msg { bytes, .. } => bytes.capacity(),
+            ToClient::Body(bytes) | ToClient::Msg { bytes, .. } => bytes.len(),
             ToClient::End => 0,
         };
         extent = extent.checked_add(bytes).ok_or(InputError::Capacity)?;
@@ -1240,8 +1252,8 @@ impl Sink {
                     .map_err(|_| ())?;
             }
             ToClient::Body(bytes) => {
-                let credit = self.source.try_reserve(bytes.capacity()).map_err(|_| ())?;
-                let bytes = Bytes::from_owner(ChargedBytes {
+                let credit = self.source.try_reserve(bytes.len()).map_err(|_| ())?;
+                let bytes = Bytes::from_owner(ChargedBody {
                     bytes,
                     _credit: credit,
                 });
@@ -2059,7 +2071,7 @@ mod tests {
                     status: 200,
                     fields: Vec::new(),
                 },
-                ToClient::Body(b"payload".to_vec()),
+                ToClient::Body(bytes::Bytes::from_static(b"payload")),
                 ToClient::Trailers(vec![(b"x-checksum".to_vec(), b"value".to_vec())]),
                 ToClient::End,
             ];
@@ -2145,8 +2157,8 @@ mod tests {
         assert_eq!(
             length(vec![
                 head(401, &json),
-                ToClient::Body(b"{\"error\":".to_vec()),
-                ToClient::Body(b"{}}".to_vec()),
+                ToClient::Body(bytes::Bytes::from_static(b"{\"error\":")),
+                ToClient::Body(bytes::Bytes::from_static(b"{}}")),
                 ToClient::End,
             ]),
             Some("12".to_owned())
@@ -2154,7 +2166,7 @@ mod tests {
         assert_eq!(
             length(vec![
                 head(403, &[("content-length", "3")]),
-                ToClient::Body(b"abc".to_vec()),
+                ToClient::Body(bytes::Bytes::from_static(b"abc")),
                 ToClient::End,
             ]),
             Some("3".to_owned())
@@ -2162,7 +2174,7 @@ mod tests {
         assert_eq!(
             length(vec![
                 head(401, &json),
-                ToClient::Body(b"abc".to_vec()),
+                ToClient::Body(bytes::Bytes::from_static(b"abc")),
                 ToClient::Trailers(vec![(b"x".to_vec(), b"y".to_vec())]),
                 ToClient::End,
             ]),
@@ -2215,8 +2227,8 @@ mod tests {
             let sink = producer.sink();
             let mut items = vec![
                 head(200, fields),
-                ToClient::Body(b"hello ".to_vec()),
-                ToClient::Body(b"world".to_vec()),
+                ToClient::Body(bytes::Bytes::from_static(b"hello ")),
+                ToClient::Body(bytes::Bytes::from_static(b"world")),
                 ToClient::End,
             ];
             let unit = tokio::spawn(async move {
@@ -2251,14 +2263,17 @@ mod tests {
     async fn an_ingress_write_waits_for_the_body_to_take_the_piece_before_it() {
         let (_charged, mut pipe, producer) = charging();
         let sink = producer.sink();
-        let mut first = vec![head(200, &[]), ToClient::Body(b"a".to_vec())];
+        let mut first = vec![
+            head(200, &[]),
+            ToClient::Body(bytes::Bytes::from_static(b"a")),
+        ];
         assert!(
             std::future::poll_fn(|cx| sink.poll_items(cx, &mut first)).await,
             "the head and the first piece fit the window"
         );
         let stated = (&mut pipe.head).await.expect("a head");
         let mut body = pipe.response(stated).into_body();
-        let mut second = vec![ToClient::Body(b"b".to_vec())];
+        let mut second = vec![ToClient::Body(bytes::Bytes::from_static(b"b"))];
         let mut cx = Context::from_waker(std::task::Waker::noop());
         assert!(
             sink.poll_items(&mut cx, &mut second).is_pending(),
@@ -2289,13 +2304,13 @@ mod tests {
         let unit = tokio::spawn(async move {
             let mut items = vec![
                 head(200, &[("content-type", "text/event-stream")]),
-                ToClient::Body(b"one".to_vec()),
+                ToClient::Body(bytes::Bytes::from_static(b"one")),
             ];
             assert!(
                 std::future::poll_fn(|cx| sink.poll_items(cx, &mut items)).await,
                 "the first piece fits the window"
             );
-            let mut more = vec![ToClient::Body(b"two".to_vec())];
+            let mut more = vec![ToClient::Body(bytes::Bytes::from_static(b"two"))];
             let stalled = tokio::time::timeout(
                 std::time::Duration::from_millis(50),
                 std::future::poll_fn(|cx| sink.poll_items(cx, &mut more)),
@@ -2339,7 +2354,7 @@ mod tests {
         } = pipe;
         let mut items = vec![
             head(200, &[("content-type", "text/event-stream")]),
-            ToClient::Body(b"half".to_vec()),
+            ToClient::Body(bytes::Bytes::from_static(b"half")),
         ];
         assert!(
             std::future::poll_fn(|cx| sink.poll_items(cx, &mut items)).await,
@@ -2357,7 +2372,7 @@ mod tests {
             body.frame().await.unwrap().unwrap().into_data().unwrap(),
             "half"
         );
-        let mut failure = vec![ToClient::Body(b"failed".to_vec())];
+        let mut failure = vec![ToClient::Body(bytes::Bytes::from_static(b"failed"))];
         assert!(
             std::future::poll_fn(|cx| sink.poll_items(cx, &mut failure)).await,
             "the plane's in-stream failure goes out"
@@ -2395,7 +2410,11 @@ mod tests {
         ] {
             let (charged, pipe, producer) = charging();
             let sink = producer.sink();
-            let mut items = vec![bad, ToClient::Body(b"x".to_vec()), ToClient::End];
+            let mut items = vec![
+                bad,
+                ToClient::Body(bytes::Bytes::from_static(b"x")),
+                ToClient::End,
+            ];
             assert!(
                 !std::future::poll_fn(|cx| sink.poll_items(cx, &mut items)).await,
                 "the session is told nothing more of its answer can go out"

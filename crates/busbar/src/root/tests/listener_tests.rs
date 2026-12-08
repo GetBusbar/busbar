@@ -296,3 +296,47 @@ async fn a_tls_accept_loop_failing_persistently_backs_off_and_warns_busbar_9002(
     assert!(logged.contains("WARN"), "{logged}");
     assert!(logged.contains("backoff_ms=5"), "{logged}");
 }
+
+const SECOND_NS: u64 = 1_000_000_000;
+
+/// BODY_THROUGHPUT_GRACE is 10 s: a body is not judged against the throughput floor until it has
+/// been read for more than 10 s, so with no byte at all a read of exactly 10 s still stands and one
+/// a nanosecond past 10 s trips the floor.
+#[test]
+fn body_throughput_grace_fires_at_its_published_value() {
+    assert_eq!(
+        super::BODY_THROUGHPUT_GRACE,
+        std::time::Duration::from_secs(10)
+    );
+    assert!(super::check_body_bounds(0, 9 * SECOND_NS, 0).is_none());
+    assert!(super::check_body_bounds(0, 10 * SECOND_NS, 0).is_none());
+    assert!(matches!(
+        super::check_body_bounds(0, 10 * SECOND_NS + 1, 0),
+        Some(super::BodyBoundExceeded::Throughput)
+    ));
+    assert!(matches!(
+        super::check_body_bounds(0, 11 * SECOND_NS, 0),
+        Some(super::BodyBoundExceeded::Throughput)
+    ));
+}
+
+/// MIN_BODY_THROUGHPUT_BYTES_PER_SEC is 1024: after the grace a body must have delivered 1024
+/// bytes for every whole second read; exactly that is accepted, one byte fewer is refused, and the
+/// total read deadline is the translate-body cap over 1024 bytes per second.
+#[test]
+fn min_body_throughput_bytes_per_sec_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(super::MIN_BODY_THROUGHPUT_BYTES_PER_SEC, 1024);
+    let elapsed = 20 * SECOND_NS;
+    assert!(super::check_body_bounds(0, elapsed, 20 * 1024).is_none());
+    assert!(super::check_body_bounds(0, elapsed, 20 * 1024 + 1).is_none());
+    assert!(matches!(
+        super::check_body_bounds(0, elapsed, 20 * 1024 - 1),
+        Some(super::BodyBoundExceeded::Throughput)
+    ));
+    assert_eq!(
+        super::total_body_deadline(),
+        std::time::Duration::from_secs(
+            busbar_kernel_egress::upstream::max_translate_body_bytes() as u64 / 1024
+        )
+    );
+}

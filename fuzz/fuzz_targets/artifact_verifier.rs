@@ -7,6 +7,7 @@
 //!
 //! Input: one selector byte, then the bytes for the decoder it picks.
 
+#![forbid(unsafe_code)]
 #![no_main]
 
 use busbar_artifact_verifier::release_trust::wire;

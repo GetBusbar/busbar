@@ -63,10 +63,10 @@ fn client_items_become_one_response_in_the_order_the_plane_wrote_them() {
             status: 201,
             fields: vec![(b"content-type".to_vec(), b"text/plain".to_vec())],
         },
-        ToClient::Body(b"he".to_vec()),
+        ToClient::Body(bytes::Bytes::from_static(b"he")),
         ToClient::Msg {
             flags: 0,
-            bytes: b"llo".to_vec(),
+            bytes: bytes::Bytes::from_static(b"llo"),
         },
         ToClient::End,
     ];
@@ -78,8 +78,10 @@ fn client_items_become_one_response_in_the_order_the_plane_wrote_them() {
 
 #[test]
 fn a_session_that_wrote_no_head_is_a_gateway_failure_not_a_200() {
-    let (status, fields, body) =
-        port_admin::joined(vec![ToClient::Body(b"x".to_vec()), ToClient::End]);
+    let (status, fields, body) = port_admin::joined(vec![
+        ToClient::Body(bytes::Bytes::from_static(b"x")),
+        ToClient::End,
+    ]);
     assert_eq!((status, fields.len(), body), (502, 0, Vec::new()));
 }
 
@@ -129,12 +131,12 @@ async fn a_streamed_reply_decides_its_head_first_and_streams_the_body_in_the_ord
             write(
                 &pipe,
                 vec![
-                    ToClient::Body(b"one".to_vec()),
+                    ToClient::Body(bytes::Bytes::from_static(b"one")),
                     ToClient::Msg {
                         flags: 0,
-                        bytes: b"two".to_vec()
+                        bytes: bytes::Bytes::from_static(b"two"),
                     },
-                    ToClient::Body(Vec::new()),
+                    ToClient::Body(bytes::Bytes::new()),
                     ToClient::Trailers(Vec::new()),
                     ToClient::End,
                 ]
@@ -165,7 +167,13 @@ async fn a_client_that_went_away_tells_the_session_to_stop() {
     };
     let (gone_body, _head, body) = pipe();
     drop(body);
-    assert!(!write(&gone_body, vec![ok(), ToClient::Body(b"x".to_vec())]).await);
+    assert!(
+        !write(
+            &gone_body,
+            vec![ok(), ToClient::Body(bytes::Bytes::from_static(b"x"))]
+        )
+        .await
+    );
     let (gone_head, head, _body) = pipe();
     drop(head);
     assert!(
@@ -174,7 +182,11 @@ async fn a_client_that_went_away_tells_the_session_to_stop() {
     );
     let (headless, _head, _body) = pipe();
     assert!(
-        !write(&headless, vec![ToClient::Body(b"x".to_vec())]).await,
+        !write(
+            &headless,
+            vec![ToClient::Body(bytes::Bytes::from_static(b"x"))]
+        )
+        .await,
         "a body before any head has no response to carry it"
     );
 }
@@ -208,9 +220,9 @@ mod bounded_stream {
         let mut cx = Context::from_waker(Waker::noop());
         let mut items = vec![
             head(200),
-            ToClient::Body(b"a".to_vec()),
-            ToClient::Body(b"b".to_vec()),
-            ToClient::Body(b"c".to_vec()),
+            ToClient::Body(bytes::Bytes::from_static(b"a")),
+            ToClient::Body(bytes::Bytes::from_static(b"b")),
+            ToClient::Body(bytes::Bytes::from_static(b"c")),
         ];
         assert_eq!(
             sink.poll_items(&mut cx, &mut items),
@@ -247,7 +259,7 @@ mod bounded_stream {
                     return false;
                 }
                 for _ in 0..1000 {
-                    let mut items = vec![ToClient::Body(vec![0u8; 1024])];
+                    let mut items = vec![ToClient::Body(bytes::Bytes::from(vec![0u8; 1024]))];
                     if !std::future::poll_fn(|cx| sink.poll_items(cx, &mut items)).await {
                         return false;
                     }
@@ -352,8 +364,9 @@ fn a_blocked_admission_is_answered_with_its_status_and_the_wait_it_names() {
 /// limit names, as the budget unit's door rendered it. A `budget` limit is over budget (402,
 /// R_BUDGET) and carries the wait it names; a `requests`, `tokens` or `concurrent` limit is rate
 /// limited (R_RATE_LIMITED); a disabled group is frozen (403, R_POLICY). A key whose group is not
-/// configured is a scope refusal (P094 ruling, port_mount.rs `blocked_client`): R_POLICY with no
-/// Retry-After, never over budget and never rate limited.
+/// configured is v1.5.5's quota refusal (crates/busbar/src/ingress/mod.rs:299-310 `MissingGroup`:
+/// the protocol's quota status, `insufficient_quota`): R_BUDGET in 1.5.5's words naming the group,
+/// with no Retry-After, never a permission refusal and never rate limited.
 #[test]
 fn a_blocked_admission_renders_as_the_budget_units_door_does() {
     use busbar_kernel::governance::LimitBlocked;
@@ -398,14 +411,25 @@ fn a_blocked_admission_renders_as_the_budget_units_door_does() {
     let (missing, wait) = blocked_client(&LimitBlocked::MissingGroup(
         busbar_contract::kept::Text::fixed("g"),
     ));
-    assert_eq!(missing.code, R_POLICY, "a missing group is a scope refusal");
+    assert_eq!(
+        (missing.code, missing.status),
+        (R_BUDGET, 402),
+        "a missing group is the quota refusal (v1.5.5 MissingGroup: the protocol's quota status, \
+         insufficient_quota), so each plane answers it in its caller's quota terms"
+    );
     assert_ne!(
-        missing.code, R_BUDGET,
-        "a missing group is never over budget"
+        missing.code, R_POLICY,
+        "a missing group is never a permission refusal"
     );
     assert_ne!(
         missing.code, R_RATE_LIMITED,
         "a missing group is never rate limited"
+    );
+    assert_eq!(
+        missing.text,
+        "Your quota configuration is incomplete (group 'g' is not configured). Please contact \
+         your administrator.",
+        "1.5.5's words, naming the missing group"
     );
     assert_eq!(wait, None, "a missing group names no wait");
     let rendered = blocked_response(&LimitBlocked::MissingGroup(
@@ -415,6 +439,29 @@ fn a_blocked_admission_renders_as_the_budget_units_door_does() {
         rendered.headers().get(header::RETRY_AFTER).is_none(),
         "a missing group is answered with no Retry-After"
     );
+}
+
+/// An accounting store that cannot be read is an outage, never a quota fact: it is not a missing
+/// group and never says one is. It is refused (fail closed) with the documented unavailable answer,
+/// 503 `durability_unavailable` (docs/errors/1.6/BUSBAR-2060.md), with no wait, and only a group
+/// the config truly lacks is the quota refusal.
+#[test]
+fn an_unreadable_accounting_store_is_unavailable_never_a_missing_group() {
+    use busbar_kernel::governance::LimitBlocked;
+    use busbar_plugin_sdk::fail::failed::F_UNAVAILABLE;
+    use busbar_plugin_sdk::fail::refused::R_BUDGET;
+    let (down, wait) = blocked_client(&LimitBlocked::AccountingUnavailable);
+    assert_eq!(
+        (down.code, down.status),
+        (F_UNAVAILABLE, 503),
+        "an unreadable accounting store is unavailable: {down:?}"
+    );
+    assert_ne!(down.code, R_BUDGET, "an outage is never a quota refusal");
+    assert!(
+        !down.text.contains("is not configured") && !down.text.contains("quota"),
+        "an outage names no group and no quota: {down:?}"
+    );
+    assert_eq!(wait, None, "an outage states no window to wait for");
 }
 
 #[tokio::test]
@@ -429,7 +476,7 @@ async fn the_planes_end_closes_the_response_body_while_the_session_goes_on() {
                     status: 201,
                     fields: Vec::new(),
                 },
-                ToClient::Body(b"answer".to_vec()),
+                ToClient::Body(bytes::Bytes::from_static(b"answer")),
                 ToClient::End,
             ]
         )
@@ -444,7 +491,11 @@ async fn the_planes_end_closes_the_response_body_while_the_session_goes_on() {
     // The sink is still alive (a held channel or media bridge keeps the session going), yet the body is complete.
     assert_eq!(frames(body).await, vec![b"answer".to_vec()]);
     assert!(
-        write(&sink, vec![ToClient::Body(b"late".to_vec())]).await,
+        write(
+            &sink,
+            vec![ToClient::Body(bytes::Bytes::from_static(b"late"))]
+        )
+        .await,
         "a write after the end has no client to reach, and the client is not gone"
     );
 }
@@ -512,7 +563,7 @@ mod upgrade {
             Some(ToClient::Head { status: 501, .. })
         ));
         assert!(
-            matches!(items.get(1), Some(ToClient::Body(body)) if body == NO_UPGRADE_TRANSPORT.as_bytes())
+            matches!(items.get(1), Some(ToClient::Body(body)) if &body[..] == NO_UPGRADE_TRANSPORT.as_bytes())
         );
     }
 
@@ -1713,7 +1764,7 @@ async fn record_unit_is_request_id() {
             status: 200,
             fields: forwarded(),
         },
-        ToClient::Body(b"ok".to_vec()),
+        ToClient::Body(bytes::Bytes::from_static(b"ok")),
         ToClient::End,
     ]);
     stamp_request_id(whole.headers_mut(), Some(id));
@@ -1730,7 +1781,7 @@ async fn record_unit_is_request_id() {
                     status: 200,
                     fields: forwarded(),
                 },
-                ToClient::Body(b"data: ok\n\n".to_vec()),
+                ToClient::Body(bytes::Bytes::from_static(b"data: ok\n\n")),
             ]
         )
         .await

@@ -445,3 +445,15 @@ async fn one_instances_spent_allowance_and_audit_window_never_touch_anothers() {
         "the plane judge keeps no lock and no map a request takes"
     );
 }
+
+/// MAX_DESTINATION: a destination of 2048 bytes is judged; one of 2049 is `DEST_NO_HOST` before any
+/// judge is asked.
+#[tokio::test]
+async fn max_destination_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(MAX_DESTINATION, 2_048);
+    let judge = PlaneJudge::new(Arc::new(Guarded::default()));
+    let at_limit = "a".repeat(2_048);
+    assert_eq!(judge.judge(&at_limit, 0, 0, soon()).await, DEST_ALLOWED);
+    let over = "a".repeat(2_049);
+    assert_eq!(judge.judge(&over, 0, 0, soon()).await, DEST_NO_HOST);
+}

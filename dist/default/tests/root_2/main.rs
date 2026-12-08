@@ -77,6 +77,9 @@ mod e2e_harness_caller;
 #[path = "../e2e_health_after_apply.rs"]
 mod e2e_health_after_apply;
 
+#[path = "../e2e_hook_child.rs"]
+mod e2e_hook_child;
+
 #[path = "../e2e_hook_refusal_before_money.rs"]
 mod e2e_hook_refusal_before_money;
 

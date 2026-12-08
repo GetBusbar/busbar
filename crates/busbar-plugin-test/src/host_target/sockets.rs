@@ -537,7 +537,7 @@ impl SocketTargets {
         let conn = lease.conn.as_mut().ok_or(NeedErr::Closed)?;
         let result = match &mut conn.wire {
             Wire::Plain(stream) => wait(&entry, deadline, stream.write_all(bytes)).await?,
-            Wire::Tls(stream) => wait(&entry, deadline, stream.write_all(bytes)).await?,
+            Wire::Tls(stream) => wait(&entry, deadline, write_and_flush(stream, bytes)).await?,
         };
         result.map_err(|_| NeedErr::Closed)?;
         lease.commit()?;
@@ -711,6 +711,16 @@ impl Drop for Lease<'_> {
         }
     }
 }
+/// A TLS stream can accept plaintext while encrypted records are still buffered. Complete
+/// both operations under the caller's existing write deadline before returning the connection.
+pub(crate) async fn write_and_flush(
+    stream: &mut (impl tokio::io::AsyncWrite + Unpin),
+    bytes: &[u8],
+) -> std::io::Result<()> {
+    stream.write_all(bytes).await?;
+    stream.flush().await
+}
+
 async fn wait<T>(
     entry: &Entry,
     deadline: Instant,

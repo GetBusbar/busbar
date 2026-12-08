@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::mpsc;
 
+use busbar_contract::plane::PER_SESSION;
 use busbar_plugin_sdk::plane::{
     ATT_RETRY, AUDIT_DEGRADED, FC_SERVER, FROM_CLIENT, FROM_CORE, FROM_UPSTREAM, MSG_BINARY,
     MSG_FIN, MSG_TEXT, P_BINARY, P_BODY, P_CLIENT_GONE, P_END, P_ERROR, P_FIN, P_HEAD, P_TEXT,
@@ -31,7 +32,7 @@ use crate::plane_driver::port_serve::Books;
 use crate::plane_driver::port_session::{
     finish, Calls, ClientSink, Effects, SessionError, Task, ToClient, UpExchange, Violation,
 };
-use crate::plane_driver::port_upstream::tests::{NoAudits, NoIntents};
+use crate::plane_driver::port_upstream::tests::{NoAudits, NoIntents, SessionMoney};
 use crate::plane_driver::port_upstream::{
     run_attempts, Attempted, Candidate, Chunk, Failure, Members, SendFailed, TargetIdentity,
     UpChunks, UpOpen, UpSend, Wants,
@@ -172,13 +173,14 @@ impl Calls for Plane {
 
     /// The usage classes this plane declared at describe: the only ones a session keeps.
     fn usage_metadata(&self) -> crate::plane_driver::port_session::UsageMetadata {
-        let classes: Vec<busbar_ports::plane::UsageClass> = ["requests", "text_tokens_in"]
-            .into_iter()
-            .map(|class| busbar_ports::plane::UsageClass {
-                class: class.into(),
-                expected_units: None,
-            })
-            .collect();
+        let classes: Vec<busbar_ports::plane::UsageClass> =
+            ["requests", "text_tokens_in", PER_SESSION]
+                .into_iter()
+                .map(|class| busbar_ports::plane::UsageClass {
+                    class: class.into(),
+                    expected_units: None,
+                })
+                .collect();
         (0, classes.into())
     }
 
@@ -546,6 +548,8 @@ struct Wire {
     closes: Mutex<Vec<bool>>,
     /// How many messages the far end takes before a write fails (`None` = all).
     takes: Option<usize>,
+    /// The request body is open (UP_OPEN): the far end may end its answer and still be written to.
+    open_body: bool,
     /// The code the far end closed with, where its failure is its own close with a code.
     close_code: Option<u32>,
     /// The body pieces of a reply that is not a message session, in order (none = it ends at its head).
@@ -605,6 +609,10 @@ impl UpChunks for Rest {
 
     fn close_code(&self) -> Option<u32> {
         self.wire.close_code
+    }
+
+    fn open_request_body(&self) -> bool {
+        self.wire.open_body
     }
 }
 
@@ -1359,7 +1367,7 @@ fn a_nested_declared_length_reply_stops_its_producer_at_the_existing_bound() {
                 status: 200,
                 fields: vec![(b"content-length".to_vec(), b"5".to_vec())],
             },
-            ToClient::Body(b"1".to_vec()),
+            ToClient::Body(bytes::Bytes::from_static(b"1")),
         ],
         "the taker holds only what fit its bound"
     );
@@ -1446,7 +1454,7 @@ fn a_text_message_of_the_far_end_reaches_the_caller_as_text_and_a_binary_one_as_
         .side_items
         .iter()
         .filter_map(|item| match item {
-            ToClient::Msg { flags, bytes } => Some((*flags, bytes.clone())),
+            ToClient::Msg { flags, bytes } => Some((*flags, bytes.to_vec())),
             _ => None,
         })
         .collect();
@@ -2420,4 +2428,223 @@ fn a_relayed_writing_answers_emits_drop_and_a_later_emit_still_leaves() {
         ran.result
     );
     assert_eq!(ran.emitted, [b"b".to_vec()]);
+}
+
+/// C-45: one upgrade session driven whole (`run_session`) on `rig`'s money. Whether its plane ended in order.
+async fn driven<M: Members, S: UpSend>(
+    rig: &SessionMoney,
+    script: &Script,
+    answers: Vec<Vec<It>>,
+    members: &mut M,
+    send: &mut S,
+) -> bool {
+    use crate::plane_driver::port_serve::{run_session, Drive};
+    let plane = Plane::default();
+    pieces(&plane, answers);
+    let caller = Side::new(script);
+    let fx = Fx::new(&caller);
+    let books = rig.books();
+    let ran = Box::pin(run_session(
+        &plane,
+        &req(),
+        b"",
+        Drive {
+            resolver: &Resolver::new(&NoIntents, None).with_books(&books),
+            members: Some(members),
+            send: Some(send),
+            protocol: "duplex-proto",
+            refusals: &crate::refusal::CoreRefusals::new(),
+            effects: &fx,
+            books: &books,
+            carrier: None,
+        },
+    ))
+    .await;
+    ran.is_ok()
+}
+
+/// C-45: what the key is charged, in cents, for one upgrade session whose far end answers `handshake` and
+/// then plays `steps`: the same on both of core's terminals ([`SessionMoney::new`]).
+async fn charged(
+    handshake: u16,
+    steps: Vec<Step>,
+    answers: Vec<Vec<It>>,
+    close_code: Option<u32>,
+) -> i64 {
+    let wire = || Wire {
+        close_code,
+        ..Wire::default()
+    };
+    charged_on(handshake, steps, answers, wire).await
+}
+
+/// [`charged`], over a far end shaped as `wire` says.
+async fn charged_on(
+    handshake: u16,
+    steps: Vec<Step>,
+    answers: Vec<Vec<It>>,
+    wire: impl Fn() -> Wire,
+) -> i64 {
+    let mut spent = Vec::new();
+    for native in [false, true] {
+        let rig = SessionMoney::new(native).await;
+        let script = Script::of(steps.clone());
+        let mut far = Far::new(&script, vec![Ok(handshake)]);
+        far.wire = Arc::new(wire());
+        let ended = driven(&rig, &script, answers.clone(), &mut walk(&["a"]), &mut far).await;
+        let accepted = handshake == 101;
+        assert!(ended || !accepted, "the plane ended its session in order");
+        spent.push(rig.settle(if accepted { 101 } else { 502 }).await);
+    }
+    assert_eq!(spent[0], spent[1], "both terminals charge the same");
+    spent[0]
+}
+
+/// The answer that accepts the session: its 101, and the session fee its plane owes from here.
+fn accept() -> Vec<It> {
+    [commit(), vec![It::Usage(PER_SESSION, 1)]].concat()
+}
+
+fn far_fails() -> Step {
+    Step::Far(Err(SendFailed))
+}
+
+/// C-45, the whole rule of an accepted session's fee. (a) The far end fails (its connection breaks, or it closes
+/// with a code of its own fault) before any metered unit was recorded: the hold is released and the key is
+/// charged nothing. Every other end settles as before: (b) a metered unit was recorded first, beside the fee or
+/// after it; (c) the session did not fail, its caller had ended it, or the close code is one a caller's own input
+/// can provoke (the far end's raw code is judged, so one no endpoint may send, 1005, is not "no code"); (d) it
+/// was refused before it was accepted.
+#[tokio::test]
+async fn a_session_whose_far_end_fails_before_any_metered_unit_releases_its_hold() {
+    const FEE: i64 = SessionMoney::FEE;
+    const BOTH: i64 = SessionMoney::FEE + SessionMoney::SEVENTY_TOKENS;
+    let over = || vec![It::End, It::Finish];
+    let closed = || Step::Caller(ClientEvent::Closed);
+    let gone = || Step::Caller(ClientEvent::Gone);
+    let seventy = || It::Usage("text_tokens_in", 70);
+
+    for code in [1001, 1002, 1006, 1011, 1012, 1013, 1014]
+        .map(Some)
+        .into_iter()
+        .chain([None])
+    {
+        let spent = charged(101, vec![far_fails()], vec![accept(), over()], code).await;
+        assert_eq!(spent, 0, "(a) close code {code:?}: nothing is charged");
+    }
+
+    let recorded = vec![accept(), vec![It::Msg(TEXT, b"yo"), seventy()], over()];
+    let steps = vec![answers(TEXT, b"yo"), far_fails()];
+    let spent = charged(101, steps, recorded, None).await;
+    assert_eq!(spent, BOTH, "(b) a metered unit after the fee");
+    let beside = vec![[accept(), vec![seventy()]].concat(), over()];
+    let spent = charged(101, vec![far_fails()], beside, None).await;
+    assert_eq!(spent, BOTH, "(b) a metered unit stated with the fee");
+
+    for code in [1000, 1003, 1005, 1007, 1008, 1009, 3000, 4000, 4999] {
+        let spent = charged(101, vec![far_fails()], vec![accept(), over()], Some(code)).await;
+        assert_eq!(spent, FEE, "(c) close code {code}");
+        // The plane was still sending when the far end closed: the code decides all the same.
+        let sending = vec![accept(), vec![It::UpMsg(TEXT, b"more")], over()];
+        let steps = vec![says(TEXT, b"more"), far_fails()];
+        let spent = charged(101, steps, sending, Some(code)).await;
+        assert_eq!(spent, FEE, "(c) close code {code}, met while sending");
+    }
+    let spent = charged(101, vec![Step::Far(Ok(None))], vec![accept(), over()], None).await;
+    assert_eq!(spent, FEE, "(c) the far end ended in order");
+    let spent = charged(101, vec![gone()], vec![accept(), over()], None).await;
+    assert_eq!(spent, FEE, "(c) the caller went away");
+    let script = vec![accept(), Vec::new(), over()];
+    let spent = charged(101, vec![closed(), far_fails()], script, None).await;
+    assert_eq!(spent, FEE, "(c) the caller closed first");
+
+    let refused = vec![It::Attempt(ATT_RETRY, FC_SERVER)];
+    let spent = charged(503, Vec::new(), vec![refused], None).await;
+    assert_eq!(spent, 0, "(d) refused before it was accepted");
+
+    // (c) again: its answer ended in order on an open request body; only a later message finds it gone.
+    let steps = vec![Step::Far(Ok(None)), says(TEXT, b"more")];
+    let sending = vec![It::UpMsg(TEXT, b"more")];
+    let script = vec![accept(), Vec::new(), sending, over()];
+    let wire = || Wire {
+        open_body: true,
+        takes: Some(0),
+        ..Wire::default()
+    };
+    let spent = charged_on(101, steps, script, wire).await;
+    assert_eq!(
+        spent, FEE,
+        "(c) a write failed after the far end ended in order"
+    );
+}
+
+/// C-45 (a): the hold is decided when the far end fails. Usage the plane states only after it (a
+/// session's whole duration, stated with its last word) does not bring the fee back; it bills as
+/// every accepted count does (P087B).
+#[tokio::test]
+async fn usage_stated_after_the_far_end_failed_does_not_bring_the_fee_back() {
+    let spent = charged(
+        101,
+        vec![far_fails()],
+        vec![
+            accept(),
+            vec![It::Usage("text_tokens_in", 70), It::End, It::Finish],
+        ],
+        None,
+    )
+    .await;
+    assert_eq!(
+        spent,
+        SessionMoney::SEVENTY_TOKENS,
+        "the stated usage, and no fee"
+    );
+}
+
+/// C-45: over the real egress, a far end whose connection breaks, met by a read or by a write, gives the fee
+/// back. One core itself gave up on keeps it: core's own time limit on a read or a write, a message core's
+/// transport refuses to send, and a message core's signing refuses or never answers.
+#[tokio::test]
+async fn a_broken_far_end_gives_the_fee_back_and_cores_own_failure_keeps_it() {
+    use crate::plane_driver::far_end::tests::{message_session, Ends};
+    use crate::plane_driver::port_egress::{EgressWalk, MemberTarget};
+    use crate::plane_driver::request_admission::RequestMemberSetReceipt;
+    use crate::plane_driver::UnitRoute;
+    use busbar_contract::caps::{Pass, Route};
+
+    for (ends, charged) in [
+        (Ends::Breaks, 0),
+        (Ends::WriteBreaks, 0),
+        (Ends::Silent, SessionMoney::FEE),
+        (Ends::WriteStalls, SessionMoney::FEE),
+        (Ends::MessageRefused, SessionMoney::FEE),
+        (Ends::SigningRefused, SessionMoney::FEE),
+        (Ends::SigningStalls, SessionMoney::FEE),
+    ] {
+        let egress = message_session(ends);
+        let kernel = crate::teller::Kernel::new();
+        let token: Pass<Route> = Pass::mint(kernel.seal());
+        let make = |_: &Wants, _: Option<&RequestMemberSetReceipt>| {
+            egress.unit(UnitRoute {
+                member_set: "p".into(),
+                wants_stream: true,
+                ..UnitRoute::default()
+            })
+        };
+        let targets = |_: &str, _: &str| -> Option<MemberTarget> { Some(MemberTarget::bare()) };
+        let verify = crate::plane_driver::verify_step::SeatVerify::new(None, "p");
+        let walk = EgressWalk::new(&make, &token, &targets, &verify);
+        let rig = SessionMoney::new(true).await;
+        let script = Script::of(Vec::new());
+        let sending = [accept(), vec![It::UpMsg(TEXT, b"hello")]].concat();
+        let ended = driven(
+            &rig,
+            &script,
+            vec![sending, vec![It::End, It::Finish]],
+            &mut walk.members(),
+            &mut walk.sender(),
+        )
+        .await;
+        assert!(ended, "{ends:?}: the plane ended in order");
+        assert_eq!(rig.settle(101).await, charged, "{ends:?}");
+    }
 }

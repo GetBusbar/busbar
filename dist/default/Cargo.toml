@@ -14,6 +14,9 @@ rust-version = "1.97"
 description = "Native-protocol LLM gateway: lossless cross-protocol translation, weighted pools, per-(pool,lane) circuit breaking, and governance — in one self-contained Rust binary."
 license = "Apache-2.0"
 
+[lints]
+workspace = true
+
 # THE THIN BINARY. Step 3.7 of 1.6.0: everything an operator's request touches lives in
 # `busbar-core`; this package is argument parsing, config LOCATION, process lifecycle (bind /
 # serve / shutdown / the jemalloc purge fallback), and — from step 4 — protocol registration.
@@ -705,6 +708,11 @@ resolver = "2"
 members = [".", "airgap-proof"]
 default-members = ["."]
 
+# The unsafe rule (owner, 2 Dec 2026): every package forbids unsafe code; busbar-ffi, a dependency here, is the one
+# crate that may hold it. Members inherit with `[lints] workspace = true`.
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
 [workspace.dependencies]
 busbar-store-sqlite = { git = "https://git.getbusbar.dev/GetBusbar/busbar-store-sqlite", rev = "0868d8c0ba6990af046c9a2faea49d989492ba8c" }
 busbar-store-postgres = { git = "https://git.getbusbar.dev/GetBusbar/busbar-store-postgres", rev = "a4ebf9b9f7f2dd78b89bb9f5c4ae56ed685d85d0" }
@@ -760,7 +768,7 @@ busbar-auth-header = { git = "https://git.getbusbar.dev/GetBusbar/busbar-auth-he
 # advanced.allow_destinations names it, as BUSBAR-3025 says. Its `open` judges the credential as the
 # mint reads it (P077, LEDGER S-R38, line/all 89aabbb5c8): a malformed `client_id:client_secret` pair or
 # service account is refused at boot and at `--validate`, as 1.5.5 refused it.
-busbar-auth-oauth = { git = "https://git.getbusbar.dev/GetBusbar/busbar-auth-oauth", rev = "e1db369920c11bee0a5080a952a6ee6f5f04224f" }
+busbar-auth-oauth = { git = "https://git.getbusbar.dev/GetBusbar/busbar-auth-oauth", rev = "e88696d570e39bb91303d70508da6484b5c9f4f5" }
 # THE SIGV4 STYLE (kind: auth): outbound signing and the inbound SigV4 verify, linked on the root's
 # `auths` axis (row `auth-sigv4`; P2 D1: the kernel's own SigV4 copies are deleted). One pin. The
 # pin carries the sealed-Secret port (#1021, Part 2 #54): its signing secret and session token are a
@@ -1085,24 +1093,27 @@ granit-parser = { git = "https://github.com/MattJackson/granit-parser", rev = "6
 sonic-rs = { git = "https://github.com/MattJackson/sonic-rs", rev = "1241c129cef83686109f820825206f56ff470f67" }
 # The webrtc image's media stack random source (IF §8.7 round 18, §15.4 rule 4): str0m-proto gains `set_fill`, which
 # the plugin points at the host in `open`, so every ICE credential is Host-random. One fork of the str0m workspace at
-# its 0.24.1 tag plus that commit and the busbar/sctp-proto-0.11 branch (crates.io sctp-proto 0.11.0; set_fill not yet upstream); the same three rows and revision the
-# webrtc repository's own manifest carries. A patch applies only at the consuming workspace root.
+# its 0.24.1 tag plus that commit and the busbar/sctp-proto-0.11 branch (crates.io sctp-proto 0.11.0; set_fill not yet upstream) and
+# three upstream commits (5a083231, e8a47a55, dc317173), branch pin/0.24.1-backports. The webrtc repository's own manifest
+# carries the same three rows for its own builds; a patch applies only at the consuming workspace root, so here these decide.
 # upstream: https://github.com/algesten/str0m/pull/1170
 # upstream: https://github.com/algesten/str0m/pull/1180
 # upstream: pending str0m-proto set_fill (Host-random ICE credentials), DTLS provider values and key erasure (prepared on MattJackson/str0m upstream/* branches)
-str0m = { git = "https://github.com/MattJackson/str0m", rev = "c4db2ddaaf2c33e8c318631910d38c27b5040fcd" }
+str0m = { git = "https://github.com/MattJackson/str0m", rev = "83c513483d114174c5bd3de2af4c521cad53dc50" }
 # upstream: pending see the str0m row
-str0m-proto = { git = "https://github.com/MattJackson/str0m", rev = "c4db2ddaaf2c33e8c318631910d38c27b5040fcd" }
+str0m-proto = { git = "https://github.com/MattJackson/str0m", rev = "83c513483d114174c5bd3de2af4c521cad53dc50" }
 # upstream: pending see the str0m row
-is = { git = "https://github.com/MattJackson/str0m", rev = "c4db2ddaaf2c33e8c318631910d38c27b5040fcd" }
-# DTLS (core #288, DATAGRAM-CARRIER D3): dimpl 0.9.0 as published plus one change, every random byte (handshake
+is = { git = "https://github.com/MattJackson/str0m", rev = "83c513483d114174c5bd3de2af4c521cad53dc50" }
+# DTLS (core #288, DATAGRAM-CARRIER D3): dimpl 0.9.0 as published plus three upstream changes merged after it
+# (algesten/dimpl#217, #218, #219), the last of them every random byte (handshake
 # Random, cookie secret, GCM explicit nonce, timer jitter, certificate serial) drawn through the crypto provider's
 # SecureRandom (the backend's DRBG) and `rand` out of its production dependencies. From the MattJackson/dimpl fork
-# (branch busbar/0.9.0-provider-random: tag 0.9.0 plus that change); it also replaces the str0m stack's dimpl. A patch applies only at the workspace root.
+# (branch pin/0.9.0-backports: tag 0.9.0 plus those changes); it also replaces the str0m stack's dimpl. A patch applies only at the workspace root.
 # upstream: https://github.com/algesten/dimpl/pull/217
+# upstream: https://github.com/algesten/dimpl/pull/218
 # upstream: https://github.com/algesten/dimpl/pull/219
 # release: 0.9.1
-dimpl = { git = "https://github.com/MattJackson/dimpl", rev = "d9acecefd7bf5f8bcd866e6b6b3200cb8656a0c6" }
+dimpl = { git = "https://github.com/MattJackson/dimpl", rev = "472c6c5667ac6dd24ea9ede9f447575a4c329d11" }
 
 [profile.dev]
 # The assembled distribution links every first-party plugin into one `busbar` test executable.

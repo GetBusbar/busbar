@@ -587,3 +587,78 @@ impl TrustedProxies {
         Ok(Self { nets, header })
     }
 }
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "b")]
+mod limit_bounds {
+    use super::*;
+    use crate::config::{
+        ClientAddressCfg, IdentityProviders, LoginLimitCfg, LoginLimitsCfg, SourceLimitCfg,
+    };
+
+    /// `auth.login_limits` naming only the per-account ceiling and window; the per-source ceiling
+    /// is lifted so only the per-account bound is under test.
+    fn resolved(
+        max_failures: Option<u32>,
+        window: Option<&str>,
+    ) -> Result<LoginLimitsPolicy, Vec<String>> {
+        let cfg = LoginLimitsCfg {
+            per_account: LoginLimitCfg {
+                max_failures,
+                window: window.map(str::to_owned),
+            },
+            per_source: SourceLimitCfg {
+                max_failures: Some(200),
+                ..SourceLimitCfg::default()
+            },
+            ..LoginLimitsCfg::default()
+        };
+        resolve(
+            Some(&cfg),
+            &IdentityProviders::default(),
+            &ClientAddressCfg::default(),
+        )
+    }
+
+    #[test]
+    fn account_max_admits_n_and_refuses_n_plus_one() {
+        assert_eq!(ACCOUNT_MAX, 100);
+        let admitted = resolved(Some(100), None).expect("100 failures per account is admitted");
+        assert_eq!(admitted.account.max, 100);
+        let refused = resolved(Some(101), None).expect_err("101 failures per account is refused");
+        assert!(
+            refused
+                .iter()
+                .any(|line| line.contains("BUSBAR-3133") && line.contains("101 is outside 1..=100")),
+            "{refused:?}"
+        );
+    }
+
+    #[test]
+    fn window_min_secs_holds_at_its_boundary() {
+        assert_eq!(WINDOW_MIN_SECS, 60);
+        let admitted = resolved(None, Some("60s")).expect("a 60 s window is admitted");
+        assert_eq!(admitted.account.window_secs, 60);
+        let refused = resolved(None, Some("59s")).expect_err("a 59 s window is refused");
+        assert!(
+            refused
+                .iter()
+                .any(|line| line.contains("BUSBAR-3133") && line.contains("is outside 1m..=24h")),
+            "{refused:?}"
+        );
+    }
+
+    #[test]
+    fn window_max_secs_holds_at_its_boundary() {
+        assert_eq!(WINDOW_MAX_SECS, 86_400);
+        let admitted = resolved(None, Some("86400s")).expect("a 24 h window is admitted");
+        assert_eq!(admitted.account.window_secs, 86_400);
+        let refused = resolved(None, Some("86401s")).expect_err("a 24 h + 1 s window is refused");
+        assert!(
+            refused
+                .iter()
+                .any(|line| line.contains("BUSBAR-3133") && line.contains("is outside 1m..=24h")),
+            "{refused:?}"
+        );
+    }
+}

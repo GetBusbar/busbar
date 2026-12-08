@@ -709,6 +709,7 @@ dependencies = [
  "axum",
  "busbar-contract",
  "busbar-core-admin",
+ "busbar-core-oauth2",
  "busbar-kernel",
  "http-body-util",
  "jsonschema",
@@ -1114,7 +1115,7 @@ dependencies = [
 [[package]]
 name = "dimpl"
 version = "0.9.0"
-source = "git+https://github.com/MattJackson/dimpl?rev=d9acecefd7bf5f8bcd866e6b6b3200cb8656a0c6#d9acecefd7bf5f8bcd866e6b6b3200cb8656a0c6"
+source = "git+https://github.com/MattJackson/dimpl?rev=472c6c5667ac6dd24ea9ede9f447575a4c329d11#472c6c5667ac6dd24ea9ede9f447575a4c329d11"
 dependencies = [
  "arrayvec",
  "log",
@@ -1122,6 +1123,7 @@ dependencies = [
  "once_cell",
  "subtle",
  "time",
+ "zeroize",
 ]
 
 [[package]]
