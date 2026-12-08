@@ -116,7 +116,7 @@ async fn legacy_offset_cursor_refused() {
         let (status, body) = refusal(
             *window(&q(&[("cursor", bad)]), "audit", "f", 200)
                 .err()
-                .expect("refused"),
+                .unwrap_or_else(|| panic!("refused")),
         )
         .await;
         assert_eq!(status, 400, "{bad}");
@@ -239,4 +239,164 @@ async fn limit_has_one_rule() {
             assert!(body.contains("invalid_query_value"), "{op} {bad}: {body}");
         }
     }
+}
+
+/// A well-formed opaque `k2` cursor for `op` and `filter`, exactly `total` bytes long.
+fn padded_k2_cursor(op: &str, filter: &str, total: usize) -> String {
+    let head = format!("k2.{op}.{filter}.");
+    assert!(head.len() < total, "the head leaves room for a key");
+    let cursor = format!("{head}{}", "A".repeat(total - head.len()));
+    assert_eq!(cursor.len(), total);
+    cursor
+}
+
+/// ADMIN-API-1.6 section 7.1: the URL carries a cursor of at most 2048 bytes; one byte more is
+/// refused with the words that send it to the header.
+#[tokio::test]
+async fn url_cursor_max_admits_2048_bytes_and_refuses_2049() {
+    assert_eq!(URL_CURSOR_MAX, 2048);
+    let digest = "0000000000000000";
+    let at = padded_k2_cursor("audit", digest, 2048);
+    let admitted = window_with(&q(&[("cursor", at.as_str())]), None, "audit", digest, 200)
+        .ok()
+        .unwrap_or_else(|| panic!("a 2048-byte cursor is taken from the URL"));
+    assert!(admitted.after.is_some(), "the 2048-byte cursor is decoded");
+
+    let over = padded_k2_cursor("audit", digest, 2049);
+    let refused = window_with(&q(&[("cursor", over.as_str())]), None, "audit", digest, 200)
+        .err()
+        .unwrap_or_else(|| panic!("a 2049-byte cursor is refused in the URL"));
+    let (status, body) = refusal(*refused).await;
+    assert_eq!(status, 400);
+    assert!(
+        body.contains("longer than 2048 bytes") && body.contains("malformed_cursor"),
+        "{body}"
+    );
+}
+
+/// The header carries a cursor of at most 11776 bytes (11 KiB + 512); the length guard, not the
+/// decoder, refuses the 11777th byte: the same well-formed cursor is taken at 11776.
+#[tokio::test]
+async fn header_cursor_max_takes_11776_bytes_and_refuses_11777() {
+    assert_eq!(HEADER_CURSOR_MAX, 11 * 1024 + 512);
+    assert_eq!(HEADER_CURSOR_MAX, 11_776);
+    let digest = "0000000000000000";
+    let at = padded_k2_cursor("audit", digest, 11_776);
+    let admitted = window_with(&q(&[]), Some(at.as_str()), "audit", digest, 200)
+        .ok()
+        .unwrap_or_else(|| panic!("a 11776-byte header cursor is taken"));
+    assert!(admitted.after.is_some(), "the 11776-byte cursor is decoded");
+
+    let over = padded_k2_cursor("audit", digest, 11_777);
+    let refused = window_with(&q(&[]), Some(over.as_str()), "audit", digest, 200)
+        .err()
+        .unwrap_or_else(|| panic!("a 11777-byte header cursor is refused"));
+    let (status, body) = refusal(*refused).await;
+    assert_eq!(status, 400);
+    assert!(
+        body.contains("invalid pagination cursor") && body.contains("malformed_cursor"),
+        "{body}"
+    );
+}
+
+fn numeric_rows(n: u64) -> Vec<String> {
+    (1..=n).map(numeric_key).collect()
+}
+
+/// One list page at `limit` over `rows`, as the handlers cut it.
+fn page_of(rows: u64, w: &Window) -> Page<String> {
+    keyset(numeric_rows(rows), w, "keys", "", |s| s.clone(), false)
+}
+
+/// ADMIN-API-1.6 section 7: a list with no `limit` serves 200 rows, so 200 rows end the list and
+/// the 201st row is on a next page.
+#[test]
+fn list_limit_default_admits_200_and_pages_at_201() {
+    use crate::v1::contract::LIST_LIMIT_DEFAULT;
+    assert_eq!(LIST_LIMIT_DEFAULT, 200);
+    let w = window(&q(&[]), "keys", "", LIST_LIMIT_DEFAULT)
+        .ok()
+        .unwrap_or_else(|| panic!("no limit is the default"));
+    assert_eq!(w.limit, 200);
+    let at = page_of(200, &w);
+    assert_eq!(at.items.len(), 200);
+    assert!(at.next_cursor.is_none(), "200 rows fit the default page");
+    let over = page_of(201, &w);
+    assert_eq!(over.items.len(), 200, "the default page is 200 rows");
+    assert!(over.next_cursor.is_some(), "the 201st row is a next page");
+    // The default is not a cap: an explicit limit of 201 is served.
+    let explicit = window(&q(&[("limit", "201")]), "keys", "", LIST_LIMIT_DEFAULT)
+        .ok()
+        .unwrap();
+    assert_eq!(explicit.limit, 201);
+}
+
+/// ADMIN-CURSOR-BOUND: `limit` is clamped to 1..=1000, so 1000 is served and 1001 is served as 1000.
+#[test]
+fn list_limit_max_admits_1000_and_clamps_1001() {
+    use crate::v1::contract::{LIST_LIMIT_DEFAULT, LIST_LIMIT_MAX};
+    assert_eq!(LIST_LIMIT_MAX, 1000);
+    let limit_of = |raw: &str| {
+        window(&q(&[("limit", raw)]), "keys", "", LIST_LIMIT_DEFAULT)
+            .ok()
+            .unwrap_or_else(|| panic!("an integer limit is never refused"))
+            .limit
+    };
+    assert_eq!(limit_of("999"), 999);
+    assert_eq!(limit_of("1000"), 1000);
+    assert_eq!(limit_of("1001"), 1000);
+    let at = page_of(
+        1000,
+        &window(&q(&[("limit", "1000")]), "keys", "", 200)
+            .ok()
+            .unwrap(),
+    );
+    assert_eq!(at.items.len(), 1000);
+    assert!(at.next_cursor.is_none(), "1000 rows fit the largest page");
+    let over = page_of(
+        1001,
+        &window(&q(&[("limit", "1001")]), "keys", "", 200)
+            .ok()
+            .unwrap(),
+    );
+    assert_eq!(
+        over.items.len(),
+        1000,
+        "a page is never more than 1000 rows"
+    );
+    assert!(over.next_cursor.is_some(), "the 1001st row is a next page");
+}
+
+/// `GET /config/versions` with no `limit` serves 100 versions: the 101st is on a next page.
+#[test]
+fn versions_limit_default_is_pinned() {
+    use crate::v1::contract::VERSIONS_LIMIT_DEFAULT;
+    assert_eq!(VERSIONS_LIMIT_DEFAULT, 100);
+    let w = window(&q(&[]), "config_versions", "", VERSIONS_LIMIT_DEFAULT)
+        .ok()
+        .unwrap_or_else(|| panic!("no limit is the default"));
+    assert_eq!(w.limit, 100);
+    let at = keyset(
+        numeric_rows(100),
+        &w,
+        "config_versions",
+        "",
+        |s| s.clone(),
+        true,
+    );
+    assert_eq!(at.items.len(), 100);
+    assert!(at.next_cursor.is_none());
+    let over = keyset(
+        numeric_rows(101),
+        &w,
+        "config_versions",
+        "",
+        |s| s.clone(),
+        true,
+    );
+    assert_eq!(over.items.len(), 100);
+    assert!(
+        over.next_cursor.is_some(),
+        "the 101st version is a next page"
+    );
 }
