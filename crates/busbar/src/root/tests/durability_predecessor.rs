@@ -386,3 +386,81 @@ async fn a_successor_rereads_the_journal_after_fencing_a_different_owner() {
     assert_eq!((stamp.from, stamp.to, stamp.sealer), (2, 2, node_b.id));
     stamp.verify(&sealer.key).unwrap();
 }
+
+/// LIM-STEP_ALERT (`STEP_ALERT` = 1 s): a sealer step (a fence, seal or store read) that has not
+/// answered within one second is alerted (`AUDIT_PREDECESSOR_SEAL_FAILED`, the node entered in
+/// the alerted set) and is still awaited to its own answer; a step that answers inside the second
+/// is never alerted. Paused tokio clock: the steps answer 1 ms before and 1 ms after the second.
+#[tokio::test]
+async fn a_step_unanswered_for_one_second_is_alerted_and_still_awaited() {
+    use super::{PredecessorInputs, Sealer};
+    use crate::root::durability::signer;
+    use busbar_kernel::persistence::boot_identity::PredecessorFence;
+    use busbar_kernel_audit::{
+        AuditSigningKey, AuditVerifyingKey, BootstrapSigner, LiveSigner, Notary,
+    };
+    use std::time::Duration;
+
+    let fixture = NativeFixture::new(74).await;
+    let seed = [0x65; 32];
+    let key_hex = AuditSigningKey::from_seed(&seed).public_key_hex();
+    let key = AuditVerifyingKey::from_hex(&key_hex).unwrap();
+    let (live, boot) = AuditSigningKey::from_seed(&seed)
+        .into_grants(LiveSigner::SameAsBootstrap)
+        .unwrap();
+    let handles = signer::spawn(Notary::new(live), BootstrapSigner::new(boot)).unwrap();
+    let (_stop_tx, stop) = tokio::sync::watch::channel(false);
+    let mut sealer = Sealer {
+        fence: PredecessorFence::new(Arc::clone(&fixture.core), "step-alert-test").unwrap(),
+        inputs: PredecessorInputs {
+            own: 12,
+            taken_at_ms: 100,
+            key_hex,
+        },
+        key,
+        host: "step-alert-test".into(),
+        handle: handles.boot,
+        book: None,
+        stop,
+        alerted: Default::default(),
+        done: Default::default(),
+        listed_ms: 100,
+        listed_at: std::time::Instant::now(),
+    };
+    tokio::time::pause();
+    let second = Duration::from_secs(1);
+    let tick = Duration::from_millis(1);
+
+    let started = tokio::time::Instant::now();
+    let answer = sealer
+        .alerting(11, "fence", async {
+            tokio::time::sleep(second - tick).await;
+            "early"
+        })
+        .await;
+    assert_eq!(answer, "early");
+    assert_eq!(started.elapsed(), second - tick);
+    assert!(
+        sealer.alerted.is_empty(),
+        "a step that answered 1 ms inside the second was alerted: {:?}",
+        sealer.alerted
+    );
+
+    let started = tokio::time::Instant::now();
+    let answer = sealer
+        .alerting(11, "fence", async {
+            tokio::time::sleep(second + tick).await;
+            "late"
+        })
+        .await;
+    assert_eq!(
+        answer, "late",
+        "an alerted step is still awaited to its own answer, never cancelled"
+    );
+    assert_eq!(started.elapsed(), second + tick);
+    assert!(
+        sealer.alerted.contains(&11),
+        "a step that had not answered at 1 s was not alerted: {:?}",
+        sealer.alerted
+    );
+}
