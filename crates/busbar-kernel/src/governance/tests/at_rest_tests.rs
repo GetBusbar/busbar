@@ -683,6 +683,239 @@ async fn the_first_keyed_boot_over_a_store_reseals_its_legacy_row_after_an_unkey
     assert_eq!(read(&restarted, &public_id), (secret, true));
 }
 
+/// The at-rest marker's schema and its plain refusal record's key (F3 SECAUDIT U1).
+const MARKER: &str = "busbar.at_rest_kid.v1";
+const REFUSAL_KEY: &[u8] = b"plain_refused";
+
+fn marker_records(
+    store: &Arc<crate::persistence::facade::CoreStore>,
+) -> crate::persistence::boot_identity::BootRecords {
+    crate::persistence::boot_identity::BootRecords::new(store.clone(), &[MARKER]).unwrap()
+}
+
+/// The store's plain refusal record, as stored.
+async fn refusal_record(store: &Arc<crate::persistence::facade::CoreStore>) -> Option<Vec<u8>> {
+    marker_records(store)
+        .records
+        .get(MARKER, REFUSAL_KEY)
+        .await
+        .unwrap()
+        .map(|value| value.expose(&crate::seal::lend()).clone())
+}
+
+/// Write `bytes` as the store's plain refusal record.
+async fn put_refusal_record(store: &Arc<crate::persistence::facade::CoreStore>, bytes: &[u8]) {
+    use crate::persistence::scoped::{Expected, Mutation, Predicate};
+    let applied = marker_records(store)
+        .decide(
+            vec![Predicate {
+                schema: MARKER.into(),
+                key: REFUSAL_KEY.to_vec(),
+                expected: Expected::Absent,
+            }],
+            vec![Mutation::Put {
+                schema: MARKER.into(),
+                key: REFUSAL_KEY.to_vec(),
+                value: busbar_contract::Secret::new(bytes.to_vec()),
+            }],
+        )
+        .await
+        .unwrap();
+    assert!(applied);
+}
+
+/// A store writer plants credential `n` of `like`'s key in the clear; its public id.
+async fn plant(
+    store: &crate::persistence::facade::CoreStore,
+    like: &CredentialSecret,
+    n: u8,
+) -> String {
+    let mut planted = like.clone();
+    planted.meta.id = format!("cred_planted_{n}");
+    planted.meta.public_id = format!("AKIA_PLANTED_{n}");
+    planted.meta.slot = n;
+    planted.secret = format!("v1:plain:planted-by-a-store-writer-{n}").into();
+    store.identity().put_credential(&planted).await.unwrap();
+    planted.meta.public_id
+}
+
+/// Whether planted credential `n` is still stored in the clear.
+async fn planted_is_plain(store: &crate::persistence::facade::CoreStore, n: u8) -> bool {
+    let id = format!("cred_planted_{n}");
+    let rows = store.identity().list_credentials_since(0).await.unwrap();
+    let row = rows
+        .iter()
+        .find(|r| r.meta.id == id)
+        .expect("the planted row");
+    is_plain(&row.secret)
+}
+
+/// F3 SECAUDIT U1 (docs/security/1.6.0-security-posture.md §5): the plain refusal survives a
+/// restart. A keyed node's boot pass completed over the store; a store writer then plants a
+/// `v1:plain:` row and the node restarts (a fresh runtime over the same store). The restarted
+/// node's boot pass does not take the planted row for a legacy one: it is not re-sealed, it stays
+/// plain, and reading it is refused (BUSBAR-8039, counted) while the sealed row still authenticates.
+#[tokio::test]
+async fn a_restarted_keyed_node_refuses_and_never_reseals_a_plain_row_planted_after_its_pass() {
+    let (store, public_id, secret) = legacy_store().await;
+    let first = node(store.clone(), 1, None).await;
+    let pass = first.boot_rewrap_credentials_async(now()).await.unwrap();
+    assert_eq!((pass.resealed, pass.pending), (1, 0), "{pass:?}");
+    let sealed = row(&store).await;
+    drop(first);
+    let planted = plant(&store, &sealed, 1).await;
+
+    let restarted = node(store.clone(), 1, None).await;
+    let pass = restarted
+        .boot_rewrap_credentials_async(now())
+        .await
+        .unwrap();
+    assert_eq!(pass.resealed, 0, "the planted row was re-sealed: {pass:?}");
+    assert!(
+        planted_is_plain(&store, 1).await,
+        "the planted row was sealed"
+    );
+
+    restarted.refresh_async().await.unwrap();
+    let counted = Counted::default();
+    let refused = metrics::with_local_recorder(&counted, || read(&restarted, &planted));
+    assert_eq!(
+        refused,
+        (String::new(), false),
+        "a plain row planted before the restart authenticated"
+    );
+    assert_eq!(
+        counted.get("busbar_credential_at_rest_plain_refused_total{}"),
+        1,
+        "the refusal is counted"
+    );
+    assert_eq!(read(&restarted, &public_id), (secret, true));
+}
+
+/// F3 SECAUDIT U1: a store a keyed node ran over before (a sealed row) but with no refusal record
+/// (an older 1.6 build wrote none, or the record was removed) is not taken for a 1.5.5 store: the
+/// boot refuses a planted plain row from its start, never re-seals it, and records the refusal.
+#[tokio::test]
+async fn a_keyed_store_with_no_refusal_record_refuses_a_planted_row_at_boot() {
+    let store = crate::real_store::core().await;
+    let (public_id, secret) = mint(&node(store.clone(), 1, None).await).await;
+    let sealed = row(&store).await;
+    let planted = plant(&store, &sealed, 2).await;
+
+    let restarted = node(store.clone(), 1, None).await;
+    let pass = restarted
+        .boot_rewrap_credentials_async(now())
+        .await
+        .unwrap();
+    assert_eq!(pass.resealed, 0, "the planted row was re-sealed: {pass:?}");
+    assert!(
+        planted_is_plain(&store, 2).await,
+        "the planted row was sealed"
+    );
+    restarted.refresh_async().await.unwrap();
+    assert_eq!(read(&restarted, &planted), (String::new(), false));
+    assert_eq!(read(&restarted, &public_id), (secret, true));
+    assert!(
+        refusal_record(&store).await.is_some(),
+        "the refusal is recorded"
+    );
+}
+
+/// F3 SECAUDIT U1: a reload reads the store's recorded refusal before its pass. A node booted with
+/// no signing key decides nothing; when a reload installs the key, a row planted after another
+/// node's completed boot pass is refused and not re-sealed.
+#[tokio::test]
+async fn a_reload_adopts_the_refusal_the_store_recorded() {
+    let (store, public_id, secret) = legacy_store().await;
+    let first = node(store.clone(), 1, None).await;
+    let pass = first.boot_rewrap_credentials_async(now()).await.unwrap();
+    assert_eq!((pass.resealed, pass.pending), (1, 0), "{pass:?}");
+    let sealed = row(&store).await;
+    drop(first);
+    let planted = plant(&store, &sealed, 3).await;
+
+    let reloaded = GovState::new_with_core(store.clone(), None, None)
+        .await
+        .unwrap();
+    reloaded.boot_rewrap_credentials_async(now()).await.unwrap();
+    reloaded.set_at_rest_keys(Some(keys(1, None)));
+    let pass = reloaded.rewrap_credentials_async(now()).await.unwrap();
+    assert_eq!(
+        pass.resealed, 0,
+        "the reload re-sealed the planted row: {pass:?}"
+    );
+    assert!(
+        planted_is_plain(&store, 3).await,
+        "the planted row was sealed"
+    );
+    reloaded.refresh_async().await.unwrap();
+    assert_eq!(read(&reloaded, &planted), (String::new(), false));
+    assert_eq!(read(&reloaded, &public_id), (secret, true));
+}
+
+/// F3 SECAUDIT U1: a refusal record that cannot be read (here malformed) fails closed. The boot
+/// refuses plain, re-seals nothing, and writes no record over it.
+#[tokio::test]
+async fn an_unreadable_refusal_record_refuses_plain_and_reseals_nothing() {
+    let (store, public_id, _) = legacy_store().await;
+    put_refusal_record(&store, b"not-a-time").await;
+    let g = node(store.clone(), 1, None).await;
+    let pass = g.boot_rewrap_credentials_async(now()).await.unwrap();
+    assert_eq!(pass.resealed, 0, "{pass:?}");
+    assert!(
+        is_plain(&row(&store).await.secret),
+        "the plain row was sealed"
+    );
+    g.refresh_async().await.unwrap();
+    let counted = Counted::default();
+    let refused = metrics::with_local_recorder(&counted, || read(&g, &public_id));
+    assert_eq!(refused, (String::new(), false));
+    assert_eq!(
+        counted.get("busbar_credential_at_rest_plain_refused_total{}"),
+        1
+    );
+    assert_eq!(
+        refusal_record(&store).await.as_deref(),
+        Some(&b"not-a-time"[..]),
+        "nothing is recorded over it"
+    );
+}
+
+/// F3 SECAUDIT U1: a refusal record whose write failed. The boot that completed its pass refuses
+/// plain for its life; the next boot refuses a row planted in between (the store holds sealed
+/// state), does not re-seal it, and writes the record.
+#[tokio::test]
+async fn a_refusal_record_that_was_not_written_is_written_by_the_next_boot() {
+    let (store, _, _) = legacy_store().await;
+    marker::fault::REFUSE_WRITES.store(true, std::sync::atomic::Ordering::SeqCst);
+    let first = node(store.clone(), 1, None).await;
+    let pass = first.boot_rewrap_credentials_async(now()).await;
+    marker::fault::REFUSE_WRITES.store(false, std::sync::atomic::Ordering::SeqCst);
+    let pass = pass.unwrap();
+    assert_eq!((pass.resealed, pass.pending), (1, 0), "{pass:?}");
+    assert_eq!(refusal_record(&store).await, None, "the write was refused");
+    let sealed = row(&store).await;
+    let planted = plant(&store, &sealed, 4).await;
+    first.refresh_async().await.unwrap();
+    assert_eq!(read(&first, &planted), (String::new(), false));
+    drop(first);
+
+    let restarted = node(store.clone(), 1, None).await;
+    let pass = restarted
+        .boot_rewrap_credentials_async(now())
+        .await
+        .unwrap();
+    assert_eq!(pass.resealed, 0, "the planted row was re-sealed: {pass:?}");
+    assert!(
+        planted_is_plain(&store, 4).await,
+        "the planted row was sealed"
+    );
+    assert!(
+        refusal_record(&store).await.is_some(),
+        "the next boot wrote the record"
+    );
+}
+
 /// F3 SECAUDIT U1 (review): the plain refusal is never decided from a marker that only names a key.
 /// A first keyed boot that named its key (`name_before_sealing`) and stopped before its pass sealed
 /// anything leaves a store with no sealed state: the next keyed boot still re-seals its legacy rows.
@@ -701,6 +934,39 @@ async fn a_store_named_by_an_interrupted_first_keyed_boot_still_reseals_its_lega
     assert_eq!((pass.resealed, pass.pending), (1, 0), "{pass:?}");
     assert_eq!(kid_of(&row(&store).await.secret), keys(1, None).kid());
     assert_eq!(read(&g, &public_id), (secret, true));
+}
+
+/// F3 SECAUDIT U1 (review): the reload that first installs keys on a node booted without them
+/// checks the store as a boot does. A keyed node sealed state here but no record exists: a row
+/// planted in the clear is refused and not re-sealed by that reload, and the record is written.
+#[tokio::test]
+async fn the_first_keyed_reload_refuses_plain_over_a_store_holding_sealed_state() {
+    let store = crate::real_store::core().await;
+    let (public_id, secret) = mint(&node(store.clone(), 1, None).await).await;
+    let sealed = row(&store).await;
+    let planted = plant(&store, &sealed, 5).await;
+
+    let reloaded = GovState::new_with_core(store.clone(), None, None)
+        .await
+        .unwrap();
+    reloaded.boot_rewrap_credentials_async(now()).await.unwrap();
+    reloaded.set_at_rest_keys(Some(keys(1, None)));
+    let pass = reloaded.rewrap_credentials_async(now()).await.unwrap();
+    assert_eq!(
+        pass.resealed, 0,
+        "the reload re-sealed the planted row: {pass:?}"
+    );
+    assert!(
+        planted_is_plain(&store, 5).await,
+        "the planted row was sealed"
+    );
+    reloaded.refresh_async().await.unwrap();
+    assert_eq!(read(&reloaded, &planted), (String::new(), false));
+    assert_eq!(read(&reloaded, &public_id), (secret, true));
+    assert!(
+        refusal_record(&store).await.is_some(),
+        "the refusal is recorded"
+    );
 }
 
 /// A refused kid (or planted-plain credential id) is remembered and reported once, for at most 64 distinct
