@@ -861,6 +861,7 @@ const DYNAMIC: &[Dynamic] = &[
             "migrate.metadata_carve_out_removed",
             "migrate.ungoverned_binding_added",
             "migrate.insecure_transport_accepted",
+            "migrate.private_reach_added",
         ],
         why: "migrate::audit_rows and busbar_migrate::LISTENER_ACCEPTED_ACTION",
     },
