@@ -1533,3 +1533,126 @@ fn the_lane_state_gauge_reads_two_while_tripped_and_one_in_half_open() {
         "a lane benched by a hard-down cooldown reads tripped"
     );
 }
+
+/// The log lines (every level, no colour, no time) a future wrote while `run` polled it.
+#[derive(Clone, Default)]
+struct DiagLog(Arc<std::sync::Mutex<Vec<u8>>>);
+impl std::io::Write for DiagLog {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+impl DiagLog {
+    async fn run<T>(&self, future: impl std::future::Future<Output = T>) -> T {
+        let writer = self.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .without_time()
+            .finish();
+        future.with_subscriber(subscriber).await
+    }
+    /// The lines that carry `diagnostic`'s banner.
+    fn lines_of(&self, diagnostic: &crate::diagnostics::Diagnostic) -> Vec<String> {
+        let banner = format!("diag={}", diagnostic.banner());
+        String::from_utf8(self.0.lock().unwrap().clone())
+            .unwrap()
+            .lines()
+            .filter(|line| line.contains(&banner))
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
+/// BUSBAR-5035: a scrape over more virtual keys than the per-key gauge limit logs the code at
+/// WARN once (latched), then at debug while the count stays over; a count back at the limit
+/// logs nothing and re-arms the warning.
+#[tokio::test]
+async fn err_busbar_5035_a_key_count_over_the_gauge_limit_warns_its_code_once() {
+    use crate::diagnostics::METRICS_KEY_GAUGE_LIMIT_EXCEEDED as CODE;
+    let _latch = key_gauge_latch().await;
+    crate::snapshot::init_for_test(Duration::from_secs(3600));
+    const LIMIT: usize = crate::config::DEFAULT_KEY_GAUGE_LIMIT;
+    assert_eq!(CODE.banner().to_string(), "BUSBAR-5035");
+    let cost = crate::cost::CostBasis::flat(1);
+
+    // At the limit: nothing logged, and the latch is re-armed.
+    let at_limit = gov_with_n_keys(LIMIT).await;
+    let log = DiagLog::default();
+    log.run(money::refresh_governance_gauges(
+        &at_limit,
+        &cost,
+        crate::store::now(),
+    ))
+    .await
+    .unwrap();
+    assert!(log.lines_of(&CODE).is_empty(), "{:?}", log.lines_of(&CODE));
+
+    let over = gov_with_n_keys(LIMIT + 1).await;
+    let first = DiagLog::default();
+    first
+        .run(money::refresh_governance_gauges(
+            &over,
+            &cost,
+            crate::store::now(),
+        ))
+        .await
+        .unwrap();
+    let lines = first.lines_of(&CODE);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].contains("WARN"),
+        "first over the limit warns: {lines:?}"
+    );
+
+    let again = DiagLog::default();
+    again
+        .run(money::refresh_governance_gauges(
+            &over,
+            &cost,
+            crate::store::now(),
+        ))
+        .await
+        .unwrap();
+    let lines = again.lines_of(&CODE);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].contains("DEBUG") && !lines[0].contains("WARN"),
+        "still over the limit logs at debug only: {lines:?}"
+    );
+}
+
+/// BUSBAR-5034: a scrape whose governance store cannot list the virtual keys logs the code (at
+/// debug, benign recurring) and skips the per-key gauges (the refresh reports the snapshot as
+/// unavailable).
+#[tokio::test]
+async fn err_busbar_5034_a_failed_key_listing_logs_its_code_and_skips_the_key_gauges() {
+    use crate::diagnostics::METRICS_SCRAPE_LIST_KEYS_FAILED as CODE;
+    use crate::persistence::test_backend::{attach, Backend};
+    crate::snapshot::init_for_test(Duration::from_secs(3600));
+    assert_eq!(CODE.banner().to_string(), "BUSBAR-5034");
+    let backend = Arc::new(Backend::default());
+    let gov = GovState::new_with_core(Arc::new(attach(backend.clone()).await), None, None)
+        .await
+        .unwrap();
+    backend
+        .fail_next_scan
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let log = DiagLog::default();
+    let refreshed = log
+        .run(money::refresh_governance_gauges(
+            &gov,
+            &crate::cost::CostBasis::flat(1),
+            crate::store::now(),
+        ))
+        .await;
+    assert_eq!(refreshed, Err("the current key snapshot is unavailable"));
+    let lines = log.lines_of(&CODE);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("DEBUG"), "{lines:?}");
+}

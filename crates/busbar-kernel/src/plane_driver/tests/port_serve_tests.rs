@@ -3095,6 +3095,303 @@ async fn route_policy_selections_and_rejections_counters_move() {
     );
 }
 
+/// One routed session over a two-member pool walk (no member carries any tag) whose route has
+/// `gates` and the member set routing policy `policy`, driven to its end, with every registered
+/// code it logged. The fixture is `route_policy_selections_and_rejections_counters_move`'s.
+async fn walked_logging(
+    gates: Vec<Arc<crate::plane_driver::port_hooks::Call>>,
+    policy: Option<Arc<crate::plane_driver::port_hooks::Call>>,
+) -> (
+    Result<(), SessionError>,
+    crate::plane_driver::port_hooks::tests::Diags,
+) {
+    use crate::plane_driver::hooks::{CandidateFacts, Constraint};
+    use crate::plane_driver::port_hooks::tests::{Diags, Fixture};
+    use crate::plane_driver::port_hooks::Invocation;
+    use crate::plane_driver::port_upstream::Wants;
+    use busbar_contract::kept::Text;
+
+    struct Hooked {
+        invocation: Invocation,
+        context: crate::host_services::InvocationContext,
+    }
+    impl Effects for Hooked {
+        fn hooks(&self) -> Option<&Invocation> {
+            Some(&self.invocation)
+        }
+        fn invocation(&self) -> Option<&crate::host_services::InvocationContext> {
+            Some(&self.context)
+        }
+        fn emit(&self, _: u64, _: &[u8]) {}
+    }
+    #[derive(Default)]
+    struct Ranked {
+        queue: VecDeque<Candidate>,
+    }
+    impl Members for Ranked {
+        fn hook_scope(&mut self, _: &Wants) -> Option<crate::plane_driver::RoutedScope> {
+            Some(crate::plane_driver::RoutedScope {
+                member_set: Text::fixed("pool"),
+                container: Text::EMPTY,
+            })
+        }
+        fn hook_candidates(
+            &mut self,
+            _: &Wants,
+            _: crate::hooks::RequestedSignals,
+            each: &mut dyn FnMut(CandidateFacts, &Text),
+        ) -> bool {
+            for idx in 0..2 {
+                let lane = Text::from(std::sync::Arc::<str>::from(format!("lane-{idx}")));
+                each(
+                    CandidateFacts {
+                        idx,
+                        ..CandidateFacts::default()
+                    },
+                    &lane,
+                );
+            }
+            true
+        }
+        fn hook_constrain(&mut self, _: &Wants, _: Constraint) -> bool {
+            true
+        }
+        async fn next(&mut self, _: &Wants) -> Option<Candidate> {
+            self.queue.pop_front()
+        }
+        fn declined(&mut self, _: &Candidate) {}
+        fn failed(&mut self, _: &Candidate, _: &Failure) {}
+        fn served(&mut self, _: &Candidate) {}
+    }
+
+    let fixture = Fixture::new();
+    let mut selected = fixture.selected.clone();
+    selected.gates = gates.into();
+    selected.policy = policy;
+    let context = fixture.context.clone();
+    let governance = gov_state().await;
+    let diags = Diags::default();
+    let logged = diags.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        tracing::subscriber::with_default(logged.subscriber(), || {
+            let effects = Hooked {
+                invocation: Invocation {
+                    binder: bindings(&selected, governance),
+                    principal: None,
+                    now_s: 1,
+                    classes: Arc::default(),
+                    journal: None,
+                    unit: UnitKey::new(7),
+                    records: None,
+                },
+                context,
+            };
+            let plane = forwarding();
+            let store = Store;
+            let resolver = Resolver::new(&store, Some([1; 32]));
+            let refusals = CoreRefusals::new();
+            let books = Log::default();
+            let mut walk = Ranked {
+                queue: VecDeque::from([candidate()]),
+            };
+            let mut far = Far;
+            run_walked(
+                &plane,
+                &req(),
+                b"{}",
+                Drive {
+                    resolver: &resolver,
+                    members: Some(&mut walk),
+                    send: Some(&mut far),
+                    protocol: "openai",
+                    refusals: &refusals,
+                    effects: &effects,
+                    books: &books,
+                    carrier: None,
+                },
+            )
+            .map(|_| ())
+        })
+    })
+    .await
+    .unwrap();
+    (result, diags)
+}
+
+/// A routing hook named `name` that answers `verb` (a REJECT at `reject_status`; a RESTRICT to
+/// the tag `absent`, which no member carries), `on_empty` deciding an empty restrict.
+fn answering_hook(
+    name: &str,
+    verb: u32,
+    reject_status: Option<u16>,
+    on_empty: crate::config::PolicyOnError,
+) -> Arc<crate::plane_driver::port_hooks::Call> {
+    use busbar_plugin_sdk::kinds::hook::hook as abi;
+    use busbar_ports::hook::{HookAnswer, HookCall, HookPort, HookView};
+    use busbar_ports::CallCx;
+    struct Answers(HookAnswer);
+    impl HookPort for Answers {
+        fn points(&self) -> u32 {
+            1 << abi::POINT_ROUTE
+        }
+        fn facts(&self) -> u64 {
+            0
+        }
+        fn on<'a>(&'a self, _: CallCx, _: u32, _: &'a HookView<'a>) -> HookCall<'a> {
+            HookCall::Done(Ok(self.0.clone()))
+        }
+    }
+    let restrict = if verb == abi::VERB_RESTRICT {
+        vec![Box::<str>::from("absent")]
+    } else {
+        Vec::new()
+    };
+    let mut call = crate::plane_driver::port_hooks::tests::configured(
+        Arc::new(Answers(HookAnswer {
+            verb,
+            reject_status,
+            order: Vec::new(),
+            restrict,
+            message: None,
+            rewrite: None,
+        })),
+        crate::config::PromptAccess::No,
+        crate::config::UserAccess::No,
+    );
+    let held = Arc::get_mut(&mut call).unwrap();
+    held.name = Arc::from(name);
+    held.on_empty = on_empty;
+    call
+}
+
+/// BUSBAR-5022: the member set's routing policy that rejects is logged under its code (not the
+/// gate's 5019) and the caller is refused at the policy's own status in core's sanitized words.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn err_busbar_5022_a_rejecting_routing_policy_logs_its_code_and_refuses_at_its_status() {
+    use crate::diagnostics::ROUTING_POLICY_REJECTED as CODE;
+    use busbar_plugin_sdk::kinds::hook::hook as abi;
+    let policy = answering_hook(
+        "err5022-policy",
+        abi::VERB_REJECT,
+        Some(409),
+        crate::config::PolicyOnError::Reject,
+    );
+    let (result, diags) = walked_logging(Vec::new(), Some(policy)).await;
+    match result {
+        Err(SessionError::HookRefused(refusal)) => {
+            assert_eq!(refusal.status, 409, "the policy's own status");
+            assert_eq!(refusal.text, "the request was refused by policy");
+        }
+        other => panic!("a rejecting routing policy is the caller's refusal: {other:?}"),
+    }
+    assert_eq!(CODE.banner().to_string(), "BUSBAR-5022");
+    assert_eq!(
+        diags.of(&CODE),
+        vec![tracing::Level::DEBUG],
+        "{:?}",
+        diags.codes()
+    );
+    assert!(diags
+        .of(&crate::diagnostics::DECISION_GATE_REJECTED)
+        .is_empty());
+}
+
+/// BUSBAR-5020 on the request path: a gate's restrict that leaves no member, `on_empty:
+/// weighted`, is passed over (the request is served) and logged under its code.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn err_busbar_5020_a_gate_restrict_left_empty_is_served_and_logs_its_code() {
+    use crate::diagnostics::DECISION_GATE_RESTRICT_WEIGHTED_ESCAPE as CODE;
+    use busbar_plugin_sdk::kinds::hook::hook as abi;
+    let gate = answering_hook(
+        "err5020-gate",
+        abi::VERB_RESTRICT,
+        None,
+        crate::config::PolicyOnError::Weighted,
+    );
+    let (result, diags) = walked_logging(vec![gate], None).await;
+    assert!(result.is_ok(), "the restrict is passed over: {result:?}");
+    // The stage enforces the gates' restricts before and again after the policy, so a passed
+    // over gate restrict may be logged at each: every line is the code, at debug.
+    let levels = diags.of(&CODE);
+    assert!(
+        !levels.is_empty() && levels.iter().all(|level| *level == tracing::Level::DEBUG),
+        "{:?}",
+        diags.codes()
+    );
+}
+
+/// BUSBAR-5021 on the request path: a gate's restrict that leaves no member, `on_empty: reject`,
+/// refuses the request (503, the required-gate refusal) and is logged under its code.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn err_busbar_5021_a_gate_restrict_left_empty_refuses_and_logs_its_code() {
+    use crate::diagnostics::DECISION_GATE_RESTRICT_REJECT as CODE;
+    use busbar_plugin_sdk::kinds::hook::hook as abi;
+    let gate = answering_hook(
+        "err5021-gate",
+        abi::VERB_RESTRICT,
+        None,
+        crate::config::PolicyOnError::Reject,
+    );
+    let (result, diags) = walked_logging(vec![gate], None).await;
+    match result {
+        Err(SessionError::HookRefused(refusal)) => assert_eq!(refusal.status, 503),
+        other => panic!("an empty rejecting restrict refuses the request: {other:?}"),
+    }
+    assert_eq!(
+        diags.of(&CODE),
+        vec![tracing::Level::DEBUG],
+        "{:?}",
+        diags.codes()
+    );
+}
+
+/// BUSBAR-5023 on the request path: the routing policy's restrict that leaves no member,
+/// `on_empty: weighted`, is passed over (the request is served) and logged under its code.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn err_busbar_5023_a_policy_restrict_left_empty_is_served_and_logs_its_code() {
+    use crate::diagnostics::ROUTING_POLICY_RESTRICT_WEIGHTED_ESCAPE as CODE;
+    use busbar_plugin_sdk::kinds::hook::hook as abi;
+    let policy = answering_hook(
+        "err5023-policy",
+        abi::VERB_RESTRICT,
+        None,
+        crate::config::PolicyOnError::Weighted,
+    );
+    let (result, diags) = walked_logging(Vec::new(), Some(policy)).await;
+    assert!(result.is_ok(), "the restrict is passed over: {result:?}");
+    assert_eq!(
+        diags.of(&CODE),
+        vec![tracing::Level::DEBUG],
+        "{:?}",
+        diags.codes()
+    );
+}
+
+/// BUSBAR-5024 on the request path: the routing policy's restrict that leaves no member,
+/// `on_empty: reject`, refuses the request (503) and is logged under its code.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn err_busbar_5024_a_policy_restrict_left_empty_refuses_and_logs_its_code() {
+    use crate::diagnostics::ROUTING_POLICY_RESTRICT_REJECT as CODE;
+    use busbar_plugin_sdk::kinds::hook::hook as abi;
+    let policy = answering_hook(
+        "err5024-policy",
+        abi::VERB_RESTRICT,
+        None,
+        crate::config::PolicyOnError::Reject,
+    );
+    let (result, diags) = walked_logging(Vec::new(), Some(policy)).await;
+    match result {
+        Err(SessionError::HookRefused(refusal)) => assert_eq!(refusal.status, 503),
+        other => panic!("an empty rejecting restrict refuses the request: {other:?}"),
+    }
+    assert_eq!(
+        diags.of(&CODE),
+        vec![tracing::Level::DEBUG],
+        "{:?}",
+        diags.codes()
+    );
+}
+
 /// Owner decision 18, money on the head of an upgrade: the unit's money is admitted before the walk, as for
 /// any forwarded request. A key the money callback refuses is answered as any refused request is: no member
 /// is dialled, the caller's side is never read for a message, and no 101 is written. (The setup is
