@@ -1286,7 +1286,7 @@ async fn a_signal_handler_that_fails_to_register_logs_busbar_9009_and_parks() {
             .count()
     };
     let installed: std::io::Result<u8> = Ok(7);
-    super::await_signal(installed, "test handler", |n| async move {
+    super::await_signal(installed, "test handler", "TEST", |n| async move {
         assert_eq!(n, 7);
     })
     .await;
@@ -1294,7 +1294,7 @@ async fn a_signal_handler_that_fails_to_register_logs_busbar_9009_and_parks() {
     let failed: std::io::Result<u8> = Err(std::io::Error::other("no handler for you"));
     let parked = tokio::time::timeout(
         std::time::Duration::from_millis(200),
-        super::await_signal(failed, "test handler", |_| async {}),
+        super::await_signal(failed, "test handler", "TEST", |_| async {}),
     )
     .await;
     assert!(parked.is_err(), "the failed branch parks forever");

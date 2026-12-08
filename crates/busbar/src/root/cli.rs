@@ -1182,9 +1182,22 @@ pub(crate) fn providers_override_notice(
 fn generate_signing_key_command() -> i32 {
     generate_signing_key_with(
         busbar_kernel::boot::generate_signing_key_hex,
-        &mut std::io::stdout(),
-        &mut std::io::stderr(),
+        &mut Unwrapped(std::io::stdout()),
+        &mut Unwrapped(std::io::stderr()),
     )
+}
+
+/// A sink whose write failures panic, as `println!` and `eprintln!` do.
+struct Unwrapped<W>(W);
+
+impl<W: std::io::Write> std::io::Write for Unwrapped<W> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        Ok(self.0.write(bytes).expect("failed printing"))
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.flush().expect("failed flushing");
+        Ok(())
+    }
 }
 
 /// The command over an injectable key source and sinks (the test seam for BUSBAR-9011).
