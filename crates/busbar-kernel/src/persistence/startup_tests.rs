@@ -2335,6 +2335,34 @@ async fn t18_the_slow_step_check_measures_each_r0_gap() {
     }
 }
 
+/// LIM-SLOW_STEP: a gap between two progress writes of exactly SLOW_STEP (45 s) is not reported;
+/// a gap one millisecond longer is reported once, as FIRST_START_SLOW_STEP naming the step.
+#[tokio::test(start_paused = true)]
+async fn the_slow_step_is_reported_one_past_its_budget_and_not_at_it() {
+    let backend = Arc::new(Backend::default());
+    let a = admitted(&mut startup(&backend, true)).await;
+    let fs = a.first_start().unwrap();
+    let slow = |log: &str| {
+        log.matches(&banner(&crate::diagnostics::FIRST_START_SLOW_STEP))
+            .count()
+    };
+    // Restart the gap at a known instant: whatever admission took is not this test's gap.
+    fs.note_r0_commit();
+    let ((), at_budget) = capture_diagnostics(async {
+        tokio::time::advance(Duration::from_secs(45)).await;
+        fs.note_r0_commit();
+    })
+    .await;
+    assert_eq!(slow(&at_budget), 0, "{at_budget}");
+    let ((), past_budget) = capture_diagnostics(async {
+        tokio::time::advance(Duration::from_secs(45) + Duration::from_millis(1)).await;
+        fs.note_r0_commit();
+    })
+    .await;
+    assert_eq!(slow(&past_budget), 1, "{past_budget}");
+    assert!(past_budget.contains("r0-commit"), "{past_budget}");
+}
+
 #[test]
 fn r0_progress_row_has_a_fixed_layout_and_refuses_anything_else() {
     let row = first_start::R0Progress {
