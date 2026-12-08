@@ -85,6 +85,10 @@ test = false
 doc = false
 bench = false
 
+# The unsafe rule (owner, 2 Dec 2026): first-party code forbids unsafe; fuzz_target! is libfuzzer-sys's macro.
+[lints.rust]
+unsafe_code = "forbid"
+
 [workspace]
 
 # Patches are effective only at the consuming workspace root, and this is its own: the same rows

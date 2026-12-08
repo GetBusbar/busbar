@@ -2393,3 +2393,7 @@ async fn runtime_locates_frames_without_replay_live_and_reopened() {
 /// SEALING-FIX r20 §9 test 30, kernel parts: the Ephemeral journal cut.
 #[path = "tests/journal_cut_tests.rs"]
 mod cut;
+
+/// The published bounds of the replay base and the read-ahead, each at its boundary.
+#[path = "tests/journal_limit_bounds_tests.rs"]
+mod limit_bounds;

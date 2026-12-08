@@ -683,3 +683,31 @@ fn an_ancestor_that_expires_before_the_token_is_refused() {
     ks.mint(&mint_req(&sc, &same))
         .expect("an ancestor ending with the token mints");
 }
+
+/// A delegated token names at most 2 ancestors: a chain of 2 mints, a chain of 3 is refused.
+#[test]
+fn max_delegate_chain_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(MAX_DELEGATE_CHAIN, 2);
+    let ks = keyset();
+    let sc = scopes();
+    let chain = |n: usize| -> Vec<ChainLink> {
+        (0..n)
+            .map(|_| ChainLink {
+                j: ks
+                    .new_token_id("vk_root", None, EXP)
+                    .expect("an ancestor id"),
+                c: None,
+            })
+            .collect()
+    };
+    for n in 0..=2 {
+        let ch = chain(n);
+        assert!(ks.mint(&mint_req(&sc, &ch)).is_ok(), "{n} ancestors");
+    }
+    let ch = chain(3);
+    assert_eq!(
+        ks.mint(&mint_req(&sc, &ch)).map(|m| m.exp),
+        Err(DelegateMintError::InvalidClaims),
+        "3 ancestors"
+    );
+}

@@ -735,7 +735,7 @@ fn trailers_follow_the_body_and_carry_the_headers_after_them() {
                 status: 200,
                 fields: vec![(b"content-type".to_vec(), b"application/grpc".to_vec())],
             },
-            ToClient::Body(b"b".to_vec()),
+            ToClient::Body(bytes::Bytes::from_static(b"b")),
             ToClient::Trailers(vec![(b"grpc-status".to_vec(), b"0".to_vec())]),
             ToClient::End,
         ]
@@ -853,7 +853,10 @@ fn an_emit_reaches_its_effect_in_sink_order_and_is_not_a_client_item() {
         *fx.0.lock().unwrap(),
         vec![(5, b"a".to_vec()), (5, b"b".to_vec())]
     );
-    assert_eq!(first.client, vec![ToClient::Body(b"r".to_vec())]);
+    assert_eq!(
+        first.client,
+        vec![ToClient::Body(bytes::Bytes::from_static(b"r"))]
+    );
 }
 
 #[test]
@@ -885,8 +888,8 @@ fn a_local_answer_joins_the_request_and_end_answers_in_order() {
                 status: 200,
                 fields: Vec::new()
             },
-            ToClient::Body(b"a".to_vec()),
-            ToClient::Body(b"b".to_vec()),
+            ToClient::Body(bytes::Bytes::from_static(b"a")),
+            ToClient::Body(bytes::Bytes::from_static(b"b")),
             ToClient::End,
         ]
     );
@@ -934,7 +937,10 @@ fn a_render_is_the_plane_s_own_head_body_and_end() {
     let fx = Emitted::default();
     let items = render(&script, &req(), 1, b"", &fx).unwrap();
     assert!(matches!(items[0], ToClient::Head { status: 401, .. }));
-    assert_eq!(items[1], ToClient::Body(b"{\"error\":1}".to_vec()));
+    assert_eq!(
+        items[1],
+        ToClient::Body(bytes::Bytes::from_static(b"{\"error\":1}"))
+    );
     assert_eq!(items[2], ToClient::End);
 }
 
@@ -958,7 +964,10 @@ fn a_refusal_is_rendered_by_the_plane_and_falls_back_to_core_s_text_when_it_cann
         ..Script::default()
     };
     let items = refuse(&rendering, &req(), &denial(), &fx);
-    assert_eq!(items[1], ToClient::Body(b"plane words".to_vec()));
+    assert_eq!(
+        items[1],
+        ToClient::Body(bytes::Bytes::from_static(b"plane words"))
+    );
     let failing = Script {
         fail_render: true,
         ..Script::default()
@@ -967,7 +976,7 @@ fn a_refusal_is_rendered_by_the_plane_and_falls_back_to_core_s_text_when_it_cann
     assert!(matches!(items[0], ToClient::Head { status: 401, .. }));
     assert_eq!(
         items[1],
-        ToClient::Body(b"authentication required".to_vec())
+        ToClient::Body(bytes::Bytes::from_static(b"authentication required"))
     );
 }
 
@@ -2144,4 +2153,48 @@ fn a_logged_member_text_keeps_sixty_four_bytes_and_cuts_the_sixty_fifth() {
     assert_eq!(super::bounded(&straddles), "a".repeat(63));
     let ends_at = format!("{}é", "a".repeat(62));
     assert_eq!(super::bounded(&ends_at), ends_at);
+}
+
+#[test]
+fn client_body_clone_shares_payload_storage() {
+    let body = ToClient::Body(vec![42_u8; 4096].into());
+    let shared = body.clone();
+    let (ToClient::Body(first), ToClient::Body(second)) = (&body, &shared) else {
+        panic!("body");
+    };
+    assert_eq!(
+        first.as_ptr(),
+        second.as_ptr(),
+        "a response tee must retain the same allocation"
+    );
+    drop(body);
+    let ToClient::Body(second) = shared else {
+        panic!("body");
+    };
+    assert_eq!(&second[..], &[42_u8; 4096]);
+}
+
+#[test]
+fn client_message_clone_shares_payload_storage() {
+    let body = ToClient::Msg {
+        flags: 7,
+        bytes: vec![43_u8; 4096].into(),
+    };
+    let shared = body.clone();
+    let (
+        ToClient::Msg { bytes: first, .. },
+        ToClient::Msg {
+            bytes: second,
+            flags,
+        },
+    ) = (&body, &shared)
+    else {
+        panic!("message");
+    };
+    assert_eq!(
+        first.as_ptr(),
+        second.as_ptr(),
+        "a message tee must retain the same allocation"
+    );
+    assert_eq!(*flags, 7);
 }

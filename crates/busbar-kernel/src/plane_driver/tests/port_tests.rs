@@ -375,8 +375,8 @@ async fn a_buffered_line_keeps_its_credit_until_the_writer_drops_it() {
     let (sender, receiver) = tokio::sync::oneshot::channel();
     let sink = super::LineAnswer::new(sender, super::LineBody::empty(Some(&request)).unwrap());
     let mut items = vec![
-        ToClient::Body(vec![1; 8]),
-        ToClient::Body(vec![2; 8]),
+        ToClient::Body(bytes::Bytes::from(vec![1; 8])),
+        ToClient::Body(bytes::Bytes::from(vec![2; 8])),
         ToClient::End,
     ];
     assert!(std::future::poll_fn(|cx| sink.poll_items(cx, &mut items)).await);
@@ -397,8 +397,8 @@ async fn a_line_that_runs_out_of_credit_never_publishes_its_prefix() {
     let (sender, receiver) = tokio::sync::oneshot::channel();
     let sink = super::LineAnswer::new(sender, super::LineBody::empty(Some(&request)).unwrap());
     let mut items = vec![
-        ToClient::Body(vec![1; 40]),
-        ToClient::Body(vec![2; 40]),
+        ToClient::Body(bytes::Bytes::from(vec![1; 40])),
+        ToClient::Body(bytes::Bytes::from(vec![2; 40])),
         ToClient::End,
     ];
     assert!(!std::future::poll_fn(|cx| sink.poll_items(cx, &mut items)).await);

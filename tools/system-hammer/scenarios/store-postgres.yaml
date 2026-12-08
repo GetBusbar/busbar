@@ -1,17 +1,22 @@
 name: store-postgres
 group: stores
-description: openai>openai with keys auth, the postgres store plugin against postgres in docker.
+description: "openai>openai with keys auth, the postgres store plugin against postgres in docker (image digest as busbar-ci ci-postgres)."
 plugins: [busbar-store-postgres]
 docker:
-  - { var: PG_PORT, image: "postgres:16", port: 5432, env: { POSTGRES_PASSWORD: hammer }, ready_log: "database system is ready to accept connections", ready_count: 2 }
-env:
-  BUSBAR_ADMIN_TOKEN: "{ADMIN_BEARER}"
+  - { var: PG_PORT, image: "mirror.gcr.io/library/postgres:16@sha256:95206741a5b214807675e14165369d05b93a9cf692223b616d07cca227e74b0b", port: 5432, env: { POSTGRES_PASSWORD: hammer }, ready_log: "database system is ready to accept connections", ready_count: 2 }
 config: |
+  config_version: 1
   listen: "{LISTEN}"
   admin_listen: "{ADMIN}"
+  listen_insecure_transport: { accept: [plaintext], reason: "loopback hammer node" }
+  admin_listen_insecure_transport: { accept: [plaintext], reason: "loopback hammer node" }
+  admin_require_mtls: false
   public_url: "http://{LISTEN}"
   identity-providers:
-    admin-tokens: { module: admin-tokens, token: { env: BUSBAR_ADMIN_TOKEN } }
+    admin-tokens: { module: admin-tokens, settings: { sha256: "{ADMIN_BEARER_SHA256}" } }
+    # 1.6 reads a key from `authorization` alone unless the keys instance names its carriers:
+    # the anthropic and gemini clients present theirs in `x-api-key` and `x-goog-api-key`.
+    keys: { module: keys, settings: { carriers: [authorization, x-api-key, x-goog-api-key] } }
   auth:
     chain: [keys]
     admin_auth: [admin-tokens]
@@ -20,20 +25,23 @@ config: |
     bench:
       limits:
         - { requests: 1000000000, per: minute }
-  advanced:
-    allow_destinations: ["127.0.0.1"]
   providers:
     openai: { api_key: { env: HAMMER_UPSTREAM_KEY } }
-  models:
-    m-openai: { provider: openai }
+  pools:
+    insecure_transport: { accept: plaintext, reason: "loopback hammer mock" }
+    models:
+      m-openai: { provider: openai }
   plugins:
     enabled: true
     dir: "{WORK}/plugins"
     trust: { allow_unsigned: true }
-  store: { module: postgres, settings: { url: "postgres://postgres:hammer@127.0.0.1:{PG_PORT}/postgres" } }
+  store:
+    module: postgres
+    insecure_transport: { accept: plaintext, reason: "loopback hammer postgres in docker" }
+    settings: { url: "postgres://postgres:hammer@127.0.0.1:{PG_PORT}/postgres" }
 providers: |
-  openai: { protocol: openai, base_url: "{MOCK}" }
+  openai: { protocol: openai, base_url: "{MOCK}", error_map: {} }
 setup:
-  - mint_key: { as: KEY, group: bench }
+  - mint_key: { as: KEY, group: bench, allow: [pools] }
 matrix:
   - { ingress: [openai], egress: [openai], key: "{KEY}", shape: { closed: 32 } }
