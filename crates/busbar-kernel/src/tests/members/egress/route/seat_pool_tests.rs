@@ -596,3 +596,91 @@ fn connection_route_binds_nested_declared_exchange_without_shared_auth_or_peer_i
         route.spelled
     );
 }
+
+/// A member registered through the provider catalog (`decisions.models.classifier`) is walked by its own name, in a set
+/// of its own: that is the walk a hook's child bound to it takes. A group it belongs to is never walked for it, and a
+/// member only a group holds is not bound. RED before the fix: a bound walk knew the seat's registrations alone, so the
+/// documented grant (`target_binding: classifier`) named no member and refused the boot.
+#[test]
+fn a_bound_walk_takes_a_catalog_members_own_walk() {
+    use crate::plane_driver::port_egress::PortUpstream;
+    const ALONE: &str = "9:decisions:model:10:classifier";
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .expect("a runtime");
+    let named = |name: &'static str, table: &Arc<ConfiguredUpstreams>| {
+        let seat = SeatMemberSet::of("decisions", table).expect("the set composes");
+        let mut set = seat.member_sets.get("decisions").expect("one set").clone();
+        set.name = busbar_contract::kept::Text::Fixed(name);
+        (set, seat.routes)
+    };
+    let alone = upstreams(json!({"classifier": {"url": "https://classifier.test"}}));
+    let both = upstreams(json!({
+        "classifier": {"url": "https://classifier.test"},
+        "other": {"url": "https://other.test"},
+    }));
+    // The seat registers nothing of its own: every member is the catalog's.
+    let own = SeatMemberSet::of("decisions", &upstreams(json!({}))).expect("an empty seat");
+    let mut member_sets = own.member_sets.clone();
+    let (group, routes) = named("9:decisions:pool:4:pair", &both);
+    let (single, _) = named(ALONE, &alone);
+    for set in [group, single] {
+        member_sets.insert(set.name.clone(), set);
+    }
+    let egress = Egress {
+        caller: InstanceId(1 << 40),
+        conns: Arc::new(TestConns::new()).egress_conns(),
+        breaker: crate::plane_driver::fixed_breaker(Arc::new(TestBreaker::new())),
+        capacity: Arc::new(busbar_kernel_egress::ports::MemberPermits::default()),
+        clock: TestClock::at(rt.handle().clone(), 1_000).host,
+        journal: Arc::new(TestJournal::new()),
+        telemetry: Arc::new(crate::plane_driver::walk_telemetry::WalkTelemetry::default()),
+        member_sets,
+        routes,
+        stream_ceiling_secs: STREAM_CEILING_SECS,
+        stated_ceiling_secs: 0,
+        error_body_max: DEFAULT_ERROR_BODY_MAX,
+        request_body_max: crate::config::limits::default_request_body_max_bytes(),
+        caller_fields: None,
+        described: Default::default(),
+    };
+    let registered = upstream_targets("decisions", both);
+    let walk = PortEgress::new(
+        Arc::new(egress),
+        Arc::new(crate::teller::Kernel::new()),
+        own.member_set,
+        Accept::default(),
+        Arc::new(move |_: &str, member: &str| registered("decisions", member)),
+        crate::plane_driver::verify_step::SeatVerify::new(None, "decisions"),
+    );
+    assert!(walk.reaches_member("classifier"));
+    assert!(
+        !walk.reaches_member("other") && !walk.reaches_member("pair") && !walk.reaches_member(""),
+        "a member only a group holds, a group and no name are no bound member"
+    );
+    let facts = SessionFacts {
+        pending: None,
+        unit: busbar_contract::UnitKey::new(9),
+        deadline: None,
+        log: None,
+        subject: None,
+    };
+    let token = walk.token();
+    let make = |wants: &Wants, receipt: Option<&RequestMemberSetReceipt>| {
+        walk.far_end_bound(&facts, None, Some("classifier"), wants, receipt)
+    };
+    let verify = crate::plane_driver::verify_step::SeatVerify::new(None, "decisions");
+    let walked = EgressWalk::new(&make, &token, walk.targets(), &verify);
+    let picked = rt.block_on(async {
+        let mut members = walked.members();
+        let mut picked = Vec::new();
+        while let Some(member) = members.next(&Wants::default()).await {
+            picked.push((member.member_set.to_string(), member.upstream.to_string()));
+            members.declined(&member);
+        }
+        picked
+    });
+    assert_eq!(picked, [(ALONE.to_owned(), "classifier".to_owned())]);
+}
