@@ -364,6 +364,13 @@ fn staged_allow_private(entry: &str) -> Vec<bool> {
 }
 
 #[test]
+fn a_catalog_sourced_loopback_base_url_has_no_private_reach_without_consent() {
+    assert!(staged_allow_private("{api_key: none}")
+        .iter()
+        .all(|reach| !reach));
+}
+
+#[test]
 fn a_catalog_sourced_loopback_base_url_has_private_reach_with_allow_private() {
     assert!(staged_allow_private("{api_key: none, allow_private: true}")
         .iter()
