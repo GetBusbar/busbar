@@ -164,4 +164,24 @@ mod stopped_tests {
         );
         drop(held);
     }
+
+    /// Rule 4: a held cache is swept off the request path, so a lapsed lead passes on with no further request.
+    #[tokio::test]
+    async fn a_held_cache_passes_a_lapsed_lead_on() {
+        use crate::auth::verdicts::{CredentialHash, VerdictGet, VerdictKey};
+        let cache: std::sync::Arc<Verdicts> =
+            std::sync::Arc::new(Verdicts::new(VerdictPolicy::DEFAULT));
+        let key = VerdictKey {
+            auth_instance: 7_003,
+            policy_epoch: 1,
+            credential: CredentialHash([7; 32]),
+        };
+        let _hung = cache.begin(key, 0);
+        let VerdictGet::Follow(follower) = cache.begin(key, 0) else {
+            panic!("a lead stands")
+        };
+        let _held = NativeVerdicts::new(cache.clone(), []).live();
+        let told = tokio::time::timeout(std::time::Duration::from_secs(5), follower).await;
+        assert!(matches!(told, Ok(Err(_))), "the follower leads");
+    }
 }
