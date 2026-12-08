@@ -932,6 +932,47 @@ fn judge(expect: &Expect, got: &Answered) -> Option<String> {
     None
 }
 
+/// ERR-CORE-method_not_allowed: a wrong method on a route core itself serves on the data listener
+/// (`POST /healthz`; the route serves GET, and HEAD with it) is a wrong method, not an unknown
+/// path. A verified caller is told 405 with `Allow` (RFC 9110 §15.5.6) and core's
+/// `method_not_allowed` body; a caller nobody verified still receives the one 401
+/// (EDG-unknown_path_and_method), so the route table is told to nobody without a credential.
+#[test]
+fn a_wrong_method_on_a_core_route_is_405_to_a_verified_caller_only() {
+    let upstream = common::upstream::Responder::start(BTreeMap::new());
+    let booted = boot(&upstream.url(), true);
+    let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+    let good = mint(&rt, &booted, "core-wrong-method", false, None);
+    let none = || (None, Vec::new(), false);
+    for path in ["/healthz", "/livez", "/readyz"] {
+        let got = send(&rt, &booted.data, "POST", path, Some(&good), none());
+        assert_eq!(got.status, 405, "a verified POST {path}: {got:?}");
+        assert_eq!(
+            got.allow.as_deref(),
+            Some("GET, HEAD"),
+            "POST {path}: {got:?}"
+        );
+        let body: busbar_contract::json::Value =
+            busbar_contract::json::parse_value(&got.body).expect("a JSON body");
+        assert_eq!(body["error"]["code"], "method_not_allowed", "{body}");
+        let anonymous = send(&rt, &booted.data, "POST", path, None, none());
+        assert_eq!(
+            anonymous.status, 401,
+            "an unverified POST {path}: {anonymous:?}"
+        );
+    }
+    let unknown = send(
+        &rt,
+        &booted.data,
+        "POST",
+        "/no/such/path",
+        Some(&good),
+        none(),
+    );
+    assert_eq!(unknown.status, 404, "{unknown:?}");
+    assert_eq!(unknown.allow, None, "{unknown:?}");
+}
+
 #[test]
 fn inbound_table_every_route_answers_every_caller_as_the_table_says() {
     let upstream = common::upstream::Responder::start(BTreeMap::new());
