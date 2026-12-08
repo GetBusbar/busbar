@@ -306,3 +306,39 @@ fn min_body_throughput_bytes_per_sec_admits_n_and_refuses_n_plus_one() {
         )
     );
 }
+
+mod limit_bounds {
+    use std::io::Error;
+    use std::time::Duration;
+
+    use super::super::AcceptBackoff;
+
+    /// The accept backoff's FIRST delay (the core connector's `AcceptBackoff::FIRST`) is 5 ms: the
+    /// first exhaustion waits exactly 5 ms, the next one 10 ms, and a reset starts at 5 ms again.
+    #[test]
+    fn first_listener_fires_at_its_published_value() {
+        assert_eq!(AcceptBackoff::FIRST, Duration::from_millis(5));
+        let emfile = Error::from_raw_os_error(24);
+        let mut b = AcceptBackoff::new();
+        assert_eq!(b.next_delay(&emfile), Some(Duration::from_millis(5)));
+        assert_eq!(b.next_delay(&emfile), Some(Duration::from_millis(10)));
+        b.reset();
+        assert_eq!(b.next_delay(&emfile), Some(Duration::from_millis(5)));
+    }
+
+    /// The accept backoff's CAP (the core connector's `AcceptBackoff::CAP`) is 250 ms: the
+    /// doubling delays 5..160 ms stay under it, the next (320 ms uncapped) is exactly 250 ms, and
+    /// every later one stays 250 ms.
+    #[test]
+    fn cap_listener_admits_n_and_refuses_n_plus_one() {
+        assert_eq!(AcceptBackoff::CAP, Duration::from_millis(250));
+        let emfile = Error::from_raw_os_error(24);
+        let mut b = AcceptBackoff::new();
+        for ms in [5, 10, 20, 40, 80, 160] {
+            assert_eq!(b.next_delay(&emfile), Some(Duration::from_millis(ms)));
+        }
+        for _ in 0..5 {
+            assert_eq!(b.next_delay(&emfile), Some(Duration::from_millis(250)));
+        }
+    }
+}

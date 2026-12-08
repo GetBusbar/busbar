@@ -5296,3 +5296,17 @@ fn shorthand_of(sugars: &Sugars, reference: &SecretRef) -> String {
             |sugar| format!("{}:{value}", sugar.word),
         )
 }
+
+#[cfg(test)]
+mod limit_bounds {
+    /// DEFAULT_CALL_BUDGET is 1 s. It is handed to `hooks::Environment` and
+    /// `provisioning::mounts`, which need a booted generation's opened instances; only the value is
+    /// pinned here.
+    #[test]
+    fn default_call_budget_holds_at_its_boundary() {
+        assert_eq!(
+            super::DEFAULT_CALL_BUDGET,
+            std::time::Duration::from_secs(1)
+        );
+    }
+}
