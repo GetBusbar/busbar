@@ -95,3 +95,79 @@ fn a_forged_last_event_id_is_refused_counted_and_audited_like_get_audit() {
          (and audited through the same gate GET /audit uses)"
     );
 }
+
+/// A node's chain with nothing sealed: a records stream over it has no record to serve.
+struct NoRecords(Mutex<busbar_kernel_audit::AuditChain>);
+
+#[async_trait::async_trait]
+impl crate::root::units_admin::AuditView for NoRecords {
+    fn read(
+        &self,
+        take: &mut dyn FnMut(
+            &busbar_kernel_audit::AuditChain,
+            Option<&[busbar_kernel_audit::AuditRecord]>,
+        ),
+    ) {
+        let chain = self.0.lock().unwrap();
+        take(&chain, Some(&[]));
+    }
+
+    fn keys(&self) -> busbar_kernel_audit::AuditKeySet {
+        busbar_kernel_audit::AuditKeySet::new()
+    }
+}
+
+/// No plane is declared on this node.
+fn no_plane(_: &str) -> Option<busbar_contract::plane::PlaneDeclaration> {
+    None
+}
+
+/// The next data chunk the stream's body yields, or `None` once it has ended.
+async fn next_chunk(body: &mut axum::body::Body) -> Option<Vec<u8>> {
+    use http_body::Body as _;
+    let frame = std::future::poll_fn(|cx| std::pin::Pin::new(&mut *body).poll_frame(cx)).await?;
+    frame.ok()?.into_data().ok().map(|data| data.to_vec())
+}
+
+/// LIM-WAIT (`WAIT` = `RECORDS_WAIT_MAX_SECS` = 30 s): `GET /records/stream`, served by its own
+/// route handler (which applies `WAIT`), over a chain with nothing to serve writes its first
+/// keepalive comment exactly 30 s after the stream opens, and nothing at all before then. Paused
+/// tokio clock.
+#[tokio::test(start_paused = true)]
+async fn an_idle_records_stream_keeps_alive_at_thirty_seconds_and_not_before() {
+    let view: Arc<dyn crate::root::units_admin::AuditView> = Arc::new(NoRecords(Mutex::new(
+        busbar_kernel_audit::AuditChain::new().sealing_as(0x0123_4567_89ab_cdef),
+    )));
+    let live = super::node_live(view, Arc::new(no_plane));
+    let response = super::serve_records(
+        Some(axum::extract::Extension(live)),
+        "/api/v1/admin/records/stream"
+            .parse()
+            .expect("the stream's path is a URI"),
+        HeaderMap::new(),
+    )
+    .await;
+    assert_eq!(response.status(), 200, "the stream opens");
+    let mut body = response.into_body();
+    let opened = tokio::time::Instant::now();
+    let thirty = Duration::from_secs(30);
+    let early =
+        tokio::time::timeout(thirty - Duration::from_millis(1), next_chunk(&mut body)).await;
+    assert!(
+        early.is_err(),
+        "an idle stream wrote {early:?} before 30 s had passed"
+    );
+    let chunk = next_chunk(&mut body)
+        .await
+        .expect("the idle stream is still open at 30 s");
+    assert_eq!(
+        opened.elapsed(),
+        thirty,
+        "the idle stream's first keepalive is written at exactly 30 s"
+    );
+    assert_eq!(
+        chunk.as_slice(),
+        super::KEEPALIVE,
+        "what an idle stream writes at 30 s is its keepalive comment"
+    );
+}
