@@ -180,13 +180,7 @@ pub(crate) fn mounts(
             },
             credential_headers,
             body_cap,
-            timeout: if opened.limits.timeout_ms == 0 {
-                call_budget
-            } else {
-                call_budget.min(std::time::Duration::from_millis(u64::from(
-                    opened.limits.timeout_ms,
-                )))
-            },
+            timeout: super::min3_boot::call_timeout(call_budget, opened.limits.timeout_ms),
             request_ids: Arc::clone(&request_ids),
         }));
     }
