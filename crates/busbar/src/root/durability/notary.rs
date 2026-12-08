@@ -1345,3 +1345,31 @@ mod limit_bounds {
         );
     }
 }
+
+/// PD-LIM2TA: the notary's retry backoff cap at and over its boundary.
+#[cfg(test)]
+mod lim_tests {
+    use super::{next_backoff, MAX_BACKOFF};
+    use std::time::Duration;
+
+    const EVERY: Duration = Duration::from_millis(10);
+
+    #[test]
+    fn lim_max_backoff_notary_at_limit_accepted() {
+        assert_eq!(
+            next_backoff(MAX_BACKOFF / 2, EVERY),
+            MAX_BACKOFF,
+            "doubling up to exactly MAX_BACKOFF is kept"
+        );
+    }
+
+    #[test]
+    fn lim_max_backoff_notary_over_limit_refused() {
+        assert_eq!(
+            next_backoff(MAX_BACKOFF / 2 + Duration::from_millis(1), EVERY),
+            MAX_BACKOFF,
+            "a backoff that would double past MAX_BACKOFF is held at it"
+        );
+        assert_eq!(next_backoff(MAX_BACKOFF, EVERY), MAX_BACKOFF);
+    }
+}

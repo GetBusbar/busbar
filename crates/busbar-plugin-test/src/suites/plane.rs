@@ -359,6 +359,11 @@ fn feed_pieces(head: &[u8], script: &[&[u8]], mut send: impl FnMut(u32, &[u8]) -
     send(p::P_END, &[]);
 }
 
+/// Whether the walk may make attempt `attempt` (counted from 0): at most [`MAX_ATTEMPTS`] per case.
+fn may_attempt(attempt: u32) -> bool {
+    attempt < MAX_ATTEMPTS
+}
+
 /// Bound exchange fan-out as well as the core-intent round trips.
 fn next_exchange(pending: &[u32], next: &mut usize, case: usize) -> Option<u32> {
     let exchange = *pending.get(*next)?;
@@ -403,7 +408,7 @@ fn drive(
     let mut attempt = 0u32;
     // Exchange 0 is the one `upstream` answers; later ones arrive as UP_NEW.
     let mut pending: Vec<u32> = Vec::new();
-    while told.forward && !told.finished && attempt < MAX_ATTEMPTS && told.status.is_none() {
+    while told.forward && !told.finished && may_attempt(attempt) && told.status.is_none() {
         told.forward = false;
         told.retry = false;
         let target = TargetIn {
@@ -621,5 +626,23 @@ mod driver_tests {
             assert_eq!(next_exchange(&pending, &mut index, 0), Some(0));
         }
         assert_eq!(next_exchange(&pending, &mut index, 0), None);
+    }
+
+    // ---- PD-LIM2TA: the plane suite's attempt bound (MAX_ATTEMPTS) at and over its boundary ----
+
+    #[test]
+    fn lim_max_attempts_plane_suite_at_limit_accepted() {
+        assert!(
+            may_attempt(MAX_ATTEMPTS - 1),
+            "the MAX_ATTEMPTS-th attempt (counted from 0) is walked"
+        );
+    }
+
+    #[test]
+    fn lim_max_attempts_plane_suite_over_limit_refused() {
+        assert!(
+            !may_attempt(MAX_ATTEMPTS),
+            "no attempt past MAX_ATTEMPTS is walked"
+        );
     }
 }
