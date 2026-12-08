@@ -53,19 +53,22 @@ pub struct Scrub {
 /// One published version: the needles (every slot's two generations) and the index into them.
 /// `index` is `None` only for an empty set, or if the index could not be built, which masks every text whole
 /// (fail closed, never open).
+/// `version` is `ScrubState::version` as it was published; 0 = the empty first one, which replaced none.
 struct Snap {
+    version: u64,
     index: Option<Index>,
     needles: Box<[Arc<Needle>]>,
 }
 
 impl Snap {
-    fn over(needles: Vec<Arc<Needle>>) -> Snap {
+    fn over(needles: Vec<Arc<Needle>>, version: u64) -> Snap {
         let index = if needles.is_empty() {
             None
         } else {
             Index::build(&needles)
         };
         Snap {
+            version,
             index,
             needles: needles.into_boxed_slice(),
         }
@@ -276,7 +279,7 @@ impl Default for Scrub {
 impl Scrub {
     pub fn new() -> Self {
         Scrub {
-            live: ArcSwap::from_pointee(Snap::over(Vec::new())),
+            live: ArcSwap::from_pointee(Snap::over(Vec::new(), 0)),
             state: Mutex::new(ScrubState::default()),
         }
     }
@@ -359,8 +362,12 @@ impl Scrub {
     }
 
     /// Round 17: frees retired snapshots no reader holds (`strong_count == 1`), if `state` is free
-    /// (`try_lock`; returns at once otherwise). Called only by the loader's watchdog thread each scan tick.
+    /// (`try_lock`; returns at once otherwise). Called only by the loader's watchdog thread each scan tick. A set
+    /// nothing was ever published to retires nothing and is not locked (on Apple a first lock allocates).
     pub fn reclaim(&self) {
+        if self.live.load().version == 0 {
+            return;
+        }
         let mut state = match self.state.try_lock() {
             Ok(state) => state,
             Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
@@ -377,7 +384,7 @@ impl Scrub {
         for slot in state.slots.values() {
             all.extend(slot.current.iter().chain(&slot.previous).cloned());
         }
-        let old = self.live.swap(Arc::new(Snap::over(all)));
+        let old = self.live.swap(Arc::new(Snap::over(all, state.version)));
         state.retired.push(old);
     }
 
@@ -449,6 +456,41 @@ impl Scrub {
                 owned.push_str(MASK);
                 Cow::Owned(owned)
             }
+        }
+    }
+}
+
+/// The scrub sets of the instances open now, by process slot: the one list of every secret value core holds for
+/// them. The loader's slot table keeps it, so a set is listed exactly while its slot is leased, whoever else still
+/// holds the set.
+#[derive(Default)]
+pub struct ScrubInventory(Mutex<Vec<Option<Arc<Scrub>>>>);
+
+impl ScrubInventory {
+    fn lock(&self) -> MutexGuard<'_, Vec<Option<Arc<Scrub>>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Lists `scrub` as the set of `slot`. Grows by 64 slots at a time, as the slot table's pages do.
+    pub fn insert(&self, slot: u32, scrub: Arc<Scrub>) {
+        let at = slot as usize;
+        let mut sets = self.lock();
+        if sets.len() <= at {
+            sets.resize((at / 64 + 1) * 64, None);
+        }
+        sets[at] = Some(scrub);
+    }
+
+    pub fn remove(&self, slot: u32) {
+        if let Some(set) = self.lock().get_mut(slot as usize) {
+            *set = None;
+        }
+    }
+
+    /// Every listed set, in slot order. No set is listed or removed meanwhile.
+    pub fn visit(&self, mut visit: impl FnMut(&Scrub)) {
+        for set in self.lock().iter().flatten() {
+            visit(set);
         }
     }
 }
