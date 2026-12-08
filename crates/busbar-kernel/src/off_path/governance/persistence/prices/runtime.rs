@@ -1405,6 +1405,53 @@ mod limit_bounds {
         assert_eq!(RESCAN_INTERVAL.as_millis(), 5_000);
     }
 
+    /// Lets the background task run as far as it can without the clock moving.
+    async fn settle() {
+        for _ in 0..200 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    /// LIM-RESCAN_INTERVAL: the background maintenance pass runs RESCAN_INTERVAL (5 s) after the
+    /// loop starts and not before. A price entry stored behind this node's back is absent from
+    /// its copy at 4999 ms and present once the pass due at 5000 ms has rescanned the history.
+    #[tokio::test(start_paused = true)]
+    async fn the_background_rescan_runs_at_rescan_interval_and_not_before() {
+        let (store, book) = runtime_book(Arc::new(Backend::default())).await;
+        book.stop_background().await.unwrap();
+        let own = book.own().unwrap().0;
+        let stored = entry(now_ms() + 60_000, Some(own));
+        let key = stored.key;
+        let mut prepare = store.prices().prepare(stored, false).await.unwrap();
+        assert_eq!(
+            store.prices().submit(&mut prepare).await.unwrap(),
+            Outcome::Applied
+        );
+        assert!(book.entry(&key).is_none(), "stored behind the node's copy");
+
+        book.start_background().unwrap();
+        settle().await;
+        tokio::time::advance(RESCAN_INTERVAL - Duration::from_millis(1)).await;
+        settle().await;
+        assert!(
+            book.entry(&key).is_none(),
+            "no maintenance pass before RESCAN_INTERVAL"
+        );
+
+        tokio::time::advance(Duration::from_millis(1)).await;
+        for _ in 0..10_000 {
+            if book.entry(&key).is_some() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            book.entry(&key).is_some(),
+            "the pass due at RESCAN_INTERVAL rescanned the history"
+        );
+        book.stop_background().await.unwrap();
+    }
+
     #[tokio::test]
     async fn skew_ms_holds_at_its_boundary() {
         assert_eq!(SKEW_MS, 300_000);

@@ -429,3 +429,26 @@ async fn effective_binding_keeps_bootstrap_bindings_and_source_leases_immutable(
         "each immutable binding generation has fresh custody"
     );
 }
+
+/// LIM-ROTATION_POLL: the host refresher keeps a prefix due again ROTATION_POLL (30 s) after each
+/// poll it runs (`Refreshable::refresh` answers the next due instant; the refresher runs an item
+/// once `due <= now`). Polled at an injected instant, the prefix is not yet due 29.999 s later and
+/// is due exactly 30 s later; three polls in a row land 90 s after the first.
+#[tokio::test]
+async fn the_rotation_poll_is_next_due_thirty_seconds_after_each_poll_and_not_before() {
+    use busbar_kernel::refresh::Refreshable;
+    let secrets = secrets();
+    let first = Instant::now() + Duration::from_secs(3_600);
+    let mut polled = first;
+    for _ in 0..3 {
+        let due = secrets.refresh(polled);
+        assert!(
+            due > polled + Duration::from_millis(29_999),
+            "not due one millisecond before 30 s"
+        );
+        assert!(due <= polled + Duration::from_secs(30), "due at 30 s");
+        assert_eq!(due.duration_since(polled), Duration::from_secs(30));
+        polled = due;
+    }
+    assert_eq!(polled.duration_since(first), Duration::from_secs(90));
+}
