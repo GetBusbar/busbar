@@ -49,6 +49,11 @@ pub struct Req {
     /// counts as `body_miss` only for a request started in the measured window; warmup and later
     /// misses are only logged.
     pub expect_contains: Option<Vec<u8>>,
+    /// A hosted credential form to begin before every send: a GET of this path (the sign-in page of
+    /// one method) answers the login cookie and the form's `__state`; the request then carries the
+    /// cookie and its body's `{STATE}` is that state. Each send is one whole login: the state is
+    /// single-use, so it cannot be fixed in the scenario.
+    pub form_begin: Option<String>,
     /// Relative weight in the case's mix.
     pub weight: u32,
 }
@@ -209,6 +214,14 @@ struct Prepared {
     body: Bytes,
     expect_status: u16,
     expect_contains: Option<Vec<u8>>,
+    /// The form to begin first (see [`Req::form_begin`]).
+    begin: Option<Begin>,
+}
+
+/// The request that begins a hosted credential form.
+struct Begin {
+    uri: Uri,
+    headers: HeaderMap,
 }
 
 /// A request path the driver sends as written: an absolute path with an optional query.
@@ -223,6 +236,27 @@ pub fn check_path(path: &str) -> Result<(), String> {
 
 fn prepare(plan: &Plan) -> Result<Vec<Prepared>, String> {
     let authority = plan.addr.to_string();
+    // h1 sends the origin form (the authority goes in `host`); h2c the absolute form, whose
+    // authority becomes `:authority`.
+    let uri_of = |path: &str| -> Result<Uri, String> {
+        match plan.proto {
+            Proto::H1 => Uri::builder(),
+            Proto::H2c => Uri::builder().scheme("http").authority(authority.as_str()),
+        }
+        .path_and_query(path)
+        .build()
+        .map_err(|e| format!("bad path {path:?}: {e}"))
+    };
+    let head_of = || {
+        let mut headers = HeaderMap::new();
+        if plan.proto == Proto::H1 {
+            headers.insert(
+                http::header::HOST,
+                HeaderValue::from_str(&authority).expect("authority is a header value"),
+            );
+        }
+        headers
+    };
     // The mix: each request repeated `weight` times, interleaved deterministically.
     let mut order: Vec<usize> = Vec::new();
     let max_w = plan.reqs.iter().map(|r| r.weight.max(1)).max().unwrap_or(1);
@@ -238,22 +272,18 @@ fn prepare(plan: &Plan) -> Result<Vec<Prepared>, String> {
         .map(|i| -> Result<Prepared, String> {
             let r = &plan.reqs[i];
             check_path(&r.path)?;
-            // h1 sends the origin form (the authority goes in `host`); h2c the absolute form,
-            // whose authority becomes `:authority`.
-            let uri = match plan.proto {
-                Proto::H1 => Uri::builder(),
-                Proto::H2c => Uri::builder().scheme("http").authority(authority.as_str()),
-            }
-            .path_and_query(r.path.as_str())
-            .build()
-            .map_err(|e| format!("bad path {:?}: {e}", r.path))?;
-            let mut headers = HeaderMap::new();
-            if plan.proto == Proto::H1 {
-                headers.insert(
-                    http::header::HOST,
-                    HeaderValue::from_str(&authority).expect("authority is a header value"),
-                );
-            }
+            let uri = uri_of(&r.path)?;
+            let begin = match &r.form_begin {
+                Some(path) => {
+                    check_path(path)?;
+                    Some(Begin {
+                        uri: uri_of(path)?,
+                        headers: head_of(),
+                    })
+                }
+                None => None,
+            };
+            let mut headers = head_of();
             for (k, v) in &r.headers {
                 headers.append(k.clone(), v.clone());
             }
@@ -264,6 +294,7 @@ fn prepare(plan: &Plan) -> Result<Vec<Prepared>, String> {
                 body: r.body.clone(),
                 expect_status: r.expect_status,
                 expect_contains: r.expect_contains.clone(),
+                begin,
             })
         })
         .collect()
@@ -323,6 +354,95 @@ struct Exchange {
     body: Option<Vec<u8>>,
 }
 
+/// The login cookie of core's hosted sign-in.
+const LOGIN_COOKIE: &str = "__Host-busbar_login";
+
+/// The placeholder of a form request's body that becomes the begun form's `__state`.
+const STATE_PLACEHOLDER: &str = "{STATE}";
+
+/// What beginning a hosted credential form answered: the cookie to send back and the form's state.
+#[derive(Debug)]
+struct FormStart {
+    cookie: HeaderValue,
+    state: String,
+}
+
+/// Read the begun form: the login cookie out of the `Set-Cookie` values and the `__state` field
+/// out of the page.
+fn parse_form(set_cookies: &[String], page: &[u8]) -> Result<FormStart, String> {
+    let pair = set_cookies
+        .iter()
+        .filter_map(|c| c.split(';').next())
+        .map(str::trim)
+        .find(|pair| {
+            pair.split_once('=')
+                .is_some_and(|(name, value)| name == LOGIN_COOKIE && !value.is_empty())
+        })
+        .ok_or("login form: no login cookie")?;
+    let page = std::str::from_utf8(page).map_err(|_| "login form: page is not text")?;
+    let state = page
+        .split_once("name=\"__state\" value=\"")
+        .and_then(|(_, rest)| rest.split_once('"'))
+        .map(|(state, _)| state)
+        .filter(|state| !state.is_empty())
+        .ok_or("login form: no __state field")?;
+    Ok(FormStart {
+        cookie: HeaderValue::from_str(pair).map_err(|e| format!("login form: cookie: {e}"))?,
+        state: state.to_string(),
+    })
+}
+
+/// `body` with the state placeholder replaced (a body that is not text is sent as it is).
+fn with_state(body: &Bytes, state: &str) -> Bytes {
+    match std::str::from_utf8(body) {
+        Ok(text) if text.contains(STATE_PLACEHOLDER) => {
+            Bytes::from(text.replace(STATE_PLACEHOLDER, state))
+        }
+        _ => body.clone(),
+    }
+}
+
+async fn send(
+    sender: &mut Sender,
+    req: Request<Body>,
+) -> Result<http::Response<hyper::body::Incoming>, hyper::Error> {
+    match sender {
+        Sender::H1(s) => {
+            s.ready().await?;
+            s.send_request(req).await
+        }
+        Sender::H2(s) => {
+            s.ready().await?;
+            s.send_request(req).await
+        }
+    }
+}
+
+/// GET the form: its start, or why it did not start (an answer of the wrong kind, not a transport
+/// error).
+async fn begin_form(
+    sender: &mut Sender,
+    begin: &Begin,
+) -> Result<Result<FormStart, String>, hyper::Error> {
+    let mut req = Request::new(Full::new(Bytes::new()));
+    *req.uri_mut() = begin.uri.clone();
+    *req.headers_mut() = begin.headers.clone();
+    let resp = send(sender, req).await?;
+    let status = resp.status().as_u16();
+    let cookies: Vec<String> = resp
+        .headers()
+        .get_all(http::header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .map(str::to_owned)
+        .collect();
+    let page = resp.into_body().collect().await?.to_bytes();
+    if status != 200 {
+        return Ok(Err(format!("login form: status {status}")));
+    }
+    Ok(parse_form(&cookies, &page))
+}
+
 async fn exchange(
     sender: &mut Sender,
     p: &Prepared,
@@ -332,16 +452,23 @@ async fn exchange(
     *req.method_mut() = p.method.clone();
     *req.uri_mut() = p.uri.clone();
     *req.headers_mut() = p.headers.clone();
-    let resp = match sender {
-        Sender::H1(s) => {
-            s.ready().await?;
-            s.send_request(req).await?
+    if let Some(begin) = &p.begin {
+        match begin_form(sender, begin).await? {
+            Ok(form) => {
+                *req.body_mut() = Full::new(with_state(&p.body, &form.state));
+                req.headers_mut().insert(http::header::COOKIE, form.cookie);
+            }
+            // Counted as a wrong status (0) with the reason as the body.
+            Err(why) => {
+                return Ok(Exchange {
+                    status: 0,
+                    first_byte: None,
+                    body: Some(why.into_bytes()),
+                })
+            }
         }
-        Sender::H2(s) => {
-            s.ready().await?;
-            s.send_request(req).await?
-        }
-    };
+    }
+    let resp = send(sender, req).await?;
     let status = resp.status().as_u16();
     let mut body = resp.into_body();
     let mut out = Exchange {
@@ -674,6 +801,7 @@ mod tests {
             body: Bytes::new(),
             expect_status: 200,
             expect_contains: None,
+            form_begin: None,
             weight: 1,
         }
     }
@@ -722,6 +850,7 @@ mod tests {
                 body: Bytes::new(),
                 expect_status: 200,
                 expect_contains: None,
+                begin: None,
             }],
             1,
         );
@@ -805,6 +934,7 @@ mod tests {
             body: Bytes::new(),
             expect_status: 200,
             expect_contains: Some(b"hammer-ok".to_vec()),
+            begin: None,
         };
         let miss =
             |status: u16| -> Result<Result<Exchange, hyper::Error>, tokio::time::error::Elapsed> {
@@ -929,5 +1059,183 @@ mod tests {
         .await;
         assert!(out.merge_join(r).is_some());
         assert_eq!(out.errors.get("worker panic"), Some(&1));
+    }
+
+    #[test]
+    fn a_begun_form_yields_its_cookie_and_state() {
+        let cookies = vec![
+            "other=1; Path=/".to_string(),
+            "__Host-busbar_login=abc.def; Path=/; Secure; HttpOnly".to_string(),
+        ];
+        let page = br#"<form><input type="hidden" name="__state" value="st4te_-9"><input name="username"></form>"#;
+        let f = parse_form(&cookies, page).unwrap();
+        assert_eq!(f.cookie, "__Host-busbar_login=abc.def");
+        assert_eq!(f.state, "st4te_-9");
+        // No cookie, an empty cookie, no state, an empty state: each is a reason, not a login.
+        assert!(parse_form(&cookies[..1], page)
+            .unwrap_err()
+            .contains("cookie"));
+        let empty = vec!["__Host-busbar_login=; Path=/".to_string()];
+        assert!(parse_form(&empty, page).unwrap_err().contains("cookie"));
+        assert!(parse_form(&cookies, b"<form></form>")
+            .unwrap_err()
+            .contains("__state"));
+        let blank = br#"<input name="__state" value="">"#;
+        assert!(parse_form(&cookies, blank).unwrap_err().contains("__state"));
+    }
+
+    #[test]
+    fn the_state_placeholder_is_replaced_in_a_text_body_only() {
+        let body = Bytes::from_static(b"__state={STATE}&username=a&password=b");
+        assert_eq!(
+            with_state(&body, "xyz"),
+            Bytes::from_static(b"__state=xyz&username=a&password=b")
+        );
+        let plain = Bytes::from_static(b"username=a");
+        assert_eq!(with_state(&plain, "xyz"), plain);
+        let binary = Bytes::from_static(&[0xff, 0xfe, b'{']);
+        assert_eq!(with_state(&binary, "xyz"), binary);
+    }
+
+    /// Every send of a form request is one whole login: a begin (GET) whose single-use state and
+    /// cookie the POST carries, on both protocols' request paths.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_form_request_begins_a_fresh_form_for_every_send() {
+        use std::collections::HashSet;
+        use std::sync::Mutex;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let issued = Arc::new(AtomicUsize::new(0));
+        let used = Arc::new(Mutex::new(HashSet::<String>::new()));
+        let (iss, usd) = (Arc::clone(&issued), Arc::clone(&used));
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let (iss, usd) = (Arc::clone(&iss), Arc::clone(&usd));
+                tokio::spawn(async move {
+                    let svc =
+                        hyper::service::service_fn(move |req: Request<hyper::body::Incoming>| {
+                            let (iss, usd) = (Arc::clone(&iss), Arc::clone(&usd));
+                            async move {
+                                let reply = |status: u16, body: String| {
+                                    let mut r = http::Response::new(Full::new(Bytes::from(body)));
+                                    *r.status_mut() = http::StatusCode::from_u16(status).unwrap();
+                                    r
+                                };
+                                if req.method() == Method::GET {
+                                    assert_eq!(
+                                        req.uri().path_and_query().unwrap(),
+                                        "/auth/token?method=m"
+                                    );
+                                    let n = iss.fetch_add(1, Ordering::SeqCst);
+                                    let mut r = reply(
+                                        200,
+                                        format!(
+                                            r#"<input type="hidden" name="__state" value="s{n}">"#
+                                        ),
+                                    );
+                                    r.headers_mut().insert(
+                                        http::header::SET_COOKIE,
+                                        HeaderValue::from_str(&format!(
+                                            "__Host-busbar_login=c{n}; Path=/; Secure"
+                                        ))
+                                        .unwrap(),
+                                    );
+                                    return Ok::<_, std::convert::Infallible>(r);
+                                }
+                                let cookie = req
+                                    .headers()
+                                    .get(http::header::COOKIE)
+                                    .and_then(|v| v.to_str().ok())
+                                    .unwrap_or("")
+                                    .to_string();
+                                let body = req.into_body().collect().await.unwrap().to_bytes();
+                                let body = String::from_utf8(body.to_vec()).unwrap();
+                                let state = body
+                                    .strip_prefix("__state=")
+                                    .and_then(|r| r.split('&').next())
+                                    .unwrap_or("")
+                                    .to_string();
+                                let n = state.trim_start_matches('s');
+                                let fresh = usd.lock().unwrap().insert(state.clone());
+                                if fresh && cookie == format!("__Host-busbar_login=c{n}") {
+                                    Ok(reply(200, "You're in".into()))
+                                } else {
+                                    Ok(reply(
+                                        409,
+                                        format!("replayed or mismatched: {state} {cookie}"),
+                                    ))
+                                }
+                            }
+                        });
+                    let _ = hyper::server::conn::http1::Builder::new()
+                        .serve_connection(TokioIo::new(stream), svc)
+                        .await;
+                });
+            }
+        });
+        let mut login = req("/auth/token");
+        login.method = Method::POST;
+        login.body = Bytes::from_static(b"__state={STATE}&username=a&password=b");
+        login.headers = vec![(
+            HeaderName::from_static("content-type"),
+            HeaderValue::from_static("application/x-www-form-urlencoded"),
+        )];
+        login.expect_contains = Some(b"You're in".to_vec());
+        login.form_begin = Some("/auth/token?method=m".into());
+        let mut p = plan(addr, Proto::H1, "/");
+        p.reqs = vec![login];
+        p.shape = Shape::Closed { concurrency: 4 };
+        let (out, first) = run(p).await;
+        assert!(out.ok > 0, "{first:?}");
+        assert!(out.errors.is_empty(), "{:?} {first:?}", out.errors);
+        assert_eq!(out.body_miss, 0);
+        let posts = used.lock().unwrap().len();
+        assert!(
+            posts >= out.ok as usize,
+            "every send used a state of its own"
+        );
+        assert_eq!(issued.load(Ordering::SeqCst), posts, "one begin per send");
+    }
+
+    /// A form that does not begin is a counted failure with its reason, never a send of the
+    /// placeholder.
+    #[tokio::test]
+    async fn a_form_that_does_not_begin_is_a_failure_with_its_reason() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let svc = hyper::service::service_fn(
+                        |req: Request<hyper::body::Incoming>| async move {
+                            assert_eq!(
+                                req.method(),
+                                Method::GET,
+                                "no POST is sent without a state"
+                            );
+                            Ok::<_, std::convert::Infallible>(http::Response::new(Full::new(
+                                Bytes::from_static(b"<p>no form here</p>"),
+                            )))
+                        },
+                    );
+                    let _ = hyper::server::conn::http1::Builder::new()
+                        .serve_connection(TokioIo::new(stream), svc)
+                        .await;
+                });
+            }
+        });
+        let mut login = req("/auth/token");
+        login.method = Method::POST;
+        login.body = Bytes::from_static(b"__state={STATE}");
+        login.form_begin = Some("/auth/token?method=m".into());
+        let mut p = plan(addr, Proto::H1, "/");
+        p.reqs = vec![login];
+        let (out, first) = run(p).await;
+        assert_eq!(out.ok, 0);
+        assert!(out.errors.contains_key("status 0"), "{:?}", out.errors);
+        assert!(
+            first.unwrap().contains("login form"),
+            "the reason is reported"
+        );
     }
 }
