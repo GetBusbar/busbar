@@ -18,9 +18,9 @@ use crate::v1::contract::taxonomy::Cond;
 use crate::v1::contract::{
     AdminAuthView, AdminError, AuthView, BuildInfo, ClassUsage, ConfigValidateView,
     EffectiveConfigView, GroupView, HookHealthView, HookTransportView, HookView, InfoCrypto,
-    InfoReadiness, InfoReadinessReason, InfoView, InfoWarning, KeyUsageView, MemberSetDetailView,
-    MemberStatusView, MemberUsageView, NamedDefView, Page, PluginView, ProviderView,
-    UsageBreakdown, UsageView, UsageWindow,
+    InfoReadiness, InfoReadinessReason, InfoView, InfoWarning, KeyUsageView, LoadedPlugin,
+    MemberSetDetailView, MemberStatusView, MemberUsageView, NamedDefView, Page, PluginView,
+    ProviderView, UsageBreakdown, UsageView, UsageWindow,
 };
 use busbar_kernel::config::named_map::NamedMapSection;
 use busbar_kernel::config::{HookCfg, HookKind, HookStage, PromptAccess, UserAccess};
@@ -340,8 +340,29 @@ pub mod read_path_money {
 /// Epoch milliseconds the process started, stamped once by [`mark_start`].
 static PROCESS_START_MS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
 
+/// The running image's SHA-256 (`/info` `build.executable_sha256`) from `/proc/self/exe`: `None` when
+/// that read failed or the platform has no `/proc/self/exe`.
+static EXECUTABLE_SHA256: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+
+/// [`EXECUTABLE_SHA256`], hashed by its first caller; a concurrent caller blocks until that hash
+/// completes, so the image is read once. Blocking: call it off the async executor.
+pub(crate) fn executable_sha256() -> Option<String> {
+    EXECUTABLE_SHA256
+        .get_or_init(|| {
+            cfg!(any(target_os = "linux", target_os = "android"))
+                .then(busbar_kernel::governance::principal_transition::executable_sha256)
+                .and_then(Result::ok)
+        })
+        .clone()
+}
+
+/// Stamp the process start and begin the boot read of the running image on its own thread, so
+/// the executor never waits on it (`/info` awaits it off the executor if it is still running).
 pub fn mark_start() {
     let _ = PROCESS_START_MS.set(busbar_kernel::store::now_ms());
+    let _ = std::thread::Builder::new()
+        .name("busbar-executable-sha256".into())
+        .spawn(executable_sha256);
 }
 
 /// Epoch seconds the process started, once [`mark_start`] ran.
