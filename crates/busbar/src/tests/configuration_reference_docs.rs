@@ -89,3 +89,48 @@ fn signing_keys_verify_only_is_optional_with_an_empty_default() {
         "the rotation limits are in Notes: {cells:?}"
     );
 }
+
+const THREAT_MODEL_MD: &str = include_str!("../../../../THREAT_MODEL.md");
+
+/// The threat model with every run of whitespace folded to one space, so a wrapped sentence matches.
+fn guard_export_flat(page: &str) -> String {
+    page.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// T1 states what a guard-refused export URL does: the check-time refusals name the instance
+/// (BUSBAR-3132, BUSBAR-3160), the dial-time refusal is BUSBAR-5051 per delivery with the exporter
+/// still enabled, and nothing "disables" the exporter.
+#[test]
+fn the_threat_model_states_what_a_guard_refused_export_url_does() {
+    let flat = guard_export_flat(THREAT_MODEL_MD);
+    assert!(
+        !flat.contains("disables that exporter with a diagnostic"),
+        "no code path disables an exporter for a refused URL"
+    );
+    for needle in [
+        "BUSBAR-3132",
+        "BUSBAR-3160",
+        "BUSBAR-5051",
+        "the exporter stays enabled",
+    ] {
+        assert!(flat.contains(needle), "T1 must state `{needle}`");
+    }
+}
+
+/// The T1 connect-time bullet covers export and open-web destinations, not only provider dials.
+#[test]
+fn the_threat_model_connect_bullet_covers_export_and_open_web_destinations() {
+    let flat = guard_export_flat(THREAT_MODEL_MD);
+    let at = flat
+        .find("**At connect**")
+        .expect("T1 has an at-connect bullet");
+    let bullet = &flat[at..];
+    let end = bullet
+        .find("- The connector never follows")
+        .unwrap_or(bullet.len());
+    assert!(
+        bullet[..end].contains("export and open-web destinations"),
+        "the connect-time bullet: {}",
+        &bullet[..end]
+    );
+}
