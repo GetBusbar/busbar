@@ -17,6 +17,7 @@ mod lane_qualifier;
 mod old_door_gone;
 mod plane_agnostic_auth;
 mod refusal_reason;
+mod request_path_libraries;
 mod rt_builders;
 mod schema_seam;
 mod seam_surface;
