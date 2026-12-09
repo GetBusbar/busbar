@@ -79,14 +79,16 @@ pub(crate) fn destination_names_two_routes(
     format!("destination {destination:?} names two routes")
 }
 
-/// `native_nests`: the audit resource of a refused ordinary child.
+/// `native_nests`: the audit resource of a refused ordinary child: its parent unit, the plane
+/// instance that asked (the parent's own) and the one whose route it selected.
 #[cold]
 pub(crate) fn nest_refused_resource(
     parent: &dyn std::fmt::Display,
+    asking: &dyn std::fmt::Display,
     instance: &dyn std::fmt::Display,
     why: &dyn std::fmt::Display,
 ) -> String {
-    format!("unit:{parent} instance:{instance} reason:{why}")
+    format!("unit:{parent} asking:{asking} instance:{instance} reason:{why}")
 }
 
 /// `native_nests`: the audit resource of a constrained child.
