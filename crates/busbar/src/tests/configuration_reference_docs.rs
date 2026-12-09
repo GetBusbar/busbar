@@ -440,3 +440,45 @@ fn keyless_signed_styles_are_documented_as_not_yet_refused() {
         "CHANGELOG.md must say the combination is not yet refused"
     );
 }
+
+/// XC-F08 (PROM-f1cb579b9df54c6a, owner rule 42): an identified principal that earns no grant (no
+/// roles, or unbound roles) is refused with HTTP 403 `insufficient_scope`, never 401: busbar-kernel
+/// auth/mod.rs answers `IdentityRefusal::NoGrant` with `ChallengeError::InsufficientScope`, and
+/// root/off_path/serve_lines.rs says the same over HTTP. The CHANGELOG's Upgrade notes and the
+/// migration guide state that status, as the CHANGELOG's own Security entry and decisions table do.
+#[test]
+fn a_principal_with_no_grant_is_documented_as_403_insufficient_scope() {
+    const CHANGELOG_FOR_NO_GRANT: &str = include_str!("../../../../CHANGELOG.md");
+    const MIGRATION_FOR_NO_GRANT: &str = include_str!("../../../../docs/migration-1.6.md");
+    for (page, text, marker) in [
+        (
+            "CHANGELOG.md",
+            CHANGELOG_FOR_NO_GRANT,
+            "An identified principal that earns no governance key",
+        ),
+        (
+            "docs/migration-1.6.md",
+            MIGRATION_FOR_NO_GRANT,
+            "An identified principal that earns no grant",
+        ),
+    ] {
+        let at = text
+            .find(marker)
+            .unwrap_or_else(|| panic!("{page} states the no-grant refusal ({marker})"));
+        // The one bullet: its first line and the continuation lines up to the next bullet.
+        let mut lines = text[at..].lines();
+        let first = lines.next().unwrap_or_default();
+        let entry: String = std::iter::once(first)
+            .chain(lines.take_while(|line| !line.trim_start().starts_with("- ")))
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            entry.contains("403") && entry.contains("insufficient_scope"),
+            "{page}: the no-grant refusal is 403 insufficient_scope: {entry}"
+        );
+        assert!(
+            !entry.contains("`401`"),
+            "{page}: the no-grant refusal is not a 401: {entry}"
+        );
+    }
+}
