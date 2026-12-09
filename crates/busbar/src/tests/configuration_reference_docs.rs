@@ -91,6 +91,28 @@ fn signing_keys_verify_only_is_optional_with_an_empty_default() {
     );
 }
 
+/// T13: an `insecure_transport` acceptance is audited once per instance when a configuration is
+/// applied, a plaintext native dial that carries a credential is audited per connection, and every
+/// other admission is counted in `busbar_insecure_transport_admitted_total`, not audited.
+#[test]
+fn t13_states_how_insecure_transport_acceptance_is_recorded() {
+    const THREAT_MODEL_T13: &str = include_str!("../../../../THREAT_MODEL.md");
+    assert!(
+        !THREAT_MODEL_T13.contains("acceptance is explicit, scoped to the\ninstance and audited"),
+        "THREAT_MODEL.md T13 still says every insecure_transport acceptance is audited"
+    );
+    for words in [
+        "audited once per instance",
+        "carries a credential is audited per connection",
+        "busbar_insecure_transport_admitted_total",
+    ] {
+        assert!(
+            THREAT_MODEL_T13.contains(words),
+            "THREAT_MODEL.md T13 must state: {words}"
+        );
+    }
+}
+
 #[test]
 fn the_failover_exclusions_example_says_the_member_is_excluded_from_selection() {
     let comment = CONFIGURATION_MD
