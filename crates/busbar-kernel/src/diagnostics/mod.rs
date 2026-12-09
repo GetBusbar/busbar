@@ -1853,7 +1853,7 @@ diagnostics! {
         "Use an `https://` URL for a public host, fix the URL the message names, or point the URL at its real host: no setting admits a cloud-metadata host (BUSBAR-3136)."
         => config_destination_refused(detail) "{detail}",
         example "providers:\n  remote: { base_url: http://api.example.com }",
-        detail "provider 'remote' base_url must use a secure connection for a public host; plaintext is permitted only for a private/loopback local upstream";
+        detail "provider 'remote' base_url claim 'http' must use a secure connection for a public host; plaintext is permitted only for a private/loopback local upstream";
 
     /// The admin API error envelope's `diag` for `error.code = not_found`.
     ADMIN_NOT_FOUND = 8101, Governance, Actionable, "admin-not-found", "1.6.0", false,
