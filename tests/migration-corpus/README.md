@@ -23,10 +23,13 @@ the failure. A corpus finds every era's break at once, before a release, not aft
 providers reach private upstreams. It covers an address literal, `localhost`, a private name, a
 private entry only the catalog states, and a private `token_url`. No release shipped one, and every
 config in `from-tags/` names only public `https://` upstreams. 1.5.5 dialled such upstreams with no
-allowlist; 1.6.0 refuses them unless `advanced.allow_destinations` names them. The kernel's plugin
-migration test (`crates/busbar-kernel/src/config/tests/migrate_plugins_tests.rs`) migrates it
-through a plane that raises `AllowDestinationIfPrivate` for every host it dials. It answers names
-through a resolver seam, never real DNS. `refresh.sh` leaves this directory alone.
+allowlist; 1.6.0 refuses them unless the provider sets `providers.<name>.allow_private: true` (a
+`base_url` written in config.yaml is no consent; a plugin instance names its private origins in its own
+`private_reach`). The first boot from 1.5.5 writes `allow_private: true` for each provider here whose
+configured or catalog `base_url` or `token_url` host is a private or loopback literal, `localhost`, or a
+name that resolves to one, and never for a public host or cloud metadata. No test reads this directory
+yet; a test that migrates it must answer names through the migration's resolver seam
+(`busbar_migrate::Resolver`), never real DNS. `refresh.sh` leaves this directory alone.
 
 ## Adding a release
 
