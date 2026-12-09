@@ -365,7 +365,7 @@ impl Pending {
             .unwrap()
             .take()
             .ok_or_else(|| unresolved("the allocation was already taken"))?;
-        // XC-F10: a pinned member walks its failover pool only for a request that pins it (W_UPSTREAM)
+        // XC-F10: a pinned member walks its failover member set only for a request that pins it (W_UPSTREAM)
         // with no credential issued for that one member (`pin_alone`); a request naming its member
         // (W_MEMBER) walks what it named.
         if pin_alone || wants.is_some_and(|wants| wants.member.is_some()) {

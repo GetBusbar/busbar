@@ -1772,8 +1772,8 @@ impl PortEgress {
             wants,
         );
         route.subject.clone_from(&facts.subject);
-        // XC-F10: a member the request pinned (W_UPSTREAM), admitted over its failover pool, is offered
-        // first and no longer confines the walk to itself; the pool's grants on the receipt still do.
+        // XC-F10: a member the request pinned (W_UPSTREAM), admitted over its failover member set, is offered
+        // first and no longer confines the walk to itself; the set's grants on the receipt still do.
         if let Some(first) = receipt.and_then(RequestMemberSetReceipt::first) {
             route.first = Some(first.into());
             route.allowed_member = None;

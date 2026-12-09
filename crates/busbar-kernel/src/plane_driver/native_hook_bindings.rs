@@ -56,10 +56,10 @@ pub enum WalkBinding {
         label: String,
         config: Option<crate::config::member_sets::MemberSetCfg>,
     },
-    /// HOOKS-ATTACH: one of the seat's section member sets (`tools.pools`, `agents.pools`), walked
+    /// HOOKS-ATTACH: one of the seat's plane section member sets, walked
     /// under its own name over the registrations it names, falling back to the set `fallback`. It
     /// has no gates or policy of its own (a section set's `hooks:` is refused, BUSBAR-3127).
-    Pool {
+    SectionSet {
         name: String,
         members: Vec<String>,
         fallback: Option<String>,
@@ -72,7 +72,7 @@ pub struct WalkPlan {
     pub(crate) global: Vec<String>,
     pub(crate) section: Vec<String>,
     pub(crate) walks: Vec<WalkBinding>,
-    /// HOOKS-ATTACH: every registration of the seat (`tools.servers.<s>`, `agents.agents.<a>`, a
+    /// HOOKS-ATTACH: every registration of the seat (one its plane declares, or a
     /// top-level registration), each with its own `hooks:` list (empty: it attaches none). Once
     /// any registration attaches a list, a call selects by the registration it is routed to
     /// ([`super::RoutedScope::container`]): that registration's list after its walk's
