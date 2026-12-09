@@ -938,4 +938,30 @@ mod tests {
         );
         assert_eq!(stats.snapshot()["accept_errors"], 2);
     }
+
+    #[test]
+    fn system_hammer_manifest_and_lock_hold_no_rcgen_or_yasna() {
+        let manifest = include_str!("../../Cargo.toml");
+        let lock = include_str!("../../Cargo.lock");
+        for banned in [
+            "rcgen",
+            "yasna",
+            "x509-parser",
+            "der-parser",
+            "asn1-rs",
+            "pem",
+        ] {
+            assert!(
+                !manifest.lines().any(|l| {
+                    let t = l.trim_start();
+                    !t.starts_with('#') && t.starts_with(&format!("{banned} "))
+                }),
+                "tools/system-hammer/Cargo.toml still names `{banned}`"
+            );
+            assert!(
+                !lock.contains(&format!("name = \"{banned}\"")),
+                "tools/system-hammer/Cargo.lock still locks `{banned}`"
+            );
+        }
+    }
 }
