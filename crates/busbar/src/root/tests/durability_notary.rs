@@ -964,14 +964,15 @@ impl busbar_contract::crypto::Signer for HeldNotary {
 /// (1 ms ticks) submits line 1's page at its first tick on a paused tokio clock; the sign is held
 /// on the notary signer thread. The notary's consecutive sign-failure count is still 0 at 1.999 s
 /// and is counted by 2.002 s.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_live_sign_unanswered_is_failed_at_two_seconds_and_not_before() {
     let fixture = NativeFixture::new(41).await;
     let book = Arc::new(Mutex::new(fixture.book().await));
     seal_n(&book, 1, 1).await;
     let reached = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let held = SigningPause(Arc::new(std::sync::atomic::AtomicBool::new(true)));
-    tokio::time::pause();
+    // The clock starts paused (start_paused): a clock paused mid-test sits off the time driver's millisecond grid, so
+    // every deadline rounds up one tick and a sleep of N ms reads N + 1 (tokio TimeSource::deadline_to_tick).
     let submitted = tokio::time::Instant::now();
     let task = notary_over_signer(
         &book,
