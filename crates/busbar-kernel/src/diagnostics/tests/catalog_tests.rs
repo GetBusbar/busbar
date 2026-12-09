@@ -719,3 +719,23 @@ fn the_shutdown_drain_page_names_every_cause_it_exits_with() {
         );
     }
 }
+
+/// BUSBAR-3132's worked example is the line the product prints for a plaintext public `base_url`
+/// (config_validate/destinations.rs): `provider '<name>' base_url claim '<scheme>' must use ...`.
+#[test]
+fn the_3132_example_line_names_the_claim_the_product_prints() {
+    let want = "provider 'remote' base_url claim 'http' must use a secure connection for a public host; plaintext is permitted only for a private/loopback local upstream";
+    let text = TEXTS
+        .iter()
+        .find(|text| text.code == 3132)
+        .expect("BUSBAR-3132 has page text");
+    assert_eq!(text.example_detail, want, "registry example drifted");
+    let page = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/errors/1.6/BUSBAR-3132.md"
+    ));
+    assert!(
+        page.contains(want),
+        "docs/errors/1.6/BUSBAR-3132.md drifted from the product's message"
+    );
+}
