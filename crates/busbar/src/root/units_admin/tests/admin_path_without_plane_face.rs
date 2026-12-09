@@ -1529,6 +1529,22 @@ const A_SERVED_PLANE: busbar_contract::plane::PlaneDeclaration =
         want_keys: &[],
     };
 
+/// BUSBAR-7107: a plane that declares every record kind the kernel keeps its own records under (a
+/// plane may declare one, for example `demotion`), so its writes pass the declared-kind check and
+/// reach the kernel-kind refusal.
+const A_PLANE_DECLARING_KERNEL_KINDS: busbar_contract::plane::PlaneDeclaration =
+    busbar_contract::plane::PlaneDeclaration {
+        key: "squatter",
+        config_section: "squatters",
+        scope_kinds: &["squatter"],
+        subject_noun: "squatter",
+        admin_noun: "squatter",
+        audit_kind: "squatter",
+        owned_config_sections: &["squatters"],
+        record_kinds: busbar_kernel::store::plane_view::KERNEL_RECORD_KINDS,
+        ..A_SERVED_PLANE
+    };
+
 async fn a_q71_node(
     door: crate::root::units_admin::AdminDoorFn,
 ) -> (
@@ -1668,8 +1684,11 @@ async fn a_q71_node_replaying(
         AdminSurface::recording(bare.clone()).served(Arc::clone(&handle), Arc::clone(&auth));
     reader.bare = true;
     let mut mounted = mounted_over(bare, 1 << 20, door, move |units| {
-        units.admin.planes =
-            Arc::new(|key: &str| (key == A_SERVED_PLANE.key).then_some(A_SERVED_PLANE));
+        units.admin.planes = Arc::new(|key: &str| {
+            [A_SERVED_PLANE, A_PLANE_DECLARING_KERNEL_KINDS]
+                .into_iter()
+                .find(|plane| plane.key == key)
+        });
         units.admin.records = Some(Arc::new(
             move |_: &busbar_contract::plane::PlaneDeclaration,
                   record: &busbar_contract::records::PlaneRecord| {
@@ -2411,6 +2430,74 @@ async fn the_q71_writes_replay_under_an_idempotency_key() {
     );
     let (status, body) = over_with_key(&node, path, r#"{"version":"0.0.1"}"#, "k-commit").await;
     assert_eq!((status, the_envelope(body.as_bytes())), (409, mismatch()));
+}
+
+/// BUSBAR-7107, end to end through the admin chain (docs/errors/1.6/BUSBAR-7107.md): a
+/// `POST /api/v1/admin/plane-record-write` naming a record kind the kernel keeps its own records
+/// under, by a plane that declares it, is answered `403 forbidden` naming the kind, writes nothing,
+/// and is sealed on the administrative audit ring as ONE `rejected` `plane_record_write` row under
+/// the operator, carrying the request's Idempotency-Key. The same node writes the plane's own kind.
+#[tokio::test]
+async fn a_kernel_kind_record_write_writes_nothing_and_seals_one_rejected_audit_row() {
+    crate::root::test_plugins::bind_operator();
+    let (node, kept) = a_q71_node(a_door_that_identifies_the_operator()).await;
+    let path = "/api/v1/admin/plane-record-write";
+    let run = busbar_kernel::door::op_id().counter();
+    let sealed = |key: &str| -> Vec<busbar_kernel::audit_ring::AuditEntry> {
+        busbar_kernel::audit::auditlog::AUDIT_LOG
+            .list_filtered(0, busbar_kernel::audit_ring::MAX_AUDIT_ENTRIES, None, None)
+            .into_iter()
+            .filter(|row| row.idempotency_key.as_deref() == Some(key))
+            .collect()
+    };
+
+    for kind in busbar_kernel::store::plane_view::KERNEL_RECORD_KINDS {
+        let key = format!("k7107-{run}-{kind}");
+        let body = format!(r#"{{"plane":"squatter","kind":"{kind}","id":"x-1","body":{{}}}}"#);
+        assert_eq!(
+            refused_as(over_with_key(&node, path, &body, &key).await),
+            refusal_of(
+                403,
+                "forbidden",
+                &format!(
+                    "record kind `{kind}` is kept by the kernel: plane `squatter` may not write it"
+                )
+            ),
+            "{kind}: refused 403 forbidden, naming the kind"
+        );
+        assert!(
+            kept.lock().expect("the sink").is_empty(),
+            "{kind}: the refusal writes nothing"
+        );
+        let rows = sealed(&key);
+        assert_eq!(rows.len(), 1, "{kind}: one sealed row: {rows:?}");
+        let row = &rows[0];
+        assert_eq!(row.action, "plane_record_write", "{row:?}");
+        assert_eq!(
+            row.outcome,
+            busbar_kernel::audit_ring::OUTCOME_REJECTED,
+            "{row:?}"
+        );
+        assert_eq!(
+            row.principal,
+            busbar_kernel::config::operator_principal_id(),
+            "{row:?}"
+        );
+    }
+
+    // The control: the plane's own kind on the same node is written and sealed `applied`.
+    let key = format!("k7107-{run}-own");
+    let (_, _, write) = the_q71_verbs()[1].clone();
+    let (status, body) = over_with_key(&node, path, &write, &key).await;
+    assert_eq!(status, 200, "an own-kind write is accepted: {body}");
+    assert_eq!(kept.lock().expect("the sink").len(), 1, "and written once");
+    let rows = sealed(&key);
+    assert_eq!(rows.len(), 1, "one sealed row: {rows:?}");
+    assert_eq!(
+        rows[0].outcome,
+        busbar_kernel::audit_ring::OUTCOME_APPLIED,
+        "{rows:?}"
+    );
 }
 
 /// The credentials the trust end-to-end tests present: the operator (full), a read-only reader, and
