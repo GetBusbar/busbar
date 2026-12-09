@@ -335,3 +335,46 @@ fn security_md_lists_every_line_the_policy_still_supports() {
         assert!(bullet.contains(until), "{bullet}");
     }
 }
+
+const SECURITY_SIGNING_MD: &str = include_str!("../../../../SECURITY.md");
+
+/// The "Supported versions" section of SECURITY.md, up to the backport policy heading.
+fn security_supported_section(page: &str) -> &str {
+    let start = page
+        .find("## Supported versions")
+        .expect("Supported versions heading");
+    let rest = &page[start..];
+    &rest[..rest
+        .find("## Security backport policy")
+        .unwrap_or(rest.len())]
+}
+
+#[test]
+fn security_md_does_not_claim_signed_version_tags() {
+    let section = security_supported_section(SECURITY_SIGNING_MD);
+    assert!(
+        !section.contains("signed version tag"),
+        "released tags are annotated but carry no signature: {section}"
+    );
+}
+
+#[test]
+fn security_md_names_what_is_signed_and_how_it_is_verified() {
+    let section = security_supported_section(SECURITY_SIGNING_MD);
+    assert!(
+        in_order(
+            section,
+            &[
+                "SHA256SUMS",
+                "cosign",
+                "release/engine-artifacts.pub",
+                "docs/verify.md"
+            ]
+        ),
+        "name the signed SHA256SUMS, cosign, the committed key and the verify guide: {section}"
+    );
+    assert!(
+        section.contains("git tags are not signed"),
+        "state that git tags are not signed: {section}"
+    );
+}
