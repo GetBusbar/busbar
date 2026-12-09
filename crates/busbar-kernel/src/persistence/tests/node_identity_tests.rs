@@ -414,23 +414,24 @@ fn an_unset_node_id_boots_as_the_persisted_identity() {
     assert_eq!(keep(&dir.0).unwrap(), minted);
 }
 
-/// docs/configuration.md `node` (MAIN ruling, 8 Dec: the doc states the actual behaviour): `node.id`
-/// names this node's stable identity, kept across restarts, while the audit chain a boot writes is
-/// named by that boot's own incarnation (`node_` + 16 hex). Two boots over one data directory with
-/// `node.id: edge-1`: both keep `edge-1`, each takes a fresh incarnation, and each writes its audit
-/// chain under that incarnation (`NodeIdentity::incarnation_id`, the name `auditlog::node_chain` and
-/// `events::seal` use), not under `edge-1`.
+/// docs/configuration.md `node` (MAIN ruling, 9 Dec: the audit chain is per stable node.id): `node.id`
+/// names this node's stable identity, kept across restarts, and the audit chain is named by it, so
+/// a restart continues the chain. Two boots over one data directory with `node.id: edge-1`: both
+/// keep `edge-1` (the name `auditlog::node_chain` and `events::seal` stamp), each under a fresh
+/// incarnation of its own.
 #[tokio::test]
-async fn the_stable_node_id_survives_a_restart_and_each_boot_writes_its_own_incarnation_chain() {
+async fn the_stable_node_id_survives_a_restart_and_names_the_one_audit_chain_both_boots_write() {
     const DOC: &str = include_str!("../../../../../docs/configuration.md");
     let prose = DOC.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
-        prose.contains("The audit chain a boot writes is named by that boot's incarnation."),
+        prose.contains(
+            "The audit chain is named by the stable identity, so a restart continues it."
+        ),
         "docs/configuration.md states which identity names the audit chain"
     );
     assert!(
-        !prose.contains("the one its audit chain follows across restarts"),
-        "docs/configuration.md no longer says the audit chain follows node.id"
+        !prose.contains("The audit chain a boot writes is named by that boot's incarnation."),
+        "docs/configuration.md no longer says each boot writes a chain of its own"
     );
     let dir = DataDir::new();
     let core = Arc::new(attach(Arc::new(Backend::default())).await);
@@ -453,16 +454,24 @@ async fn the_stable_node_id_survives_a_restart_and_each_boot_writes_its_own_inca
         });
     }
     assert_eq!(identities[0].stable.as_str(), "edge-1");
-    assert_eq!(identities[1].stable.as_str(), "edge-1");
-    let chains: Vec<String> = identities.iter().map(|id| id.incarnation_id()).collect();
-    assert_ne!(
-        chains[0], chains[1],
-        "each boot writes under a fresh incarnation"
+    assert_eq!(
+        identities[0].stable, identities[1].stable,
+        "both boots name the one chain `edge-1`"
     );
-    for chain in &chains {
-        assert!(
-            chain.starts_with("node_") && chain.len() == "node_".len() + 16 && chain != "edge-1",
-            "the audit chain is named by the boot's incarnation, not node.id: {chain}"
-        );
-    }
+    assert_ne!(
+        identities[0].incarnation, identities[1].incarnation,
+        "each boot runs under a fresh incarnation"
+    );
+}
+
+/// The chain `admin` is the closed chain a 1.5.5 store carried (CHANGELOG 1.6.0, HA audit): a
+/// node whose `node.id` were `admin` would append to it, so `admin` is no node id (BUSBAR-1058).
+#[test]
+fn the_closed_single_chain_name_admin_is_no_node_id() {
+    let why = refused_id("admin");
+    assert!(why.contains("BUSBAR-1058"), "{why}");
+    assert!(
+        why.contains("admin"),
+        "the refusal names the reserved chain: {why}"
+    );
 }
