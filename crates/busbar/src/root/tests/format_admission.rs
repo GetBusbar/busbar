@@ -947,3 +947,122 @@ fn a_starter_waits_on_a_live_first_start_owner_logging_busbar_9013_with_no_liste
         "the waiter registered its own writer"
     );
 }
+
+/// BUSBAR-9025 as 1.6.0 publishes it (docs/diagnostics.md "### BUSBAR-9025",
+/// docs/errors/1.6/BUSBAR-9025.md): a newer busbar's record-format conversion of this dataset is
+/// under way (the manifest at this build's format with its tail naming the newer one, the owner as
+/// its registrar, a step cursor beside it) and still progressing. The boot's own Store admission
+/// (`boot::admit_format`) waits instead of refusing at once, logs one BUSBAR-9025 WARN naming the
+/// owner, and is not admitted while it waits; it binds no listener then, as nothing downstream of
+/// this admission (the S6 deployment read, `prepare_bootstrap`, the serving build, the listener
+/// binds at the end of `main.rs` `run`) runs before it returns. This build has no record-format
+/// step, so once the owner publishes the newer format admission refuses NEWER ("run that
+/// version") and this process wrote nothing: no commit attempted, the owner's manifest as it
+/// published it.
+#[test]
+fn a_starter_waits_on_a_newer_owners_live_format_conversion_with_busbar_9025_then_refuses_newer() {
+    use busbar_kernel::persistence::startup::{writer_hex, RECORD_FORMAT};
+    let rt = runtime();
+    let backend = rt.block_on(crate::root::real_store::native_backend());
+    let (old, ns, key, manifest) = current_store(&rt, &backend);
+    let owner = [0x9au8; 16];
+    let owner_hex = writer_hex(&owner);
+    let newer = RECORD_FORMAT + 1;
+    // The newer owner opened its step: this build's format, the tail naming the newer one, the
+    // owner as registrar, its cursor beside the manifest.
+    let mut converting = manifest.clone();
+    converting[48..64].copy_from_slice(&owner);
+    converting[72..76].copy_from_slice(&newer.to_le_bytes());
+    let mut c = Candidate::default();
+    c.put
+        .push((ns, key.clone(), SecureVec::from(converting.clone())));
+    c.put
+        .push((ns, b"step".to_vec(), SecureVec::from(b"page 0".to_vec())));
+    assert_eq!(old.commit(c).unwrap(), Committed::Applied);
+
+    let watched = std::sync::Arc::new(Watched::over(backend));
+    let admitting_over: std::sync::Arc<dyn busbar_contract::persistence::PersistenceBackend> =
+        watched.clone();
+    let (guard, captured) = crate::root::test_plugins::capture_logs();
+    let mut admitting = Box::pin(crate::root::boot::admit_format(admitting_over, false));
+    // Several of admission's 250 ms polls while the conversion is live.
+    let first = rt.block_on(tokio::time::timeout(
+        std::time::Duration::from_millis(1_500),
+        &mut admitting,
+    ));
+    assert!(
+        first.is_err(),
+        "admission returned ({:?}) while a newer owner's conversion was live, instead of waiting \
+         with BUSBAR-9025: {}",
+        first.as_ref().ok().map(|answer| answer.as_ref().err()),
+        crate::root::test_plugins::captured_text(&captured)
+    );
+    // The owner makes progress (its cursor advances): still waiting, nothing claimed.
+    let mut c = Candidate::default();
+    c.put
+        .push((ns, b"step".to_vec(), SecureVec::from(b"page 1".to_vec())));
+    assert_eq!(old.commit(c).unwrap(), Committed::Applied);
+    let still = rt.block_on(tokio::time::timeout(
+        std::time::Duration::from_millis(1_000),
+        &mut admitting,
+    ));
+    assert!(
+        still.is_err(),
+        "admission returned while the newer owner's conversion was still progressing: {}",
+        crate::root::test_plugins::captured_text(&captured)
+    );
+    // The owner publishes the newer format: its records at `newer`, no tail, no cursor.
+    let mut published = converting.clone();
+    for at in [8, 12, 16, 20] {
+        published[at..at + 4].copy_from_slice(&newer.to_le_bytes());
+    }
+    published[72..76].copy_from_slice(&0u32.to_le_bytes());
+    let mut c = Candidate::default();
+    c.put
+        .push((ns, key.clone(), SecureVec::from(published.clone())));
+    c.delete.push((ns, b"step".to_vec()));
+    assert_eq!(old.commit(c).unwrap(), Committed::Applied);
+    let refused = match rt
+        .block_on(tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            admitting,
+        ))
+        .expect("admission answers once the owner publishes")
+    {
+        Ok(_) => panic!("admission admitted a store at a format this build does not read"),
+        Err(refused) => refused,
+    };
+    drop(guard);
+    let logged = crate::root::test_plugins::captured_text(&captured);
+
+    for part in ["NEWER", "run that version", "nothing was written"] {
+        assert!(refused.contains(part), "{part:?} missing from {refused}");
+    }
+    assert_eq!(
+        watched.commits(),
+        0,
+        "this process wrote nothing: no commit attempted ({refused})"
+    );
+    assert_eq!(
+        old.read(ns, &key).unwrap().map(|m| m.to_vec()),
+        Some(published),
+        "the manifest is the owner's, as it published it"
+    );
+    assert_eq!(
+        logged.matches("BUSBAR-9025").count(),
+        1,
+        "exactly one BUSBAR-9025 line (the first wait; repeats every 10 s): {logged}"
+    );
+    let line = logged
+        .lines()
+        .find(|line| line.contains("BUSBAR-9025"))
+        .expect("the BUSBAR-9025 line");
+    assert!(line.contains("WARN"), "a warning: {line}");
+    assert!(
+        line.contains(&format!("owner={owner_hex}")),
+        "names the owner {owner_hex}: {line}"
+    );
+    assert!(line.contains("since_change_s="), "{line}");
+    assert!(line.contains("claim_in_s="), "{line}");
+    assert!(!logged.contains("BUSBAR-9013"), "{logged}");
+}
