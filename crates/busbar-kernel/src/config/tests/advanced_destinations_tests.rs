@@ -79,10 +79,12 @@ fn allow_destinations_is_refused_by_the_settings_patch() {
     assert!(err.contains("unknown field"), "{err}");
 }
 
-/// R4: `block_private_addresses: false` together with the plugin subsystem on (a dropped-in plugin can
-/// be configured) prints ONE advisory line; each alone, and the default, print none.
+/// R4 and the owner ruling (the guard and its allowlist on every outbound path): `block_private_addresses:
+/// false` is the documented global opt-out, so it always prints ONE advisory line at startup and on every
+/// apply, naming every egress class; with the plugin subsystem on (a dropped-in plugin can be configured) the
+/// same line says so. The default prints none.
 #[test]
-fn private_reach_opened_beside_dropped_in_plugins_warns_once() {
+fn private_reach_opened_globally_always_warns_once() {
     let said = |block: bool, plugins: bool| {
         let mut deploy = base_deploy();
         deploy.outbound.block_private_addresses = block;
@@ -95,7 +97,17 @@ fn private_reach_opened_beside_dropped_in_plugins_warns_once() {
         .filter(|l| l.contains("block_private_addresses"))
         .collect();
     assert_eq!(hits.len(), 1, "{lines:?}");
-    for (block, plugins) in [(true, true), (false, false), (true, false)] {
+    assert!(hits[0].contains("plugins are enabled"), "{lines:?}");
+    for plugins in [false, true] {
+        let lines = said(false, plugins);
+        let hits: Vec<_> = lines
+            .iter()
+            .filter(|l| l.contains("block_private_addresses is false"))
+            .collect();
+        assert_eq!(hits.len(), 1, "plugins={plugins}: {lines:?}");
+        assert!(hits[0].contains("every egress class"), "{lines:?}");
+    }
+    for (block, plugins) in [(true, true), (true, false)] {
         let lines = said(block, plugins);
         assert!(
             !lines.iter().any(|l| l.contains("block_private_addresses")),
