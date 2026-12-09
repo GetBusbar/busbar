@@ -2575,6 +2575,12 @@ async fn build_app_native(
             }
             if signer.is_some() || gs.signing_enabled() || gs.at_rest_enabled() {
                 rotate_gov_credentials = Some(Box::pin(async move {
+                    // F3 SECAUDIT U1: the store's plain refusal holds BEFORE these keys are
+                    // installed, so they never open a planted plain row, even for a moment.
+                    if signer.is_some() {
+                        gs.adopt_plain_refusal_async(busbar_kernel::store::now())
+                            .await;
+                    }
                     if install_gov_signing_keys(&gs, signer) {
                         let completed = rewrap_at_rest(&gs, false).await;
                         mark_sealing(marker.as_deref(), &kids, completed).await;

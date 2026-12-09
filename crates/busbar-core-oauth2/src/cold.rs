@@ -118,6 +118,17 @@ pub(crate) fn signing_key_sealed_elsewhere() -> String {
         .to_string()
 }
 
+/// A kept signing key stored in the clear once core's at-rest boot pass decided to refuse plain
+/// (SA-16, F3 SECAUDIT U1).
+#[cold]
+#[inline(never)]
+pub(crate) fn signing_key_plain_refused() -> String {
+    "oauth_as store: the kept signing key is stored in the clear, but the at-rest re-seal pass has \
+     completed over this store, so it is refused (BUSBAR-8039). Treat it as written by someone with \
+     write access to the store: restore the row from a backup, or set issuer.signing_key."
+        .to_string()
+}
+
 /// Why the authorization endpoint refuses every request while busbar cannot know the admin
 /// listener's address: RFC 6749 section 4.1.2.1 `access_denied`, the server denying the request.
 /// Answered directly, never to the request's `redirect_uri`, which nothing has validated.
