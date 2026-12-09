@@ -727,7 +727,7 @@ diagnostics! {
     /// A decision gate's restrict left no eligible lane; on_empty reject (fail-closed).
     DECISION_GATE_RESTRICT_REJECT = 5021, Proxy, BenignRecurring, "decision-gate-restrict-reject", "1.6.0", false,
         "Decision gate restrict left no eligible lane (on_empty: reject)",
-        "A decision gate's restrict left no eligible lane and its `on_empty` policy is reject (fail-closed), so busbar rejects the request rather than route to an ineligible lane. This is the correct compliance behavior.",
+        "A decision gate's restrict left no eligible lane and its `on_empty` policy is reject (fail-closed), so busbar refuses the request with HTTP 503: core's `A required gate could not complete. Please retry shortly.` at the hook stage, or `No upstream satisfies a required gate's restriction. Please retry shortly.` when a spill lands in a member set the restriction leaves empty, rather than route to an ineligible lane. This is the correct compliance behavior.",
         "None — self-heals per request; the counters carry the volume. If rejections are unexpected, review the member set's membership tags against the restrict's required tags.";
 
     /// A routing-policy hook rejected the request. Normal policy enforcement.
@@ -745,7 +745,7 @@ diagnostics! {
     /// A routing policy's restrict left no eligible lane; on_empty reject (fail-closed).
     ROUTING_POLICY_RESTRICT_REJECT = 5024, Proxy, BenignRecurring, "routing-policy-restrict-reject", "1.6.0", false,
         "Routing policy restrict left no eligible lane (on_empty: reject)",
-        "A routing policy's restrict left no eligible lane and its `on_empty` is reject (fail-closed), so busbar rejects the request rather than route to an ineligible upstream. Correct compliance behavior.",
+        "A routing policy's restrict left no eligible lane and its `on_empty` is reject (fail-closed), so busbar refuses the request with HTTP 503: core's `A required gate could not complete. Please retry shortly.` at the hook stage, or `No upstream satisfies a required gate's restriction. Please retry shortly.` when a spill lands in a member set the restriction leaves empty, rather than route to an ineligible upstream. Correct compliance behavior.",
         "None — self-heals per request. If unexpected, review the member set's membership tags against the restrict's required tags.";
 
     /// RETIRED: the boot lane store's single-cell hard-down emitted it; a serving hard-down trips every member-set cell of the member and reports BUSBAR-5039. The number is kept so an old log line still resolves.

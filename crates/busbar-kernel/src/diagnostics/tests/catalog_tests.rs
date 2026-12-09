@@ -157,6 +157,30 @@ fn every_live_entry_documents_meaning_and_action() {
     }
 }
 
+/// BUSBAR-5021/5024: an empty fail-closed restrict refuses the request with HTTP 503 in core's own
+/// words: the required-gate refusal at the hook stage (plane_driver/port_hooks/stage.rs
+/// `unavailable`), or the spill's (busbar-kernel-egress wire.rs `DETAIL_RESTRICT_NO_LANE`) when a
+/// spill lands in a member set the restriction leaves empty. Each page names both.
+#[test]
+fn an_empty_rejecting_restrict_names_the_503_the_caller_receives() {
+    for code in [5021, 5024] {
+        let entry = Catalogue::NEUTRAL
+            .by_code(code)
+            .expect("the empty rejecting restrict is catalogued");
+        for words in [
+            "HTTP 503",
+            "A required gate could not complete. Please retry shortly.",
+            "No upstream satisfies a required gate's restriction. Please retry shortly.",
+        ] {
+            assert!(
+                entry.summary.contains(words),
+                "BUSBAR-{code} names the refusal the caller receives ({words}): {}",
+                entry.summary
+            );
+        }
+    }
+}
+
 #[test]
 fn lookup_by_code_works() {
     assert_eq!(
