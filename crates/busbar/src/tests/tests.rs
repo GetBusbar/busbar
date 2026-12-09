@@ -1243,13 +1243,47 @@ fn an_unavailable_entropy_source_fails_generate_signing_key_with_busbar_9011() {
     let err = String::from_utf8(err).unwrap();
     assert!(err.contains("BUSBAR-9011"), "{err}");
     assert!(err.contains("entropy source unavailable"), "{err}");
+    assert!(err.starts_with("[error] BUSBAR-9011"), "{err}");
+    assert_eq!(
+        err.lines().count(),
+        1,
+        "one coded line and nothing else: {err}"
+    );
+    assert!(
+        !err.contains("signing_key"),
+        "no wiring guidance for a key never minted: {err}"
+    );
 
+    // The negative half: with entropy the command prints the key and never names BUSBAR-9011.
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let code =
         crate::root::cli::generate_signing_key_with(|| Ok("ab".repeat(32)), &mut out, &mut err);
     assert_eq!(code, 0);
     assert_eq!(String::from_utf8(out).unwrap().trim(), "ab".repeat(32));
-    assert!(!String::from_utf8(err).unwrap().contains("BUSBAR-9009"));
+    let err = String::from_utf8(err).unwrap();
+    assert!(!err.contains("BUSBAR-9011"), "{err}");
+    assert!(!err.contains("[error]"), "{err}");
+    assert!(err.contains("signing_key"), "the wiring guidance: {err}");
+}
+
+/// BUSBAR-9011's negative case over the REAL key source `--generate-signing-key` wires
+/// (`busbar_kernel::boot::generate_signing_key_hex`): on a host with working entropy it mints a
+/// 64-hex ed25519 secret, a fresh one each time, so the command never reaches the 9011 branch.
+#[test]
+fn the_real_entropy_source_mints_a_fresh_key_without_busbar_9011() {
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = crate::root::cli::generate_signing_key_with(
+        busbar_kernel::boot::generate_signing_key_hex,
+        &mut out,
+        &mut err,
+    );
+    assert_eq!(code, 0);
+    let key = String::from_utf8(out).unwrap().trim().to_string();
+    assert_eq!(key.len(), 64, "{key}");
+    assert!(key.bytes().all(|b| b.is_ascii_hexdigit()), "{key}");
+    assert!(!String::from_utf8(err).unwrap().contains("BUSBAR-9011"));
+    let again = busbar_kernel::boot::generate_signing_key_hex().expect("working entropy");
+    assert_ne!(again, key, "a fresh secret each run");
 }
 
 /// BUSBAR-9009: a signal handler that fails to register is logged with the code and parks that
