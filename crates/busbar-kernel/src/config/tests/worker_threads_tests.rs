@@ -212,7 +212,7 @@ fn a_process_pinned_to_one_cpu_defaults_to_one_data_worker() {
     }
     let cpu = first_allowed_cpu();
     let output = std::process::Command::new("taskset")
-        .args(["-c", &cpu])
+        .args(["-c", cpu.as_str()])
         .arg(std::env::current_exe().expect("the test executable"))
         .args(["--exact", TEST, "--nocapture"])
         .env(CHILD, TEST)

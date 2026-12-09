@@ -250,9 +250,7 @@ fn a_webrequest_tap_is_posted_the_notify_op_for_a_served_request() {
         let bodies: Vec<busbar_contract::json::Value> = tap
             .post_bodies("/notify")
             .iter()
-            .filter_map(|body| {
-                busbar_contract::json::parse_value(std::str::from_utf8(body).ok()?).ok()
-            })
+            .filter_map(|body| busbar_contract::json::parse_value(body).ok())
             .collect();
         if let Some(found) = bodies
             .into_iter()

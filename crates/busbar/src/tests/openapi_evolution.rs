@@ -242,7 +242,7 @@ fn every_1_5_5_audit_entry_member_is_unchanged_and_scheme_is_required() {
         ("prev_hash", "string", None),
         ("hash", "string", None),
     ];
-    let document = json::parse_value(DOCUMENT).expect("the admin document parses");
+    let document = json::parse_value(DOCUMENT.as_bytes()).expect("the admin document parses");
     let entry = &document["components"]["schemas"]["AuditEntry"];
     let required: BTreeSet<&str> = entry["required"]
         .as_array()
