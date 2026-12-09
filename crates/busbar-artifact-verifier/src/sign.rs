@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use crate::verification::{VerificationError, Verifier};
+use busbar_artifact_metadata::rows::{FipsClassification, FipsStatus};
 use busbar_artifact_metadata::{rendering, settings_schema::statement_schema};
 use busbar_crypto::{self as crypto, ed25519};
 use busbar_plugin_sdk::json::{
@@ -775,6 +776,9 @@ pub struct TrustPolicy {
     /// anything else is a hard reject no opt-in flag can relax. Applies to first- and third-party
     /// alike, beside the automatic high-water floor.
     pub min_versions: BTreeMap<String, String>,
+    /// Under a FIPS crypto backend, fail closed on non-FIPS or unverified plugins (`true`) instead
+    /// of admitting them with compliance warnings (`false`, default).
+    pub fips_strict: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -878,6 +882,7 @@ impl TrustPolicy {
             publishers,
             allow_untrusted: i.allow_untrusted,
             min_versions: i.min_versions.clone(),
+            fips_strict: false,
         })
     }
 }
@@ -1713,29 +1718,116 @@ fn selected_backend() -> &'static str {
     }
 }
 
-/// FIPS ADMISSION. On a backend that admits no external plugin, only a dropped-in plugin whose
-/// manifest verified against busbar's embedded release roots (`Verdict::Trusted { first_party:
-/// true }`; never the self-declared `publisher` string) passes. Everything else that phase 2
-/// would load, through an allowlisted publisher or an `allow_untrusted`
-/// opt-in, is refused [`RejectKind::ExternalCrypto`], and so is an unsigned or unknown-publisher
-/// reject, so its remedy never names an opt-in that cannot help. Proof is verified before this
-/// policy: invalid proof from a known publisher (a Busbar artifact without a valid release seal
-/// included) refuses as tampered and is audited as tampering, never hidden as the backend's policy
-/// refusal (AGREED l.474). The hard rejects (revoked, retired, below a floor) keep their own code. A compiled-in plugin never
-/// reaches here: it is built in the same build, against the same backend.
+/// Whether the active process crypto backend is running in FIPS mode (`!EXTERNAL_PLUGINS`,
+/// `VALIDATED_MODE`, or the thread-local [`FipsBackend`] test guard).
+#[must_use]
+pub fn is_fips_active() -> bool {
+    !backend_admits_external() || crypto::VALIDATED_MODE
+}
+
+/// Classifies a plugin's FIPS compliance tier when FIPS mode is active (`None` on non-FIPS builds).
+#[must_use]
+pub fn classify_fips(
+    manifest: &Manifest,
+    verdict: &Verdict,
+    attest: Option<&crate::release_trust::Attest>,
+    external_crypto_stamp: bool,
+) -> Option<FipsClassification> {
+    if !is_fips_active() {
+        return None;
+    }
+    if external_crypto_stamp {
+        return Some(FipsClassification {
+            status: FipsStatus::Unverified,
+            reason: Some(format!(
+                "engine is running in FIPS mode; plugin '{}' declares external cryptography and \
+                 is not verified as FIPS-compliant",
+                manifest.name
+            )),
+        });
+    }
+    Some(match verdict {
+        Verdict::Trusted {
+            first_party: true, ..
+        } => {
+            let backend = selected_backend();
+            match crate::release_trust::fips_attested(attest, backend) {
+                Ok(()) => FipsClassification {
+                    status: FipsStatus::FipsVerified,
+                    reason: None,
+                },
+                Err(missing) => FipsClassification {
+                    status: FipsStatus::Unverified,
+                    reason: Some(format!(
+                        "engine is running in FIPS mode; first-party plugin '{}' cannot be \
+                         verified as FIPS-compliant ({missing})",
+                        manifest.name
+                    )),
+                },
+            }
+        }
+        Verdict::Trusted {
+            publisher,
+            first_party: false,
+        } => FipsClassification {
+            status: FipsStatus::Unverified,
+            reason: Some(format!(
+                "engine is running in FIPS mode; third-party plugin '{}' (publisher '{publisher}') \
+                 cannot be verified as FIPS-compliant",
+                manifest.name
+            )),
+        },
+        Verdict::Allowed { reason, .. } => FipsClassification {
+            status: FipsStatus::Unverified,
+            reason: Some(format!(
+                "engine is running in FIPS mode; plugin '{}' ({reason}) cannot be verified as \
+                 FIPS-compliant",
+                manifest.name
+            )),
+        },
+    })
+}
+
+/// Classifies a plugin that failed trust evaluation under an active FIPS backend.
+#[must_use]
+pub fn classify_rejected_fips(
+    manifest: &Manifest,
+    external_crypto_stamp: bool,
+) -> FipsClassification {
+    if external_crypto_stamp {
+        return FipsClassification {
+            status: FipsStatus::Unverified,
+            reason: Some(format!(
+                "engine is running in FIPS mode; plugin '{}' declares external cryptography and \
+                 is not verified as FIPS-compliant",
+                manifest.name
+            )),
+        };
+    }
+    FipsClassification {
+        status: FipsStatus::Unverified,
+        reason: Some(format!(
+            "engine is running in FIPS mode; plugin '{}' cannot be verified as FIPS-compliant",
+            manifest.name
+        )),
+    }
+}
+
+/// FIPS ADMISSION. By default (`fips_strict == false`) a FIPS build admits every plugin the trust
+/// policy admits (classification/callouts surface on boot, `--validate`, `/info`, `/plugins`, and
+/// audit). When `fips_strict == true`, non-FIPS and unverified plugins fail closed cleanly:
+/// - known non-FIPS plugins and external/third-party/unverified plugins refuse [`RejectKind::ExternalCrypto`],
+/// - unattested first-party plugins refuse [`RejectKind::CryptoUnattested`],
 ///
-/// The first-party signature says who released the artefact, not what was checked (#260, DES-1).
-/// So a first-party pass also needs its release seal to attest, in the matched target entry the
-/// release signers threshold-signed, that the crypto-graph and fips-verify gates ran for it for
-/// this binary's backend (`attest`, [`crate::release_trust::fips_attested`]); without that it is
-/// refused [`RejectKind::CryptoUnattested`]. This only narrows: it turns a first-party pass into a
-/// refusal and never the reverse, and a backend that admits external plugins never reads it.
+/// while hard trust refusals (`Tampered`, `Revoked`, `RetiredKey`, `PublisherScope`,
+/// `AntiDowngrade`, `UntrustedFloored`, `VerificationUnavailable`) retain their own code.
 fn backend_admission(
     manifest: &Manifest,
     judged: Result<Verdict, Rejected>,
     attest: Option<&crate::release_trust::Attest>,
+    fips_strict: bool,
 ) -> Result<Verdict, Rejected> {
-    if backend_admits_external() {
+    if !is_fips_active() || !fips_strict {
         return judged;
     }
     let stands = match &judged {
@@ -1748,7 +1840,7 @@ fn backend_admission(
         ),
         Err(rejected) => !matches!(
             rejected.kind,
-            RejectKind::Unsigned | RejectKind::Tampered | RejectKind::UnknownPublisher
+            RejectKind::Unsigned | RejectKind::UnknownPublisher
         ),
     };
     if stands {
@@ -1761,13 +1853,10 @@ fn backend_admission(
                 return Err(Rejected::new(
                     RejectKind::CryptoUnattested,
                     format!(
-                        "plugin '{}' version {} is busbar's own release, but {missing}: this \
-                         binary's crypto backend '{backend}' admits no external plugin \
-                         (EXTERNAL_PLUGINS is false, as in a FIPS build), so it loads a \
-                         first-party plugin only when its release seal attests that the {} gates \
-                         ran for it for this backend. No plugins.trust setting admits it. Install \
-                         busbar's FIPS release of the plugin (its release manifest re-signed with \
-                         the gate claim).",
+                        "plugin '{}' version {} is busbar's own release, but {missing}: \
+                         plugins.trust.fips_strict=true refuses first-party plugins unless their \
+                         release seal attests that the {} gates ran for this backend ('{backend}'). \
+                         Install a FIPS-attested release or set plugins.trust.fips_strict=false.",
                         manifest.name,
                         manifest.version,
                         crate::release_trust::FIPS_GATES.join(" and "),
@@ -1779,11 +1868,11 @@ fn backend_admission(
     }
     let (how, trusted_keys) = match judged {
         Ok(Verdict::Trusted { publisher, .. }) => (
-            format!("it is signed by the allowlisted third-party publisher '{publisher}'"),
+            format!("it is signed by third-party publisher '{publisher}'"),
             Vec::new(),
         ),
         Ok(Verdict::Allowed { reason, .. }) => (
-            format!("it is admitted only by a plugins.trust opt-in ({reason})"),
+            format!("it is admitted only by allow_untrusted ({reason})"),
             Vec::new(),
         ),
         Err(rejected) => (rejected.reason, rejected.trusted_keys),
@@ -1793,11 +1882,9 @@ fn backend_admission(
         ..Rejected::new(
             RejectKind::ExternalCrypto,
             format!(
-                "plugin '{}' version {} is not busbar's own verified release, and this binary's \
-                 crypto backend admits no external plugin (EXTERNAL_PLUGINS is false, as in a \
-                 FIPS build): {how}. No plugins.trust setting (publishers or allow_untrusted) \
-                 admits it. Install busbar's first-party release of the \
-                 plugin, or run a build whose crypto backend admits external plugins.",
+                "plugin '{}' version {} is not verified FIPS-compliant, and \
+                 plugins.trust.fips_strict=true is enabled: {how}. Install a FIPS-attested \
+                 busbar release or set plugins.trust.fips_strict=false.",
                 manifest.name, manifest.version
             ),
         )
@@ -1921,6 +2008,24 @@ pub fn evaluate_with_verification(
         .map_err(Rejected::from_verification)
 }
 
+/// Evaluates trust alongside authenticated release evidence and FIPS compliance classification.
+pub fn evaluate_with_fips(
+    bytes: &[u8],
+    manifest: &Manifest,
+    policy: &TrustPolicy,
+    external_crypto_stamp: bool,
+) -> Result<(Verdict, Verification, Option<FipsClassification>), Rejected> {
+    evaluate_against_with_fips_evidence(
+        &Verifier::unrestricted(),
+        bytes,
+        manifest,
+        policy,
+        RETIRED_RELEASE_KEYS,
+        external_crypto_stamp,
+    )
+    .map_err(Rejected::from_verification)
+}
+
 #[cfg(any(test, feature = "test-support"))]
 fn evaluate_against(
     bytes: &[u8],
@@ -1940,6 +2045,18 @@ pub(crate) fn evaluate_against_with_evidence(
     policy: &TrustPolicy,
     retired: &[(&str, &str)],
 ) -> crate::verification::Result<(Verdict, Verification), Rejected> {
+    evaluate_against_with_fips_evidence(verifier, bytes, manifest, policy, retired, false)
+        .map(|(verdict, verification, _)| (verdict, verification))
+}
+
+pub(crate) fn evaluate_against_with_fips_evidence(
+    verifier: &Verifier<'_>,
+    bytes: &[u8],
+    manifest: &Manifest,
+    policy: &TrustPolicy,
+    retired: &[(&str, &str)],
+    external_crypto_stamp: bool,
+) -> crate::verification::Result<(Verdict, Verification, Option<FipsClassification>), Rejected> {
     let bad_input = |why| Rejected::new(RejectKind::Tampered, why);
     let digest = verifier
         .sha256_hex(bytes)
@@ -2239,8 +2356,11 @@ pub(crate) fn evaluate_against_with_evidence(
             }
         }
     };
-    backend_admission(manifest, verdict, attest.as_ref())
-        .map(|verdict| (verdict, verification))
+    backend_admission(manifest, verdict, attest.as_ref(), policy.fips_strict)
+        .map(|verdict| {
+            let fips = classify_fips(manifest, &verdict, attest.as_ref(), external_crypto_stamp);
+            (verdict, verification, fips)
+        })
         .map_err(VerificationError::Refused)
 }
 
