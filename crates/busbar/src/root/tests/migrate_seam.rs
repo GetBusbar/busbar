@@ -1502,3 +1502,55 @@ fn a_written_allow_private_for_a_token_url_is_audited_with_its_origin() {
         )]
     );
 }
+
+/// docs/migration-1.6.md (insecure transport): "The boot that writes config.yaml records one
+/// `migrate.insecure_transport_accepted` audit row per listener, resource
+/// `listener:<setting>:accept=plaintext`". A 1.5.5 config serving `listen` and `admin_listen` in
+/// the clear is planned and held as step 1 holds it; the step-5 follow-up
+/// ([`record_completed_changes`], which runs once the write stamped config.yaml) lands exactly two
+/// such rows in the audit log, one per listener, each applied by `system`. It
+/// sets the process-wide held plan, so it relies on one process per test (nextest).
+#[tokio::test]
+async fn the_write_that_stamps_config_lands_one_audit_row_per_plaintext_listener() {
+    busbar_kernel::audit::auditlog::ensure_global_audit_stream_registered().await;
+    let scratch = Scratch::new("plaintext-rows");
+    let config = scratch
+        .config("listen: 0.0.0.0:8080\nadmin_listen: 0.0.0.0:8081\nadmin_require_mtls: false\n");
+    let parse = |_: &str| -> Result<Vec<String>, String> { Ok(Vec::new()) };
+    let plan = step1(&config, false, false, &parse)
+        .unwrap_or_else(|refused| panic!("the 1.5.5 config plans: {refused}"))
+        .expect("an unstamped config is planned");
+    assert!(PENDING.set(plan).is_ok(), "this process holds no plan yet");
+
+    record_completed_changes(&Written::Stamped);
+
+    busbar_kernel::audit::auditlog::flush_pending()
+        .await
+        .expect("native audit publication");
+    let mut rows: Vec<(String, String, String)> = busbar_kernel::audit::auditlog::AUDIT_LOG
+        .list_filtered(
+            0,
+            busbar_kernel::audit_ring::MAX_AUDIT_ENTRIES,
+            Some(busbar_migrate::LISTENER_ACCEPTED_ACTION),
+            None,
+        )
+        .into_iter()
+        .map(|entry| (entry.action, entry.resource, entry.principal))
+        .collect();
+    rows.sort();
+    let row = |resource: &str| {
+        (
+            "migrate.insecure_transport_accepted".to_owned(),
+            resource.to_owned(),
+            "system".to_owned(),
+        )
+    };
+    assert_eq!(
+        rows,
+        [
+            row("listener:admin_listen:accept=plaintext"),
+            row("listener:listen:accept=plaintext"),
+        ],
+        "one row per plaintext listener, and no other"
+    );
+}
