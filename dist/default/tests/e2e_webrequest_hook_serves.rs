@@ -147,3 +147,63 @@ fn a_hooks_private_reach_is_audited_once_at_boot_and_once_at_each_kept_reload() 
         holds(1 + reload, &format!("after kept reload {reload}"));
     }
 }
+
+/// PROM-1bf2a0f64d3e0fef (docs/configuration.md "Catalog fields": `path`, default "Protocol's
+/// standard path", appended to `base_url`): a catalog entry that writes no `path` is dialled at its
+/// protocol's standard path. One `openai` entry and one `anthropic` entry, each at a loopback
+/// `base_url` with no path, each serve a call: the first far end is asked at exactly
+/// `/v1/chat/completions` and the second at exactly `/v1/messages`.
+#[test]
+fn a_catalog_entry_with_no_path_is_dialled_at_its_protocols_standard_path() {
+    use e2e_support::Deployment;
+
+    let chat_far = Scripted::start(200, &chat_answer(3, 2));
+    let messages_far = Scripted::start(
+        200,
+        &json!({
+            "id": "msg_standard_path", "type": "message", "role": "assistant",
+            "model": "claude-standard-path",
+            "content": [{ "type": "text", "text": "hello" }],
+            "stop_reason": "end_turn", "stop_sequence": null,
+            "usage": { "input_tokens": 3, "output_tokens": 2 },
+        }),
+    );
+    let node = Deployment::new("standard-path")
+        .keyless_provider("oa", "openai", &chat_far.url(""))
+        .keyless_provider("an", "anthropic", &messages_far.url(""))
+        .section(
+            "pools:\n  models:\n    m-oa:\n      provider: oa\n    m-an:\n      provider: an\n  \
+             insecure_transport: { accept: plaintext, reason: \"loopback scripted upstream\" }\n  \
+             p-oa:\n    members:\n      - { model: m-oa }\n  \
+             p-an:\n    members:\n      - { model: m-an }\n",
+        )
+        .boot();
+    let key = node.mint(&json!({ "name": "standard-path", "allowed_pools": ["p-oa", "p-an"] }));
+    for (pool, far, path) in [
+        ("p-oa", &chat_far, "/v1/chat/completions"),
+        ("p-an", &messages_far, "/v1/messages"),
+    ] {
+        let body = json!({ "model": pool, "messages": [{ "role": "user", "content": "hi" }] });
+        let served = post_json(
+            node.data,
+            "/v1/chat/completions",
+            &key.token,
+            body.to_string().as_bytes(),
+        );
+        assert_eq!(served.status, 200, "the call to {pool}: {}", served.text());
+        let lines: Vec<String> = far
+            .post_heads("")
+            .iter()
+            .map(|head| head.lines().next().unwrap_or_default().to_owned())
+            .collect();
+        assert!(!lines.is_empty(), "the call to {pool} reached its far end");
+        for line in &lines {
+            let target = line.split(' ').nth(1).unwrap_or_default();
+            assert_eq!(
+                target.split('?').next(),
+                Some(path),
+                "{pool}'s far end is asked at its protocol's standard path: {line}"
+            );
+        }
+    }
+}
