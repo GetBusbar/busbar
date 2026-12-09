@@ -2231,10 +2231,12 @@ fn err_busbar_4038_admin_source_spent_budget_logs_the_code() {
         lock(&ADMIN_ROWS).push((action.to_string(), resource.to_string()));
     }
     let guard = LoginGuard::with_sink(capture_admin);
-    let mut policy = LoginLimitsPolicy::default();
-    policy.admin = Limit {
-        max: 3,
-        window_secs: 300,
+    let policy = LoginLimitsPolicy {
+        admin: Limit {
+            max: 3,
+            window_secs: 300,
+        },
+        ..LoginLimitsPolicy::default()
     };
     guard.configure(policy);
     let source = ClientSource::Known("192.0.2.38".parse().unwrap());

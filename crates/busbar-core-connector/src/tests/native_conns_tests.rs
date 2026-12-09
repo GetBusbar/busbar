@@ -5451,7 +5451,7 @@ mod dial_and_request_bounds {
                     let fixture_until = Instant::now() + Duration::from_secs(5);
                     loop {
                         assert!(conn.poll_flushed(&mut cx).is_pending());
-                        if far.first.lock().expect("first bytes").first().is_some() {
+                        if !far.first.lock().expect("first bytes").is_empty() {
                             break;
                         }
                         assert!(
