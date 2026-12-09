@@ -126,15 +126,24 @@ fn notary_over_signer(
     clock: Option<Arc<busbar_kernel::governance::drain::DrainClock>>,
     live: LiveSigner,
 ) -> NotaryTask {
+    let start = book.lock().unwrap().notary_start();
+    notary_over_signer_from(book, start, every_ms, clock, live)
+}
+
+/// [`notary_over_signer`] from an explicit `start`: a test that seals lines before the notary runs
+/// takes its start first, so those lines are still unstamped when the notary begins.
+fn notary_over_signer_from(
+    book: &Arc<Mutex<Durability>>,
+    start: crate::root::durability::notary::NotaryStart,
+    every_ms: u64,
+    clock: Option<Arc<busbar_kernel::governance::drain::DrainClock>>,
+    live: LiveSigner,
+) -> NotaryTask {
     let (notary, bootstrap) = AuditSigningKey::from_seed(&SEED).into_grants(live).unwrap();
     let signers = signer::spawn(NotaryCap::new(notary), BootstrapSigner::new(bootstrap)).unwrap();
-    let (journal, feed, start) = {
+    let (journal, feed) = {
         let held = book.lock().unwrap();
-        (
-            held.journal.clone(),
-            Arc::clone(&held.head),
-            held.notary_start(),
-        )
+        (held.journal.clone(), Arc::clone(&held.head))
     };
     crate::root::durability::notary::spawn_with_floor(
         NotaryConfig {
@@ -968,14 +977,18 @@ impl busbar_contract::crypto::Signer for HeldNotary {
 async fn a_live_sign_unanswered_is_failed_at_two_seconds_and_not_before() {
     let fixture = NativeFixture::new(41).await;
     let book = Arc::new(Mutex::new(fixture.book().await));
+    // The notary starts from the head before line 1 is sealed, so line 1 is still unstamped when it
+    // runs: a start taken after the seal counts line 1 as stamped and the notary never submits it.
+    let start = book.lock().unwrap().notary_start();
     seal_n(&book, 1, 1).await;
     let reached = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let held = SigningPause(Arc::new(std::sync::atomic::AtomicBool::new(true)));
     // The clock starts paused (start_paused): a clock paused mid-test sits off the time driver's millisecond grid, so
     // every deadline rounds up one tick and a sleep of N ms reads N + 1 (tokio TimeSource::deadline_to_tick).
     let submitted = tokio::time::Instant::now();
-    let task = notary_over_signer(
+    let task = notary_over_signer_from(
         &book,
+        start,
         1,
         None,
         LiveSigner::Delegated(Box::new(HeldNotary {
