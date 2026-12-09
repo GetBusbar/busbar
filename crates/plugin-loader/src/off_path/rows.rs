@@ -31,6 +31,13 @@ impl PluginRows for PluginRegistry {
         PluginRegistry::resolve(self, name_or_alias).map(|image| image.verification.clone())
     }
 
+    fn fips_status(
+        &self,
+        name_or_alias: &str,
+    ) -> Option<busbar_contract::plugin_rows::FipsClassification> {
+        PluginRegistry::resolve(self, name_or_alias).and_then(|image| image.fips.clone())
+    }
+
     fn signature_present(&self, name_or_alias: &str) -> bool {
         PluginRegistry::resolve(self, name_or_alias)
             .is_some_and(|image| !image.manifest.signature.is_empty())

@@ -73,6 +73,7 @@ fn plugins(dir: &Path) -> PluginsCfg {
                 }],
             }],
             allow_untrusted: false,
+            ..Default::default()
         },
         ..Default::default()
     }

@@ -1043,6 +1043,10 @@
           "optional": true,
           "type": "bool"
         },
+        "fips_strict": {
+          "optional": true,
+          "type": "bool"
+        },
         "publishers": {
           "optional": true,
           "type": "Vec<PluginPublisher>"
