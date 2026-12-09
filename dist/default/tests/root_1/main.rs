@@ -140,6 +140,9 @@ mod e2e_a2a_connect;
 #[path = "../e2e_a2a_gate.rs"]
 mod e2e_a2a_gate;
 
+#[path = "../e2e_a2a_grpc_tls.rs"]
+mod e2e_a2a_grpc_tls;
+
 #[path = "../e2e_a2a_grpc_trailers.rs"]
 mod e2e_a2a_grpc_trailers;
 
