@@ -477,6 +477,7 @@ pub fn trust_policy(
             first_party_floors: &cfg.first_party_floors,
             binary_version,
         })?;
+    policy.fips_strict = cfg.trust.fips_strict;
     if let Some(authority) = PLUGIN_FLOOR.get() {
         policy.release_keys_floor = authority
             .release_keys

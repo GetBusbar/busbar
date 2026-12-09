@@ -320,6 +320,7 @@ The thousands digit is the area.
 | [BUSBAR-6019](/docs/1.6/errors/BUSBAR-6019/) | A plugin reported an error number it did not declare | 1.6.0 |
 | [BUSBAR-6020](/docs/1.6/errors/BUSBAR-6020/) | A plugin's settled configuration names a host, port or origin the operator did not write | 1.6.0 |
 | [BUSBAR-6021](/docs/1.6/errors/BUSBAR-6021/) | A hook's rewrite named a key its plane does not accept; it was refused before the plane | 1.6.0 |
+| [BUSBAR-6022](/docs/1.6/errors/BUSBAR-6022/) | Plugin loaded under FIPS without verified FIPS compliance | 1.6.0 |
 
 ## 7xxx: Plane protocols
 

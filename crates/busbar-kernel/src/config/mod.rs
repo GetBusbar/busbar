@@ -1585,6 +1585,10 @@ pub struct PluginsTrustCfg {
     /// and failed integrity checks always refuse admission. Defaults to false.
     #[serde(default)]
     pub allow_untrusted: bool,
+    /// Fail closed on non-FIPS or unverified plugins when running on a FIPS backend.
+    /// Defaults to false (non-FIPS and unverified plugins load with compliance warnings).
+    #[serde(default)]
+    pub fips_strict: bool,
 }
 
 /// One operator-authorized publisher and its exact plugin names and overlapping keys.
