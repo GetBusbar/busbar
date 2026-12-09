@@ -121,6 +121,10 @@ Supported today, with dates taken from the release tags:
 - **1.6.x**: from its release.
 - **1.5.x** (`v1.5.0`, 2026-08-01): until the later of 2027-08-01 and 6 months after `v1.6.0`.
 - **1.4.x** (`v1.4.0`, 2026-07-19): until 2027-07-19.
+- **1.3.x** (`v1.3.0`, 2026-07-13): until 2027-07-13.
+- **1.2.x** (`v1.2.0`, 2026-07-10): until 2027-07-10.
+- **1.1.x** (`v1.1.0`, 2026-06-30): until 2027-06-30.
+- **1.0.x** (`v1.0.0`, 2026-06-21): until 2027-06-21.
 
 Pin to a tag for production use, and verify your download with the recipes at
 <https://getbusbar.com/security/>.
