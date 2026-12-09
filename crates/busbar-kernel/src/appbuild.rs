@@ -24,12 +24,12 @@ pub const ENV_CONFIG: &str = "BUSBAR_CONFIG";
 
 pub const DEFAULT_CONFIG_PATH: &str = "/etc/busbar/config.yaml";
 
-/// The banner for a chain with no members. An empty chain is refused at load (`EMPTY_CHAIN_REFUSED`: the
-/// open form is `auth: { chain: [anonymous] }`), and a configuration with no `auth:` block is refused by
-/// validation (#358, `OPEN_RELAY_REMEDY`); neither boots.
-pub fn open_relay_banner(chain_empty: bool) -> Option<&'static str> {
-    chain_empty.then_some(
-        "auth is DISABLED (auth.chain is empty) — busbar is running as an OPEN RELAY; do not run this in production",
+/// The banner for the explicit open relay (BUSBAR-8014): a data chain of the built-in `anonymous` member
+/// alone (`auth: { chain: [anonymous] }`). An empty chain is refused at load (`EMPTY_CHAIN_REFUSED`), and a
+/// configuration with no `auth:` block is refused by validation (#358, `OPEN_RELAY_REMEDY`); neither boots.
+pub fn open_relay_banner(open: bool) -> Option<&'static str> {
+    open.then_some(
+        "auth.chain admits every caller unauthenticated (`auth: { chain: [anonymous] }`) — busbar is running as an OPEN RELAY; do not run this in production",
     )
 }
 
@@ -2534,7 +2534,14 @@ async fn build_app_native(
         }
     }
 
-    if let Some(banner) = open_relay_banner(auth_cfg.chain.is_empty()) {
+    // The data chain is open when it holds nothing but the anonymous member (or nothing at all, where that
+    // boots): the same judgement as its `is_open` (no `keys`, no auth image), read off the configured chain
+    // before the chain is built.
+    let open = auth_cfg
+        .chain
+        .iter()
+        .all(|entry| entry.module == crate::auth::native_chain::ANONYMOUS);
+    if let Some(banner) = open_relay_banner(open) {
         eprintln!("[error] {banner}");
         diag_error!(OPEN_RELAY_NO_AUTH, "{banner}");
     }
