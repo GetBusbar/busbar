@@ -281,6 +281,7 @@ All notable changes to Busbar are documented here. The format is based on
 ### Breaking changes
 
 - A provider whose `api_key` reference does not resolve refuses boot (`BUSBAR-8020`) and refuses an admin apply or reload. A keyless local upstream must declare `api_key: none` (not with `jwt-bearer` or `oauth-client-credentials`); migration does not insert it.
+- A provider `auth` word that no admitted auth plugin implements (a bare word that names no `identity-providers` instance) now fails `--validate` and boot with "no admitted auth plugin implements the outbound style `X`; write `module:`". 1.6.0 builds before this fix accepted it and sent no auth; fix the word or bind the credential with `module:`.
 - Provider and identity-provider addresses that resolve to a private network are refused unless allowlisted (`outbound.block_private_addresses` defaults to `true`; it was `advanced.block_private_addresses` in 1.5.5). The destination guard also covers A2A peers, streaming upstreams and WebSocket dials; a registration that must reach a private target sets `allow_private: true` on its own declared registration (`advanced.allow_destinations` is removed).
 - An identified principal that earns no governance key (no roles, or unbound roles) is refused with `401`; 1.5.5 admitted it ungoverned and booked its spend to `anonymous`. Bind its roles in `role_bindings`.
 - A request whose key row has a passed `expires_at` is refused with `401`, and the refusal is audited.
