@@ -210,3 +210,71 @@ fn the_data_plane_serves_while_its_admin_client_is_absent_stalled_or_gone() {
         answers.text()
     );
 }
+
+/// PROM-b35bc5ca3f388e38 (CHANGELOG 1.6.0): "every audit entry carries its `scheme`" and "every
+/// 1.5.5 member is unchanged". A node writes rows of several actions (a key mint, a group create and
+/// delete, two config reloads); the operator's audit page lists every row it holds, and EACH row
+/// carries `scheme` (an integer 1 to 4) beside the 1.5.5 members with their 1.5.5 JSON types:
+/// `seq` and `ts` non-negative integers, `action`, `resource`, `outcome`, `principal`, `prev_hash`
+/// and `hash` strings.
+#[test]
+fn every_audit_entry_carries_its_scheme_and_the_1_5_5_members() {
+    use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _};
+
+    let upstream = Scripted::start(200, &chat_answer(7, 3));
+    let node = llm_node("audit-scheme-every-entry", &upstream);
+    node.mint(&json!({ "name": "audit-scheme", "allowed_pools": [MODEL] }));
+    let created = node.operator(
+        "POST",
+        "/api/v1/admin/groups",
+        Some(&json!({ "name": "audit-scheme-group", "config": {} })),
+    );
+    assert!(created.status < 300, "group create: {}", created.text());
+    let deleted = node.operator("DELETE", "/api/v1/admin/groups/audit-scheme-group", None);
+    assert!(deleted.status < 300, "group delete: {}", deleted.text());
+    for _ in 0..2 {
+        let reloaded = node.operator("POST", "/api/v1/admin/config/reload", None);
+        assert!(reloaded.status < 300, "reload: {}", reloaded.text());
+    }
+
+    let page = node.operator("GET", "/api/v1/admin/audit?limit=200", None);
+    assert_eq!(page.status, 200, "the audit read: {}", page.text());
+    let page = page.json();
+    let items = page["items"]
+        .as_array()
+        .unwrap_or_else(|| panic!("an audit page has items: {page}"));
+    let actions: std::collections::BTreeSet<&str> = items
+        .iter()
+        .filter_map(|row| row["action"].as_str())
+        .collect();
+    assert!(
+        actions.len() >= 3,
+        "the page holds rows of several actions: {actions:?}"
+    );
+    for row in items.iter() {
+        let scheme = row["scheme"].as_u64();
+        assert!(
+            scheme.is_some_and(|scheme| (1..=4).contains(&scheme)),
+            "every audit entry carries its scheme: {row}"
+        );
+        for member in ["seq", "ts"] {
+            assert!(
+                row[member].as_u64().is_some(),
+                "`{member}` is a non-negative integer: {row}"
+            );
+        }
+        for member in [
+            "action",
+            "resource",
+            "outcome",
+            "principal",
+            "prev_hash",
+            "hash",
+        ] {
+            assert!(
+                row[member].as_str().is_some(),
+                "`{member}` is a string: {row}"
+            );
+        }
+    }
+}
