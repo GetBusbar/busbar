@@ -38,6 +38,8 @@ use crate::persistence::scoped::{Expected, Mutation, Predicate};
 /// The marker's schema.
 pub const AT_REST_KID_SCHEMA: &str = "busbar.at_rest_kid.v1";
 const KIDS_KEY: &[u8] = b"kids";
+/// The marker's record that plain is refused ([`AtRestMarker::refuse_plain`]).
+const PLAIN_REFUSED_KEY: &[u8] = b"plain_refused";
 
 /// The at-rest key ids `keys` open, the signing key's first, then the previous key's (the first
 /// verify-only key). Empty for a config that names no `auth.signing_key`.
@@ -156,6 +158,51 @@ impl AtRestMarker {
         let _gate = self.records.gate.lock().await;
         self.records.resume().await?;
         Ok(self.read().await?.1)
+    }
+
+    /// Whether a keyed node's boot re-seal pass ever completed over this store ([`Self::refuse_plain`]):
+    /// then every later boot refuses a `v1:plain:` row from its start and never re-seals it
+    /// (SA-16, F3 SECAUDIT U1). Its own key in the marker's schema, beside the ids. A record that is
+    /// not the 8-byte time [`Self::refuse_plain`] writes is an error: the caller fails closed.
+    pub async fn plain_refused(&self) -> Result<bool, String> {
+        let _gate = self.records.gate.lock().await;
+        self.records.resume().await?;
+        let held = self
+            .records
+            .records
+            .get(AT_REST_KID_SCHEMA, PLAIN_REFUSED_KEY);
+        match held.await.map_err(error)? {
+            Some(value) if value.expose(&crate::seal::lend()).len() != 8 => {
+                Err("the at-rest marker's plain refusal record is malformed".into())
+            }
+            held => Ok(held.is_some()),
+        }
+    }
+
+    /// Record, once for the store, that a keyed boot pass completed at `since` (unix seconds, big
+    /// endian): written only where absent, so the first node's record stands and a later one's
+    /// write is a no-op. Never removed. An error is the caller's to report; it retries at its next boot.
+    pub async fn refuse_plain(&self, since: u64) -> Result<(), String> {
+        #[cfg(any(test, feature = "test-support"))]
+        if fault::REFUSE_WRITES.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err("the at-rest marker write was refused (test fault)".into());
+        }
+        let _gate = self.records.gate.lock().await;
+        self.records.resume().await?;
+        let predicate = Predicate {
+            schema: AT_REST_KID_SCHEMA.into(),
+            key: Vec::from(PLAIN_REFUSED_KEY),
+            expected: Expected::Absent,
+        };
+        let put = Mutation::Put {
+            schema: AT_REST_KID_SCHEMA.into(),
+            key: Vec::from(PLAIN_REFUSED_KEY),
+            value: Secret::new(Vec::from(since.to_be_bytes())),
+        };
+        self.records
+            .decide(vec![predicate], vec![put])
+            .await
+            .map(drop)
     }
 
     /// Admit `keys` (the candidate config's resolved signing keys) over this store: one read of the

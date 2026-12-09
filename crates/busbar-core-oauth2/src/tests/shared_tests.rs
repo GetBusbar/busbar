@@ -192,6 +192,64 @@ async fn the_rewrap_pass_reseals_the_kept_signing_key_under_the_new_key() {
     );
 }
 
+/// The kept signing key row an earlier build (or a store writer) wrote in the clear: `plain` is
+/// the key's base64 PKCS#8 document.
+async fn plant_plain_key(store: &Arc<busbar_kernel::persistence::facade::CoreStore>, plain: &str) {
+    shared(store.clone())
+        .submit(Shared::candidate(
+            crate::shared::atomic_schema("key"),
+            "signing",
+            None,
+            plain.as_bytes().to_vec(),
+        ))
+        .await
+        .expect("the plain row is written");
+}
+
+/// F3 SECAUDIT U1: a kept signing key in the clear is sealed by core's at-rest re-seal pass while
+/// the boot has not yet decided the plain refusal. Once custody refuses plain, a plain key (one a
+/// store writer planted, to sign tokens with a key he knows) is refused by the pass and by the
+/// build (BUSBAR-8039), and stays as it is: never sealed, never used.
+#[tokio::test]
+async fn a_plain_kept_signing_key_is_refused_once_plain_is_refused() {
+    use base64::Engine as _;
+    let der = crate::signer::Es256Key::generate_pkcs8().expect("generate a key");
+    let plain = base64::engine::general_purpose::STANDARD.encode(&der);
+
+    let legacy = crate::testkit::memory_store().await;
+    plant_plain_key(&legacy, &plain).await;
+    assert_eq!(
+        crate::issuer::seam_rewrap(legacy.clone(), Arc::new(crate::testkit::custody())).await,
+        Ok(true),
+        "the pass seals a key an earlier build kept in the clear"
+    );
+    let row = shared(legacy).kept_signing_row().await.unwrap().unwrap();
+    let row = String::from_utf8(row).unwrap();
+    assert!(busbar_kernel::governance::at_rest::sealed_kid(&row).is_some());
+
+    let store = crate::testkit::memory_store().await;
+    plant_plain_key(&store, &plain).await;
+    let custody = crate::testkit::custody();
+    custody.refuse_plain();
+    let custody = Arc::new(custody);
+    assert!(
+        crate::issuer::seam_rewrap(store.clone(), custody.clone())
+            .await
+            .is_err(),
+        "the pass sealed a planted plain key"
+    );
+    let refusal = shared(store.clone())
+        .signing_key(|| panic!("a kept key is read, never minted over"), &custody)
+        .await
+        .expect_err("a planted plain key was adopted");
+    assert!(refusal.contains("BUSBAR-8039"), "{refusal}");
+    assert_eq!(
+        shared(store).kept_signing_row().await.unwrap(),
+        Some(plain.into_bytes()),
+        "the planted key was sealed"
+    );
+}
+
 #[tokio::test]
 async fn ambiguous_record_commit_settles_the_original_candidate() {
     let backend = Arc::new(crate::testkit::MemoryBackend::default());

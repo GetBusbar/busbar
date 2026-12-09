@@ -412,6 +412,12 @@ impl super::shared::Shared {
         if busbar_kernel::governance::at_rest::sealed_kid(text).is_some() {
             return Err(super::cold::signing_key_sealed_elsewhere());
         }
+        // Once core's boot re-seal pass decided (SA-16, F3 SECAUDIT U1), a key in the clear was
+        // written by someone else: sealing it would sign tokens with a key a store writer chose.
+        if custody.refuses_plain() {
+            busbar_kernel::governance::at_rest::plain_refused(&signing_key_meta());
+            return Err(super::cold::signing_key_plain_refused());
+        }
         // Written in the clear by an earlier build: seal it where it lies. Whoever wins the swap,
         // the row ends sealed and holds this same key.
         let der = b64
@@ -431,10 +437,11 @@ impl super::shared::Shared {
 
     /// This owner's step of core's at-rest re-wrap pass (Designer 2A-sec-A 16:17 B1): the kept
     /// signing key, when it opens only under `custody`'s previous key, is re-sealed under its current
-    /// key. `true` when this call re-wrote the row. A row kept in the clear by an earlier build rests
-    /// on no key (the next build seals it), and a row already under the current key needs nothing.
+    /// key. `true` when this call re-wrote the row. A row kept in the clear by an earlier build is
+    /// sealed by this pass, before the boot decides the plain refusal (F3 SECAUDIT U1); once decided,
+    /// it is refused. A row already under the current key needs nothing.
     /// `Err` (the pass is then not complete, so the previous key stays required): the row opens
-    /// under neither key, or it changed under the swap.
+    /// under neither key, it is plain and refused, or it changed under the swap.
     pub(crate) async fn rewrap_signing_key(&self, custody: &KeyCustody) -> Result<bool, String> {
         use busbar_contract::host_records::conditional::Decision;
         use busbar_kernel::governance::at_rest;
@@ -444,7 +451,7 @@ impl super::shared::Shared {
         let text =
             std::str::from_utf8(&body).map_err(|_| super::cold::signing_key_undecodable())?;
         if at_rest::sealed_kid(text).is_none() {
-            return Ok(false);
+            return self.stored_key(custody).await.map(|_| true);
         }
         let plain = match at_rest::stale(custody, &signing_key_meta(), text) {
             Some(plain) => plain,
