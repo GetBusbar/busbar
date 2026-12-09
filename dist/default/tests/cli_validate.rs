@@ -2937,7 +2937,9 @@ fn a_model_naming_its_provider_states_no_other_protocol_and_no_unknown_key() {
     write_decisions_configs(&dir, "anthropic", "");
     let mut config = std::fs::read_to_string(dir.join("config.yaml")).unwrap();
     assert!(!config.contains("\npools:"), "{config}");
-    config.push_str("pools:\n  models:\n    test-model:\n      provider: mock\n      frobnicate: 1\n");
+    config.push_str(
+        "pools:\n  models:\n    test-model:\n      provider: mock\n      frobnicate: 1\n",
+    );
     std::fs::write(dir.join("config.yaml"), config).unwrap();
     let (code, _stdout, stderr) = run_busbar(&dir, &["--validate"]);
     assert_eq!(code, 1, "an unknown model key fails validate: {stderr}");
@@ -2946,4 +2948,52 @@ fn a_model_naming_its_provider_states_no_other_protocol_and_no_unknown_key() {
         "the refusal names the key: {stderr}"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// CHANGELOG Q66: a provider's unknown-key refusal names the key and the options of that
+/// provider's dialect, so two dialects list different option sets.
+#[cfg(all(linked_section_decisions, linked_section_pools))]
+#[test]
+fn validate_unknown_provider_key_names_the_key_and_the_options_of_the_providers_dialect() {
+    let refusal = |protocol: &str| {
+        let dir = fixture_dir(&format!("bogus-key-{protocol}"));
+        write_decisions_configs(&dir, protocol, "");
+        let mut providers = std::fs::read_to_string(dir.join("providers.yaml")).unwrap();
+        providers.push_str("  bogus_key: 1\n");
+        std::fs::write(dir.join("providers.yaml"), providers).unwrap();
+        let mut config = std::fs::read_to_string(dir.join("config.yaml")).unwrap();
+        config.push_str("pools:\n  models:\n    test-model:\n      provider: mock\n");
+        std::fs::write(dir.join("config.yaml"), config).unwrap();
+        let (code, _stdout, stderr) = run_busbar(&dir, &["--validate"]);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            code, 1,
+            "{protocol}: an unknown provider key fails validate: {stderr}"
+        );
+        stderr
+    };
+    let anthropic = refusal("anthropic");
+    let openai = refusal("openai");
+    for (protocol, stderr) in [("anthropic", &anthropic), ("openai", &openai)] {
+        assert!(
+            stderr.contains("bogus_key"),
+            "{protocol} names the key: {stderr}"
+        );
+        assert!(
+            stderr.contains("expected"),
+            "{protocol} lists its options: {stderr}"
+        );
+    }
+    let options = |stderr: &str| {
+        stderr
+            .split("expected")
+            .nth(1)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    assert_ne!(
+        options(&anthropic),
+        options(&openai),
+        "each dialect lists its own options"
+    );
 }

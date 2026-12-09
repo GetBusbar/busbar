@@ -403,3 +403,64 @@ async fn watch(
 #[cfg(test)]
 #[path = "../tests/durability_audit_watch.rs"]
 mod watch_tests;
+
+#[cfg(test)]
+mod stall_watch_tests {
+    use super::*;
+    use busbar_kernel_audit::{AuditSigningKey, LiveSigner};
+
+    /// BUSBAR-2050: the 1 s watch logs one ERROR diagnostic when the oldest unstamped line is
+    /// older than the stall bound, none while the bound is not passed, and not again for the same
+    /// stall; the diagnostic names the first unstamped line.
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_notary_logs_busbar_2050_after_the_stall_bound() {
+        let (guard, captured) = crate::root::test_plugins::capture_logs();
+        let (notary, bootstrap) = AuditSigningKey::from_seed(&[0x5f; 32])
+            .into_grants(LiveSigner::SameAsBootstrap)
+            .unwrap();
+        let signers = signer::spawn(Notary::new(notary), BootstrapSigner::new(bootstrap)).unwrap();
+        let progress = Arc::new(notary::NotaryProgress::default());
+        progress.stamped_through.store(6, Ordering::Relaxed);
+        let stopping = Arc::new(AtomicBool::new(false));
+        let watching = tokio::spawn(watch(
+            41,
+            Arc::clone(&progress),
+            Arc::new(AtomicBool::new(false)),
+            signers.threads,
+            5_000,
+            Arc::clone(&stopping),
+        ));
+        let ticks = busbar_kernel::host_records::FLUSH_INTERVAL * 3;
+
+        // No unstamped line: nothing to report.
+        tokio::time::sleep(ticks).await;
+        assert!(
+            !crate::root::test_plugins::captured_text(&captured).contains("BUSBAR-2050"),
+            "no line is unstamped"
+        );
+
+        // A line unstamped for 10 s against a 5 s bound.
+        progress.oldest_unstamped_ms.store(
+            busbar_kernel::store::now_ms().saturating_sub(10_000),
+            Ordering::Relaxed,
+        );
+        tokio::time::sleep(ticks).await;
+        let logged = crate::root::test_plugins::captured_text(&captured);
+        assert_eq!(
+            logged.matches("BUSBAR-2050").count(),
+            1,
+            "one BUSBAR-2050 for one stall, raised on the transition: {logged}"
+        );
+        let line = logged
+            .lines()
+            .find(|line| line.contains("BUSBAR-2050"))
+            .unwrap();
+        assert!(line.contains("ERROR"), "{line}");
+        assert!(line.contains("unstamped_from=7"), "{line}");
+
+        stopping.store(true, Ordering::Release);
+        tokio::time::sleep(ticks).await;
+        watching.await.unwrap();
+        drop(guard);
+    }
+}

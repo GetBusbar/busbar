@@ -263,6 +263,40 @@ async fn a_listener_subscribed_after_the_shutdown_broadcast_observes_the_level()
         .expect("a late listener cannot miss the process shutdown");
 }
 
+/// BUSBAR-9002: an accept loop failing persistently (descriptor exhaustion) backs off and logs one
+/// WARN diagnostic per backed-off failure, with the error and the published first delay (5 ms); a
+/// per-connection transient logs none and does not sleep.
+#[tokio::test(start_paused = true)]
+async fn a_tls_accept_loop_failing_persistently_backs_off_and_warns_busbar_9002() {
+    use std::io::{Error, ErrorKind};
+    let (guard, captured) = crate::root::test_plugins::capture_logs();
+    let mut backoff = super::AcceptBackoff::new();
+    let slept = tokio::time::Instant::now();
+    backoff
+        .absorb("tls", &Error::from(ErrorKind::ConnectionAborted))
+        .await;
+    assert_eq!(
+        slept.elapsed(),
+        std::time::Duration::ZERO,
+        "a per-connection transient retries at once"
+    );
+    backoff.absorb("tls", &Error::from_raw_os_error(24)).await;
+    assert_eq!(
+        slept.elapsed(),
+        super::AcceptBackoff::FIRST,
+        "the first persistent failure sleeps the first delay"
+    );
+    drop(guard);
+    let logged = crate::root::test_plugins::captured_text(&captured);
+    assert_eq!(
+        logged.matches("BUSBAR-9002").count(),
+        1,
+        "exactly one BUSBAR-9002 line: {logged}"
+    );
+    assert!(logged.contains("WARN"), "{logged}");
+    assert!(logged.contains("backoff_ms=5"), "{logged}");
+}
+
 const SECOND_NS: u64 = 1_000_000_000;
 
 /// BODY_THROUGHPUT_GRACE is 10 s: a body is not judged against the throughput floor until it has
