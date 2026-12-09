@@ -766,8 +766,8 @@ diagnostics! {
 
     /// The metrics maintenance (drain) thread failed to spawn at boot.
     METRICS_MAINTENANCE_THREAD_SPAWN_FAILED = 5033, Proxy, Actionable, "metrics-maintenance-thread-spawn-failed", "1.6.0", false,
-        "Could not spawn the metrics maintenance thread (observations drain on scrape only)",
-        "busbar could not spawn the metrics maintenance (drain) thread at boot, so buffered metric observations now drain only when /metrics is scraped instead of on a timer. Metrics are still correct but may lag between scrapes.",
+        "Could not spawn the metrics maintenance thread (histograms aggregate on insertion; other observations drain on scrape)",
+        "busbar could not spawn the metrics maintenance (drain) thread at boot. Recorder histograms now aggregate each sample on insertion, so their sample queues stay bounded with no drain, and the other buffered metric observations drain only when /metrics is scraped instead of on a timer. Metrics are still correct but may lag between scrapes.",
         "Investigate the thread-spawn failure (typically OS thread/resource exhaustion). Metrics remain available on scrape; restart after resolving the resource limit for timely draining.";
 
     /// A /metrics scrape could not list virtual keys; per-key gauges skipped this scrape.
