@@ -350,8 +350,8 @@ fn catalog_allocations_cannot_reuse_an_actual_registration_destination_or_need()
 /// `prompt_caching`; a pool member owns `reasoning`.
 const LLM_SETTINGS_SCHEMA: &str = r##"{"$defs":{"set":{"properties":{"members":{"items":{"properties":{"reasoning":{}}}}}}},"properties":{"models":{"additionalProperties":{"properties":{"upstream_model":{"x-busbar-role":"upstream-name"},"default_max_tokens":{},"reasoning":{},"prompt_caching":{}}}},"pools":{"additionalProperties":{"$ref":"#/$defs/set"}}},"additionalProperties":{"$ref":"#/$defs/set"}}"##;
 
-/// The private reach of a configured provider: only a base_url the operator wrote, or the operator's
-/// `allow_private: true`, admits a private or loopback address; a catalog's own base_url does not.
+/// The private reach of a configured provider: only the operator's `allow_private: true` admits a private
+/// or loopback address, whoever wrote the base_url (the catalog or config.yaml).
 fn staged_allow_private(entry: &str) -> Vec<bool> {
     let (cfg, plan) = configured_provider(None, entry);
     let staged = stage(&cfg, &plan, &allocated(&plan)).unwrap();
@@ -378,10 +378,19 @@ fn a_catalog_sourced_loopback_base_url_has_private_reach_with_allow_private() {
 }
 
 #[test]
-fn an_operator_written_base_url_has_private_reach_without_allow_private() {
+fn an_operator_written_base_url_has_no_private_reach_without_allow_private() {
     assert!(
         staged_allow_private("{api_key: none, base_url: \"https://127.0.0.1/api\"}")
             .iter()
-            .all(|reach| *reach)
+            .all(|reach| !reach),
+        "writing a base_url in config.yaml is not consent to a private or loopback address"
+    );
+    assert!(
+        staged_allow_private(
+            "{api_key: none, base_url: \"https://127.0.0.1/api\", allow_private: true}"
+        )
+        .iter()
+        .all(|reach| *reach),
+        "the operator's allow_private: true is"
     );
 }

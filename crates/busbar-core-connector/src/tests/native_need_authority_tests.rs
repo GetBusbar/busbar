@@ -461,10 +461,35 @@ impl Harness {
             .unwrap_or_else(|error| panic!("{name}: {error:?}"))
     }
 
+    /// [`Harness::open`] for an instance whose operator names `reach` in its `private_reach`.
+    async fn open_reaching(
+        &self,
+        name: &str,
+        config: busbar_contract::json::Value,
+        reach: &[&str],
+    ) -> Arc<dyn busbar_ports::secret::SecretPort> {
+        let reach: Vec<busbar_ports::binder::ReachOrigin> = reach
+            .iter()
+            .map(|entry| busbar_ports::binder::ReachOrigin::parse(entry).expect("an origin"))
+            .collect();
+        self.try_open_reaching(name, config, &reach)
+            .await
+            .unwrap_or_else(|error| panic!("{name}: {error:?}"))
+    }
+
     async fn try_open(
         &self,
         name: &str,
         config: busbar_contract::json::Value,
+    ) -> Result<Arc<dyn busbar_ports::secret::SecretPort>, OpenError> {
+        self.try_open_reaching(name, config, &[]).await
+    }
+
+    async fn try_open_reaching(
+        &self,
+        name: &str,
+        config: busbar_contract::json::Value,
+        private_reach: &[busbar_ports::binder::ReachOrigin],
     ) -> Result<Arc<dyn busbar_ports::secret::SecretPort>, OpenError> {
         let bytes = busbar_contract::json::to_vec(&config).unwrap();
         let spec = InstanceSpec {
@@ -478,7 +503,7 @@ impl Harness {
             token_exchange_upstreams: &[],
             route_auth: None,
             expected_units: None,
-            private_reach: &[],
+            private_reach,
             store_migration: None,
         };
         self.registry
@@ -516,13 +541,15 @@ async fn real_native_driver_admits_exact_check_authority_before_network_and_cust
 
     // Positive controls prove the same real Driver reaches the counting transport only when
     // CHECK and the live Need agree. Keep its actual reusable pool entry alive for foreign attempts.
+    // The private far end is reached under its operator's reach (`private_reach`), never the class alone.
     let open = harness
-        .open(
+        .open_reaching(
             "allowed-open",
             json!({
                 "check_op":"open","check_dest":host,"check_class":2,"check_tls":1,
                 "op":"open","dest":host,"class":2,"tls":1,"allow":true
             }),
+            &["tcp://private.example:8443"],
         )
         .await;
     assert_eq!(harness.effects.snapshot(), [1, 1, 0, 3, 0]);

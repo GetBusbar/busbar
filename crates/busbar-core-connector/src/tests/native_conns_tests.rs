@@ -4295,9 +4295,35 @@ mod the_deployments_one_guard {
             "the open in an unknown class dialled nothing"
         );
 
+        assert_eq!(
+            connector.open(OWNER, loopback, &desc(&far)).map(drop),
+            Err(ConnError::Refused),
+            "the loopback-allowed class alone reaches no loopback"
+        );
+        assert_eq!(
+            connector.refusal(OWNER, loopback),
+            Some(crate::cold::conns::verdict_reason(
+                busbar_contract::services::codes::DEST_INTERNAL,
+                false
+            ))
+        );
+        let reach = busbar_contract::transport::trust::Anchors {
+            private_reach: true,
+            ..busbar_contract::transport::trust::Anchors::default()
+        };
+        connector
+            .anchor(OWNER, loopback, "control", &far, &reach)
+            .expect("the operator's reach sealed");
         let conn = connector
-            .open(OWNER, loopback, &desc(&far))
-            .expect("the control: the same far end in a class whose rule admits it");
+            .open(
+                OWNER,
+                loopback,
+                &OpenDesc {
+                    member: "control",
+                    ..desc(&far)
+                },
+            )
+            .expect("the control: the same far end under the operator's reach");
         assert!(
             dialled(&listener, Duration::from_secs(10)),
             "and it is dialled"

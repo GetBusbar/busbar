@@ -244,30 +244,27 @@ fn a_commit_republishes_the_metadata_lists() {
 
 /// THE DEFAULT POLICY is one table: the provider class and a destination from request data (the
 #[test]
-fn private_is_refused_for_providers_and_request_data_and_allowed_for_operator_infrastructure() {
+fn private_is_refused_in_every_class_without_the_operators_reach() {
     let g = Guard::default();
-    for class in PRIVATE_REFUSED_IN {
+    for class in EVERY_CLASS {
+        assert!(PRIVATE_REFUSED_IN.contains(&class), "class {class}");
+        for address in ["\x310.0.0.5", "127.0.0.1", "::1", "fd12::1", "100.64.0.1"] {
+            assert_eq!(
+                verdict(g.judge_answer("db.test", &[ip(address)], class)),
+                Some(DEST_INTERNAL),
+                "{address} in class {class}: no class reaches a private address on its own"
+            );
+        }
         assert_eq!(
-            verdict(g.judge_answer("db.test", &[ip("\x310.0.0.5")], *class)),
-            Some(DEST_INTERNAL)
+            g.judge_name("localhost", class).unwrap_err().verdict,
+            DEST_INTERNAL,
+            "a loopback name, class {class}"
         );
-    }
-    assert!(PRIVATE_REFUSED_IN.contains(&EGRESS_PROVIDER));
-    assert_eq!(
-        g.judge_answer(
-            "db.test",
-            &[ip("\x310.0.0.5")],
-            EGRESS_OPERATOR_INFRASTRUCTURE
-        ),
-        Ok(())
-    );
-    assert_eq!(
-        verdict(g.judge_answer("db.test", &[ip("\x310.0.0.5")], EGRESS_LOOPBACK_ALLOWED)),
-        Some(DEST_INTERNAL)
-    );
-    for class in [EGRESS_OPERATOR_INFRASTRUCTURE, EGRESS_LOOPBACK_ALLOWED] {
-        assert_eq!(g.judge_name("localhost", class), Ok(None));
-        assert_eq!(g.judge_name("127.0.0.1", class), Ok(Some(ip("127.0.0.1"))));
+        assert_eq!(
+            g.judge_name("127.0.0.1", class).unwrap_err().verdict,
+            DEST_INTERNAL,
+            "a loopback literal, class {class}"
+        );
         assert_eq!(
             verdict(g.judge_answer("db.test", &[ip("169.254.169.254")], class)),
             Some(DEST_METADATA),
@@ -276,18 +273,53 @@ fn private_is_refused_for_providers_and_request_data_and_allowed_for_operator_in
     }
 }
 
-/// THE DESIGN §5 egress-class table, held beside the provider fix above: operator infrastructure is
+/// THE OPERATOR'S REACH (a registration's or provider's `allow_private`, an instance's `private_reach`) is the
+/// only thing that admits a private address: in the operator-infrastructure class any private address, in the
+/// loopback-allowed class loopback alone, and never cloud metadata.
 #[test]
-fn operator_infrastructure_is_allowed_private_and_refused_metadata_whatever_is_carved() {
+fn only_the_operators_reach_admits_a_private_address_and_loopback_allowed_stays_on_loopback() {
+    let g = Guard::default();
     let oi = EGRESS_OPERATOR_INFRASTRUCTURE;
-    let strict = Guard::default();
     assert_eq!(
-        strict.judge_answer("db.test", &[ip("\x310.0.0.5")], oi),
+        g.judge_answer_with("db.test", &[ip("\x310.0.0.5")], oi, false, true),
         Ok(())
     );
     assert_eq!(
-        strict.judge_name("127.0.0.1", oi),
+        g.judge_name_with("127.0.0.1", oi, false, true),
         Ok(Some(ip("127.0.0.1")))
+    );
+    assert_eq!(g.judge_name_with("localhost", oi, false, true), Ok(None));
+    let lb = EGRESS_LOOPBACK_ALLOWED;
+    assert_eq!(
+        g.judge_answer_with("collector.test", &[ip("127.0.0.1")], lb, false, true),
+        Ok(())
+    );
+    assert_eq!(
+        verdict(g.judge_answer_with("collector.test", &[ip("\x310.0.0.5")], lb, false, true)),
+        Some(DEST_INTERNAL),
+        "a reach in the loopback-allowed class reaches loopback alone"
+    );
+    for class in [oi, lb] {
+        assert_eq!(
+            verdict(g.judge_answer_with("db.test", &[ip("169.254.169.254")], class, false, true)),
+            Some(DEST_METADATA),
+            "no reach admits metadata, class {class}"
+        );
+    }
+}
+
+/// THE DESIGN §5 egress-class table, held beside the provider fix above: operator infrastructure is
+#[test]
+fn operator_infrastructure_is_refused_private_without_reach_and_metadata_whatever_is_carved() {
+    let oi = EGRESS_OPERATOR_INFRASTRUCTURE;
+    let strict = Guard::default();
+    assert_eq!(
+        verdict(strict.judge_answer("db.test", &[ip("\x310.0.0.5")], oi)),
+        Some(DEST_INTERNAL)
+    );
+    assert_eq!(
+        strict.judge_name("127.0.0.1", oi).unwrap_err().verdict,
+        DEST_INTERNAL
     );
     let carved = Guard::from_config(&Destinations {
         block_private_addresses: true,
@@ -435,11 +467,18 @@ fn an_odd_spelling_is_judged_as_the_ascii_host_it_maps_to() {
         assert_eq!(refused(plain), want, "{plain}");
     }
 
+    // The loopback-allowed class reads an alternate loopback spelling as its address; reaching it is the
+    // operator's (the instance's `private_reach`), as for any loopback address.
     for spelling in ["0x7f.1", "017700000001"] {
         assert_eq!(
-            g.judge_name_as(spelling, EGRESS_LOOPBACK_ALLOWED, false),
+            g.judge_name_with(spelling, EGRESS_LOOPBACK_ALLOWED, false, true),
             Ok(Some(ip("127.0.0.1"))),
             "{spelling}"
+        );
+        assert_eq!(
+            judged(g.judge_name_as(spelling, EGRESS_LOOPBACK_ALLOWED, false)),
+            Err((DEST_INTERNAL, Some(ip("127.0.0.1")))),
+            "{spelling} without the operator's reach"
         );
     }
 }
@@ -826,15 +865,21 @@ fn unspecified_broadcast_and_multicast_are_refused_in_every_class_and_under_reac
     }
 }
 
-/// R2 control: an ordinary private address stays admitted in the operator class.
+/// R2 control: an ordinary private address is refused in the operator class without the operator's reach,
+/// admitted under it, and admitted by the global opt-out.
 #[test]
-fn a_private_address_stays_admitted_in_the_operator_class() {
+fn a_private_address_in_the_operator_class_needs_the_operators_reach() {
+    let oi = EGRESS_OPERATOR_INFRASTRUCTURE;
     assert_eq!(
-        guard(true).judge_answer(
-            "svc.test",
-            &[ip("10.0.0.5")],
-            EGRESS_OPERATOR_INFRASTRUCTURE
-        ),
+        verdict(guard(true).judge_answer("svc.test", &[ip("10.0.0.5")], oi)),
+        Some(DEST_INTERNAL)
+    );
+    assert_eq!(
+        guard(true).judge_answer_with("svc.test", &[ip("10.0.0.5")], oi, false, true),
+        Ok(())
+    );
+    assert_eq!(
+        guard(false).judge_answer("svc.test", &[ip("10.0.0.5")], oi),
         Ok(())
     );
 }

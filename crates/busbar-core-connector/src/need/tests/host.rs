@@ -341,6 +341,10 @@ fn publish(guard: &Guard) {
 
 const DB: &str = "db.internal:5432";
 
+/// The operator's `private_reach` entry naming [`DB`] (an OPEN, in any TLS mode): a private database is reached
+/// only under it, whatever class the need states.
+const DB_REACH: &str = "tcp://db.internal:5432";
+
 // C-CONN-SCOPE (rounds 15, 16): a conn is reachable only under its own `(instance, chain)`; release
 // closes exactly that chain's conns; 10,000 chains on 16 threads each see only their own.
 #[tokio::test(flavor = "multi_thread", worker_threads = 16)]
@@ -348,6 +352,7 @@ async fn conns_are_scoped_to_their_chain() {
     let h = harness();
     h.instance(1, &[(OPEN, TLS_REQUIRED, OPERATOR, DB)]);
     h.instance(2, &[(OPEN, TLS_REQUIRED, OPERATOR, DB)]);
+    lift(&h, 1, &[DB_REACH]);
     h.answer("db.internal", "10.0.0.5");
     let a = caller(1, 11, 0);
     let b = caller(1, 12, 0);
@@ -435,6 +440,7 @@ async fn conns_are_scoped_to_their_chain() {
 async fn an_unclosed_conn_is_released_and_a_never_need_chain_makes_no_call() {
     let h = harness();
     h.instance(1, &[(OPEN, TLS_REQUIRED, OPERATOR, DB)]);
+    lift(&h, 1, &[DB_REACH]);
     h.answer("db.internal", "10.0.0.5");
     // Three chains (the driver releases at OK, REFUSED and FAILED alike) each leave a conn open.
     for chain in [21, 22, 23] {
@@ -522,11 +528,21 @@ async fn stated_classes_are_judged() {
             "class {class}"
         );
     }
+    // The operator-infrastructure class alone reaches no private answer: the operator's reach does.
+    assert_eq!(
+        h.open(&cx, private, required(), OPERATOR).await.err(),
+        Some(NeedErr::Denied),
+        "OPERATOR without the operator's reach"
+    );
+    h.instance(3, &[(OPEN, TLS_REQUIRED, OPERATOR, private)]);
+    lift(&h, 3, &["tcp://private.example.test:443"]);
+    let reaching = caller(3, 33, 0);
     let admitted = h
-        .open(&cx, private, required(), OPERATOR)
+        .open(&reaching, private, required(), OPERATOR)
         .await
-        .expect("OPERATOR");
-    h.needs.close(&cx, admitted.id, false).await;
+        .expect("OPERATOR under the operator's reach");
+    h.needs.close(&reaching, admitted.id, false).await;
+    h.needs.release(&reaching);
     // The same class for a FETCH.
     for class in [DEFAULT, PROVIDER, OPEN_WEB] {
         assert_eq!(
@@ -614,7 +630,16 @@ async fn the_nodes_own_ports_are_denied_for_every_class() {
         }
     }
     assert_eq!(count(&h.effects.dials), 0);
-    // The same loopback name on a port that is not the node's is admitted where loopback is.
+    // The same loopback name on a port that is not the node's is admitted under the operator's reach alone.
+    for class in [OPERATOR, LOOPBACK_ALLOWED] {
+        assert_eq!(
+            h.open(who(class), other, required(), class).await.err(),
+            Some(NeedErr::Denied),
+            "class {class} without the operator's reach"
+        );
+    }
+    lift(&h, 1, &["tcp://loop.example.test:9444"]);
+    lift(&h, 2, &["tcp://loop.example.test:9444"]);
     for class in [OPERATOR, LOOPBACK_ALLOWED] {
         let cx = who(class);
         let o = h
@@ -646,10 +671,17 @@ async fn hostneeds_judges_the_stated_class() {
         );
         assert_eq!(count(&h.effects.dials), before);
     }
+    // The registration alone reaches no private address: the operator's reach names it.
+    assert_eq!(
+        h.open(&cx, DB, required(), OPERATOR).await.err(),
+        Some(NeedErr::Denied),
+        "as registered, without the operator's reach"
+    );
+    lift(&h, 1, &[DB_REACH]);
     let o = h
         .open(&cx, DB, required(), OPERATOR)
         .await
-        .expect("as registered");
+        .expect("as registered, under the operator's reach");
     h.needs.close(&cx, o.id, true).await;
     // The registration binds its transport mode too: a mutual OPEN is another authority.
     assert_eq!(
@@ -679,6 +711,9 @@ async fn pooled_ids_through_the_connector() {
     }
     // One CHECK row per operation and destination: the TLS_INBAND client is instance 3.
     h.instance(3, &[(OPEN, TLS_INBAND, OPERATOR, DB)]);
+    for instance in [1, 2, 3] {
+        lift(&h, instance, &[DB_REACH]);
+    }
     h.answer("db.internal", "10.0.0.5");
     let cx = caller(1, 61, 0);
 
@@ -751,6 +786,7 @@ async fn reusable_opens_resolve_and_judge_once() {
     let guard = Guard::default();
     let h = harness_over(guard.clone(), Io);
     h.instance(1, &[(OPEN, TLS_MUTUAL, OPERATOR, DB)]);
+    lift(&h, 1, &[DB_REACH]);
     h.answer("db.internal", "10.0.0.5");
     let cx = caller(1, 71, 0);
     for i in 0..1_000 {
@@ -802,12 +838,12 @@ async fn plaintext_fetch_by_class() {
                 FETCH,
                 TLS_NONE,
                 LOOPBACK_ALLOWED,
-                "http://collector.example.test:4318/v1",
+                "http://localhost:4318/v1",
             ),
         ],
     );
     h.instance(2, &[]);
-    h.answer("collector.example.test", "127.0.0.1");
+    h.answer("localhost", "127.0.0.1");
     let plaintext = caller(1, 81, Accept::PLAINTEXT);
 
     let before = h.effects.snapshot();
@@ -823,13 +859,17 @@ async fn plaintext_fetch_by_class() {
             "class {class}"
         );
     }
+    // The loopback collector is the operator's to reach: refused until its origin is named.
     assert_eq!(
-        h.fetch(
-            &plaintext,
-            "http://collector.example.test:4318/v1",
-            LOOPBACK_ALLOWED
-        )
-        .await,
+        h.fetch(&plaintext, "http://localhost:4318/v1", LOOPBACK_ALLOWED)
+            .await,
+        Err(NeedErr::Denied),
+        "loopback without the operator's reach"
+    );
+    lift(&h, 1, &["http://localhost:4318"]);
+    assert_eq!(
+        h.fetch(&plaintext, "http://localhost:4318/v1", LOOPBACK_ALLOWED)
+            .await,
         Ok(())
     );
     // Without the acceptance, plaintext is refused in every class; https is the open web's.
@@ -927,6 +967,7 @@ async fn unix_destinations() {
 async fn connect_timeout_ms_at_the_dial() {
     let h = harness();
     h.instance(1, &[(OPEN, TLS_REQUIRED, OPERATOR, DB)]);
+    lift(&h, 1, &[DB_REACH]);
     h.answer("db.internal", "10.0.0.5");
     let mut capped = caller(1, 101, 0);
     capped.limits.connect_timeout_ms = 150;
@@ -1011,6 +1052,7 @@ async fn transport_in_process_needs_nothing() {
 async fn transport_need_time_refusal_is_the_gates() {
     let h = harness();
     h.instance(1, &[(OPEN, TLS_INBAND, OPERATOR, DB)]);
+    lift(&h, 1, &[DB_REACH]);
     h.answer("db.internal", "10.0.0.5");
     let cx = caller(1, 141, 0);
     assert_eq!(
@@ -1103,6 +1145,7 @@ async fn transport_accept_unverified_tls() {
     h.answer("localhost", "127.0.0.1");
     for instance in [1, 2] {
         h.instance(instance, &[(OPEN, TLS_REQUIRED, OPERATOR, dest.as_str())]);
+        lift(&h, instance, &[format!("tcp://{dest}").as_str()]);
     }
     // One CHECK row per operation and destination: the plaintext declaration is instance 3's.
     h.instance(3, &[(OPEN, TLS_NONE, OPERATOR, dest.as_str())]);
@@ -1146,6 +1189,7 @@ async fn transport_accept_unverified_tls() {
 async fn transport_undeclared_acceptance_kept() {
     let h = harness();
     h.instance(1, &[(OPEN, TLS_NONE, OPERATOR, DB)]);
+    lift(&h, 1, &[DB_REACH]);
     h.answer("db.internal", "10.0.0.5");
     let plaintext = caller(1, 131, Accept::PLAINTEXT);
     let _admitted = h
@@ -1160,6 +1204,7 @@ async fn transport_undeclared_acceptance_kept() {
     h.answer("localhost", "127.0.0.1");
     for instance in [1, 2] {
         h.instance(instance, &[(OPEN, TLS_INBAND, OPERATOR, dest.as_str())]);
+        lift(&h, instance, &[format!("tcp://{dest}").as_str()]);
     }
     let waived = caller(1, 132, Accept::UNVERIFIED_TLS);
     let plain = h

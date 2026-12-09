@@ -965,6 +965,8 @@ fn facts_of(case: &Case, dir: &Path) -> Facts {
             digest: operator_digest,
         },
         exporter_roles: busbar_migrate::ExporterRoles::default(),
+        // No name answers: a case judges its hosts as written, never by real DNS.
+        resolver: busbar_migrate::Resolver::new(|_| Vec::new()),
     }
 }
 

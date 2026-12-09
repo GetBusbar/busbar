@@ -186,6 +186,17 @@ fn guarded(judge: &Arc<GuardJudge>) -> Connector {
     connector
 }
 
+/// The registration whose operator reach (`private_reach`) admits the loopback far end.
+const MEMBER: &str = "local";
+
+/// [`desc`] naming [`MEMBER`], the registration holding the operator's reach.
+fn reaching(target: &str) -> OpenDesc<'_> {
+    OpenDesc {
+        member: MEMBER,
+        ..desc(target)
+    }
+}
+
 fn desc(target: &str) -> OpenDesc<'_> {
     OpenDesc {
         target,
@@ -283,9 +294,20 @@ async fn a_kept_connection_is_never_lent_past_an_operator_addition_published_at_
     let judge = crate::process::dest_judge(&boot()).expect("the deployment's guard builds");
     let c = guarded(&judge);
 
+    assert_eq!(
+        c.open(OWNER, NEED, &desc(&target)).map(drop),
+        Err(ConnError::Refused),
+        "the loopback-allowed class alone reaches no loopback"
+    );
+    let reach = busbar_contract::transport::trust::Anchors {
+        private_reach: true,
+        ..busbar_contract::transport::trust::Anchors::default()
+    };
+    busbar_contract::conn::PollConns::anchor(&c, OWNER, NEED, MEMBER, &target, &reach)
+        .expect("the operator's reach sealed");
     let first = c
-        .open(OWNER, NEED, &desc(&target))
-        .expect("the loopback-allowed class admits the far end");
+        .open(OWNER, NEED, &reaching(&target))
+        .expect("the loopback-allowed class admits the far end under the operator's reach");
     land(&c, first).await.expect("the dial lands");
     let (mut far, _) = listener.accept().expect("the far end is dialled");
     answered_and_closed(&c, first);
@@ -297,7 +319,7 @@ async fn a_kept_connection_is_never_lent_past_an_operator_addition_published_at_
     });
 
     assert_eq!(
-        c.open(OWNER, NEED, &desc(&target)).map(drop),
+        c.open(OWNER, NEED, &reaching(&target)).map(drop),
         Err(ConnError::Refused),
         "the next open is refused by the published addition, not lent the line kept before it"
     );
