@@ -1420,7 +1420,7 @@ pools:
 |---|---|---|---|---|
 | `model` | string | **yes** | n/a | Name of a model in `models`. Must be a configured model; a missing model is a startup error. |
 | `weight` | integer | no | `1` | Relative selection share under smooth weighted round-robin (SWRR), computed over the currently healthy/usable members. Must be ≥ 1. `0` is a startup error. |
-| `context_max` | integer | no | none | This member's maximum context window (tokens). Used for [context-length failover](#context-length-failover). |
+| `context_max` | integer | no | none | This member's maximum context window (tokens), declared to the plane that owns it; core does not exclude members by it (see [context-length failover](#context-length-failover)). |
 | `attempt_timeout_ms` | integer | no | the model's value | Per-attempt time-to-response-headers cap for this member **in this pool**, overriding the model-level `attempt_timeout_ms`. Lets the same model carry different hang tolerances per pool (e.g. `10000` in a batch pool, `50` in a latency-critical one). Must be ≥ 1 when set (0 is a startup error). See [Per-attempt timeouts](#per-attempt-timeouts-attempt_timeout_ms). |
 | `reasoning` | bool | no | the model's value | Per-pool override of the model-level `reasoning` capability flag (member wins), so the same lane can allow thinking in a research pool and refuse it in a latency-critical one. See [Cross-protocol reasoning](#cross-protocol-reasoning-reasoning). |
 | `tier` | string | no | none | Operator-declared routing tier label (e.g. `"primary"`, `"overflow"`, `"large"`, `"small"`). Inert for plain weighted pools (no hooks). Exposed to gate hooks as the `tier` field on each candidate. See [Pool `hooks`](#pool-hooks-ordering-and-gates). |
@@ -1616,7 +1616,7 @@ pools:
 | `rate_limit`, `overloaded`, `server_error`, `timeout`, `network` | Transient: increments error counter / streak, may trip | Yes |
 | `auth`, `billing` | Hard-down, 30-minute sticky cooldown (`HARD_DOWN_COOLDOWN_SECS = 1800`); recovers only via successful health probe | Yes (hard) |
 | `client_error` | Client fault, relayed verbatim | None |
-| `context_length` | Context failover, fails over to larger-context member | None |
+| `context_length` | Context failover: the refusing member is left out of this request and the walk continues | None |
 
 A `context_length` classification is suppressed on any 5xx response, it cannot mask an upstream outage.
 
