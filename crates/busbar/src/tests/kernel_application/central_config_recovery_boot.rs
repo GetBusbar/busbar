@@ -459,3 +459,125 @@ async fn root_recovery_can_run_before_hydration_without_changing_standalone_buil
         }
     }
 }
+
+/// BUSBAR-8017, end to end through the real boot (docs/errors/1.6/BUSBAR-8017.md): a durable Store
+/// that already holds virtual keys, booted with an `auth.chain` that does not name the `keys`
+/// verifier, announces once at ERROR with the code and the key count that those keys are inert. The
+/// same Store holding the same key, booted with `keys` in the chain, announces nothing.
+#[tokio::test]
+async fn a_durable_store_with_keys_booted_without_the_keys_verifier_announces_busbar_8017() {
+    use busbar_contract::records::VirtualKey;
+
+    for keys_in_chain in [false, true] {
+        crate::dist_root_install::install();
+        let library_path = crate::root::test_plugins::fixture_store_library();
+        let module = crate::root::test_plugins::native_image(&library_path).name;
+        let manifest = crate::root::test_plugins::native_manifest(
+            "store",
+            &library_path,
+            crate::root::test_plugins::FIXTURE_PUBLISHER,
+        );
+        let library = std::fs::read(library_path).expect("the actual store library reads");
+        let directory = plugins::scratch("inert-durable-keys-8017");
+        let archive = plugins::signed(&crate::dist_root_install::release_key(), manifest, &library);
+        std::fs::write(directory.join("store.tar.gz"), archive)
+            .expect("stage the actual store archive");
+        let settings = crate::root::test_plugins::fixture_store_settings(&directory);
+        let signing = directory.join("signing-key");
+        std::fs::write(&signing, hex::encode([9u8; 32])).expect("write the signing key");
+        crate::root::test_plugins::bind_operator();
+        let mut auth = crate::root::test_plugins::operator_auth();
+        if keys_in_chain {
+            auth["chain"] = busbar_contract::json::json!(["keys"]);
+            auth["signing_key"] = busbar_contract::json::json!({ "file": signing });
+        }
+        let deploy = busbar_kernel::config::deploy_from_deserializer(
+            serde_json::json!({
+                "providers": {},
+                "auth": auth,
+                "identity-providers": crate::root::test_plugins::operator_identity_providers(),
+                "store": { "module": module, "settings": settings },
+                "advanced": {  },
+            }),
+            &crate::root::boot::axis_test_grammar(),
+        )
+        .expect("the product deployment parses");
+        let cfg = busbar_kernel::config::resolve(&deploy, &Default::default())
+            .expect("the product deployment resolves");
+        let plugin_config = crate::root::test_plugins::trusted_config(&directory);
+        let rules: Arc<dyn busbar_kernel::appbuild::RootRules> = Arc::new(AcceptAll);
+        let crate::root::min3_boot::fixture::Admitted {
+            core: opened,
+            rules,
+        } = crate::root::min3_boot::fixture::open(&cfg, &plugin_config, rules)
+            .await
+            .unwrap()
+            .admit()
+            .await;
+        assert_ne!(
+            opened.info().durability,
+            busbar_contract::persistence::Durability::Ephemeral,
+            "the neutral durable fixture Store"
+        );
+        // The Store already holds a key when the node boots, as after a restart.
+        let id = "vk_inert_durable_key";
+        opened
+            .identity()
+            .put_key(&VirtualKey {
+                id: id.into(),
+                name: "inert durable key".into(),
+                generation_hash: format!("binding:{id}:public-generation"),
+                enabled: true,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+
+        let (guard, captured) = crate::root::test_plugins::capture_logs();
+        let built = busbar_kernel::appbuild::build_app_from_config_with_store(
+            crate::root::test_plugins::plaintext_listeners(cfg),
+            plugin_config,
+            None,
+            Default::default(),
+            Default::default(),
+            (None, None),
+            None,
+            &rules,
+            Some(opened),
+            false,
+        )
+        .await;
+        drop(guard);
+        let (app, _, _limits) = built.expect("the node boots: 8017 announces, it never refuses");
+        assert!(
+            app.governance.is_some(),
+            "the durable Store's governance is open"
+        );
+        let logged = crate::root::test_plugins::captured_text(&captured);
+        let announced: Vec<&str> = logged
+            .lines()
+            .filter(|line| line.contains("diag=BUSBAR-8017"))
+            .collect();
+        if keys_in_chain {
+            assert!(
+                announced.is_empty(),
+                "with `keys` in the chain the keys gate traffic: nothing announced: {announced:?}"
+            );
+        } else {
+            assert_eq!(
+                announced.len(),
+                1,
+                "inert keys are announced exactly once at boot: {logged}"
+            );
+            let line = announced[0];
+            assert!(
+                line.contains("ERROR"),
+                "announced at ERROR, not warn: {line}"
+            );
+            assert!(
+                line.contains("1 key(s)") && line.contains("INERT") && line.contains("`keys`"),
+                "the announcement names the key count, the inert state and the fix: {line}"
+            );
+        }
+    }
+}
