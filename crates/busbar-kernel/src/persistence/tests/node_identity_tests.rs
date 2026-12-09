@@ -413,3 +413,56 @@ fn an_unset_node_id_boots_as_the_persisted_identity() {
     assert_eq!(keep_as(&dir.0, None).unwrap(), minted);
     assert_eq!(keep(&dir.0).unwrap(), minted);
 }
+
+/// docs/configuration.md `node` (MAIN ruling, 8 Dec: the doc states the actual behaviour): `node.id`
+/// names this node's stable identity, kept across restarts, while the audit chain a boot writes is
+/// named by that boot's own incarnation (`node_` + 16 hex). Two boots over one data directory with
+/// `node.id: edge-1`: both keep `edge-1`, each takes a fresh incarnation, and each writes its audit
+/// chain under that incarnation (`NodeIdentity::incarnation_id`, the name `auditlog::node_chain` and
+/// `events::seal` use), not under `edge-1`.
+#[tokio::test]
+async fn the_stable_node_id_survives_a_restart_and_each_boot_writes_its_own_incarnation_chain() {
+    const DOC: &str = include_str!("../../../../../docs/configuration.md");
+    let prose = DOC.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        prose.contains("The audit chain a boot writes is named by that boot's incarnation."),
+        "docs/configuration.md states which identity names the audit chain"
+    );
+    assert!(
+        !prose.contains("the one its audit chain follows across restarts"),
+        "docs/configuration.md no longer says the audit chain follows node.id"
+    );
+    let dir = DataDir::new();
+    let core = Arc::new(attach(Arc::new(Backend::default())).await);
+    let configured = operator_id("edge-1").unwrap();
+
+    let mut identities = Vec::new();
+    for _ in 0..2 {
+        let (stable, source) = (
+            keep_as(&dir.0, Some(&configured)).unwrap(),
+            StableSource::Persisted,
+        );
+        let boot = Arc::new(BootIdentity::new(core.clone()).unwrap());
+        boot.declare_stable(stable.clone()).unwrap();
+        let taken = boot.take_node("host").await.unwrap();
+        taken.lease.as_ref().unwrap().release().await.unwrap();
+        identities.push(NodeIdentity {
+            stable,
+            source,
+            incarnation: taken.id,
+        });
+    }
+    assert_eq!(identities[0].stable.as_str(), "edge-1");
+    assert_eq!(identities[1].stable.as_str(), "edge-1");
+    let chains: Vec<String> = identities.iter().map(|id| id.incarnation_id()).collect();
+    assert_ne!(
+        chains[0], chains[1],
+        "each boot writes under a fresh incarnation"
+    );
+    for chain in &chains {
+        assert!(
+            chain.starts_with("node_") && chain.len() == "node_".len() + 16 && chain != "edge-1",
+            "the audit chain is named by the boot's incarnation, not node.id: {chain}"
+        );
+    }
+}
