@@ -5866,3 +5866,72 @@ async fn lim_max_amend_rates_over_limit_refused() {
     assert_eq!(history.len(), 1, "nothing appended");
     assert_eq!(records, 0, "nothing recorded in the journal");
 }
+
+/// BUSBAR-4010 on the native admin unit's own paths: a principal refused for scope is audited once
+/// per rate window (`admin.forbidden`), and every later refusal in that window logs BUSBAR-4010 at
+/// debug, as the kernel router's pass-through refusals do (busbar-kernel auth/mod.rs).
+#[test]
+fn a_repeated_native_scope_refusal_logs_busbar_4010_at_debug() {
+    #[derive(Clone, Default)]
+    struct Captured(Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Captured {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let binding = AdminBinding::new(
+        Arc::new(AnsweringDispatch),
+        a_door_answering(listed_door(&["post_keys"], Scope::Full)),
+    );
+    let mut walk = AdminWalk::new(a_request());
+    decode(&mut walk).expect("the plane's table declares this operation");
+    let bindings = crate::root::auth_bindings::AuthBindings::without_directory();
+    {
+        let mut future = std::pin::pin!(authenticate(&binding, &bindings, &mut walk));
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        let std::task::Poll::Ready(answer) = std::future::Future::poll(future.as_mut(), &mut cx)
+        else {
+            panic!("this fixture is a ready door")
+        };
+        answer.expect("the listed door identifies its principal");
+    }
+    assert_eq!(
+        approve(&walk),
+        Err(ReasonCode::ScopeDenied),
+        "a read the allow list does not name is refused for scope"
+    );
+    let captured = Captured::default();
+    let writer = captured.clone();
+    let capture = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(move || writer.clone())
+            .finish(),
+    );
+    tracing::callsite::rebuild_interest_cache();
+    for _ in 0..3 {
+        record_forbidden(&binding, &walk);
+    }
+    drop(capture);
+    let logged = String::from_utf8_lossy(
+        &captured
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    )
+    .into_owned();
+    assert_eq!(
+        logged.matches("BUSBAR-4010").count(),
+        2,
+        "the first refusal is the window's audit row; the two after it log BUSBAR-4010:\n{logged}"
+    );
+}

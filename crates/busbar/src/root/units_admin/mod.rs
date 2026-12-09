@@ -2224,8 +2224,10 @@ pub(crate) fn kernel_verb(resolved: &ResolvedVerb) -> Option<KernelVerb> {
 }
 
 /// An authenticated principal refused for scope is audited once per rate window
-/// (`admin.forbidden`), the rest of that window's refusals are counted by the limiter only.
+/// (`admin.forbidden`); the rest of that window's refusals are counted by the limiter and logged at
+/// debug (BUSBAR-4010), as the kernel router's pass-through refusals are.
 fn record_forbidden(binding: &AdminBinding, walk: &AdminWalk) {
+    use busbar_kernel::audit_ring::{AUDIT, OUTCOME_REJECTED};
     let Some(actor) = walk.principal.as_ref().map(|p| p.as_str()) else {
         return;
     };
@@ -2243,12 +2245,11 @@ fn record_forbidden(binding: &AdminBinding, walk: &AdminWalk) {
         busbar_kernel::ratelimit::MutationClass::Forbidden,
         walk.request.at(),
     ) {
-        busbar_kernel::audit_ring::AUDIT.record_by(
-            "admin.forbidden",
-            path,
-            busbar_kernel::audit_ring::OUTCOME_REJECTED,
-            actor,
-        );
+        AUDIT.record_by("admin.forbidden", path, OUTCOME_REJECTED, actor);
+    } else {
+        // Every later refusal of this principal in the window: no row, one debug line (BUSBAR-4010).
+        busbar_kernel::diag_debug!(busbar_kernel::diagnostics::ADMIN_FORBIDDEN_SUPPRESSED, principal = %actor,
+            path = %path, "admin request forbidden (audit suppressed: already recorded this window)");
     }
 }
 
