@@ -660,3 +660,38 @@ fn the_caller_key_refusals_are_filed_auth_and_their_config_numbers_are_retired()
         );
     }
 }
+
+/// PD-ERR2B: BUSBAR-9019's page names every `cause` the shutdown drain exits with, so an operator
+/// reading `cause=` on the line finds it: the export producers and observations, the final batch
+/// (`final_flush`), the deadline (a retirement still unconfirmed included), an undrained cut and a
+/// refused retirement.
+#[test]
+fn the_shutdown_drain_page_names_every_cause_it_exits_with() {
+    let d = &SHUTDOWN_DRAIN_INCOMPLETE;
+    for cause in [
+        "cause=export_producers",
+        "cause=export_observations",
+        "cause=final_flush",
+        "cause=deadline",
+        "cause=undrained",
+        "cause=retire_refused",
+    ] {
+        assert!(
+            d.summary.contains(cause),
+            "BUSBAR-9019 says when it exits with {cause}: {}",
+            d.summary
+        );
+    }
+    assert!(
+        d.summary.contains("retirement was still unconfirmed"),
+        "BUSBAR-9019 says a held retirement exits as cause=deadline: {}",
+        d.summary
+    );
+    for cause in ["final_flush", "export_producers", "export_observations"] {
+        assert!(
+            d.action.contains(cause),
+            "BUSBAR-9019 says what to do for {cause}: {}",
+            d.action
+        );
+    }
+}
