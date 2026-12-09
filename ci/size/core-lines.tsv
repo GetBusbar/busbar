@@ -254,13 +254,14 @@
 # rc1 LIM-GAUGE_IDLE_TIMEOUT (9 Dec 2026, PROOF-DEV ruling option (a)): Source::snapshot_at reads a scrape at a stated instant so a gauge's idle expiry is judged at it (snapshot() passes Instant::now(), behaviour unchanged): busbar-kernel 200349 -> 200353 (+4); total 440812 -> 440816, re-taken by the core_lines rule (scratch-5040/cl.pl).
 # rc1 batch-3 PD-B3-LEDGER (MAIN ruling B 9 Dec 2026: always post counts, price on read): Tally::row reads a plugin measurement lane's unpriced thing at nothing, never a refusal (configuration.md `pricing`: recorded, never billed): busbar-kernel-ledger 2507 -> 2509 (+2); total 440816 -> 440818, re-taken by the core_lines rule (scratch-5040/cl.pl).
 # rc1 batch-3 PD-B3-LEDGER (MAIN ruling B): ledger_post posts every count, priced or not (an unpriced thing is still logged once and counted; it reads at nothing): busbar-kernel 200353 -> 200352 (-1); total 440818 -> 440817, re-taken by the core_lines rule (scratch-5040/cl.pl).
+# rc1 batch-3 PD-B3-LEDGER (PROOF-DEV ruling 9 Dec 2026): GET /usage files a plugin measurement lane's metering row under its subject <kind>/<instance> with no plane and no plane facts (row_member, lane_plane): busbar-core-admin 22301 -> 22309 (+8); total 440817 -> 440825, re-taken by the core_lines rule (scratch-5040/cl.pl).
 # crate	lines
 
 busbar	56176
 busbar-artifact-metadata	751
 busbar-artifact-verifier	3772
 busbar-contract	20419
-busbar-core-admin	22301
+busbar-core-admin	22309
 busbar-core-connector	26234
 busbar-core-oauth2	9324
 busbar-crypto	2834
@@ -278,4 +279,4 @@ busbar-plugin-sdk	39189
 busbar-ports	2734
 busbar-seal	41
 plugin-loader	21262
-total	440817
+total	440825
