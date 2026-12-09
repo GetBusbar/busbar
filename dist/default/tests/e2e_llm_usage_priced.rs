@@ -349,7 +349,7 @@ fn the_callers_stream_states_usage_exactly_as_include_usage_asks() {
             .text()
             .lines()
             .filter_map(|line| line.strip_prefix("data:"))
-            .filter_map(|data| busbar_contract::json::parse_value(data.trim()).ok())
+            .filter_map(|data| busbar_contract::json::parse_value(data.trim().as_bytes()).ok())
             .collect()
     };
     let usage_chunks = |events: &[Value]| -> Vec<Value> {
@@ -387,8 +387,7 @@ fn the_callers_stream_states_usage_exactly_as_include_usage_asks() {
     assert_eq!(asked.len(), 3, "each stream reached the far end once");
     for request in asked.iter() {
         let request =
-            busbar_contract::json::parse_value(std::str::from_utf8(request).unwrap_or(""))
-                .expect("the far end was asked in JSON");
+            busbar_contract::json::parse_value(request).expect("the far end was asked in JSON");
         assert_eq!(
             request["stream_options"]["include_usage"].as_bool(),
             Some(true),
