@@ -53,6 +53,9 @@ mod e2e_chat_soak;
 #[path = "../e2e_checkpoint_settles.rs"]
 mod e2e_checkpoint_settles;
 
+#[path = "../e2e_context_length_failover.rs"]
+mod e2e_context_length_failover;
+
 #[path = "../e2e_count_tokens.rs"]
 mod e2e_count_tokens;
 
@@ -82,6 +85,9 @@ mod e2e_hook_child;
 
 #[path = "../e2e_hook_refusal_before_money.rs"]
 mod e2e_hook_refusal_before_money;
+
+#[path = "../e2e_hooks_section_and_entry_add.rs"]
+mod e2e_hooks_section_and_entry_add;
 
 #[path = "../e2e_http2_reset_credit.rs"]
 mod e2e_http2_reset_credit;
