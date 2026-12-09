@@ -2668,18 +2668,18 @@ fn nest_reply_max_admits_n_and_refuses_n_plus_one() {
         fields: vec![],
     };
     let at_cap = reply(NEST_REPLY_MAX);
-    assert!(at_cap.items(vec![head(), ToClient::Body(vec![0; 16_777_216])]));
+    assert!(at_cap.items(vec![head(), ToClient::Body(vec![0u8; 16_777_216].into())]));
     assert!(
         matches!(at_cap.answer(), NestReply::Answered { status: 200, .. }),
         "a reply of exactly 16 MiB is answered"
     );
     let over = reply(NEST_REPLY_MAX);
-    assert!(!over.items(vec![head(), ToClient::Body(vec![0; 16_777_217])]));
+    assert!(!over.items(vec![head(), ToClient::Body(vec![0u8; 16_777_217].into())]));
     assert_eq!(over.answer(), NestReply::Failed(NEST_UNREAD));
     let split = reply(NEST_REPLY_MAX);
-    assert!(split.items(vec![head(), ToClient::Body(vec![0; 16_777_216])]));
+    assert!(split.items(vec![head(), ToClient::Body(vec![0u8; 16_777_216].into())]));
     assert!(
-        !split.items(vec![ToClient::Body(vec![0; 1])]),
+        !split.items(vec![ToClient::Body(vec![0u8; 1].into())]),
         "one byte past 16 MiB"
     );
     assert_eq!(split.answer(), NestReply::Failed(NEST_UNREAD));
