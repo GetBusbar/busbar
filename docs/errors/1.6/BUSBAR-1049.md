@@ -8,7 +8,7 @@ slug: docs/1.6/errors/BUSBAR-1049
 
 ## What it means
 
-The node keeps its stable identity in the file `node-identity` in its data directory (`BUSBAR_DATA_DIR`), written at its first boot and read at every later one; the audit chain a boot writes is named by that boot's incarnation. The file exists but is not one this build wrote (wrong size, wrong header or a failed check), cannot be read, or could not be written at the first boot. Minting a new identity in its place would start a second chain for the same node and hide where the first one ended, so the boot REFUSES to start. The file is left as found.
+The node keeps its stable identity in the file `node-identity` in its data directory (`BUSBAR_DATA_DIR`), written at its first boot and read at every later one; the audit chain is named by the stable identity, so a restart continues it. The file exists but is not one this build wrote (wrong size, wrong header or a failed check), cannot be read, or could not be written at the first boot. Minting a new identity in its place would start a second chain for the same node and hide where the first one ended, so the boot REFUSES to start. The file is left as found.
 
 ## How to fix it
 

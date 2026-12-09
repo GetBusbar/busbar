@@ -2504,8 +2504,10 @@ the existing bounded exit handover.
 ### `node`
 
 `node.id` names this node's stable identity, the one it keeps across restarts (the node roster
-shows it as `stable_id`), beside the fresh incarnation (`node_` + 16 hex) each boot takes. The audit
-chain a boot writes is named by that boot's incarnation.
+shows it as `stable_id`), beside the fresh incarnation (`node_` + 16 hex) each boot takes. The
+audit chain is named by the stable identity, so a restart continues it. One running process holds
+the identity at a time, so the chain never forks; a node that keeps no identity across boots starts
+a new chain at each boot.
 
 ```yaml
 node:
@@ -2520,8 +2522,9 @@ of `node.id` between boots is then not detected.
 
 The value takes 1 to 63 characters of lowercase letters, digits and `-`, and starts and ends with a
 letter or a digit. The prefixes `node_` and `nid_` are reserved for the identities the engine
-generates and are refused. A value outside these rules refuses the configuration as
-[BUSBAR-1058](/docs/1.6/errors/BUSBAR-1058/) at `--validate`, at startup and in the admin document
+generates and are refused, as is `admin`, the closed audit chain a 1.5.5 store carried. A value
+outside these rules refuses the configuration as [BUSBAR-1058](/docs/1.6/errors/BUSBAR-1058/) at
+`--validate`, at startup and in the admin document
 edit.
 
 The first boot with `node.id` set keeps that id in the data directory, exactly as it keeps a
