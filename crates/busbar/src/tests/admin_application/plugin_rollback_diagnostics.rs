@@ -361,7 +361,7 @@ async fn rollback_fixture(tag: &str, fault: &Arc<PinFault>) -> Rollback {
         &library_path,
         crate::root::test_plugins::FIXTURE_PUBLISHER,
     );
-    manifest.version = module_version.clone();
+    manifest.version.clone_from(&module_version);
     let library = std::fs::read(library_path).expect("the actual store library reads");
     let directory = plugins::scratch(&format!("{tag}-{}", busbar_kernel::door::op_id().counter()));
     let archive = plugins::signed(
@@ -431,7 +431,7 @@ async fn rollback_fixture(tag: &str, fault: &Arc<PinFault>) -> Rollback {
         .expect("the served deployment has the Store's configuration overlay");
     std::fs::remove_file(directory.join("store.tar.gz")).unwrap();
     manifest.publisher = "acme".into();
-    manifest.version = module_version.clone();
+    manifest.version.clone_from(&module_version);
     let target = plugins::signed(&publisher_key, manifest, &library);
     std::fs::write(directory.join("old.tar.gz"), &target).unwrap();
     document["plugins"]["fetch"] = json::json!([{
