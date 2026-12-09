@@ -529,3 +529,24 @@ async fn a_stateful_plane_over_the_in_memory_store_warns_busbar_7030() {
         "a registered plane on the in-memory store warns once"
     );
 }
+
+/// BUSBAR-9028: until the root binds the durability service the probes read, the handle's
+/// readiness names `readiness-unbound` since the handle was made; once probes are bound the
+/// reason is gone.
+#[tokio::test]
+async fn an_unbound_probe_service_is_not_ready_with_busbar_9028() {
+    let app = lane_less_app(None).await;
+    let before = kernel::store::now_ms();
+    let handle = kernel::state::AppHandle::new(app.clone());
+    let after = kernel::store::now_ms();
+    let reasons = handle.readiness(&app);
+    assert_eq!(reasons.len(), 1, "{reasons:?}");
+    assert_eq!(reasons[0].diagnostic.code, 9028);
+    assert!(
+        (before..=after).contains(&reasons[0].since_ms),
+        "since the handle was made: {}",
+        reasons[0].since_ms
+    );
+    let unbound = kernel::endpoints::readyz(kernel::state::CurrentApp(app), None).await;
+    assert_eq!(unbound.status(), 503);
+}
