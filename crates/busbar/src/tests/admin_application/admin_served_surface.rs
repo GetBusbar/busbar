@@ -2868,3 +2868,42 @@ async fn served_openapi_lists_only_the_configured_planes() {
     }
     s.finish();
 }
+
+/// The outcome tokens the admin audit stream writes (`busbar_contract::vocab`: the engine's own
+/// rows use `applied`, `rejected` and `degraded`), each of which docs/admin-api.md (the
+/// "Audit coverage" section and the `GET /audit` row) and the OpenAPI `AuditEntry.outcome`
+/// description must publish, so a client branching on `outcome` knows every value it can meet.
+#[test]
+fn every_admin_audit_outcome_is_published_in_the_doc_and_the_openapi_spec() {
+    use busbar_contract::vocab::{OUTCOME_APPLIED, OUTCOME_DEGRADED, OUTCOME_REJECTED};
+    const OPENAPI: &str = include_str!("../../../../../dist/default/openapi.json");
+    let outcomes = [OUTCOME_APPLIED, OUTCOME_REJECTED, OUTCOME_DEGRADED];
+    let start = ADMIN_API_DOC
+        .find("### Audit coverage and bounded range retrieval")
+        .expect("docs/admin-api.md has the \"Audit coverage\" section");
+    let rest = &ADMIN_API_DOC[start + 4..];
+    let section = &rest[..rest.find("\n### ").unwrap_or(rest.len())];
+    let row = ADMIN_API_DOC
+        .lines()
+        .find(|l| l.trim_start().starts_with("| `GET /audit` |"))
+        .expect("docs/admin-api.md has a `GET /audit` row");
+    let doc = json::parse_value(OPENAPI.as_bytes()).expect("dist/default/openapi.json parses");
+    let outcome = &doc["components"]["schemas"]["AuditEntry"]["properties"]["outcome"];
+    let described = outcome["description"]
+        .as_str()
+        .expect("AuditEntry.outcome carries a description");
+    for outcome in outcomes {
+        assert!(
+            section.contains(&format!("\"{outcome}\"")),
+            "the doc's \"Audit coverage\" section does not name the audit outcome \"{outcome}\""
+        );
+        assert!(
+            row.contains(&format!("`{outcome}`")),
+            "the doc's `GET /audit` row does not name the audit outcome `{outcome}`"
+        );
+        assert!(
+            described.contains(&format!("`{outcome}`")),
+            "the OpenAPI AuditEntry.outcome description does not name the audit outcome `{outcome}`"
+        );
+    }
+}
