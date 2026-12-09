@@ -1461,3 +1461,64 @@ fn untrusted_holds_in_a_row_never_charge_the_fault_streak_the_trip_reads() {
         "one real fault under consecutive_n = 3 does not trip: {effect:?}"
     );
 }
+
+/// docs/circuit-breaker.md "Cooldown and backoff": `target = min(base_cooldown_secs x 2^streak,
+/// max_cooldown_secs)` and `cooldown = clamp(target +/- 10% jitter, max(target / 2, 1s),
+/// max_cooldown_secs)`. A cell is driven to each consecutive-failure streak 0..=70 with a trip
+/// threshold it cannot reach and no benching (so the streak is the only thing that moves), and the
+/// cooldown it computes is checked, over many seeds, against exactly `min(B x 2^streak, M)` plus the
+/// published jitter band, through the doubling rungs and the saturated ceiling.
+#[test]
+fn the_cooldown_target_is_exactly_base_times_two_to_the_streak_capped_at_the_ceiling() {
+    for (base, max) in [
+        (15u64, 120u64),
+        (2, 100),
+        (1, 1_000_000),
+        (7, 50),
+        (1_000, 10),
+    ] {
+        let cfg = BreakerCfg {
+            base_cooldown_secs: base,
+            max_cooldown_secs: max,
+            honor_retry_after: false,
+            trip: TripConfig {
+                mode: TripMode::Consecutive,
+                consecutive_n: u32::MAX,
+                ..TripConfig::default()
+            },
+            bench_below_trip_threshold: false,
+        };
+        let cell = BreakerCell::new();
+        for streak in 0..=70u32 {
+            if streak > 0 {
+                assert_eq!(
+                    cell.record_failure(NOW, &cfg, None, 86_400),
+                    FailureEffect::Nothing
+                );
+            }
+            assert_eq!(cell.streak(), streak);
+            let exact = (u128::from(base) << streak).min(u128::from(max));
+            let target = u64::try_from(exact).unwrap();
+            let jitter = (target / 10).max(1);
+            let floor = (target / 2).max(1).min(max);
+            let low = target.saturating_sub(jitter).max(floor);
+            let high = target.saturating_add(jitter).min(max);
+            let mut seen = std::collections::BTreeSet::new();
+            for now in NOW..NOW + 200 {
+                let cooldown = cell.compute_cooldown_with_retry_after(now, &cfg, None, 86_400);
+                assert!(
+                    (low..=high).contains(&cooldown),
+                    "base {base}, max {max}, streak {streak}: target {target}, got {cooldown}, \
+                     expected within {low}..={high}"
+                );
+                seen.insert(cooldown);
+            }
+            if target == max {
+                assert!(
+                    seen.iter().all(|cooldown| *cooldown <= max),
+                    "base {base}, max {max}, streak {streak}: the ceiling is never exceeded"
+                );
+            }
+        }
+    }
+}
