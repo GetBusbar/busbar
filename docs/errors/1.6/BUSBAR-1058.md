@@ -8,7 +8,7 @@ slug: docs/1.6/errors/BUSBAR-1058
 
 ## What it means
 
-`node.id` names this node's stable identity, the one its audit chain follows across restarts. It takes 1 to 63 characters of lowercase letters, digits and `-`, and starts and ends with a letter or a digit. The prefixes `node_` and `nid_` are reserved for the identities the engine generates (a boot's incarnation, a minted stable identity), so an operator id never reads as one. The configuration is refused at `--validate`, at startup and by the admin document edit; the message quotes the value and says which rule it breaks.
+`node.id` names this node's stable identity, the one it keeps across restarts; the audit chain a boot writes is named by that boot's incarnation. It takes 1 to 63 characters of lowercase letters, digits and `-`, and starts and ends with a letter or a digit. The prefixes `node_` and `nid_` are reserved for the identities the engine generates (a boot's incarnation, a minted stable identity), so an operator id never reads as one. The configuration is refused at `--validate`, at startup and by the admin document edit; the message quotes the value and says which rule it breaks.
 
 ## How to fix it
 

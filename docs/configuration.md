@@ -2503,8 +2503,9 @@ the existing bounded exit handover.
 
 ### `node`
 
-`node.id` names this node's stable identity: the one its audit chain follows across restarts,
-beside the fresh incarnation (`node_` + 16 hex) each boot takes.
+`node.id` names this node's stable identity, the one it keeps across restarts (the node roster
+shows it as `stable_id`), beside the fresh incarnation (`node_` + 16 hex) each boot takes. The audit
+chain a boot writes is named by that boot's incarnation.
 
 ```yaml
 node:
