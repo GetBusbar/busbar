@@ -306,7 +306,6 @@ code-execution foothold. **Mitigation:**
   high-water mark: an older validly signed release of a plugin this deployment has loaded is
   refused, and only the audited `plugins/rollback` pin admits it, for that name only, without
   lowering the persisted floor (`crates/busbar-artifact-verifier/src/sign.rs`,
-  `crates/plugin-loader/src/off_path/highwater.rs`,
   `crates/busbar-kernel/src/persistence/plugin_floor.rs`). An `allow_untrusted` load proves no
   version and carries no automatic floor. The persisted floor inherits Store durability.
   Admission, key lifecycle, rollback and runtime permissions are publisher-neutral: a configured

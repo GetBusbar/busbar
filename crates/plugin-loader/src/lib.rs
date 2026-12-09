@@ -64,7 +64,6 @@ mod ffi_thread;
         clippy::allow_attributes_without_reason
     )
 )]
-pub mod highwater;
 pub mod migration_secrets;
 pub mod registry;
 pub mod release_trust;
@@ -139,7 +138,6 @@ pub mod rows;
 pub use sign::EgressPolicy;
 
 pub use fetch::{fetch_plugins, FetchOutcome, FetchSpec};
-pub use highwater::{HighWaterMarks, HIGH_WATER_FILE};
 pub use registry::{
     inventory as inventory_tarballs, scan_and_validate, supported_abi,
     try_inventory as try_inventory_tarballs, InventoryEntry, LoadablePlugin, PluginRegistry,
