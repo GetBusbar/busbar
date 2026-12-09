@@ -529,7 +529,7 @@ async fn err_busbar_2057_a_step_without_an_answer_logs_the_code_once() {
 /// answered within one second is alerted (`AUDIT_PREDECESSOR_SEAL_FAILED`, the node entered in
 /// the alerted set) and is still awaited to its own answer; a step that answers inside the second
 /// is never alerted. Paused tokio clock: the steps answer 1 ms before and 1 ms after the second.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_step_unanswered_for_one_second_is_alerted_and_still_awaited() {
     use super::{PredecessorInputs, Sealer};
     use crate::root::durability::signer;
@@ -565,7 +565,8 @@ async fn a_step_unanswered_for_one_second_is_alerted_and_still_awaited() {
         listed_ms: 100,
         listed_at: std::time::Instant::now(),
     };
-    tokio::time::pause();
+    // The clock starts paused (start_paused): a clock paused mid-test sits off the time driver's millisecond grid, so
+    // every deadline rounds up one tick and a sleep of N ms reads N + 1 (tokio TimeSource::deadline_to_tick).
     let second = Duration::from_secs(1);
     let tick = Duration::from_millis(1);
 
@@ -700,7 +701,7 @@ mod limit_bounds {
 
     /// FIRST_BACKOFF is 50 ms (paused clock): a failed predecessor sign waits exactly 50 ms
     /// first, then 100, 200, 400 and 800 ms, and every later wait is the 1 s cap.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn first_backoff_fires_at_its_published_value() {
         assert_eq!(FIRST_BACKOFF, Duration::from_millis(50));
         let fixture = NativeFixture::new(74).await;
@@ -730,7 +731,8 @@ mod limit_bounds {
             listed_ms: 100,
             listed_at: Instant::now(),
         };
-        tokio::time::pause();
+        // The clock starts paused (start_paused): a clock paused mid-test sits off the time driver's millisecond grid, so
+        // every deadline rounds up one tick and a sleep of N ms reads N + 1 (tokio TimeSource::deadline_to_tick).
         let mut backoff = FIRST_BACKOFF;
         for (waited, next) in [
             (50, 100),
