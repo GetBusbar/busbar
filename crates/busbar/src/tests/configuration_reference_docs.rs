@@ -225,8 +225,9 @@ fn the_context_max_row_does_not_promise_failover_by_size() {
 const MIGRATION_MD: &str = include_str!("../../../../docs/migration-1.6.md");
 
 /// A refused 1.5.5 plugin is printed and not loaded; no audit record is written on a plugin
-/// refusal, and the download link appears only when the plugin's name is known
-/// (`busbar-artifact-verifier` `Refusal::named`).
+/// refusal. The ABI refusal carries no download link: `validate_abi` (busbar-artifact-verifier
+/// sign.rs) names no plugin and the loader builds no `Refusal` for it; a link comes only from
+/// `Refusal::named` on a stamped image. The note says what did not match and how to rebuild.
 #[test]
 fn migration_note_states_what_a_refused_155_plugin_gets() {
     let at = MIGRATION_MD
@@ -248,8 +249,22 @@ fn migration_note_states_what_a_refused_155_plugin_gets() {
         "the explanation: {bullet}"
     );
     assert!(
-        bullet.contains("a download link when the plugin's name is known"),
-        "the link is conditional on a known name: {bullet}"
+        !bullet.contains("download link when"),
+        "a refused 1.5.5 build carries no download link: {bullet}"
+    );
+    assert!(
+        bullet.contains(
+            "an explanation of what did not match and how to rebuild; it carries no download link"
+        ),
+        "the refusal explains the mismatch and the rebuild, and carries no link: {bullet}"
+    );
+    assert!(
+        bullet.contains("The refusal is printed, not written to the audit log."),
+        "printed, not audited: {bullet}"
+    );
+    assert!(
+        bullet.contains("Rebuild or install the 1.6.0 release."),
+        "the remedy: {bullet}"
     );
 }
 
