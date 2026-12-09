@@ -2644,3 +2644,22 @@ fn durability_retry_after_s_fires_at_its_published_value() {
         .collect();
     assert_eq!(retry_after, [b"1".as_slice()], "Retry-After: {fields:?}");
 }
+
+/// The durability refusal of a run create that was not recorded in time tells the client to retry after
+/// exactly one second.
+#[test]
+fn the_durability_refusal_retry_after_is_exactly_one_second() {
+    use crate::plane_driver::port_session::ToClient;
+    assert_eq!(DURABILITY_RETRY_AFTER_S, 1);
+    assert_eq!(RunNotRecorded::STALLED.retry_after_s, 1);
+    let items = RunNotRecorded::STALLED.answer();
+    let Some(ToClient::Head { fields, .. }) = items.first() else {
+        panic!("the refusal answers its head first");
+    };
+    assert!(
+        fields
+            .iter()
+            .any(|(name, value)| name.as_slice() == b"retry-after" && value.as_slice() == b"1"),
+        "Retry-After: 1 rides the 503"
+    );
+}

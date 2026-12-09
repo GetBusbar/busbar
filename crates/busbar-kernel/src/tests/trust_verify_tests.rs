@@ -494,3 +494,23 @@ fn ready<T>(future: impl std::future::Future<Output = T>) -> T {
         .now_or_never()
         .expect("the pure trust fixture completes in one poll")
 }
+
+/// TRUST_VERIFY reads at most 8 signatures: eight by the root verify, a ninth is SIGNED_TOO_MANY.
+#[test]
+fn eight_signatures_verify_and_a_ninth_is_too_many() {
+    assert_eq!(crate::trust::signed::MAX_SIGNATURES, 8);
+    let s = host();
+    let one = signature(&key(1), &eddsa(), PAYLOAD);
+    let eight = Value::Array(vec![one.clone(); 8]);
+    assert_eq!(
+        verify(&s, "issuer", PAYLOAD, &eight).value,
+        abi_plane::SIGNED_VERIFIED,
+        "eight signatures are read"
+    );
+    let nine = Value::Array(vec![one; 9]);
+    assert_eq!(
+        verify(&s, "issuer", PAYLOAD, &nine).value,
+        abi_plane::SIGNED_TOO_MANY,
+        "a ninth is too many"
+    );
+}

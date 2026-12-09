@@ -391,3 +391,61 @@ async fn only_expiry(q: &StorePushQueue, who: &Caller<'_>) -> u64 {
     assert_eq!(rows.len(), 1);
     rows[0].expires_at
 }
+
+/// IF §12.9: one delivery round attempts at most 64 rows; the 65th waits for the next round.
+#[tokio::test]
+async fn a_delivery_round_attempts_exactly_sixty_four_rows_and_leaves_the_sixty_fifth() {
+    assert_eq!(super::ROUND, 64);
+    let q = queue(8).await;
+    let who = caller("p", "round-64", 1);
+    for n in 0..65 {
+        q.enqueue(&who, 600, &push(&format!("https://callback.test/{n}")))
+            .await
+            .unwrap();
+    }
+    assert_eq!(q.queued(&who).await.unwrap(), 65);
+    let fetch = Arc::new(Script::default());
+    let sink = sink(&fetch);
+    let round = q.deliver_due(&who, &sink).await.unwrap();
+    assert_eq!(round.delivered, 64, "the round stops at 64");
+    assert_eq!(q.queued(&who).await.unwrap(), 1, "the 65th is left");
+    let round = q.deliver_due(&who, &sink).await.unwrap();
+    assert_eq!(round.delivered, 1, "the next round takes it");
+    assert_eq!(q.queued(&who).await.unwrap(), 0);
+}
+
+/// §12.5: a queued push is kept 30 days at most (2,592,000 s): no ttl, a ttl of exactly 30 days and a longer
+/// one all expire at 30 days; a shorter one expires when it states.
+#[tokio::test]
+async fn a_queued_push_is_kept_thirty_days_at_most_whatever_ttl_it_states() {
+    use crate::persistence::test_backend::{attach, Backend};
+
+    assert_eq!(super::MAX_PUSH_TTL_S, 2_592_000);
+    let backend = Arc::new(Backend::default());
+    backend.now.store(START, Ordering::SeqCst);
+    let store = Arc::new(attach(Arc::clone(&backend)).await);
+    let q = StorePushQueue::new(store, Arc::new(Every10s { stop_at: 8 }));
+    let who = caller("p", "ttl-30-days", 1);
+    for ttl_s in [2_591_999, 0, 2_592_000, 2_592_001] {
+        q.enqueue(&who, ttl_s, &push("https://callback.test/x"))
+            .await
+            .unwrap();
+    }
+    let mut expiries: Vec<u64> = q
+        .rows(&who)
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.expires_at)
+        .collect();
+    expiries.sort_unstable();
+    assert_eq!(
+        expiries,
+        vec![
+            START + 2_591_999,
+            START + 2_592_000,
+            START + 2_592_000,
+            START + 2_592_000
+        ]
+    );
+}

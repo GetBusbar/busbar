@@ -315,3 +315,17 @@ async fn a_member_the_book_holds_due_is_sighted_on_its_tick() {
     run_for(10).await;
     assert_eq!(sightings(&plane), 1, "due: sighted on the next tick");
 }
+
+/// A member no probe is scheduled for holds `u64::MAX`; that value alone reads as no deadline, and the
+/// largest value below it is a real deadline.
+#[test]
+fn an_unscheduled_probe_deadline_is_u64_max_and_the_value_below_it_is_a_real_deadline() {
+    assert_eq!(crate::probe::UNSCHEDULED, u64::MAX);
+    let s = ProbeSchedule::new(2);
+    assert_eq!(s.deadline(0), None, "a new schedule holds none");
+    s.deadlines[0].store(u64::MAX - 1, Ordering::Relaxed);
+    assert_eq!(s.deadline(0), Some(u64::MAX - 1));
+    s.deadlines[0].store(u64::MAX, Ordering::Relaxed);
+    assert_eq!(s.deadline(0), None);
+    assert_eq!(s.deadline(2), None, "no such member");
+}
