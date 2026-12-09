@@ -44,8 +44,8 @@ struct ParkedConnection {
     idle_since: Option<tokio::time::Instant>,
 }
 
-/// THE IDLE CLOSE (THREAT_MODEL, HTTP/2 idle close): after its first request, a connection that
-/// holds no request (no head waiting, none prepared or answered, no request or response body open)
+/// THE IDLE CLOSE (the threat document's HTTP listener entry, HTTP/2 idle close): after its first
+/// request, a connection that holds no request (no head waiting, none prepared or answered, no request or response body open)
 /// for this long is closed: one goodbye try that never waits, then its transport IO is dropped.
 /// Only a new head or request ends the idle spell: control frames and other bytes do not. An
 /// upgraded (adopted) session is not idle.
