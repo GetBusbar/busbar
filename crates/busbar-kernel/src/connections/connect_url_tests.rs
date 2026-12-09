@@ -308,3 +308,104 @@ fn only_connect_required_carries_a_url_and_never_an_oversized_one() {
         assert_eq!(tags, vec![tag::REFUSAL]);
     }
 }
+
+#[test]
+fn connect_url_max_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(CONNECT_URL_MAX, 2048);
+    let tags_of = |url: &str| {
+        let mut out = Reply::new();
+        connect_required(&mut out, &refusal(R_CONNECT_REQUIRED), url).expect("fits");
+        Records::new(out.as_bytes())
+            .map(|r| r.expect("well-formed reply").tag)
+            .collect::<Vec<u16>>()
+    };
+    // A URL of exactly 2048 bytes is carried beside the refusal.
+    let at_limit = format!("{PREFIX}{}", "a".repeat(CONNECT_URL_MAX - PREFIX.len()));
+    assert_eq!(at_limit.len(), 2048);
+    assert_eq!(tags_of(&at_limit), vec![tag::REFUSAL, tag::RF_CONNECT_URL]);
+    // 2049 bytes: the refusal goes alone.
+    let over = format!("{at_limit}a");
+    assert_eq!(over.len(), 2049);
+    assert_eq!(tags_of(&over), vec![tag::REFUSAL]);
+}
+
+/// LIM-STATE_BYTES: a minted connect id is 24 random bytes (32 base64url characters, no padding).
+#[tokio::test]
+async fn state_bytes_admits_n_and_refuses_n_plus_one() {
+    use base64::Engine as _;
+    assert_eq!(crate::connections::pkce::STATE_BYTES, 24);
+    let rig = Rig::new().await;
+    let conns = rig.replica();
+    let url = conns
+        .connect_url(&plane(), "alice", "upstream-x")
+        .await
+        .expect("a URL");
+    let id = url
+        .strip_prefix(PREFIX)
+        .expect("the connect URL names its id");
+    assert_eq!(id.len(), 32, "24 bytes spell 32 base64url characters");
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(id)
+        .expect("the id is base64url");
+    assert_eq!(bytes.len(), 24, "the id is exactly 24 random bytes");
+    assert_eq!(
+        crate::connections::pkce::random_b64url(24).map(|s| s.len()),
+        Some(32)
+    );
+    assert_eq!(
+        crate::connections::pkce::random_b64url(25).map(|s| s.len()),
+        Some(34),
+        "a 25th byte would lengthen it"
+    );
+}
+
+/// The stated clock of the login-life test (UNIX seconds).
+static LIFE_NOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn life_clock() -> u64 {
+    LIFE_NOW.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// LIM-LOGIN_TTL_S: a minted connect link lives exactly 600 seconds: visited 599 seconds after it
+/// was minted it begins the login; one minted at the same instant and visited at 600 seconds has
+/// expired.
+#[tokio::test]
+async fn login_ttl_s_fires_at_its_published_value() {
+    assert_eq!(crate::connections::LOGIN_TTL_S, 600);
+    let base = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("after the epoch")
+        .as_secs();
+    LIFE_NOW.store(base, std::sync::atomic::Ordering::SeqCst);
+    let rig = Rig::new().await;
+    let conns = StoreConnections::new(
+        StoreRecords::with_clock(Arc::clone(&rig.store), life_clock),
+        &AT_REST,
+        Arc::clone(&rig.upstreams),
+        Arc::clone(&rig.logins),
+        PUBLIC,
+    )
+    .expect("a 32-byte at-rest key");
+    let early = conns
+        .connect_url(&plane(), "alice", "upstream-x")
+        .await
+        .expect("URL");
+    let late = conns
+        .connect_url(&plane(), "alice", "upstream-x")
+        .await
+        .expect("URL");
+    LIFE_NOW.store(base + 600 - 1, std::sync::atomic::Ordering::SeqCst);
+    assert!(
+        matches!(
+            conns.visit(query(&early), "alice").await,
+            VisitAnswer::Redirect { .. }
+        ),
+        "599 seconds on, the link still begins the login"
+    );
+    LIFE_NOW.store(base + 600, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(
+        conns.visit(query(&late), "alice").await,
+        VisitAnswer::SecurityCheck,
+        "at 600 seconds the link has expired"
+    );
+}

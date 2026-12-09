@@ -2693,4 +2693,47 @@ mod tests {
             crate::instance::Ceilings::DEFAULT.max_out_store
         );
     }
+
+    /// LIM-MAX_OUT_FLOOR: an instance declaring an out buffer of exactly MAX_OUT_FLOOR bytes is given
+    /// exactly that.
+    #[test]
+    fn lim_max_out_floor_at_limit_accepted() {
+        let registry = registry_over(crate::instance::Ceilings::DEFAULT);
+        assert_eq!(
+            registry.max_out_of(&declaring_max_out(KindCode::Secret, MAX_OUT_FLOOR as u64)),
+            MAX_OUT_FLOOR
+        );
+    }
+
+    /// LIM-MAX_OUT_FLOOR: an instance declaring an out buffer one byte under MAX_OUT_FLOOR is not given
+    /// less than the floor (a FAIL record always fits).
+    #[test]
+    fn lim_max_out_floor_below_limit_raised_to_floor() {
+        let registry = registry_over(crate::instance::Ceilings::DEFAULT);
+        assert_eq!(
+            registry.max_out_of(&declaring_max_out(
+                KindCode::Secret,
+                (MAX_OUT_FLOOR - 1) as u64
+            )),
+            MAX_OUT_FLOOR
+        );
+        assert_eq!(
+            registry.max_out_of(&declaring_max_out(KindCode::Secret, 0)),
+            MAX_OUT_FLOOR
+        );
+    }
+
+    /// LIM-MAX_OUT_FLOOR: an instance's out buffer is never below 4,096 bytes: a declared D_MAX_OUT of 4,096 is
+    /// kept, one of 4,095 or 0 is raised to it, one of 4,097 is kept.
+    #[test]
+    fn max_out_floor_admits_n_and_refuses_n_plus_one() {
+        assert_eq!(MAX_OUT_FLOOR, 4_096);
+        let registry = registry_over(crate::instance::Ceilings::DEFAULT);
+        for kind in [KindCode::Store, KindCode::Hook] {
+            assert_eq!(registry.max_out_of(&declaring_max_out(kind, 4_096)), 4_096);
+            assert_eq!(registry.max_out_of(&declaring_max_out(kind, 4_095)), 4_096);
+            assert_eq!(registry.max_out_of(&declaring_max_out(kind, 0)), 4_096);
+            assert_eq!(registry.max_out_of(&declaring_max_out(kind, 4_097)), 4_097);
+        }
+    }
 }

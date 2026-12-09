@@ -1305,6 +1305,36 @@ fn composed_path_metadata_refusal_names_no_retired_carve_out_key() {
     }
 }
 
+/// THREAT_MODEL.md:94-95: `path_base` must begin with '/'. It is appended to `base_url` verbatim,
+/// so a value without the leading '/' would fuse into the host (`https://api.example.com` +
+/// `.evil.example` = `https://api.example.com.evil.example`); validation refuses it, and a
+/// '/'-led `path_base` is admitted.
+#[test]
+fn a_path_base_that_does_not_begin_with_a_slash_is_refused_and_one_that_does_is_not() {
+    let errors_for = |path_base: &str| {
+        let mut provider = make_provider("native-only-dialect", "https://api.example.com", "KEY_A");
+        provider.path_base = Some(path_base.into());
+        let cfg = make_root_cfg(HashMap::from([("prov-a".to_string(), provider)]));
+        let mut errors = Vec::new();
+        super::validate_providers_with(&[], &cfg, &[], &mut errors);
+        errors
+    };
+
+    let fused = errors_for(".evil.example/v1");
+    assert!(
+        fused.iter().any(|error| error
+            .contains("provider 'prov-a' path_base '.evil.example/v1' must begin with '/'")),
+        "a path_base without a leading '/' was admitted: {fused:?}"
+    );
+
+    let led = errors_for("/v1");
+    assert!(
+        !led.iter()
+            .any(|error| error.contains("path_base") && error.contains("must begin with '/'")),
+        "a '/'-led path_base was refused: {led:?}"
+    );
+}
+
 fn root_with_auth_policy(policy: config::AuthPolicyCfg) -> RootCfg {
     let mut auth = config::AuthCfg::default_none();
     auth.policy = policy;
@@ -2700,4 +2730,157 @@ fn watch_lines_enforce_the_approved_ceiling_and_memory_must_be_addressable() {
     assert!(errors
         .iter()
         .any(|error| error.contains("watch_memory_bytes")));
+}
+
+#[test]
+fn delegated_ttl_cap_secs_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(crate::config::auth::DELEGATED_TTL_CAP_SECS, 86_400);
+    // Exactly 24 h is admitted, whichever unit writes it.
+    for at_cap in ["86400s", "1440m", "24h", "1d"] {
+        let errs = delegated(config::DelegatedMintCfg {
+            max_ttl: Some(at_cap.to_string()),
+            ..enabled_block()
+        });
+        assert!(errs.is_empty(), "{at_cap}: {errs:?}");
+    }
+    // One second more is refused for the hard cap.
+    let errs = delegated(config::DelegatedMintCfg {
+        max_ttl: Some("86401s".to_string()),
+        ..enabled_block()
+    });
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    assert!(
+        errs[0].contains("auth.policy.delegated_mint.max_ttl 86401s is above the 24h hard cap"),
+        "{errs:?}"
+    );
+}
+
+// ---- F3 signoff: published config bounds at their boundary -------------------------------------
+
+/// One member set of one member, its affinity and failover as given, judged by the plane-neutral
+/// member-set rules: the refusals that name `needle`.
+fn member_set_refusals(
+    affinity: Option<config::AffinityCfg>,
+    failover: Option<config::FailoverCfg>,
+    needle: &str,
+) -> Vec<String> {
+    let set = config::member_sets::MemberSetCfg {
+        members: vec![config::member_sets::MemberRef {
+            name: "m".to_string(),
+            weight: 1,
+            tier: None,
+            attempt_timeout_ms: None,
+            tags: Vec::new(),
+            capacity: Default::default(),
+            attrs: Default::default(),
+        }],
+        affinity,
+        failover,
+        ..Default::default()
+    };
+    let words = busbar_contract::member_set::MemberSetWords {
+        set: "pool",
+        sets: "pools",
+        member: "model",
+        members: "models",
+    };
+    let mut errors = Vec::new();
+    member_sets::judge_member_set(words, "p", &set, &|_| false, &mut errors);
+    errors.retain(|e| e.contains(needle));
+    errors
+}
+
+/// LIM-MAX_AFFINITY_HEADER_NAME_LEN: an affinity header name of 64 characters is accepted; one of
+/// 65 is refused with BUSBAR-3108.
+#[test]
+fn max_affinity_header_name_len_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(MAX_AFFINITY_HEADER_NAME_LEN, 64);
+    let named = |len: usize| {
+        Some(config::AffinityCfg {
+            mode: config::AffinityMode::Session,
+            header_name: Some("x".repeat(len)),
+        })
+    };
+    assert_eq!(
+        member_set_refusals(named(64), None, "affinity.header_name"),
+        Vec::<String>::new(),
+        "a 64-character header name is accepted"
+    );
+    let refused = member_set_refusals(named(65), None, "affinity.header_name");
+    assert!(
+        refused
+            .iter()
+            .any(|e| e.starts_with("BUSBAR-3108") && e.contains("is 65 chars; must be <= 64")),
+        "a 65-character header name is refused: {refused:?}"
+    );
+}
+
+/// LIM-MAX_FAILOVER_DEADLINE_SECS: a failover budget of 86,400 s (24 h) is accepted; 86,401 s is
+/// refused with BUSBAR-3106.
+#[test]
+fn max_failover_deadline_secs_fires_at_its_published_value() {
+    assert_eq!(config::MAX_FAILOVER_DEADLINE_SECS, 86_400);
+    let budget = |timeout_secs: u64| {
+        Some(config::FailoverCfg {
+            timeout_secs,
+            exclusions: None,
+            max_hops: config::DEFAULT_FAILOVER_CAP,
+        })
+    };
+    assert_eq!(
+        member_set_refusals(None, budget(86_400), "failover.timeout_secs"),
+        Vec::<String>::new(),
+        "a 24 h failover budget is accepted"
+    );
+    let refused = member_set_refusals(None, budget(86_401), "failover.timeout_secs");
+    assert!(
+        refused
+            .iter()
+            .any(|e| e.starts_with("BUSBAR-3106") && e.contains("exceeds the maximum of 86400 s")),
+        "one second past 24 h is refused: {refused:?}"
+    );
+}
+
+/// LIM-DELEGATED_TTL_CAP_SECS: `delegated_mint.max_ttl` of 86,400 s (24 h) is accepted; 86,401 s
+/// is refused as above the 24 h hard cap.
+#[test]
+fn delegated_ttl_cap_secs_fires_at_its_published_value() {
+    assert_eq!(config::auth::DELEGATED_TTL_CAP_SECS, 86_400);
+    let ttl = |max_ttl: &str| {
+        delegated(config::DelegatedMintCfg {
+            max_ttl: Some(max_ttl.to_string()),
+            ..enabled_block()
+        })
+    };
+    assert!(
+        ttl("86400s").is_empty(),
+        "a 24 h delegate max_ttl is accepted: {:?}",
+        ttl("86400s")
+    );
+    assert!(ttl("24h").is_empty());
+    let refused = ttl("86401s");
+    assert!(
+        refused
+            .iter()
+            .any(|e| e.contains("delegated_mint.max_ttl 86401s is above the 24h hard cap")),
+        "one second past 24 h is refused: {refused:?}"
+    );
+}
+
+/// LIM-VERIFY_ONLY_KEYS_MAX: `auth.signing_keys_verify_only` may list 2 keys; a third is refused.
+#[test]
+fn verify_only_keys_max_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(config::auth::VERIFY_ONLY_KEYS_MAX, 2);
+    assert_eq!(
+        verify_only_errors(Some("K_CUR"), &["K_OLD1", "K_OLD2"], true),
+        Vec::<String>::new(),
+        "two verify-only keys are accepted"
+    );
+    let refused = verify_only_errors(Some("K_CUR"), &["K_OLD1", "K_OLD2", "K_OLD3"], true);
+    assert!(
+        refused
+            .iter()
+            .any(|e| e.contains("lists 3 keys; at most 2 are allowed")),
+        "a third verify-only key is refused: {refused:?}"
+    );
 }

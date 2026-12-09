@@ -41,64 +41,45 @@ pub(crate) struct Row {
     pub(crate) does: Does,
 }
 
+/// One row of [`TABLE`].
+const fn entry(id: &'static str, does: Does) -> Row {
+    Row { id, does }
+}
+
 /// THE CONVERSION TABLE.
 pub(crate) const TABLE: &[Row] = &[
-    Row {
-        id: "proxy-name-lookup",
-        // was: "behind HTTPS_PROXY / HTTP_PROXY / ALL_PROXY the proxy looked up the provider's name",
-        // now: "the engine looks the name up, checks every address, and asks the proxy to connect \
-        //   to the checked address; `outbound.proxy_resolution: proxy` is an operator's \
-        //   deliberate choice and is never written by the upgrade",
-        does: Does::Reports,
-    },
-    Row {
-        id: "proxy-over-tls",
-        // was: "a proxy address written https:// was reached over TLS",
-        // now: "the same: the engine runs its own TLS session to the proxy",
-        does: Does::Nothing,
-    },
-    Row {
-        id: "proxy-exemptions",
-        // was: "NO_PROXY exempted the hosts it listed",
-        // now: "the same list; a host that does not read back unchanged is never exempt",
-        does: Does::Nothing,
-    },
-    Row {
-        id: "plaintext-provider",
-        // was: "a provider whose base_url is http:// on a private or loopback host was sent to in \
-        //   the clear, credential included, with no setting",
-        // now: "no address is exempt: plaintext to a provider needs the dialling plane's \
-        //   `insecure_transport: { accept: plaintext, reason: \"...\" }`; the upgrade writes it \
-        //   on each plane that serves a 1.5.5 http:// provider (owner, UD-60), with a warning \
-        //   and an audit row per provider, except for a credential to a host that is not \
-        //   loopback, which 1.6.0 never sends in clear: that provider is reported",
-        does: Does::Writes,
-    },
-    Row {
-        id: "idle-connections",
-        // was: "the 1.5.5 idle-per-host connection limit was divided across the worker threads",
-        // now: "the same figure, divided across the cores, at least one per core",
-        does: Does::Nothing,
-    },
-    Row {
-        id: "idle-timeout",
-        // was: "the 1.5.5 idle connection timeout closed an idle connection",
-        // now: "the same",
-        does: Does::Nothing,
-    },
-    Row {
-        id: "upstream-protocol",
-        // was: "`advanced.upstream_h2_prior_knowledge` and `advanced.upstream_http1_only` chose the \
-        //   upstream protocol",
-        // now: "the same two settings, read by the HTTP transport",
-        does: Does::Nothing,
-    },
-    Row {
-        id: "request-timeout",
-        // was: "`limits.upstream_request_timeout_secs` bounded a whole upstream request",
-        // now: "the same",
-        does: Does::Nothing,
-    },
+    // was: "behind HTTPS_PROXY / HTTP_PROXY / ALL_PROXY the proxy looked up the provider's name",
+    // now: "the engine looks the name up, checks every address, and asks the proxy to connect \
+    //   to the checked address; `outbound.proxy_resolution: proxy` is an operator's \
+    //   deliberate choice and is never written by the upgrade",
+    entry("proxy-name-lookup", Does::Reports),
+    // was: "a proxy address written https:// was reached over TLS",
+    // now: "the same: the engine runs its own TLS session to the proxy",
+    entry("proxy-over-tls", Does::Nothing),
+    // was: "NO_PROXY exempted the hosts it listed",
+    // now: "the same list; a host that does not read back unchanged is never exempt",
+    entry("proxy-exemptions", Does::Nothing),
+    // was: "a provider whose base_url is http:// on a private or loopback host was sent to in \
+    //   the clear, credential included, with no setting",
+    // now: "no address is exempt: plaintext to a provider needs the dialling plane's \
+    //   `insecure_transport: { accept: plaintext, reason: \"...\" }`; the upgrade writes it \
+    //   on each plane that serves a 1.5.5 http:// provider (owner, UD-60), with a warning \
+    //   and an audit row per provider, except for a credential to a host that is not \
+    //   loopback, which 1.6.0 never sends in clear: that provider is reported",
+    entry("plaintext-provider", Does::Writes),
+    // was: "the 1.5.5 idle-per-host connection limit was divided across the worker threads",
+    // now: "the same figure, divided across the cores, at least one per core",
+    entry("idle-connections", Does::Nothing),
+    // was: "the 1.5.5 idle connection timeout closed an idle connection",
+    // now: "the same",
+    entry("idle-timeout", Does::Nothing),
+    // was: "`advanced.upstream_h2_prior_knowledge` and `advanced.upstream_http1_only` chose the \
+    //   upstream protocol",
+    // now: "the same two settings, read by the HTTP transport",
+    entry("upstream-protocol", Does::Nothing),
+    // was: "`limits.upstream_request_timeout_secs` bounded a whole upstream request",
+    // now: "the same",
+    entry("request-timeout", Does::Nothing),
 ];
 
 /// The proxy variables v1.5.5's client honoured, in both spellings.
@@ -500,17 +481,11 @@ pub(crate) fn carry_plaintext_token_urls(
             (Value::from("accept"), Value::from("plaintext")),
             (Value::from("reason"), Value::from(CARRIED_TOKEN_URL_REASON)),
         ]);
-        let written = match root
-            .get_key_mut("providers")
-            .and_then(|providers| match providers {
-                Value::Map(pairs) => pairs.get_key_mut(raw),
-                _ => None,
-            }) {
-            Some(Value::Map(block)) => {
-                block.insert_key(ACCEPTANCE, acceptance);
-                true
-            }
-            _ => false,
+        let written = if let Some(Value::Map(block)) = provider_slot(root, raw) {
+            block.insert_key(ACCEPTANCE, acceptance);
+            true
+        } else {
+            false
         };
         report.push(if written {
             format!(
@@ -532,13 +507,107 @@ pub(crate) fn carry_plaintext_token_urls(
     }
 }
 
+/// The entry of provider `name` under the root's `providers`, as the upgrade writes it.
+fn provider_slot<'a>(root: &'a mut Pairs, name: &str) -> Option<&'a mut Value> {
+    match root.get_key_mut("providers")? {
+        Value::Map(pairs) => pairs.get_key_mut(name),
+        _ => None,
+    }
+}
+
+/// The audit action of an `allow_private` the upgrade wrote ([`carry_private_reach`]).
+pub const PRIVATE_REACH_ACTION: &str = "migrate.private_reach_added";
+
+/// The report line of a written `allow_private` reads `providers.<name>` then this.
+const PRIVATE_REACH_MARK: &str = ".allow_private was written by the migration";
+
+/// Whether `url`'s host is a private or loopback address or name 1.6.0 may reach under `allow_private`: not
+/// cloud metadata and not link-local, which stay refused whatever is written.
+fn private_host(url: &str) -> bool {
+    use busbar_contract::net::{
+        extract_normalized_host, host_is_cloud_metadata, host_is_link_local_v6,
+        host_is_private_or_loopback,
+    };
+    extract_normalized_host(url).is_some_and(|host| {
+        host_is_private_or_loopback(&host)
+            && !host_is_cloud_metadata(&host)
+            && !host_is_link_local_v6(&host)
+            && !host
+                .parse::<std::net::Ipv4Addr>()
+                .is_ok_and(|ip| ip.is_link_local())
+    })
+}
+
+/// 1.5.5 dialled a provider whose `base_url` came only from the providers catalog at a private or loopback
+/// address with no setting; 1.6.0 reaches it only when config.yaml's entry sets `allow_private`. For each
+/// provider config.yaml deploys whose catalog `base_url` host is private or loopback ([`private_host`]), and
+/// whose entry states neither `allow_private` nor its own `base_url` (that one keeps its reach), the upgrade
+/// WRITES `providers.<name>.allow_private: true` and reports one line; the boot that completes the write
+/// records one audit row per line ([`carried_provider_audit`]).
+pub(crate) fn carry_private_reach(
+    root: &mut Pairs,
+    resolved: &Value,
+    catalog: &Value,
+    report: &mut Vec<String>,
+) {
+    let Some(providers) = resolved.at("providers").as_mapping() else {
+        return;
+    };
+    let stated = |entry: &Value, key: &str| entry.get(key).is_some_and(|value| !value.is_null());
+    for (key, entry) in providers {
+        let Some(raw) = key.as_str() else { continue };
+        if stated(entry, "base_url") || stated(entry, "allow_private") {
+            continue;
+        }
+        let hit = ["base_url", "token_url"]
+            .into_iter()
+            .filter(|field| !stated(entry, field))
+            .find_map(|field| {
+                let url = catalog.at(raw).at(field).as_str()?;
+                private_host(url).then_some((field, url))
+            });
+        let Some((field, url)) = hit else {
+            continue;
+        };
+        let Some(slot) = provider_slot(root, raw) else {
+            continue;
+        };
+        if slot.is_null() {
+            *slot = Value::Map(Pairs::new());
+        }
+        let Value::Map(block) = slot else { continue };
+        block.insert_key("allow_private", Value::Bool(true));
+        report.push(format!(
+            "providers.{name}{PRIVATE_REACH_MARK} to keep 1.5.5's reach: its catalog {field} ({host}) is a \
+             private or loopback address, which 1.5.5 dialled with no setting and 1.6.0 reaches only for a \
+             provider that sets allow_private. Cloud metadata and link-local addresses stay refused whatever \
+             is written: remove it when the provider no longer needs a private address",
+            name = printable(raw),
+            host = host_of(url),
+        ));
+    }
+}
+
 /// The audit row a completed write owes for one report line of [`carry_plaintext_providers`] or
 /// [`carry_plaintext_token_urls`]: the action [`crate::LISTENER_ACCEPTED_ACTION`] (the one action of an
 /// acceptance the upgrade wrote) and the resource `plane:<term>:provider:<name>:accept=plaintext`, or
 /// `provider:<name>:token_url:accept=plaintext` for a provider's own; `None` for any other line. The row
 /// names the plane and the provider, never the address or the reason.
+///
+/// A line of [`carry_private_reach`] owes the action [`PRIVATE_REACH_ACTION`] and the resource
+/// `provider:<name>:allow_private=true:<origin>` (`base_url` or `token_url`, the catalog field that triggered it).
 #[must_use]
 pub fn carried_provider_audit(line: &str) -> Option<(&'static str, String)> {
+    if let Some((name, rest)) = line
+        .strip_prefix("providers.")
+        .and_then(|rest| rest.split_once(PRIVATE_REACH_MARK))
+    {
+        let field = rest.split_once("its catalog ")?.1.split(' ').next()?;
+        return Some((
+            PRIVATE_REACH_ACTION,
+            format!("provider:{name}:allow_private=true:{field}"),
+        ));
+    }
     let banner = format!(
         "{}: ",
         busbar_kernel::diagnostics::CONFIG_INSECURE_TRANSPORT_ACCEPTED.banner()

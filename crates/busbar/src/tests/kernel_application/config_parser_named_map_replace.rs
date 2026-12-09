@@ -137,3 +137,51 @@ fn replaying_the_overlay_is_idempotent() {
         twice.identity_providers.get("corp")
     );
 }
+
+/// BUSBAR-3007: an overlay definition this binary cannot parse is logged with the code, its
+/// section and its entry, and is not applied (the base entry stands).
+#[test]
+fn err_busbar_3007_an_unparseable_overlay_definition_logs_the_code() {
+    #[derive(Clone, Default)]
+    struct Logged(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Logged {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    crate::dist_root_install::install();
+    let mut deploy = deploy_with_a_base_provider();
+    let doc = overlay_with(
+        "identity-providers",
+        "corp",
+        serde_json::json!({ "module": "test-idp-double", "max_admin_scop": "full" }),
+    );
+    let logged = Logged::default();
+    let writer = logged.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    tracing::subscriber::with_default(subscriber, || {
+        tracing::callsite::rebuild_interest_cache();
+        apply_named_maps_to_deploy(&mut deploy, &doc).expect("the overlay applies");
+    });
+    let corp = deploy.identity_providers.get("corp").expect("present");
+    assert_eq!(corp.max_admin_scope.as_deref(), Some("read-only"));
+    let text = String::from_utf8_lossy(&logged.0.lock().unwrap()).into_owned();
+    let banner = busbar_kernel::diagnostics::CONFIG_OVERLAY_PATCH_UNPARSABLE
+        .banner()
+        .to_string();
+    let line = text
+        .lines()
+        .find(|line| line.contains(&banner))
+        .unwrap_or_else(|| panic!("the skipped definition carries {banner}: {text}"));
+    assert!(line.contains("section=\"identity-providers\""), "{line}");
+    assert!(line.contains("entry=corp"), "{line}");
+    assert!(line.contains("it is NOT applied"), "{line}");
+}

@@ -480,3 +480,21 @@ pub trait LaneRuntime: Send + Sync + 'static {
 
     fn breaker_unit(&self) -> std::sync::Arc<busbar_kernel_breaker::BreakerUnit>;
 }
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "d")]
+mod limit_bounds {
+    use super::*;
+
+    /// AT_CAPACITY_RECOVERY_FLOOR_MS is 2000 ms: a lane at capacity with no drain estimate hints
+    /// recovery in exactly 2000 ms; with an estimate it hints the estimate itself, either side of
+    /// 2000 (1999 and 2001).
+    #[test]
+    fn at_capacity_recovery_floor_ms_fires_at_its_published_value() {
+        assert_eq!(AT_CAPACITY_RECOVERY_FLOOR_MS, 2_000);
+        let hint = |drain_hint_ms| Unavailable::AtCapacity { drain_hint_ms }.recovery_hint_ms(0);
+        assert_eq!(hint(None), Some(2_000));
+        assert_eq!(hint(Some(1_999)), Some(1_999));
+        assert_eq!(hint(Some(2_001)), Some(2_001));
+    }
+}

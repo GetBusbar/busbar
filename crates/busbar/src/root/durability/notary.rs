@@ -48,6 +48,11 @@ const SIGN_FAILURES_ALERT: u32 = 3;
 /// The wait after an unresolved journal cut while it is re-driven at stop (§3.9 "At shutdown").
 const CUT_SETTLE_RETRY: Duration = Duration::from_millis(50);
 
+/// The wait after an unresolved cut at stop.
+async fn cut_settle_pause() {
+    tokio::time::sleep(CUT_SETTLE_RETRY).await;
+}
+
 /// THE CUT'S FLOOR (b) (SEALING-FIX §3.9): the WAL `node_seq` of the oldest audit line a pending,
 /// recovered or held checkpoint still names, read once per cut trigger off the request path.
 pub(crate) type FloorHints = Arc<dyn Fn() -> Option<u64> + Send + Sync>;
@@ -662,7 +667,7 @@ impl Notary {
                 .journal_cut_retained
                 .store(true, Ordering::Relaxed);
             match cut.settle().await {
-                CutProgress::Retained => tokio::time::sleep(CUT_SETTLE_RETRY).await,
+                CutProgress::Retained => cut_settle_pause().await,
                 progress => self.on_cut(&cut, progress),
             }
         }
@@ -1331,3 +1336,49 @@ impl Notary {
         p.oldest_unstamped_ms.store(oldest, Ordering::Relaxed);
     }
 }
+
+#[cfg(test)]
+mod limit_bounds {
+    /// CUT_SETTLE_RETRY is 50 ms. Its only reader is `settle_cut`'s retained-cut loop at stop,
+    /// which no test can drive without a seam that makes a journal cut stay retained; only the
+    /// value is pinned here.
+    #[test]
+    fn cut_settle_retry_holds_at_its_boundary() {
+        assert_eq!(
+            super::CUT_SETTLE_RETRY,
+            std::time::Duration::from_millis(50)
+        );
+    }
+}
+
+/// PD-LIM2TA: the notary's retry backoff cap at and over its boundary.
+#[cfg(test)]
+mod lim_tests {
+    use super::{next_backoff, MAX_BACKOFF};
+    use std::time::Duration;
+
+    const EVERY: Duration = Duration::from_millis(10);
+
+    #[test]
+    fn lim_max_backoff_notary_at_limit_accepted() {
+        assert_eq!(
+            next_backoff(MAX_BACKOFF / 2, EVERY),
+            MAX_BACKOFF,
+            "doubling up to exactly MAX_BACKOFF is kept"
+        );
+    }
+
+    #[test]
+    fn lim_max_backoff_notary_over_limit_refused() {
+        assert_eq!(
+            next_backoff(MAX_BACKOFF / 2 + Duration::from_millis(1), EVERY),
+            MAX_BACKOFF,
+            "a backoff that would double past MAX_BACKOFF is held at it"
+        );
+        assert_eq!(next_backoff(MAX_BACKOFF, EVERY), MAX_BACKOFF);
+    }
+}
+
+#[cfg(test)]
+#[path = "../tests/cut_settle_pause.rs"]
+mod cut_settle_pause_tests;

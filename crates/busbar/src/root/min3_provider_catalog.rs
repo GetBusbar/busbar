@@ -338,7 +338,7 @@ pub(crate) fn prepare(
         }
         let entry = json::to_value(&Connection {
             url: &provider.base_url,
-            allow_private: true,
+            allow_private: provider.private_reach(),
             tls: provider.tls.as_ref(),
         })
         .map_err(|_| "configured provider destination cannot be represented")?;

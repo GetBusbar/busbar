@@ -358,3 +358,59 @@ impl AuditKeySet {
         self.keys.len()
     }
 }
+
+#[cfg(test)]
+mod limit_bounds {
+    use super::*;
+
+    #[test]
+    fn checkpoint_preimage_bytes_holds_at_its_boundary() {
+        assert_eq!(CHECKPOINT_PREIMAGE_BYTES, 92);
+        assert_eq!(
+            CHECKPOINT_PREIMAGE_BYTES,
+            CHECKPOINT_SIGNATURE_DOMAIN.len() + 1 + 64
+        );
+        // Every body, empty or large, is signed over exactly the domain, a NUL and its whole SHA-256 in hex.
+        for body in [Vec::new(), vec![7_u8; 1], vec![0xa5_u8; 1 << 20]] {
+            let preimage = checkpoint_preimage(&body);
+            let expected = format!(
+                "{CHECKPOINT_SIGNATURE_DOMAIN}\0{}",
+                crate::digest::sha256_hex(&body)
+            );
+            assert_eq!(expected.len(), CHECKPOINT_PREIMAGE_BYTES);
+            assert_eq!(preimage.as_slice(), expected.as_bytes());
+        }
+        // A signature over it verifies; over the preimage one byte short (the digest truncated) it does not.
+        let key = AuditSigningKey::from_seed(&[9; 32]);
+        let public = AuditVerifyingKey::from_hex(&key.public_key_hex()).expect("public key");
+        let body = b"checkpoint body";
+        let signature = key.sign_checkpoint_raw(body);
+        assert!(public.verify_checkpoint_body(body, &signature).is_ok());
+        let preimage = checkpoint_preimage(body);
+        assert!(public
+            .verify_raw(&preimage[..CHECKPOINT_PREIMAGE_BYTES - 1], &signature)
+            .is_err());
+        assert!(public.verify_raw(&preimage, &signature).is_ok());
+    }
+
+    #[test]
+    fn key_id_bytes_holds_at_its_boundary() {
+        assert_eq!(KEY_ID_BYTES, 8);
+        let key = AuditSigningKey::from_seed(&[5; 32]);
+        let id = key_id_of(&key.verifying_key());
+        // Eight bytes of the public key's SHA-256: sixteen lowercase hex characters.
+        assert_eq!(id.len(), KEY_ID_BYTES * 2);
+        assert_eq!(
+            id,
+            &crate::digest::sha256_hex(&key.verifying_key().to_bytes())[..KEY_ID_BYTES * 2]
+        );
+        let public = AuditVerifyingKey::from_hex(&key.public_key_hex()).expect("public key");
+        assert_eq!(public.key_id(), id);
+        let mut set = AuditKeySet::new();
+        set.insert(public);
+        // The set finds a key by exactly sixteen characters: one fewer or one more names no key.
+        assert!(set.get(&id).is_some());
+        assert!(set.get(&id[..KEY_ID_BYTES * 2 - 1]).is_none());
+        assert!(set.get(&format!("{id}0")).is_none());
+    }
+}

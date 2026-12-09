@@ -2491,12 +2491,12 @@ pub(crate) async fn put_auth(
         // the lock-out guard's terminal 409 whatever else the deployment allows, and changes
         // nothing.
         if req.admin_auth.is_empty() {
-            return Err(AdminError::Conflict(
+            return Err(AdminError::Conflict(busbar_kernel::diagnostics::coded(
+                &busbar_kernel::diagnostics::ADMIN_AUTH_CHAIN_EMPTY,
                 "an empty admin_auth chain identifies no one: 1.6.0 has no open admin posture, so \
                  it would lock every caller out of the admin API. Name at least one admin \
-                 provider; nothing was changed"
-                    .into(),
-            ));
+                 provider; nothing was changed",
+            )));
         }
         if current.overlay_path.is_none() {
             return Err(AdminError::Validation(

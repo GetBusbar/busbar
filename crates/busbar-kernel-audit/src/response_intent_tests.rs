@@ -145,3 +145,115 @@ fn invalid_dispositions_and_zero_ordinal_never_reach_signer() {
     }
     assert!(PreparedResponseIntent::new(intent(None), stamp(), "00000000000000GG").is_err());
 }
+
+/// LIM-BODY_BYTES: the signed checkpoint body is exactly 224 bytes; a body one byte shorter or longer is
+/// refused as malformed.
+#[test]
+fn body_bytes_in_response_intent_admits_n_and_refuses_n_plus_one() {
+    let (body, keys) = signed(Some(13));
+    assert_eq!(body.len(), 224);
+    assert!(verify_response_intent(&body, 9, stamp(), &keys)
+        .unwrap()
+        .is_some());
+    assert_eq!(
+        verify_response_intent(&body[..223], 9, stamp(), &keys),
+        Err(crate::response_intent::IntentError::Malformed)
+    );
+    let mut longer = body;
+    longer.push(0);
+    assert_eq!(longer.len(), 225);
+    assert_eq!(
+        verify_response_intent(&longer, 9, stamp(), &keys),
+        Err(crate::response_intent::IntentError::Malformed)
+    );
+}
+
+/// LIM-KEY_BYTES: the key identifier is exactly 16 hex characters; 15 and 17 are refused.
+#[test]
+fn key_bytes_admits_n_and_refuses_n_plus_one() {
+    let (signer, _) = signer(41);
+    let id = signer.key_id().to_owned();
+    assert_eq!(id.len(), 16);
+    let prepared = PreparedResponseIntent::new(intent(None), stamp(), &id).unwrap();
+    assert_eq!(prepared.key_id(), id);
+    let body = prepared.signing_body();
+    assert_eq!(&body[32..40], &16u64.to_le_bytes());
+    assert_eq!(&body[40..56], id.as_bytes());
+    let longer = format!("{id}0");
+    for bad in [&id[..15], longer.as_str()] {
+        assert!(
+            matches!(
+                PreparedResponseIntent::new(intent(None), stamp(), bad),
+                Err(crate::response_intent::IntentError::Malformed)
+            ),
+            "{} bytes",
+            bad.len()
+        );
+    }
+}
+
+/// LIM-PAYLOAD_AT: the payload starts at byte 64 (8 + 24 + 8 + 16 + 8), right after its length prefix; a
+/// payload shifted by one byte is refused.
+#[test]
+fn payload_at_admits_n_and_refuses_n_plus_one() {
+    let (body, keys) = signed(Some(13));
+    assert_eq!(&body[56..64], &88u64.to_le_bytes());
+    assert_eq!(&body[64..66], &1u16.to_le_bytes());
+    assert!(verify_response_intent(&body, 9, stamp(), &keys)
+        .unwrap()
+        .is_some());
+    let mut shifted = body;
+    shifted.insert(64, 0);
+    shifted.pop();
+    assert_eq!(shifted.len(), 224);
+    assert_eq!(
+        verify_response_intent(&shifted, 9, stamp(), &keys),
+        Err(crate::response_intent::IntentError::Malformed)
+    );
+}
+
+/// LIM-PAYLOAD_BYTES: the payload is exactly 88 bytes and its length prefix says 88; 87 and 89 are refused.
+#[test]
+fn payload_bytes_admits_n_and_refuses_n_plus_one() {
+    let (signer, keys) = signer(41);
+    let prepared = PreparedResponseIntent::new(intent(Some(13)), stamp(), signer.key_id()).unwrap();
+    assert_eq!(prepared.signing_body().len() - 64, 88);
+    let (body, _) = signed(Some(13));
+    assert_eq!(&body[56..64], &88u64.to_le_bytes());
+    assert!(verify_response_intent(&body, 9, stamp(), &keys)
+        .unwrap()
+        .is_some());
+    for claimed in [87u64, 89] {
+        let mut wrong = body.clone();
+        wrong[56..64].copy_from_slice(&claimed.to_le_bytes());
+        assert_eq!(
+            verify_response_intent(&wrong, 9, stamp(), &keys),
+            Err(crate::response_intent::IntentError::Malformed),
+            "a payload of {claimed} bytes"
+        );
+    }
+}
+
+/// LIM-SIGNING_BYTES: the signed body is exactly 152 bytes (64 + 88), the signature length prefix follows it at
+/// byte 152; a signature framed as 63 or 65 bytes is refused.
+#[test]
+fn signing_bytes_admits_n_and_refuses_n_plus_one() {
+    let (signer, keys) = signer(41);
+    let prepared = PreparedResponseIntent::new(intent(Some(13)), stamp(), signer.key_id()).unwrap();
+    assert_eq!(prepared.signing_body().len(), 152);
+    let (body, _) = signed(Some(13));
+    assert_eq!(&body[152..160], &64u64.to_le_bytes());
+    assert_eq!(body.len(), 152 + 8 + 64);
+    assert!(verify_response_intent(&body, 9, stamp(), &keys)
+        .unwrap()
+        .is_some());
+    for claimed in [63u64, 65] {
+        let mut wrong = body.clone();
+        wrong[152..160].copy_from_slice(&claimed.to_le_bytes());
+        assert_eq!(
+            verify_response_intent(&wrong, 9, stamp(), &keys),
+            Err(crate::response_intent::IntentError::Malformed),
+            "a signature of {claimed} bytes"
+        );
+    }
+}

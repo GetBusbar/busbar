@@ -221,3 +221,49 @@ fn max_hook_name_len_admits_256_and_refuses_257() {
         "{refused}"
     );
 }
+
+/// LIM-MAX_HOOK_NAME_LEN: a name of exactly MAX_HOOK_NAME_LEN chars passes the name bound (the
+/// definition is then judged on its own: here, a non-object, refused for that alone).
+#[test]
+fn lim_max_hook_name_len_at_limit_accepted() {
+    let name = "h".repeat(crate::v1::service::MAX_HOOK_NAME_LEN);
+    match validate_definition(
+        NamedMapSection::Export,
+        &name,
+        &serde_json::json!("not an object"),
+    ) {
+        Err(AdminError::Validation(m)) => {
+            assert!(
+                !m.contains("chars; must be <="),
+                "a name of exactly the bound is not refused for its length: {m}"
+            );
+            assert!(
+                m.contains("must be an object"),
+                "only the definition's own shape is refused: {m}"
+            );
+        }
+        other => panic!("expected the definition-shape refusal, got {other:?}"),
+    }
+}
+
+/// LIM-MAX_HOOK_NAME_LEN: a name one char over MAX_HOOK_NAME_LEN is refused for its length.
+#[test]
+fn lim_max_hook_name_len_over_limit_refused() {
+    let name = "h".repeat(crate::v1::service::MAX_HOOK_NAME_LEN + 1);
+    match validate_definition(
+        NamedMapSection::Export,
+        &name,
+        &serde_json::json!({"module": "neutral-sink"}),
+    ) {
+        Err(AdminError::Validation(m)) => assert_eq!(
+            m,
+            format!(
+                "{} name is {} chars; must be <= {}",
+                NamedMapSection::Export.singular(),
+                crate::v1::service::MAX_HOOK_NAME_LEN + 1,
+                crate::v1::service::MAX_HOOK_NAME_LEN
+            )
+        ),
+        other => panic!("a name one char over the bound is refused, got {other:?}"),
+    }
+}

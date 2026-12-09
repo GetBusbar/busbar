@@ -54,6 +54,10 @@ fn read_deployment(
 }
 
 async fn lane_less_app(decisions: Option<serde_json::Value>) -> Arc<kernel::state::App> {
+    Arc::new(lane_less_built(decisions).await)
+}
+
+async fn lane_less_built(decisions: Option<serde_json::Value>) -> kernel::state::App {
     let (directory, read) = read_deployment(decisions);
     let config = read.expect("the product deployment parses and resolves");
     let plugin_config = crate::root::test_plugins::trusted_config(&directory);
@@ -99,7 +103,7 @@ async fn lane_less_app(decisions: Option<serde_json::Value>) -> Arc<kernel::stat
         0,
         "no model lane may mask the plane's readiness"
     );
-    Arc::new(app)
+    app
 }
 
 async fn lane_less_healthz(decisions: Option<serde_json::Value>) -> (u16, Vec<u8>) {
@@ -326,4 +330,202 @@ async fn readiness_refuses_missing_durability_and_closed_governed_admission() {
         503
     );
     assert_eq!(kernel::endpoints::livez().await.status(), 200);
+}
+
+/// The codes `GET /info` lists under `readiness.reasons` for `app` on a handle bound to `probes`
+/// (the same judgement `/readyz` answers from).
+fn readiness_codes(
+    app: &Arc<kernel::state::App>,
+    probes: Arc<kernel::endpoints::ProbeState>,
+) -> Vec<String> {
+    let handle = kernel::state::AppHandle::new(app.clone());
+    assert!(handle.set_probes(probes).is_ok());
+    handle
+        .readiness(&handle.load())
+        .iter()
+        .map(|reason| reason.diagnostic.banner().to_string())
+        .collect()
+}
+
+/// BUSBAR-1015: a governed deployment whose probes were bound without a journal is not ready,
+/// and names the code as its reason; with a journal the reason is gone.
+#[tokio::test]
+async fn err_busbar_1015_probes_without_a_journal_name_the_code() {
+    let app = lane_less_app(None).await;
+    let gov = app.governance.as_ref().unwrap();
+    let banner = kernel::diagnostics::READINESS_DURABILITY_ABSENT
+        .banner()
+        .to_string();
+    assert_eq!(banner, "BUSBAR-1015");
+    let without_journal = Arc::new(kernel::endpoints::ProbeState::new(None));
+    assert_eq!(
+        kernel::endpoints::readyz(
+            kernel::state::CurrentApp(app.clone()),
+            Some(axum::Extension(without_journal.clone()))
+        )
+        .await
+        .status(),
+        503
+    );
+    let codes = readiness_codes(&app, without_journal);
+    assert!(codes.contains(&banner), "{codes:?}");
+    let journal = kernel::persistence::journal::runtime::RuntimeJournal::open(
+        gov.core_store_handle().unwrap(),
+        902,
+        kernel::persistence::journal::runtime::BufferBudget {
+            records: 1,
+            bytes: 4096,
+        },
+    )
+    .await
+    .unwrap();
+    let codes = readiness_codes(
+        &app,
+        Arc::new(kernel::endpoints::ProbeState::new(Some(journal))),
+    );
+    assert!(!codes.contains(&banner), "{codes:?}");
+}
+
+/// BUSBAR-1016: a journal whose custody buffer is full refuses money; readiness closes and names
+/// the code as its reason, while liveness stays open.
+#[tokio::test]
+async fn err_busbar_1016_a_journal_refusing_money_names_the_code() {
+    let app = lane_less_app(None).await;
+    let gov = app.governance.as_ref().unwrap();
+    let banner = kernel::diagnostics::READINESS_JOURNAL_REFUSES_MONEY
+        .banner()
+        .to_string();
+    assert_eq!(banner, "BUSBAR-1016");
+    let journal = kernel::persistence::journal::runtime::RuntimeJournal::open(
+        gov.core_store_handle().unwrap(),
+        903,
+        kernel::persistence::journal::runtime::BufferBudget {
+            records: 1,
+            bytes: 4096,
+        },
+    )
+    .await
+    .unwrap();
+    let probes = Arc::new(kernel::endpoints::ProbeState::new(Some(journal.clone())));
+    let codes = readiness_codes(&app, probes.clone());
+    assert!(!codes.contains(&banner), "{codes:?}");
+    journal
+        .stage_run(&[busbar_kernel_wal::Entry::new(
+            busbar_kernel_wal::RecordClass::Load,
+            Vec::new(),
+        )])
+        .unwrap();
+    assert_eq!(
+        kernel::endpoints::readyz(
+            kernel::state::CurrentApp(app.clone()),
+            Some(axum::Extension(probes.clone()))
+        )
+        .await
+        .status(),
+        503
+    );
+    let codes = readiness_codes(&app, probes);
+    assert!(codes.contains(&banner), "{codes:?}");
+    assert_eq!(kernel::endpoints::livez().await.status(), 200);
+    journal.stop_staging().unwrap();
+}
+
+/// BUSBAR-7112: a configured plane whose door did not open is the readiness reason
+/// `readiness-plane-not-open`: `/readyz` answers 503 and the reason carries the code and the time
+/// the refusal began. The same deployment with every door open is ready.
+#[tokio::test]
+async fn a_configured_plane_whose_door_did_not_open_is_not_ready_with_busbar_7112() {
+    const REFUSED_MS: u64 = 1_700_000_000_123;
+    let mut app = lane_less_built(Some(serde_json::json!({ "models": {} }))).await;
+    let core = app
+        .governance
+        .as_ref()
+        .unwrap()
+        .core_store_handle()
+        .unwrap();
+    let journal = kernel::persistence::journal::runtime::RuntimeJournal::open(
+        core,
+        898,
+        kernel::persistence::journal::runtime::BufferBudget {
+            records: 1,
+            bytes: 4096,
+        },
+    )
+    .await
+    .unwrap();
+    let probes = Arc::new(kernel::endpoints::ProbeState::new(Some(journal)));
+    let reasons = |app: &kernel::state::App| -> Vec<(u16, u64)> {
+        probes
+            .readiness(app)
+            .iter()
+            .map(|reason| (reason.diagnostic.code, reason.since_ms))
+            .collect()
+    };
+    assert_eq!(reasons(&app), vec![], "every door open: nothing to report");
+    let mut flipped = 0;
+    for slot in app.plane_slots.values_mut() {
+        if let Some(door) = slot.downcast_ref::<kernel::plane_driver::door::DoorSlot>() {
+            let mut refused = door.clone();
+            refused.opened = false;
+            refused.refused_ms = REFUSED_MS;
+            *slot = Arc::new(refused);
+            flipped += 1;
+        }
+    }
+    assert!(flipped > 0, "the configured plane holds a door slot");
+    assert_eq!(
+        reasons(&app),
+        vec![(7112, REFUSED_MS)],
+        "one reason: the code and when its door was first refused"
+    );
+    let app = Arc::new(app);
+    let response = kernel::endpoints::readyz(
+        kernel::state::CurrentApp(app),
+        Some(axum::Extension(probes)),
+    )
+    .await;
+    assert_eq!(response.status(), 503);
+}
+
+/// BUSBAR-7030: booting a configured STATEFUL plane (a registration in its section) over the
+/// in-memory store warns with the code; a deployment with no plane registration does not.
+#[tokio::test]
+async fn a_stateful_plane_over_the_in_memory_store_warns_busbar_7030() {
+    #[derive(Clone, Default)]
+    struct Printed(Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Printed {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let printed = Printed::default();
+    let writer = printed.clone();
+    let _logs = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_target(false)
+            .with_ansi(false)
+            .with_max_level(tracing::Level::DEBUG)
+            .finish(),
+    );
+    tracing::callsite::rebuild_interest_cache();
+    let warned = || {
+        String::from_utf8(printed.0.lock().unwrap().clone())
+            .unwrap()
+            .lines()
+            .filter(|line| line.contains("diag=BUSBAR-7030"))
+            .count()
+    };
+    let _ = lane_less_built(None).await;
+    assert_eq!(warned(), 0, "no plane registration: nothing to lose");
+    let _ = lane_less_built(Some(serde_json::json!({ "models": {} }))).await;
+    assert_eq!(
+        warned(),
+        1,
+        "a registered plane on the in-memory store warns once"
+    );
 }

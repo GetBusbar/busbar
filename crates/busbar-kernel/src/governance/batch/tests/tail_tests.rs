@@ -446,3 +446,24 @@ fn max_meter_units_admits_n_and_refuses_n_plus_one() {
     assert_eq!(over.add_meter(identity, delta), Err(TailError::TooLarge));
     assert!(over.is_empty());
 }
+
+/// LIM-MAX_METER_UNITS: a metering row of exactly MAX_METER_UNITS unit classes is admitted and
+/// round-trips.
+#[test]
+fn lim_max_meter_units_at_limit_accepted() {
+    let mut at = MoneyTail::new();
+    let (identity, delta) = meter_of_classes(MAX_METER_UNITS);
+    at.add_meter(identity, delta)
+        .expect("exactly the bound of classes is admitted");
+    assert_eq!(MoneyTail::decode(&encoded(&at)), Ok(at));
+}
+
+/// LIM-MAX_METER_UNITS: a metering row of MAX_METER_UNITS + 1 unit classes is refused and the tail
+/// stays empty.
+#[test]
+fn lim_max_meter_units_over_limit_refused() {
+    let mut over = MoneyTail::new();
+    let (identity, delta) = meter_of_classes(MAX_METER_UNITS + 1);
+    assert_eq!(over.add_meter(identity, delta), Err(TailError::TooLarge));
+    assert!(over.is_empty());
+}

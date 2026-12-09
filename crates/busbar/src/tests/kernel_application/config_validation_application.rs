@@ -4310,7 +4310,8 @@ fn an_empty_error_map_is_valid_and_an_unknown_class_word_is_not() {
     assert!(errs.join(" | ").contains("invalid StatusClass"), "{errs:?}");
 }
 
-/// UPSTREAMS-DECLARED r3 §2.4: a selected provider route owns its configured target reach.
+/// UPSTREAMS-DECLARED r3 §2.4: a provider's base_url the operator wrote owns its private reach (a
+/// catalog's base_url needs the operator's `allow_private: true`); no global advisory is emitted.
 #[test]
 fn configured_provider_private_origins_do_not_emit_the_retired_global_allowlist_advisory() {
     use tracing_subscriber::layer::SubscriberExt as _;
@@ -4336,7 +4337,7 @@ fn configured_provider_private_origins_do_not_emit_the_retired_global_allowlist_
         );
         assert!(
             cap.messages().iter().all(|m| !m.contains("BUSBAR-3025")),
-            "a configured provider origin owns its private reach: {base_url}: {:?}",
+            "an operator-written provider origin owns its private reach: {base_url}: {:?}",
             cap.messages()
         );
     }
@@ -4501,6 +4502,24 @@ fn deferred_oauth_credential_does_not_hide_invalid_endpoint_settings() {
                 "valid settings need no fabricated credential: {result:?}"
             );
         }
+    }
+}
+
+/// docs/configuration.md, the providers `auth` row: a word no admitted auth plugin implements is refused
+/// with the published text, at `--validate`, whatever the provider's credential.
+#[test]
+fn an_auth_word_no_admitted_plugin_implements_is_refused() {
+    const MISSING: &str = "BUSBAR_AUTH_WORD_CREDENTIAL_ABSENT";
+    for word in ["signoff-style", "no-such-style"] {
+        let mut provider = make_provider(proto_b(), "https://api.example.com", MISSING);
+        provider.auth = Some(config::ProviderAuth::named(word));
+        let cfg = make_root_cfg(HashMap::from([("p".into(), provider)]));
+        let errors = validate_with_unset(&cfg, &[MISSING.into()])
+            .expect_err("an unowned auth word must be refused");
+        let published = format!(
+            "no admitted auth plugin implements the outbound style `{word}`; write `module:`"
+        );
+        assert!(errors.iter().any(|e| e.contains(&published)), "{errors:?}");
     }
 }
 

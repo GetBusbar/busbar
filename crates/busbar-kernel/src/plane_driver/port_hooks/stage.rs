@@ -251,9 +251,9 @@ impl Stage {
                 Ok((_, answer)) if answer.verb == abi::VERB_ABSTAIN => {}
                 // A restrict, an order, a rewrite or a verb this core does not know has no meaning on
                 // what was already answered: the gate did not allow it, so it refuses (fail closed).
+                // That is a failed gate, not a rejection: its line carries no BUSBAR-5019.
                 Ok((called, answer)) => {
-                    crate::diag_debug!(
-                        crate::diagnostics::DECISION_GATE_REJECTED,
+                    tracing::debug!(
                         hook = &*called.name,
                         verb = answer.verb,
                         "an output gate answered a verb other than reject or abstain: refused"
@@ -822,18 +822,19 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
                 )?;
             }
         }
+        let tagged = stage
+            .candidates
+            .iter()
+            .map(|c| (c.facts.idx, &c.facts.tags[..]));
         let narrowing = constraint
-            .enforce(
-                &stage
-                    .candidates
-                    .iter()
-                    .map(|c| (c.facts.idx, &c.facts.tags[..])),
-            )
+            .enforce_from(0, &tagged)
             .map_err(|_| unavailable())?;
         stage
             .candidates
             .keep_only(|c| narrowing.admits(&c.facts.tags));
         drop(narrowing);
+        // The gates' restricts are judged: after the policy only the restricts decided since narrow.
+        let gates_judged = constraint.restricts.len();
         for (called, answer) in &mut judged {
             if matches!(answer.verb, abi::VERB_PREFER | abi::VERB_PRIORITIZE) {
                 apply(
@@ -868,13 +869,12 @@ pub(crate) async fn enforce<K: Calls + ?Sized, M: Members, S: UpSend>(
                 )?;
             }
         }
+        let tagged = stage
+            .candidates
+            .iter()
+            .map(|c| (c.facts.idx, &c.facts.tags[..]));
         let narrowing = constraint
-            .enforce(
-                &stage
-                    .candidates
-                    .iter()
-                    .map(|c| (c.facts.idx, &c.facts.tags[..])),
-            )
+            .enforce_from(gates_judged, &tagged)
             .map_err(|_| unavailable())?;
         if !constraint.restricts.is_empty() {
             stage
@@ -1637,6 +1637,118 @@ mod tests {
         }
     }
 
+    /// BUSBAR-5019 is "a decision gate rejected the request". An output gate answering a verb other than
+    /// reject or abstain did not reject: its answer is refused as a failed gate (503), and its line never
+    /// carries 5019. The gate that does reject still logs 5019.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn only_an_output_gates_reject_logs_busbar_5019() {
+        use super::{Observed, Stage};
+        use crate::config::{PromptAccess, UserAccess};
+        use crate::plane_driver::port_hooks::tests::{configured, Fixture};
+        use crate::plane_driver::port_hooks::{Candidates, Projection};
+        use crate::plane_driver::port_session::Effects;
+        use busbar_plugin_sdk::kinds::hook::hook as abi;
+        use busbar_ports::hook::{HookAnswer, HookCall, HookPort, HookView};
+        use busbar_ports::CallCx;
+        use std::sync::{Arc, Mutex};
+        use tracing::instrument::WithSubscriber as _;
+
+        struct Gate(u32);
+        impl HookPort for Gate {
+            fn points(&self) -> u32 {
+                1 << abi::POINT_ROUTE
+            }
+            fn facts(&self) -> u64 {
+                abi::FB_WANTS_CONTENT
+            }
+            fn on<'a>(&'a self, _: CallCx, _: u32, _: &'a HookView<'a>) -> HookCall<'a> {
+                HookCall::Done(Ok(HookAnswer {
+                    verb: self.0,
+                    reject_status: Some(451),
+                    order: Vec::new(),
+                    restrict: Vec::new(),
+                    message: None,
+                    rewrite: None,
+                }))
+            }
+        }
+        struct Quiet;
+        impl Effects for Quiet {
+            fn emit(&self, _: u64, _: &[u8]) {}
+        }
+        #[derive(Clone, Default)]
+        struct Lines(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for Lines {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let fixture = Fixture::new();
+        let quiet = Quiet;
+        let refusals = crate::refusal::CoreRefusals::new();
+        let code = crate::diagnostics::DECISION_GATE_REJECTED
+            .banner()
+            .to_string();
+        for (verb, rejects) in [
+            (abi::VERB_REJECT, true),
+            (abi::VERB_PREFER, false),
+            (abi::VERB_RESTRICT, false),
+            (abi::VERB_REWRITE, false),
+            (99, false),
+        ] {
+            let mut selected = fixture.selected.clone();
+            selected.output = vec![configured(
+                Arc::new(Gate(verb)),
+                PromptAccess::Ro,
+                UserAccess::No,
+            )]
+            .into();
+            let stage = Stage {
+                selected: Arc::new(selected),
+                projection: Projection::default(),
+                candidates: Candidates::new(Vec::new()),
+                quantities: Arc::default(),
+                scope: Arc::default(),
+                protocol: Arc::from("test"),
+                principal: None,
+                request_id: 7,
+                context: fixture.context.clone(),
+                journal: None,
+                unit: busbar_contract::UnitKey::new(7),
+                early: None,
+                held: None,
+                no_unit: false,
+            };
+            let lines = Lines::default();
+            let writer = lines.clone();
+            let subscriber = tracing_subscriber::fmt()
+                .with_max_level(tracing::Level::DEBUG)
+                .with_writer(move || writer.clone())
+                .with_ansi(false)
+                .without_time()
+                .finish();
+            let screening = Observed::new(&quiet, stage, 7, &refusals);
+            let screened = screening
+                .screen_output(Some((
+                    Arc::<str>::from("chat1.out"),
+                    busbar_contract::secure::SecureVec::from(&b"{\"text\":\"hi\"}"[..]),
+                )))
+                .with_subscriber(subscriber)
+                .await;
+            assert!(screened.is_err(), "verb {verb}: the output is refused");
+            let logged = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
+            assert_eq!(
+                logged.contains(&code),
+                rejects,
+                "verb {verb}: {code} is logged only for a gate that rejected; got:\n{logged}"
+            );
+        }
+    }
+
     #[test]
     fn a_restricts_tags_are_the_hooks_own_trimmed_with_the_empty_ones_dropped() {
         let tags: Vec<Box<str>> = vec![
@@ -1920,6 +2032,96 @@ mod tests {
             count(),
             4,
             "a policy that ranked the pool again re-arms the warning"
+        );
+    }
+
+    /// 1.6.0 (BUSBAR-6021): a REWRITE core refuses before the plane logs BUSBAR-6021 with the
+    /// hook's name once per hook (a warning), the repeats at debug, and a REWRITE that passes again
+    /// re-arms the warning.
+    #[test]
+    fn a_refused_rewrite_logs_busbar_6021_with_the_hook_name_once_until_one_passes() {
+        use super::super::tests::configured;
+        use crate::config::{PromptAccess, UserAccess};
+        use std::sync::{Arc, Mutex};
+        use tracing_subscriber::layer::SubscriberExt as _;
+
+        struct Idle;
+        impl busbar_ports::hook::HookPort for Idle {
+            fn points(&self) -> u32 {
+                0
+            }
+            fn facts(&self) -> u64 {
+                0
+            }
+            fn on<'a>(
+                &'a self,
+                _: busbar_ports::CallCx,
+                _: u32,
+                _: &'a busbar_ports::hook::HookView<'a>,
+            ) -> busbar_ports::hook::HookCall<'a> {
+                unreachable!("a refusal never calls the hook")
+            }
+        }
+        #[derive(Clone, Default)]
+        struct Lines(Arc<Mutex<Vec<(tracing::Level, String)>>>);
+        struct Text<'a>(&'a mut String);
+        impl tracing::field::Visit for Text<'_> {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                use std::fmt::Write as _;
+                let _ = write!(self.0, " {}={:?}", field.name(), value);
+            }
+        }
+        impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Lines {
+            fn on_event(
+                &self,
+                event: &tracing::Event<'_>,
+                _: tracing_subscriber::layer::Context<'_, S>,
+            ) {
+                let mut text = String::new();
+                event.record(&mut Text(&mut text));
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push((*event.metadata().level(), text));
+            }
+        }
+
+        let mut hook = configured(Arc::new(Idle), PromptAccess::Rw, UserAccess::No);
+        Arc::get_mut(&mut hook).unwrap().name = Arc::from("hook-6021-test");
+        let lines = Lines::default();
+        let _guard =
+            tracing::subscriber::set_default(tracing_subscriber::registry().with(lines.clone()));
+        let seen = |level: tracing::Level| {
+            lines
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(l, t)| *l == level && t.contains("BUSBAR-6021"))
+                .count()
+        };
+
+        super::rewrite_refused(&hook);
+        assert_eq!(seen(tracing::Level::WARN), 1, "the first refusal warns");
+        assert!(
+            lines
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(_, t)| t.contains("diag=BUSBAR-6021") && t.contains("hook-6021-test")),
+            "the warning names the hook: {:?}",
+            lines.0.lock().unwrap()
+        );
+        super::rewrite_refused(&hook);
+        assert_eq!(seen(tracing::Level::WARN), 1, "once per hook");
+        assert_eq!(seen(tracing::Level::DEBUG), 1, "the repeat is at debug");
+        super::REWRITE_REFUSALS.close(&hook.name, "");
+        super::rewrite_refused(&hook);
+        assert_eq!(
+            seen(tracing::Level::WARN),
+            2,
+            "an accepted rewrite re-arms the warning"
         );
     }
 }

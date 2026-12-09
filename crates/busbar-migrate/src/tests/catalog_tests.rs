@@ -273,6 +273,29 @@ fn a_legacy_catalog_at_the_default_destination_stays_available_for_rollback() {
     assert!(report.iter().any(|line| line.contains(filename)));
 }
 
+/// LIM-MAX_CATALOG_BYTES: a catalog of exactly 67,108,864 bytes is read, one byte more is refused.
+#[test]
+fn max_catalog_bytes_admits_n_and_refuses_n_plus_one() {
+    const LIMIT: u64 = 67_108_864;
+    assert_eq!(super::MAX_CATALOG_BYTES, LIMIT);
+    let scratch = Scratch::new();
+    let path = scratch.dir().join("providers.yaml");
+    let sized = |len: u64| {
+        std::fs::File::create(&path)
+            .expect("a catalog")
+            .set_len(len)
+            .expect("sized");
+        super::read(&path, "BUSBAR_PROVIDERS")
+    };
+    assert_eq!(sized(LIMIT).map(|text| text.len() as u64), Ok(LIMIT));
+    let refused = sized(LIMIT + 1).unwrap_err();
+    assert_eq!(refused.word(), "CONFIG");
+    assert!(
+        refused.to_string().contains("larger than 67108864 bytes"),
+        "{refused}"
+    );
+}
+
 /// Aikido 1349745091: the upgrade seals a credential it lifts from the 1.5.5 catalog, so that file is
 /// a protected file of its own. When it is a link, a key beside its real target is refused at the plan
 /// and at the write, before anything is sealed; a key in a directory of its own seals the credential.
@@ -319,4 +342,32 @@ fn a_recovery_key_beside_the_real_target_of_a_linked_catalog_is_refused_before_s
         .names()
         .iter()
         .any(|name| name.ends_with(".busbar-sealed")));
+}
+
+/// LIM-MAX_CATALOG_BYTES: a providers catalog of exactly MAX_CATALOG_BYTES bytes is read.
+#[test]
+fn lim_max_catalog_bytes_at_limit_accepted() {
+    let scratch = Scratch::new();
+    let path = scratch.dir().join("providers-at.yaml");
+    let size = usize::try_from(super::MAX_CATALOG_BYTES).expect("fits");
+    std::fs::write(&path, vec![b'a'; size]).expect("written");
+    let read = super::read(&path, "BUSBAR_PROVIDERS_FILE");
+    assert!(read.is_ok(), "a catalog of exactly the bound is read");
+    assert_eq!(read.map(|text| text.len()).ok(), Some(size));
+}
+
+/// LIM-MAX_CATALOG_BYTES: a providers catalog one byte over MAX_CATALOG_BYTES is refused.
+#[test]
+fn lim_max_catalog_bytes_over_limit_refused() {
+    let scratch = Scratch::new();
+    let path = scratch.dir().join("providers-over.yaml");
+    let size = usize::try_from(super::MAX_CATALOG_BYTES).expect("fits") + 1;
+    std::fs::write(&path, vec![b'a'; size]).expect("written");
+    match super::read(&path, "BUSBAR_PROVIDERS_FILE") {
+        Err(crate::Refusal::Config(message)) => assert!(
+            message.contains("larger than"),
+            "the refusal names the size bound: {message}"
+        ),
+        other => panic!("a catalog one byte over the bound is refused, got {other:?}"),
+    }
 }

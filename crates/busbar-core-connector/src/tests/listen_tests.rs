@@ -451,3 +451,61 @@ fn default_handshake_timeout_is_ten_seconds_when_settings_name_none() {
     assert!(limits.handshake_timeout > Duration::from_secs(9));
     assert!(limits.handshake_timeout < Duration::from_secs(11));
 }
+
+/// BUSBAR-9002 (its published page): on unix each data-plane worker runs its own accept loop, and
+/// one whose accept fails persistently (fd exhaustion, EMFILE) says so once per backoff before it
+/// sleeps. An aborted accept retries at once and says nothing.
+#[test]
+fn a_persistent_accept_failure_is_said_as_busbar_9002_once_per_backoff() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use tracing::{field, span, Event, Metadata, Subscriber};
+
+    struct Count(Arc<AtomicUsize>);
+    impl Subscriber for Count {
+        fn enabled(&self, metadata: &Metadata<'_>) -> bool {
+            metadata.is_event() && metadata.fields().field("diag").is_some()
+        }
+        fn new_span(&self, _: &span::Attributes<'_>) -> span::Id {
+            span::Id::from_u64(1)
+        }
+        fn record(&self, _: &span::Id, _: &span::Record<'_>) {}
+        fn record_follows_from(&self, _: &span::Id, _: &span::Id) {}
+        fn enter(&self, _: &span::Id) {}
+        fn exit(&self, _: &span::Id) {}
+        fn event(&self, event: &Event<'_>) {
+            struct Visit<'a>(&'a AtomicUsize);
+            impl field::Visit for Visit<'_> {
+                fn record_debug(&mut self, field: &field::Field, value: &dyn std::fmt::Debug) {
+                    if field.name() == "diag" && format!("{value:?}") == "BUSBAR-9002" {
+                        self.0.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            }
+            event.record(&mut Visit(&self.0));
+        }
+    }
+
+    let said = Arc::new(AtomicUsize::new(0));
+    let read = Arc::clone(&said);
+    tracing::subscriber::with_default(Count(said), || {
+        worker().block_on(async {
+            let mut l = stream(AcceptLimits::default());
+            let emfile = std::io::Error::from_raw_os_error(libc::EMFILE);
+            let aborted = std::io::Error::from(std::io::ErrorKind::ConnectionAborted);
+            assert_eq!(l.next_delay(&aborted), None);
+            assert_eq!(
+                read.load(Ordering::Relaxed),
+                0,
+                "an aborted accept retries at once, unsaid"
+            );
+            assert!(l.next_delay(&emfile).is_some());
+            assert!(l.next_delay(&emfile).is_some());
+            assert_eq!(
+                read.load(Ordering::Relaxed),
+                2,
+                "each backoff of a persistent accept failure is said as BUSBAR-9002"
+            );
+        });
+    });
+}

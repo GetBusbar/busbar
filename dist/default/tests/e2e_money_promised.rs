@@ -723,7 +723,7 @@ impl Durable {
                  settings: {{ sha256: \"{ADMIN_TOKEN_SHA256}\" }}\n\
                  auth:\n  chain: [keys]\n  signing_key: {{ file: \"{signing}\" }}\n  \
                  admin_auth: [admin-tokens]\n\
-                 providers:\n  mock:\n    api_key: none\n{sections}",
+                 providers:\n  mock:\n    api_key: none\n    allow_private: true\n{sections}",
                 plugins = common::plugins::trusted_config_document(&dir.join("plugins")),
                 store = common::fresh_namespace::selection(dir).expect("the staged Store selection"),
                 signing = dir.join("signing.key").display(),

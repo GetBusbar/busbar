@@ -79,6 +79,17 @@ pub(crate) const CORE_SECRET_DEADLINE: Duration = Duration::from_secs(30);
 /// The budget of one native call (a hook call, a provisioning call) whose instance states no
 /// `timeout_ms` of its own: the one second the old dispatcher's default call budget gave.
 pub(crate) const DEFAULT_CALL_BUDGET: Duration = Duration::from_secs(1);
+
+/// The timeout of one native call: `call_budget` when the instance states no `timeout_ms`, else
+/// the smaller of the two.
+pub(crate) fn call_timeout(call_budget: Duration, timeout_ms: u32) -> Duration {
+    if timeout_ms == 0 {
+        call_budget
+    } else {
+        call_budget.min(Duration::from_millis(u64::from(timeout_ms)))
+    }
+}
+
 /// Core's own secrets, resolved at boot through the secret kind into owned values (IF §11.2: the operator token,
 /// the signing key). `None` = the config states no such reference.
 #[derive(Default)]
@@ -464,6 +475,15 @@ impl Booted {
 /// How long one recovery scan, and one recovery poll, may take (today's scheduler's per-poll deadline).
 const RECOVERY_POLL: Duration = Duration::from_secs(30);
 
+/// The cap each seat's inventory inputs carry: it bounds each validated configuration output, not aggregate
+/// process memory.
+pub(crate) const RESOURCE_INVENTORY_OUTPUT_BYTES: usize = 1_048_576;
+
+/// One recovery scan or poll, abandoned once it has run [`RECOVERY_POLL`].
+async fn within_recovery_poll<T>(step: impl std::future::Future<Output = T>) -> Option<T> {
+    tokio::time::timeout(RECOVERY_POLL, step).await.ok()
+}
+
 /// The request ids of core-originated recovery polls (non-zero, unique for the process life).
 static RECOVERY_REQUESTS: AtomicU64 = AtomicU64::new(1);
 
@@ -512,14 +532,14 @@ pub(crate) async fn recover_ports(booted: &Booted, app: Arc<busbar_kernel::state
             continue;
         }
         let who = seat.who.caller();
-        let found = tokio::time::timeout(RECOVERY_POLL, booted.work.recoverable(&who)).await;
+        let found = within_recovery_poll(booted.work.recoverable(&who)).await;
         let work = match found {
-            Ok(Ok(work)) => work,
-            Ok(Err(error)) => {
+            Some(Ok(work)) => work,
+            Some(Err(error)) => {
                 tracing::warn!(instance = %seat.instance, error, "durable work recovery scan failed");
                 continue;
             }
-            Err(_) => continue,
+            None => continue,
         };
         for work in work {
             let now = busbar_kernel::store::now();
@@ -530,17 +550,16 @@ pub(crate) async fn recover_ports(booted: &Booted, app: Arc<busbar_kernel::state
                 continue;
             }
             let request_id = RECOVERY_REQUESTS.fetch_add(1, Ordering::Relaxed);
-            match Box::pin(tokio::time::timeout(
-                RECOVERY_POLL,
+            match Box::pin(within_recovery_poll(
                 seat.recover(&work, &key.id, request_id),
             ))
             .await
             {
-                Ok(Ok(())) => {}
-                Ok(Err(refused)) => {
+                Some(Ok(())) => {}
+                Some(Err(refused)) => {
                     tracing::warn!(instance = %seat.instance, ?refused, "a durable work poll was not delivered");
                 }
-                Err(_) => {
+                None => {
                     tracing::warn!(instance = %seat.instance, "a durable work poll ran past its deadline");
                 }
             }
@@ -2253,8 +2272,6 @@ impl Steps<'_> {
             driver.routes(),
         )
         .map_err(|why| OpenError::Unknown(format!("plane `{}`: {why}", spec.name)))?;
-        // This cap bounds each validated configuration output, not aggregate process memory.
-        const RESOURCE_INVENTORY_OUTPUT_BYTES: usize = 1_048_576;
         if self
             .inventory_inputs
             .lock()
@@ -5089,14 +5106,14 @@ impl ValidateOpened {
             self, CredentialFrom, MemberView, ProviderAuth, ProviderPlan, ProviderView,
         };
         let styles = self.built.registry.outbound_styles();
-        let declared = |word: &str| styles.iter().any(|(_, words)| words.contains(&word));
+        // A word no identity-providers instance owns is a style word: an unowned one is refused by
+        // `bind_providers` with the published text (docs/configuration.md, the providers `auth` row).
         let checked: Vec<(&str, &str)> = cfg
             .providers
             .iter()
             .filter_map(|(name, provider)| {
                 let word = provider.auth.as_ref()?.as_str();
-                (declared(word) && !cfg.identity_providers.contains_key(word))
-                    .then_some((name.as_str(), word))
+                (!cfg.identity_providers.contains_key(word)).then_some((name.as_str(), word))
             })
             .collect();
         let views: Vec<ProviderView<'_>> = checked
@@ -5295,4 +5312,18 @@ fn shorthand_of(sugars: &Sugars, reference: &SecretRef) -> String {
             || reference.describe(),
             |sugar| format!("{}:{value}", sugar.word),
         )
+}
+
+#[cfg(test)]
+mod limit_bounds {
+    /// DEFAULT_CALL_BUDGET is 1 s. It is handed to `hooks::Environment` and
+    /// `provisioning::mounts`, which need a booted generation's opened instances; only the value is
+    /// pinned here.
+    #[test]
+    fn default_call_budget_holds_at_its_boundary() {
+        assert_eq!(
+            super::DEFAULT_CALL_BUDGET,
+            std::time::Duration::from_secs(1)
+        );
+    }
 }

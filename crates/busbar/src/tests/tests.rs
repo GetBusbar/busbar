@@ -1224,3 +1224,79 @@ fn validate_names_the_crypto_features_the_linked_backend_refuses() {
         .any(|name| !busbar_contract::crypto::supports(name));
     assert_eq!(linked.is_some(), refuses_any, "{linked:?}");
 }
+
+// ---- PD-ERR2B: BUSBAR-9011 (signing-key generation) and BUSBAR-9009 (signal handlers) ----
+
+/// BUSBAR-9011: when the OS entropy source is unavailable, `--generate-signing-key` prints
+/// nothing on stdout, names the code on stderr and exits non-zero; with entropy it prints the key
+/// and no code.
+#[test]
+fn an_unavailable_entropy_source_fails_generate_signing_key_with_busbar_9011() {
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = crate::root::cli::generate_signing_key_with(
+        || Err("entropy source unavailable".to_string()),
+        &mut out,
+        &mut err,
+    );
+    assert_eq!(code, 1, "a non-zero exit");
+    assert!(out.is_empty(), "nothing printed on stdout");
+    let err = String::from_utf8(err).unwrap();
+    assert!(err.contains("BUSBAR-9011"), "{err}");
+    assert!(err.contains("entropy source unavailable"), "{err}");
+
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code =
+        crate::root::cli::generate_signing_key_with(|| Ok("ab".repeat(32)), &mut out, &mut err);
+    assert_eq!(code, 0);
+    assert_eq!(String::from_utf8(out).unwrap().trim(), "ab".repeat(32));
+    assert!(!String::from_utf8(err).unwrap().contains("BUSBAR-9009"));
+}
+
+/// BUSBAR-9009: a signal handler that fails to register is logged with the code and parks that
+/// branch forever (the other signals still drain); one that registers is awaited and logs nothing.
+#[tokio::test]
+async fn a_signal_handler_that_fails_to_register_logs_busbar_9009_and_parks() {
+    #[derive(Clone, Default)]
+    struct Printed(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Printed {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let printed = Printed::default();
+    let writer = printed.clone();
+    let _logs = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_target(false)
+            .with_ansi(false)
+            .with_max_level(tracing::Level::DEBUG)
+            .finish(),
+    );
+    tracing::callsite::rebuild_interest_cache();
+    let lines = || {
+        String::from_utf8(printed.0.lock().unwrap().clone())
+            .unwrap()
+            .lines()
+            .filter(|line| line.contains("diag=BUSBAR-9009"))
+            .count()
+    };
+    let installed: std::io::Result<u8> = Ok(7);
+    super::await_signal(installed, "test handler", "TEST", |n| async move {
+        assert_eq!(n, 7);
+    })
+    .await;
+    assert_eq!(lines(), 0, "a registered handler logs nothing");
+    let failed: std::io::Result<u8> = Err(std::io::Error::other("no handler for you"));
+    let parked = tokio::time::timeout(
+        std::time::Duration::from_millis(200),
+        super::await_signal(failed, "test handler", "TEST", |_| async {}),
+    )
+    .await;
+    assert!(parked.is_err(), "the failed branch parks forever");
+    assert_eq!(lines(), 1, "logged once with the code");
+}

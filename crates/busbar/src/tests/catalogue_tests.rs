@@ -483,8 +483,8 @@ mod metric_table {
 /// by hand from the promise list, NOT derived from the registry, so a changed registry title, a
 /// retired code, or a code added without a promise fails here.
 const PUBLISHED_DIAGNOSTIC_PROMISES: &[(u16, &str)] = &[
-    (1006, "Admin store operation failed (generic 500; store detail logged server-side)"),
-    (1007, "Admin store blocking task failed to join (cancelled or panicked)"),
+    (1006, "Admin store operation failed (store detail logged server-side)"),
+    (1007, "Admin blocking task failed to join (cancelled or panicked)"),
     (1008, "Group delete could not read keys to check bindings (admin 500)"),
     (1010, "Store in-flight queue exhausted: new store writes are refused until slots free up"),
     (1011, "A store commit whose earlier send may have applied was fenced on retry"),
@@ -513,6 +513,7 @@ const PUBLISHED_DIAGNOSTIC_PROMISES: &[(u16, &str)] = &[
     (2057, "Sealing a crashed predecessor is failing and is retried"),
     (2059, "An amendment record names a class this build does not know"),
     (2060, "Records have not been committed for longer than the stall limit; requests that need a record are refused"),
+    (2061, "Captured audit facts kept as a bounded record (over the size limit or unserializable)"),
     (3003, "Config overlay unreadable/corrupt on apply (refusing to overwrite)"),
     (3004, "Config overlay written by a newer busbar on apply (refusing to overwrite)"),
     (3006, "Config overlay written by a newer busbar (boot refuses to start)"),
@@ -670,7 +671,7 @@ const PUBLISHED_DIAGNOSTIC_PROMISES: &[(u16, &str)] = &[
     (5023, "Routing policy restrict left no eligible lane; on_empty: weighted escape"),
     (5024, "Routing policy restrict left no eligible lane (on_empty: reject)"),
     (5032, "Metrics recorder install failed; /metrics will be empty"),
-    (5033, "Could not spawn the metrics maintenance thread (observations drain on scrape only)"),
+    (5033, "Could not spawn the metrics maintenance thread (histograms aggregate on insertion; other observations drain on scrape)"),
     (5034, "Metrics scrape: failed to list virtual keys (per-key gauges skipped)"),
     (5035, "Metrics scrape: virtual-key count exceeds the per-key gauge limit (truncating)"),
     (5036, "Metrics scrape: usage read failed; skipping key"),
@@ -695,8 +696,6 @@ const PUBLISHED_DIAGNOSTIC_PROMISES: &[(u16, &str)] = &[
     (6008, "Plugin rollback rebuild failed AND reverting the version pin failed (disk out of sync)"),
     (6009, "--validate plugin pre-flight failed (structure, trust, conflict, or store resolution)"),
     (6010, "--list-plugins could not build a trust policy (plugins.trust is invalid)"),
-    (6011, "First-party anti-downgrade floor unreadable (booting with NO first-party floor)"),
-    (6012, "First-party anti-downgrade floor could not be persisted (it will not survive a restart)"),
     (6013, "Plugin-supplied text exceeded its cap and was cut"),
     (6014, "A plugin call was refused by an ABI rule"),
     (6017, "A plugin declares a retired ABI value"),
@@ -796,7 +795,7 @@ fn every_published_diagnostic_promise_names_its_registry_entry_and_nothing_else_
         all.iter().map(|d| (d.code, *d)).collect();
     assert_eq!(
         PUBLISHED_DIAGNOSTIC_PROMISES.len(),
-        304,
+        303,
         "the promise table lists every published, non-retired diagnostic"
     );
     for (code, title) in PUBLISHED_DIAGNOSTIC_PROMISES {
@@ -832,6 +831,31 @@ fn every_published_diagnostic_promise_names_its_registry_entry_and_nothing_else_
         unpromised.is_empty(),
         "live diagnostics with no published promise row: {unpromised:?}"
     );
+}
+
+/// PD-ERR1: BUSBAR-1006 is the log line of every failed admin store operation, and the answer is
+/// not always a 500: a retryable Store outage answers 503 `unavailable` and a committed mint whose
+/// cache reconciliation failed answers 409 `mutation_applied`. BUSBAR-1007 is any admin blocking
+/// task that failed to join, not only a store call: config reads and validation, plugin scans,
+/// inspection and schemas, and the OpenAPI document run on one too.
+#[test]
+fn the_admin_store_and_blocking_task_pages_state_every_answer_and_task_they_cover() {
+    let store = &busbar_kernel::diagnostics::ADMIN_STORE_OPERATION_FAILED;
+    for answer in ["generic 500", "503 `unavailable`", "409 `mutation_applied`"] {
+        assert!(
+            store.summary.contains(answer),
+            "BUSBAR-1006 states the {answer} answer: {}",
+            store.summary
+        );
+    }
+    let join = &busbar_kernel::diagnostics::ADMIN_STORE_TASK_JOIN_FAILED;
+    for task in ["store call", "config", "plugin", "OpenAPI"] {
+        assert!(
+            join.summary.contains(task),
+            "BUSBAR-1007 names the {task} task: {}",
+            join.summary
+        );
+    }
 }
 
 /// THE PUBLISHED ADMIN PROBLEM TYPES (`/problems/<reason>/`): reason, HTTP status, frozen code, and
@@ -962,4 +986,34 @@ fn every_published_admin_problem_type_has_its_documented_status_code_and_retryab
         "unavailable",
         Some("service_unavailable")
     ));
+}
+
+/// PD-ERR1: BUSBAR-2049's page names every `reason` the product logs under it, so an operator who
+/// greps the field finds what it means and what to do: the journal cut (`truncate`), journal staging
+/// closed before the notary stopped (`closed`) and a Bootstrap signer that exited or was never
+/// handed over (`bootstrap_signer_panic`), besides the stamp failures.
+#[test]
+fn the_audit_stamp_page_names_every_reason_it_is_logged_with() {
+    let d = &busbar_kernel::diagnostics::AUDIT_STAMP_FAILED;
+    for reason in [
+        "reason=signer",
+        "signer_panic",
+        "reason=panic",
+        "reason=closed",
+        "reason=truncate",
+        "reason=bootstrap_signer_panic",
+    ] {
+        assert!(
+            d.summary.contains(reason),
+            "BUSBAR-2049 says when it is logged with {reason}: {}",
+            d.summary
+        );
+    }
+    for reason in ["truncate", "closed", "bootstrap_signer_panic"] {
+        assert!(
+            d.action.contains(reason),
+            "BUSBAR-2049 says what to do for {reason}: {}",
+            d.action
+        );
+    }
 }

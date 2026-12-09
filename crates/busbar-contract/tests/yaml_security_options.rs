@@ -453,3 +453,23 @@ fn security_property_interpolation_and_include_stay_off() {
         other => panic!("`!include x` must read as a tagged text, got {other:?}"),
     }
 }
+
+// ---- PD-LIM2TA: yaml::MAX_DEPTH at and over its boundary, against the real constant ----
+
+fn lim_nested(depth: usize) -> String {
+    "[".repeat(depth) + &"]".repeat(depth)
+}
+
+#[test]
+fn lim_max_depth_yaml_at_limit_accepted() {
+    assert!(
+        yaml::from_str::<Value>(&lim_nested(yaml::MAX_DEPTH)).is_ok(),
+        "sequences nested exactly MAX_DEPTH deep are read"
+    );
+}
+
+#[test]
+fn lim_max_depth_yaml_over_limit_refused() {
+    let error = refusal(&lim_nested(yaml::MAX_DEPTH + 1));
+    assert_eq!(error.category(), "budget", "{error}");
+}

@@ -129,6 +129,14 @@ async fn test_admin_v1_put_auth_refuses_clearing_a_protected_chain() {
     );
     let body = json::parse_value(&r.bytes().await.unwrap()).unwrap();
     assert_eq!(body["error"]["code"], "conflict", "{body}");
+    // BUSBAR-4026's page: the live PUT refuses an empty chain, and the refusal names that code
+    // first and links its page last.
+    let message = body["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        message.starts_with("BUSBAR-4026: ")
+            && message.ends_with("https://getbusbar.com/docs/1.6/errors/BUSBAR-4026"),
+        "an empty admin_auth chain is refused under BUSBAR-4026: {body}"
+    );
 
     let r = client
         .get(format!("http://{addr}/api/v1/admin/info"))

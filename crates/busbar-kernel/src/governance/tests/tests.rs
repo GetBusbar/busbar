@@ -6745,3 +6745,182 @@ async fn exhausted_terminal_checkpoint_touches_the_cell_and_adds_no_lane_row() {
         "after a restart the exhausted unit is still one admission at the fee, no lane traffic"
     );
 }
+
+/// The text of every event the thread logged, `name=value` per field.
+#[derive(Clone, Default)]
+struct Said(std::sync::Arc<std::sync::Mutex<String>>);
+
+struct SaidFields<'a>(&'a mut String);
+
+impl tracing::field::Visit for SaidFields<'_> {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        use std::fmt::Write as _;
+        let _ = write!(self.0, " {}={:?}", field.name(), value);
+    }
+}
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Said {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        let mut line = String::new();
+        event.record(&mut SaidFields(&mut line));
+        let mut all = self.0.lock().unwrap();
+        all.push_str(&line);
+        all.push('\n');
+    }
+}
+
+fn said() -> (Said, tracing::subscriber::DefaultGuard) {
+    use tracing_subscriber::layer::SubscriberExt as _;
+    let said = Said::default();
+    let guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(said.clone()));
+    (said, guard)
+}
+
+#[test]
+fn an_unrecognized_limit_window_logs_busbar_8004_and_counts_as_total() {
+    let (said, _guard) = said();
+    assert_eq!(budget_window("day", 100_000), 86_400);
+    assert!(!said.0.lock().unwrap().contains("BUSBAR-8004"));
+    assert_eq!(budget_window("fortnight-8004", 100_000), 0);
+    let text = said.0.lock().unwrap().clone();
+    assert!(text.contains("diag=BUSBAR-8004"), "{text}");
+    assert!(text.contains("fortnight-8004"), "{text}");
+}
+
+#[test]
+fn a_principal_in_a_reserved_bucket_namespace_logs_busbar_8003_and_gets_no_key() {
+    let (said, _guard) = said();
+    let rb = bound_table(crate::config::RoleBindingCfg::default());
+    for id in ["group:finance-8003", "vk_collides-8003"] {
+        let mut principal = bound_principal();
+        principal.id = id.to_string();
+        assert!(
+            synthesize_bound_key("idp", &principal, &rb).is_none(),
+            "{id}"
+        );
+    }
+    let text = said.0.lock().unwrap().clone();
+    assert_eq!(text.matches("diag=BUSBAR-8003").count(), 2, "{text}");
+}
+
+/// The text of every event the thread logged, `name=value` per field.
+#[derive(Clone, Default)]
+struct Heard8007(std::sync::Arc<std::sync::Mutex<String>>);
+
+struct Heard8007Fields<'a>(&'a mut String);
+
+impl tracing::field::Visit for Heard8007Fields<'_> {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        use std::fmt::Write as _;
+        let _ = write!(self.0, " {}={:?}", field.name(), value);
+    }
+}
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Heard8007 {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        let mut line = String::new();
+        event.record(&mut Heard8007Fields(&mut line));
+        let mut all = self.0.lock().unwrap();
+        all.push_str(&line);
+        all.push('\n');
+    }
+}
+
+#[tokio::test]
+async fn usage_recorded_for_a_group_missing_at_accrual_logs_busbar_8007() {
+    use tracing_subscriber::layer::SubscriberExt as _;
+    let heard = Heard8007::default();
+    let _guard =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(heard.clone()));
+    let store = crate::real_store::core().await;
+    let gov = GovState::new_with_core(store.clone().core(), None, None)
+        .await
+        .unwrap();
+    let cost = flat_cost(1);
+    let mut k = sample_key("vk_g8007", "h_g8007");
+    k.group = Some("ghost-8007".to_string());
+    store.identity().put_key(&k).await.unwrap();
+    let mut node = cold_commit::ColdNode::open(&store, 1).await;
+    assert!(!heard.0.lock().unwrap().contains("BUSBAR-8007"));
+    gov.record_usage(&cost, &k, "", "m", &tt(7), 1_700_000_000);
+    node.commit().await;
+    let text = heard.0.lock().unwrap().clone();
+    assert!(text.contains("diag=BUSBAR-8007"), "{text}");
+    assert!(text.contains("ghost-8007"), "{text}");
+}
+
+#[test]
+fn a_principal_id_in_a_reserved_namespace_gets_no_synthesized_key_and_logs_busbar_8003() {
+    #[derive(Clone, Default)]
+    struct Said(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Said {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    for reserved in ["group:eng", "vk_collides"] {
+        let principal = crate::auth::Principal::from_id(reserved);
+        let said = Said::default();
+        let writer = said.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_target(false)
+            .with_ansi(false)
+            .with_max_level(tracing::Level::DEBUG)
+            .finish();
+        let synthesized = tracing::subscriber::with_default(subscriber, || {
+            tracing::callsite::rebuild_interest_cache();
+            synthesize_key(&principal, None)
+        });
+        assert!(synthesized.is_none(), "{reserved}: no key is synthesized");
+        let text = String::from_utf8(said.0.lock().unwrap().clone()).unwrap();
+        assert_eq!(
+            text.matches("diag=BUSBAR-8003").count(),
+            1,
+            "{reserved}: {text:?}"
+        );
+    }
+}
+
+#[test]
+fn an_unrecognized_limit_window_enforces_as_total_and_warns_busbar_8004() {
+    #[derive(Clone, Default)]
+    struct Said(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Said {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let said = Said::default();
+    let writer = said.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_target(false)
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .finish();
+    let (window, total) = tracing::subscriber::with_default(subscriber, || {
+        tracing::callsite::rebuild_interest_cache();
+        (
+            budget_window("fortnight", 1_700_000_000),
+            budget_window(WINDOW_TOTAL, 1_700_000_000),
+        )
+    });
+    assert_eq!(
+        window, total,
+        "an unknown window enforces as the all-time window"
+    );
+    assert_eq!(window, 0);
+    let text = String::from_utf8(said.0.lock().unwrap().clone()).unwrap();
+    assert_eq!(text.matches("diag=BUSBAR-8004").count(), 1, "{text:?}");
+    assert!(text.contains("WARN"), "{text:?}");
+    assert!(text.contains("fortnight"), "{text:?}");
+}

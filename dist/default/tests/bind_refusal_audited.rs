@@ -107,6 +107,7 @@ export:
 providers:
   mock:
     api_key: {{ env: MOCK_KEY }}
+    allow_private: true
 models:
   test-model:
     provider: mock

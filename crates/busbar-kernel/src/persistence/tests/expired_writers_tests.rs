@@ -97,6 +97,10 @@ pub(super) struct Store {
     /// Seconds added to read and clock observations only, never to a commit's time guard.
     pub(super) observe_ahead: AtomicU64,
     pub(super) refuse_fences: AtomicBool,
+    /// Every scan is refused (the F5 scan failing).
+    pub(super) fail_scans: AtomicBool,
+    /// Every non-fence commit is refused (a closed writer's lease row not deleted).
+    pub(super) refuse_plain: AtomicBool,
     pub(super) lose_fence_reply: AtomicBool,
     hold_fence: Mutex<Option<Arc<TestHold>>>,
     before_fence: Mutex<Option<FenceHook>>,
@@ -105,6 +109,8 @@ pub(super) struct Store {
     before_commit: Mutex<Option<CommitHook>>,
     /// DES-264 tests: holds the next receipt-generation sweep unanswered.
     hold_sweep: Mutex<Option<Arc<TestHold>>>,
+    /// Non-fence commits that put or delete this address are refused (`Failure::Refused`).
+    refuse_at: Mutex<Option<Address>>,
 }
 
 pub(super) fn root_address() -> Address {
@@ -295,6 +301,11 @@ impl Store {
         *self.hold_sweep.lock().unwrap_or_else(|p| p.into_inner()) = Some(hold);
     }
 
+    /// Refuses every non-fence commit that puts or deletes `at`, until called with `None`.
+    pub(super) fn refuse_writes_to(&self, at: Option<Address>) {
+        *self.refuse_at.lock().unwrap_or_else(|p| p.into_inner()) = at;
+    }
+
     /// How many rows `namespace` holds.
     pub(super) fn rows_in(&self, namespace: [u8; 16]) -> usize {
         self.lock()
@@ -409,6 +420,9 @@ impl Store {
             });
         }
         if fence && self.refuse_fences.load(Ordering::SeqCst) {
+            return Err(Failure::Refused);
+        }
+        if !fence && self.refuse_plain.load(Ordering::SeqCst) {
             return Err(Failure::Refused);
         }
         let seal = crate::seal::lend();
@@ -530,6 +544,9 @@ impl PersistenceBackend for Store {
 
     fn scan(&self, request: Arc<Scan>) -> Call<'_, Page> {
         Box::pin(async move {
+            if self.fail_scans.load(Ordering::SeqCst) {
+                return Err(Failure::Refused);
+            }
             let page = self.page(&request)?;
             if let Some(barrier) = self.armed_barrier() {
                 barrier.wait().await;
@@ -540,6 +557,20 @@ impl PersistenceBackend for Store {
 
     fn commit(&self, prepared: PreparedCandidate, _key: CommitKey) -> Call<'_, Decision> {
         let fence = fence_target(&prepared).is_some();
+        let refused = self
+            .refuse_at
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        if !fence
+            && refused.is_some_and(|at| {
+                prepared.candidate().mutations.iter().any(|mutation| {
+                    matches!(mutation, Mutation::Put { address, .. } | Mutation::Delete(address) if *address == at)
+                })
+            })
+        {
+            return Box::pin(async { Err(Failure::Refused) });
+        }
         let hold = if fence {
             self.armed_hold()
         } else if sweep_of_generation(&prepared) {
@@ -1293,4 +1324,399 @@ async fn a_writer_that_rolled_its_epoch_and_died_is_recorded_as_never_retired() 
         "the pass already took the open writer's close"
     );
     assert_offered_once(writer, &durable_records().await);
+}
+
+// PD-ERR2B: the start-up expired-writer pass's published diagnostics (BUSBAR-9021..9024).
+
+/// What the fmt layer prints on this thread while a test runs.
+#[derive(Clone, Default)]
+struct Printed(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Printed {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Printed {
+    fn text(&self) -> String {
+        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+    }
+
+    /// The printed lines that carry `code`.
+    fn lines_of(&self, code: &str) -> Vec<String> {
+        let tag = format!("diag={code}");
+        self.text()
+            .lines()
+            .filter(|line| line.contains(&tag))
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
+fn print_diagnostics() -> (Printed, tracing::subscriber::DefaultGuard) {
+    let printed = Printed::default();
+    let writer = printed.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_target(false)
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .finish();
+    let guard = tracing::subscriber::set_default(subscriber);
+    tracing::callsite::rebuild_interest_cache();
+    (printed, guard)
+}
+
+/// BUSBAR-9022: a writer lease row or host assignment row that does not decode is reported with
+/// its key on every pass, never closed or deleted; a store of well-formed rows reports none.
+#[tokio::test]
+async fn an_undecodable_writer_or_host_row_logs_busbar_9022_with_its_key() {
+    let _guard = ledger_test_guard().await;
+    let (printed, _logs) = print_diagnostics();
+    let store = Store::new();
+    let fence = PredecessorFence::new(attach(&store, OWN).await, "f5-host").unwrap();
+    store.now.store(1_000, Ordering::SeqCst);
+    let (_stop_tx, stop) = stop_flag();
+    let clean = fence.run(stop.clone()).await;
+    assert_eq!(clean.invalid, 0, "{clean:?}");
+    assert!(
+        printed.lines_of("BUSBAR-9022").is_empty(),
+        "well-formed rows are never reported: {}",
+        printed.text()
+    );
+    let short_key = b"writer:short".to_vec();
+    store.put_node_row(&short_key, lease_bytes([9; 16], 1));
+    let bad_host = host_key("bad-host");
+    store.put_node_row(&bad_host, vec![1, 2, 3, 4]);
+    let pass = fence.run(stop).await;
+    assert_eq!((pass.invalid, pass.closed), (2, 0), "{pass:?}");
+    let lines = printed.lines_of("BUSBAR-9022");
+    assert_eq!(lines.len(), 2, "one report per row: {lines:?}");
+    assert!(lines
+        .iter()
+        .any(|line| line.contains(&hex::encode(&short_key))));
+    assert!(lines
+        .iter()
+        .any(|line| line.contains(&hex::encode(&bad_host))));
+    assert!(store.node_row(&short_key).is_some(), "never deleted");
+    assert!(store.node_row(&bad_host).is_some(), "never deleted");
+}
+
+/// BUSBAR-9023 (scan): the pass could not scan the node schema; it closes nothing and the next
+/// start retries.
+#[tokio::test]
+async fn a_failed_expired_writer_scan_logs_busbar_9023() {
+    let _guard = ledger_test_guard().await;
+    let (printed, _logs) = print_diagnostics();
+    let store = Store::new();
+    let fence = PredecessorFence::new(attach(&store, OWN).await, "f5-host").unwrap();
+    let writer = writer_id();
+    store.now.store(1_000, Ordering::SeqCst);
+    store.open_writer(writer, 100_000, "scan-fail", 71);
+    let (_stop_tx, stop) = stop_flag();
+    store.fail_scans.store(true, Ordering::SeqCst);
+    let pass = fence.run(stop.clone()).await;
+    assert_eq!(pass.closed, 0, "{pass:?}");
+    assert_eq!(
+        printed.lines_of("BUSBAR-9023").len(),
+        1,
+        "{}",
+        printed.text()
+    );
+    assert_eq!(store.control(writer), Some(OPEN), "the writer stays open");
+    store.fail_scans.store(false, Ordering::SeqCst);
+    let retry = fence.run(stop).await;
+    assert_eq!(retry.closed, 1, "the next start retries: {retry:?}");
+    assert_eq!(printed.lines_of("BUSBAR-9023").len(), 1, "no new report");
+}
+
+/// BUSBAR-9023 (close): a writer the one closer cannot close stays open and is named.
+#[tokio::test]
+async fn a_writer_that_cannot_be_closed_logs_busbar_9023_naming_it() {
+    let _guard = ledger_test_guard().await;
+    let (printed, _logs) = print_diagnostics();
+    let store = Store::new();
+    let fence = PredecessorFence::new(attach(&store, OWN).await, "f5-host").unwrap();
+    let writer = writer_id();
+    store.now.store(1_000, Ordering::SeqCst);
+    // A lease row for a writer whose control row does not exist: the closer refuses it.
+    store.put_lease(writer, 100_000);
+    let (_stop_tx, stop) = stop_flag();
+    let pass = fence.run(stop).await;
+    assert_eq!(pass.closed, 0, "{pass:?}");
+    let lines = printed.lines_of("BUSBAR-9023");
+    assert_eq!(lines.len(), 1, "{}", printed.text());
+    assert!(lines[0].contains(&hex::encode(writer)), "{lines:?}");
+    assert!(store.lease(writer).is_some(), "the lease row stays");
+    assert_eq!(store.fence_applies(writer), 0);
+}
+
+/// BUSBAR-9023 (lease delete): a closed writer whose lease row cannot be deleted is reported,
+/// and the writer stays closed.
+#[tokio::test]
+async fn a_closed_writers_undeletable_lease_row_logs_busbar_9023() {
+    let _guard = ledger_test_guard().await;
+    let (printed, _logs) = print_diagnostics();
+    let store = Store::new();
+    let fence = PredecessorFence::new(attach(&store, OWN).await, "f5-host").unwrap();
+    let writer = writer_id();
+    store.now.store(1_000, Ordering::SeqCst);
+    store.open_writer(writer, 100_000, "delete-fail", 72);
+    store.refuse_plain.store(true, Ordering::SeqCst);
+    let (_stop_tx, stop) = stop_flag();
+    let pass = fence.run(stop).await;
+    assert_eq!(pass.closed, 1, "{pass:?}");
+    assert_eq!(store.control(writer), Some(CLOSED));
+    let lines = printed.lines_of("BUSBAR-9023");
+    assert_eq!(lines.len(), 1, "{}", printed.text());
+    assert!(lines[0].contains(&hex::encode(writer)), "{lines:?}");
+    assert!(
+        store.lease(writer).is_some(),
+        "the lease row was not deleted"
+    );
+    store.refuse_plain.store(false, Ordering::SeqCst);
+    let _ = durable_records().await;
+}
+
+/// BUSBAR-9024: more expired writers than one start closes: the first start reports how many
+/// remain, the next (which finishes them) reports none.
+#[tokio::test(start_paused = true)]
+async fn expired_writers_beyond_one_starts_cap_log_busbar_9024_with_the_remainder() {
+    let _guard = ledger_test_guard().await;
+    let (printed, _logs) = print_diagnostics();
+    let store = Store::new();
+    store.now.store(1_000, Ordering::SeqCst);
+    let fence = PredecessorFence::new(attach(&store, OWN).await, "f5-host").unwrap();
+    for i in 0..(EXPIRED_PASS_MAX + 4) {
+        store.open_writer(writer_id(), 100_000, &format!("cap-{i}"), 2_000 + i as u64);
+    }
+    let (_stop_tx, stop) = stop_flag();
+    let first = fence.run(stop.clone()).await;
+    assert_eq!(
+        (first.closed, first.remaining),
+        (EXPIRED_PASS_MAX, 4),
+        "{first:?}"
+    );
+    let lines = printed.lines_of("BUSBAR-9024");
+    assert_eq!(lines.len(), 1, "{}", printed.text());
+    assert!(lines[0].contains("n=4"), "names the remainder: {lines:?}");
+    let second = fence.run(stop).await;
+    assert_eq!((second.closed, second.remaining), (4, 0), "{second:?}");
+    assert_eq!(printed.lines_of("BUSBAR-9024").len(), 1, "no second report");
+    let _ = durable_records().await;
+}
+
+/// BUSBAR-9021: the pass closes a writer that never retired, but the admin audit queue refuses
+/// its `shutdown.drain_incomplete` record: the refusal is logged with the writer's identity, and
+/// the record is kept and retried until the queue takes it.
+#[tokio::test]
+async fn a_close_whose_drain_incomplete_record_the_full_queue_refuses_logs_busbar_9021() {
+    let _guard = ledger_test_guard().await;
+    let (printed, _logs) = print_diagnostics();
+    let store = Store::new();
+    store.now.store(1_000, Ordering::SeqCst);
+    let fence = PredecessorFence::new(attach(&store, OWN).await, "f5-host").unwrap();
+    let writer = writer_id();
+    store.open_writer(writer, 100_000, "unrecorded-host", 73);
+    let hold = crate::audit::auditlog::hold_admin_drain();
+    let filled = crate::persistence::undrained::fill_admin_queue();
+    assert!(filled > 0, "the queue is filled to its bound");
+    let (_stop_tx, stop) = stop_flag();
+    assert!(
+        printed.lines_of("BUSBAR-9021").is_empty(),
+        "nothing logged before the close"
+    );
+    let pass = fence.run(stop).await;
+    assert_eq!(pass.closed, 1, "{pass:?}");
+    assert_eq!(store.control(writer), Some(CLOSED));
+    let lines = printed.lines_of("BUSBAR-9021");
+    assert_eq!(lines.len(), 1, "{}", printed.text());
+    assert!(lines[0].contains(&hex::encode(writer)), "{lines:?}");
+    assert!(lines[0].contains("unrecorded-host"), "{lines:?}");
+    assert!(
+        placement(writer).record_failed,
+        "the record is kept for retry"
+    );
+    drop(hold);
+    assert!(crate::audit::auditlog::flush_pending().await.is_ok());
+    let _ = undrained_records().retry_unrecorded();
+    assert!(crate::audit::auditlog::flush_pending().await.is_ok());
+}
+
+/// What the node logs on this thread, at every level, until the guard drops.
+#[derive(Clone, Default)]
+struct Said(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Said {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Said {
+    fn text(&self) -> String {
+        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+    }
+}
+
+fn listening() -> (tracing::subscriber::DefaultGuard, Said) {
+    let said = Said::default();
+    let writer = said.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_target(false)
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .finish();
+    let guard = tracing::subscriber::set_default(subscriber);
+    tracing::callsite::rebuild_interest_cache();
+    (guard, said)
+}
+
+/// BUSBAR-9022: a lease row that does not decode warns once per pass and its writer is never
+/// closed.
+#[tokio::test]
+async fn a_lease_or_assignment_row_that_does_not_decode_is_never_closed_and_warns_busbar_9022() {
+    let _guard = ledger_test_guard().await;
+    let store = Store::new();
+    let fence = PredecessorFence::new(attach(&store, OWN).await, "f5-host").unwrap();
+    store.now.store(1_000, Ordering::SeqCst);
+    let writer = writer_id();
+    store.admit(writer);
+    let garbage_lease = writer_lease_key(EPOCH, writer);
+    store.put_node_row(&garbage_lease, vec![1, 2, 3]);
+    let (_stop_tx, stop) = stop_flag();
+    let (_listening, said) = listening();
+    let pass = fence.run(stop).await;
+    assert_eq!((pass.invalid, pass.closed), (1, 0), "{pass:?}");
+    let text = said.text();
+    assert_eq!(text.matches("diag=BUSBAR-9022").count(), 1, "{text:?}");
+    assert!(text.contains("WARN"), "{text:?}");
+    assert_eq!(
+        store.control(writer),
+        Some(OPEN),
+        "the writer is never closed"
+    );
+    assert_eq!(store.node_row(&garbage_lease), Some(vec![1, 2, 3]));
+    assert!(store.fence_candidates().is_empty());
+}
+
+/// BUSBAR-9023: a closed writer whose lease row cannot be deleted warns, and the next start
+/// finishes the job.
+#[tokio::test]
+async fn an_expired_writer_whose_close_fails_warns_busbar_9023_and_the_next_start_retries() {
+    let _guard = ledger_test_guard().await;
+    let store = Store::new();
+    store.now.store(1_000, Ordering::SeqCst);
+    let fence = PredecessorFence::new(attach(&store, OWN).await, "f5-host").unwrap();
+    let writer = writer_id();
+    store.open_writer(writer, 100_000, "dead-9023", 9_023);
+    store.refuse_writes_to(Some(lease_address(writer)));
+    let (_stop_tx, stop) = stop_flag();
+    let (listening_guard, said) = listening();
+    let first = fence.run(stop.clone()).await;
+    drop(listening_guard);
+    let text = said.text();
+    assert_eq!(first.closed, 1, "{first:?}");
+    assert_eq!(
+        text.matches("diag=BUSBAR-9023").count(),
+        1,
+        "the failed lease delete warns once: {text:?}"
+    );
+    assert!(text.contains("WARN"), "{text:?}");
+    assert!(
+        store.lease(writer).is_some(),
+        "the lease row is left for the next start"
+    );
+    store.refuse_writes_to(None);
+    let second = fence.run(stop).await;
+    assert_eq!(second.invalid, 0, "{second:?}");
+    assert!(
+        store.lease(writer).is_none(),
+        "the next start deletes the lease row it left"
+    );
+}
+
+/// BUSBAR-9024: every start that leaves expired writers behind warns with the count, and the
+/// start that leaves none does not.
+#[tokio::test(start_paused = true)]
+async fn the_expired_writers_remaining_diagnostic_is_logged_with_busbar_9024() {
+    let _guard = ledger_test_guard().await;
+    let store = Store::new();
+    store.now.store(1_000, Ordering::SeqCst);
+    let fence = PredecessorFence::new(attach(&store, OWN).await, "f5-host").unwrap();
+    let writers: Vec<[u8; 16]> = (0..300).map(|_| writer_id()).collect();
+    for (i, writer) in writers.iter().enumerate() {
+        store.open_writer(*writer, 100_000, &format!("many-{i}"), 9_100 + i as u64);
+    }
+    let (_stop_tx, stop) = stop_flag();
+    let (listening_guard, said) = listening();
+    let first = fence.run(stop.clone()).await;
+    let first_text = said.text();
+    drop(listening_guard);
+    assert_eq!(first.remaining, 300 - EXPIRED_PASS_MAX, "{first:?}");
+    assert_eq!(
+        first_text.matches("diag=BUSBAR-9024").count(),
+        1,
+        "{first_text:?}"
+    );
+    assert!(first_text.contains("n=44"), "{first_text:?}");
+    let (_second_listening, second_said) = listening();
+    let second = fence.run(stop).await;
+    assert_eq!(second.remaining, 0, "{second:?}");
+    assert!(
+        !second_said.text().contains("diag=BUSBAR-9024"),
+        "the start that leaves none does not warn: {:?}",
+        second_said.text()
+    );
+}
+
+/// BUSBAR-2057: a retained predecessor seal that cannot be written warns with the error, and a
+/// later settle retries it.
+#[tokio::test]
+async fn a_predecessor_seal_that_keeps_failing_warns_busbar_2057() {
+    let _guard = ledger_test_guard().await;
+    let store = Store::new();
+    store.now.store(1_000, Ordering::SeqCst);
+    let fence = PredecessorFence::new(attach(&store, OWN).await, "f5-host").unwrap();
+    let probe_key = b"sealed:probe-2057".to_vec();
+    store.refuse_writes_to(Some(node_address(&probe_key)));
+    let held = fence
+        .seals
+        .decide(
+            Vec::new(),
+            vec![super::put(NODE_SCHEMA, probe_key.clone(), vec![7])],
+        )
+        .await;
+    assert!(held.is_err(), "the seal write is refused: {held:?}");
+    let (listening_guard, said) = listening();
+    fence.settle().await;
+    let text = said.text();
+    drop(listening_guard);
+    assert_eq!(text.matches("diag=BUSBAR-2057").count(), 1, "{text:?}");
+    assert!(text.contains("WARN"), "{text:?}");
+    assert!(text.contains("error="), "{text:?}");
+    assert!(store.node_row(&probe_key).is_none());
+    store.refuse_writes_to(None);
+    let (_retry_listening, retried) = listening();
+    fence.settle().await;
+    assert!(
+        !retried.text().contains("diag=BUSBAR-2057"),
+        "the retry succeeds quietly: {:?}",
+        retried.text()
+    );
+    assert_eq!(
+        store.node_row(&probe_key),
+        Some(vec![7]),
+        "the later settle wrote the seal"
+    );
 }

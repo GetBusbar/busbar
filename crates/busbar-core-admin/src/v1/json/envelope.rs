@@ -43,11 +43,13 @@ pub fn err_json_cond(e: &AdminError, cond: Cond) -> Response {
     err_json_tagged(e, Some(cond))
 }
 
+/// The most characters of a plugin's own words [`scrubbed`] keeps.
+const MAX_CHARS: usize = 512;
+
 /// A plugin's own words, bounded and stripped of control characters and the bidirectional format
 /// characters (U+061C, U+200E/F, U+202A-202E, U+2066-2069: an operator console prints this text,
 /// and these reorder what it shows), for `details.text`. The one scrub of every plugin text.
 pub(super) fn scrubbed(text: &str) -> String {
-    const MAX_CHARS: usize = 512;
     text.chars()
         .filter(|c| !c.is_control() && !is_bidi_format(*c))
         .take(MAX_CHARS)
@@ -139,4 +141,25 @@ fn tagged(mut resp: Response, e: &AdminError, cond: Option<Cond>) -> Response {
 #[cfg(not(test))]
 fn tagged(resp: Response, _: &AdminError, _: Option<Cond>) -> Response {
     resp
+}
+
+#[cfg(test)]
+mod scrub_tests {
+    use super::{scrubbed, MAX_CHARS};
+
+    /// LIM-MAX_CHARS: a plugin text of exactly MAX_CHARS characters is kept whole.
+    #[test]
+    fn lim_max_chars_at_limit_accepted() {
+        let text = "é".repeat(MAX_CHARS);
+        assert_eq!(scrubbed(&text), text, "a text of exactly the bound is kept");
+    }
+
+    /// LIM-MAX_CHARS: a plugin text of MAX_CHARS + 1 characters is cut to MAX_CHARS characters.
+    #[test]
+    fn lim_max_chars_over_limit_refused() {
+        let text = "é".repeat(MAX_CHARS + 1);
+        let kept = scrubbed(&text);
+        assert_eq!(kept.chars().count(), MAX_CHARS, "cut at the bound");
+        assert_eq!(kept, "é".repeat(MAX_CHARS));
+    }
 }

@@ -80,3 +80,36 @@ pub(crate) fn no_proxy_matches(entries: &str, target_host: &str) -> bool {
 #[cfg(test)]
 #[path = "tests/proxy_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod limit_bounds {
+    use super::*;
+
+    #[test]
+    fn connect_head_cap_admits_n_and_refuses_n_plus_one() {
+        assert_eq!(CONNECT_HEAD_CAP, 8192);
+        // An unfinished head of exactly the cap is still read; one byte more is refused.
+        assert_eq!(connect_answer(&[b'x'; CONNECT_HEAD_CAP], "t:1"), Ok(None));
+        assert_eq!(
+            connect_answer(&[b'x'; CONNECT_HEAD_CAP + 1], "t:1"),
+            Err("proxy CONNECT response head exceeded 8KiB".to_owned())
+        );
+        // A whole head ending exactly at the cap is answered with its end, which the tunnel admits
+        // (`end <= CONNECT_HEAD_CAP`); one byte longer ends past the cap, which the tunnel refuses.
+        let head = |len: usize| {
+            let start = b"HTTP/1.1 200 OK\r\nX: ";
+            let mut head = start.to_vec();
+            head.resize(len - 4, b'a');
+            head.extend_from_slice(b"\r\n\r\n");
+            head
+        };
+        assert_eq!(
+            connect_answer(&head(CONNECT_HEAD_CAP), "t:1"),
+            Ok(Some(CONNECT_HEAD_CAP))
+        );
+        assert_eq!(
+            connect_answer(&head(CONNECT_HEAD_CAP + 1), "t:1"),
+            Ok(Some(CONNECT_HEAD_CAP + 1))
+        );
+    }
+}
