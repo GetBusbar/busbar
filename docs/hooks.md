@@ -292,18 +292,21 @@ agents:
 A server's or agent's own `hooks:` list runs after the section's, for a call routed to that server or
 agent only; a server or agent with no list of its own runs the section's alone. A name already in the
 section list fires once, at its first position. The list must be a list of names defined under
-top-level `hooks:`; any other shape is refused at start (BUSBAR-3112).
+top-level `hooks:`, each named once; any other shape is refused at start (BUSBAR-3112).
 
 **It fails closed.** Once any server (or agent) of a section carries its own list, every call on that
 section must name the server or agent it is for, and the list is chosen by that name. A call that names
 none, or names one that its route cannot reach, is refused when its hooks are chosen. It is never
-given the section list alone.
+given the section list alone. For the same reason, a server or agent may not then be named like the
+section's plane instance itself (BUSBAR-3112 at start): a call naming the whole section could not be
+told from a call to that one server.
 
 **A pool's members share one list.** A pool's hooks are decided before the walk picks which member
 serves the call (and a failover can move it to a twin), so every member of a `tools.pools` or
 `agents.pools` pool, and of any pool it falls back to, must carry the same own `hooks:` list. A pool
 whose members' lists differ is refused at start and on every apply with BUSBAR-3112, naming the pool,
-the two members and their lists. Give the twins the same list, or take the odd one out of the pool.
+the two members and their lists. Give the twins the same list, in the same order, or take the odd one
+out of the pool.
 
 A `cert_spki` pin is checked on top of certificate chain validation, not instead of it; to pin a
 self-signed tool server, follow [A self-signed upstream](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/mcp.md#a-self-signed-upstream).

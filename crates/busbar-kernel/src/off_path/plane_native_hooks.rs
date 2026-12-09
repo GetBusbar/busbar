@@ -354,7 +354,39 @@ impl WalkPlan {
 
     /// Refused at config load (XC-F10): a walk other than the registration walk whose registrations'
     /// own lists differ ([`Self::shared`]).
+    /// Also refused: a list naming one hook twice; and, once a registration attaches a list, a
+    /// registration named like the registration walk, since a call naming the whole walk
+    /// (W_MEMBER) would select that one registration's list while the walk may pick any member.
+    /// Lists compare in order (strict: the same names in another order are refused too).
     pub(crate) fn judge(&self) -> Result<(), String> {
+        for (name, hooks) in &self.registrations {
+            if let Some(twice) = hooks
+                .iter()
+                .enumerate()
+                .find(|(at, hook)| hooks[..*at].contains(*hook))
+                .map(|(_, hook)| hook)
+            {
+                return Err(crate::diagnostics::coded::config_hook_invalid(format!(
+                    "registration `{name}`: `hooks:` names `{twice}` twice; name each hook once"
+                ))
+                .to_string());
+            }
+        }
+        if self.pinned() {
+            for walk in &self.walks {
+                if let WalkBinding::Registration { member_set, .. } = walk {
+                    if self.registrations.contains_key(member_set) {
+                        return Err(crate::diagnostics::coded::config_hook_invalid(format!(
+                            "registration `{member_set}` is named like its plane instance's own \
+                             walk: once a registration attaches its own `hooks:` list, a call \
+                             naming the walk could not be told from a call to that registration. \
+                             Rename the registration"
+                        ))
+                        .to_string());
+                    }
+                }
+            }
+        }
         for walk in &self.walks {
             if let Some(routed) = self.routed(walk) {
                 self.shared(walk, &routed)?;
