@@ -31,14 +31,19 @@ on Docker Hub only. Install [cosign](https://docs.sigstore.dev/cosign/system_con
 ```sh
 V=1.6.0
 base=https://getbusbar.com/download/busbar/v$V
-curl -fsSLO "$base/SHA256SUMS" -fsSLO "$base/SHA256SUMS.sigstore.json" -fsSLO "$base/busbar-x86_64-unknown-linux-gnu.tar.gz"
+curl -fsSLO "$base/SHA256SUMS" -fsSLO "$base/SHA256SUMS.sigstore.json" -fsSLO "$base/busbar-trusted-root.json" \
+  -fsSLO "$base/busbar-x86_64-unknown-linux-gnu.tar.gz"
 curl -fsSLo engine-artifacts.pub "https://raw.githubusercontent.com/GetBusbar/busbar/v$V/release/engine-artifacts.pub"
-cosign verify-blob --key engine-artifacts.pub --bundle SHA256SUMS.sigstore.json SHA256SUMS
+cosign verify-blob --key engine-artifacts.pub --trusted-root busbar-trusted-root.json --use-signed-timestamps \
+  --insecure-ignore-tlog=true --bundle SHA256SUMS.sigstore.json SHA256SUMS
 sha256sum -c SHA256SUMS --ignore-missing          # macOS: shasum -a 256 -c SHA256SUMS --ignore-missing
 ```
 
-`Verified OK` from cosign, followed by `OK` for your file, means two things:
+`Verified OK` from cosign, followed by `OK` for your file, means three things:
 - the release key signed this list of digests;
+- an RFC 3161 timestamp authority in `busbar-trusted-root.json` dated that signature (the release
+  uses no transparency log, so `--insecure-ignore-tlog=true` is expected; `SHA256SUMS` lists
+  `busbar-trusted-root.json` too);
 - your download matches the list.
 
 `SHA256SUMS` lists every asset of the release, including the CycloneDX SBOM `busbar-v<V>.cdx.json`,
@@ -56,6 +61,7 @@ same key:
 ```sh
 curl -fsSLO "$base/busbar-v$V.provenance.sigstore.json"
 cosign verify-blob-attestation --key engine-artifacts.pub --type slsaprovenance1 \
+  --trusted-root busbar-trusted-root.json --use-signed-timestamps --insecure-ignore-tlog=true \
   --bundle "busbar-v$V.provenance.sigstore.json" SHA256SUMS
 ```
 
@@ -64,7 +70,8 @@ It names the repository, the commit and the pipeline that built the release.
 ## A container image
 
 ```sh
-cosign verify --key engine-artifacts.pub getbusbar/busbar:$V
+cosign verify --key engine-artifacts.pub --trusted-root busbar-trusted-root.json --use-signed-timestamps \
+  --insecure-ignore-tlog=true getbusbar/busbar:$V
 ```
 
 cosign prints the verified image digest. Deploy **by that digest**, in compose and in Helm
@@ -113,11 +120,11 @@ reason. `busbar-plugin-pack` is built from this repository:
 cargo build --release -p busbar-plugin-loader --features pack --bin busbar-plugin-pack
 ```
 
-## The transparency log
+## Signature timestamps
 
-cosign records each signature above in the public [Rekor](https://search.sigstore.dev) log. Search
-by the sha256 of `SHA256SUMS` or by the image digest. If you find a busbar release that has no log
-entry, or a log entry signed by our key with no matching release, tell security@getbusbar.com.
+Every signature above carries an RFC 3161 timestamp from an authority listed in
+`busbar-trusted-root.json`; no public transparency log is used. If you find an artifact or image
+signed by our key with no matching release, tell security@getbusbar.com.
 
 ## Outside the 1.6.0 verification scope
 
