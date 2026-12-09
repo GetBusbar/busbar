@@ -178,3 +178,84 @@ fn a_wildcard_subject_prices_every_instance_its_exact_entries_leave_out() {
         "another kind matches no entry"
     );
 }
+
+/// configuration.md `pricing`: a thing no matching entry prices is recorded, never billed. A plugin's
+/// ledger counts on its measurement lane (`kind/instance`) therefore read at nothing when the rate card
+/// in force names no entry for the subject, or an entry that leaves the thing out: never a refusal, and
+/// never a figure for the thing. A thing the entry prices still bills, and a plane lane keeps the
+/// fail-closed law (a class its present card does not price refuses).
+#[test]
+fn an_unpriced_measurement_thing_reads_at_nothing_never_a_refusal() {
+    use crate::cost::{whole, MoneyError, Tally, STANDARD_TIER_BP};
+    let lane = measurement_lane("auth", "corp-ldap");
+
+    // No measurement entry for the kind at all, on a present plane card and on an absent card.
+    let present = RateCard::from_config(Some([("m", super::zero4())]), 0);
+    assert!(present.pricing_enabled());
+    for rate_card in [&present, &RateCard::absent(0)] {
+        let mut tally = Tally::at_rate_card(rate_card);
+        tally
+            .row(
+                &lane,
+                0,
+                STANDARD_TIER_BP,
+                [("connections", whole(3))],
+                whole(0),
+            )
+            .expect("an unpriced thing is recorded, never a refusal");
+        assert_eq!(tally.exact().unwrap(), 0, "and billed nothing");
+    }
+
+    // The subject's entry prices `connections` and leaves `bytes` out: only `connections` bills.
+    let named = RateCard::absent(0).with_unit_rates([(LaneClass::new(&lane, "connections"), 7)]);
+    let mut tally = Tally::at_rate_card(&named);
+    tally
+        .row(
+            &lane,
+            0,
+            STANDARD_TIER_BP,
+            [("connections", whole(3)), ("bytes", whole(5))],
+            whole(0),
+        )
+        .expect("a thing the entry leaves out is recorded, never a refusal");
+    let mut priced_only = Tally::at_rate_card(&named);
+    priced_only
+        .row(
+            &lane,
+            0,
+            STANDARD_TIER_BP,
+            [("connections", whole(3))],
+            whole(0),
+        )
+        .unwrap();
+    assert_eq!(
+        tally.exact().unwrap(),
+        priced_only.exact().unwrap(),
+        "the unpriced thing adds nothing to the priced figure"
+    );
+    assert_ne!(tally.exact().unwrap(), 0, "the priced thing still bills");
+
+    // A plane lane is not a measurement lane: its present card's silence is still a refusal.
+    let mut plane = Tally::at_rate_card(&present);
+    assert!(matches!(
+        plane.row(
+            "m",
+            0,
+            STANDARD_TIER_BP,
+            [("not_a_unit", whole(1))],
+            whole(0)
+        ),
+        Err(MoneyError::ClassUnpriced { .. })
+    ));
+    let mut unnamed = Tally::at_rate_card(&present);
+    assert!(matches!(
+        unnamed.row(
+            "no-such-lane",
+            0,
+            STANDARD_TIER_BP,
+            [("input", whole(1))],
+            whole(0)
+        ),
+        Err(MoneyError::LaneUnpriced { .. })
+    ));
+}
