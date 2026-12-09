@@ -1181,7 +1181,8 @@ async fn a_row_sealed_under_an_unknown_key_does_not_authenticate_and_logs_busbar
     assert!(text.contains(keys(1, None).kid()), "{text:?}");
 }
 
-/// A store whose reads and scans fail while `down` is set.
+/// A store whose commits are refused while `down` is set; its reads and scans still answer, so a
+/// boot reads its at-rest marker and finds the store holds no sealed state, then cannot re-seal.
 struct Outage {
     inner: Arc<dyn busbar_contract::persistence::PersistenceBackend>,
     down: std::sync::atomic::AtomicBool,
@@ -1195,30 +1196,25 @@ impl busbar_contract::persistence::PersistenceBackend for Outage {
         &self,
         request: Arc<busbar_contract::persistence::Read>,
     ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::ReadResult> {
-        Box::pin(async move {
-            if self.down.load(std::sync::atomic::Ordering::SeqCst) {
-                return Err(busbar_contract::persistence::Failure::Unavailable);
-            }
-            self.inner.read(request).await
-        })
+        self.inner.read(request)
     }
     fn scan(
         &self,
         request: Arc<busbar_contract::persistence::Scan>,
     ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::Page> {
-        Box::pin(async move {
-            if self.down.load(std::sync::atomic::Ordering::SeqCst) {
-                return Err(busbar_contract::persistence::Failure::Unavailable);
-            }
-            self.inner.scan(request).await
-        })
+        self.inner.scan(request)
     }
     fn commit(
         &self,
         candidate: busbar_contract::persistence::PreparedCandidate,
         key: busbar_contract::persistence::CommitKey,
     ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::Decision> {
-        self.inner.commit(candidate, key)
+        Box::pin(async move {
+            if self.down.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(busbar_contract::persistence::Failure::Refused);
+            }
+            self.inner.commit(candidate, key).await
+        })
     }
     fn clock(
         &self,
@@ -1229,8 +1225,10 @@ impl busbar_contract::persistence::PersistenceBackend for Outage {
     }
 }
 
-/// BUSBAR-8024: a boot re-seal pass that does not complete says so once, and the node keeps
-/// accepting a credential stored in the clear until its next boot.
+/// BUSBAR-8024: a boot re-seal pass that does not complete (its re-seal write is refused) over a
+/// store it read as holding no sealed state and no refusal record (a 1.5.5 upgrade) says so once,
+/// and the node keeps accepting a credential stored in the clear until its next boot. A marker
+/// that cannot be read is a different case: it refuses plain (F3 SECAUDIT U1, fail closed).
 #[tokio::test]
 async fn a_boot_rewrap_pass_that_does_not_complete_warns_busbar_8024_once_and_keeps_plain() {
     let (legacy, public_id, secret) = legacy_store().await;
