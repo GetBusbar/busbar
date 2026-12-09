@@ -1,3 +1,6 @@
+# rc1 Engine batch (mr/rc1-engine-batch, 8 Dec 2026): every row re-taken from the merged tree by the core_lines rule (count replica
+# ENGFIX scratch-5040/cl.pl, which gives dev a5207dbb5f its 439994). The admission notes below each measured one source alone; merged,
+# the 6011 dead-code cut (plugin-loader -154), the LIM removals and the kernel fixes net out: total 439994 -> 439920 (-74).
 # ENGFIX BUSBAR-5034/5036/5037: a metrics scrape skips only the key, bucket or listing it cannot read (snapshot/money.rs): busbar-kernel
 # 200080 -> 200108 (+28) at ffb040b2fb; total 439994 -> 440022 (+28), counted by the core_lines rule. Recorded in CORE-SIZE-PLAN Admissions.
 # errfix-info-running-digests (8 Dec 2026): total 439994 -> 440052 (+58), MAIN ruling 8 Dec (size data not owner-gated), /info running build digests:
@@ -235,17 +238,18 @@
 # errfix-migrate-allow-private: total 439994 -> 440044 (+50), MAIN ruling (a) 8 Dec, 1.5.5 migration writes allow_private for private catalog origins; stacks with !4240 +8, !4241 +28, !4244 +35 (a later merge carries the running sum). busbar-migrate +49, busbar-kernel +1 (audit action).
 # errfix-h2-idle-close (8 Dec 2026): total 439994 -> 440042 (+48), MAIN ruling 8 Dec (size data not owner-gated), THREAT_MODEL HTTP/2 idle close
 # crate	lines
-busbar	55933
+
+busbar	56016
 busbar-artifact-metadata	751
 busbar-artifact-verifier	3772
 busbar-contract	20419
 busbar-core-admin	22301
-busbar-core-connector	26217
+busbar-core-connector	26227
 busbar-core-oauth2	9324
 busbar-crypto	2834
 busbar-crypto-backend	1720
 busbar-ffi	5104
-busbar-kernel	200108
+busbar-kernel	199961
 busbar-kernel-audit	8433
 busbar-kernel-breaker	1735
 busbar-kernel-egress	2379
@@ -256,5 +260,5 @@ busbar-migrate	12004
 busbar-plugin-sdk	39189
 busbar-ports	2708
 busbar-seal	41
-plugin-loader	21431
-total	440022
+plugin-loader	21277
+total	439920
