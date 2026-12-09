@@ -472,12 +472,151 @@ async fn unsaved_spend_at_exit_logs_busbar_9020_and_exits_70() {
     coordinate_test(&drain, &shutdown_tx);
     let ((code, _), text) = logged(finished(post, &drain)).await;
     assert_eq!(code, 70, "unsaved spend: {text}");
-    assert_eq!(lines_of(&text, "BUSBAR-9019").len(), 1, "{text}");
+    let lines = lines_of(&text, "BUSBAR-9019");
+    assert_eq!(lines.len(), 1, "{text}");
+    // [5]: the final batch could not commit the held tail, so the drain stops at final_flush and
+    // the money it held decides the code: 70, not 75.
+    assert!(lines[0].contains("cause=\"final_flush\""), "{lines:?}");
+    assert!(lines[0].contains("code=70"), "{lines:?}");
     let spend = lines_of(&text, "BUSBAR-9020");
     assert_eq!(spend.len(), 1, "{text}");
     assert!(spend[0].contains("unpersisted="), "{spend:?}");
     assert!(seen.node.tails.holds(), "the money is still unsaved");
     faults.pause(false);
+}
+
+/// The one BUSBAR-9019 line of `text`: it names `cause` and `code`, and with no completed spend
+/// outside durable custody BUSBAR-9020 is not logged.
+fn assert_incomplete(text: &str, cause: &str, code: i32) {
+    let lines = lines_of(text, "BUSBAR-9019");
+    assert_eq!(lines.len(), 1, "{text}");
+    assert!(
+        lines[0].contains(&format!("cause=\"{cause}\"")),
+        "cause={cause}: {lines:?}"
+    );
+    assert!(lines[0].contains(&format!("code={code}")), "{lines:?}");
+    if code == 75 {
+        assert!(lines_of(text, "BUSBAR-9020").is_empty(), "{text}");
+    }
+}
+
+/// BUSBAR-9019, cause=export_producers: a control task (a capture producer) that never drains
+/// is cut at C1; [4] will not seal underneath it, so the drain stops before observation
+/// settlement. No spend is outside custody: exit 75.
+#[tokio::test(flavor = "current_thread")]
+async fn an_unquiesced_capture_producer_logs_busbar_9019_with_cause_export_producers() {
+    let fixture = Fixture::new(16).await;
+    let (shutdown_tx, _) = tokio::sync::broadcast::channel(1);
+    let (mut post, seen) = fixture.post(false, None, &shutdown_tx, None);
+    post.control_drain = Box::pin(std::future::pending());
+    let drain = seen.drain(DrainClock::new(SHORT));
+    coordinate_test(&drain, &shutdown_tx);
+    let ((code, _), text) = logged(finished(post, &drain)).await;
+    assert_eq!(code, 75, "{text}");
+    assert_incomplete(&text, "export_producers", 75);
+    seen.still_admitted().await;
+}
+
+/// BUSBAR-9019, cause=export_observations: an export callback that lands after observation
+/// intake closed is never confirmed, so settlement fails and the writer is not retired; exit 75.
+#[tokio::test(flavor = "current_thread")]
+async fn a_late_export_observation_logs_busbar_9019_with_cause_export_observations() {
+    use busbar_contract::export_calls::ExportObservation;
+    let fixture = Fixture::new(16).await;
+    let (shutdown_tx, _) = tokio::sync::broadcast::channel(1);
+    let (post, seen) = fixture.post(false, None, &shutdown_tx, None);
+    let observers = Arc::clone(&post.export_observers);
+    let generation = observers.reserve(["late-capture".into()]).unwrap().commit();
+    observers.stop_intake();
+    generation
+        .observer("late-capture")
+        .unwrap()
+        .observe(ExportObservation::Held { lines: 1 });
+    let drain = seen.drain(DrainClock::new(SHORT));
+    coordinate_test(&drain, &shutdown_tx);
+    let ((code, _), text) = logged(finished(post, &drain)).await;
+    assert_eq!(code, 75, "{text}");
+    assert_incomplete(&text, "export_observations", 75);
+    assert_eq!(observers.late_callbacks(), 1);
+    seen.still_admitted().await;
+}
+
+/// BUSBAR-9019, cause=final_flush with exit 75: the final batch applies (no money is held) but
+/// its journal flush never answers, so [5] detaches the batch at the deadline. Every completed
+/// spend is in custody, so the exit is 75 (the 70 side is `unsaved_spend_at_exit_...`).
+#[tokio::test(flavor = "current_thread")]
+async fn a_final_batch_held_to_the_deadline_logs_busbar_9019_with_cause_final_flush() {
+    let fixture = Fixture::new(16).await;
+    fixture.stage(2);
+    let gate = Arc::new(FlushGate::default());
+    *fixture.seen.backend.journal.lock().unwrap() = Some(gate.clone());
+    let (shutdown_tx, _) = tokio::sync::broadcast::channel(1);
+    let (post, seen) = fixture.post(false, None, &shutdown_tx, None);
+    let drain = seen.drain(DrainClock::new(SHORT));
+    coordinate_test(&drain, &shutdown_tx);
+    let ((code, _), text) = logged(finished(post, &drain)).await;
+    assert_eq!(code, 75, "{text}");
+    assert_incomplete(&text, "final_flush", 75);
+    assert!(drain.detached() >= 1, "the final batch was detached");
+    assert!(!seen.node.tails.holds(), "no money was held");
+    gate.release();
+}
+
+/// BUSBAR-9019, cause=undrained: every producer quiesced and the final batch applied, but the
+/// money driver failed (a recorded failure), so the drain refuses to retire; exit 75.
+#[tokio::test(flavor = "current_thread")]
+async fn a_failed_money_driver_logs_busbar_9019_with_cause_undrained() {
+    let fixture = Fixture::new(16).await;
+    let (shutdown_tx, _) = tokio::sync::broadcast::channel(1);
+    let mut stopping = shutdown_tx.subscribe();
+    let flusher: JoinHandle<()> = tokio::spawn(async move {
+        let _ = stopping.recv().await;
+        panic!("planted panic in the money driver");
+    });
+    let (post, seen) = fixture.post(false, Some(flusher), &shutdown_tx, None);
+    let drain = seen.drain(DrainClock::new(SHORT));
+    coordinate_test(&drain, &shutdown_tx);
+    let ((code, _), text) = logged(finished(post, &drain)).await;
+    assert_eq!(code, 75, "{text}");
+    assert_incomplete(&text, "undrained", 75);
+    seen.still_admitted().await;
+}
+
+/// BUSBAR-9019, cause=retire_refused: an export callback arrives while [6] releases the lease, so
+/// `retire_storage` refuses the retirement after its final observer check; exit 75.
+#[tokio::test(flavor = "current_thread")]
+async fn a_refused_retirement_logs_busbar_9019_with_cause_retire_refused() {
+    use busbar_contract::export_calls::ExportObservation;
+    let fixture = Fixture::new(16).await;
+    let gate = Arc::new(FlushGate::default());
+    *fixture.seen.backend.other.lock().unwrap() = Some(Arc::clone(&gate));
+    let (shutdown_tx, _) = tokio::sync::broadcast::channel(1);
+    let (post, seen) = fixture.post(false, None, &shutdown_tx, None);
+    let observers = Arc::clone(&post.export_observers);
+    let generation = observers.reserve(["retiring".into()]).unwrap().commit();
+    let drain = seen.drain(DrainClock::new(Duration::from_secs(5)));
+    coordinate_test(&drain, &shutdown_tx);
+    let (code, text) = logged(async {
+        let late = async {
+            gate.entered().await;
+            assert!(observers.is_settled(), "the earlier receipt check passed");
+            generation
+                .observer("retiring")
+                .unwrap()
+                .observe(ExportObservation::Held { lines: 1 });
+            gate.release();
+        };
+        tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(finish(post, &drain), late).0
+        })
+        .await
+        .expect("shutdown and lease release must both finish")
+    })
+    .await;
+    assert_eq!(code, 75, "{text}");
+    assert_incomplete(&text, "retire_refused", 75);
+    assert_eq!(observers.late_callbacks(), 1);
+    seen.still_admitted().await;
 }
 
 /// Control: a clean drain that retires the writer logs neither BUSBAR-9019 nor BUSBAR-9020.
