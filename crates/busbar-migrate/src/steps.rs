@@ -150,6 +150,7 @@ fn v0(text: &str, work: &mut Work<'_>) -> Result<String, Refusal> {
         &work.facts.moves,
         work.report,
     );
+    crate::outbound_1_6::carry_private_reach(root, template.resolved(), &listed, work.report);
     crate::provider_userinfo::lift(
         root,
         template.resolved(),
