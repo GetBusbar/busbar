@@ -40,3 +40,110 @@ fn a_node_with_one_hook_boots_and_serves_a_request_through_it() {
         "the request served through the hook reached the provider once"
     );
 }
+
+/// docs/security/1.6.0-security-posture.md:166-168 and BUSBAR-3165's page: an instance's
+/// `private_reach` is logged and recorded as one `config.private_reach_granted` audit row per
+/// instance at every boot and every kept reload. The node boots with one webrequest gate carrying
+/// `private_reach: ["http://127.0.0.1:*"]` (the gate's declared loopback origin), then the operator
+/// edits its `config.yaml` (the gate's timeout) and reloads it twice: the audit log holds exactly one
+/// row for the gate after the boot and exactly one more after each kept reload, each `applied` under
+/// the `system` principal, and the log carries one BUSBAR-3165 line per build.
+#[test]
+fn a_hooks_private_reach_is_audited_once_at_boot_and_once_at_each_kept_reload() {
+    use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _};
+    use e2e_support::Deployment;
+
+    const RESOURCE: &str = "hook:gate:reach=http://127.0.0.1:*";
+    let upstream = Scripted::start(200, &chat_answer(3, 2));
+    let gate = Scripted::start(200, &abstain());
+    let node = Deployment::new("private-reach-audit")
+        .keyless_provider("mock", "openai", &upstream.url(""))
+        .staged_image("hook", e2e_support::WEBREQUEST_HOOK_IMAGE)
+        .section(&format!(
+            "hooks:\n  gate:\n    module: webrequest\n    kind: gate\n    prompt: ro\n    \
+             timeout_ms: 2000\n    on_error: reject\n    expose_message: true\n    \
+             settings: {{ url: \"{}\" }}\n    \
+             insecure_transport: {{ accept: plaintext, reason: \"loopback test gate\" }}\n    \
+             private_reach: [\"http://127.0.0.1:*\"]\n",
+            gate.url("/decide")
+        ))
+        .section(
+            "pools:\n  models:\n    test-model:\n      provider: mock\n  \
+             insecure_transport: { accept: plaintext, reason: \"loopback scripted upstream\" }\n  \
+             hooks: [gate]\n  e2e:\n    members:\n      - { model: test-model }\n",
+        )
+        .boot();
+
+    // The gate's `config.private_reach_granted` rows: (outcome, principal) of each.
+    let granted = || -> Vec<(String, String)> {
+        let reply = node.operator(
+            "GET",
+            "/api/v1/admin/audit?action=config.private_reach_granted&limit=100",
+            None,
+        );
+        assert_eq!(reply.status, 200, "the audit read: {}", reply.text());
+        reply.json()["items"]
+            .as_array()
+            .unwrap_or_else(|| panic!("an audit page has items: {}", reply.text()))
+            .iter()
+            .filter(|row| row["resource"].as_str() == Some(RESOURCE))
+            .map(|row| {
+                (
+                    row["outcome"].as_str().unwrap_or_default().to_owned(),
+                    row["principal"].as_str().unwrap_or_default().to_owned(),
+                )
+            })
+            .collect()
+    };
+    // Exactly `builds` rows: waited for (a row is sealed off the build path), then held there.
+    let holds = |builds: usize, after: &str| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let mut rows = granted();
+        while rows.len() < builds && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            rows = granted();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let rows = granted();
+        assert_eq!(
+            rows.len(),
+            builds,
+            "one `config.private_reach_granted` row for the gate per build, {after}: {rows:?}"
+        );
+        assert!(
+            rows.iter()
+                .all(|(outcome, principal)| outcome == "applied" && principal == "system"),
+            "each grant row is applied by the system, {after}: {rows:?}"
+        );
+        let lines = node
+            .log()
+            .lines()
+            .filter(|line| line.contains("BUSBAR-3165") && line.contains("hooks.gate"))
+            .count();
+        assert_eq!(lines, builds, "one BUSBAR-3165 line per build, {after}");
+    };
+    holds(1, "after the boot");
+
+    for (reload, timeout) in [(1, 2001), (2, 2002)] {
+        let path = node.config_path();
+        let text = std::fs::read_to_string(&path).expect("read the node's config.yaml");
+        let previous = format!("timeout_ms: {}", timeout - 1);
+        assert!(
+            text.contains(&previous),
+            "the gate's timeout is written: {text}"
+        );
+        std::fs::write(
+            &path,
+            text.replace(&previous, &format!("timeout_ms: {timeout}")),
+        )
+        .expect("rewrite the node's config.yaml");
+        let reloaded = node.operator("POST", "/api/v1/admin/config/reload", None);
+        assert!(
+            reloaded.status < 300,
+            "reload {reload} is kept: {} {}",
+            reloaded.status,
+            reloaded.text()
+        );
+        holds(1 + reload, &format!("after kept reload {reload}"));
+    }
+}
