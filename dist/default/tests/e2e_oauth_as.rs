@@ -708,16 +708,16 @@ struct DocumentHost {
 
 impl DocumentHost {
     fn start(document: String) -> DocumentHost {
-        use busbar_contract::crypto::testing::rcgen;
-        let ca_key = rcgen::KeyPair::generate().expect("the document host's CA key");
-        let mut ca_params = rcgen::CertificateParams::new(Vec::new()).expect("CA parameters");
-        ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        use busbar_contract::crypto::testing::cert;
+        let ca_key = cert::KeyPair::generate().expect("the document host's CA key");
+        let mut ca_params = cert::CertificateParams::new(Vec::new()).expect("CA parameters");
+        ca_params.is_ca = cert::IsCa::Ca(cert::BasicConstraints::Unconstrained);
         let ca = ca_params
             .self_signed(&ca_key)
             .expect("the document host's CA");
-        let issuer = rcgen::Issuer::new(ca_params, ca_key);
-        let leaf_key = rcgen::KeyPair::generate().expect("the document host's leaf key");
-        let leaf = rcgen::CertificateParams::new(vec![DOCUMENT_IP.to_owned()])
+        let issuer = cert::Issuer::new(ca_params, ca_key);
+        let leaf_key = cert::KeyPair::generate().expect("the document host's leaf key");
+        let leaf = cert::CertificateParams::new(vec![DOCUMENT_IP.to_owned()])
             .expect("the document host's IP SAN")
             .signed_by(&leaf_key, &issuer)
             .expect("the document host's leaf");

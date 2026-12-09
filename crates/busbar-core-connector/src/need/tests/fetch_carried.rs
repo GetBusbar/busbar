@@ -415,7 +415,7 @@ async fn a_fetch_whose_scheme_no_handed_over_transport_carries_is_refused_before
 /// anchor, never the process-wide store's.
 #[tokio::test]
 async fn a_carried_fetch_refused_at_its_handshake_names_the_need_networks_own_store() {
-    use busbar_contract::crypto::testing::rcgen::{
+    use busbar_contract::crypto::testing::cert::{
         BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair,
     };
     use rustls::pki_types::pem::PemObject as _;
@@ -426,7 +426,7 @@ async fn a_carried_fetch_refused_at_its_handshake_names_the_need_networks_own_st
         let key = KeyPair::generate().unwrap();
         let mut params = CertificateParams::new(Vec::new()).unwrap();
         params.distinguished_name.push(
-            busbar_contract::crypto::testing::rcgen::DnType::CommonName,
+            busbar_contract::crypto::testing::cert::DnType::CommonName,
             format!("carried 5047 root {n}"),
         );
         params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
