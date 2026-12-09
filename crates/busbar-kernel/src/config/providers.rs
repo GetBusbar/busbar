@@ -517,7 +517,7 @@ pub struct ResolvedProvider {
     pub table: ProviderTable,
     /// Whether the operator's own configuration wrote the `base_url` (a config-only provider, or a
     /// catalog provider whose config entry overrides it) rather than the catalog.
-    pub operator_base_url: bool,
+    pub base_url_by_operator: bool,
 }
 
 /// The entry's `tls:` taken out of its plane table: core's, never the plane's. A null (unset) is none.
@@ -1168,7 +1168,7 @@ impl ResolvedProvider {
             },
             tls,
             table,
-            operator_base_url: deploy.base_url.is_some(),
+            base_url_by_operator: deploy.base_url.is_some(),
         }
     }
 
@@ -1184,7 +1184,7 @@ impl ResolvedProvider {
     /// and open-web addresses are refused either way, by the destination guard.
     #[must_use]
     pub fn private_reach(&self) -> bool {
-        self.operator_base_url || self.consents_private()
+        self.base_url_by_operator || self.consents_private()
     }
 
     #[must_use]
@@ -1229,7 +1229,7 @@ impl From<ProviderCfg> for ResolvedProvider {
             allow_metadata_hosts: p.allow_metadata_hosts,
             tls,
             table,
-            operator_base_url: true,
+            base_url_by_operator: true,
         }
     }
 }
@@ -1372,7 +1372,7 @@ impl std::fmt::Debug for ResolvedProvider {
             allow_metadata_hosts,
             tls,
             table,
-            operator_base_url,
+            base_url_by_operator,
         } = self;
         f.debug_struct("ResolvedProvider")
             .field("base_url", &PrintedUrl(base_url))
@@ -1388,7 +1388,7 @@ impl std::fmt::Debug for ResolvedProvider {
             // Whether an identity is written, never its text.
             .field("tls", &tls.is_some())
             .field("table", &table.keys().collect::<Vec<_>>())
-            .field("operator_base_url", operator_base_url)
+            .field("base_url_by_operator", base_url_by_operator)
             .finish()
     }
 }
