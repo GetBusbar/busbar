@@ -18,6 +18,8 @@ mod hotpath_no_store;
 
 mod plugin_cell;
 
+mod limits;
+
 fn consecutive_cfg(base_cooldown_secs: u64, max_cooldown_secs: u64) -> BreakerCfg {
     BreakerCfg {
         base_cooldown_secs,
