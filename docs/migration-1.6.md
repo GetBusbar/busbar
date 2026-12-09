@@ -1038,7 +1038,7 @@ cannot be built (a `signing_key` that does not resolve or is not a P-256 key, an
 - **A node with a measured clock skew above 5 seconds refuses virtual-key and stateless-ticket
   admission.** The store's clock is the only expiry authority. 1.5.5 served these requests on
   any skew. A stale measurement does not refuse. Keep node clocks synchronized.
-- **An identified principal that earns no grant is refused with `401`.** 1.5.5 admitted it
+- **An identified principal that earns no grant is refused with `403` `insufficient_scope`.** 1.5.5 admitted it
   ungoverned and booked its spend to `anonymous`. The migrator's wildcard role bindings,
   described under [grants and hooks](#grants-and-hooks), keep existing access; narrow them.
 - **A key whose stored `expires_at` has passed is refused with `401`**, and the refusal is
