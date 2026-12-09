@@ -100,12 +100,20 @@ traffic there. **Mitigation, two layers:**
   address it judged (`crates/busbar-core-connector/src/process.rs`), so a DNS-rebinding answer cannot
   slip an internal address past the check. Cloud metadata and IPv6 link-local are refused in every
   egress class unless an IP or CIDR allowlist entry names them; private addresses are refused for
-  provider dials and request-derived destinations while `block_private_addresses` holds.
+  provider dials, request-derived destinations, and export and open-web destinations while
+  `block_private_addresses` holds (test `a_configured_open_web_target_keeps_its_class_and_is_refused_a_private_address`,
+  `crates/busbar-core-connector/src/tests/guard_tests.rs`).
 - The connector never follows a redirect (test `a_redirect_is_the_answer_and_is_not_followed`,
   `crates/busbar-core-connector/src/tests/need_exchange_tests.rs`).
 
-**Limit:** an export plugin's webhook URL that the guard refuses disables that exporter with a
-diagnostic rather than refusing boot. Plugin fetch allows plain `http` to loopback and private hosts.
+**Limit:** an export plugin's declared endpoint is judged when its `check` runs (`--validate` and boot).
+A plaintext destination without the instance's `insecure_transport` is refused as BUSBAR-3160, a cloud-metadata
+host as BUSBAR-3132, and a private-reach endpoint the operator did not write as BUSBAR-3164; each refuses the
+configuration naming the instance (`crates/plugin-loader/src/instance.rs`, `judge_endpoints`;
+`crates/busbar/src/root/min3_boot.rs`, `export_refusals`). A private or loopback address that only the dial can
+see (an open-web destination, or a name that resolves to one) is not judged then: each delivery is refused at
+the dial as BUSBAR-5051, and the exporter stays enabled with its breaker open. Plugin fetch refuses plain `http`
+on every host (`crates/busbar-core-connector/src/fetch.rs`: there is no plaintext download).
 
 ### T2: Front-door authentication bypass (boundary 1)
 **Mitigation:** the auth chain fails **closed**: a request no auth method accepts is denied
