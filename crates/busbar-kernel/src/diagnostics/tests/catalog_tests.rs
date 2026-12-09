@@ -209,6 +209,23 @@ fn the_ephemeral_store_diagnostic_covers_admin_config_changes() {
     );
 }
 
+/// BUSBAR-4036: an unknown source shares one bucket for sign-ins only; the admin door never buckets
+/// it (admin_door_counts_only_presented_and_refused_credentials_per_source, B2).
+#[test]
+fn the_unknown_client_address_page_says_the_admin_door_does_not_bucket_it() {
+    let entry = Catalogue::NEUTRAL
+        .by_code(4036)
+        .expect("BUSBAR-4036 is catalogued");
+    assert!(
+        entry.summary.contains("Every such sign-in request")
+            && entry
+                .summary
+                .contains("never counted or throttled by the admin door"),
+        "4036 scopes the shared bucket to sign-ins: {}",
+        entry.summary
+    );
+}
+
 #[test]
 fn the_error_map_class_code_no_release_emitted_is_not_catalogued() {
     assert!(

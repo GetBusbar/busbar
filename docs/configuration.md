@@ -2335,7 +2335,8 @@ Busbar validates the merged config before accepting any traffic. Fatal errors ab
 
 ### Login attempt limits
 
-The admin API limits refused admin credentials by source. Tune it with
+The admin API limits refused admin credentials by source; a source busbar cannot tell (BUSBAR-4036)
+is not counted. Tune it with
 `auth.login_limits.admin.max_failures` and `auth.login_limits.admin.window` (1m..=24h).
 
 The other `auth.login_limits` settings apply to hosted sign-in at `/auth/token`: the credential
