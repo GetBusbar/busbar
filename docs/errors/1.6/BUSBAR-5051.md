@@ -12,7 +12,7 @@ busbar refused an outbound connection: the destination guard refused the host or
 
 ## How to fix it
 
-For a private registration target, set allow_private on that declared registration. For a provider whose base_url comes from the providers catalog, set the provider's allow_private: true in config.yaml (a base_url written in config.yaml already reaches its own private address). Use TLS and configure its CA under outbound.tls when needed; metadata and strict OPEN_WEB checks remain enforced.
+For a private registration target, set allow_private on that declared registration. For a provider on a private or loopback address, set the provider's allow_private: true in config.yaml (writing its base_url is not consent). For a plugin instance (an identity provider, secrets service, store, exporter or hook), list the origin it dials in that instance's private_reach: https://host[:port], http:// on loopback only, or tcp://host:port for a database or directory. Use TLS and configure its CA under outbound.tls when needed; metadata and strict OPEN_WEB checks remain enforced.
 
 ---
 

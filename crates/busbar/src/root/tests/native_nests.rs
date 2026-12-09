@@ -1762,9 +1762,9 @@ mod nest_custody {
     /// claims. An ordinary nest from the seat's unit that selects the route another instance
     /// claims, a public route that asks no principal, is refused with the coded cross-claim
     /// reason before that plane runs, any money opens, input is reserved or a frame is retained,
-    /// and writes one `nest_refused` audit record naming the parent unit and the selected instance.
-    /// The operator's grant naming that instance is the one way across: its host-bound child is
-    /// not refused for crossing.
+    /// and writes one `nest_refused` audit record naming the parent unit, the asking instance and the
+    /// selected instance (BUSBAR-7113's published page). The operator's grant naming that instance
+    /// is the one way across: its host-bound child is not refused for crossing.
     #[tokio::test]
     async fn a_plane_nesting_into_another_planes_unauthenticated_route_is_refused() {
         let key = payer();
@@ -1794,12 +1794,13 @@ mod nest_custody {
             );
             let (action, resource, outcome, principal) = &audit[0];
             assert_eq!(action, "nest_refused");
-            assert!(
-                resource.starts_with(&format!(
-                    "unit:{} instance:other reason:cross_claim:",
+            assert_eq!(
+                *resource,
+                format!(
+                    "unit:{} asking:seat instance:other reason:{NEST_CROSS_CLAIM}",
                     parent.id
-                )),
-                "{resource}"
+                ),
+                "the row names the parent unit, the asking and the selected instance"
             );
             assert_eq!(*outcome, "refused");
             assert_eq!(principal, "nest-payer");

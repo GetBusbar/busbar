@@ -91,6 +91,28 @@ fn signing_keys_verify_only_is_optional_with_an_empty_default() {
     );
 }
 
+/// T13: an `insecure_transport` acceptance is audited once per instance when a configuration is
+/// applied, a plaintext native dial that carries a credential is audited per connection, and every
+/// other admission is counted in `busbar_insecure_transport_admitted_total`, not audited.
+#[test]
+fn t13_states_how_insecure_transport_acceptance_is_recorded() {
+    const THREAT_MODEL_T13: &str = include_str!("../../../../THREAT_MODEL.md");
+    assert!(
+        !THREAT_MODEL_T13.contains("acceptance is explicit, scoped to the\ninstance and audited"),
+        "THREAT_MODEL.md T13 still says every insecure_transport acceptance is audited"
+    );
+    for words in [
+        "audited once per instance",
+        "carries a credential is audited per connection",
+        "busbar_insecure_transport_admitted_total",
+    ] {
+        assert!(
+            THREAT_MODEL_T13.contains(words),
+            "THREAT_MODEL.md T13 must state: {words}"
+        );
+    }
+}
+
 #[test]
 fn the_failover_exclusions_example_says_the_member_is_excluded_from_selection() {
     let comment = CONFIGURATION_MD
@@ -225,8 +247,9 @@ fn the_context_max_row_does_not_promise_failover_by_size() {
 const MIGRATION_MD: &str = include_str!("../../../../docs/migration-1.6.md");
 
 /// A refused 1.5.5 plugin is printed and not loaded; no audit record is written on a plugin
-/// refusal, and the download link appears only when the plugin's name is known
-/// (`busbar-artifact-verifier` `Refusal::named`).
+/// refusal. The ABI refusal carries no download link: `validate_abi` (busbar-artifact-verifier
+/// sign.rs) names no plugin and the loader builds no `Refusal` for it; a link comes only from
+/// `Refusal::named` on a stamped image. The note says what did not match and how to rebuild.
 #[test]
 fn migration_note_states_what_a_refused_155_plugin_gets() {
     let at = MIGRATION_MD
@@ -248,20 +271,36 @@ fn migration_note_states_what_a_refused_155_plugin_gets() {
         "the explanation: {bullet}"
     );
     assert!(
-        bullet.contains("a download link when the plugin's name is known"),
-        "the link is conditional on a known name: {bullet}"
+        !bullet.contains("download link when"),
+        "a refused 1.5.5 build carries no download link: {bullet}"
+    );
+    assert!(
+        bullet.contains(
+            "an explanation of what did not match and how to rebuild; it carries no download link"
+        ),
+        "the refusal explains the mismatch and the rebuild, and carries no link: {bullet}"
+    );
+    assert!(
+        bullet.contains("The refusal is printed, not written to the audit log."),
+        "printed, not audited: {bullet}"
+    );
+    assert!(
+        bullet.contains("Rebuild or install the 1.6.0 release."),
+        "the remedy: {bullet}"
     );
 }
 
+/// HOOKS-ATTACH (MAIN ruling 9 Dec 2026; CHANGELOG 1.6.0): a server's or agent's own `hooks:` list
+/// attaches, additive to the section's, and the hooks page says so.
 #[test]
-fn the_hooks_page_states_hooks_are_accepted_only_at_the_section_level() {
+fn the_hooks_page_states_a_registrations_own_hooks_add_to_the_section_list() {
     assert!(
-        !HOOKS_MD.contains("ADDS to the section list"),
-        "a per-server or per-agent hooks list is refused at start, so it adds to nothing"
+        HOOKS_MD.contains("ADDS to the section list"),
+        "a per-server or per-agent hooks list adds to the section list"
     );
     assert!(
-        HOOKS_MD.contains("accepted only at the section level"),
-        "the hooks page must say hooks: is section-level only"
+        !HOOKS_MD.contains("accepted only at the section level"),
+        "the hooks page no longer says hooks: is section-level only"
     );
 }
 
@@ -376,5 +415,165 @@ fn security_md_names_what_is_signed_and_how_it_is_verified() {
     assert!(
         section.contains("git tags are not signed"),
         "state that git tags are not signed: {section}"
+    );
+}
+
+/// BUSBAR-3125 is not live in 1.6.0 (no admitted auth image declares the credential-endpoint flag), so
+/// the reference and the changelog say `api_key: none` beside `jwt-bearer`/`oauth-client-credentials`
+/// is not yet refused, instead of promising a refusal.
+#[test]
+fn keyless_signed_styles_are_documented_as_not_yet_refused() {
+    const CHANGELOG_FOR_3125: &str = include_str!("../../../../CHANGELOG.md");
+    assert!(
+        !CONFIGURATION_MD.contains("`none` is rejected with `auth: jwt-bearer`"),
+        "configuration.md still promises a refusal 1.6.0 does not make"
+    );
+    assert!(
+        CONFIGURATION_MD
+            .contains("1.6.0 does not yet refuse `api_key: none` with `auth: jwt-bearer`"),
+        "configuration.md must say the combination is not yet refused"
+    );
+    assert!(
+        !CHANGELOG_FOR_3125.contains("(not with `jwt-bearer` or `oauth-client-credentials`)"),
+        "CHANGELOG.md still implies the combination is refused"
+    );
+    assert!(
+        CHANGELOG_FOR_3125.contains("1.6.0 does not yet refuse that combination"),
+        "CHANGELOG.md must say the combination is not yet refused"
+    );
+}
+
+/// XC-F08 (PROM-f1cb579b9df54c6a, owner rule 42): an identified principal that earns no grant (no
+/// roles, or unbound roles) is refused with HTTP 403 `insufficient_scope`, never 401: busbar-kernel
+/// auth/mod.rs answers `IdentityRefusal::NoGrant` with `ChallengeError::InsufficientScope`, and
+/// root/off_path/serve_lines.rs says the same over HTTP. The CHANGELOG's Upgrade notes and the
+/// migration guide state that status, as the CHANGELOG's own Security entry and decisions table do.
+#[test]
+fn a_principal_with_no_grant_is_documented_as_403_insufficient_scope() {
+    const CHANGELOG_FOR_NO_GRANT: &str = include_str!("../../../../CHANGELOG.md");
+    const MIGRATION_FOR_NO_GRANT: &str = include_str!("../../../../docs/migration-1.6.md");
+    for (page, text, marker) in [
+        (
+            "CHANGELOG.md",
+            CHANGELOG_FOR_NO_GRANT,
+            "An identified principal that earns no governance key",
+        ),
+        (
+            "docs/migration-1.6.md",
+            MIGRATION_FOR_NO_GRANT,
+            "An identified principal that earns no grant",
+        ),
+    ] {
+        let at = text
+            .find(marker)
+            .unwrap_or_else(|| panic!("{page} states the no-grant refusal ({marker})"));
+        // The one bullet: its first line and the continuation lines up to the next bullet.
+        let mut lines = text[at..].lines();
+        let first = lines.next().unwrap_or_default();
+        let entry: String = std::iter::once(first)
+            .chain(lines.take_while(|line| !line.trim_start().starts_with("- ")))
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            entry.contains("403") && entry.contains("insufficient_scope"),
+            "{page}: the no-grant refusal is 403 insufficient_scope: {entry}"
+        );
+        assert!(
+            !entry.contains("`401`"),
+            "{page}: the no-grant refusal is not a 401: {entry}"
+        );
+    }
+}
+
+/// MIG-ldap-pin (PROM-a8df9e98fe3c3d97): the migration guide names the LDAP plugin revision this
+/// Engine pins. The commit docs/migration-1.6.md tells an LDAP operator to install is the prefix of
+/// the `busbar-auth-ldap` commit `scripts/ci-product-pins.json` pins.
+#[test]
+fn the_migration_guide_names_the_pinned_ldap_plugin_commit() {
+    const MIGRATION_FOR_LDAP: &str = include_str!("../../../../docs/migration-1.6.md");
+    const PINS: &str = include_str!("../../../../scripts/ci-product-pins.json");
+    let at = PINS
+        .find("\"repo\": \"busbar-auth-ldap\"")
+        .expect("the product pins name busbar-auth-ldap");
+    let after = &PINS[at..];
+    let commit_at = after
+        .find("\"commit\": \"")
+        .expect("the LDAP pin states its commit")
+        + 11;
+    let pinned = &after[commit_at..commit_at + 40];
+    assert!(
+        pinned.bytes().all(|b| b.is_ascii_hexdigit()),
+        "a full commit id: {pinned}"
+    );
+    let named = MIGRATION_FOR_LDAP
+        .split("built from `busbar-auth-ldap` commit `")
+        .nth(1)
+        .and_then(|rest| rest.split('`').next())
+        .expect("the migration guide names the LDAP plugin commit");
+    assert!(
+        named.len() >= 10 && pinned.starts_with(named),
+        "the guide's LDAP commit {named} is the pinned {pinned}"
+    );
+}
+
+/// MIG-sdk-package (PROM-369c6160a9bdcbfc): the migration guide names the SDK package that exists at
+/// this Engine revision: "rebuild it against the 1.6.0 SDK, `busbar-plugin-sdk`", the package
+/// crates/busbar-plugin-sdk/Cargo.toml declares.
+#[test]
+fn the_migration_guide_names_the_sdk_package_this_engine_builds() {
+    const MIGRATION_FOR_SDK: &str = include_str!("../../../../docs/migration-1.6.md");
+    const SDK_MANIFEST: &str = include_str!("../../../../crates/busbar-plugin-sdk/Cargo.toml");
+    assert!(
+        SDK_MANIFEST
+            .lines()
+            .any(|line| line.trim() == "name = \"busbar-plugin-sdk\""),
+        "the SDK package is busbar-plugin-sdk"
+    );
+    assert!(
+        MIGRATION_FOR_SDK.contains("rebuild it against the 1.6.0 SDK, `busbar-plugin-sdk`"),
+        "the migration guide names the SDK package"
+    );
+}
+
+/// MAIN ruling (PROM-18c3143b3e2caa70; owner design: planes write the ledger and core bills rate
+/// card x ledger, with no balance checkpoints): `GET /api/v1/admin/verify` keeps `checkpoints`,
+/// `since`, `book_verified` and `discrepancies` for API stability, and answers them as constants
+/// (root/units_admin/bound.rs verify_effect: 0, null, false, 0). The admin API page and the published
+/// `VerifyView` say so, consistently: neither claims a sealed checkpoint is re-hashed or a book is
+/// measured, and each of the four members is documented as not applicable on this release.
+#[test]
+fn the_verify_answer_documents_its_checkpoint_fields_as_not_applicable() {
+    use busbar_contract::json::{self, JsonValueTrait as _};
+    const ADMIN_API_FOR_VERIFY: &str = include_str!("../../../../docs/admin-api.md");
+    const OPENAPI_FOR_VERIFY: &str = include_str!("../../../../dist/default/openapi.json");
+
+    let row = ADMIN_API_FOR_VERIFY
+        .lines()
+        .find(|line| line.starts_with("| `verify` |"))
+        .expect("the admin API page has the verify row");
+    assert!(
+        !row.contains("every sealed checkpoint re-hashes")
+            && !row.contains("measured against the last checkpoint"),
+        "the verify row claims checkpoint and book checks the node does not run: {row}"
+    );
+    assert!(
+        row.contains("no balance checkpoints are sealed"),
+        "the verify row says no balance checkpoints are sealed: {row}"
+    );
+
+    let document =
+        json::parse_value(OPENAPI_FOR_VERIFY.as_bytes()).expect("the admin document parses");
+    let view = &document["components"]["schemas"]["VerifyView"]["properties"];
+    for member in ["checkpoints", "since", "book_verified", "discrepancies"] {
+        let said = view[member]["description"].as_str().unwrap_or_default();
+        assert!(
+            said.starts_with("Not applicable on this release"),
+            "VerifyView.{member} is documented as not applicable on this release: {said}"
+        );
+    }
+    let findings = view["findings"]["description"].as_str().unwrap_or_default();
+    assert!(
+        !findings.contains("a checkpoint edited after it was sealed"),
+        "VerifyView.findings names only what verify can find: {findings}"
     );
 }

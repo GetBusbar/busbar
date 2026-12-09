@@ -161,9 +161,9 @@ fn proof_two_refuses_a_changed_scalar_under_a_template_slot() {
     );
 }
 
-/// A sequence of `items` scalars: `items + 1` YAML nodes. Built as the tree the parse yields, not
-/// as text: the facade's own parse budget (`yaml::budget().max_nodes`, 250,000) refuses a text of
-/// more nodes before this structure budget is reached, so text cannot carry the boundary here.
+/// A sequence of `items` scalars: `items + 1` YAML nodes. Built as the tree the parse yields, so the
+/// structure budget is judged on its own; `the_structure_budget_is_the_parse_budget` holds it to the
+/// facade's parse budget (`yaml::budget().max_nodes`), the one a config text reaches.
 fn a_sequence_of(items: usize) -> Value {
     Value::Array(vec![Value::Null; items])
 }
@@ -192,17 +192,25 @@ fn lim_max_nodes_over_limit_refused() {
     }
 }
 
-/// LIM-MAX_NODES: a document of exactly 262,144 YAML nodes is read, one node more is refused.
+/// LIM-MAX_NODES: a document of exactly 250,000 YAML nodes is read, one node more is refused.
 #[test]
 fn max_nodes_admits_n_and_refuses_n_plus_one() {
     use busbar_contract::yaml::Value;
-    assert_eq!(super::MAX_NODES, 262_144);
+    assert_eq!(super::MAX_NODES, 250_000);
     let nodes = |count: usize| Value::Array(vec![Value::Null; count - 1]);
-    assert_eq!(super::budget(&nodes(262_144), "config.yaml"), Ok(()));
-    let refused = super::budget(&nodes(262_145), "config.yaml").unwrap_err();
+    assert_eq!(super::budget(&nodes(250_000), "config.yaml"), Ok(()));
+    let refused = super::budget(&nodes(250_001), "config.yaml").unwrap_err();
     assert_eq!(refused.word(), "CONFIG");
     assert!(
-        refused.to_string().contains("more than 262144 YAML nodes"),
+        refused.to_string().contains("more than 250000 YAML nodes"),
         "{refused}"
     );
+}
+
+/// LIM-MAX_NODES: the upgrade's structure budget is the YAML facade's parse budget, so the limit
+/// it states is the one a config text reaches: a text of more nodes is refused at its parse, and no
+/// larger budget sits behind it that no text can reach.
+#[test]
+fn the_structure_budget_is_the_parse_budget() {
+    assert_eq!(super::MAX_NODES, busbar_contract::yaml::budget().max_nodes);
 }

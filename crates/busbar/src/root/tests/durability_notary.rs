@@ -126,15 +126,24 @@ fn notary_over_signer(
     clock: Option<Arc<busbar_kernel::governance::drain::DrainClock>>,
     live: LiveSigner,
 ) -> NotaryTask {
+    let start = book.lock().unwrap().notary_start();
+    notary_over_signer_from(book, start, every_ms, clock, live)
+}
+
+/// [`notary_over_signer`] from an explicit `start`: a test that seals lines before the notary runs
+/// takes its start first, so those lines are still unstamped when the notary begins.
+fn notary_over_signer_from(
+    book: &Arc<Mutex<Durability>>,
+    start: crate::root::durability::notary::NotaryStart,
+    every_ms: u64,
+    clock: Option<Arc<busbar_kernel::governance::drain::DrainClock>>,
+    live: LiveSigner,
+) -> NotaryTask {
     let (notary, bootstrap) = AuditSigningKey::from_seed(&SEED).into_grants(live).unwrap();
     let signers = signer::spawn(NotaryCap::new(notary), BootstrapSigner::new(bootstrap)).unwrap();
-    let (journal, feed, start) = {
+    let (journal, feed) = {
         let held = book.lock().unwrap();
-        (
-            held.journal.clone(),
-            Arc::clone(&held.head),
-            held.notary_start(),
-        )
+        (held.journal.clone(), Arc::clone(&held.head))
     };
     crate::root::durability::notary::spawn_with_floor(
         NotaryConfig {
@@ -964,17 +973,22 @@ impl busbar_contract::crypto::Signer for HeldNotary {
 /// (1 ms ticks) submits line 1's page at its first tick on a paused tokio clock; the sign is held
 /// on the notary signer thread. The notary's consecutive sign-failure count is still 0 at 1.999 s
 /// and is counted by 2.002 s.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_live_sign_unanswered_is_failed_at_two_seconds_and_not_before() {
     let fixture = NativeFixture::new(41).await;
     let book = Arc::new(Mutex::new(fixture.book().await));
+    // The notary starts from the head before line 1 is sealed, so line 1 is still unstamped when it
+    // runs: a start taken after the seal counts line 1 as stamped and the notary never submits it.
+    let start = book.lock().unwrap().notary_start();
     seal_n(&book, 1, 1).await;
     let reached = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let held = SigningPause(Arc::new(std::sync::atomic::AtomicBool::new(true)));
-    tokio::time::pause();
+    // The clock starts paused (start_paused): a clock paused mid-test sits off the time driver's millisecond grid, so
+    // every deadline rounds up one tick and a sleep of N ms reads N + 1 (tokio TimeSource::deadline_to_tick).
     let submitted = tokio::time::Instant::now();
-    let task = notary_over_signer(
+    let task = notary_over_signer_from(
         &book,
+        start,
         1,
         None,
         LiveSigner::Delegated(Box::new(HeldNotary {
@@ -1094,4 +1108,57 @@ async fn a_signer_that_keeps_failing_logs_busbar_2049_reason_signer() {
         1,
         "the alert is raised once while the signer keeps failing: {after}"
     );
+}
+
+/// docs/configuration.md `audit.seal_every`: the notary-stall alert (BUSBAR-2050) "fires when no
+/// stamp has been written for ten intervals, at least one second". The threshold the 1 s watch
+/// compares the oldest unstamped line's age against is `seal_every` x 10 with a 1000 ms floor
+/// (`seal_every` itself is held to 1..=1000 ms).
+#[tokio::test]
+async fn the_stall_threshold_is_ten_seal_intervals_with_a_one_second_floor() {
+    for (seal_every_ms, stall_after_ms) in [
+        (1, 1_000),
+        (50, 1_000),
+        (100, 1_000),
+        (101, 1_010),
+        (250, 2_500),
+        (1_000, 10_000),
+    ] {
+        let (_fixture, _book, task) = notarised(seal_every_ms).await;
+        assert_eq!(
+            task.stall_after_ms(),
+            stall_after_ms,
+            "seal_every {seal_every_ms} ms"
+        );
+        task.stop().await.unwrap();
+    }
+}
+
+/// docs/configuration.md (audit.seal_every): the notary-stall alert (`AUDIT_NOTARY_STALLED`, BUSBAR-2050) is raised
+/// by the audit watch once when the oldest unstamped line is older than the stall threshold (ten seal intervals, at
+/// least one second: the notary's `stall_after_ms`), and cleared once when stamping catches up. Nothing unstamped is
+/// never a stall.
+#[test]
+fn the_stall_alert_raises_once_past_the_threshold_and_clears_once_within_it() {
+    use crate::root::durability::audit_services::stall_transition;
+    let threshold = 1_000;
+    // Nothing unstamped: no stall, and a standing stall clears.
+    assert_eq!(stall_transition(0, 50_000, threshold, false), None);
+    assert_eq!(stall_transition(0, 50_000, threshold, true), Some(false));
+    // Exactly at the threshold: no alert; one millisecond past it: raised.
+    assert_eq!(stall_transition(10_000, 11_000, threshold, false), None);
+    assert_eq!(
+        stall_transition(10_000, 11_001, threshold, false),
+        Some(true)
+    );
+    // Still past it while already stalled: raised only once.
+    assert_eq!(stall_transition(10_000, 20_000, threshold, true), None);
+    // Stamped again (the oldest unstamped line is recent): cleared once, then quiet.
+    assert_eq!(
+        stall_transition(19_500, 20_000, threshold, true),
+        Some(false)
+    );
+    assert_eq!(stall_transition(19_500, 20_000, threshold, false), None);
+    // A wall clock behind the line never reads as a stall.
+    assert_eq!(stall_transition(30_000, 20_000, threshold, false), None);
 }

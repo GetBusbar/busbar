@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! AN OIDC PROVIDER ON A PRIVATE ADDRESS IS REACHED ONLY WHERE THE OPERATOR WROTE IT (G4-PRIVATE-IDP, designer 2A-move
-//! 24 Nov 15:38, the shipped 1.5.5 capability; it REPLACES PROOF-078 / LEDGER S-R23 and F-5, designer 2A-sec 02:09).
+//! AN OIDC PROVIDER ON A PRIVATE ADDRESS IS REACHED ONLY WHERE THE OPERATOR ALLOWLISTED IT (owner ruling, 1.6.0: the
+//! destination guard and its allowlist apply to every outbound path; it REPLACES G4-PRIVATE-IDP's "an operator-written
+//! URL is consent", PROOF-078 / LEDGER S-R23 and F-5).
 //!
 //! The OIDC product's MIN-3 image (`busbar-auth-oidc`, a separate plugin the default distribution does not link) is
 //! dropped in exactly as production admits it (the signed image through the loader's `admit`, from the library
@@ -14,10 +15,11 @@
 //! class (open-web for discovery and the key set), where the deployment's private-address refusal applies.
 //!
 //! 1. Under the owner default (`outbound.block_private_addresses: true`) a private issuer the operator wrote is
-//!    reached: the far end is dialled and the guard records no refusal.
+//!    refused with `DEST_INTERNAL` and its far end gets no connection, unless the instance's `private_reach` names
+//!    its origin: then the far end is dialled and the guard records no refusal.
 //! 2. A discovered endpoint on a private host (RFC 1918, loopback, CGNAT, IPv6 unique-local; written as an address
 //!    or a name that answers one) is refused with `DEST_INTERNAL` in the open-web class unless its host AND port
-//!    equal an authority the operator wrote, and a private host nobody wrote never gets a dial.
+//!    equal an origin the instance's `private_reach` names, and a private host nobody allowlisted never gets a dial.
 //! 3. `outbound.block_private_addresses: false` still lets the deployment dial a private issuer.
 //! 4. Cloud metadata is refused under either posture, so no allowance turns an identity provider into a metadata
 //!    reader.
@@ -50,7 +52,7 @@ use busbar_plugin_loader::instance::{
 };
 use busbar_plugin_sdk::host_side::caller::{Accept, BoxFut, Caller, InstanceLimits};
 use busbar_plugin_sdk::host_side::needs::{DirNeed, NeedErr, NeedOut};
-use busbar_ports::binder::RefSource;
+use busbar_ports::binder::{ReachOrigin, RefSource};
 use busbar_ports::CallCx;
 
 /// The variable `busbar-ci-checks test-libs` exports for the OIDC product's dropped-in image (its `oidc` row).
@@ -228,7 +230,8 @@ fn owner_default() -> Destinations {
     }
 }
 
-/// The one operator allowance 1.6.0 has for a private identity provider: the private-address refusal off.
+/// The deployment-wide allowance for a private identity provider: the private-address refusal off (the per-instance
+/// one is the instance's `private_reach`).
 fn private_allowed() -> Destinations {
     Destinations {
         block_private_addresses: false,
@@ -519,6 +522,20 @@ impl OidcRig {
         settings: &busbar_contract::json::Value,
         limits: InstanceLimits,
     ) -> (Result<(), String>, Vec<Fact>) {
+        self.open_reaching(settings, limits, &[])
+    }
+
+    /// As `open_with`, the instance's `private_reach` holding `reach` (each an origin as the operator writes it).
+    fn open_reaching(
+        &self,
+        settings: &busbar_contract::json::Value,
+        limits: InstanceLimits,
+        reach: &[String],
+    ) -> (Result<(), String>, Vec<Fact>) {
+        let reach: Vec<ReachOrigin> = reach
+            .iter()
+            .map(|origin| ReachOrigin::parse(origin).expect("a private_reach origin"))
+            .collect();
         let _ = self.observations.drain();
         let bytes = busbar_contract::json::to_vec(settings).expect("json");
         let name = format!("oidc-{}", self.opened.fetch_add(1, Ordering::SeqCst));
@@ -534,7 +551,7 @@ impl OidcRig {
             route_auth: None,
             store_migration: None,
             expected_units: None,
-            private_reach: &[],
+            private_reach: &reach,
         };
         let opened = self.runtime.block_on(async {
             tokio::time::timeout(
@@ -579,6 +596,13 @@ impl OidcRig {
             })
             .collect()
     }
+}
+
+/// Whether `facts` hold a guard refusal with `verdict`, in any class.
+fn denied(facts: &[Fact], verdict: u64) -> bool {
+    facts
+        .iter()
+        .any(|fact| fact.outcome == Outcome::Denied(verdict))
 }
 
 /// Whether `facts` hold the guard's `verdict` in the open-web class.
@@ -651,15 +675,16 @@ mod oidc_private_address {
         );
     }
 
-    /// G4-PRIVATE-IDP (designer 2A-move 24 Nov 15:38; replaces PROOF-078 / S-R23, designer 2A-sec 02:09), under the
-    /// owner default (`outbound.block_private_addresses: true`):
-    /// 1. a private issuer the operator wrote is reached (its discovery fetch is dialled, no refusal), and so is a
-    ///    private key set the operator wrote at `jwks_url`;
+    /// OWNER RULING (1.6.0: the destination guard and its allowlist apply to every outbound path), under the owner
+    /// default (`outbound.block_private_addresses: true`):
+    /// 1. a private issuer the operator wrote with no `private_reach` is refused (`DEST_INTERNAL`) and its far end
+    ///    gets no connection; the same issuer with its origin in the instance's `private_reach` is reached (its
+    ///    discovery fetch is dialled, no refusal), and so is a private key set at `jwks_url` the list names;
     /// 2. a discovered key set on a private host is refused with `DEST_INTERNAL` in the open-web class unless its
-    ///    host AND port equal an authority the operator wrote (the issuer's own host at another port is not one);
-    /// 3. a private host nobody wrote never gets a dial (its far end counts 0 connections).
+    ///    host AND port equal an origin `private_reach` names (the issuer's own host at another port is not one);
+    /// 3. a private host nobody allowlisted never gets a dial (its far end counts 0 connections).
     #[test]
-    fn a_private_issuer_the_operator_wrote_is_reached_and_an_unwritten_private_host_is_refused_with_no_dial(
+    fn a_private_issuer_is_reached_only_through_private_reach_and_an_unlisted_private_host_gets_no_dial(
     ) {
         let canary = Canary::start();
         let port = canary.port();
@@ -673,77 +698,107 @@ mod oidc_private_address {
             let before = canary.reached();
             let (opened, facts) = rig.open(&discovering(&issuer));
             assert!(
+                denied(&facts, DEST_INTERNAL),
+                "`{issuer}`: writing a private issuer is not consent; the guard refuses it: {facts:?}"
+            );
+            assert_eq!(
+                canary.reached(),
+                before,
+                "`{issuer}`: no connection reached the private issuer without private_reach"
+            );
+            assert!(!opened, "`{issuer}`: the refused discovery fails the open");
+
+            let before = canary.reached();
+            let (opened, facts) = rig.open_reaching(
+                &discovering(&issuer),
+                InstanceLimits::default(),
+                std::slice::from_ref(&issuer),
+            );
+            assert!(
                 !facts
                     .iter()
                     .any(|fact| matches!(fact.outcome, Outcome::Denied(_))),
-                "`{issuer}`: the private issuer the operator wrote is not refused by the guard: {facts:?}"
+                "`{issuer}`: the private issuer private_reach names is not refused by the guard: {facts:?}"
             );
             assert!(
                 canary.reached() > before,
-                "`{issuer}`: the discovery fetch reached the private issuer the operator wrote"
+                "`{issuer}`: the discovery fetch reached the private issuer private_reach names"
             );
             // The far end speaks no TLS and serves no document: the open fails at the far end, not the guard.
-            assert!(!opened, "`{issuer}`: no discovery document was served");
+            assert!(
+                opened.is_err(),
+                "`{issuer}`: no discovery document was served"
+            );
         }
-        // A private key set the operator wrote at `jwks_url` is reached beside the issuer.
+        // A private key set at `jwks_url` is reached beside the issuer when private_reach names both origins.
         let before = canary.reached();
-        let (_, facts) = rig.open(&configured_keys(
-            &format!("https://rebound.test:{port}"),
-            &format!("https://127.0.0.1:{port}/keys"),
-        ));
+        let (_, facts) = rig.open_reaching(
+            &configured_keys(
+                &format!("https://rebound.test:{port}"),
+                &format!("https://127.0.0.1:{port}/keys"),
+            ),
+            InstanceLimits::default(),
+            &[
+                format!("https://rebound.test:{port}"),
+                format!("https://127.0.0.1:{port}"),
+            ],
+        );
         assert!(
             !facts
                 .iter()
                 .any(|fact| matches!(fact.outcome, Outcome::Denied(_))),
-            "the operator-written issuer and key set are not refused by the guard: {facts:?}"
+            "the allowlisted issuer and key set are not refused by the guard: {facts:?}"
         );
         assert!(
             canary.reached() >= before + 2,
-            "the discovery and the key-set fetch both reached the far end the operator wrote"
+            "the discovery and the key-set fetch both reached the far end private_reach names"
         );
 
         // 2 and 3. A discovered key set: the operator wrote only the issuer, a loopback far end that serves its
-        // discovery document (in plaintext, which the operator accepts for it).
+        // discovery document (in plaintext, which the operator accepts for it), and allowlisted its origin.
         let unwritten = Canary::start();
         let issuer = Issuer::start();
-        // Its host AND port equal the issuer's, an authority the operator wrote: fetched, no refusal.
+        let listed = [issuer.url()];
+        // Its host AND port equal the issuer's, the origin private_reach names: fetched, no refusal.
         issuer.name_jwks(&format!("{}/keys", issuer.url()));
-        let (_, facts) = rig.open_with(&discovering(&issuer.url()), plaintext_accepted());
+        let (_, facts) =
+            rig.open_reaching(&discovering(&issuer.url()), plaintext_accepted(), &listed);
         assert!(
             issuer.served("/.well-known/openid-configuration") > 0,
-            "the private issuer the operator wrote served its discovery document: {facts:?}"
+            "the private issuer private_reach names served its discovery document: {facts:?}"
         );
         assert!(
             issuer.served("/keys") > 0,
-            "a discovered key set at the operator-written authority is fetched: {facts:?}"
+            "a discovered key set at the allowlisted origin is fetched: {facts:?}"
         );
         assert!(
             !facts
                 .iter()
                 .any(|fact| matches!(fact.outcome, Outcome::Denied(_))),
-            "a discovered key set at the operator-written authority is not refused: {facts:?}"
+            "a discovered key set at the allowlisted origin is not refused: {facts:?}"
         );
-        // A private host and port nobody wrote, in every private form: the first is the issuer's own host at
+        // A private host and port nobody allowlisted, in every private form: the first is the issuer's own host at
         // another port.
         let keys_fetched = issuer.served("/keys");
         for issuer_form in private_issuers(unwritten.port()) {
             let jwks = format!("{issuer_form}/keys");
             issuer.name_jwks(&jwks);
             let documents = issuer.served("/.well-known/openid-configuration");
-            let (_, facts) = rig.open_with(&discovering(&issuer.url()), plaintext_accepted());
+            let (_, facts) =
+                rig.open_reaching(&discovering(&issuer.url()), plaintext_accepted(), &listed);
             assert!(
                 issuer.served("/.well-known/openid-configuration") > documents,
-                "`{jwks}`: the operator-written issuer served the document naming it: {facts:?}"
+                "`{jwks}`: the allowlisted issuer served the document naming it: {facts:?}"
             );
             assert!(
                 denied_open_web(&facts, DEST_INTERNAL),
-                "`{jwks}`: the guard refused the discovered key set on a private host nobody wrote as internal in \
-                 the open-web class: {facts:?}"
+                "`{jwks}`: the guard refused the discovered key set on a private host nobody allowlisted as \
+                 internal in the open-web class: {facts:?}"
             );
             assert_eq!(
                 unwritten.reached(),
                 0,
-                "`{jwks}`: no dial reached the private host nobody wrote"
+                "`{jwks}`: no dial reached the private host nobody allowlisted"
             );
         }
         assert_eq!(

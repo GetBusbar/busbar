@@ -22,3 +22,5 @@ store:
   module: valkey
   settings:
     url: redis://busbar:corpus-store-password@[fd00::9]:6379/0
+  private_reach:
+  - tcp://[fd00::9]:6379

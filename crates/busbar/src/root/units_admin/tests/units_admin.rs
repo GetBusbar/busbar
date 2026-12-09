@@ -5281,7 +5281,7 @@ async fn a_unit_this_root_did_not_compose_is_not_sealed_as_an_admin_read() {
     let book = Arc::clone(book.get().expect("the mount built its units"));
     let sealed = || {
         let mut held = Vec::new();
-        NodeAudit::new(Arc::clone(&book)).read(&mut |_, records| {
+        NodeAudit::new(std::sync::Arc::clone(&book)).read(&mut |_, records| {
             held = records.map(<[_]>::to_vec).unwrap_or_default();
         });
         held
@@ -5934,4 +5934,74 @@ fn a_repeated_native_scope_refusal_logs_busbar_4010_at_debug() {
         2,
         "the first refusal is the window's audit row; the two after it log BUSBAR-4010:\n{logged}"
     );
+}
+
+/// A ledger whose counts hold its identity: no row refused.
+struct CleanLedger;
+
+#[async_trait::async_trait]
+impl LedgerView for CleanLedger {
+    async fn priced(&self) -> Result<crate::root::units_admin::PricedLedger, String> {
+        Ok(crate::root::units_admin::PricedLedger {
+            rows: Vec::new(),
+            refused: Vec::new(),
+        })
+    }
+}
+
+/// `GET /api/v1/admin/verify`'s answer over `audit` and a clean ledger: (ok, findings).
+async fn verified(audit: &crate::root::units_admin::NodeAudit) -> (bool, Vec<String>) {
+    let answer = crate::root::units_admin::bound::verify_effect(&CleanLedger, Some(audit), None)
+        .await
+        .expect("verify answers");
+    let body: json::Value = json::parse_value(&answer.body).expect("valid JSON");
+    let findings = body["findings"]
+        .as_array()
+        .expect("findings")
+        .iter()
+        .filter_map(json::Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    (body["ok"].as_bool().expect("ok"), findings)
+}
+
+/// PROM-18c3143b3e2caa70, the clauses verify computes today (checkpoint hashes as the stored chain's
+/// links, node sequence): a node's stored audit journal that verifies clean is `ok` with no
+/// finding; a stored record whose bytes were altered, and a stored record removed (a node-sequence
+/// gap), are each reported through the admin verify effect as a `stored chain:` finding naming the
+/// node, and the answer is not `ok`.
+#[tokio::test]
+async fn verify_reports_a_tampered_or_missing_stored_audit_record() {
+    use crate::root::durability::tests::{bind, seal, NativeFixture};
+    for tamper in ["altered", "removed"] {
+        let fixture = NativeFixture::new(7).await;
+        let mut book = fixture.book().await;
+        bind(&mut book, &fixture).await;
+        let book = std::sync::Arc::new(std::sync::Mutex::new(book));
+        for unit in 1..=4 {
+            seal(&book, unit).await;
+        }
+        let audit = crate::root::units_admin::NodeAudit::new(std::sync::Arc::clone(&book));
+        let (ok, findings) = verified(&audit).await;
+        assert!(
+            ok && findings.is_empty(),
+            "a clean journal verifies: {findings:?}"
+        );
+
+        match tamper {
+            "altered" => fixture.corrupt_original(2).await,
+            _ => fixture.delete_original(2).await,
+        }
+        let (ok, findings) = verified(&audit).await;
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.starts_with("stored chain: node 7:")),
+            "a stored record {tamper} is a stored-chain finding naming node 7: {findings:?}"
+        );
+        assert!(
+            !ok,
+            "a journal with a record {tamper} does not verify: {findings:?}"
+        );
+    }
 }

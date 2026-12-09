@@ -1286,3 +1286,277 @@ fn a_strategy_word_is_granted_the_candidate_route_cost_signal() {
         .wants(busbar_contract::signal::Signal::CandidateRouteCost));
     assert_eq!(call.strategy.as_deref(), Some("rank"));
 }
+
+/// HOOKS-ATTACH (MAIN rulings 9 Dec 2026; CHANGELOG 1.6.0 `tools.<server>.hooks`,
+/// `agents.<agent>.hooks`): plane instance `xyz`, written under its root term `rk`, whose describe
+/// puts its registrations at `/<key>/*` (as MCP's `servers` and A2A's `agents`), read and judged as
+/// the boot reads it. `guard` is the global gate; `fs` and `odd` are gates a registration may name.
+fn nested_seat_config(key: &str, registrations: &str) -> RootCfg {
+    use crate::config::grammar::{Item, ItemKind, Standing};
+    let grammar = crate::config::Grammar::new(Default::default(), Default::default(), Vec::new())
+        .with_items(vec![Item {
+            kind: ItemKind::Section,
+            name: "xyz".to_owned(),
+            module: "plane-xyz".to_owned(),
+            image: "linked".to_owned(),
+            standing: Standing::Counts,
+        }])
+        .with_section_keys([("rk".to_owned(), "xyz".to_owned())])
+        .with_registration_paths([("xyz".to_owned(), vec![format!("/{key}/*")])]);
+    let deploy = crate::config::deploy_from_yaml_str(
+        &format!("rk:\n  hooks: []\n  {key}:\n{registrations}providers: {{}}\n"),
+        &grammar,
+    )
+    .expect("registrations that attach hooks load");
+    let base = crate::config::deploy_from_yaml_str(
+        "store: { module: memory }\n",
+        &crate::config::Grammar::empty(),
+    )
+    .unwrap();
+    let mut cfg = crate::config::resolve(&base, &Default::default()).unwrap();
+    cfg.min3 = crate::config::min3::parse_min3(&deploy).expect("the plane's keys are read");
+    for name in ["guard", "fs", "odd"] {
+        cfg.hooks.insert(name.into(), definition());
+    }
+    cfg.global_hooks = vec!["guard".into()];
+    cfg
+}
+
+/// The seat `xyz` of `inputs`, bound over route 17 with every hook of [`nested_seat_config`] opened.
+async fn bind_nested(inputs: &Inputs) -> Result<Bindings, String> {
+    let governance = Arc::new(
+        GovState::new_with_core(crate::real_store::core().await, None, None)
+            .await
+            .unwrap(),
+    );
+    let ports = ["guard", "fs", "odd"]
+        .into_iter()
+        .map(|name| (name.to_owned(), opened(1 << POINT_ROUTE, 0, &[])))
+        .collect::<BTreeMap<_, _>>();
+    inputs.bind(
+        vec![17],
+        &ports,
+        &BTreeMap::new(),
+        governance,
+        Arc::new(CostBasis::resolve_parts(None, 0, &BTreeMap::new())),
+        Arc::new(NodeAmendments::new()),
+    )
+}
+
+/// The gates a call on route 17 runs in (`member_set`, `container`), or its refusal.
+fn gates_in(bound: &Bindings, member_set: &str, container: &str) -> Result<Vec<String>, String> {
+    bound
+        .select(&Selection {
+            route: 17,
+            member_set,
+            container,
+            protocol: "alpha",
+            principal: None,
+            key: None,
+            request_id: 1,
+            now_s: 0,
+        })
+        .map(|selected| {
+            names(&selected.gates)
+                .into_iter()
+                .map(str::to_owned)
+                .collect()
+        })
+        .map_err(str::to_owned)
+}
+
+const A_FS_B_NONE: &str = "    a: { target: \"https://a.example\", hooks: [fs] }\n    \
+                           b: { target: \"https://b.example\" }\n";
+
+/// A server's (an agent's) own nested `hooks:` list attaches after the global gate for a call routed
+/// to it, and for no other. A call on the registration walk naming no registration, or naming one
+/// the seat does not hold, is refused: never given the walk's table without the list.
+#[tokio::test]
+async fn a_registrations_own_nested_hooks_attach_for_calls_routed_to_it_and_fail_closed() {
+    for key in ["servers", "agents"] {
+        let cfg = nested_seat_config(key, A_FS_B_NONE);
+        let inputs = Inputs::capture_walking(&cfg, "xyz".into(), Some("xyz".into()), None)
+            .unwrap_or_else(|why| panic!("{key}: the seat captures: {why}"));
+        let bound = bind_nested(&inputs)
+            .await
+            .unwrap_or_else(|why| panic!("{key}: the seat binds: {why}"));
+        assert_eq!(
+            gates_in(&bound, "xyz", "a"),
+            Ok(vec!["guard".to_owned(), "fs".to_owned()]),
+            "{key}: a call routed to `a` runs the global gate, then a's own list"
+        );
+        assert_eq!(
+            gates_in(&bound, "xyz", "b"),
+            Ok(vec!["guard".to_owned()]),
+            "{key}: `b` attaches no list of its own"
+        );
+        assert!(
+            gates_in(&bound, "xyz", "").is_err(),
+            "{key}: a call naming no registration is refused"
+        );
+        assert!(
+            gates_in(&bound, "xyz", "zed").is_err(),
+            "{key}: a registration the seat does not hold is refused"
+        );
+    }
+}
+
+/// A registration's own list that no walk of the seat routes a call to would never run: the seat
+/// is refused, never bound with the list inert.
+#[tokio::test]
+async fn a_registrations_own_list_with_no_walk_to_attach_to_is_refused() {
+    let cfg = nested_seat_config("servers", A_FS_B_NONE);
+    let inputs = Inputs::capture_walking(&cfg, "xyz".into(), None, None)
+        .unwrap_or_else(|why| panic!("the seat captures: {why}"));
+    assert!(
+        bind_nested(&inputs).await.is_err(),
+        "a list no walk attaches is refused"
+    );
+}
+
+/// XC-F10: a member set's hooks are decided before its walk picks the member that serves the
+/// call, so a set whose members attach differing own lists is refused when the seat is captured
+/// (the boot or the apply), with BUSBAR-3112 naming the set and the two members.
+#[test]
+fn a_member_set_whose_members_attach_differing_lists_is_refused_at_capture() {
+    use crate::plane_driver::provider_catalog::{CatalogMemberSet, CatalogPlan, RouteKind};
+    let cfg = nested_seat_config(
+        "servers",
+        "    a: { target: \"https://a.example\", hooks: [fs] }\n    \
+         b: { target: \"https://b.example\", hooks: [odd] }\n    \
+         c: { target: \"https://c.example\", hooks: [fs] }\n",
+    );
+    let pool = |members: &[&str]| CatalogPlan {
+        instance: "xyz".into(),
+        image: "plane-image".into(),
+        words: busbar_contract::member_set::MemberSetWords::CORE,
+        member_sets: BTreeMap::from([(
+            "walk:pool:twins".to_owned(),
+            CatalogMemberSet {
+                kind: RouteKind::NamedMemberSet("twins".into()),
+                config: crate::config::member_sets::MemberSetCfg {
+                    members: members
+                        .iter()
+                        .map(|name| crate::config::member_sets::MemberRef::named(*name))
+                        .collect(),
+                    ..Default::default()
+                },
+            },
+        )]),
+        selectors: BTreeMap::new(),
+        targets: BTreeMap::new(),
+    };
+    let refused = Inputs::capture_walking(
+        &cfg,
+        "xyz".into(),
+        Some("xyz".into()),
+        Some(&pool(&["a", "b"])),
+    )
+    .err()
+    .unwrap_or_default();
+    assert!(
+        refused.contains("BUSBAR-3112")
+            && refused.contains("twins")
+            && refused.contains("`a`")
+            && refused.contains("`b`"),
+        "a set whose members attach differing lists is refused, naming them: {refused:?}"
+    );
+    assert!(
+        Inputs::capture_walking(
+            &cfg,
+            "xyz".into(),
+            Some("xyz".into()),
+            Some(&pool(&["a", "c"]))
+        )
+        .is_ok(),
+        "twins attaching the same list are one set"
+    );
+}
+
+/// XC-F10 (MAIN ruling 3): a section pool (`tools.pools`, `agents.pools`) is walked under its own
+/// name; a call on it runs the global gate and the one list its members share, whether it names
+/// no member, the pool (W_MEMBER) or the member it pins (W_UPSTREAM, offered first by the pool
+/// walk), and is refused naming a registration outside the pool. A pool whose members, or the
+/// members of the pool it falls back to, attach differing lists is refused (BUSBAR-3112).
+#[tokio::test]
+async fn a_section_pool_runs_its_members_one_list_and_one_whose_lists_differ_is_refused() {
+    let cfg = nested_seat_config(
+        "servers",
+        "    a: { target: \"https://a.example\", hooks: [fs] }\n    \
+         b: { target: \"https://b.example\", hooks: [fs] }\n    \
+         c: { target: \"https://c.example\", hooks: [odd] }\n",
+    );
+    let capture = || {
+        Inputs::capture_walking(&cfg, "xyz".into(), Some("xyz".into()), None)
+            .unwrap_or_else(|why| panic!("the seat captures: {why}"))
+    };
+    let twins = ["a".to_owned(), "b".to_owned()];
+    let mut inputs = capture();
+    inputs
+        .walk_section_member_sets([("twins", &twins[..], None)])
+        .expect("twins attaching one list are a pool");
+    let bound = bind_nested(&inputs).await.expect("the seat binds");
+    let shared = Ok(vec!["guard".to_owned(), "fs".to_owned()]);
+    for container in ["", "twins", "a", "b"] {
+        assert_eq!(
+            gates_in(&bound, "twins", container),
+            shared,
+            "a call on the pool naming {container:?}"
+        );
+    }
+    assert!(
+        gates_in(&bound, "twins", "c").is_err(),
+        "a registration outside the pool is refused on its walk"
+    );
+    assert_eq!(
+        gates_in(&bound, "xyz", "c"),
+        Ok(vec!["guard".to_owned(), "odd".to_owned()]),
+        "the registration walk still runs each registration's own list"
+    );
+
+    let mixed = ["a".to_owned(), "c".to_owned()];
+    let refused = capture()
+        .walk_section_member_sets([("mixed", &mixed[..], None)])
+        .expect_err("a pool whose members attach differing lists is refused");
+    assert!(
+        refused.contains("BUSBAR-3112") && refused.contains("`mixed`"),
+        "{refused}"
+    );
+
+    let first = ["a".to_owned()];
+    let second = ["c".to_owned()];
+    assert!(
+        capture()
+            .walk_section_member_sets([
+                ("first", &first[..], Some("second")),
+                ("second", &second[..], None),
+            ])
+            .is_err(),
+        "a pool falling back to a pool whose members attach another list is refused"
+    );
+}
+
+/// L2 on hooks-attach v2: once a registration attaches its own list, a registration named like
+/// the registration walk itself would be selected by a call naming the whole walk (W_MEMBER =
+/// the instance), whose walk may pick any member, so the other members' lists would be skipped:
+/// that configuration is refused when the seat is captured. So is a list naming one hook twice.
+#[test]
+fn a_registration_named_like_its_walk_or_a_list_naming_a_hook_twice_is_refused_at_capture() {
+    let named_like_walk = nested_seat_config(
+        "servers",
+        "    xyz: { target: \"https://x.example\" }\n    \
+         a: { target: \"https://a.example\", hooks: [fs] }\n",
+    );
+    assert!(
+        Inputs::capture_walking(&named_like_walk, "xyz".into(), Some("xyz".into()), None).is_err(),
+        "a registration named like the registration walk is refused once lists attach"
+    );
+    let twice = nested_seat_config(
+        "servers",
+        "    a: { target: \"https://a.example\", hooks: [fs, fs] }\n",
+    );
+    assert!(
+        Inputs::capture_walking(&twice, "xyz".into(), Some("xyz".into()), None).is_err(),
+        "a registration's list naming a hook twice is refused"
+    );
+}

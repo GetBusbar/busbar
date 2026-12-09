@@ -15,8 +15,8 @@ use zeroize::Zeroize;
 
 use crate::{Env, Refusal};
 
-/// The most nodes a document the chain reads may hold.
-const MAX_NODES: usize = 262_144;
+/// The most nodes a document the chain reads may hold: the facade's parse budget, as text reaches.
+const MAX_NODES: usize = 250_000;
 
 /// A template interpolated as the boot interpolates it. The text holds environment values, so it
 /// is wiped on drop and never leaves this process's memory.

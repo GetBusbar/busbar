@@ -90,6 +90,8 @@ type Wire = Arc<Mutex<Vec<Vec<u8>>>>;
 struct OAuth {
     pending: Option<url::Url>,
     exchanges: usize,
+    /// The metadata documents (RFC 9728 protected resource, RFC 8414 authorization server) served.
+    discovered: Vec<String>,
 }
 
 struct Upstream {
@@ -313,6 +315,46 @@ fn serve_one(
         .push(request.raw.clone());
     let issuer = format!("https://127.0.0.1:{port}");
     let url = url::Url::parse(&format!("{issuer}{}", request.target)).expect("request URL");
+    // The metadata a discovered connection reads: the resource's (RFC 9728), naming this issuer, and the
+    // issuer's (RFC 8414), naming the endpoints the configured form would otherwise state.
+    if url
+        .path()
+        .starts_with("/.well-known/oauth-protected-resource")
+    {
+        assert_eq!(request.method, "GET");
+        oauth
+            .lock()
+            .expect("OAuth state")
+            .discovered
+            .push(url.path().to_owned());
+        let answer = json!({
+            "resource": format!("{issuer}{DOOR}"),
+            "authorization_servers": [issuer.clone()],
+            "scopes_supported": ["tools"],
+        });
+        reply(&mut conn, &answer);
+        return;
+    }
+    if url.path() == "/.well-known/oauth-authorization-server"
+        || url.path() == "/.well-known/openid-configuration"
+    {
+        assert_eq!(request.method, "GET");
+        oauth
+            .lock()
+            .expect("OAuth state")
+            .discovered
+            .push(url.path().to_owned());
+        let answer = json!({
+            "issuer": issuer.clone(),
+            "authorization_endpoint": format!("{issuer}/authorize"),
+            "token_endpoint": format!("{issuer}/token"),
+            "response_types_supported": ["code"],
+            "grant_types_supported": ["authorization_code", "refresh_token"],
+            "code_challenge_methods_supported": ["S256"],
+        });
+        reply(&mut conn, &answer);
+        return;
+    }
     if url.path() == "/authorize" {
         assert_eq!(request.method, "GET");
         assert_eq!(query(&url, "response_type"), "code");
@@ -986,4 +1028,92 @@ async fn e2e_caller_connection_the_upstream_sees_the_connection_grant_and_never_
             "request {n} to the upstream carries the caller's Busbar key"
         );
     }
+}
+
+/// [`boot`] with the `connection` form in its DISCOVERED shape: `issuer` (the pin), `resource`,
+/// `client_id`, `redirect_uri` and `scopes`, and no `authorization_endpoint` or `token_endpoint`.
+fn boot_discovering(tag: &str, upstream: &Upstream) -> Node {
+    let dir = fixture_dir(tag);
+    let (data, admin) = (common::boot::free_port(), common::boot::free_port());
+    let cfg = write_config(&dir, data, admin, upstream);
+    let written = std::fs::read_to_string(&cfg).expect("read config.yaml");
+    let discovered: String = written
+        .lines()
+        .filter(|line| {
+            let key = line.trim_start();
+            !key.starts_with("authorization_endpoint:") && !key.starts_with("token_endpoint:")
+        })
+        .map(|line| format!("{line}\n"))
+        .collect();
+    assert_ne!(written, discovered, "the configured endpoints were written");
+    std::fs::write(&cfg, discovered).expect("write the discovered form");
+    let mut node = Node {
+        child: spawn(&dir),
+        dir,
+        data,
+        admin,
+    };
+    assert!(node.wait_ready(), "busbar did not listen within 120s");
+    node
+}
+
+/// PROM-614b5425c8e289b1 ("Authorize, callback, discover, refresh and revoke upstream connections
+/// with caller-bound state and PKCE"), the DISCOVER clause: a tool server whose `connection` states
+/// only its issuer (the pin) and resource, no endpoint, finds its authorization server from the
+/// upstream's own metadata (the RFC 9728 protected-resource document naming the issuer, then the
+/// issuer's RFC 8414 document naming its endpoints). The caller is sent to the DISCOVERED
+/// authorization endpoint with core's PKCE challenge, the code is redeemed at the discovered token
+/// endpoint, and the connected caller's call is served with the upstream grant.
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_caller_connection_a_discovered_connection_finds_its_endpoints_from_upstream_metadata()
+{
+    let upstream = Upstream::start();
+    let node = boot_discovering("connect-discovered", &upstream);
+    let alice = mint(&node, "e2e-caller-connection-discovered").await;
+
+    let (status, body) = call(&node, &alice).await;
+    let address = connect_url(&node, status, &body);
+    let (status, location) = visit(&address, &alice).await;
+    let location = location.unwrap_or_default();
+    assert_eq!(
+        status, 303,
+        "the caller is sent to the discovered login: {location}"
+    );
+    assert!(
+        location.starts_with(&format!("{}/authorize?", upstream.issuer())),
+        "the authorization endpoint the issuer's metadata names: {location}"
+    );
+    assert!(
+        location.contains("code_challenge="),
+        "with core's PKCE challenge: {location}"
+    );
+    let discovered = upstream
+        .oauth
+        .lock()
+        .expect("OAuth state")
+        .discovered
+        .clone();
+    assert!(
+        discovered
+            .iter()
+            .any(|path| path == "/.well-known/oauth-authorization-server"
+                || path == "/.well-known/openid-configuration"),
+        "the authorization server's metadata was read from the upstream: {discovered:?}"
+    );
+
+    let callback = upstream.authorize(&location);
+    let completed = client()
+        .get(&callback)
+        .send()
+        .await
+        .expect("public callback");
+    let status = completed.status().as_u16();
+    let body = completed.text().await.expect("callback body");
+    assert_eq!(status, 303, "the discovered login completes: {body}");
+    assert_eq!(
+        upstream.oauth.lock().expect("OAuth state").exchanges,
+        1,
+        "the code is redeemed at the discovered token endpoint"
+    );
+    connected_call(&node, &alice).await;
 }

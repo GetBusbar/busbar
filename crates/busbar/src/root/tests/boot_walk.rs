@@ -19,6 +19,8 @@ enum Event {
     /// A DRY_RUN check, with the deployment id the instance could read while it checked.
     Check(u32, Option<[u8; 16]>),
     Deployment(u32),
+    /// The id of a store-less boot, minted by this process rather than read through a store.
+    StorelessDeployment,
     Publish([u8; 16]),
 }
 
@@ -31,6 +33,8 @@ struct Recording {
     store_needs: Option<(u32, Vec<u32>)>,
     refuse_open: Option<u32>,
     refuse_check: Option<u32>,
+    /// Set for a store-less boot: the process-local deployment id `deployment_without_store` answers.
+    storeless: Option<[u8; 16]>,
 }
 
 fn refusal(index: u32) -> OpenError {
@@ -99,6 +103,18 @@ impl BootSteps for Recording {
         Box::pin(async move {
             self.events.lock().unwrap().push(Event::Deployment(*store));
             Ok(ID)
+        })
+    }
+
+    fn storeless(&self) -> bool {
+        self.storeless.is_some()
+    }
+
+    fn deployment_without_store(&self) -> BoxFut<'_, Result<[u8; 16], String>> {
+        Box::pin(async move {
+            self.events.lock().unwrap().push(Event::StorelessDeployment);
+            self.storeless
+                .ok_or_else(|| "not a store-less boot".to_owned())
         })
     }
 
@@ -347,4 +363,67 @@ async fn effective_replanning_retains_only_completed_bootstrap_leases() {
             .count(),
         1
     );
+}
+
+/// docs/migration-1.6.md (storeless): a 1.6.0 configuration with no `store:` block has no Store and boots. The plan
+/// has 2a and 2c steps and no 2b; the walk opens every step, takes the process-local deployment id (never reading
+/// through a store), publishes it once, re-checks 2a, and opens 2c after it. No Store step is opened.
+#[tokio::test]
+async fn a_config_with_no_store_block_boots_with_no_store() {
+    let steps = Recording {
+        storeless: Some(ID),
+        ..Recording::default()
+    };
+    let plan = BootPlan {
+        steps: vec![
+            (0, BootPhase::StoreSecrets),
+            (1, BootPhase::Rest),
+            (2, BootPhase::Rest),
+        ],
+    };
+    let booted = walk(&plan, &steps)
+        .await
+        .expect("a store-less config boots");
+    assert_eq!(booted.deployment, ID);
+    assert!(
+        booted
+            .opened
+            .iter()
+            .all(|(_, phase, _)| *phase != BootPhase::Store),
+        "no Store is opened"
+    );
+    let walked: Vec<u32> = booted.opened.iter().map(|(index, _, _)| *index).collect();
+    assert_eq!(walked, [0, 1, 2]);
+    assert_eq!(
+        steps.events(),
+        [
+            Event::Open(0, None),
+            Event::StorelessDeployment,
+            Event::Publish(ID),
+            Event::Check(0, Some(ID)),
+            Event::Open(1, Some(ID)),
+            Event::Open(2, Some(ID)),
+        ]
+    );
+    assert!(!steps
+        .events()
+        .iter()
+        .any(|event| matches!(event, Event::Deployment(_))));
+
+    // A plan that names a store while the config names none is refused before anything opens.
+    let recording = Recording {
+        storeless: Some(ID),
+        ..Recording::default()
+    };
+    let refused = walk(
+        &BootPlan {
+            steps: vec![(0, BootPhase::Store)],
+        },
+        &recording,
+    )
+    .await
+    .err()
+    .expect("refused");
+    assert!(matches!(refused, BootRefused::Plan(_)), "{refused:?}");
+    assert!(recording.events().is_empty());
 }

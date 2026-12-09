@@ -2117,11 +2117,26 @@ impl PlaneAuditLog {
                     .nodes()
                     .await
                     .map_err(|_| AuditReadError::Unavailable)?;
-                let ended: EndedChains = nodes
+                // A chain an incarnation named (an earlier 1.6 build's) ends with it; a stable
+                // identity's chain ends only once every incarnation of it stopped, as a restart
+                // continues it (a chain that resumes after it ended is re-read, never skipped).
+                let mut ended: EndedChains = nodes
                     .iter()
                     .filter(|node| node.state == "stopped")
                     .map(|node| node.node_id.clone())
                     .collect();
+                let mut open: std::collections::BTreeMap<&str, bool> =
+                    std::collections::BTreeMap::new();
+                for node in &nodes {
+                    if let Some(stable) = node.stable_id.as_deref() {
+                        *open.entry(stable).or_default() |= node.state != "stopped";
+                    }
+                }
+                ended.extend(
+                    open.into_iter()
+                        .filter(|(_, held_open)| !*held_open)
+                        .map(|(stable, _)| stable.to_owned()),
+                );
                 let serving = nodes.iter().filter(|node| node.state == "live").count();
                 Ok::<_, AuditReadError>((ended, serving))
             })
@@ -3953,16 +3968,23 @@ fn native_owner(kind: u32) -> Option<Arc<NativeAudit>> {
         .get(&kind)
         .cloned()
 }
-/// The chain this process appends its admin audit to: the node id boot allocated it in the store
-/// (unique in the dataset, never reused). A process with no boot node (tests, offline utilities)
+/// The chain this process appends its admin audit to: its STABLE node identity (`node.id`, or the
+/// identity its data directory keeps), so a restart continues the chain from the head the boot
+/// restored ([`restore_native`]) instead of opening one per incarnation. One live incarnation holds
+/// a stable identity at a time (its store claim, BUSBAR-1056) and every append is conditional on
+/// the chain's head, so the chain never forks. A stable identity never takes the `node_` spelling
+/// of the per-incarnation chains an earlier 1.6 build wrote, nor `admin` (BUSBAR-1058): those stay
+/// closed chains, each verified on its own. A process with no boot node (tests, offline utilities)
 /// writes the single chain `admin`, under the same conditional append.
 fn node_chain() -> String {
-    crate::persistence::boot_identity::live()
-        .map_or_else(|| ADMIN_LOG.to_owned(), |live| live.node_id())
+    crate::persistence::boot_identity::live().map_or_else(
+        || ADMIN_LOG.to_owned(),
+        |live| live.identity().stable.to_string(),
+    )
 }
 
-/// The chain this process appends its admin audit to (a node id, or `admin` with no boot node):
-/// the chain a live audit stream reads by default.
+/// The chain this process appends its admin audit to (its stable node id, or `admin` with no boot
+/// node): the chain a live audit stream reads by default.
 #[must_use]
 pub fn own_chain() -> String {
     node_chain()

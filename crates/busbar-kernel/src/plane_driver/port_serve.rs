@@ -687,6 +687,7 @@ async fn run_pending_session<K: Calls + ?Sized, M: Members, S: UpSend>(
                 drive.members.as_deref_mut(),
                 wants.as_ref(),
                 task.request_declaration().map_err(at("declaration"))?,
+                drive.effects.issued_member().is_some(),
             )
             .map_err(at("walk"))?;
         let stage = match drive

@@ -226,7 +226,8 @@ Pagination above). `complete` is true only on an ascending read that caught up,
 and only for one chain.
 
 Every node writes its admin audit to a chain of its own (`chain` on each row: the
-node id, or `admin` for the single chain a 1.5.5 store carried); `seq` and
+node's stable id, `stable_id` in the node roster, which a restart continues; or `admin`
+for the single chain a 1.5.5 store carried); `seq` and
 `prev_hash` count within that chain, so verify each chain separately. With a store
 attached, `GET /audit` reads the store in both orders. An attached Store that
 is unavailable returns `503 unavailable`. A node without an attached audit
@@ -564,7 +565,7 @@ The 1.6.0 kernel verbs (each is served; every mutation, applied or refused, is a
 
 | Operation | Path | Scope | Does |
 | --- | --- | --- | --- |
-| `verify` | `GET /api/v1/admin/verify` | `read-only` | Verify this node's ledger: every sealed checkpoint re-hashes to its body, no node sequence goes backwards, the book is measured against the last checkpoint, and postings reconcile with the previous release's rows. A failed verification is still `200`: `ok` is the answer and `findings` says why |
+| `verify` | `GET /api/v1/admin/verify` | `read-only` | Verify this node's ledger: the counts price under the rate card (a refused bucket is a finding), journal records verify at restart, and the amendment chain and the retained and stored audit chains keep their hash links, record sequence and signatures; no balance checkpoints are sealed on this release (money is computed on every read as rate card x ledger), so `checkpoints`, `since`, `book_verified` and `discrepancies` are not applicable: always `0`, `null`, `false` and `0`, kept for API stability. A failed verification is still `200`: `ok` is the answer and `findings` says why |
 | `get_kinds` | `GET /api/v1/admin/kinds[?category=]` | `read-only` | What exists: every kind (the seven engine kinds, one per registered plane, and `core`), with its instance count. A plane row also names its `root_term` (the one root config term its image declared) and its `grant_field` (`allowed_<root term>`, the key member that grants it; null when the plane declares no kind a grant can name). The ETag is `/info.kinds_revision` |
 | `get_kind_instances` | `GET /api/v1/admin/kinds/{kind}/instances` | `read-only` | What is running: a kind's instances, each with `plugin`, `state` and `etag` |
 | `get_kind_instance` | `GET /api/v1/admin/kinds/{kind}/instances/{id}` | `read-only` | Describe one instance: `config` (under the secret rule), `config_schema`, `state`, `state_schema`, `runtime` (for a plane, `runtime.plane` is `{facts, last_refresh}`: `facts` is what the plane declares about itself, `config_section` and `root_term` among them, and `last_refresh` its last provider-catalog refresh), `health`, `links`, `views`, `actions`. A plane instance also carries `provider_protocols`: the words a provider entry's `protocol` names that plane by, exactly as the plane's image states them (its dialects, in describe order), `[]` when it states none. Core keeps no word list of its own; a word two planes state is listed on both. Group the provider library by plane with it: an entry belongs under every plane whose list holds its `protocol`, and under no plane when none does |

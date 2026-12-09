@@ -1429,3 +1429,136 @@ async fn a_headless_self_mint_is_audited_applied_without_the_key_and_a_refusal_r
     );
     served.stop().await;
 }
+
+/// PROM-47a780abf8e6b4f1 (docs/configuration.md `auth.key_ttl`: default `90d`, "the lifetime of a
+/// key minted by the self-serve token exchange"): a deployment that writes no `auth.key_ttl` builds
+/// its generation with the 90-day self-key lifetime, and the key its exchange mints expires exactly
+/// 7 776 000 seconds after it is minted. The deployment is the exchange fixture above with its
+/// `key_ttl` line removed.
+#[tokio::test]
+async fn an_omitted_key_ttl_mints_a_self_serve_key_that_expires_after_90_days() {
+    const NINETY_DAYS: u64 = 90 * 86_400;
+    assert_eq!(NINETY_DAYS, 7_776_000);
+    crate::dist_root_install::install();
+    let library_path = crate::root::test_plugins::application_store_library();
+    let module = crate::root::test_plugins::native_image(&library_path).name;
+    let manifest = crate::root::test_plugins::native_manifest(
+        "store",
+        &library_path,
+        crate::root::test_plugins::FIXTURE_PUBLISHER,
+    );
+    let library = std::fs::read(library_path).expect("the actual store library reads");
+    let directory = plugins::scratch("auth-self-default-key-ttl");
+    let archive = plugins::signed(&crate::dist_root_install::release_key(), manifest, &library);
+    std::fs::write(directory.join("store.tar.gz"), archive)
+        .expect("stage the actual store archive");
+    let settings = crate::root::test_plugins::application_store_settings(&directory);
+    assert!(
+        settings.is_object(),
+        "the actual store settings are an object"
+    );
+    let verifier_module = crate::distribution::fixture_verifier::install(&directory);
+    // The admin credential every deployment states (BUSBAR-3115): the first-party operator one.
+    let operator = crate::root::test_plugins::bind_operator_with_plugins(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
+    let operator_secret = directory.join("operator-token");
+    std::fs::write(&operator_secret, "admintok").expect("write the configured operator secret");
+    let signing = directory.join("signing-key");
+    std::fs::write(&signing, hex::encode([9u8; 32]))
+        .expect("write the actual configured signing key");
+    let deploy = busbar_kernel::config::deploy_from_deserializer(on_disk(&directory, serde_json::json!({
+        "providers": {},
+        "identity-providers": {
+            "corp": { "module": verifier_module, "settings": crate::distribution::fixture_verifier::settings("api://auth-self-groups") },
+            (operator): { "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_secret) } }
+        },
+        "auth": {
+            "chain": ["corp"], "admin_auth": [operator], "signing_key": { "file": signing },
+            "role_bindings": { "corp": { "eng": { "group": "team" } } }
+        },
+        "groups": { "team": { "child_default": { "limits": [{ "budget": 500, "per": "month" }] } } },
+        "store": { "module": module, "settings": settings },
+        "advanced": {  },
+    })), &crate::root::boot::axis_test_grammar())
+    .expect("the product deployment parses");
+    let config = busbar_kernel::config::resolve(&deploy, &Default::default())
+        .expect("the product deployment resolves");
+    let plugin_config = crate::root::test_plugins::trusted_config(&directory);
+    let crate::root::min3_boot::fixture::Admitted {
+        core: anchor,
+        rules,
+    } = crate::root::test_plugins::bootstrap_fresh_application_store(
+        &config,
+        &plugin_config,
+        &directory,
+    )
+    .await
+    .expect("the actual Store bootstraps its config authority");
+    let overlay = busbar_kernel::config::overlay::OverlayStore::from_core(anchor.clone())
+        .expect("the actual Store supports conditional config records");
+    let (app, rotate, limits) = busbar_kernel::appbuild::build_app_from_config_with_store(
+        crate::root::test_plugins::plaintext_listeners(config),
+        plugin_config,
+        Some(overlay.clone()),
+        Default::default(),
+        Default::default(),
+        (Some(directory.join(CONFIG_FILE)), None),
+        None,
+        &rules,
+        Some(anchor),
+        true,
+    )
+    .await
+    .expect("the actual product builds the session deployment");
+    limits.stage_boot();
+    let _book = crate::root::boot::book(&app, &module)
+        .await
+        .expect("the actual Store binds rate-card history and usage recovery before activation");
+    limits.keep().await.expect("the product limits commit");
+    if let Some(rotate) = rotate {
+        rotate.await;
+    }
+    let app = Arc::new(app);
+    let gov = app
+        .governance
+        .as_ref()
+        .expect("the actual Store supplies governance")
+        .clone();
+    let handle = Arc::new(busbar_kernel::state::AppHandle::new(app));
+    assert_eq!(
+        handle.load().self_key_ttl_secs,
+        NINETY_DAYS,
+        "an omitted auth.key_ttl resolves to 90 days"
+    );
+
+    let mut principal = busbar_kernel::auth::Principal::from_id("sam");
+    principal.roles = vec!["eng".to_string()];
+    let before = handle.load();
+    let minted_from = busbar_kernel::store::now();
+    let issued = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        busbar_kernel::auth::login::issue_self_key(&before, &handle, "corp", principal, false),
+    )
+    .await
+    .expect("the self-serve mint completes within ten seconds");
+    let minted_until = busbar_kernel::store::now();
+    let secret = match issued {
+        busbar_kernel::auth::login::SelfKeyIssue::Issued { secret, .. } => secret,
+        _ => panic!("the exchange issues a key"),
+    };
+    // The key's lifetime as its token states it: it is honoured one second before 90 days after the
+    // mint and refused (expired) one second after it.
+    let seal = busbar_kernel::seal::lend();
+    let token = secret.expose(&seal);
+    assert!(
+        gov.verify_token(token, minted_from + NINETY_DAYS - 1, None)
+            .is_some(),
+        "the self-serve key still verifies just before 90 days have passed"
+    );
+    assert!(
+        gov.verify_token(token, minted_until + NINETY_DAYS + 1, None)
+            .is_none(),
+        "the self-serve key is expired just after 90 days have passed"
+    );
+}

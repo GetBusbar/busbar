@@ -136,6 +136,7 @@ fn facts_with(rows: &[(&str, &str)]) -> Facts {
         "BUSBAR_PROVIDERS",
     );
     facts.env = no_env;
+    facts.resolver = busbar_migrate::Resolver::new(|_| Vec::new());
     facts.recovery_key_file = Some(recovery::key());
     facts.moves = Moves {
         terms: vec![TERM.to_owned()],

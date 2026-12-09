@@ -1283,3 +1283,226 @@ async fn a_boot_rewrap_pass_that_does_not_complete_warns_busbar_8024_once_and_ke
         "the credential stored in the clear is still accepted"
     );
 }
+
+/// A store whose reads answer `Unavailable` while `down` is set; its scans and commits still answer.
+struct ReadOutage {
+    inner: Arc<dyn busbar_contract::persistence::PersistenceBackend>,
+    down: std::sync::atomic::AtomicBool,
+}
+
+impl busbar_contract::persistence::PersistenceBackend for ReadOutage {
+    fn info(&self) -> busbar_contract::persistence::BackendInfo {
+        self.inner.info()
+    }
+    fn read(
+        &self,
+        request: Arc<busbar_contract::persistence::Read>,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::ReadResult> {
+        Box::pin(async move {
+            if self.down.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(busbar_contract::persistence::Failure::Unavailable);
+            }
+            self.inner.read(request).await
+        })
+    }
+    fn scan(
+        &self,
+        request: Arc<busbar_contract::persistence::Scan>,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::Page> {
+        self.inner.scan(request)
+    }
+    fn commit(
+        &self,
+        candidate: busbar_contract::persistence::PreparedCandidate,
+        key: busbar_contract::persistence::CommitKey,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::Decision> {
+        self.inner.commit(candidate, key)
+    }
+    fn clock(
+        &self,
+        dataset: busbar_contract::persistence::DatasetId,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::ClockObservation>
+    {
+        self.inner.clock(dataset)
+    }
+}
+
+/// F3 SECAUDIT U1 (`identity_runtime` `plain_refusal_decided`): an at-rest marker whose store read
+/// answers `Unavailable` fails closed, like a malformed record. Over a 1.5.5 store (one legacy
+/// plain row, no sealed state, no record) the boot re-seals nothing, the row stays plain, reading it
+/// is refused, and no refusal record is written.
+#[tokio::test]
+async fn an_unavailable_marker_read_refuses_plain_and_records_nothing() {
+    let (legacy, public_id, _) = legacy_store().await;
+    let rows = legacy.identity().list_credentials_since(0).await.unwrap();
+    let key = legacy
+        .identity()
+        .get_key(&rows[0].meta.key_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let outage = Arc::new(ReadOutage {
+        inner: crate::real_store::native_backend().await,
+        down: std::sync::atomic::AtomicBool::new(false),
+    });
+    let store = crate::real_store::core_over(outage.clone()).await;
+    store.identity().put_key(&key).await.unwrap();
+    store.identity().put_credential(&rows[0]).await.unwrap();
+    let g = node(store.clone(), 1, None).await;
+    outage.down.store(true, std::sync::atomic::Ordering::SeqCst);
+    let pass = g.boot_rewrap_credentials_async(now()).await;
+    outage
+        .down
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    if let Ok(pass) = &pass {
+        assert_eq!(pass.resealed, 0, "{pass:?}");
+    }
+    assert!(
+        is_plain(&row(&store).await.secret),
+        "the plain row was sealed"
+    );
+    g.refresh_async().await.unwrap();
+    let counted = Counted::default();
+    let refused = metrics::with_local_recorder(&counted, || read(&g, &public_id));
+    assert_eq!(refused, (String::new(), false));
+    assert_eq!(
+        counted.get("busbar_credential_at_rest_plain_refused_total{}"),
+        1
+    );
+    assert_eq!(refusal_record(&store).await, None, "nothing is recorded");
+}
+
+/// The credential row `public_id` names, as stored.
+async fn row_of(
+    store: &crate::persistence::facade::CoreStore,
+    public_id: &str,
+) -> CredentialSecret {
+    store
+        .identity()
+        .list_credentials_since(0)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|r| r.meta.public_id == public_id)
+        .expect("the credential row")
+}
+
+/// docs/security/1.6.0-security-posture.md:183-185, the RELOAD half: "A legacy `v1:plain:` row
+/// written before 1.6.0 is still read (with a warning) and is re-sealed at the next boot or reload
+/// with a signing key configured". A node boots over a 1.5.5 store with no signing key: the row is
+/// read, BUSBAR-8025 is logged once however often it is read. A kept reload then installs the key
+/// as the build path does (appbuild.rs, the reload's credential rotation: the store's refusal is
+/// adopted BEFORE the keys are installed, then the reload's re-wrap pass runs): the pass re-seals the
+/// row under the key, it still authenticates, and no second BUSBAR-8025 is logged.
+#[tokio::test]
+async fn a_legacy_plain_row_is_read_with_busbar_8025_once_and_resealed_at_a_kept_reload() {
+    let (store, public_id, secret) = legacy_store().await;
+    let booted = GovState::new_with_core(store.clone(), None, None)
+        .await
+        .unwrap();
+    booted.boot_rewrap_credentials_async(now()).await.unwrap();
+    booted.refresh_async().await.unwrap();
+    let (logged, _guard) = logging();
+    LEGACY_WARNED.store(false, Ordering::Relaxed);
+    assert_eq!(read(&booted, &public_id), (secret.clone(), true));
+    assert_eq!(read(&booted, &public_id), (secret.clone(), true));
+    let text = logged.0.lock().unwrap().clone();
+    assert_eq!(
+        text.matches("diag=BUSBAR-8025").count(),
+        1,
+        "the legacy row is read with one warning: {text}"
+    );
+    assert!(
+        is_plain(&row(&store).await.secret),
+        "nothing re-sealed it before the reload"
+    );
+
+    // The kept reload that configures the signing key: adopt the store's refusal, install, re-wrap.
+    booted.adopt_plain_refusal_async(now()).await;
+    booted.set_at_rest_keys(Some(keys(1, None)));
+    let pass = booted.rewrap_credentials_async(now()).await.unwrap();
+    assert_eq!(
+        (pass.resealed, pass.pending),
+        (1, 0),
+        "the reload's pass re-seals the legacy row: {pass:?}"
+    );
+    let sealed = row(&store).await;
+    assert_eq!(kid_of(&sealed.secret), keys(1, None).kid());
+    assert!(
+        !sealed.secret.contains(&secret),
+        "the stored row holds the plaintext"
+    );
+    booted.refresh_async().await.unwrap();
+    assert_eq!(read(&booted, &public_id), (secret, true));
+    let text = logged.0.lock().unwrap().clone();
+    assert_eq!(
+        text.matches("diag=BUSBAR-8025").count(),
+        1,
+        "no second legacy warning after the reload: {text}"
+    );
+}
+
+/// docs/security/1.6.0-security-posture.md:185-191, the RELOAD half: once a keyed node's boot
+/// re-seal pass has completed, a `v1:plain:` row it reads is refused and never used (BUSBAR-8039,
+/// counted in `busbar_credential_at_rest_plain_refused_total`), and no later re-wrap pass re-seals
+/// it; "it survives a restart and a reload", and "a reload behaves like a boot: it reads the record
+/// before it installs its keys". A keyed node's boot pass completes; a store writer then plants a
+/// plain row; a kept reload rotates the key as the build path does (the store's refusal adopted
+/// BEFORE the new keys are installed, then the reload's re-wrap pass): the pass re-seals the
+/// node's own row under the new key and leaves the planted row plain, and reading it is refused,
+/// logged and counted while the node's own row still authenticates.
+#[tokio::test]
+async fn a_plain_row_planted_before_a_reload_is_refused_and_never_resealed_by_the_reload_pass() {
+    let (store, public_id, secret) = legacy_store().await;
+    let g = node(store.clone(), 1, None).await;
+    let pass = g.boot_rewrap_credentials_async(now()).await.unwrap();
+    assert_eq!((pass.resealed, pass.pending), (1, 0), "{pass:?}");
+    let sealed = row(&store).await;
+    let planted = plant(&store, &sealed, 5).await;
+    // Every line from here on, so a refusal logged during the reload pass is seen too.
+    let (logged, _guard) = logging();
+
+    // The kept reload that rotates the signing key: adopt the store's refusal, install, re-wrap.
+    g.adopt_plain_refusal_async(now()).await;
+    g.set_at_rest_keys(Some(keys(2, Some(1))));
+    let pass = g.rewrap_credentials_async(now()).await.unwrap();
+    assert_eq!(
+        (pass.resealed, pass.pending),
+        (1, 0),
+        "the reload re-seals the node's own row alone: {pass:?}"
+    );
+    assert!(
+        planted_is_plain(&store, 5).await,
+        "the reload's pass sealed the planted row"
+    );
+    assert_eq!(
+        kid_of(&row_of(&store, &public_id).await.secret),
+        keys(2, None).kid(),
+        "the node's own row is re-sealed under the reloaded key"
+    );
+
+    g.refresh_async().await.unwrap();
+    let counted = Counted::default();
+    let refused = metrics::with_local_recorder(&counted, || read(&g, &planted));
+    assert_eq!(
+        refused,
+        (String::new(), false),
+        "a plain row planted before the reload authenticated"
+    );
+    assert_eq!(
+        counted.get("busbar_credential_at_rest_plain_refused_total{}"),
+        1,
+        "the refusal is counted"
+    );
+    let text = logged.0.lock().unwrap().clone();
+    assert!(
+        text.contains("diag=BUSBAR-8039"),
+        "the refusal is logged (BUSBAR-8039): {text}"
+    );
+    assert_eq!(read(&g, &public_id), (secret, true));
+
+    // A second reload pass leaves it plain too.
+    let again = g.rewrap_credentials_async(now()).await.unwrap();
+    assert_eq!(again.resealed, 0, "{again:?}");
+    assert!(planted_is_plain(&store, 5).await);
+}

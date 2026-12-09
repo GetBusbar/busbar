@@ -840,3 +840,380 @@ fn a_production_record_format_step_restores_the_pre_step_guards_first() {
         );
     }
 }
+
+/// BUSBAR-9013 as published (docs/diagnostics.md "### BUSBAR-9013", docs/errors/1.6/BUSBAR-9013.md,
+/// docs/operations.md "First start with several replicas"): over a dataset whose first start
+/// another writer owns, has not published, and is still progressing, the boot's own Store
+/// admission (`boot::admit_format`, initializing an empty store allowed, exactly as S6 calls it)
+/// waits instead of taking over, logs the BUSBAR-9013 WARN naming that owner, and is admitted
+/// only once the owner publishes.
+///
+/// (a) The captured WARN line carries `BUSBAR-9013` and `owner=<the owner's writer id>`, and no
+/// takeover (BUSBAR-9014) or format-conversion (BUSBAR-9025) line.
+/// (b) `admit_format` has not returned while the owner is live, before and after the owner
+/// makes progress (its frozen plan changes the birth record): this process holds no admitted
+/// `Startup`, so no core store, and the owner is not fenced (its publish applies).
+/// (c) No listener is open while it waits. `admit_format` is the only admission of the configured
+/// Store: `min3_boot::deployment_read_over` awaits it at the bootstrap walk's deployment point,
+/// `min3_boot::prepare_bootstrap_over` awaits that walk and then takes the admitted `Startup`
+/// ("S6 did not retain the admitted Store"), and `main.rs` `run` awaits `prepare_bootstrap`
+/// before it resolves serving, assembles the listener slots and binds them (`listener_plan.binds()`
+/// at the end of `run`; "Nothing binds until the end of `run`"). So while this future is still
+/// pending, no code that binds a listener has run in the process: the seam asserted here, the
+/// admission future not completing, is exactly "no listener bound yet".
+#[test]
+fn a_starter_waits_on_a_live_first_start_owner_logging_busbar_9013_with_no_listener_bound() {
+    use busbar_kernel::persistence::startup::{writer_hex, Progress};
+    let rt = runtime();
+    let backend = rt.block_on(crate::root::real_store::native_backend());
+    // The other writer: admitted over the empty dataset, it owns the first start, unpublished.
+    let owner = rt.block_on(crate::root::real_store::core_over(backend.clone()));
+    let first_start = owner
+        .first_start()
+        .expect("the first admission owns the dataset's first start");
+    let owner_writer = owner.authority().expect("the owner's authority").writer;
+    let owner_hex = writer_hex(&owner_writer);
+
+    let (guard, captured) = crate::root::test_plugins::capture_logs();
+    let (waited, still_waiting, admitted) = rt.block_on(async {
+        let mut admitting = Box::pin(crate::root::boot::admit_format(backend.clone(), true));
+        // Several of admission's 250 ms polls: every one answers Pending on the live owner.
+        let waited = tokio::time::timeout(std::time::Duration::from_millis(1_500), &mut admitting)
+            .await
+            .is_err();
+        // The owner makes progress (its plan frozen): the waiter keeps waiting, never takes over.
+        assert_eq!(
+            first_start.freeze(Vec::new()).await,
+            Ok(Progress::Advanced),
+            "the owner's first-start plan freezes"
+        );
+        let still_waiting =
+            tokio::time::timeout(std::time::Duration::from_millis(1_000), &mut admitting)
+                .await
+                .is_err();
+        // The owner publishes: it was not fenced, and the waiter is admitted.
+        assert_eq!(
+            first_start.publish().await,
+            Ok(Progress::Advanced),
+            "the owner, never taken over, publishes its first start"
+        );
+        let admitted = tokio::time::timeout(std::time::Duration::from_secs(30), admitting)
+            .await
+            .expect("the waiter is admitted once the owner publishes")
+            .expect("admission admits a published dataset");
+        (waited, still_waiting, admitted)
+    });
+    drop(guard);
+    let logged = crate::root::test_plugins::captured_text(&captured);
+
+    // (b) and so (c): admission had not returned while the owner was live.
+    assert!(
+        waited,
+        "admission returned while another writer owned the unpublished first start: {logged}"
+    );
+    assert!(
+        still_waiting,
+        "admission returned while the first-start owner was still progressing: {logged}"
+    );
+    // (a) The published wait line, naming the owner.
+    assert_eq!(
+        logged.matches("BUSBAR-9013").count(),
+        1,
+        "exactly one BUSBAR-9013 line (the first wait; repeats every 10 s): {logged}"
+    );
+    let line = logged
+        .lines()
+        .find(|line| line.contains("BUSBAR-9013"))
+        .expect("the BUSBAR-9013 line");
+    assert!(line.contains("WARN"), "a warning: {line}");
+    assert!(
+        line.contains(&format!("owner={owner_hex}")),
+        "names the owner {owner_hex}: {line}"
+    );
+    assert!(
+        line.contains(&format!(
+            "waiting on first start of this dataset by writer {owner_hex}"
+        )),
+        "{line}"
+    );
+    assert!(line.contains("takeover_in_s="), "{line}");
+    assert!(!logged.contains("BUSBAR-9014"), "no takeover: {logged}");
+    assert!(!logged.contains("BUSBAR-9025"), "{logged}");
+    // Admitted after the publish, under its own writer, not the owner's.
+    let core = admitted.store().expect("ordinary admission");
+    assert_ne!(
+        core.authority().expect("the waiter's authority").writer,
+        owner_writer,
+        "the waiter registered its own writer"
+    );
+}
+
+/// BUSBAR-9025 as 1.6.0 publishes it (docs/diagnostics.md "### BUSBAR-9025",
+/// docs/errors/1.6/BUSBAR-9025.md): a newer busbar's record-format conversion of this dataset is
+/// under way (the manifest at this build's format with its tail naming the newer one, the owner as
+/// its registrar, a step cursor beside it) and still progressing. The boot's own Store admission
+/// (`boot::admit_format`) waits instead of refusing at once, logs one BUSBAR-9025 WARN naming the
+/// owner, and is not admitted while it waits; it binds no listener then, as nothing downstream of
+/// this admission (the S6 deployment read, `prepare_bootstrap`, the serving build, the listener
+/// binds at the end of `main.rs` `run`) runs before it returns. This build has no record-format
+/// step, so once the owner publishes the newer format admission refuses NEWER ("run that
+/// version") and this process wrote nothing: no commit attempted, the owner's manifest as it
+/// published it.
+#[test]
+fn a_starter_waits_on_a_newer_owners_live_format_conversion_with_busbar_9025_then_refuses_newer() {
+    use busbar_kernel::persistence::startup::{writer_hex, RECORD_FORMAT};
+    let rt = runtime();
+    let backend = rt.block_on(crate::root::real_store::native_backend());
+    let (old, ns, key, manifest) = current_store(&rt, &backend);
+    let owner = [0x9au8; 16];
+    let owner_hex = writer_hex(&owner);
+    let newer = RECORD_FORMAT + 1;
+    // The newer owner opened its step: this build's format, the tail naming the newer one, the
+    // owner as registrar, its cursor beside the manifest.
+    let mut converting = manifest.clone();
+    converting[48..64].copy_from_slice(&owner);
+    converting[72..76].copy_from_slice(&newer.to_le_bytes());
+    let mut c = Candidate::default();
+    c.put
+        .push((ns, key.clone(), SecureVec::from(converting.clone())));
+    c.put
+        .push((ns, b"step".to_vec(), SecureVec::from(b"page 0".to_vec())));
+    assert_eq!(old.commit(c).unwrap(), Committed::Applied);
+
+    let watched = std::sync::Arc::new(Watched::over(backend));
+    let admitting_over: std::sync::Arc<dyn busbar_contract::persistence::PersistenceBackend> =
+        watched.clone();
+    let (guard, captured) = crate::root::test_plugins::capture_logs();
+    let mut admitting = Box::pin(crate::root::boot::admit_format(admitting_over, false));
+    // Several of admission's 250 ms polls while the conversion is live.
+    let first = rt.block_on(tokio::time::timeout(
+        std::time::Duration::from_millis(1_500),
+        &mut admitting,
+    ));
+    assert!(
+        first.is_err(),
+        "admission returned ({:?}) while a newer owner's conversion was live, instead of waiting \
+         with BUSBAR-9025: {}",
+        first.as_ref().ok().map(|answer| answer.as_ref().err()),
+        crate::root::test_plugins::captured_text(&captured)
+    );
+    // The owner makes progress (its cursor advances): still waiting, nothing claimed.
+    let mut c = Candidate::default();
+    c.put
+        .push((ns, b"step".to_vec(), SecureVec::from(b"page 1".to_vec())));
+    assert_eq!(old.commit(c).unwrap(), Committed::Applied);
+    let still = rt.block_on(tokio::time::timeout(
+        std::time::Duration::from_millis(1_000),
+        &mut admitting,
+    ));
+    assert!(
+        still.is_err(),
+        "admission returned while the newer owner's conversion was still progressing: {}",
+        crate::root::test_plugins::captured_text(&captured)
+    );
+    // The owner publishes the newer format: its records at `newer`, no tail, no cursor.
+    let mut published = converting.clone();
+    for at in [8, 12, 16, 20] {
+        published[at..at + 4].copy_from_slice(&newer.to_le_bytes());
+    }
+    published[72..76].copy_from_slice(&0u32.to_le_bytes());
+    let mut c = Candidate::default();
+    c.put
+        .push((ns, key.clone(), SecureVec::from(published.clone())));
+    c.delete.push((ns, b"step".to_vec()));
+    assert_eq!(old.commit(c).unwrap(), Committed::Applied);
+    let refused = match rt
+        .block_on(tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            admitting,
+        ))
+        .expect("admission answers once the owner publishes")
+    {
+        Ok(_) => panic!("admission admitted a store at a format this build does not read"),
+        Err(refused) => refused,
+    };
+    drop(guard);
+    let logged = crate::root::test_plugins::captured_text(&captured);
+
+    for part in ["NEWER", "run that version", "nothing was written"] {
+        assert!(refused.contains(part), "{part:?} missing from {refused}");
+    }
+    assert_eq!(
+        watched.commits(),
+        0,
+        "this process wrote nothing: no commit attempted ({refused})"
+    );
+    assert_eq!(
+        old.read(ns, &key).unwrap().map(|m| m.to_vec()),
+        Some(published),
+        "the manifest is the owner's, as it published it"
+    );
+    assert_eq!(
+        logged.matches("BUSBAR-9025").count(),
+        1,
+        "exactly one BUSBAR-9025 line (the first wait; repeats every 10 s): {logged}"
+    );
+    let line = logged
+        .lines()
+        .find(|line| line.contains("BUSBAR-9025"))
+        .expect("the BUSBAR-9025 line");
+    assert!(line.contains("WARN"), "a warning: {line}");
+    assert!(
+        line.contains(&format!("owner={owner_hex}")),
+        "names the owner {owner_hex}: {line}"
+    );
+    assert!(line.contains("since_change_s="), "{line}");
+    assert!(line.contains("claim_in_s="), "{line}");
+    assert!(!logged.contains("BUSBAR-9013"), "{logged}");
+}
+
+/// The store as the boot hands it to admission, under a newer owner whose conversion never stops
+/// changing: every read naming the step cursor answers a cursor value no read answered before (the
+/// owner commits a new step between any two polls), and every commit attempted through it is
+/// counted.
+struct Progressing {
+    watched: Watched,
+    steps: std::sync::atomic::AtomicU64,
+}
+
+impl busbar_contract::persistence::PersistenceBackend for Progressing {
+    fn info(&self) -> busbar_contract::persistence::BackendInfo {
+        self.watched.info()
+    }
+    fn read(
+        &self,
+        request: std::sync::Arc<busbar_contract::persistence::Read>,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::ReadResult> {
+        Box::pin(async move {
+            let cursor = request
+                .addresses
+                .iter()
+                .position(|address| address.key == busbar_migrate::records::CURSOR_KEY);
+            let answer = self.watched.read(request).await?;
+            let Some(at) = cursor else {
+                return Ok(answer);
+            };
+            Ok(match answer {
+                busbar_contract::persistence::ReadResult::Values {
+                    observed_at,
+                    mut values,
+                } => {
+                    if values.get(at).is_some_and(Option::is_some) {
+                        let step = self.steps.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        values[at] = Some(busbar_contract::Secret::new(
+                            format!("page {step}").into_bytes(),
+                        ));
+                    }
+                    busbar_contract::persistence::ReadResult::Values {
+                        observed_at,
+                        values,
+                    }
+                }
+                other => other,
+            })
+        })
+    }
+    fn scan(
+        &self,
+        request: std::sync::Arc<busbar_contract::persistence::Scan>,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::Page> {
+        self.watched.scan(request)
+    }
+    fn commit(
+        &self,
+        candidate: busbar_contract::persistence::PreparedCandidate,
+        key: busbar_contract::persistence::CommitKey,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::Decision> {
+        self.watched.commit(candidate, key)
+    }
+    fn clock(
+        &self,
+        dataset: busbar_contract::persistence::DatasetId,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::ClockObservation>
+    {
+        self.watched.clock(dataset)
+    }
+    fn max_commit_bytes(&self) -> Option<usize> {
+        self.watched.max_commit_bytes()
+    }
+}
+
+/// BUSBAR-9025's wait is bounded (docs/diagnostics.md "### BUSBAR-9025",
+/// docs/errors/1.6/BUSBAR-9025.md): a newer owner whose conversion rows keep changing (its writer
+/// heartbeating, a new step committed between every two polls) never stalls for the 90 s window,
+/// so without a total cap the boot would wait forever. Admission waits at most
+/// `NEWER_CONVERSION_WAIT_CAP` (2 x `FIRST_START_STALL`, 180 s) and then refuses NEWER exactly as
+/// it does once the owner publishes: "run that version", nothing written, no commit attempted.
+/// Driven on tokio's paused clock (a current-thread runtime started paused) so the 180 s are
+/// virtual; the store itself runs on its own runtime. A real-time guard fails the test when the
+/// wait does not end.
+#[test]
+fn a_newer_owners_conversion_that_never_stalls_is_waited_on_for_at_most_the_cap_then_refused_newer()
+{
+    use busbar_kernel::persistence::startup::{FIRST_START_STALL, RECORD_FORMAT};
+    let store_rt = runtime();
+    let backend = store_rt.block_on(crate::root::real_store::native_backend());
+    let (old, ns, key, manifest) = current_store(&store_rt, &backend);
+    let owner = [0x9bu8; 16];
+    let newer = RECORD_FORMAT + 1;
+    let mut converting = manifest.clone();
+    converting[48..64].copy_from_slice(&owner);
+    converting[72..76].copy_from_slice(&newer.to_le_bytes());
+    let mut c = Candidate::default();
+    c.put
+        .push((ns, key.clone(), SecureVec::from(converting.clone())));
+    c.put
+        .push((ns, b"step".to_vec(), SecureVec::from(b"page 0".to_vec())));
+    assert_eq!(old.commit(c).unwrap(), Committed::Applied);
+
+    let progressing = std::sync::Arc::new(Progressing {
+        watched: Watched::over(backend),
+        steps: std::sync::atomic::AtomicU64::new(1),
+    });
+    let admitting_over: std::sync::Arc<dyn busbar_contract::persistence::PersistenceBackend> =
+        progressing.clone();
+    let (answered, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let paused = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .start_paused(true)
+            .build()
+            .expect("a paused current-thread runtime");
+        let outcome = paused.block_on(async move {
+            let started = tokio::time::Instant::now();
+            let admitted = crate::root::boot::admit_format(admitting_over, false).await;
+            (admitted.err(), started.elapsed())
+        });
+        let _ = answered.send(outcome);
+    });
+    let (refused, waited) = answer
+        .recv_timeout(std::time::Duration::from_secs(120))
+        .expect(
+            "admission never answered while the newer owner's conversion kept changing: the \
+             BUSBAR-9025 wait has no total cap",
+        );
+    let refused = refused.expect("admission admitted a store at a format this build does not read");
+    let cap = FIRST_START_STALL * 2;
+    assert!(
+        waited >= cap,
+        "admission refused after {waited:?}, before the {cap:?} cap, while the owner's conversion \
+         kept changing: {refused}"
+    );
+    assert!(
+        waited < cap + std::time::Duration::from_secs(5),
+        "admission waited {waited:?}, past the {cap:?} cap: {refused}"
+    );
+    for part in ["NEWER", "run that version", "nothing was written"] {
+        assert!(refused.contains(part), "{part:?} missing from {refused}");
+    }
+    assert_eq!(
+        progressing.watched.commits(),
+        0,
+        "this process wrote nothing: no commit attempted ({refused})"
+    );
+    assert_eq!(
+        old.read(ns, &key).unwrap().map(|m| m.to_vec()),
+        Some(converting),
+        "the manifest is the owner's, untouched"
+    );
+}

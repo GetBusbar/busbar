@@ -145,13 +145,20 @@ async fn test_inbound_over_capacity_sheds_immediately_and_admitted_request_compl
     server.abort();
 }
 
+/// XC-F11 (BUSBAR-8014, docs/errors/1.6/BUSBAR-8014.md): an empty chain is refused at load, so the
+/// open relay that boots is the explicit `auth: { chain: [anonymous] }`, and its ERROR banner names that form,
+/// never an "empty" chain no configuration can boot with.
 #[cfg(busbar_unit_tests = "c")]
 #[test]
-fn test_open_relay_banner_names_the_explicit_empty_chain() {
-    let explicit = open_relay_banner(true).expect("explicit empty chain must banner");
+fn test_open_relay_banner_names_the_explicit_anonymous_chain() {
+    let explicit = open_relay_banner(true).expect("the explicit open relay must banner");
     assert!(
-        explicit.contains("OPEN RELAY") && explicit.contains("auth.chain is empty"),
-        "explicit-empty banner must reference auth.chain is empty; got: {explicit}"
+        explicit.contains("OPEN RELAY") && explicit.contains("chain: [anonymous]"),
+        "the open-relay banner must name the explicit anonymous chain; got: {explicit}"
+    );
+    assert!(
+        !explicit.contains("auth.chain is empty"),
+        "an empty chain is refused at load: the banner must not describe one; got: {explicit}"
     );
 }
 
@@ -1183,5 +1190,36 @@ fn only_u64_max_reads_as_no_upstream_round_trip() {
         server_timing_dur_ms(57, u64::MAX - 1),
         0.0,
         "u64::MAX - 1 is a real round trip, longer than the whole time"
+    );
+}
+
+/// ERR-R_EXPIRED-text: an expired credential answers 401 with code R_EXPIRED and core's own text
+/// "the credential has expired", whether an auth image reports its kind code EXPIRED or the generic
+/// R_EXPIRED, and whether core decides it itself. With no operator override that text is the
+/// answer, never the plugin's words.
+#[test]
+fn an_expired_credential_answers_401_with_the_credential_has_expired() {
+    use crate::refusal::{CoreRefusals, RefusalMap as _};
+    use busbar_plugin_sdk::fail::refused::R_EXPIRED;
+    use busbar_plugin_sdk::kinds::auth::auth::EXPIRED;
+    let map = CoreRefusals::new();
+    for r in [
+        map.for_auth(1, EXPIRED),
+        map.for_auth(1, R_EXPIRED),
+        map.for_core(1, R_EXPIRED),
+    ] {
+        assert_eq!(
+            (r.status, r.code, &*r.text),
+            (401, R_EXPIRED, "the credential has expired"),
+            "{r:?}"
+        );
+    }
+    // The operator's per-route text replaces core's on that route only.
+    let mut own = CoreRefusals::new();
+    own.set_text(7, R_EXPIRED, "sign in again");
+    assert_eq!(&*own.for_auth(7, EXPIRED).text, "sign in again");
+    assert_eq!(
+        &*own.for_auth(1, EXPIRED).text,
+        "the credential has expired"
     );
 }

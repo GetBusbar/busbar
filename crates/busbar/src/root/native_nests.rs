@@ -111,11 +111,20 @@ impl NativeNests {
         let reply = Self::run_child(&snapshot, context, nest, seat, route).await;
         let principal = nest.principal.as_ref().map_or("", |key| key.id.as_str());
         match (&nest.constraints, &reply) {
-            // A refused ordinary child writes ONE record: its parent unit, the instance whose route
-            // it selected and why it was refused. One that is served writes none.
+            // A refused ordinary child writes ONE record: its parent unit, the instance that asked
+            // (the seat whose plane owns the parent, as `run_child` finds it; empty when none
+            // does), the instance whose route it selected and why it was refused. One that is
+            // served writes none.
             (None, NestReply::Unserved(why)) => {
+                let asking = snapshot
+                    .served
+                    .ports
+                    .iter()
+                    .find(|own| context.accepts(own.driver.caller()))
+                    .map_or("", |own| &*own.instance);
                 let resource = crate::root::cold::nest_refused_resource(
                     &nest.parent,
+                    &asking,
                     &snapshot.served.ports[seat].instance,
                     why,
                 );

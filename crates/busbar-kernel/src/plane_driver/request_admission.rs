@@ -371,6 +371,35 @@ impl RequestRoutes {
         }
     }
 
+    /// XC-F10 (docs/circuit-breaker.md, the failover member sets): the one section member set holding
+    /// `name` when `name` is a registered member named on its own ([`Held::Member`]); `None` when
+    /// it is any other name or sits in no set, or in more than one.
+    fn member_set_holding(&self, name: &str) -> Option<&str> {
+        self.walked_member(name)?;
+        let mut holding = self
+            .section_member_sets
+            .iter()
+            .filter(|(_, set)| set.members.iter().any(|member| member == name));
+        let (set, _) = holding.next()?;
+        holding.next().is_none().then_some(set.as_str())
+    }
+
+    /// The failover member set a member pinned on its own is walked over instead of alone, so a
+    /// twin can take a call it cannot: `member_set_holding`, only when `key` may walk that set and
+    /// reach the member in it. Otherwise `None` and the member walks alone, so a pin never
+    /// reaches what the key's grants do not.
+    fn failover_member_set(
+        &self,
+        key: &VirtualKey,
+        selection: Option<&SelectedResources>,
+        name: &str,
+    ) -> Option<&str> {
+        let set = self.member_set_holding(name)?;
+        (self.section_walk_admits(key, selection, set)
+            && self.section_member_admits(key, selection, set, name))
+        .then_some(set)
+    }
+
     /// [`Self::walk_grants`] for a domain already resolved: `member` is the registered member it
     /// walks on its own ([`Self::walked_member`]), judged on that member's own name.
     fn member_walk_grants(
@@ -717,6 +746,8 @@ pub struct RequestAllocation {
     /// sum of their fees, and its budget downgrade read judges that fee. Every fee unit until told
     /// otherwise by [`Self::charging`] (fails closed, as a route that states no charges).
     fee_units: busbar_kernel_ledger::cost::FeeUnits,
+    /// A member it pins walks that member alone, never its failover member set (`pin_alone`).
+    pinned_alone: bool,
     fleet_admission: Option<tokio::sync::OwnedMutexGuard<()>>,
     armed: bool,
 }
@@ -747,6 +778,7 @@ impl RequestAllocation {
             downgrades: None,
             charges: true,
             fee_units: busbar_kernel_ledger::cost::FeeUnits::EVERY,
+            pinned_alone: false,
             fleet_admission: None,
             armed: true,
         })
@@ -759,6 +791,11 @@ impl RequestAllocation {
     pub fn with_downgrades(mut self, governance: Arc<GovState>) -> Self {
         self.downgrades = Some(governance);
         self
+    }
+    /// A member this unit pins (W_UPSTREAM) walks that member alone, never its failover member set: a
+    /// request whose credential was issued for one member, or that names its member (W_MEMBER).
+    pub(crate) fn pin_alone(&mut self) {
+        self.pinned_alone = true;
     }
     /// A counted unit: its route charges no money unit
     /// ([`crate::auth::route_record::RouteRecord::charges_money`]). Its admission judges its grant,
@@ -822,7 +859,18 @@ impl RequestAllocation {
                 }
                 (error, _) => error,
             })?;
-        self.resolve(routes, domain, Some((walk.clone(), key)))
+        // XC-F10: a member pinned on its own walks its failover member set when the key reaches the
+        // set, offered first (`RequestMemberSetReceipt::first`), so a twin can take the call.
+        let in_set = selector.filter(|_| !self.pinned_alone).and_then(|name| {
+            routes
+                .failover_member_set(&self.key, self.selection.as_deref(), name)
+                .map(|set| (name, set))
+        });
+        let key = in_set.map_or(key, |(_, set)| set.into());
+        let first = in_set.map(|(name, _)| Box::<str>::from(name));
+        let mut receipt = self.resolve(routes, domain, Some((walk.clone(), key)))?;
+        receipt.first = first;
+        Ok(receipt)
     }
     /// v1.5.5's ALL-OR-NOTHING pricing, fail-closed arm (`governance_guard`,
     /// ingress/mod.rs:376-390), asked only of a name no route holds: with a rate card in force on
@@ -921,6 +969,7 @@ impl RequestAllocation {
             fee_units: self.fee_units,
             estimates: super::usage::UnitEstimates::default(),
             hold: super::port_upstream::RoutedHold::Unrouted,
+            first: None,
             _fleet_admission: self.fleet_admission.take(),
             armed: true,
         })
@@ -1020,11 +1069,18 @@ pub struct RequestMemberSetReceipt {
     /// The member the walk chose before the money is asked: the admission holds the estimates at
     /// its price on every spend budget. Unrouted until the session chooses.
     hold: super::port_upstream::RoutedHold,
+    /// XC-F10: the member a pinned walk of its failover member set offers first; `None` on every other walk.
+    first: Option<Box<str>>,
     // Released with CommittingRequest after synchronous admission, before provider work.
     _fleet_admission: Option<tokio::sync::OwnedMutexGuard<()>>,
     armed: bool,
 }
 impl RequestMemberSetReceipt {
+    /// The member this walk of a failover member set offers first: the member the request pinned
+    /// (W_UPSTREAM), when admission walks the set holding it (`RequestRoutes::failover_member_set`).
+    pub fn first(&self) -> Option<&str> {
+        self.first.as_deref()
+    }
     pub fn member_set(&self) -> &str {
         &self.member_set
     }
@@ -1398,7 +1454,12 @@ impl AdmittedRequest {
         self.is_live()
             && Arc::ptr_eq(&self.routes, &routes.identity)
             && routes.resolve(selector).is_ok_and(|(domain, walk)| {
-                (domain == self.domain && self.walk_key() == Some(walk.as_str()))
+                (domain == self.domain
+                    && (self.walk_key() == Some(walk.as_str())
+                        // XC-F10: a pinned member admitted over its failover member set.
+                        || self.walk_key().is_some_and(|key| {
+                            selector.and_then(|name| routes.member_set_holding(name)) == Some(key)
+                        })))
                     || self
                         .asked
                         .as_ref()

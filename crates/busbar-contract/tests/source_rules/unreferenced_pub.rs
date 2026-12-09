@@ -84,11 +84,6 @@ const ALLOW: &[(&str, &str, &str)] = &[
         "plugin interface: busbar-plane-mcp plane-tools/src/line.rs:222",
     ),
     (
-        "crates/busbar-plugin-sdk/src/net.rs",
-        "dns_name_is_internal",
-        "plugin interface",
-    ),
-    (
         "crates/busbar-plugin-sdk/src/section.rs",
         "split_section",
         "plugin interface",

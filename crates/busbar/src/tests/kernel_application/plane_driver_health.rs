@@ -14,8 +14,21 @@ use crate::root::test_plugins as plugins;
 fn read_deployment(
     decisions: Option<serde_json::Value>,
 ) -> (std::path::PathBuf, Result<kernel::config::RootCfg, String>) {
+    read_deployment_over(decisions, false)
+}
+
+/// [`read_deployment`] over the in-memory application Store, or (`durable`) over the neutral durable
+/// fixture Store.
+fn read_deployment_over(
+    decisions: Option<serde_json::Value>,
+    durable: bool,
+) -> (std::path::PathBuf, Result<kernel::config::RootCfg, String>) {
     crate::dist_root_install::install();
-    let library_path = crate::root::test_plugins::application_store_library();
+    let library_path = if durable {
+        crate::root::test_plugins::fixture_store_library()
+    } else {
+        crate::root::test_plugins::application_store_library()
+    };
     let module = crate::root::test_plugins::native_image(&library_path).name;
     let manifest = crate::root::test_plugins::native_manifest(
         "store",
@@ -27,7 +40,11 @@ fn read_deployment(
     let archive = plugins::signed(&crate::dist_root_install::release_key(), manifest, &library);
     std::fs::write(directory.join("store.tar.gz"), archive)
         .expect("stage the actual store archive");
-    let settings = crate::root::test_plugins::application_store_settings(&directory);
+    let settings = if durable {
+        crate::root::test_plugins::fixture_store_settings(&directory)
+    } else {
+        crate::root::test_plugins::application_store_settings(&directory)
+    };
     assert!(
         settings.is_object(),
         "the actual store settings are an object"
@@ -58,7 +75,15 @@ async fn lane_less_app(decisions: Option<serde_json::Value>) -> Arc<kernel::stat
 }
 
 async fn lane_less_built(decisions: Option<serde_json::Value>) -> kernel::state::App {
-    let (directory, read) = read_deployment(decisions);
+    lane_less_built_over(decisions, false).await
+}
+
+/// [`lane_less_built`] over the in-memory application Store, or (`durable`) the durable fixture Store.
+async fn lane_less_built_over(
+    decisions: Option<serde_json::Value>,
+    durable: bool,
+) -> kernel::state::App {
+    let (directory, read) = read_deployment_over(decisions, durable);
     let config = read.expect("the product deployment parses and resolves");
     let plugin_config = crate::root::test_plugins::trusted_config(&directory);
     let rules =
@@ -528,4 +553,84 @@ async fn a_stateful_plane_over_the_in_memory_store_warns_busbar_7030() {
         1,
         "a registered plane on the in-memory store warns once"
     );
+}
+
+/// BUSBAR-7030 as published (docs/errors/1.6/BUSBAR-7030.md): a STATEFUL plane (a registration in
+/// its section) on the in-memory store is a WARN, not a boot refusal: the node boots and one WARN
+/// line carries the code and says plane task state will not survive a restart. The same stateful
+/// plane on a durable Store warns nothing: its state survives a restart.
+#[tokio::test]
+async fn busbar_7030_warns_only_for_a_stateful_plane_on_the_in_memory_store_and_never_refuses() {
+    let (guard, captured) = crate::root::test_plugins::capture_logs();
+    let ephemeral = lane_less_built_over(Some(serde_json::json!({ "models": {} })), false).await;
+    let logged = crate::root::test_plugins::captured_text(&captured);
+    let warned: Vec<&str> = logged
+        .lines()
+        .filter(|line| line.contains("diag=BUSBAR-7030"))
+        .collect();
+    assert_eq!(warned.len(), 1, "warned once: {logged}");
+    assert!(warned[0].contains("WARN"), "a WARN: {}", warned[0]);
+    assert!(
+        warned[0].contains("will NOT survive a restart")
+            && warned[0].contains("Configure a durable store plugin"),
+        "it names the loss and the fix: {}",
+        warned[0]
+    );
+    assert!(
+        !logged
+            .lines()
+            .any(|line| line.contains("diag=BUSBAR-7030") && line.contains("ERROR")),
+        "never an error: {logged}"
+    );
+    assert!(
+        !ephemeral.plane_slots.is_empty(),
+        "not a boot refusal: the stateful plane is configured on the booted node"
+    );
+    drop(guard);
+
+    let (guard, captured) = crate::root::test_plugins::capture_logs();
+    let durable = lane_less_built_over(Some(serde_json::json!({ "models": {} })), true).await;
+    let logged = crate::root::test_plugins::captured_text(&captured);
+    drop(guard);
+    assert_ne!(
+        durable
+            .governance
+            .as_ref()
+            .expect("the durable Store's governance")
+            .core_store_handle()
+            .expect("its CoreStore")
+            .info()
+            .durability,
+        busbar_contract::persistence::Durability::Ephemeral,
+        "the fixture Store is durable"
+    );
+    assert!(
+        !durable.plane_slots.is_empty(),
+        "the same stateful plane is configured"
+    );
+    assert!(
+        !logged.contains("diag=BUSBAR-7030"),
+        "a durable Store keeps plane task state: nothing to warn: {logged}"
+    );
+}
+
+/// BUSBAR-9028: until the root binds the durability service the probes read, the handle's
+/// readiness names `readiness-unbound` since the handle was made; once probes are bound the
+/// reason is gone.
+#[tokio::test]
+async fn an_unbound_probe_service_is_not_ready_with_busbar_9028() {
+    let app = lane_less_app(None).await;
+    let before = kernel::store::now_ms();
+    let handle = kernel::state::AppHandle::new(app.clone());
+    let after = kernel::store::now_ms();
+    let reasons = handle.readiness(&app);
+    assert_eq!(reasons.len(), 1, "{reasons:?}");
+    assert_eq!(reasons[0].diagnostic.code, 9028);
+    assert!(
+        (before..=after).contains(&reasons[0].since_ms),
+        "since the handle was made: {}",
+        reasons[0].since_ms
+    );
+    let unbound = kernel::endpoints::readyz(kernel::state::CurrentApp(app), None).await;
+    assert_eq!(unbound.status(), 503);
 }

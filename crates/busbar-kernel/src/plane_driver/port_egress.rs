@@ -734,7 +734,17 @@ impl<F: FarEnd + Send> Members for WalkMembers<'_, '_, F> {
 
     fn hook_scope(&mut self, wants: &Wants) -> Option<super::RoutedScope> {
         let far = self.0.inspected(wants)?;
-        far.scope(self.0.token)
+        let mut scope = far.scope(self.0.token)?;
+        // HOOKS-ATTACH: the registration the call is routed to, as the FORWARD names it: the
+        // member it pins (W_UPSTREAM), else the member or set it selects (W_MEMBER). Where a
+        // registration of the seat attaches its own `hooks:` list, that list is selected beside the
+        // walk's, and a call naming none (on the registration walk) or naming one its walk does not
+        // route to is refused by `Bindings::select`, never given the walk's table.
+        if let Some(named) = wants.upstream.as_deref().or(wants.member.as_deref()) {
+            let name = std::str::from_utf8(operator_name(named.as_bytes())).ok()?;
+            scope.container = Text::from(Arc::<str>::from(name));
+        }
+        Some(scope)
     }
 
     fn hook_constrain(&mut self, wants: &Wants, constraint: super::hooks::Constraint) -> bool {
@@ -1762,6 +1772,12 @@ impl PortEgress {
             wants,
         );
         route.subject.clone_from(&facts.subject);
+        // XC-F10: a member the request pinned (W_UPSTREAM), admitted over its failover member set, is offered
+        // first and no longer confines the walk to itself; the set's grants on the receipt still do.
+        if let Some(first) = receipt.and_then(RequestMemberSetReceipt::first) {
+            route.first = Some(first.into());
+            route.allowed_member = None;
+        }
         // `affinity.header_name` is honored: the set's configured header, when the request carries one, is the
         // walk's sticky key (a plane's own W_STICKY stays when the header is absent).
         if let Some(key) = head

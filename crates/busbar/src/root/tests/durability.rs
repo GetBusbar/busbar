@@ -589,3 +589,47 @@ fn test_commit_key() -> busbar_contract::persistence::CommitKey {
     )
     .expect("the top slot with a sequence from 1 is a valid key")
 }
+
+impl NativeFixture {
+    /// The journal's stored record `ordinal` removed outright under the fault path
+    /// [`Self::corrupt_original`] writes through: the node's sequence then has a gap.
+    pub(crate) async fn delete_original(&self, ordinal: u64) {
+        use busbar_contract::persistence::{Candidate, Decision, Mutation, PreparedCandidate};
+        let (mut id, address) = {
+            let requests = self.faults.requests.lock().unwrap();
+            requests
+                .iter()
+                .find_map(|request| {
+                    request.candidate().mutations.iter().find_map(|mutation| {
+                        let Mutation::Put { address, .. } = mutation else {
+                            return None;
+                        };
+                        (address.key.get(24) == Some(&b'R')
+                            && address.key.get(16..24)
+                                == Some(self.journal.node().to_be_bytes().as_slice())
+                            && address.key.get(25..) == Some(ordinal.to_be_bytes().as_slice()))
+                        .then(|| (request.candidate().id, address.clone()))
+                    })
+                })
+                .expect("journal commit contains the original address")
+        };
+        id.operation = busbar_kernel::door::op_id().0;
+        let candidate = PreparedCandidate::new(Candidate {
+            id,
+            codec: 1,
+            predicates: vec![],
+            mutations: vec![Mutation::Delete(address)],
+            time: None,
+            result: busbar_contract::Secret::new(vec![]),
+        })
+        .unwrap();
+        assert!(matches!(
+            self.faults
+                .actual
+                .commit(candidate, test_commit_key())
+                .await
+                .unwrap(),
+            Decision::Applied(_)
+        ));
+    }
+}

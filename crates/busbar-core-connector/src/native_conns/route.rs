@@ -106,12 +106,13 @@ impl crate::conns::Connector {
             return Ok(None);
         };
         let answer: Answer = Arc::new(Mutex::new((None, None, Vec::new())));
-        // The proxy's own host: operator infrastructure, no reach of the opener's.
+        // The proxy's own host: operator infrastructure, reached as the operator's own (a private proxy is the
+        // usual one), never with the opener's reach. Metadata and link-local stay refused.
         let judged = self.judge_into(
             hop.endpoint(),
             hop.secure(),
             EGRESS_OPERATOR_INFRASTRUCTURE,
-            false,
+            true,
             &answer,
         );
         if let Some(verdict) = judged {

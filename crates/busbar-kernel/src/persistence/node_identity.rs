@@ -122,6 +122,18 @@ pub fn check_operator_id(id: &str) -> Result<(), String> {
             ),
         ));
     }
+    if id == "admin" {
+        // The audit chain is named by the stable identity: `admin` is the closed chain a 1.5.5
+        // store carried, which no node appends to.
+        return Err(crate::diagnostics::coded(
+            &crate::diagnostics::NODE_ID_INVALID,
+            format_args!(
+                "node.id {id:?} is reserved: `admin` names the closed audit chain a 1.5.5 store \
+                 carried, and a node's audit chain is named by its node.id; name the node \
+                 otherwise"
+            ),
+        ));
+    }
     let alphanumeric = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit();
     let bytes = id.as_bytes();
     let admitted = (1..=MAX_LEN).contains(&bytes.len())

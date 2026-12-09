@@ -628,8 +628,9 @@ fn judge_name_answers_the_owner_default_guard_without_resolving() {
             svc::DEST_METADATA,
         ),
         ("https://\x310.0.0.7/", open, false, svc::DEST_INTERNAL),
-        ("https://127.0.0.1/", loopback, false, svc::DEST_ALLOWED),
-        ("http://127.0.0.1/", loopback, false, svc::DEST_ALLOWED),
+        // Loopback in the loopback class is the operator's reach to grant (below), never the class's.
+        ("https://127.0.0.1/", loopback, false, svc::DEST_INTERNAL),
+        ("http://127.0.0.1/", loopback, false, svc::DEST_INTERNAL),
         ("http://1.1.1.1/", loopback, false, svc::DEST_PLAINTEXT),
         ("https://\x310.0.0.7/", loopback, false, svc::DEST_INTERNAL),
         ("https://localhost/", open, false, svc::DEST_INTERNAL),
@@ -639,6 +640,12 @@ fn judge_name_answers_the_owner_default_guard_without_resolving() {
             named(&j, dest, class, strict),
             verdict,
             "`{dest}` under class {class}, strict {strict}"
+        );
+    }
+    for dest in ["https://127.0.0.1/", "http://127.0.0.1/"] {
+        assert!(
+            j.named(dest, loopback, false, true).is_ok(),
+            "`{dest}` under the operator's reach"
         );
     }
     // A class outside the defined set is refused before the guard is asked, whatever the host.

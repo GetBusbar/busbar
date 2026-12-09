@@ -2005,9 +2005,8 @@ impl Answer {
                     return Err(Violation::BadJudge);
                 }
                 // BUSBAR-6014: the operator-infrastructure class (2) belongs to a target the operator
-                // configured, never to a host a plane names, and it refuses no private address, so a plane's
-                // JUDGE in it would be told "allowed" for one. Refused as the plane's fault, before the host is
-                // asked. Logged at WARN under the published code each time (the session is cut, so a plane
+                // configured, never to a host a plane names. A plane's JUDGE in it is refused as the
+                // plane's fault, before the host is asked. Logged at WARN under the published code each time (the session is cut, so a plane
                 // cannot repeat it faster than it can open sessions).
                 if class == busbar_contract::conn::codes::EGRESS_OPERATOR_INFRASTRUCTURE {
                     crate::diagnostics::diag_warn!(

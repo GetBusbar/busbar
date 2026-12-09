@@ -1252,10 +1252,25 @@ async fn a_need_dials_localhost_through_the_system_resolver() {
         Err(NeedErr::Denied),
         "the default class refuses a loopback name"
     );
+    assert_eq!(
+        judge
+            .dial("localhost", addr.port(), LOOPBACK_ALLOWED, (7, 0))
+            .await,
+        Err(NeedErr::Denied),
+        "the loopback-allowed class alone refuses a loopback name: the reach is the operator's"
+    );
     let addrs = judge
-        .dial("localhost", addr.port(), LOOPBACK_ALLOWED, (7, 0))
+        .plan(
+            "localhost",
+            addr.port(),
+            LOOPBACK_ALLOWED,
+            true,
+            false,
+            (7, 0),
+        )
         .await
-        .expect("localhost resolves and is admitted in the loopback-allowed class");
+        .expect("localhost resolves and is admitted in the loopback-allowed class under the reach")
+        .addrs;
     assert!(
         !addrs.is_empty()
             && addrs

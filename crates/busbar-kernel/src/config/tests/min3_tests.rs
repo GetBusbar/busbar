@@ -1650,3 +1650,57 @@ fn the_shipped_configs_never_carry_the_conformance_rigs_reach_posture() {
         }
     }
 }
+
+/// docs/security/1.6.0-security-posture.md:168 and BUSBAR-3165's page: the grant is recorded as a
+/// `config.private_reach_granted` audit row per instance at every boot and kept reload. Each
+/// generation build runs `announce_private_reach` (appbuild.rs, the build path), and each run seals
+/// one row for the instance, resource `<kind>:<instance>:reach=<origins>`, outcome `applied`, under
+/// the `system` principal.
+#[tokio::test]
+async fn every_generation_build_seals_one_private_reach_granted_row_per_instance() {
+    use crate::audit::auditlog::{ensure_global_audit_stream_registered, flush_pending, AUDIT_LOG};
+    ensure_global_audit_stream_registered().await;
+    let deploy = deploy(
+        r#"
+providers: {}
+store:
+  module: postgres
+  settings: { url: "postgres://reach-audit.internal:5432/busbar" }
+  private_reach: ["https://reach-audit.internal:5432"]
+"#,
+    );
+    let cfg = crate::config::resolve(&deploy, &std::collections::HashMap::new()).expect("resolves");
+    let resource = "store:store:reach=https://reach-audit.internal:5432";
+    let sealed =
+        || AUDIT_LOG.list_filtered(0, usize::MAX, Some(PRIVATE_REACH_GRANTED), Some(resource));
+    flush_pending().await.expect("earlier rows confirmed");
+    let before = sealed().len();
+    // A boot, then a kept reload of the same configuration: one row each.
+    for builds in 1..=2 {
+        announce_private_reach(&cfg);
+        flush_pending().await.expect("the grant row is confirmed");
+        let rows = sealed();
+        assert_eq!(rows.len(), before + builds, "one row per build: {rows:?}");
+        let row = rows.last().expect("the row");
+        assert_eq!(row.action, "config.private_reach_granted", "{row:?}");
+        assert_eq!(row.outcome, crate::audit_ring::OUTCOME_APPLIED, "{row:?}");
+        assert_eq!(row.principal, "system", "{row:?}");
+    }
+}
+
+/// PROM-214dbf53b37a261c (CHANGELOG 1.6.0, `/metrics` moves to the admin listener): "`admin_listen`,
+/// default `127.0.0.1:8081`". A configuration that writes no `admin_listen` (and no `listen`) parses
+/// and resolves with the admin listener at loopback port 8081, apart from the data listener.
+#[test]
+fn an_omitted_admin_listen_is_loopback_port_8081() {
+    let written = deploy("providers: {}\n");
+    assert_eq!(written.admin_listen, "127.0.0.1:8081");
+    let cfg = crate::config::resolve(&written, &std::collections::HashMap::new())
+        .unwrap_or_else(|e| panic!("resolves: {e:?}"));
+    assert_eq!(cfg.admin_listen, "127.0.0.1:8081");
+    assert_eq!(cfg.admin_listen, crate::config::DEFAULT_ADMIN_LISTEN_ADDR);
+    assert_ne!(
+        cfg.listen, cfg.admin_listen,
+        "the data listener is not the admin one"
+    );
+}
