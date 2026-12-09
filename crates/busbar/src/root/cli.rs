@@ -690,6 +690,9 @@ async fn validate_read(
     if loaded.deploy.config_version == Some(busbar_contract::upgrade::CONFIG_FORMAT) {
         refusals.extend(opened.plane_refusals(&cfg, &images).await);
     }
+    if loaded.deploy.plugins.enabled {
+        said.extend(fips_validate_warnings(registry.as_ref()));
+    }
     if !refusals.is_empty() {
         return Err(ValidateRefusal::Check(config_validate::Refusal::Config(
             refusals,
@@ -911,6 +914,23 @@ pub(crate) async fn validate_config_command() -> i32 {
                 "    skipped: {} ({}) — {}",
                 s.manifest.name, s.file, s.reason
             );
+        }
+        for row in registry.loadable() {
+            use busbar_contract::plugin_rows::PluginRows as _;
+            let Some(fips) = registry.fips_status(&row.manifest.name) else {
+                continue;
+            };
+            if !fips.status.is_compliant() {
+                println!(
+                    "    non-fips ({}): {} ({}) — {}",
+                    fips.status.as_str(),
+                    row.manifest.name,
+                    row.file,
+                    fips.reason
+                        .as_deref()
+                        .unwrap_or("not verified as FIPS-compliant"),
+                );
+            }
         }
 
         for line in stages.lines() {
@@ -1137,6 +1157,15 @@ fn list_plugins_command() -> i32 {
         } else {
             row.status.clone()
         };
+        let status = match &row.fips {
+            Some(fips) if fips.status.is_compliant() => format!("{status} [fips_verified]"),
+            Some(fips) => format!(
+                "{status} [WARN {}: {} — not verified FIPS-compliant]",
+                diagnostics::PLUGIN_FIPS_NONCOMPLIANT.banner(),
+                fips.status.as_str()
+            ),
+            None => status,
+        };
         let line = PluginInventoryRow([
             &row.file,
             &name,
@@ -1149,6 +1178,38 @@ fn list_plugins_command() -> i32 {
         println!("{line}");
     }
     EXIT_SUCCESS
+}
+
+/// Compliance warnings emitted by `--validate` for plugins loaded under a FIPS crypto backend
+/// without verified FIPS compliance.
+pub(crate) fn fips_validate_warnings(
+    rows: &dyn busbar_contract::plugin_rows::PluginRows,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    for row in rows.loadable() {
+        let Some(fips) = rows.fips_status(&row.name) else {
+            continue;
+        };
+        if fips.status.is_compliant() {
+            continue;
+        }
+        let detail = fips
+            .reason
+            .as_deref()
+            .unwrap_or("plugin is not verified as FIPS-compliant");
+        out.push(
+            diagnostics::PLUGIN_FIPS_NONCOMPLIANT
+                .coded(format_args!(
+                    "plugin '{}' (alias '{}', file '{}', status={}): {detail}",
+                    row.name,
+                    row.alias,
+                    row.file,
+                    fips.status.as_str()
+                ))
+                .to_string(),
+        );
+    }
+    out
 }
 
 pub(crate) fn resolve_config_path(cli: Option<&str>) -> String {

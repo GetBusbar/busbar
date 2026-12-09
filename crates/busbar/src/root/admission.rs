@@ -278,6 +278,59 @@ impl PluginAdmission for RootAdmission {
             ))),
         }
     }
+
+    fn fips_classification(
+        &self,
+        tarball: &[u8],
+        cfg: &PluginsCfg,
+    ) -> Option<busbar_contract::plugin_rows::FipsClassification> {
+        let unpacked = unpack_checked(tarball, "").ok()?;
+        let policy = policy(cfg, busbar_contract::release::RELEASE).ok()?;
+        let external_crypto = crate::root::loader::sign::native_stamp(&unpacked.lib_bytes)
+            .ok()
+            .flatten()
+            .is_some_and(|stamp| crate::root::loader::scan::text(&stamp.crypto) == "external");
+        match crate::root::loader::sign::evaluate_with_fips(
+            &unpacked.lib_bytes,
+            &unpacked.manifest,
+            &policy,
+            external_crypto,
+        ) {
+            Ok((_, _, fips)) => fips,
+            Err(_) if crate::root::loader::sign::is_fips_active() => {
+                Some(crate::root::loader::sign::classify_rejected_fips(
+                    &unpacked.manifest,
+                    &policy.known_non_fips,
+                    external_crypto,
+                ))
+            }
+            Err(_) => None,
+        }
+    }
+
+    fn built_in_fips_classification(
+        &self,
+        name: &str,
+    ) -> Option<busbar_contract::plugin_rows::FipsClassification> {
+        if !crate::root::loader::sign::is_fips_active() {
+            return None;
+        }
+        if let Some((_, why)) = crate::KNOWN_NON_FIPS
+            .iter()
+            .find(|(candidate, _)| *candidate == name)
+        {
+            return Some(busbar_contract::plugin_rows::FipsClassification {
+                status: busbar_contract::plugin_rows::FipsStatus::KnownNonFips,
+                reason: Some(format!(
+                    "engine is running in FIPS mode; plugin '{name}' ({why})"
+                )),
+            });
+        }
+        Some(busbar_contract::plugin_rows::FipsClassification {
+            status: busbar_contract::plugin_rows::FipsStatus::FipsVerified,
+            reason: None,
+        })
+    }
 }
 
 fn inspect_with_policy(

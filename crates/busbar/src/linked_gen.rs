@@ -750,6 +750,16 @@ pub fn linked_source(
     ));
 
     out.push_str(
+        "/// Known non-FIPS plugin identities and aliases (`[package.metadata.busbar.known-non-fips]`)\n\
+         /// mapped to their operator-facing reason.\n\
+         static KNOWN_NON_FIPS: &[(&str, &str)] = &[\n",
+    );
+    for (identity, reason) in metadata_rows(manifest, "package.metadata.busbar.known-non-fips").1 {
+        out.push_str(&format!("    ({identity:?}, {reason:?}),\n"));
+    }
+    out.push_str("];\n");
+
+    out.push_str(
         "/// Every enabled root unit, in manifest order.\n\
          static ROOT_UNITS: &[&crate::root::linked::RootUnit] = &[\n",
     );

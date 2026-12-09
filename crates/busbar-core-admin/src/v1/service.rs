@@ -1419,6 +1419,7 @@ fn plugin_inventory_view(row: busbar_kernel::admission::Inventoried) -> PluginVi
         file: Some(row.file.clone()),
         archive_sha256: None,
         has_schema: schema_url.is_some(),
+        fips: None,
         version: row.stated.as_ref().map(|m| m.version.clone()),
         publisher: row.stated.as_ref().map(|m| m.publisher.clone()),
         interface_version: row.stated.as_ref().map(|m| m.abi_version),

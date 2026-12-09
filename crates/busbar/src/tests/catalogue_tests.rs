@@ -702,6 +702,7 @@ const PUBLISHED_DIAGNOSTIC_PROMISES: &[(u16, &str)] = &[
     (6019, "A plugin reported an error number it did not declare"),
     (6020, "A plugin's settled configuration names a host, port or origin the operator did not write"),
     (6021, "A hook's rewrite named a key its plane does not accept; it was refused before the plane"),
+    (6022, "Plugin loaded under FIPS without verified FIPS compliance"),
     (7030, "Stateful plane on the in-memory store — plane task state is lost on restart"),
     (7096, "Durable plane demotion records could not be read at boot"),
     (7106, "A plane declares a record kind the kernel keeps its own records under (the plane is refused)"),
@@ -795,7 +796,7 @@ fn every_published_diagnostic_promise_names_its_registry_entry_and_nothing_else_
         all.iter().map(|d| (d.code, *d)).collect();
     assert_eq!(
         PUBLISHED_DIAGNOSTIC_PROMISES.len(),
-        303,
+        304,
         "the promise table lists every published, non-retired diagnostic"
     );
     for (code, title) in PUBLISHED_DIAGNOSTIC_PROMISES {

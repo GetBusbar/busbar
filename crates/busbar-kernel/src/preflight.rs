@@ -3,7 +3,9 @@
 
 use std::sync::Arc;
 
-use crate::diagnostics::{diag_warn, PLUGIN_LOADED_UNVERIFIED, PLUGIN_SKIPPED_TRUST_POLICY};
+use crate::diagnostics::{
+    diag_warn, PLUGIN_FIPS_NONCOMPLIANT, PLUGIN_LOADED_UNVERIFIED, PLUGIN_SKIPPED_TRUST_POLICY,
+};
 
 use crate::{config, config_validate, governance};
 
@@ -904,7 +906,39 @@ fn log_build(n: BuildNote<'_>, dir: &str) {
         ),
         BuildNote::Scanned { rows, copies } => {
             log_scanned_rows(&rows.loadable(), &rows.skipped(), copies, dir);
+            log_fips_statuses(rows);
         }
+    }
+}
+
+fn log_fips_statuses(rows: &dyn PluginRows) {
+    for p in rows.loadable() {
+        let Some(fips) = rows.fips_status(&p.name) else {
+            continue;
+        };
+        if fips.status.is_compliant() {
+            continue;
+        }
+        let reason = fips
+            .reason
+            .as_deref()
+            .unwrap_or("plugin is not verified as FIPS-compliant");
+        diag_warn!(
+            PLUGIN_FIPS_NONCOMPLIANT,
+            plugin = %p.name,
+            alias = %p.alias,
+            kind = %p.kind,
+            file = %p.file,
+            fips_status = fips.status.as_str(),
+            reason = %reason,
+            "engine is running in FIPS mode; loaded plugin is not verified as FIPS-compliant"
+        );
+        crate::audit::auditlog::record_plugin_refusal(
+            crate::audit::auditlog::PluginRefusal::FipsNonCompliant,
+            "file",
+            &p.file,
+            fips.status.as_str(),
+        );
     }
 }
 

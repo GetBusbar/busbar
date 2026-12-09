@@ -173,3 +173,16 @@ retired_header = "x-admin-token"
 # presents a credential in: withheld from every plane, kept by no keep list, never a record label.
 [package.metadata.busbar.client-credentials]
 fields = "x-api-key api-key x-goog-api-key x-amz-security-token"
+
+# Known non-FIPS plugins: plugins whose native client drivers or authentication rely on non-FIPS
+# cryptography. Under default FIPS posture (plugins.trust.fips_strict: false), they load with
+# compliance callouts classified as `known_non_fips`; under fips_strict: true they are refused.
+[package.metadata.busbar.known-non-fips]
+busbar-store-oracle = "Oracle store requires non-FIPS authentication algorithms and native driver cannot use a FIPS-validated crypto module"
+busbar-store-oracle-plugin = "Oracle store requires non-FIPS authentication algorithms and native driver cannot use a FIPS-validated crypto module"
+store-oracle = "Oracle store requires non-FIPS authentication algorithms and native driver cannot use a FIPS-validated crypto module"
+oracle = "Oracle store requires non-FIPS authentication algorithms and native driver cannot use a FIPS-validated crypto module"
+busbar-store-mysql = "MySQL store uses native client authentication and TLS that cannot use a FIPS-validated crypto module"
+busbar-store-mysql-plugin = "MySQL store uses native client authentication and TLS that cannot use a FIPS-validated crypto module"
+store-mysql = "MySQL store uses native client authentication and TLS that cannot use a FIPS-validated crypto module"
+mysql = "MySQL store uses native client authentication and TLS that cannot use a FIPS-validated crypto module"

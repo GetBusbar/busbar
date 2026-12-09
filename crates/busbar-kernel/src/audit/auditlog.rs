@@ -502,6 +502,7 @@ pub const AUDIT_ACTIONS: &[&str] = &[
     "plugin.credential.revoke",
     "plugin.credential.rotate",
     "plugin.declined",
+    "plugin.fips.non_compliant",
     "plugin.health",
     "plugin.inspect",
     "plugin.install",
@@ -3661,6 +3662,8 @@ pub enum PluginRefusal {
     /// Another op of the instance answered with a diagnostic its Statement declares, at error: a
     /// refusal it met while serving (an IdP destination it refused, say).
     Op,
+    /// A FIPS-mode engine admitted a plugin classified as `known_non_fips` or `unverified`.
+    FipsNonCompliant,
 }
 
 impl PluginRefusal {
@@ -3671,6 +3674,7 @@ impl PluginRefusal {
             Self::Need => "plugin.need",
             Self::Open => "plugin.open",
             Self::Op => "plugin.op",
+            Self::FipsNonCompliant => "plugin.fips.non_compliant",
         }
     }
 
@@ -3678,7 +3682,9 @@ impl PluginRefusal {
     pub const fn outcome(self) -> &'static str {
         match self {
             Self::Trust | Self::Need | Self::Op => busbar_contract::vocab::OUTCOME_REJECTED,
-            Self::Open | Self::Unverified => busbar_contract::vocab::OUTCOME_DEGRADED,
+            Self::Open | Self::Unverified | Self::FipsNonCompliant => {
+                busbar_contract::vocab::OUTCOME_DEGRADED
+            }
         }
     }
 }

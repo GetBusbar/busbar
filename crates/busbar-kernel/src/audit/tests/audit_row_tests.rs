@@ -581,6 +581,7 @@ const DYNAMIC: &[Dynamic] = &[
         feeds: &[],
         listed: &[
             "plugin.trust",
+            "plugin.fips.non_compliant",
             "plugin.need",
             "plugin.open",
             "plugin.op",
