@@ -136,3 +136,39 @@ async fn canceled_blocked_writer_releases_its_real_payload_and_cell() {
     assert!(run.await.unwrap_err().is_cancelled());
     assert_eq!(process.used(), Claim::default());
 }
+
+/// LIM-OUTPUT_BYTES: the protected reply storage is exactly one 4 MiB message plus its 24-byte
+/// header room. A reply filling the storage to its last byte (`24..OUTPUT_BYTES`, one whole
+/// message) is admitted; one byte more, either past the storage's end or one byte longer than a
+/// message, is refused as `Capacity`, and the refused write publishes and keeps nothing.
+#[test]
+fn output_bytes_admits_the_full_storage_and_refuses_one_byte_more() {
+    assert_eq!(OUTPUT_BYTES, super::frame::MAX_MESSAGE + 24);
+    assert_eq!(super::frame::MAX_MESSAGE, 4 << 20);
+    let process = ChannelBudget::new();
+    let instance = process.instance();
+    let unit = instance.unit();
+
+    let inspection = ReplyStorage::new(&unit).unwrap();
+    assert_eq!(inspection.output().len(), OUTPUT_BYTES);
+    assert!(matches!(
+        inspection.into_write(24..OUTPUT_BYTES + 1, &instance.link()),
+        Err(WriteRefused::Capacity)
+    ));
+    assert_eq!(process.used(), Claim::default());
+
+    let inspection = ReplyStorage::new(&unit).unwrap();
+    assert!(matches!(
+        inspection.into_write(23..OUTPUT_BYTES, &instance.link()),
+        Err(WriteRefused::Capacity)
+    ));
+    assert_eq!(process.used(), Claim::default());
+
+    let inspection = ReplyStorage::new(&unit).unwrap();
+    let writer = inspection
+        .into_write(24..OUTPUT_BYTES, &instance.link())
+        .expect("a reply ending at the storage's last byte is admitted");
+    assert_eq!(writer.len(), OUTPUT_BYTES - 24);
+    drop(writer);
+    assert_eq!(process.used(), Claim::default());
+}
