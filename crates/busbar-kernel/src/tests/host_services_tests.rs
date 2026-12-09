@@ -2792,3 +2792,96 @@ async fn unreadable_trust_records_log_busbar_7096_and_refuse_the_instance() {
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(lines[0].contains("error="), "{lines:?}");
 }
+/// What the node logs on this thread (every level) until the guard drops.
+#[cfg(busbar_unit_tests = "c")]
+#[derive(Clone, Default)]
+struct HostSaid(Arc<Mutex<Vec<u8>>>);
+
+#[cfg(busbar_unit_tests = "c")]
+impl std::io::Write for HostSaid {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(busbar_unit_tests = "c")]
+impl HostSaid {
+    fn text(&self) -> String {
+        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+    }
+}
+
+#[cfg(busbar_unit_tests = "c")]
+fn host_listening() -> (tracing::subscriber::DefaultGuard, HostSaid) {
+    let said = HostSaid::default();
+    let writer = said.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_target(false)
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .finish();
+    let guard = tracing::subscriber::set_default(subscriber);
+    tracing::callsite::rebuild_interest_cache();
+    (guard, said)
+}
+
+#[cfg(busbar_unit_tests = "c")]
+#[tokio::test]
+async fn an_unreadable_demotion_set_at_boot_logs_busbar_7096() {
+    use trust_ordering_tests::native::*;
+    let r = Rig::new().await;
+    r.backend.refuse_scan.store(true, Ordering::SeqCst);
+    let (_guard, said) = host_listening();
+    assert!(matches!(
+        r.node.admit(&"unread".into(), facts()).await,
+        Err(AdmitRefused::TrustUnread(_))
+    ));
+    let text = said.text();
+    assert_eq!(text.matches("diag=BUSBAR-7096").count(), 1, "{text:?}");
+    assert!(text.contains("ERROR"), "{text:?}");
+}
+
+#[cfg(busbar_unit_tests = "c")]
+#[test]
+fn a_plane_declaring_a_kernel_record_kind_is_refused_with_busbar_7106() {
+    let r = rig();
+    let (_guard, said) = host_listening();
+    let refused = r.s.admit_sync(
+        "kernel-kind-squatter",
+        InstanceFacts {
+            record_kinds: vec![RecordSchemaId::new(crate::governance::TICKET_RECORD_KIND)],
+            ..InstanceFacts::default()
+        },
+    );
+    match refused {
+        Err(AdmitRefused::KindReserved { instance, kind }) => {
+            assert_eq!(instance.as_ref(), "kernel-kind-squatter");
+            assert_eq!(kind, crate::governance::TICKET_RECORD_KIND);
+        }
+        other => panic!("a kernel record kind is refused: {other:?}"),
+    }
+    let text = said.text();
+    assert_eq!(text.matches("diag=BUSBAR-7106").count(), 1, "{text:?}");
+    assert!(text.contains("ERROR"), "{text:?}");
+    assert!(
+        text.contains(crate::governance::TICKET_RECORD_KIND),
+        "the diagnostic names the kind: {text:?}"
+    );
+}
+
+#[cfg(busbar_unit_tests = "c")]
+#[test]
+fn the_entitlement_undeclared_scope_kind_diagnostic_is_logged_with_busbar_8021() {
+    let r = rig();
+    let (_guard, said) = host_listening();
+    assert!(!entitled(&r, 1, None, "other:one"));
+    let text = said.text();
+    assert_eq!(text.matches("diag=BUSBAR-8021").count(), 1, "{text:?}");
+    assert!(text.contains("scope_kind=other"), "{text:?}");
+    assert!(text.contains("instance=inst"), "{text:?}");
+}
