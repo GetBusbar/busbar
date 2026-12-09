@@ -733,7 +733,8 @@ async fn plant(
     let mut planted = like.clone();
     planted.meta.id = format!("cred_planted_{n}");
     planted.meta.public_id = format!("AKIA_PLANTED_{n}");
-    planted.meta.slot = n;
+    // The key's other slot (a key holds two, 0 and 1): the store refuses any other.
+    planted.meta.slot = 1 - like.meta.slot;
     planted.secret = format!("v1:plain:planted-by-a-store-writer-{n}").into();
     store.identity().put_credential(&planted).await.unwrap();
     planted.meta.public_id.clone()
