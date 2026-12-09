@@ -177,12 +177,11 @@ async fn a_retired_key_skip_seals_one_rejected_plugin_trust_record() {
     );
 }
 
-/// #260 (DES-1): on a FIPS backend a busbar-sealed drop-in whose release does not attest the
-/// crypto-graph and fips-verify gates is refused through the real directory scan, and the boot
-/// logger seals one rejected `plugin.trust` record coded `crypto_unattested`, as it does for
-/// `external_crypto`.
+/// Default FIPS policy (`fips_strict: false`): an unattested first-party drop-in loads instead of
+/// refusing, emits a `BUSBAR-6022` warning naming `unverified`, and seals a degraded
+/// `plugin.fips.non_compliant` audit record.
 #[tokio::test]
-async fn a_fips_backend_refusal_of_an_unattested_first_party_seal_is_audited() {
+async fn on_fips_an_unattested_first_party_plugin_loads_with_busbar_6022_and_audit() {
     use busbar_contract::plugin_rows::PluginRows;
     use busbar_plugin_loader::sign::{
         seal_test_artifact, FipsBackend, FirstPartyKey, Manifest, SigningKey, TrustPolicy,
@@ -191,7 +190,7 @@ async fn a_fips_backend_refusal_of_an_unattested_first_party_seal_is_audited() {
 
     ensure_global_audit_stream_registered().await;
     let file = "fips-unattested-sealed-probe.tar.gz";
-    let lib = b"fips unattested first-party probe library; refused before it is ever opened";
+    let lib = b"fips unattested first-party probe library; admitted with callouts by default";
     let root = SigningKey::from_bytes(&[61; 32]);
     let manifest = seal_test_artifact(
         &root,
@@ -218,7 +217,6 @@ async fn a_fips_backend_refusal_of_an_unattested_first_party_seal_is_audited() {
         .expect("package the probe");
     std::fs::write(dir.join(file), tarball).expect("write the probe tarball");
     let policy = TrustPolicy {
-        allow_untrusted: true,
         binary_version: "1.6.0".into(),
         first_party_keys: vec![FirstPartyKey::unnamed(root.verifying_key())],
         ..TrustPolicy::default()
@@ -226,53 +224,65 @@ async fn a_fips_backend_refusal_of_an_unattested_first_party_seal_is_audited() {
     let registry = {
         let _fips = FipsBackend::link();
         busbar_plugin_loader::scan_and_validate(&dir, &policy)
-            .expect("a refused plugin is skipped, not fatal")
+            .expect("plugins directory scans cleanly under default FIPS posture")
     };
     let _ = std::fs::remove_dir_all(&dir);
 
     let loadable = PluginRows::loadable(&registry);
     let skipped = PluginRows::skipped(&registry);
-    assert!(
-        loadable.is_empty(),
-        "a FIPS backend loads no first-party release that does not attest its gates: {loadable:?}"
-    );
-    assert_eq!(skipped.len(), 1, "the refusal is a skip: {skipped:?}");
     assert_eq!(
-        skipped[0].code, "crypto_unattested",
-        "{}",
-        skipped[0].reason
+        loadable.len(),
+        1,
+        "default FIPS posture loads an unattested first-party plugin: {loadable:?}"
     );
+    assert!(skipped.is_empty(), "no skip expected: {skipped:?}");
 
-    log_scanned_rows(&loadable, &skipped, &[], "/plugins");
+    let (heard, _guard) = heard();
+    super::log_build(
+        super::BuildNote::Scanned {
+            rows: &registry,
+            copies: &[],
+        },
+        "/plugins",
+    );
+    let lines = coded(&heard, "BUSBAR-6022");
+    assert_eq!(lines.len(), 1, "one BUSBAR-6022 warning emitted: {lines:?}");
+    assert_eq!(lines[0].0, tracing::Level::WARN);
+    for word in ["fips-unattested-sealed-probe", "unverified", "FIPS"] {
+        assert!(lines[0].1.contains(word), "{word}: {}", lines[0].1);
+    }
 
-    let resource = plugin_refusal_resource("file", file, "crypto_unattested");
+    let resource = plugin_refusal_resource("file", file, "unverified");
     crate::audit::auditlog::flush_pending()
         .await
-        .expect("native refusal audit confirmed");
+        .expect("native callout audit confirmed");
     let sealed = AUDIT_LOG.list_filtered(
         0,
         usize::MAX,
-        Some(PluginRefusal::Trust.action()),
+        Some("plugin.fips.non_compliant"),
         Some(&resource),
     );
-    assert_eq!(sealed.len(), 1, "one record per refusal: {sealed:?}");
-    assert_eq!(sealed[0].outcome, "rejected");
+    assert_eq!(
+        sealed.len(),
+        1,
+        "one degraded plugin.fips.non_compliant audit record: {sealed:?}"
+    );
+    assert_eq!(sealed[0].outcome, "degraded");
     assert_eq!(sealed[0].principal, PLUGIN_REFUSAL_PRINCIPAL);
 }
 
-/// FIPS admission (CRYPTO-SEAM §9 "no external"): on a crypto backend that admits no external
-/// plugin, an unsigned drop-in is refused through the real directory scan with every
-/// `plugins.trust` opt-in on, and the boot logger seals one rejected `plugin.trust` record coded
-/// `external_crypto`, never an unverified load. `FipsBackend` substitutes only the backend's
-/// answer (`EXTERNAL_PLUGINS = false`); the scan and the logger are the shipped ones.
+/// Default FIPS policy (`fips_strict: false`): an unsigned drop-in permitted by
+/// `plugins.trust.allow_untrusted: true` is admitted instead of refused `external_crypto`, emits
+/// `BUSBAR-6022` alongside `BUSBAR-6003`, and seals one degraded `plugin.fips.non_compliant` audit
+/// record.
 #[tokio::test]
-async fn a_fips_backend_refusal_of_an_unsigned_drop_in_seals_one_external_crypto_record() {
+async fn on_fips_an_unsigned_drop_in_under_allow_untrusted_loads_with_busbar_6022_and_audit() {
     use busbar_contract::plugin_rows::PluginRows;
     use busbar_plugin_loader::sign::{sha256_hex, FipsBackend, Manifest, TrustPolicy};
 
     ensure_global_audit_stream_registered().await;
     let file = "fips-external-unsigned-probe.tar.gz";
-    let lib = b"fips external-plugin probe library; refused before it is ever opened";
+    let lib = b"fips external-plugin probe library; admitted under allow_untrusted with callout";
     let manifest = Manifest {
         name: "fips-external-unsigned-probe".into(),
         alias: "fips-external-unsigned-probe".into(),
@@ -300,44 +310,52 @@ async fn a_fips_backend_refusal_of_an_unsigned_drop_in_seals_one_external_crypto
     let registry = {
         let _fips = FipsBackend::link();
         busbar_plugin_loader::scan_and_validate(&dir, &policy)
-            .expect("a refused plugin is skipped, not fatal")
+            .expect("plugins directory scans cleanly under default FIPS posture")
     };
     let _ = std::fs::remove_dir_all(&dir);
 
     let loadable = PluginRows::loadable(&registry);
     let skipped = PluginRows::skipped(&registry);
-    assert!(
-        loadable.is_empty(),
-        "a FIPS backend loads no unsigned plugin, allow_untrusted or not: {loadable:?}"
+    assert_eq!(
+        loadable.len(),
+        1,
+        "default FIPS posture with allow_untrusted loads unsigned plugins: {loadable:?}"
     );
-    assert_eq!(skipped.len(), 1, "the refusal is a skip: {skipped:?}");
-    assert_eq!(skipped[0].code, "external_crypto", "{}", skipped[0].reason);
+    assert!(skipped.is_empty(), "no skip expected: {skipped:?}");
 
-    log_scanned_rows(&loadable, &skipped, &[], "/plugins");
+    let (heard, _guard) = heard();
+    super::log_build(
+        super::BuildNote::Scanned {
+            rows: &registry,
+            copies: &[],
+        },
+        "/plugins",
+    );
+    assert_eq!(coded(&heard, "BUSBAR-6003").len(), 1);
+    let lines = coded(&heard, "BUSBAR-6022");
+    assert_eq!(lines.len(), 1, "one BUSBAR-6022 warning emitted: {lines:?}");
+    assert_eq!(lines[0].0, tracing::Level::WARN);
+    for word in ["fips-external-unsigned-probe", "unverified", "FIPS"] {
+        assert!(lines[0].1.contains(word), "{word}: {}", lines[0].1);
+    }
 
-    let resource = plugin_refusal_resource("file", file, "external_crypto");
+    let resource = plugin_refusal_resource("file", file, "unverified");
     crate::audit::auditlog::flush_pending()
         .await
-        .expect("native refusal audit confirmed");
+        .expect("native callout audit confirmed");
     let sealed = AUDIT_LOG.list_filtered(
         0,
         usize::MAX,
-        Some(PluginRefusal::Trust.action()),
+        Some("plugin.fips.non_compliant"),
         Some(&resource),
     );
-    assert_eq!(sealed.len(), 1, "one record per refusal: {sealed:?}");
-    assert_eq!(sealed[0].outcome, "rejected");
+    assert_eq!(
+        sealed.len(),
+        1,
+        "one degraded plugin.fips.non_compliant audit record: {sealed:?}"
+    );
+    assert_eq!(sealed[0].outcome, "degraded");
     assert_eq!(sealed[0].principal, PLUGIN_REFUSAL_PRINCIPAL);
-    let unverified = AUDIT_LOG.list_filtered(
-        0,
-        usize::MAX,
-        Some(PluginRefusal::Unverified.action()),
-        Some(&plugin_refusal_resource("file", file, "unverified")),
-    );
-    assert!(
-        unverified.is_empty(),
-        "a refused plugin is never recorded as an unverified load: {unverified:?}"
-    );
 }
 
 /// The text of every event the thread logged, `name=value` per field, with its level.

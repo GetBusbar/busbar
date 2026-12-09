@@ -3760,3 +3760,33 @@ fn default_breaker_window_secs_fires_at_its_published_value() {
         "a stated window replaces the default"
     );
 }
+
+#[test]
+fn plugins_trust_fips_strict_defaults_false_and_changes_security_digest() {
+    let base: PluginsCfg =
+        busbar_contract::yaml::from_str("enabled: true\n").expect("default plugins config parses");
+    let explicit_false: PluginsCfg =
+        busbar_contract::yaml::from_str("enabled: true\ntrust:\n  fips_strict: false\n")
+            .expect("explicit fips_strict: false parses");
+    let strict: PluginsCfg =
+        busbar_contract::yaml::from_str("enabled: true\ntrust:\n  fips_strict: true\n")
+            .expect("explicit fips_strict: true parses");
+
+    let grammar = crate::config::Grammar::empty();
+    let cfg = crate::config::deploy_from_yaml_str("providers: {}\n", &grammar).unwrap();
+    let (resolved, _) = crate::config::resolve_saying(&cfg, &Default::default());
+    let root = resolved.unwrap();
+
+    let d_default = crate::config::security_policy::root_digest(&root, &base);
+    let d_false = crate::config::security_policy::root_digest(&root, &explicit_false);
+    let d_strict = crate::config::security_policy::root_digest(&root, &strict);
+    assert_eq!(
+        d_default, d_false,
+        "fips_strict must default to false (non-FIPS/unverified plugins allowed with callouts)"
+    );
+    assert_eq!(
+        d_default.changed(&d_strict),
+        ["plugins.trust"],
+        "toggling fips_strict must change the plugins.trust security digest"
+    );
+}
