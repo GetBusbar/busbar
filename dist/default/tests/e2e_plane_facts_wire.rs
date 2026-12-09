@@ -1265,6 +1265,136 @@ mod e2e_plane_facts_wire {
         }
     }
 
+    /// PLG-WEB-request-log-file ("Append every request line as JSONL") across two runs of the real
+    /// binary with the dropped-in file exporter: three served requests leave exactly their three
+    /// lines; the process stops (SIGTERM) and starts again on the same config, and two more served
+    /// requests leave exactly five. The first run's bytes are an unchanged prefix, and the five
+    /// lines' `correlation_id`s are the five answers' `x-request-id`s, in the order they were served:
+    /// none dropped, none duplicated, none reordered.
+    #[test]
+    fn case3_the_request_log_file_keeps_the_earlier_runs_lines_and_appends_each_request_in_order() {
+        const FILE_IMAGE: &str = "BUSBAR_TEST_EXPORT_FILE_CDYLIB";
+        crate::common::needs_dropped_in_plugins(FILE_IMAGE);
+        assert!(
+            std::env::var_os(FILE_IMAGE).is_some(),
+            "{FILE_IMAGE} names the dropped-in file exporter (busbar-ci-checks test-libs row export-file)"
+        );
+        let out = std::env::temp_dir().join(format!(
+            "busbar-e2e-request-log-runs-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |since| since.as_nanos())
+        ));
+        std::fs::create_dir_all(&out).expect("the export directory");
+        let path = out.join("requests.jsonl");
+        let east = Scripted::start(
+            200,
+            &chat_answer(EAST.prompt_tokens, EAST.completion_tokens),
+        );
+        let west = Scripted::start(
+            200,
+            &chat_answer(WEST.prompt_tokens, WEST.completion_tokens),
+        );
+        let mut node = priced_duo("request-log-runs", &east, &west)
+            .staged_release_image("export", FILE_IMAGE)
+            .section(&format!(
+                "export:\n  req-file: {{ module: request-log-file, settings: {{ path: \"{}\" }} }}\n",
+                path.display()
+            ))
+            .boot();
+        // Each served request's `x-request-id`, in the order served.
+        let mut answered: Vec<String> = Vec::new();
+        let mut serve = |node: &Node, token: &str, n: usize| {
+            for _ in 0..n {
+                let reply = post_json(node.data, "/v1/chat/completions", token, &chat(EAST.model));
+                assert_eq!(reply.status, 200, "the call is served: {}", reply.text());
+                let id = reply
+                    .header("x-request-id")
+                    .unwrap_or_else(|| panic!("a served answer carries x-request-id: {reply:?}"))
+                    .to_owned();
+                answered.push(id);
+            }
+        };
+        // The file once it holds `lines` lines (and no more arrive within a short settle).
+        let holding = |lines: usize| -> Vec<u8> {
+            let deadline = Instant::now() + WAIT;
+            loop {
+                let bytes = std::fs::read(&path).unwrap_or_default();
+                let count = bytes.iter().filter(|b| **b == b'\n').count();
+                assert!(
+                    count <= lines,
+                    "more lines than requests ({count} > {lines}) in {}",
+                    path.display()
+                );
+                if count == lines {
+                    std::thread::sleep(Duration::from_millis(500));
+                    let settled = std::fs::read(&path).unwrap_or_default();
+                    assert_eq!(
+                        settled, bytes,
+                        "no further line arrives for {lines} requests"
+                    );
+                    return bytes;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "the request-log-file exporter wrote {count} of {lines} lines to {}",
+                    path.display()
+                );
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        };
+
+        let first_key = node.mint(&json!({ "name": "request-log-run-1", "allowed_pools": ["*"] }));
+        serve(&node, first_key.token.as_str(), 3);
+        let first = holding(3);
+
+        // The first run ends; the second starts on the same config and the same file. The
+        // in-memory Store ends with the process, so the second run's caller holds a key minted there.
+        node.terminate();
+        assert!(
+            node.exited_within(Duration::from_secs(30)).is_some(),
+            "the first run stops on SIGTERM"
+        );
+        assert_eq!(
+            std::fs::read(&path).unwrap_or_default(),
+            first,
+            "stopping the first run leaves its three lines as they were"
+        );
+        node.reboot();
+        let second_key = node.mint(&json!({ "name": "request-log-run-2", "allowed_pools": ["*"] }));
+        serve(&node, second_key.token.as_str(), 2);
+        let second = holding(5);
+        let _ = std::fs::remove_dir_all(&out);
+
+        assert!(
+            second.starts_with(&first),
+            "the first run's lines are an unchanged prefix of the file after the second run"
+        );
+        let text = String::from_utf8(second).expect("the file is UTF-8");
+        assert!(text.ends_with('\n'), "every record ends its line");
+        let written: Vec<String> = text
+            .lines()
+            .map(|line| {
+                let record = busbar_contract::json::parse_value(line.as_bytes())
+                    .unwrap_or_else(|e| panic!("each line is one JSON value ({e:?}): {line}"));
+                assert!(
+                    record.as_object().is_some(),
+                    "each line is one JSON object: {line}"
+                );
+                record["correlation_id"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("each line carries its correlation_id: {line}"))
+                    .to_owned()
+            })
+            .collect();
+        assert_eq!(
+            written, answered,
+            "the file holds one line per served request, across both runs, in the order served \
+             (correlation_id = the answer's x-request-id)"
+        );
+    }
+
     /// Case 3: the export record of a dropped-in file exporter carries the unit's facts and class
     /// counts, opaque, equal to its ledger line's.
     #[test]
