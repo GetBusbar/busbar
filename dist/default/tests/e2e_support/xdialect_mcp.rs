@@ -395,16 +395,16 @@ struct Identity {
 }
 
 fn identity() -> Identity {
-    use busbar_contract::crypto::testing::rcgen;
-    use rcgen::PublicKeyData as _;
+    use busbar_contract::crypto::testing::cert;
+    use cert::PublicKeyData as _;
 
-    let ca_key = rcgen::KeyPair::generate().expect("a CA key");
-    let mut ca_params = rcgen::CertificateParams::new(Vec::new()).expect("CA parameters");
-    ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    let ca_key = cert::KeyPair::generate().expect("a CA key");
+    let mut ca_params = cert::CertificateParams::new(Vec::new()).expect("CA parameters");
+    ca_params.is_ca = cert::IsCa::Ca(cert::BasicConstraints::Unconstrained);
     let ca = ca_params.self_signed(&ca_key).expect("the CA certificate");
-    let issuer = rcgen::Issuer::new(ca_params, ca_key);
-    let key = rcgen::KeyPair::generate().expect("a member key");
-    let leaf = rcgen::CertificateParams::new(vec!["127.0.0.1".into()])
+    let issuer = cert::Issuer::new(ca_params, ca_key);
+    let key = cert::KeyPair::generate().expect("a member key");
+    let leaf = cert::CertificateParams::new(vec!["127.0.0.1".into()])
         .expect("the member SAN")
         .signed_by(&key, &issuer)
         .expect("the member certificate");

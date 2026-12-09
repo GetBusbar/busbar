@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 //! A scenario's IdP bearer tokens (`jwt:`), minted for the run: no token, signature or key is committed. Each key
-//! is a fresh RSA-2048 key (rcgen over AWS-LC, the hammer's one crypto provider); the minting is the conformance
+//! is a fresh RSA-2048 key (aws-lc-rs, the hammer's one crypto provider); the minting is the conformance
 //! runner's `jwt.rs`, included by path (one implementation).
 //!
 //! ```yaml
@@ -39,11 +39,10 @@ pub struct JwtSpec {
 }
 
 fn draw(name: &str) -> Result<jwt::Key, String> {
-    use aws_lc_rs::signature::KeyPair as _;
-    let pair = rcgen::KeyPair::generate_rsa_for(&rcgen::PKCS_RSA_SHA256, rcgen::RsaKeySize::_2048)
-        .map_err(|e| format!("jwt key `{name}`: {e}"))?;
-    let key = aws_lc_rs::signature::RsaKeyPair::from_pkcs8(&pair.serialize_der())
-        .map_err(|e| format!("jwt key `{name}`: {e}"))?;
+    use aws_lc_rs::rsa::KeySize;
+    use aws_lc_rs::signature::{KeyPair as _, RsaKeyPair};
+    let key =
+        RsaKeyPair::generate(KeySize::Rsa2048).map_err(|e| format!("jwt key `{name}`: {e}"))?;
     Ok(jwt::Key {
         public_pkcs1: key.public_key().as_ref().to_vec(),
         sign_rs256: Box::new(move |msg: &[u8]| -> Result<Vec<u8>, String> {

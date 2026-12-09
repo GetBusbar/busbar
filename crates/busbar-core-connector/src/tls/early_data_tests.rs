@@ -7,7 +7,7 @@ use std::io::Write;
 use std::sync::Arc;
 use std::time::Duration;
 
-use busbar_contract::crypto::{testing::rcgen, tls};
+use busbar_contract::crypto::{testing::cert, tls};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 /// Move every queued record between an in-memory client and server until both are idle.
@@ -41,8 +41,8 @@ fn pump(client: &mut rustls::ClientConnection, server: &mut rustls::ServerConnec
 /// again on that later read, ran out, and failed the Finished's read with bad_record_mac.
 #[tokio::test]
 async fn rejected_early_data_that_ends_a_read_is_skipped_once() {
-    let rcgen::CertifiedKey { cert, signing_key } =
-        rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+    let cert::CertifiedKey { cert, signing_key } =
+        cert::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
     let certificate = cert.der().clone();
     let mut roots = rustls::RootCertStore::empty();
     roots.add(certificate.clone()).unwrap();

@@ -4,7 +4,7 @@
 //! Unit tests for the core-side connection-security seam.
 
 use super::*;
-use busbar_contract::crypto::testing::rcgen;
+use busbar_contract::crypto::testing::cert;
 use busbar_kernel::config::secret::SecretResolver;
 use busbar_kernel::config::SecretRef;
 use rustls::pki_types::pem::PemObject;
@@ -16,8 +16,8 @@ type Duplex = crate::raw_progress::TestCarrier<tokio_util::compat::Compat<tokio:
 
 /// Generate a self-signed server cert for `localhost`. Returns (cert_pem, key_pem).
 fn gen_self_signed() -> (String, String) {
-    let rcgen::CertifiedKey { cert, signing_key } =
-        rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+    let cert::CertifiedKey { cert, signing_key } =
+        cert::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
     (cert.pem(), signing_key.serialize_pem())
 }
 
@@ -332,10 +332,10 @@ async fn tls_wrap_completes_a_real_handshake_and_carries_bytes() {
 
 /// Generate a CA and a leaf it signs for `sans`. Returns (ca_pem, leaf_cert_pem, leaf_key_pem).
 fn gen_ca_and_leaf(sans: Vec<String>) -> (String, String, String) {
-    use busbar_contract::crypto::testing::rcgen::{CertificateParams, IsCa, Issuer, KeyPair};
+    use busbar_contract::crypto::testing::cert::{CertificateParams, IsCa, Issuer, KeyPair};
     let ca_kp = KeyPair::generate().unwrap();
     let mut ca_params = CertificateParams::new(Vec::new()).unwrap();
-    ca_params.is_ca = IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    ca_params.is_ca = IsCa::Ca(cert::BasicConstraints::Unconstrained);
     let ca_cert = ca_params.self_signed(&ca_kp).unwrap();
     let issuer = Issuer::from_params(&ca_params, ca_kp);
     let leaf_kp = KeyPair::generate().unwrap();
@@ -423,8 +423,8 @@ fn anonymous_client(ca_pem: &str) -> Arc<rustls::ClientConfig> {
 /// The listener has a key because this crate built one from the operator's config, and a real
 #[test]
 fn the_config_built_from_the_tls_block_serves_a_real_handshake_and_carries_bytes() {
-    let rcgen::CertifiedKey { cert, signing_key } =
-        rcgen::generate_simple_self_signed(vec!["localhost".to_string(), "127.0.0.1".to_string()])
+    let cert::CertifiedKey { cert, signing_key } =
+        cert::generate_simple_self_signed(vec!["localhost".to_string(), "127.0.0.1".to_string()])
             .unwrap();
     let cert_pem = cert.pem();
     let tls = tls_cfg_from(&cert_pem, &signing_key.serialize_pem(), None);
@@ -871,8 +871,8 @@ fn accept_any_server_cert() -> Arc<rustls::ClientConfig> {
 /// A client offering no SNI (a dial to a bare address offers none) is served the configured
 #[test]
 fn any_offered_name_or_none_is_served_the_configured_certificate() {
-    let rcgen::CertifiedKey { cert, signing_key } =
-        rcgen::generate_simple_self_signed(vec!["configured.example".to_string()]).unwrap();
+    let cert::CertifiedKey { cert, signing_key } =
+        cert::generate_simple_self_signed(vec!["configured.example".to_string()]).unwrap();
     let cert_pem = cert.pem();
     let tls = tls_cfg_from(&cert_pem, &signing_key.serialize_pem(), None);
     let server_cfg = build_server_config(&tls, &fixture_resolver(&tls)).unwrap();
@@ -906,8 +906,8 @@ fn offering(ca_pem: &str, protocols: &[&[u8]]) -> Arc<rustls::ClientConfig> {
 /// The listener's config, built from the `tls:` block, negotiates `h2` with a client that offers it
 #[test]
 fn a_tls_listener_negotiates_h2_when_offered_and_http1_when_only_that_is_offered() {
-    let rcgen::CertifiedKey { cert, signing_key } =
-        rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+    let cert::CertifiedKey { cert, signing_key } =
+        cert::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
     let cert_pem = cert.pem();
     let tls = tls_cfg_from(&cert_pem, &signing_key.serialize_pem(), None);
     let server_cfg = build_server_config(&tls, &fixture_resolver(&tls)).unwrap();
@@ -1257,8 +1257,8 @@ fn connect_kind(
 /// sealed opens nothing here, even from the same `tls:` block.
 #[test]
 fn a_tls_listener_issues_and_resumes_its_own_session_tickets() {
-    let rcgen::CertifiedKey { cert, signing_key } =
-        rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+    let cert::CertifiedKey { cert, signing_key } =
+        cert::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
     let cert_pem = cert.pem();
     let tls = tls_cfg_from(&cert_pem, &signing_key.serialize_pem(), None);
     let resolver = fixture_resolver(&tls);

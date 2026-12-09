@@ -1,20 +1,25 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! DEPENDENCY HEALTH (owner, 7 Dec 2026): rcgen rests on yasna, which pins bit-vec 0.9.1
-//! (CVE-2026-68510) and has not taken the fix, so it counts as unmaintained. Tests may keep it; a
-//! shipped build may not. In the graph a release build of the default distribution
-//! (`busbar-default`) resolves (normal and build edges, every target platform, default features,
-//! `cargo tree -e normal,build`), neither rcgen nor yasna appears. The DTLS session certificate is
-//! DER written on `der` and signed by AWS-LC (busbar-crypto-backend dtls.rs). Red: any non-dev edge
-//! that reaches either crate, such as the backend's `tls` feature naming rcgen again. Core alone
-//! carries the same check (crates/busbar/tests/release_graph_has_no_rcgen.rs).
+//! DEPENDENCY HEALTH (owner, 7 Dec 2026; RCGEN-OUT): rcgen rests on yasna, which pins
+//! bit-vec 0.9.1 (CVE-2026-68510) and has not taken the fix, so it counts as unmaintained.
+//! Neither shipped code nor tests may pull rcgen, yasna, x509-parser, der-parser, asn1-rs, or
+//! pem (`cargo tree -e all --target all --locked`). Test certificates are written with `x509-cert`
+//! and signed through `busbar-crypto` (`busbar_crypto::testing::cert`). Core alone carries the
+//! same check (crates/busbar/tests/release_graph_has_no_rcgen.rs).
 
 use std::path::Path;
 use std::process::Command;
 
-/// The crates a shipped graph may not hold.
-const BANNED: [&str; 2] = ["rcgen", "yasna"];
+/// The crates the distribution graph may not hold, on any edge.
+const BANNED: [&str; 6] = [
+    "rcgen",
+    "yasna",
+    "x509-parser",
+    "der-parser",
+    "asn1-rs",
+    "pem",
+];
 
 #[test]
 fn release_graph_has_no_rcgen() {
@@ -26,7 +31,7 @@ fn release_graph_has_no_rcgen() {
             "--package",
             "busbar-default",
             "--edges",
-            "normal,build",
+            "all",
             "--target",
             "all",
             "--prefix",
@@ -54,6 +59,6 @@ fn release_graph_has_no_rcgen() {
         .collect();
     assert!(
         reached.is_empty(),
-        "a non-dev dependency edge brings {reached:?} into the release graph of busbar-default:\n{tree}"
+        "a dependency edge brings {reached:?} into the graph of busbar-default:\n{tree}"
     );
 }

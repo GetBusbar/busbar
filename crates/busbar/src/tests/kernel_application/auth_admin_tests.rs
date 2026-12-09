@@ -556,7 +556,7 @@ fn a_slow_admin_door_does_not_stall_healthz() {
     let mut oidc_settings = common::credentials::settings("api://auth-admin-pending");
     // READY sees an empty (valid) key set. Only VERIFY's missing-key rotation
     // needs the second fetch, so a background refresh cannot satisfy this gate.
-    let certificate = busbar_contract::crypto::testing::rcgen::generate_simple_self_signed(vec![
+    let certificate = busbar_contract::crypto::testing::cert::generate_simple_self_signed(vec![
         "127.0.0.1".into(),
     ])
     .unwrap();
