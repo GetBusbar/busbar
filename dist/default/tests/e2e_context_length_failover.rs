@@ -140,3 +140,50 @@ fn a_context_length_refusal_skips_no_larger_members_and_retries_to_a_larger_one_
         );
     }
 }
+
+/// docs/failover.md "Context-length failover" (MAIN ruling, 8 Dec: the doc states the actual behaviour):
+/// core reads no size from the refusal; the plane's capacity need makes the walk skip members that
+/// cannot meet it. A member that declares no `context_max` states no capacity, so it cannot meet the
+/// need the small member's refusal raises: it is skipped, never dialled, and the request is not
+/// served by it.
+#[test]
+fn a_context_length_refusal_skips_a_member_that_states_no_context_max() {
+    const DOC: &str = include_str!("../../../docs/failover.md");
+    let prose = DOC.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        prose.contains("Core reads no size from the refusal")
+            && prose.contains("makes the walk skip members that cannot meet it"),
+        "docs/failover.md states that core reads no size and the plane's need skips members"
+    );
+    let small = Scripted::start(400, &context_length_error());
+    let unknown = Scripted::start(200, &served_by("unknown"));
+    let node = deployment(
+        "ctx-unstated",
+        &[("small", &small), ("unknown", &unknown)],
+        "open-window",
+        &[
+            format!("{{ model: small, context_max: {SMALL_WINDOW}, weight: 100 }}"),
+            "{ model: unknown }".to_owned(),
+        ],
+    );
+    let key = node.mint(&json!({ "name": "ctx-unstated", "allowed_pools": ["open-window"] }));
+
+    let reply = chat(&node, &key, "open-window");
+    assert_ne!(
+        reply.status,
+        200,
+        "a member with no context_max does not serve after a context-length refusal: {}\n{}",
+        reply.text(),
+        node.log()
+    );
+    assert_eq!(
+        small.posts("chat/completions"),
+        1,
+        "the small member was dialled once"
+    );
+    assert_eq!(
+        unknown.posts("chat/completions"),
+        0,
+        "the member that states no context_max is skipped, never dialled"
+    );
+}
