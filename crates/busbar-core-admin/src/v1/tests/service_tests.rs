@@ -2922,3 +2922,73 @@ fn lim_max_inspect_schema_json_depth_over_limit_refused() {
         Ok(()) => panic!("a schema nested one level past the bound is refused"),
     }
 }
+
+/// configuration.md `pricing`: a plugin's ledger thing is priced on its subject `<kind>/<instance>`, and a thing no
+/// entry prices is recorded, never billed. Its metering row in `GET /usage` is a `by_member` row named by that
+/// subject (never the encoded lane, never a plane member: no plane facts), its counts are kept, and an unpriced
+/// thing reads at nothing (the read does not refuse).
+#[test]
+fn a_plugin_ledger_metering_row_is_filed_under_its_subject_and_an_unpriced_thing_reads_at_nothing()
+{
+    use busbar_contract::count::Count;
+    use busbar_contract::records::MeteringRow;
+    use busbar_kernel::cost::CostBasis;
+    use std::collections::BTreeMap;
+    let cost = CostBasis::resolve_parts(
+        Some(&BTreeMap::from([(
+            "priced-model".into(),
+            busbar_kernel::config::RateEntryCfg::of([
+                (busbar_contract::test_units::UNIT_INPUT, 16000),
+                (busbar_contract::test_units::UNIT_OUTPUT, 0),
+                (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+                (busbar_contract::test_units::UNIT_CACHE_WRITE, 16000),
+            ]),
+        )])),
+        0,
+        &BTreeMap::new(),
+    );
+    let row = MeteringRow {
+        pricing: None,
+        scale: 6,
+        key_id: "ledger-key".into(),
+        lane: busbar_kernel::cost::measurement_lane("auth", "corp-ldap"),
+        provider: String::new(),
+        requests: 0,
+        billable_requests: 0,
+        key_group_at_use: String::new(),
+        pricing_version: String::new(),
+        priced_from_ms: 0,
+        usage_units: BTreeMap::from([("connections".to_string(), 3_000_000)]),
+    };
+    let view = super::operations::project_usage_rows(
+        Arc::new(cost),
+        None,
+        None,
+        UsageWindow {
+            start: 0,
+            end: 86_400,
+        },
+        0,
+        (vec![row], HashMap::new(), Vec::new()),
+    );
+    let Ok(view) = view else {
+        panic!("an unpriced plugin thing never refuses the usage read");
+    };
+    assert_eq!(view.by_member.len(), 1);
+    let member = &view.by_member[0];
+    assert_eq!(member.member, "auth/corp-ldap", "filed under its subject");
+    assert!(
+        member.attributes.is_empty(),
+        "no plane facts: it is no plane member"
+    );
+    assert_eq!(
+        member.usage.classes["connections"].count,
+        Count::from(3u64),
+        "its counts are kept"
+    );
+    assert_eq!(
+        member.usage.spend_micros, 0,
+        "an unpriced thing bills nothing"
+    );
+    assert_eq!(view.total.spend_micros, 0);
+}
