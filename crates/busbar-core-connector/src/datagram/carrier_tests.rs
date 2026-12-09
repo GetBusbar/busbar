@@ -755,7 +755,9 @@ fn the_outbox_drops_the_newest_past_its_bound_and_counts_them() {
 
 /// PD-LIM1: a dialled leg's `answer` waits ANSWER_WAIT (30 s) for the answered lines: on the paused clock it is
 /// still waiting one millisecond short of it, and just past it the session is closed with its audited reason
-/// and the call answers `Unavailable`.
+/// and the call answers `Unavailable`. The opening names a channel the deaf transport never opens: a dialled leg
+/// settles once its answer is taken and every channel its opening named has opened, so an opening that names
+/// none would settle at once and leave nothing to wait for.
 #[tokio::test]
 async fn answer_wait_fires_at_its_published_value() {
     use std::future::Future as _;
@@ -795,8 +797,12 @@ async fn answer_wait_fires_at_its_published_value() {
         },
     );
     let carrier = ConnectorDatagramCarrier::over(open, listening(Some(LOOPBACK)), writer);
+    let mut opening = Reply::new();
+    opening
+        .put_pair(tag::PAIR, "channel", b"control")
+        .expect("the opening");
     let (offer, leg) = carrier
-        .dial(ROUTE, b"the-opening")
+        .dial(ROUTE, opening.as_bytes())
         .await
         .unwrap_or_else(|_| panic!("dialled"));
     assert_eq!(&*offer, "local-offer");
