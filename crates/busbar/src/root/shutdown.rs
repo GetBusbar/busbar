@@ -599,6 +599,9 @@ pub(crate) async fn finish(post: PostServe<'_>, drain: &ShutdownDrain) -> i32 {
         fence: predecessor.as_ref().map(|(_, fence)| Arc::clone(fence)),
     });
     let mut failures: Vec<String> = Vec::new();
+    // Request work (serving, workers, threads, recovery, cleanup, settle) and the export capture
+    // producers (control tasks, capture amendments) are tracked apart only to name the cause.
+    let mut requests_quiescent = true;
     let mut capture_quiescent = true;
 
     // Serving: before the first broadcast these are ordinary awaits of the serve futures.
@@ -607,7 +610,7 @@ pub(crate) async fn finish(post: PostServe<'_>, drain: &ShutdownDrain) -> i32 {
         match drain.wait_requests(lines).await {
             Outcome::Done(code) => line_code = code,
             _ => {
-                capture_quiescent = false;
+                requests_quiescent = false;
                 failures.push("line serving did not end by the request cut".into());
             }
         }
@@ -616,7 +619,7 @@ pub(crate) async fn finish(post: PostServe<'_>, drain: &ShutdownDrain) -> i32 {
     if let Some(admin) = admin {
         let served = drain.wait_requests(admin).await;
         if !matches!(served, Outcome::Done(())) {
-            capture_quiescent = false;
+            requests_quiescent = false;
             failures.push("admin listener did not drain by the request cut".into());
         }
     }
@@ -640,11 +643,11 @@ pub(crate) async fn finish(post: PostServe<'_>, drain: &ShutdownDrain) -> i32 {
     match drain.wait_requests(generation_workers.stop()).await {
         Outcome::Done(Ok(())) => {}
         Outcome::Done(Err(error)) => {
-            capture_quiescent = false;
+            requests_quiescent = false;
             failures.push(format!("generation workers did not stop: {error}"))
         }
         _ => {
-            capture_quiescent = false;
+            requests_quiescent = false;
             failures.push("generation workers did not stop by the request cut".into());
         }
     }
@@ -677,11 +680,11 @@ pub(crate) async fn finish(post: PostServe<'_>, drain: &ShutdownDrain) -> i32 {
     }
     match drain.bounded_requests(threads).await {
         Joined::Done(Ok(worker_failures)) => {
-            capture_quiescent &= worker_failures.is_empty();
+            requests_quiescent &= worker_failures.is_empty();
             failures.extend(worker_failures);
         }
         Joined::Done(Err(error)) => {
-            capture_quiescent = false;
+            requests_quiescent = false;
             failures.push(format!("request thread join driver failed: {error}"));
         }
         Joined::Detached(handle) => detached_joins.push(handle),
@@ -689,11 +692,11 @@ pub(crate) async fn finish(post: PostServe<'_>, drain: &ShutdownDrain) -> i32 {
     match drain.bounded_requests(recovery).await {
         Joined::Done(Ok(())) => {}
         Joined::Done(Err(error)) => {
-            capture_quiescent = false;
+            requests_quiescent = false;
             failures.push(format!("work recovery did not stop: {error}"));
         }
         Joined::Detached(_) => {
-            capture_quiescent = false;
+            requests_quiescent = false;
             failures.push("work recovery did not stop by the request cut".into())
         }
     }
@@ -714,11 +717,11 @@ pub(crate) async fn finish(post: PostServe<'_>, drain: &ShutdownDrain) -> i32 {
         .await;
     match cleanup {
         Outcome::Done(failed) => {
-            capture_quiescent &= failed.is_empty();
+            requests_quiescent &= failed.is_empty();
             failures.extend(failed);
         }
         _ => {
-            capture_quiescent = false;
+            requests_quiescent = false;
             failures.push("plane cleanup did not finish by the request cut".into());
         }
     }
@@ -759,21 +762,21 @@ pub(crate) async fn finish(post: PostServe<'_>, drain: &ShutdownDrain) -> i32 {
     // Capture producers are request work: a live admission or a running request join. Money still
     // unsettled at C2 is the money driver's and is classified at exit; it never keeps the journal
     // from its final flush.
-    capture_quiescent &= gov.is_none_or(|g| g.admissions().live() == 0)
+    requests_quiescent &= gov.is_none_or(|g| g.admissions().live() == 0)
         && detached_joins.iter().all(DrainHandle::is_finished);
     for handle in detached_joins {
         if handle.is_finished() {
             match drain.bounded(Phase::Settle, handle, Cut::Settle).await {
                 Joined::Done(Ok(worker_failures)) => {
-                    capture_quiescent &= worker_failures.is_empty();
+                    requests_quiescent &= worker_failures.is_empty();
                     failures.extend(worker_failures);
                 }
                 Joined::Done(Err(error)) => {
-                    capture_quiescent = false;
+                    requests_quiescent = false;
                     failures.push(format!("request thread join driver failed: {error}"));
                 }
                 Joined::Detached(_) => {
-                    capture_quiescent = false;
+                    requests_quiescent = false;
                     failures.push("request thread results unavailable at the settle cut".into());
                 }
             }
@@ -988,9 +991,18 @@ pub(crate) async fn finish(post: PostServe<'_>, drain: &ShutdownDrain) -> i32 {
 
     // A failed join is not evidence that its capture callbacks stopped. Preserve intake and
     // the native journal owner for such producers; never seal underneath a detached pump.
-    if !capture_quiescent || !pumps_quiescent {
+    // BUSBAR-9019: an expired clock (budget spent or a second signal) is deadline; request work
+    // or persistence unsettled at its cut is undrained; only otherwise is the producer the cause.
+    if !requests_quiescent || !capture_quiescent || !pumps_quiescent {
         failures.extend(export_settlement::failures(&export_observers));
-        return incomplete(drain, gov, &late, "export_producers", &failures);
+        let cause = if drain.clock().expired() {
+            "deadline"
+        } else if !requests_quiescent || !settled {
+            "undrained"
+        } else {
+            "export_producers"
+        };
+        return incomplete(drain, gov, &late, cause, &failures);
     }
     export_observers.stop_intake();
     let mut observations_confirmed = false;
