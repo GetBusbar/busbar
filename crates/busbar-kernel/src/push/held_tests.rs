@@ -2026,15 +2026,22 @@ async fn a_target_whose_subject_has_no_standing_logs_busbar_7124() {
     let rows = Rows::default();
     let q = queue(&revoked, &rows).await;
     let who = caller("p", "held-7124", 1);
-    q.set_target(
-        &who,
-        Some(&alice()),
-        600,
-        &set(HOOK, "task-7124"),
-        DEST_ALLOWED,
-    )
-    .await
-    .unwrap();
+    let reference = q
+        .set_target(
+            &who,
+            Some(&alice()),
+            600,
+            &set(HOOK, "task-7124"),
+            DEST_ALLOWED,
+        )
+        .await
+        .unwrap();
+    // A held push waits on the target, so the delivery round re-checks its subject's standing.
+    let table = q.held_table(&who);
+    assert_eq!(
+        table.admit(&held_push(&reference, "task-7124", b"{}")),
+        Ok(())
+    );
     assert!(!logged(&lines, "BUSBAR-7124"));
     revoked.store(true, Ordering::SeqCst);
     let hook = Hook::answering(200);
