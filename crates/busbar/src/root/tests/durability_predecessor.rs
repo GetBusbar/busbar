@@ -746,7 +746,7 @@ mod limit_bounds {
             };
             let took = started.elapsed();
             assert!(
-                took >= Duration::from_millis(waited) && took < Duration::from_millis(waited + 1),
+                (Duration::from_millis(waited)..Duration::from_millis(waited + 1)).contains(&took),
                 "waited {took:?}, not {waited} ms"
             );
             assert_eq!(after, Duration::from_millis(next));
