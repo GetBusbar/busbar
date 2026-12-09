@@ -897,13 +897,15 @@ mod max_paths_tests {
     use super::*;
     use busbar_contract::json::json;
 
+    /// Five registration maps, one registration each; a registration name is unique within the
+    /// instance, so each map names its own.
     fn authored() -> SecureJson {
         SecureJson::from_value(&json!({
-            "a": {"s": {"url": "https://a.test"}},
-            "b": {"s": {"url": "https://b.test"}},
-            "c": {"s": {"url": "https://c.test"}},
-            "d": {"s": {"url": "https://d.test"}},
-            "e": {"s": {"url": "https://e.test"}},
+            "a": {"a-up": {"url": "https://a.test"}},
+            "b": {"b-up": {"url": "https://b.test"}},
+            "c": {"c-up": {"url": "https://c.test"}},
+            "d": {"d-up": {"url": "https://d.test"}},
+            "e": {"e-up": {"url": "https://e.test"}},
         }))
         .expect("in custody")
     }

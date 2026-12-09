@@ -1139,7 +1139,20 @@ fn store_settings_with_an_unresolvable_secret_ref_warn_busbar_8015_and_resolvabl
         "store-8015",
         &fixed_value(&var, b"value"),
     ));
-    assert!(boot.0.lock().unwrap().is_empty());
+    // A reference that resolves logs its INFO line (plugin_settings: "resolved as a SECRET
+    // REFERENCE"), never a warning and never BUSBAR-8015.
+    {
+        let mut heard = boot.0.lock().unwrap();
+        assert!(
+            !heard.iter().any(|(level, line)| {
+                *level == tracing::Level::WARN
+                    || *level == tracing::Level::ERROR
+                    || line.contains("BUSBAR-8015")
+            }),
+            "{heard:?}"
+        );
+        heard.clear();
+    }
     assert!(crate::appbuild::warn_unresolved_store_settings(
         &settings(&var),
         &declared,
