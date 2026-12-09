@@ -1119,17 +1119,17 @@ fn inert_durable_keys_are_announced_at_error_with_busbar_8017_and_only_then() {
 #[cfg(busbar_unit_tests = "c")]
 #[test]
 fn store_settings_with_an_unresolvable_secret_ref_warn_busbar_8015_and_resolvable_ones_do_not() {
-    use crate::config::secret::{fixed_reference, fixed_value, test_settings, SecretResolver};
+    use crate::config::secret::{fixed_reference, fixed_value, SecretResolver};
+    use busbar_contract::json;
     let (boot, _guard) = boot_log();
     let var = format!("BUSBAR_STORE_8015_{}", std::process::id());
     let settings = |reference: &str| {
-        let mut map = serde_json::Map::new();
-        map.insert(
-            "credential".into(),
-            serde_json::to_value(fixed_reference(reference).authoring(&crate::seal::acquire()))
-                .unwrap(),
-        );
-        test_settings(&map)
+        let credential =
+            json::to_value(&fixed_reference(reference).authoring(&crate::seal::acquire())).unwrap();
+        json::from_value::<busbar_contract::plugin_settings::Settings>(&json::json!({
+            "credential": credential,
+        }))
+        .expect("the fixture store settings are an object")
     };
     let declared = vec!["credential".to_string()];
     assert!(!crate::appbuild::warn_unresolved_store_settings(

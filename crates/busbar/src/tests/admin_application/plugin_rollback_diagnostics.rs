@@ -383,7 +383,7 @@ async fn rollback_fixture(tag: &str, fault: &Arc<PinFault>) -> Rollback {
     let operator = crate::distribution::rig::native_admin::bind_operator(
         &crate::root::test_plugins::trusted_config(&directory),
     );
-    let mut document = serde_json::json!({
+    let mut document = json::json!({
         "providers": {},
         "listen_insecure_transport": { "accept": ["plaintext"], "reason": "test fixture data listener" },
         "groups": {},
@@ -392,7 +392,7 @@ async fn rollback_fixture(tag: &str, fault: &Arc<PinFault>) -> Rollback {
         "store": { "module": module, "settings": settings },
         "advanced": {  },
     });
-    document["identity-providers"][operator] = serde_json::json!({"module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) }});
+    document["identity-providers"][operator] = json::json!({"module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) }});
     let config_path = directory.join("config.yaml");
     *fault.break_rebuild.lock().unwrap() = Some(config_path.clone());
     let planted = Arc::clone(fault);
@@ -420,7 +420,7 @@ async fn rollback_fixture(tag: &str, fault: &Arc<PinFault>) -> Rollback {
         }],
     };
     app.plugins_cfg.trust.publishers.push(publisher);
-    document["plugins"] = serde_json::json!({"enabled":true, "dir":directory, "trust":super::service_plugin_integration::trust_document(&app.plugins_cfg)});
+    document["plugins"] = json::json!({"enabled":true, "dir":directory, "trust":super::service_plugin_integration::trust_document(&app.plugins_cfg)});
     let providers_path = directory.join("providers.yaml");
     std::fs::write(&providers_path, "{}\n").unwrap();
     app.config_path = Some(config_path.clone());
@@ -434,11 +434,11 @@ async fn rollback_fixture(tag: &str, fault: &Arc<PinFault>) -> Rollback {
     manifest.version = module_version.clone();
     let target = plugins::signed(&publisher_key, manifest, &library);
     std::fs::write(directory.join("old.tar.gz"), &target).unwrap();
-    document["plugins"]["fetch"] = serde_json::json!([{
+    document["plugins"]["fetch"] = json::json!([{
         "url": "https://distribution-fixtures.example/old.tar.gz",
         "sha256": busbar_contract::redacted::sha256_hex(&target),
     }]);
-    app.plugins_cfg.fetch = serde_json::from_value(document["plugins"]["fetch"].clone())
+    app.plugins_cfg.fetch = json::from_value(&document["plugins"]["fetch"])
         .expect("the exact rollback archive pin parses");
     std::fs::write(
         &config_path,
