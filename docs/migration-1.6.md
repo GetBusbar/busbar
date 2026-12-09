@@ -1143,8 +1143,8 @@ A client that starts Busbar with `--stdio` supplies `BUSBAR_<INSTANCE>_STDIO_CRE
 
 - **1.5.5 plugins are refused.** Each plugin ABI version is its 1.5.5 value plus one and must
   match exactly. A 1.5.5 build, including the published 1.5.5 stores, is refused cleanly: the plugin is not loaded and the
-  refusal prints an explanation of what did not match, with a download link when the plugin's name is
-  known. The refusal is printed, not written to the audit log. Rebuild or install the 1.6.0 release.
+  refusal prints an explanation of what did not match and how to rebuild; it carries no download link.
+  The refusal is printed, not written to the audit log. Rebuild or install the 1.6.0 release.
   Third-party authors follow the [SDK migration note](#plugin-authors-rebuild-against-the-160-sdk).
 - **A plane plugin built before unit sums is refused at load.** A plane image that ledgers
   a class in the unit earlier releases summed by themselves is refused (`describe.usage_class`),
