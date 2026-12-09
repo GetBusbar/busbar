@@ -14,6 +14,7 @@ mod derive_once;
 mod escape_scope;
 mod escapes;
 mod lane_qualifier;
+mod limits_documented;
 mod old_door_gone;
 mod plane_agnostic_auth;
 mod refusal_reason;
