@@ -227,7 +227,12 @@ fn plane_remainder_in<'de, D: Deserializer<'de>>(
     }
     if let Some(fees) = take(fees_key) {
         if let Some(why) = negative_fee(&fees) {
-            return Err(D::Error::custom(format!("{section_key}.{fees_key}.{why}")));
+            // BUSBAR-3118 names a negative fee among its causes: the refusal carries the code.
+            return Err(D::Error::custom(String::from(
+                crate::diagnostics::coded::config_rate_card_invalid(format!(
+                    "{section_key}.{fees_key}.{why}"
+                )),
+            )));
         }
         let f: super::PlaneFeesCfg =
             busbar_contract::yaml::from_value(fees).map_err(|e| fail(fees_key, e))?;
