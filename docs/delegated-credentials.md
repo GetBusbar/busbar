@@ -106,7 +106,9 @@ carry no code.
 | `503` | `BUSBAR-4058` | both | No delegate signer: `auth.signing_key` is absent, or the delegate keyset could not sign (a mint whose claims it refused, or a failed random source). Verification never answers it. |
 | `503` | `BUSBAR-4059` | revoke | The Store did not take the revoke entry: the token is not revoked. Retry. |
 
-A mint never needs the Store, so a Store outage does not refuse a mint.
+A mint never needs the Store, so a Store outage does not refuse a mint. A node tracks the rate of at
+most 65,536 root keys at once: while every tracked root key is inside its window, a root key it does
+not yet track is answered `429` `BUSBAR-4056` as well.
 
 ## What a delegate is
 

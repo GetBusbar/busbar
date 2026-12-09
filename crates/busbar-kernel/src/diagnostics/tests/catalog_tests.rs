@@ -83,6 +83,22 @@ fn code_thousands_digit_matches_class() {
     }
 }
 
+/// BUSBAR-4056: a full per-node rate table (RateTableFull, governance/delegate_mint.rs) refuses a root
+/// not yet tracked under this code too, so its page names that case beside the spent window.
+#[test]
+fn the_delegate_rate_refusal_names_the_full_rate_table() {
+    let entry = Catalogue::NEUTRAL
+        .by_code(4056)
+        .expect("BUSBAR-4056 is catalogued");
+    assert!(
+        entry.summary.contains("the window is spent")
+            && entry.summary.contains("65,536 root keys")
+            && entry.summary.contains("a root key it does not yet track"),
+        "4056 names both refusals it reports: {}",
+        entry.summary
+    );
+}
+
 #[test]
 fn slugs_are_unique_and_kebab_case() {
     let mut seen = std::collections::BTreeSet::new();
