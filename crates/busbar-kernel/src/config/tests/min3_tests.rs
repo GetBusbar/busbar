@@ -1687,3 +1687,20 @@ store:
         assert_eq!(row.principal, "system", "{row:?}");
     }
 }
+
+/// PROM-214dbf53b37a261c (CHANGELOG 1.6.0, `/metrics` moves to the admin listener): "`admin_listen`,
+/// default `127.0.0.1:8081`". A configuration that writes no `admin_listen` (and no `listen`) parses
+/// and resolves with the admin listener at loopback port 8081, apart from the data listener.
+#[test]
+fn an_omitted_admin_listen_is_loopback_port_8081() {
+    let written = deploy("providers: {}\n");
+    assert_eq!(written.admin_listen, "127.0.0.1:8081");
+    let cfg = crate::config::resolve(&written, &std::collections::HashMap::new())
+        .unwrap_or_else(|e| panic!("resolves: {e:?}"));
+    assert_eq!(cfg.admin_listen, "127.0.0.1:8081");
+    assert_eq!(cfg.admin_listen, crate::config::DEFAULT_ADMIN_LISTEN_ADDR);
+    assert_ne!(
+        cfg.listen, cfg.admin_listen,
+        "the data listener is not the admin one"
+    );
+}
