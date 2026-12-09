@@ -283,7 +283,7 @@ All notable changes to Busbar are documented here. The format is based on
 
 ### Breaking changes
 
-- A provider whose `api_key` reference does not resolve refuses boot (`BUSBAR-8020`) and refuses an admin apply or reload. A keyless local upstream must declare `api_key: none` (not with `jwt-bearer` or `oauth-client-credentials`); migration does not insert it.
+- A provider whose `api_key` reference does not resolve refuses boot (`BUSBAR-8020`) and refuses an admin apply or reload. A keyless local upstream must declare `api_key: none` (do not combine it with `jwt-bearer` or `oauth-client-credentials`; 1.6.0 does not yet refuse that combination); migration does not insert it.
 - A provider `auth` word that no admitted auth plugin implements (a bare word that names no `identity-providers` instance) now fails `--validate` and boot with "no admitted auth plugin implements the outbound style `X`; write `module:`". 1.6.0 builds before this fix accepted it and sent no auth; fix the word or bind the credential with `module:`.
 - Provider and identity-provider addresses that resolve to a private network are refused unless allowlisted (`outbound.block_private_addresses` defaults to `true`; it was `advanced.block_private_addresses` in 1.5.5). The destination guard also covers A2A peers, streaming upstreams and WebSocket dials; a registration that must reach a private target sets `allow_private: true` on its own declared registration, and a provider whose `base_url` comes from the catalog does the same (a `base_url` written in `config.yaml` needs no flag; `advanced.allow_destinations` is removed).
 - An identified principal that earns no governance key (no roles, or unbound roles) is refused with `401`; 1.5.5 admitted it ungoverned and booked its spend to `anonymous`. Bind its roles in `role_bindings`.
@@ -1197,9 +1197,9 @@ minted secret carries over.
   refused this since 1.5.3, so it already names every provider that would now refuse.
   **Migration:** run `busbar --validate` before upgrading. If the reference should resolve, fix it;
   if the upstream genuinely takes no credential (a local ollama or vLLM), declare it with the new
-  `api_key: none` — a plain scalar accepted only on a provider `api_key`, and not with
+  `api_key: none` — a plain scalar accepted only on a provider `api_key`, not to be combined with
   `auth: jwt-bearer` or `auth: oauth-client-credentials`, which mint their token from the
-  credential. That lane starts, sends no auth header, and is skipped by the prober, exactly as the
+  credential (1.6.0 does not yet refuse that combination). That lane starts, sends no auth header, and is skipped by the prober, exactly as the
   empty-credential lane was. Omitting `api_key` remains an error, and the first-boot migration does not
   insert `none` for you: whether an upstream needs a credential is a fact about your deployment,
   not something a migration can read off the config file.
