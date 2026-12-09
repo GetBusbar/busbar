@@ -35,6 +35,9 @@ mod e2e_apply_keeps_priced_pools;
 #[path = "../e2e_audit_and_egress_promised.rs"]
 mod e2e_audit_and_egress_promised;
 
+#[path = "../e2e_audit_chain_survives_restart.rs"]
+mod e2e_audit_chain_survives_restart;
+
 #[path = "../e2e_boot_refusals_promised.rs"]
 mod e2e_boot_refusals_promised;
 
