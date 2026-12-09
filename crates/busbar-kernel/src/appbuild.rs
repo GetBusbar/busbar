@@ -3231,6 +3231,10 @@ mod session_store_limit_tests;
 
 #[cfg(test)]
 #[cfg(busbar_unit_tests = "c")]
+#[path = "tests/at_rest_marker_warn_tests.rs"]
+mod at_rest_marker_warn_tests;
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/plugins_fetch_refusal_tests.rs"]
 mod plugins_fetch_refusal_tests;
 
