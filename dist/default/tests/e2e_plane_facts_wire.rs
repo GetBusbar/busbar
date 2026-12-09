@@ -636,11 +636,15 @@ fn ping_digest() -> String {
     format!("sha256:{}", hex::encode(h.finish()))
 }
 
+/// Every request the tool server read: its head (request line and fields, as sent) and body, in arrival order.
+type ToolRequests = Arc<std::sync::Mutex<Vec<(String, Vec<u8>)>>>;
+
 struct ToolServer {
     port: u16,
     pin: String,
     ca_pem: String,
     calls: Arc<AtomicUsize>,
+    seen: ToolRequests,
 }
 
 impl ToolServer {
@@ -675,9 +679,12 @@ impl ToolServer {
         let port = listener.local_addr().expect("its address").port();
         let calls = Arc::new(AtomicUsize::new(0));
         let counted = Arc::clone(&calls);
+        let seen: ToolRequests = Arc::default();
+        let kept = Arc::clone(&seen);
         std::thread::spawn(move || {
             for conn in listener.incoming().flatten() {
-                let (tls, counted) = (Arc::clone(&tls), Arc::clone(&counted));
+                let (tls, counted, kept) =
+                    (Arc::clone(&tls), Arc::clone(&counted), Arc::clone(&kept));
                 std::thread::spawn(move || {
                     if conn.set_read_timeout(Some(WAIT)).is_err()
                         || conn.set_write_timeout(Some(WAIT)).is_err()
@@ -687,7 +694,7 @@ impl ToolServer {
                     let Ok(session) = rustls::ServerConnection::new(tls) else {
                         return;
                     };
-                    serve_tool(rustls::StreamOwned::new(session, conn), &counted);
+                    serve_tool(rustls::StreamOwned::new(session, conn), &counted, &kept);
                 });
             }
         });
@@ -696,6 +703,7 @@ impl ToolServer {
             pin,
             ca_pem: ca.pem(),
             calls,
+            seen,
         }
     }
 
@@ -729,10 +737,14 @@ fn read_body(conn: &mut impl Read) -> Option<(String, Vec<u8>)> {
 fn serve_tool(
     mut conn: rustls::StreamOwned<rustls::ServerConnection, TcpStream>,
     calls: &AtomicUsize,
+    seen: &std::sync::Mutex<Vec<(String, Vec<u8>)>>,
 ) {
     let Some((head, body)) = read_body(&mut conn) else {
         return;
     };
+    seen.lock()
+        .expect("the tool server's requests")
+        .push((head.clone(), body.clone()));
     if !head.starts_with("POST ") {
         return common::upstream::respond(&mut conn, 404, &json!({}));
     }
@@ -1543,6 +1555,78 @@ mod e2e_plane_facts_wire {
             "each call reached the tool server once"
         );
         one_chain(&node, &a, &b, "MCP tool calls");
+    }
+
+    /// PLN-UpCarrier: the MCP plane's upstream exchange is really carried to its member. One caller's
+    /// `tools/call` through the real binary reaches the HTTPS tool server as exactly one HTTP/1.1
+    /// `POST /mcp` carrying that call (`tools/call`, the caller's argument), without the caller's
+    /// key, and the member's answer reaches the caller. Nothing but the plane's carrier dials the
+    /// member: the caller only ever spoke to the node.
+    #[test]
+    fn a_tool_call_reaches_the_member_over_the_planes_upstream_carrier() {
+        let server = ToolServer::start();
+        let node = Deployment::new("upcarrier-mcp")
+            .section(&mcp_section(&server))
+            .boot();
+        let connected = node.operator(
+            "POST",
+            &format!("/api/v1/admin/tools/{MCP_SERVER}/connect"),
+            None,
+        );
+        assert_eq!(
+            connected.status,
+            200,
+            "the operator's connect answers: {}",
+            connected.text()
+        );
+        let audience = format!("http://127.0.0.1:{}/mcp", node.data);
+        let key = node.mint(
+            &json!({ "name": "upcarrier-mcp", "allowed_tools": ["*"], "audience": audience }),
+        );
+        let before = server
+            .seen
+            .lock()
+            .expect("the tool server's requests")
+            .len();
+        let label = "carried-through-the-plane";
+        tool_call(&node, &key, label);
+        assert_eq!(
+            server.calls.load(Ordering::SeqCst),
+            1,
+            "the call reached the tool server once"
+        );
+        let after: Vec<(String, Vec<u8>)> =
+            server.seen.lock().expect("the tool server's requests")[before..].to_vec();
+        let carried: Vec<&(String, Vec<u8>)> = after
+            .iter()
+            .filter(|(_, body)| {
+                busbar_contract::json::parse_value(body).is_ok_and(|request| {
+                    request.get("method").and_then(Value::as_str) == Some("tools/call")
+                })
+            })
+            .collect();
+        assert_eq!(
+            carried.len(),
+            1,
+            "exactly one tools/call reached the member: {after:?}"
+        );
+        let (head, body) = carried[0];
+        assert!(
+            head.starts_with("POST /mcp HTTP/1.1\r\n"),
+            "the member was dialled over HTTP/1.1 at its registered path: {head}"
+        );
+        assert!(
+            !head.contains(&key.token),
+            "the caller's key never crosses to the member: {head}"
+        );
+        let request: Value =
+            busbar_contract::json::parse_value(body).expect("the carried call is JSON");
+        assert_eq!(
+            busbar_contract::json::pointer(&request, "/params/arguments/label")
+                .and_then(Value::as_str),
+            Some(label),
+            "the carried call is the caller's: {request}"
+        );
     }
 
     /// Case 4, A2A: two callers' tasks sit on the node's one audit chain, which verifies.
