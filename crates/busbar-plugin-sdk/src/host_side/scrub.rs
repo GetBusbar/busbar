@@ -930,16 +930,16 @@ mod tests {
     use crate::fail::FAIL_TEXT_WIRE_MAX;
     use std::sync::{Arc, Barrier};
 
-    const SECRET: &str = "s3cr3t-T0ken!42?";
+    const SECRET: &str = "plain-Value!421?";
     /// SECRET's standard base64 (padded, unpadded), percent (NON_ALPHANUMERIC) and lowercase hex forms.
     const ENCODED: [&str; 4] = [
-        "czNjcjN0LVQwa2VuITQyPw==",
-        "czNjcjN0LVQwa2VuITQyPw",
-        "s3cr3t%2DT0ken%2142%3F",
-        "7333637233742d54306b656e2134323f",
+        "cGxhaW4tVmFsdWUhNDIxPw==",
+        "cGxhaW4tVmFsdWUhNDIxPw",
+        "plain%2DValue%21421%3F",
+        "706c61696e2d56616c7565213432313f",
     ];
-    /// A value whose base64 holds a `+`: standard `UGE1NXcwcmR+eA==`, URL-safe `UGE1NXcwcmR-eA`.
-    const PLUS: &str = "Pa55w0rd~x";
+    /// A value whose base64 holds a `+`: standard `U2FtcGxlMGR+eA==`, URL-safe `U2FtcGxlMGR-eA`.
+    const PLUS: &str = "Sample0d~x";
 
     /// Whether any run of `MIN_NEEDLE` bytes of `secret` survives in `out`.
     fn leaks(out: &str, secret: &str) -> bool {
@@ -967,16 +967,16 @@ mod tests {
 
         let p = Scrub::new();
         p.register(7, &[PLUS.as_bytes()]);
-        let out = p.text("std UGE1NXcwcmR+eA== url UGE1NXcwcmR-eA== bare UGE1NXcwcmR-eA end");
+        let out = p.text("std U2FtcGxlMGR+eA== url U2FtcGxlMGR-eA== bare U2FtcGxlMGR-eA end");
         assert_eq!(out, "std *** url *** bare *** end");
     }
 
     #[test]
     fn c_scrub_masks_the_secret_after_a_colon_and_a_trimmed_value() {
         let s = Scrub::new();
-        s.register(3, &[b"  alice:Pa55w0rd~x\n"]);
-        let out = s.text("login alice:Pa55w0rd~x then Pa55w0rd~x alone");
-        assert!(!out.contains("Pa55w0rd~x"), "{out}");
+        s.register(3, &[b"  alice:Sample0d~x\n"]);
+        let out = s.text("login alice:Sample0d~x then Sample0d~x alone");
+        assert!(!out.contains("Sample0d~x"), "{out}");
         assert!(!leaks(&out, PLUS), "{out}");
     }
 
@@ -1163,18 +1163,18 @@ mod tests {
 
     #[test]
     fn c_scrub_needles_are_every_form_longest_first() {
-        let found = needles(b"  alice:Pa55w0rd~x\n");
+        let found = needles(b"  alice:Sample0d~x\n");
         let got: Vec<&[u8]> = found.iter().map(|n| &n[..]).collect();
         for want in [
-            b"  alice:Pa55w0rd~x\n".as_slice(),
-            b"alice:Pa55w0rd~x",
-            b"Pa55w0rd~x",
-            b"YWxpY2U6UGE1NXcwcmR+eA==",
-            b"YWxpY2U6UGE1NXcwcmR+eA",
-            b"YWxpY2U6UGE1NXcwcmR-eA==",
-            b"YWxpY2U6UGE1NXcwcmR-eA",
-            b"alice%3APa55w0rd%7Ex",
-            b"616c6963653a50613535773072647e78",
+            b"  alice:Sample0d~x\n".as_slice(),
+            b"alice:Sample0d~x",
+            b"Sample0d~x",
+            b"YWxpY2U6U2FtcGxlMGR+eA==",
+            b"YWxpY2U6U2FtcGxlMGR+eA",
+            b"YWxpY2U6U2FtcGxlMGR-eA==",
+            b"YWxpY2U6U2FtcGxlMGR-eA",
+            b"alice%3ASample0d%7Ex",
+            b"616c6963653a53616d706c6530647e78",
         ] {
             assert!(
                 got.contains(&want),
