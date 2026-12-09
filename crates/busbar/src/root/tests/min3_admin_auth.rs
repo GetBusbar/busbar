@@ -782,6 +782,66 @@ async fn admin_token_secret_ref_re_resolves_on_apply() {
     );
 }
 
+/// docs/migration-1.6.md (operator credential): the first 1.6.0 boot replaces the 1.5.5 admin token with a
+/// one-way SHA-256 digest and "clients keep using the plaintext token". The digest is what the upgrade's own
+/// resolution of a 1.5.5 `token:` reference produces (`Operator::of_process`), written as `settings.sha256`;
+/// the booted admin door admits the plaintext token against that stored digest and refuses a wrong one.
+#[tokio::test]
+async fn the_plaintext_1_5_5_admin_token_is_admitted_against_the_migrated_digest() {
+    const VARIABLE: &str = "BUSBAR_TEST_MIGRATED_ADMIN_TOKEN";
+    std::env::set_var(VARIABLE, TOKEN_A);
+    let test = OperatorReload::new();
+    let reference: busbar_contract::yaml::Value =
+        busbar_contract::yaml::from_str(&format!("{{env: {VARIABLE}}}")).expect("a reference");
+    let digest = (busbar_migrate::Operator::of_process().digest)(&reference)
+        .expect("the upgrade resolves the 1.5.5 token reference");
+    assert_eq!(digest.len(), 64);
+    assert!(
+        !digest.contains(TOKEN_A),
+        "the stored digest is one-way, not the token"
+    );
+    let document = format!(
+        "providers: {{}}\nstore:\n  module: memory\nauth:\n  chain: []\n  admin_auth: \
+         [\"{op}\"]\nidentity-providers:\n  \"{op}\":\n    module: \"{op}\"\n    settings:\n      \
+         sha256: \"{digest}\"\n",
+        op = test.operator
+    );
+    let deployment = || {
+        crate::root::linked::register_stores();
+        let deploy = busbar_kernel::config::deploy_from_yaml_str(
+            &document,
+            &crate::root::boot::axis_test_grammar(),
+        )
+        .expect("the migrated deployment parses");
+        crate::root::test_plugins::plaintext_listeners(
+            busbar_kernel::config::resolve(&deploy, &Default::default())
+                .expect("the migrated deployment resolves"),
+        )
+    };
+    let serving = serving_with(deployment, &test.rules).await;
+    let admitted = admin_door(Arc::clone(&serving.app), Some(TOKEN_A)).await;
+    assert!(
+        operator_admitted(&admitted),
+        "the plaintext token is the operator against the stored digest: {admitted:?}"
+    );
+    assert!(
+        !busbar_kernel::auth::admin_door_admits(
+            &admin_door(Arc::clone(&serving.app), Some(TOKEN_B)).await,
+            "GET",
+            INFO
+        ),
+        "a wrong token is refused"
+    );
+    assert!(
+        !busbar_kernel::auth::admin_door_admits(
+            &admin_door(Arc::clone(&serving.app), Some(&digest)).await,
+            "GET",
+            INFO
+        ),
+        "the digest itself is not a credential"
+    );
+}
+
 /// A deployment whose operator credential is the provider `provider`, defined with `module:
 /// module` and the digest of [`TOKEN_A`], and which is the whole admin chain.
 fn renamed_operator_deployment(provider: &str, module: &str) -> busbar_kernel::config::RootCfg {

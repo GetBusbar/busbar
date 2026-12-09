@@ -1832,3 +1832,61 @@ async fn record_unit_is_request_id() {
 /// model owns `upstream_model` (its far-end name), `default_max_tokens`, `reasoning` and
 /// `prompt_caching`; a pool member owns `reasoning`.
 const LLM_SETTINGS_SCHEMA: &str = r##"{"$defs":{"set":{"properties":{"members":{"items":{"properties":{"reasoning":{}}}}}}},"properties":{"models":{"additionalProperties":{"properties":{"upstream_model":{"x-busbar-role":"upstream-name"},"default_max_tokens":{},"reasoning":{},"prompt_caching":{}}}},"pools":{"additionalProperties":{"$ref":"#/$defs/set"}}},"additionalProperties":{"$ref":"#/$defs/set"}}"##;
+
+/// docs/observability.md "Response headers": the route headers are an opt-in toggle, default off. With the toggle
+/// off (no `RouteSeen` is kept) an answer is left exactly as it is, whatever its route; with it on, an answer whose
+/// request reached Route carries `x-busbar-route-policy` (the route id) and, when a member answered,
+/// `x-busbar-route-target`, and nothing else is added; a request that never reached Route, or that reached it
+/// with no member answering, names no more than the doc says.
+#[test]
+fn the_route_headers_appear_only_when_kept_and_only_as_documented() {
+    let names = |headers: &HeaderMap| -> Vec<String> {
+        let mut names: Vec<String> = headers
+            .keys()
+            .map(|name| name.as_str().to_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    // Toggle off: no RouteSeen exists, and stamping leaves an answer (even one carrying a plane's own
+    // look-alike header) untouched.
+    let mut answer = HeaderMap::new();
+    answer.insert("content-type", HeaderValue::from_static("application/json"));
+    let before = answer.clone();
+    stamp_route(&mut answer, 7, None);
+    assert_eq!(answer, before, "off: the answer is untouched");
+
+    // Toggle on, Route never reached: neither header.
+    let seen = RouteSeen::default();
+    let mut answer = before.clone();
+    stamp_route(&mut answer, 7, Some(&seen));
+    assert_eq!(names(&answer), ["content-type"], "no route step: no header");
+
+    // Toggle on, a member answered: both headers, the id and the member's name as written.
+    let seen = RouteSeen::default();
+    seen.routed(Some("my-provider"));
+    let mut answer = before.clone();
+    stamp_route(&mut answer, 7, Some(&seen));
+    assert_eq!(
+        names(&answer),
+        [
+            "content-type",
+            "x-busbar-route-policy",
+            "x-busbar-route-target"
+        ]
+    );
+    assert_eq!(answer["x-busbar-route-policy"], "7");
+    assert_eq!(answer["x-busbar-route-target"], "my-provider");
+
+    // Toggle on, routed but no member answering: the policy header only.
+    let seen = RouteSeen::default();
+    seen.routed(None);
+    let mut answer = before.clone();
+    answer.insert(
+        "x-busbar-route-target",
+        HeaderValue::from_static("upstream-wrote"),
+    );
+    stamp_route(&mut answer, 9, Some(&seen));
+    assert_eq!(names(&answer), ["content-type", "x-busbar-route-policy"]);
+    assert_eq!(answer["x-busbar-route-policy"], "9");
+}
