@@ -516,3 +516,50 @@ fn a_shipped_path_to_fancy_regex_is_named() {
         .contains("busbar -> busbar-kernel -> busbar-plugin-sdk -> jsonschema -> fancy-regex"));
     assert!(super::runtime_graph::runtime_reached("0busbar v1.6.0\n1regex v1.12.3\n").is_empty());
 }
+
+/// The advisory exceptions have one source: every vulnerability the root OSV policy ignores is one
+/// cargo-deny's `[advisories] ignore` also records (the policy mirrors deny.toml). A crate deny.toml
+/// bans outright (paste, RUSTSEC-2024-0436) is out of the graph, so its advisory is no exception at all.
+#[test]
+fn the_osv_policy_ignores_only_what_deny_toml_ignores() {
+    let root = repo_root();
+    let deny_text = std::fs::read_to_string(root.join("deny.toml")).expect("deny.toml");
+    let osv_text =
+        std::fs::read_to_string(root.join("osv-scanner.toml")).expect("osv-scanner.toml");
+    let deny = toml_edit::ImDocument::parse(deny_text.as_str()).expect("deny.toml parses");
+    let osv = toml_edit::ImDocument::parse(osv_text.as_str()).expect("osv-scanner.toml parses");
+    let ignored_by_deny: Vec<&str> = deny
+        .get("advisories")
+        .and_then(|advisories| advisories.get("ignore"))
+        .and_then(toml_edit::Item::as_array)
+        .expect("deny.toml [advisories] ignore")
+        .iter()
+        .filter_map(|entry| match entry {
+            toml_edit::Value::String(id) => Some(id.value().as_str()),
+            toml_edit::Value::InlineTable(row) => row.get("id").and_then(toml_edit::Value::as_str),
+            _ => None,
+        })
+        .collect();
+    let ignored_by_osv: Vec<&str> = osv
+        .get("IgnoredVulns")
+        .and_then(toml_edit::Item::as_array_of_tables)
+        .map(|rows| {
+            rows.iter()
+                .map(|row| {
+                    row.get("id")
+                        .and_then(toml_edit::Item::as_str)
+                        .expect("every [[IgnoredVulns]] row names an id")
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let unmirrored: Vec<&str> = ignored_by_osv
+        .iter()
+        .copied()
+        .filter(|id| !ignored_by_deny.contains(id))
+        .collect();
+    assert!(
+        unmirrored.is_empty(),
+        "osv-scanner.toml ignores {unmirrored:?}, which deny.toml's [advisories] ignore does not record"
+    );
+}
