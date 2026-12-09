@@ -1535,3 +1535,28 @@ async fn a_section_pool_runs_its_members_one_list_and_one_whose_lists_differ_is_
         "a pool falling back to a pool whose members attach another list is refused"
     );
 }
+
+/// L2 on hooks-attach v2: once a registration attaches its own list, a registration named like
+/// the registration walk itself would be selected by a call naming the whole walk (W_MEMBER =
+/// the instance), whose walk may pick any member, so the other members' lists would be skipped:
+/// that configuration is refused when the seat is captured. So is a list naming one hook twice.
+#[test]
+fn a_registration_named_like_its_walk_or_a_list_naming_a_hook_twice_is_refused_at_capture() {
+    let named_like_walk = nested_seat_config(
+        "servers",
+        "    xyz: { target: \"https://x.example\" }\n    \
+         a: { target: \"https://a.example\", hooks: [fs] }\n",
+    );
+    assert!(
+        Inputs::capture_walking(&named_like_walk, "xyz".into(), Some("xyz".into()), None).is_err(),
+        "a registration named like the registration walk is refused once lists attach"
+    );
+    let twice = nested_seat_config(
+        "servers",
+        "    a: { target: \"https://a.example\", hooks: [fs, fs] }\n",
+    );
+    assert!(
+        Inputs::capture_walking(&twice, "xyz".into(), Some("xyz".into()), None).is_err(),
+        "a registration's list naming a hook twice is refused"
+    );
+}
