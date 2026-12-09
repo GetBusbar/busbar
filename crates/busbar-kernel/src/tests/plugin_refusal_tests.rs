@@ -456,3 +456,72 @@ async fn an_unverified_load_logs_busbar_6003_once_and_a_trusted_plugin_does_not(
         assert!(lines[0].1.contains(word), "{word}: {}", lines[0].1);
     }
 }
+
+/// docs/migration-1.6.md (Plugins and diagnostics; MAIN ruling, 8 Dec: the doc states the actual
+/// behaviour): a 1.5.5 build is refused cleanly: the plugin is not loaded, the refusal prints an
+/// explanation, and it is printed, not written to the audit log. A store archive built for the 1.5.5
+/// plugin ABI (this release's number minus one) is refused by the real directory scan with an
+/// explanation naming it, and no `plugin.trust` audit record names the file.
+#[tokio::test]
+async fn a_1_5_5_plugin_build_is_refused_with_a_printed_explanation_and_no_audit_record() {
+    use busbar_plugin_loader::sign::{sha256_hex, Manifest, TrustPolicy};
+
+    const DOC: &str = include_str!("../../../../docs/migration-1.6.md");
+    let prose = DOC.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        prose.contains("The refusal is printed, not written to the audit log."),
+        "docs/migration-1.6.md states that a 1.5.5 plugin refusal is printed, not audited"
+    );
+    ensure_global_audit_stream_registered().await;
+    let file = "one-five-five-store-printed.tar.gz";
+    let lib = b"1.5.5 store probe library; refused before it is ever opened";
+    let manifest = Manifest {
+        name: "one-five-five-store-printed".into(),
+        alias: "one-five-five-store-printed".into(),
+        kind: "store".into(),
+        version: "1.5.5".into(),
+        publisher: "acme".into(),
+        abi_version: busbar_plugin_sdk::versions::abi_of(busbar_plugin_sdk::types::KindCode::Store)
+            - 1,
+        sha256: sha256_hex(lib),
+        ..Manifest::default()
+    };
+    let dir = std::env::temp_dir().join(format!(
+        "busbar-kernel-one-five-five-printed-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create the plugins dir");
+    let tarball = busbar_plugin_loader::tarball::package(&manifest, "libplugin.so", lib)
+        .expect("package the probe");
+    std::fs::write(dir.join(file), tarball).expect("write the probe tarball");
+    let policy = TrustPolicy {
+        allow_untrusted: true,
+        binary_version: "1.6.0".into(),
+        ..TrustPolicy::default()
+    };
+    let refused = busbar_plugin_loader::scan_and_validate(&dir, &policy);
+    let _ = std::fs::remove_dir_all(&dir);
+    let errors = match refused {
+        Err(errors) => errors,
+        Ok(_) => panic!("a 1.5.5 build alone in the plugins dir is refused, not loaded"),
+    };
+    let explanation = errors.join("; ");
+    assert!(
+        explanation.contains("one-five-five-store-printed"),
+        "the printed refusal names the plugin: {explanation}"
+    );
+
+    crate::audit::auditlog::flush_pending()
+        .await
+        .expect("pending audit confirmed");
+    let sealed: Vec<_> = AUDIT_LOG
+        .list_filtered(0, usize::MAX, Some(PluginRefusal::Trust.action()), None)
+        .into_iter()
+        .filter(|entry| entry.resource.contains(file))
+        .collect();
+    assert!(
+        sealed.is_empty(),
+        "the refusal of a 1.5.5 build is printed, not written to the audit log: {sealed:?}"
+    );
+}
