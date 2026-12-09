@@ -212,7 +212,7 @@ held and nothing is projected.
 
 **Where it can be attached.** A plane screens its output only once it states that output to core
 (it declares the type of its output document). Attaching an output gate (to `pools.hooks:`, a
-section's `hooks:` or a pool) where the serving plane states none is refused at
+section's `hooks:` or a pool, server or agent) where the serving plane states none is refused at
 startup, naming the hook: a configured output gate is never silently inert. The five standard plane implementations in the current integration build do not declare the output document type. The engine refuses an attachment on those instances at load. The modes below describe the engine contract for a plane plugin that declares output projection. How a block lands then depends on the kind of answer:
 
 - **A request/response answer** is held until it is complete, screened, then released or refused.
@@ -266,7 +266,8 @@ The full operator reference for each of those planes is its own page: [MCP](http
 [A2A](https://github.com/GetBusbar/busbar-plane-a2a/blob/main/docs/a2a.md). This section is the hook-shaped slice of both.
 
 **A hook is a decision about one request, and it does not matter which protocol carried it.** The
-same `hooks:` definitions attach to the MCP plane and to the A2A plane, by the same bare-name lists.
+same `hooks:` definitions attach to a registered MCP server and to a registered A2A agent, by the
+same bare-name lists, with the same additive combine:
 
 ```yaml
 tools:
@@ -276,6 +277,7 @@ tools:
     filesystem:
       url: https://mcp.internal/fs
       pin: { mechanism: cert_spki, key: "sha256/…" }   # SPKI SHA-256: `sha256/<base64>` canonical, plain `<base64>` accepted
+      hooks: [fs-policy]                     # this server only; ADDS to the section list
 
 agents:
   format: 2
@@ -284,9 +286,24 @@ agents:
     planner:
       url: https://planner.agent.internal/a2a
       pin: { mechanism: unpinned }
+      hooks: [plan-policy]
 ```
 
-`hooks:` is accepted only at the section level (`tools.hooks`, `agents.hooks`). A `hooks:` list on an individual server or agent is refused at start with "no configured container authority".
+A server's or agent's own `hooks:` list runs after the section's, for a call routed to that server or
+agent only; a server or agent with no list of its own runs the section's alone. A name already in the
+section list fires once, at its first position. The list must be a list of names defined under
+top-level `hooks:`; any other shape is refused at start (BUSBAR-3112).
+
+**It fails closed.** Once any server (or agent) of a section carries its own list, every call on that
+section must name the server or agent it is for, and the list is chosen by that name. A call that names
+none, or names one that its route cannot reach, is refused when its hooks are chosen. It is never
+given the section list alone.
+
+**A pool's members share one list.** A pool's hooks are decided before the walk picks which member
+serves the call (and a failover can move it to a twin), so every member of a `tools.pools` or
+`agents.pools` pool, and of any pool it falls back to, must carry the same own `hooks:` list. A pool
+whose members' lists differ is refused at start and on every apply with BUSBAR-3112, naming the pool,
+the two members and their lists. Give the twins the same list, or take the odd one out of the pool.
 
 A `cert_spki` pin is checked on top of certificate chain validation, not instead of it; to pin a
 self-signed tool server, follow [A self-signed upstream](https://github.com/GetBusbar/busbar-plane-mcp/blob/main/docs/mcp.md#a-self-signed-upstream).

@@ -2309,6 +2309,26 @@ fn resolve_advised(
         }
 
         for (entry, hooks) in &g.containers {
+            // HOOKS-ATTACH: a registration's own `hooks:` that is not a list of hook names is
+            // refused here, never read as the names it happens to hold (or as none).
+            let written = cfg.entry_document(entry);
+            if written
+                .as_ref()
+                .and_then(|entry| entry.get(busbar_contract::section::REGISTRATION_HOOKS_KEY))
+                .is_some_and(|listed| {
+                    !listed
+                        .as_array()
+                        .is_some_and(|names| names.iter().all(serde_json::Value::is_string))
+                })
+            {
+                errors.push(
+                    coded::config_hook_invalid(format!(
+                        "{section}.{entry}: `hooks:` must be a list of hook names from the \
+                         top-level `hooks:` map"
+                    ))
+                    .into(),
+                );
+            }
             for hook in hooks {
                 if !deploy.hooks.contains_key(hook) {
                     errors.push(

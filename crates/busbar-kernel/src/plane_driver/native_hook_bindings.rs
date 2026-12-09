@@ -56,6 +56,14 @@ pub enum WalkBinding {
         label: String,
         config: Option<crate::config::member_sets::MemberSetCfg>,
     },
+    /// HOOKS-ATTACH: one of the seat's section member sets (`tools.pools`, `agents.pools`), walked
+    /// under its own name over the registrations it names, falling back to the set `fallback`. It
+    /// has no gates or policy of its own (a section set's `hooks:` is refused, BUSBAR-3127).
+    Pool {
+        name: String,
+        members: Vec<String>,
+        fallback: Option<String>,
+    },
 }
 
 /// Frozen attachment inputs shared by pre-open strategy planning and post-open table binding.
@@ -64,11 +72,18 @@ pub struct WalkPlan {
     pub(crate) global: Vec<String>,
     pub(crate) section: Vec<String>,
     pub(crate) walks: Vec<WalkBinding>,
+    /// HOOKS-ATTACH: every registration of the seat (`tools.servers.<s>`, `agents.agents.<a>`, a
+    /// top-level registration), each with its own `hooks:` list (empty: it attaches none). Once
+    /// any registration attaches a list, a call selects by the registration it is routed to
+    /// ([`super::RoutedScope::container`]): that registration's list after its walk's
+    /// attachments. A call naming none on the registration walk, or naming one its walk does not
+    /// route to, is refused, never given its walk's table.
+    pub(crate) registrations: BTreeMap<String, Vec<String>>,
 }
 
 /// The configured native seat and its registration member set (the walk named like the seat, if any).
-/// Routes are the exact admitted PlanePort route ids. Native seats currently have no container
-/// authority; a container attachment therefore refuses construction rather than disappearing.
+/// Routes are the exact admitted PlanePort route ids. A registration's own `hooks:` list is a
+/// container attachment: a call routed to that registration selects it beside its walk's.
 /// The member sets a request may select are exactly the walks frozen in the seat's tables: the
 /// registration member set and every walk of the seat's own provider catalog.
 pub struct SeatScope {
@@ -149,8 +164,17 @@ impl Bindings {
         if !self.scope.routes.contains(&input.route) {
             return Err("native hook route is outside the frozen seat");
         }
-        if !input.container.is_empty() {
-            return Err("native hook container has no configured authority");
+        // HOOKS-ATTACH: where a registration of the seat attaches its own list, the call selects
+        // by the registration it is routed to (its walk's tables hold one per registration it may
+        // be routed to, and none for a call the registration walk routes unnamed). Where none
+        // does, no table differs by registration and the walk's own is selected.
+        let container = if self.tables.pinned {
+            input.container
+        } else {
+            ""
+        };
+        if !container.is_empty() && input.member_set.is_empty() {
+            return Err("native hook container has no walk");
         }
         // A walked member set selects only its own frozen walk (its own gates and policy beside the
         // global and section ones); a member set the seat's tables do not hold refuses, never unscoped.
@@ -163,7 +187,7 @@ impl Bindings {
         let group = key.and_then(|k| k.group.as_deref());
         let selected = self
             .selections
-            .scope(input.member_set, input.container)?
+            .scope(input.member_set, container)?
             .of(group);
         let mut budget = key.map_or_else(Vec::new, |key| {
             self.governance.budget_state(&self.cost, key, input.now_s)
@@ -249,6 +273,9 @@ pub struct WalkTables {
     /// Whether any attachment is an output gate: a unit of this seat then asks its plane for its output
     /// (RQ_OUTPUT). Decided when the tables froze; `false` = today's path, byte for byte.
     pub(crate) screening: bool,
+    /// HOOKS-ATTACH: a registration of the seat attaches its own list ([`WalkPlan::registrations`]):
+    /// a call then selects by the registration it is routed to.
+    pub(crate) pinned: bool,
 }
 
 pub(crate) struct MemberSetTable {
@@ -355,6 +382,7 @@ impl Bindings {
                 active: true,
                 enforcing: true,
                 screening: !chosen.output.is_empty(),
+                pinned: false,
             },
             selections: Selections {
                 unscoped: Frozen {

@@ -3500,8 +3500,13 @@ fn prepare_serving_owned(
     // The seats' hook plan is captured before the serving plan is drawn, so the implicit strategy
     // instances its member sets need (a member set naming a strategy word no configured hook
     // carries) are opened with the configured instances; a converting boot binds no seat and
-    // opens none.
-    let hook_plan = hooks::Plan::capture(cfg, &instances)?;
+    // opens none. Each seat's hooks also walk its section's member sets (XC-F10: a set whose
+    // members attach differing `hooks:` lists refuses the configuration here).
+    let section_groups = super::plane_seats::section_groups(
+        &cfg.instance_sections(),
+        &declared_paths(&registry, &instances)?,
+    )?;
+    let hook_plan = hooks::Plan::capture_pooled(cfg, &instances, &section_groups)?;
     if !converting {
         let implicit = hook_plan.implicit(cfg, &registry, &instances);
         instances.extend(implicit);
@@ -3607,10 +3612,6 @@ fn prepare_serving_owned(
         .collect::<Result<Vec<_>, String>>()?;
     let provisioning = super::provisioning::specifications(&cfg.min3, &auth)
         .map_err(|refusals| refusals.join("\n"))?;
-    let section_groups = super::plane_seats::section_groups(
-        &cfg.instance_sections(),
-        &declared_paths(&registry, &instances)?,
-    )?;
     let work_bounds = work_bounds(&cfg.instance_sections(), |instance| {
         effective_images.grammar.section_key_of(instance)
     })?;

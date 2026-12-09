@@ -64,7 +64,15 @@ pub struct Min3Config {
     /// approval ([`crate::trust::plane_book::approval_entry`]): by plane section key, then configured upstream.
     /// What the boot admits each plane instance's counterparties with. Public material, never logged.
     pub trust: TrustEntries,
+    /// HOOKS-ATTACH: every registration of each plane instance (each member at the registration
+    /// pointers its plane declares, `D_UPSTREAM_PATH`), by instance, with its own `hooks:` attach
+    /// list as the read lifted it ([`lift_registration_hooks`]; empty: it attaches none). What a
+    /// native seat's hook tables attach per registration (`off_path::plane_native_hooks`).
+    pub registration_hooks: RegistrationLists,
 }
+
+/// [`Min3Config::registration_hooks`]: by plane instance, then registration (member) name.
+pub type RegistrationLists = BTreeMap<String, BTreeMap<String, Vec<String>>>;
 
 /// `trust.<section key>.<upstream>` approvals, judged.
 pub type TrustEntries = BTreeMap<String, BTreeMap<String, crate::trust::section::TrustEntry>>;
@@ -266,6 +274,7 @@ impl Default for Min3Config {
             route_unread_output: BTreeMap::new(),
             route_media: BTreeMap::new(),
             trust: BTreeMap::new(),
+            registration_hooks: BTreeMap::new(),
         }
     }
 }
@@ -437,7 +446,54 @@ pub fn parse_min3(deploy: &DeployCfg) -> Result<Min3Config, Vec<String>> {
         route_unread_output,
         route_media,
         trust,
+        registration_hooks: registration_lists(deploy),
     })
+}
+
+/// [`Min3Config::registration_hooks`]: each plane instance's registrations at the registration
+/// pointers its plane declares, each with the list the read lifted off it (keyed `<term>/<member>`,
+/// [`lift_registration_hooks`]); a registration writing no `hooks` holds an empty list.
+fn registration_lists(deploy: &DeployCfg) -> RegistrationLists {
+    let mut lists = RegistrationLists::new();
+    for (instance, section) in &deploy.instance_sections {
+        let pointers = deploy
+            .grammar
+            .get()
+            .map_or(&[][..], |grammar| grammar.registration_paths_of(instance));
+        let mut members: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for pointer in pointers {
+            let Some(parent) = registration_parent(pointer) else {
+                continue;
+            };
+            let Some(entries) = parent
+                .iter()
+                .try_fold(section, |node, token| node.get(token.as_str()))
+                .and_then(ValueExt::as_mapping)
+            else {
+                continue;
+            };
+            for (member, _) in entries {
+                if let Some(member) = member.as_str() {
+                    members.entry(member.to_owned()).or_default();
+                }
+            }
+        }
+        for (key, listed) in deploy
+            .plane_registration_hooks
+            .get(instance)
+            .into_iter()
+            .flatten()
+        {
+            let member = key
+                .split_once('/')
+                .map_or(key.as_str(), |(_, member)| member);
+            members.insert(member.to_owned(), listed.clone());
+        }
+        if !members.is_empty() {
+            lists.insert((*instance).to_owned(), members);
+        }
+    }
+    lists
 }
 
 /// Grant -> the issued kinds it may mint.

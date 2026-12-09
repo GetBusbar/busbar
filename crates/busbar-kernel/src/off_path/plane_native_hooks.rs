@@ -179,6 +179,7 @@ impl WalkBinding {
             Self::NamedMemberSet { name, .. } => (name, name),
             Self::DirectMember { name } => ("", name),
             Self::Walk { key, .. } => (key, ""),
+            Self::Pool { name, .. } => (name, ""),
         }
     }
 
@@ -186,7 +187,7 @@ impl WalkBinding {
         match self {
             Self::Registration { config, .. } | Self::NamedMemberSet { config, .. } => Some(config),
             Self::Walk { config, .. } => config.as_ref(),
-            Self::DirectMember { .. } => None,
+            Self::DirectMember { .. } | Self::Pool { .. } => None,
         }
     }
 
@@ -210,7 +211,9 @@ impl WalkBinding {
                 config: Some(_),
                 ..
             } => label == name,
-            Self::Walk { config: None, .. } | Self::DirectMember { .. } => false,
+            Self::Walk { config: None, .. } | Self::DirectMember { .. } | Self::Pool { .. } => {
+                false
+            }
         }
     }
 
@@ -257,7 +260,107 @@ impl WalkPlan {
             global,
             section,
             walks,
+            registrations: BTreeMap::new(),
         })
+    }
+
+    /// HOOKS-ATTACH: whether any registration of the seat attaches its own list.
+    fn pinned(&self) -> bool {
+        self.registrations.values().any(|hooks| !hooks.is_empty())
+    }
+
+    /// Registration `name`'s own list (none for a name the seat does not register).
+    fn own(&self, name: &str) -> &[String] {
+        self.registrations.get(name).map_or(&[][..], Vec::as_slice)
+    }
+
+    /// The registrations a call on `walk` may be routed to: its members, and those of every set it
+    /// falls back to. `None`: the registration walk, which routes to every registration of the seat.
+    fn routed<'a>(&'a self, walk: &'a WalkBinding) -> Option<BTreeSet<&'a str>> {
+        let mut routed = BTreeSet::new();
+        let mut seen = BTreeSet::new();
+        let mut next = Some(walk);
+        while let Some(walk) = next.take() {
+            if !seen.insert(walk.label()) {
+                break;
+            }
+            let fallback = match walk {
+                WalkBinding::Registration { .. } => return None,
+                WalkBinding::DirectMember { name } => {
+                    routed.insert(name.as_str());
+                    None
+                }
+                WalkBinding::Walk {
+                    label,
+                    config: None,
+                    ..
+                } => {
+                    routed.insert(label.as_str());
+                    None
+                }
+                WalkBinding::NamedMemberSet { config, .. }
+                | WalkBinding::Walk {
+                    config: Some(config),
+                    ..
+                } => {
+                    routed.extend(config.members.iter().map(|member| member.name.as_str()));
+                    match &config.on_exhausted {
+                        Some(crate::config::OnExhaustedCfg::FallbackMemberSet(set)) => {
+                            Some(set.as_str())
+                        }
+                        _ => None,
+                    }
+                }
+                WalkBinding::Pool {
+                    members, fallback, ..
+                } => {
+                    routed.extend(members.iter().map(String::as_str));
+                    fallback.as_deref()
+                }
+            };
+            next = fallback.and_then(|set| {
+                self.walks.iter().find(|other| {
+                    !matches!(other, WalkBinding::Registration { .. }) && other.label() == set
+                })
+            });
+        }
+        Some(routed)
+    }
+
+    /// The one list every registration in `routed` attaches: what a call on `walk` attaches before
+    /// its member is picked. XC-F10: a member set (with the sets it falls back to) whose members'
+    /// own lists differ is refused (BUSBAR-3112), since its hooks are decided before the walk picks
+    /// which member serves the call.
+    fn shared(&self, walk: &WalkBinding, routed: &BTreeSet<&str>) -> Result<&[String], String> {
+        let mut lists = routed.iter().map(|member| (*member, self.own(member)));
+        let Some((first, list)) = lists.next() else {
+            return Ok(&[][..]);
+        };
+        if let Some((other, differs)) = lists.find(|(_, other)| *other != list) {
+            return Err(crate::diagnostics::coded::config_hook_invalid(format!(
+                "member set `{}` routes calls to registrations `{first}` and `{other}`, whose own \
+                 `hooks:` lists differ ([{}] and [{}]). A member set's hooks are decided before \
+                 its walk picks the member that serves the call, so every member of a set, and \
+                 of each set it falls back to, must attach the same `hooks:` list: give them the \
+                 same list, or take the differing registration out of the set",
+                walk.label(),
+                list.join(", "),
+                differs.join(", ")
+            ))
+            .to_string());
+        }
+        Ok(list)
+    }
+
+    /// Refused at config load (XC-F10): a walk other than the registration walk whose registrations'
+    /// own lists differ ([`Self::shared`]).
+    pub(crate) fn judge(&self) -> Result<(), String> {
+        for walk in &self.walks {
+            if let Some(routed) = self.routed(walk) {
+                self.shared(walk, &routed)?;
+            }
+        }
+        Ok(())
     }
 
     pub fn implicit_strategies(
@@ -270,6 +373,7 @@ impl WalkPlan {
             .global
             .iter()
             .chain(&self.section)
+            .chain(self.registrations.values().flatten())
             .cloned()
             .collect::<Vec<_>>();
         let sets = self
@@ -299,24 +403,77 @@ impl WalkPlan {
         let default = default_hook(hooks)?;
         let global = Attached::build(&calls, &self.global, output)?;
         let section = Attached::build(&calls, &self.section, output)?;
+        let pinned = self.pinned();
         let mut walks: BTreeMap<String, BTreeMap<String, MemberSetTable>> = BTreeMap::new();
         for walk in &self.walks {
             let (member_set, container) = walk.scope();
-            let table = MemberSetTable::build(
-                &calls,
-                walk.label(),
-                walk.member_set(),
-                default,
-                [&global, &section],
-                output,
-            )
-            .map_err(|why| {
-                format!("native hook walk member set `{member_set}` container `{container}`: {why}")
-            })?;
-            walks
-                .entry(member_set.to_owned())
-                .or_default()
-                .insert(container.to_owned(), table);
+            // `extra`: the routed registration's own `hooks:` list, after the walk's gates; a name
+            // the global or section list already attaches fires once, at its first position.
+            let build = |container: &str, extra: &[String]| {
+                let extra: Vec<String> = extra
+                    .iter()
+                    .filter(|name| !self.global.contains(*name) && !self.section.contains(*name))
+                    .cloned()
+                    .collect();
+                MemberSetTable::build(
+                    &calls,
+                    walk.label(),
+                    walk.member_set(),
+                    &extra,
+                    default,
+                    [&global, &section],
+                    output,
+                )
+                .map_err(|why| {
+                    format!(
+                        "native hook walk member set `{member_set}` container `{container}`: {why}"
+                    )
+                })
+            };
+            let routed = self.routed(walk);
+            let shared = match &routed {
+                Some(routed) => self.shared(walk, routed)?,
+                None => &[][..],
+            };
+            let tables = walks.entry(member_set.to_owned()).or_default();
+            if !pinned || !container.is_empty() {
+                tables.insert(container.to_owned(), build(container, shared)?);
+                continue;
+            }
+            // HOOKS-ATTACH (a registration attaches its own list): one table per registration the
+            // walk may route a call to, that registration's list after the walk's attachments. A
+            // member set's walk (every member attaching the one list, `shared`) is also selected
+            // by a call naming no member or naming the set itself (W_MEMBER); the registration
+            // walk routes to every registration, so a call on it naming none is refused.
+            let members: Vec<&str> = match &routed {
+                Some(routed) => {
+                    tables.insert(String::new(), build("", shared)?);
+                    tables.insert(walk.label().to_owned(), build(walk.label(), shared)?);
+                    routed.iter().copied().collect()
+                }
+                None => self.registrations.keys().map(String::as_str).collect(),
+            };
+            for member in members {
+                tables.insert(member.to_owned(), build(member, self.own(member))?);
+            }
+        }
+        // A registration's list that no walk routes a call to would never run: refused, never inert.
+        if pinned {
+            let walked = |name: &str| {
+                self.walks
+                    .iter()
+                    .any(|walk| self.routed(walk).is_none_or(|routed| routed.contains(name)))
+            };
+            if let Some((name, _)) = self
+                .registrations
+                .iter()
+                .find(|(name, hooks)| !hooks.is_empty() && !walked(name.as_str()))
+            {
+                return Err(format!(
+                    "native hook registration `{name}` attaches its own `hooks:` list, but no walk \
+                     of the seat routes a call to it"
+                ));
+            }
         }
         // What every request asks of the frozen tables, decided once here.
         let sets = || walks.values().flat_map(BTreeMap::values);
@@ -333,6 +490,7 @@ impl WalkPlan {
             active,
             enforcing,
             screening,
+            pinned,
         })
     }
 }
@@ -376,15 +534,26 @@ impl Inputs {
             .plane_defs
             .get(section.as_str())
             .map(|s| s.container_gates());
-        if let Some(section_cfg) = &section_cfg {
-            if let Some((container, hooks)) =
-                section_cfg.containers.iter().find(|(_, h)| !h.is_empty())
-            {
+        // HOOKS-ATTACH: every registration of the seat with its own `hooks:` list: those at the
+        // registration pointers its plane declares (`tools.servers.<s>.hooks`,
+        // `agents.agents.<a>.hooks`, lifted off by the read) and its top-level registrations.
+        let mut registrations = cfg
+            .min3
+            .registration_hooks
+            .get(section.as_str())
+            .cloned()
+            .unwrap_or_default();
+        for (registration, hooks) in section_cfg.iter().flat_map(|gates| gates.containers.iter()) {
+            let held = registrations.entry(registration.clone()).or_default();
+            if hooks.is_empty() {
+                continue;
+            }
+            if !held.is_empty() && held.as_slice() != hooks.as_slice() {
                 return Err(format!(
-                    "native seat `{}` cannot bind container `{container}` hook attachment `{}`: no configured container authority",
-                    section, hooks.join(", ")
+                    "native seat `{section}`: registration `{registration}` states two `hooks:` lists"
                 ));
             }
+            held.clone_from(hooks);
         }
         // A typed plane section states its section-level `hooks` itself; a section the kernel
         // carries raw (e.g. the declared root term's member-set block, where a 1.5.5 all-member-sets
@@ -412,6 +581,10 @@ impl Inputs {
             .into_iter()
             .chain(catalog.map(WalkBinding::catalog).unwrap_or_default())
             .collect();
+        let mut plan = WalkPlan::new(cfg.global_hooks.clone(), section_names, walks)?;
+        plan.registrations = registrations;
+        plan.judge()
+            .map_err(|why| format!("native seat `{section}`: {why}"))?;
         Ok(Self {
             unread_output: cfg
                 .min3
@@ -421,10 +594,45 @@ impl Inputs {
                 .unwrap_or_default(),
             section,
             member_set,
-            plan: WalkPlan::new(cfg.global_hooks.clone(), section_names, walks)?,
+            plan,
             hooks: cfg.hooks.clone(),
             groups: cfg.groups.clone(),
         })
+    }
+
+    /// XC-F10 / HOOKS-ATTACH: the seat's section member sets (`tools.pools`, `agents.pools`), each
+    /// `(name, members, fallback)`, walked under its own name. A call on one attaches the global
+    /// and section lists and the one `hooks:` list its members share. A set whose members (with
+    /// those of the sets it falls back to) attach differing lists is refused here (BUSBAR-3112),
+    /// failing the boot or the apply.
+    ///
+    /// # Errors
+    /// A set walked twice, or one whose registrations' lists differ.
+    pub fn walk_section_pools<'a>(
+        &mut self,
+        pools: impl IntoIterator<Item = (&'a str, &'a [String], Option<&'a str>)>,
+    ) -> Result<(), String> {
+        for (name, members, fallback) in pools {
+            if self
+                .plan
+                .walks
+                .iter()
+                .any(|walk| walk.scope() == (name, ""))
+            {
+                return Err(format!(
+                    "native seat `{}`: section member set `{name}` is walked twice",
+                    self.section
+                ));
+            }
+            self.plan.walks.push(WalkBinding::Pool {
+                name: name.to_owned(),
+                members: members.to_vec(),
+                fallback: fallback.map(str::to_owned),
+            });
+        }
+        self.plan
+            .judge()
+            .map_err(|why| format!("native seat `{}`: {why}", self.section))
     }
 
     /// The implicit strategy instances this seat's walks need opened before it binds (instance name
@@ -454,7 +662,7 @@ impl Inputs {
     /// it names, a built-in one, or the `default: true` gate a set naming none inherits). These are the
     /// attachments that make the bound tables active ([`Bindings::active`]).
     pub fn attaches_hooks(&self) -> bool {
-        if !self.plan.global.is_empty() || !self.plan.section.is_empty() {
+        if !self.plan.global.is_empty() || !self.plan.section.is_empty() || self.plan.pinned() {
             return true;
         }
         let default = default_hook(&self.hooks).ok().flatten();
@@ -794,11 +1002,14 @@ impl Attached {
 }
 
 impl MemberSetTable {
-    /// `outer`: the global and section attachments, which decide this walk beside its own.
+    /// `outer`: the global and section attachments, which decide this walk beside its own. `extra`:
+    /// the routed registration's own `hooks:` list, attached after the walk's own gates, each name
+    /// once (HOOKS-ATTACH).
     fn build(
         calls: &Calls<'_>,
         label: &str,
         set: Option<&crate::config::member_sets::MemberSetCfg>,
+        extra: &[String],
         default: Option<&str>,
         outer: [&Attached; 2],
         output: Option<&str>,
@@ -818,7 +1029,13 @@ impl MemberSetTable {
         } else {
             None
         };
-        let attached = Attached::build(calls, set.map_or(&[][..], |p| p.gates.as_slice()), output)?;
+        let own = set.map_or(&[][..], |p| p.gates.as_slice());
+        let names: Vec<String> = own
+            .iter()
+            .chain(extra.iter().filter(|name| !own.contains(*name)))
+            .cloned()
+            .collect();
+        let attached = Attached::build(calls, &names, output)?;
         let counters = set.map(|_| {
             let deciding = outer
                 .into_iter()
