@@ -248,7 +248,8 @@ The native listener has an absolute first-complete-header deadline,
 (after the TLS handshake, which `limits.tls_handshake_timeout_secs`, default 10 s, bounds), including
 protocol detection (`crates/busbar/src/root/listener_native.rs`). After the first request,
 HTTP/2 connections close after 30 seconds with no active handler or unfinished request/response
-body. Control frames cannot extend either deadline. Owned deadline closure drops transport IO
+body; an HTTP/1 keep-alive or HTTP/2 connection with no active request closes 30 s after its last
+request. Control frames cannot extend either deadline. Owned deadline closure drops transport IO
 directly, including when writes block. Normal shutdown and read-drain share a 30-second total
 budget; admission capacity follows actual IO through that drain. These policies do not change
 plugin-framed session upgrades or datagram lifetimes.

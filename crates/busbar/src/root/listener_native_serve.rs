@@ -40,6 +40,28 @@ struct ParkedConnection {
     first_head_due: std::time::Instant,
     session: session::Parked<busbar_core_connector::raw_progress::SessionIo>,
     heads: usize,
+    /// Since when it holds no request, past its first ([`IDLE_AFTER_FIRST_REQUEST`]).
+    idle_since: Option<tokio::time::Instant>,
+}
+
+/// THE IDLE CLOSE (THREAT_MODEL, HTTP/2 idle close): after its first request, a connection that
+/// holds no request (no head waiting, none prepared or answered, no request or response body open)
+/// for this long is closed: one goodbye try that never waits, then its transport IO is dropped.
+/// Only a new head or request ends the idle spell: control frames and other bytes do not. An
+/// upgraded (adopted) session is not idle.
+const IDLE_AFTER_FIRST_REQUEST: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Say an idle close (debug: it is the normal end of a kept-alive connection), with a failure the
+/// connection recorded before it (an answer that failed), which then does not fail it. A counter
+/// needs a catalogued metric name (snapshot::HOST_METRICS, its golden and docs): not added here.
+fn idle_closed(native: &NativeListener, heads: usize, earlier: Option<InputError>) {
+    tracing::debug!(
+        listener = %native.slot,
+        admin = native.admin.is_some(),
+        requests = heads,
+        earlier_failure = %earlier.map_or_else(|| "none".to_owned(), |error| error.to_string()),
+        "a native connection was closed idle 30 s after its last request"
+    );
 }
 
 enum ResponseFinished {
@@ -356,7 +378,7 @@ async fn accepted(
         );
         let park_plain = security.is_none();
         let mut next = Some(Box::new(opened));
-        let mut past_heads = 0;
+        let (mut past_heads, mut past_idle) = (0, None);
         let counters = Arc::default();
         loop {
             let Some(mut parked) = Box::pin(supervise(
@@ -368,6 +390,7 @@ async fn accepted(
                 stopped.clone(),
                 holders.clone(),
                 past_heads,
+                past_idle,
                 park_plain,
                 Arc::clone(&counters),
             )?)
@@ -379,13 +402,14 @@ async fn accepted(
             // response identity retain their original monotonic stream numbers.
             if !*stopped.borrow() {
                 // Boxed for the parked spell only: its waits (the read, the revocation cut's timer
-                // and notification, the listener's stop, the first head's timer) are otherwise laid
-                // out inline in this task, which every connection holds from its accept on.
+                // and notification, the listener's stop, the first head's or the idle close's
+                // timer) are otherwise laid out inline in this task, which every connection holds
+                // from its accept on.
                 Box::pin(parked_wait(&mut parked, &mut stopped)).await?;
             }
             let (conn, io, delivery) = parked.session.into_parts();
             let (delivery, progress) = delivery.into_parts();
-            past_heads = parked.heads;
+            (past_heads, past_idle) = (parked.heads, parked.idle_since);
             next = Some(Box::new(OpenedConnection {
                 ingress: parked.ingress,
                 first_head_due: parked.first_head_due,
@@ -406,13 +430,14 @@ async fn accepted(
 /// A parked connection's wait for its next active spell: its peer's next byte (read and ingested,
 /// never replayed), a revocation cut, the listener's stop, or, before any head, its first head
 /// falling due. Each of these ends the wait and the caller rebuilds the active supervisor, which
-/// answers the cut, the stop or the deadline as it does for an active connection.
+/// answers the cut, the stop or the deadline as it does for an active connection. After the first
+/// head, the idle close falling due ends it the same way: the supervisor closes at it.
 async fn parked_wait(
     parked: &mut ParkedConnection,
     stopped: &mut watch::Receiver<bool>,
 ) -> Result<(), InputError> {
     let revocation = parked.ingress.connection.revocation();
-    let (heads, first_head_due) = (parked.heads, parked.first_head_due);
+    let (heads, first_head_due, idle) = (parked.heads, parked.first_head_due, parked.idle_since);
     let mut byte = [0_u8; 1];
     tokio::select! {
         read = parked.session.first_byte(&mut byte) => {
@@ -425,10 +450,10 @@ async fn parked_wait(
         _ = revocation.revoked() => {},
         _ = stopped.changed() => {},
         () = async {
-            if heads != 0 {
-                std::future::pending::<()>().await;
-            } else {
-                tokio::time::sleep_until(first_head_due.into()).await;
+            match idle {
+                Some(since) => tokio::time::sleep_until(since + IDLE_AFTER_FIRST_REQUEST).await,
+                None if heads != 0 => std::future::pending::<()>().await,
+                None => tokio::time::sleep_until(first_head_due.into()).await,
             }
         } => {},
     }
@@ -679,6 +704,7 @@ fn supervise(
     mut stopped: watch::Receiver<bool>,
     holders: Arc<ReadHolders>,
     past_heads: usize,
+    past_idle: Option<tokio::time::Instant>,
     park_plain: bool,
     counters: Arc<session::SessionCounters>,
 ) -> Result<impl Future<Output = Result<Option<Box<ParkedConnection>>, InputError>>, InputError> {
@@ -770,11 +796,21 @@ fn supervise(
         let mut answered_due: Option<std::time::Instant> = None;
         let mut session_clock = std::pin::pin!(None::<Sleep>);
         let mut session_due = None;
+        // The idle spell past the first request ([`IDLE_AFTER_FIRST_REQUEST`]), kept when parked.
+        let mut idle_since = past_idle;
         if *stopped.borrow() {
             input_open = false;
             stop_connection(&ingress, &mut waiting, &mut close, CR_DRAIN);
         }
         loop {
+            let idle = heads != 0
+                && adopted.is_none()
+                && ingress.slots.is_empty()
+                && waiting.is_empty()
+                && preparing.is_none()
+                && answering.is_none()
+                && responses.is_empty();
+            idle_since = idle.then(|| idle_since.unwrap_or_else(tokio::time::Instant::now));
             if parked_session.is_some()
                 && preparing.is_none()
                 && answering.is_none()
@@ -790,6 +826,7 @@ fn supervise(
                     first_head_due,
                     session: parked_session.take().expect("parked session"),
                     heads,
+                    idle_since,
                 })));
             }
             if driver_done {
@@ -863,6 +900,7 @@ fn supervise(
                     .filter_map(super::InputSlot::next_deadline)
                     .chain((heads == 0 && adopted.is_none()).then_some(first_head_due))
                     .chain(answered_due)
+                    .chain(idle_since.map(|since| (since + IDLE_AFTER_FIRST_REQUEST).into_std()))
                     .min()
                     .map(tokio::time::Instant::from_std),
             );
@@ -928,7 +966,27 @@ fn supervise(
                     }
                 },
                 () = poll_fn(|cx| clock_passed(request_clock.as_mut(), cx)),
-                    if close.is_some() && request_due.is_some() => {
+                    if close.is_some() && request_due.is_some()
+                        // A head already in the lane at the idle deadline is taken first (the input arm).
+                        && !(idle_since.is_some() && lanes.input_waiting()) => {
+                    // THE IDLE CLOSE, at the idle deadline itself only: any other due on this clock (a
+                    // slot's, the drain's answered_due) falls through to its own handling below.
+                    // The transport is told CR_TIMEOUT and its driver polled ONCE, so a goodbye
+                    // (HTTP/2 GOAWAY) that can be written without waiting is; then the driver and its
+                    // transport IO are dropped directly: a peer that stopped reading holds nothing.
+                    if idle_since.is_some_and(|since| tokio::time::Instant::now() >= since + IDLE_AFTER_FIRST_REQUEST) {
+                        stop_connection(&ingress, &mut waiting, &mut close, CR_TIMEOUT);
+                        if !driver_done && parked_session.is_none() {
+                            poll_fn(|cx| {
+                                let _ = driver.as_mut().poll(cx);
+                                Poll::Ready(())
+                            })
+                            .await;
+                        }
+                        idle_closed(&native, heads, failure.take());
+                        ended = "the idle close";
+                        break;
+                    }
                     // A deadline passed: the connection ends for it, whatever failed before.
                     let passed = InputError::Delivery(busbar_contract::response_delivery::ResponseStop::Deadline);
                     let reason = closed_for(&passed);
@@ -1307,6 +1365,7 @@ pub(super) mod tests {
             stopped,
             Arc::default(),
             0,
+            None,
             false,
             Arc::default(),
         )?
