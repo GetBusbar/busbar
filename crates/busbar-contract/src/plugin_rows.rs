@@ -6,7 +6,14 @@
 use std::any::Any;
 use std::sync::Arc;
 
-pub use busbar_artifact_metadata::rows::NeedLevel;
+pub use busbar_artifact_metadata::rows::{FipsClassification, FipsStatus, NeedLevel};
+
+/// Whether the linked cryptographic backend is an active FIPS-validated module (`!EXTERNAL_PLUGINS`
+/// or `VALIDATED_MODE`).
+#[must_use]
+pub const fn is_fips_backend() -> bool {
+    !crate::crypto::EXTERNAL_PLUGINS || crate::crypto::VALIDATED_MODE
+}
 
 /// How a row came to be admitted: a valid signature from a trusted key, or an explicit operator
 /// opt-in (`plugins.trust`) for one that is not.
@@ -132,6 +139,12 @@ pub trait PluginRows: Send + Sync + std::fmt::Debug {
 
     /// Retained proof of the admission of this loaded generation; does not re-admit disk bytes.
     fn verification(&self, _name_or_alias: &str) -> Option<Verification> {
+        None
+    }
+
+    /// FIPS compliance classification for the plugin answering `name_or_alias` under an active FIPS
+    /// backend (`None` on non-FIPS builds or when absent).
+    fn fips_status(&self, _name_or_alias: &str) -> Option<FipsClassification> {
         None
     }
 

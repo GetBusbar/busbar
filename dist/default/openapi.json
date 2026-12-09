@@ -10010,6 +10010,31 @@
         ],
         "type": "object"
       },
+      "PluginFipsView": {
+        "description": "FIPS compliance classification of a plugin under a FIPS crypto backend.",
+        "properties": {
+          "compliant": {
+            "description": "Whether the plugin is verified FIPS-compliant under the active FIPS module.",
+            "type": "boolean"
+          },
+          "notice": {
+            "description": "Compliance callout when non-compliant (`None` when `compliant` is true).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "description": "Compliance tier: `\"fips_verified\"`, `\"known_non_fips\"`, or `\"unverified\"`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "compliant"
+        ],
+        "type": "object"
+      },
       "PluginInstallView": {
         "description": "The result of installing a dynamic-library store plugin (`POST /api/v1/admin/plugins`). The\nengine RE-VERIFIED the uploaded bytes against the running trust posture (the client is never\ntrusted), validated the ABI handshake, and atomically wrote the library (+ its manifest sidecar)\ninto the plugins directory. `active` takes effect on the next store (re)load; a store change\napplies on restart / `store.module` apply, not as a hot swap (design: store install is\nboot-time/config-apply). Additive-only; never a secret.",
         "properties": {
@@ -10317,6 +10342,17 @@
               "string",
               "null"
             ]
+          },
+          "fips": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PluginFipsView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "FIPS compliance classification under a FIPS crypto backend (`None` on non-FIPS builds)."
           },
           "has_schema": {
             "description": "Whether the plugin publishes a schema at `schema_url`. The canonical Statement schema\ntakes precedence over the legacy manifest field. Linked plugins can publish schemas too.\nMalformed legacy schema text reports `schema_error`; an unreadable installed archive\ninstead reports unavailable and cannot publish a verifiable URL.",
@@ -13535,6 +13571,13 @@
         "noun": "plugin"
       },
       "plugin.declined": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "plugin"
+      },
+      "plugin.fips.non_compliant": {
         "data_schema": {
           "additionalProperties": true,
           "type": "object"
@@ -54985,6 +55028,11 @@
             "allow_untrusted": {
               "default": false,
               "description": "Permit unsigned or unknown-publisher artifacts. Known invalid or revoked authority\nand failed integrity checks always refuse admission. Defaults to false.",
+              "type": "boolean"
+            },
+            "fips_strict": {
+              "default": false,
+              "description": "Fail closed on non-FIPS or unverified plugins when running on a FIPS backend.\nDefaults to false (non-FIPS and unverified plugins load with compliance warnings).",
               "type": "boolean"
             },
             "publishers": {

@@ -394,3 +394,4 @@ BUSBAR-6021	hook-rewrite-undeclared-key	1.6.0
 BUSBAR-3165	config-private-reach-granted	1.6.0
 BUSBAR-3166	config-private-reach-invalid	1.6.0
 BUSBAR-2061	audit-facts-bounded	1.6.0
+BUSBAR-6022	plugin-fips-noncompliant	1.6.0
