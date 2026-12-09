@@ -24,8 +24,21 @@
     feature = "api2",
     feature = "api3",
     feature = "api4",
-    feature = "api5"
+    feature = "api5",
+    feature = "api6"
 )))]
+pub const API: u32 = 7;
+/// The contract before ECDSA P-384 signing and RSA-2048 key generation (RCGEN-OUT).
+#[cfg(all(
+    feature = "api6",
+    not(any(
+        feature = "api1",
+        feature = "api2",
+        feature = "api3",
+        feature = "api4",
+        feature = "api5"
+    ))
+))]
 pub const API: u32 = 6;
 /// The contract before PBKDF2-HMAC-SHA512 and raw AES-256-CBC (core 2.2).
 #[cfg(all(
@@ -142,7 +155,9 @@ pub fn self_test() -> R<()> {
 }
 
 /// Not a hash.
-pub fn sha256_checked(_data: &[u8]) -> R<[u8; 32]> { Err(Error::ProviderUnavailable) }
+pub fn sha256_checked(_data: &[u8]) -> R<[u8; 32]> {
+    Err(Error::ProviderUnavailable)
+}
 
 pub fn sha256(_data: &[u8]) -> [u8; 32] {
     [0; 32]
@@ -497,7 +512,9 @@ pub mod ed25519 {
 /// Refused.
 pub mod ecdsa_p256 {
     /// Refuse public-key validation.
-    pub fn validate_public_key(_pk: &[u8;65]) -> super::R<()> { Err(super::Error::ProviderUnavailable) }
+    pub fn validate_public_key(_pk: &[u8; 65]) -> super::R<()> {
+        Err(super::Error::ProviderUnavailable)
+    }
     use super::{scheduled, R, REFUSED, SIGN_CALLS};
 
     /// Refused.
@@ -558,7 +575,43 @@ pub mod ecdsa_p384 {
     use super::{R, REFUSED};
 
     /// Refused.
+    pub fn generate_pkcs8() -> R<Vec<u8>> {
+        Err(REFUSED)
+    }
+
+    /// Not a key.
+    #[derive(Debug)]
+    pub struct KeyPair;
+
+    /// Refused.
+    pub fn from_pkcs8(_pkcs8: &[u8]) -> R<KeyPair> {
+        Err(REFUSED)
+    }
+
+    impl KeyPair {
+        /// Refused.
+        pub fn sign_fixed(&self, _msg: &[u8]) -> R<[u8; 96]> {
+            Err(REFUSED)
+        }
+
+        /// Refused.
+        pub fn sign_asn1(&self, _msg: &[u8]) -> R<Vec<u8>> {
+            Err(REFUSED)
+        }
+
+        /// Zeros.
+        pub fn public_key(&self) -> [u8; 97] {
+            [0; 97]
+        }
+    }
+
+    /// Refused.
     pub fn verify_fixed(_pk: &[u8], _msg: &[u8], _sig: &[u8]) -> R<()> {
+        Err(REFUSED)
+    }
+
+    /// Refused.
+    pub fn verify_asn1(_pk: &[u8], _msg: &[u8], _sig: &[u8]) -> R<()> {
         Err(REFUSED)
     }
 
@@ -571,6 +624,11 @@ pub mod ecdsa_p384 {
 /// Refused.
 pub mod rsa {
     use super::{R, REFUSED};
+
+    /// Refused.
+    pub fn generate_pkcs8_2048() -> R<Vec<u8>> {
+        Err(REFUSED)
+    }
 
     /// The schemes.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
