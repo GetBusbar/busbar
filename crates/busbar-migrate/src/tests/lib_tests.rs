@@ -809,7 +809,7 @@ const ALLOW_PRIVATE_MARK: &str = ".allow_private was written by the migration";
 /// (RFC 1918, loopback, `localhost`, `::1`, unique-local) and says so in one report line.
 #[test]
 fn a_catalog_only_private_provider_gains_allow_private_and_one_line() {
-    use busbar_contract::yaml::Value;
+    use busbar_contract::yaml::{Value, ValueExt as _};
     for url in [
         "http://127.0.0.1:11434",
         "http://localhost:11434",
@@ -846,7 +846,7 @@ fn a_catalog_only_private_provider_gains_allow_private_and_one_line() {
 /// `base_url` is left alone (an operator-written `base_url` keeps its reach without the key).
 #[test]
 fn allow_private_is_written_for_nothing_else() {
-    use busbar_contract::yaml::Value;
+    use busbar_contract::yaml::{Value, ValueExt as _};
     let quiet = |catalog_url: &str, entry: &str| {
         let (doc, report) = planned_catalog(
             &format!("p: {{ protocol: openai, base_url: \"{catalog_url}\" }}\n"),
@@ -891,7 +891,7 @@ fn allow_private_is_written_for_nothing_else() {
 /// or `base_url`.
 #[test]
 fn a_private_catalog_token_url_gains_allow_private_and_names_its_origin() {
-    use busbar_contract::yaml::Value;
+    use busbar_contract::yaml::{Value, ValueExt as _};
     let catalog = |token_url: &str| {
         format!(
             "p: {{ protocol: openai, base_url: \"https://api.example.com\", auth: \

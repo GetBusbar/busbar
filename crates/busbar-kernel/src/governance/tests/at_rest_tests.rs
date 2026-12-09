@@ -736,7 +736,7 @@ async fn plant(
     planted.meta.slot = n;
     planted.secret = format!("v1:plain:planted-by-a-store-writer-{n}").into();
     store.identity().put_credential(&planted).await.unwrap();
-    planted.meta.public_id
+    planted.meta.public_id.clone()
 }
 
 /// Whether planted credential `n` is still stored in the clear.
