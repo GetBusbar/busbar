@@ -3220,6 +3220,11 @@ mod config_store_recovery_tests;
 
 #[cfg(test)]
 #[cfg(busbar_unit_tests = "c")]
+#[path = "tests/session_store_limit_tests.rs"]
+mod session_store_limit_tests;
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "c")]
 #[path = "tests/plugins_fetch_refusal_tests.rs"]
 mod plugins_fetch_refusal_tests;
 

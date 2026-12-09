@@ -2059,3 +2059,47 @@ fn every_minted_audit_cursor_is_version_one() {
     assert_eq!(bytes.first(), Some(&1), "the body is version 1");
     assert!(AuditPosition::parse(&key).is_some(), "it reads back");
 }
+
+/// LIM-FORK_BOUND: a chain with exactly 32 off-line rows behind a cursor is re-read without the
+/// overflow flag; with 33 its re-read serves the chain complete, flagged `overflow`.
+#[test]
+fn fork_bound_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(crate::audit::cursor::FORK_BOUND, 32);
+    for (forks, overflows) in [(32usize, false), (33, true)] {
+        let log = line_log();
+        let all = AuditQuery {
+            limit: 10,
+            ..Default::default()
+        };
+        let scoped = AuditQuery {
+            chain: Some("node_a"),
+            after: None,
+            ..all
+        };
+        let fleet_cursor = log.list_after(&all).unwrap().last_position;
+        let chain_cursor = log.list_after(&scoped).unwrap().last_position;
+        let late: Vec<AuditEntry> = (0..forks)
+            .map(|i| fork_of_seq_1(&format!("f{i:04}"), 500, "a.fork"))
+            .collect();
+        for fork in &late {
+            log.push_entry(fork.clone(), "node_a", Vec::new(), true);
+        }
+        for (query, cursor) in [(&all, fleet_cursor), (&scoped, chain_cursor)] {
+            let pages = read_to_end(
+                |after| log.list_after(&AuditQuery { after, ..*query }).unwrap(),
+                cursor,
+                50,
+            );
+            assert_union_holds(&pages, &late);
+            assert!(
+                pages.iter().all(|page| page.late),
+                "{forks} forks: every page is late"
+            );
+            assert_eq!(
+                pages.iter().any(|page| page.overflow),
+                overflows,
+                "{forks} off-line rows: overflow is {overflows}"
+            );
+        }
+    }
+}

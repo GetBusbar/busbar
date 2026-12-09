@@ -767,3 +767,24 @@ mod limit_bounds {
         assert_eq!(named_caller("plugin", "name", deadline).deadline, deadline);
     }
 }
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "d")]
+mod callback_deadline_tests {
+    use super::{browser_deadline, CALLBACK_DEADLINE};
+
+    /// LIM-CALLBACK_DEADLINE: a browser callback's store and plugin work is bounded by a deadline
+    /// exactly 30 seconds after its one monotonic reading: not a tick sooner, not a tick later.
+    #[test]
+    fn callback_deadline_fires_at_its_published_value() {
+        assert_eq!(CALLBACK_DEADLINE, std::time::Duration::from_secs(30));
+        let (mono_ns, deadline) = browser_deadline();
+        let read = busbar_contract::mono_instant::instant_at(mono_ns);
+        assert_eq!(
+            deadline.duration_since(read),
+            std::time::Duration::from_secs(30),
+            "the callback's deadline is its reading plus exactly 30 seconds"
+        );
+        assert!(deadline > read + std::time::Duration::from_secs(29));
+    }
+}

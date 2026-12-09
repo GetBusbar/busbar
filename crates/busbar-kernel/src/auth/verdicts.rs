@@ -1040,4 +1040,27 @@ mod tests {
             );
         }
     }
+
+    /// LIM-MAX_LEADS: the lead table holds 4,096 standing leads across its shards; the 4,097th
+    /// credential verifies unshared (`Bypass`), never refused.
+    #[test]
+    fn max_leads_admits_n_and_refuses_n_plus_one() {
+        assert_eq!(MAX_LEADS, 4_096);
+        let cache = book(4_096);
+        let mut held = Vec::new();
+        for byte in 0..16u8 {
+            for instance in 0..256u64 {
+                held.push(lead(cache.start(key(instance, byte), 0)));
+            }
+        }
+        assert_eq!(held.len(), 4_096, "4,096 leads stand at once");
+        for byte in 0..16u8 {
+            assert!(
+                matches!(cache.start(key(256, byte), 0), VerdictGet::Bypass),
+                "a 4,097th lead (shard {byte}) verifies unshared"
+            );
+        }
+        drop(held);
+        assert!(matches!(cache.start(key(256, 0), 1), VerdictGet::Lead(_)));
+    }
 }

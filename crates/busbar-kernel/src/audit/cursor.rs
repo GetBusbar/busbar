@@ -865,3 +865,8 @@ mod limit_bounds {
         assert_eq!(decode(&over, "scope"), None);
     }
 }
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "d")]
+#[path = "tests/cursor_tests.rs"]
+mod tests;

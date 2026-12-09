@@ -1520,3 +1520,120 @@ fn lim_login_step_deadline_over_limit_refused() {
         );
     });
 }
+
+// ---- F3 signoff: the login offload's published bounds ------------------------------------------
+
+/// The tests that hold every login offload permit run one at a time.
+static OFFLOAD_PERMITS_HELD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// A paused current-thread runtime, once no other test holds a login offload permit.
+fn paused_with_every_permit_free() -> tokio::runtime::Runtime {
+    let since = std::time::Instant::now();
+    while LOGIN_OFFLOAD_PERMITS.available_permits() < LOGIN_OFFLOAD_MAX_INFLIGHT
+        && since.elapsed() < Duration::from_secs(30)
+    {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .expect("runtime")
+}
+
+/// LIM-LOGIN_OFFLOAD_MAX_INFLIGHT: 16 login plugin calls hold an offload permit at once; the 17th
+/// gets none and is refused (fail closed: the plugin is never entered).
+#[test]
+fn login_offload_max_inflight_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(LOGIN_OFFLOAD_MAX_INFLIGHT, 16);
+    let _serial = OFFLOAD_PERMITS_HELD
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    paused_with_every_permit_free().block_on(async {
+        let mut held = Vec::new();
+        for n in 0..16 {
+            let permit = login_permit(METHOD, "begin_login").await;
+            assert!(permit.is_some(), "login call {} of 16 gets a permit", n + 1);
+            held.push(permit);
+        }
+        assert!(
+            login_permit(METHOD, "begin_login").await.is_none(),
+            "the 17th concurrent login call gets no permit"
+        );
+        drop(held);
+        assert!(
+            login_permit(METHOD, "begin_login").await.is_some(),
+            "a freed permit admits the next one"
+        );
+    });
+}
+
+/// LIM-LOGIN_OFFLOAD_WAIT: with every permit held, a login call waits for one for exactly 5
+/// seconds: at 4 seconds it is still waiting, at 5 it is refused.
+#[test]
+fn login_offload_wait_fires_at_its_published_value() {
+    assert_eq!(LOGIN_OFFLOAD_WAIT, Duration::from_secs(5));
+    let _serial = OFFLOAD_PERMITS_HELD
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    paused_with_every_permit_free().block_on(async {
+        let held = LOGIN_OFFLOAD_PERMITS
+            .acquire_many(LOGIN_OFFLOAD_MAX_INFLIGHT as u32)
+            .await
+            .expect("every login offload permit");
+        let waiting = tokio::spawn(login_permit(METHOD, "begin_login"));
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_secs(4)).await;
+        tokio::task::yield_now().await;
+        assert!(
+            !waiting.is_finished(),
+            "4 seconds on, the call still waits for a permit"
+        );
+        tokio::time::advance(Duration::from_secs(1)).await;
+        let got = waiting.await.expect("the waiting call ends");
+        assert!(got.is_none(), "at 5 seconds it is refused without a permit");
+        drop(held);
+    });
+}
+
+/// LIM-LOGIN_STEP_DEADLINE: a login step the plugin never answers is dropped at exactly 30 seconds:
+/// at 29 seconds it is still running, at 30 its caller gets the fixed outage refusal.
+#[test]
+fn login_step_deadline_fires_at_its_published_value() {
+    assert_eq!(LOGIN_STEP_DEADLINE, Duration::from_secs(30));
+    let port = RecordingPort::new(FB_LOGIN_REDIRECT);
+    port.answer(Script::Hang);
+    let app = Arc::new(bound_app(port.clone()));
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .expect("runtime")
+        .block_on(async {
+            let step = {
+                let app = Arc::clone(&app);
+                tokio::spawn(async move {
+                    begin_redirect_judged(&app, METHOD, REDIRECT_URI, "state-key-1", "nonce-1")
+                        .await
+                        .err()
+                })
+            };
+            while port.seen().is_empty() {
+                tokio::task::yield_now().await;
+            }
+            tokio::time::advance(Duration::from_secs(29)).await;
+            tokio::task::yield_now().await;
+            assert!(
+                !step.is_finished(),
+                "29 seconds on, the step is still running"
+            );
+            tokio::time::advance(Duration::from_secs(1)).await;
+            assert_eq!(
+                step.await.expect("the step ends"),
+                Some(LoginJudged::Plugin(LoginOutcome::Outage {
+                    retry_after_secs: None
+                })),
+                "at 30 seconds the step is dropped: the fixed outage refusal"
+            );
+        });
+}

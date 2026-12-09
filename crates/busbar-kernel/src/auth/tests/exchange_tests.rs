@@ -1208,3 +1208,36 @@ async fn err_busbar_4001_exchange_mint_failure_logs_the_code_and_answers_500() {
         "the client sees a generic 500 with no store detail"
     );
 }
+
+/// LIM-REFUSAL_AUDIT_WINDOW_SECS: one (module, principal, reason) refusal is one audit row for
+/// exactly 60 seconds: a repeat 59 seconds after the window opened is counted, not written; at
+/// 60 seconds a new window writes the next row, stating what the last one held back.
+#[tokio::test]
+async fn refusal_audit_window_secs_holds_at_its_boundary() {
+    crate::audit::auditlog::ensure_global_audit_stream_registered().await;
+    assert_eq!(REFUSAL_AUDIT_WINDOW_SECS, 60);
+    let guard = crate::auth::login_limits::LoginGuard::default();
+    let f = Fixture::new("window60");
+    let at = |secs: u64| {
+        audit_exchange_refusal_at(&guard, &ExchangeError::Unbound, &f.module, &f.id, secs)
+    };
+    // A window start: the gate's windows are whole minutes.
+    at(600);
+    assert_eq!(rows_for(&f.resource("unbound")).await.len(), 1);
+    at(600 + 60 - 1);
+    assert_eq!(
+        rows_for(&f.resource("unbound")).await.len(),
+        1,
+        "59 seconds on: the same window, no second row"
+    );
+    assert!(rows_for(&f.resource("unbound;suppressed=1"))
+        .await
+        .is_empty());
+    at(600 + 60);
+    let next = rows_for(&f.resource("unbound;suppressed=1")).await;
+    assert_eq!(
+        next.len(),
+        1,
+        "at exactly 60 seconds a new window writes the next row: {next:?}"
+    );
+}

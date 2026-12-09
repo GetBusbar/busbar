@@ -318,3 +318,8 @@ mod lim_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "d")]
+#[path = "tests/canonical_tests.rs"]
+mod tests;
