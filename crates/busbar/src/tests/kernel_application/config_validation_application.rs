@@ -4811,3 +4811,43 @@ fn a_config_without_an_auth_block_refuses_rather_than_booting_an_open_relay() {
          refusal: {explicit:?}"
     );
 }
+
+/// docs/diagnostics.json BUSBAR-3125: a provider credential its auth image cannot use (here a
+/// service-account key whose `client_email` is blank, refused when the binding opens) is refused at
+/// `--validate` as exactly one BUSBAR-3125 line, naming the provider, the style, the reference and the
+/// image's reason.
+#[test]
+fn an_unusable_provider_credential_is_refused_as_busbar_3125() {
+    const KEY: &str = "BUSBAR_3125_UNUSABLE_SERVICE_ACCOUNT_KEY";
+    std::env::set_var(
+        KEY,
+        r#"{"client_email":"","private_key":"not-a-key","token_uri":"https://oauth2.googleapis.com/token"}"#,
+    );
+    let mut provider = make_provider(proto_b(), "https://api.example.com", KEY);
+    provider.auth = Some(config::ProviderAuth::named("jwt-bearer"));
+    let cfg = make_root_cfg(HashMap::from([("sa".into(), provider)]));
+    let result = validate(&cfg);
+    std::env::remove_var(KEY);
+    let errors = result.expect_err("an unusable service-account key is refused");
+    let coded: Vec<&String> = errors
+        .iter()
+        .filter(|e| e.contains("BUSBAR-3125"))
+        .collect();
+    assert_eq!(
+        coded.len(),
+        1,
+        "exactly one BUSBAR-3125 refusal: {errors:?}"
+    );
+    let refusal = coded[0];
+    assert!(
+        refusal.starts_with("BUSBAR-3125: provider 'sa' jwt-bearer credential (from "),
+        "{refusal}"
+    );
+    assert!(
+        refusal.ends_with(
+            ") is invalid: the service-account JSON names no client_email. See \
+             https://getbusbar.com/docs/1.6/errors/BUSBAR-3125"
+        ),
+        "{refusal}"
+    );
+}
