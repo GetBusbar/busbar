@@ -949,3 +949,70 @@ async fn err_busbar_2043_a_restore_over_a_tampered_chain_logs_the_code() {
         "{line}"
     );
 }
+
+/// AUDIT-CHAIN-STABLE (MAIN ruling, 9 Dec 2026): two incarnations of one stable node id write ONE
+/// chain. The restarted incarnation restores the head the first one left and continues it (`seq`
+/// and `prev_hash`), and the next boot verifies the chain whole. A chain an earlier build named by
+/// incarnation stays beside it, closed, and verifies on its own.
+#[tokio::test]
+async fn a_restarted_incarnation_of_one_stable_node_id_continues_its_chain() {
+    let backend = Arc::new(Backend::default());
+    let (earlier, earlier_log, _) = node(&backend, "node_00000000000000c1").await;
+    let queue = PendingAuditQueue::new(4);
+    queue.push_test(event(31, "earlier.build"));
+    drain_native(&queue, &earlier_log, earlier).await.unwrap();
+
+    let (first, first_log, _) = node(&backend, "edge-1").await;
+    queue.push_test(event(32, "first.boot"));
+    queue.push_test(event(33, "first.boot.again"));
+    drain_native(&queue, &first_log, first).await.unwrap();
+
+    // The restart: a new attachment (a new incarnation) under the same stable id.
+    let (second, second_log, restored) = node(&backend, "edge-1").await;
+    assert_eq!(restored.records, 3, "the restart restores every row");
+    queue.push_test(event(34, "second.boot"));
+    drain_native(&queue, &second_log, second).await.unwrap();
+    assert_eq!(queue.len(), 0, "every row is durable");
+
+    let (_, log, restored) = node(&backend, "edge-1").await;
+    assert!(
+        restored.chain_breaks.is_empty(),
+        "the continued chain verifies whole: {:?}",
+        restored.chain_breaks
+    );
+    let rows = log.list_filtered(0, 10, None, None);
+    let mut chain: Vec<_> = rows.iter().filter(|row| row.chain == "edge-1").collect();
+    chain.sort_by_key(|row| row.seq);
+    let actions: Vec<&str> = chain.iter().map(|row| row.action.as_str()).collect();
+    assert_eq!(
+        actions,
+        ["first.boot", "first.boot.again", "second.boot"],
+        "both incarnations wrote the one chain"
+    );
+    assert_eq!(
+        chain.iter().map(|row| row.seq).collect::<Vec<_>>(),
+        [1, 2, 3],
+        "seq continues across the restart"
+    );
+    assert_eq!(chain[0].prev_hash, "", "the chain's genesis");
+    for pair in chain.windows(2) {
+        assert_eq!(
+            pair[1].prev_hash, pair[0].hash,
+            "{} links the row before it, across the restart",
+            pair[1].action
+        );
+    }
+    let earlier = rows
+        .iter()
+        .find(|row| row.action == "earlier.build")
+        .unwrap();
+    assert_eq!(
+        (
+            earlier.chain.as_str(),
+            earlier.seq,
+            earlier.prev_hash.as_str()
+        ),
+        ("node_00000000000000c1", 1, ""),
+        "the earlier build's incarnation chain stays its own"
+    );
+}
