@@ -1493,7 +1493,7 @@ async fn a_section_pool_runs_its_members_one_list_and_one_whose_lists_differ_is_
     let twins = ["a".to_owned(), "b".to_owned()];
     let mut inputs = capture();
     inputs
-        .walk_section_pools([("twins", &twins[..], None)])
+        .walk_section_member_sets([("twins", &twins[..], None)])
         .expect("twins attaching one list are a pool");
     let bound = bind_nested(&inputs).await.expect("the seat binds");
     let shared = Ok(vec!["guard".to_owned(), "fs".to_owned()]);
@@ -1516,7 +1516,7 @@ async fn a_section_pool_runs_its_members_one_list_and_one_whose_lists_differ_is_
 
     let mixed = ["a".to_owned(), "c".to_owned()];
     let refused = capture()
-        .walk_section_pools([("mixed", &mixed[..], None)])
+        .walk_section_member_sets([("mixed", &mixed[..], None)])
         .expect_err("a pool whose members attach differing lists is refused");
     assert!(
         refused.contains("BUSBAR-3112") && refused.contains("`mixed`"),
@@ -1527,7 +1527,7 @@ async fn a_section_pool_runs_its_members_one_list_and_one_whose_lists_differ_is_
     let second = ["c".to_owned()];
     assert!(
         capture()
-            .walk_section_pools([
+            .walk_section_member_sets([
                 ("first", &first[..], Some("second")),
                 ("second", &second[..], None),
             ])
