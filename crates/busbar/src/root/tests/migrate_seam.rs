@@ -907,6 +907,70 @@ mod records_step {
         assert!(audits[0].0.starts_with(b"MIGRATION_COMPLETED/"));
     }
 
+    /// docs/migration-1.6.md (core carries its own records): one 1.5.5 import holding keys, credentials, usage,
+    /// metering (the ledger) and audit rows is converted by the one records step into the opened store, and each
+    /// converted record reads back at the address the kernel's own encoder gives it.
+    #[test]
+    fn keys_ledger_usage_and_audit_rows_are_each_read_back_from_the_opened_store() {
+        use busbar_contract::records::{AuditRecord, MeteringRow, UsageLedger};
+        use busbar_kernel::persistence::import_target::records as encode;
+        let rt = runtime();
+        let store = store(&rt);
+        put(&store, IMPORT_NS, &fixture());
+        let scratch = Scratch::new("records-all-four");
+        let config = scratch.config(super::CONFIG_1_5_5);
+        migrate_records::run_blocking(&store, &keyed(), &config, true)
+            .expect("the records step runs")
+            .expect("IMPORT held rows");
+        let present = |address: &busbar_contract::persistence::Address| {
+            store
+                .read(NamespaceId(address.namespace), &address.key)
+                .unwrap()
+                .is_some()
+        };
+        // keys
+        assert!(has_native_key(&store), "the key is a native record");
+        // usage: one cell per (bucket, window)
+        for bucket in ["vk_1", "team"] {
+            let rows =
+                encode::ledger::migration_usage(bucket, 1_767_225_600, &UsageLedger::default())
+                    .unwrap();
+            assert!(present(&rows[0].0), "usage cell of {bucket} is native");
+        }
+        // ledger: one metering row per lane
+        for lane in ["gpt", "o1"] {
+            let row = MeteringRow {
+                pricing: None,
+                scale: busbar_contract::count::COUNT_SCALE,
+                key_id: "vk_1".to_owned(),
+                lane: lane.to_owned(),
+                provider: "openai".to_owned(),
+                requests: 0,
+                billable_requests: 0,
+                key_group_at_use: "team".to_owned(),
+                pricing_version: "p1".to_owned(),
+                priced_from_ms: 0,
+                usage_units: Default::default(),
+            };
+            let rows = encode::ledger::migration_metering(1_767_225_600, &row).unwrap();
+            assert!(present(&rows[0].0), "metering row of {lane} is native");
+        }
+        // audit: the 1.5.5 row keeps its sequence under the audit owner
+        let record = AuditRecord {
+            seq: 1,
+            ts: 1_700_000_001,
+            action: "key.create".to_owned(),
+            resource: "vk_1".to_owned(),
+            outcome: "ok".to_owned(),
+            principal: "admin".to_owned(),
+            prev_hash: String::new(),
+            hash: "h1".to_owned(),
+        };
+        let rows = encode::history::migration_audit_rows(encode::AUDIT_OWNER, &record).unwrap();
+        assert!(present(&rows[0].0), "the 1.5.5 audit row is native");
+        assert!(all(&store, IMPORT_NS).is_empty(), "IMPORT is consumed");
+    }
+
     fn contains(haystack: &[u8], needle: &[u8]) -> bool {
         haystack.windows(needle.len()).any(|w| w == needle)
     }
