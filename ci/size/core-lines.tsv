@@ -251,7 +251,7 @@
 # rc1 gap XC-F10 core (mr/rc1-gap-xc-f10-core, 9 Dec 2026, PROOF-DEV design approval): a member pinned on its own (W_UPSTREAM) walks its one section failover pool when the key's grants already admit that pool, the pinned member offered first (receipt `first` -> UnitRoute::first re-tiers it ahead), else the one-member walk as before; an issued-member credential or a W_MEMBER name keeps the one-member walk: busbar-kernel 199968 -> 200034 (+66); total 440411 -> 440477, re-taken by the core_lines rule (scratch-5040/cl.pl).
 # rc1 gap HOOKS-ATTACH v2 (MAIN rulings 9 Dec 2026: tools.servers.<s>.hooks / agents.agents.<a>.hooks attach; fail closed; XC-F10 pool members share one list): min3.rs carries every registration's own list (Min3Config.registration_hooks), plane_native_hooks.rs binds one table per routed registration and refuses a member set whose members' lists differ (BUSBAR-3112), native_hook_bindings.rs selects by the routed registration with no walk fallback, port_egress.rs hook_scope names it (W_UPSTREAM, else W_MEMBER), resolve refuses a malformed top-level registration list, root walks the section pools in the hook plan: busbar 56156 -> 56176 (+20), busbar-kernel 199994 -> 200255 (+261); total 440437 -> 440718, re-taken by the core_lines rule (scratch-5040/cl.pl).
 # rc1 gap HOOKS-ATTACH v2 L2 fix (L2 NOT SAFE c312e156f0): WalkPlan::judge refuses, once a registration attaches a list, a registration named like the registration walk, and any list naming a hook twice (BUSBAR-3112): busbar-kernel 200255 -> 200283 (+28); total 440718 -> 440746, re-taken by the core_lines rule (scratch-5040/cl.pl).
-# rc1 FIPS full-plugin callout policy (OWNER RULING 2026-12-09T18:30Z): remove blanket FIPS drop-in refusal; classify every plugin as fips_verified / known_non_fips / unverified; emit BUSBAR-6022 warnings on --validate and boot, non_fips_plugin_loaded on /info, fips object on /api/v1/admin/plugins, plugin.fips.non_compliant degraded audit records, and optional plugins.trust.fips_strict toggle: busbar 56176 -> 56299 (+123), busbar-artifact-metadata 751 -> 788 (+37), busbar-artifact-verifier 3772 -> 3974 (+202), busbar-contract 20419 -> 20428 (+9), busbar-core-admin 22301 -> 22429 (+128), busbar-kernel 200349 -> 200407 (+58), plugin-loader 21262 -> 21306 (+44); total 440812 -> 441413 (+601), counted by the core_lines rule. Recorded in CORE-SIZE-PLAN Admissions.
+# rc1 FIPS full-plugin callout policy (OWNER RULING 2026-12-09T18:30Z): remove blanket FIPS drop-in refusal; classify every plugin as fips_verified / known_non_fips / unverified; emit BUSBAR-6022 warnings on --validate and boot, non_fips_plugin_loaded on /info, fips object on /api/v1/admin/plugins, plugin.fips.non_compliant degraded audit records, and optional plugins.trust.fips_strict toggle: busbar 56176 -> 56299 (+123), busbar-artifact-metadata 751 -> 788 (+37), busbar-artifact-verifier 3772 -> 3974 (+202), busbar-contract 20419 -> 20428 (+9), busbar-core-admin 22301 -> 22429 (+128), busbar-kernel 200349 -> 200407 (+58), plugin-loader 21262 -> 21303 (+41); total 440812 -> 441410 (+598), counted by the core_lines rule. Recorded in CORE-SIZE-PLAN Admissions.
 # crate	lines
 
 busbar	56299
@@ -275,5 +275,5 @@ busbar-migrate	12330
 busbar-plugin-sdk	39189
 busbar-ports	2734
 busbar-seal	41
-plugin-loader	21306
-total	441413
+plugin-loader	21303
+total	441410

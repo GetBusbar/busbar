@@ -54999,6 +54999,7 @@
               "$ref": "#/$defs/PluginsTrustCfg",
               "default": {
                 "allow_untrusted": false,
+                "fips_strict": false,
                 "publishers": []
               },
               "description": "Trust policy for plugin signatures. busbar's OWN release key is EMBEDDED in the binary —\nfirst-party plugins verify with zero configuration; this block is for THIRD-PARTY keys and\nthe explicit untrusted opt-ins."
