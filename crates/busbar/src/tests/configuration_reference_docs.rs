@@ -220,3 +220,34 @@ fn the_context_max_row_does_not_promise_failover_by_size() {
         "context_max row: {row}"
     );
 }
+
+const MIGRATION_MD: &str = include_str!("../../../../docs/migration-1.6.md");
+
+/// A refused 1.5.5 plugin is printed and not loaded; no audit record is written on a plugin
+/// refusal, and the download link appears only when the plugin's name is known
+/// (`busbar-artifact-verifier` `Refusal::named`).
+#[test]
+fn migration_note_states_what_a_refused_155_plugin_gets() {
+    let at = MIGRATION_MD
+        .find("**1.5.5 plugins are refused.**")
+        .expect("the 1.5.5 plugin refusal bullet");
+    let end = MIGRATION_MD[at..]
+        .find("\n- ")
+        .map_or(MIGRATION_MD.len(), |n| at + n + 1);
+    let bullet = MIGRATION_MD[at..end]
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        !bullet.contains("an audit record"),
+        "a plugin refusal writes no audit record: {bullet}"
+    );
+    assert!(
+        bullet.contains("an explanation"),
+        "the explanation: {bullet}"
+    );
+    assert!(
+        bullet.contains("a download link when the plugin's name is known"),
+        "the link is conditional on a known name: {bullet}"
+    );
+}
