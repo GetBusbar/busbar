@@ -1234,7 +1234,8 @@ fn wait_line_for(waiting: busbar_kernel::persistence::startup::Waiting) -> Strin
         tracing::callsite::rebuild_interest_cache();
         log_first_start_wait(waiting);
     });
-    String::from_utf8(buf.0.lock().unwrap().clone()).unwrap()
+    let bytes = buf.0.lock().unwrap().clone();
+    String::from_utf8(bytes).unwrap()
 }
 
 /// BUSBAR-9013: waiting on another writer's first start names the owner, how long ago its
