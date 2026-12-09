@@ -60,6 +60,22 @@ fn fixture_dir(tag: &str) -> PathBuf {
 }
 
 fn write_configs(dir: &Path, upstream: u16, data: u16, admin: u16, protocol: &str, model: &str) {
+    write_configs_with(dir, upstream, data, admin, protocol, model, 1, "");
+}
+
+/// [`write_configs`] with the rate card's price of one decision unit and `extra` top-level sections
+/// appended (e.g. `groups:`).
+#[allow(clippy::too_many_arguments)]
+fn write_configs_with(
+    dir: &Path,
+    upstream: u16,
+    data: u16,
+    admin: u16,
+    protocol: &str,
+    model: &str,
+    decision_price: u64,
+    extra: &str,
+) {
     let admin_sha256 = busbar_contract::redacted::sha256_hex(ADMIN_TOKEN.as_bytes());
     std::fs::write(
         dir.join("providers.yaml"),
@@ -109,8 +125,8 @@ decisions:
     {model}:
       provider: typesafe
   rate_card:
-    {model}: {{ units: {{ decision: 1, request: 0, input_tokens: 0, output_tokens: 0 }} }}
-"#,
+    {model}: {{ units: {{ decision: {decision_price}, request: 0, input_tokens: 0, output_tokens: 0 }} }}
+{extra}"#,
             signing = dir.join("signing.key").display()
         ),
     )
@@ -373,6 +389,176 @@ fn a_booted_busbar_relays_post_api_evaluate_to_a_nanojev_model() {
         body.as_slice(),
         NANOJEV_REQUEST.as_bytes(),
         "the far end receives the caller's bytes"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Boots the node configured in `dir`, serving data on `data`; answers the child and its log path.
+fn boot_node(dir: &Path, data: u16) -> (common::boot::Reap, PathBuf) {
+    let log_path = dir.join("out.log");
+    let log = std::fs::File::create(&log_path).unwrap();
+    let log_err = log.try_clone().unwrap();
+    let mut child = common::boot::Reap(
+        Command::new(common::boot::exe())
+            .env("BUSBAR_CONFIG", dir.join("config.yaml"))
+            .env_remove("BUSBAR_PROVIDERS")
+            .env("JEV_PROVIDER_KEY", PROVIDER_KEY)
+            .env("BUSBAR_ADMIN_TOKEN", ADMIN_TOKEN)
+            .stdout(log)
+            .stderr(log_err)
+            .spawn()
+            .expect("spawn busbar"),
+    );
+    let booted = wait_for(Duration::from_secs(30), || {
+        if let Some(status) = child.try_wait().expect("try_wait") {
+            panic!(
+                "busbar exited before listening ({status:?}); log:\n{}",
+                std::fs::read_to_string(&log_path).unwrap_or_default()
+            );
+        }
+        common::boot::healthz_answers(data)
+    });
+    assert!(
+        booted,
+        "busbar did not reach 'listening' in 30s; log:\n{}",
+        std::fs::read_to_string(&log_path).unwrap_or_default()
+    );
+    (child, log_path)
+}
+
+/// The token and the id of a key minted through the admin API with `spec`.
+fn mint_token(admin: u16, spec: &str) -> (String, String) {
+    let (_, minted) = http_request(
+        &format!("127.0.0.1:{admin}"),
+        "POST",
+        "/api/v1/admin/keys",
+        Some(spec),
+        Some(ADMIN_TOKEN),
+    );
+    let field = |name: &str| {
+        minted
+            .split(&format!("\"{name}\":\""))
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .unwrap_or_else(|| panic!("the admin API must mint a key with its {name}: {minted}"))
+            .to_string()
+    };
+    (field("token"), field("id"))
+}
+
+/// The requests the key `id` has been billed for, once usage shows at least `requests` of them;
+/// usage settles after the answer is out, so this waits for it.
+fn billed(admin: u16, id: &str, requests: u64) {
+    let ok = wait_for(Duration::from_secs(20), || {
+        let (status, usage) = http_request(
+            &format!("127.0.0.1:{admin}"),
+            "GET",
+            &format!("/api/v1/admin/keys/{id}/usage"),
+            None,
+            Some(ADMIN_TOKEN),
+        );
+        status == 200
+            && busbar_contract::json::parse_value(usage.as_bytes())
+                .ok()
+                .and_then(|usage| {
+                    use busbar_contract::json::JsonValueTrait as _;
+                    usage["requests"].as_u64()
+                })
+                .is_some_and(|filed| filed >= requests)
+    });
+    assert!(ok, "the key {id} was never billed {requests} request(s)");
+}
+
+/// PLG-WEB-decisions (website: decisions calls are governed like every call): a key with no grant
+/// for the decision model is refused, and a key whose group budget is spent is refused 429 naming
+/// its budget; neither refused call reaches the decision service. The one call within budget is
+/// served and billed (one decision unit is priced at 1,000,000 micro-units, so its 42 units spend
+/// far past the group's one minor unit a day).
+#[test]
+fn a_decisions_call_over_budget_or_without_a_grant_is_refused_before_the_decision_service() {
+    let (far, seen) = far_end(SUCCESS);
+    let dir = fixture_dir("governed");
+    let (data, admin) = (common::boot::free_port(), common::boot::free_port());
+    write_configs_with(
+        &dir,
+        far,
+        data,
+        admin,
+        "jev",
+        "jev-1",
+        1_000_000,
+        "groups:\n  capped:\n    limits:\n      - { budget: 1, per: day }\n",
+    );
+    let (mut child, log_path) = boot_node(&dir, data);
+    let _dump = common::boot::DumpOnPanic(&log_path);
+    let data_addr = format!("127.0.0.1:{data}");
+
+    let (ungranted, _) = mint_token(
+        admin,
+        r#"{"name":"decisions-ungranted","allowed_pools":["*"]}"#,
+    );
+    let no_grant = http_request(
+        &data_addr,
+        "POST",
+        "/v1/systemone",
+        Some(REQUEST),
+        Some(&ungranted),
+    );
+
+    let (budgeted, budgeted_id) = mint_token(
+        admin,
+        r#"{"name":"decisions-budgeted","allowed_pools":["*"],"allowed_decisions":["*"],"group":"capped"}"#,
+    );
+    let within = http_request(
+        &data_addr,
+        "POST",
+        "/v1/systemone",
+        Some(REQUEST),
+        Some(&budgeted),
+    );
+    let reached_after_within = seen.lock().unwrap().len();
+    // The served call's spend settles after its answer: the over-budget call waits for it.
+    billed(admin, &budgeted_id, 1);
+    let over = http_request(
+        &data_addr,
+        "POST",
+        "/v1/systemone",
+        Some(REQUEST),
+        Some(&budgeted),
+    );
+    let reached = seen.lock().unwrap().len();
+
+    let _ = Command::new("kill")
+        .arg("-TERM")
+        .arg(child.id().to_string())
+        .status();
+    if !wait_for(Duration::from_secs(15), || {
+        child.try_wait().expect("try_wait").is_some()
+    }) {
+        let _ = child.kill();
+    }
+
+    assert_eq!(
+        no_grant.0, 403,
+        "a key with no grant for the decision model is refused: {no_grant:?}"
+    );
+    assert_eq!(
+        within,
+        (200, SUCCESS.to_string()),
+        "the budgeted key's first call is served"
+    );
+    assert_eq!(
+        reached_after_within, 1,
+        "only the granted, in-budget call reached the decision service"
+    );
+    assert_eq!(over.0, 429, "past its budget the key is refused: {over:?}");
+    assert!(
+        over.1.contains("budget"),
+        "the refusal names the budget: {over:?}"
+    );
+    assert_eq!(
+        reached, 1,
+        "the refused call never reached the decision service"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
