@@ -109,10 +109,15 @@ traffic there. **Mitigation, two layers:**
   it resolved to; one refused address refuses the whole answer, and the connector dials exactly the
   address it judged (`crates/busbar-core-connector/src/process.rs`), so a DNS-rebinding answer cannot
   slip an internal address past the check. Cloud metadata and IPv6 link-local are refused in every
-  egress class unless an IP or CIDR allowlist entry names them; private addresses are refused for
-  provider dials, request-derived destinations, and export and open-web destinations while
-  `block_private_addresses` holds (test `a_configured_open_web_target_keeps_its_class_and_is_refused_a_private_address`,
-  `crates/busbar-core-connector/src/tests/guard_tests.rs`).
+  egress class unless an IP or CIDR allowlist entry names them; private and loopback addresses are refused in
+  every egress class (provider, request-derived, operator infrastructure such as an identity provider, secret
+  service, directory or store, export, hook and open-web destinations) unless the operator's allowlist names the
+  destination (a provider's or registration's `allow_private`, a plugin instance's `private_reach`), while
+  `block_private_addresses` holds; a URL written in `config.yaml` is not consent (tests
+  `private_is_refused_in_every_class_without_the_operators_reach` and
+  `a_configured_open_web_target_keeps_its_class_and_is_refused_a_private_address`,
+  `crates/busbar-core-connector/src/tests/guard_tests.rs`). The egress proxy the operator configures is exempt:
+  it is the operator's own and lends no reach to what is dialled through it.
 - The connector never follows a redirect (test `a_redirect_is_the_answer_and_is_not_followed`,
   `crates/busbar-core-connector/src/tests/need_exchange_tests.rs`).
 

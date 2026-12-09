@@ -12,10 +12,12 @@ providers:
   local:
     protocol: openai
     base_url: 'http://127.0.0.1:11434'
+    allow_private: true
   vllm:
     protocol: openai
     base_url: http://10.0.0.5:8000
     api_key: { env: VLLM_KEY }
+    allow_private: true
 models:
   llama:
     provider: local
