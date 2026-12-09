@@ -1168,6 +1168,103 @@ mod e2e_plane_facts_wire {
         );
     }
 
+    /// PLG-WEB-request-log-file ("Append every request line as JSONL"), through the real binary and the
+    /// dropped-in file exporter: three served requests leave exactly three lines in requests.jsonl,
+    /// each one JSON object; two more requests leave exactly five, the first three lines' bytes an
+    /// unchanged prefix.
+    #[test]
+    fn case3_the_request_log_file_appends_one_json_line_per_request_and_keeps_the_earlier_lines() {
+        const FILE_IMAGE: &str = "BUSBAR_TEST_EXPORT_FILE_CDYLIB";
+        crate::common::needs_dropped_in_plugins(FILE_IMAGE);
+        assert!(
+            std::env::var_os(FILE_IMAGE).is_some(),
+            "{FILE_IMAGE} names the dropped-in file exporter (busbar-ci-checks test-libs row export-file)"
+        );
+        let out = std::env::temp_dir().join(format!(
+            "busbar-e2e-request-log-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |since| since.as_nanos())
+        ));
+        std::fs::create_dir_all(&out).expect("the export directory");
+        let path = out.join("requests.jsonl");
+        let east = Scripted::start(
+            200,
+            &chat_answer(EAST.prompt_tokens, EAST.completion_tokens),
+        );
+        let west = Scripted::start(
+            200,
+            &chat_answer(WEST.prompt_tokens, WEST.completion_tokens),
+        );
+        let node = priced_duo("request-log-append", &east, &west)
+            .staged_release_image("export", FILE_IMAGE)
+            .section(&format!(
+                "export:\n  req-file: {{ module: request-log-file, settings: {{ path: \"{}\" }} }}\n",
+                path.display()
+            ))
+            .boot();
+        let key = node.mint(&json!({ "name": "request-log-append", "allowed_pools": ["*"] }));
+        let serve = |n: usize| {
+            for _ in 0..n {
+                let reply = post_json(
+                    node.data,
+                    "/v1/chat/completions",
+                    &key.token,
+                    &chat(EAST.model),
+                );
+                assert_eq!(reply.status, 200, "the call is served: {}", reply.text());
+            }
+        };
+        // The file once it holds `lines` lines (and no more arrive within a short settle).
+        let holding = |lines: usize| -> Vec<u8> {
+            let deadline = Instant::now() + WAIT;
+            loop {
+                let bytes = std::fs::read(&path).unwrap_or_default();
+                let count = bytes.iter().filter(|b| **b == b'\n').count();
+                assert!(
+                    count <= lines,
+                    "more lines than requests ({count} > {lines}) in {}",
+                    path.display()
+                );
+                if count == lines {
+                    std::thread::sleep(Duration::from_millis(300));
+                    let settled = std::fs::read(&path).unwrap_or_default();
+                    assert_eq!(
+                        settled, bytes,
+                        "no further line arrives for {lines} requests"
+                    );
+                    return bytes;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "the request-log-file exporter wrote {count} of {lines} lines to {}",
+                    path.display()
+                );
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        };
+        serve(3);
+        let first = holding(3);
+        serve(2);
+        let second = holding(5);
+        let _ = std::fs::remove_dir_all(&out);
+        assert!(
+            second.starts_with(&first),
+            "the first batch's lines are an unchanged prefix of the file"
+        );
+        let text = String::from_utf8(second).expect("the file is UTF-8");
+        assert!(text.ends_with('\n'), "every record ends its line");
+        for line in text.lines() {
+            let record = busbar_contract::json::parse_value(line.as_bytes())
+                .unwrap_or_else(|e| panic!("each line is one JSON value ({e:?}): {line}"));
+            assert!(
+                record.as_object().is_some(),
+                "each line is one JSON object: {line}"
+            );
+        }
+    }
+
     /// Case 3: the export record of a dropped-in file exporter carries the unit's facts and class
     /// counts, opaque, equal to its ledger line's.
     #[test]

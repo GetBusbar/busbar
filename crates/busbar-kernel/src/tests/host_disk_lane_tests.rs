@@ -317,3 +317,56 @@ fn lane_bound_admits_n_and_refuses_n_plus_one() {
     }
     std::fs::remove_dir_all(root).unwrap();
 }
+
+/// PLG-WEB-request-log-file ("Append every request line as JSONL"): the plugin hands core one JSON line
+/// per record and core's disk lane does the writing. Two appends to one destination that already holds
+/// content keep the earlier bytes as an unchanged prefix and add each record as its own line, in the
+/// order submitted.
+#[test]
+fn appends_keep_earlier_content_and_add_one_line_per_record_in_order() {
+    let root = scratch("jsonl-append");
+    let path = root.join("requests.jsonl");
+    let earlier = b"{\"request\":0}\n".to_vec();
+    std::fs::write(&path, &earlier).unwrap();
+    let lane = DiskLane::default();
+    let (done, answers) = channel();
+    for n in 1..=2 {
+        let dest = DiskDest {
+            key: "requests".into(),
+            path: path.display().to_string().into(),
+            rotate_at: None,
+            rotate: DiskRotate::Rename { keep: 2 },
+        };
+        let done = done.clone();
+        lane.submit(
+            dest,
+            format!("{{\"request\":{n}}}\n").into_bytes(),
+            Box::new(move |report| {
+                let _ = done.send((n, DiskReport::of(&report)));
+            }),
+        )
+        .unwrap();
+    }
+    for expected in 1..=2 {
+        let (n, report) = answers.recv_timeout(WAIT).expect("the append completes");
+        assert_eq!(n, expected, "records complete in the order submitted");
+        assert_eq!(
+            (report.step, report.rotated),
+            (0, false),
+            "record {n} appended"
+        );
+    }
+    let written = std::fs::read(&path).unwrap();
+    assert!(
+        written.starts_with(&earlier),
+        "the earlier content is an unchanged prefix"
+    );
+    let lines: Vec<&str> = std::str::from_utf8(&written).unwrap().lines().collect();
+    assert_eq!(
+        lines,
+        ["{\"request\":0}", "{\"request\":1}", "{\"request\":2}"],
+        "one line per record, in order"
+    );
+    assert!(written.ends_with(b"\n"), "every record ends its line");
+    std::fs::remove_dir_all(root).unwrap();
+}
