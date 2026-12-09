@@ -145,13 +145,20 @@ async fn test_inbound_over_capacity_sheds_immediately_and_admitted_request_compl
     server.abort();
 }
 
+/// XC-F11 (BUSBAR-8014, docs/errors/1.6/BUSBAR-8014.md): an empty chain is refused at load, so the
+/// open relay that boots is the explicit `auth: { chain: [anonymous] }`, and its ERROR banner names that form,
+/// never an "empty" chain no configuration can boot with.
 #[cfg(busbar_unit_tests = "c")]
 #[test]
-fn test_open_relay_banner_names_the_explicit_empty_chain() {
-    let explicit = open_relay_banner(true).expect("explicit empty chain must banner");
+fn test_open_relay_banner_names_the_explicit_anonymous_chain() {
+    let explicit = open_relay_banner(true).expect("the explicit open relay must banner");
     assert!(
-        explicit.contains("OPEN RELAY") && explicit.contains("auth.chain is empty"),
-        "explicit-empty banner must reference auth.chain is empty; got: {explicit}"
+        explicit.contains("OPEN RELAY") && explicit.contains("chain: [anonymous]"),
+        "the open-relay banner must name the explicit anonymous chain; got: {explicit}"
+    );
+    assert!(
+        !explicit.contains("auth.chain is empty"),
+        "an empty chain is refused at load: the banner must not describe one; got: {explicit}"
     );
 }
 
