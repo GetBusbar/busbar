@@ -3223,3 +3223,39 @@ fn only_u32_max_names_the_member_message_transport_and_the_value_below_it_is_fra
     assert_eq!(need(core_carrier::FRAMED_MESSAGES, b"{}"), u32::MAX - 1);
     assert_eq!(need(core_carrier::HTTP, b"{}"), 0);
 }
+
+/// HOOKS-ATTACH (MAIN rulings 9 Dec 2026): a call's hooks are scoped by the registration its
+/// FORWARD routes it to, so that registration's own `hooks:` list is selected: the member it pins
+/// (W_UPSTREAM, by its operator name), else the member or set it selects (W_MEMBER). A FORWARD
+/// naming neither names no registration.
+#[test]
+fn a_calls_hook_scope_names_the_registration_its_forward_routes_it_to() {
+    let tok = token();
+    let make = |_: &Wants, _: Option<&super::RequestMemberSetReceipt>| PricedFar {
+        scope: Some("seat".into()),
+        picks: Mutex::new(VecDeque::new()),
+        asked: AtomicUsize::new(0),
+        sent: Mutex::new(Vec::new()),
+    };
+    let targets = |_: &str, _: &str| -> Option<MemberTarget> { None };
+    let verify = crate::plane_driver::verify_step::SeatVerify::new(None, "seat");
+    let walk = EgressWalk::new(&make, &tok, &targets, &verify);
+    let named = |upstream: Option<&str>, member: Option<&str>| Wants {
+        upstream: upstream.map(Into::into),
+        member: member.map(Into::into),
+        ..Wants::default()
+    };
+    for (wants, container) in [
+        (named(Some("seat\u{1f}alpha"), None), "alpha"),
+        (named(Some("alpha"), Some("pool")), "alpha"),
+        (named(None, Some("beta")), "beta"),
+        (named(None, None), ""),
+    ] {
+        let scope = walk
+            .members()
+            .hook_scope(&wants)
+            .expect("the walk states its scope");
+        assert_eq!(&*scope.member_set, "seat", "{wants:?}");
+        assert_eq!(&*scope.container, container, "{wants:?}");
+    }
+}
