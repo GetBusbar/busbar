@@ -1455,17 +1455,17 @@ diagnostics! {
         "`busbar --list-plugins` could not compile a trust policy from the `plugins.trust` block (e.g. an unparsable trust anchor or a malformed policy), so it cannot compute per-tarball signature verdicts and exits non-zero. The running gateway would reject this same `plugins.trust` at boot.",
         "Fix the `plugins.trust` block (the logged error names the problem), then re-run `--list-plugins` or `--validate`.";
 
-    /// The persisted first-party anti-downgrade floor could not be READ, so the node boots with none.
-    PLUGIN_FIRSTPARTY_FLOOR_UNREADABLE = 6011, Plugins, Actionable, "plugin-firstparty-floor-unreadable", "1.6.0", false,
-        "First-party anti-downgrade floor unreadable (booting with NO first-party floor)",
-        "The persisted per-plugin-name high-water marks — the automatic first-party anti-downgrade floor — could not be read or were not valid, so busbar booted with NO first-party floor. Security-relevant: while the floor is absent, a validly-signed but OLD first-party artifact planted in the plugins directory would load without being refused as a downgrade. The floor re-establishes itself as plugins load successfully. busbar fails SOFT here on purpose: refusing the boot would let anyone able to corrupt one file take the node down.",
-        "Check the data directory is readable and that `plugin-highwater.json` beneath it is intact (the log names the path and the exact problem). Deleting the file is safe — the floor rebuilds from the next successful load — but it does re-open the replay window until it does.";
+    /// RETIRED in 1.6.0: nothing emits it. The first-party floor is Store-only; no data-directory file.
+    PLUGIN_FIRSTPARTY_FLOOR_UNREADABLE = 6011, Plugins, Actionable, "plugin-firstparty-floor-unreadable", "1.6.0", true,
+        "First-party anti-downgrade floor unreadable (booting with NO first-party floor) — RETIRED",
+        "RETIRED. Nothing emits this code: the automatic first-party anti-downgrade floor belongs to the configured Store, keyed by host and canonical plugin name, and busbar never reads or writes a `plugin-highwater.json` file, even with `BUSBAR_DATA_DIR` set, so there is no file that can be unreadable.",
+        "Nothing emits this code. A durable Store keeps the first-party floor across restarts; an ephemeral memory Store loses it on restart.";
 
-    /// The first-party anti-downgrade floor could not be PERSISTED; it still applies to this process.
-    PLUGIN_FIRSTPARTY_FLOOR_UNWRITABLE = 6012, Plugins, Actionable, "plugin-firstparty-floor-unwritable", "1.6.0", false,
-        "First-party anti-downgrade floor could not be persisted (it will not survive a restart)",
-        "busbar raised the per-plugin-name high-water marks — the automatic first-party anti-downgrade floor — but could not write them to the data directory. The floor still applies to THIS process; it will not survive a restart, so the replay window reopens at the next boot until a load re-establishes it.",
-        "Make the configured data directory writable (the log names the underlying I/O error). A node that cannot write its data directory usually has a larger problem than this notice.";
+    /// RETIRED in 1.6.0: nothing emits it. The first-party floor is raised in the Store, never a file.
+    PLUGIN_FIRSTPARTY_FLOOR_UNWRITABLE = 6012, Plugins, Actionable, "plugin-firstparty-floor-unwritable", "1.6.0", true,
+        "First-party anti-downgrade floor could not be persisted (it will not survive a restart) — RETIRED",
+        "RETIRED. Nothing emits this code: busbar raises the automatic first-party anti-downgrade floor atomically in the configured Store, never in the data directory, so there is no file write that can fail.",
+        "Nothing emits this code. A durable Store keeps the first-party floor across restarts; an ephemeral memory Store loses it on restart.";
 
     /// Plugin-supplied text over its cap was cut. Fields and caps: a hook reject message (`reject_message`, 300), a metric `help` (`metric_help`, 200), `label` (`metric_label`, 64), `unit` (`metric_unit`, 16) or label value (`metric_label_value`, 64), and a plugin diagnostic message (`diag_message`, 300) or field value (`diag_field`, 64). The `plugin` field is the configured hook instance name for a reject or a hook status read, and the plugin module name for a metric or diagnostic a plugin reported. `busbar_plugin_text_cut_total{plugin,field}` counts over-cap values received in plugin and hook replies (counted at parse, including values in metrics later refused).
     PLUGIN_TEXT_CUT = 6013, Plugins, Actionable, "plugin-text-cut", "1.6.0", false,
