@@ -15,6 +15,7 @@ use busbar_contract::{Count, UnitKey};
 use super::cancel::{CancelBill, Checkpoint, MoneySeam};
 use super::AuditSink as _;
 use crate::cost::CostBasis;
+use crate::governance::selected::partitions::MAX_AUDIT_BYTES;
 use crate::governance::selected::AuditFacts;
 use crate::governance::{AdmitGrant, GovState};
 use crate::teller::{Ended, UnitCtx};
@@ -48,16 +49,28 @@ pub(crate) fn observation_budget_id(bucket: &str, window: u64) -> String {
 const ACTION_BUDGET_OVERSHOOT: &str = "budget_overshoot";
 
 /// The unit's captured audit facts, written by `post` straight into the buffer that keeps them.
+/// Facts over [`MAX_AUDIT_BYTES`], and facts `post` failed to write, are kept as a bounded record of
+/// their size and SHA-256 (BUSBAR-2061): never cut, never dropped silently.
 fn captured_facts(post: &dyn EndPost, key: UnitKey) -> Option<AuditFacts> {
     let mut facts = Vec::new();
-    post.checkpoint_facts(key, &mut facts)
-        .then(|| AuditFacts::from(facts))
+    let written = post.checkpoint_facts(key, &mut facts);
+    if facts.len() > MAX_AUDIT_BYTES || (!written && !facts.is_empty()) {
+        let kind = if written {
+            "oversize"
+        } else {
+            "unserializable"
+        };
+        let bounded = crate::cold::money::bounded_facts(key.get(), kind, &facts);
+        return Some(AuditFacts::from(bounded));
+    }
+    written.then(|| AuditFacts::from(facts))
 }
 
 pub trait EndPost: Send + Sync {
     fn post(&self, ctx: &UnitCtx, ended: Ended);
     /// Writes the unit's captured audit facts into `out`, the caller's buffer, handed in empty;
-    /// `false` (with `out` left empty) when the unit has none.
+    /// `false` (with `out` left empty) when the unit has none. A write that fails answers `false`
+    /// with the bytes it wrote before the failure left in `out`.
     fn checkpoint_facts(&self, _key: UnitKey, _out: &mut Vec<u8>) -> bool {
         false
     }

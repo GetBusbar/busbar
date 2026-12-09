@@ -45,3 +45,37 @@ pub(crate) fn unit_budget_overshoot_resource(
 ) -> String {
     format!("unit:{unit} limit:{limit} of:{of} overshoot:{overshoot}")
 }
+
+/// The unit the last BUSBAR-2061 was said for ([`bounded_facts`]): a unit whose every checkpoint
+/// is bounded warns once, not once per checkpoint.
+static BOUNDED_FACTS_UNIT: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(u64::MAX);
+
+/// `plane_driver::money::captured_facts`: the bounded record kept in place of a unit's captured
+/// audit facts `facts` that are over `MAX_AUDIT_BYTES` (`kind` `oversize`) or that the root failed
+/// to serialize (`unserializable`: `facts` are the bytes it wrote before the failure):
+/// `{"<kind>":true,"bytes":<len>,"sha256":"<hex>"}`, the size and SHA-256 of all of `facts`, hashed
+/// in place. Says BUSBAR-2061 once per unit (the same unit again in a row is said at debug).
+#[cold]
+pub(crate) fn bounded_facts(unit: u64, kind: &'static str, facts: &[u8]) -> Vec<u8> {
+    let bytes = facts.len();
+    let sha256 = hex::encode(crate::hashing::Sha256::digest(facts));
+    if BOUNDED_FACTS_UNIT.swap(unit, std::sync::atomic::Ordering::Relaxed) == unit {
+        crate::diagnostics::diag_debug!(
+            crate::diagnostics::AUDIT_FACTS_BOUNDED,
+            unit,
+            kind,
+            bytes,
+            "captured audit facts kept as a bounded record"
+        );
+    } else {
+        crate::diagnostics::diag_warn!(
+            crate::diagnostics::AUDIT_FACTS_BOUNDED,
+            unit,
+            kind,
+            bytes,
+            "captured audit facts kept as a bounded record of their size and SHA-256 (said once per unit)"
+        );
+    }
+    format!("{{\"{kind}\":true,\"bytes\":{bytes},\"sha256\":\"{sha256}\"}}").into_bytes()
+}
