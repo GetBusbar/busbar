@@ -513,6 +513,7 @@ const PUBLISHED_DIAGNOSTIC_PROMISES: &[(u16, &str)] = &[
     (2057, "Sealing a crashed predecessor is failing and is retried"),
     (2059, "An amendment record names a class this build does not know"),
     (2060, "Records have not been committed for longer than the stall limit; requests that need a record are refused"),
+    (2061, "Captured audit facts kept as a bounded record (over the size limit or unserializable)"),
     (3003, "Config overlay unreadable/corrupt on apply (refusing to overwrite)"),
     (3004, "Config overlay written by a newer busbar on apply (refusing to overwrite)"),
     (3006, "Config overlay written by a newer busbar (boot refuses to start)"),
@@ -794,7 +795,7 @@ fn every_published_diagnostic_promise_names_its_registry_entry_and_nothing_else_
         all.iter().map(|d| (d.code, *d)).collect();
     assert_eq!(
         PUBLISHED_DIAGNOSTIC_PROMISES.len(),
-        302,
+        303,
         "the promise table lists every published, non-retired diagnostic"
     );
     for (code, title) in PUBLISHED_DIAGNOSTIC_PROMISES {
