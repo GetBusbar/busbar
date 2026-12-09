@@ -161,24 +161,17 @@ fn proof_two_refuses_a_changed_scalar_under_a_template_slot() {
     );
 }
 
-/// A flow sequence of `items` scalars: `items + 1` YAML nodes.
-fn a_sequence_of(items: usize) -> String {
-    let mut text = String::with_capacity(items * 2 + 2);
-    text.push('[');
-    for n in 0..items {
-        if n > 0 {
-            text.push(',');
-        }
-        text.push('0');
-    }
-    text.push(']');
-    text
+/// A sequence of `items` scalars: `items + 1` YAML nodes. Built as the tree the parse yields, not
+/// as text: the facade's own parse budget (`yaml::budget().max_nodes`, 250,000) refuses a text of
+/// more nodes before this structure budget is reached, so text cannot carry the boundary here.
+fn a_sequence_of(items: usize) -> Value {
+    Value::Array(vec![Value::Null; items])
 }
 
 /// LIM-MAX_NODES: a document of exactly MAX_NODES YAML nodes is within the structure budget.
 #[test]
 fn lim_max_nodes_at_limit_accepted() {
-    let tree = parse(&a_sequence_of(MAX_NODES - 1), "config.yaml").expect("valid YAML");
+    let tree = a_sequence_of(MAX_NODES - 1);
     let result = budget(&tree, "config.yaml");
     assert!(
         result.is_ok(),
@@ -189,7 +182,7 @@ fn lim_max_nodes_at_limit_accepted() {
 /// LIM-MAX_NODES: a document of MAX_NODES + 1 YAML nodes is refused.
 #[test]
 fn lim_max_nodes_over_limit_refused() {
-    let tree = parse(&a_sequence_of(MAX_NODES), "config.yaml").expect("valid YAML");
+    let tree = a_sequence_of(MAX_NODES);
     match budget(&tree, "config.yaml") {
         Err(Refusal::Config(message)) => assert!(
             message.contains("YAML nodes"),
