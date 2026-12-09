@@ -12,7 +12,7 @@ This dataset's records are being converted to a newer format by another process 
 
 ## How to fix it
 
-Let it wait: once the owner publishes the newer format, or stops making progress for the window, this build refuses it (NEWER: run that version) before any write; it never claims or resumes the conversion. A record-format upgrade needs the whole fleet stopped (docs/migration-1.6.md, Shared datasets with a changing core record format): stop any process of the old release that still reaches this store.
+Let it wait: once the owner publishes the newer format, stops making progress for the window, or the whole wait reaches 180 s (twice the window) while its rows keep changing, this build refuses it (NEWER: run that version) before any write; it never claims or resumes the conversion. A record-format upgrade needs the whole fleet stopped (docs/migration-1.6.md, Shared datasets with a changing core record format): stop any process of the old release that still reaches this store.
 
 ---
 
