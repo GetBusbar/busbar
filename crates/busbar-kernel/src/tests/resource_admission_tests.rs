@@ -299,9 +299,15 @@ fn limit_fact(value: &str, descriptor: u32) -> ResourceFact {
 #[test]
 fn an_inventory_declares_eight_kinds_and_a_ninth_is_over_the_limit() {
     assert_eq!(MAX_KINDS, 8);
-    assert!(built(8, vec![limit_fact("a", 1)]).is_ok(), "8 kinds are declared");
     assert!(
-        matches!(built(9, vec![limit_fact("a", 1)]), Err(ResourceError::Limit)),
+        built(8, vec![limit_fact("a", 1)]).is_ok(),
+        "8 kinds are declared"
+    );
+    assert!(
+        matches!(
+            built(9, vec![limit_fact("a", 1)]),
+            Err(ResourceError::Limit)
+        ),
         "a 9th kind is over the limit"
     );
 }
@@ -310,7 +316,9 @@ fn an_inventory_declares_eight_kinds_and_a_ninth_is_over_the_limit() {
 fn an_inventory_holds_65536_resources_and_65537_is_over_the_limit() {
     assert_eq!(MAX_RESOURCES, 65_536);
     let facts = |count: u32| -> Vec<ResourceFact> {
-        (1..=count).map(|n| limit_fact(&format!("v{n}"), n)).collect()
+        (1..=count)
+            .map(|n| limit_fact(&format!("v{n}"), n))
+            .collect()
     };
     assert!(
         built(1, facts(65_536)).is_ok(),

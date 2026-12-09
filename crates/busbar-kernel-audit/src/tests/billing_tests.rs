@@ -643,4 +643,3 @@ fn billing_bytes_in_billing_admits_n_and_refuses_n_plus_one() {
         "an extension of 4 MiB + 1 is refused"
     );
 }
-
