@@ -4504,6 +4504,24 @@ fn deferred_oauth_credential_does_not_hide_invalid_endpoint_settings() {
     }
 }
 
+/// docs/configuration.md, the providers `auth` row: a word no admitted auth plugin implements is refused
+/// with the published text, at `--validate`, whatever the provider's credential.
+#[test]
+fn an_auth_word_no_admitted_plugin_implements_is_refused() {
+    const MISSING: &str = "BUSBAR_AUTH_WORD_CREDENTIAL_ABSENT";
+    for word in ["signoff-style", "no-such-style"] {
+        let mut provider = make_provider(proto_b(), "https://api.example.com", MISSING);
+        provider.auth = Some(config::ProviderAuth::named(word));
+        let cfg = make_root_cfg(HashMap::from([("p".into(), provider)]));
+        let errors = validate_with_unset(&cfg, &[MISSING.into()])
+            .expect_err("an unowned auth word must be refused");
+        let published = format!(
+            "no admitted auth plugin implements the outbound style `{word}`; write `module:`"
+        );
+        assert!(errors.iter().any(|e| e.contains(&published)), "{errors:?}");
+    }
+}
+
 // Host fixtures obtain references from the admitted source grammar, without naming a backend.
 pub(crate) fn source_fill(value: impl AsRef<str>) -> config::SecretRef {
     source_role(
