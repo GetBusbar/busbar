@@ -150,6 +150,9 @@ any other registered plane), parsed by that plane and documented in that plane's
 a plane section. `issuer:` is likewise an opaque section owned by the OAuth authorization-server
 plane (the MCP protected-resource metadata and its authorization servers); see that plane's
 documentation. Both are judged by their owners, not by this reference.
+When the issuer fetches a client ID metadata document (a `client_id` that is an `https://` URL), it
+reads at most 5 KiB (5,120 bytes) of the document: a document of exactly 5,120 bytes is read, a
+longer one is refused and that `client_id` is an unknown client; a refused document is not cached, and the next request fetches it again.
 
 #### Binding a route to its auth instances (`<plane>.routes.<id>.auth_instances`)
 

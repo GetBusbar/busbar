@@ -129,6 +129,8 @@ The top-level `code` is the diagnostic banner for the error (one per `error.code
 
 `version_conflict` names stale revision intent. Reread and review the new proposal before resubmitting; do not automatically rebase an approved mutation. `conflict` recovery depends on the operation, never message parsing.
 
+**Plane admin routes.** A request to a plane's own admin route (listed in the plane's `/kinds` row, see [Discovery](#discovery)) carries at most 1 MiB (1,048,576 bytes) of body: a longer body, or one that fails while it is read, is `400 invalid_request` (`the request body is over the plane admin limit`) and the plane never sees it. The listener's `limits.request_body_max_bytes` is applied first: a body over it is `413 request_too_large`, so with that limit below 1 MiB it is the effective plane admin limit. A plane's 4xx or 5xx answer is returned in core's envelope, with the plane's words in `details.text`; the only header core takes from it is `Retry-After` on a `429` or `503`, and only as a whole number of seconds from 1 to 300 written as plain digits with no leading zero: any other value (over 300, `0`, an HTTP date) is dropped and the answer carries no `Retry-After`.
+
 ## Pagination
 
 Every list endpoint speaks one envelope: `{ "items": [...], "next_cursor": "..." }`. `next_cursor` is nullable: a string means more rows, null means the end; round-trip it verbatim into `?cursor=`. It is **opaque** by contract (never parse it or build one).
@@ -1122,6 +1124,8 @@ An unavailable, incomplete, corrupt or newer Store overlay refuses recovery. Boo
 | `PATCH /hooks/{name}/settings` | Choose exactly one body mode: `{"settings":{...}}` replaces the entire bag, dropping omitted keys; `{"edit":{"set":{...},"remove":[...]}}` preserves all unmentioned fields, including hidden secrets. set/remove overlap is `400`; null values are authored values, never removal. Never copy redacted readback into a replacement. Like every hook write, the change builds a new configuration generation that reopens every hook it leaves with its settings, persists the overlay and only then publishes (audited, versioned): the next call runs on the reopened hook. The hook's own refused, failed or timed-out open commits nothing and answers `400` `hook_no_ack` with the hook's words in `details.text`; any other refusal of the candidate answers `400` `config_candidate_refused` (`details: {cause, detail}`, `cause` `instance_open_failed` naming the instance, or `candidate_invalid`); the running generation keeps serving the old settings. If another mutation landed meanwhile, the change is refused with `409`, retry |
 
 All hook mutations honor `If-Match` against the config-plane ETag, are audited (including rejections: probing which names exist leaves a trail), recorded in version history, and overlay-persisted.
+
+A settings bag is limited to 64 KiB (65536 bytes), counted on core's compact JSON encoding of the bag (not the request body's own bytes or whitespace), and 256 top-level keys, on `POST /hooks`, `PUT /hooks/{name}`, `PATCH /hooks/{name}/settings` and a named-definition map's `PUT` or `PATCH .../settings` (an `edit` is checked on its `set` and again on the merged bag): 65536 bytes is accepted, one byte more is `400 invalid_request` with the message `settings too large (<N> bytes, max 65536)` (`settings has too many keys (<N>, max 256)` for the key count), and nothing changes.
 
 ```bash
 # Register a global compression gate, live immediately (a forwarding `kind: hook` module;
