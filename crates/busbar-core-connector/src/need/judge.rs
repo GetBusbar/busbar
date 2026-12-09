@@ -243,12 +243,14 @@ impl<R: Resolve> Judge<R> {
         } else {
             origin.first().ok_or(NeedErr::Unavailable)?.to_string()
         };
+        // The proxy hop is the operator's own (a private proxy is the usual one): reached as such, never with
+        // the opener's reach. Metadata and link-local stay refused.
         let addrs = self
             .addresses(
                 hop.host(),
                 hop.port(),
                 busbar_plugin_sdk::need::egress::OPERATOR_INFRASTRUCTURE,
-                false,
+                true,
                 owner,
                 false,
             )

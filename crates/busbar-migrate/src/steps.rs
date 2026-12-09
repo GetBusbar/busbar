@@ -150,7 +150,13 @@ fn v0(text: &str, work: &mut Work<'_>) -> Result<String, Refusal> {
         &work.facts.moves,
         work.report,
     );
-    crate::outbound_1_6::carry_private_reach(root, template.resolved(), &listed, work.report);
+    crate::outbound_1_6::carry_private_reach(
+        root,
+        template.resolved(),
+        &listed,
+        &work.facts.resolver,
+        work.report,
+    );
     crate::provider_userinfo::lift(
         root,
         template.resolved(),
@@ -165,6 +171,13 @@ fn v0(text: &str, work: &mut Work<'_>) -> Result<String, Refusal> {
         root,
         &work.facts.moves.fetch_paths,
         &work.facts.moves.scheme_ports,
+        work.report,
+    );
+    // Then the origins those instance blocks dial at a private address, in their `private_reach`.
+    crate::private_reach::carry_instance_reach(
+        root,
+        &work.facts.moves.fetch_paths,
+        &work.facts.resolver,
         work.report,
     );
     let patched = patch::rewrite(text, template.tree(), &after, "config.yaml")?;

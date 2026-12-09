@@ -712,9 +712,9 @@ RETIRED. Nothing emits this code: a metadata host-list entry that names no host 
 - **Since:** 1.6.0
 - **Slug:** `config-provider-destination-refused`
 
-RETIRED. Nothing emits this code. A provider reaches a private or loopback address when the operator wrote its base_url in config.yaml, or set the provider's allow_private: true in config.yaml for a base_url that comes from the providers catalog; without either the dial is refused (BUSBAR-5051). The grant is never a global hostname permission, and metadata, link-local and OPEN_WEB stay refused.
+RETIRED. Nothing emits this code. A provider reaches a private or loopback address only when it sets allow_private: true in config.yaml, whoever wrote its base_url (config.yaml or the providers catalog); writing a base_url is not consent, and without the flag the dial is refused (BUSBAR-5051). The grant is never a global hostname permission, and metadata, link-local and OPEN_WEB stay refused.
 
-**What to do:** Nothing emits this code. For a catalog provider on a private or loopback address, set the provider's allow_private: true in config.yaml, or write its base_url there; arbitrary requests and strict OPEN_WEB checks do not inherit its private reach.
+**What to do:** Nothing emits this code. For a provider on a private or loopback address, set the provider's allow_private: true in config.yaml; arbitrary requests and strict OPEN_WEB checks do not inherit its private reach.
 
 <a id="config-rate-card-missing"></a>
 ### BUSBAR-3026 — Declared billable classes have no configured rate
@@ -1339,9 +1339,9 @@ An instance's `private_reach` lets its dials to the origins the line names reach
 - **Since:** 1.6.0
 - **Slug:** `config-private-reach-invalid`
 
-A `private_reach` list was refused: it is not a list of text, an entry is neither an exact origin `https://host[:port]` nor the loopback any-port form (`http(s)://localhost:*`, `http(s)://127.0.0.1:*`, `http(s)://[::1]:*`) (a path, a trailing `/`, a query, userinfo, any other wildcard, a CIDR or an IP range is refused), an `http://` entry names a host that is not loopback, an origin is repeated, or (at the instance's `check`) an entry is not the origin of a FETCH or OPEN endpoint the instance declares. The line names the path, or the instance, its module and the entry.
+A `private_reach` list was refused: it is not a list of text, an entry is neither an exact origin `https://host[:port]`, a database or directory origin `tcp://host:port`, nor the loopback any-port form (`http(s)://localhost:*`, `http(s)://127.0.0.1:*`, `http(s)://[::1]:*`) (a path, a trailing `/`, a query, userinfo, any other wildcard, a CIDR or an IP range is refused), an `http://` entry names a host that is not loopback, an origin is repeated, or (at the instance's `check`) an entry is not the origin of a FETCH or OPEN endpoint the instance declares. The line names the path, or the instance, its module and the entry.
 
-**What to do:** Write each entry as the exact origin the instance declares, `https://host:port`, once; use `http://` only for a loopback host, beside an `insecure_transport` acceptance, and the any-port form only for loopback. Remove an entry the instance does not declare.
+**What to do:** Write each entry as the exact origin the instance declares, `https://host:port` (or `tcp://host:port` for a database or directory connection), once; use `http://` only for a loopback host, beside an `insecure_transport` acceptance, and the any-port form only for loopback. Remove an entry the instance does not declare.
 
 <a id="config-grammar-changed"></a>
 ### BUSBAR-3170 — A configuration word, section or style changed its owner after it was read
@@ -2885,7 +2885,7 @@ The member set's ordering policy made no choice and no member has a known routin
 
 busbar refused an outbound connection: the destination guard refused the host or an address it answered, plaintext was not admitted to it (verdict `plaintext`: not covered by the instance's `insecure_transport: { accept: plaintext }`, even on loopback), or no trust anchor applies (BUSBAR-3140). The line carries the verdict, the class, the host, the owning plugin and need; the line and its `egress.dial_refused` audit record (`dest:<host>:<reason>:suppressed=<n>`) are written at most once a minute per host and reason, within one budget of 1024 BUSBAR-5047 and BUSBAR-5051 records a minute; every repeat held in between is counted and stated on the next as `suppressed=<n>`, and what no host's own record states (the count a host holds once its minute is over, or at shutdown, and the records the budget refused) is written in one `dest:*` summary record with `suppressed=<n>` and `over_budget=<n>`.
 
-**What to do:** For a private registration target, set allow_private on that declared registration. For a provider whose base_url comes from the providers catalog, set the provider's allow_private: true in config.yaml (a base_url written in config.yaml already reaches its own private address). Use TLS and configure its CA under outbound.tls when needed; metadata and strict OPEN_WEB checks remain enforced.
+**What to do:** For a private registration target, set allow_private on that declared registration. For a provider on a private or loopback address, set the provider's allow_private: true in config.yaml (writing its base_url is not consent). For a plugin instance (an identity provider, secrets service, store, exporter or hook), list the origin it dials in that instance's private_reach: https://host[:port], http:// on loopback only, or tcp://host:port for a database or directory. Use TLS and configure its CA under outbound.tls when needed; metadata and strict OPEN_WEB checks remain enforced.
 
 <a id="egress-local-framer-failed"></a>
 ### BUSBAR-5052 — The local egress framer failed
@@ -3061,7 +3061,7 @@ A plugin or hook sent text longer than its documented cap: a hook reject message
 - **Since:** 1.6.0
 - **Slug:** `plugin-call-refused-abi-rule`
 
-A plane's JUDGE intent named the operator-infrastructure egress class (2). That class belongs to a target the operator configured, never to a host a plane names, and it refuses no private address, so the plane JUDGE refuses it: the session is cut as the plane's fault, before any lookup and with no verdict returned. Content-named hosts are judged in the default, provider, open-web or loopback-allowed class. The same code covers the offered-name rule: a TLS name a plugin offers that is not the dialled host is refused. Each plane JUDGE refusal is logged.
+A plane's JUDGE intent named the operator-infrastructure egress class (2). That class belongs to a target the operator configured, never to a host a plane names, so the plane JUDGE refuses it: the session is cut as the plane's fault, before any lookup and with no verdict returned. Content-named hosts are judged in the default, provider, open-web or loopback-allowed class. The same code covers the offered-name rule: a TLS name a plugin offers that is not the dialled host is refused. Each plane JUDGE refusal is logged.
 
 **What to do:** Fix the plane to judge a destination it names in the default or open-web class, never in the operator-infrastructure class. For a plugin, upgrade it to a release built against busbar 1.6.0, or report it to its author.
 

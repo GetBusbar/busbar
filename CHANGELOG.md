@@ -185,7 +185,7 @@ All notable changes to Busbar are documented here. The format is based on
 
 ### Upgrade notes
 
-- **A catalog-sourced private or loopback `base_url` now needs `providers.<p>.allow_private: true`.** A provider whose `base_url` comes from the providers catalog (`providers.yaml` or `--providers`) reaches a private or loopback address only when its `config.yaml` entry sets `allow_private: true`; without it the dial is refused and logged as BUSBAR-5051. A `base_url` you write in `config.yaml` is unchanged: writing it is the consent. Cloud metadata, link-local and open-web addresses stay refused in every case.
+- **A private or loopback destination needs the operator's allowlist on every outbound path, and the first boot from 1.5.5 writes it.** 1.6.0's destination guard refuses a private, loopback, CGNAT or unique-local destination unless the operator allowlisted it: `providers.<p>.allow_private: true` for a provider, whoever wrote its `base_url` (writing it in `config.yaml` is not consent); `allow_private: true` on a plane registration; and the origin in a plugin instance's `private_reach` for an identity provider, secret store, directory, store, exporter or hook (`https://host[:port]`, `http://` on loopback, or the new `tcp://host:port` for a database or directory that upgrades in band or speaks plaintext). Without it a call fails and BUSBAR-5051 names the host and `allow_private`; boot is not refused for a provider, while an instance that cannot reach its host fails its open. 1.5.5 dialled these hosts with no allowlist, so the first boot from 1.5.5 writes `allow_private: true` or a `private_reach` entry for every configured target whose host is, or resolves to, a private or loopback address (names such as `ollama.internal` are resolved), with one report line and one `migrate.private_reach_added` audit row each. A deployment already running a 1.6.0 pre-release does not rerun the upgrade: add the keys by hand. The egress proxy you configure stays reachable on a private address. Cloud metadata and link-local stay refused in every case.
 
 - **A core audit flusher that ends unexpectedly refuses record-creating requests at once.** If the
   flusher ends before its stop (a panic in a flush, or its task is lost), requests that need a
@@ -285,7 +285,7 @@ All notable changes to Busbar are documented here. The format is based on
 
 - A provider whose `api_key` reference does not resolve refuses boot (`BUSBAR-8020`) and refuses an admin apply or reload. A keyless local upstream must declare `api_key: none` (do not combine it with `jwt-bearer` or `oauth-client-credentials`; 1.6.0 does not yet refuse that combination); migration does not insert it.
 - A provider `auth` word that no admitted auth plugin implements (a bare word that names no `identity-providers` instance) now fails `--validate` and boot with "no admitted auth plugin implements the outbound style `X`; write `module:`". 1.6.0 builds before this fix accepted it and sent no auth; fix the word or bind the credential with `module:`.
-- Provider and identity-provider addresses that resolve to a private network are refused unless allowlisted (`outbound.block_private_addresses` defaults to `true`; it was `advanced.block_private_addresses` in 1.5.5). The destination guard also covers A2A peers, streaming upstreams and WebSocket dials; a registration that must reach a private target sets `allow_private: true` on its own declared registration, and a provider whose `base_url` comes from the catalog does the same (a `base_url` written in `config.yaml` needs no flag; `advanced.allow_destinations` is removed).
+- Private and loopback destinations are refused on every outbound path unless the operator allowlisted them (`outbound.block_private_addresses`, new in 1.6.0, defaults to `true`; 1.5.5 had no private-address guard and dialled a configured private host). This covers providers, identity providers, secret stores, directories, stores, exporters, hooks, A2A peers, streaming upstreams and WebSocket dials. A provider or plane registration sets `allow_private: true` (writing a provider's `base_url` in `config.yaml` is not consent) and a plugin instance lists the origin in `private_reach`; the first boot from 1.5.5 writes both for every configured private target (see Upgrade notes). `advanced.allow_destinations` is removed.
 - An identified principal that earns no governance key (no roles, or unbound roles) is refused with `401`; 1.5.5 admitted it ungoverned and booked its spend to `anonymous`. Bind its roles in `role_bindings`.
 - A request whose key row has a passed `expires_at` is refused with `401`, and the refusal is audited.
 - When an auth plugin's `max_inflight` is full, or an inbound auth plugin's `verify` gives no verdict (for example an OIDC key set that is unavailable), a data-plane request is answered `503` with `Retry-After: 1` instead of `401`. On the admin API a verifier at its `max_inflight` limit answers like a rejected credential (`401`, unchanged from 1.5.5); only a failed or faulted verifier answers `503` with `Retry-After: 1` there. A rejected credential is still `401`.
@@ -398,11 +398,15 @@ Each entry identifies an operator-visible change and its decision record. The pa
   customer-visible break"). A compiled-in plugin and a dropped-in one are the same thing.
   **Migration:** install the 1.6.0 releases and rebuild any third-party plugin; see
   [the SDK migration note](docs/migration-1.6.md#plugin-authors-rebuild-against-the-160-sdk) and [the plugin guide](docs/plugins.md).
-- **Provider and identity-provider addresses that resolve to a private network are refused unless
-  allowlisted.** `outbound.block_private_addresses` (`advanced.block_private_addresses` in 1.5.5) defaults to
-  `true`; a provider or IdP on an internal DNS name sets `allow_private: true` on its own declared
-  registration, or a provider writes that `base_url` in `config.yaml` (`advanced.allow_destinations` is removed; spec lines 616-620, "the default-true change from
-  1.5.5 is signed off").
+- **Private and loopback destinations are refused on every outbound path unless the operator allowlisted
+  them.** `outbound.block_private_addresses` is new in 1.6.0 and defaults to `true` (1.5.5 had no such guard and
+  dialled a configured private host with no allowlist). A provider or plane registration on a private or loopback
+  host, or on an internal DNS name that resolves to one, sets `allow_private: true` on its own entry, whoever wrote
+  its `base_url`; a plugin instance (identity provider, secret store, directory, store, exporter, hook) lists the
+  origin in `private_reach` (`tcp://host:port` for a database or directory). A refused call logs BUSBAR-5051 naming
+  the host and `allow_private`. The first boot from 1.5.5 writes these keys for every configured private target,
+  resolving names, and audits each one (`advanced.allow_destinations` is removed; spec lines 616-620, "the
+  default-true change from 1.5.5 is signed off").
 - **A hook with `on_error: reject` whose transform fails answers 503, and a hook granted
   `prompt: ro|rw` sees tool-call arguments and tool results** (spec line 1358, the two owner-signed
   exceptions of 2026-10-02, HOOK Q1 and Q2). Both are described further below.
@@ -1233,7 +1237,7 @@ Details are in [the 1.6.0 migration guide](docs/migration-1.6.md).
   IdP outage answers `503`, never `401`. **Migration:** a client that retries a `503` after its
   `Retry-After` needs no change. A client that treated a `401` from a failing IdP as "discard the
   token" now keeps a valid token through the outage.
-- 1.6.0 Breaking: the destination guard now also judges an A2A peer's fetches, a streaming upstream and a duplex or WebSocket dial, so a private or loopback destination there is refused unless its own registration sets `allow_private: true`, as a catalog provider's private host is; cloud metadata is refused whatever is written.
+- 1.6.0 Breaking: the destination guard now also judges an A2A peer's fetches, a streaming upstream and a duplex or WebSocket dial, so a private or loopback destination there is refused unless its own registration sets `allow_private: true`, as a provider's private host is; cloud metadata is refused whatever is written.
   **Migration:** set `allow_private: true` on the internal peer's or upstream's own declared registration; there is no global allowlist.
 - 1.6.0 Changed: `allow_private` on a `tools.<server>` or `agents.<agent>` registration is core's own boolean, judged for that registration's selected route alone. BUSBAR-3135 and BUSBAR-3410 are retired: nothing emits them, and the first-boot migration keeps the key and writes no `advanced.allow_destinations` entries (that key is removed; a configuration that still carries it loads, the key is ignored and one warning line says so). The MCP and A2A planes admit plaintext `http://` to a loopback host only; a host a
   tool argument names is never admitted to a private address.

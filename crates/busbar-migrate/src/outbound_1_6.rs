@@ -521,52 +521,44 @@ pub const PRIVATE_REACH_ACTION: &str = "migrate.private_reach_added";
 /// The report line of a written `allow_private` reads `providers.<name>` then this.
 const PRIVATE_REACH_MARK: &str = ".allow_private was written by the migration";
 
-/// Whether `url`'s host is a private or loopback address or name 1.6.0 may reach under `allow_private`: not
-/// cloud metadata and not link-local, which stay refused whatever is written.
-fn private_host(url: &str) -> bool {
-    use busbar_contract::net::{
-        extract_normalized_host, host_is_cloud_metadata, host_is_link_local_v6,
-        host_is_private_or_loopback,
-    };
-    extract_normalized_host(url).is_some_and(|host| {
-        host_is_private_or_loopback(&host)
-            && !host_is_cloud_metadata(&host)
-            && !host_is_link_local_v6(&host)
-            && !host
-                .parse::<std::net::Ipv4Addr>()
-                .is_ok_and(|ip| ip.is_link_local())
-    })
-}
-
-/// 1.5.5 dialled a provider whose `base_url` came only from the providers catalog at a private or loopback
-/// address with no setting; 1.6.0 reaches it only when config.yaml's entry sets `allow_private`. For each
-/// provider config.yaml deploys whose catalog `base_url` host is private or loopback ([`private_host`]), and
-/// whose entry states neither `allow_private` nor its own `base_url` (that one keeps its reach), the upgrade
-/// WRITES `providers.<name>.allow_private: true` and reports one line; the boot that completes the write
+/// 1.5.5 dialled a provider at a private or loopback address with no setting; 1.6.0 reaches it only when
+/// config.yaml's entry sets `allow_private` (an operator-written `base_url` is no consent). For each provider
+/// config.yaml deploys whose entry does not state `allow_private`, the first of its configured `base_url` and
+/// `token_url`, then the catalog's for a field the entry does not state, whose host is private
+/// ([`crate::private_reach::Resolver`]: a literal, `localhost`, or a name that resolves private) makes the
+/// upgrade WRITE `providers.<name>.allow_private: true` and report one line; the boot that completes the write
 /// records one audit row per line ([`carried_provider_audit`]).
 pub(crate) fn carry_private_reach(
     root: &mut Pairs,
     resolved: &Value,
     catalog: &Value,
+    resolver: &crate::Resolver,
     report: &mut Vec<String>,
 ) {
+    const FIELDS: [&str; 2] = ["base_url", "token_url"];
     let Some(providers) = resolved.at("providers").as_mapping() else {
         return;
     };
     let stated = |entry: &Value, key: &str| entry.get(key).is_some_and(|value| !value.is_null());
     for (key, entry) in providers {
         let Some(raw) = key.as_str() else { continue };
-        if stated(entry, "base_url") || stated(entry, "allow_private") {
+        if stated(entry, "allow_private") {
             continue;
         }
-        let hit = ["base_url", "token_url"]
+        let configured = FIELDS.map(|field| ("configured", field, entry.at(field).as_str()));
+        let listed = FIELDS.map(|field| {
+            let url = (!stated(entry, field)).then(|| catalog.at(raw).at(field).as_str());
+            ("catalog", field, url.flatten())
+        });
+        let hit = configured
             .into_iter()
-            .filter(|field| !stated(entry, field))
-            .find_map(|field| {
-                let url = catalog.at(raw).at(field).as_str()?;
-                private_host(url).then_some((field, url))
+            .chain(listed)
+            .find_map(|(whose, field, url)| {
+                let url = url?;
+                let host = busbar_contract::net::extract_normalized_host(url)?;
+                Some((whose, field, url, resolver.private(&host)?))
             });
-        let Some((field, url)) = hit else {
+        let Some((whose, field, url, how)) = hit else {
             continue;
         };
         let Some(slot) = provider_slot(root, raw) else {
@@ -578,12 +570,13 @@ pub(crate) fn carry_private_reach(
         let Value::Map(block) = slot else { continue };
         block.insert_key("allow_private", Value::Bool(true));
         report.push(format!(
-            "providers.{name}{PRIVATE_REACH_MARK} to keep 1.5.5's reach: its catalog {field} ({host}) is a \
-             private or loopback address, which 1.5.5 dialled with no setting and 1.6.0 reaches only for a \
-             provider that sets allow_private. Cloud metadata and link-local addresses stay refused whatever \
-             is written: remove it when the provider no longer needs a private address",
+            "providers.{name}{PRIVATE_REACH_MARK} to keep 1.5.5's reach: its {whose} {field} ({host}) is {reads}, \
+             which 1.5.5 dialled with no setting and 1.6.0 reaches only for a provider that sets allow_private. \
+             Cloud metadata and link-local addresses stay refused whatever is written: remove it when the \
+             provider no longer needs a private address",
             name = printable(raw),
             host = host_of(url),
+            reads = how.reads(),
         ));
     }
 }
@@ -595,14 +588,15 @@ pub(crate) fn carry_private_reach(
 /// names the plane and the provider, never the address or the reason.
 ///
 /// A line of [`carry_private_reach`] owes the action [`PRIVATE_REACH_ACTION`] and the resource
-/// `provider:<name>:allow_private=true:<origin>` (`base_url` or `token_url`, the catalog field that triggered it).
+/// `provider:<name>:allow_private=true:<field>` (`base_url` or `token_url`, the configured or catalog field that
+/// triggered it).
 #[must_use]
 pub fn carried_provider_audit(line: &str) -> Option<(&'static str, String)> {
     if let Some((name, rest)) = line
         .strip_prefix("providers.")
         .and_then(|rest| rest.split_once(PRIVATE_REACH_MARK))
     {
-        let field = rest.split_once("its catalog ")?.1.split(' ').next()?;
+        let field = rest.split_once(": its ")?.1.split(' ').nth(1)?;
         return Some((
             PRIVATE_REACH_ACTION,
             format!("provider:{name}:allow_private=true:{field}"),
