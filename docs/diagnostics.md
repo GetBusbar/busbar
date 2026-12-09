@@ -64,26 +64,26 @@ RETIRED. Nothing emits this code: the durable audit log is the journal-backed au
 **What to do:** Nothing emits this code. See BUSBAR-2044.
 
 <a id="admin-store-operation-failed"></a>
-### BUSBAR-1006 — Admin store operation failed (generic 500; store detail logged server-side)
+### BUSBAR-1006 — Admin store operation failed (store detail logged server-side)
 
 - **Severity:** actionable
 - **Since:** 1.6.0
 - **Slug:** `admin-store-operation-failed`
 
-An admin API CRUD or read operation against the governance/durable store returned an error, so busbar answers the admin request with a generic 500. The store's own error (which may embed SQL fragments or backend paths) is logged server-side only — the response body carries no store internals. The `operation` field names which call failed.
+An admin API CRUD or read operation against the governance/durable store (or, for a plugin install or removal, the plugins directory) returned an error. busbar answers the admin request with a generic 500, except where the outcome is known: when the Store could not read a key's credential index or record an Idempotency-Key, nothing was done and the answer is a retryable 503 `unavailable`; when a key mint committed but its cache reconciliation failed, the answer is 409 `mutation_applied` with no secret; when the Store did not keep an Idempotency-Key's outcome, the answer already sent stands and a retry is refused as in flight until the claim lapses. The store's own error (which may embed SQL fragments or backend paths) is logged server-side only — the response body carries no store internals. The `operation` field names which call failed.
 
 **What to do:** Investigate the durable/governance store's health and reachability for the named operation. A transient store hiccup self-heals on retry; sustained failures mean the store backend is unhealthy and admin mutations/reads cannot complete.
 
 <a id="admin-store-task-join-failed"></a>
-### BUSBAR-1007 — Admin store blocking task failed to join (cancelled or panicked)
+### BUSBAR-1007 — Admin blocking task failed to join (cancelled or panicked)
 
 - **Severity:** actionable
 - **Since:** 1.6.0
 - **Slug:** `admin-store-task-join-failed`
 
-An admin store operation ran on a `spawn_blocking` task that failed to join — the blocking store closure was cancelled or panicked — so busbar maps it to a generic 500 rather than let a JoinError propagate as an unwrap on the request path. The blocking store closures do not panic in normal operation.
+An admin operation ran on a `spawn_blocking` task that failed to join — the blocking closure was cancelled or panicked — so busbar maps it to a generic 500 rather than let a JoinError propagate as an unwrap on the request path. The task is a key store call, a config read, prepare or validation, a plugin catalog scan, inspection or schema read, or the OpenAPI document build; the `operation` field names which. These closures do not panic in normal operation.
 
-**What to do:** Investigate the logged operation and store backend — a panic in a blocking store closure is a bug or a resource failure. Capture the error and file a bug if it recurs; the request was safely failed, not mis-served.
+**What to do:** Investigate the logged operation (and, for a store call, the store backend) — a panic in a blocking admin task is a bug or a resource failure. Capture the error and file a bug if it recurs; the request was safely failed, not mis-served.
 
 <a id="group-delete-key-read-failed"></a>
 ### BUSBAR-1008 — Group delete could not read keys to check bindings (admin 500)

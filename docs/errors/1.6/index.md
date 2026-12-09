@@ -17,8 +17,8 @@ The thousands digit is the area.
 | [BUSBAR-1003](/docs/1.6/errors/BUSBAR-1003/) | Durable audit write-through held — ring not yet reconciled with the durable tail — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-1004](/docs/1.6/errors/BUSBAR-1004/) | Durable audit write-through failed (entry retained in the in-memory ring) — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-1005](/docs/1.6/errors/BUSBAR-1005/) | Durable audit chain has an unrepairable gap (a seq was pruned before it persisted) — RETIRED *(retired)* | 1.6.0 |
-| [BUSBAR-1006](/docs/1.6/errors/BUSBAR-1006/) | Admin store operation failed (generic 500; store detail logged server-side) | 1.6.0 |
-| [BUSBAR-1007](/docs/1.6/errors/BUSBAR-1007/) | Admin store blocking task failed to join (cancelled or panicked) | 1.6.0 |
+| [BUSBAR-1006](/docs/1.6/errors/BUSBAR-1006/) | Admin store operation failed (store detail logged server-side) | 1.6.0 |
+| [BUSBAR-1007](/docs/1.6/errors/BUSBAR-1007/) | Admin blocking task failed to join (cancelled or panicked) | 1.6.0 |
 | [BUSBAR-1008](/docs/1.6/errors/BUSBAR-1008/) | Group delete could not read keys to check bindings (admin 500) | 1.6.0 |
 | [BUSBAR-1009](/docs/1.6/errors/BUSBAR-1009/) | Admin /usage blocking task failed to join (cancelled or panicked) — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-1010](/docs/1.6/errors/BUSBAR-1010/) | Store in-flight queue exhausted: new store writes are refused until slots free up | 1.6.0 |
