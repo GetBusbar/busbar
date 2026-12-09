@@ -129,6 +129,15 @@ impl Private {
 /// The report line of a written `private_reach` entry reads `<instance path>` then this.
 const INSTANCE_REACH_MARK: &str = ".private_reach was written by the migration";
 
+/// The 1.6 `private_reach` origin scheme of a non-web dial (`tcp://host:port`, `ReachOrigin`'s raw form):
+/// an origin scheme the upgrade writes, never a transport carrier word.
+const RAW_REACH_SCHEME: &str = "tcp://";
+
+/// The scheme word of [`RAW_REACH_SCHEME`], as an origin's scheme is compared once split at `://`.
+fn raw_reach_scheme() -> &'static str {
+    RAW_REACH_SCHEME.trim_end_matches("://")
+}
+
 /// The sections whose `<name>` blocks carry `private_reach` beside `module` (the kernel's instance blocks;
 /// `store` is the one store's own block).
 const SECTIONS: [&str; 4] = ["secrets", "identity-providers", "hooks", "export"];
@@ -251,7 +260,7 @@ fn canonical(entry: &str) -> Option<String> {
     let port = match scheme.as_str() {
         "https" => Some(443),
         "http" => Some(80),
-        "tcp" => None,
+        raw if raw == raw_reach_scheme() => None,
         _ => return None,
     };
     Some(format!(
@@ -295,7 +304,10 @@ fn origins(
     let entries: Vec<(&str, &str)> = match scheme.as_str() {
         "https" | "wss" => vec![("https", hosts)],
         "http" | "ws" => vec![("http", hosts)],
-        _ if non_web_scheme(text).is_some() => hosts.split(',').map(|host| ("tcp", host)).collect(),
+        _ if non_web_scheme(text).is_some() => hosts
+            .split(',')
+            .map(|host| (raw_reach_scheme(), host))
+            .collect(),
         _ => return,
     };
     for (kind, host) in entries {
@@ -311,7 +323,7 @@ fn origins(
             continue;
         };
         let reads = how.reads();
-        if kind == "tcp" && states_port(host) == Some(false) {
+        if kind == raw_reach_scheme() && states_port(host) == Some(false) {
             report.push(format!(
                 "{setting}: a {scheme} URL to {host}, {reads}, with no port, so the upgrade cannot name its \
                  origin in `{path}.private_reach` and 1.6.0 refuses the dial: write its port after its host, \
