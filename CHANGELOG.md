@@ -986,7 +986,7 @@ Each of these is an owner-accepted difference from 1.5.5: additive, or strictly 
   of them refuses it (a plane's unpriced class still answers `409 unpriced_class`). Busbar warns once
   per subject and thing and counts it in `busbar_plugin_ledger_unpriced_total`. In
   `GET /api/v1/admin/usage`, such a row is a `by_member` row whose `member` is the subject
-  `<kind>/<instance>` (for example `auth/corp-ldap`), with an empty `provider` and no
+  `<kind>/<instance>` (for example `auth/corp`), with an empty `provider` and no
   `attributes`; it is no plane member. The counts are read there and in the key's usage reads:
   `GET /ledger/totals` serves money per key (no counts), so a key whose counts all read at nothing
   and that has no billable request is not a totals row.
