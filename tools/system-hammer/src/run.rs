@@ -177,14 +177,14 @@ fn failed(s: &Scenario, case: &str, why: String) -> CaseResult {
     }
 }
 
-/// Running docker containers and the shell commands that run before they are removed (a bind
+/// Running docker containers and the shell steps that run before they are removed (a bind
 /// mount the container filled with files the hammer's user cannot delete), removed on drop.
-struct Containers(Vec<String>, Vec<String>);
+struct Containers(Vec<String>, Vec<ShellStep>);
 
 impl Drop for Containers {
     fn drop(&mut self) {
-        for cmd in &self.1 {
-            if let Err(e) = run_sh(cmd, &std::env::temp_dir(), Duration::from_secs(30)) {
+        for step in &self.1 {
+            if let Err(e) = run_sh(step, &std::env::temp_dir(), Duration::from_secs(30)) {
                 eprintln!("docker cleanup: {e}");
             }
         }
@@ -204,16 +204,74 @@ impl Drop for Containers {
     }
 }
 
-/// Run a scenario's shell command (`sh -c`, in the work dir) and return its trimmed stdout. The
-/// command text is the scenario file's own (a reviewed repository file), with placeholders filled.
-fn run_sh(cmd: &str, cwd: &Path, limit: Duration) -> Result<String, String> {
+/// The prefix of the environment variable that carries placeholder `{K}` into a shell step.
+const SHELL_VAR_PREFIX: &str = "HAMMER_VAR_";
+
+/// One scenario shell step: the scenario file's own text (a reviewed repository file) with each
+/// known `{K}` placeholder replaced by a reference to the environment variable `HAMMER_VAR_K`,
+/// and the values in that environment. No value is ever spliced into the text `sh` parses, so
+/// whatever a port, path, container name or captured output holds, the shell expands it as data.
+struct ShellStep {
+    script: String,
+    env: BTreeMap<String, String>,
+}
+
+impl ShellStep {
+    fn new(template: &str, vars: &BTreeMap<String, String>) -> ShellStep {
+        let is_name =
+            |k: &str| !k.is_empty() && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+        let mut script = String::with_capacity(template.len());
+        let mut env = BTreeMap::new();
+        let mut rest = template;
+        while let Some(open) = rest.find('{') {
+            script.push_str(&rest[..open]);
+            let after = &rest[open + 1..];
+            let key = after
+                .find('}')
+                .map(|close| &after[..close])
+                .filter(|k| is_name(k));
+            match key.and_then(|k| vars.get_key_value(k)) {
+                Some((k, v)) => {
+                    let name = format!("{SHELL_VAR_PREFIX}{k}");
+                    script.push_str("${");
+                    script.push_str(&name);
+                    script.push('}');
+                    env.insert(name, v.clone());
+                    rest = &after[k.len() + 1..];
+                }
+                None => {
+                    script.push('{');
+                    rest = after;
+                }
+            }
+        }
+        script.push_str(rest);
+        ShellStep { script, env }
+    }
+
+    fn script(&self) -> &str {
+        &self.script
+    }
+}
+
+/// The environment variable that carries a step's script to `sh`, whose command line is constant.
+const SHELL_STEP_VAR: &str = "HAMMER_STEP";
+
+/// Run a scenario shell step in the work dir and return its trimmed stdout. `sh`'s command line is
+/// the constant `-c 'eval "$HAMMER_STEP"'`: the step's own repository text arrives in `HAMMER_STEP`
+/// and each placeholder value in its own variable, so nothing the hammer computes becomes an
+/// argument or shell text.
+fn run_sh(step: &ShellStep, cwd: &Path, limit: Duration) -> Result<String, String> {
     let mut c = Command::new("sh");
-    c.arg("-c").arg(cmd).current_dir(cwd);
+    c.args(["-c", "eval \"$HAMMER_STEP\""])
+        .env(SHELL_STEP_VAR, step.script())
+        .envs(&step.env)
+        .current_dir(cwd);
     let out = gateway::bounded_output(&mut c, limit).map_err(|e| format!("sh: {e}"))?;
     if !out.status.success() {
         return Err(format!(
             "`{}` ({}): {}",
-            cmd.lines().next().unwrap_or(""),
+            step.script().lines().next().unwrap_or(""),
             out.status,
             String::from_utf8_lossy(&out.stderr).trim()
         ));
@@ -257,7 +315,7 @@ fn start_docker(
     for svc in &s.docker {
         let limit = Duration::from_secs(svc.timeout_secs);
         for cmd in &svc.pre {
-            run_sh(&scenario::fill(cmd, vars), work, limit).map_err(|e| format!("pre: {e}"))?;
+            run_sh(&ShellStep::new(cmd, vars), work, limit).map_err(|e| format!("pre: {e}"))?;
         }
         // Register a unique name before launch, so a timed-out client cannot orphan its container.
         let mut nonce = [0u8; 16];
@@ -346,13 +404,13 @@ fn start_docker(
             std::thread::sleep(Duration::from_millis(250));
         }
         for cmd in &svc.cleanup {
-            started.1.push(scenario::fill(cmd, vars));
+            started.1.push(ShellStep::new(cmd, vars));
         }
         for cmd in &svc.init {
-            run_sh(&scenario::fill(cmd, vars), work, limit).map_err(|e| format!("init: {e}"))?;
+            run_sh(&ShellStep::new(cmd, vars), work, limit).map_err(|e| format!("init: {e}"))?;
         }
         for (name, cmd) in &svc.capture_json {
-            let text = run_sh(&scenario::fill(cmd, vars), work, limit)
+            let text = run_sh(&ShellStep::new(cmd, vars), work, limit)
                 .map_err(|e| format!("capture {name}: {e}"))?;
             let json = sonic_rs::to_string(&text).map_err(|e| format!("capture {name}: {e}"))?;
             vars.insert(name.clone(), json);
