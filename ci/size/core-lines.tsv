@@ -238,9 +238,10 @@
 # errfix-migrate-allow-private: total 439994 -> 440044 (+50), MAIN ruling (a) 8 Dec, 1.5.5 migration writes allow_private for private catalog origins; stacks with !4240 +8, !4241 +28, !4244 +35 (a later merge carries the running sum). busbar-migrate +49, busbar-kernel +1 (audit action).
 # errfix-h2-idle-close (8 Dec 2026): total 439994 -> 440042 (+48), MAIN ruling 8 Dec (size data not owner-gated), THREAT_MODEL HTTP/2 idle close
 # rc1 Engine batch 2 (mr/rc1-engine-err-tests-f): pd-misc-13 audit_services.rs stall_transition seam (behaviour-identical, so BUSBAR-2050 raise/clear is testable): busbar 56016 -> 56033 (+17); total 439905 -> 439922, re-taken from the merged tree by the core_lines rule (scratch-5040/cl.pl).
+# 2026-12-08 rc1 gap BUSBAR-9019 (mr/rc1-gap-9019-fix): shutdown.rs names the published cause at the producer gate (deadline, then undrained, then export_producers; a split requests_quiescent flag): busbar 56033 -> 56041 (+8); total 439922 -> 439930, re-taken by the core_lines rule (scratch-5040/cl.pl).
 # crate	lines
 
-busbar	56033
+busbar	56041
 busbar-artifact-metadata	751
 busbar-artifact-verifier	3772
 busbar-contract	20419
@@ -262,4 +263,4 @@ busbar-plugin-sdk	39189
 busbar-ports	2708
 busbar-seal	41
 plugin-loader	21262
-total	439922
+total	439930
