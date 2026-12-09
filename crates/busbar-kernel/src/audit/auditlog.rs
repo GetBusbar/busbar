@@ -473,6 +473,7 @@ pub const AUDIT_ACTIONS: &[&str] = &[
     "media_session_walk_failed",
     "migrate.insecure_transport_accepted",
     "migrate.metadata_carve_out_removed",
+    "migrate.private_reach_added",
     "migrate.ungoverned_binding_added",
     "node.boot",
     "node.drain",

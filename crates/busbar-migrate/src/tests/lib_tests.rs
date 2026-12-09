@@ -783,3 +783,157 @@ fn a_restore_refuses_a_recovery_key_beside_the_real_target_of_a_linked_config() 
     restore_original(&path, &key).expect("a key outside every protected directory restores");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), CONFIG_1_5_5);
 }
+
+/// The planned config.yaml, parsed, and the report, of a 1.5.5 deployment whose providers catalog is `catalog`
+/// and whose config.yaml deploys `providers` (the block's entries, indented two spaces) for the model `m`.
+fn planned_catalog(catalog: &str, providers: &str) -> (busbar_contract::yaml::Value, Vec<String>) {
+    let scratch = Scratch::new();
+    scratch.file("providers.yaml", catalog);
+    let path = scratch.deployment(&format!(
+        "auth: {{chain: [keys]}}\nstore: {{module: sqlite}}\nproviders:\n{providers}\
+         models:\n  m: {{ provider: p }}\n"
+    ));
+    let mut facts = facts();
+    facts.catalog_keys.push("token_url".to_owned());
+    let plan = plan(&Inputs::new(&path, &facts, &accept)).expect("planned");
+    let doc = patch::document(plan.planned()).expect("the planned document parses");
+    (doc, plan.report().to_vec())
+}
+
+/// The mark of the report line of an `allow_private` the upgrade wrote.
+const ALLOW_PRIVATE_MARK: &str = ".allow_private was written by the migration";
+
+/// 1.6.0 reaches a private or loopback address for a provider whose endpoint comes only from a providers
+/// catalog only when config.yaml sets `providers.<p>.allow_private`; 1.5.5 reached it with no setting. The
+/// upgrade WRITES `allow_private: true` for a provider whose catalog `base_url` host is private or loopback
+/// (RFC 1918, loopback, `localhost`, `::1`, unique-local) and says so in one report line.
+#[test]
+fn a_catalog_only_private_provider_gains_allow_private_and_one_line() {
+    use busbar_contract::yaml::Value;
+    for url in [
+        "http://127.0.0.1:11434",
+        "http://localhost:11434",
+        "http://[::1]:11434",
+        "http://10.0.0.5:8000",
+        "http://192.168.1.2:8000",
+        "http://172.16.0.9:8000",
+        "http://[fd00::5]:8000",
+        "https://10.0.0.5:443",
+    ] {
+        let (doc, report) = planned_catalog(
+            &format!("p: {{ protocol: openai, base_url: \"{url}\" }}\n"),
+            "  p:\n    api_key: none\n",
+        );
+        assert_eq!(
+            doc.at("providers").at("p").get("allow_private"),
+            Some(&Value::Bool(true)),
+            "{url}: {doc:?}"
+        );
+        let lines: Vec<&String> = report
+            .iter()
+            .filter(|line| line.contains(ALLOW_PRIVATE_MARK))
+            .collect();
+        assert_eq!(lines.len(), 1, "{url}: {report:?}");
+        assert!(
+            lines[0].starts_with("providers.p.allow_private was written by the migration"),
+            "{lines:?}"
+        );
+    }
+}
+
+/// Nothing is written for a public host, nor for cloud metadata or link-local, which stay refused whatever
+/// is written; and what the operator stated is theirs: an entry with its own `allow_private` or its own
+/// `base_url` is left alone (an operator-written `base_url` keeps its reach without the key).
+#[test]
+fn allow_private_is_written_for_nothing_else() {
+    use busbar_contract::yaml::Value;
+    let quiet = |catalog_url: &str, entry: &str| {
+        let (doc, report) = planned_catalog(
+            &format!("p: {{ protocol: openai, base_url: \"{catalog_url}\" }}\n"),
+            entry,
+        );
+        assert!(
+            report.iter().all(|line| !line.contains(ALLOW_PRIVATE_MARK)),
+            "{catalog_url} {entry:?}: {report:?}"
+        );
+        doc
+    };
+    for url in [
+        "https://api.example.com",
+        "http://203.0.113.9:80",
+        "http://169.254.169.254",
+        "http://169.254.10.10:80",
+        "http://metadata.google.internal",
+        "http://[fe80::1]:80",
+    ] {
+        let doc = quiet(url, "  p:\n    api_key: none\n");
+        assert!(doc.at("providers").at("p").get("allow_private").is_none());
+    }
+    let doc = quiet(
+        "http://127.0.0.1:11434",
+        "  p:\n    api_key: none\n    allow_private: false\n",
+    );
+    assert_eq!(
+        doc.at("providers").at("p").get("allow_private"),
+        Some(&Value::Bool(false))
+    );
+    let doc = quiet(
+        "http://127.0.0.1:11434",
+        "  p:\n    api_key: none\n    base_url: http://127.0.0.1:9\n",
+    );
+    assert!(doc.at("providers").at("p").get("allow_private").is_none());
+}
+
+/// A provider whose catalog `base_url` is public but whose catalog `token_url` is private or loopback is
+/// reached at that address too (1.5.5 fetched its tokens there with no setting): the upgrade writes
+/// `allow_private: true` and the report line names `token_url` as the origin. Nothing is written when
+/// the token_url is public, metadata or link-local, or when the entry states its own `token_url`
+/// or `base_url`.
+#[test]
+fn a_private_catalog_token_url_gains_allow_private_and_names_its_origin() {
+    use busbar_contract::yaml::Value;
+    let catalog = |token_url: &str| {
+        format!(
+            "p: {{ protocol: openai, base_url: \"https://api.example.com\", auth: \
+             oauth-client-credentials, token_url: \"{token_url}\" }}\n"
+        )
+    };
+    let entry = "  p:\n    api_key: none\n";
+    for token_url in ["http://127.0.0.1:7/token", "https://10.0.0.5:8443/token"] {
+        let (doc, report) = planned_catalog(&catalog(token_url), entry);
+        assert_eq!(
+            doc.at("providers").at("p").get("allow_private"),
+            Some(&Value::Bool(true)),
+            "{token_url}: {doc:?}"
+        );
+        let lines: Vec<&String> = report
+            .iter()
+            .filter(|line| line.contains(ALLOW_PRIVATE_MARK))
+            .collect();
+        assert_eq!(lines.len(), 1, "{token_url}: {report:?}");
+        assert!(lines[0].contains("its catalog token_url ("), "{lines:?}");
+    }
+    let quiet = |catalog: &str, entry: &str| {
+        let (doc, report) = planned_catalog(catalog, entry);
+        assert!(
+            report.iter().all(|line| !line.contains(ALLOW_PRIVATE_MARK)),
+            "{catalog} {entry:?}: {report:?}"
+        );
+        assert!(doc.at("providers").at("p").get("allow_private").is_none());
+    };
+    for token_url in [
+        "https://login.example.com/token",
+        "http://169.254.169.254/token",
+        "http://[fe80::1]:80/token",
+    ] {
+        quiet(&catalog(token_url), entry);
+    }
+    quiet(
+        &catalog("http://127.0.0.1:7/token"),
+        "  p:\n    api_key: none\n    token_url: https://login.example.com/token\n",
+    );
+    quiet(
+        &catalog("http://127.0.0.1:7/token"),
+        "  p:\n    api_key: none\n    base_url: https://api.example.com\n",
+    );
+}
