@@ -115,26 +115,26 @@ struct Upstream {
 
 impl Upstream {
     fn start() -> Upstream {
-        use busbar_contract::crypto::testing::rcgen::PublicKeyData as _;
+        use busbar_contract::crypto::testing::cert::PublicKeyData as _;
 
-        let ca_key =
-            busbar_contract::crypto::testing::rcgen::KeyPair::generate().expect("a CA key");
+        let ca_key = busbar_contract::crypto::testing::cert::KeyPair::generate().expect("a CA key");
         let mut ca_params =
-            busbar_contract::crypto::testing::rcgen::CertificateParams::new(Vec::new())
+            busbar_contract::crypto::testing::cert::CertificateParams::new(Vec::new())
                 .expect("CA parameters");
-        ca_params.is_ca = busbar_contract::crypto::testing::rcgen::IsCa::Ca(
-            busbar_contract::crypto::testing::rcgen::BasicConstraints::Unconstrained,
+        ca_params.is_ca = busbar_contract::crypto::testing::cert::IsCa::Ca(
+            busbar_contract::crypto::testing::cert::BasicConstraints::Unconstrained,
         );
         let ca = ca_params.self_signed(&ca_key).expect("the CA certificate");
-        let issuer = busbar_contract::crypto::testing::rcgen::Issuer::new(ca_params, ca_key);
+        let issuer = busbar_contract::crypto::testing::cert::Issuer::new(ca_params, ca_key);
         let key =
-            busbar_contract::crypto::testing::rcgen::KeyPair::generate().expect("an upstream key");
-        let leaf = busbar_contract::crypto::testing::rcgen::CertificateParams::new(vec![
-            "127.0.0.1".into(),
-        ])
-        .expect("the upstream SAN")
-        .signed_by(&key, &issuer)
-        .expect("the upstream certificate");
+            busbar_contract::crypto::testing::cert::KeyPair::generate().expect("an upstream key");
+        let leaf =
+            busbar_contract::crypto::testing::cert::CertificateParams::new(
+                vec!["127.0.0.1".into()],
+            )
+            .expect("the upstream SAN")
+            .signed_by(&key, &issuer)
+            .expect("the upstream certificate");
         let pin = busbar_contract::transport::trust::key_pin(&key.subject_public_key_info());
         let tls = busbar_contract::crypto::tls::server_config(|b| {
             b.with_no_client_auth().with_single_cert(
