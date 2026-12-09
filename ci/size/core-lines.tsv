@@ -252,6 +252,7 @@
 # rc1 gap HOOKS-ATTACH v2 (MAIN rulings 9 Dec 2026: tools.servers.<s>.hooks / agents.agents.<a>.hooks attach; fail closed; XC-F10 pool members share one list): min3.rs carries every registration's own list (Min3Config.registration_hooks), plane_native_hooks.rs binds one table per routed registration and refuses a member set whose members' lists differ (BUSBAR-3112), native_hook_bindings.rs selects by the routed registration with no walk fallback, port_egress.rs hook_scope names it (W_UPSTREAM, else W_MEMBER), resolve refuses a malformed top-level registration list, root walks the section pools in the hook plan: busbar 56156 -> 56176 (+20), busbar-kernel 199994 -> 200255 (+261); total 440437 -> 440718, re-taken by the core_lines rule (scratch-5040/cl.pl).
 # rc1 gap HOOKS-ATTACH v2 L2 fix (L2 NOT SAFE c312e156f0): WalkPlan::judge refuses, once a registration attaches a list, a registration named like the registration walk, and any list naming a hook twice (BUSBAR-3112): busbar-kernel 200255 -> 200283 (+28); total 440718 -> 440746, re-taken by the core_lines rule (scratch-5040/cl.pl).
 # rc1 LIM-GAUGE_IDLE_TIMEOUT (9 Dec 2026, PROOF-DEV ruling option (a)): Source::snapshot_at reads a scrape at a stated instant so a gauge's idle expiry is judged at it (snapshot() passes Instant::now(), behaviour unchanged): busbar-kernel 200349 -> 200353 (+4); total 440812 -> 440816, re-taken by the core_lines rule (scratch-5040/cl.pl).
+# rc1 batch-3 PD-B3-LEDGER (MAIN ruling B 9 Dec 2026: always post counts, price on read): Tally::row reads a plugin measurement lane's unpriced thing at nothing, never a refusal (configuration.md `pricing`: recorded, never billed): busbar-kernel-ledger 2507 -> 2509 (+2); total 440816 -> 440818, re-taken by the core_lines rule (scratch-5040/cl.pl).
 # crate	lines
 
 busbar	56176
@@ -269,11 +270,11 @@ busbar-kernel-audit	8433
 busbar-kernel-breaker	1735
 busbar-kernel-egress	2379
 busbar-kernel-identity	505
-busbar-kernel-ledger	2507
+busbar-kernel-ledger	2509
 busbar-kernel-wal	713
 busbar-migrate	12330
 busbar-plugin-sdk	39189
 busbar-ports	2734
 busbar-seal	41
 plugin-loader	21262
-total	440816
+total	440818
