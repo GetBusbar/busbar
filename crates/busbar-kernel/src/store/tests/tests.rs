@@ -2833,3 +2833,86 @@ fn default_error_rate_window_s_holds_at_its_boundary() {
         "31 s on, the window holds no outcome"
     );
 }
+
+// ---- published bounds (F3-SOURCES signoff bindings) ----
+
+/// A hard-down lane is cooled for 1,800 s: refused until the cooldown's last second, a probe is won at it.
+#[test]
+fn a_hard_down_lane_is_cooled_for_exactly_1800_seconds() {
+    assert_eq!(HARD_DOWN_COOLDOWN_SECS, 1800);
+    let store = Arc::new(HealthState::new(vec![make_lane_data(0, 10)]));
+    set_now_for_test(1000);
+    let _ = store
+        .unit
+        .hard_down_all(lane_destination(0), HealthState::now_secs());
+    let until = store.get_lane(0).cell.cooldown_until();
+    assert_eq!(
+        until,
+        1000 + 1800,
+        "the cooldown is 1,800 s from the report"
+    );
+    assert!(
+        !store.usable(0, until - 1),
+        "1,799 s in, the lane is still down"
+    );
+    assert!(
+        store.usable(0, until),
+        "1,800 s in, the lane is probed again"
+    );
+}
+
+/// The error rate is read over the last 30 s: an outcome 29 s old is counted, one 31 s old is not.
+#[test]
+fn the_error_rate_window_is_thirty_seconds() {
+    assert_eq!(super::in_memory::DEFAULT_ERROR_RATE_WINDOW_S, 30);
+    let store = Arc::new(HealthState::new(vec![make_lane_data(0, 10)]));
+    set_now_for_test(1000);
+    seed_outcome(&store, 0, 1000, true);
+    assert_eq!(
+        store.error_rate_in("", 0, 1029),
+        Some(1.0),
+        "an outcome 29 s old is inside the window"
+    );
+    assert_eq!(
+        store.error_rate_in("", 0, 1031),
+        None,
+        "an outcome 31 s old is outside it"
+    );
+}
+
+#[test]
+fn a_lane_lost_to_a_probe_in_flight_hints_a_retry_in_250_milliseconds() {
+    for now in [0, 1_800_000_000, u64::MAX] {
+        assert_eq!(Unavailable::ProbeInFlight.recovery_hint_ms(now), Some(250));
+    }
+}
+
+#[test]
+fn a_shed_request_hints_a_retry_in_1000_milliseconds() {
+    assert_eq!(super::vocab::SHED_RETRY_FLOOR_MS, 1000);
+    for now in [0, 1_800_000_000, u64::MAX] {
+        assert_eq!(Unavailable::Shedding.recovery_hint_ms(now), Some(1000));
+    }
+}
+
+#[test]
+fn a_lane_at_capacity_with_no_drain_estimate_hints_a_recovery_in_2000_milliseconds() {
+    assert_eq!(super::vocab::AT_CAPACITY_RECOVERY_FLOOR_MS, 2000);
+    for now in [0, 1_800_000_000, u64::MAX] {
+        assert_eq!(
+            Unavailable::AtCapacity {
+                drain_hint_ms: None
+            }
+            .recovery_hint_ms(now),
+            Some(2000)
+        );
+    }
+    assert_eq!(
+        Unavailable::AtCapacity {
+            drain_hint_ms: Some(40)
+        }
+        .recovery_hint_ms(0),
+        Some(40),
+        "a drain estimate replaces the floor"
+    );
+}

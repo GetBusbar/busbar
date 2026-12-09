@@ -231,3 +231,137 @@ async fn a_ticket_record_is_read_not_taken_unless_once() {
         Some(TicketDenied::Replayed)
     );
 }
+
+// ---- published bounds (F3-SOURCES signoff bindings) ----
+
+#[tokio::test]
+async fn mint_admits_a_prefix_of_sixteen_bytes_and_refuses_seventeen() {
+    let t = tickets().await;
+    let who = caller("plane-x", "p");
+    let mut m = mint("aud", false, b"");
+    m.prefix = "abcdefghijklmnop";
+    assert_eq!(m.prefix.len(), 16);
+    let (credential, _) = t
+        .mint(&who, m)
+        .await
+        .expect("a prefix of 16 bytes is admitted");
+    assert!(credential.starts_with("abcdefghijklmnop"));
+    assert!(t.is_ticket(&credential), "a 16-byte prefix is read back");
+
+    let mut m = mint("aud", false, b"");
+    m.prefix = "abcdefghijklmnopq";
+    assert_eq!(m.prefix.len(), 17);
+    assert_eq!(t.mint(&who, m).await.unwrap_err(), RecordsDenied::Invalid);
+    assert!(
+        !t.is_ticket("abcdefghijklmnopqbbt1.x"),
+        "a 17-byte prefix is not read back"
+    );
+}
+
+/// KEYS_STALE refresh: a round starts at most once per interval, and an interval below 5 s is raised to 5 s.
+mod refresh_interval {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    use busbar_plugin_sdk::fail::CallError;
+    use busbar_plugin_sdk::host_side::caller::BoxFut;
+    use busbar_ports::auth::{
+        AuthIn, AuthPort, LoginAnswer, LoginIn, OutboundAnswer, ServeIn, ServeOut, UpstreamIn,
+        Verify,
+    };
+    use busbar_ports::{CallCx, PortError};
+
+    use crate::plane_grants::KeyRefresh;
+
+    /// An auth port that counts its `refresh` rounds.
+    struct Counting {
+        refreshes: AtomicUsize,
+    }
+
+    fn not_declared<'a, T: Send + 'a>() -> BoxFut<'a, Result<T, PortError>> {
+        Box::pin(async { Err(PortError::Call(CallError::NotDeclared)) })
+    }
+
+    impl AuthPort for Counting {
+        fn facts(&self) -> u64 {
+            0
+        }
+        fn cred_headers(&self) -> &[Box<str>] {
+            &[]
+        }
+        fn issued_kind(&self) -> Option<&str> {
+            None
+        }
+        fn verify<'a>(&'a self, _: CallCx, _: &AuthIn<'_>, _: Option<&[u8]>) -> Verify<'a> {
+            Verify::Done(Err(PortError::Call(CallError::NotDeclared)))
+        }
+        fn login<'a>(
+            &'a self,
+            _: CallCx,
+            _: LoginIn<'a>,
+        ) -> BoxFut<'a, Result<LoginAnswer, PortError>> {
+            not_declared()
+        }
+        fn outbound<'a>(
+            &'a self,
+            _: CallCx,
+            _: &'a UpstreamIn<'a>,
+        ) -> BoxFut<'a, Result<OutboundAnswer, PortError>> {
+            not_declared()
+        }
+        fn refresh<'a>(&'a self, _: CallCx) -> BoxFut<'a, Result<Option<u32>, PortError>> {
+            self.refreshes.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(None) })
+        }
+        fn serve<'a>(
+            &'a self,
+            _: CallCx,
+            _: &'a ServeIn<'a>,
+        ) -> BoxFut<'a, Result<ServeOut, PortError>> {
+            not_declared()
+        }
+    }
+
+    fn cx() -> CallCx {
+        CallCx {
+            deadline: std::time::Instant::now() + Duration::from_secs(60),
+            request_id: 0,
+            stack: Default::default(),
+            mono_ns: 0,
+            ledger: busbar_ports::ledger::LedgerKey::NONE,
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_key_refresh_interval_is_raised_to_five_seconds_and_the_next_round_starts_at_exactly_five(
+    ) {
+        assert_eq!(
+            crate::plane_grants::refresh::MIN_INTERVAL,
+            Duration::from_secs(5)
+        );
+        let port = Counting {
+            refreshes: AtomicUsize::new(0),
+        };
+        // One second asked; five kept.
+        let keys = KeyRefresh::new(Duration::from_secs(1));
+        keys.refresh(&port, cx())
+            .expect("the first round runs")
+            .await
+            .unwrap();
+        assert_eq!(port.refreshes.load(Ordering::SeqCst), 1);
+
+        tokio::time::advance(Duration::from_millis(4_999)).await;
+        assert!(
+            keys.refresh(&port, cx()).is_none(),
+            "4,999 ms after the round began, the next is declined"
+        );
+        assert_eq!(port.refreshes.load(Ordering::SeqCst), 1);
+
+        tokio::time::advance(Duration::from_millis(1)).await;
+        keys.refresh(&port, cx())
+            .expect("5 s after the round began, the next runs")
+            .await
+            .unwrap();
+        assert_eq!(port.refreshes.load(Ordering::SeqCst), 2);
+    }
+}

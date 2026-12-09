@@ -2140,6 +2140,21 @@ fn a_data_unit_issues_once_after_a_successful_walk_for_its_own_verified_caller_o
     }
 }
 
+/// A plane-written member text goes to a log line cut to 64 bytes, on a character boundary.
+#[test]
+fn a_logged_member_text_keeps_sixty_four_bytes_and_cuts_the_sixty_fifth() {
+    assert_eq!(super::LOGGED_NAME_MAX, 64);
+    let at = "a".repeat(64);
+    assert_eq!(super::bounded(&at), at);
+    let past = "a".repeat(65);
+    assert_eq!(super::bounded(&past), at);
+    // A two-byte character that straddles byte 64 is cut whole; one that ends at byte 64 is kept.
+    let straddles = format!("{}é", "a".repeat(63));
+    assert_eq!(super::bounded(&straddles), "a".repeat(63));
+    let ends_at = format!("{}é", "a".repeat(62));
+    assert_eq!(super::bounded(&ends_at), ends_at);
+}
+
 #[test]
 fn client_body_clone_shares_payload_storage() {
     let body = ToClient::Body(vec![42_u8; 4096].into());
