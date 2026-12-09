@@ -224,6 +224,15 @@ impl AdminService {
         &self,
         not_ready: &[busbar_kernel::endpoints::NotReady],
     ) -> Result<InfoView, AdminError> {
+        // The boot read, or a wait on it off the executor while it is still hashing (awaited
+        // first, so nothing below is held across it).
+        let executable_sha256 = match super::EXECUTABLE_SHA256.get() {
+            Some(digest) => digest.clone(),
+            None => tokio::task::spawn_blocking(super::executable_sha256)
+                .await
+                .ok()
+                .flatten(),
+        };
         let live = busbar_kernel::persistence::boot_identity::live();
         let started_at_ms = super::started_at_ms();
         let mut warnings = Vec::new();
@@ -260,6 +269,19 @@ impl AdminService {
             }
             _ => None,
         };
+        let registry = &self.app.plugin_registry;
+        let mut plugins_loaded: Vec<LoadedPlugin> = registry
+            .loadable()
+            .into_iter()
+            .map(|row| LoadedPlugin {
+                archive_sha256: registry.archive_sha256(&row.name),
+                file: row.file,
+                name: row.name,
+                kind: row.kind,
+                version: row.version,
+            })
+            .collect();
+        plugins_loaded.sort_by(|a, b| a.file.cmp(&b.file));
         Ok(InfoView {
             version: busbar_contract::release::RELEASE,
             api_revision: crate::v1::contract::ADMIN_API_REVISION,
@@ -274,6 +296,9 @@ impl AdminService {
                     .map(|row| row.name)
                     .collect(),
                 weighted_floor: true,
+                executable_sha256,
+                arch: std::env::consts::ARCH,
+                plugins_loaded,
             },
             deployment_id,
             node_id,

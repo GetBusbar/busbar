@@ -452,6 +452,40 @@ pub struct BuildInfo {
     /// The inline smooth weighted round-robin floor: always `true` (compiled in unconditionally,
     /// not removable).
     pub weighted_floor: bool,
+    /// Lowercase hex SHA-256 of the running executable image, read once at boot from
+    /// `/proc/self/exe`. Absent when that read failed and on a platform without `/proc/self/exe`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(
+        feature = "openapi-schema",
+        schemars(regex(pattern = "^[0-9a-f]{64}$"))
+    )]
+    pub executable_sha256: Option<String>,
+    /// The CPU architecture this binary was compiled for (`std::env::consts::ARCH`, such as
+    /// `x86_64` or `aarch64`).
+    pub arch: &'static str,
+    /// Every plugin the plugins directory admitted, sorted by `file`. Linked rows are not listed.
+    pub plugins_loaded: Vec<LoadedPlugin>,
+}
+
+/// One `BuildInfo.plugins_loaded` entry: a plugin the plugins directory admitted.
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
+pub struct LoadedPlugin {
+    /// The archive's file name in the plugins directory.
+    pub file: String,
+    /// The plugin's canonical name.
+    pub name: String,
+    /// Its kind word.
+    pub kind: String,
+    /// Its version, as its manifest states it.
+    pub version: String,
+    /// Lowercase hex SHA-256 of the exact admitted archive. Absent when the loader kept none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(
+        feature = "openapi-schema",
+        schemars(regex(pattern = "^[0-9a-f]{64}$"))
+    )]
+    pub archive_sha256: Option<String>,
 }
 
 /// `InfoView.crypto` (ADMIN-API-1.6 §10.1, E-17): the one validated-mode answer, the same
