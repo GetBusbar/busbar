@@ -280,13 +280,13 @@ pub(crate) async fn revoke(
         .await;
     match revoked {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(refusal) => revoke_refused(refusal),
+        Err(refusal) => revoke_refused(&refusal),
     }
 }
 
 /// The status and stable code of one revoke refusal: 404 for an id that is not the caller root's,
 /// 429 rate, 503 store.
-fn revoke_refused(refusal: RevokeRefusal) -> Response {
+fn revoke_refused(refusal: &RevokeRefusal) -> Response {
     match refusal {
         RevokeRefusal::NotFound | RevokeRefusal::ForeignAuthority => {
             StatusCode::NOT_FOUND.into_response()

@@ -21,10 +21,8 @@ async fn rendered(response: Response) -> (StatusCode, String) {
 /// BUSBAR-4059: a revoke whose store write fails answers 503 with the code in the body.
 #[tokio::test]
 async fn err_busbar_4059_a_revoke_store_failure_answers_503_with_the_code() {
-    let refusal = RevokeRefusal::Store(RecordStoreError::from(
-        "the identity store refused".to_string(),
-    ));
-    let (status, text) = rendered(revoke_refused(refusal)).await;
+    let refusal = RevokeRefusal::Store(RecordStoreError::from("the identity store refused"));
+    let (status, text) = rendered(revoke_refused(&refusal)).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(
         crate::diagnostics::DELEGATE_REVOKE_STORE_UNAVAILABLE
@@ -42,10 +40,10 @@ async fn err_busbar_4059_a_revoke_store_failure_answers_503_with_the_code() {
 /// an unknown id is a bare 404).
 #[tokio::test]
 async fn err_busbar_4059_other_revoke_refusals_do_not_use_the_store_code() {
-    let (status, text) = rendered(revoke_refused(RevokeRefusal::RateLimited)).await;
+    let (status, text) = rendered(revoke_refused(&RevokeRefusal::RateLimited)).await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
     assert!(!text.contains("BUSBAR-4059"), "{text}");
-    let (status, text) = rendered(revoke_refused(RevokeRefusal::NotFound)).await;
+    let (status, text) = rendered(revoke_refused(&RevokeRefusal::NotFound)).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(!text.contains("BUSBAR-4059"), "{text}");
 }
