@@ -703,8 +703,8 @@ Health probing sends one minimal token request per interval per lane. It runs on
 | Field | Type | Default | Notes |
 |---|---|---|---|
 | `mode` | string | `none` | `none` (passive only, breaker updates on organic traffic), `dead` (re-probe only tripped lanes), `active` (probe all lanes at every interval). `active` sends one billable request per lane per interval. |
-| `interval_secs` | integer | `30` | Seconds between probes. Floored at 1. |
-| `timeout_secs` | integer | `5` | Per-probe request timeout. Floored at 1. |
+| `interval_secs` | integer | `30` | Seconds between probes. A value below 1 is refused (BUSBAR-3123). |
+| `timeout_secs` | integer | `5` | Per-probe request timeout. A value below 1 is refused (BUSBAR-3123). |
 
 ```yaml
 anthropic:
