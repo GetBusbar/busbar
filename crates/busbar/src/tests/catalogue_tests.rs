@@ -670,7 +670,7 @@ const PUBLISHED_DIAGNOSTIC_PROMISES: &[(u16, &str)] = &[
     (5023, "Routing policy restrict left no eligible lane; on_empty: weighted escape"),
     (5024, "Routing policy restrict left no eligible lane (on_empty: reject)"),
     (5032, "Metrics recorder install failed; /metrics will be empty"),
-    (5033, "Could not spawn the metrics maintenance thread (observations drain on scrape only)"),
+    (5033, "Could not spawn the metrics maintenance thread (histograms aggregate on insertion; other observations drain on scrape)"),
     (5034, "Metrics scrape: failed to list virtual keys (per-key gauges skipped)"),
     (5035, "Metrics scrape: virtual-key count exceeds the per-key gauge limit (truncating)"),
     (5036, "Metrics scrape: usage read failed; skipping key"),
