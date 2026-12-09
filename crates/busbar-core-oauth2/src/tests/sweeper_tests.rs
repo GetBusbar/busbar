@@ -181,3 +181,46 @@ async fn err_busbar_4023_a_failing_issuer_sweep_logs_the_code() {
         "{text}"
     );
 }
+
+/// BUSBAR-4023: a sweep the store cannot read for logs one WARN diagnostic and leaves the records
+/// where they are; the next scheduled sweep asks the store again.
+#[tokio::test]
+async fn a_failed_expired_record_sweep_warns_busbar_4023_and_retries_next_tick() {
+    let backend = Arc::new(crate::testkit::MemoryBackend::default());
+    let store = crate::testkit::memory_store_on(Arc::clone(&backend)).await;
+    let issuer = crate::issuer::Issuer::build_carrying(
+        crate::testkit::identity(&crate::config::OauthAsCfg::default()),
+        Some(crate::testkit::ADMIN_ORIGIN.to_string()),
+        None,
+        Some(&crate::testkit::custody()),
+        vec![crate::testkit::RESOURCE.to_string()],
+        crate::cimd::unconnected(),
+        Arc::new(crate::issuer::Carried::over(store).expect("the store opens")),
+    )
+    .await
+    .expect("the issuer builds");
+
+    let (_guard, captured) = crate::capture_logs::capture_logs();
+    backend
+        .fail_scans
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let before_first = backend.scans.load(std::sync::atomic::Ordering::SeqCst);
+    super::sweep_once(issuer.server(), std::time::SystemTime::now()).await;
+    let after_first = backend.scans.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(
+        after_first > before_first,
+        "the sweep asked the store to scan"
+    );
+    super::sweep_once(issuer.server(), std::time::SystemTime::now()).await;
+    assert!(
+        backend.scans.load(std::sync::atomic::Ordering::SeqCst) > after_first,
+        "the next tick asks the store again"
+    );
+    let logged = String::from_utf8(captured.lock().unwrap().clone()).unwrap();
+    assert_eq!(
+        logged.matches("BUSBAR-4023").count(),
+        1,
+        "one WARN BUSBAR-4023 for the failing sweeps, the repeat is quiet: {logged}"
+    );
+    assert!(logged.contains("WARN"), "{logged}");
+}

@@ -1292,6 +1292,37 @@ async fn a_node_clock_ahead_replays_a_held_answer_and_never_adjusts_again() {
     );
 }
 
+/// BUSBAR-7107: an admin plane-record write naming a record kind the kernel keeps its own records
+/// under is refused 403 and logs one WARN diagnostic per attempt, naming the plane and the kind.
+#[tokio::test]
+async fn an_admin_plane_record_write_naming_a_kernel_kind_is_refused_with_busbar_7107() {
+    use busbar_kernel::store::plane_view::KERNEL_RECORD_KINDS;
+    let core = crate::root::real_store::core().await;
+    let sink = super::live_records(Arc::clone(&core));
+    let squatter = plane("squatter", KERNEL_RECORD_KINDS);
+    let (guard, captured) = crate::root::test_plugins::capture_logs();
+    for kind in KERNEL_RECORD_KINDS {
+        let attempt = json::json!({"plane":"squatter","kind":kind,"id":"x","body":{}});
+        assert_eq!(
+            refusal(&write(&attempt, &[squatter], &sink).await),
+            (403, "forbidden".into()),
+            "{kind}"
+        );
+    }
+    drop(guard);
+    let logged = crate::root::test_plugins::captured_text(&captured);
+    assert_eq!(
+        logged.matches("BUSBAR-7107").count(),
+        KERNEL_RECORD_KINDS.len(),
+        "one BUSBAR-7107 line per refused attempt: {logged}"
+    );
+    assert!(logged.contains("WARN"), "{logged}");
+    assert!(logged.contains("plane=squatter"), "{logged}");
+    for kind in KERNEL_RECORD_KINDS {
+        assert!(logged.contains(&format!("kind={kind}")), "{kind}: {logged}");
+    }
+}
+
 /// TRUST_RECEIPT_VERSION is 1: a retained trust receipt stamped 1 is the layout this build reads
 /// back (its original answer stands), one stamped 2, or 0, is refused as unreadable.
 #[tokio::test]

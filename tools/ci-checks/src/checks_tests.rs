@@ -197,6 +197,95 @@ fn plugins_yaml_names_no_declares_key() {
     );
 }
 
+/// CHANGELOG#N34 (Cells boot.refusal/BOOT-135, BOOT-136, BOOT-137a): every first-party plugin
+/// repository is `busbar-<kind>-<name>` for the kind its entry declares, and so is every manifest
+/// name and release asset prefix an entry sets; the fleet policy publishes that same pattern.
+#[test]
+fn first_party_repository_manifest_and_asset_names_follow_busbar_kind_name() {
+    const KINDS: [&str; 7] = [
+        "store",
+        "secret",
+        "auth",
+        "hook",
+        "export",
+        "plane",
+        "transport",
+    ];
+    // ^busbar-<kind>-[a-z0-9]+(-[a-z0-9]+)*$
+    fn follows(name: &str, kind: &str) -> bool {
+        let Some(rest) = name.strip_prefix(&format!("busbar-{kind}-")) else {
+            return false;
+        };
+        !rest.is_empty()
+            && rest.split('-').all(|part| {
+                !part.is_empty()
+                    && part
+                        .chars()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+            })
+    }
+    assert!(follows("busbar-store-mysql", "store"));
+    assert!(follows("busbar-hook-webrequest", "hook"));
+    assert!(
+        !follows("busbar-store-mysql", "hook"),
+        "the kind must match"
+    );
+    assert!(!follows("busbar-store-", "store"));
+    assert!(!follows("busbar-store--x", "store"));
+    assert!(!follows("busbar-store-MySQL", "store"));
+    assert!(!follows("busbar-store-mysql-plugin-", "store"));
+
+    let root = repo_root();
+    let yaml = std::fs::read_to_string(root.join("plugins.yaml")).expect("plugins.yaml");
+    assert!(
+        yaml.lines().any(|l| l.trim_end()
+            == "  name_pattern: \"^busbar-(store|secret|auth|hook|export|plane|transport)-[a-z0-9]+(-[a-z0-9]+)*$\""),
+        "the fleet policy publishes the busbar-<kind>-<name> pattern"
+    );
+    let registry = parse_registry(&yaml);
+    assert!(!registry.entries.is_empty());
+    let mut wrong = Vec::new();
+    for entry in &registry.entries {
+        let kind = entry.kind.as_deref().unwrap_or("");
+        if !KINDS.contains(&kind) {
+            wrong.push(format!(
+                "{}: kind `{kind}` is not a plugin kind",
+                entry.repo
+            ));
+            continue;
+        }
+        if !follows(&entry.repo, kind) {
+            wrong.push(format!("{}: repo is not busbar-{kind}-<name>", entry.repo));
+        }
+        if let Some(manifest) = &entry.manifest_name {
+            if !follows(manifest, kind) {
+                wrong.push(format!(
+                    "{}: manifest name `{manifest}` is not busbar-{kind}-<name>",
+                    entry.repo
+                ));
+            }
+        }
+    }
+    // A release asset prefix an entry sets follows the same scheme (an entry that sets none
+    // publishes under its repo name, checked above).
+    for (index, line) in yaml.lines().enumerate() {
+        let Some(value) = line.trim_start().strip_prefix("asset_prefix:") else {
+            continue;
+        };
+        if line.trim_start().starts_with('#') {
+            continue;
+        }
+        let value = value.trim().trim_matches('"').trim_matches('\'');
+        if !KINDS.iter().any(|kind| follows(value, kind)) {
+            wrong.push(format!(
+                "plugins.yaml:{}: asset prefix `{value}` is not busbar-<kind>-<name>",
+                index + 1
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 // ---- template drift and patches ------------------------------------------------------------------------
 
 const TEMPLATE: &str = r#"

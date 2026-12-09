@@ -75,6 +75,10 @@ pub mod signer;
 pub mod testkit;
 
 #[cfg(test)]
+#[path = "tests/capture_logs.rs"]
+pub(crate) mod capture_logs;
+
+#[cfg(test)]
 #[path = "tests/always_on_tests.rs"]
 mod always_on_tests;
 #[cfg(test)]
