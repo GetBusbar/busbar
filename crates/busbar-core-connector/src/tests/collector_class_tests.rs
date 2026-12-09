@@ -85,13 +85,15 @@ fn open(
         return Err(DEST_PLAINTEXT);
     }
     let (tx, rx) = mpsc::channel();
+    // The collector endpoint is the operator's to name: dialled with the operator's private reach (a loopback
+    // collector is reached under it alone; the class still narrows it to loopback).
     let judged = j.judge_target_all(
         busbar_kernel::host_services::Destination {
             authority,
             secure,
             egress_class: class,
         },
-        false,
+        true,
         Box::new(move |v, _| {
             let _ = tx.send(v);
         }),
@@ -325,7 +327,21 @@ fn only_an_http_or_https_url_names_a_collector() {
         "https://collector.example.com:4318/v1/traces",
         "HTTPS://collector.example.com:4318/v1/traces",
     ] {
-        assert_eq!(j.judge_name(url, LA, false), Ok(()), "{url}");
+        assert!(
+            j.named(url, LA, false, true).is_ok(),
+            "{url} under the operator's reach"
+        );
+    }
+    for url in [
+        "http://localhost:4318/v1/traces",
+        "HtTp://127.0.0.1:4318/v1/traces",
+        "HTTP://127.1:4318/v1/traces",
+    ] {
+        assert_eq!(
+            j.judge_name(url, LA, false),
+            Err(DEST_INTERNAL),
+            "{url} without the operator's reach"
+        );
     }
 
     assert_eq!(
@@ -392,12 +408,18 @@ fn plaintext_reaches_a_collector_only_where_it_resolves_to_loopback() {
     }
 
     let d = dest_judge();
+    assert!(
+        matches!(
+            d.judge("http://localhost:4318/v1/traces", LA, false, Box::new(|_| {})),
+            Some(Err(r)) if r.verdict == DEST_INTERNAL
+        ),
+        "a loopback collector without the operator's reach"
+    );
     let judged = |url: &str| {
         let (tx, rx) = mpsc::channel();
-        let now = d.judge(
+        let now = d.judge_reaching(
             url,
             LA,
-            false,
             Box::new(move |v| {
                 let _ = tx.send(v);
             }),
