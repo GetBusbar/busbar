@@ -1505,7 +1505,7 @@ impl EgressFarEnd<'_> {
             .iter()
             .enumerate()
             .map(|(i, m)| (i, self.tags_of(m)));
-        let narrowing = c.enforce(&tagged).map_err(|_| ())?;
+        let narrowing = c.enforce_from(0, &tagged).map_err(|_| ())?;
         if !narrows && members.iter().all(|m| narrowing.admits(self.tags_of(m))) {
             return Ok(Shaped::AsLent);
         }

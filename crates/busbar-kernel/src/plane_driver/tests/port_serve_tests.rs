@@ -3310,11 +3310,11 @@ async fn err_busbar_5020_a_gate_restrict_left_empty_is_served_and_logs_its_code(
     );
     let (result, diags) = walked_logging(vec![gate], None).await;
     assert!(result.is_ok(), "the restrict is passed over: {result:?}");
-    // The stage enforces the gates' restricts before and again after the policy, so a passed
-    // over gate restrict may be logged at each: every line is the code, at debug.
-    let levels = diags.of(&CODE);
-    assert!(
-        !levels.is_empty() && levels.iter().all(|level| *level == tracing::Level::DEBUG),
+    // One request, one line: the stage judges each gate restrict once, though it narrows the
+    // candidates again after the routing policy.
+    assert_eq!(
+        diags.of(&CODE),
+        vec![tracing::Level::DEBUG],
         "{:?}",
         diags.codes()
     );
