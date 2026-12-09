@@ -132,3 +132,42 @@ fn validate_refuses_an_entry_whose_word_no_loaded_plane_declares_naming_the_supp
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// PROM-0461c4dd505fe9a9 (product facts, Decisions: "Uses its own contract and configuration, not
+/// arbitrary model inference semantics"): a decisions model may name only a provider whose protocol
+/// is a decisions word. A provider speaking a model-inference protocol another plane declares (the
+/// LLM plane's `openai` chat, `anthropic` messages) is refused by `--validate` for the decisions
+/// section, naming the protocol and the words the decisions plane speaks (config/mod.rs, a
+/// section's `known_protocols`).
+#[test]
+fn validate_refuses_a_decisions_model_on_a_model_inference_protocol() {
+    for (protocol, base_url) in [
+        ("openai", "https://api.openai.example.test/v1"),
+        ("anthropic", "https://api.anthropic.example.test"),
+    ] {
+        let dir = fixture_dir(&format!("inference-{protocol}"));
+        std::fs::write(
+            dir.join("providers.yaml"),
+            format!("inference:\n  protocol: {protocol}\n  base_url: {base_url}\n  auth: bearer\n"),
+        )
+        .unwrap();
+        write_config(&dir, &["inference"]);
+        let (code, stdout, stderr) = validate(&dir);
+        assert_ne!(
+            code, 0,
+            "a decisions model on `{protocol}` is refused: stdout={stdout} stderr={stderr}"
+        );
+        let said = format!("{stdout}{stderr}");
+        assert!(
+            said.contains(&format!("protocol '{protocol}'")),
+            "the refusal names the protocol `{protocol}`: {said}"
+        );
+        for word in ["jev", "openai-decisions"] {
+            assert!(
+                said.contains(word),
+                "the refusal names the decisions word `{word}`: {said}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
