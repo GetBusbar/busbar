@@ -2434,7 +2434,7 @@ diagnostics! {
     /// The node's persisted stable identity file does not read: boot refuses rather than mint another.
     NODE_IDENTITY_UNREADABLE = 1049, Durability, Fatal, "node-identity-unreadable", "1.6.0", false,
         "The node's persisted identity does not read (boot refuses to start)",
-        "The node keeps its stable identity in the file `node-identity` in its data directory (`BUSBAR_DATA_DIR`), written at its first boot and read at every later one; the audit chain follows that identity across restarts. The file exists but is not one this build wrote (wrong size, wrong header or a failed check), cannot be read, or could not be written at the first boot. Minting a new identity in its place would start a second chain for the same node and hide where the first one ended, so the boot REFUSES to start. The file is left as found.",
+        "The node keeps its stable identity in the file `node-identity` in its data directory (`BUSBAR_DATA_DIR`), written at its first boot and read at every later one; the audit chain a boot writes is named by that boot's incarnation. The file exists but is not one this build wrote (wrong size, wrong header or a failed check), cannot be read, or could not be written at the first boot. Minting a new identity in its place would start a second chain for the same node and hide where the first one ended, so the boot REFUSES to start. The file is left as found.",
         "Restore the file from the node's backup and restart. If the node's identity is truly lost, delete the file to start this node as a new node: its earlier audit chain then ends where it ended and is not continued. A file that could not be written points at the data directory's permissions or disk. This is a deliberate boot refusal, not a crash.";
 
     /// A second live incarnation booted with a stable node identity another live incarnation holds.
@@ -2446,7 +2446,7 @@ diagnostics! {
     /// The operator's `node.id` is outside its grammar, or takes a prefix reserved for generated ids.
     NODE_ID_INVALID = 1058, Durability, Fatal, "node-id-invalid", "1.6.0", false,
         "node.id is not a node id (configuration refused)",
-        "`node.id` names this node's stable identity, the one its audit chain follows across restarts. It takes 1 to 63 characters of lowercase letters, digits and `-`, and starts and ends with a letter or a digit. The prefixes `node_` and `nid_` are reserved for the identities the engine generates (a boot's incarnation, a minted stable identity), so an operator id never reads as one. The configuration is refused at `--validate`, at startup and by the admin document edit; the message quotes the value and says which rule it breaks.",
+        "`node.id` names this node's stable identity, the one it keeps across restarts; the audit chain a boot writes is named by that boot's incarnation. It takes 1 to 63 characters of lowercase letters, digits and `-`, and starts and ends with a letter or a digit. The prefixes `node_` and `nid_` are reserved for the identities the engine generates (a boot's incarnation, a minted stable identity), so an operator id never reads as one. The configuration is refused at `--validate`, at startup and by the admin document edit; the message quotes the value and says which rule it breaks.",
         "Write node.id within the grammar, for example `node: { id: edge-1 }`, or remove it to keep the identity the node's data directory holds.";
 
     /// `node.id` names a different identity than the one the node's data directory keeps.
