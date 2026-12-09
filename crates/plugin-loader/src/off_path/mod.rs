@@ -12,5 +12,4 @@
 
 #[path = "../durable_documents.rs"]
 pub(crate) mod durable_documents;
-pub(crate) mod highwater;
 pub(crate) mod rows;

@@ -763,8 +763,8 @@ pub struct TrustPolicy {
     /// REPLACES this floor for the pinned name, and for that name only. That is the documented way
     /// past it, and it is why an operator can still roll a first-party plugin back on purpose.
     ///
-    /// Maintained by `busbar_plugin_loader::HighWaterMarks`: persisted under the fleet data dir when
-    /// one is configured, memory-only otherwise (PB-13/15 — no data dir, no files).
+    /// Set by the caller; the plugin loader never fills it from a file (the automatic first-party
+    /// floor is the configured Store's).
     pub first_party_high_water: BTreeMap<String, String>,
     /// Operator-configured publisher authority, scoped to exact artifact names.
     pub publishers: BTreeMap<String, PublisherTrust>,

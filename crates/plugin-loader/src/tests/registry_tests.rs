@@ -848,7 +848,7 @@ fn crafted_publisher_cannot_forge_signature_label() {
 }
 
 #[test]
-fn a_first_party_replay_is_refused_after_the_mark_records_the_newer_load() {
+fn a_first_party_replay_below_the_high_water_floor_is_refused() {
     let release = key(1);
     let dir = tmpdir("replay");
 
@@ -857,17 +857,8 @@ fn a_first_party_replay_is_refused_after_the_mark_records_the_newer_load() {
     let current = crate::sign::seal_test_artifact(&release, current, b"1.2.0 lib");
     write_tarball(&dir, "store.tar.gz", &current, b"1.2.0 lib");
 
-    let mut marks = crate::HighWaterMarks::load(None).0;
-    let mut pol = policy(&release);
-    pol.first_party_high_water = marks.marks();
-    let reg = scan_and_validate(&dir, &pol).expect("the current release loads");
+    let reg = scan_and_validate(&dir, &policy(&release)).expect("the current release loads");
     assert_eq!(reg.loadable().len(), 1);
-
-    assert!(marks.record_registry(&reg), "the mark rises on a load");
-    assert_eq!(
-        marks.marks().get("busbar-store-gamma-plugin").unwrap(),
-        "1.2.0"
-    );
 
     let mut old = manifest("busbar-store-gamma-plugin", "gamma", "busbar");
     old.version = "1.0.0".into();
@@ -875,7 +866,8 @@ fn a_first_party_replay_is_refused_after_the_mark_records_the_newer_load() {
     write_tarball(&dir, "store.tar.gz", &old, b"1.0.0 lib");
 
     let mut pol = policy(&release);
-    pol.first_party_high_water = marks.marks();
+    pol.first_party_high_water
+        .insert("busbar-store-gamma-plugin".into(), "1.2.0".into());
     let reg = scan_and_validate(&dir, &pol).expect("a refusal is a skip, not a scan failure");
     assert!(
         reg.loadable().is_empty(),
@@ -894,12 +886,6 @@ fn a_first_party_replay_is_refused_after_the_mark_records_the_newer_load() {
         skipped[0].reason
     );
 
-    assert!(!marks.record_registry(&reg));
-    assert_eq!(
-        marks.marks().get("busbar-store-gamma-plugin").unwrap(),
-        "1.2.0"
-    );
-
     pol.first_party_floors
         .insert("busbar-store-gamma-plugin".into(), "1.0.0".into());
     let reg = scan_and_validate(&dir, &pol).expect("scan");
@@ -912,11 +898,11 @@ fn a_first_party_replay_is_refused_after_the_mark_records_the_newer_load() {
 }
 
 #[test]
-fn a_configured_publisher_replay_is_refused_after_the_mark_records_the_newer_load() {
+fn a_configured_publisher_replay_below_the_high_water_floor_is_refused() {
     let release = key(1);
     let vendor = key(2);
     let dir = tmpdir("publisher-replay");
-    let configured = |marks: &crate::HighWaterMarks| {
+    let configured = |floor: Option<&str>| {
         let mut pol = policy(&release);
         pol.publishers.insert(
             "acme".into(),
@@ -928,7 +914,10 @@ fn a_configured_publisher_replay_is_refused_after_the_mark_records_the_newer_loa
                 }],
             },
         );
-        pol.first_party_high_water = marks.marks();
+        if let Some(floor) = floor {
+            pol.first_party_high_water
+                .insert("acme-store-plugin".into(), floor.into());
+        }
         pol
     };
 
@@ -937,21 +926,15 @@ fn a_configured_publisher_replay_is_refused_after_the_mark_records_the_newer_loa
     let current = sign(&vendor, current, b"acme 1.2.0 lib");
     write_tarball(&dir, "acme.tar.gz", &current, b"acme 1.2.0 lib");
 
-    let mut marks = crate::HighWaterMarks::load(None).0;
-    let reg = scan_and_validate(&dir, &configured(&marks)).expect("the current release loads");
+    let reg = scan_and_validate(&dir, &configured(None)).expect("the current release loads");
     assert_eq!(reg.loadable().len(), 1);
-    assert!(
-        marks.record_registry(&reg),
-        "a configured publisher's load raises its mark"
-    );
-    assert_eq!(marks.marks().get("acme-store-plugin").unwrap(), "1.2.0");
 
     let mut old = manifest("acme-store-plugin", "acme", "acme");
     old.version = "1.0.0".into();
     let old = sign(&vendor, old, b"acme 1.0.0 lib");
     write_tarball(&dir, "acme.tar.gz", &old, b"acme 1.0.0 lib");
 
-    let mut pol = configured(&marks);
+    let mut pol = configured(Some("1.2.0"));
     let reg = scan_and_validate(&dir, &pol).expect("a refusal is a skip, not a scan failure");
     assert!(
         reg.loadable().is_empty(),
