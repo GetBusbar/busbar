@@ -82,7 +82,7 @@ pub(crate) fn state_ports(
 
 /// The declared positions of the instance block `pairs` is, when its `module:` word is one an
 /// installed module with `fetch` positions answers to.
-fn instance_of<'d>(pairs: &Pairs, declared: &'d [FetchPaths]) -> Option<&'d FetchPaths> {
+pub(crate) fn instance_of<'d>(pairs: &Pairs, declared: &'d [FetchPaths]) -> Option<&'d FetchPaths> {
     let word = pairs
         .iter()
         .find(|(key, _)| key.as_str() == Some("module"))
@@ -148,7 +148,7 @@ fn walk_value(
 }
 
 /// The decoded tokens of the RFC 6901 pointer `text` (`~0`, `~1`); `None` for `""` or a malformed one.
-fn pointer_tokens(text: &str) -> Option<Vec<String>> {
+pub(crate) fn pointer_tokens(text: &str) -> Option<Vec<String>> {
     let rest = text.strip_prefix('/')?;
     rest.split('/')
         .map(|token| {
@@ -211,7 +211,7 @@ fn at_pointer(
 /// The scheme of the URL `trimmed` and the text after its `://`, when the upgrade reads it: a scheme
 /// as RFC 3986 spells one (at most [`SCHEME_MAX`] bytes) that is not a web one (core states the web
 /// schemes' ports itself, `UrlFamily::Web`).
-fn non_web_scheme(trimmed: &str) -> Option<(&str, &str)> {
+pub(crate) fn non_web_scheme(trimmed: &str) -> Option<(&str, &str)> {
     let (scheme, rest) = trimmed.split_once("://")?;
     let spelled = scheme.len() <= SCHEME_MAX
         && scheme
@@ -319,7 +319,7 @@ fn host_list(
 /// One entry of a host list as the private-reach check reads it: `Some(true)` when it states a port
 /// (`host:port`, `[v6]:port`, the port 1-65535 in decimal digits), `Some(false)` when it is a host with
 /// none (`host`, `[v6]`), `None` when it is neither.
-fn states_port(entry: &str) -> Option<bool> {
+pub(crate) fn states_port(entry: &str) -> Option<bool> {
     let valid_port = |p: &str| {
         !p.is_empty()
             && p.len() <= 5

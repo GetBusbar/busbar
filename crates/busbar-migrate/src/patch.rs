@@ -767,6 +767,26 @@ impl Writer<'_> {
             }
             return Ok(());
         }
+        // Scalar items appended after the kept ones (a list the chain extends): one `- ` line each, at the
+        // last item's indent, after its text.
+        if now.len() > was.len() && was.iter().zip(now).all(|(w, n)| yaml::same_tree(w, n)) {
+            let text = self.text;
+            let (Some(&last), Some(end)) = (starts.last(), regions.last()) else {
+                return Err(self.fail(path));
+            };
+            if !self.item_leading(last) || !now[was.len()..].iter().all(is_scalar) {
+                return Err(self.fail(path));
+            }
+            let lead = &text[self.line_start(last)..last];
+            let pad = &lead[..lead.find('-').unwrap_or(0)];
+            let mut with = String::new();
+            for value in &now[was.len()..] {
+                with.push_str(&format!("{pad}- {}\n", self.scalar_text(value, path)?));
+            }
+            let at = self.content_end(end);
+            self.insert(path, at, with);
+            return Ok(());
+        }
         // Items removed, the rest kept in order: each removed item's lines go.
         let mut kept = now.iter().peekable();
         let mut removed = Vec::new();

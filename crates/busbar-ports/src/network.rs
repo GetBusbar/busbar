@@ -146,7 +146,8 @@ impl NetworkEndpoint {
 /// instance-scoped analogue of a registration's `allow_private`: an operator's word, never a class a plugin
 /// states. One non-exact form exists, on loopback alone: any port of `localhost`, `127.0.0.1` or `[::1]`
 /// (`any_port`, its `authority` the host without a port), because a test or development server binds a
-/// random loopback port.
+/// random loopback port. The `tcp://host:port` form (`open`) names an OPEN at that authority in any TLS mode, so
+/// a database or directory that upgrades in band (STARTTLS) or speaks plaintext can be named.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ReachOrigin {
     /// The canonical `host:port` ([`busbar_contract::net::canonical_network_authority`]), a v6 host bracketed;
@@ -156,6 +157,8 @@ pub struct ReachOrigin {
     pub secure: bool,
     /// The loopback any-port form (`http(s)://localhost:*`, `127.0.0.1:*`, `[::1]:*`).
     pub any_port: bool,
+    /// An OPEN's origin: written, the `tcp://host:port` form (any TLS mode); dialled, an OPEN endpoint.
+    pub open: bool,
 }
 
 /// The hosts the any-port form may name: loopback, as written, nothing else.
@@ -166,7 +169,9 @@ impl ReachOrigin {
     /// optional port, nothing else), or the loopback any-port form `scheme://localhost:*`, `127.0.0.1:*` or
     /// `[::1]:*`. Refused, with the reason: any other scheme, a path (a trailing `/` included), a query or
     /// fragment, userinfo, any other wildcard, a CIDR or an IP range, a host the guard cannot read, and an
-    /// `http` origin whose host is not loopback (plaintext private reach is to loopback only).
+    /// `http` origin whose host is not loopback (plaintext private reach is to loopback only). A `tcp://host:port`
+    /// entry (its port written, no wildcard) names an OPEN at that authority in any TLS mode; plaintext there
+    /// still needs the instance's `insecure_transport`.
     ///
     /// # Errors
     /// The reason the entry is refused, naming the rule and never echoing the entry.
@@ -180,20 +185,26 @@ impl ReachOrigin {
         }
         let Some((scheme, rest)) = written.split_once("://") else {
             return Err(
-                "an entry is an exact origin `https://host[:port]` (scheme `https` or `http`)",
+                "an entry is an exact origin `https://host[:port]` (scheme `https`, `http` or `tcp`)",
             );
         };
+        let open = scheme.eq_ignore_ascii_case("tcp");
         let (secure, port) = if scheme.eq_ignore_ascii_case("https") {
             (true, 443)
         } else if scheme.eq_ignore_ascii_case("http") {
             (false, 80)
+        } else if open {
+            (false, 0)
         } else {
-            return Err("an entry's scheme is `https` or `http`");
+            return Err("an entry's scheme is `https`, `http` or `tcp`");
         };
         if rest.contains('@') {
             return Err("an entry holds no userinfo");
         }
         if let Some(host) = rest.strip_suffix(":*") {
+            if open {
+                return Err("a `tcp` entry is an exact `tcp://host:port`: no wildcard");
+            }
             let host = host.to_ascii_lowercase();
             let Some(host) = ANY_PORT_HOSTS.iter().find(|known| **known == host) else {
                 return Err("only a loopback host takes any port (`localhost:*`, `127.0.0.1:*` or `[::1]:*`); every other entry is an exact origin");
@@ -202,6 +213,7 @@ impl ReachOrigin {
                 authority: (*host).into(),
                 secure,
                 any_port: true,
+                open: false,
             });
         }
         if rest.contains('*') {
@@ -217,15 +229,21 @@ impl ReachOrigin {
                 return Err("an entry names one host: no IP range");
             }
         }
-        let authority = busbar_contract::net::canonical_network_authority(rest, Some(port)).ok_or(
-            "an entry's host and port must be a host the guard reads, in its canonical form",
-        )?;
+        // A `tcp` entry has no scheme default: its port is written (the canonical reader refuses one without).
+        let default_port = (!open).then_some(port);
+        let authority = busbar_contract::net::canonical_network_authority(rest, default_port)
+            .ok_or(if open {
+                "a `tcp` entry is `tcp://host:port`: a host the guard reads and its port, in canonical form"
+            } else {
+                "an entry's host and port must be a host the guard reads, in its canonical form"
+            })?;
         let origin = Self {
             authority,
             secure,
             any_port: false,
+            open,
         };
-        if !secure && !origin.is_loopback() {
+        if !secure && !open && !origin.is_loopback() {
             return Err("an `http` entry must name a loopback host (localhost, 127.0.0.0/8 or [::1]): plaintext private reach is to loopback only");
         }
         Ok(origin)
@@ -233,7 +251,8 @@ impl ReachOrigin {
 
     /// The origin a checked endpoint dials: a FETCH's `scheme://host:port`, an OPEN's `host:port` secured when
     /// its TLS mode is TLS from the first byte. A `unix:` path, and an OPEN's in-band STARTTLS, are judged as
-    /// written: a `unix:` path names no origin, and an in-band upgrade starts in the clear.
+    /// written: a `unix:` path names no origin, and an in-band upgrade starts in the clear (a `tcp://` entry
+    /// names it).
     #[must_use]
     pub fn of_endpoint(endpoint: &NetworkEndpoint) -> Option<Self> {
         if endpoint.op == op::FETCH {
@@ -242,6 +261,7 @@ impl ReachOrigin {
                 authority: authority.into(),
                 secure: scheme == "https",
                 any_port: false,
+                open: false,
             })
         } else if endpoint.op == op::OPEN && !endpoint.dest.starts_with("unix:") {
             Some(Self {
@@ -251,6 +271,7 @@ impl ReachOrigin {
                     need_flag::TLS_REQUIRED | need_flag::TLS_MUTUAL
                 ),
                 any_port: false,
+                open: true,
             })
         } else {
             None
@@ -258,10 +279,17 @@ impl ReachOrigin {
     }
 
     /// Whether this entry lifts `dialled` (an endpoint's [`ReachOrigin::of_endpoint`]): the same secure flag and
-    /// the exact authority, or, for the loopback any-port form, the same loopback host at any port.
+    /// the exact authority, or, for the loopback any-port form, the same loopback host at any port. A `tcp://`
+    /// entry lifts an OPEN at its exact authority, in any TLS mode, and nothing else.
     #[must_use]
     pub fn covers(&self, dialled: &ReachOrigin) -> bool {
-        if dialled.any_port || self.secure != dialled.secure {
+        if dialled.any_port {
+            return false;
+        }
+        if self.open {
+            return dialled.open && self.authority == dialled.authority;
+        }
+        if self.secure != dialled.secure {
             return false;
         }
         if !self.any_port {
@@ -293,7 +321,11 @@ impl ReachOrigin {
 
 impl std::fmt::Display for ReachOrigin {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let scheme = if self.secure { "https" } else { "http" };
+        let scheme = match (self.open, self.secure) {
+            (true, _) => "tcp",
+            (false, true) => "https",
+            (false, false) => "http",
+        };
         let any = if self.any_port { ":*" } else { "" };
         write!(f, "{scheme}://{}{any}", self.authority)
     }
@@ -315,24 +347,28 @@ impl NetworkPermit {
     pub fn class(&self) -> u32 {
         self.endpoint.flags >> 16
     }
+    /// Whether this permit's dials may reach a private or loopback address: only when the instance's
+    /// operator-written `private_reach` names the origin ([`NetworkPermit::lifted`]). A stated class grants none:
+    /// operator infrastructure and loopback-allowed are refused private addresses like every other class.
+    #[must_use]
     pub fn private_reach(&self) -> bool {
-        self.class() == egress::OPERATOR_INFRASTRUCTURE && self.registration != 0
+        self.lifted
     }
-    /// The class the destination guard judges this permit's dials under. Unlifted: the stated class. Lifted
-    /// (the instance's `private_reach` names the origin) and stated in a class whose dials refuse private
-    /// addresses (default, provider, open web): operator infrastructure for a secured origin, loopback-allowed
-    /// for a plaintext one and for one written on loopback (so a loopback name reaches loopback alone). The
-    /// guard's cloud-metadata, obfuscated-encoding and per-dial resolved-address refusals hold in both,
-    /// unchanged, so a name that resolves to a metadata address is still refused at every dial. Every
-    /// other use of the class (scheme rule, trust roots, reuse key) keeps the stated one.
+    /// The class the destination guard judges this permit's dials under. Unlifted: the stated class, whose
+    /// private and loopback addresses the guard refuses (every class). Lifted (the instance's `private_reach`
+    /// names the origin), whatever the stated class: loopback-allowed for an origin written on loopback (so a
+    /// loopback name reaches loopback alone), operator infrastructure for any other (a secured origin, or an OPEN
+    /// a `tcp://` entry names), each with the permit's reach. The guard's cloud-metadata, link-local,
+    /// obfuscated-encoding and per-dial resolved-address refusals hold in both, unchanged. Every other use of the
+    /// class (scheme rule, trust roots, reuse key) keeps the stated one.
     #[must_use]
     pub fn judged_class(&self) -> u32 {
         let class = self.class();
-        if !self.lifted || !matches!(class, egress::DEFAULT | egress::PROVIDER | egress::OPEN_WEB) {
+        if !self.lifted {
             return class;
         }
         match ReachOrigin::of_endpoint(&self.endpoint) {
-            Some(origin) if origin.secure && !origin.is_loopback() => {
+            Some(origin) if !origin.is_loopback() && (origin.secure || origin.open) => {
                 egress::OPERATOR_INFRASTRUCTURE
             }
             _ => egress::LOOPBACK_ALLOWED,

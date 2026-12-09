@@ -18,11 +18,14 @@ use busbar_contract::services::codes::{
     DEST_INTERNAL, DEST_METADATA, DEST_NO_ADDRESSES, DEST_NO_HOST, DEST_OBFUSCATED,
 };
 
-/// THE DEFAULT POLICY, ONE TABLE: the egress classes whose dials the private address refusal holds
+/// THE DEFAULT POLICY, ONE TABLE: the egress classes whose dials the private address refusal holds: every one. A
+/// private or loopback address is reached only under the operator's reach (`allow_private`, `private_reach`).
 pub const PRIVATE_REFUSED_IN: &[u32] = &[
     connector::EGRESS_DEFAULT,
     connector::EGRESS_PROVIDER,
+    connector::EGRESS_OPERATOR_INFRASTRUCTURE,
     connector::EGRESS_OPEN_WEB,
+    connector::EGRESS_LOOPBACK_ALLOWED,
 ];
 
 /// The loopback-allowed class: private addresses refused but loopback, and an alternate IPv4
@@ -45,7 +48,8 @@ pub fn names_loopback(host: &str) -> bool {
     busbar_contract::net::host_may_be_loopback(&name)
 }
 
-/// The classes a need whose config names its target is lifted out of, to operator infrastructure:
+/// The classes a need whose config names its target is lifted out of, to operator infrastructure. The lift grants
+/// no private reach: that class is in [`PRIVATE_REFUSED_IN`] too, and only the operator's reach admits one.
 const LIFTED_WHEN_CONFIGURED: &[u32] = &[connector::EGRESS_DEFAULT];
 
 /// The class a dial's address is judged under: a need's own, or (its target named by its config,
@@ -470,16 +474,18 @@ impl Guard {
         if never_a_destination(addr) {
             return refuse(DEST_INTERNAL);
         }
-        let admitted =
-            !denied && !link_local && reach && !strict && class != connector::EGRESS_OPEN_WEB;
-        if admitted {
-            return Ok(());
-        }
         if denied || link_local {
             return refuse(DEST_METADATA);
         }
-        let refused = self.refuses_private(class, strict) || self.refuses_off_loopback(class, addr);
-        if refused && ip_is_internal(&addr) {
+        let internal = ip_is_internal(&addr);
+        // The loopback-allowed class reaches loopback alone, under a reach or not.
+        if internal && self.refuses_off_loopback(class, addr) {
+            return refuse(DEST_INTERNAL);
+        }
+        if reach && !strict && class != connector::EGRESS_OPEN_WEB {
+            return Ok(());
+        }
+        if internal && self.refuses_private(class, strict) {
             return refuse(DEST_INTERNAL);
         }
         Ok(())

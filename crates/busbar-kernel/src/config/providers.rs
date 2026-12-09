@@ -515,9 +515,6 @@ pub struct ResolvedProvider {
     pub tls: Option<Value>,
     /// Every other key of the entry, unread.
     pub table: ProviderTable,
-    /// Whether the operator's own configuration wrote the `base_url` (a config-only provider, or a
-    /// catalog provider whose config entry overrides it) rather than the catalog.
-    pub base_url_by_operator: bool,
 }
 
 /// The entry's `tls:` taken out of its plane table: core's, never the plane's. A null (unset) is none.
@@ -1168,23 +1165,22 @@ impl ResolvedProvider {
             },
             tls,
             table,
-            base_url_by_operator: deploy.base_url.is_some(),
         }
     }
 
-    /// The operator's own `allow_private: true` on this provider (the only form of consent to a
-    /// private or loopback address that a catalog base_url can have).
+    /// The operator's own `allow_private: true` on this provider: the only consent to a private or
+    /// loopback address, whoever wrote the `base_url`.
     #[must_use]
     pub fn consents_private(&self) -> bool {
         self.table.get("allow_private").and_then(Value::as_bool) == Some(true)
     }
 
-    /// Whether this provider's dials may reach a private or loopback address: a `base_url` the
-    /// operator wrote is consent enough; a catalog's needs `allow_private: true`. Metadata, link-local
-    /// and open-web addresses are refused either way, by the destination guard.
+    /// Whether this provider's dials may reach a private or loopback address: only with the
+    /// operator's `allow_private: true`. Writing a `base_url` is not consent. Metadata, link-local and
+    /// open-web addresses are refused either way, by the destination guard.
     #[must_use]
     pub fn private_reach(&self) -> bool {
-        self.base_url_by_operator || self.consents_private()
+        self.consents_private()
     }
 
     #[must_use]
@@ -1229,7 +1225,6 @@ impl From<ProviderCfg> for ResolvedProvider {
             allow_metadata_hosts: p.allow_metadata_hosts,
             tls,
             table,
-            base_url_by_operator: true,
         }
     }
 }
@@ -1372,7 +1367,6 @@ impl std::fmt::Debug for ResolvedProvider {
             allow_metadata_hosts,
             tls,
             table,
-            base_url_by_operator,
         } = self;
         f.debug_struct("ResolvedProvider")
             .field("base_url", &PrintedUrl(base_url))
@@ -1388,7 +1382,6 @@ impl std::fmt::Debug for ResolvedProvider {
             // Whether an identity is written, never its text.
             .field("tls", &tls.is_some())
             .field("table", &table.keys().collect::<Vec<_>>())
-            .field("base_url_by_operator", base_url_by_operator)
             .finish()
     }
 }
