@@ -1475,7 +1475,7 @@ fn a_carried_plaintext_acceptance_warns_and_is_audited() {
 /// `listener:<setting>:accept=plaintext`". A 1.5.5 config serving `listen` and `admin_listen` in
 /// the clear is planned and held as step 1 holds it; the step-5 follow-up
 /// ([`record_completed_changes`], which runs once the write stamped config.yaml) lands exactly two
-/// such rows in the audit log, one per listener, each applied by `system`. Like its neighbours it
+/// such rows in the audit log, one per listener, each applied by `system`. It
 /// sets the process-wide held plan, so it relies on one process per test (nextest).
 #[tokio::test]
 async fn the_write_that_stamps_config_lands_one_audit_row_per_plaintext_listener() {
