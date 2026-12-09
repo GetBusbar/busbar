@@ -762,10 +762,15 @@ supported upgrade source: its rate cards and rate history are not converted. Sta
 deployment, or rewrite the card in the `units:` form by hand on a fresh Store.
 
 Rate-card changes price subsequent usage; they do not reprice booked usage. Corrections use
-`POST /api/v1/admin/ledger/amend-rate-history`. The ledger exposes totals, checkpoints,
-reconciliation and migration reads under `/api/v1/admin/ledger/`, and
-`GET /api/v1/admin/ledger/rate-history` reads the dated card history back, one row per entry,
-as the store holds it. Prices are abstract cost
+`POST /api/v1/admin/ledger/amend-rate-history`. Money is the ledger's counts x the rate card,
+computed on every read, so nothing is sealed. The ledger reads under `/api/v1/admin/ledger/` say
+so: `totals` serves one row per key's all-time bucket; `checkpoints` is always empty, `migration`
+always answers `migrated: false` with a null `marker`, and `reconciliation` always answers an
+empty `discrepancies`, with `holds` false exactly when `refused` names a key the rate card refused
+to price. `GET /api/v1/admin/ledger/rate-history` reads the dated card history back, one row per
+entry, as the store holds it. A plugin's ledger thing no `pricing` entry prices is posted and
+recorded, and bills nothing: it never makes a usage, budget or ledger read refuse (see
+[`pricing`](configuration.md#pricing)). Prices are abstract cost
 units; do not add a currency field. See [the admin API](admin-api.md).
 
 Card history follows the Store's durability. An ephemeral Store loses it on restart. Do not

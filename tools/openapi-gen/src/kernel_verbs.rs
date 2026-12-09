@@ -20,7 +20,8 @@ pub(crate) struct Amount(#[schemars(regex(pattern = r"^-?[0-9]+$"))] String);
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct Hash(#[schemars(regex(pattern = r"^[0-9a-f]{64}$"))] String);
 
-/// `GET /ledger/totals`: what the ledger's lines come to, per bucket, day, lane and provider.
+/// `GET /ledger/totals`: what the ledger's counts come to, per key: each row is one key's all-time
+/// bucket (`lane` and `provider` are empty strings).
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct LedgerTotals {
     /// The rows, in bucket, day, lane and provider order. A row a `refused` entry names is absent.
@@ -32,8 +33,9 @@ pub(crate) struct LedgerTotals {
 }
 
 /// A balance with no figure: a unit's counts on it that the rate card in force refused to price
-/// (a present rate card silent about the lane or a class). The row the balance folds into — the
-/// same `bucket` and `day` — is withheld from the view that names this.
+/// (a present rate card silent about a plane's lane or class). The row the balance folds into — the
+/// same `bucket` and `day` — is withheld from the view that names this. A plugin's ledger thing no entry
+/// prices is never a refusal: it is recorded and reads at nothing.
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct LedgerRefusedBalance {
     /// The balance's bucket.
@@ -74,15 +76,15 @@ pub(crate) struct LedgerTotalsRow {
     fee_count: u64,
 }
 
-/// `GET /ledger/checkpoints`: the sealed checkpoint figures, oldest first.
+/// `GET /ledger/checkpoints`: always an empty list. Money is the ledger's counts x the rate card,
+/// computed on every read, so no balance checkpoint is sealed; the shape is kept for clients that read it.
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct LedgerCheckpoints {
     checkpoints: Vec<LedgerCheckpoint>,
 }
 
-/// One sealed checkpoint. `body_hash` is what an auditor re-derives independently;
-/// `body_hash_verifies` is this node's own answer to the same question. A signature's presence is
-/// reported and its bytes are not.
+/// The shape of one sealed checkpoint, kept for clients that read it. This node never serves one:
+/// `GET /ledger/checkpoints` always answers an empty list.
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct LedgerCheckpoint {
     checkpoint_seq: u64,
@@ -100,7 +102,8 @@ pub(crate) struct LedgerCheckpoint {
     totals: Vec<LedgerTotalsCell>,
 }
 
-/// One node's journal head, as a checkpoint sealed it.
+/// One node's journal head, as a checkpoint would carry it. This node never serves one: no checkpoint
+/// is sealed.
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct LedgerChainHead {
     node: u64,
@@ -148,11 +151,13 @@ pub(crate) struct LedgerTotalsCell {
     oldest_dispute_age_secs: u64,
 }
 
-/// `GET /ledger/reconciliation`: whether the ledger's postings reconcile with the previous
-/// release's rows, and every row on which they do not.
+/// `GET /ledger/reconciliation`: whether every key's counts price whole. There is one ledger, so there
+/// is no second set of figures to be out by: `discrepancies` is always empty, and a key whose counts
+/// the rate card refused to price is named under `refused`.
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct LedgerReconciliation {
-    /// True when every row reconciles. `discrepancies` and `refused` are then empty.
+    /// True exactly when `refused` is empty: every key's counts priced against the rate card in
+    /// force. `discrepancies` is always empty.
     holds: bool,
     discrepancies: Vec<LedgerDiscrepancy>,
     /// Every balance whose counts a present rate card refused to price: its row is withheld from
@@ -160,8 +165,8 @@ pub(crate) struct LedgerReconciliation {
     refused: Vec<LedgerRefusedBalance>,
 }
 
-/// One row on which the identity does not hold. Spend and fee count are checked separately
-/// because they fail separately.
+/// The shape of a row on which an identity would not hold, kept for clients that read it. This node
+/// never serves one: `discrepancies` is always empty.
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct LedgerDiscrepancy {
     bucket: String,
@@ -189,15 +194,17 @@ pub(crate) struct LedgerResidual {
     amount: Amount,
 }
 
-/// `GET /ledger/migration`: whether this deployment has migrated, and the marker if it has.
-/// `migrated` is a field of its own rather than inferred from a null marker.
+/// `GET /ledger/migration`: always `migrated: false` and `marker: null`. The previous release's rows
+/// are the ledger's counts, read as they are, so no migration marker is sealed. `migrated` is a
+/// field of its own rather than inferred from a null marker.
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct LedgerMigration {
     migrated: bool,
     marker: Option<LedgerMigrationMarker>,
 }
 
-/// The marker the first boot after the upgrade sealed.
+/// The shape of a migration marker, kept for clients that read it. This node never serves one:
+/// `marker` is always null.
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct LedgerMigrationMarker {
     /// The checkpoint the migration sealed.
@@ -1242,17 +1249,19 @@ fn doc_for(
             "Each key's usage counts priced by the one function against the rate card each era \
              was earned under — the figure `GET /keys/{id}/usage` derives. A key whose counts \
              the rate card refused to price is withheld and named under `refused`; every other \
-             key with anything counted is served.",
+             key whose counts come to a figure, or that carries a billable request, is served: a \
+             key whose counts all read at nothing (a plugin's ledger thing no entry prices bills \
+             nothing) and that has no billable request is not a row.",
             schema_of(gen.subschema_for::<LedgerTotals>()),
             "The rows, in bucket, day, lane and provider order",
         ),
         KernelVerb::GetLedgerCheckpoints => ledger_read(
-            "The sealed checkpoint figures",
+            "The sealed checkpoint figures: always an empty list",
             "Money is the one ledger's counts x the rate card, recomputed on every read, so no \
              balance checkpoint is sealed and the list is empty. The shape is kept for clients \
              that read it.",
             schema_of(gen.subschema_for::<LedgerCheckpoints>()),
-            "The sealed checkpoints, oldest first",
+            "Always an empty list: no checkpoint is sealed",
         ),
         KernelVerb::GetLedgerReconciliation => ledger_read(
             "Whether the one ledger prices whole",
@@ -1260,14 +1269,14 @@ fn doc_for(
              `discrepancies` is always empty, and `holds` is true unless a key's counts the \
              rate card refused to price are named under `refused`.",
             schema_of(gen.subschema_for::<LedgerReconciliation>()),
-            "Whether the identity holds, and every row on which it does not",
+            "Whether every key's counts price whole; `discrepancies` is always empty",
         ),
         KernelVerb::GetLedgerMigration => ledger_read(
-            "The marker the first boot after the upgrade sealed",
+            "Whether a migration marker was sealed: never, on this release",
             "The previous release's rows ARE the one ledger's counts, read as they are, so no \
              migration is sealed: `migrated` is false and `marker` null.",
             schema_of(gen.subschema_for::<LedgerMigration>()),
-            "Whether this deployment has migrated, and the marker if it has",
+            "Always `migrated: false` and a null `marker`",
         ),
         KernelVerb::GetLedgerRateHistory => {
             let mut doc = ledger_read(
