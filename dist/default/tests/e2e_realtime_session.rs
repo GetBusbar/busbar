@@ -18,7 +18,7 @@ use crate::e2e_support;
 
 use std::time::Duration;
 
-use busbar_contract::json::{self, json, JsonValueTrait as _, Value};
+use busbar_contract::json::{self, json, JsonContainerTrait as _, JsonValueTrait as _, Value};
 use e2e_support::{
     bearer, realtime, realtime_section, Deployment, Key, Node, WAIT, WS_TRANSPORT_IMAGE,
 };
@@ -537,5 +537,46 @@ fn e2e_realtime_finish_budget_still_ends_at_session_max_secs_and_settles_once() 
         classes.get("text_tokens_out").map(String::as_str),
         Some("6"),
         "{record}"
+    );
+}
+
+/// CHANGELOG REALTIME-METADATA: the streaming plane serves, unauthenticated, the RFC 9728
+/// protected-resource metadata a refused realtime caller is pointed at
+/// (`<public_url>/.well-known/oauth-protected-resource/v1/realtime`): the plane's audience as
+/// `resource` and `bearer_methods_supported: ["header"]`.
+#[test]
+fn the_streaming_plane_serves_realtime_protected_resource_metadata_with_its_audience_and_header_method(
+) {
+    let node = boot("realtime-metadata", e2e_support::closed_port());
+    let audience = format!("http://127.0.0.1:{}/v1/realtime", node.data);
+
+    let reply = e2e_support::send(
+        node.data,
+        "GET",
+        "/.well-known/oauth-protected-resource/v1/realtime",
+        &[],
+        b"",
+    );
+
+    assert_eq!(
+        reply.status,
+        200,
+        "the realtime metadata is served to a caller with no credential: {}",
+        reply.text()
+    );
+    let metadata = reply.json();
+    assert_eq!(
+        metadata["resource"].as_str(),
+        Some(audience.as_str()),
+        "the metadata names the plane's audience: {metadata}"
+    );
+    let methods = metadata["bearer_methods_supported"]
+        .as_array()
+        .unwrap_or_else(|| panic!("the metadata states its bearer methods: {metadata}"));
+    assert_eq!(methods.iter().count(), 1, "{metadata}");
+    assert_eq!(
+        methods.iter().next().and_then(|m| m.as_str()),
+        Some("header"),
+        "{metadata}"
     );
 }
