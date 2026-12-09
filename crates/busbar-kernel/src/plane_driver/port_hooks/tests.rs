@@ -1206,9 +1206,11 @@ async fn a_call_holding_a_child_grant_is_bound_to_its_unit_as_the_childs_parent(
 /// Counts what a hook call registers: counter series by name and labels, and how many values each
 /// histogram series took.
 #[derive(Default)]
-struct Meter(Mutex<std::collections::BTreeMap<String, Arc<std::sync::atomic::AtomicU64>>>);
+pub(crate) struct Meter(
+    Mutex<std::collections::BTreeMap<String, Arc<std::sync::atomic::AtomicU64>>>,
+);
 impl Meter {
-    fn get(&self, series: &str) -> u64 {
+    pub(crate) fn get(&self, series: &str) -> u64 {
         self.0
             .lock()
             .unwrap()
@@ -1780,4 +1782,245 @@ async fn err_busbar_5009_a_fallback_hook_past_its_timeout_warns_its_code() {
         vec!["BUSBAR-5005".to_string(), "BUSBAR-5009".to_string()]
     );
     assert_eq!(diags.of(&CODE), vec![tracing::Level::WARN]);
+}
+
+/// A hook that holds its worker until the test lets go, so its call outlasts the deadline it is given.
+struct Stalls(Mutex<std::sync::mpsc::Receiver<()>>);
+impl HookPort for Stalls {
+    fn points(&self) -> u32 {
+        1 << abi::POINT_ROUTE
+    }
+    fn facts(&self) -> u64 {
+        0
+    }
+    fn on<'a>(&'a self, _: CallCx, _: u32, _: &'a HookView<'a>) -> HookCall<'a> {
+        let _ = self.0.lock().unwrap().recv_timeout(Duration::from_secs(5));
+        HookCall::Done(Ok(abstain()))
+    }
+}
+
+/// `port` as a routing call under `name`, heard for at most `timeout`.
+fn routing_call(name: &'static str, port: Arc<dyn HookPort>, timeout: Duration) -> Arc<Call> {
+    let mut call = configured(port, PromptAccess::No, UserAccess::No);
+    let held = Arc::get_mut(&mut call).unwrap();
+    held.name = Arc::from(name);
+    held.timeout = timeout;
+    call
+}
+
+/// A routing chain's outcome: the name of the call that answered, whether it abstained, and how many
+/// calls were attempted.
+async fn route_chain(primary: &Arc<Call>) -> (String, bool, usize) {
+    let fixture = Fixture::new();
+    let projection = projection();
+    let lent = Lent::of(&fixture, Vec::new(), Vec::new());
+    let input = lent.input(&projection, &fixture);
+    let mut ran = Vec::<busbar_kernel_audit::record::HookApplied>::new();
+    let Ok((called, answer)) = call::chain(primary, abi::POINT_ROUTE, &input, &mut ran).await
+    else {
+        panic!("the chain ends in on_error's answer, not a failure")
+    };
+    (
+        called.name.to_string(),
+        answer.verb == abi::VERB_ABSTAIN,
+        ran.len(),
+    )
+}
+
+/// BUSBAR-5005: a routing hook that fails (without running out its deadline) under the default `on_error`
+/// is warned once under 5005, naming the hook, and the request goes on with the weighted answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failing_route_hook_with_on_error_fallback_logs_busbar_5005() {
+    let (lines, _guard) = crate::tests::diag_lines::record();
+    let primary = routing_call(
+        "errk2-route-5005",
+        Arc::new(Failing),
+        Duration::from_secs(30),
+    );
+    let (answered, abstained, attempted) = route_chain(&primary).await;
+    assert_eq!(answered, "errk2-route-5005");
+    assert!(abstained, "on_error's fallback answer applies");
+    assert_eq!(attempted, 1);
+    let logged = lines.with("BUSBAR-5005");
+    assert_eq!(logged.len(), 1, "{:?}", lines.all());
+    assert_eq!(logged[0].level, tracing::Level::WARN);
+    assert!(logged[0].text.contains("errk2-route-5005"), "{logged:?}");
+    assert!(logged[0].text.contains("timed_out=false"), "{logged:?}");
+    assert!(lines.with("BUSBAR-5006").is_empty());
+}
+
+/// BUSBAR-5006: a routing hook that runs past its deadline is warned once under 5006 (timed out), and the
+/// request goes on with `on_error`'s answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_route_hook_past_its_deadline_logs_busbar_5006() {
+    let (lines, _guard) = crate::tests::diag_lines::record();
+    let (release, waiting) = std::sync::mpsc::channel();
+    let primary = routing_call(
+        "errk2-route-5006",
+        Arc::new(Stalls(Mutex::new(waiting))),
+        Duration::from_millis(50),
+    );
+    let (answered, abstained, attempted) = route_chain(&primary).await;
+    drop(release);
+    assert_eq!(answered, "errk2-route-5006");
+    assert!(abstained, "on_error's fallback answer applies");
+    assert_eq!(attempted, 1);
+    let logged = lines.with("BUSBAR-5006");
+    assert_eq!(logged.len(), 1, "{:?}", lines.all());
+    assert_eq!(logged[0].level, tracing::Level::WARN);
+    assert!(logged[0].text.contains("errk2-route-5006"), "{logged:?}");
+    assert!(logged[0].text.contains("timed_out=true"), "{logged:?}");
+    assert!(lines.with("BUSBAR-5005").is_empty());
+}
+
+/// BUSBAR-5007: an `on_error` fallback hook that answers for the failed routing hook is noted under 5007
+/// naming both hooks, and its answer is the one used.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_on_error_fallback_hook_that_answers_logs_busbar_5007() {
+    let (lines, _guard) = crate::tests::diag_lines::record();
+    let spy = Arc::new(Spy {
+        facts: 0,
+        seen: Mutex::default(),
+    });
+    let fallback = routing_call("errk2-fallback-5007", spy.clone(), Duration::from_secs(30));
+    let mut primary = routing_call(
+        "errk2-gate-5007",
+        Arc::new(Failing),
+        Duration::from_secs(30),
+    );
+    Arc::get_mut(&mut primary).unwrap().fallbacks.push(fallback);
+    let (answered, _, attempted) = route_chain(&primary).await;
+    assert_eq!(
+        answered, "errk2-fallback-5007",
+        "the fallback's answer is used"
+    );
+    assert_eq!(attempted, 2);
+    assert_eq!(spy.seen.lock().unwrap().len(), 1, "the fallback was heard");
+    let logged = lines.with("BUSBAR-5007");
+    assert_eq!(logged.len(), 1, "{:?}", lines.all());
+    assert!(logged[0].text.contains("errk2-fallback-5007"), "{logged:?}");
+    assert!(logged[0].text.contains("errk2-gate-5007"), "{logged:?}");
+}
+
+/// BUSBAR-5008: an `on_error` fallback hook that itself fails is warned once under 5008 and the walk
+/// continues down the chain to the next fallback, which answers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failing_on_error_fallback_hook_logs_busbar_5008_and_continues_down_the_chain() {
+    let (lines, _guard) = crate::tests::diag_lines::record();
+    let spy = Arc::new(Spy {
+        facts: 0,
+        seen: Mutex::default(),
+    });
+    let failing = routing_call(
+        "errk2-fallback-5008",
+        Arc::new(Failing),
+        Duration::from_secs(30),
+    );
+    let last = routing_call("errk2-last-5008", spy.clone(), Duration::from_secs(30));
+    let mut primary = routing_call(
+        "errk2-gate-5008",
+        Arc::new(Failing),
+        Duration::from_secs(30),
+    );
+    let held = Arc::get_mut(&mut primary).unwrap();
+    held.fallbacks.push(failing);
+    held.fallbacks.push(last);
+    let (answered, _, attempted) = route_chain(&primary).await;
+    assert_eq!(
+        answered, "errk2-last-5008",
+        "the walk continued past the failed fallback"
+    );
+    assert_eq!(attempted, 3);
+    let logged = lines.with("BUSBAR-5008");
+    assert_eq!(logged.len(), 1, "{:?}", lines.all());
+    assert_eq!(logged[0].level, tracing::Level::WARN);
+    assert!(logged[0].text.contains("errk2-fallback-5008"), "{logged:?}");
+    assert!(logged[0].text.contains("timed_out=false"), "{logged:?}");
+}
+
+/// BUSBAR-5009: an `on_error` fallback hook that runs past its deadline is warned once under 5009 (timed
+/// out), and the chain goes on to `on_error`'s answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_on_error_fallback_hook_past_its_deadline_logs_busbar_5009() {
+    let (lines, _guard) = crate::tests::diag_lines::record();
+    let (release, waiting) = std::sync::mpsc::channel();
+    let stalled = routing_call(
+        "errk2-fallback-5009",
+        Arc::new(Stalls(Mutex::new(waiting))),
+        Duration::from_millis(50),
+    );
+    let mut primary = routing_call(
+        "errk2-gate-5009",
+        Arc::new(Failing),
+        Duration::from_secs(30),
+    );
+    Arc::get_mut(&mut primary).unwrap().fallbacks.push(stalled);
+    let (answered, abstained, attempted) = route_chain(&primary).await;
+    drop(release);
+    assert_eq!(answered, "errk2-gate-5009", "on_error answers for the gate");
+    assert!(abstained);
+    assert_eq!(attempted, 2);
+    let logged = lines.with("BUSBAR-5009");
+    assert_eq!(logged.len(), 1, "{:?}", lines.all());
+    assert_eq!(logged[0].level, tracing::Level::WARN);
+    assert!(logged[0].text.contains("errk2-fallback-5009"), "{logged:?}");
+    assert!(logged[0].text.contains("timed_out=true"), "{logged:?}");
+}
+
+/// Records the conversation, if any, each call is lent.
+struct ReadsConversation(Mutex<Vec<Option<Vec<u8>>>>);
+impl HookPort for ReadsConversation {
+    fn points(&self) -> u32 {
+        1 << abi::POINT_ROUTE
+    }
+    fn facts(&self) -> u64 {
+        abi::FB_WANTS_CONTENT
+    }
+    fn on<'a>(&'a self, _: CallCx, _: u32, view: &'a HookView<'a>) -> HookCall<'a> {
+        self.0
+            .lock()
+            .unwrap()
+            .push(view.conversation.map(<[u8]>::to_vec));
+        HookCall::Done(Ok(abstain()))
+    }
+}
+
+/// HOOK-Q2: a hook granted `prompt` is lent the conversation whole: a tool call's arguments and its result are in
+/// what it sees. A hook granted no prompt is lent none of it (the mutation: with `prompt: none` neither shows).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_prompt_ro_hook_projection_includes_tool_call_arguments_and_results() {
+    const CONVERSATION: &[u8] = br#"{"messages":[{"role":"user","content":"weather in Oslo?"},{"role":"assistant","tool_calls":[{"id":"c1","function":{"name":"forecast","arguments":"{\"city\":\"Oslo-arg-7731\"}"}}]},{"role":"tool","tool_call_id":"c1","content":"result-4412-sunny"}]}"#;
+    let projected = Projection {
+        facts: Vec::new(),
+        fields: Vec::new(),
+        conversation: Some(Arc::new(CONVERSATION.to_vec().into())),
+        content_type: None,
+    };
+    for (prompt, sees) in [
+        (PromptAccess::Ro, true),
+        (PromptAccess::Rw, true),
+        (PromptAccess::No, false),
+    ] {
+        let fixture = Fixture::new();
+        let port = Arc::new(ReadsConversation(Mutex::default()));
+        let call = configured(port.clone(), prompt, UserAccess::No);
+        assert!(fixture.invoke(&call, &projected).await.is_ok());
+        let lent = port.0.lock().unwrap();
+        assert_eq!(lent.len(), 1);
+        match (&lent[0], sees) {
+            (Some(bytes), true) => {
+                let text = String::from_utf8_lossy(bytes);
+                assert!(
+                    text.contains("Oslo-arg-7731"),
+                    "the tool call's arguments are shown: {text}"
+                );
+                assert!(
+                    text.contains("result-4412-sunny"),
+                    "the tool call's result is shown: {text}"
+                );
+            }
+            (None, false) => {}
+            (shown, _) => panic!("{prompt:?}: lent {shown:?}"),
+        }
+    }
 }

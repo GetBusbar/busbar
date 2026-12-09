@@ -2916,3 +2916,52 @@ fn a_lane_at_capacity_with_no_drain_estimate_hints_a_recovery_in_2000_millisecon
         "a drain estimate replaces the floor"
     );
 }
+
+/// BUSBAR-5040: a lane hard-down in every cell (a definitive answer that no pool can use it) warns once under
+/// 5040, naming the lane's member, trips the default cell and every pool's, and does not mark the lane dead: a
+/// later probe's recovery closes them.
+#[test]
+fn a_lane_hard_down_in_every_cell_warns_busbar_5040_once() {
+    let (lines, _guard) = crate::tests::diag_lines::record();
+    let store = Arc::new(HealthState::new(vec![make_lane_data(0, 10)]));
+    set_now_for_test(9500);
+    store.record_success_in("A", 0, HealthState::now_secs());
+    store.record_success_in("B", 0, HealthState::now_secs());
+    assert!(store.usable(0, 9500) && store.usable_in("A", 0, 9500));
+
+    assert!(
+        store.record_hard_down_all_cells(0, "the credential is revoked", 9500),
+        "the default cell was closed and is now tripped"
+    );
+    let logged = lines.with("BUSBAR-5040");
+    assert_eq!(logged.len(), 1, "{:?}", lines.all());
+    assert_eq!(logged[0].level, tracing::Level::WARN);
+    assert!(
+        logged[0].text.contains("model-0"),
+        "names the lane: {logged:?}"
+    );
+    assert!(
+        logged[0].text.contains("the credential is revoked"),
+        "{logged:?}"
+    );
+    assert!(!store.usable(0, 9500), "the default cell is tripped");
+    assert!(!store.usable_in("A", 0, 9500), "pool A is tripped");
+    assert!(!store.usable_in("B", 0, 9500), "pool B is tripped");
+    assert!(
+        !store.get_lane(0).dead.load(Ordering::Relaxed),
+        "a hard-down is not dead: it recovers"
+    );
+
+    store.recover_lane(0, 9500);
+    assert!(
+        store.usable(0, 9500),
+        "the probe's recovery closes the default cell"
+    );
+    assert!(store.usable_in("A", 0, 9500), "and pool A's");
+    assert!(store.usable_in("B", 0, 9500), "and pool B's");
+    assert_eq!(
+        lines.with("BUSBAR-5040").len(),
+        1,
+        "the recovery warns nothing more"
+    );
+}
