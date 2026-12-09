@@ -1338,3 +1338,208 @@ fn a_pinned_member_walks_its_failover_pool_only_when_the_key_reaches_the_pool() 
         "a key the pool does not admit keeps the one-member walk"
     );
 }
+
+/// XC-F10 x HOOKS-ATTACH, end to end (L2 LOW on bfc2a31300). A member pinned on its own
+/// (W_UPSTREAM `m1`) is admitted over its failover pool `q` by the request routes
+/// (`RequestRoutes::failover_pool`). The seat's hooks, captured over the same section pools those
+/// routes walk, then select the pool's walk under the pinned member and run the list every member
+/// of `q` shares. A W_UPSTREAM outside the pool is refused on that walk, and a pool whose fallback
+/// pool's members attach another list is refused at load (BUSBAR-3112).
+#[tokio::test]
+async fn a_pinned_twin_admitted_over_its_pool_runs_the_pools_shared_hooks_end_to_end() {
+    use crate::config::grammar::{Item, ItemKind, Standing};
+    use crate::plane_driver::native_hook_bindings::{Inputs, OpenedHook};
+    use busbar_plugin_sdk::kinds::hook::hook::POINT_ROUTE;
+    struct Gate;
+    impl busbar_ports::hook::HookPort for Gate {
+        fn points(&self) -> u32 {
+            1 << POINT_ROUTE
+        }
+        fn facts(&self) -> u64 {
+            0
+        }
+        fn on<'a>(
+            &'a self,
+            _: busbar_ports::CallCx,
+            _: u32,
+            _: &'a busbar_ports::hook::HookView<'a>,
+        ) -> busbar_ports::hook::HookCall<'a> {
+            panic!("selecting a call's hooks never calls one")
+        }
+    }
+    // The seat's configuration as the boot reads it: servers m1, m2 (the twins of `q`) attach
+    // [fs], m3 attaches [odd]; `guard` is the global gate.
+    let grammar = crate::config::Grammar::new(Default::default(), Default::default(), Vec::new())
+        .with_items(vec![Item {
+            kind: ItemKind::Section,
+            name: "seat".to_owned(),
+            module: "plane-seat".to_owned(),
+            image: "linked".to_owned(),
+            standing: Standing::Counts,
+        }])
+        .with_section_keys([("rk".to_owned(), "seat".to_owned())])
+        .with_registration_paths([("seat".to_owned(), vec!["/servers/*".to_owned()])]);
+    let deploy = crate::config::deploy_from_yaml_str(
+        "rk:\n  servers:\n    \
+         m1: { target: \"https://m1.example\", hooks: [fs] }\n    \
+         m2: { target: \"https://m2.example\", hooks: [fs] }\n    \
+         m3: { target: \"https://m3.example\", hooks: [odd] }\n\
+         providers: {}\n",
+        &grammar,
+    )
+    .expect("registrations that attach hooks load");
+    let base = crate::config::deploy_from_yaml_str(
+        "store: { module: memory }\n",
+        &crate::config::Grammar::empty(),
+    )
+    .unwrap();
+    let mut cfg = crate::config::resolve(&base, &Default::default()).unwrap();
+    cfg.min3 = crate::config::min3::parse_min3(&deploy).expect("the plane's keys are read");
+    let gate: crate::config::HookCfg = busbar_contract::json::parse_str(
+        r#"{"kind":"gate","module":"image","timeout_ms":37,"on_error":"reject"}"#,
+    )
+    .unwrap();
+    for name in ["guard", "fs", "odd"] {
+        cfg.hooks.insert(name.into(), gate.clone());
+    }
+    cfg.global_hooks = vec!["guard".into()];
+    let pools_of = |routes: &RequestRoutes| {
+        routes
+            .section_member_sets
+            .iter()
+            .map(|(name, set)| (name.clone(), set.members.clone(), set.fallback.clone()))
+            .collect::<Vec<_>>()
+    };
+    let capture = || {
+        Inputs::capture_walking(&cfg, "seat".into(), Some("seat".into()), None)
+            .unwrap_or_else(|why| panic!("the seat captures: {why}"))
+    };
+
+    // 1. The pinned twin is admitted over its pool, and its hooks are the pool's shared list.
+    let routes = failover_routes();
+    let (ctx, _lease) = context_with_key(195, pool_scoped("pooled", &["m1", "q"]));
+    let walk = RequestWalk::new(&ctx).unwrap();
+    let receipt = allocation(ctx)
+        .forward(&routes, &walk, Some("m1"))
+        .expect("the pinned twin is admitted over its pool");
+    let walked = receipt
+        .walk_key()
+        .expect("the receipt names its walk")
+        .to_owned();
+    assert_eq!(walked, "q", "the pin walks its failover pool");
+    let mut inputs = capture();
+    let pools = pools_of(&routes);
+    inputs
+        .walk_section_pools(pools.iter().map(|(name, members, fallback)| {
+            (name.as_str(), members.as_slice(), fallback.as_deref())
+        }))
+        .expect("q's twins attach one list");
+    let ports = ["guard", "fs", "odd"]
+        .into_iter()
+        .map(|name| {
+            (
+                name.to_owned(),
+                OpenedHook {
+                    port: Arc::new(Gate),
+                    image: Arc::from("image"),
+                    words: Vec::new(),
+                    timeout: std::time::Duration::from_millis(89),
+                },
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+    let governance = Arc::new(
+        crate::governance::GovState::new_with_core(crate::real_store::core().await, None, None)
+            .await
+            .unwrap(),
+    );
+    let bound = inputs
+        .bind(
+            vec![17],
+            &ports,
+            &BTreeMap::new(),
+            governance,
+            Arc::new(CostBasis::resolve_parts(None, 0, &Default::default())),
+            Arc::new(crate::audit::amend::NodeAmendments::new()),
+        )
+        .unwrap_or_else(|why| panic!("the seat binds: {why}"));
+    let gates = |member_set: &str, container: &str| {
+        bound
+            .select(&crate::plane_driver::port_hooks::Selection {
+                route: 17,
+                member_set,
+                container,
+                protocol: "alpha",
+                principal: None,
+                key: None,
+                request_id: 1,
+                now_s: 0,
+            })
+            .map(|selected| {
+                selected
+                    .gates
+                    .iter()
+                    .map(|call| call.name.to_string())
+                    .collect::<Vec<_>>()
+            })
+            .map_err(str::to_owned)
+    };
+    // The hook scope a FORWARD pinning `seat\x1fm1` states (`port_egress` hook_scope): the walk its
+    // receipt names, and the pinned member's operator name.
+    let pinned = std::str::from_utf8(crate::plane_driver::port_egress::operator_name(
+        "seat\u{1f}m1".as_bytes(),
+    ))
+    .unwrap();
+    assert_eq!(
+        gates(&walked, pinned),
+        Ok(vec!["guard".to_owned(), "fs".to_owned()]),
+        "the pinned twin over its pool runs the global gate and the twins' shared list"
+    );
+
+    // 3. A W_UPSTREAM outside the pool is refused on the pool's walk.
+    assert!(
+        gates(&walked, "m3").is_err(),
+        "a member outside the pool is refused on its walk"
+    );
+
+    // 2. A pool falling back to a pool whose members attach another list is refused at load.
+    let upstreams = table(&[
+        definition("m1", false),
+        definition("m2", false),
+        definition("m3", false),
+    ]);
+    let registration = Arc::new(SeatMemberSet::of("seat", &upstreams).unwrap());
+    let chained = RequestRoutes::new("seat", Some(Arc::from("pool")), None, Some(registration))
+        .unwrap()
+        .with_registrations(upstreams)
+        .unwrap()
+        .with_section_member_sets(BTreeMap::from([
+            (
+                "q".to_owned(),
+                SectionMemberSet {
+                    members: vec!["m1".into(), "m2".into()],
+                    fallback: Some("r".into()),
+                    member_granted: false,
+                },
+            ),
+            (
+                "r".to_owned(),
+                SectionMemberSet {
+                    members: vec!["m3".into()],
+                    fallback: None,
+                    member_granted: false,
+                },
+            ),
+        ]))
+        .unwrap();
+    let chained_pools = pools_of(&chained);
+    let refused = capture()
+        .walk_section_pools(chained_pools.iter().map(|(name, members, fallback)| {
+            (name.as_str(), members.as_slice(), fallback.as_deref())
+        }))
+        .expect_err("a pool whose fallback's members attach another list is refused");
+    assert!(
+        refused.contains("BUSBAR-3112") && refused.contains("`q`"),
+        "{refused}"
+    );
+}
