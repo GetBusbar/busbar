@@ -3165,3 +3165,46 @@ async fn usage_purge_every_is_exactly_its_published_value() {
     stop.send(()).expect("the flusher listens for its stop");
     let _ = flusher.await;
 }
+
+#[tokio::test]
+async fn an_accrual_for_a_deleted_group_credits_the_key_bucket_only_and_logs_busbar_8007() {
+    #[derive(Clone, Default)]
+    struct Said(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Said {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let g = gov().await;
+    let cm = model(&[]);
+    let k = key("vk_orphan", Some("deleted-group"));
+    let now = 1_700_000_000;
+    let said = Said::default();
+    let writer = said.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_target(false)
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .finish();
+    tracing::subscriber::with_default(subscriber, || {
+        tracing::callsite::rebuild_interest_cache();
+        g.record_usage(&cm, &k, "", "m", &toks(500, 0), now);
+    });
+    let text = String::from_utf8(said.0.lock().unwrap().clone()).unwrap();
+    assert_eq!(text.matches("diag=BUSBAR-8007").count(), 1, "{text:?}");
+    assert!(text.contains("deleted-group"), "{text:?}");
+    let own = g
+        .derived_bucket_usage_async(&cm, "vk_orphan", super::WINDOW_TOTAL, true, now)
+        .await
+        .unwrap();
+    assert_eq!(
+        own.unit_count("tokens").whole_for_test(),
+        500,
+        "the key's own bucket is credited"
+    );
+}

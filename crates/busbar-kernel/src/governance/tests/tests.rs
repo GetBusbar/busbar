@@ -6848,3 +6848,79 @@ async fn usage_recorded_for_a_group_missing_at_accrual_logs_busbar_8007() {
     assert!(text.contains("diag=BUSBAR-8007"), "{text}");
     assert!(text.contains("ghost-8007"), "{text}");
 }
+
+#[test]
+fn a_principal_id_in_a_reserved_namespace_gets_no_synthesized_key_and_logs_busbar_8003() {
+    #[derive(Clone, Default)]
+    struct Said(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Said {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    for reserved in ["group:eng", "vk_collides"] {
+        let principal = crate::auth::Principal::from_id(reserved);
+        let said = Said::default();
+        let writer = said.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_target(false)
+            .with_ansi(false)
+            .with_max_level(tracing::Level::DEBUG)
+            .finish();
+        let synthesized = tracing::subscriber::with_default(subscriber, || {
+            tracing::callsite::rebuild_interest_cache();
+            synthesize_key(&principal, None)
+        });
+        assert!(synthesized.is_none(), "{reserved}: no key is synthesized");
+        let text = String::from_utf8(said.0.lock().unwrap().clone()).unwrap();
+        assert_eq!(
+            text.matches("diag=BUSBAR-8003").count(),
+            1,
+            "{reserved}: {text:?}"
+        );
+    }
+}
+
+#[test]
+fn an_unrecognized_limit_window_enforces_as_total_and_warns_busbar_8004() {
+    #[derive(Clone, Default)]
+    struct Said(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Said {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let said = Said::default();
+    let writer = said.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_target(false)
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .finish();
+    let (window, total) = tracing::subscriber::with_default(subscriber, || {
+        tracing::callsite::rebuild_interest_cache();
+        (
+            budget_window("fortnight", 1_700_000_000),
+            budget_window(WINDOW_TOTAL, 1_700_000_000),
+        )
+    });
+    assert_eq!(
+        window, total,
+        "an unknown window enforces as the all-time window"
+    );
+    assert_eq!(window, 0);
+    let text = String::from_utf8(said.0.lock().unwrap().clone()).unwrap();
+    assert_eq!(text.matches("diag=BUSBAR-8004").count(), 1, "{text:?}");
+    assert!(text.contains("WARN"), "{text:?}");
+    assert!(text.contains("fortnight"), "{text:?}");
+}

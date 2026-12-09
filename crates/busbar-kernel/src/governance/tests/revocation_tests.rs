@@ -429,3 +429,99 @@ async fn a_resync_still_outstanding_from_an_earlier_window_logs_busbar_8001() {
     backend.release.notify_one();
     finished(&rev).await;
 }
+
+#[derive(Clone, Default)]
+struct Said(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Said {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Said {
+    fn text(&self) -> String {
+        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+    }
+}
+
+/// Log to a buffer on this thread until the guard drops; the runtime of these tests is one thread.
+fn f3_listening() -> (tracing::subscriber::DefaultGuard, Said) {
+    let said = Said::default();
+    let writer = said.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_target(false)
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .finish();
+    let guard = tracing::subscriber::set_default(subscriber);
+    tracing::callsite::rebuild_interest_cache();
+    (guard, said)
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_resync_still_outstanding_from_an_earlier_window_warns_busbar_8001() {
+    let (backend, rev) = faulty_sync(0).await;
+    backend.mode.store(2, Ordering::SeqCst);
+    rev.refresh_if_stale(REVOCATION_SYNC_TTL_SECS * 100);
+    tokio::time::timeout(Duration::from_secs(5), backend.entered.notified())
+        .await
+        .unwrap();
+    let (_guard, said) = f3_listening();
+    rev.refresh_if_stale_at(0, REVOCATION_SYNC_TTL_SECS * 1_000 * 200);
+    let text = said.text();
+    assert_eq!(text.matches("diag=BUSBAR-8001").count(), 1, "{text:?}");
+    assert!(text.contains("WARN"), "{text:?}");
+    assert_eq!(
+        backend.calls.load(Ordering::SeqCst),
+        1,
+        "the outstanding re-sync is not started a second time"
+    );
+    backend.mode.store(0, Ordering::SeqCst);
+    backend.release.notify_one();
+    finished(&rev).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_failed_denylist_resync_keeps_known_revocations_and_warns_busbar_8002() {
+    let backend = Arc::new(ReadFault {
+        inner: crate::real_store::native_backend().await,
+        mode: AtomicU8::new(0),
+        calls: AtomicUsize::new(0),
+        entered: Notify::new(),
+        release: Notify::new(),
+    });
+    let core = crate::real_store::core_over(backend.clone()).await;
+    backend.mode.store(1, Ordering::SeqCst);
+    let rev = RevocationSync::native(
+        core,
+        HashSet::from_iter(["vk_known".into()]),
+        0,
+        crate::store::monotonic_ns(),
+        Arc::new(RwLock::new(crate::governance::GovCaches {
+            by_id: Default::default(),
+            by_credential: Default::default(),
+            ..Default::default()
+        })),
+        Arc::new(crate::governance::CacheOrder::default()),
+    );
+    let (_guard, said) = f3_listening();
+    rev.refresh_if_stale(REVOCATION_SYNC_TTL_SECS * 10);
+    finished(&rev).await;
+    assert!(
+        rev.contains("vk_known"),
+        "a failed re-sync keeps the revocations the node knew"
+    );
+    let text = said.text();
+    assert_eq!(text.matches("diag=BUSBAR-8002").count(), 1, "{text:?}");
+    assert!(text.contains("WARN"), "{text:?}");
+    assert!(
+        text.contains("error="),
+        "the warn carries the error: {text:?}"
+    );
+}
