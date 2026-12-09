@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use busbar_contract::json::{self, JsonValueTrait};
+use busbar_contract::json::{self, JsonContainerTrait as _, JsonValueTrait};
 
 const ADMIN_TOKEN: &str = "audit-chain-restart-admin";
 const NODE_ID: &str = "audit-restart";
