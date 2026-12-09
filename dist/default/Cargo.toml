@@ -510,6 +510,19 @@ busbar-store-mysql = "mysql:3306 mariadb:3306"
 busbar-store-valkey = "redis:6379 rediss:6379 valkey:6379 valkeys:6379"
 busbar-auth-ldap = "ldap:389 ldaps:636"
 
+# Known non-FIPS plugins: plugins whose native client drivers or authentication rely on non-FIPS
+# cryptography. Under default FIPS posture (plugins.trust.fips_strict: false), they load with
+# compliance callouts classified as `known_non_fips`; under fips_strict: true they are refused.
+[package.metadata.busbar.known-non-fips]
+busbar-store-oracle = "Oracle store requires non-FIPS authentication algorithms and native driver cannot use a FIPS-validated crypto module"
+busbar-store-oracle-plugin = "Oracle store requires non-FIPS authentication algorithms and native driver cannot use a FIPS-validated crypto module"
+store-oracle = "Oracle store requires non-FIPS authentication algorithms and native driver cannot use a FIPS-validated crypto module"
+oracle = "Oracle store requires non-FIPS authentication algorithms and native driver cannot use a FIPS-validated crypto module"
+busbar-store-mysql = "MySQL store uses native client authentication and TLS that cannot use a FIPS-validated crypto module"
+busbar-store-mysql-plugin = "MySQL store uses native client authentication and TLS that cannot use a FIPS-validated crypto module"
+store-mysql = "MySQL store uses native client authentication and TLS that cannot use a FIPS-validated crypto module"
+mysql = "MySQL store uses native client authentication and TLS that cannot use a FIPS-validated crypto module"
+
 [build-dependencies]
 # Gzips the admin API document the manifest declares (`[package.metadata.busbar.admin-openapi]`).
 flate2 = { workspace = true }

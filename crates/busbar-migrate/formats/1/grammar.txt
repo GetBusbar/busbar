@@ -255,6 +255,7 @@ plugins.trust.publishers[].keys[]: struct, closed
 plugins.trust.publishers[].keys[].public_key: string
 plugins.trust.publishers[].keys[].revoked: bool
 plugins.trust.allow_untrusted: bool
+plugins.trust.fips_strict: bool
 plugins.min_versions: map
 plugins.min_versions.*: string
 plugins.fetch: list
