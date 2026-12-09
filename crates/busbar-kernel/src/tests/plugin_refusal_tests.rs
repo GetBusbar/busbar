@@ -358,6 +358,174 @@ async fn on_fips_an_unsigned_drop_in_under_allow_untrusted_loads_with_busbar_602
     assert_eq!(sealed[0].principal, PLUGIN_REFUSAL_PRINCIPAL);
 }
 
+/// Default FIPS policy: known non-FIPS stores (`busbar-store-oracle`, `busbar-store-mysql`) load
+/// even when attested with `BUSBAR-6022` classified as `known_non_fips` and seal
+/// `plugin.fips.non_compliant` audit records.
+#[tokio::test]
+async fn on_fips_known_non_fips_plugins_load_with_known_non_fips_callout_and_audit() {
+    use busbar_contract::plugin_rows::PluginRows;
+    use busbar_plugin_loader::release_trust::{
+        wire, Attest, KeysDoc, ReleaseKey, Role, Target, TargetsDoc, PLUGINS_ROLE, PLUGIN_TARGET,
+    };
+    use busbar_plugin_loader::sign::{
+        canonical_manifest_bytes, sha256_hex, FipsBackend, FirstPartyKey, Manifest, Signer as _,
+        SigningKey, TrustPolicy, FIRST_PARTY_PUBLISHER,
+    };
+
+    ensure_global_audit_stream_registered().await;
+    let root = SigningKey::from_bytes(&[62; 32]);
+    let signer = SigningKey::from_bytes(&[198; 32]);
+    let root_key = ReleaseKey::Ed25519(root.verifying_key());
+    let signer_pub = ReleaseKey::Ed25519(signer.verifying_key());
+    let signer_id = wire::key_id(&signer_pub);
+    let expires = wire::parse_time("2100-01-01T00:00:00Z").expect("valid test expiry");
+    let keys = KeysDoc {
+        version: 1,
+        expires,
+        keys: [(signer_id.clone(), signer_pub)].into_iter().collect(),
+        roles: [(
+            PLUGINS_ROLE.into(),
+            Role {
+                keyids: vec![signer_id.clone()],
+                threshold: 1,
+            },
+        )]
+        .into_iter()
+        .collect(),
+        ..KeysDoc::default()
+    };
+    let keys_payload = wire::keys_signed(&keys);
+    let keys_bytes = wire::canonical(&keys_payload).expect("keys canonicalize");
+    let keys_envelope = wire::write_envelope(
+        &keys_payload,
+        &[(
+            wire::key_id(&root_key),
+            root.sign(&keys_bytes).to_bytes().to_vec(),
+        )],
+    )
+    .expect("keys envelope encodes");
+
+    let dir = std::env::temp_dir().join(format!(
+        "busbar-kernel-fips-known-non-fips-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create the plugins dir");
+
+    for (name, alias, file) in [
+        ("busbar-store-oracle", "oracle", "oracle-probe.tar.gz"),
+        ("busbar-store-mysql", "mysql", "mysql-probe.tar.gz"),
+    ] {
+        let lib = format!("known non-fips probe {name}").into_bytes();
+        let mut manifest = Manifest {
+            name: name.into(),
+            alias: alias.into(),
+            kind: "store".into(),
+            version: "1.6.0".into(),
+            publisher: FIRST_PARTY_PUBLISHER.into(),
+            abi_version: busbar_plugin_sdk::versions::abi_of(
+                busbar_plugin_sdk::types::KindCode::Store,
+            ),
+            sha256: sha256_hex(&lib),
+            ..Manifest::default()
+        };
+        let canonical = canonical_manifest_bytes(&manifest);
+        let targets = TargetsDoc {
+            role: PLUGINS_ROLE.into(),
+            version: 1,
+            expires,
+            targets: vec![Target {
+                name: manifest.name.clone(),
+                version: manifest.version.clone(),
+                target: PLUGIN_TARGET.into(),
+                sha256: sha256_hex(&canonical),
+                length: canonical.len() as u64,
+                attest: Some(Attest {
+                    backend: "fips".into(),
+                    gates: [
+                        (
+                            "crypto-graph".into(),
+                            "0123456789abcdef0123456789abcdef01234567".into(),
+                        ),
+                        (
+                            "fips-verify".into(),
+                            "0123456789abcdef0123456789abcdef01234567".into(),
+                        ),
+                    ]
+                    .into_iter()
+                    .collect(),
+                }),
+            }],
+        };
+        let targets_payload = wire::targets_signed(&targets);
+        let targets_bytes = wire::canonical(&targets_payload).expect("targets canonicalize");
+        let targets_envelope = wire::write_envelope(
+            &targets_payload,
+            &[(
+                signer_id.clone(),
+                signer.sign(&targets_bytes).to_bytes().to_vec(),
+            )],
+        )
+        .expect("targets envelope encodes");
+        manifest.signature =
+            wire::write_seal(&keys_envelope, &targets_envelope).expect("seal encodes");
+        let tarball = busbar_plugin_loader::tarball::package(&manifest, "libplugin.so", &lib)
+            .expect("package the probe");
+        std::fs::write(dir.join(file), tarball).expect("write probe tarball");
+    }
+    let policy = TrustPolicy {
+        binary_version: "1.6.0".into(),
+        first_party_keys: vec![FirstPartyKey::unnamed(root.verifying_key())],
+        ..TrustPolicy::default()
+    }
+    .with_known_non_fips("busbar-store-oracle", "Oracle database client is non-FIPS")
+    .with_known_non_fips(
+        "busbar-store-mysql",
+        "MySQL client authentication is non-FIPS",
+    );
+    let registry = {
+        let _fips = FipsBackend::link();
+        busbar_plugin_loader::scan_and_validate(&dir, &policy).expect("scan succeeds")
+    };
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert_eq!(PluginRows::loadable(&registry).len(), 2);
+    assert!(PluginRows::skipped(&registry).is_empty());
+
+    let (heard, _guard) = heard();
+    super::log_build(
+        super::BuildNote::Scanned {
+            rows: &registry,
+            copies: &[],
+        },
+        "/plugins",
+    );
+    let lines = coded(&heard, "BUSBAR-6022");
+    assert_eq!(lines.len(), 2, "two BUSBAR-6022 warnings: {lines:?}");
+    for (_, text) in &lines {
+        assert!(text.contains("known_non_fips"), "{text}");
+    }
+
+    crate::audit::auditlog::flush_pending()
+        .await
+        .expect("audit confirmed");
+    for file in ["oracle-probe.tar.gz", "mysql-probe.tar.gz"] {
+        let resource = plugin_refusal_resource("file", file, "known_non_fips");
+        let sealed = AUDIT_LOG.list_filtered(
+            0,
+            usize::MAX,
+            Some("plugin.fips.non_compliant"),
+            Some(&resource),
+        );
+        assert_eq!(
+            sealed.len(),
+            1,
+            "{file}: one degraded plugin.fips.non_compliant record: {sealed:?}"
+        );
+        assert_eq!(sealed[0].outcome, "degraded");
+    }
+}
+
 /// The text of every event the thread logged, `name=value` per field, with its level.
 #[derive(Clone, Default)]
 struct Heard(std::sync::Arc<std::sync::Mutex<Vec<(tracing::Level, String)>>>);
