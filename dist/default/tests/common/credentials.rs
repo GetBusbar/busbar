@@ -16,7 +16,7 @@ fn idp() -> &'static Idp {
     use base64::Engine as _;
     static IDP: std::sync::OnceLock<Idp> = std::sync::OnceLock::new();
     IDP.get_or_init(|| {
-        let certificate = busbar_contract::crypto::testing::rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()])
+        let certificate = busbar_contract::crypto::testing::cert::generate_simple_self_signed(vec!["127.0.0.1".into()])
             .expect("the local IdP certificate");
         let signing_key = busbar_contract::crypto::ecdsa_p256::from_pkcs8(
             &certificate.signing_key.serialize_der(),

@@ -24,18 +24,17 @@ use crate::plugin_config::{BindError, Binder, ConfigBinder};
 /// as a certificate, so a CERTIFICATE section whose body is no certificate is not one). One text per process, so
 /// every bind of it in a test reads one anchor.
 fn good_pem() -> &'static str {
-    use busbar_contract::crypto::testing::rcgen;
+    use busbar_contract::crypto::testing::cert;
     static PEM: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     PEM.get_or_init(|| {
-        let key = rcgen::KeyPair::generate().expect("a CA key");
-        let mut params =
-            rcgen::CertificateParams::new(Vec::<String>::new()).expect("CA parameters");
+        let key = cert::KeyPair::generate().expect("a CA key");
+        let mut params = cert::CertificateParams::new(Vec::<String>::new()).expect("CA parameters");
         params
             .distinguished_name
-            .push(rcgen::DnType::CommonName, "Member Root");
-        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-        params.not_before = rcgen::date_time_ymd(2020, 1, 1);
-        params.not_after = rcgen::date_time_ymd(2045, 1, 1);
+            .push(cert::DnType::CommonName, "Member Root");
+        params.is_ca = cert::IsCa::Ca(cert::BasicConstraints::Unconstrained);
+        params.not_before = cert::date_time_ymd(2020, 1, 1);
+        params.not_after = cert::date_time_ymd(2045, 1, 1);
         params.self_signed(&key).expect("the CA").pem()
     })
 }

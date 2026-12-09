@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use busbar_contract::crypto::testing::rcgen;
+use busbar_contract::crypto::testing::cert;
 use busbar_contract::json::json;
 use busbar_contract::secret_ref::Sugars;
 use busbar_plugin_sdk::plane::tag as plane;
@@ -18,12 +18,12 @@ use crate::plugin_records::RecordsDenied;
 
 /// A self-signed CA, as an operator writes it at `agents.push.ca`.
 fn ca() -> (String, Vec<u8>) {
-    let key = rcgen::KeyPair::generate().expect("a key");
-    let mut params = rcgen::CertificateParams::new(vec!["Push Root".to_owned()])
-        .expect("certificate parameters");
-    params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-    params.not_before = rcgen::date_time_ymd(2020, 1, 1);
-    params.not_after = rcgen::date_time_ymd(2045, 1, 1);
+    let key = cert::KeyPair::generate().expect("a key");
+    let mut params =
+        cert::CertificateParams::new(vec!["Push Root".to_owned()]).expect("certificate parameters");
+    params.is_ca = cert::IsCa::Ca(cert::BasicConstraints::Unconstrained);
+    params.not_before = cert::date_time_ymd(2020, 1, 1);
+    params.not_after = cert::date_time_ymd(2045, 1, 1);
     let cert = params.self_signed(&key).expect("the certificate");
     (cert.pem(), cert.der().to_vec())
 }

@@ -483,7 +483,7 @@ mod driven {
     use std::sync::mpsc;
     use std::task::Waker;
 
-    use busbar_contract::crypto::testing::rcgen;
+    use busbar_contract::crypto::testing::cert;
     use busbar_ports::transport::{EmitParts, TransportEvent, TransportOut, TransportSession};
     use busbar_ports::PortError;
     use rustls::pki_types::{CertificateDer, PrivateKeyDer};
@@ -838,17 +838,16 @@ mod driven {
 
     /// A root and a leaf it signed that names `host` alone.
     fn pki_for(host: &str) -> Pki {
-        let root_key = rcgen::KeyPair::generate().expect("a root key");
-        let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("root params");
-        params.distinguished_name.push(
-            rcgen::DnType::CommonName,
-            "native dial test root".to_owned(),
-        );
-        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        let root_key = cert::KeyPair::generate().expect("a root key");
+        let mut params = cert::CertificateParams::new(Vec::<String>::new()).expect("root params");
+        params
+            .distinguished_name
+            .push(cert::DnType::CommonName, "native dial test root".to_owned());
+        params.is_ca = cert::IsCa::Ca(cert::BasicConstraints::Unconstrained);
         let root = params.self_signed(&root_key).expect("the root");
-        let issuer = rcgen::Issuer::from_params(&params, &root_key);
-        let key = rcgen::KeyPair::generate().expect("a leaf key");
-        let leaf = rcgen::CertificateParams::new(vec![host.to_owned()])
+        let issuer = cert::Issuer::from_params(&params, &root_key);
+        let key = cert::KeyPair::generate().expect("a leaf key");
+        let leaf = cert::CertificateParams::new(vec![host.to_owned()])
             .expect("leaf params")
             .signed_by(&key, &issuer)
             .expect("the leaf");
@@ -2544,29 +2543,29 @@ mod driven {
     /// unknown issuer: not trusted.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_chain_whose_intermediate_is_unknown_is_refused_not_trusted_unknown_issuer() {
-        let root_key = rcgen::KeyPair::generate().expect("a root key");
+        let root_key = cert::KeyPair::generate().expect("a root key");
         let mut root_params =
-            rcgen::CertificateParams::new(Vec::<String>::new()).expect("root params");
+            cert::CertificateParams::new(Vec::<String>::new()).expect("root params");
         root_params
             .distinguished_name
-            .push(rcgen::DnType::CommonName, "partial chain root".to_owned());
-        root_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+            .push(cert::DnType::CommonName, "partial chain root".to_owned());
+        root_params.is_ca = cert::IsCa::Ca(cert::BasicConstraints::Unconstrained);
         let root = root_params.self_signed(&root_key).expect("the root");
-        let root_issuer = rcgen::Issuer::from_params(&root_params, &root_key);
-        let mid_key = rcgen::KeyPair::generate().expect("an intermediate key");
+        let root_issuer = cert::Issuer::from_params(&root_params, &root_key);
+        let mid_key = cert::KeyPair::generate().expect("an intermediate key");
         let mut mid_params =
-            rcgen::CertificateParams::new(Vec::<String>::new()).expect("intermediate params");
+            cert::CertificateParams::new(Vec::<String>::new()).expect("intermediate params");
         mid_params.distinguished_name.push(
-            rcgen::DnType::CommonName,
+            cert::DnType::CommonName,
             "partial chain intermediate".to_owned(),
         );
-        mid_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        mid_params.is_ca = cert::IsCa::Ca(cert::BasicConstraints::Unconstrained);
         let _mid = mid_params
             .signed_by(&mid_key, &root_issuer)
             .expect("the intermediate");
-        let mid_issuer = rcgen::Issuer::from_params(&mid_params, &mid_key);
-        let key = rcgen::KeyPair::generate().expect("a leaf key");
-        let leaf = rcgen::CertificateParams::new(vec!["localhost".to_owned()])
+        let mid_issuer = cert::Issuer::from_params(&mid_params, &mid_key);
+        let key = cert::KeyPair::generate().expect("a leaf key");
+        let leaf = cert::CertificateParams::new(vec!["localhost".to_owned()])
             .expect("leaf params")
             .signed_by(&key, &mid_issuer)
             .expect("the leaf");
