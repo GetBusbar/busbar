@@ -76,6 +76,19 @@ fn no_retired_carrier_literal_in_the_migration_crates_and_no_retire_constant_in_
                         n + 1
                     );
                 }
+                // The 1.6 reach origin scheme is spelled once, as the documented RAW_REACH_SCHEME
+                // constant (busbar-migrate private_reach.rs): product code names nothing else
+                // `"tcp://…`, so the scheme's spelling cannot carry the retired carrier word back.
+                // A test may write a whole reach origin as its fixture.
+                let display = path.display().to_string();
+                let test_source = display.contains("/tests/") || display.ends_with("_tests.rs");
+                assert!(
+                    test_source
+                        || !code.contains("\"tcp://")
+                        || code.starts_with("const RAW_REACH_SCHEME: &str = \"tcp://\";"),
+                    "{display}:{}: the reach scheme is named only through RAW_REACH_SCHEME",
+                    n + 1
+                );
             }
         }
     }

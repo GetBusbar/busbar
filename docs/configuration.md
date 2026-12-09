@@ -417,9 +417,9 @@ Consent is the operator's and is written under `providers.<name>` in `config.yam
 states `api_key`, `allow_private` or `insecure_transport` is refused, naming the file, the entry and the key.
 
 - `allow_private: true` lets the entry's own origin be a private or loopback address, which the destination guard
-  refuses otherwise. It is required when the `base_url` comes from the catalog; a `base_url` you write in
-  `config.yaml` already reaches its own private or loopback address. Cloud metadata, link-local and open-web
-  addresses stay refused either way. A plugin instance's analogue is its own `private_reach`
+  refuses otherwise. It is required whoever wrote the `base_url`: writing it in `config.yaml` is not consent. Without
+  it, a call to the provider fails and BUSBAR-5051 names the host and `allow_private`; boot is not refused. Cloud
+  metadata, link-local and open-web addresses stay refused either way. A plugin instance's analogue is its own `private_reach`
   list of exact origins ([Instance private reach](#outbound)).
 - An entry's `insecure_transport: { accept: plaintext, reason: "..." }` covers that provider's data dials.
   A provider without its own acceptance inherits its plane's (for example, `pools.insecure_transport`).
@@ -657,9 +657,9 @@ In `config.yaml`, a provider entry may selectively override the catalog's `proto
 
 | Field | Type | Required | Default | Notes |
 |---|---|---|---|---|
-| `api_key` | secret reference | Required unless `auth` names the credential instance | n/a | The upstream credential as a secret reference: `{ env: VAR }`, `{ file: /path }`, `{ module: <secret-plugin>, settings: {...} }`, or the bare scalar `none`. Resolved once at boot, **fail-closed**: a reference that does not resolve (unset variable, missing or empty file, unknown module, secret-plugin error) **refuses boot** under `BUSBAR-8020` and fails `--validate` — it never degrades to an empty credential. `api_key: none` declares an upstream that takes NO credential (a local ollama or vLLM, reached under the [destination guard](#advanced)): the lane starts, no auth header is sent, and the health prober skips it. `none` is rejected with `auth: jwt-bearer` and `auth: oauth-client-credentials`, which mint their token FROM the credential. For an MCP or A2A registration that binds a credential-holding `identity-providers:` instance through `auth: <instance>`, omit `api_key` from the provider entry. Otherwise supply a reference or explicitly declare `api_key: none` if the upstream is keyless. |
+| `api_key` | secret reference | Required unless `auth` names the credential instance | n/a | The upstream credential as a secret reference: `{ env: VAR }`, `{ file: /path }`, `{ module: <secret-plugin>, settings: {...} }`, or the bare scalar `none`. Resolved once at boot, **fail-closed**: a reference that does not resolve (unset variable, missing or empty file, unknown module, secret-plugin error) **refuses boot** under `BUSBAR-8020` and fails `--validate` — it never degrades to an empty credential. `api_key: none` declares an upstream that takes NO credential (a local ollama or vLLM, reached under the [destination guard](#advanced)): the lane starts, no auth header is sent, and the health prober skips it. Do not combine `none` with `auth: jwt-bearer` or `auth: oauth-client-credentials`, which mint their token FROM the credential: 1.6.0 does not yet refuse `api_key: none` with `auth: jwt-bearer` or `auth: oauth-client-credentials` at `--validate` or boot (that refusal, BUSBAR-3125, arrives in a later release). For an MCP or A2A registration that binds a credential-holding `identity-providers:` instance through `auth: <instance>`, omit `api_key` from the provider entry. Otherwise supply a reference or explicitly declare `api_key: none` if the upstream is keyless. |
 | `protocol` | string | no | Catalog value | Override the catalog protocol. Rarely needed. An omitted value takes the catalog entry's `protocol`, which is required there. |
-| `base_url` | string | no | Catalog value | Override the upstream base URL. Must use `https://` for public/external hosts. The scheme check admits plain `http://` for a private or loopback host (e.g. a local Ollama or vLLM instance); the connection itself is still judged by the [destination guard](#outbound), so a private or loopback host from the catalog also needs `allow_private: true` on the entry (a `base_url` written here does not). Cloud-metadata hosts are blocked regardless of scheme (see SSRF guard). |
+| `base_url` | string | no | Catalog value | Override the upstream base URL. Must use `https://` for public/external hosts. The scheme check admits plain `http://` for a private or loopback host (e.g. a local Ollama or vLLM instance); the connection itself is still judged by the [destination guard](#outbound), so a private or loopback host also needs `allow_private: true` on the entry, whether the `base_url` is written here or comes from the catalog. Cloud-metadata hosts are blocked regardless of scheme (see SSRF guard). |
 | `error_map` | map<string, string> | no | `{}` merged onto catalog | Merged with the catalog's `error_map`; deployment entries win per code. |
 | `path` | string | no | Catalog value | Override the upstream path. Must begin with `/`. |
 | `path_base` | string | no | Catalog value | Override the URL-model base segment (Gemini or Anthropic), keeping the per-request verb suffix. Must begin with `/`. For Gemini-on-Vertex and Claude-on-Vertex. |
@@ -670,7 +670,7 @@ In `config.yaml`, a provider entry may selectively override the catalog's `proto
 | `scope` | string | no | Catalog value | OAuth scope for `oauth-client-credentials`. |
 | `subject` | string | no | Catalog value | JWT-bearer assertion `sub` claim (RFC 7523 §3) for `jwt-bearer`. Opt-in. See the catalog `subject` row above; unset means no `sub` claim, the correct default for a plain Vertex AI service account. |
 | `health` | object | no | Catalog value | Override the catalog's health probe config. |
-| `allow_private` | bool | no | `false` | Lets this provider's catalog `base_url` be a private or loopback address (the destination guard refuses one otherwise); a `base_url` written in `config.yaml` needs no flag. Operator consent: refused in `providers.yaml`. Cloud metadata, link-local and open-web addresses stay refused. |
+| `allow_private` | bool | no | `false` | Lets this provider's `base_url` be a private or loopback address (the destination guard refuses one otherwise), whether the `base_url` is written in `config.yaml` or comes from the catalog; without it a call fails with BUSBAR-5051. Operator consent: refused in `providers.yaml`. Cloud metadata, link-local and open-web addresses stay refused. |
 | `allow_metadata_hosts` | list<string> | no | — | **Retired in 1.6.0 and refused** (BUSBAR-3136): cloud metadata is refused for every outbound connection and no configuration admits it. the first-boot migration removes it (BUSBAR-3411). |
 
 **Credential format by protocol** (the VALUE the `api_key` reference resolves to):
@@ -2503,8 +2503,11 @@ the existing bounded exit handover.
 
 ### `node`
 
-`node.id` names this node's stable identity: the one its audit chain follows across restarts,
-beside the fresh incarnation (`node_` + 16 hex) each boot takes.
+`node.id` names this node's stable identity, the one it keeps across restarts (the node roster
+shows it as `stable_id`), beside the fresh incarnation (`node_` + 16 hex) each boot takes. The
+audit chain is named by the stable identity, so a restart continues it. One running process holds
+the identity at a time, so the chain never forks; a node that keeps no identity across boots starts
+a new chain at each boot.
 
 ```yaml
 node:
@@ -2519,8 +2522,9 @@ of `node.id` between boots is then not detected.
 
 The value takes 1 to 63 characters of lowercase letters, digits and `-`, and starts and ends with a
 letter or a digit. The prefixes `node_` and `nid_` are reserved for the identities the engine
-generates and are refused. A value outside these rules refuses the configuration as
-[BUSBAR-1058](/docs/1.6/errors/BUSBAR-1058/) at `--validate`, at startup and in the admin document
+generates and are refused, as is `admin`, the closed audit chain a 1.5.5 store carried. A value
+outside these rules refuses the configuration as [BUSBAR-1058](/docs/1.6/errors/BUSBAR-1058/) at
+`--validate`, at startup and in the admin document
 edit.
 
 The first boot with `node.id` set keeps that id in the data directory, exactly as it keeps a
@@ -2622,8 +2626,8 @@ launcher are applied over these keys, as 1.5.5 applied them, with one `BUSBAR-30
 to a destination that is, or resolves to, a private, loopback, link-local or similar address (see
 below). It is a **global** switch: with `false`, a request that can name a destination can make the
 engine connect to services inside your network. Prefer per-registration private reach (a
-registration's or provider entry's own `allow_private: true`, or a provider `base_url` written in
-`config.yaml`), which opens only that entry's configured origin. Cloud-metadata addresses stay refused whatever this says.
+registration's or provider entry's own `allow_private: true`, or a plugin instance's `private_reach`), which
+opens only that entry's configured origin. Cloud-metadata addresses stay refused whatever this says.
 
 **`proxy_resolution`**: when outbound connections go through `HTTPS_PROXY` / `HTTP_PROXY` /
 `ALL_PROXY`, `local` (default) has the engine resolve the name, judge every address, and tell the
@@ -2632,26 +2636,29 @@ host, leaves the address check to the proxy. When to change it: split-horizon DN
 resolve only at the proxy. **Risk with `proxy`:** the destination guard cannot judge an address it
 never sees.
 
-**Operator opt-out, scope of `block_private_addresses: false`.** The switch also opens private reach in
-egress classes 0, 1 and 3 to hosts a runtime plugin chooses, not only to hosts you wrote. Leave it
-`true` when any dropped-in plugin is enabled; `busbar --validate` prints one warning when it is `false`
-while `plugins.enabled` is `true`. With `proxy_resolution: proxy` and a proxy selected for the target, a
+**Operator opt-out, scope of `block_private_addresses: false`.** The switch opens private reach in every
+egress class to hosts a runtime plugin chooses, not only to hosts you wrote. Leave it
+`true` when any dropped-in plugin is enabled; `busbar --validate`, every boot and every apply print one warning
+when it is `false` (saying so when `plugins.enabled` is `true` too). With `proxy_resolution: proxy` and a proxy selected for the target, a
 name that does not resolve on the engine host (no answer, or the lookup failed) is handed to the proxy
 as `name:port` without the engine judging an address (`ProxyResolution::Proxy`): that is an operator
 mode, and the proxy's own egress policy is the only check on that origin. Core still judges the name
 itself first (literals, alternate encodings, metadata and localhost names), every address a name does
-resolve to, and the proxy hop itself, in the operator-infrastructure class (2). The unspecified addresses (`0.0.0.0`, `::`), the limited broadcast `255.255.255.255` and multicast
+resolve to, and the proxy hop itself, in the operator-infrastructure class (2). The egress proxy you configure
+is your own infrastructure: it is reached even on a private or loopback address with no allowlist entry (cloud
+metadata and link-local stay refused), and that never lends reach to the destinations dialled through it. The unspecified addresses (`0.0.0.0`, `::`), the limited broadcast `255.255.255.255` and multicast
 (`224.0.0.0/4`, `ff00::/8`), also in their IPv4-mapped, -compatible and NAT64 forms, are refused in
 every egress class and under a registration's `allow_private`, whatever this switch says.
 
 **The destination guard.** One check applies to every outbound connection busbar makes (provider
 upstreams, token endpoints, health probes, export sinks, plugin fetches, plane and plugin dials). It
-applies the default private-address refusal to a destination that comes from request data or the network (a
-target a caller or a plane names) is refused when it is, or resolves to, a private (RFC 1918),
+refuses a destination in every egress class when it is, or resolves to, a private (RFC 1918),
 loopback, link-local, CGNAT, IPv6 unique-local (`fc00::/7`) or IPv6 site-local (`fec0::/10`)
-address. A provider may reach its own configured origin when its `base_url` is written in `config.yaml` or its entry sets `allow_private: true` (a catalog `base_url` needs it).
-Declared operator-infrastructure Needs, such as a database, secret service or directory, retain
-their declared-target policy. Neither grants arbitrary requests permission to the same hostname.
+address, whoever wrote it: a URL in `config.yaml` is not consent. Only the operator's allowlist admits
+one: a provider's or plane registration's own `allow_private: true` (that entry's configured origin), or a
+plugin instance's `private_reach` (each origin listed; this covers identity providers, secret services,
+directories, stores, exporters and hooks). A refused call or instance open logs BUSBAR-5051, naming the host and
+the allowlist key. Neither grants arbitrary requests permission to the same hostname.
 A cloud-metadata address is refused for every destination, configured ones included (a configured
 name that later resolves to one is refused). The check runs after name resolution, and the
 connection is made to the address that was checked; an IP address written in a URL is checked as
@@ -2680,7 +2687,9 @@ removed: a configuration that still carries it loads, the key is ignored (it gra
 never written back) and one warning line says so. The scheme a
 destination may use is part of the same check: an export sink or hook on the `loopback-allowed`
 class takes `https://`, or plaintext `http://` only to loopback; an `open-web` destination (a
-webhook sink, an identity provider's documents) takes `https://` only.
+webhook sink, an identity provider's documents) takes `https://` only. The scheme rule is not a reach: an
+export sink or hook on loopback still needs its instance's `private_reach` (`http://localhost:4318`, for
+example).
 
 **Instance private reach: `private_reach`.** A registration's `allow_private` grants private reach to that
 registration's route; `private_reach` is the same consent for a plugin instance (a `store`, a `secrets.<name>`,
@@ -2695,12 +2704,17 @@ identity-providers:
     settings: { ... }
 ```
 
-- Absent or `[]`: no lift; the instance's dials are judged by their stated egress class, as above.
+- Absent or `[]`: no lift; every dial the instance makes to a private or loopback address is refused
+  (BUSBAR-5051), whatever egress class the plugin states (operator infrastructure and loopback-allowed included).
 - Each entry is an exact origin, `https://host[:port]` (the port defaults to 443): no path (not even a
   trailing `/`), query, userinfo, wildcard, CIDR or IP range. `http://host[:port]` (port 80 by default) is
   admitted only for a loopback host (`localhost`, `127.0.0.0/8`, `[::1]`) and needs the instance's
   `insecure_transport: { accept: plaintext, reason: "..." }` as any plaintext dial does. A malformed or
   repeated entry refuses the configuration (BUSBAR-3166), naming the entry's path.
+- `tcp://host:port` (the port is required) names an OPEN at that exact authority in any TLS mode: a database
+  (`tcp://10.0.0.5:5432`), a cache or a directory (`tcp://ldap.corp.internal:389`) that upgrades in band
+  (STARTTLS) or speaks plaintext. It never covers an `http(s)` fetch, takes no wildcard, and plaintext on it still
+  needs the instance's `insecure_transport`.
 - One non-exact form exists, on loopback alone: `http://localhost:*`, `http://127.0.0.1:*` or `http://[::1]:*` (or
   `https://`) is any port on that loopback host, for a test or development server that binds a random port.
   Every other entry is an exact origin.
@@ -2713,9 +2727,10 @@ identity-providers:
   takes both keys off the form (they are never forwarded to the auth module) and judges them as the same keys
   beside a `module`; its warnings and audit rows name `<plane>.<registration>.auth.connection`.
 - **The lift.** A dial by that instance whose target, as the dial locates it (its `host:port` and whether it is
-  TLS from the first byte), equals an entry may reach a private or loopback address: an `https` origin is judged
-  in the operator-infrastructure class; an `http` origin, and any origin written on loopback (the any-port form
-  included), in the loopback-allowed class, so such a lifted dial still reaches a loopback address only. It reads "any path on a declared authority,
+  TLS from the first byte; for a `tcp://` entry, an OPEN at that authority in any TLS mode), equals an entry may
+  reach a private or loopback address: an `https` or `tcp` origin is judged in the operator-infrastructure class;
+  an `http` origin, and any origin written on loopback (the any-port form included), in the loopback-allowed class,
+  so such a lifted dial still reaches a loopback address only. It reads "any path on a declared authority,
   nothing else": a URL taken from a response header or a document is lifted only when it names one of these
   exact authorities, and an endpoint discovered on another authority (a token endpoint on another host, for
   example) keeps its stated class and the public-only rule. It is never a class a plugin can state.
@@ -2731,6 +2746,13 @@ identity-providers:
   admin's full scope, as a change to `allow_private` does.
   An upstream form's implicit instance is logged and audited the same way, with resource
   `registration:<plane>.<registration>:reach=<origins>`, at every boot and reload that opens it.
+- **Upgrade from 1.5.5.** 1.5.5 reached these hosts with no allowlist. The first boot from 1.5.5 writes the entry
+  for every endpoint an instance's settings name whose host is, or resolves to, a private or loopback address
+  (`https://host:port`, `http://` on loopback, `tcp://host:port` for a database or directory URL), and
+  `allow_private: true` for every such provider; each entry is one report line and one
+  `migrate.private_reach_added` audit row. A plaintext `http://` endpoint on a private host that is not loopback
+  cannot be listed: serve it over `https://`. A deployment already running a 1.6.0 pre-release does not rerun the
+  upgrade: add the keys by hand.
 
 ### Advanced settings reference
 

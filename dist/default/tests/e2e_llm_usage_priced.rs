@@ -273,3 +273,125 @@ fn priced_llm_failover_is_billed_at_the_serving_members_exact_price() {
         "nothing is billed on a lane that did not serve: {usage}"
     );
 }
+
+/// PROM-145573c033fbe408 (docs/protocols "fields the target protocol cannot express", OpenAI
+/// `stream_options`): "honoured by Busbar, not forwarded: the caller's stream states usage as
+/// include_usage asks, and each far end is asked for its usage in its own dialect". An OpenAI far
+/// end streams three chunks and a final usage chunk. A caller asking `stream_options:
+/// {include_usage: true}` gets a stream that carries a usage chunk stating the far end's counts; a
+/// caller that does not ask gets a stream with no usage chunk; and the far end is asked for its
+/// usage in its own dialect both times.
+#[test]
+fn the_callers_stream_states_usage_exactly_as_include_usage_asks() {
+    use std::io::Write as _;
+    use std::sync::{Arc, Mutex};
+
+    const CHUNKS: [&str; 4] = [
+        r#"{"id":"cx-usage","object":"chat.completion.chunk","created":1,"model":"usage-model","choices":[{"index":0,"delta":{"role":"assistant","content":"Red"},"finish_reason":null}]}"#,
+        r#"{"id":"cx-usage","object":"chat.completion.chunk","created":1,"model":"usage-model","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"#,
+        r#"{"id":"cx-usage","object":"chat.completion.chunk","created":1,"model":"usage-model","choices":[],"usage":{"prompt_tokens":5,"completion_tokens":1,"total_tokens":6}}"#,
+        "[DONE]",
+    ];
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind the far end");
+    let port = listener.local_addr().expect("its address").port();
+    let asked: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
+    let seen = Arc::clone(&asked);
+    std::thread::spawn(move || {
+        for conn in listener.incoming().flatten() {
+            let seen = Arc::clone(&seen);
+            std::thread::spawn(move || {
+                let mut conn = conn;
+                let Some((_, body)) = common::upstream::read_request(&mut conn) else {
+                    return;
+                };
+                seen.lock().expect("the requests").push(body);
+                let events: String = CHUNKS
+                    .iter()
+                    .map(|chunk| format!("data: {chunk}\n\n"))
+                    .collect();
+                let _ = conn.write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\
+                         Connection: close\r\n\r\n{events}",
+                        events.len()
+                    )
+                    .as_bytes(),
+                );
+            });
+        }
+    });
+    let node = Deployment::new("stream-usage")
+        .keyless_provider("mock", "openai", &format!("http://127.0.0.1:{port}"))
+        .section(
+            "pools:\n  models:\n    usage-model:\n      provider: mock\n  \
+             insecure_transport: { accept: plaintext, reason: \"loopback scripted upstream\" }\n  \
+             e2e:\n    members:\n      - { model: usage-model }\n",
+        )
+        .boot();
+    let key = node.mint(&json!({ "name": "stream-usage", "allowed_pools": ["e2e"] }));
+    // The caller's stream: each `data:` payload that is JSON.
+    let stream = |include_usage: Option<bool>| -> Vec<Value> {
+        let mut body = json!({
+            "model": "e2e", "stream": true,
+            "messages": [{ "role": "user", "content": "Name a colour." }],
+        });
+        if let Some(include) = include_usage {
+            body["stream_options"] = json!({ "include_usage": include });
+        }
+        let reply = post_json(
+            node.data,
+            "/v1/chat/completions",
+            &key.token,
+            body.to_string().as_bytes(),
+        );
+        assert_eq!(reply.status, 200, "the stream is served: {}", reply.text());
+        reply
+            .text()
+            .lines()
+            .filter_map(|line| line.strip_prefix("data:"))
+            .filter_map(|data| busbar_contract::json::parse_value(data.trim().as_bytes()).ok())
+            .collect()
+    };
+    let usage_chunks = |events: &[Value]| -> Vec<Value> {
+        events
+            .iter()
+            .filter(|event| event["usage"].is_object())
+            .cloned()
+            .collect()
+    };
+
+    let asked_for = stream(Some(true));
+    let stated = usage_chunks(&asked_for);
+    assert_eq!(
+        stated.len(),
+        1,
+        "include_usage: true puts one usage chunk in the caller's stream: {asked_for:?}"
+    );
+    assert_eq!(
+        (
+            stated[0]["usage"]["prompt_tokens"].as_u64(),
+            stated[0]["usage"]["completion_tokens"].as_u64()
+        ),
+        (Some(5), Some(1)),
+        "the usage chunk states the far end's counts: {}",
+        stated[0]
+    );
+    for include_usage in [None, Some(false)] {
+        let unasked = stream(include_usage);
+        assert!(
+            usage_chunks(&unasked).is_empty(),
+            "a caller that does not ask ({include_usage:?}) gets no usage chunk: {unasked:?}"
+        );
+    }
+    let asked = asked.lock().expect("the requests");
+    assert_eq!(asked.len(), 3, "each stream reached the far end once");
+    for request in asked.iter() {
+        let request =
+            busbar_contract::json::parse_value(request).expect("the far end was asked in JSON");
+        assert_eq!(
+            request["stream_options"]["include_usage"].as_bool(),
+            Some(true),
+            "the OpenAI far end is asked for its usage in its own dialect: {request}"
+        );
+    }
+}

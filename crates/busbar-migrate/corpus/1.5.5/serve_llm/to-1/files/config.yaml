@@ -14,6 +14,7 @@ providers:
   mock:
     base_url: "http://127.0.0.1:${CORPUS_UPSTREAM_PORT}"
     api_key: { env: MOCK_KEY }
+    allow_private: true
 models:
   test-model:
     provider: mock

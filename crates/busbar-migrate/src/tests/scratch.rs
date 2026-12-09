@@ -147,7 +147,21 @@ pub(crate) fn facts() -> crate::Facts {
             metrics: "prometheus".to_owned(),
             traces: "otlp".to_owned(),
         },
+        resolver: crate::Resolver::new(answers),
     }
+}
+
+/// The name service in a test, never real DNS: two private names, a public one, one answered with cloud
+/// metadata; every other name has no answer.
+pub(crate) fn answers(name: &str) -> Vec<std::net::IpAddr> {
+    let address = match name {
+        "ollama.internal" => [10, 0, 0, 9],
+        "idp.corp.internal" => [10, 1, 2, 3],
+        "public.example" => [93, 184, 216, 34],
+        "meta.example" => [169, 254, 169, 254],
+        _ => return Vec::new(),
+    };
+    vec![std::net::IpAddr::from(address)]
 }
 
 /// The data listener's plaintext acceptance the upgrade writes for a 1.5.5 config that served it to the

@@ -2020,8 +2020,14 @@ fn resolve_advised(
         let line = line.clone();
         advisories.raise(move || tracing::warn!("{line}"));
     }
-    if !deploy.outbound.block_private_addresses && deploy.plugins.enabled {
-        advisories.warn_line("outbound.block_private_addresses is false while plugins are enabled: a dropped-in plugin can choose runtime hosts, and private addresses are reachable to them in egress classes 0, 1 and 3".into());
+    // The documented global opt-out from the destination guard's private-address refusal: said every time.
+    if !deploy.outbound.block_private_addresses {
+        let plugins = if deploy.plugins.enabled {
+            "; plugins are enabled, so a dropped-in plugin can choose runtime hosts and reach them too"
+        } else {
+            ""
+        };
+        advisories.warn_line(format!("outbound.block_private_addresses is false: private and loopback addresses are reachable in every egress class without allow_private or private_reach (cloud metadata stays refused){plugins}"));
     }
     for name in deploy.plane_rate_cards.keys().chain(
         deploy
@@ -2303,6 +2309,26 @@ fn resolve_advised(
         }
 
         for (entry, hooks) in &g.containers {
+            // HOOKS-ATTACH: a registration's own `hooks:` that is not a list of hook names is
+            // refused here, never read as the names it happens to hold (or as none).
+            let written = cfg.entry_document(entry);
+            if written
+                .as_ref()
+                .and_then(|entry| entry.get(busbar_contract::section::REGISTRATION_HOOKS_KEY))
+                .is_some_and(|listed| {
+                    !listed
+                        .as_array()
+                        .is_some_and(|names| names.iter().all(|name| name.is_string()))
+                })
+            {
+                errors.push(
+                    coded::config_hook_invalid(format!(
+                        "{section}.{entry}: `hooks:` must be a list of hook names from the \
+                         top-level `hooks:` map"
+                    ))
+                    .into(),
+                );
+            }
             for hook in hooks {
                 if !deploy.hooks.contains_key(hook) {
                     errors.push(

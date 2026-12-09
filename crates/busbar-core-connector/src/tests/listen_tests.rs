@@ -509,3 +509,121 @@ fn a_persistent_accept_failure_is_said_as_busbar_9002_once_per_backoff() {
         });
     });
 }
+
+/// LIM-CAP at its published boundary (docs/configuration.md, "Connection cap": "the listener backs
+/// off before it accepts again (5 ms, doubling to 250 ms; ...)"), on a real listener: every
+/// connection arriving past its cap is closed and counted, and the backoff before each next accept
+/// doubles from 5 ms and is held AT 250 ms, never above it, however many arrive. The root listener's
+/// `CAP` (crates/busbar/src/root/listener.rs) is this same constant.
+#[test]
+fn a_listener_past_its_cap_backs_off_up_to_and_held_at_the_250_ms_cap() {
+    use std::sync::Mutex;
+    use tracing::{field, span, Event, Metadata, Subscriber};
+
+    struct Backoffs(Arc<Mutex<Vec<u64>>>);
+    impl Subscriber for Backoffs {
+        fn enabled(&self, metadata: &Metadata<'_>) -> bool {
+            metadata.is_event() && metadata.fields().field("backoff_ms").is_some()
+        }
+        fn new_span(&self, _: &span::Attributes<'_>) -> span::Id {
+            span::Id::from_u64(1)
+        }
+        fn record(&self, _: &span::Id, _: &span::Record<'_>) {}
+        fn record_follows_from(&self, _: &span::Id, _: &span::Id) {}
+        fn enter(&self, _: &span::Id) {}
+        fn exit(&self, _: &span::Id) {}
+        fn event(&self, event: &Event<'_>) {
+            struct Visit<'a>(&'a Mutex<Vec<u64>>);
+            impl field::Visit for Visit<'_> {
+                fn record_u64(&mut self, field: &field::Field, value: u64) {
+                    if field.name() == "backoff_ms" {
+                        self.0.lock().unwrap().push(value);
+                    }
+                }
+                fn record_debug(&mut self, _: &field::Field, _: &dyn std::fmt::Debug) {}
+            }
+            event.record(&mut Visit(&self.0));
+        }
+    }
+
+    const PAST: usize = 9;
+    let said = Arc::new(Mutex::new(Vec::new()));
+    let read = Arc::clone(&said);
+    tracing::subscriber::with_default(Backoffs(said), || {
+        worker().block_on(async {
+            // Its own meter: `METERED` is another test's exact count.
+            fn unmetered() {}
+            let count = Arc::new(ConnCount::new(unmetered));
+            // A cap of 0: every arrival is past it.
+            let mut l = Listening::bind_stream_counted(
+                "127.0.0.1:0",
+                AcceptLimits {
+                    max_conns: 0,
+                    ..AcceptLimits::default()
+                },
+                Arc::clone(&count),
+            )
+            .unwrap();
+            let addr = l.local_addr();
+            let mut clients = Vec::new();
+            for _ in 0..PAST {
+                clients.push(Client::connect(addr).await.unwrap());
+            }
+            // 5 + 10 + 20 + 40 + 80 + 160 + 250 + 250 ms of backoff precede the ninth refusal.
+            let polled = tokio::time::timeout(Duration::from_secs(3), l.admit()).await;
+            assert!(polled.is_err(), "nothing past the cap is ever admitted");
+            assert_eq!(
+                count.refused(),
+                PAST as u64,
+                "each arrival refused and counted"
+            );
+            assert_eq!(count.live(), 0);
+            for mut past in clients {
+                let mut buf = [0_u8; 4];
+                let n = tokio::time::timeout(Duration::from_secs(2), past.read(&mut buf))
+                    .await
+                    .expect("closed")
+                    .unwrap_or(0);
+                assert_eq!(n, 0, "closed without a byte");
+            }
+        });
+    });
+    let delays = read.lock().unwrap().clone();
+    assert_eq!(delays.len(), PAST, "one backoff per refusal: {delays:?}");
+    assert_eq!(delays[0], 5, "the first backoff is 5 ms: {delays:?}");
+    assert!(
+        delays[..6].windows(2).all(|w| w[1] > w[0]),
+        "it doubles below the cap: {delays:?}"
+    );
+    assert!(delays[5] < 250, "160 ms is still under the cap: {delays:?}");
+    let cap = u64::try_from(AcceptBackoff::CAP.as_millis()).unwrap();
+    assert_eq!(cap, 250);
+    assert!(
+        delays[6..].iter().all(|d| *d == cap),
+        "held at exactly the cap once reached: {delays:?}"
+    );
+    assert!(
+        delays.iter().all(|d| *d <= cap),
+        "never above the cap: {delays:?}"
+    );
+}
+
+/// The published backoff values match the constants: docs/configuration.md states
+/// "(5 ms, doubling to 250 ms" and the code holds `AcceptBackoff::FIRST` and `AcceptBackoff::CAP`.
+#[test]
+fn the_documented_accept_backoff_matches_first_and_cap() {
+    let doc = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/configuration.md"),
+    )
+    .expect("docs/configuration.md reads");
+    let stated = format!(
+        "({} ms, doubling to {} ms",
+        AcceptBackoff::FIRST.as_millis(),
+        AcceptBackoff::CAP.as_millis()
+    );
+    assert_eq!(stated, "(5 ms, doubling to 250 ms");
+    assert!(
+        doc.contains(&stated),
+        "docs/configuration.md states the accept backoff as {stated:?}"
+    );
+}

@@ -1183,12 +1183,14 @@ fn audit_rows(report: &[String]) -> Vec<(&'static str, String)> {
                     .map(|(path, _)| ("migrate.ungoverned_binding_added", path))
             };
             // An acceptance the migration wrote: a listener 1.5.5 served in plaintext (UD-22), a
-            // provider 1.5.5 sent to in plaintext (UD-60), audited by listener or by plane and provider.
+            // provider 1.5.5 sent to in plaintext (UD-60), audited by listener or by plane and provider; a
+            // private reach it carried, by provider or instance.
             removed
                 .or_else(granted)
                 .map(|(action, subject)| (action, subject.to_owned()))
                 .or_else(|| busbar_migrate::carried_listener_audit(line))
                 .or_else(|| busbar_migrate::carried_provider_audit(line))
+                .or_else(|| busbar_migrate::carried_instance_audit(line))
         })
         .collect()
 }

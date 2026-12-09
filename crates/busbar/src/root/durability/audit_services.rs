@@ -323,6 +323,30 @@ impl AuditServices {
     }
 }
 
+/// One watch tick's stall judgement, from the oldest unstamped line's time (0 = nothing
+/// unstamped), the wall clock and the notary's stall threshold: `Some(true)` raises
+/// `AUDIT_NOTARY_STALLED` (the age is past the threshold and no stall is standing),
+/// `Some(false)` clears a standing stall (the age is back within it), `None` changes nothing.
+pub(crate) fn stall_transition(
+    oldest_ms: u64,
+    now_ms: u64,
+    stall_after_ms: u64,
+    stalled: bool,
+) -> Option<bool> {
+    let age = if oldest_ms == 0 {
+        0
+    } else {
+        now_ms.saturating_sub(oldest_ms)
+    };
+    if age > stall_after_ms && !stalled {
+        Some(true)
+    } else if age <= stall_after_ms && stalled {
+        Some(false)
+    } else {
+        None
+    }
+}
+
 /// THE 1 s WATCH (SEALING-FIX §3.3 "No restart", §5.1): raises `AUDIT_STAMP_FAILED{panic}` once
 /// when the notary task ends before the drain takes it, `AUDIT_STAMP_FAILED{signer_panic |
 /// bootstrap_signer_panic}` once per signer thread that exits, and `AUDIT_NOTARY_STALLED` once per
@@ -376,12 +400,10 @@ async fn watch(
             );
         }
         let oldest = progress.oldest_unstamped_ms.load(Ordering::Relaxed);
-        let age = if oldest == 0 {
-            0
-        } else {
-            busbar_kernel::store::now_ms().saturating_sub(oldest)
-        };
-        if age > stall_after_ms && !stalled {
+        let now = busbar_kernel::store::now_ms();
+        let transition = stall_transition(oldest, now, stall_after_ms, stalled);
+        if transition == Some(true) {
+            let age = now.saturating_sub(oldest);
             stalled = true;
             busbar_kernel::diag_error!(
                 busbar_kernel::diagnostics::AUDIT_NOTARY_STALLED,
@@ -393,7 +415,7 @@ async fn watch(
                     .saturating_add(1),
                 "audit lines have gone unstamped for too long"
             );
-        } else if age <= stall_after_ms && stalled {
+        } else if transition == Some(false) {
             stalled = false;
             tracing::info!(node, "audit lines are being stamped again");
         }

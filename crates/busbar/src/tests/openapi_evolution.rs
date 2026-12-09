@@ -224,3 +224,52 @@ fn the_published_audit_actions_omit_keyset_rotated() {
         "the engine catalogue lists keyset.rotated, which nothing writes"
     );
 }
+
+/// PROM-b35bc5ca3f388e38 (CHANGELOG 1.6.0: audit items gain `scheme`; "Migration: none; every 1.5.5
+/// member is unchanged"). The 1.5.5 admin document's `AuditEntry` (v1.5.5
+/// crates/busbar/src/admin/v1/json/openapi.json) had exactly these members, every one required. The
+/// published 1.6.0 `AuditEntry` keeps each of them, required, with its 1.5.5 type and format, and
+/// `scheme` is required.
+#[test]
+fn every_1_5_5_audit_entry_member_is_unchanged_and_scheme_is_required() {
+    const MEMBERS_1_5_5: [(&str, &str, Option<&str>); 8] = [
+        ("seq", "integer", Some("uint64")),
+        ("ts", "integer", Some("uint64")),
+        ("action", "string", None),
+        ("resource", "string", None),
+        ("outcome", "string", None),
+        ("principal", "string", None),
+        ("prev_hash", "string", None),
+        ("hash", "string", None),
+    ];
+    let document = json::parse_value(DOCUMENT.as_bytes()).expect("the admin document parses");
+    let entry = &document["components"]["schemas"]["AuditEntry"];
+    let required: BTreeSet<&str> = entry["required"]
+        .as_array()
+        .expect("AuditEntry states its required members")
+        .iter()
+        .filter_map(|member| member.as_str())
+        .collect();
+    for (member, kind, format) in MEMBERS_1_5_5 {
+        let schema = &entry["properties"][member];
+        assert_eq!(
+            schema["type"].as_str(),
+            Some(kind),
+            "AuditEntry.{member} keeps its 1.5.5 type: {schema}"
+        );
+        assert_eq!(
+            schema["format"].as_str(),
+            format,
+            "AuditEntry.{member} keeps its 1.5.5 format: {schema}"
+        );
+        assert!(
+            required.contains(member),
+            "AuditEntry.{member} stays required"
+        );
+    }
+    assert!(required.contains("scheme"), "AuditEntry.scheme is required");
+    assert_eq!(
+        entry["properties"]["scheme"]["type"].as_str(),
+        Some("integer")
+    );
+}

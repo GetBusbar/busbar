@@ -102,3 +102,16 @@ fn correlation_reads_single_headers_and_answers_them() {
         "nothing is answered for what was dropped"
     );
 }
+
+/// BUSBAR-8111: the admin envelope of an `unpriced_class` refusal carries the catalog code
+/// `BUSBAR-8111` beside its `error` object, and another reason's envelope does not.
+#[test]
+fn an_unpriced_class_envelope_carries_busbar_8111() {
+    let body = admin_envelope_body("unpriced_class", "class `web_search` is not priced");
+    let parsed = busbar_contract::json::parse_value(body.as_bytes()).expect("the envelope is JSON");
+    assert_eq!(parsed["code"], "BUSBAR-8111", "{body}");
+    assert_eq!(parsed["error"]["code"], "unpriced_class", "{body}");
+    let other = admin_envelope_body("not_found", "no such thing");
+    let other = busbar_contract::json::parse_value(other.as_bytes()).expect("the envelope is JSON");
+    assert_ne!(other["code"], "BUSBAR-8111");
+}

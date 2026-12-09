@@ -3500,8 +3500,13 @@ fn prepare_serving_owned(
     // The seats' hook plan is captured before the serving plan is drawn, so the implicit strategy
     // instances its member sets need (a member set naming a strategy word no configured hook
     // carries) are opened with the configured instances; a converting boot binds no seat and
-    // opens none.
-    let hook_plan = hooks::Plan::capture(cfg, &instances)?;
+    // opens none. Each seat's hooks also walk its section's member sets (XC-F10: a set whose
+    // members attach differing `hooks:` lists refuses the configuration here).
+    let section_groups = super::plane_seats::section_groups(
+        &cfg.instance_sections(),
+        &declared_paths(&registry, &instances)?,
+    )?;
+    let hook_plan = hooks::Plan::capture_pooled(cfg, &instances, &section_groups)?;
     if !converting {
         let implicit = hook_plan.implicit(cfg, &registry, &instances);
         instances.extend(implicit);
@@ -3607,10 +3612,6 @@ fn prepare_serving_owned(
         .collect::<Result<Vec<_>, String>>()?;
     let provisioning = super::provisioning::specifications(&cfg.min3, &auth)
         .map_err(|refusals| refusals.join("\n"))?;
-    let section_groups = super::plane_seats::section_groups(
-        &cfg.instance_sections(),
-        &declared_paths(&registry, &instances)?,
-    )?;
     let work_bounds = work_bounds(&cfg.instance_sections(), |instance| {
         effective_images.grammar.section_key_of(instance)
     })?;
@@ -5096,10 +5097,10 @@ impl ValidateOpened {
 
     /// Each provider whose `auth:` names an outbound style an admitted auth image declares, and whose credential
     /// an offline secret instance resolves, opened as boot opens it (its implicit `<provider>-outbound` binding,
-    /// `auth_bindings::bind_providers`) and closed at once: the refusal of each one its image refuses, worded
-    /// "provider '<p>' <style> credential (from <reference>) is invalid: <why>". A credential served by an
-    /// image the loader did not admit as resolving offline is not opened here (it may reach the network):
-    /// boot judges it.
+    /// `auth_bindings::bind_providers`) and closed at once: the refusal of each one its image refuses, worded as
+    /// BUSBAR-3125 "provider '<p>' <style> credential (from <reference>) is invalid: <why>". A credential
+    /// served by an image the loader did not admit as resolving offline is not opened here (it may reach the
+    /// network): boot judges it.
     pub(crate) async fn outbound_refusals(&self, cfg: &RootCfg, unset: &[String]) -> Vec<String> {
         use busbar_contract::secret::SecretAxis as _;
         use busbar_kernel::auth_bindings::{
@@ -5255,11 +5256,14 @@ impl ValidateOpened {
                 OpenError::Config { text, .. } | OpenError::Failed { text, .. }
                     if text.starts_with("credential: ") =>
                 {
-                    format!(
-                        "provider '{name}' {} credential (from {described}) is invalid: {}",
-                        implicit.style,
-                        &text["credential: ".len()..]
+                    busbar_kernel::diagnostics::coded::config_provider_credential_invalid(
+                        format_args!(
+                            "provider '{name}' {} credential (from {described}) is invalid: {}",
+                            implicit.style,
+                            &text["credential: ".len()..]
+                        ),
                     )
+                    .to_string()
                 }
                 _ => format!(
                     "provider '{name}' {} binding `auth.{}` was refused: {}",

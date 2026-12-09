@@ -127,6 +127,7 @@ pub(crate) async fn admit_format(
     loop {
         let advanced = match startup.advance().await {
             Err(busbar_kernel::persistence::startup::Error::UnsupportedFormat) => {
+                wait_out_newer_conversion(stored.as_ref()).await;
                 return Err(stored_format_refusal(stored.as_ref()).await);
             }
             Err(error) if first => return Err(inspection_refusal(error)),
@@ -194,8 +195,8 @@ fn log_first_start_wait(waiting: busbar_kernel::persistence::startup::Waiting) {
             since_change_s = since,
             claim_in_s = left,
             "waiting on the record-format conversion of this dataset by writer {owner}: last change \
-             {since} s ago, claimed in {left} s if it stays unchanged. A record-format upgrade \
-             needs the whole fleet stopped (docs/migration-1.6.md)."
+             {since} s ago, refused (NEWER) in {left} s if it stays unchanged: this build has no step \
+             to claim it. A record-format upgrade needs the whole fleet stopped (docs/migration-1.6.md)."
         );
         return;
     }
@@ -209,6 +210,125 @@ fn log_first_start_wait(waiting: busbar_kernel::persistence::startup::Waiting) {
          then: a restart resets the wait (startupProbe budget: docs/operations.md \"First start \
          with several replicas\")."
     );
+}
+
+/// The longest BUSBAR-9025 waits on a newer busbar's conversion whose rows keep changing: twice
+/// the stall window (180 s). Admission then refuses NEWER as it does once the owner publishes.
+const NEWER_CONVERSION_WAIT_CAP: std::time::Duration =
+    busbar_kernel::persistence::startup::FIRST_START_STALL.saturating_mul(2);
+
+/// BUSBAR-9025 in 1.6.0, which has no record-format step: while a newer busbar's conversion of
+/// this dataset is under way and its rows (dataset root, manifest, step cursor, owner's writer
+/// row) keep changing within the stall window, admission waits, logging the wait line. It only
+/// reads: it never claims, fences or rewrites anything. It returns once the owner publishes (no
+/// conversion under way any more), its rows stay unchanged for the window, a read fails, or the
+/// whole wait reaches [`NEWER_CONVERSION_WAIT_CAP`] (an owner whose rows never stop changing
+/// cannot hold the boot forever); the caller then refuses NEWER exactly as before.
+async fn wait_out_newer_conversion(backend: &dyn busbar_contract::persistence::PersistenceBackend) {
+    use busbar_kernel::persistence::startup::{Waiting, FIRST_START_STALL};
+    let started = tokio::time::Instant::now();
+    let mut observed: Option<([u8; 32], tokio::time::Instant)> = None;
+    let mut waits = 0u32;
+    while let Some((owner, digest)) = newer_conversion(backend).await {
+        let since = match observed {
+            Some((seen, since)) if seen == digest => since,
+            _ => tokio::time::Instant::now(),
+        };
+        observed = Some((digest, since));
+        let since_change = since.elapsed();
+        let waited = started.elapsed();
+        if since_change >= FIRST_START_STALL || waited >= NEWER_CONVERSION_WAIT_CAP {
+            return;
+        }
+        if waits.is_multiple_of(40) {
+            // "refused (NEWER) in N s": the earlier of the stall window and the cap.
+            let capped = since_change + (NEWER_CONVERSION_WAIT_CAP - waited);
+            log_first_start_wait(Waiting {
+                owner,
+                since_change,
+                window: FIRST_START_STALL.min(capped),
+                migrating: true,
+            });
+        }
+        waits = waits.wrapping_add(1);
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+}
+
+/// One coherent read of a newer busbar's record-format conversion under way: the manifest (in
+/// this build's namespace, none in the retired one) judged NEWER with its tail naming a format
+/// above this build's, and a step cursor beside it. Returns the owner the manifest names and a
+/// digest of the conversion's rows; `None` when no such conversion reads (or the read fails).
+async fn newer_conversion(
+    backend: &dyn busbar_contract::persistence::PersistenceBackend,
+) -> Option<([u8; 16], [u8; 32])> {
+    use busbar_kernel::persistence::import_target::target::{
+        manifest_address, retired_manifest_address, root_address, writer_address,
+    };
+    use busbar_kernel::persistence::startup::{classify, Format, RECORD_FORMAT};
+    let seal = busbar_kernel::seal::lend();
+    let manifest = manifest_address();
+    let cursor = busbar_contract::persistence::Address {
+        namespace: manifest.namespace,
+        key: busbar_migrate::records::CURSOR_KEY.to_vec(),
+    };
+    let info = backend.info();
+    let busbar_contract::persistence::ReadResult::Values {
+        observed_at,
+        values,
+    } = backend
+        .read(Arc::new(busbar_contract::persistence::Read {
+            dataset: info.dataset,
+            addresses: vec![manifest, retired_manifest_address(), cursor, root_address()],
+            time: None,
+        }))
+        .await
+        .ok()?
+    else {
+        return None;
+    };
+    if observed_at.authority != info.clock_authority || values.len() != 4 || values[1].is_some() {
+        return None;
+    }
+    let bytes = values[0].as_ref()?.expose(&seal);
+    let tail = u32::from_le_bytes(bytes.get(72..76)?.try_into().ok()?);
+    if classify(bytes, busbar_migrate::records::has_step) != Format::Newer
+        || tail <= RECORD_FORMAT
+        || values[2].is_none()
+    {
+        return None;
+    }
+    let owner: [u8; 16] = bytes.get(48..64)?.try_into().ok()?;
+    let busbar_contract::persistence::ReadResult::Values {
+        observed_at,
+        values: writer,
+    } = backend
+        .read(Arc::new(busbar_contract::persistence::Read {
+            dataset: info.dataset,
+            addresses: vec![writer_address(owner)],
+            time: None,
+        }))
+        .await
+        .ok()?
+    else {
+        return None;
+    };
+    if observed_at.authority != info.clock_authority || writer.len() != 1 {
+        return None;
+    }
+    let mut digest = busbar_contract::digest::Sha256Stream::new();
+    for row in values.iter().chain(writer.iter()) {
+        match row {
+            Some(value) => {
+                let value = value.expose(&seal);
+                digest.update([1u8]);
+                digest.update((value.len() as u64).to_le_bytes());
+                digest.update(value.as_slice());
+            }
+            None => digest.update([0u8]),
+        }
+    }
+    Some((owner, digest.finish()))
 }
 
 struct PluginFloorAuthority {

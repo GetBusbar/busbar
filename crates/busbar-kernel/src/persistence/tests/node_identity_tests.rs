@@ -413,3 +413,65 @@ fn an_unset_node_id_boots_as_the_persisted_identity() {
     assert_eq!(keep_as(&dir.0, None).unwrap(), minted);
     assert_eq!(keep(&dir.0).unwrap(), minted);
 }
+
+/// docs/configuration.md `node` (MAIN ruling, 9 Dec: the audit chain is per stable node.id): `node.id`
+/// names this node's stable identity, kept across restarts, and the audit chain is named by it, so
+/// a restart continues the chain. Two boots over one data directory with `node.id: edge-1`: both
+/// keep `edge-1` (the name `auditlog::node_chain` and `events::seal` stamp), each under a fresh
+/// incarnation of its own.
+#[tokio::test]
+async fn the_stable_node_id_survives_a_restart_and_names_the_one_audit_chain_both_boots_write() {
+    const DOC: &str = include_str!("../../../../../docs/configuration.md");
+    let prose = DOC.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        prose.contains(
+            "The audit chain is named by the stable identity, so a restart continues it."
+        ),
+        "docs/configuration.md states which identity names the audit chain"
+    );
+    assert!(
+        !prose.contains("The audit chain a boot writes is named by that boot's incarnation."),
+        "docs/configuration.md no longer says each boot writes a chain of its own"
+    );
+    let dir = DataDir::new();
+    let core = Arc::new(attach(Arc::new(Backend::default())).await);
+    let configured = operator_id("edge-1").unwrap();
+
+    let mut identities = Vec::new();
+    for _ in 0..2 {
+        let (stable, source) = (
+            keep_as(&dir.0, Some(&configured)).unwrap(),
+            StableSource::Persisted,
+        );
+        let boot = Arc::new(BootIdentity::new(core.clone()).unwrap());
+        boot.declare_stable(stable.clone()).unwrap();
+        let taken = boot.take_node("host").await.unwrap();
+        taken.lease.as_ref().unwrap().release().await.unwrap();
+        identities.push(NodeIdentity {
+            stable,
+            source,
+            incarnation: taken.id,
+        });
+    }
+    assert_eq!(identities[0].stable.as_str(), "edge-1");
+    assert_eq!(
+        identities[0].stable, identities[1].stable,
+        "both boots name the one chain `edge-1`"
+    );
+    assert_ne!(
+        identities[0].incarnation, identities[1].incarnation,
+        "each boot runs under a fresh incarnation"
+    );
+}
+
+/// The chain `admin` is the closed chain a 1.5.5 store carried (CHANGELOG 1.6.0, HA audit): a
+/// node whose `node.id` were `admin` would append to it, so `admin` is no node id (BUSBAR-1058).
+#[test]
+fn the_closed_single_chain_name_admin_is_no_node_id() {
+    let why = refused_id("admin");
+    assert!(why.contains("BUSBAR-1058"), "{why}");
+    assert!(
+        why.contains("admin"),
+        "the refusal names the reserved chain: {why}"
+    );
+}
