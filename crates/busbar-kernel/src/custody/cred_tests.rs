@@ -1026,3 +1026,55 @@ fn report_window_is_exactly_its_published_value() {
         "at 60 s the next report passes, counting the one held back"
     );
 }
+
+/// CHANGELOG LEASE-RENEWAL: a member's upstream credential is renewed off the request path once
+/// half its lease has run (a 60 s lease at 30 s), and a long lease is renewed no more than five
+/// minutes before it ends (a 3 h lease at 10 500 s), the margin being the five-minute default.
+#[tokio::test(start_paused = true)]
+async fn a_plane_member_renews_its_upstream_credential_at_half_its_lease_and_never_more_than_five_minutes_before_it_ends(
+) {
+    for (lease_s, not_yet_s, due_s) in [(60_u32, 29_u64, 2_u64), (10_800, 10_499, 2)] {
+        let fx = Fixture::new(CredPolicy::DEFAULT);
+        let endpoint = Endpoint::new(
+            &[
+                Reply::Token("tok-1", lease_s),
+                Reply::Token("tok-2", lease_s),
+            ],
+            Duration::ZERO,
+        );
+        let detached = Arc::new(AtomicUsize::new(0));
+        let detach = detacher(&endpoint, &detached);
+        settled(
+            fx.cache
+                .get(key(1), false, now(), minter(&endpoint), &detach),
+        )
+        .await
+        .expect("minted");
+        tokio::time::advance(Duration::from_secs(not_yet_s)).await;
+        let held = ready(
+            fx.cache
+                .get(key(1), false, now(), minter(&endpoint), &detach),
+        )
+        .expect("the held token");
+        assert_eq!(token(&held), b"tok-1");
+        assert_eq!(
+            detached.load(Ordering::SeqCst),
+            0,
+            "a {lease_s} s lease is not renewed at {not_yet_s} s"
+        );
+        tokio::time::advance(Duration::from_secs(due_s)).await;
+        let old = ready(
+            fx.cache
+                .get(key(1), false, now(), minter(&endpoint), &detach),
+        )
+        .expect("the old token is served while the renewal runs");
+        assert_eq!(token(&old), b"tok-1");
+        assert_eq!(
+            detached.load(Ordering::SeqCst),
+            1,
+            "a {lease_s} s lease is renewed by {} s",
+            not_yet_s + due_s
+        );
+        assert_eq!(endpoint.minted(), 1, "no request waited for the renewal");
+    }
+}

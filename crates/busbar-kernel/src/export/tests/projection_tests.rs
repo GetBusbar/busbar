@@ -654,3 +654,21 @@ fn projection_keys_are_instance_level_not_settings() {
     assert!(def.settings.key_names().contains(&"option".to_owned()));
     assert!(!def.settings.key_names().contains(&"streams".to_owned()));
 }
+
+/// DOC-SNIP-export-3 (docs/export.md): the refusal of a stream with no producer names the stream
+/// and lists the streams this release produces, in order, ending "arrives in a later release".
+#[test]
+fn a_producerless_stream_error_names_the_stream_and_lists_the_streams_this_release_produces() {
+    let errors = resolve_errs(
+        "req-log:\n  module: fixture-export\n  streams: [costs]\n  settings: {}\n",
+        &[ExportStream::Logs],
+    );
+    assert_error_mentions(
+        &errors,
+        &[
+            "export.req-log.streams: `costs` HAS NO PRODUCER in this release",
+            "It arrives in a later release. The streams this release produces are: \
+             metrics | logs | traces | events.",
+        ],
+    );
+}

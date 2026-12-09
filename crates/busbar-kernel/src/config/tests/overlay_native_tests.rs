@@ -191,3 +191,29 @@ async fn maintenance_reclaims_an_unpublished_overlay_only_after_its_generation_r
     assert!(overlay.get(&chunk).await.unwrap().is_none());
     assert!(overlay.get(&marker).await.unwrap().is_none());
 }
+
+#[test]
+fn a_read_of_a_newer_overlay_is_refused_with_busbar_3006_and_an_unreadable_one_is_uncoded() {
+    let newer = NativeOverlay::decode(Some(br#"{"version":4294967295}"#.to_vec())).unwrap_err();
+    assert!(newer.starts_with("BUSBAR-3006: "), "{newer}");
+    let unreadable = NativeOverlay::decode(Some(b"{not json".to_vec())).unwrap_err();
+    assert!(
+        !unreadable.starts_with("BUSBAR-"),
+        "an unreadable overlay's read refusal is uncoded: {unreadable}"
+    );
+}
+
+#[test]
+fn an_apply_over_a_corrupt_overlay_is_refused_with_busbar_3003() {
+    let refused = NativeOverlay::decode_for_write(Some(b"{not json".to_vec())).unwrap_err();
+    assert!(refused.starts_with("BUSBAR-3003: "), "{refused}");
+    assert!(refused.contains("refusing to overwrite"), "{refused}");
+}
+
+#[test]
+fn an_apply_over_a_newer_overlay_is_refused_with_busbar_3004() {
+    let refused =
+        NativeOverlay::decode_for_write(Some(br#"{"version":4294967295}"#.to_vec())).unwrap_err();
+    assert!(refused.starts_with("BUSBAR-3004: "), "{refused}");
+    assert!(refused.contains("refusing to overwrite"), "{refused}");
+}
