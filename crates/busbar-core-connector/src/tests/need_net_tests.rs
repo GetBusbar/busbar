@@ -8,7 +8,7 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use busbar_contract::crypto::testing::rcgen;
+use busbar_contract::crypto::testing::cert;
 use busbar_contract::secure::SecureVec;
 use busbar_kernel::plugin_config::TrustAnchor;
 use rustls::pki_types::pem::PemObject as _;
@@ -62,10 +62,10 @@ fn plain(addrs: &[SocketAddr]) -> Dial<'_> {
 
 /// A CA and an acceptor for a leaf it signs for `sans`, offering ALPN `h2`.
 fn tls_server(sans: &[&str]) -> (Vec<u8>, TlsAcceptor) {
-    use busbar_contract::crypto::testing::rcgen::{CertificateParams, IsCa, Issuer, KeyPair};
+    use busbar_contract::crypto::testing::cert::{CertificateParams, IsCa, Issuer, KeyPair};
     let ca_kp = KeyPair::generate().unwrap();
     let mut ca_params = CertificateParams::new(Vec::new()).unwrap();
-    ca_params.is_ca = IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    ca_params.is_ca = IsCa::Ca(cert::BasicConstraints::Unconstrained);
     let ca_cert = ca_params.self_signed(&ca_kp).unwrap();
     let issuer = Issuer::from_params(&ca_params, ca_kp);
     let leaf_kp = KeyPair::generate().unwrap();
@@ -916,12 +916,12 @@ async fn proxied_ip_literal_verifies_the_origin_address_without_sni() {
 /// A CA whose key is `ca_alg` and an acceptor for an `upstream.test` leaf it signed, offering ALPN
 /// `h2`: (ca_der, leaf_der, acceptor). The leaf's signature hash is the CA key's.
 fn tls_server_signed_with(
-    ca_alg: &'static rcgen::SignatureAlgorithm,
+    ca_alg: &'static cert::SignatureAlgorithm,
 ) -> (Vec<u8>, Vec<u8>, TlsAcceptor) {
-    use busbar_contract::crypto::testing::rcgen::{CertificateParams, IsCa, Issuer, KeyPair};
+    use busbar_contract::crypto::testing::cert::{CertificateParams, IsCa, Issuer, KeyPair};
     let ca_kp = KeyPair::generate_for(ca_alg).unwrap();
     let mut ca_params = CertificateParams::new(Vec::new()).unwrap();
-    ca_params.is_ca = IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    ca_params.is_ca = IsCa::Ca(cert::BasicConstraints::Unconstrained);
     let ca_cert = ca_params.self_signed(&ca_kp).unwrap();
     let issuer = Issuer::from_params(&ca_params, ca_kp);
     let leaf_kp = KeyPair::generate().unwrap();
@@ -975,7 +975,7 @@ async fn upgraded_binding(
 /// with SHA-256.
 #[tokio::test]
 async fn starttls_upgrades_the_stream_mid_way_and_its_facts_carry_the_peer_cert_hash() {
-    let (ca, leaf, acceptor) = tls_server_signed_with(&rcgen::PKCS_ECDSA_P256_SHA256);
+    let (ca, leaf, acceptor) = tls_server_signed_with(&cert::PKCS_ECDSA_P256_SHA256);
     let bound = upgraded_binding(ca, acceptor).await;
     assert_eq!(&*bound, &busbar_contract::crypto::sha256(&leaf)[..]);
 }
@@ -984,7 +984,7 @@ async fn starttls_upgrades_the_stream_mid_way_and_its_facts_carry_the_peer_cert_
 /// certificate is signed `ecdsa-with-SHA384`, never a SHA-256 the plugin's peer would not compute.
 #[tokio::test]
 async fn a_sha384_signed_far_end_binds_with_sha384() {
-    let (ca, leaf, acceptor) = tls_server_signed_with(&rcgen::PKCS_ECDSA_P384_SHA384);
+    let (ca, leaf, acceptor) = tls_server_signed_with(&cert::PKCS_ECDSA_P384_SHA384);
     let bound = upgraded_binding(ca, acceptor).await;
     assert_eq!(bound.len(), 48);
     assert_eq!(&*bound, &busbar_contract::crypto::sha384(&leaf)[..]);
@@ -1415,14 +1415,14 @@ async fn no_socket_at_the_path_is_refused() {
 async fn sweep_every_is_exactly_its_published_value() {
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
     assert_eq!(crate::tls::store::SWEEP_EVERY, Duration::from_secs(3_600));
-    let key = rcgen::KeyPair::generate().expect("key");
-    let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("params");
+    let key = cert::KeyPair::generate().expect("key");
+    let mut params = cert::CertificateParams::new(Vec::<String>::new()).expect("params");
     params
         .distinguished_name
-        .push(rcgen::DnType::CommonName, "Sweep CA");
-    params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-    params.not_before = rcgen::date_time_ymd(2020, 1, 1);
-    params.not_after = rcgen::date_time_ymd(2021, 1, 1);
+        .push(cert::DnType::CommonName, "Sweep CA");
+    params.is_ca = cert::IsCa::Ca(cert::BasicConstraints::Unconstrained);
+    params.not_before = cert::date_time_ymd(2020, 1, 1);
+    params.not_after = cert::date_time_ymd(2021, 1, 1);
     let pem = params.self_signed(&key).expect("self-signed").pem();
     let cfg = busbar_contract::yaml::from_str(&format!(
         "roots: none\ndestinations:\n  - match: upstream.test\n    trust_anchors: [{pem:?}]\n"
