@@ -5096,10 +5096,10 @@ impl ValidateOpened {
 
     /// Each provider whose `auth:` names an outbound style an admitted auth image declares, and whose credential
     /// an offline secret instance resolves, opened as boot opens it (its implicit `<provider>-outbound` binding,
-    /// `auth_bindings::bind_providers`) and closed at once: the refusal of each one its image refuses, worded
-    /// "provider '<p>' <style> credential (from <reference>) is invalid: <why>". A credential served by an
-    /// image the loader did not admit as resolving offline is not opened here (it may reach the network):
-    /// boot judges it.
+    /// `auth_bindings::bind_providers`) and closed at once: the refusal of each one its image refuses, worded as
+    /// BUSBAR-3125 "provider '<p>' <style> credential (from <reference>) is invalid: <why>". A credential
+    /// served by an image the loader did not admit as resolving offline is not opened here (it may reach the
+    /// network): boot judges it.
     pub(crate) async fn outbound_refusals(&self, cfg: &RootCfg, unset: &[String]) -> Vec<String> {
         use busbar_contract::secret::SecretAxis as _;
         use busbar_kernel::auth_bindings::{
@@ -5255,11 +5255,14 @@ impl ValidateOpened {
                 OpenError::Config { text, .. } | OpenError::Failed { text, .. }
                     if text.starts_with("credential: ") =>
                 {
-                    format!(
-                        "provider '{name}' {} credential (from {described}) is invalid: {}",
-                        implicit.style,
-                        &text["credential: ".len()..]
+                    busbar_kernel::diagnostics::coded::config_provider_credential_invalid(
+                        format_args!(
+                            "provider '{name}' {} credential (from {described}) is invalid: {}",
+                            implicit.style,
+                            &text["credential: ".len()..]
+                        ),
                     )
+                    .to_string()
                 }
                 _ => format!(
                     "provider '{name}' {} binding `auth.{}` was refused: {}",
