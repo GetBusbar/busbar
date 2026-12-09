@@ -11,6 +11,7 @@
 //!   the page's five columns and carries the rotation limits in Notes.
 
 const CONFIGURATION_MD: &str = include_str!("../../../../docs/configuration.md");
+const HOOKS_MD: &str = include_str!("../../../../docs/hooks.md");
 
 /// The cells of the one table row whose first cell is `first`.
 fn row<'a>(page: &'a str, first: &str) -> Vec<&'a str> {
@@ -249,5 +250,17 @@ fn migration_note_states_what_a_refused_155_plugin_gets() {
     assert!(
         bullet.contains("a download link when the plugin's name is known"),
         "the link is conditional on a known name: {bullet}"
+    );
+}
+
+#[test]
+fn the_hooks_page_states_hooks_are_accepted_only_at_the_section_level() {
+    assert!(
+        !HOOKS_MD.contains("ADDS to the section list"),
+        "a per-server or per-agent hooks list is refused at start, so it adds to nothing"
+    );
+    assert!(
+        HOOKS_MD.contains("accepted only at the section level"),
+        "the hooks page must say hooks: is section-level only"
     );
 }
