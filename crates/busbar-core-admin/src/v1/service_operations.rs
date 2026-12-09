@@ -1314,12 +1314,9 @@ impl AdminService {
                     "no root installed the Store overlay bootstrap registry".into(),
                 )
             })?;
-        let data_dir = busbar_kernel::preflight::fleet_data_dir();
         let rows = build(
             busbar_kernel::preflight::RegistryIn {
                 plugins: Some(scanned.as_ref().unwrap_or(&loaded.deploy.plugins)),
-                data_dir: data_dir.as_deref(),
-
                 inventory_only: true,
             },
             &mut |_| {},

@@ -11,5 +11,4 @@ pub(crate) mod durable;
 pub(crate) mod durable_documents;
 #[cfg(any(unix, windows))]
 pub(crate) mod ffi_thread;
-pub(crate) mod highwater;
 pub(crate) mod rows;
