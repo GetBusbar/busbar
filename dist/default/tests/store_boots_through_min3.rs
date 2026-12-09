@@ -266,15 +266,94 @@ fn a_refused_reload_open_leaves_the_old_store_instance_serving() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The variable naming the store-postgres plugin image the postgres boot stages (the default
+/// distribution does not link it into `busbar`; it is dropped in, as an operator installs it).
+const POSTGRES_IMAGE: &str = "BUSBAR_TEST_POSTGRES_CDYLIB";
+/// The variable holding the PEM text of the CA that issued the test server's certificate.
+const SERVICE_CA_PEM: &str = "BUSBAR_TEST_SERVICE_CA_PEM";
+
+/// The `host:port` authority of a `postgres://` URL (its userinfo, path and query left out).
+fn postgres_authority(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let rest = rest.rsplit_once('@').map_or(rest, |(_, host)| host);
+    rest.split(['/', '?']).next().unwrap_or(rest)
+}
+
+/// The postgres store over verified TLS (1.6.0 refuses a plaintext store unless the operator accepts
+/// it): the CI job serves PostgreSQL with a per-job CA, hands the test the URL (`sslmode=verify-full`)
+/// and the CA's PEM text, and names the dropped-in store-postgres image. The test stages that image,
+/// trusts the CA for the server's host only (`outbound.tls.destinations`, read from the environment),
+/// grants the store instance its one database origin (`private_reach: tcp://host:port`), boots, and
+/// boots again without rewriting the file. Run by `--ignored` alone; any of the three variables unset
+/// is a failure naming it, never a skip.
 #[test]
-#[ignore = "needs a reachable PostgreSQL server: set BUSBAR_TEST_POSTGRES_URL"]
+#[ignore = "needs a reachable PostgreSQL server over verified TLS: set BUSBAR_TEST_POSTGRES_URL (sslmode=verify-full), BUSBAR_TEST_SERVICE_CA_PEM and BUSBAR_TEST_POSTGRES_CDYLIB"]
 fn store_postgres_boots_through_the_min3_path() {
-    let url = std::env::var("BUSBAR_TEST_POSTGRES_URL").expect("BUSBAR_TEST_POSTGRES_URL");
+    let url = std::env::var("BUSBAR_TEST_POSTGRES_URL").unwrap_or_else(|_| {
+        panic!(
+            "BUSBAR_TEST_POSTGRES_URL is unset: this run asked for the postgres boot; never a skip"
+        )
+    });
+    assert!(
+        url.contains("sslmode=verify-full"),
+        "the postgres boot runs over verified TLS: BUSBAR_TEST_POSTGRES_URL states sslmode=verify-full"
+    );
+    let ca = std::env::var(SERVICE_CA_PEM).unwrap_or_else(|_| {
+        panic!("{SERVICE_CA_PEM} is unset: it holds the PEM of the CA the test server's certificate chains to")
+    });
+    assert!(
+        ca.contains("-----BEGIN CERTIFICATE-----"),
+        "{SERVICE_CA_PEM} holds the CA's PEM text, not a path"
+    );
+    common::needs_dropped_in_plugins(POSTGRES_IMAGE);
+    let library = PathBuf::from(std::env::var_os(POSTGRES_IMAGE).unwrap_or_else(|| {
+        panic!(
+            "{POSTGRES_IMAGE} is unset: it names the store-postgres image under test; never a skip"
+        )
+    }));
+    assert!(
+        library.is_absolute() && library.is_file(),
+        "{POSTGRES_IMAGE} names an existing absolute image: {}",
+        library.display()
+    );
     let dir = fixture_dir("postgres");
+    let manifest =
+        common::plugins::native_manifest("store", &library, common::plugins::FIXTURE_PUBLISHER);
+    let module = common::plugins::native_image(&library).name;
+    let image = std::fs::read(&library).expect("the store-postgres image reads");
+    let archive = common::plugins::signed(
+        &common::credentials::harness_release_key(),
+        manifest,
+        &image,
+    );
+    std::fs::write(dir.join("plugins/store-postgres.tar.gz"), archive)
+        .expect("stage the signed store-postgres archive");
+
+    let authority = postgres_authority(&url);
+    let host = authority
+        .rsplit_once(':')
+        .map_or(authority, |(host, _)| host)
+        .trim_start_matches('[')
+        .trim_end_matches(']');
+    assert!(
+        authority.contains(':') && !host.is_empty(),
+        "BUSBAR_TEST_POSTGRES_URL names its server's host and port"
+    );
     let (data, admin) = (common::boot::free_port(), common::boot::free_port());
-    let store = json::json!({ "module": "postgres", "settings": { "url": url } });
+    let store = json::json!({
+        "module": module.as_str(),
+        "private_reach": [format!("tcp://{authority}")],
+        "settings": { "url": url.as_str() },
+    });
     write_config(&dir, data, admin, &store);
     let config = dir.join("config.yaml");
+    let mut text = std::fs::read_to_string(&config).expect("the written config");
+    text.push_str(&format!(
+        "outbound:\n  tls:\n    destinations:\n      - match: {host}\n        \
+         trust_anchors: [ {{ env: {SERVICE_CA_PEM} }} ]\n",
+        host = json::json!(host),
+    ));
+    std::fs::write(&config, text).expect("write the trust of the server's CA");
     let node = Node::boot(&dir, "postgres");
     assert!(common::boot::healthz_answers(data), "{}", node.text());
     let before = written(&config);
