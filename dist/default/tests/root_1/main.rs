@@ -128,6 +128,9 @@ mod e2e_a2a_ag_ui;
 #[path = "../e2e_a2a_agent_route.rs"]
 mod e2e_a2a_agent_route;
 
+#[path = "../e2e_a2a_bind_auth.rs"]
+mod e2e_a2a_bind_auth;
+
 #[path = "../e2e_a2a_card.rs"]
 mod e2e_a2a_card;
 
