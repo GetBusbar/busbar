@@ -701,3 +701,239 @@ fn e2e_budget_refusal_an_unknown_name_outside_the_keys_grant_is_403_not_404_and_
         "the refused requests charged the key"
     );
 }
+
+/// The groups section of the store tests below: `ram` caps one request a day and holds a budget
+/// no call here reaches, so a second call the same day is refused by the request cap alone.
+const RAM_GROUPS: &str =
+    "groups:\n  ram:\n    limits:\n      - { requests: 1, per: day }\n      - { budget: 1000, per: day }\n";
+
+/// [`governed`]'s deployment, on the application (SQLite) Store when `durable`, else on the
+/// in-memory Store every deployment here names by default; not yet booted.
+fn store_deployment(tag: &str, upstream_url: &str, groups: &str, durable: bool) -> Deployment {
+    let deployment = Deployment::new(tag)
+        .keyless_provider("mock", "openai", upstream_url)
+        .section(&format!(
+            "pools:\n  models:\n    {MODEL}:\n      provider: mock\n  \
+             {POOL}:\n    members:\n      - {{ model: {MODEL} }}\n  \
+             insecure_transport: {{ accept: plaintext, reason: \"loopback scripted upstream\" }}\n  \
+             rate_card:\n{}  fees: {{ per_request: 0 }}\n",
+            common::llm_card::lane(MODEL, UTOK, UTOK)
+        ))
+        .section(groups);
+    if durable {
+        deployment.durable_store()
+    } else {
+        deployment
+    }
+}
+
+/// The group's `day` bucket as the operator reads it: (requests, spend in minor units); a bucket
+/// the read does not list holds nothing.
+fn group_day(node: &Node, group: &str) -> (u64, u64) {
+    let reply = node.operator("GET", &format!("/api/v1/admin/groups/{group}/usage"), None);
+    assert_eq!(
+        reply.status,
+        200,
+        "the group `{group}`'s usage read: {}",
+        reply.text()
+    );
+    let usage = reply.json();
+    let day = usage["buckets"]
+        .as_array()
+        .unwrap_or_else(|| panic!("the group usage read states its buckets: {usage}"))
+        .iter()
+        .find(|bucket| bucket["window"].as_str() == Some("day"))
+        .cloned();
+    day.map_or((0, 0), |day| {
+        (
+            day["requests"].as_u64().unwrap_or_default(),
+            day["spend_cents"].as_u64().unwrap_or_default(),
+        )
+    })
+}
+
+/// The group's `day` bucket once it shows `requests` requests (usage lands after the answer).
+fn group_day_after(node: &Node, group: &str, requests: u64) -> (u64, u64) {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let day = group_day(node, group);
+        if day.0 >= requests {
+            return day;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the group's {requests} request(s) never landed in its usage: {day:?}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+/// Stop the node with SIGTERM, wait for its exit, and start it again on the same files.
+fn restart(node: &mut Node) {
+    node.terminate();
+    assert!(
+        node.exited_within(std::time::Duration::from_secs(30))
+            .is_some(),
+        "the node exits on SIGTERM"
+    );
+    node.reboot();
+}
+
+/// PROM-7f4a2e568fc78185 (plugins/stores/memory): the Memory Store "keeps virtual keys, budgets,
+/// rate limits, and usage counters in process RAM". On the in-memory Store a key of the group
+/// `ram` spends one priced call: the group's day bucket and the key's usage show it, and the
+/// request cap refuses a second call. After a restart every one of them is gone: the key is no
+/// longer known, the group's bucket reads empty, and a fresh key of the group is served again
+/// although the day's one request was already used before the restart.
+#[test]
+fn the_memory_store_keeps_keys_budgets_rate_limits_and_usage_only_in_process_ram() {
+    assert_call_price();
+    let upstream = Scripted::start(200, &chat_answer(PROMPT_TOKENS, COMPLETION_TOKENS));
+    let mut node =
+        store_deployment("store-memory-ram", &upstream.url(""), RAM_GROUPS, false).boot();
+    let key = mint(&node, "ram-before", Some("ram"));
+    let served = post_json(node.data, "/v1/chat/completions", &key.token, &chat());
+    assert_eq!(served.status, 200, "the first call: {}", served.text());
+    let spent = charged_after(&node, &key, 1);
+    assert_eq!(spent.spend_cents, json!(CALL_CENTS), "{spent:?}");
+    assert_eq!(group_day_after(&node, "ram", 1), (1, CALL_CENTS));
+    let capped = post_json(node.data, "/v1/chat/completions", &key.token, &chat());
+    assert_eq!(
+        capped.status,
+        429,
+        "the request cap holds before the restart: {}",
+        capped.text()
+    );
+
+    restart(&mut node);
+
+    let gone = post_json(node.data, "/v1/chat/completions", &key.token, &chat());
+    assert_eq!(
+        gone.status,
+        401,
+        "a key the in-memory Store held does not survive the restart: {}",
+        gone.text()
+    );
+    assert_eq!(
+        group_day(&node, "ram"),
+        (0, 0),
+        "the group's budget spend and request count do not survive the restart"
+    );
+    let fresh = mint(&node, "ram-after", Some("ram"));
+    let served = post_json(node.data, "/v1/chat/completions", &fresh.token, &chat());
+    assert_eq!(
+        served.status,
+        200,
+        "the day's request count was in RAM: a fresh key of the group is served again: {}",
+        served.text()
+    );
+    assert_eq!(
+        charged_after(&node, &fresh, 1).requests,
+        json!(1),
+        "usage counts from zero after the restart"
+    );
+    assert_eq!(group_day_after(&node, "ram", 1), (1, CALL_CENTS));
+}
+
+/// PROM-2374a22ba0c7acf3 (vs/bifrost, vs/litellm "Distributed budgets"): "An in-memory Store tracks
+/// credit for its own node." Two nodes, each on the in-memory Store, carry the same group `ram`. A
+/// key of node A spends one priced call: node A's group bucket shows the call and its price, node
+/// B's reads nothing, node B does not know A's key, and B's own request cap still admits its first
+/// call although A used A's.
+#[test]
+fn an_in_memory_store_tracks_credit_for_its_own_node_only() {
+    assert_call_price();
+    let upstream = Scripted::start(200, &chat_answer(PROMPT_TOKENS, COMPLETION_TOKENS));
+    let a = store_deployment("store-memory-node-a", &upstream.url(""), RAM_GROUPS, false).boot();
+    let b = store_deployment("store-memory-node-b", &upstream.url(""), RAM_GROUPS, false).boot();
+    let key = mint(&a, "node-a", Some("ram"));
+    let served = post_json(a.data, "/v1/chat/completions", &key.token, &chat());
+    assert_eq!(served.status, 200, "node A's call: {}", served.text());
+    assert_eq!(
+        group_day_after(&a, "ram", 1),
+        (1, CALL_CENTS),
+        "node A's credit holds the call"
+    );
+    barrier(&b, "node-b");
+    assert_eq!(
+        group_day(&b, "ram"),
+        (0, 0),
+        "node B's credit holds nothing of node A's call"
+    );
+    let foreign = post_json(b.data, "/v1/chat/completions", &key.token, &chat());
+    assert_eq!(
+        foreign.status,
+        401,
+        "node B does not know node A's key: {}",
+        foreign.text()
+    );
+    let own = mint(&b, "node-b", Some("ram"));
+    let served = post_json(b.data, "/v1/chat/completions", &own.token, &chat());
+    assert_eq!(
+        served.status,
+        200,
+        "node B's request cap counts its own calls only: {}",
+        served.text()
+    );
+    assert_eq!(group_day_after(&b, "ram", 1), (1, CALL_CENTS));
+    assert_eq!(
+        group_day(&a, "ram"),
+        (1, CALL_CENTS),
+        "node A's credit is unchanged"
+    );
+}
+
+/// PROM-8b7f66b375f8c993 (plugins/stores/sqlite): "Durable governance state (keys, budgets, usage)
+/// in a single local SQLite file." On the application (SQLite) Store, written as one `db_path`
+/// file in the deployment's directory, a key of the group `ram` spends one priced call; after a
+/// restart on the same file the key is still served, its usage reads the same, and the group's day
+/// bucket still holds the call and its price.
+#[test]
+fn the_sqlite_store_keeps_keys_budgets_and_usage_across_a_restart_in_one_file() {
+    assert_call_price();
+    let groups = "groups:\n  ram:\n    limits:\n      - { budget: 1000, per: day }\n";
+    let upstream = Scripted::start(200, &chat_answer(PROMPT_TOKENS, COMPLETION_TOKENS));
+    let mut node = store_deployment("store-sqlite-durable", &upstream.url(""), groups, true).boot();
+    let file = node
+        .config_path()
+        .parent()
+        .expect("the deployment's directory")
+        .join("application.sqlite");
+    let key = mint(&node, "durable", Some("ram"));
+    let served = post_json(node.data, "/v1/chat/completions", &key.token, &chat());
+    assert_eq!(served.status, 200, "the call: {}", served.text());
+    let before = charged_after(&node, &key, 1);
+    assert_eq!(before.spend_cents, json!(CALL_CENTS), "{before:?}");
+    assert_eq!(group_day_after(&node, "ram", 1), (1, CALL_CENTS));
+    // In WAL mode the rows may sit in the file's `-wal` companion until a checkpoint: the file
+    // and its companion together hold the state.
+    let held = |path: &std::path::Path| std::fs::metadata(path).map_or(0, |meta| meta.len());
+    let mut wal = file.clone().into_os_string();
+    wal.push("-wal");
+    assert!(
+        std::fs::metadata(&file).is_ok_and(|meta| meta.is_file())
+            && held(&file) + held(std::path::Path::new(&wal)) > 0,
+        "the state is the one local SQLite file the store names: {}",
+        file.display()
+    );
+
+    restart(&mut node);
+
+    assert_eq!(
+        charged(&node, &key),
+        before,
+        "the key's usage survives the restart"
+    );
+    assert_eq!(
+        group_day(&node, "ram"),
+        (1, CALL_CENTS),
+        "the group's budget spend survives the restart"
+    );
+    let again = post_json(node.data, "/v1/chat/completions", &key.token, &chat());
+    assert_eq!(
+        again.status,
+        200,
+        "the key survives the restart: {}",
+        again.text()
+    );
+}
