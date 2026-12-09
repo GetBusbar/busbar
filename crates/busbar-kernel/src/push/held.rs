@@ -1839,7 +1839,7 @@ mod limit_bounds {
             (0..n).map(|_| ("x-h", b"v".to_vec())).collect()
         };
         let at = set_with(&pairs(16));
-        let set = parse_set(&at).ok().expect("16 headers are read");
+        let set = parse_set(&at).expect("16 headers are read");
         assert_eq!(set.task, "task-1");
         let over = set_with(&pairs(17));
         assert_eq!(parse_set(&over).err(), Some(Refusal::Invalid));
