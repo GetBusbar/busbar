@@ -2494,7 +2494,9 @@ fn running_executable() -> std::io::Result<std::fs::File> {
 /// failure to read the image is refused for this transition and retried on the next.
 type DigestCell = std::sync::OnceLock<String>;
 
-fn executable_sha256() -> Result<String, String> {
+/// Lowercase hex SHA-256 of the running image (`/proc/self/exe` on Linux, the platform-reported
+/// path elsewhere), kept once computed; a failed read is retried on the next call.
+pub fn executable_sha256() -> Result<String, String> {
     static DIGEST: DigestCell = DigestCell::new();
     once_digest(&DIGEST, || {
         use std::io::Read;
