@@ -482,3 +482,53 @@ fn a_principal_with_no_grant_is_documented_as_403_insufficient_scope() {
         );
     }
 }
+
+/// MIG-ldap-pin (PROM-a8df9e98fe3c3d97): the migration guide names the LDAP plugin revision this
+/// Engine pins. The commit docs/migration-1.6.md tells an LDAP operator to install is the prefix of
+/// the `busbar-auth-ldap` commit `scripts/ci-product-pins.json` pins.
+#[test]
+fn the_migration_guide_names_the_pinned_ldap_plugin_commit() {
+    const MIGRATION_FOR_LDAP: &str = include_str!("../../../../docs/migration-1.6.md");
+    const PINS: &str = include_str!("../../../../scripts/ci-product-pins.json");
+    let at = PINS
+        .find("\"repo\": \"busbar-auth-ldap\"")
+        .expect("the product pins name busbar-auth-ldap");
+    let after = &PINS[at..];
+    let commit_at = after
+        .find("\"commit\": \"")
+        .expect("the LDAP pin states its commit")
+        + 11;
+    let pinned = &after[commit_at..commit_at + 40];
+    assert!(
+        pinned.bytes().all(|b| b.is_ascii_hexdigit()),
+        "a full commit id: {pinned}"
+    );
+    let named = MIGRATION_FOR_LDAP
+        .split("built from `busbar-auth-ldap` commit `")
+        .nth(1)
+        .and_then(|rest| rest.split('`').next())
+        .expect("the migration guide names the LDAP plugin commit");
+    assert!(
+        named.len() >= 10 && pinned.starts_with(named),
+        "the guide's LDAP commit {named} is the pinned {pinned}"
+    );
+}
+
+/// MIG-sdk-package (PROM-369c6160a9bdcbfc): the migration guide names the SDK package that exists at
+/// this Engine revision: "rebuild it against the 1.6.0 SDK, `busbar-plugin-sdk`", the package
+/// crates/busbar-plugin-sdk/Cargo.toml declares.
+#[test]
+fn the_migration_guide_names_the_sdk_package_this_engine_builds() {
+    const MIGRATION_FOR_SDK: &str = include_str!("../../../../docs/migration-1.6.md");
+    const SDK_MANIFEST: &str = include_str!("../../../../crates/busbar-plugin-sdk/Cargo.toml");
+    assert!(
+        SDK_MANIFEST
+            .lines()
+            .any(|line| line.trim() == "name = \"busbar-plugin-sdk\""),
+        "the SDK package is busbar-plugin-sdk"
+    );
+    assert!(
+        MIGRATION_FOR_SDK.contains("rebuild it against the 1.6.0 SDK, `busbar-plugin-sdk`"),
+        "the migration guide names the SDK package"
+    );
+}
