@@ -995,3 +995,169 @@ fn an_audit_subject_of_max_subject_bytes_owns_a_latch_and_one_byte_more_is_bucke
     );
     assert!(held.contains_key(""), "the subject-less latch holds it");
 }
+
+/// LIM-BREAKER_OUTAGES: four plugin outages inside a minute leave the method's breaker closed; the
+/// fifth opens it.
+#[test]
+fn breaker_outages_four_do_not_open_and_the_fifth_does() {
+    assert_eq!(BREAKER_OUTAGES, 5);
+    let mut b = Breaker::default();
+    for i in 0..4 {
+        assert!(!b.outage(T0 + i), "outage {} does not open it", i + 1);
+    }
+    assert!(!b.open(T0 + 4), "four outages: still closed");
+    assert!(b.outage(T0 + 4), "the fifth outage opens it");
+    assert!(b.open(T0 + 5));
+}
+
+/// LIM-BREAKER_WINDOW_SECS: outages count toward the breaker for exactly 60 seconds: a fifth at 59
+/// seconds after the first opens it; a fifth at 60 seconds does not (the first has aged out).
+#[test]
+fn breaker_window_secs_counts_outages_inside_exactly_sixty_seconds() {
+    let four = |b: &mut Breaker| {
+        for at in [T0, T0 + 15, T0 + 30, T0 + 45] {
+            assert!(!b.outage(at));
+        }
+    };
+    let mut inside = Breaker::default();
+    four(&mut inside);
+    assert!(
+        inside.outage(T0 + 59),
+        "five outages inside 60 seconds open the breaker"
+    );
+    let mut outside = Breaker::default();
+    four(&mut outside);
+    assert!(
+        !outside.outage(T0 + 60),
+        "at 60 seconds the first outage has left the window: four, still closed"
+    );
+    assert!(!outside.open(T0 + 60));
+}
+
+/// LIM-DEFAULT_AGGREGATE_32: by default one IPv6 /32 admits 500 reserved failures across its /48s
+/// and refuses the 501st as the /32 aggregate's.
+#[test]
+fn default_aggregate_32_admits_500_and_refuses_the_501st() {
+    let policy = LoginLimitsPolicy::default();
+    assert_eq!(policy.source.aggregate_32, 500);
+    let mut t = SourceTable::default();
+    // Ten /48s of 2001:db8::/32, fifty /64s each: one failure per /64, fifty per /48.
+    for slash48 in 0..10u32 {
+        for slash64 in 0..50u32 {
+            let ip = ip(&format!("2001:db8:{slash48:x}:{slash64:x}::1"));
+            t.reserve(ip, &policy, false, T0)
+                .expect("under every ceiling of the hierarchy");
+        }
+    }
+    let refused = t.reserve(ip("2001:db8:a:0::1"), &policy, false, T0);
+    assert!(
+        matches!(
+            refused,
+            Err(SourceRefusal::Failures(SourceBucket::V6(32, net)))
+                if net == "2001:db8::".parse::<std::net::Ipv6Addr>().unwrap()
+        ),
+        "the 501st from a fresh /48 of the same /32 is refused by the /32 aggregate: {refused:?}"
+    );
+}
+
+/// LIM-MAX_SUBJECT: a 256-byte subject owns its own audit latch; a 257-byte one is counted on its
+/// action's subject-less latch, never truncated into a key.
+#[test]
+fn max_subject_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(MAX_SUBJECT, 256);
+    let mut g = AuditGate::default();
+    let at = T0 - T0 % 60;
+    let fits = "s".repeat(256);
+    let long = "s".repeat(257);
+    let kept = g.admit("auth.login_failed", &fits, 60, AuditBudget::Shared, at);
+    assert!(
+        kept.record && !kept.bucketed,
+        "a 256-byte subject is its own key"
+    );
+    assert!(g.latches["auth.login_failed"].contains_key(fits.as_str()));
+    let shared = g.admit("auth.login_failed", &long, 60, AuditBudget::Shared, at);
+    assert!(
+        shared.bucketed,
+        "a 257-byte subject is counted under the subject-less latch"
+    );
+    assert!(g.latches["auth.login_failed"].contains_key(""));
+    assert!(!g.latches["auth.login_failed"].contains_key(long.as_str()));
+}
+
+/// LIM-SUSTAINED_WINDOWS: an account throttled in four consecutive windows is not yet sustained; in
+/// the fifth it is.
+#[test]
+fn sustained_windows_holds_at_its_boundary() {
+    assert_eq!(SUSTAINED_WINDOWS, 4);
+    let mut s = Sustained::default();
+    let w = 900;
+    let start = T0 - T0 % w;
+    for window in 0..4u64 {
+        assert!(
+            !s.throttled("fp", w, start + window * w),
+            "window {}: not yet sustained",
+            window + 1
+        );
+    }
+    assert!(
+        s.throttled("fp", w, start + 4 * w),
+        "the fifth consecutive window is sustained"
+    );
+}
+
+/// LIM-DEFAULT_GLOBAL_PER_MINUTE: by default (and with `auth.login_limits` absent) the node's global
+/// alarm trips at 600 failures a minute: 599 do not trip it, the 600th does.
+#[test]
+fn default_global_per_minute_is_600() {
+    let policy = LoginLimitsPolicy::default();
+    assert_eq!(policy.global.failures_per_minute, 600);
+    let resolved = crate::auth::login_limits::policy::resolve(
+        None,
+        &Default::default(),
+        &crate::config::ClientAddressCfg::default(),
+    )
+    .expect("absent config resolves");
+    assert_eq!(resolved.global.failures_per_minute, 600);
+    let threshold = resolved.global.failures_per_minute;
+    let mut alarm = GlobalAlarm::default();
+    for n in 0..599u64 {
+        assert_eq!(
+            alarm.failure(threshold, T0 + n / 10),
+            None,
+            "failure {} in the minute does not trip it",
+            n + 1
+        );
+    }
+    assert_eq!(
+        alarm.failure(threshold, T0 + 59),
+        Some(AlarmChange::Tripped(600)),
+        "the 600th failure in the minute trips it"
+    );
+}
+
+/// LIM-RETRY_AFTER_MIN_SECS: a throttled sign-in's `Retry-After` is never under 60 seconds: a
+/// method window of 0 or 1 second answers 60, 60 answers 60, and 61 rounds up to 120.
+#[test]
+fn retry_after_min_secs_holds_at_its_boundary() {
+    let mut p = LoginLimitsPolicy::default();
+    for (method, window_secs, want) in [
+        ("zero", 0, 60),
+        ("one", 1, 60),
+        ("under", 59, 60),
+        ("minute", 60, 60),
+        ("over", 61, 120),
+    ] {
+        p.per_method.insert(
+            method.into(),
+            Limit {
+                max: 3,
+                window_secs,
+            },
+        );
+        assert_eq!(
+            p.retry_after_secs(method),
+            want,
+            "a {window_secs} s window answers Retry-After {want}"
+        );
+    }
+}
