@@ -3900,3 +3900,8 @@ mod forward_span {
         assert!(over.len() <= SPAN_FIELDS_MAX);
     }
 }
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "a")]
+#[path = "tests/port_limits_tests.rs"]
+mod limits_tests;

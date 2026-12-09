@@ -242,3 +242,100 @@ fn an_inventory_admits_max_resources_descriptors_and_refuses_one_more() {
     // The extra fact is valid by itself: only the total refuses it.
     assert!(inventory_of(vec![fact("a", 1..=n - 1), fact("b", n..=n)]).is_ok());
 }
+
+// ---- published bounds (F3-SOURCES signoff bindings) ----
+
+/// One upstream `a`, and an inventory over `kinds` kinds (`k0`, `k1`, ...) with `facts` (each in kind `k0`).
+fn built(kinds: usize, facts: Vec<ResourceFact>) -> Result<Arc<ResourceInventory>, ResourceError> {
+    use crate::upstreams::{ConfiguredUpstreams, UpstreamTls};
+    let definition = Arc::new(UpstreamDef {
+        name: "a".into(),
+        resource: None,
+        allow_private: false,
+        insecure_transport: None,
+        url: Some("https://upstream.example".into()),
+        command: None,
+        tls: UpstreamTls {
+            pin_spki: vec![],
+            client_identity: None,
+            trust: None,
+        },
+        auth: None,
+    });
+    let table = Arc::new(ConfiguredUpstreams::from_definitions(
+        [definition]
+            .iter()
+            .map(|d| (d.name.clone(), d.clone()))
+            .collect(),
+    ));
+    ResourceInventory::build(
+        &Caller::for_test(Arc::from("seat"), KindCode::Plane),
+        7,
+        (0..kinds).map(|n| format!("k{n}").into()).collect(),
+        facts,
+        Arc::clone(&table) as Arc<dyn Upstreams>,
+        crate::plane_driver::port_egress::upstream_targets("seat", table),
+        1 << 30,
+    )
+}
+
+/// A fact for scope `k0:<value>` whose one forward is descriptor `descriptor`.
+fn limit_fact(value: &str, descriptor: u32) -> ResourceFact {
+    ResourceFact {
+        scope: ScopeRef::of("k0", value),
+        forwards: vec![ForwardFact {
+            descriptor,
+            member_set: "seat".into(),
+            member: format!("seat{}a", crate::governance::PLANE_LANE_SEP).into(),
+            upstream: "a".into(),
+            wire_format: "".into(),
+            wire_name: "".into(),
+            method: "POST".into(),
+            target: "/generate".into(),
+        }],
+    }
+}
+
+#[test]
+fn an_inventory_declares_eight_kinds_and_a_ninth_is_over_the_limit() {
+    assert_eq!(MAX_KINDS, 8);
+    assert!(built(8, vec![limit_fact("a", 1)]).is_ok(), "8 kinds are declared");
+    assert!(
+        matches!(built(9, vec![limit_fact("a", 1)]), Err(ResourceError::Limit)),
+        "a 9th kind is over the limit"
+    );
+}
+
+#[test]
+fn an_inventory_holds_65536_resources_and_65537_is_over_the_limit() {
+    assert_eq!(MAX_RESOURCES, 65_536);
+    let facts = |count: u32| -> Vec<ResourceFact> {
+        (1..=count).map(|n| limit_fact(&format!("v{n}"), n)).collect()
+    };
+    assert!(
+        built(1, facts(65_536)).is_ok(),
+        "65,536 resources are admitted"
+    );
+    assert!(
+        matches!(built(1, facts(65_537)), Err(ResourceError::Limit)),
+        "a 65,537th resource is over the limit"
+    );
+}
+
+#[test]
+fn a_resource_value_of_256_bytes_is_valid_and_257_is_refused() {
+    assert_eq!(MAX_VALUE, 256);
+    assert!(valid_value(&"v".repeat(256)));
+    assert!(!valid_value(&"v".repeat(257)));
+    assert!(
+        built(1, vec![limit_fact(&"v".repeat(256), 1)]).is_ok(),
+        "a scope value of 256 bytes is admitted"
+    );
+    assert!(
+        matches!(
+            built(1, vec![limit_fact(&"v".repeat(257), 1)]),
+            Err(ResourceError::Value)
+        ),
+        "a scope value of 257 bytes is refused"
+    );
+}

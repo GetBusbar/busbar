@@ -1908,3 +1908,15 @@ fn park_budget_walk() {
         "the one replay past the budget is counted"
     );
 }
+
+/// Full histogram buffers wait for the maintenance thread in a process-wide park of 8 MiB: exactly sixteen
+/// full buffers fit it, and a seventeenth is over it (and replays on the request thread).
+#[test]
+fn the_histogram_park_budget_is_8_mib_so_sixteen_full_buffers_fit_and_a_seventeenth_does_not() {
+    let buffer = HIST_DRAIN_THRESHOLD * std::mem::size_of::<f64>();
+    assert_eq!(buffer, 524_288);
+    assert_eq!(HIST_PARK_BUDGET_BYTES, 8_388_608);
+    assert_eq!(HIST_PARK_MAX_BUFFERS, 16);
+    assert_eq!(HIST_PARK_MAX_BUFFERS * buffer, HIST_PARK_BUDGET_BYTES);
+    assert!((HIST_PARK_MAX_BUFFERS + 1) * buffer > HIST_PARK_BUDGET_BYTES);
+}
