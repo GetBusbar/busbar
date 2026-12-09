@@ -361,11 +361,11 @@ diagnostics! {
         "RETIRED. Nothing emits this code. A plane registration may set `allow_private`: core reads it as a boolean at the registration its plane declares and grants private reach to that registration's selected route alone, never to another registration, a provider, a request-supplied URL or a callback. A value that is not a boolean, or `allow_private` on a stdio registration, is refused naming the registration. `advanced.allow_destinations` was removed; a configuration that still carries it loads, the key is ignored and one warning line says so.",
         "Nothing emits this code. Set `allow_private: true` only on the registration that must reach a private target; cloud metadata and the gateway's own listeners stay refused whatever is written.";
 
-    /// RETIRED: configured providers retain private reach on their own core-selected origins.
+    /// RETIRED: a provider's private reach is its operator-written base_url or its `allow_private: true`.
     CONFIG_PROVIDER_DESTINATION_REFUSED = 3025, Config, Actionable, "config-provider-destination-refused", "1.6.0", true,
         "A provider URL names a private or loopback host the destination guard refuses",
-        "RETIRED. Configured providers retain private reach on their core-selected base/token routes. The grant is restricted to those origins and never becomes a global hostname permission. Metadata remains refused.",
-        "Nothing emits this code. Review the configured provider route; arbitrary requests and strict OPEN_WEB checks do not inherit its private reach.";
+        "RETIRED. Nothing emits this code. A provider reaches a private or loopback address when the operator wrote its base_url in config.yaml, or set the provider's allow_private: true in config.yaml for a base_url that comes from the providers catalog; without either the dial is refused (BUSBAR-5051). The grant is never a global hostname permission, and metadata, link-local and OPEN_WEB stay refused.",
+        "Nothing emits this code. For a catalog provider on a private or loopback address, set the provider's allow_private: true in config.yaml, or write its base_url there; arbitrary requests and strict OPEN_WEB checks do not inherit its private reach.";
 
     /// RETIRED: a metadata host-list entry that names no host is refused at startup, not warned about.
     CONFIG_METADATA_ENTRY_NAMES_NO_HOST = 3024, Config, Actionable, "config-metadata-entry-names-no-host", "1.6.0", true,
@@ -2329,7 +2329,7 @@ diagnostics! {
     EGRESS_DIAL_REFUSED = 5051, Proxy, BenignRecurring, "egress-dial-refused", "1.6.0", false,
         "An outbound dial was refused",
         "busbar refused an outbound connection: the destination guard refused the host or an address it answered, plaintext was not admitted to it (verdict `plaintext`: not covered by the instance's `insecure_transport: { accept: plaintext }`, even on loopback), or no trust anchor applies (BUSBAR-3140). The line carries the verdict, the class, the host, the owning plugin and need; the line and its `egress.dial_refused` audit record (`dest:<host>:<reason>:suppressed=<n>`) are written at most once a minute per host and reason, within one budget of 1024 BUSBAR-5047 and BUSBAR-5051 records a minute; every repeat held in between is counted and stated on the next as `suppressed=<n>`, and what no host's own record states (the count a host holds once its minute is over, or at shutdown, and the records the budget refused) is written in one `dest:*` summary record with `suppressed=<n>` and `over_budget=<n>`.",
-        "For a private registration target, set allow_private on that declared registration. Configured provider reach applies only to its own selected base/token origins. Use TLS and configure its CA under outbound.tls when needed; metadata and strict OPEN_WEB checks remain enforced.";
+        "For a private registration target, set allow_private on that declared registration. For a provider whose base_url comes from the providers catalog, set the provider's allow_private: true in config.yaml (a base_url written in config.yaml already reaches its own private address). Use TLS and configure its CA under outbound.tls when needed; metadata and strict OPEN_WEB checks remain enforced.";
 
     /// The host's own outbound framer could not render the request before any answer.
     EGRESS_LOCAL_FRAMER_FAILED = 5052, Proxy, Actionable, "egress-local-framer-failed", "1.6.0", false,

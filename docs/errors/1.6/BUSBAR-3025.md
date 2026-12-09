@@ -10,11 +10,11 @@ slug: docs/1.6/errors/BUSBAR-3025
 
 ## What it means
 
-RETIRED. Configured providers retain private reach on their core-selected base/token routes. The grant is restricted to those origins and never becomes a global hostname permission. Metadata remains refused.
+RETIRED. Nothing emits this code. A provider reaches a private or loopback address when the operator wrote its base_url in config.yaml, or set the provider's allow_private: true in config.yaml for a base_url that comes from the providers catalog; without either the dial is refused (BUSBAR-5051). The grant is never a global hostname permission, and metadata, link-local and OPEN_WEB stay refused.
 
 ## How to fix it
 
-Nothing emits this code. Review the configured provider route; arbitrary requests and strict OPEN_WEB checks do not inherit its private reach.
+Nothing emits this code. For a catalog provider on a private or loopback address, set the provider's allow_private: true in config.yaml, or write its base_url there; arbitrary requests and strict OPEN_WEB checks do not inherit its private reach.
 
 ---
 

@@ -156,6 +156,7 @@ identity-providers:
 {idps}{auth}{signing_key}providers:
   mock:
     api_key: {api_key}
+    allow_private: true
 pools:
   models:
     test-model:

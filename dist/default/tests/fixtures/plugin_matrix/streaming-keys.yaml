@@ -20,6 +20,7 @@ auth:
 providers:
   rt:
     api_key: none
+    allow_private: true
 streams:
   insecure_transport: { accept: plaintext, reason: "loopback test upstream" }
   # The session dials one of the plane's own members (PV-7).

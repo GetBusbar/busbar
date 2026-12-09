@@ -207,6 +207,7 @@ auth:
 providers:
   {PROVIDER}:
     api_key: {api_key}
+    allow_private: true
 pools:
   models:
 "#,

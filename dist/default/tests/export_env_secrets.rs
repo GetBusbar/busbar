@@ -107,7 +107,7 @@ fn write_1_5_5(dir: &Path, data: u16, providers: &str, extra: &str) {
         dir.join("config.yaml"),
         format!(
             "listen: \"127.0.0.1:{data}\"\nstore: {{module: memory}}\nplugins: {}\n\
-             providers:\n  mock:\n    api_key: {{ env: MOCK_KEY }}\nmodels:\n  test-model:\n    \
+             providers:\n  mock:\n    api_key: {{ env: MOCK_KEY }}\n    allow_private: true\nmodels:\n  test-model:\n    \
              provider: mock\nadmin_listen: \"127.0.0.1:{admin}\"\nadmin_listen_insecure_transport: {{ accept: [plaintext], reason: \"loopback test node\" }}\nadmin_require_mtls: false\nidentity-providers:\n  admin-tokens:\n    module: admin-tokens\n    token: {{ env: BUSBAR_ADMIN_TOKEN }}\nauth:\n  chain: [anonymous]\n  admin_auth: [admin-tokens]\n  role_bindings:\n    anonymous:\n      \"*\": {{ allowed_pools: [\"*\"] }}\n{extra}",
             common::plugins::trusted_config_document(&dir.join("plugins"))
         ),
@@ -363,7 +363,7 @@ fn write_1_5_5_unedited(dir: &Path, data: u16, extra: &str) {
         dir.join("config.yaml"),
         format!(
             "listen: \"127.0.0.1:{data}\"\nstore: {{module: memory}}\nplugins: {}\n\
-             providers:\n  mock:\n    api_key: {{ env: MOCK_KEY }}\nmodels:\n  test-model:\n    \
+             providers:\n  mock:\n    api_key: {{ env: MOCK_KEY }}\n    allow_private: true\nmodels:\n  test-model:\n    \
              provider: mock\nadmin_listen: \"127.0.0.1:{admin}\"\n{extra}",
             common::plugins::trusted_config_document(&dir.join("plugins"))
         ),

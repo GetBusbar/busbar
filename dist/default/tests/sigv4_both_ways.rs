@@ -790,6 +790,7 @@ auth:
 providers:
   bedrock-lane:
     api_key: {{ env: {UPSTREAM_CREDS_ENV} }}
+    allow_private: true
 models:
   {MODEL}:
     provider: bedrock-lane

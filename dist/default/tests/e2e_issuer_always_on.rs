@@ -217,6 +217,7 @@ groups:
 providers:
   mock:
     api_key: none
+    allow_private: true
 pools:
   models:
     test-model:

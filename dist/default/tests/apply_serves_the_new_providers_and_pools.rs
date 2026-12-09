@@ -72,6 +72,7 @@ auth:
 providers:
   {provider}:
     api_key: {{ env: APPLY_KEY }}
+    allow_private: true
 pools:
   models:
     m:

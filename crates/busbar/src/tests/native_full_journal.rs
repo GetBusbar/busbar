@@ -111,7 +111,7 @@ fn deployment(upstream: &str) -> Deployment {
         card: crate::native_listener_fixture::plane_card(),
         sections: format!(
             "auth:\n  chain: [anonymous]\n  role_bindings:\n    anonymous:\n      \"*\": {{ \
-             allowed_pools: [{POOL}] }}\nproviders:\n  upstream:\n    api_key: none\n{term}:\n  \
+             allowed_pools: [{POOL}] }}\nproviders:\n  upstream:\n    api_key: none\n    allow_private: true\n{term}:\n  \
              models:\n    {MODEL}:\n      provider: upstream\n  insecure_transport: {{ accept: \
              plaintext, reason: \"loopback scripted upstream\" }}\n  {POOL}:\n    members:\n      \
              - {{ model: {MODEL} }}\n",
