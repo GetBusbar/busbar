@@ -242,9 +242,10 @@
 # errfix-3125-open-coded (9 Dec 2026): total 439930 -> 439933 (+3, busbar 56041 -> 56044), MAIN ruling 8 Dec (size data not owner-gated), BUSBAR-3125 code on the open-path credential refusal
 # rc1 gap BUSBAR-7113 (mr/rc1-gap-7113-g, 9 Dec 2026): the nest_refused audit row names the asking plane instance, as the published page states: busbar 56044 -> 56052 (+8); total 439933 -> 439941, re-taken by the core_lines rule (scratch-5040/cl.pl).
 # rc1 gap BUSBAR-3118 (mr/rc1-gap-3118-fee, 9 Dec 2026): a plane section's negative fee is refused coded BUSBAR-3118, as the published page states: busbar-kernel 199961 -> 199965 (+4); total 439941 -> 439945, re-taken by the core_lines rule (scratch-5040/cl.pl).
+# rc1 gap BUSBAR-9025 (mr/rc1-gap-9025-e, 9 Dec 2026, MAIN ruling: wait then refuse NEWER): boot.rs admit_format waits read-only on a live newer record-format conversion with the 9025 line, then refuses NEWER before any write: busbar 56052 -> 56150 (+98); total 439945 -> 440043, re-taken by the core_lines rule (scratch-5040/cl.pl).
 # crate	lines
 
-busbar	56052
+busbar	56150
 busbar-artifact-metadata	751
 busbar-artifact-verifier	3772
 busbar-contract	20419
@@ -266,4 +267,4 @@ busbar-plugin-sdk	39189
 busbar-ports	2708
 busbar-seal	41
 plugin-loader	21262
-total	439945
+total	440043
