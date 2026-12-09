@@ -1095,3 +1095,27 @@ async fn a_signer_that_keeps_failing_logs_busbar_2049_reason_signer() {
         "the alert is raised once while the signer keeps failing: {after}"
     );
 }
+
+/// docs/configuration.md `audit.seal_every`: the notary-stall alert (BUSBAR-2050) "fires when no
+/// stamp has been written for ten intervals, at least one second". The threshold the 1 s watch
+/// compares the oldest unstamped line's age against is `seal_every` x 10 with a 1000 ms floor
+/// (`seal_every` itself is held to 1..=1000 ms).
+#[tokio::test]
+async fn the_stall_threshold_is_ten_seal_intervals_with_a_one_second_floor() {
+    for (seal_every_ms, stall_after_ms) in [
+        (1, 1_000),
+        (50, 1_000),
+        (100, 1_000),
+        (101, 1_010),
+        (250, 2_500),
+        (1_000, 10_000),
+    ] {
+        let (_fixture, _book, task) = notarised(seal_every_ms).await;
+        assert_eq!(
+            task.stall_after_ms(),
+            stall_after_ms,
+            "seal_every {seal_every_ms} ms"
+        );
+        task.stop().await.unwrap();
+    }
+}
