@@ -695,8 +695,6 @@ const PUBLISHED_DIAGNOSTIC_PROMISES: &[(u16, &str)] = &[
     (6008, "Plugin rollback rebuild failed AND reverting the version pin failed (disk out of sync)"),
     (6009, "--validate plugin pre-flight failed (structure, trust, conflict, or store resolution)"),
     (6010, "--list-plugins could not build a trust policy (plugins.trust is invalid)"),
-    (6011, "First-party anti-downgrade floor unreadable (booting with NO first-party floor)"),
-    (6012, "First-party anti-downgrade floor could not be persisted (it will not survive a restart)"),
     (6013, "Plugin-supplied text exceeded its cap and was cut"),
     (6014, "A plugin call was refused by an ABI rule"),
     (6017, "A plugin declares a retired ABI value"),
@@ -796,7 +794,7 @@ fn every_published_diagnostic_promise_names_its_registry_entry_and_nothing_else_
         all.iter().map(|d| (d.code, *d)).collect();
     assert_eq!(
         PUBLISHED_DIAGNOSTIC_PROMISES.len(),
-        304,
+        302,
         "the promise table lists every published, non-retired diagnostic"
     );
     for (code, title) in PUBLISHED_DIAGNOSTIC_PROMISES {

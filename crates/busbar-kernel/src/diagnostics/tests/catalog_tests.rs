@@ -419,6 +419,34 @@ fn the_deleted_router_chain_offload_codes_are_retired() {
     }
 }
 
+/// BUSBAR-6011 and BUSBAR-6012 reported the data-directory file floor (`plugin-highwater.json`).
+/// The automatic first-party floor belongs to the configured Store (docs/plugins.md: busbar does not
+/// read or write that file, even with `BUSBAR_DATA_DIR` set), so neither condition can occur: both
+/// are retired, never reused, and their pages send the operator to the Store.
+#[test]
+fn the_data_directory_floor_file_codes_are_retired() {
+    for (code, slug) in [
+        (6011, "plugin-firstparty-floor-unreadable"),
+        (6012, "plugin-firstparty-floor-unwritable"),
+    ] {
+        let d = Catalogue::NEUTRAL
+            .by_code(code)
+            .unwrap_or_else(|| panic!("{code} keeps its number in the registry"));
+        assert_eq!(d.slug, slug);
+        assert!(
+            d.retired,
+            "{code} has no reachable emitter and must be retired"
+        );
+        assert!(d.title.ends_with("— RETIRED"), "{code} title: {}", d.title);
+        assert!(
+            d.summary.starts_with("RETIRED. Nothing emits this code")
+                && d.summary.contains("Store"),
+            "{code} summary: {}",
+            d.summary
+        );
+    }
+}
+
 /// 1.6.0 removed `--ignore-overlay` (it is a usage error naming `--config-only`), so no catalogue
 /// entry may tell an operator to use it and 8012 must name the flag that causes it.
 #[test]
