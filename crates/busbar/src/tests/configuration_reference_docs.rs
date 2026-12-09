@@ -532,3 +532,46 @@ fn the_migration_guide_names_the_sdk_package_this_engine_builds() {
         "the migration guide names the SDK package"
     );
 }
+
+/// MAIN ruling (PROM-18c3143b3e2caa70; owner design: planes write the ledger and core bills rate
+/// card x ledger, with no balance checkpoints): `GET /api/v1/admin/verify` keeps `checkpoints`,
+/// `since`, `book_verified` and `discrepancies` for API stability, and answers them as constants
+/// (root/units_admin/bound.rs verify_effect: 0, null, false, 0). The admin API page and the published
+/// `VerifyView` say so, consistently: neither claims a sealed checkpoint is re-hashed or a book is
+/// measured, and each of the four members is documented as not applicable on this release.
+#[test]
+fn the_verify_answer_documents_its_checkpoint_fields_as_not_applicable() {
+    use busbar_contract::json::{self, JsonValueTrait as _};
+    const ADMIN_API_FOR_VERIFY: &str = include_str!("../../../../docs/admin-api.md");
+    const OPENAPI_FOR_VERIFY: &str = include_str!("../../../../dist/default/openapi.json");
+
+    let row = ADMIN_API_FOR_VERIFY
+        .lines()
+        .find(|line| line.starts_with("| `verify` |"))
+        .expect("the admin API page has the verify row");
+    assert!(
+        !row.contains("every sealed checkpoint re-hashes")
+            && !row.contains("measured against the last checkpoint"),
+        "the verify row claims checkpoint and book checks the node does not run: {row}"
+    );
+    assert!(
+        row.contains("no balance checkpoints are sealed"),
+        "the verify row says no balance checkpoints are sealed: {row}"
+    );
+
+    let document =
+        json::parse_value(OPENAPI_FOR_VERIFY.as_bytes()).expect("the admin document parses");
+    let view = &document["components"]["schemas"]["VerifyView"]["properties"];
+    for member in ["checkpoints", "since", "book_verified", "discrepancies"] {
+        let said = view[member]["description"].as_str().unwrap_or_default();
+        assert!(
+            said.starts_with("Not applicable on this release"),
+            "VerifyView.{member} is documented as not applicable on this release: {said}"
+        );
+    }
+    let findings = view["findings"]["description"].as_str().unwrap_or_default();
+    assert!(
+        !findings.contains("a checkpoint edited after it was sealed"),
+        "VerifyView.findings names only what verify can find: {findings}"
+    );
+}
