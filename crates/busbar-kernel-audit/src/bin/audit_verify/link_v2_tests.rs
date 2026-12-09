@@ -551,3 +551,127 @@ fn the_link_v2_page_is_the_producers_field_order() {
         );
     }
 }
+
+/// One V9 line of node 21 with `attempts` committed attempts, as the node's range read publishes it.
+fn published_line(attempts: u32) -> Value {
+    let mut record = line(1, attempts);
+    record.seq = 1;
+    record.chained_ms = 1_700_000_000_001;
+    record.hash = busbar_kernel_audit::digest_record(&record);
+    let body: Value =
+        json::parse_value(busbar_kernel_audit::expose::range_body(&[record], 1, 1).as_bytes())
+            .unwrap();
+    body["records"].as_array().unwrap().to_vec().remove(0)
+}
+
+/// The billing extension's size as the journal frames it: four bytes before each text, eight for each number.
+fn extension_size(record: &Value, layout: &[(&str, Kind, Option<&str>)]) -> usize {
+    let size = |value: &Value, kind: Kind| match kind {
+        Kind::Number => 8,
+        _ => 4 + value.as_str().unwrap().len(),
+    };
+    layout
+        .iter()
+        .filter(|(name, _, _)| name.starts_with("billing_"))
+        .map(|&(name, kind, _)| match name.split_once("[]") {
+            None => size(record.get(name).unwrap(), kind),
+            Some((group, rest)) => {
+                let key = rest.strip_prefix('.').unwrap();
+                record
+                    .get(group)
+                    .unwrap()
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|row| size(row.get(key).unwrap(), kind))
+                    .sum()
+            }
+        })
+        .sum()
+}
+
+/// Grow the identity texts of `line` by `extra` bytes in all, each staying within 4096 bytes.
+fn pad(line: &mut Value, mut extra: usize) {
+    let fill = |current: String, extra: &mut usize| {
+        let add = 4096usize.saturating_sub(current.len()).min(*extra);
+        *extra -= add;
+        json::json!(format!("{current}{}", "x".repeat(add)))
+    };
+    let set = line["billing_request_set"].as_str().unwrap().to_owned();
+    line["billing_request_set"] = fill(set, &mut extra);
+    let rows = line["billing_partitions"].as_array().unwrap().len();
+    for index in 1..rows {
+        for key in ["lane", "provider", "selected_set", "resource"] {
+            let current = line["billing_partitions"][index][key]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            line["billing_partitions"][index][key] = fill(current, &mut extra);
+        }
+    }
+    assert_eq!(extra, 0, "the line holds the padding");
+}
+
+/// LIM-ATTEMPTS (link_v2): a line of a session partition and 256 attempt partitions passes; a 257th attempt
+/// is refused by name.
+#[test]
+fn attempts_in_link_v2_admits_n_and_refuses_n_plus_one() {
+    let layout = tailed_layout(LINK_V2).unwrap();
+    let full = published_line(256);
+    assert_eq!(full["billing_partitions"].as_array().unwrap().len(), 257);
+    assert_eq!(link_v2::check(&full, &layout), Ok(()));
+    let mut over = full.clone();
+    let mut rows = over["billing_partitions"].as_array().unwrap().to_vec();
+    rows.push(rows[256].clone());
+    over["billing_partitions"] = json::json!(rows);
+    assert_eq!(
+        link_v2::check(&over, &layout),
+        Err("a billing_link.v1 line keeps more partitions than its bound")
+    );
+}
+
+/// LIM-ID_BYTES (link_v2): an identity of 4096 bytes passes, 4097 is refused; the user text likewise.
+#[test]
+fn id_bytes_in_link_v2_admits_n_and_refuses_n_plus_one() {
+    let layout = tailed_layout(LINK_V2).unwrap();
+    let base = published()[0].clone();
+    let group = |n: usize| {
+        let mut edited = base.clone();
+        edited["billing_request_set"] = json::json!("g".repeat(n));
+        link_v2::check(&edited, &layout)
+    };
+    assert_eq!(group(4096), Ok(()));
+    assert_eq!(
+        group(4097),
+        Err("a billing_link.v1 identity is empty or exceeds its bound")
+    );
+    let user = |n: usize| {
+        let mut edited = base.clone();
+        edited["user_present"] = json::json!("1");
+        edited["user"] = json::json!("u".repeat(n));
+        link_v2::check(&edited, &layout)
+    };
+    assert_eq!(user(4096), Ok(()));
+    assert_eq!(user(4097), Err("a billing_link.v1 user exceeds its bound"));
+}
+
+/// LIM-BILLING_BYTES (link_v2): a billing extension of exactly 4,194,304 framed bytes passes, one byte more is
+/// refused by name.
+#[test]
+fn billing_bytes_in_link_v2_admits_n_and_refuses_n_plus_one() {
+    const LIMIT: usize = 4_194_304;
+    let layout = tailed_layout(LINK_V2).unwrap();
+    let base = published_line(256);
+    let floor = extension_size(&base, &layout);
+    let mut exact = base.clone();
+    pad(&mut exact, LIMIT - floor);
+    assert_eq!(extension_size(&exact, &layout), LIMIT);
+    assert_eq!(link_v2::check(&exact, &layout), Ok(()));
+    let mut over = base;
+    pad(&mut over, LIMIT - floor + 1);
+    assert_eq!(extension_size(&over, &layout), LIMIT + 1);
+    assert_eq!(
+        link_v2::check(&over, &layout),
+        Err("the billing_link.v1 billing extension exceeds its bound")
+    );
+}

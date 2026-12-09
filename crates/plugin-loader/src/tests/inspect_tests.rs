@@ -401,3 +401,97 @@ fn deadline_fires_at_its_published_value() {
         "the request gave up at 10 s: {waited:?}"
     );
 }
+
+/// A distinct image no other test opens: the schema-bomb library with one marker byte appended, so its sha256 is
+/// its own and it is never opened here (the slot is held or the cap refuses first).
+fn probe_image(marker: &[u8]) -> (Vec<u8>, SignedManifest) {
+    let mut bytes = crate::test_host::cdylib_bytes("native_schema_bomb");
+    bytes.extend_from_slice(marker);
+    let manifest =
+        crate::test_native::test_manifest(&bytes, &["schema-bomb"]).expect("the stamp reads");
+    (bytes, manifest)
+}
+
+/// LIM-CAP_BYTES: a new image that brings the opened total to exactly 4 GiB passes the cap (and is then turned
+/// away only by the held slot); one that would bring it to 4 GiB + 1 is refused at the cap with a 503.
+#[test]
+fn cap_bytes_admits_exactly_four_gib_and_refuses_one_byte_more() {
+    let _serial = serial();
+    assert_eq!(CAP_BYTES, 4_294_967_296);
+    let (bytes, manifest) = probe_image(b"f3-cap-bytes");
+    let trust = crate::test_host::test_trust("native-schema-bomb");
+    let len = bytes.len() as u64;
+    let fake = [0xEF; 32];
+    let held = Slot::try_take([0; 32]).expect("the slot starts free");
+    let at_total = |total: u64| {
+        {
+            let mut cache = locked();
+            cache.opened.remove(&fake);
+            let others: u64 = cache.opened.values().map(|o| o.bytes).sum();
+            assert!(
+                cache.opened.len() + 1 < CAP_IMAGES,
+                "room for one more image by count"
+            );
+            cache.opened.insert(
+                fake,
+                Opened {
+                    bytes: total - len - others,
+                    opens: 1,
+                    pinned: false,
+                    header_former: None,
+                },
+            );
+        }
+        let answered = inspect(&bytes, &manifest, &trust);
+        locked().opened.remove(&fake);
+        answered
+    };
+    let (answer, outcome) = at_total(CAP_BYTES);
+    assert_eq!(
+        outcome.reason.as_deref(),
+        Some("busy"),
+        "exactly 4 GiB is under the cap: {:?}",
+        answer.as_ref().err()
+    );
+    let (answer, outcome) = at_total(CAP_BYTES + 1);
+    drop(held);
+    assert_eq!(outcome.reason.as_deref(), Some("inspect-cap"));
+    assert!(
+        matches!(answer.as_ref().err(), Some(Unanswered::Unavailable { text, retry_after_s }) if *retry_after_s == RETRY_AFTER_S && text.contains("4 GiB")),
+        "{:?}",
+        answer.as_ref().err()
+    );
+    assert_eq!(opens(&busbar_contract::crypto::sha256(&bytes)), 0);
+}
+
+/// LIM-RETRY_AFTER_S: a miss while the slot is held is a 503 whose `Retry-After` is 10 seconds.
+#[test]
+fn retry_after_s_holds_at_its_boundary() {
+    let _serial = serial();
+    assert_eq!(RETRY_AFTER_S, 10);
+    let (bytes, manifest) = probe_image(b"f3-retry-after");
+    let trust = crate::test_host::test_trust("native-schema-bomb");
+    let held = Slot::try_take([0; 32]).expect("the slot starts free");
+    let (answer, outcome) = inspect(&bytes, &manifest, &trust);
+    drop(held);
+    assert_eq!(outcome.reason.as_deref(), Some("busy"));
+    assert!(
+        matches!(
+            answer.as_ref().err(),
+            Some(Unanswered::Unavailable {
+                retry_after_s: 10,
+                ..
+            })
+        ),
+        "{:?}",
+        answer.as_ref().err()
+    );
+    assert!(matches!(
+        busy(),
+        Unanswered::Unavailable {
+            retry_after_s: 10,
+            ..
+        }
+    ));
+}
+

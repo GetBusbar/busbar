@@ -592,3 +592,54 @@ fn an_instance_block_at_nesting_max_is_upgraded_and_one_level_deeper_is_not_ente
         "a block past NESTING_MAX is never read: {over:?}"
     );
 }
+
+/// LIM-NESTING_MAX: an instance block 32 mappings down is read, one 33 down is left as written.
+#[test]
+fn nesting_max_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(super::NESTING_MAX, 32);
+    let at_depth = |wrappers: usize| {
+        let mut text = String::new();
+        for level in 0..wrappers {
+            text.push_str(&format!("{}k:\n", "  ".repeat(level)));
+        }
+        let indent = "  ".repeat(wrappers);
+        text.push_str(&format!(
+            "{indent}module: valkey\n{indent}settings:\n{indent}  url: redis://cache.internal/0\n"
+        ));
+        let (after, _) = upgraded(&text);
+        let mut at = &after;
+        for _ in 0..wrappers {
+            at = at.at("k");
+        }
+        at.at("settings").at("url").as_str().map(str::to_owned)
+    };
+    assert_eq!(
+        at_depth(32).as_deref(),
+        Some("redis://cache.internal:6379/0")
+    );
+    assert_eq!(at_depth(33).as_deref(), Some("redis://cache.internal/0"));
+}
+
+/// LIM-SCHEME_MAX: a scheme of 32 bytes is read, one of 33 is not.
+#[test]
+fn scheme_max_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(super::SCHEME_MAX, 32);
+    let url = |len: usize| format!("{}://cache.internal/0", "a".repeat(len));
+    let at_32 = url(32);
+    let scheme = "a".repeat(32);
+    assert_eq!(
+        super::non_web_scheme(&at_32),
+        Some((scheme.as_str(), "cache.internal/0"))
+    );
+    assert_eq!(super::non_web_scheme(&url(33)), None);
+}
+
+/// LIM-VALUE_MAX: a value of 2048 bytes is read as an address, one of 2049 is not.
+#[test]
+fn value_max_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(super::VALUE_MAX, 2048);
+    let url = |len: usize| format!("kafka://{}", "h".repeat(len - "kafka://".len()));
+    assert_eq!(url(2048).len(), 2048);
+    assert!(super::portless(&url(2048), &[]).is_some());
+    assert!(super::portless(&url(2049), &[]).is_none());
+}

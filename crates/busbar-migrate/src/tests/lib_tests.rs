@@ -670,6 +670,31 @@ fn conflicting_backup_created_during_conversion_preserves_source_and_cleans_stag
     assert!(!crate::files::sibling(&path, &format!(".busbar-new.{}", std::process::id())).exists());
 }
 
+/// LIM-MAX_CONFIG_BYTES: a config.yaml of exactly 16,777,216 bytes is read, one byte more is refused.
+#[test]
+fn max_config_bytes_admits_n_and_refuses_n_plus_one() {
+    const LIMIT: u64 = 16_777_216;
+    assert_eq!(crate::MAX_CONFIG_BYTES, LIMIT);
+    let scratch = Scratch::new();
+    let path = scratch.config("");
+    let sized = |len: u64| {
+        std::fs::File::create(&path)
+            .expect("a config")
+            .set_len(len)
+            .expect("sized");
+        crate::read_config(&path)
+    };
+    assert_eq!(sized(LIMIT).map(|text| text.len() as u64), Ok(LIMIT));
+    let refused = sized(LIMIT + 1).unwrap_err();
+    assert_eq!(refused.word(), "CONFIG");
+    assert!(
+        refused
+            .to_string()
+            .contains("is larger than 16777216 bytes"),
+        "{refused}"
+    );
+}
+
 /// A 1.5.5 config.yaml that is a link into another directory: the link's scratch directory, the
 /// target's, and config.yaml's path in the first.
 #[cfg(unix)]

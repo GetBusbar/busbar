@@ -259,3 +259,7 @@ mod limit_bounds {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "tests/attempt_tests.rs"]
+mod tests;
