@@ -373,3 +373,24 @@ fn expectations_are_the_operators() {
         assert!(with_expected(&classes, &wrong).is_err(), "{bad}");
     }
 }
+
+/// LIM-MAX_CLASS: a ledger thing is `[a-z0-9_.:]{1,64}` (docs/configuration.md). With both a
+/// 64-byte and a 65-byte class declared, the 64-byte one is kept and the 65-byte one is refused by
+/// its length alone (it is declared), and nothing of it is kept.
+#[test]
+fn max_class_keeps_n_bytes_and_refuses_n_plus_one() {
+    assert_eq!(MAX_CLASS, 64);
+    let at_limit = "a".repeat(MAX_CLASS);
+    let over = "b".repeat(MAX_CLASS + 1);
+    let mut usage = SessionUsage::declaring(&[at_limit.as_str(), over.as_str()]);
+    assert!(usage.declares(&at_limit) && usage.declares(&over));
+
+    assert_eq!(usage.ledger(&over, 5), Err(UsageInvalid::Class));
+    assert!(usage.is_empty(), "the 65-byte class keeps nothing");
+
+    usage.ledger(&at_limit, 7).expect("a 64-byte class is kept");
+    let kept: Vec<(&str, u64)> = usage.last().iter().map(|r| (&*r.class, r.amount)).collect();
+    assert_eq!(kept, vec![(at_limit.as_str(), 7)]);
+    assert_eq!(usage.ledger(&over, 9), Err(UsageInvalid::Class));
+    assert_eq!(usage.last().len(), 1);
+}
