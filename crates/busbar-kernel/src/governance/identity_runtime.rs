@@ -502,16 +502,37 @@ impl GovState {
     /// `v1:plain:` row re-sealed) refuses a plain row from now on (`refuse_plain_at_rest`). A pass
     /// that did not complete leaves plain accepted until the next boot, said once (BUSBAR-8024).
     /// An unkeyed node decides nothing: plain stays its form.
+    ///
+    /// The decision outlives the process (F3 SECAUDIT U1): a completed pass records it in the
+    /// store's at-rest marker (`AtRestMarker::refuse_plain`), and every later keyed boot or reload
+    /// over that store refuses plain BEFORE its pass, so a row planted while the node was down is
+    /// refused, never taken for a legacy row and re-sealed. A store with no record whose credential
+    /// or keyset rows are sealed (a keyed node ran over it: an older build, or the record was
+    /// removed) refuses from the start too, and is recorded. Only a store holding no sealed state
+    /// (the 1.5.5 upgrade, or a first keyed boot that sealed nothing before it stopped) re-seals. A
+    /// marker that cannot be read refuses plain and records nothing (fail closed); a record that
+    /// cannot be written is reported, and a later boot writes it.
     pub async fn boot_rewrap_credentials_async(
         &self,
         now: u64,
     ) -> RecordStoreResult<super::at_rest::Rewrap> {
-        let pass = self.rewrap_credentials_async(now).await;
         if self.at_rest_keys().is_none() {
-            return pass;
+            return self.rewrap_pass_async(now).await;
         }
-        match &pass {
-            Ok(done) if done.pending == 0 => self.refuse_plain_at_rest(),
+        let (marker, undecided) = self.plain_refusal_before_pass(now).await;
+        let pass = self.rewrap_pass_async(now).await;
+        let completed = matches!(&pass, Ok(done) if done.pending == 0);
+        if completed {
+            self.refuse_plain_at_rest();
+        }
+        match &marker {
+            _ if !undecided => {}
+            Some(marker) if completed => {
+                if let Err(error) = marker.refuse_plain(now).await {
+                    plain_refusal_unwritten(&error);
+                }
+            }
+            _ if completed => {}
             _ => crate::diagnostics::diag_warn!(
                 crate::diagnostics::CREDENTIAL_AT_REST_REWRAP_PENDING,
                 "the boot re-seal pass did not complete, so this node still accepts recoverable \
@@ -522,10 +543,120 @@ impl GovState {
         pass
     }
 
+    /// A reload's step BEFORE it installs keys (F3 SECAUDIT U1): the store's plain refusal (and, on
+    /// the process's first keyed pass, its sealed-state check) holds before the keys can open a
+    /// row, exactly as at boot.
+    pub async fn adopt_plain_refusal_async(&self, now: u64) {
+        self.plain_refusal_before_pass(now).await;
+    }
+
+    /// The store's plain refusal, adopted before a pass (F3 SECAUDIT U1). Its record, or a marker
+    /// that cannot be read, refuses plain. With no record, on the process's first keyed pass (boot,
+    /// or the reload that first installs keys), a store holding sealed state refuses plain too and
+    /// the record is written. The marker (`None`: a node that names no store) and whether plain is
+    /// still undecided (no record, no sealed state): only then does a completed boot pass record it.
+    async fn plain_refusal_before_pass(
+        &self,
+        now: u64,
+    ) -> (Option<super::at_rest::marker::AtRestMarker>, bool) {
+        // Held to the end of the decision: a concurrent caller waits for the first caller's, then
+        // sees what it decided (the record, or plain already refused in memory, read failure too).
+        // Marked checked only once the decision completed: a caller dropped mid-decision (a
+        // cancelled reload) leaves the check to the next caller.
+        let mut checked = self.keyed_pass.lock().await;
+        let decided = self.plain_refusal_decided(!*checked, now).await;
+        *checked = true;
+        decided
+    }
+
+    /// [`Self::plain_refusal_before_pass`]'s decision, `first` on the process's first keyed pass.
+    async fn plain_refusal_decided(
+        &self,
+        first: bool,
+        now: u64,
+    ) -> (Option<super::at_rest::marker::AtRestMarker>, bool) {
+        if self.is_storeless() {
+            return (None, true);
+        }
+        let marker = match super::at_rest::marker::AtRestMarker::new(self.core.clone()) {
+            Ok(marker) => marker,
+            Err(error) => {
+                self.plain_refusal_unread(&error.into());
+                return (None, false);
+            }
+        };
+        match marker.plain_refused().await {
+            Ok(false) => {}
+            Ok(true) => {
+                self.refuse_plain_at_rest();
+                return (Some(marker), false);
+            }
+            Err(error) => {
+                self.plain_refusal_unread(&error.into());
+                return (Some(marker), false);
+            }
+        }
+        if !first {
+            return (Some(marker), true);
+        }
+        match self.holds_sealed_state().await {
+            Ok(false) => return (Some(marker), true),
+            Ok(true) => {
+                self.refuse_plain_at_rest();
+                crate::diagnostics::diag_warn!(
+                    crate::diagnostics::CREDENTIAL_AT_REST_REWRAP_PENDING,
+                    "a keyed node ran over this store before, but the at-rest marker holds no record \
+                     that recoverable credentials stored in the clear are refused (an older build, \
+                     or the record was removed): they are refused from now on (BUSBAR-8039) and it \
+                     is recorded"
+                );
+                if let Err(error) = marker.refuse_plain(now).await {
+                    plain_refusal_unwritten(&error);
+                }
+            }
+            Err(error) => self.plain_refusal_unread(&error),
+        }
+        (Some(marker), false)
+    }
+
+    /// The plain refusal could not be read (F3 SECAUDIT U1): plain is refused for this process
+    /// (fail closed), and nothing is recorded.
+    fn plain_refusal_unread(&self, error: &busbar_contract::records::RecordStoreError) {
+        self.refuse_plain_at_rest();
+        plain_refusal_unreadable(error);
+    }
+
+    /// Whether the deployment keyset row or a credential row is sealed: a keyed node ran over this
+    /// store before (F3 SECAUDIT U1). Envelopes only, nothing opened. Bounded: one keyset row read
+    /// (sealed on every store a keyed node booted over), and only when it is not sealed one
+    /// credential listing, scanned up to its first sealed row; at most once per process (the first
+    /// keyed pass), and only when the store holds no record.
+    async fn holds_sealed_state(&self) -> RecordStoreResult<bool> {
+        if let Ok(keyset) = crate::persistence::boot_identity::BootIdentity::new(self.core.clone())
+        {
+            if keyset.keyset_sealed().await? {
+                return Ok(true);
+            }
+        }
+        let rows = self.core.identity().list_credentials_since(0).await?;
+        Ok(rows
+            .iter()
+            .any(|row| super::at_rest::sealed_kid(&row.secret).is_some()))
+    }
+
+    /// The reload's pass (and every pass but the boot's): the store's plain refusal is adopted
+    /// first (F3 SECAUDIT U1), as at boot, so keys a reload installs never re-seal a planted row.
     pub async fn rewrap_credentials_async(
         &self,
         now: u64,
     ) -> RecordStoreResult<super::at_rest::Rewrap> {
+        if self.at_rest_keys().is_some() {
+            self.plain_refusal_before_pass(now).await;
+        }
+        self.rewrap_pass_async(now).await
+    }
+
+    async fn rewrap_pass_async(&self, now: u64) -> RecordStoreResult<super::at_rest::Rewrap> {
         // A landed lost reply can already look freshly sealed. Resolve its original
         // receipt before stale filtering, and publish only the canonical snapshot.
         self.refresh_async().await?;
@@ -566,6 +697,30 @@ impl GovState {
         }
         Ok(pass)
     }
+}
+
+/// The store's plain refusal could not be read (F3 SECAUDIT U1): plain is refused for this
+/// process (fail closed), and nothing is recorded.
+#[cold]
+fn plain_refusal_unreadable(error: &busbar_contract::records::RecordStoreError) {
+    crate::diagnostics::diag_warn!(
+        crate::diagnostics::CREDENTIAL_AT_REST_REWRAP_PENDING,
+        error = %error,
+        "the at-rest marker could not be read, so recoverable credentials stored in the clear \
+         (v1:plain) are refused (BUSBAR-8039) and none is re-sealed; a boot that reads it re-seals \
+         them if the store holds no sealed state"
+    );
+}
+
+/// The plain refusal record was not written (F3 SECAUDIT U1): this process refuses plain anyway.
+#[cold]
+fn plain_refusal_unwritten(error: &str) {
+    crate::diagnostics::diag_warn!(
+        crate::diagnostics::CREDENTIAL_AT_REST_REWRAP_PENDING,
+        error = %error,
+        "the at-rest marker did not record that plain credentials are refused; this node refuses \
+         them, and a later boot records it"
+    );
 }
 
 /// One exact key row's revision and tombstone, applied to the cache. `true` when the row is live

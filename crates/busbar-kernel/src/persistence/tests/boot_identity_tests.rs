@@ -713,6 +713,34 @@ async fn a_plain_keyset_row_is_sealed_on_the_first_keyed_boot() {
     );
 }
 
+/// F3 SECAUDIT U1: once the at-rest boot pass decided to refuse plain, a plain keyset row is one a
+/// store writer planted (a seed he chose, so audit keys he knows). It is refused by the read and by
+/// the re-seal pass (BUSBAR-8039), and stays as it is: never sealed, never adopted.
+#[tokio::test]
+async fn a_plain_keyset_row_is_refused_once_plain_is_refused() {
+    let backend = Arc::new(Backend::default());
+    let core = Arc::new(attach(backend).await);
+    let seed = "6f".repeat(32);
+    let planted = BootIdentity::new(core.clone()).unwrap();
+    assert_eq!(planted.keep_keyset(&seed).await.unwrap(), seed);
+    let keys = keyset_keys(7);
+    keys.as_deref().unwrap().refuse_plain();
+    let keyed = BootIdentity::new(core).unwrap().sealing_keyset_under(keys);
+    assert!(
+        keyed.stored_keyset().await.is_err(),
+        "a planted plain seed was adopted"
+    );
+    assert!(
+        keyed.rewrap_keyset().await.is_err(),
+        "the re-seal pass sealed a planted plain seed"
+    );
+    assert_eq!(
+        raw_keyset_row(&keyed).await,
+        seed.as_bytes(),
+        "the planted row was sealed"
+    );
+}
+
 /// SECRETS-AUDIT SA-1 rotation: `auth.signing_key` rotates to a new key with the old one as the
 /// at-rest `previous`. A boot with new + previous opens the seed sealed under the previous key; the
 /// one at-rest rewrap pass that re-seals credentials re-seals the keyset row under the new kid

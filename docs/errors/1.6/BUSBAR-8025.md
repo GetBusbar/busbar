@@ -8,7 +8,7 @@ slug: docs/1.6/errors/BUSBAR-8025
 
 ## What it means
 
-A recoverable credential (a signed-request secret) minted by 1.5.5 is stored as v1:plain. It still authenticates. A boot or reload with auth.signing_key configured re-seals it under the key derived from it. Once a keyed node's boot re-seal pass has completed, a row it then finds stored in the clear is refused instead (BUSBAR-8039).
+A recoverable credential (a signed-request secret) minted by 1.5.5 is stored as v1:plain. It still authenticates. A boot or reload with auth.signing_key configured re-seals it under the key derived from it. Once a keyed boot re-seal pass has completed over the store (recorded in the store's at-rest marker, so it holds across restarts and reloads), or the store holds state a keyed node sealed, a row found stored in the clear is refused instead (BUSBAR-8039).
 
 ## How to fix it
 

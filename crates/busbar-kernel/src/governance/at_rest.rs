@@ -319,9 +319,11 @@ fn refused(keys: Option<&AtRestKeys>, meta: &CredentialMeta, kid: &str) {
 }
 
 /// A `v1:plain:` row refused by keys that refuse plain (SA-16): counted every time, reported once
-/// per credential id (at most [`REFUSED_KIDS_CAP`] ids per process). The value is never used.
+/// per credential id (at most [`REFUSED_KIDS_CAP`] ids per process). The value is never used. Also
+/// the refusal of the other rows the at-rest key seals when one is found in the clear (the
+/// deployment keyset, the issuer's kept signing key; F3 SECAUDIT U1).
 #[cold]
-fn plain_refused(meta: &CredentialMeta) {
+pub fn plain_refused(meta: &CredentialMeta) {
     metrics::counter!(crate::snapshot::CREDENTIAL_AT_REST_PLAIN_REFUSED_TOTAL).increment(1);
     let id = &meta.id[..meta
         .id
