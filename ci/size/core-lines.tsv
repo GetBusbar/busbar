@@ -247,6 +247,7 @@
 # rc1 gap XC-F11 (mr/rc1-gap-xc-f08, 9 Dec 2026): appbuild.rs says the explicit open relay (auth: { chain: [anonymous] }) at boot as the BUSBAR-8014 ERROR banner, not only an (unbootable) empty chain: busbar-kernel 199964 -> 199968 (+4); total 440400 -> 440404, re-taken by the core_lines rule (scratch-5040/cl.pl).
 # rc1 guard c_retire fix (9 Dec 2026): busbar-migrate private_reach.rs names the 1.6 raw reach scheme through RAW_REACH_SCHEME (`tcp://`) instead of the retired carrier literal, behaviour unchanged: busbar-migrate 12323 -> 12330 (+7); total 440404 -> 440411, re-taken by the core_lines rule (scratch-5040/cl.pl).
 # rc1 ENG-GUARD (owner ruling: destination guard + allowlist on every outbound path; private reach only from allow_private / private_reach, tcp:// reach form, 1.5.5 migration carries reach with DNS): busbar +1, core-connector +7, kernel -1, migrate +319, ports +26; total 439922 -> 440274 (+352; incl. the unconditional block_private_addresses:false warning and the bounded migration lookup), re-taken by the core_lines rule (scratch-5040/cl.pl).
+# rc1 gap AUDIT-CHAIN-STABLE (MAIN ruling 9 Dec 2026: the admin audit chain is per stable node.id): auditlog.rs node_chain and events.rs stamp the stable node id, the audit roster ends a stable chain only once every incarnation of it stopped, node.id `admin` refused (the closed 1.5.5 chain): busbar-kernel 200034 -> 200060 (+26); total 440477 -> 440503, re-taken by the core_lines rule (scratch-5040/cl.pl).
 # crate	lines
 
 busbar	56156
@@ -259,7 +260,7 @@ busbar-core-oauth2	9324
 busbar-crypto	2834
 busbar-crypto-backend	1720
 busbar-ffi	5104
-busbar-kernel	199968
+busbar-kernel	199994
 busbar-kernel-audit	8433
 busbar-kernel-breaker	1735
 busbar-kernel-egress	2379
@@ -271,4 +272,4 @@ busbar-plugin-sdk	39189
 busbar-ports	2734
 busbar-seal	41
 plugin-loader	21262
-total	440411
+total	440437

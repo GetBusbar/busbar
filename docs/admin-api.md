@@ -226,7 +226,8 @@ Pagination above). `complete` is true only on an ascending read that caught up,
 and only for one chain.
 
 Every node writes its admin audit to a chain of its own (`chain` on each row: the
-node id, or `admin` for the single chain a 1.5.5 store carried); `seq` and
+node's stable id, `stable_id` in the node roster, which a restart continues; or `admin`
+for the single chain a 1.5.5 store carried); `seq` and
 `prev_hash` count within that chain, so verify each chain separately. With a store
 attached, `GET /audit` reads the store in both orders. An attached Store that
 is unavailable returns `503 unavailable`. A node without an attached audit

@@ -202,7 +202,7 @@ The store refused a group of durability journal records with no effect: nothing 
 - **Since:** 1.6.0
 - **Slug:** `node-identity-unreadable`
 
-The node keeps its stable identity in the file `node-identity` in its data directory (`BUSBAR_DATA_DIR`), written at its first boot and read at every later one; the audit chain a boot writes is named by that boot's incarnation. The file exists but is not one this build wrote (wrong size, wrong header or a failed check), cannot be read, or could not be written at the first boot. Minting a new identity in its place would start a second chain for the same node and hide where the first one ended, so the boot REFUSES to start. The file is left as found.
+The node keeps its stable identity in the file `node-identity` in its data directory (`BUSBAR_DATA_DIR`), written at its first boot and read at every later one; the audit chain is named by the stable identity, so a restart continues it. The file exists but is not one this build wrote (wrong size, wrong header or a failed check), cannot be read, or could not be written at the first boot. Minting a new identity in its place would start a second chain for the same node and hide where the first one ended, so the boot REFUSES to start. The file is left as found.
 
 **What to do:** Restore the file from the node's backup and restart. If the node's identity is truly lost, delete the file to start this node as a new node: its earlier audit chain then ends where it ended and is not continued. A file that could not be written points at the data directory's permissions or disk. This is a deliberate boot refusal, not a crash.
 
@@ -224,7 +224,7 @@ At boot each process claims its stable node identity in the Store, in the same c
 - **Since:** 1.6.0
 - **Slug:** `node-id-invalid`
 
-`node.id` names this node's stable identity, the one it keeps across restarts; the audit chain a boot writes is named by that boot's incarnation. It takes 1 to 63 characters of lowercase letters, digits and `-`, and starts and ends with a letter or a digit. The prefixes `node_` and `nid_` are reserved for the identities the engine generates (a boot's incarnation, a minted stable identity), so an operator id never reads as one. The configuration is refused at `--validate`, at startup and by the admin document edit; the message quotes the value and says which rule it breaks.
+`node.id` names this node's stable identity, the one it keeps across restarts; the audit chain is named by the stable identity, so a restart continues it. It takes 1 to 63 characters of lowercase letters, digits and `-`, and starts and ends with a letter or a digit. The prefixes `node_` and `nid_` are reserved for the identities the engine generates (a boot's incarnation, a minted stable identity), so an operator id never reads as one, and `admin`, the closed audit chain a 1.5.5 store carried, is refused too. The configuration is refused at `--validate`, at startup and by the admin document edit; the message quotes the value and says which rule it breaks.
 
 **What to do:** Write node.id within the grammar, for example `node: { id: edge-1 }`, or remove it to keep the identity the node's data directory holds.
 

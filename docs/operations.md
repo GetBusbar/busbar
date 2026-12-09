@@ -67,8 +67,12 @@ What stays per node:
   rolls, so the fleet may admit slightly less than the cap, never more.
 - **Every node writes the durable admin audit log, each to its own chain.** A node
   appends its audit rows to a hash chain of its own in the shared store, named by
-  the node id boot allocates it (`node_<16 hex>`, the id `core/process` lists; a
-  restarted process is a new node and opens a new chain). Sequence numbers and
+  the node's stable identity (`node.id`, or the identity its data directory keeps:
+  `stable_id` in the `core/process` node list), so a restarted process continues its
+  node's chain; one running process holds the identity at a time (BUSBAR-1056), so the
+  chain never forks. A node that keeps no identity across boots starts a new chain at
+  each boot, and chains an earlier 1.6 build named by incarnation (`node_<16 hex>`)
+  stay closed and keep verifying. Sequence numbers and
   `prev_hash` count within that chain, so no node waits on, retries against or
   overwrites another, and no node ever detaches its durable sink because another
   exists. Every boot verifies every chain on its own: a break is reported for the
