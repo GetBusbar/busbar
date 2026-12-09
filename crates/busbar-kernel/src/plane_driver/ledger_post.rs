@@ -14,8 +14,10 @@
 //!   the stating plugin's system identity, with no budget target (recorded and metered, never charged to a
 //!   principal).
 //!
-//! An unpriced thing (its subject lane has no price for it at the posting's rate era) fails closed: it is not
-//! posted (not billed), and it is logged, once per (subject, thing) per process, and counted.
+//! Every count is posted, priced or not. An unpriced thing (its subject lane has no price for it at the posting's
+//! rate era) is recorded like any other (its counts land on the account, can be limited by count and are metered)
+//! and prices at nothing on read: never billed, never a refusal. It is logged, once per (subject, thing) per
+//! process, and counted.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -66,9 +68,9 @@ fn priced(
     }
 }
 
-/// One stater's kept totals as the counts a posting takes: each priced thing at its latest total (micros);
-/// each unpriced one logged once and left out.
-fn priced_counts<'r>(
+/// One stater's kept totals as the counts a posting takes: every thing at its latest total (micros), priced or
+/// not; each unpriced one is also logged once and counted (it is recorded, never billed).
+fn posted_counts<'r>(
     stater: &Stater,
     lane: &str,
     rows: impl IntoIterator<Item = (&'r str, u64)>,
@@ -78,16 +80,15 @@ fn priced_counts<'r>(
 ) -> BTreeMap<String, Count> {
     let mut counts = BTreeMap::new();
     for (thing, total) in rows {
-        if priced(fallback, lane, thing, era, at_s) {
-            counts.insert(String::from(thing), Count::from_micros(i128::from(total)));
-        } else {
+        if !priced(fallback, lane, thing, era, at_s) {
             unpriced(stater, thing);
         }
+        counts.insert(String::from(thing), Count::from_micros(i128::from(total)));
     }
     counts
 }
 
-/// An unpriced thing: not billed. Logged once per (subject, thing) per process, counted every time.
+/// An unpriced thing: posted, never billed. Logged once per (subject, thing) per process, counted every time.
 #[cold]
 fn unpriced(stater: &Stater, thing: &str) {
     // The (subject, thing) pairs already logged, by stater (its subject `kind/instance`): looked up by the
@@ -115,7 +116,7 @@ fn unpriced(stater: &Stater, thing: &str) {
         tracing::warn!(
             subject = %format_args!("{}/{}", stater.kind.word(), stater.instance),
             thing,
-            "a plugin ledger thing has no price on its subject: its rows are recorded and audited, never billed"
+            "a plugin ledger thing has no price on its subject: its counts are posted and audited, never billed"
         );
     }
 }
@@ -131,7 +132,7 @@ pub(crate) fn post_unit(
     let era = m.charge.raw_era();
     for (stater, things) in rows {
         let lane = lane_of(&stater);
-        let counts = priced_counts(
+        let counts = posted_counts(
             &stater,
             &lane,
             things.iter().map(|(thing, total)| (thing.as_str(), *total)),
@@ -172,7 +173,7 @@ fn post_system<'r>(
     let now = crate::store::now();
     let era = crate::rate_apply::era_at(now.saturating_mul(1000));
     let lane = lane_of(stater);
-    let units = priced_counts(stater, &lane, rows, None, era, now);
+    let units = posted_counts(stater, &lane, rows, None, era, now);
     if units.is_empty() {
         return;
     }
