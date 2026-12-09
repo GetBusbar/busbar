@@ -212,14 +212,21 @@ fn log_first_start_wait(waiting: busbar_kernel::persistence::startup::Waiting) {
     );
 }
 
+/// The longest BUSBAR-9025 waits on a newer busbar's conversion whose rows keep changing: twice
+/// the stall window (180 s). Admission then refuses NEWER as it does once the owner publishes.
+const NEWER_CONVERSION_WAIT_CAP: std::time::Duration =
+    busbar_kernel::persistence::startup::FIRST_START_STALL.saturating_mul(2);
+
 /// BUSBAR-9025 in 1.6.0, which has no record-format step: while a newer busbar's conversion of
 /// this dataset is under way and its rows (dataset root, manifest, step cursor, owner's writer
 /// row) keep changing within the stall window, admission waits, logging the wait line. It only
 /// reads: it never claims, fences or rewrites anything. It returns once the owner publishes (no
-/// conversion under way any more) or its rows stay unchanged for the window, or a read fails;
-/// the caller then refuses NEWER exactly as before.
+/// conversion under way any more), its rows stay unchanged for the window, a read fails, or the
+/// whole wait reaches [`NEWER_CONVERSION_WAIT_CAP`] (an owner whose rows never stop changing
+/// cannot hold the boot forever); the caller then refuses NEWER exactly as before.
 async fn wait_out_newer_conversion(backend: &dyn busbar_contract::persistence::PersistenceBackend) {
     use busbar_kernel::persistence::startup::{Waiting, FIRST_START_STALL};
+    let started = tokio::time::Instant::now();
     let mut observed: Option<([u8; 32], tokio::time::Instant)> = None;
     let mut waits = 0u32;
     while let Some((owner, digest)) = newer_conversion(backend).await {
@@ -229,14 +236,17 @@ async fn wait_out_newer_conversion(backend: &dyn busbar_contract::persistence::P
         };
         observed = Some((digest, since));
         let since_change = since.elapsed();
-        if since_change >= FIRST_START_STALL {
+        let waited = started.elapsed();
+        if since_change >= FIRST_START_STALL || waited >= NEWER_CONVERSION_WAIT_CAP {
             return;
         }
         if waits.is_multiple_of(40) {
+            // "refused (NEWER) in N s": the earlier of the stall window and the cap.
+            let capped = since_change + (NEWER_CONVERSION_WAIT_CAP - waited);
             log_first_start_wait(Waiting {
                 owner,
                 since_change,
-                window: FIRST_START_STALL,
+                window: FIRST_START_STALL.min(capped),
                 migrating: true,
             });
         }
