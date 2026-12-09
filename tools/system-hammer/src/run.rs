@@ -1511,12 +1511,55 @@ mod tests {
     #[test]
     fn run_sh_returns_trimmed_stdout_and_reports_failure() {
         let d = std::env::temp_dir();
+        let none = BTreeMap::new();
         assert_eq!(
-            run_sh("printf 'a\\nb\\n\\n'", &d, Duration::from_secs(5)).unwrap(),
+            run_sh(
+                &ShellStep::new("printf 'a\\nb\\n\\n'", &none),
+                &d,
+                Duration::from_secs(5)
+            )
+            .unwrap(),
             "a\nb"
         );
-        let e = run_sh("echo nope >&2; exit 3", &d, Duration::from_secs(5)).unwrap_err();
+        let e = run_sh(
+            &ShellStep::new("echo nope >&2; exit 3", &none),
+            &d,
+            Duration::from_secs(5),
+        )
+        .unwrap_err();
         assert!(e.contains("nope"), "{e}");
+    }
+
+    /// Aikido 1366352978 (command injection at `sh -c`): a placeholder's value reaches the shell
+    /// as an environment variable the step's text names, never as shell text, so a port, path,
+    /// container name or captured value that holds shell syntax is printed back as data.
+    #[cfg(unix)]
+    #[test]
+    fn a_placeholder_value_is_data_not_shell_text() {
+        let d = std::env::temp_dir();
+        for value in [
+            "$(echo injected)",
+            "`echo injected`",
+            "x\"; echo injected; \"",
+            "x'; echo injected; '",
+            "a\nb ${HOME} {WORK}",
+        ] {
+            let mut vars = BTreeMap::new();
+            vars.insert("V".to_string(), value.to_string());
+            vars.insert("WORK".to_string(), "/w".to_string());
+            let step = ShellStep::new("printf '%s' \"{V}\"", &vars);
+            assert!(!step.script().contains(value), "{value:?} is in the script");
+            let out = run_sh(&step, &d, Duration::from_secs(5)).unwrap();
+            assert_eq!(out, value.trim(), "{value:?}");
+        }
+        // Text in braces that is not a known placeholder (a JSON object) stays as written.
+        let mut vars = BTreeMap::new();
+        vars.insert("P".to_string(), "4242".to_string());
+        let step = ShellStep::new("printf '%s' '{_id:0}' \"127.0.0.1:{P}\"", &vars);
+        assert_eq!(
+            run_sh(&step, &d, Duration::from_secs(5)).unwrap(),
+            "{_id:0}127.0.0.1:4242"
+        );
     }
 
     /// Inside single quotes `sh` expands nothing, so a placeholder written there would reach the
@@ -1571,7 +1614,10 @@ mod tests {
     #[test]
     fn captured_pem_round_trips_through_a_yaml_flow_scalar() {
         let pem = run_sh(
-            "printf -- '-----BEGIN CERTIFICATE-----\\nAAAA\\n-----END CERTIFICATE-----\\n'",
+            &ShellStep::new(
+                "printf -- '-----BEGIN CERTIFICATE-----\\nAAAA\\n-----END CERTIFICATE-----\\n'",
+                &BTreeMap::new(),
+            ),
             &std::env::temp_dir(),
             Duration::from_secs(5),
         )
