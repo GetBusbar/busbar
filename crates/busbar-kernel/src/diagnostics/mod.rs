@@ -2065,11 +2065,11 @@ diagnostics! {
         "An encoded delegated token above 4096 bytes is refused at mint.",
         "Ask for fewer scopes.";
 
-    /// `/auth/delegate` refused: no delegate signer is available (503).
+    /// `/auth/delegate` mint or revoke refused: no delegate signer is available, or it could not sign (503).
     DELEGATE_SIGNER_UNAVAILABLE = 4058, Auth, Actionable, "delegate-signer-unavailable", "1.6.0", false,
         "Delegated credential refused: no delegate signer",
-        "No `auth.signing_key` is configured or the delegate keyset could not sign, so no delegated token can be minted or verified.",
-        "Configure `auth.signing_key`.";
+        "No `auth.signing_key` is configured, or the delegate keyset could not sign: the node holds no delegate keys, the keyset refused its claims, or the random source failed. The mint (`POST /auth/delegate`) or the revoke (`DELETE /auth/delegate/<id>`) is answered 503 and nothing is minted or revoked. Verifying a delegated token never reports this code: a token the verifier refuses is answered 401.",
+        "Configure `auth.signing_key`. When it is configured and the refusal persists, the node cannot sign: retry, and check the host's entropy source if it recurs.";
 
     /// `DELETE /auth/delegate/{id}` refused: the store did not take the revoke entry (503).
     DELEGATE_REVOKE_STORE_UNAVAILABLE = 4059, Auth, Actionable, "delegate-revoke-store-unavailable", "1.6.0", false,
