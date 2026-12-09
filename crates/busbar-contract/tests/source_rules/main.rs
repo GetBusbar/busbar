@@ -22,6 +22,7 @@ mod rt_builders;
 mod schema_seam;
 mod seam_surface;
 mod secrets;
+mod security_tag_signing;
 mod threat_model_paths;
 mod uncounted_cap;
 mod unreferenced_pub;
