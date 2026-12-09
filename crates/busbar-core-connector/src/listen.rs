@@ -405,7 +405,7 @@ impl Listening {
                         drop(stream);
                         self.count.refuse();
                         let full = std::io::Error::other("the listener holds its connection cap");
-                        if let Some(d) = self.next_delay(&full) {
+                        if let Some(d) = self.backoff.next_delay(&full) {
                             tracing::warn!(
                                 listen = %self.local,
                                 %peer,
@@ -438,9 +438,10 @@ impl Listening {
         }
     }
 
-    /// The listener's [`AcceptBackoff`]: `None` = retry now.
+    /// The listener's [`AcceptBackoff`] for a failing accept: `None` = retry now. Each backoff is said
+    /// as BUSBAR-9002 (the delay bounds the cadence); the cap's own backoff is said by its refusal.
     fn next_delay(&mut self, e: &std::io::Error) -> Option<Duration> {
-        self.backoff.next_delay(e)
+        self.backoff.next_delay(e).inspect(|d| busbar_kernel::diag_warn!(busbar_kernel::diagnostics::TLS_ACCEPT_PERSISTENT_FAILURE, listen = %self.local, error = %e, backoff_ms = u64::try_from(d.as_millis()).unwrap_or(u64::MAX), "listen: accept is failing persistently (fd exhaustion?); backing off"))
     }
 }
 
