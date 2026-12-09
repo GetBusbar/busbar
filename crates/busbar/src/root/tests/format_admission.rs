@@ -840,3 +840,110 @@ fn a_production_record_format_step_restores_the_pre_step_guards_first() {
         );
     }
 }
+
+/// BUSBAR-9013 as published (docs/diagnostics.md "### BUSBAR-9013", docs/errors/1.6/BUSBAR-9013.md,
+/// docs/operations.md "First start with several replicas"): over a dataset whose first start
+/// another writer owns, has not published, and is still progressing, the boot's own Store
+/// admission (`boot::admit_format`, initializing an empty store allowed, exactly as S6 calls it)
+/// waits instead of taking over, logs the BUSBAR-9013 WARN naming that owner, and is admitted
+/// only once the owner publishes.
+///
+/// (a) The captured WARN line carries `BUSBAR-9013` and `owner=<the owner's writer id>`, and no
+/// takeover (BUSBAR-9014) or format-conversion (BUSBAR-9025) line.
+/// (b) `admit_format` has not returned while the owner is live, before and after the owner
+/// makes progress (its frozen plan changes the birth record): this process holds no admitted
+/// `Startup`, so no core store, and the owner is not fenced (its publish applies).
+/// (c) No listener is open while it waits. `admit_format` is the only admission of the configured
+/// Store: `min3_boot::deployment_read_over` awaits it at the bootstrap walk's deployment point,
+/// `min3_boot::prepare_bootstrap_over` awaits that walk and then takes the admitted `Startup`
+/// ("S6 did not retain the admitted Store"), and `main.rs` `run` awaits `prepare_bootstrap`
+/// before it resolves serving, assembles the listener slots and binds them (`listener_plan.binds()`
+/// at the end of `run`; "Nothing binds until the end of `run`"). So while this future is still
+/// pending, no code that binds a listener has run in the process: the seam asserted here, the
+/// admission future not completing, is exactly "no listener bound yet".
+#[test]
+fn a_starter_waits_on_a_live_first_start_owner_logging_busbar_9013_with_no_listener_bound() {
+    use busbar_kernel::persistence::startup::{writer_hex, Progress};
+    let rt = runtime();
+    let backend = rt.block_on(crate::root::real_store::native_backend());
+    // The other writer: admitted over the empty dataset, it owns the first start, unpublished.
+    let owner = rt.block_on(crate::root::real_store::core_over(backend.clone()));
+    let first_start = owner
+        .first_start()
+        .expect("the first admission owns the dataset's first start");
+    let owner_writer = owner.authority().expect("the owner's authority").writer;
+    let owner_hex = writer_hex(&owner_writer);
+
+    let (guard, captured) = crate::root::test_plugins::capture_logs();
+    let (waited, still_waiting, admitted) = rt.block_on(async {
+        let mut admitting = Box::pin(crate::root::boot::admit_format(backend.clone(), true));
+        // Several of admission's 250 ms polls: every one answers Pending on the live owner.
+        let waited = tokio::time::timeout(std::time::Duration::from_millis(1_500), &mut admitting)
+            .await
+            .is_err();
+        // The owner makes progress (its plan frozen): the waiter keeps waiting, never takes over.
+        assert_eq!(
+            first_start.freeze(Vec::new()).await,
+            Ok(Progress::Advanced),
+            "the owner's first-start plan freezes"
+        );
+        let still_waiting =
+            tokio::time::timeout(std::time::Duration::from_millis(1_000), &mut admitting)
+                .await
+                .is_err();
+        // The owner publishes: it was not fenced, and the waiter is admitted.
+        assert_eq!(
+            first_start.publish().await,
+            Ok(Progress::Advanced),
+            "the owner, never taken over, publishes its first start"
+        );
+        let admitted = tokio::time::timeout(std::time::Duration::from_secs(30), admitting)
+            .await
+            .expect("the waiter is admitted once the owner publishes")
+            .expect("admission admits a published dataset");
+        (waited, still_waiting, admitted)
+    });
+    drop(guard);
+    let logged = crate::root::test_plugins::captured_text(&captured);
+
+    // (b) and so (c): admission had not returned while the owner was live.
+    assert!(
+        waited,
+        "admission returned while another writer owned the unpublished first start: {logged}"
+    );
+    assert!(
+        still_waiting,
+        "admission returned while the first-start owner was still progressing: {logged}"
+    );
+    // (a) The published wait line, naming the owner.
+    assert_eq!(
+        logged.matches("BUSBAR-9013").count(),
+        1,
+        "exactly one BUSBAR-9013 line (the first wait; repeats every 10 s): {logged}"
+    );
+    let line = logged
+        .lines()
+        .find(|line| line.contains("BUSBAR-9013"))
+        .expect("the BUSBAR-9013 line");
+    assert!(line.contains("WARN"), "a warning: {line}");
+    assert!(
+        line.contains(&format!("owner={owner_hex}")),
+        "names the owner {owner_hex}: {line}"
+    );
+    assert!(
+        line.contains(&format!(
+            "waiting on first start of this dataset by writer {owner_hex}"
+        )),
+        "{line}"
+    );
+    assert!(line.contains("takeover_in_s="), "{line}");
+    assert!(!logged.contains("BUSBAR-9014"), "no takeover: {logged}");
+    assert!(!logged.contains("BUSBAR-9025"), "{logged}");
+    // Admitted after the publish, under its own writer, not the owner's.
+    let core = admitted.store().expect("ordinary admission");
+    assert_ne!(
+        core.authority().expect("the waiter's authority").writer,
+        owner_writer,
+        "the waiter registered its own writer"
+    );
+}
