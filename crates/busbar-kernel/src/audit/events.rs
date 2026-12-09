@@ -2,9 +2,9 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! ADMIN-API-1.6 section 17: engine events as rows of the one `/audit` feed. Each carries the
-//! principal `node:<node_id>`, is sealed in the admin chain on the cold path, and is emitted on a
-//! state transition only. Rows are coalesced per (action, instance) to at most one per second; the
-//! folded ones are counted in `data.coalesced`.
+//! principal `node:<id>` (the stable node id, which names the chain), is sealed in the admin chain
+//! on the cold path, and is emitted on a state transition only. Rows are coalesced per (action,
+//! instance) to at most one per second; the folded ones are counted in `data.coalesced`.
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -191,7 +191,8 @@ pub fn engine_event(event: EngineEvent) {
 
 /// Offer `event`'s row (`folded` events in it); a refusal holds it in the coalescer.
 fn seal(event: EngineEvent, folded: u64) {
-    let node = crate::persistence::boot_identity::live().map(|live| live.node_id());
+    let node =
+        crate::persistence::boot_identity::live().map(|live| live.identity().stable.to_string());
     EMITTING.with(|flag| flag.set(true));
     let queued = try_emit_engine_row(event_row(&event, node.as_deref(), folded));
     EMITTING.with(|flag| flag.set(false));
@@ -212,7 +213,8 @@ pub fn engine_transition(event: EngineEvent) {
 
 /// Offer a transition row; a refusal holds it apart.
 fn seal_transition(event: EngineEvent) {
-    let node = crate::persistence::boot_identity::live().map(|live| live.node_id());
+    let node =
+        crate::persistence::boot_identity::live().map(|live| live.identity().stable.to_string());
     EMITTING.with(|flag| flag.set(true));
     let queued = try_emit_engine_row(event_row(&event, node.as_deref(), 0));
     EMITTING.with(|flag| flag.set(false));
