@@ -312,3 +312,47 @@ fn e2e_a2a_served_audience_is_public_url_a2a() {
     );
     assert_eq!(agent.calls(), 0, "a refused caller reached the agent");
 }
+
+/// PROM-4a67cbd6b6db1db3 (product facts, A2A agent delegation: "Trust and task lifecycle depend on
+/// configured agents, grants and storage"), the grants clause: with the agent configured, its card
+/// approved and the store present, a caller whose key grants no agent, or grants another agent
+/// only, is refused and never reaches the agent; the key granted this agent is served.
+#[test]
+fn e2e_a2a_served_a_caller_without_a_grant_on_the_agent_is_refused() {
+    let agent = Agent::start(card());
+    let node = boot("a2a-no-grant", &agent);
+    let audience = format!("http://127.0.0.1:{}/a2a", node.data);
+    let mint = |name: &str, agents: Option<Value>| {
+        let mut spec = json!({ "name": name, "audience": audience });
+        if let Some(agents) = agents {
+            spec["allowed_agents"] = agents;
+        }
+        node.mint(&spec).token
+    };
+    let granted = mint("e2e-a2a-granted", Some(json!([AGENT])));
+    let ungranted = mint("e2e-a2a-ungranted", None);
+    let elsewhere = mint("e2e-a2a-elsewhere", Some(json!(["another-agent"])));
+
+    let fingerprint = connect(&node)["fingerprint"]
+        .as_str()
+        .expect("connect reports the card's fingerprint")
+        .to_owned();
+    let (status, body) = approve(&node, &fingerprint);
+    assert_eq!(status, 200, "the reported fingerprint is approved: {body}");
+
+    for (who, token) in [
+        ("a key that grants no agent", &ungranted),
+        ("a key that grants another agent only", &elsewhere),
+    ] {
+        let (status, body) = call(&node, token);
+        assert!(
+            !(200..300).contains(&status) || body.contains("\"error\""),
+            "{who} is refused: {status} {body}"
+        );
+        assert_eq!(agent.calls(), 0, "{who} reached the agent: {status} {body}");
+    }
+
+    let (status, body) = call(&node, &granted);
+    assert_eq!(status, 200, "the key granted the agent is served: {body}");
+    assert_eq!(agent.calls(), 1, "only the granted call reached the agent");
+}
