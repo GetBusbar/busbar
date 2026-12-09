@@ -2020,8 +2020,14 @@ fn resolve_advised(
         let line = line.clone();
         advisories.raise(move || tracing::warn!("{line}"));
     }
-    if !deploy.outbound.block_private_addresses && deploy.plugins.enabled {
-        advisories.warn_line("outbound.block_private_addresses is false while plugins are enabled: a dropped-in plugin can choose runtime hosts, and private addresses are reachable to them in egress classes 0, 1 and 3".into());
+    // The documented global opt-out from the destination guard's private-address refusal: said every time.
+    if !deploy.outbound.block_private_addresses {
+        let plugins = if deploy.plugins.enabled {
+            "; plugins are enabled, so a dropped-in plugin can choose runtime hosts and reach them too"
+        } else {
+            ""
+        };
+        advisories.warn_line(format!("outbound.block_private_addresses is false: private and loopback addresses are reachable in every egress class without allow_private or private_reach (cloud metadata stays refused){plugins}"));
     }
     for name in deploy.plane_rate_cards.keys().chain(
         deploy
