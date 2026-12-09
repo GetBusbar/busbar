@@ -1282,3 +1282,59 @@ fn lim_max_kinds_over_limit_refused() {
         "an inventory declaring one kind more than MAX_KINDS is refused"
     );
 }
+
+/// One ordinary section pool `q` over registrations `m1`, `m2` (the failover pool of
+/// docs/circuit-breaker.md "The failover pools"), on a seat whose scope kind is `pool`.
+fn failover_routes() -> RequestRoutes {
+    let upstreams = table(&[definition("m1", false), definition("m2", false)]);
+    let registration = Arc::new(SeatMemberSet::of("seat", &upstreams).unwrap());
+    RequestRoutes::new("seat", Some(Arc::from("pool")), None, Some(registration))
+        .unwrap()
+        .with_registrations(upstreams)
+        .unwrap()
+        .with_section_member_sets(BTreeMap::from([(
+            "q".to_owned(),
+            SectionMemberSet {
+                members: vec!["m1".into(), "m2".into()],
+                fallback: None,
+                member_granted: false,
+            },
+        )]))
+        .unwrap()
+}
+
+/// XC-F10 (PROM-8db2bf1f, docs/circuit-breaker.md "The failover pools"): a plane pins the member
+/// a call names (W_UPSTREAM). When that member sits in a section pool the key's grants already
+/// admit, the call walks that pool, so a twin can take it; a key the pool does not admit keeps
+/// the one-member walk, so a pin never widens what a key reaches.
+#[test]
+fn a_pinned_member_walks_its_failover_pool_only_when_the_key_reaches_the_pool() {
+    let routes = failover_routes();
+    let walk_of = |unit: u64, key: Arc<VirtualKey>, selector: &str| {
+        let (ctx, _lease) = context_with_key(unit, key);
+        let walk = RequestWalk::new(&ctx).unwrap();
+        allocation(ctx)
+            .forward(&routes, &walk, Some(selector))
+            .map(|receipt| {
+                (
+                    receipt.walk_key().map(str::to_owned),
+                    receipt.member_grants().get("q").cloned(),
+                )
+            })
+    };
+    assert_eq!(
+        walk_of(191, pool_scoped("pooled", &["m1", "q"]), "m1"),
+        Ok((Some("q".to_owned()), Some(lanes(&["m1", "m2"])))),
+        "a key granted m1 and its pool q walks q when it pins m1"
+    );
+    let alone = walk_of(193, pool_scoped("alone", &["m1"]), "m1");
+    assert!(
+        alone.is_ok(),
+        "a key granted m1 alone still reaches m1: {alone:?}"
+    );
+    assert_ne!(
+        alone.map(|(walk, _)| walk),
+        Ok(Some("q".to_owned())),
+        "a key the pool does not admit keeps the one-member walk"
+    );
+}
