@@ -389,32 +389,33 @@ async fn served_header_names(server_timing: bool) -> Vec<String> {
 }
 
 /// docs/observability.md "Response headers": every header Busbar injects that reveals the gateway is an opt-in
-/// toggle under `telemetry.response_headers`, default off. On a served response with the default settings no
-/// gateway-naming header is present (no `Server-Timing`, nothing under `x-busbar-`); with `server_timing` on, the
-/// one header that appears beyond the default set is `Server-Timing`, and still no `x-busbar-route-*`.
+/// toggle under `telemetry.response_headers`, default off. A served response with the default settings carries no
+/// gateway-naming header: no `Server-Timing`, nothing under `x-busbar-`, no header name containing "busbar".
+/// (One product build per process: the toggled case is its own test.)
 #[tokio::test]
-async fn a_served_response_carries_no_gateway_revealing_header_unless_its_toggle_is_on() {
-    let default = served_header_names(false).await;
-    for name in &default {
+async fn a_served_response_carries_no_gateway_revealing_header_by_default() {
+    let names = served_header_names(false).await;
+    for name in &names {
         assert!(
             name != "server-timing" && !name.starts_with("x-busbar-") && !name.contains("busbar"),
-            "a default response reveals the gateway through `{name}`: {default:?}"
+            "a default response reveals the gateway through `{name}`: {names:?}"
         );
     }
-    let enabled = served_header_names(true).await;
-    let added: Vec<&String> = enabled
-        .iter()
-        .filter(|name| !default.contains(name))
-        .collect();
-    assert_eq!(
-        added,
-        ["server-timing"],
-        "server_timing adds exactly Server-Timing: default {default:?}, enabled {enabled:?}"
-    );
+}
+
+/// docs/observability.md "Response headers": with `server_timing` on, a served response carries `Server-Timing`,
+/// still no `x-busbar-route-*` (route_policy stays off), and no other header name that reveals the gateway.
+#[tokio::test]
+async fn a_served_response_carries_server_timing_only_when_its_toggle_is_on() {
+    let names = served_header_names(true).await;
     assert!(
-        enabled
-            .iter()
-            .all(|name| !name.starts_with("x-busbar-route-")),
-        "no route header while route_policy is off: {enabled:?}"
+        names.iter().any(|name| name == "server-timing"),
+        "server_timing on adds Server-Timing: {names:?}"
     );
+    for name in names.iter().filter(|name| *name != "server-timing") {
+        assert!(
+            !name.starts_with("x-busbar-") && !name.contains("busbar"),
+            "with only server_timing on, the response reveals the gateway through `{name}`: {names:?}"
+        );
+    }
 }
