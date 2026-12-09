@@ -838,6 +838,83 @@ fn a_plane_config_does_not_use_is_never_opened() {
     std::fs::remove_dir_all(dir).expect("remove the scratch directory");
 }
 
+/// THREAT_MODEL.md:256-258 (T9 off by default): with `plugins.enabled` false nothing in the plugins
+/// directory is read. The root's boot passes `Scan { dir: None, .. }` then (`root/boot.rs`
+/// `scanned_registry`: `plugins.enabled.then_some(..)`), and the registry it builds over a
+/// directory holding a signed, trusted plugin archive admits no row and notes the subsystem off,
+/// never a scan; the same build with `dir: Some(that directory)` admits the archive (the fixture
+/// is reachable).
+#[test]
+fn with_plugins_off_the_registry_scans_nothing_and_admits_no_dropped_in_plugin() {
+    let dir = rows_tests::scratch("plugins-off");
+    rows_tests::drop_signed(
+        &dir,
+        &crate::test_native::test_key(),
+        "off-plane.tar.gz",
+        crate::sign::Manifest {
+            name: "off-plane".into(),
+            alias: "off-plane-alias".into(),
+            kind: "plane".into(),
+            version: "1.0.0".into(),
+            publisher: crate::test_native::TEST_PUBLISHER.into(),
+            abi_version: crate::supported_abi("plane").expect("the engine loads planes"),
+            ..crate::sign::Manifest::default()
+        },
+        b"off-plane: library bytes this test never opens",
+    );
+    let policy = rows_tests::trusting(&["off-plane"]);
+
+    let (mut off, mut scanned) = (0usize, 0usize);
+    let disabled = registry(
+        Build {
+            scan: Some(Scan {
+                policy: policy.clone(),
+                data_dir: None,
+                dir: None,
+            }),
+        },
+        &mut |note| match note {
+            Note::Off => off += 1,
+            Note::Scanned(_) => scanned += 1,
+            _ => {}
+        },
+    )
+    .expect("with plugins off the registry builds");
+    assert!(
+        disabled.loadable().is_empty() && disabled.skipped().is_empty(),
+        "with plugins off no row is admitted or even described: {disabled:?}"
+    );
+    assert!(disabled.resolve("off-plane").is_none());
+    assert_eq!(
+        (off, scanned),
+        (1, 0),
+        "with plugins off the subsystem is noted off and the directory is never scanned"
+    );
+
+    let (mut off, mut scanned) = (0usize, 0usize);
+    let enabled = registry(
+        Build {
+            scan: Some(Scan {
+                policy,
+                data_dir: None,
+                dir: Some(&dir),
+            }),
+        },
+        &mut |note| match note {
+            Note::Off => off += 1,
+            Note::Scanned(_) => scanned += 1,
+            _ => {}
+        },
+    )
+    .expect("with plugins on the same directory scans");
+    assert!(
+        enabled.resolve("off-plane").is_some(),
+        "the same directory scanned with plugins on admits the dropped-in archive"
+    );
+    assert_eq!((off, scanned), (0, 1));
+    std::fs::remove_dir_all(dir).expect("remove the scratch directory");
+}
+
 /// A native-stamped store image `name` at `version`: only its stamp, which is all the scan reads.
 fn stamped_store(name: &str, version: &str) -> Vec<u8> {
     busbar_plugin_sdk::stamp::emit(&busbar_plugin_sdk::stamp::Spec {
