@@ -461,6 +461,23 @@ async fn exchange_policy_refusals_carry_a_published_busbar_code() {
     }
 }
 
+/// BUSBAR-4001: a mint that fails inside busbar answers 500 under its code, and never the detail.
+#[tokio::test]
+async fn a_failed_exchange_mint_answers_500_with_busbar_4001() {
+    let error = ExchangeError::MintFailed("secret keystore detail".into());
+    let (status, text) = refusal_body(&error).await;
+    assert_eq!(status, 500);
+    assert!(
+        text.starts_with("BUSBAR-4001: ")
+            && text.ends_with("https://getbusbar.com/docs/1.6/errors/BUSBAR-4001"),
+        "a failed mint answers with BUSBAR-4001: {text}"
+    );
+    assert!(
+        !text.contains("secret keystore detail"),
+        "the failure detail is logged, never answered"
+    );
+}
+
 struct Fixture {
     module: String,
     id: String,
@@ -1116,4 +1133,173 @@ fn the_headless_minted_key_is_never_in_a_log_line_or_its_debug() {
         "the capture works: {logged}"
     );
     assert!(!logged.contains(KEY), "the key was logged: {logged}");
+}
+
+/// BUSBAR-4001 (PD-ERR1): a verified identity whose exchange cannot mint (here the node runs no
+/// governance, so no key can be issued) is answered 500 with the coded line `BUSBAR-4001: could not
+/// issue a key` (its page last), and the mint failure is logged at ERROR under BUSBAR-4001 (the
+/// failure detail is in the log line, never the body).
+#[tokio::test]
+async fn err_busbar_4001_exchange_mint_failure_logs_the_code_and_answers_500() {
+    #[derive(Clone, Default)]
+    struct Lines(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Lines {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut principal = crate::auth::Principal::from_id("err4001-sam");
+    principal.roles = vec!["eng".to_string()];
+    let verdict = crate::auth::ChainVerdict::Identified {
+        module: "err4001-idp".into(),
+        principal,
+        resolved: None,
+        signed_authority: None,
+    };
+    let bindings = std::collections::BTreeMap::from([(
+        "err4001-idp".to_string(),
+        std::collections::BTreeMap::from([(
+            "eng".to_string(),
+            crate::config::RoleBindingCfg {
+                group: Some("team".to_string()),
+                ..Default::default()
+            },
+        )]),
+    )]);
+    let error = match admit_exchange_mint(
+        &verdict,
+        &bindings,
+        &crate::governance::mint_policy::MintPolicy::default(),
+        3600,
+        None,
+        &crate::auth::login_limits::LoginGuard::default(),
+        async { true },
+    )
+    .await
+    {
+        Ok(_) => panic!("with no governance the exchange cannot mint"),
+        Err(error) => error,
+    };
+    assert!(
+        matches!(error, ExchangeError::MintFailed(_)),
+        "the mint failure is MintFailed: {error:?}"
+    );
+    let lines = Lines::default();
+    let writer = lines.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_ansi(false)
+        .without_time()
+        .with_max_level(tracing::Level::TRACE)
+        .finish();
+    let response = tracing::subscriber::with_default(subscriber, || refusal(&error, true));
+    let logged = String::from_utf8(lines.0.lock().unwrap_or_else(|e| e.into_inner()).clone())
+        .expect("UTF-8 log lines");
+    assert_eq!(
+        crate::diagnostics::TOKEN_EXCHANGE_MINT_FAILED
+            .banner()
+            .to_string(),
+        "BUSBAR-4001"
+    );
+    let coded: Vec<&str> = logged
+        .lines()
+        .filter(|line| line.contains("diag=BUSBAR-4001"))
+        .collect();
+    assert_eq!(coded.len(), 1, "one coded mint-failure line: {logged}");
+    assert!(coded[0].contains("ERROR"), "logged at ERROR: {logged}");
+    assert!(coded[0].contains("token-exchange mint failed"), "{logged}");
+    let status = response.status().as_u16();
+    let bytes = axum::body::to_bytes(response.into_body(), 4096)
+        .await
+        .unwrap();
+    let body: json::Value = json::parse_value(&bytes).unwrap();
+    assert_eq!(
+        (status, body),
+        (
+            500,
+            json::json!({
+                "error": "BUSBAR-4001: could not issue a key. See https://getbusbar.com/docs/1.6/errors/BUSBAR-4001"
+            })
+        ),
+        "the client sees a coded 500 with no store detail"
+    );
+}
+
+/// LIM-REFUSAL_AUDIT_WINDOW_SECS: one (module, principal, reason) refusal is one audit row for
+/// exactly 60 seconds: a repeat 59 seconds after the window opened is counted, not written; at
+/// 60 seconds a new window writes the next row, stating what the last one held back.
+#[tokio::test]
+async fn refusal_audit_window_secs_holds_at_its_boundary() {
+    crate::audit::auditlog::ensure_global_audit_stream_registered().await;
+    assert_eq!(REFUSAL_AUDIT_WINDOW_SECS, 60);
+    let guard = crate::auth::login_limits::LoginGuard::default();
+    let f = Fixture::new("window60");
+    let at = |secs: u64| {
+        audit_exchange_refusal_at(&guard, &ExchangeError::Unbound, &f.module, &f.id, secs)
+    };
+    // A window start: the gate's windows are whole minutes.
+    at(600);
+    assert_eq!(rows_for(&f.resource("unbound")).await.len(), 1);
+    at(600 + 60 - 1);
+    assert_eq!(
+        rows_for(&f.resource("unbound")).await.len(),
+        1,
+        "59 seconds on: the same window, no second row"
+    );
+    assert!(rows_for(&f.resource("unbound;suppressed=1"))
+        .await
+        .is_empty());
+    at(600 + 60);
+    let next = rows_for(&f.resource("unbound;suppressed=1")).await;
+    assert_eq!(
+        next.len(),
+        1,
+        "at exactly 60 seconds a new window writes the next row: {next:?}"
+    );
+}
+
+#[derive(Clone, Default)]
+struct MintLog(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for MintLog {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// BUSBAR-4001: a self-serve mint that fails is logged once as an error naming the failure, and
+/// the caller is answered 500 "could not issue a key" (the detail never reaches the caller).
+#[test]
+fn a_failed_self_serve_mint_logs_busbar_4001_and_answers_500() {
+    let log = MintLog::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_target(false)
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .finish();
+    let response = tracing::subscriber::with_default(subscriber, || {
+        tracing::callsite::rebuild_interest_cache();
+        refusal(&ExchangeError::MintFailed("store said no".into()), true)
+    });
+    assert_eq!(
+        response.status(),
+        axum::http::StatusCode::INTERNAL_SERVER_ERROR
+    );
+    let text = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    assert_eq!(text.matches("diag=BUSBAR-4001").count(), 1, "{text:?}");
+    assert!(text.contains("ERROR"), "{text:?}");
+    assert!(text.contains("store said no"), "{text:?}");
 }

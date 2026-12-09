@@ -2033,3 +2033,82 @@ async fn serving_observers_keep_the_bootstrap_audit_original_on_its_exact_attach
 /// PERF-1-AUDIT C: the queue holds or refuses, never drops.
 #[path = "audit_backpressure_tests.rs"]
 mod backpressure;
+
+#[tokio::test]
+async fn a_restore_of_a_tampered_audit_chain_logs_busbar_2043_and_reports_the_break() {
+    #[derive(Clone, Default)]
+    struct Said(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Said {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let store = crate::real_store::core().await;
+    let h = native_over(store.clone()).await;
+    h.emit(
+        ADMIN_LOG,
+        audit_suffix_safe(42, "hook.register", "hook:tamper-2043", "applied", "admin"),
+    )
+    .await;
+    let body = bodies(store, ADMIN_LOG).await.remove(0);
+    let mut raw: NeutralBody = decode(&body).unwrap();
+    raw.prev_hash = "forged-predecessor-hash".into();
+    let tampered = encode(&raw).unwrap();
+
+    let seeded = crate::real_store::core().await;
+    seed_envelope(
+        seeded.clone(),
+        PlaneRecord {
+            kind: KIND_AUDIT.into(),
+            id: ADMIN_LOG.into(),
+            parent: Some(ADMIN_LOG.into()),
+            seq: 1,
+            ts: 0,
+            disposition: PlaneDisposition::Active,
+            body: tampered,
+        },
+    )
+    .await;
+    let restoring = native_over(seeded).await;
+    let said = Said::default();
+    let writer = said.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_target(false)
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .finish();
+    let restored = {
+        let _listening = tracing::subscriber::set_default(subscriber);
+        tracing::callsite::rebuild_interest_cache();
+        restore_native(&restoring.log, &restoring.native)
+            .await
+            .unwrap()
+    };
+    assert_eq!(
+        restored.chain_breaks.len(),
+        1,
+        "{:?}",
+        restored.chain_breaks
+    );
+    assert_eq!(
+        restored.records, 1,
+        "the tampered record is retained as evidence"
+    );
+    assert_eq!(
+        restoring.log.list_filtered(0, 10, None, None).len(),
+        1,
+        "the record stays in the log"
+    );
+    let text = String::from_utf8(said.0.lock().unwrap().clone()).unwrap();
+    assert_eq!(text.matches("diag=BUSBAR-2043").count(), 1, "{text:?}");
+    assert!(text.contains("ERROR"), "{text:?}");
+    assert!(
+        text.contains(&format!("break_detail={}", restored.chain_breaks[0])),
+        "the line carries the break the restore reported: {text:?}"
+    );
+}

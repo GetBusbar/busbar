@@ -327,3 +327,37 @@ fn failed_reservation_terminates_without_publishing_an_arena() {
         assert_eq!(output.status.signal(), Some(6)); // SIGABRT, not a caught Rust test panic.
     }
 }
+
+/// CAPACITY is 8192: a store takes 8192 distinct series, each recorded in its own cell, with no
+/// series refused; the 8193rd distinct series is refused (`series_capacity`, counted once) and
+/// takes no cell, while a series already held still records.
+#[cfg(busbar_unit_tests = "d")]
+#[test]
+fn capacity_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(CAPACITY, 8192);
+    let store = RequestStore::new(false);
+    for index in 0..8192 {
+        store.register(labels(&format!("cap-{index}"))).record(0.0);
+    }
+    {
+        let state = lock(&store.core.state);
+        assert_eq!(
+            state.index.len(),
+            8192,
+            "8192 distinct series take a cell each"
+        );
+        assert_eq!(state.dropped[2], 0, "none of the 8192 is refused");
+    }
+    store.register(labels("cap-8192")).record(0.0);
+    {
+        let state = lock(&store.core.state);
+        assert_eq!(state.index.len(), 8192, "the 8193rd takes no cell");
+        assert_eq!(state.dropped[2], 1, "the 8193rd is refused at capacity");
+    }
+    store.register(labels("cap-0")).record(0.0);
+    assert_eq!(
+        lock(&store.core.state).dropped[2],
+        1,
+        "a series already held still records at capacity"
+    );
+}

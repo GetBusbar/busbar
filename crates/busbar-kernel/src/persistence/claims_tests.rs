@@ -723,3 +723,23 @@ async fn sweep_on_a_full_queue_is_overloaded_then_completes_next_tick() {
     );
     assert!(!backend.0.lock().unwrap().rows.contains_key(&address));
 }
+
+/// LIM-DEFAULT_CLAIM_SWEEP_MAX_REST_SECS: a claim scope whose pass saw no surviving expiry rests
+/// for exactly 60 seconds: one second short it is not due, at 60 seconds it is.
+#[tokio::test(start_paused = true)]
+async fn default_claim_sweep_max_rest_secs_fires_at_its_published_value() {
+    assert_eq!(crate::config::limits::DEFAULT_CLAIM_SWEEP_MAX_REST_SECS, 60);
+    let pass = SweepState::new("f3-owner", "f3-kind").expect("a scope");
+    let next = pass
+        .rested("f3-owner", "f3-kind")
+        .expect("the next pass's state");
+    let now = tokio::time::Instant::now();
+    assert!(
+        !next.due(now + std::time::Duration::from_secs(59)),
+        "59 seconds on, the scope still rests"
+    );
+    assert!(
+        next.due(now + std::time::Duration::from_secs(60)),
+        "at 60 seconds it is due"
+    );
+}

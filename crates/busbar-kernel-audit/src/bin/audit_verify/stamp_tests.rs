@@ -613,6 +613,46 @@ fn a_live_stamp_under_a_certified_notary_key_authenticates_its_page() {
     assert_eq!(report["result"], "signed-consistent-window");
 }
 
+/// THREAT_MODEL.md:358-365 ("final pages are sealed under the per-boot key"): a `final` page
+/// signed by the per-boot notary key the Bootstrap key certified at the `notary_key` line its
+/// `key_cert` names authenticates its page, counted as a certified final page (not a live one).
+/// The controls: the same final page with no certificate at `key_cert`, or under a certificate
+/// the Bootstrap key did not sign, is refused.
+#[test]
+fn a_final_stamp_under_a_certified_notary_key_authenticates_its_page() {
+    let (_, units, mut body) = certified();
+    body["stamps"] = json::json!([delegated_page(
+        &units[2]["hash"],
+        1,
+        4,
+        StampKind::Final,
+        1,
+        5
+    )]);
+    let report = verify(&keys(), &body, None).unwrap();
+    assert_eq!(report["final_pages"], 1);
+    assert_eq!(report["pages"], 0, "a final page is not a live page");
+    assert_eq!(report["certified_pages"], 1);
+    assert_eq!(report["authenticated_records"], 2);
+    assert_eq!(report["all_requested_records_authenticated"], true);
+    assert!(report["unauthenticated_tail"].is_null());
+    assert_eq!(report["result"], "signed-consistent-window");
+
+    let mut missing = body.clone();
+    missing["certs"] = json::json!([]);
+    assert!(
+        verify(&keys(), &missing, None).is_err(),
+        "a final page with no certificate at key_cert"
+    );
+    let mut forged = body.clone();
+    let other = busbar_contract::crypto::LocalSigner::from_seed(&[43; 32]).unwrap();
+    forged["certs"] = json::json!([certificate_json(1, &certificate(1, "", &other))]);
+    assert!(
+        verify(&keys(), &forged, None).is_err(),
+        "a final page under a certificate not signed by the Bootstrap key"
+    );
+}
+
 /// §3.7 rule 3's key map: which key may sign which kind, and for how long a notary key stays
 /// current. Every case fails verify ("stamp key not certified" or a bad signature).
 #[test]

@@ -292,7 +292,7 @@ impl Sealer {
         let outcome = match tail {
             None => SealOutcome::Clean { through: 0 },
             Some(view) => {
-                let walked = self.walk(id, &view).await?;
+                let walked = self.walk(id, &view, WALK_RECORDS_MAX).await?;
                 self.outcome(id, walked, unsealed_fenced).await?
             }
         };
@@ -370,7 +370,7 @@ impl Sealer {
     }
 
     /// Step 2: walk the tail backwards in batches until the walk reaches an anchor or the start.
-    async fn walk(&mut self, id: u64, view: &TailView) -> Result<WalkOutcome, Stop> {
+    async fn walk(&mut self, id: u64, view: &TailView, budget: u64) -> Result<WalkOutcome, Stop> {
         let mut walk = busbar_kernel_audit::restart::BackwardWalk::default();
         let mut records_read = 0;
         let mut to = view.count;
@@ -415,7 +415,7 @@ impl Sealer {
                 }
                 let outcome = if complete {
                     walk.finish(&cx)
-                } else if records_read >= WALK_RECORDS_MAX {
+                } else if records_read >= budget {
                     walk.budget_break()
                 } else {
                     WalkOutcome::NeedMore

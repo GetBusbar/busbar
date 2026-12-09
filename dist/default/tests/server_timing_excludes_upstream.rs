@@ -200,6 +200,7 @@ auth:
 providers:
   mock:
     api_key: {{ env: MOCK_KEY }}
+    allow_private: true
 pools:
   models:
     test-model:

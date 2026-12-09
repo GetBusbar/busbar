@@ -8,6 +8,9 @@
 
 use serde::Deserialize;
 
+/// The captured-audit bound: a unit's captured audit facts are kept whole up to it; facts over it
+/// are kept as a bounded record of their size and SHA-256 (BUSBAR-2061, the kernel's
+/// `plane_driver::money::captured_facts`), and the request is never cut for it.
 pub const MAX_AUDIT_BYTES: usize = 1024 * 1024;
 
 mod fee;

@@ -1908,3 +1908,705 @@ fn the_anonymous_set_refusal_writes_its_audit_row_with_its_count() {
         "the repeat of the window is folded into the next report"
     );
 }
+
+/// One held-target refusal reaches the log as its own published diagnostic (BUSBAR-7121..7125).
+fn logged(lines: &Lines, code: &str) -> bool {
+    lines
+        .0
+        .lock()
+        .unwrap()
+        .lines()
+        .any(|line| line.contains(&format!("diag={code}")))
+}
+
+#[tokio::test]
+async fn a_held_push_naming_an_unheld_reference_logs_busbar_7121() {
+    let lines = Lines::default();
+    let _logs =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(lines.clone()));
+    let revoked = Arc::new(AtomicBool::new(false));
+    let rows = Rows::default();
+    let q = queue(&revoked, &rows).await;
+    let who = caller("p", "held-7121", 1);
+    assert!(
+        !logged(&lines, "BUSBAR-7121"),
+        "nothing logged before the refusal"
+    );
+    assert_eq!(
+        q.held_table(&who).admit(&held_push(
+            "00000000000000000000000000000000",
+            "task-7121",
+            b"{}"
+        )),
+        Err(Refusal::Unknown)
+    );
+    assert!(logged(&lines, "BUSBAR-7121"));
+    assert!(!logged(&lines, "BUSBAR-7122"));
+}
+
+#[tokio::test]
+async fn a_held_push_naming_a_task_its_target_was_not_set_for_logs_busbar_7122() {
+    let lines = Lines::default();
+    let _logs =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(lines.clone()));
+    let revoked = Arc::new(AtomicBool::new(false));
+    let rows = Rows::default();
+    let q = queue(&revoked, &rows).await;
+    let who = caller("p", "held-7122", 1);
+    let reference = q
+        .set_target(
+            &who,
+            Some(&alice()),
+            600,
+            &set(HOOK, "task-7122"),
+            DEST_ALLOWED,
+        )
+        .await
+        .unwrap();
+    assert!(!logged(&lines, "BUSBAR-7122"));
+    assert_eq!(
+        q.held_table(&who)
+            .admit(&held_push(&reference, "task-other", b"{}")),
+        Err(Refusal::Mismatch)
+    );
+    assert!(logged(&lines, "BUSBAR-7122"));
+    assert!(!logged(&lines, "BUSBAR-7121"));
+}
+
+#[tokio::test]
+async fn a_set_past_the_per_instance_cap_logs_busbar_7123() {
+    let revoked = Arc::new(AtomicBool::new(false));
+    let rows = Rows::default();
+    let q = queue(&revoked, &rows).await;
+    let who = caller("p", "held-7123", 1);
+    let subjects = held::PER_INSTANCE.div_ceil(held::PER_SUBJECT);
+    let names: Vec<(String, String)> = (0..=subjects)
+        .map(|n| (format!("subject-{n}"), format!("key-{n}")))
+        .collect();
+    let mut set_count = 0;
+    'fill: for (subject, key_id) in &names {
+        let setter = Setter { subject, key_id };
+        for n in 0..held::PER_SUBJECT {
+            if set_count == held::PER_INSTANCE {
+                break 'fill;
+            }
+            q.set_target(
+                &who,
+                Some(&setter),
+                600,
+                &set(HOOK, &format!("{subject}-{n}")),
+                DEST_ALLOWED,
+            )
+            .await
+            .unwrap();
+            set_count += 1;
+        }
+    }
+    let lines = Lines::default();
+    let _logs =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(lines.clone()));
+    let (subject, key_id) = names.last().unwrap();
+    let fresh = Setter { subject, key_id };
+    assert_eq!(
+        q.set_target(&who, Some(&fresh), 600, &set(HOOK, "over"), DEST_ALLOWED)
+            .await
+            .map(|_| ())
+            .map_err(Refusal::status),
+        Err(R_RATE_LIMITED)
+    );
+    assert!(logged(&lines, "BUSBAR-7123"));
+}
+
+#[tokio::test]
+async fn a_target_whose_subject_has_no_standing_logs_busbar_7124() {
+    let lines = Lines::default();
+    let _logs =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(lines.clone()));
+    let revoked = Arc::new(AtomicBool::new(false));
+    let rows = Rows::default();
+    let q = queue(&revoked, &rows).await;
+    let who = caller("p", "held-7124", 1);
+    let reference = q
+        .set_target(
+            &who,
+            Some(&alice()),
+            600,
+            &set(HOOK, "task-7124"),
+            DEST_ALLOWED,
+        )
+        .await
+        .unwrap();
+    // A held push waits on the target, so the delivery round re-checks its subject's standing.
+    let table = q.held_table(&who);
+    assert_eq!(
+        table.admit(&held_push(&reference, "task-7124", b"{}")),
+        Ok(())
+    );
+    assert!(!logged(&lines, "BUSBAR-7124"));
+    revoked.store(true, Ordering::SeqCst);
+    let hook = Hook::answering(200);
+    let round = q.deliver_due(&who, &hook.sink()).await.unwrap();
+    assert_eq!(round.delivered, 0);
+    assert!(logged(&lines, "BUSBAR-7124"));
+}
+
+#[tokio::test]
+async fn a_target_the_custody_refuses_logs_busbar_7125() {
+    let lines = Lines::default();
+    let _logs =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(lines.clone()));
+    let revoked = Arc::new(AtomicBool::new(false));
+    let rows = Rows::default();
+    let q = queue(&revoked, &rows).await;
+    let who = caller("p", "held-7125", 1);
+    assert!(!logged(&lines, "BUSBAR-7125"));
+    let refused = q
+        .set_target(
+            &who,
+            Some(&alice()),
+            600,
+            &set(HOOK, "task-7125"),
+            DEST_INTERNAL,
+        )
+        .await;
+    assert!(refused.is_err());
+    assert!(logged(&lines, "BUSBAR-7125"));
+}
+
+/// BODY_MAX is 64 KiB (65536): a held push whose body is exactly 65536 bytes is taken and held for
+/// the worker; one of 65537 is refused as over its cap, nothing held.
+#[tokio::test]
+async fn body_max_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(held::BODY_MAX, 64 * 1024);
+    let revoked = Arc::new(AtomicBool::new(false));
+    let rows = Rows::default();
+    let q = queue(&revoked, &rows).await;
+    let who = caller("p", "held-body-max", 1);
+    let reference = q
+        .set_target(
+            &who,
+            Some(&alice()),
+            600,
+            &set(HOOK, "task-body"),
+            DEST_ALLOWED,
+        )
+        .await
+        .unwrap();
+    let table = q.held_table(&who);
+    let at = vec![b'x'; 65_536];
+    assert_eq!(
+        table.admit(&held_push(&reference, "task-body", &at)),
+        Ok(()),
+        "a 65536-byte body is taken"
+    );
+    assert_eq!(table.pending(), 1);
+    let over = vec![b'x'; 65_537];
+    assert_eq!(
+        table.admit(&held_push(&reference, "task-body", &over)),
+        Err(Refusal::OverCap),
+        "a 65537-byte body is over its cap"
+    );
+    assert_eq!(table.pending(), 1, "nothing more is held");
+}
+
+/// HELD_TTL_S is 3600 s: a held push drained to the durable queue at store time t is queued to
+/// expire at t + 3600. Drained at t, it is still delivered at t + 3599; another drained at t is
+/// dropped as expired at t + 3600, never dialled.
+#[tokio::test]
+async fn held_ttl_s_fires_at_its_published_value() {
+    use crate::persistence::test_backend::{attach, Backend};
+    let backend = Arc::new(Backend::default());
+    backend.now.store(START, Ordering::SeqCst);
+    let store = Arc::new(attach(Arc::clone(&backend)).await);
+    let revoked = Arc::new(AtomicBool::new(false));
+    let rows = Rows::default();
+    let q = queue_on(store, &revoked, &rows).await;
+    let who = caller("p", "held-ttl", 1);
+    let reference = q
+        .set_target(
+            &who,
+            Some(&alice()),
+            86_400,
+            &set(HOOK, "task-ttl"),
+            DEST_ALLOWED,
+        )
+        .await
+        .unwrap();
+    let table = q.held_table(&who);
+    let hook = Hook::answering(200);
+
+    assert_eq!(
+        table.admit(&held_push(&reference, "task-ttl", b"{\"n\":1}")),
+        Ok(())
+    );
+    q.drain_held(&who, &table).await.unwrap();
+    let queued = q.rows(&who).await.unwrap();
+    assert_eq!(queued.len(), 1, "the held push is queued durably");
+    assert_eq!(
+        queued[0].expires_at,
+        START + 3600,
+        "a held push drained at t expires at t + 3600"
+    );
+    backend.now.store(START + 3599, Ordering::SeqCst);
+    let round = q.deliver_due(&who, &hook.sink()).await.unwrap();
+    assert_eq!(
+        round.delivered, 1,
+        "3599 s after it was drained it is delivered"
+    );
+    assert_eq!(hook.calls(), 1);
+
+    backend.now.store(START, Ordering::SeqCst);
+    assert_eq!(
+        table.admit(&held_push(&reference, "task-ttl", b"{\"n\":2}")),
+        Ok(())
+    );
+    q.drain_held(&who, &table).await.unwrap();
+    assert_eq!(q.rows(&who).await.unwrap().len(), 1);
+    backend.now.store(START + 3600, Ordering::SeqCst);
+    let round = q.deliver_due(&who, &hook.sink()).await.unwrap();
+    assert_eq!(
+        round.delivered, 0,
+        "3600 s after it was drained it has expired"
+    );
+    assert_eq!(hook.calls(), 1, "an expired held push is never dialled");
+    assert!(
+        q.rows(&who).await.unwrap().is_empty(),
+        "the expired row left the queue"
+    );
+}
+
+// ---- published bounds (F3-SOURCES signoff bindings) ----
+
+/// A PUSH_TARGET set tail for `task` at `url`, presenting exactly `headers`.
+fn set_presenting(url: &str, task: &str, headers: &[(String, Vec<u8>)]) -> Vec<u8> {
+    let mut recs = Reply::new();
+    recs.put_text(tag::H_METHOD, "POST").unwrap();
+    recs.put_text(plane::PUSH_URL, url).unwrap();
+    recs.put_text(plane::PUSH_REF, task).unwrap();
+    for (name, value) in headers {
+        recs.put_pair(tag::PAIR, name, value).unwrap();
+    }
+    recs.as_bytes().to_vec()
+}
+
+/// The SET of a fresh queue on a fresh instance `name`, its result.
+async fn set_once(name: &str, recs: &[u8]) -> Result<Box<str>, Refusal> {
+    let revoked = Arc::new(AtomicBool::new(false));
+    let rows = Rows::default();
+    let q = queue(&revoked, &rows).await;
+    let who = caller("p", name, 1);
+    q.set_target(&who, Some(&alice()), 600, recs, DEST_ALLOWED)
+        .await
+}
+
+#[tokio::test]
+async fn a_held_push_body_of_65536_bytes_is_taken_and_65537_is_over_the_cap() {
+    assert_eq!(held::BODY_MAX, 65_536);
+    let revoked = Arc::new(AtomicBool::new(false));
+    let rows = Rows::default();
+    let q = queue(&revoked, &rows).await;
+    let who = caller("p", "held-body-max", 1);
+    let reference = q
+        .set_target(
+            &who,
+            Some(&alice()),
+            600,
+            &set(HOOK, "task-body"),
+            DEST_ALLOWED,
+        )
+        .await
+        .unwrap();
+    let table = q.held_table(&who);
+    assert_eq!(
+        table.admit(&held_push(&reference, "task-body", &vec![b'x'; 65_536])),
+        Ok(()),
+        "a body of exactly 65,536 bytes is taken"
+    );
+    assert_eq!(
+        table.admit(&held_push(&reference, "task-body", &vec![b'x'; 65_537])),
+        Err(Refusal::OverCap),
+        "one byte more is over the cap"
+    );
+}
+
+#[tokio::test]
+async fn a_target_presents_sixteen_headers_and_a_seventeenth_is_refused() {
+    let headers = |count: usize| -> Vec<(String, Vec<u8>)> {
+        (0..count)
+            .map(|n| (format!("x-h{n}"), b"v".to_vec()))
+            .collect()
+    };
+    assert!(
+        set_once(
+            "held-headers-16",
+            &set_presenting(HOOK, "task-h16", &headers(16))
+        )
+        .await
+        .is_ok(),
+        "16 headers are presented"
+    );
+    assert_eq!(
+        set_once(
+            "held-headers-17",
+            &set_presenting(HOOK, "task-h17", &headers(17))
+        )
+        .await,
+        Err(Refusal::Invalid),
+        "a 17th header is refused"
+    );
+}
+
+#[tokio::test]
+async fn a_target_presents_headers_of_8192_bytes_and_one_byte_more_is_refused() {
+    const HEADER_BYTES: usize = 8192;
+    // The bytes the headers take as records, for one header whose value is `n` bytes long.
+    let framed = |n: usize| {
+        let mut headers = Reply::new();
+        headers
+            .put_pair(tag::PAIR, "x-pad", &vec![b'a'; n])
+            .unwrap();
+        headers.as_bytes().len()
+    };
+    let mut n = HEADER_BYTES.saturating_sub(framed(0));
+    while framed(n) > HEADER_BYTES {
+        n -= 1;
+    }
+    while framed(n + 1) <= HEADER_BYTES {
+        n += 1;
+    }
+    assert!(framed(n) <= HEADER_BYTES && framed(n + 1) > HEADER_BYTES);
+    let pad = |n: usize| vec![("x-pad".to_owned(), vec![b'a'; n])];
+    assert!(
+        set_once(
+            "held-header-bytes-at",
+            &set_presenting(HOOK, "task-hb", &pad(n))
+        )
+        .await
+        .is_ok(),
+        "headers of exactly 8,192 bytes are presented"
+    );
+    assert_eq!(
+        set_once(
+            "held-header-bytes-over",
+            &set_presenting(HOOK, "task-hb", &pad(n + 1))
+        )
+        .await,
+        Err(Refusal::Invalid),
+        "one byte more is refused"
+    );
+}
+
+#[tokio::test]
+async fn a_target_address_of_2048_bytes_is_held_and_2049_is_refused() {
+    let url = |len: usize| {
+        let head = "https://hook.example/";
+        format!("{head}{}", "a".repeat(len - head.len()))
+    };
+    assert_eq!(url(2048).len(), 2048);
+    assert!(
+        set_once("held-url-at", &set(&url(2048), "task-url"))
+            .await
+            .is_ok(),
+        "an address of 2,048 bytes is held"
+    );
+    assert_eq!(
+        set_once("held-url-over", &set(&url(2049), "task-url")).await,
+        Err(Refusal::Address),
+        "an address of 2,049 bytes is refused"
+    );
+}
+
+#[tokio::test]
+async fn a_target_task_of_128_bytes_is_held_and_129_is_refused() {
+    assert_eq!(super::outcome::MAX_REF, 128);
+    assert!(
+        set_once("held-task-at", &set(HOOK, &"t".repeat(128)))
+            .await
+            .is_ok(),
+        "a task of 128 bytes is held"
+    );
+    assert_eq!(
+        set_once("held-task-over", &set(HOOK, &"t".repeat(129))).await,
+        Err(Refusal::Invalid),
+        "a task of 129 bytes is refused"
+    );
+}
+
+/// A SET's ttl is clamped to 7 days: a target set for longer still lapses at 604,800 s.
+#[tokio::test]
+async fn a_target_is_held_for_seven_days_at_most_whatever_ttl_the_set_states() {
+    assert_eq!(held::TTL_MAX_S, 604_800);
+    let revoked = Arc::new(AtomicBool::new(false));
+    let rows = Rows::default();
+    let q = queue(&revoked, &rows).await;
+    let who = caller("p", "held-ttl-max", 1);
+    let reference = q
+        .set_target(
+            &who,
+            Some(&alice()),
+            held::TTL_MAX_S + 86_400,
+            &set(HOOK, "task-ttl"),
+            DEST_ALLOWED,
+        )
+        .await
+        .unwrap();
+    let table = q.held_table(&who);
+    let push = held_push(&reference, "task-ttl", b"{}");
+    advance(604_799);
+    assert_eq!(table.admit(&push), Ok(()), "604,799 s in, the target lives");
+    advance(1);
+    assert_eq!(
+        table.admit(&push),
+        Err(Refusal::Unknown),
+        "at 604,800 s the target has lapsed"
+    );
+}
+
+/// A reference takes 60 held pushes in each 60,000 ms window; the next window opens at exactly 60,000 ms.
+#[tokio::test]
+async fn a_reference_rate_window_is_sixty_thousand_milliseconds_and_opens_afresh_at_sixty_seconds()
+{
+    assert_eq!(held::WINDOW_MS, 60_000);
+    assert_eq!(held::PER_WINDOW, 60);
+    assert_eq!(
+        clock() % held::WINDOW_MS,
+        0,
+        "the test clock starts a window"
+    );
+    let revoked = Arc::new(AtomicBool::new(false));
+    let rows = Rows::default();
+    let q = queue(&revoked, &rows).await;
+    let who = caller("p", "held-window", 1);
+    let reference = q
+        .set_target(
+            &who,
+            Some(&alice()),
+            600,
+            &set(HOOK, "task-win"),
+            DEST_ALLOWED,
+        )
+        .await
+        .unwrap();
+    let table = q.held_table(&who);
+    let push = held_push(&reference, "task-win", b"{}");
+    for n in 0..held::PER_WINDOW {
+        assert_eq!(table.admit(&push), Ok(()), "push {n} of the window");
+    }
+    let limited = |taken: Result<(), Refusal>| taken.map_err(Refusal::status);
+    assert_eq!(limited(table.admit(&push)), Err(R_RATE_LIMITED));
+    advance(59);
+    assert_eq!(
+        limited(table.admit(&push)),
+        Err(R_RATE_LIMITED),
+        "59,000 ms in, the window is still the first"
+    );
+    advance(1);
+    assert_eq!(
+        table.admit(&push),
+        Ok(()),
+        "at 60,000 ms the next window is open"
+    );
+}
+
+/// A drained held push stays queued for delivery for an hour: its row expires 3,600 s after it was written.
+#[tokio::test]
+async fn a_drained_held_push_is_queued_for_exactly_one_hour() {
+    use crate::persistence::test_backend::{attach, Backend};
+    let backend = Arc::new(Backend::default());
+    backend.now.store(START, Ordering::SeqCst);
+    let store = Arc::new(attach(Arc::clone(&backend)).await);
+    let revoked = Arc::new(AtomicBool::new(false));
+    let rows = Rows::default();
+    let q = queue_on(store, &revoked, &rows).await;
+    let who = caller("p", "held-queue-ttl", 1);
+    let reference = q
+        .set_target(
+            &who,
+            Some(&alice()),
+            600,
+            &set(HOOK, "task-hour"),
+            DEST_ALLOWED,
+        )
+        .await
+        .unwrap();
+    let table = q.held_table(&who);
+    assert_eq!(
+        table.admit(&held_push(&reference, "task-hour", b"{}")),
+        Ok(())
+    );
+    q.drain_held(&who, &table).await.unwrap();
+    let queued = q.rows(&who).await.unwrap();
+    assert_eq!(queued.len(), 1, "the drained push is queued");
+    assert_eq!(queued[0].expires_at, START + 3600);
+}
+
+/// The held-target refresh task reloads every 30 s: a subject revoked just after a reload still holds its
+/// target 29,999 ms later and has lost it at 30,000 ms.
+#[tokio::test(start_paused = true)]
+async fn the_held_target_refresh_task_reloads_every_thirty_seconds() {
+    // The refresh task and the paused clock: let it run without letting time pass.
+    async fn settle() {
+        for _ in 0..500 {
+            tokio::task::yield_now().await;
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    let revoked = Arc::new(AtomicBool::new(false));
+    let rows = Rows::default();
+    let q = Arc::new(queue(&revoked, &rows).await);
+    let who = caller("p", "held-refresh-30", 1);
+    q.set_target(
+        &who,
+        Some(&alice()),
+        600,
+        &set(HOOK, "task-30"),
+        DEST_ALLOWED,
+    )
+    .await
+    .unwrap();
+    let table = q.held_table(&who);
+    let refresh = tokio::spawn(super::worker::refresh(
+        Arc::clone(&q),
+        crate::plane_driver::port_intents::Namespace {
+            plugin: Arc::from("p"),
+            name: Arc::from("held-refresh-30"),
+            instance: 1,
+            slot: 0,
+        },
+    ));
+    settle().await;
+    assert_eq!(
+        table.live(),
+        1,
+        "the first reload keeps the standing target"
+    );
+    revoked.store(true, Ordering::SeqCst);
+    tokio::time::advance(Duration::from_millis(29_999)).await;
+    settle().await;
+    assert_eq!(table.live(), 1, "29,999 ms in, no reload has judged it");
+    tokio::time::advance(Duration::from_millis(1)).await;
+    settle().await;
+    assert_eq!(table.live(), 0, "at 30,000 ms the reload removes it");
+    refresh.abort();
+}
+
+/// The warning a held-push refusal leaves: exactly one line under `banner`, at warn, whose `why` is `word`.
+fn assert_one_refusal_line(lines: &crate::tests::diag_lines::Lines, banner: &str, word: &str) {
+    let logged = lines.with(banner);
+    assert_eq!(logged.len(), 1, "{:?}", lines.all());
+    assert_eq!(logged[0].level, tracing::Level::WARN);
+    assert!(
+        logged[0].text.contains(&format!("why=\"{word}\"")),
+        "{logged:?}"
+    );
+}
+
+/// BUSBAR-7123: a SET past the per-subject bound (64 live targets) is refused (rate limited) and logged once
+/// under 7123.
+#[tokio::test]
+async fn the_push_held_over_bound_diagnostic_is_logged_with_busbar_7123() {
+    let (lines, _guard) = crate::tests::diag_lines::record();
+    let revoked = Arc::new(AtomicBool::new(false));
+    let rows = Rows::default();
+    let q = queue(&revoked, &rows).await;
+    let who = caller("p", "held-7123", 1);
+    for n in 0..held::PER_SUBJECT {
+        q.set_target(
+            &who,
+            Some(&alice()),
+            600,
+            &set(HOOK, &format!("bound-{n}")),
+            DEST_ALLOWED,
+        )
+        .await
+        .unwrap();
+    }
+    assert!(
+        lines.with("BUSBAR-7123").is_empty(),
+        "nothing is over its bound yet"
+    );
+    let refusal = q
+        .set_target(
+            &who,
+            Some(&alice()),
+            600,
+            &set(HOOK, "bound-over"),
+            DEST_ALLOWED,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refusal, Refusal::OverCap);
+    assert_eq!(refusal.status(), R_RATE_LIMITED);
+    assert_one_refusal_line(&lines, "BUSBAR-7123", "over_bound");
+}
+
+/// BUSBAR-7124: a SET whose subject no longer stands is refused (authentication required) and logged once under
+/// 7124.
+#[tokio::test]
+async fn a_push_target_whose_subject_has_no_standing_is_refused_with_busbar_7124() {
+    let (lines, _guard) = crate::tests::diag_lines::record();
+    let revoked = Arc::new(AtomicBool::new(true));
+    let rows = Rows::default();
+    let q = queue(&revoked, &rows).await;
+    let who = caller("p", "held-7124", 1);
+    let refusal = q
+        .set_target(
+            &who,
+            Some(&alice()),
+            600,
+            &set(HOOK, "task-1"),
+            DEST_ALLOWED,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refusal, Refusal::NotStanding);
+    assert_eq!(refusal.status(), R_AUTH_REQUIRED);
+    assert_one_refusal_line(&lines, "BUSBAR-7124", "not_standing");
+}
+
+/// BUSBAR-7125: a SET the node cannot keep (it holds no custody key to seal the credential under), and one whose
+/// address core does not deliver to, are each refused and logged once under 7125.
+#[tokio::test]
+async fn a_push_target_the_custody_refuses_logs_busbar_7125() {
+    let (lines, _guard) = crate::tests::diag_lines::record();
+    let revoked = Arc::new(AtomicBool::new(false));
+    let rows = Rows::default();
+    let keyless =
+        StorePushQueue::with_clock(crate::real_store::core().await, Arc::new(Once_), clock)
+            .with_custody(None, Some(standing(&revoked)))
+            .with_audit(rows.sink());
+    let who = caller("p", "held-7125-keyless", 1);
+    let refusal = keyless
+        .set_target(
+            &who,
+            Some(&alice()),
+            600,
+            &set(HOOK, "task-1"),
+            DEST_ALLOWED,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refusal, Refusal::Address);
+    assert_eq!(refusal.status(), R_DENIED);
+    assert_one_refusal_line(&lines, "BUSBAR-7125", "address");
+
+    let q = queue(&revoked, &rows).await;
+    let who = caller("p", "held-7125-plaintext", 1);
+    let refusal = q
+        .set_target(
+            &who,
+            Some(&alice()),
+            600,
+            &set("http://hook.example/cb", "task-2"),
+            DEST_ALLOWED,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refusal, Refusal::Address);
+    assert_eq!(
+        lines.with("BUSBAR-7125").len(),
+        2,
+        "each queue's table reports its own first refusal: {:?}",
+        lines.all()
+    );
+}

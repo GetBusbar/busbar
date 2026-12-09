@@ -22,10 +22,13 @@ auth:
 providers:
   mock:
     api_key: none
+    allow_private: true
   decide:
     api_key: none
+    allow_private: true
   rt:
     api_key: none
+    allow_private: true
 pools:
   models:
     test-model:

@@ -2944,6 +2944,8 @@ struct Call {
     bridge_dropped: bool,
     /// The audit rows written on the unit's books (`action resource`).
     audits: Vec<String>,
+    /// How long the session ran on the runtime's clock (paused: the time it waited on time alone).
+    held_for: Duration,
 }
 
 /// Runs one call as one session on a verified caller's seat on the call route, its unit metered by [`Metered`].
@@ -2998,11 +3000,13 @@ fn place_on(placed: Placed, effects: &dyn Effects) -> Call {
         books: &books,
         carrier: Some(&session),
     };
-    let ran = finish(async {
+    let (ran, held_for) = finish(async {
         if paused {
             tokio::time::pause();
         }
-        Box::pin(run_session(&plane, &req(), b"{}", drive)).await
+        let began = tokio::time::Instant::now();
+        let ran = Box::pin(run_session(&plane, &req(), b"{}", drive)).await;
+        (ran, began.elapsed())
     });
     let entries = plane.log.lock().unwrap().clone();
     Call {
@@ -3026,6 +3030,7 @@ fn place_on(placed: Placed, effects: &dyn Effects) -> Call {
         },
         accepts: store.accepts.load(Ordering::SeqCst),
         bridge_dropped: dropped.load(Ordering::SeqCst),
+        held_for,
     }
 }
 
@@ -3471,6 +3476,45 @@ fn answer_first_no_forward_within_the_window_ends_the_session() {
     );
     assert_eq!(statuses(&ran.client), ANSWER);
     assert_eq!(call.endings, [Ending::End]);
+}
+
+/// FORWARD_WINDOW is 15 s: a session that answered first and states no FORWARD is ended by core
+/// (P_ENDING END_DEADLINE, failed timed out) after it has waited 15 s on the paused clock, never
+/// before, and within the next second, long before its other bound (HELD_MAX, an hour).
+#[test]
+fn forward_window_holds_at_its_boundary() {
+    use busbar_plugin_sdk::plane::{END_DEADLINE, P_ENDING, P_RENDEZVOUS};
+    assert_eq!(super::FORWARD_WINDOW, Duration::from_secs(15));
+    let mut plane = plane(
+        vec![It::Rendezvous],
+        vec![vec![It::Respond(201), It::Body(b"local-answer"), It::End]],
+    );
+    plane.ending = true;
+    let mut placed = Placed::new(plane);
+    placed.paused = true;
+    let call = place(placed);
+    let ran = call.ran.expect("core ends the session in-session");
+    assert_eq!(
+        call.log,
+        [(FROM_CORE, 3, P_RENDEZVOUS), (FROM_CORE, 0, P_ENDING)]
+    );
+    assert_eq!(call.endings_told, [ending_bytes(END_DEADLINE)]);
+    assert_eq!(
+        ran.after_answer,
+        Some(crate::plane_driver::timing::Reason::Failed(
+            busbar_plugin_sdk::fail::failed::F_TIMEOUT
+        ))
+    );
+    assert!(
+        call.held_for >= Duration::from_secs(15),
+        "the session was not ended before its 15 s window: {:?}",
+        call.held_for
+    );
+    assert!(
+        call.held_for < Duration::from_secs(16),
+        "the session was ended at its 15 s window: {:?}",
+        call.held_for
+    );
 }
 
 /// 7. R5/R6: a walk after the response that serves no member ends the session in-session: the bridges closed,

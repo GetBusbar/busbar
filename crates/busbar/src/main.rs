@@ -2262,31 +2262,47 @@ async fn serve_listener(
     }
 }
 
-async fn shutdown_signal() {
-    let ctrl_c = async {
-        if let Err(e) = tokio::signal::ctrl_c().await {
+/// Waits on a registered signal handler; one that failed to register is logged with
+/// BUSBAR-9009 and parks forever, so the other signals still trigger the drain.
+async fn await_signal<S, F, Fut>(installed: std::io::Result<S>, what: &str, disabled: &str, wait: F)
+where
+    F: FnOnce(S) -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    match installed {
+        Ok(handler) => wait(handler).await,
+        Err(e) => {
             tracing::warn!(
                 diag = %diagnostics::SHUTDOWN_SIGNAL_HANDLER_INSTALL_FAILED.banner(),
-                error = %e, "failed to install ctrl_c handler; SIGINT shutdown disabled"
+                error = %e, "failed to install {what} handler; {disabled} shutdown disabled"
             );
             std::future::pending::<()>().await;
         }
+    }
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        await_signal(
+            tokio::signal::ctrl_c().await,
+            "ctrl_c",
+            "SIGINT",
+            |()| async {},
+        )
+        .await;
     };
 
     #[cfg(unix)]
     let terminate = async {
-        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-            Ok(mut sig) => {
+        await_signal(
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()),
+            "SIGTERM",
+            "SIGTERM",
+            |mut sig| async move {
                 sig.recv().await;
-            }
-            Err(e) => {
-                tracing::warn!(
-                    diag = %diagnostics::SHUTDOWN_SIGNAL_HANDLER_INSTALL_FAILED.banner(),
-                    error = %e, "failed to install SIGTERM handler; SIGTERM shutdown disabled"
-                );
-                std::future::pending::<()>().await;
-            }
-        }
+            },
+        )
+        .await;
     };
 
     #[cfg(windows)]
@@ -2480,4 +2496,36 @@ fn root_listeners_keep_a_connection_bound_and_honour_the_operators() {
         1,
         "a stricter declared connection cap must remain effective"
     );
+}
+
+#[cfg(test)]
+mod limit_bounds {
+    use super::*;
+
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn detached_drain_grace_fires_at_its_published_value() {
+        let grace = busbar_kernel::detached::DETACHED_DRAIN_GRACE;
+        assert_eq!(grace, Duration::from_secs(5));
+        let handle = tokio::runtime::Handle::current();
+        let ms = Duration::from_millis(1);
+
+        // Detached work that ends 1 ms inside the grace is waited for.
+        let inside = ControlWork::new();
+        let start = tokio::time::Instant::now();
+        let _done = inside
+            .detached
+            .spawn_on(&handle, tokio::time::sleep(grace - ms));
+        assert!(inside.drain().await, "work ending inside the grace drains");
+        assert_eq!(start.elapsed(), grace - ms);
+
+        // Work that would outlive it by 1 ms is not: the drain gives up at exactly the grace.
+        let past = ControlWork::new();
+        let start = tokio::time::Instant::now();
+        let late = past
+            .detached
+            .spawn_on(&handle, tokio::time::sleep(grace + ms));
+        assert!(!past.drain().await, "work past the grace is not waited for");
+        assert_eq!(start.elapsed(), grace);
+        late.abort();
+    }
 }

@@ -869,7 +869,7 @@
             ]
           },
           "outcome": {
-            "description": "Stable outcome token: `applied` (mutation committed) | `rejected` (validation/conflict, nothing\nchanged).",
+            "description": "Stable outcome token: `applied` (mutation committed) | `rejected` (validation/conflict, nothing\nchanged) | `degraded` (the engine recorded a fault or reduced function; no write was refused).",
             "type": "string"
           },
           "prev_hash": {
@@ -1666,6 +1666,10 @@
       "BuildInfo": {
         "description": "The compiled-in feature proof (`InfoView.build`): what this binary links, read from the binary,\nnever from configuration, so a smaller build provably shows a smaller surface. No request content.",
         "properties": {
+          "arch": {
+            "description": "The CPU architecture this binary was compiled for (`std::env::consts::ARCH`, such as\n`x86_64` or `aarch64`).",
+            "type": "string"
+          },
           "auth_modules": {
             "description": "Auth modules baked into this binary: the built-in `keys` module, then every linked auth\nrow that declares itself an inbound auth-chain module.",
             "items": {
@@ -1673,10 +1677,25 @@
             },
             "type": "array"
           },
+          "executable_sha256": {
+            "description": "Lowercase hex SHA-256 of the running executable image, read once at boot from\n`/proc/self/exe`. Absent when that read failed and on a platform without `/proc/self/exe`.",
+            "pattern": "^[0-9a-f]{64}$",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "hook_plugins": {
             "description": "Hook plugins baked into this binary: the name of every linked plugin row of kind `hook`.\nHooks ship as native images loaded from the plugins directory, not linked rows, so a\ndefault build links none and this is empty.",
             "items": {
               "type": "string"
+            },
+            "type": "array"
+          },
+          "plugins_loaded": {
+            "description": "Every plugin the plugins directory admitted, sorted by `file`. Linked rows are not listed.",
+            "items": {
+              "$ref": "#/components/schemas/LoadedPlugin"
             },
             "type": "array"
           },
@@ -1688,7 +1707,9 @@
         "required": [
           "auth_modules",
           "hook_plugins",
-          "weighted_floor"
+          "weighted_floor",
+          "arch",
+          "plugins_loaded"
         ],
         "type": "object"
       },
@@ -9138,6 +9159,42 @@
         ],
         "type": "object"
       },
+      "LoadedPlugin": {
+        "description": "One `BuildInfo.plugins_loaded` entry: a plugin the plugins directory admitted.",
+        "properties": {
+          "archive_sha256": {
+            "description": "Lowercase hex SHA-256 of the exact admitted archive. Absent when the loader kept none.",
+            "pattern": "^[0-9a-f]{64}$",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "file": {
+            "description": "The archive's file name in the plugins directory.",
+            "type": "string"
+          },
+          "kind": {
+            "description": "Its kind word.",
+            "type": "string"
+          },
+          "name": {
+            "description": "The plugin's canonical name.",
+            "type": "string"
+          },
+          "version": {
+            "description": "Its version, as its manifest states it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "file",
+          "name",
+          "kind",
+          "version"
+        ],
+        "type": "object"
+      },
       "MemberApproveReq": {
         "description": "`POST /{term}/{name}/approve`: the item fingerprint the operator reviewed.",
         "properties": {
@@ -13275,6 +13332,13 @@
         "noun": "migrate"
       },
       "migrate.metadata_carve_out_removed": {
+        "data_schema": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "noun": "migrate"
+      },
+      "migrate.private_reach_added": {
         "data_schema": {
           "additionalProperties": true,
           "type": "object"

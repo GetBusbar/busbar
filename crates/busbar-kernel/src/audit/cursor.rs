@@ -826,3 +826,47 @@ impl Reader<'_> {
         Some((count, digest))
     }
 }
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "d")]
+mod limit_bounds {
+    use super::*;
+
+    #[test]
+    fn key_max_admits_n_and_refuses_n_plus_one() {
+        assert_eq!(KEY_MAX, 11 * 1024);
+        let evidence = CursorEvidence::default();
+        // With no chains a key's raw bytes are its base plus 38 (version, base length, chain
+        // count, ended evidence, tag), so a base of 8407 bytes is 8445 raw bytes: `v1:` and 11260
+        // base64url characters, the longest key base64 can make within 11264 bytes.
+        let longest = encode(&"b".repeat(8407), &evidence, "scope").expect("within KEY_MAX");
+        assert_eq!(3 + longest.len(), KEY_MAX - 1);
+        assert_eq!(
+            decode(&longest, "scope"),
+            Some(("b".repeat(8407), evidence.clone())),
+            "the longest minted key reads back"
+        );
+        // One byte more is 8446 raw bytes, 11262 characters: past KEY_MAX, minted never.
+        assert_eq!(3 + (8446usize * 4).div_ceil(3), KEY_MAX + 1);
+        assert_eq!(encode(&"b".repeat(8408), &evidence, "scope"), None);
+
+        // The read side: a well-formed key of 11260 characters is read up to its tag (a forged
+        // tag is a bad signature); one of 11262 is refused for its length before it is decoded.
+        let at_limit = "A".repeat(KEY_MAX - 4);
+        assert!(3 + at_limit.len() <= KEY_MAX);
+        assert!(bad_signature(&at_limit, "scope"));
+        assert_eq!(decode(&at_limit, "scope"), None);
+        let over = "A".repeat(KEY_MAX - 2);
+        assert!(3 + over.len() > KEY_MAX);
+        assert!(
+            !bad_signature(&over, "scope"),
+            "past KEY_MAX the key is refused unread"
+        );
+        assert_eq!(decode(&over, "scope"), None);
+    }
+}
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "d")]
+#[path = "tests/cursor_tests.rs"]
+mod tests;

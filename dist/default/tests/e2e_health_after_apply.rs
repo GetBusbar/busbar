@@ -138,6 +138,7 @@ fn deployment(dir: &Path, data: u16, admin: u16, upstream: &Upstream) -> (Value,
         "providers": {
             "mock": {
                 "api_key": { "env": "MOCK_KEY" },
+                "allow_private": true,
                 "health": { "mode": "active", "interval_secs": 1, "timeout_secs": 1 }
             }
         },

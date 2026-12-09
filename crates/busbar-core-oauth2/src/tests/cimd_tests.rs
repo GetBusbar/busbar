@@ -890,3 +890,134 @@ async fn permit_wait_is_exactly_its_published_value() {
     );
     drop(all);
 }
+
+/// FETCH_TIMEOUT is 10 s: the document need and every open of a document state a 10000 ms timeout
+/// to the connector (the fetch's own read deadline is the same 10 s).
+#[test]
+fn fetch_timeout_fires_at_its_published_value() {
+    assert_eq!(FETCH_TIMEOUT, std::time::Duration::from_secs(10));
+    assert_eq!(document_need().timeout_ms, 10_000);
+}
+
+/// LIM-MAX_CLIENT_ID_URL_BYTES: a `client_id` of exactly MAX_CLIENT_ID_URL_BYTES bytes still names a
+/// document.
+#[test]
+fn lim_max_client_id_url_bytes_at_limit_accepted() {
+    let prefix = "https://client.example/";
+    let at = format!(
+        "{prefix}{}",
+        "a".repeat(super::MAX_CLIENT_ID_URL_BYTES - prefix.len())
+    );
+    assert_eq!(at.len(), super::MAX_CLIENT_ID_URL_BYTES);
+    assert!(
+        is_cimd_client_id(&at),
+        "an identifier of exactly the bound is inside it"
+    );
+}
+
+/// LIM-MAX_CLIENT_ID_URL_BYTES: one byte past MAX_CLIENT_ID_URL_BYTES names no document.
+#[test]
+fn lim_max_client_id_url_bytes_over_limit_refused() {
+    let prefix = "https://client.example/";
+    let over = format!(
+        "{prefix}{}",
+        "a".repeat(super::MAX_CLIENT_ID_URL_BYTES + 1 - prefix.len())
+    );
+    assert_eq!(over.len(), super::MAX_CLIENT_ID_URL_BYTES + 1);
+    assert!(
+        !is_cimd_client_id(&over),
+        "an identifier one byte over the bound is refused"
+    );
+}
+
+/// LIM-MAX_FETCHES_PER_SITE: one site gets MAX_FETCHES_PER_SITE concurrent document fetches.
+#[test]
+fn lim_max_fetches_per_site_at_limit_accepted() {
+    let documents = super::Documents::default();
+    let mut shares = Vec::new();
+    for i in 0..super::MAX_FETCHES_PER_SITE {
+        let share = documents.site_share(&format!("https://h{i}.attacker.example/doc"));
+        assert!(share.is_some(), "fetch {i} of the site is within the bound");
+        shares.push(share);
+    }
+    drop(shares);
+}
+
+/// LIM-MAX_FETCHES_PER_SITE: with MAX_FETCHES_PER_SITE fetches of one site held, one more is refused.
+#[test]
+fn lim_max_fetches_per_site_over_limit_refused() {
+    let documents = super::Documents::default();
+    let mut shares = Vec::new();
+    for i in 0..super::MAX_FETCHES_PER_SITE {
+        let share = documents.site_share(&format!("https://h{i}.attacker.example/doc"));
+        assert!(share.is_some(), "fetch {i} of the site is within the bound");
+        shares.push(share);
+    }
+    assert!(
+        documents
+            .site_share("https://over.attacker.example/doc")
+            .is_none(),
+        "one fetch past the bound is refused while the others are held"
+    );
+    drop(shares);
+}
+
+/// LIM-MAX_CACHED_DOCUMENTS: MAX_CACHED_DOCUMENTS held documents are all kept.
+#[test]
+fn lim_max_cached_documents_at_limit_accepted() {
+    let documents = super::Documents::default();
+    let client = Arc::new(materialized(&document()).expect("valid"));
+    let url = |i: usize| format!("https://client{i}.example/doc");
+    for i in 0..super::MAX_CACHED_DOCUMENTS {
+        documents.hold(&url(i), Some(&client));
+    }
+    let count = documents
+        .held
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .len();
+    assert_eq!(count, super::MAX_CACHED_DOCUMENTS, "every document is held");
+    for i in 0..super::MAX_CACHED_DOCUMENTS {
+        assert!(documents.held(&url(i)).is_some(), "document {i} is held");
+    }
+}
+
+/// LIM-MAX_CACHED_DOCUMENTS: holding one more than MAX_CACHED_DOCUMENTS lets the oldest go, so the
+/// count never exceeds the bound.
+#[test]
+fn lim_max_cached_documents_over_limit_refused() {
+    let documents = super::Documents::default();
+    let client = Arc::new(materialized(&document()).expect("valid"));
+    let url = |i: usize| format!("https://client{i}.example/doc");
+    for i in 0..super::MAX_CACHED_DOCUMENTS {
+        documents.hold(&url(i), Some(&client));
+    }
+    {
+        // The first document, unambiguously the oldest.
+        let mut held = documents.held.lock().unwrap_or_else(|p| p.into_inner());
+        let entry = held.get_mut(&url(0)).expect("held");
+        entry.1 = entry
+            .1
+            .checked_sub(std::time::Duration::from_secs(1))
+            .expect("an instant a second back");
+    }
+    documents.hold(&url(super::MAX_CACHED_DOCUMENTS), Some(&client));
+    let count = documents
+        .held
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .len();
+    assert_eq!(
+        count,
+        super::MAX_CACHED_DOCUMENTS,
+        "one past the bound keeps the count at the bound"
+    );
+    assert!(
+        documents.held(&url(super::MAX_CACHED_DOCUMENTS)).is_some(),
+        "the newest is held"
+    );
+    assert!(
+        documents.held(&url(0)).is_none(),
+        "the oldest was let go for it"
+    );
+}

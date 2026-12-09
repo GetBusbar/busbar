@@ -37,6 +37,30 @@ fn codes_are_unique() {
     }
 }
 
+/// BUSBAR-4058: only the mint and the revoke report it (auth/delegate.rs), also when the keyset could
+/// not sign the claims or the random source failed; verifying a delegated token never reports it.
+#[test]
+fn the_delegate_signer_refusal_names_mint_and_revoke_and_never_verify() {
+    let entry = Catalogue::NEUTRAL
+        .by_code(4058)
+        .expect("BUSBAR-4058 is catalogued");
+    assert!(
+        entry.summary.contains("refused its claims")
+            && entry.summary.contains("random source failed")
+            && entry.summary.contains("`DELETE /auth/delegate/<id>`")
+            && entry
+                .summary
+                .contains("Verifying a delegated token never reports this code"),
+        "4058 states what it refuses and what it does not: {}",
+        entry.summary
+    );
+    assert!(
+        !entry.summary.contains("minted or verified"),
+        "4058 never claims to refuse verification: {}",
+        entry.summary
+    );
+}
+
 #[test]
 fn code_thousands_digit_matches_class() {
     for d in REGISTRY {
@@ -57,6 +81,22 @@ fn code_thousands_digit_matches_class() {
             d.slug
         );
     }
+}
+
+/// BUSBAR-4056: a full per-node rate table (RateTableFull, governance/delegate_mint.rs) refuses a root
+/// not yet tracked under this code too, so its page names that case beside the spent window.
+#[test]
+fn the_delegate_rate_refusal_names_the_full_rate_table() {
+    let entry = Catalogue::NEUTRAL
+        .by_code(4056)
+        .expect("BUSBAR-4056 is catalogued");
+    assert!(
+        entry.summary.contains("the window is spent")
+            && entry.summary.contains("65,536 root keys")
+            && entry.summary.contains("a root key it does not yet track"),
+        "4056 names both refusals it reports: {}",
+        entry.summary
+    );
 }
 
 #[test]
@@ -117,6 +157,30 @@ fn every_live_entry_documents_meaning_and_action() {
     }
 }
 
+/// BUSBAR-5021/5024: an empty fail-closed restrict refuses the request with HTTP 503 in core's own
+/// words: the required-gate refusal at the hook stage (plane_driver/port_hooks/stage.rs
+/// `unavailable`), or the spill's (busbar-kernel-egress wire.rs `DETAIL_RESTRICT_NO_LANE`) when a
+/// spill lands in a member set the restriction leaves empty. Each page names both.
+#[test]
+fn an_empty_rejecting_restrict_names_the_503_the_caller_receives() {
+    for code in [5021, 5024] {
+        let entry = Catalogue::NEUTRAL
+            .by_code(code)
+            .expect("the empty rejecting restrict is catalogued");
+        for words in [
+            "HTTP 503",
+            "A required gate could not complete. Please retry shortly.",
+            "No upstream satisfies a required gate's restriction. Please retry shortly.",
+        ] {
+            assert!(
+                entry.summary.contains(words),
+                "BUSBAR-{code} names the refusal the caller receives ({words}): {}",
+                entry.summary
+            );
+        }
+    }
+}
+
 #[test]
 fn lookup_by_code_works() {
     assert_eq!(
@@ -166,6 +230,23 @@ fn the_ephemeral_store_diagnostic_covers_admin_config_changes() {
         entry.action.contains("edit config.yaml and restart"),
         "8016 names the route for a restart-only change: {}",
         entry.action
+    );
+}
+
+/// BUSBAR-4036: an unknown source shares one bucket for sign-ins only; the admin door never buckets
+/// it (admin_door_counts_only_presented_and_refused_credentials_per_source, B2).
+#[test]
+fn the_unknown_client_address_page_says_the_admin_door_does_not_bucket_it() {
+    let entry = Catalogue::NEUTRAL
+        .by_code(4036)
+        .expect("BUSBAR-4036 is catalogued");
+    assert!(
+        entry.summary.contains("Every such sign-in request")
+            && entry
+                .summary
+                .contains("never counted or throttled by the admin door"),
+        "4036 scopes the shared bucket to sign-ins: {}",
+        entry.summary
     );
 }
 
@@ -335,6 +416,34 @@ fn the_deleted_router_chain_offload_codes_are_retired() {
         assert_eq!(d.slug, slug);
         assert!(d.retired, "{code} has no emitter and must be retired");
         assert!(d.title.ends_with("— RETIRED"), "{code} title: {}", d.title);
+    }
+}
+
+/// BUSBAR-6011 and BUSBAR-6012 reported the data-directory file floor (`plugin-highwater.json`).
+/// The automatic first-party floor belongs to the configured Store (docs/plugins.md: busbar does not
+/// read or write that file, even with `BUSBAR_DATA_DIR` set), so neither condition can occur: both
+/// are retired, never reused, and their pages send the operator to the Store.
+#[test]
+fn the_data_directory_floor_file_codes_are_retired() {
+    for (code, slug) in [
+        (6011, "plugin-firstparty-floor-unreadable"),
+        (6012, "plugin-firstparty-floor-unwritable"),
+    ] {
+        let d = Catalogue::NEUTRAL
+            .by_code(code)
+            .unwrap_or_else(|| panic!("{code} keeps its number in the registry"));
+        assert_eq!(d.slug, slug);
+        assert!(
+            d.retired,
+            "{code} has no reachable emitter and must be retired"
+        );
+        assert!(d.title.ends_with("— RETIRED"), "{code} title: {}", d.title);
+        assert!(
+            d.summary.starts_with("RETIRED. Nothing emits this code")
+                && d.summary.contains("Store"),
+            "{code} summary: {}",
+            d.summary
+        );
     }
 }
 
@@ -602,4 +711,59 @@ fn the_caller_key_refusals_are_filed_auth_and_their_config_numbers_are_retired()
             "BUSBAR-{old} stays catalogued, retired"
         );
     }
+}
+
+/// PD-ERR2B: BUSBAR-9019's page names every `cause` the shutdown drain exits with, so an operator
+/// reading `cause=` on the line finds it: the export producers and observations, the final batch
+/// (`final_flush`), the deadline (a retirement still unconfirmed included), an undrained cut and a
+/// refused retirement.
+#[test]
+fn the_shutdown_drain_page_names_every_cause_it_exits_with() {
+    let d = &SHUTDOWN_DRAIN_INCOMPLETE;
+    for cause in [
+        "cause=export_producers",
+        "cause=export_observations",
+        "cause=final_flush",
+        "cause=deadline",
+        "cause=undrained",
+        "cause=retire_refused",
+    ] {
+        assert!(
+            d.summary.contains(cause),
+            "BUSBAR-9019 says when it exits with {cause}: {}",
+            d.summary
+        );
+    }
+    assert!(
+        d.summary.contains("retirement was still unconfirmed"),
+        "BUSBAR-9019 says a held retirement exits as cause=deadline: {}",
+        d.summary
+    );
+    for cause in ["final_flush", "export_producers", "export_observations"] {
+        assert!(
+            d.action.contains(cause),
+            "BUSBAR-9019 says what to do for {cause}: {}",
+            d.action
+        );
+    }
+}
+
+/// BUSBAR-3132's worked example is the line the product prints for a plaintext public `base_url`
+/// (config_validate/destinations.rs): `provider '<name>' base_url claim '<scheme>' must use ...`.
+#[test]
+fn the_3132_example_line_names_the_claim_the_product_prints() {
+    let want = "provider 'remote' base_url claim 'http' must use a secure connection for a public host; plaintext is permitted only for a private/loopback local upstream";
+    let text = TEXTS
+        .iter()
+        .find(|text| text.code == 3132)
+        .expect("BUSBAR-3132 has page text");
+    assert_eq!(text.example_detail, want, "registry example drifted");
+    let page = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/errors/1.6/BUSBAR-3132.md"
+    ));
+    assert!(
+        page.contains(want),
+        "docs/errors/1.6/BUSBAR-3132.md drifted from the product's message"
+    );
 }

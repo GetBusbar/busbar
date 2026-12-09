@@ -180,14 +180,14 @@ fn write_config(dir: &Path, data: u16, admin: u16, base: &Scripted, shape: &Shap
         "mock:\n  protocol: openai\n  base_url: \"{}\"\n  error_map: {{}}\n",
         base.url("")
     );
-    let mut keyed = "  mock:\n    api_key: { env: MOCK_KEY }\n".to_owned();
+    let mut keyed = "  mock:\n    api_key: { env: MOCK_KEY }\n    allow_private: true\n".to_owned();
     let mut models = "    test-model:\n      provider: mock\n".to_owned();
     let mut pools = "  e2e:\n    members:\n      - { model: test-model }\n  other:\n    members:\n      - { model: test-model }\n".to_owned();
     catalog.push_str(&format!(
         "decision-mock:\n  protocol: jev\n  base_url: \"{}\"\n",
         base.url("")
     ));
-    keyed.push_str("  decision-mock:\n    api_key: { env: MOCK_KEY }\n    auth: bearer\n");
+    keyed.push_str("  decision-mock:\n    api_key: { env: MOCK_KEY }\n    auth: bearer\n    allow_private: true\n");
     let mut decision_catalog = "    e2e:\n      description: \"one_path decisions fixture (not a provider model)\"\n      release_date: \"2026-11-09\"\n".to_owned();
     let mut decision_models = "    e2e:\n      provider: decision-mock\n".to_owned();
     let mut decision_rates =
@@ -214,7 +214,7 @@ fn write_config(dir: &Path, data: u16, admin: u16, base: &Scripted, shape: &Shap
             port = d.port
         ));
         keyed.push_str(&format!(
-            "  {provider}:\n    api_key: {{ env: MOCK_KEY }}\n    auth: bearer\n{tls}",
+            "  {provider}:\n    api_key: {{ env: MOCK_KEY }}\n    auth: bearer\n    allow_private: true\n{tls}",
             tls = tls_block("    ", d),
         ));
         match shape.provider_plane {

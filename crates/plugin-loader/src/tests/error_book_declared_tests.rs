@@ -75,3 +75,17 @@ fn declared_lookup_never_warns() {
     let lines = logged(|| assert!(EXPORT_FILE.resolve(7078, &latch).is_none()));
     assert_eq!(lines.len(), 1, "{lines:?}");
 }
+
+/// BUSBAR-6019: a plugin that raises a number it did not declare is warned once per slot, with the
+/// number it raised; the repeat is quiet (the latch), and the number stays codeless.
+#[test]
+fn an_undeclared_plugin_error_number_warns_once_with_busbar_6019_and_its_number() {
+    let latch = AtomicBool::new(false);
+    let lines = logged(|| {
+        assert!(EXPORT_FILE.resolve(70000, &latch).is_none());
+        assert!(EXPORT_FILE.resolve(70000, &latch).is_none());
+    });
+    assert_eq!(lines.len(), 1, "one WARN for two raises: {lines:?}");
+    assert!(lines[0].contains("diag=BUSBAR-6019"), "{lines:?}");
+    assert!(lines[0].contains("number=70000"), "{lines:?}");
+}

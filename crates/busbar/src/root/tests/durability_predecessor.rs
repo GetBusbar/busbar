@@ -386,3 +386,529 @@ async fn a_successor_rereads_the_journal_after_fencing_a_different_owner() {
     assert_eq!((stamp.from, stamp.to, stamp.sealer), (2, 2, node_b.id));
     stamp.verify(&sealer.key).unwrap();
 }
+
+/// Every line logged on this thread while it is the default subscriber, as the fmt layer prints
+/// them.
+#[derive(Clone, Default)]
+struct Logged(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Logged {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Logged {
+    fn subscriber(&self) -> impl tracing::Subscriber + Send + Sync {
+        let writer = self.clone();
+        tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish()
+    }
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
+    }
+}
+
+/// A sealer for predecessors on `host` of `fixture`'s Store, sealing as node 12, its findings in
+/// `book`.
+fn sealer_on(
+    fixture: &NativeFixture,
+    book: Arc<std::sync::Mutex<crate::root::durability::Durability>>,
+    host: &str,
+    seed: [u8; 32],
+) -> (super::Sealer, tokio::sync::watch::Sender<bool>) {
+    use super::{PredecessorInputs, Sealer};
+    use crate::root::durability::signer;
+    use busbar_kernel::persistence::boot_identity::PredecessorFence;
+    use busbar_kernel_audit::{
+        AuditSigningKey, AuditVerifyingKey, BootstrapSigner, LiveSigner, Notary,
+    };
+    let key_hex = AuditSigningKey::from_seed(&seed).public_key_hex();
+    let key = AuditVerifyingKey::from_hex(&key_hex).unwrap();
+    let (live, boot) = AuditSigningKey::from_seed(&seed)
+        .into_grants(LiveSigner::SameAsBootstrap)
+        .unwrap();
+    let handles = signer::spawn(Notary::new(live), BootstrapSigner::new(boot)).unwrap();
+    let (stop_tx, stop) = tokio::sync::watch::channel(false);
+    let sealer = Sealer {
+        fence: PredecessorFence::new(Arc::clone(&fixture.core), host).unwrap(),
+        inputs: PredecessorInputs {
+            own: 12,
+            taken_at_ms: 100,
+            key_hex,
+        },
+        key,
+        host: host.into(),
+        handle: handles.boot,
+        book: Some(book),
+        stop,
+        alerted: Default::default(),
+        done: Default::default(),
+        listed_ms: 100,
+        listed_at: std::time::Instant::now(),
+    };
+    (sealer, stop_tx)
+}
+
+/// BUSBAR-2056 (`reason=seal_row_invalid`): a present seal row that does not decode is never
+/// trusted; the refusal is logged with the code and recorded as a finding.
+#[tokio::test]
+async fn err_busbar_2056_an_invalid_seal_row_is_refused_with_the_code() {
+    let fixture = NativeFixture::new(74).await;
+    let book = Arc::new(std::sync::Mutex::new(fixture.book().await));
+    let (mut sealer, _stop) = sealer_on(&fixture, Arc::clone(&book), "seal-row-code", [0x65; 32]);
+    let logged = Logged::default();
+    {
+        let _default = tracing::subscriber::set_default(logged.subscriber());
+        tracing::callsite::rebuild_interest_cache();
+        sealer.check_row(11, b"not a seal row");
+    }
+    let text = logged.text();
+    let banner = busbar_kernel::diagnostics::AUDIT_PREDECESSOR_REFUSED
+        .banner()
+        .to_string();
+    let line = text
+        .lines()
+        .find(|line| line.contains(&banner))
+        .unwrap_or_else(|| panic!("the refusal carries {banner}: {text}"));
+    assert!(line.contains("node=11"), "{line}");
+    assert!(line.contains("seal_row_invalid"), "{line}");
+    assert!(book
+        .lock()
+        .unwrap()
+        .restart_findings
+        .iter()
+        .any(|finding| finding.contains("audit predecessor 11 not sealed (seal_row_invalid)")));
+}
+
+/// BUSBAR-2057: a predecessor step with no answer within the one-second alert limit is logged
+/// with the code, once per predecessor until it is sealed; the step itself is never cancelled.
+#[tokio::test]
+async fn err_busbar_2057_a_step_without_an_answer_logs_the_code_once() {
+    let fixture = NativeFixture::new(75).await;
+    let book = Arc::new(std::sync::Mutex::new(fixture.book().await));
+    let (mut sealer, _stop) = sealer_on(&fixture, book, "seal-alert-code", [0x66; 32]);
+    let logged = Logged::default();
+    let banner = busbar_kernel::diagnostics::AUDIT_PREDECESSOR_SEAL_FAILED
+        .banner()
+        .to_string();
+    {
+        let _default = tracing::subscriber::set_default(logged.subscriber());
+        tracing::callsite::rebuild_interest_cache();
+        let slow = async {
+            tokio::time::sleep(std::time::Duration::from_millis(1_600)).await;
+            7_u8
+        };
+        assert_eq!(
+            sealer.alerting(11, "seal", slow).await,
+            7,
+            "the step runs to its own answer"
+        );
+        let again = async {
+            tokio::time::sleep(std::time::Duration::from_millis(1_600)).await;
+            8_u8
+        };
+        assert_eq!(sealer.alerting(11, "seal", again).await, 8);
+    }
+    let text = logged.text();
+    let lines: Vec<&str> = text.lines().filter(|line| line.contains(&banner)).collect();
+    assert_eq!(lines.len(), 1, "one alert per predecessor: {text}");
+    assert!(lines[0].contains("node=11"), "{}", lines[0]);
+    assert!(lines[0].contains("seal"), "{}", lines[0]);
+    assert!(lines[0].contains("no_answer"), "{}", lines[0]);
+}
+
+/// LIM-STEP_ALERT (`STEP_ALERT` = 1 s): a sealer step (a fence, seal or store read) that has not
+/// answered within one second is alerted (`AUDIT_PREDECESSOR_SEAL_FAILED`, the node entered in
+/// the alerted set) and is still awaited to its own answer; a step that answers inside the second
+/// is never alerted. Paused tokio clock: the steps answer 1 ms before and 1 ms after the second.
+#[tokio::test]
+async fn a_step_unanswered_for_one_second_is_alerted_and_still_awaited() {
+    use super::{PredecessorInputs, Sealer};
+    use crate::root::durability::signer;
+    use busbar_kernel::persistence::boot_identity::PredecessorFence;
+    use busbar_kernel_audit::{
+        AuditSigningKey, AuditVerifyingKey, BootstrapSigner, LiveSigner, Notary,
+    };
+    use std::time::Duration;
+
+    let fixture = NativeFixture::new(74).await;
+    let seed = [0x65; 32];
+    let key_hex = AuditSigningKey::from_seed(&seed).public_key_hex();
+    let key = AuditVerifyingKey::from_hex(&key_hex).unwrap();
+    let (live, boot) = AuditSigningKey::from_seed(&seed)
+        .into_grants(LiveSigner::SameAsBootstrap)
+        .unwrap();
+    let handles = signer::spawn(Notary::new(live), BootstrapSigner::new(boot)).unwrap();
+    let (_stop_tx, stop) = tokio::sync::watch::channel(false);
+    let mut sealer = Sealer {
+        fence: PredecessorFence::new(Arc::clone(&fixture.core), "step-alert-test").unwrap(),
+        inputs: PredecessorInputs {
+            own: 12,
+            taken_at_ms: 100,
+            key_hex,
+        },
+        key,
+        host: "step-alert-test".into(),
+        handle: handles.boot,
+        book: None,
+        stop,
+        alerted: Default::default(),
+        done: Default::default(),
+        listed_ms: 100,
+        listed_at: std::time::Instant::now(),
+    };
+    tokio::time::pause();
+    let second = Duration::from_secs(1);
+    let tick = Duration::from_millis(1);
+
+    let started = tokio::time::Instant::now();
+    let answer = sealer
+        .alerting(11, "fence", async {
+            tokio::time::sleep(second - tick).await;
+            "early"
+        })
+        .await;
+    assert_eq!(answer, "early");
+    assert_eq!(started.elapsed(), second - tick);
+    assert!(
+        sealer.alerted.is_empty(),
+        "a step that answered 1 ms inside the second was alerted: {:?}",
+        sealer.alerted
+    );
+
+    let started = tokio::time::Instant::now();
+    let answer = sealer
+        .alerting(11, "fence", async {
+            tokio::time::sleep(second + tick).await;
+            "late"
+        })
+        .await;
+    assert_eq!(
+        answer, "late",
+        "an alerted step is still awaited to its own answer, never cancelled"
+    );
+    assert_eq!(started.elapsed(), second + tick);
+    assert!(
+        sealer.alerted.contains(&11),
+        "a step that had not answered at 1 s was not alerted: {:?}",
+        sealer.alerted
+    );
+}
+
+/// LIM-WALK_RECORDS_MAX (`WALK_RECORDS_MAX` = 1_048_576 WAL records, the budget the sealer's
+/// walk is run with): a predecessor's tail is walked backwards in batches of `BATCH` until its
+/// start or its record budget. Over one journal of `BATCH + 1` records that hold no audit line: a
+/// budget of `BATCH + 1` (the whole journal) walks to its start and finds nothing unstamped; a
+/// budget of `BATCH`, one record short, stops after exactly `BATCH` records with a `budget`
+/// break. The budget is counted in WAL records, not audit lines.
+#[tokio::test]
+async fn a_walk_reads_up_to_its_record_budget_and_breaks_one_record_past_it() {
+    use super::{PredecessorInputs, Sealer, BATCH};
+    use crate::root::durability::signer;
+    use busbar_kernel::persistence::boot_identity::PredecessorFence;
+    use busbar_kernel_audit::{
+        AuditSigningKey, AuditVerifyingKey, BootstrapSigner, LiveSigner, Notary,
+    };
+    use busbar_kernel_wal::{Entry, RecordClass};
+
+    let fixture = NativeFixture::new(75).await;
+    let node = fixture.journal.node();
+    for record in 0..=BATCH {
+        let run = fixture
+            .journal
+            .stage_run(&[Entry::new(
+                RecordClass::Access,
+                record.to_be_bytes().to_vec(),
+            )])
+            .unwrap();
+        fixture.journal.confirm(&run).await.unwrap();
+    }
+    fixture.journal.flush().await.unwrap();
+    let seed = [0x66; 32];
+    let key_hex = AuditSigningKey::from_seed(&seed).public_key_hex();
+    let key = AuditVerifyingKey::from_hex(&key_hex).unwrap();
+    let (live, boot) = AuditSigningKey::from_seed(&seed)
+        .into_grants(LiveSigner::SameAsBootstrap)
+        .unwrap();
+    let handles = signer::spawn(Notary::new(live), BootstrapSigner::new(boot)).unwrap();
+    let (_stop_tx, stop) = tokio::sync::watch::channel(false);
+    let fence = PredecessorFence::new(Arc::clone(&fixture.core), "walk-budget-test").unwrap();
+    let mut sealer = Sealer {
+        fence: Arc::clone(&fence),
+        inputs: PredecessorInputs {
+            own: node + 1,
+            taken_at_ms: 100,
+            key_hex,
+        },
+        key,
+        host: "walk-budget-test".into(),
+        handle: handles.boot,
+        book: None,
+        stop,
+        alerted: Default::default(),
+        done: Default::default(),
+        listed_ms: 100,
+        listed_at: std::time::Instant::now(),
+    };
+    let view = fence
+        .journal_tail(node)
+        .await
+        .unwrap()
+        .expect("the journal holds records");
+    assert_eq!(view.count, BATCH + 1, "the journal holds BATCH + 1 records");
+
+    let Ok(whole) = sealer.walk(node, &view, BATCH + 1).await else {
+        panic!("a walk within its budget completes");
+    };
+    assert_eq!(
+        whole,
+        WalkOutcome::Nothing {
+            through: 0,
+            through_node_seq: 0
+        },
+        "a budget of the whole journal walks to its start"
+    );
+
+    let Ok(short) = sealer.walk(node, &view, BATCH).await else {
+        panic!("a walk past its budget ends with an outcome");
+    };
+    match short {
+        WalkOutcome::Break(at) => assert_eq!(at.reason, BreakReason::Budget),
+        other => panic!("a journal one record past the budget is a budget break, not {other:?}"),
+    }
+}
+
+mod limit_bounds {
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    use crate::root::durability::predecessor::{PredecessorInputs, Sealer, FIRST_BACKOFF};
+    use crate::root::durability::signer::{self, SignFailure};
+    use crate::root::durability::tests::NativeFixture;
+    use busbar_kernel::persistence::boot_identity::PredecessorFence;
+    use busbar_kernel_audit::{
+        AuditSigningKey, AuditVerifyingKey, BootstrapSigner, LiveSigner, Notary,
+    };
+
+    /// FIRST_BACKOFF is 50 ms (paused clock): a failed predecessor sign waits exactly 50 ms
+    /// first, then 100, 200, 400 and 800 ms, and every later wait is the 1 s cap.
+    #[tokio::test]
+    async fn first_backoff_fires_at_its_published_value() {
+        assert_eq!(FIRST_BACKOFF, Duration::from_millis(50));
+        let fixture = NativeFixture::new(74).await;
+        let book = Arc::new(Mutex::new(fixture.book().await));
+        let seed = [0x65; 32];
+        let key_hex = AuditSigningKey::from_seed(&seed).public_key_hex();
+        let key = AuditVerifyingKey::from_hex(&key_hex).unwrap();
+        let (live, boot) = AuditSigningKey::from_seed(&seed)
+            .into_grants(LiveSigner::SameAsBootstrap)
+            .unwrap();
+        let handles = signer::spawn(Notary::new(live), BootstrapSigner::new(boot)).unwrap();
+        let (_stop_tx, stop) = tokio::sync::watch::channel(false);
+        let mut sealer = Sealer {
+            fence: PredecessorFence::new(Arc::clone(&fixture.core), "first-backoff-test").unwrap(),
+            inputs: PredecessorInputs {
+                own: 12,
+                taken_at_ms: 100,
+                key_hex,
+            },
+            key,
+            host: "first-backoff-test".into(),
+            handle: handles.boot,
+            book: Some(Arc::clone(&book)),
+            stop,
+            alerted: Default::default(),
+            done: Default::default(),
+            listed_ms: 100,
+            listed_at: Instant::now(),
+        };
+        tokio::time::pause();
+        let mut backoff = FIRST_BACKOFF;
+        for (waited, next) in [
+            (50, 100),
+            (100, 200),
+            (200, 400),
+            (400, 800),
+            (800, 1000),
+            (1000, 1000),
+        ] {
+            let started = tokio::time::Instant::now();
+            let Ok(after) = sealer.sign_failed(11, SignFailure::Busy, backoff).await else {
+                panic!("a busy signer is retried, not given up on");
+            };
+            let took = started.elapsed();
+            assert!(
+                (Duration::from_millis(waited)..Duration::from_millis(waited + 1)).contains(&took),
+                "waited {took:?}, not {waited} ms"
+            );
+            assert_eq!(after, Duration::from_millis(next));
+            backoff = after;
+        }
+    }
+}
+
+// ---- PD-LIM2TA: the predecessor sealer's sign retry backoff cap (MAX_BACKOFF) ----
+
+/// A sealer over a fresh native fixture and a live Bootstrap signer. The stop sender and the
+/// fixture are returned so neither is dropped while the sealer naps.
+async fn lim_sealer(
+    node: u64,
+) -> (
+    NativeFixture,
+    tokio::sync::watch::Sender<bool>,
+    super::Sealer,
+) {
+    use super::{PredecessorInputs, Sealer};
+    use crate::root::durability::signer;
+    use busbar_kernel::persistence::boot_identity::PredecessorFence;
+    use busbar_kernel_audit::{
+        AuditSigningKey, AuditVerifyingKey, BootstrapSigner, LiveSigner, Notary,
+    };
+    let fixture = NativeFixture::new(node).await;
+    let seed = [0x65; 32];
+    let key_hex = AuditSigningKey::from_seed(&seed).public_key_hex();
+    let key = AuditVerifyingKey::from_hex(&key_hex).unwrap();
+    let (live, boot) = AuditSigningKey::from_seed(&seed)
+        .into_grants(LiveSigner::SameAsBootstrap)
+        .unwrap();
+    let handles = signer::spawn(Notary::new(live), BootstrapSigner::new(boot)).unwrap();
+    let (stop_tx, stop) = tokio::sync::watch::channel(false);
+    let sealer = Sealer {
+        fence: PredecessorFence::new(Arc::clone(&fixture.core), "lim-backoff").unwrap(),
+        inputs: PredecessorInputs {
+            own: 12,
+            taken_at_ms: 100,
+            key_hex,
+        },
+        key,
+        host: "lim-backoff".into(),
+        handle: handles.boot,
+        book: None,
+        stop,
+        alerted: Default::default(),
+        done: Default::default(),
+        listed_ms: 100,
+        listed_at: std::time::Instant::now(),
+    };
+    (fixture, stop_tx, sealer)
+}
+
+/// The backoff after one more failed sign, from `backoff`.
+async fn lim_next_backoff(
+    sealer: &mut super::Sealer,
+    backoff: std::time::Duration,
+) -> std::time::Duration {
+    let failure = super::SignFailure::Refused("lim".into());
+    match sealer.sign_failed(11, failure, backoff).await {
+        Ok(next) => next,
+        Err(_) => panic!("a refused sign is retried, never a stop"),
+    }
+}
+
+#[tokio::test]
+async fn lim_max_backoff_predecessor_at_limit_accepted() {
+    let (_fixture, _stop_tx, mut sealer) = lim_sealer(74).await;
+    assert_eq!(
+        lim_next_backoff(&mut sealer, super::MAX_BACKOFF / 2).await,
+        super::MAX_BACKOFF,
+        "doubling up to exactly MAX_BACKOFF is kept"
+    );
+}
+
+#[tokio::test]
+async fn lim_max_backoff_predecessor_over_limit_refused() {
+    let (_fixture, _stop_tx, mut sealer) = lim_sealer(75).await;
+    assert_eq!(
+        lim_next_backoff(&mut sealer, super::MAX_BACKOFF).await,
+        super::MAX_BACKOFF,
+        "a backoff that would double past MAX_BACKOFF is held at it"
+    );
+}
+
+/// BUSBAR-2056: a crashed predecessor this process refuses to seal logs one ERROR diagnostic with
+/// the refusal's reason, and leaves a restart finding naming the node and the cause. A process
+/// with no host name refuses every predecessor (`host_unknown`).
+#[tokio::test]
+async fn a_crashed_predecessor_that_is_refused_logs_busbar_2056() {
+    use super::{PredecessorInputs, Sealer};
+    use crate::root::durability::signer;
+    use busbar_kernel::persistence::boot_identity::PredecessorFence;
+    use busbar_kernel_audit::{
+        AuditSigningKey, AuditVerifyingKey, BootstrapSigner, LiveSigner, Notary,
+    };
+    use std::sync::Mutex;
+    use std::time::Instant;
+
+    let fixture = NativeFixture::new(74).await;
+    let book = Arc::new(Mutex::new(fixture.book().await));
+    let seed = [0x63; 32];
+    let key_hex = AuditSigningKey::from_seed(&seed).public_key_hex();
+    let key = AuditVerifyingKey::from_hex(&key_hex).unwrap();
+    let (live, boot) = AuditSigningKey::from_seed(&seed)
+        .into_grants(LiveSigner::SameAsBootstrap)
+        .unwrap();
+    let handles = signer::spawn(Notary::new(live), BootstrapSigner::new(boot)).unwrap();
+    let (_stop_tx, stop) = tokio::sync::watch::channel(false);
+    let mut sealer = Sealer {
+        fence: PredecessorFence::new(Arc::clone(&fixture.core), "").unwrap(),
+        inputs: PredecessorInputs {
+            own: 12,
+            taken_at_ms: 100,
+            key_hex,
+        },
+        key,
+        host: String::new(),
+        handle: handles.boot,
+        book: Some(Arc::clone(&book)),
+        stop,
+        alerted: Default::default(),
+        done: Default::default(),
+        listed_ms: 100,
+        listed_at: Instant::now(),
+    };
+    let (guard, captured) = crate::root::test_plugins::capture_logs();
+    sealer.seal_all().await;
+    sealer.refuse(11, "unreadable_journal", "the journal would not read");
+    drop(guard);
+    let logged = crate::root::test_plugins::captured_text(&captured);
+    let lines: Vec<&str> = logged
+        .lines()
+        .filter(|line| line.contains("BUSBAR-2056"))
+        .collect();
+    assert_eq!(lines.len(), 2, "one BUSBAR-2056 line per refusal: {logged}");
+    assert!(
+        lines[0].contains("reason=\"host_unknown\""),
+        "no host name: {}",
+        lines[0]
+    );
+    assert!(lines[1].contains("node=11"), "{}", lines[1]);
+    assert!(
+        lines[1].contains("reason=\"unreadable_journal\""),
+        "{}",
+        lines[1]
+    );
+    assert!(
+        lines[1].contains("the journal would not read"),
+        "{}",
+        lines[1]
+    );
+    assert!(lines.iter().all(|line| line.contains("ERROR")), "{logged}");
+    assert_eq!(sealer.done.skipped, 1, "the refused predecessor is skipped");
+    assert!(
+        book.lock()
+            .unwrap()
+            .restart_findings
+            .iter()
+            .any(|finding| finding.contains("audit predecessor 11 not sealed (unreadable_journal)")),
+        "{:?}",
+        book.lock().unwrap().restart_findings
+    );
+}

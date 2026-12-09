@@ -805,3 +805,66 @@ async fn restart_scoped_admission_follows_store_durability() {
         Ok(())
     );
 }
+
+/// BUSBAR-3007: an overlay definition this binary cannot parse is skipped with an error naming its
+/// section and entry, and the definitions beside it still apply.
+#[test]
+fn an_unparsable_overlay_definition_is_skipped_with_busbar_3007() {
+    #[derive(Clone, Default)]
+    struct Sink(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Sink {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut doc = OverlayDoc::default();
+    doc.named_maps.insert(
+        crate::config::named_map::NamedMapSection::IdentityProviders
+            .key()
+            .into(),
+        BTreeMap::from([("corp-ad".to_string(), serde_json::json!({"module": "ad"}))]),
+    );
+    doc.named_maps.insert(
+        crate::config::named_map::NamedMapSection::Export
+            .key()
+            .into(),
+        BTreeMap::from([(
+            "broken".to_string(),
+            serde_json::json!({"module": "prometheus", "modle": {}}),
+        )]),
+    );
+    let mut deploy = crate::config::tests::base_deploy();
+    let sink = Sink::default();
+    let writer = sink.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_target(false)
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .finish();
+    let applied = tracing::subscriber::with_default(subscriber, || {
+        tracing::callsite::rebuild_interest_cache();
+        apply_named_maps_to_deploy(&mut deploy, &doc)
+    });
+    assert!(
+        applied.is_ok(),
+        "a skipped definition is not a refusal: {applied:?}"
+    );
+    assert!(
+        deploy.identity_providers.contains_key("corp-ad"),
+        "the valid definition applied"
+    );
+    assert!(
+        !deploy.export.contains_key("broken"),
+        "the unparsable definition is absent"
+    );
+    let text = String::from_utf8(sink.0.lock().unwrap().clone()).unwrap();
+    assert_eq!(text.matches("diag=BUSBAR-3007").count(), 1, "{text:?}");
+    assert!(text.contains("ERROR"), "{text:?}");
+    assert!(text.contains("section=\"export\""), "{text:?}");
+    assert!(text.contains("entry=broken"), "{text:?}");
+}

@@ -2576,6 +2576,160 @@ mod zero_priced_fee_rows {
     }
 }
 
+/// Every field of every tracing event the test's thread logged, as `name=value` text.
+#[derive(Clone, Default)]
+struct Captured(std::sync::Arc<std::sync::Mutex<String>>);
+
+struct CapturedFields<'a>(&'a mut String);
+
+impl tracing::field::Visit for CapturedFields<'_> {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        use std::fmt::Write as _;
+        let _ = write!(self.0, " {}={:?}", field.name(), value);
+    }
+}
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Captured {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        let mut line = String::new();
+        event.record(&mut CapturedFields(&mut line));
+        let mut all = self.0.lock().unwrap();
+        all.push_str(&line);
+        all.push('\n');
+    }
+}
+
+/// BUSBAR-6005: the refusal of a reload-class read behind a held scan gate is also logged, with the
+/// operation that was refused.
+#[tokio::test(start_paused = true)]
+async fn a_reload_class_read_behind_a_held_scan_gate_logs_busbar_6005() {
+    use tracing_subscriber::layer::SubscriberExt as _;
+    let captured = Captured::default();
+    let _logs =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(captured.clone()));
+    let held = CATALOG_SCAN_GATE.lock().await;
+    let plugins = busbar_kernel::config::PluginsCfg {
+        enabled: true,
+        dir: std::env::temp_dir()
+            .join("busbar-6005-must-not-be-scanned")
+            .to_string_lossy()
+            .into_owned(),
+        ..Default::default()
+    };
+    assert!(
+        !captured.0.lock().unwrap().contains("diag=BUSBAR-6005"),
+        "nothing logged before the refusal"
+    );
+    let refused = read_grammar(
+        std::sync::Arc::new(busbar_kernel::appbuild::AcceptAll),
+        plugins,
+        Vec::new(),
+        busbar_kernel::config::grammar::Fetch::None,
+        "config.reload",
+    )
+    .await;
+    assert!(matches!(refused, Err(AdminError::Unavailable(_))));
+    let text = captured.0.lock().unwrap().clone();
+    assert!(text.contains("diag=BUSBAR-6005"), "{text}");
+    assert!(text.contains("config.reload"), "{text}");
+    drop(held);
+}
+
+/// The refusal envelope of `response`: its status, the parsed body and the `X-Request-Id` header.
+async fn refusal_of(
+    response: axum::response::Response,
+) -> (u16, busbar_contract::json::Value, String) {
+    let status = response.status().as_u16();
+    let request_id = response
+        .headers()
+        .get("x-request-id")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_string();
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (
+        status,
+        busbar_contract::json::parse_value(&body).expect("the envelope is JSON"),
+        request_id,
+    )
+}
+
+/// ERR-ADMIN-unpriced: a group usage read over a class the rate card in force does not price
+/// answers 409 `unpriced_class`, reason `unpriced`, not retryable, carrying its request id.
+#[tokio::test]
+async fn a_group_usage_read_over_an_unpriced_class_answers_409_unpriced() {
+    let refusal = usage_refusal(
+        "usage.group",
+        &busbar_kernel::cost::MoneyError::ClassUnpriced {
+            rate_card_seq: None,
+            lane: "lane".to_string(),
+            class: "web_search".to_string(),
+        },
+    );
+    assert!(
+        matches!(&refusal, AdminError::UnpricedClass { class: Some(c), .. } if c == "web_search"),
+        "a class the card does not price is the unpriced-class refusal naming it: {refusal:?}"
+    );
+    let (status, body, request_id) = refusal_of(crate::v1::json::err_json(&refusal)).await;
+    assert_eq!(status, 409);
+    assert_eq!(body["code"], "BUSBAR-8111");
+    assert_eq!(body["error"]["code"], "unpriced_class");
+    assert_eq!(body["error"]["reason"], "unpriced");
+    assert_eq!(body["error"]["retryable"], false);
+    assert!(!request_id.is_empty());
+    assert_eq!(body["error"]["request_id"], request_id.as_str());
+}
+
+/// ERR-ADMIN-settings_push: a hook settings edit that loses the race with another configuration
+/// commit is a 409 `conflict` with reason `settings_push`, not retryable.
+#[tokio::test]
+async fn a_hook_settings_edit_racing_a_config_change_is_409_settings_push() {
+    let raced =
+        AdminError::Conflict("config changed during the settings change; retry".to_string())
+            .declared(crate::v1::contract::taxonomy::Cond::SettingsPush);
+    let (status, body, _) = refusal_of(crate::v1::json::err_json(&raced)).await;
+    assert_eq!(status, 409);
+    assert_eq!(body["error"]["code"], "conflict");
+    assert_eq!(body["error"]["reason"], "settings_push");
+    assert_eq!(body["error"]["retryable"], false);
+}
+
+/// BUSBAR-6005: a catalog read that cannot take the shared scan gate within its bound logs one
+/// WARN diagnostic naming the operation, besides answering the retryable `Unavailable`.
+#[tokio::test(start_paused = true)]
+async fn the_plugin_catalog_scan_gate_timeout_diagnostic_is_logged_with_busbar_6005() {
+    let (_guard, captured) = crate::test_support::capture_logs();
+    let held = CATALOG_SCAN_GATE.lock().await;
+    let plugins = busbar_kernel::config::PluginsCfg {
+        enabled: true,
+        dir: std::env::temp_dir()
+            .join("busbar-f3src-6005-must-not-be-scanned")
+            .to_string_lossy()
+            .into_owned(),
+        ..Default::default()
+    };
+    let refused = read_grammar(
+        std::sync::Arc::new(busbar_kernel::appbuild::AcceptAll),
+        plugins,
+        Vec::new(),
+        busbar_kernel::config::grammar::Fetch::None,
+        "config.reload",
+    )
+    .await;
+    assert!(matches!(refused, Err(AdminError::Unavailable(_))));
+    drop(held);
+    let logged = String::from_utf8(captured.lock().unwrap().clone()).unwrap();
+    assert_eq!(
+        logged.matches("BUSBAR-6005").count(),
+        1,
+        "exactly one BUSBAR-6005 line: {logged}"
+    );
+    assert!(logged.contains("WARN"), "{logged}");
+    assert!(logged.contains("config.reload"), "{logged}");
+}
+
 /// The catalog cache keeps an entry for 120 s: cached at `t`, it is served at `t + 119` and gone
 /// at `t + 120`. (`catalog_cache_keeps_only_entries_within_its_ttl` states the same shape against
 /// the symbolic constant, which holds at any value.)
@@ -2694,4 +2848,36 @@ fn max_inspect_schema_json_depth_admits_64_and_refuses_65() {
         refused.contains("deeper than the 64-level cap"),
         "the refusal names the cap: {refused}"
     );
+}
+
+/// `depth` nested JSON arrays: `[[...]]`.
+fn nested_arrays(depth: u32) -> String {
+    let depth = usize::try_from(depth).expect("fits");
+    format!("{}{}", "[".repeat(depth), "]".repeat(depth))
+}
+
+/// LIM-MAX_INSPECT_SCHEMA_JSON_DEPTH: a settings_schema nested exactly
+/// MAX_INSPECT_SCHEMA_JSON_DEPTH levels is within the bound.
+#[test]
+fn lim_max_inspect_schema_json_depth_at_limit_accepted() {
+    let text = nested_arrays(MAX_INSPECT_SCHEMA_JSON_DEPTH);
+    let result = schema_json_within_bounds(&text);
+    assert!(
+        result.is_ok(),
+        "a schema nested exactly the bound is accepted: {result:?}"
+    );
+}
+
+/// LIM-MAX_INSPECT_SCHEMA_JSON_DEPTH: a settings_schema nested one level deeper than
+/// MAX_INSPECT_SCHEMA_JSON_DEPTH is refused.
+#[test]
+fn lim_max_inspect_schema_json_depth_over_limit_refused() {
+    let text = nested_arrays(MAX_INSPECT_SCHEMA_JSON_DEPTH + 1);
+    match schema_json_within_bounds(&text) {
+        Err(message) => assert!(
+            message.contains("nests deeper than"),
+            "the refusal is the depth bound: {message}"
+        ),
+        Ok(()) => panic!("a schema nested one level past the bound is refused"),
+    }
 }

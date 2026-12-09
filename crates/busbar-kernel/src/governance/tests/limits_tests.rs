@@ -235,6 +235,50 @@ async fn tokens_cap_blocks_after_ledger_crosses() {
     g.try_admit(&cm, &k, "", now + 60).expect("fresh window");
 }
 
+/// THREAT_MODEL T6: a `tokens` limit, like a limit on any other usage count, reserves nothing.
+/// Admissions each estimating ten times the cap are admitted and hold nothing; the limit refuses
+/// only once the recorded count reaches it.
+#[tokio::test]
+async fn a_tokens_limit_reserves_nothing_of_an_estimate() {
+    let g = gov().await;
+    let cm = model(&[(
+        "g",
+        group_cfg(
+            None,
+            true,
+            vec![limit(
+                LimitMetric::Unit("tokens"),
+                100,
+                Some(LimitWindow::Minute),
+            )],
+        ),
+    )]);
+    let k = key("vk_tok_estimate", Some("g"));
+    let now = 1_700_000_000;
+    let estimate = [(busbar_contract::test_units::UNIT_INPUT, whole_count(1_000))];
+    let first = g
+        .try_admit_estimated(&cm, &k, "", now, None, &estimate)
+        .expect("a count limit judges no estimate");
+    let second = g
+        .try_admit_estimated(&cm, &k, "", now, None, &estimate)
+        .expect("and holds none of the first's");
+    assert!(
+        !first.holds_units() && !second.holds_units(),
+        "nothing is held"
+    );
+    assert_eq!(g.unit_windows.live_cells(), 0, "no reservation exists");
+    g.record_usage(&cm, &k, "", "m", &toks(100, 0), now);
+    assert_blocked(
+        g.try_admit_estimated(&cm, &k, "", now, None, &estimate)
+            .unwrap_err(),
+        "g",
+        "tokens",
+        Some("minute"),
+        true,
+    );
+    drop((first, second));
+}
+
 fn toks_tiers(
     input: u64,
     output: u64,
@@ -3120,4 +3164,47 @@ async fn usage_purge_every_is_exactly_its_published_value() {
     assert!(purged, "at exactly an hour the purge ran");
     stop.send(()).expect("the flusher listens for its stop");
     let _ = flusher.await;
+}
+
+#[tokio::test]
+async fn an_accrual_for_a_deleted_group_credits_the_key_bucket_only_and_logs_busbar_8007() {
+    #[derive(Clone, Default)]
+    struct Said(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Said {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let g = gov().await;
+    let cm = model(&[]);
+    let k = key("vk_orphan", Some("deleted-group"));
+    let now = 1_700_000_000;
+    let said = Said::default();
+    let writer = said.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_target(false)
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .finish();
+    tracing::subscriber::with_default(subscriber, || {
+        tracing::callsite::rebuild_interest_cache();
+        g.record_usage(&cm, &k, "", "m", &toks(500, 0), now);
+    });
+    let text = String::from_utf8(said.0.lock().unwrap().clone()).unwrap();
+    assert_eq!(text.matches("diag=BUSBAR-8007").count(), 1, "{text:?}");
+    assert!(text.contains("deleted-group"), "{text:?}");
+    let own = g
+        .derived_bucket_usage_async(&cm, "vk_orphan", super::WINDOW_TOTAL, true, now)
+        .await
+        .unwrap();
+    assert_eq!(
+        own.unit_count("tokens").whole_for_test(),
+        500,
+        "the key's own bucket is credited"
+    );
 }

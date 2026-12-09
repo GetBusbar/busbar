@@ -347,3 +347,39 @@ fn a_far_end_that_never_answers_lets_its_fetch_go_early() {
         .recv_timeout(PATIENCE)
         .expect("the connection is closed");
 }
+
+/// THE ANSWER DEADLINE IS 3 S (`cimd::ANSWER_DEADLINE`): a host that takes the connect and never
+/// answers fails the fetch with the answer deadline's words once 3 s have passed, not before, and
+/// within the next second (long before the fetch's 10 s timeout).
+#[test]
+fn answer_deadline_fires_at_its_published_value() {
+    const ANSWER_DEADLINE: Duration = Duration::from_secs(3);
+    let host = host(Arc::new(loopback));
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind the silent host");
+    let far = listener.local_addr().expect("its address");
+    std::thread::spawn(move || {
+        let Ok((mut socket, _)) = listener.accept() else {
+            return;
+        };
+        socket.set_read_timeout(Some(PATIENCE)).ok();
+        let mut sink = [0_u8; 256];
+        while matches!(socket.read(&mut sink), Ok(n) if n > 0) {}
+    });
+    let url = format!("https://{far}/oauth-client");
+    let started = Instant::now();
+    let got = runtime().block_on(fetch_document(&host.table, &url));
+    let took = started.elapsed();
+    let why = got.expect_err("nothing was answered");
+    assert!(
+        why.contains("did not answer within the answer deadline"),
+        "the answer deadline let the fetch go: {why}"
+    );
+    assert!(
+        took >= ANSWER_DEADLINE,
+        "the fetch was let go before its 3 s answer deadline: {took:?}"
+    );
+    assert!(
+        took < ANSWER_DEADLINE + Duration::from_secs(1),
+        "the fetch was let go at its 3 s answer deadline: {took:?}"
+    );
+}

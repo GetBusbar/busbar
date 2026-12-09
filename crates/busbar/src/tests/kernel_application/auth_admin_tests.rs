@@ -867,3 +867,105 @@ async fn every_request_is_verified_by_the_door_and_the_kernel_caches_no_verdict(
     served.stop().await;
     println!("{WITNESS}");
 }
+
+/// BUSBAR-4010 (PD-ERR1): repeated forbidden admin requests (on an admin path the kernel admin
+/// router serves: the live audit stream, which the closed verb table does not declare, so the
+/// native admin unit hands it to the kernel auth gate) from one principal inside the
+/// forbidden-audit window write one `admin.forbidden` row; every later one is logged at DEBUG under
+/// BUSBAR-4010 naming the principal, path and required scope. The isolated child owns the process
+/// dispatcher so the native listener's workers log into the capture.
+#[test]
+fn err_busbar_4010_suppressed_forbidden_admin_request_logs_the_code() {
+    use std::io::Write;
+    use std::sync::Mutex;
+    const CHILD: &str = "BUSBAR_AUTH_ADMIN_FORBIDDEN_SUPPRESSED_CODE_CHILD";
+    const WITNESS: &str = "actual root case err_busbar_4010_suppressed_forbidden_admin_request_logs_the_code completed";
+    isolated!(CHILD, WITNESS, own_dispatcher);
+
+    #[derive(Clone, Default)]
+    struct LogBytes(Arc<Mutex<Vec<u8>>>);
+    impl Write for LogBytes {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let logs = LogBytes::default();
+    let writer = logs.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_target(false)
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .finish();
+    tracing::subscriber::set_global_default(subscriber)
+        .expect("the isolated 4010 child owns its diagnostic subscriber");
+    tracing::callsite::rebuild_interest_cache();
+
+    let unique = format!(
+        "err4010-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    );
+    let principal_id = fixture_verifier::principal_id(&unique);
+    let run = async {
+        let served = serve(
+            "auth-admin-err-4010",
+            "test-scope-module",
+            "full",
+            fixture_verifier::settings("api://auth-self-groups"),
+            serde_json::json!({}),
+        )
+        .await;
+        let token =
+            fixture_verifier::token_for(&unique, &[unique.as_str()], "api://auth-self-groups");
+        for _ in 0..5 {
+            let (status, _) = call(
+                served.addr,
+                "GET",
+                "/api/v1/admin/audit/stream",
+                bearer(&token),
+                None,
+            )
+            .await;
+            assert_eq!(status, 403, "an authenticated unbound role is forbidden");
+        }
+        served.stop().await;
+    };
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("runtime")
+        .block_on(run);
+    let text = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    let banner = busbar_kernel::diagnostics::ADMIN_FORBIDDEN_SUPPRESSED
+        .banner()
+        .to_string();
+    assert_eq!(banner, "BUSBAR-4010");
+    let coded: Vec<&str> = text
+        .lines()
+        .filter(|line| line.contains(&format!("diag={banner}")))
+        .collect();
+    assert!(
+        !coded.is_empty(),
+        "a suppressed forbidden admin request logs {banner}: {text}"
+    );
+    for line in &coded {
+        assert!(line.contains("DEBUG"), "{banner} is a DEBUG line: {line}");
+        assert!(
+            line.contains(&principal_id),
+            "{banner} names the principal: {line}"
+        );
+        assert!(
+            line.contains("audit suppressed"),
+            "{banner} says the audit row was suppressed: {line}"
+        );
+    }
+    println!("{WITNESS}");
+}

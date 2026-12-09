@@ -52,6 +52,12 @@ pub(crate) const WAIT: Duration = Duration::from_secs(RECORDS_WAIT_MAX_SECS);
 /// does.
 const AUDIT_REREAD: Duration = Duration::from_secs(1);
 
+/// How long the audit feed waits for a wake before it reads again: what is left of its wait, but
+/// never more than `AUDIT_REREAD`.
+fn reread_wait(left: Duration) -> Duration {
+    left.min(AUDIT_REREAD)
+}
+
 /// The comment line an idle stream writes, so the connection and every proxy on it stay open.
 const KEEPALIVE: &[u8] = b": keepalive\n\n";
 
@@ -589,7 +595,7 @@ impl Feed for AuditFeed {
             if left.is_zero() {
                 return Ok(Vec::new());
             }
-            let _ = tokio::time::timeout(left.min(AUDIT_REREAD), notified).await;
+            let _ = tokio::time::timeout(reread_wait(left), notified).await;
         }
     }
 }
@@ -820,3 +826,7 @@ async fn serve_records(
 #[cfg(test)]
 #[path = "tests/live_audit_cursor_tests.rs"]
 mod live_audit_cursor_tests;
+
+#[cfg(test)]
+#[path = "tests/audit_reread.rs"]
+mod audit_reread_tests;

@@ -250,3 +250,98 @@ pub fn verify_response_intent(
         .map_err(|_| IntentError::Signature)?;
     Ok(Some(VerifiedResponseIntent { intent, stamp }))
 }
+
+#[cfg(test)]
+mod limit_bounds {
+    use super::*;
+    use crate::{AuditSigningKey, AuditVerifyingKey, BootstrapSigner, LiveSigner};
+    use busbar_contract::response_delivery::{
+        FinalResponseIntent, ResponseDisposition, ResponseKey,
+    };
+
+    fn intent() -> FinalResponseIntent {
+        FinalResponseIntent {
+            key: ResponseKey {
+                node: 9,
+                incarnation: 3,
+                unit: Some(busbar_contract::ids::UnitKey::new(13)),
+                connection_generation: 4,
+                stream: 7,
+            },
+            final_publication_ordinal: 11,
+            disposition: ResponseDisposition::End { status: Some(200) },
+        }
+    }
+
+    fn stamp() -> ResponseIntentStamp {
+        ResponseIntentStamp {
+            lease_epoch: 2,
+            policy_epoch: 5,
+            wall: 100,
+            mono: 8,
+        }
+    }
+
+    fn signer() -> (BootstrapSigner, AuditKeySet) {
+        let key = AuditSigningKey::from_seed(&[41; 32]);
+        let public = AuditVerifyingKey::from_hex(&key.public_key_hex()).expect("public key");
+        let mut keys = AuditKeySet::new();
+        keys.insert(public);
+        let (_, grant) = key
+            .into_grants(LiveSigner::SameAsBootstrap)
+            .expect("grants");
+        (BootstrapSigner::new(grant), keys)
+    }
+
+    #[test]
+    fn key_bytes_admits_n_and_refuses_n_plus_one() {
+        assert_eq!(KEY_BYTES, 16);
+        let (signer, _) = signer();
+        assert_eq!(signer.key_id().len(), KEY_BYTES);
+        let prepared = PreparedResponseIntent::new(intent(), stamp(), signer.key_id())
+            .expect("a 16-character key id is taken");
+        assert_eq!(prepared.key_id(), signer.key_id());
+        let over = format!("{}0", signer.key_id());
+        assert!(matches!(
+            PreparedResponseIntent::new(intent(), stamp(), &over),
+            Err(IntentError::Malformed)
+        ));
+        let short = &signer.key_id()[..KEY_BYTES - 1];
+        assert!(matches!(
+            PreparedResponseIntent::new(intent(), stamp(), short),
+            Err(IntentError::Malformed)
+        ));
+    }
+
+    #[test]
+    fn body_bytes_admits_n_and_refuses_n_plus_one() {
+        assert_eq!(BODY_BYTES, 224);
+        assert_eq!(
+            BODY_BYTES,
+            8 + DOMAIN.len() + 8 + KEY_BYTES + 8 + PAYLOAD_BYTES + 8 + 64
+        );
+        let (signer, keys) = signer();
+        let prepared =
+            PreparedResponseIntent::new(intent(), stamp(), signer.key_id()).expect("prepared");
+        let signatures = signer
+            .sign_checkpoint(&[prepared.signing_body()])
+            .expect("signed");
+        let body = prepared.signed_body(&signatures[0]).expect("framed");
+        assert_eq!(body.len(), BODY_BYTES);
+        let verified = verify_response_intent(&body, 9, stamp(), &keys)
+            .expect("verified")
+            .expect("this domain");
+        assert_eq!(verified.intent, intent());
+        // One byte more, or one fewer, is refused before any signature is checked.
+        let mut longer = body.clone();
+        longer.push(0);
+        assert_eq!(
+            verify_response_intent(&longer, 9, stamp(), &keys),
+            Err(IntentError::Malformed)
+        );
+        assert_eq!(
+            verify_response_intent(&body[..BODY_BYTES - 1], 9, stamp(), &keys),
+            Err(IntentError::Malformed)
+        );
+    }
+}

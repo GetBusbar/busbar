@@ -423,3 +423,125 @@ fn the_check_never_reaches_the_code_it_is_checking() {
         "the scan cannot see a call it is meant to ban"
     );
 }
+
+/// `N` bytes from `2 * N` lowercase hex characters.
+fn unhex<const N: usize>(text: &str) -> [u8; N] {
+    assert_eq!(text.len(), 2 * N, "{text}");
+    let mut bytes = [0u8; N];
+    for (i, slot) in bytes.iter_mut().enumerate() {
+        *slot = u8::from_str_radix(&text[i * 2..i * 2 + 2], 16).expect("the text is hex");
+    }
+    bytes
+}
+
+/// THE v2 AND v4 PAGES CHECK THEMSELVES. On each page, with nothing but the page: the key id is the first eight bytes of
+/// SHA-256 of the published public key; the example's signature verifies strictly over
+/// `busbar.audit.record.v1 || 0x00 || hash`; the head body and the key-set body carry the page's own recipe, the
+/// published signature domain and algorithm, and say what the range example says (the same hash, signature, key id
+/// and wall; the next sequence one past the record); and the key-set body's items are what the engine's key-set
+/// read emits for that key.
+#[test]
+fn the_published_v2_and_v4_pages_check_their_own_signature_key_id_and_head_and_key_bodies() {
+    for (page, recipe) in [
+        ("audit-chain-digest-v2.md", "busbar.audit.digest.v2"),
+        ("audit-chain-digest-v4.md", "busbar.audit.digest.v4"),
+    ] {
+        let doc = published_page(page);
+        let range = spec_json_block(&doc, 0);
+        let head = spec_json_block(&doc, 1);
+        let keys = spec_json_block(&doc, 2);
+        for (what, body) in [("range", &range), ("head", &head), ("keys", &keys)] {
+            assert_eq!(body["recipe"].as_str(), Some(recipe), "{page} {what}");
+            assert_eq!(
+                body["signature_domain"].as_str(),
+                Some(busbar_kernel_audit::SIGNATURE_DOMAIN),
+                "{page} {what}"
+            );
+            assert_eq!(
+                body["algorithm"].as_str(),
+                Some(busbar_kernel_audit::SIGNATURE_ALGORITHM),
+                "{page} {what}"
+            );
+        }
+
+        let record = &range["records"][0];
+        let published_key = &keys["items"][0];
+        let key_hex = published_key["public_key"]
+            .as_str()
+            .expect("a published key");
+        let key_bytes: [u8; 32] = unhex(key_hex);
+
+        // The key id is derived, not assigned.
+        assert_eq!(
+            &hex(&Sha256::digest(key_bytes))[..16],
+            published_key["key_id"].as_str().expect("a key id"),
+            "{page}: the published key id is not the derivation the page documents"
+        );
+        assert_eq!(record["key_id"].as_str(), published_key["key_id"].as_str());
+
+        // The example's signature verifies strictly over the documented preimage.
+        let mut preimage = Vec::new();
+        preimage.extend_from_slice(b"busbar.audit.record.v1");
+        preimage.push(0);
+        preimage.extend_from_slice(record["hash"].as_str().expect("a hash").as_bytes());
+        let signature: [u8; 64] = unhex(record["signature"].as_str().expect("a signature"));
+        busbar_contract::crypto::ed25519::VerifyingKey::from_bytes(&key_bytes)
+            .expect("a public key")
+            .verify_strict(&preimage, &signature)
+            .unwrap_or_else(|_| panic!("{page}: the example's signature does not verify"));
+
+        // The head body says what the range example says.
+        let published_head = &head["head"];
+        assert_eq!(published_head["hash"].as_str(), record["hash"].as_str());
+        assert_eq!(
+            published_head["signature"].as_str(),
+            record["signature"].as_str()
+        );
+        assert_eq!(published_head["key_id"].as_str(), record["key_id"].as_str());
+        assert_eq!(
+            published_head["wall"].as_u64(),
+            range["anchor"]["wall"].as_u64()
+        );
+        assert_eq!(published_head["seq"].as_u64(), Some(1), "{page}");
+        assert_eq!(
+            head["next_seq"].as_u64(),
+            Some(2),
+            "{page}: the next sequence is one past the head"
+        );
+
+        // The key-set body's items are what the engine's key-set read emits for the published key.
+        let mut set = busbar_kernel_audit::AuditKeySet::new();
+        set.insert(
+            busbar_kernel_audit::AuditVerifyingKey::from_hex(key_hex)
+                .expect("the published key is a key"),
+        );
+        let emitted: json::Value =
+            json::parse_value(busbar_kernel_audit::expose::keys_body(&set).as_bytes())
+                .expect("a published body is JSON");
+        assert_eq!(
+            emitted["items"][0]["key_id"].as_str(),
+            published_key["key_id"].as_str(),
+            "{page}"
+        );
+        assert_eq!(
+            emitted["items"][0]["public_key"].as_str(),
+            Some(key_hex),
+            "{page}"
+        );
+        assert_eq!(
+            emitted["items"][0]["algorithm"].as_str(),
+            published_key["algorithm"].as_str(),
+            "{page}"
+        );
+        assert_eq!(
+            emitted["signature_domain"].as_str(),
+            keys["signature_domain"].as_str(),
+            "{page}"
+        );
+        assert_eq!(
+            emitted["algorithm"].as_str(),
+            keys["algorithm"].as_str(),
+            "{page}"
+        );
+    }
+}

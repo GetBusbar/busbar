@@ -64,9 +64,9 @@
     "number": 1006,
     "class": "durability",
     "slug": "admin-store-operation-failed",
-    "title": "Admin store operation failed (generic 500; store detail logged server-side)",
+    "title": "Admin store operation failed (store detail logged server-side)",
     "severity": "actionable",
-    "summary": "An admin API CRUD or read operation against the governance/durable store returned an error, so busbar answers the admin request with a generic 500. The store's own error (which may embed SQL fragments or backend paths) is logged server-side only — the response body carries no store internals. The `operation` field names which call failed.",
+    "summary": "An admin API CRUD or read operation against the governance/durable store (or, for a plugin install or removal, the plugins directory) returned an error. busbar answers the admin request with a generic 500, except where the outcome is known: when the Store could not read a key's credential index or record an Idempotency-Key, nothing was done and the answer is a retryable 503 `unavailable`; when a key mint committed but its cache reconciliation failed, the answer is 409 `mutation_applied` with no secret; when the Store did not keep an Idempotency-Key's outcome, the answer already sent stands and a retry is refused as in flight until the claim lapses. The store's own error (which may embed SQL fragments or backend paths) is logged server-side only — the response body carries no store internals. The `operation` field names which call failed.",
     "action": "Investigate the durable/governance store's health and reachability for the named operation. A transient store hiccup self-heals on retry; sustained failures mean the store backend is unhealthy and admin mutations/reads cannot complete.",
     "since": "1.6.0",
     "retired": false
@@ -76,10 +76,10 @@
     "number": 1007,
     "class": "durability",
     "slug": "admin-store-task-join-failed",
-    "title": "Admin store blocking task failed to join (cancelled or panicked)",
+    "title": "Admin blocking task failed to join (cancelled or panicked)",
     "severity": "actionable",
-    "summary": "An admin store operation ran on a `spawn_blocking` task that failed to join — the blocking store closure was cancelled or panicked — so busbar maps it to a generic 500 rather than let a JoinError propagate as an unwrap on the request path. The blocking store closures do not panic in normal operation.",
-    "action": "Investigate the logged operation and store backend — a panic in a blocking store closure is a bug or a resource failure. Capture the error and file a bug if it recurs; the request was safely failed, not mis-served.",
+    "summary": "An admin operation ran on a `spawn_blocking` task that failed to join — the blocking closure was cancelled or panicked — so busbar maps it to a generic 500 rather than let a JoinError propagate as an unwrap on the request path. The task is a key store call, a config read, prepare or validation, a plugin catalog scan, inspection or schema read, or the OpenAPI document build; the `operation` field names which. These closures do not panic in normal operation.",
+    "action": "Investigate the logged operation (and, for a store call, the store backend) — a panic in a blocking admin task is a bug or a resource failure. Capture the error and file a bug if it recurs; the request was safely failed, not mis-served.",
     "since": "1.6.0",
     "retired": false
   },
@@ -366,8 +366,8 @@
     "slug": "audit-stamp-failed",
     "title": "The audit notary could not stamp a page (lines stay durable and linked)",
     "severity": "actionable",
-    "summary": "The background audit notary signs the newest audit line fingerprint every audit.seal_every milliseconds, and that one stamp vouches for every line before it. It could not: its signer failed, timed out or panicked three times in a row (reason=signer, signer_panic), the store refused or did not confirm the staged stamp (reason names the journal error), the journal failed for this process, or the notary task itself stopped (reason=panic). Requests are not affected and every line is still durable and linked; only the stamp is missing. Stamping resumes on its own after a transient failure, with a capped backoff of up to one second, and an Info line follows the first success. If the notary stopped for good, the next busbar process on this host seals the unstamped tail after restart or records a chain break.",
-    "action": "Check the field reason. For signer: check the audit signing key or KMS secret plugin. For a journal error: check the store health. For panic or signer_panic: restart the process when convenient and report the log; until then lines are unstamped but durable.",
+    "summary": "The background audit notary signs the newest audit line fingerprint every audit.seal_every milliseconds, and that one stamp vouches for every line before it. It could not, and the field reason says why: its signer failed or timed out three times in a row or gave an invalid signature (reason=signer), or its signer thread exited (reason=signer_panic); the store refused or did not confirm the staged stamp, or the final page at shutdown was not staged (reason names the journal error); journal staging closed before the notary stopped (reason=closed); the journal failed for this process (reason names it), or the notary task itself stopped (reason=panic). At boot, the Bootstrap signer that signs restart pages, break notices and checkpoints exited or was not handed over (reason=bootstrap_signer_panic, live pages stay blocked), a restart page or break notice could not be signed (reason=signer), boot signing or its confirmation keeps failing (live pages stay blocked meanwhile), or this boot's original audit receipts could not be certified. The notary's cut of an Ephemeral journal (which drops rows its stamps already cover) was refused, keeps going undecided, or its task ended (reason=truncate): an undecided cut is re-driven, otherwise cuts stop for this process and the journal keeps its rows. Requests are not affected and every line is still durable and linked; only the stamp is missing. Stamping resumes on its own after a transient failure, with a capped backoff of up to one second, and an Info line follows the first success. If the notary stopped for good, the next busbar process on this host seals the unstamped tail after restart or records a chain break.",
+    "action": "Check the field reason. For signer: check the audit signing key or KMS secret plugin. For a journal error, closed or truncate: check the store health (truncate costs only space: the journal keeps rows it could have dropped). For panic, signer_panic or bootstrap_signer_panic: restart the process when convenient and report the log; until then lines are unstamped but durable.",
     "since": "1.6.0",
     "retired": false
   },
@@ -488,6 +488,18 @@
     "severity": "actionable",
     "summary": "Two writers commit once every advanced.usage_flush_interval_ms: the audit flusher (what every core handed over) and the node's money writer (its batch of accrued spend and metering). The stall limit is the larger of two seconds and three flush intervals. Raised by the audit flusher when its last successful commit is older than the stall limit, or the node's journal failed: until a commit succeeds, a request that would create a record (a metered request, an administrative request) is answered 503 with the code durability_unavailable and readiness reports not ready; a health check keeps answering. Raised by the money writer when money has waited unsaved for longer than the stall limit with no batch committed: until a batch commits, a request that would create money is answered 503 with the code durability_unavailable. Records and money already handed over are kept and retried at every flush while the process lives. Service resumes by itself when a commit succeeds.",
     "action": "Check the store's health and the field reason. If the store is unavailable, restore it: the engine resumes on its own. If reason names a failed journal, restart the process.",
+    "since": "1.6.0",
+    "retired": false
+  },
+  {
+    "code": "BUSBAR-2061",
+    "number": 2061,
+    "class": "audit",
+    "slug": "audit-facts-bounded",
+    "title": "Captured audit facts kept as a bounded record (over the size limit or unserializable)",
+    "severity": "actionable",
+    "summary": "A running request's audit facts (its identity, operation class, origin, destination, rate card, policy epoch and hooks) are captured with its unit checkpoint when it opens and at each checkpoint, and are kept whole up to 1 MiB (1048576 bytes). Facts over that size, or facts busbar failed to serialize, are never dropped: the unit keeps a bounded record in their place, a JSON object with oversize (or unserializable) set to true, bytes (the full size of the facts; for unserializable facts, the bytes written before the failure) and sha256 (the lowercase hex SHA-256 of those same bytes). The request is never cut for it. Logged once per unit, with the fields unit, kind and bytes.",
+    "action": "Nothing is needed for the request, which runs as normal. If it recurs, find what makes the unit's facts large (very many or very long labels or hook facts) and reduce it. Report an unserializable case as a defect.",
     "since": "1.6.0",
     "retired": false
   },
@@ -750,8 +762,8 @@
     "slug": "config-provider-destination-refused",
     "title": "A provider URL names a private or loopback host the destination guard refuses",
     "severity": "actionable",
-    "summary": "RETIRED. Configured providers retain private reach on their core-selected base/token routes. The grant is restricted to those origins and never becomes a global hostname permission. Metadata remains refused.",
-    "action": "Nothing emits this code. Review the configured provider route; arbitrary requests and strict OPEN_WEB checks do not inherit its private reach.",
+    "summary": "RETIRED. Nothing emits this code. A provider reaches a private or loopback address when the operator wrote its base_url in config.yaml, or set the provider's allow_private: true in config.yaml for a base_url that comes from the providers catalog; without either the dial is refused (BUSBAR-5051). The grant is never a global hostname permission, and metadata, link-local and OPEN_WEB stay refused.",
+    "action": "Nothing emits this code. For a catalog provider on a private or loopback address, set the provider's allow_private: true in config.yaml, or write its base_url there; arbitrary requests and strict OPEN_WEB checks do not inherit its private reach.",
     "since": "1.6.0",
     "retired": true
   },
@@ -2262,7 +2274,7 @@
     "slug": "login-client-address-unknown",
     "title": "Client address unknown: one shared per-source login budget",
     "severity": "actionable",
-    "summary": "busbar could not tell who sent a request: the server has no socket peer (an embedded server), a trusted proxy forwarded an unparseable hop, or a private or loopback peer sent `X-Forwarded-For` or `Forwarded` while `client_address.trusted_proxies` is empty, which means an ingress sits in front of busbar and every user would otherwise share one bucket. Every such request is judged in one shared per-source bucket (sign-in begins, callbacks and credential form submissions of every unknown client together), so behind an ingress all users share one budget; the per-account limiter still applies. Warned once, then at debug.",
+    "summary": "busbar could not tell who sent a request: the server has no socket peer (an embedded server), a trusted proxy forwarded an unparseable hop, or a private or loopback peer sent `X-Forwarded-For` or `Forwarded` while `client_address.trusted_proxies` is empty, which means an ingress sits in front of busbar and every user would otherwise share one bucket. Every such sign-in request is judged in one shared per-source bucket (sign-in begins, callbacks and credential form submissions of every unknown client together), so behind an ingress all users share one budget; the per-account limiter still applies. An admin request from an unknown source is never counted or throttled by the admin door's per-source budget of refused admin credentials (`auth.login_limits.admin`), which judges known sources only. Warned once, then at debug.",
     "action": "List the ingress or load balancer addresses in `client_address.trusted_proxies` (and set `client_address.header` if it sends `Forwarded`).",
     "since": "1.6.0",
     "retired": false
@@ -2502,7 +2514,7 @@
     "slug": "delegate-rate-limited",
     "title": "Delegated mint or revoke refused: rate limited",
     "severity": "benign_recurring",
-    "summary": "Mints and revokes are counted per root key, per node, in memory, against `delegated_mint.rate`; the window is spent.",
+    "summary": "Mints and revokes are counted per root key, per node, in memory, against `delegated_mint.rate`; the window is spent. A node tracks at most 65,536 root keys at once: while every tracked root key is inside its window, a root key it does not yet track is refused the same way until one window ends.",
     "action": "Retry after the window.",
     "since": "1.6.0",
     "retired": false
@@ -2526,8 +2538,8 @@
     "slug": "delegate-signer-unavailable",
     "title": "Delegated credential refused: no delegate signer",
     "severity": "actionable",
-    "summary": "No `auth.signing_key` is configured or the delegate keyset could not sign, so no delegated token can be minted or verified.",
-    "action": "Configure `auth.signing_key`.",
+    "summary": "No `auth.signing_key` is configured, or the delegate keyset could not sign: the node holds no delegate keys, the keyset refused its claims, or the random source failed. The mint (`POST /auth/delegate`) or the revoke (`DELETE /auth/delegate/<id>`) is answered 503 and nothing is minted or revoked. Verifying a delegated token never reports this code: a token the verifier refuses is answered 401.",
+    "action": "Configure `auth.signing_key`. When it is configured and the refusal persists, the node cannot sign: retry, and check the host's entropy source if it recurs.",
     "since": "1.6.0",
     "retired": false
   },
@@ -2814,7 +2826,7 @@
     "slug": "decision-gate-restrict-reject",
     "title": "Decision gate restrict left no eligible lane (on_empty: reject)",
     "severity": "benign_recurring",
-    "summary": "A decision gate's restrict left no eligible lane and its `on_empty` policy is reject (fail-closed), so busbar rejects the request rather than route to an ineligible lane. This is the correct compliance behavior.",
+    "summary": "A decision gate's restrict left no eligible lane and its `on_empty` policy is reject (fail-closed), so busbar refuses the request with HTTP 503: core's `A required gate could not complete. Please retry shortly.` at the hook stage, or `No upstream satisfies a required gate's restriction. Please retry shortly.` when a spill lands in a member set the restriction leaves empty, rather than route to an ineligible lane. This is the correct compliance behavior.",
     "action": "None — self-heals per request; the counters carry the volume. If rejections are unexpected, review the member set's membership tags against the restrict's required tags.",
     "since": "1.6.0",
     "retired": false
@@ -2850,7 +2862,7 @@
     "slug": "routing-policy-restrict-reject",
     "title": "Routing policy restrict left no eligible lane (on_empty: reject)",
     "severity": "benign_recurring",
-    "summary": "A routing policy's restrict left no eligible lane and its `on_empty` is reject (fail-closed), so busbar rejects the request rather than route to an ineligible upstream. Correct compliance behavior.",
+    "summary": "A routing policy's restrict left no eligible lane and its `on_empty` is reject (fail-closed), so busbar refuses the request with HTTP 503: core's `A required gate could not complete. Please retry shortly.` at the hook stage, or `No upstream satisfies a required gate's restriction. Please retry shortly.` when a spill lands in a member set the restriction leaves empty, rather than route to an ineligible upstream. Correct compliance behavior.",
     "action": "None — self-heals per request. If unexpected, review the member set's membership tags against the restrict's required tags.",
     "since": "1.6.0",
     "retired": false
@@ -2896,9 +2908,9 @@
     "number": 5033,
     "class": "proxy",
     "slug": "metrics-maintenance-thread-spawn-failed",
-    "title": "Could not spawn the metrics maintenance thread (observations drain on scrape only)",
+    "title": "Could not spawn the metrics maintenance thread (histograms aggregate on insertion; other observations drain on scrape)",
     "severity": "actionable",
-    "summary": "busbar could not spawn the metrics maintenance (drain) thread at boot, so buffered metric observations now drain only when /metrics is scraped instead of on a timer. Metrics are still correct but may lag between scrapes.",
+    "summary": "busbar could not spawn the metrics maintenance (drain) thread at boot. Recorder histograms now aggregate each sample on insertion, so their sample queues stay bounded with no drain, and the other buffered metric observations drain only when /metrics is scraped instead of on a timer. Metrics are still correct but may lag between scrapes.",
     "action": "Investigate the thread-spawn failure (typically OS thread/resource exhaustion). Metrics remain available on scrape; restart after resolving the resource limit for timely draining.",
     "since": "1.6.0",
     "retired": false
@@ -3115,7 +3127,7 @@
     "title": "An outbound dial was refused",
     "severity": "benign_recurring",
     "summary": "busbar refused an outbound connection: the destination guard refused the host or an address it answered, plaintext was not admitted to it (verdict `plaintext`: not covered by the instance's `insecure_transport: { accept: plaintext }`, even on loopback), or no trust anchor applies (BUSBAR-3140). The line carries the verdict, the class, the host, the owning plugin and need; the line and its `egress.dial_refused` audit record (`dest:<host>:<reason>:suppressed=<n>`) are written at most once a minute per host and reason, within one budget of 1024 BUSBAR-5047 and BUSBAR-5051 records a minute; every repeat held in between is counted and stated on the next as `suppressed=<n>`, and what no host's own record states (the count a host holds once its minute is over, or at shutdown, and the records the budget refused) is written in one `dest:*` summary record with `suppressed=<n>` and `over_budget=<n>`.",
-    "action": "For a private registration target, set allow_private on that declared registration. Configured provider reach applies only to its own selected base/token origins. Use TLS and configure its CA under outbound.tls when needed; metadata and strict OPEN_WEB checks remain enforced.",
+    "action": "For a private registration target, set allow_private on that declared registration. For a provider whose base_url comes from the providers catalog, set the provider's allow_private: true in config.yaml (a base_url written in config.yaml already reaches its own private address). Use TLS and configure its CA under outbound.tls when needed; metadata and strict OPEN_WEB checks remain enforced.",
     "since": "1.6.0",
     "retired": false
   },
@@ -3268,24 +3280,24 @@
     "number": 6011,
     "class": "plugins",
     "slug": "plugin-firstparty-floor-unreadable",
-    "title": "First-party anti-downgrade floor unreadable (booting with NO first-party floor)",
+    "title": "First-party anti-downgrade floor unreadable (booting with NO first-party floor) — RETIRED",
     "severity": "actionable",
-    "summary": "The persisted per-plugin-name high-water marks — the automatic first-party anti-downgrade floor — could not be read or were not valid, so busbar booted with NO first-party floor. Security-relevant: while the floor is absent, a validly-signed but OLD first-party artifact planted in the plugins directory would load without being refused as a downgrade. The floor re-establishes itself as plugins load successfully. busbar fails SOFT here on purpose: refusing the boot would let anyone able to corrupt one file take the node down.",
-    "action": "Check the data directory is readable and that `plugin-highwater.json` beneath it is intact (the log names the path and the exact problem). Deleting the file is safe — the floor rebuilds from the next successful load — but it does re-open the replay window until it does.",
+    "summary": "RETIRED. Nothing emits this code: the automatic first-party anti-downgrade floor belongs to the configured Store, keyed by host and canonical plugin name, and busbar never reads or writes a `plugin-highwater.json` file, even with `BUSBAR_DATA_DIR` set, so there is no file that can be unreadable.",
+    "action": "Nothing emits this code. A durable Store keeps the first-party floor across restarts; an ephemeral memory Store loses it on restart.",
     "since": "1.6.0",
-    "retired": false
+    "retired": true
   },
   {
     "code": "BUSBAR-6012",
     "number": 6012,
     "class": "plugins",
     "slug": "plugin-firstparty-floor-unwritable",
-    "title": "First-party anti-downgrade floor could not be persisted (it will not survive a restart)",
+    "title": "First-party anti-downgrade floor could not be persisted (it will not survive a restart) — RETIRED",
     "severity": "actionable",
-    "summary": "busbar raised the per-plugin-name high-water marks — the automatic first-party anti-downgrade floor — but could not write them to the data directory. The floor still applies to THIS process; it will not survive a restart, so the replay window reopens at the next boot until a load re-establishes it.",
-    "action": "Make the configured data directory writable (the log names the underlying I/O error). A node that cannot write its data directory usually has a larger problem than this notice.",
+    "summary": "RETIRED. Nothing emits this code: busbar raises the automatic first-party anti-downgrade floor atomically in the configured Store, never in the data directory, so there is no file write that can fail.",
+    "action": "Nothing emits this code. A durable Store keeps the first-party floor across restarts; an ephemeral memory Store loses it on restart.",
     "since": "1.6.0",
-    "retired": false
+    "retired": true
   },
   {
     "code": "BUSBAR-6013",
@@ -4026,7 +4038,7 @@
     "slug": "credential-at-rest-rewrap-pending",
     "title": "Recoverable credentials are not yet re-sealed under the current at-rest key",
     "severity": "actionable",
-    "summary": "A boot or reload re-seals every stored recoverable credential stored in the clear before 1.6.0 under the key derived from auth.signing_key. Some rows were not re-sealed on this pass: another node held their claim, the store keeps no claims, or the store refused the write. They still authenticate. When it is the boot's pass that did not complete, the node also says that it keeps accepting recoverable credentials stored in the clear until its next boot: only a boot whose pass completes refuses them (BUSBAR-8039).",
+    "summary": "A boot or reload re-seals every stored recoverable credential stored in the clear before 1.6.0 under the key derived from auth.signing_key. Some rows were not re-sealed on this pass: another node held their claim, the store keeps no claims, or the store refused the write. They still authenticate. When it is the boot's pass that did not complete, over a store that holds no plain refusal record and no sealed state, the node also says that it keeps accepting recoverable credentials stored in the clear until its next boot. The same code reports the plain refusal record in the store's at-rest marker: a record that could not be read (plain is refused for that boot or reload, and nothing is recorded), a record that could not be written (the node refuses plain anyway, and a later boot records it), and a store over which a keyed node ran before but that holds no record (plain is refused from then on, and the record is written; see BUSBAR-8039).",
     "action": "A later boot or reload re-seals them (no further warning). If it persists on a single node, check that the store supports single-use claims and accepts credential writes.",
     "since": "1.6.0",
     "retired": false
@@ -4038,7 +4050,7 @@
     "slug": "credential-at-rest-legacy-plain",
     "title": "A recoverable credential written before 1.6.0 is stored in the clear",
     "severity": "actionable",
-    "summary": "A recoverable credential (a signed-request secret) minted by 1.5.5 is stored as v1:plain. It still authenticates. A boot or reload with auth.signing_key configured re-seals it under the key derived from it. Once a keyed node's boot re-seal pass has completed, a row it then finds stored in the clear is refused instead (BUSBAR-8039).",
+    "summary": "A recoverable credential (a signed-request secret) minted by 1.5.5 is stored as v1:plain. It still authenticates. A boot or reload with auth.signing_key configured re-seals it under the key derived from it. Once a keyed boot re-seal pass has completed over the store (recorded in the store's at-rest marker, so it holds across restarts and reloads), or the store holds state a keyed node sealed, a row found stored in the clear is refused instead (BUSBAR-8039).",
     "action": "Configure auth.signing_key and reload; the row is re-sealed and no longer stored in the clear.",
     "since": "1.6.0",
     "retired": false
@@ -4194,8 +4206,8 @@
     "slug": "credential-at-rest-plain-refused",
     "title": "A recoverable credential stored in the clear was refused (the node's boot re-sealed every legacy row)",
     "severity": "actionable",
-    "summary": "A node with auth.signing_key configured re-seals, at boot, every recoverable credential (a signed-request secret) stored in the clear as v1:plain. Once that boot pass has completed, every legacy row it could re-seal is sealed, so a v1:plain row the node reads afterwards was not there when the pass ran: it is refused and never used, so requests signed with it are refused, and a later re-wrap pass does not re-seal it. Accepting it would let anyone who can write to the store plant a credential the node then honours. Every refusal is counted (busbar_credential_at_rest_plain_refused_total); the line names the credential id and kind, once per credential. The decision is made once, at boot: a node whose boot pass did not complete (BUSBAR-8024) reads such a row as before until its next boot, and a node with no auth.signing_key keeps plain as its form.",
-    "action": "Treat the row as written by someone with write access to the store: find who wrote it, then revoke the credential and mint a new one. Nothing needs configuring: the refusal is intended.",
+    "summary": "A node with auth.signing_key configured re-seals, at boot, every recoverable credential (a signed-request secret) stored in the clear as v1:plain. Once that boot pass has completed, every legacy row it could re-seal is sealed, so a v1:plain row the node reads afterwards was not there when the pass ran: it is refused and never used, so requests signed with it are refused, and a later re-wrap pass does not re-seal it. Accepting it would let anyone who can write to the store plant a credential the node then honours. The decision is recorded in the store's at-rest marker, so it holds for every node that shares the store, across restarts and reloads. A store with no record over which a keyed node ran before (its credential or keyset rows are sealed) is treated the same, and the record is written; a marker that cannot be read refuses plain for that boot or reload. The same refusal covers the deployment keyset row and the issuer's kept signing key: one found in the clear is refused, never sealed. Every refusal is counted (busbar_credential_at_rest_plain_refused_total); the line names the credential id and kind, once per credential. Only a store that holds no sealed state and no record (one upgraded from 1.5.5) has its legacy rows re-sealed: a node whose boot pass did not complete over such a store (BUSBAR-8024) reads such a row as before until its next boot, and a node with no auth.signing_key keeps plain as its form.",
+    "action": "Treat the row as written by someone with write access to the store: find who wrote it, then revoke the credential and mint a new one. A legacy credential left in the clear by a first keyed boot that stopped before its pass completed is refused the same way: revoke it and mint it again. A refused deployment keyset row or issuer signing key: restore the row from a backup (for the issuer, or set issuer.signing_key). Nothing needs configuring: the refusal is intended.",
     "since": "1.6.0",
     "retired": false
   },
@@ -4554,8 +4566,8 @@
     "slug": "shutdown-drain-incomplete",
     "title": "Shutdown drain incomplete (the writer was not retired; exit 75 or 70)",
     "severity": "actionable",
-    "summary": "The process stopped serving but did not retire its store writer: the drain budget ran out or a second signal arrived (cause=deadline), requests, governed units or persistence were still unsettled at their cut (cause=undrained), or the store refused the retirement (cause=retire_refused). Nothing in flight was cancelled. The exit status is 75 when every completed request's spend is in durable custody (running streams were cut) and 70 when some completed spend is not; each unsettled item is printed on stderr. The writer stays open until its lease lapses and the next start closes it.",
-    "action": "Read the cause and the stderr lists. For cause=deadline on a slow store, raise the drain budget or fix the store's latency. A 70 exit lists the unpersisted spend as evidence: correct it through the audited admin correction path once the store is back.",
+    "summary": "The process stopped serving but did not retire its store writer, and cause says where it stopped: the export producers or their pumps did not quiesce (cause=export_producers); export observations were not confirmed or their retry worker did not stop (cause=export_observations); the final batch was not applied, its driver failed or it reached the deadline, or money tails stayed uncommitted after it or were handed after it (cause=final_flush); the drain budget ran out or a second signal arrived, including while the retirement was still unconfirmed (cause=deadline); requests, governed units or persistence were still unsettled at their cut (cause=undrained); or the store refused the retirement (cause=retire_refused). Nothing in flight was cancelled. The exit status is 75 when every completed request's spend is in durable custody (running streams were cut) and 70 when some completed spend is not; each unsettled item is printed on stderr. The writer stays open until its lease lapses and the next start closes it.",
+    "action": "Read the cause and the stderr lists. For cause=deadline on a slow store, raise the drain budget or fix the store's latency. For final_flush, check the store's health: spend the final batch did not apply makes the exit 70. For export_producers or export_observations, check the export sinks the stderr lines name. A 70 exit lists the unpersisted spend as evidence: correct it through the audited admin correction path once the store is back.",
     "since": "1.6.0",
     "retired": false
   },

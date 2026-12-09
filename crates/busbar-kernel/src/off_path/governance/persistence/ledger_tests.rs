@@ -1023,3 +1023,84 @@ fn nothing_deletes_a_ledger_row_the_not_landed_rule_reads() {
         "observations only put rows in the usage family"
     );
 }
+
+/// Every metering field reads back exactly through the live Store, for each selected pricing role,
+/// and the UTC-day bucket is the Store key the row is filed under: the same row in the next bucket
+/// lists only there, and an untouched bucket lists nothing.
+#[tokio::test]
+async fn every_metering_field_reads_back_and_the_bucket_is_its_store_key() {
+    use busbar_contract::records::MeteringPricingV1 as Pricing;
+    let store = attach(Arc::new(Backend::default())).await;
+    let bucket = 20_000 * 86_400;
+    let next = bucket + 86_400;
+    let base = |key: &str, lane: &str, provider: &str, group: &str, version: &str, priced: u64| {
+        MeteringDelta {
+            pricing: None,
+            scale: 6,
+            key_id: key.into(),
+            bucket,
+            lane: lane.into(),
+            provider: provider.into(),
+            requests: 0,
+            billable_requests: 0,
+            key_group_at_use: group.into(),
+            pricing_version: version.into(),
+            priced_from_ms: priced,
+            usage_units: BTreeMap::new(),
+        }
+    };
+    let request = MeteringDelta {
+        pricing: Some(Pricing::SelectedRequest),
+        requests: 7,
+        billable_requests: 5,
+        ..base("vk_req", "lane-r", "prov-r", "group-r", "price-r", 1_001)
+    };
+    let usage = MeteringDelta {
+        pricing: Some(Pricing::SelectedUsage),
+        usage_units: BTreeMap::from([("input".into(), 11_000_000), ("output".into(), 13_500_000)]),
+        ..base("vk_use", "lane-u", "prov-u", "group-u", "price-u", 1_002)
+    };
+    let fee = MeteringDelta {
+        pricing: Some(Pricing::SelectedFee {
+            lane: Some("fee-lane".into()),
+            charged: 17,
+            refunded: 19,
+            unknown: 23,
+        }),
+        ..base("vk_fee", "lane-f", "prov-f", "group-f", "price-f", 1_003)
+    };
+    let elsewhere = MeteringDelta {
+        bucket: next,
+        ..request.clone()
+    };
+    for delta in [&request, &usage, &fee, &elsewhere] {
+        store.ledger().add_metering(delta).await.unwrap();
+    }
+    let row = |d: &MeteringDelta| MeteringRow {
+        pricing: d.pricing.clone(),
+        scale: 6,
+        key_id: d.key_id.clone(),
+        lane: d.lane.clone(),
+        provider: d.provider.clone(),
+        requests: d.requests,
+        billable_requests: d.billable_requests,
+        key_group_at_use: d.key_group_at_use.clone(),
+        pricing_version: d.pricing_version.clone(),
+        priced_from_ms: d.priced_from_ms,
+        usage_units: d.usage_units.clone(),
+    };
+
+    let mut rows = store.ledger().list_metering(bucket).await.unwrap();
+    rows.sort_by(|a, b| a.key_id.cmp(&b.key_id));
+    assert_eq!(rows, vec![row(&fee), row(&request), row(&usage)]);
+    assert_eq!(
+        store.ledger().list_metering(next).await.unwrap(),
+        vec![row(&elsewhere)]
+    );
+    assert!(store
+        .ledger()
+        .list_metering(bucket - 86_400)
+        .await
+        .unwrap()
+        .is_empty());
+}

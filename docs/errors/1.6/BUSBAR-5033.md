@@ -1,5 +1,5 @@
 ---
-title: "BUSBAR-5033: Could not spawn the metrics maintenance thread (observations drain on scrape only)"
+title: "BUSBAR-5033: Could not spawn the metrics maintenance thread (histograms aggregate on insertion; other observations drain on scrape)"
 description: "What Busbar error BUSBAR-5033 means, why it happens, and how to fix it."
 slug: docs/1.6/errors/BUSBAR-5033
 ---
@@ -8,7 +8,7 @@ slug: docs/1.6/errors/BUSBAR-5033
 
 ## What it means
 
-busbar could not spawn the metrics maintenance (drain) thread at boot, so buffered metric observations now drain only when /metrics is scraped instead of on a timer. Metrics are still correct but may lag between scrapes.
+busbar could not spawn the metrics maintenance (drain) thread at boot. Recorder histograms now aggregate each sample on insertion, so their sample queues stay bounded with no drain, and the other buffered metric observations drain only when /metrics is scraped instead of on a timer. Metrics are still correct but may lag between scrapes.
 
 ## How to fix it
 

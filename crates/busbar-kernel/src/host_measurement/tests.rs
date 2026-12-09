@@ -155,52 +155,69 @@ fn max_revisions_admits_n_and_refuses_n_plus_one() {
     );
 }
 
-/// Text fields (principal, group, bucket) are at most 1024 bytes: 1024 is admitted, 1025 is refused.
+/// Text fields are at most 1024 bytes, pinned through the evidence a stored measurement checkpoint
+/// is validated by: a 1024-byte namespace is valid and 1025 is refused malformed; a request
+/// origin's 1024-byte principal is valid and 1025 is refused as a conflict.
 #[test]
 fn max_text_admits_n_and_refuses_n_plus_one() {
     assert_eq!(MAX_TEXT, 1024);
-    let seal = KernelSeal::acquire_for_kernel();
-    let request = |principal: String, group: String| {
-        MeasurementContext::request(
-            &seal,
-            1,
-            principal,
-            group,
-            Vec::new(),
-            0,
-            RawRateEra::legacy(0),
-        )
-        .map(|_| ())
+    let namespaced = |length: usize| {
+        let mut evidence = system_evidence(class_names(1), 1);
+        evidence.namespace = "n".repeat(length);
+        judged(&evidence)
     };
-    assert_eq!(request("p".repeat(1024), String::new()), Ok(()));
+    assert_eq!(namespaced(1024), Ok(()));
+    assert_eq!(namespaced(1025), Err(Refusal::Malformed));
+    let requested = |length: usize| {
+        let principal = "p".repeat(length);
+        let mut evidence = system_evidence(class_names(1), 1);
+        evidence.origin = Origin::Request {
+            principal: principal.clone(),
+            group: String::new(),
+            targets: Vec::new(),
+            unit: 1,
+        };
+        let mut checkpoint = system_checkpoint(&evidence);
+        checkpoint.unit = 1;
+        checkpoint.principal = principal;
+        evidence.validate(&checkpoint)
+    };
+    assert_eq!(requested(1024), Ok(()));
+    assert_eq!(requested(1025), Err(Refusal::Conflict));
+}
+
+/// LIM-MAX_MEASURED_CLASSES: a measurement naming exactly MAX_MEASURED_CLASSES classes is valid.
+#[test]
+fn lim_max_measured_classes_at_limit_accepted() {
     assert_eq!(
-        request("p".repeat(1025), String::new()),
-        Err(Refusal::Malformed)
+        judged(&system_evidence(class_names(MAX_MEASURED_CLASSES), 1)),
+        Ok(())
     );
-    assert_eq!(request("p".into(), "g".repeat(1024)), Ok(()));
+}
+
+/// LIM-MAX_MEASURED_CLASSES: a measurement naming MAX_MEASURED_CLASSES + 1 classes is refused.
+#[test]
+fn lim_max_measured_classes_over_limit_refused() {
     assert_eq!(
-        request("p".into(), "g".repeat(1025)),
+        judged(&system_evidence(class_names(MAX_MEASURED_CLASSES + 1), 1)),
         Err(Refusal::Malformed)
     );
 }
 
-/// The runtime holds at most 256 operations: a capacity of 256 is admitted, 257 is refused.
-#[tokio::test]
-async fn max_operations_admits_n_and_refuses_n_plus_one() {
-    assert_eq!(MAX_OPERATIONS, 256);
-    let seal = KernelSeal::acquire_for_kernel();
-    let gov = Arc::new(
-        GovState::new_with_core(crate::real_store::core().await, None, None)
-            .await
-            .expect("native Store constructs"),
-    );
-    assert!(MeasurementRuntime::new(&seal, Arc::clone(&gov), 256).is_ok());
+/// LIM-MAX_CLASS_TEXT: a class name of exactly MAX_CLASS_TEXT bytes is valid.
+#[test]
+fn lim_max_class_text_at_limit_accepted() {
     assert_eq!(
-        MeasurementRuntime::new(&seal, Arc::clone(&gov), 257).err(),
-        Some(Refusal::Malformed)
+        judged(&system_evidence(vec!["c".repeat(MAX_CLASS_TEXT)], 1)),
+        Ok(())
     );
+}
+
+/// LIM-MAX_CLASS_TEXT: a class name of MAX_CLASS_TEXT + 1 bytes is refused.
+#[test]
+fn lim_max_class_text_over_limit_refused() {
     assert_eq!(
-        MeasurementRuntime::new(&seal, gov, 0).err(),
-        Some(Refusal::Malformed)
+        judged(&system_evidence(vec!["c".repeat(MAX_CLASS_TEXT + 1)], 1)),
+        Err(Refusal::Malformed)
     );
 }

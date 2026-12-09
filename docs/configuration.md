@@ -417,7 +417,9 @@ Consent is the operator's and is written under `providers.<name>` in `config.yam
 states `api_key`, `allow_private` or `insecure_transport` is refused, naming the file, the entry and the key.
 
 - `allow_private: true` lets the entry's own origin be a private or loopback address, which the destination guard
-  refuses otherwise. Cloud metadata stays refused. A plugin instance's analogue is its own `private_reach`
+  refuses otherwise. It is required when the `base_url` comes from the catalog; a `base_url` you write in
+  `config.yaml` already reaches its own private or loopback address. Cloud metadata, link-local and open-web
+  addresses stay refused either way. A plugin instance's analogue is its own `private_reach`
   list of exact origins ([Instance private reach](#outbound)).
 - An entry's `insecure_transport: { accept: plaintext, reason: "..." }` covers that provider's data dials.
   A provider without its own acceptance inherits its plane's (for example, `pools.insecure_transport`).
@@ -657,7 +659,7 @@ In `config.yaml`, a provider entry may selectively override the catalog's `proto
 |---|---|---|---|---|
 | `api_key` | secret reference | Required unless `auth` names the credential instance | n/a | The upstream credential as a secret reference: `{ env: VAR }`, `{ file: /path }`, `{ module: <secret-plugin>, settings: {...} }`, or the bare scalar `none`. Resolved once at boot, **fail-closed**: a reference that does not resolve (unset variable, missing or empty file, unknown module, secret-plugin error) **refuses boot** under `BUSBAR-8020` and fails `--validate` — it never degrades to an empty credential. `api_key: none` declares an upstream that takes NO credential (a local ollama or vLLM, reached under the [destination guard](#advanced)): the lane starts, no auth header is sent, and the health prober skips it. `none` is rejected with `auth: jwt-bearer` and `auth: oauth-client-credentials`, which mint their token FROM the credential. For an MCP or A2A registration that binds a credential-holding `identity-providers:` instance through `auth: <instance>`, omit `api_key` from the provider entry. Otherwise supply a reference or explicitly declare `api_key: none` if the upstream is keyless. |
 | `protocol` | string | no | Catalog value | Override the catalog protocol. Rarely needed. An omitted value takes the catalog entry's `protocol`, which is required there. |
-| `base_url` | string | no | Catalog value | Override the upstream base URL. Must use `https://` for public/external hosts. The scheme check admits plain `http://` for a private or loopback host (e.g. a local Ollama or vLLM instance); the connection itself is still judged by the [destination guard](#outbound), so a private or loopback host also needs `allow_private: true` on the entry. Cloud-metadata hosts are blocked regardless of scheme (see SSRF guard). |
+| `base_url` | string | no | Catalog value | Override the upstream base URL. Must use `https://` for public/external hosts. The scheme check admits plain `http://` for a private or loopback host (e.g. a local Ollama or vLLM instance); the connection itself is still judged by the [destination guard](#outbound), so a private or loopback host from the catalog also needs `allow_private: true` on the entry (a `base_url` written here does not). Cloud-metadata hosts are blocked regardless of scheme (see SSRF guard). |
 | `error_map` | map<string, string> | no | `{}` merged onto catalog | Merged with the catalog's `error_map`; deployment entries win per code. |
 | `path` | string | no | Catalog value | Override the upstream path. Must begin with `/`. |
 | `path_base` | string | no | Catalog value | Override the URL-model base segment (Gemini or Anthropic), keeping the per-request verb suffix. Must begin with `/`. For Gemini-on-Vertex and Claude-on-Vertex. |
@@ -668,7 +670,7 @@ In `config.yaml`, a provider entry may selectively override the catalog's `proto
 | `scope` | string | no | Catalog value | OAuth scope for `oauth-client-credentials`. |
 | `subject` | string | no | Catalog value | JWT-bearer assertion `sub` claim (RFC 7523 §3) for `jwt-bearer`. Opt-in. See the catalog `subject` row above; unset means no `sub` claim, the correct default for a plain Vertex AI service account. |
 | `health` | object | no | Catalog value | Override the catalog's health probe config. |
-| `allow_private` | bool | no | `false` | Lets this provider's own configured origin be a private or loopback address (the destination guard refuses one otherwise). Operator consent: refused in `providers.yaml`. Cloud metadata stays refused. |
+| `allow_private` | bool | no | `false` | Lets this provider's catalog `base_url` be a private or loopback address (the destination guard refuses one otherwise); a `base_url` written in `config.yaml` needs no flag. Operator consent: refused in `providers.yaml`. Cloud metadata, link-local and open-web addresses stay refused. |
 | `allow_metadata_hosts` | list<string> | no | — | **Retired in 1.6.0 and refused** (BUSBAR-3136): cloud metadata is refused for every outbound connection and no configuration admits it. the first-boot migration removes it (BUSBAR-3411). |
 
 **Credential format by protocol** (the VALUE the `api_key` reference resolves to):
@@ -703,8 +705,8 @@ Health probing sends one minimal token request per interval per lane. It runs on
 | Field | Type | Default | Notes |
 |---|---|---|---|
 | `mode` | string | `none` | `none` (passive only, breaker updates on organic traffic), `dead` (re-probe only tripped lanes), `active` (probe all lanes at every interval). `active` sends one billable request per lane per interval. |
-| `interval_secs` | integer | `30` | Seconds between probes. Floored at 1. |
-| `timeout_secs` | integer | `5` | Per-probe request timeout. Floored at 1. |
+| `interval_secs` | integer | `30` | Seconds between probes. A value below 1 is refused (BUSBAR-3123). |
+| `timeout_secs` | integer | `5` | Per-probe request timeout. A value below 1 is refused (BUSBAR-3123). |
 
 ```yaml
 anthropic:
@@ -885,7 +887,7 @@ auth:
 |---|---|---|---|---|
 | `module` | string | **yes** | n/a | Which `kind: auth` plugin (or built-in) backs this provider: the built-in `keys` / `admin-tokens`, or a `kind: auth` plugin name/alias. The SAME module may back SEVERAL named providers (different issuers, different ceilings). The NAME is the instance. |
 | `settings` | map | no | `{}` | The module's own opaque config, pushed verbatim (SecretRef-typed values resolve first). |
-| `max_admin_scope` | string | no | `read-only` | This provider's ADMIN ceiling, regardless of what `role_bindings` grants. The accepted tokens are exactly `read-only` \| `full`; any other value (including `none`) is an unknown scope token and fails `--validate`/boot. OMIT the key to get the MOST RESTRICTIVE default (`read-only`). There is no lower ceiling to write. The built-in `admin-tokens` operator credential is exempt (full by definition). `full` from an external IdP is always an explicit opt-in. To give a provider NO admin authority at all, leave this omitted and grant no `admin_scope` under its `role_bindings`. |
+| `max_admin_scope` | string | no | `read-only` | This provider's ADMIN ceiling, regardless of what `role_bindings` grants. The accepted tokens are exactly `read-only` \| `full`; any other value (including `none`) is an unknown scope token, but the value is checked only when an `auth.chain` or `auth.admin_auth` entry names this provider: then `--validate`/boot refuse it, and on a provider no chain names it is not checked. OMIT the key to get the MOST RESTRICTIVE default (`read-only`). There is no lower ceiling to write. The built-in `admin-tokens` operator credential is exempt (full by definition). `full` from an external IdP is always an explicit opt-in. To give a provider NO admin authority at all, leave this omitted and grant no `admin_scope` under its `role_bindings`. |
 | `token` | n/a | no | n/a | The 1.5 operator credential. Refused in 1.6.0: the operator credential is the `admin-tokens` provider's `settings: { sha256: ... }` (the first-boot upgrade converts it). |
 | `browser_login` | map | no | none | Serves hosted sign-in for this provider at `/auth/token`. A configured block, including `{}`, adds a button to the `GET /auth/token` page: a redirect sign-in for a plugin that declares one (GitHub, OIDC), whose identity provider returns the browser to `<public_url>/auth/token`. A provider whose plugin offers a credential login (a username and password form), such as LDAP, gets that form at `/auth/token`; Busbar forwards only those two fields to the plugin. It needs top-level `public_url` set to an absolute `https` URL with no user info (`http` only for a loopback host: 127.0.0.0/8, `::1`, `localhost`). It is refused without `auth.signing_key` (the login cookie, the sealed plugin state and the attempt limiter are keyed from it on every node). A redirect sign-in sends the browser only to the origin of the authorization endpoint the provider's settings name (`authorize_base`, `authorization_endpoint` or `authorize_url`; `https`, or `http` only on a loopback host: 127.0.0.0/8, `::1`, `localhost`); no other setting (an OIDC `issuer`, which is not an authorization endpoint, `api_base`, a token endpoint, `jwks_url`) qualifies, so an OIDC provider names its `authorization_endpoint`, and an authorization URL on any other origin is refused (502) and audited. Boot and reload are refused when `public_url` breaks that rule, when `auth.signing_key` is unset, or when the provider's native auth plugin declares no login; the message names `identity-providers.<name>.browser_login` and carries its code: BUSBAR-3179 (`public_url`), BUSBAR-3182 (`auth.signing_key`), BUSBAR-3178 (the plugin or its instance cannot serve the login). A redirect provider whose settings name no authorization endpoint (for GitHub, set `authorize_base` explicitly) refuses neither: that login is left unserved, warned under BUSBAR-3177 at boot, on reload and by `--validate`. Omit the block for a verifier-only provider. `max_failures` (1..=100) and `failure_window` (1m..=24h) override `auth.login_limits.per_account` for this provider's credential form. The 1.5.5 upgrade moves legacy `client_id` and `client_secret` into the provider's `settings`. |
 
@@ -1420,7 +1422,7 @@ pools:
 |---|---|---|---|---|
 | `model` | string | **yes** | n/a | Name of a model in `models`. Must be a configured model; a missing model is a startup error. |
 | `weight` | integer | no | `1` | Relative selection share under smooth weighted round-robin (SWRR), computed over the currently healthy/usable members. Must be ≥ 1. `0` is a startup error. |
-| `context_max` | integer | no | none | This member's maximum context window (tokens). Used for [context-length failover](#context-length-failover). |
+| `context_max` | integer | no | none | This member's maximum context window (tokens), declared to the plane that owns it; core does not exclude members by it (see [context-length failover](#context-length-failover)). |
 | `attempt_timeout_ms` | integer | no | the model's value | Per-attempt time-to-response-headers cap for this member **in this pool**, overriding the model-level `attempt_timeout_ms`. Lets the same model carry different hang tolerances per pool (e.g. `10000` in a batch pool, `50` in a latency-critical one). Must be ≥ 1 when set (0 is a startup error). See [Per-attempt timeouts](#per-attempt-timeouts-attempt_timeout_ms). |
 | `reasoning` | bool | no | the model's value | Per-pool override of the model-level `reasoning` capability flag (member wins), so the same lane can allow thinking in a research pool and refuse it in a latency-critical one. See [Cross-protocol reasoning](#cross-protocol-reasoning-reasoning). |
 | `tier` | string | no | none | Operator-declared routing tier label (e.g. `"primary"`, `"overflow"`, `"large"`, `"small"`). Inert for plain weighted pools (no hooks). Exposed to gate hooks as the `tier` field on each candidate. See [Pool `hooks`](#pool-hooks-ordering-and-gates). |
@@ -1616,7 +1618,7 @@ pools:
 | `rate_limit`, `overloaded`, `server_error`, `timeout`, `network` | Transient: increments error counter / streak, may trip | Yes |
 | `auth`, `billing` | Hard-down, 30-minute sticky cooldown (`HARD_DOWN_COOLDOWN_SECS = 1800`); recovers only via successful health probe | Yes (hard) |
 | `client_error` | Client fault, relayed verbatim | None |
-| `context_length` | Context failover, fails over to larger-context member | None |
+| `context_length` | Context failover: the refusing member is left out of this request and the walk continues | None |
 
 A `context_length` classification is suppressed on any 5xx response, it cannot mask an upstream outage.
 
@@ -1644,7 +1646,7 @@ pools:
       timeout_secs: 30
       max_hops: 3
       exclusions:
-        - gemini-1.5-pro   # never used as a failover destination; still receives primary traffic
+        - gemini-1.5-pro   # excluded from selection: never picked by the pool, first or as a failover destination
 ```
 
 | Field | Type | Default | Validation | Notes |
@@ -2335,7 +2337,8 @@ Busbar validates the merged config before accepting any traffic. Fatal errors ab
 
 ### Login attempt limits
 
-The admin API limits refused admin credentials by source. Tune it with
+The admin API limits refused admin credentials by source; a source busbar cannot tell (BUSBAR-4036)
+is not counted. Tune it with
 `auth.login_limits.admin.max_failures` and `auth.login_limits.admin.window` (1m..=24h).
 
 The other `auth.login_limits` settings apply to hosted sign-in at `/auth/token`: the credential
@@ -2619,8 +2622,8 @@ launcher are applied over these keys, as 1.5.5 applied them, with one `BUSBAR-30
 to a destination that is, or resolves to, a private, loopback, link-local or similar address (see
 below). It is a **global** switch: with `false`, a request that can name a destination can make the
 engine connect to services inside your network. Prefer per-registration private reach (a
-registration's or provider entry's own `allow_private: true`), which opens only that entry's
-configured origin. Cloud-metadata addresses stay refused whatever this says.
+registration's or provider entry's own `allow_private: true`, or a provider `base_url` written in
+`config.yaml`), which opens only that entry's configured origin. Cloud-metadata addresses stay refused whatever this says.
 
 **`proxy_resolution`**: when outbound connections go through `HTTPS_PROXY` / `HTTP_PROXY` /
 `ALL_PROXY`, `local` (default) has the engine resolve the name, judge every address, and tell the
@@ -2646,7 +2649,7 @@ upstreams, token endpoints, health probes, export sinks, plugin fetches, plane a
 applies the default private-address refusal to a destination that comes from request data or the network (a
 target a caller or a plane names) is refused when it is, or resolves to, a private (RFC 1918),
 loopback, link-local, CGNAT, IPv6 unique-local (`fc00::/7`) or IPv6 site-local (`fec0::/10`)
-address. A provider entry with `allow_private: true` may reach its own configured origin.
+address. A provider may reach its own configured origin when its `base_url` is written in `config.yaml` or its entry sets `allow_private: true` (a catalog `base_url` needs it).
 Declared operator-infrastructure Needs, such as a database, secret service or directory, retain
 their declared-target policy. Neither grants arbitrary requests permission to the same hostname.
 A cloud-metadata address is refused for every destination, configured ones included (a configured

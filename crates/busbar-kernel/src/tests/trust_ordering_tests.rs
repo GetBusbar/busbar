@@ -35,6 +35,51 @@ async fn a_kept_approval_cannot_apply_after_a_newer_same_key_revoke() {
     assert_eq!(r.kept(None).await.approved.as_deref(), Some(ORIGINAL));
 }
 
+/// A decision refused because an earlier unsettled write for the same key could not be settled first (nothing was
+/// submitted) carries the reason `action_in_flight`, which the admin reasons table publishes as `conflict`, 409.
+#[tokio::test]
+async fn a_trust_refusal_of_an_unsettled_earlier_write_has_reason_action_in_flight() {
+    let r = Rig::new().await;
+    r.observe(ORIGINAL).await;
+    r.backend.inner.lose_reply.store(true, Ordering::SeqCst);
+    let first = r.node.trust_rule_reviewed(KEY, Ruling::Approve).await;
+    assert!(
+        matches!(first, Err(TrustRefused::Unknown { .. })),
+        "a lost reply is unknown, its attempt retained"
+    );
+    r.backend.refuse_commit.store(true, Ordering::SeqCst);
+    let second = r.node.trust_rule_reviewed(KEY, Ruling::Revoke).await;
+    let Err(refused) = second else {
+        panic!("the earlier write cannot be settled: the later decision is refused")
+    };
+    assert!(matches!(refused, TrustRefused::Earlier), "{refused:?}");
+    assert_eq!(refused.reason(), "action_in_flight");
+    let row = crate::admin::reasons::row("action_in_flight").expect("a published reason");
+    assert_eq!((row.code, row.http), ("conflict", 409));
+}
+
+/// A decision refused because another local decision owns the key carries the reason `decision_in_progress`, which
+/// the admin reasons table publishes as `conflict`, 409.
+#[tokio::test]
+async fn the_reason_decision_in_progress_is_asserted() {
+    let r = Rig::new().await;
+    r.observe(ORIGINAL).await;
+    r.backend.park_commit.store(true, Ordering::SeqCst);
+    let node = r.node.clone();
+    let approval =
+        tokio::spawn(async move { node.trust_rule_reviewed(KEY, Ruling::Approve).await });
+    entered(&r.backend).await;
+    let Err(refused) = r.node.trust_rule_reviewed(KEY, Ruling::Revoke).await else {
+        panic!("a concurrent decision on one key is refused")
+    };
+    assert!(matches!(refused, TrustRefused::InProgress), "{refused:?}");
+    assert_eq!(refused.reason(), "decision_in_progress");
+    let row = crate::admin::reasons::row("decision_in_progress").expect("a published reason");
+    assert_eq!((row.code, row.http), ("conflict", 409));
+    r.backend.release.notify_one();
+    approval.await.unwrap().unwrap();
+}
+
 #[tokio::test]
 async fn item_owners_allow_distinct_keys_and_refuse_drift_before_any_side_effect() {
     let r = Rig::new().await;

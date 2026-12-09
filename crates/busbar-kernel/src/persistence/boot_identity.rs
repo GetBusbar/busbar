@@ -31,6 +31,11 @@ const KEYSET_NO_AT_REST_KEY: &str = "the deployment keyset is sealed under the a
 const KEYSET_UNOPENABLE: &str = "the deployment keyset does not open under the at-rest key derived \
      from this node's auth.signing_key: it was sealed under a different auth.signing_key. Every node \
      that shares the store must use the same auth.signing_key";
+/// A plain deployment keyset row on a node whose at-rest boot pass decided to refuse plain (SA-16,
+/// F3 SECAUDIT U1): the pass sealed every row it could, so this one was written by someone else.
+const KEYSET_PLAIN_REFUSED: &str = "the deployment keyset is stored in the clear, but the at-rest \
+     re-seal pass has completed over this store, so it is refused (BUSBAR-8039): treat it as written \
+     by someone with write access to the store and restore the row from a backup";
 
 /// The deployment keyset row's associated data under the at-rest envelope (`governance::at_rest`, the
 /// one sealing mechanism): bound to this row, so no sealed credential can stand in for it.
@@ -1184,6 +1189,18 @@ impl BootIdentity {
             .is_some_and(|(_, rewritten)| rewritten))
     }
 
+    /// Whether the deployment keyset row is sealed: a keyed boot ran over this store before (F3
+    /// SECAUDIT U1). Its envelope only, nothing opened.
+    pub async fn keyset_sealed(&self) -> Result<bool, String> {
+        let _gate = self.records.gate.lock().await;
+        self.records.resume().await?;
+        let row = self.records.records.get(KEYSET_SCHEMA, KEYSET_KEY).await;
+        Ok(row.map_err(error)?.is_some_and(|row| {
+            std::str::from_utf8(row.expose(&crate::seal::lend()))
+                .is_ok_and(|text| crate::governance::at_rest::sealed_kid(text).is_some())
+        }))
+    }
+
     /// The deployment keyset seed (hex), opened from its sealed row (under the current at-rest key
     /// or its previous), and whether this call re-wrote the row. A plain row an earlier build kept
     /// is read this once and re-written sealed; with `rewrap`, so is a row sealed under the previous
@@ -1218,6 +1235,16 @@ impl BootIdentity {
                 // A plain row (kept before SA-1). A node with no at-rest key has nothing to seal with.
                 if self.keyset_seal.is_none() {
                     return Ok(Some((text.as_str().to_owned(), false)));
+                }
+                // Once the boot's re-seal pass decided (SA-16, F3 SECAUDIT U1), a plain row was
+                // written by someone else: sealing it would adopt a seed a store writer chose.
+                if self
+                    .keyset_seal
+                    .as_deref()
+                    .is_some_and(at_rest::AtRestKeys::refuses_plain)
+                {
+                    at_rest::plain_refused(&keyset_meta());
+                    return Err(KEYSET_PLAIN_REFUSED.into());
                 }
                 text.clone()
             };

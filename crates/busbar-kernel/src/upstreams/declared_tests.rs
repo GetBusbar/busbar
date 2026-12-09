@@ -934,3 +934,28 @@ fn current_hold_settings_preserve_authored_values_and_omitted_defaults() {
     );
     assert_eq!(split.reattach_json(&split.visible()).unwrap(), fixture);
 }
+
+#[test]
+fn four_registration_paths_are_declared_and_a_fifth_is_refused() {
+    let authored = json!({});
+    let at = declared(
+        "plane-paths",
+        &authored,
+        &["/a/*", "/b/*", "/c/*", "/d/*"],
+        &anchor,
+    );
+    assert!(at.is_ok(), "four paths are declared: {:?}", at.err());
+    let past = declared(
+        "plane-paths",
+        &authored,
+        &["/a/*", "/b/*", "/c/*", "/d/*", "/e/*"],
+        &anchor,
+    );
+    let refused = past.err().expect("a fifth path is refused");
+    assert!(
+        refused
+            .iter()
+            .any(|why| why.contains("at most four upstream registration paths")),
+        "{refused:?}"
+    );
+}

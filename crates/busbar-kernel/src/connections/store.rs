@@ -749,3 +749,42 @@ mod login_seal_separation_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "d")]
+mod limit_bounds {
+    use super::*;
+
+    #[test]
+    fn callback_deadline_fires_at_its_published_value() {
+        assert_eq!(CALLBACK_DEADLINE, Duration::from_secs(30));
+        // The callback's one monotonic reading and the deadline set from it: exactly 30 s on.
+        let (mono_ns, deadline) = browser_deadline();
+        let read = busbar_contract::mono_instant::instant_at(mono_ns);
+        assert_eq!(deadline.duration_since(read), Duration::from_secs(30));
+        assert!(deadline > read + Duration::from_secs(30) - Duration::from_nanos(1));
+        // The caller a callback hands the store carries that deadline unchanged.
+        assert_eq!(named_caller("plugin", "name", deadline).deadline, deadline);
+    }
+}
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "d")]
+mod callback_deadline_tests {
+    use super::{browser_deadline, CALLBACK_DEADLINE};
+
+    /// LIM-CALLBACK_DEADLINE: a browser callback's store and plugin work is bounded by a deadline
+    /// exactly 30 seconds after its one monotonic reading: not a tick sooner, not a tick later.
+    #[test]
+    fn callback_deadline_fires_at_its_published_value() {
+        assert_eq!(CALLBACK_DEADLINE, std::time::Duration::from_secs(30));
+        let (mono_ns, deadline) = browser_deadline();
+        let read = busbar_contract::mono_instant::instant_at(mono_ns);
+        assert_eq!(
+            deadline.duration_since(read),
+            std::time::Duration::from_secs(30),
+            "the callback's deadline is its reading plus exactly 30 seconds"
+        );
+        assert!(deadline > read + std::time::Duration::from_secs(29));
+    }
+}

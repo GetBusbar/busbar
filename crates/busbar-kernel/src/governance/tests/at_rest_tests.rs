@@ -652,6 +652,324 @@ async fn the_boot_reseal_pass_reseals_a_legacy_row_then_refuses_a_planted_one() 
     assert_eq!(read(&unkeyed, &public_id), (secret, true));
 }
 
+/// The 1.5.5 -> 1.6 upgrade path across restarts (F3 SECAUDIT U1): a store no keyed boot pass ever
+/// completed over (here an unkeyed node booted over it first) still has its legacy `v1:plain:` row
+/// re-sealed by the first keyed boot, and the row authenticates after it and after a restart.
+#[tokio::test]
+async fn the_first_keyed_boot_over_a_store_reseals_its_legacy_row_after_an_unkeyed_boot() {
+    let (store, public_id, secret) = legacy_store().await;
+    let unkeyed = GovState::new_with_core(store.clone(), None, None)
+        .await
+        .unwrap();
+    unkeyed.boot_rewrap_credentials_async(now()).await.unwrap();
+    assert!(is_plain(&row(&store).await.secret));
+    drop(unkeyed);
+
+    let first = node(store.clone(), 1, None).await;
+    first.refresh_async().await.unwrap();
+    let pass = first.boot_rewrap_credentials_async(now()).await.unwrap();
+    assert_eq!((pass.resealed, pass.pending), (1, 0), "{pass:?}");
+    assert_eq!(kid_of(&row(&store).await.secret), keys(1, None).kid());
+    assert_eq!(read(&first, &public_id), (secret.clone(), true));
+    drop(first);
+
+    let restarted = node(store.clone(), 1, None).await;
+    let again = restarted
+        .boot_rewrap_credentials_async(now())
+        .await
+        .unwrap();
+    assert_eq!((again.resealed, again.pending), (0, 0), "{again:?}");
+    restarted.refresh_async().await.unwrap();
+    assert_eq!(read(&restarted, &public_id), (secret, true));
+}
+
+/// The at-rest marker's schema and its plain refusal record's key (F3 SECAUDIT U1).
+const MARKER: &str = "busbar.at_rest_kid.v1";
+const REFUSAL_KEY: &[u8] = b"plain_refused";
+
+fn marker_records(
+    store: &Arc<crate::persistence::facade::CoreStore>,
+) -> crate::persistence::boot_identity::BootRecords {
+    crate::persistence::boot_identity::BootRecords::new(store.clone(), &[MARKER]).unwrap()
+}
+
+/// The store's plain refusal record, as stored.
+async fn refusal_record(store: &Arc<crate::persistence::facade::CoreStore>) -> Option<Vec<u8>> {
+    marker_records(store)
+        .records
+        .get(MARKER, REFUSAL_KEY)
+        .await
+        .unwrap()
+        .map(|value| value.expose(&crate::seal::lend()).clone())
+}
+
+/// Write `bytes` as the store's plain refusal record.
+async fn put_refusal_record(store: &Arc<crate::persistence::facade::CoreStore>, bytes: &[u8]) {
+    use crate::persistence::scoped::{Expected, Mutation, Predicate};
+    let applied = marker_records(store)
+        .decide(
+            vec![Predicate {
+                schema: MARKER.into(),
+                key: REFUSAL_KEY.to_vec(),
+                expected: Expected::Absent,
+            }],
+            vec![Mutation::Put {
+                schema: MARKER.into(),
+                key: REFUSAL_KEY.to_vec(),
+                value: busbar_contract::Secret::new(bytes.to_vec()),
+            }],
+        )
+        .await
+        .unwrap();
+    assert!(applied);
+}
+
+/// A store writer plants credential `n` of `like`'s key in the clear; its public id.
+async fn plant(
+    store: &crate::persistence::facade::CoreStore,
+    like: &CredentialSecret,
+    n: u8,
+) -> String {
+    let mut planted = like.clone();
+    planted.meta.id = format!("cred_planted_{n}");
+    planted.meta.public_id = format!("AKIA_PLANTED_{n}");
+    // The key's other slot (a key holds two, 0 and 1): the store refuses any other.
+    planted.meta.slot = 1 - like.meta.slot;
+    planted.secret = format!("v1:plain:planted-by-a-store-writer-{n}").into();
+    store.identity().put_credential(&planted).await.unwrap();
+    planted.meta.public_id.clone()
+}
+
+/// Whether planted credential `n` is still stored in the clear.
+async fn planted_is_plain(store: &crate::persistence::facade::CoreStore, n: u8) -> bool {
+    let id = format!("cred_planted_{n}");
+    let rows = store.identity().list_credentials_since(0).await.unwrap();
+    let row = rows
+        .iter()
+        .find(|r| r.meta.id == id)
+        .expect("the planted row");
+    is_plain(&row.secret)
+}
+
+/// F3 SECAUDIT U1 (docs/security/1.6.0-security-posture.md §5): the plain refusal survives a
+/// restart. A keyed node's boot pass completed over the store; a store writer then plants a
+/// `v1:plain:` row and the node restarts (a fresh runtime over the same store). The restarted
+/// node's boot pass does not take the planted row for a legacy one: it is not re-sealed, it stays
+/// plain, and reading it is refused (BUSBAR-8039, counted) while the sealed row still authenticates.
+#[tokio::test]
+async fn a_restarted_keyed_node_refuses_and_never_reseals_a_plain_row_planted_after_its_pass() {
+    let (store, public_id, secret) = legacy_store().await;
+    let first = node(store.clone(), 1, None).await;
+    let pass = first.boot_rewrap_credentials_async(now()).await.unwrap();
+    assert_eq!((pass.resealed, pass.pending), (1, 0), "{pass:?}");
+    let sealed = row(&store).await;
+    drop(first);
+    let planted = plant(&store, &sealed, 1).await;
+
+    let restarted = node(store.clone(), 1, None).await;
+    let pass = restarted
+        .boot_rewrap_credentials_async(now())
+        .await
+        .unwrap();
+    assert_eq!(pass.resealed, 0, "the planted row was re-sealed: {pass:?}");
+    assert!(
+        planted_is_plain(&store, 1).await,
+        "the planted row was sealed"
+    );
+
+    restarted.refresh_async().await.unwrap();
+    let counted = Counted::default();
+    let refused = metrics::with_local_recorder(&counted, || read(&restarted, &planted));
+    assert_eq!(
+        refused,
+        (String::new(), false),
+        "a plain row planted before the restart authenticated"
+    );
+    assert_eq!(
+        counted.get("busbar_credential_at_rest_plain_refused_total{}"),
+        1,
+        "the refusal is counted"
+    );
+    assert_eq!(read(&restarted, &public_id), (secret, true));
+}
+
+/// F3 SECAUDIT U1: a store a keyed node ran over before (a sealed row) but with no refusal record
+/// (an older 1.6 build wrote none, or the record was removed) is not taken for a 1.5.5 store: the
+/// boot refuses a planted plain row from its start, never re-seals it, and records the refusal.
+#[tokio::test]
+async fn a_keyed_store_with_no_refusal_record_refuses_a_planted_row_at_boot() {
+    let store = crate::real_store::core().await;
+    let (public_id, secret) = mint(&node(store.clone(), 1, None).await).await;
+    let sealed = row(&store).await;
+    let planted = plant(&store, &sealed, 2).await;
+
+    let restarted = node(store.clone(), 1, None).await;
+    let pass = restarted
+        .boot_rewrap_credentials_async(now())
+        .await
+        .unwrap();
+    assert_eq!(pass.resealed, 0, "the planted row was re-sealed: {pass:?}");
+    assert!(
+        planted_is_plain(&store, 2).await,
+        "the planted row was sealed"
+    );
+    restarted.refresh_async().await.unwrap();
+    assert_eq!(read(&restarted, &planted), (String::new(), false));
+    assert_eq!(read(&restarted, &public_id), (secret, true));
+    assert!(
+        refusal_record(&store).await.is_some(),
+        "the refusal is recorded"
+    );
+}
+
+/// F3 SECAUDIT U1: a reload reads the store's recorded refusal before its pass. A node booted with
+/// no signing key decides nothing; when a reload installs the key, a row planted after another
+/// node's completed boot pass is refused and not re-sealed.
+#[tokio::test]
+async fn a_reload_adopts_the_refusal_the_store_recorded() {
+    let (store, public_id, secret) = legacy_store().await;
+    let first = node(store.clone(), 1, None).await;
+    let pass = first.boot_rewrap_credentials_async(now()).await.unwrap();
+    assert_eq!((pass.resealed, pass.pending), (1, 0), "{pass:?}");
+    let sealed = row(&store).await;
+    drop(first);
+    let planted = plant(&store, &sealed, 3).await;
+
+    let reloaded = GovState::new_with_core(store.clone(), None, None)
+        .await
+        .unwrap();
+    reloaded.boot_rewrap_credentials_async(now()).await.unwrap();
+    reloaded.set_at_rest_keys(Some(keys(1, None)));
+    let pass = reloaded.rewrap_credentials_async(now()).await.unwrap();
+    assert_eq!(
+        pass.resealed, 0,
+        "the reload re-sealed the planted row: {pass:?}"
+    );
+    assert!(
+        planted_is_plain(&store, 3).await,
+        "the planted row was sealed"
+    );
+    reloaded.refresh_async().await.unwrap();
+    assert_eq!(read(&reloaded, &planted), (String::new(), false));
+    assert_eq!(read(&reloaded, &public_id), (secret, true));
+}
+
+/// F3 SECAUDIT U1: a refusal record that cannot be read (here malformed) fails closed. The boot
+/// refuses plain, re-seals nothing, and writes no record over it.
+#[tokio::test]
+async fn an_unreadable_refusal_record_refuses_plain_and_reseals_nothing() {
+    let (store, public_id, _) = legacy_store().await;
+    put_refusal_record(&store, b"not-a-time").await;
+    let g = node(store.clone(), 1, None).await;
+    let pass = g.boot_rewrap_credentials_async(now()).await.unwrap();
+    assert_eq!(pass.resealed, 0, "{pass:?}");
+    assert!(
+        is_plain(&row(&store).await.secret),
+        "the plain row was sealed"
+    );
+    g.refresh_async().await.unwrap();
+    let counted = Counted::default();
+    let refused = metrics::with_local_recorder(&counted, || read(&g, &public_id));
+    assert_eq!(refused, (String::new(), false));
+    assert_eq!(
+        counted.get("busbar_credential_at_rest_plain_refused_total{}"),
+        1
+    );
+    assert_eq!(
+        refusal_record(&store).await.as_deref(),
+        Some(&b"not-a-time"[..]),
+        "nothing is recorded over it"
+    );
+}
+
+/// F3 SECAUDIT U1: a refusal record whose write failed. The boot that completed its pass refuses
+/// plain for its life; the next boot refuses a row planted in between (the store holds sealed
+/// state), does not re-seal it, and writes the record.
+#[tokio::test]
+async fn a_refusal_record_that_was_not_written_is_written_by_the_next_boot() {
+    let (store, _, _) = legacy_store().await;
+    marker::fault::REFUSE_WRITES.store(true, std::sync::atomic::Ordering::SeqCst);
+    let first = node(store.clone(), 1, None).await;
+    let pass = first.boot_rewrap_credentials_async(now()).await;
+    marker::fault::REFUSE_WRITES.store(false, std::sync::atomic::Ordering::SeqCst);
+    let pass = pass.unwrap();
+    assert_eq!((pass.resealed, pass.pending), (1, 0), "{pass:?}");
+    assert_eq!(refusal_record(&store).await, None, "the write was refused");
+    let sealed = row(&store).await;
+    let planted = plant(&store, &sealed, 4).await;
+    first.refresh_async().await.unwrap();
+    assert_eq!(read(&first, &planted), (String::new(), false));
+    drop(first);
+
+    let restarted = node(store.clone(), 1, None).await;
+    let pass = restarted
+        .boot_rewrap_credentials_async(now())
+        .await
+        .unwrap();
+    assert_eq!(pass.resealed, 0, "the planted row was re-sealed: {pass:?}");
+    assert!(
+        planted_is_plain(&store, 4).await,
+        "the planted row was sealed"
+    );
+    assert!(
+        refusal_record(&store).await.is_some(),
+        "the next boot wrote the record"
+    );
+}
+
+/// F3 SECAUDIT U1 (review): the plain refusal is never decided from a marker that only names a key.
+/// A first keyed boot that named its key (`name_before_sealing`) and stopped before its pass sealed
+/// anything leaves a store with no sealed state: the next keyed boot still re-seals its legacy rows.
+#[tokio::test]
+async fn a_store_named_by_an_interrupted_first_keyed_boot_still_reseals_its_legacy_rows() {
+    let (store, public_id, secret) = legacy_store().await;
+    let kid = keys(1, None).kid().to_string();
+    marker::AtRestMarker::new(store.clone())
+        .unwrap()
+        .name_before_sealing(&[kid])
+        .await
+        .unwrap();
+    let g = node(store.clone(), 1, None).await;
+    g.refresh_async().await.unwrap();
+    let pass = g.boot_rewrap_credentials_async(now()).await.unwrap();
+    assert_eq!((pass.resealed, pass.pending), (1, 0), "{pass:?}");
+    assert_eq!(kid_of(&row(&store).await.secret), keys(1, None).kid());
+    assert_eq!(read(&g, &public_id), (secret, true));
+}
+
+/// F3 SECAUDIT U1 (review): the reload that first installs keys on a node booted without them
+/// checks the store as a boot does. A keyed node sealed state here but no record exists: a row
+/// planted in the clear is refused and not re-sealed by that reload, and the record is written.
+#[tokio::test]
+async fn the_first_keyed_reload_refuses_plain_over_a_store_holding_sealed_state() {
+    let store = crate::real_store::core().await;
+    let (public_id, secret) = mint(&node(store.clone(), 1, None).await).await;
+    let sealed = row(&store).await;
+    let planted = plant(&store, &sealed, 5).await;
+
+    let reloaded = GovState::new_with_core(store.clone(), None, None)
+        .await
+        .unwrap();
+    reloaded.boot_rewrap_credentials_async(now()).await.unwrap();
+    reloaded.set_at_rest_keys(Some(keys(1, None)));
+    let pass = reloaded.rewrap_credentials_async(now()).await.unwrap();
+    assert_eq!(
+        pass.resealed, 0,
+        "the reload re-sealed the planted row: {pass:?}"
+    );
+    assert!(
+        planted_is_plain(&store, 5).await,
+        "the planted row was sealed"
+    );
+    reloaded.refresh_async().await.unwrap();
+    assert_eq!(read(&reloaded, &planted), (String::new(), false));
+    assert_eq!(read(&reloaded, &public_id), (secret, true));
+    assert!(
+        refusal_record(&store).await.is_some(),
+        "the refusal is recorded"
+    );
+}
+
 /// A refused kid (or planted-plain credential id) is remembered and reported once, for at most 64 distinct
 /// values per process: the 64th is admitted, the 65th is not.
 #[test]
@@ -681,4 +999,287 @@ fn refused_kids_cap_admits_n_and_refuses_n_plus_one() {
         assert!(open(Some(&k), &m, "v1:plain:planted").is_none());
     }
     assert_eq!(REFUSED_PLAIN.lock().unwrap().len(), 64);
+}
+
+/// The text of every tracing event the thread logged, `name=value` per field.
+#[derive(Clone, Default)]
+struct Logged(Arc<Mutex<String>>);
+
+struct LoggedFields<'a>(&'a mut String);
+
+impl tracing::field::Visit for LoggedFields<'_> {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        use std::fmt::Write as _;
+        let _ = write!(self.0, " {}={:?}", field.name(), value);
+    }
+}
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Logged {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        let mut line = String::new();
+        event.record(&mut LoggedFields(&mut line));
+        let mut all = self.0.lock().unwrap();
+        all.push_str(&line);
+        all.push('\n');
+    }
+}
+
+fn logging() -> (Logged, tracing::subscriber::DefaultGuard) {
+    use tracing_subscriber::layer::SubscriberExt as _;
+    let logged = Logged::default();
+    let guard =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(logged.clone()));
+    (logged, guard)
+}
+
+#[test]
+fn a_credential_sealed_under_an_unknown_key_logs_busbar_8023() {
+    let (logged, _guard) = logging();
+    let m = meta("cred_8023", "AKIA1");
+    let k = keys(7, None);
+    assert!(!logged.0.lock().unwrap().contains("BUSBAR-8023"));
+    assert!(open(Some(&k), &m, "v1:aead:kid-8023-unique:AAAA").is_none());
+    let text = logged.0.lock().unwrap().clone();
+    assert!(text.contains("diag=BUSBAR-8023"), "{text}");
+    assert!(text.contains("kid-8023-unique"), "{text}");
+}
+
+#[test]
+fn a_plain_credential_opens_and_logs_busbar_8025_once() {
+    let (logged, _guard) = logging();
+    LEGACY_WARNED.store(false, Ordering::Relaxed);
+    let m = meta("cred_8025", "AKIA1");
+    assert!(!logged.0.lock().unwrap().contains("BUSBAR-8025"));
+    assert_eq!(open(None, &m, "v1:plain:legacy").as_deref(), Some("legacy"));
+    assert_eq!(open(None, &m, "v1:plain:legacy").as_deref(), Some("legacy"));
+    let text = logged.0.lock().unwrap().clone();
+    assert_eq!(text.matches("diag=BUSBAR-8025").count(), 1, "{text}");
+}
+
+#[test]
+fn a_plain_credential_refused_by_keys_that_refuse_plain_logs_busbar_8039() {
+    let (logged, _guard) = logging();
+    let m = meta("cred_8039_unique", "AKIA1");
+    let k = keys(7, None);
+    k.refuse_plain();
+    assert!(!logged.0.lock().unwrap().contains("BUSBAR-8039"));
+    assert!(open(Some(&k), &m, "v1:plain:planted").is_none());
+    let text = logged.0.lock().unwrap().clone();
+    assert!(text.contains("diag=BUSBAR-8039"), "{text}");
+    assert!(text.contains("cred_8039_unique"), "{text}");
+}
+
+/// THREAT_MODEL.md:315-316: a missing at-rest key refuses the mint. A node with a signing key but
+/// no at-rest keys refuses to mint a recoverable credential with `NO_KEY_REFUSAL`, before anything
+/// is written: no credential row and no key row reach the store.
+#[tokio::test]
+async fn a_node_without_at_rest_keys_refuses_a_recoverable_mint_and_writes_nothing() {
+    let store = crate::real_store::core().await;
+    let g = signing_gov(store.clone(), 7).await;
+    g.set_at_rest_keys(None);
+    assert!(!g.at_rest_enabled());
+    let keys_before = store.identity().list_keys().await.unwrap().len();
+    let creds_before = store
+        .identity()
+        .list_credentials_since(0)
+        .await
+        .unwrap()
+        .len();
+
+    let refused = try_mint(&g)
+        .await
+        .expect_err("minted without an at-rest key");
+    assert_eq!(refused.0, NO_KEY_REFUSAL, "{refused}");
+
+    assert_eq!(
+        store
+            .identity()
+            .list_credentials_since(0)
+            .await
+            .unwrap()
+            .len(),
+        creds_before,
+        "a credential row was written"
+    );
+    assert_eq!(creds_before, 0);
+    assert_eq!(
+        store.identity().list_keys().await.unwrap().len(),
+        keys_before,
+        "a key row was written"
+    );
+}
+
+/// What `f` logs on this thread, at every level, as the node's own formatter writes it.
+fn logged<T>(f: impl FnOnce() -> T) -> (T, String) {
+    #[derive(Clone, Default)]
+    struct Sink(Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Sink {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let sink = Sink::default();
+    let writer = sink.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_target(false)
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .finish();
+    let out = tracing::subscriber::with_default(subscriber, || {
+        tracing::callsite::rebuild_interest_cache();
+        f()
+    });
+    let text = String::from_utf8(sink.0.lock().unwrap().clone()).unwrap();
+    (out, text)
+}
+
+#[tokio::test]
+async fn the_credential_at_rest_legacy_plain_diagnostic_is_logged_with_busbar_8025() {
+    let (store, public_id, secret) = legacy_store().await;
+    let g = node(store.clone(), 1, None).await;
+    g.refresh_async().await.unwrap();
+    let (got, text) = logged(|| read(&g, &public_id));
+    assert_eq!(got, (secret, true), "the legacy row still authenticates");
+    assert_eq!(text.matches("diag=BUSBAR-8025").count(), 1, "{text:?}");
+    assert!(text.contains("WARN"), "{text:?}");
+}
+
+#[tokio::test]
+async fn the_credential_at_rest_plain_refused_diagnostic_is_logged_with_busbar_8039() {
+    let (store, public_id, _) = legacy_store().await;
+    let g = node(store.clone(), 1, None).await;
+    g.refresh_async().await.unwrap();
+    g.refuse_plain_at_rest();
+    let (got, text) = logged(|| read(&g, &public_id));
+    assert_eq!(
+        got,
+        (String::new(), false),
+        "a planted plain row authenticated"
+    );
+    assert_eq!(text.matches("diag=BUSBAR-8039").count(), 1, "{text:?}");
+    let (_, again) = logged(|| read(&g, &public_id));
+    assert!(
+        !again.contains("diag=BUSBAR-8039"),
+        "reported once per credential: {again:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_row_sealed_under_an_unknown_key_does_not_authenticate_and_logs_busbar_8023() {
+    let store = crate::real_store::core().await;
+    let (public_id, secret) = mint(&node(store.clone(), 1, None).await).await;
+    let stranger = node(store.clone(), 3, Some(4)).await;
+    let (got, text) = logged(|| read(&stranger, &public_id));
+    assert!(!got.1, "the row does not authenticate");
+    assert_ne!(got.0, secret);
+    assert_eq!(text.matches("diag=BUSBAR-8023").count(), 1, "{text:?}");
+    assert!(text.contains(keys(1, None).kid()), "{text:?}");
+}
+
+/// A store whose commits are refused while `down` is set; its reads and scans still answer, so a
+/// boot reads its at-rest marker and finds the store holds no sealed state, then cannot re-seal.
+struct Outage {
+    inner: Arc<dyn busbar_contract::persistence::PersistenceBackend>,
+    down: std::sync::atomic::AtomicBool,
+}
+
+impl busbar_contract::persistence::PersistenceBackend for Outage {
+    fn info(&self) -> busbar_contract::persistence::BackendInfo {
+        self.inner.info()
+    }
+    fn read(
+        &self,
+        request: Arc<busbar_contract::persistence::Read>,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::ReadResult> {
+        self.inner.read(request)
+    }
+    fn scan(
+        &self,
+        request: Arc<busbar_contract::persistence::Scan>,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::Page> {
+        self.inner.scan(request)
+    }
+    fn commit(
+        &self,
+        candidate: busbar_contract::persistence::PreparedCandidate,
+        key: busbar_contract::persistence::CommitKey,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::Decision> {
+        Box::pin(async move {
+            if self.down.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(busbar_contract::persistence::Failure::Refused);
+            }
+            self.inner.commit(candidate, key).await
+        })
+    }
+    fn clock(
+        &self,
+        dataset: busbar_contract::persistence::DatasetId,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::ClockObservation>
+    {
+        self.inner.clock(dataset)
+    }
+}
+
+/// BUSBAR-8024: a boot re-seal pass that does not complete (its re-seal write is refused) over a
+/// store it read as holding no sealed state and no refusal record (a 1.5.5 upgrade) says so once,
+/// and the node keeps accepting a credential stored in the clear until its next boot. A marker
+/// that cannot be read is a different case: it refuses plain (F3 SECAUDIT U1, fail closed).
+#[tokio::test]
+async fn a_boot_rewrap_pass_that_does_not_complete_warns_busbar_8024_once_and_keeps_plain() {
+    let (legacy, public_id, secret) = legacy_store().await;
+    let rows = legacy.identity().list_credentials_since(0).await.unwrap();
+    let key = legacy
+        .identity()
+        .get_key(&rows[0].meta.key_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let outage = Arc::new(Outage {
+        inner: crate::real_store::native_backend().await,
+        down: std::sync::atomic::AtomicBool::new(false),
+    });
+    let store = crate::real_store::core_over(outage.clone()).await;
+    store.identity().put_key(&key).await.unwrap();
+    store.identity().put_credential(&rows[0]).await.unwrap();
+    let g = node(store.clone(), 1, None).await;
+    g.refresh_async().await.unwrap();
+    outage.down.store(true, std::sync::atomic::Ordering::SeqCst);
+    let (_guard, said) = {
+        let said = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+        struct Sink(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Sink {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(b);
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let writer = said.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || Sink(writer.clone()))
+            .with_target(false)
+            .with_ansi(false)
+            .with_max_level(tracing::Level::DEBUG)
+            .finish();
+        let guard = tracing::subscriber::set_default(subscriber);
+        tracing::callsite::rebuild_interest_cache();
+        (guard, said)
+    };
+    let pass = g.boot_rewrap_credentials_async(now()).await;
+    assert!(pass.is_err(), "the pass did not complete: {pass:?}");
+    let text = String::from_utf8(said.lock().unwrap().clone()).unwrap();
+    assert_eq!(text.matches("diag=BUSBAR-8024").count(), 1, "{text:?}");
+    assert!(text.contains("WARN"), "{text:?}");
+    assert_eq!(
+        read(&g, &public_id),
+        (secret, true),
+        "the credential stored in the clear is still accepted"
+    );
 }

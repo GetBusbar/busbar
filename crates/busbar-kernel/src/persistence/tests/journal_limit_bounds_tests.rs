@@ -196,3 +196,24 @@ fn max_rows_admits_n_and_refuses_n_plus_one() {
     assert_eq!(ahead.next_window(32), 32);
     assert_eq!(ahead.next_window(31), 31);
 }
+
+/// Ahead::MAX_ROWS (32): an original sized so the byte target alone gives exactly 32 rows keeps a
+/// 32-row window; one sized so the byte target would give 33 rows is held to 32.
+#[test]
+fn max_rows_keeps_a_window_of_n_and_holds_a_window_of_n_plus_one_to_n() {
+    assert_eq!(Ahead::MAX_ROWS, 32);
+    let at = Ahead::BYTES / Ahead::MAX_ROWS;
+    assert_eq!(Ahead::BYTES / at, Ahead::MAX_ROWS);
+    assert_eq!(read_ahead_window(at), Ahead::MAX_ROWS);
+    let over = Ahead::BYTES / (Ahead::MAX_ROWS + 1);
+    assert_eq!(
+        Ahead::BYTES / over,
+        Ahead::MAX_ROWS + 1,
+        "the byte target alone would read 33 rows"
+    );
+    assert_eq!(
+        read_ahead_window(over),
+        Ahead::MAX_ROWS,
+        "the window is held to 32 rows"
+    );
+}

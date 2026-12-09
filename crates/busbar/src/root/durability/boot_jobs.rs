@@ -21,6 +21,11 @@ const FIRST_RETRY: Duration = Duration::from_millis(1);
 const MAX_RETRY: Duration = Duration::from_secs(1);
 const ALERT_AFTER: u32 = 3;
 
+/// The wait after a retryable failure: twice the one before it, never above `MAX_RETRY`.
+pub(crate) fn grown(backoff: Duration) -> Duration {
+    (backoff * 2).min(MAX_RETRY)
+}
+
 /// Work retained by the own-node phase. An uncertain staged run stays exactly that run;
 /// retrying its signature would append a duplicate terminal record.
 #[derive(Clone)]
@@ -79,6 +84,11 @@ impl BootPreparation {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn backoff(&self) -> Duration {
+        self.backoff
+    }
+
     /// Run until every original is confirmed. The owning task concurrently watches shutdown;
     /// cancellation leaves staged originals in journal custody and never enables live signing.
     pub(crate) async fn run(&mut self) -> Result<u64, String> {
@@ -97,7 +107,7 @@ impl BootPreparation {
                             reason = %reason, "audit boot signing or confirmation failed; live pages remain blocked");
                     }
                     tokio::time::sleep(self.backoff).await;
-                    self.backoff = (self.backoff * 2).min(MAX_RETRY);
+                    self.backoff = grown(self.backoff);
                 }
             }
         }
@@ -267,6 +277,43 @@ fn journal_failure(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// FIRST_RETRY is 1 ms. The boot queue sleeps it after a retryable failure, which no test can
+    /// raise without a seam in the signer or journal; pinned here with the failure class that
+    /// triggers that sleep (a live journal over its budget is retried, not halted).
+    #[test]
+    fn first_retry_holds_at_its_boundary() {
+        assert_eq!(FIRST_RETRY, Duration::from_millis(1));
+        assert!(matches!(
+            journal_failure(JournalOperation::Stage, RuntimeError::Budget, None),
+            BootFailure::Retry(_)
+        ));
+    }
+
+    /// MAX_RETRY (1 s): a backoff that doubles to exactly 1 s is kept; one that would double past
+    /// it (1.002 s) is held to 1 s, and the walk from FIRST_RETRY never waits longer.
+    #[test]
+    fn the_boot_retry_backoff_reaches_max_retry_and_never_passes_it() {
+        assert_eq!(MAX_RETRY, Duration::from_secs(1));
+        assert_eq!(grown(Duration::from_millis(500)), MAX_RETRY);
+        assert_eq!(
+            grown(Duration::from_millis(501)),
+            MAX_RETRY,
+            "1002 ms is held to 1 s"
+        );
+        assert_eq!(grown(MAX_RETRY), MAX_RETRY);
+        let mut backoff = FIRST_RETRY;
+        let mut waits = Vec::new();
+        for _ in 0..12 {
+            backoff = grown(backoff);
+            waits.push(backoff.as_millis());
+        }
+        assert_eq!(
+            waits,
+            [2, 4, 8, 16, 32, 64, 128, 256, 512, 1000, 1000, 1000],
+            "1024 ms is held to 1 s"
+        );
+    }
 
     #[test]
     fn confirmation_retries_only_recoverable_errors_on_a_live_journal() {

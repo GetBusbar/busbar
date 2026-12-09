@@ -79,3 +79,45 @@ fn the_registry_build_keeps_the_preflights_boot_lines_in_order() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// BUSBAR-6002: a plugin present but skipped by the trust policy is logged at warn under 6002, naming the
+/// plugin and its file.
+#[test]
+fn the_plugin_skipped_trust_policy_diagnostic_is_logged_with_busbar_6002() {
+    let (lines, _guard) = crate::tests::diag_lines::record();
+    let dir = crate::tests::tmp_plugin_dir("boot-6002");
+    let skip = crate::tests::skipped_in(
+        "lines.tar.gz",
+        "acme-lines",
+        "lines",
+        crate::tests::UNSIGNED_SKIPPED,
+    );
+    super::log_scanned_rows(&[], &[skip], &[], &dir.to_string_lossy());
+    let logged = lines.with("BUSBAR-6002");
+    assert_eq!(logged.len(), 1, "{:?}", lines.all());
+    assert_eq!(logged[0].level, tracing::Level::WARN);
+    assert!(logged[0].text.contains("acme-lines"), "{logged:?}");
+    assert!(logged[0].text.contains("lines.tar.gz"), "{logged:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// BUSBAR-6003: a plugin loaded on an explicit `plugins.trust` opt-in is logged at warn under 6003 as
+/// UNVERIFIED, naming the plugin.
+#[test]
+fn the_plugin_loaded_unverified_diagnostic_is_logged_with_busbar_6003() {
+    let (lines, _guard) = crate::tests::diag_lines::record();
+    let dir = crate::tests::tmp_plugin_dir("boot-6003");
+    let allowed =
+        crate::tests::dropped("acme-lines", "lines", busbar_contract::kinds::codes::STORE);
+    super::log_scanned_rows(&[allowed], &[], &[], &dir.to_string_lossy());
+    let logged = lines.with("BUSBAR-6003");
+    assert_eq!(logged.len(), 1, "{:?}", lines.all());
+    assert_eq!(logged[0].level, tracing::Level::WARN);
+    assert!(logged[0].text.contains("UNVERIFIED"), "{logged:?}");
+    assert!(logged[0].text.contains("acme-lines"), "{logged:?}");
+    assert!(
+        lines.with("BUSBAR-6002").is_empty(),
+        "an opted-in plugin is not a skipped one"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

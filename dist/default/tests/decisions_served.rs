@@ -96,6 +96,7 @@ providers:
   typesafe:
     api_key: {{ env: JEV_PROVIDER_KEY }}
     auth: bearer
+    allow_private: true
 decisions:
   # #297: the relay's upstream is plaintext loopback; only this plane's own acceptance admits it.
   insecure_transport: {{ accept: plaintext, reason: "loopback test upstream" }}

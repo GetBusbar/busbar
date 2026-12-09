@@ -120,6 +120,8 @@ enum Script {
     Panic,
     /// Never answers (a wedged plugin: a directory bind or an IdP round-trip that hangs).
     Hang,
+    /// Answers an identity only after this long (a slow directory bind or IdP round-trip).
+    IdentityAfter(Duration),
 }
 
 /// A fake native auth image: it records every LoginIn it is handed and answers the script.
@@ -233,6 +235,12 @@ impl AuthPort for RecordingPort {
                 Script::Fault => Err(PortError::Call(CallError::Fault(FaultReason::Panic))),
                 Script::Panic => panic!("the fake login plugin panicked"),
                 Script::Hang => std::future::pending().await,
+                Script::IdentityAfter(delay) => {
+                    tokio::time::sleep(delay).await;
+                    Ok(LoginAnswer::Identity(Identity::from_ticket(
+                        "alice", "openid",
+                    )))
+                }
             }
         })
     }
@@ -1339,4 +1347,293 @@ async fn get_auth_token_is_the_hosted_flow_only_as_assembled() {
         ["browser"],
         "a router assembled with a bound method serves the hosted flow"
     );
+}
+
+// ---- PD-LIM2TA: the login offload limits at and over their boundary ---------------------------
+
+/// A paused current-thread runtime, as the hung-plugin test above builds it.
+fn lim_paused_runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .expect("runtime")
+}
+
+fn lim_credential() -> Vec<(String, Secret<String>)> {
+    vec![
+        ("username".to_owned(), Secret::new("alice".to_owned())),
+        ("password".to_owned(), Secret::new("pw".to_owned())),
+    ]
+}
+
+/// LOGIN_OFFLOAD_MAX_INFLIGHT: exactly that many sign-ins run in login plugins at once; every one
+/// of them is entered and none is refused, however long they wait for a permit.
+#[test]
+fn lim_login_offload_max_inflight_at_limit_accepted() {
+    lim_paused_runtime().block_on(async {
+        let wedged = RecordingPort::new(FB_LOGIN_CREDENTIAL);
+        wedged.answer(Script::Hang);
+        let app = Arc::new(bound_app(wedged.clone()));
+        let calls: Vec<_> = (0..LOGIN_OFFLOAD_MAX_INFLIGHT)
+            .map(|_| {
+                let app = Arc::clone(&app);
+                let submitted = lim_credential();
+                tokio::spawn(async move { complete_credential(&app, METHOD, &submitted).await.0 })
+            })
+            .collect();
+        // Past the permit wait (but inside the step deadline): nobody was turned away.
+        tokio::time::sleep(LOGIN_OFFLOAD_WAIT + Duration::from_secs(1)).await;
+        assert_eq!(
+            wedged.seen().len(),
+            LOGIN_OFFLOAD_MAX_INFLIGHT,
+            "every one of the limit's sign-ins entered its plugin"
+        );
+        for call in &calls {
+            assert!(
+                !call.is_finished(),
+                "no sign-in at the limit was refused a permit"
+            );
+        }
+    });
+}
+
+/// LOGIN_OFFLOAD_MAX_INFLIGHT + 1: with the limit's sign-ins in flight, one more is never entered:
+/// it is refused (NotRun) once the permit wait passes.
+#[test]
+fn lim_login_offload_max_inflight_over_limit_refused() {
+    lim_paused_runtime().block_on(async {
+        let wedged = RecordingPort::new(FB_LOGIN_CREDENTIAL);
+        wedged.answer(Script::Hang);
+        let app = Arc::new(bound_app(wedged.clone()));
+        let _held: Vec<_> = (0..LOGIN_OFFLOAD_MAX_INFLIGHT)
+            .map(|_| {
+                let app = Arc::clone(&app);
+                let submitted = lim_credential();
+                tokio::spawn(async move { complete_credential(&app, METHOD, &submitted).await.0 })
+            })
+            .collect();
+        while wedged.seen().len() < LOGIN_OFFLOAD_MAX_INFLIGHT {
+            tokio::task::yield_now().await;
+        }
+        let (extra, _) = complete_credential(&app, METHOD, &lim_credential()).await;
+        assert_eq!(
+            extra,
+            LoginJudged::NotRun,
+            "the sign-in over the limit is refused, never entered"
+        );
+        assert_eq!(
+            wedged.seen().len(),
+            LOGIN_OFFLOAD_MAX_INFLIGHT,
+            "the plugin saw no sign-in over the limit"
+        );
+    });
+}
+
+/// LOGIN_OFFLOAD_WAIT: a sign-in queued behind a full node gets its permit when one frees just
+/// inside the wait.
+#[test]
+fn lim_login_offload_wait_at_limit_accepted() {
+    lim_paused_runtime().block_on(async {
+        let all = u32::try_from(LOGIN_OFFLOAD_MAX_INFLIGHT).expect("small");
+        let held = LOGIN_OFFLOAD_PERMITS
+            .acquire_many(all)
+            .await
+            .expect("the node's permits");
+        let release = tokio::spawn(async move {
+            tokio::time::sleep(LOGIN_OFFLOAD_WAIT - Duration::from_millis(1)).await;
+            drop(held);
+        });
+        assert!(
+            login_permit(METHOD, "complete_login").await.is_some(),
+            "a permit freed inside the wait is granted"
+        );
+        release.await.expect("released");
+    });
+}
+
+/// LOGIN_OFFLOAD_WAIT: a sign-in whose permit would free only after the wait is refused at it.
+#[test]
+fn lim_login_offload_wait_over_limit_refused() {
+    lim_paused_runtime().block_on(async {
+        let all = u32::try_from(LOGIN_OFFLOAD_MAX_INFLIGHT).expect("small");
+        let held = LOGIN_OFFLOAD_PERMITS
+            .acquire_many(all)
+            .await
+            .expect("the node's permits");
+        let release = tokio::spawn(async move {
+            tokio::time::sleep(LOGIN_OFFLOAD_WAIT + Duration::from_millis(1)).await;
+            drop(held);
+        });
+        let started = tokio::time::Instant::now();
+        assert!(
+            login_permit(METHOD, "complete_login").await.is_none(),
+            "a permit not freed within the wait is refused"
+        );
+        assert!(
+            started.elapsed() >= LOGIN_OFFLOAD_WAIT,
+            "the refusal comes only once the wait has passed"
+        );
+        release.await.expect("released");
+    });
+}
+
+/// LOGIN_STEP_DEADLINE: a plugin answering just inside core's step deadline signs the user in.
+#[test]
+fn lim_login_step_deadline_at_limit_accepted() {
+    lim_paused_runtime().block_on(async {
+        let port = RecordingPort::new(FB_LOGIN_CREDENTIAL);
+        port.answer(Script::IdentityAfter(
+            LOGIN_STEP_DEADLINE - Duration::from_millis(1),
+        ));
+        let app = bound_app(port.clone());
+        let (judged, _) = complete_credential(&app, METHOD, &lim_credential()).await;
+        assert!(
+            matches!(judged, LoginJudged::Plugin(LoginOutcome::Identify(_))),
+            "an answer inside the deadline signs in: {judged:?}"
+        );
+    });
+}
+
+/// LOGIN_STEP_DEADLINE: a plugin answering just after core's step deadline is dropped at it and
+/// its caller gets the fixed outage refusal.
+#[test]
+fn lim_login_step_deadline_over_limit_refused() {
+    lim_paused_runtime().block_on(async {
+        let port = RecordingPort::new(FB_LOGIN_CREDENTIAL);
+        port.answer(Script::IdentityAfter(
+            LOGIN_STEP_DEADLINE + Duration::from_millis(1),
+        ));
+        let app = bound_app(port.clone());
+        let started = tokio::time::Instant::now();
+        let (judged, _) = complete_credential(&app, METHOD, &lim_credential()).await;
+        assert_eq!(
+            judged,
+            LoginJudged::Plugin(LoginOutcome::Outage {
+                retry_after_secs: None
+            }),
+            "an answer after the deadline is dropped: the caller gets the outage refusal"
+        );
+        assert!(
+            started.elapsed() >= LOGIN_STEP_DEADLINE,
+            "the plugin is dropped only once the deadline has passed"
+        );
+    });
+}
+
+// ---- F3 signoff: the login offload's published bounds ------------------------------------------
+
+/// The tests that hold every login offload permit run one at a time.
+static OFFLOAD_PERMITS_HELD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// A paused current-thread runtime, once no other test holds a login offload permit.
+fn paused_with_every_permit_free() -> tokio::runtime::Runtime {
+    let since = std::time::Instant::now();
+    while LOGIN_OFFLOAD_PERMITS.available_permits() < LOGIN_OFFLOAD_MAX_INFLIGHT
+        && since.elapsed() < Duration::from_secs(30)
+    {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .expect("runtime")
+}
+
+/// LIM-LOGIN_OFFLOAD_MAX_INFLIGHT: 16 login plugin calls hold an offload permit at once; the 17th
+/// gets none and is refused (fail closed: the plugin is never entered).
+#[test]
+fn login_offload_max_inflight_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(LOGIN_OFFLOAD_MAX_INFLIGHT, 16);
+    let _serial = OFFLOAD_PERMITS_HELD
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    paused_with_every_permit_free().block_on(async {
+        let mut held = Vec::new();
+        for n in 0..16 {
+            let permit = login_permit(METHOD, "begin_login").await;
+            assert!(permit.is_some(), "login call {} of 16 gets a permit", n + 1);
+            held.push(permit);
+        }
+        assert!(
+            login_permit(METHOD, "begin_login").await.is_none(),
+            "the 17th concurrent login call gets no permit"
+        );
+        drop(held);
+        assert!(
+            login_permit(METHOD, "begin_login").await.is_some(),
+            "a freed permit admits the next one"
+        );
+    });
+}
+
+/// LIM-LOGIN_OFFLOAD_WAIT: with every permit held, a login call waits for one for exactly 5
+/// seconds: at 4 seconds it is still waiting, at 5 it is refused.
+#[test]
+fn login_offload_wait_fires_at_its_published_value() {
+    assert_eq!(LOGIN_OFFLOAD_WAIT, Duration::from_secs(5));
+    let _serial = OFFLOAD_PERMITS_HELD
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    paused_with_every_permit_free().block_on(async {
+        let held = LOGIN_OFFLOAD_PERMITS
+            .acquire_many(LOGIN_OFFLOAD_MAX_INFLIGHT as u32)
+            .await
+            .expect("every login offload permit");
+        let waiting = tokio::spawn(login_permit(METHOD, "begin_login"));
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_secs(4)).await;
+        tokio::task::yield_now().await;
+        assert!(
+            !waiting.is_finished(),
+            "4 seconds on, the call still waits for a permit"
+        );
+        tokio::time::advance(Duration::from_secs(1)).await;
+        let got = waiting.await.expect("the waiting call ends");
+        assert!(got.is_none(), "at 5 seconds it is refused without a permit");
+        drop(held);
+    });
+}
+
+/// LIM-LOGIN_STEP_DEADLINE: a login step the plugin never answers is dropped at exactly 30 seconds:
+/// at 29 seconds it is still running, at 30 its caller gets the fixed outage refusal.
+#[test]
+fn login_step_deadline_fires_at_its_published_value() {
+    assert_eq!(LOGIN_STEP_DEADLINE, Duration::from_secs(30));
+    let port = RecordingPort::new(FB_LOGIN_REDIRECT);
+    port.answer(Script::Hang);
+    let app = Arc::new(bound_app(port.clone()));
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .expect("runtime")
+        .block_on(async {
+            let step = {
+                let app = Arc::clone(&app);
+                tokio::spawn(async move {
+                    begin_redirect_judged(&app, METHOD, REDIRECT_URI, "state-key-1", "nonce-1")
+                        .await
+                        .err()
+                })
+            };
+            while port.seen().is_empty() {
+                tokio::task::yield_now().await;
+            }
+            tokio::time::advance(Duration::from_secs(29)).await;
+            tokio::task::yield_now().await;
+            assert!(
+                !step.is_finished(),
+                "29 seconds on, the step is still running"
+            );
+            tokio::time::advance(Duration::from_secs(1)).await;
+            assert_eq!(
+                step.await.expect("the step ends"),
+                Some(LoginJudged::Plugin(LoginOutcome::Outage {
+                    retry_after_secs: None
+                })),
+                "at 30 seconds the step is dropped: the fixed outage refusal"
+            );
+        });
 }

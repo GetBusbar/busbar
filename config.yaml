@@ -280,7 +280,7 @@ pools:
       timeout_secs: 30
       max_hops: 3
       exclusions:
-        - glm-4.6        # kept in the pool for capacity, but never used as a failover destination
+        - glm-4.6        # excluded from selection: never picked by the pool, reachable by its own name
 
   # 5b) Per-attempt hang cap (attempt_timeout_ms): some providers fail by HANGING — the connection
   #     opens and headers never come back, silently eating the whole failover budget on one member.

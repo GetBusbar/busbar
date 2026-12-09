@@ -932,6 +932,7 @@ their `provider` value. What the first 1.6.0 boot writes from a 1.5.5 configurat
 | Every provider name, shipped or your own | Unchanged | Nothing |
 | `providers.<p>.allow_metadata_hosts` | Removed, with one report line (BUSBAR-3411) | The upgrade |
 | A provider whose effective `base_url` is `http://` | The plane's `insecure_transport` acceptance, one audit row and one warning. A credentialed provider on a host that is not loopback is reported, not carried: see [transport security](#transport-security) | The upgrade |
+| A provider whose endpoint comes only from the providers catalog (no `base_url` of its own in `config.yaml`) and whose catalog `base_url` or `token_url` host is private or loopback (RFC 1918, loopback, `localhost`, `::1`, unique-local) | `providers.<p>.allow_private: true`, one report line, and one `migrate.private_reach_added` audit row (resource `provider:<p>:allow_private=true:base_url` or `:token_url`, the catalog field that triggered it). 1.6.0 reaches a private address for such a provider only under that key. Nothing is written for a public, cloud-metadata or link-local host, or where the entry already states `allow_private` or its own `base_url` (or, for the `token_url` case, its own `token_url`); metadata and link-local stay refused whatever is written | The upgrade |
 | Root `models:` and its `provider:` references | `pools.models`, references unchanged | The upgrade |
 | The catalog 1.5.5 read (`BUSBAR_PROVIDERS`, `providers_file`, or beside `config.yaml`) | `providers_file:` names it. Your own file is kept; stray keys are removed and reported | The upgrade |
 | A deployment on the shipped catalog | Reads the 1.6.0 shipped file. The other planes' entries are inert until your `providers:` names them | Nothing |
@@ -1141,8 +1142,9 @@ A client that starts Busbar with `--stdio` supplies `BUSBAR_<INSTANCE>_STDIO_CRE
 #### Plugins and diagnostics
 
 - **1.5.5 plugins are refused.** Each plugin ABI version is its 1.5.5 value plus one and must
-  match exactly. A 1.5.5 build, including the published 1.5.5 stores, is refused cleanly with an
-  explanation, an audit record and a download link; rebuild or install the 1.6.0 release.
+  match exactly. A 1.5.5 build, including the published 1.5.5 stores, is refused cleanly: the plugin is not loaded and the
+  refusal prints an explanation of what did not match, with a download link when the plugin's name is
+  known. The refusal is printed, not written to the audit log. Rebuild or install the 1.6.0 release.
   Third-party authors follow the [SDK migration note](#plugin-authors-rebuild-against-the-160-sdk).
 - **A plane plugin built before unit sums is refused at load.** A plane image that ledgers
   a class in the unit earlier releases summed by themselves is refused (`describe.usage_class`),

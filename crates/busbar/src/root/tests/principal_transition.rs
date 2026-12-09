@@ -432,3 +432,56 @@ fn max_input_bytes_reads_8_mib_and_refuses_8_mib_plus_one() {
         "8 MiB + 1 byte is refused"
     );
 }
+
+/// A fresh scratch directory for one input-cap test, removed on drop.
+struct LimInputDir(PathBuf);
+
+impl LimInputDir {
+    fn new(tag: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!(
+            "busbar-transition-lim-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        Self(dir)
+    }
+}
+
+impl Drop for LimInputDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// LIM-MAX_INPUT_BYTES: a transition/config input of exactly MAX_INPUT_BYTES bytes is read in full.
+#[test]
+fn lim_max_input_bytes_at_limit_accepted() {
+    let dir = LimInputDir::new("at");
+    let input = dir.0.join("input.json");
+    std::fs::File::create(&input)
+        .unwrap()
+        .set_len(MAX_INPUT_BYTES)
+        .unwrap();
+    let bytes = bounded_bytes(&input).expect("exactly the bound is read");
+    assert_eq!(bytes.len() as u64, MAX_INPUT_BYTES);
+}
+
+/// LIM-MAX_INPUT_BYTES: an input of MAX_INPUT_BYTES + 1 bytes is refused.
+#[test]
+fn lim_max_input_bytes_over_limit_refused() {
+    let dir = LimInputDir::new("over");
+    let input = dir.0.join("input.json");
+    std::fs::File::create(&input)
+        .unwrap()
+        .set_len(MAX_INPUT_BYTES + 1)
+        .unwrap();
+    let refused = bounded_bytes(&input).expect_err("one byte over the bound is refused");
+    assert!(
+        refused.contains("exceeds"),
+        "the refusal is the size bound: {refused}"
+    );
+}

@@ -441,6 +441,18 @@ pub(crate) fn without_query_text_where(
 
 const AUTH_ADMISSION_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// The call context of a data-path admission (session or token exchange) read at `mono_ns`, the
+/// operation's one monotonic reading: its deadline is `AUTH_ADMISSION_WAIT` past it.
+fn data_call_context(mono_ns: u64) -> busbar_ports::CallCx {
+    busbar_ports::CallCx {
+        deadline: busbar_contract::mono_instant::instant_at(mono_ns) + AUTH_ADMISSION_WAIT,
+        request_id: 0,
+        stack: Default::default(),
+        mono_ns,
+        ledger: busbar_ports::ledger::LedgerKey::NONE,
+    }
+}
+
 const ADMIN_ADMISSION_MAX_INFLIGHT: usize = 16;
 
 const ADMIN_ADMISSION_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
@@ -2951,3 +2963,82 @@ mod counted_unit_tests;
 #[cfg(busbar_unit_tests = "d")]
 #[path = "tests/public_metadata_tests.rs"]
 mod public_metadata_tests;
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "d")]
+mod limit_bounds {
+    use super::*;
+    use std::time::Duration;
+
+    fn paused() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .start_paused(true)
+            .build()
+            .expect("runtime")
+    }
+
+    #[test]
+    fn admin_admission_wait_fires_at_its_published_value() {
+        assert_eq!(ADMIN_ADMISSION_WAIT, Duration::from_secs(5));
+        // An admin operation's deadline is set exactly 5 s past its one monotonic reading.
+        let id = crate::state::InvocationId::from_request_id(
+            std::num::NonZeroU64::new(7).expect("non-zero"),
+        );
+        let cx = admin_call_context(id);
+        assert_eq!(
+            cx.deadline
+                .duration_since(busbar_contract::mono_instant::instant_at(cx.mono_ns)),
+            Duration::from_secs(5)
+        );
+        let ms = Duration::from_millis(1);
+        paused().block_on(async {
+            let mut held = ADMIN_ADMISSION_PERMITS
+                .acquire_many(ADMIN_ADMISSION_MAX_INFLIGHT as u32)
+                .await
+                .expect("the admin admission budget");
+            // With every permit held, a waiter is still waiting 1 ms before the 5 s pass, and is
+            // refused at exactly 5 s.
+            let start = tokio::time::Instant::now();
+            let mut waiting = Box::pin(admin_admission_permit());
+            assert!(
+                tokio::time::timeout(ADMIN_ADMISSION_WAIT - ms, &mut waiting)
+                    .await
+                    .is_err(),
+                "still waiting before 5 s"
+            );
+            assert!(waiting.await.is_err(), "refused once the wait passes");
+            assert_eq!(start.elapsed(), Duration::from_secs(5));
+            // A permit freed 1 ms before the 5 s pass admits the waiter.
+            let start = tokio::time::Instant::now();
+            let mut waiting = Box::pin(admin_admission_permit());
+            assert!(
+                tokio::time::timeout(ADMIN_ADMISSION_WAIT - ms, &mut waiting)
+                    .await
+                    .is_err(),
+                "still waiting before 5 s"
+            );
+            drop(held.split(1).expect("one of the held permits"));
+            let Ok(permit) = waiting.await else {
+                panic!("a permit freed inside the wait admits the waiter");
+            };
+            assert_eq!(start.elapsed(), ADMIN_ADMISSION_WAIT - ms);
+            drop(permit);
+            drop(held);
+        });
+    }
+
+    #[test]
+    fn auth_admission_wait_fires_at_its_published_value() {
+        // The data path's session and token-exchange deadline: set inline in `admit::session` and
+        // `exchange` from the operation's one monotonic reading. Its value, and that it is the
+        // admin door's own wait.
+        assert_eq!(AUTH_ADMISSION_WAIT, Duration::from_secs(5));
+        assert_eq!(AUTH_ADMISSION_WAIT, ADMIN_ADMISSION_WAIT);
+    }
+}
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "d")]
+#[path = "tests/auth_admission_wait_tests.rs"]
+mod auth_admission_wait_tests;

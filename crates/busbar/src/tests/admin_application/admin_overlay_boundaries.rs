@@ -768,7 +768,6 @@ async fn test_admin_v1_config_settings_unresolvable_store_secret_warns_not_rejec
     let linked = build(
         busbar_kernel::preflight::RegistryIn {
             plugins: Some(&staged_plugins),
-            data_dir: None,
             inventory_only: true,
         },
         &mut |_| {},

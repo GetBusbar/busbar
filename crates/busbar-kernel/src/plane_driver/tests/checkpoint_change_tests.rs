@@ -136,3 +136,133 @@ async fn an_unchanged_piece_is_still_cut_once_another_unit_drains_the_shared_bud
         "an unchanged piece still cuts once another unit drained the shared budget"
     );
 }
+
+/// A root whose captured facts are `len` bytes: written whole (`written`), or a write that failed
+/// after them (`false` with the bytes it wrote before the failure left in `out`).
+struct Facts {
+    len: usize,
+    written: bool,
+}
+impl EndPost for Facts {
+    fn checkpoint_facts(&self, _key: busbar_contract::caps::UnitKey, out: &mut Vec<u8>) -> bool {
+        out.resize(self.len, b'x');
+        self.written
+    }
+    fn post(&self, _: &UnitCtx, _: Ended) {}
+}
+
+/// Every WARN line's `diag` field, in order.
+#[derive(Clone, Default)]
+struct DiagWarns(Arc<Mutex<Vec<String>>>);
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for DiagWarns {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        if *event.metadata().level() != tracing::Level::WARN {
+            return;
+        }
+        struct Diag(Option<String>);
+        impl tracing::field::Visit for Diag {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                if field.name() == "diag" {
+                    self.0 = Some(format!("{value:?}"));
+                }
+            }
+        }
+        let mut diag = Diag(None);
+        event.record(&mut diag);
+        if let Some(diag) = diag.0 {
+            self.0.lock().unwrap().push(diag);
+        }
+    }
+}
+
+/// Opens unit `key` over `post`, takes one checkpoint of it, and answers the checkpoint's verdict,
+/// the audit facts the unit then keeps, and the WARN codes logged meanwhile.
+async fn captured(post: Facts, key: u64) -> (Checkpoint, Option<AuditFacts>, Vec<String>) {
+    use tracing_subscriber::layer::SubscriberExt as _;
+    let warns = DiagWarns::default();
+    let _guard =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(warns.clone()));
+    let cost = card_cost(None);
+    let money = PlaneMoney::new(governor().await, Arc::new(post));
+    money.open(UnitKey::new(key), unit(&cost));
+    let verdict = money.checkpoint(&ctx(key), &reported(100));
+    let facts = money
+        .shard(UnitKey::new(key))
+        .get(&UnitKey::new(key))
+        .expect("the unit is open")
+        .checkpoint_audit
+        .clone();
+    let logged = warns.0.lock().unwrap().clone();
+    (verdict, facts, logged)
+}
+
+/// The bounded record kept in place of `len` captured bytes: its kind, the full size and the
+/// SHA-256 of all the bytes.
+fn bounded(kind: &str, len: usize) -> Vec<u8> {
+    let sha = hex::encode(crate::hashing::Sha256::digest(vec![b'x'; len]));
+    format!("{{\"{kind}\":true,\"bytes\":{len},\"sha256\":\"{sha}\"}}").into_bytes()
+}
+
+/// LIM-MAX_AUDIT_BYTES: captured facts of exactly `MAX_AUDIT_BYTES` are kept whole, and nothing is
+/// logged.
+#[tokio::test]
+async fn captured_facts_at_the_audit_bound_are_kept_whole() {
+    let max = crate::governance::selected::partitions::MAX_AUDIT_BYTES;
+    let (verdict, facts, logged) = captured(
+        Facts {
+            len: max,
+            written: true,
+        },
+        0x2061_0001,
+    )
+    .await;
+    assert_eq!(verdict, Checkpoint::Continue);
+    assert_eq!(facts.as_deref(), Some(&vec![b'x'; max][..]));
+    assert!(logged.is_empty(), "nothing is logged: {logged:?}");
+}
+
+/// LIM-MAX_AUDIT_BYTES: captured facts one byte over `MAX_AUDIT_BYTES` are kept as the bounded
+/// `oversize` record (their full size and SHA-256), the request is not cut, and BUSBAR-2061 is
+/// logged once for the unit (its open and its checkpoint both captured them).
+#[tokio::test]
+async fn captured_facts_over_the_audit_bound_keep_a_bounded_oversize_record() {
+    let over = crate::governance::selected::partitions::MAX_AUDIT_BYTES + 1;
+    let (verdict, facts, logged) = captured(
+        Facts {
+            len: over,
+            written: true,
+        },
+        0x2061_0002,
+    )
+    .await;
+    assert_eq!(verdict, Checkpoint::Continue, "the request is never cut");
+    assert_eq!(facts.as_deref(), Some(&bounded("oversize", over)[..]));
+    assert_eq!(
+        logged,
+        vec!["BUSBAR-2061".to_owned()],
+        "logged once per unit"
+    );
+}
+
+/// LIM-MAX_AUDIT_BYTES: facts the root failed to serialize are never dropped silently: the unit
+/// keeps the bounded `unserializable` record (the size and SHA-256 of what the root wrote before
+/// the failure), the request is not cut, and BUSBAR-2061 is logged once for the unit.
+#[tokio::test]
+async fn unserializable_facts_keep_a_bounded_unserializable_record() {
+    let (verdict, facts, logged) = captured(
+        Facts {
+            len: 7,
+            written: false,
+        },
+        0x2061_0003,
+    )
+    .await;
+    assert_eq!(verdict, Checkpoint::Continue, "the request is never cut");
+    assert_eq!(facts.as_deref(), Some(&bounded("unserializable", 7)[..]));
+    assert_eq!(
+        logged,
+        vec!["BUSBAR-2061".to_owned()],
+        "logged once per unit"
+    );
+}

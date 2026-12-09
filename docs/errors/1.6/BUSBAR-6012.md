@@ -1,18 +1,20 @@
 ---
-title: "BUSBAR-6012: First-party anti-downgrade floor could not be persisted (it will not survive a restart)"
+title: "BUSBAR-6012: First-party anti-downgrade floor could not be persisted (it will not survive a restart) — RETIRED"
 description: "What Busbar error BUSBAR-6012 means, why it happens, and how to fix it."
 slug: docs/1.6/errors/BUSBAR-6012
 ---
 
 **Area:** Plugins (6xxx) · **Severity:** actionable · **Since:** 1.6.0
 
+> **Retired.** Busbar no longer reports this code. The page stays so an old log line still resolves; the code is never reused.
+
 ## What it means
 
-busbar raised the per-plugin-name high-water marks — the automatic first-party anti-downgrade floor — but could not write them to the data directory. The floor still applies to THIS process; it will not survive a restart, so the replay window reopens at the next boot until a load re-establishes it.
+RETIRED. Nothing emits this code: busbar raises the automatic first-party anti-downgrade floor atomically in the configured Store, never in the data directory, so there is no file write that can fail.
 
 ## How to fix it
 
-Make the configured data directory writable (the log names the underlying I/O error). A node that cannot write its data directory usually has a larger problem than this notice.
+Nothing emits this code. A durable Store keeps the first-party floor across restarts; an ephemeral memory Store loses it on restart.
 
 ---
 

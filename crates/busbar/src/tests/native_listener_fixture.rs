@@ -957,7 +957,7 @@ fn llm_deployment(
     Deployment {
         card,
         sections: format!(
-            "{auth}providers:\n  upstream:\n    api_key: none\n{LLM_TERM}:\n  models:\n    \
+            "{auth}providers:\n  upstream:\n    api_key: none\n    allow_private: true\n{LLM_TERM}:\n  models:\n    \
              {model}:\n      provider: upstream\n  insecure_transport: {{ accept: plaintext, \
              reason: \"loopback scripted upstream\" }}\n{groups}"
         ),
@@ -1093,10 +1093,7 @@ async fn serving_keyed<F, Fut>(
             deployment.sections.contains(acceptance),
             "the plaintext acceptance is stated"
         );
-        deployment.sections = deployment
-            .sections
-            .replace(acceptance, "")
-            .replace("    api_key:", "    allow_private: true\n    api_key:");
+        deployment.sections = deployment.sections.replace(acceptance, "");
         deployment.sections.push_str(&format!(
             "outbound:\n  tls:\n    destinations:\n      - match: 127.0.0.1\n        trust_anchors: [ \
              {{ file: {:?} }} ]\n",

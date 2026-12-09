@@ -1167,6 +1167,151 @@ async fn a_caller_the_door_identifies_as_somebody_else_is_answered_with_the_scop
     );
 }
 
+/// THREAT_MODEL.md:135 (T3, narrowed: "A key must never reach a log, a host it is not for, or any
+/// client but the one it is issued to"), for the operator admin token: presented on the admin
+/// listener and admitted, presented and refused at the door, and presented in the retired header
+/// (refused 401 and audited `admin.retired_header` by name only, admin_mount.rs:653-701), the token
+/// is in no log line of a TRACE capture shown to work, in no admin answer (status, headers or body)
+/// and in no audit row on the ring, a row the retired-header refusal is shown to have written.
+#[tokio::test]
+async fn the_operator_admin_token_is_in_no_log_line_answer_or_audit_row_admitted_or_refused() {
+    const SECRET: &str = "operator-admin-token-canary-5c2e91d7a0b4";
+    let _app = an_application_whose_native_audit_owner_confirms_rows().await;
+    let retired = retired_header().expect("the distribution states the retired header");
+
+    // Every line of every level the three requests log, captured while they run (this test's
+    // runtime is current-thread, so the requests and the tasks they spawn log on this thread).
+    #[derive(Clone, Default)]
+    struct Captured(Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Captured {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let captured = Captured::default();
+    let writer = captured.clone();
+    let capture = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::TRACE)
+            .with_writer(move || writer.clone())
+            .finish(),
+    );
+    tracing::callsite::rebuild_interest_cache();
+
+    let admitted = answer_at_the_closed_door(
+        door_identifying(SECRET, busbar_kernel::config::operator_principal_id()),
+        Some(SECRET),
+    )
+    .await;
+    let refused = answer_at_the_closed_door(
+        door_identifying(
+            "some-other-admin-token",
+            busbar_kernel::config::operator_principal_id(),
+        ),
+        Some(SECRET),
+    )
+    .await;
+    let units = crate::root::kernel::ProductionUnits::admin_only(
+        Arc::new(AnsweringDispatch),
+        door_identifying(SECRET, busbar_kernel::config::operator_principal_id()),
+    )
+    .await
+    .with_auth_bindings(crate::root::auth_bindings::AuthBindings::new(Arc::new(
+        Denylist(false),
+    )));
+    let mut request = a_request();
+    request.edit_for_test(|draft| {
+        draft.credential = None;
+        draft
+            .headers
+            .push((retired.to_string(), SECRET.to_string()));
+    });
+    let in_the_retired_header = AdminNode::new(crate::root::kernel::new_kernel(), units)
+        .answer(request)
+        .await;
+    drop(capture);
+    busbar_kernel::audit::auditlog::flush_pending()
+        .await
+        .expect("native audit publication");
+
+    assert_eq!(
+        admitted.status, 200,
+        "the control: the token is the operator's, so the door admits it"
+    );
+    assert_eq!(
+        refused.status, 401,
+        "a door that does not know it refuses it"
+    );
+    assert_eq!(
+        in_the_retired_header.status, 401,
+        "the retired header is refused"
+    );
+    let envelope: json::Value =
+        json::parse_value(&in_the_retired_header.body).expect("the envelope is JSON");
+    assert_eq!(
+        envelope["error"]["message"].as_str(),
+        Some(retired_header_message().as_str()),
+        "the retired header's own refusal answered: {envelope}"
+    );
+    for (which, answer) in [
+        ("admitted", &admitted),
+        ("refused", &refused),
+        ("retired header", &in_the_retired_header),
+    ] {
+        let body = String::from_utf8_lossy(&answer.body);
+        assert!(
+            !body.contains(SECRET),
+            "the {which} answer's body carries the token: {body}"
+        );
+        assert!(
+            answer
+                .headers
+                .iter()
+                .all(|(name, value)| !name.contains(SECRET) && !value.contains(SECRET)),
+            "the {which} answer's headers carry the token: {:?}",
+            answer.headers
+        );
+    }
+
+    let logged = String::from_utf8_lossy(
+        &captured
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    )
+    .into_owned();
+    assert!(
+        logged.contains("presented the retired header"),
+        "the capture works: the retired header's own WARN line is in it:\n{logged}"
+    );
+    assert!(
+        !logged.contains(SECRET),
+        "a log line carries the operator admin token:\n{logged}"
+    );
+
+    let rows = busbar_kernel::audit::auditlog::AUDIT_LOG.list_filtered(0, usize::MAX, None, None);
+    assert!(
+        rows.iter().any(|row| row.action == RETIRED_HEADER_ACTION),
+        "the audit search works: the retired header's refusal row is on the ring"
+    );
+    for row in &rows {
+        let shown = format!("{row:?}");
+        assert!(
+            !shown.contains(SECRET),
+            "an audit row carries the operator admin token: {shown}"
+        );
+    }
+}
+
 fn a_bound_unit(request: AdminRequest) -> AdminWalk {
     let mut walk = AdminWalk::new(request);
 
@@ -5687,4 +5832,106 @@ async fn max_amend_rates_admits_1024_rows_and_refuses_1025() {
     );
     assert_eq!(history.len(), 1, "nothing appended");
     assert_eq!(records, 0, "nothing recorded in the journal");
+}
+
+/// LIM-MAX_AMEND_RATES: a correction naming exactly MAX_AMEND_RATES distinct rate rows is accepted
+/// and applied.
+#[tokio::test]
+async fn lim_max_amend_rates_at_limit_accepted() {
+    let history = a_seeded_history();
+    let rows = distinct_rate_rows(MAX_AMEND_RATES);
+    let (result, records) = amend_at(&history, &a_rates_correction(&rows), ARRIVED * 1_000).await;
+    assert!(
+        result.is_ok(),
+        "MAX_AMEND_RATES distinct rows is at the cap and must be accepted: {result:?}"
+    );
+    assert_eq!(
+        (history.len(), records),
+        (2, 1),
+        "the correction was applied"
+    );
+}
+
+/// LIM-MAX_AMEND_RATES: MAX_AMEND_RATES + 1 distinct rate rows (no duplicate cell, so only the cap
+/// can refuse) is refused as a validation error and nothing is appended or recorded.
+#[tokio::test]
+async fn lim_max_amend_rates_over_limit_refused() {
+    let history = a_seeded_history();
+    let rows = distinct_rate_rows(MAX_AMEND_RATES + 1);
+    let (result, records) = amend_at(&history, &a_rates_correction(&rows), ARRIVED * 1_000).await;
+    assert!(
+        matches!(result, Err(GovernanceError::Validation)),
+        "MAX_AMEND_RATES + 1 rows is past the cap and must be refused: {result:?}"
+    );
+    assert_eq!(history.len(), 1, "nothing appended");
+    assert_eq!(records, 0, "nothing recorded in the journal");
+}
+
+/// BUSBAR-4010 on the native admin unit's own paths: a principal refused for scope is audited once
+/// per rate window (`admin.forbidden`), and every later refusal in that window logs BUSBAR-4010 at
+/// debug, as the kernel router's pass-through refusals do (busbar-kernel auth/mod.rs).
+#[test]
+fn a_repeated_native_scope_refusal_logs_busbar_4010_at_debug() {
+    #[derive(Clone, Default)]
+    struct Captured(Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Captured {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let binding = AdminBinding::new(
+        Arc::new(AnsweringDispatch),
+        a_door_answering(listed_door(&["post_keys"], Scope::Full)),
+    );
+    let mut walk = AdminWalk::new(a_request());
+    decode(&mut walk).expect("the plane's table declares this operation");
+    let bindings = crate::root::auth_bindings::AuthBindings::without_directory();
+    {
+        let mut future = std::pin::pin!(authenticate(&binding, &bindings, &mut walk));
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        let std::task::Poll::Ready(answer) = std::future::Future::poll(future.as_mut(), &mut cx)
+        else {
+            panic!("this fixture is a ready door")
+        };
+        answer.expect("the listed door identifies its principal");
+    }
+    assert_eq!(
+        approve(&walk),
+        Err(ReasonCode::ScopeDenied),
+        "a read the allow list does not name is refused for scope"
+    );
+    let captured = Captured::default();
+    let writer = captured.clone();
+    let capture = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(move || writer.clone())
+            .finish(),
+    );
+    tracing::callsite::rebuild_interest_cache();
+    for _ in 0..3 {
+        record_forbidden(&binding, &walk);
+    }
+    drop(capture);
+    let logged = String::from_utf8_lossy(
+        &captured
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    )
+    .into_owned();
+    assert_eq!(
+        logged.matches("BUSBAR-4010").count(),
+        2,
+        "the first refusal is the window's audit row; the two after it log BUSBAR-4010:\n{logged}"
+    );
 }

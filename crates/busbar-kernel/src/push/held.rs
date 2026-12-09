@@ -1802,3 +1802,72 @@ impl StorePushQueue {
         table.ended(ended, (self.clock)());
     }
 }
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "d")]
+mod limit_bounds {
+    use super::*;
+
+    /// A SET's records: POST to a fixed address for `task-1`, with `pairs` headers.
+    fn set_with(pairs: &[(&str, Vec<u8>)]) -> Vec<u8> {
+        let mut recs = Reply::new();
+        recs.put_text(g::H_METHOD, "POST").unwrap();
+        recs.put_text(plane::PUSH_URL, "https://hook.example/cb")
+            .unwrap();
+        recs.put_text(plane::PUSH_REF, "task-1").unwrap();
+        for (name, value) in pairs {
+            recs.put_pair(g::PAIR, name, value).unwrap();
+        }
+        recs.as_bytes().to_vec()
+    }
+
+    /// The bytes `pairs` take as a target holds them (the re-framed header records).
+    fn header_bytes(pairs: &[(&str, Vec<u8>)]) -> usize {
+        let mut headers = Reply::new();
+        for (name, value) in pairs {
+            headers.put_pair(g::PAIR, name, value).unwrap();
+        }
+        headers.as_bytes().len()
+    }
+
+    /// HEADERS_MAX is 16: a SET presenting 16 headers is read, one presenting 17 is refused as
+    /// invalid.
+    #[test]
+    fn headers_max_admits_n_and_refuses_n_plus_one() {
+        assert_eq!(HEADERS_MAX, 16);
+        let pairs = |n: usize| -> Vec<(&'static str, Vec<u8>)> {
+            (0..n).map(|_| ("x-h", b"v".to_vec())).collect()
+        };
+        let at = set_with(&pairs(16));
+        let set = parse_set(&at).expect("16 headers are read");
+        assert_eq!(set.task, "task-1");
+        let over = set_with(&pairs(17));
+        assert_eq!(parse_set(&over).err(), Some(Refusal::Invalid));
+    }
+
+    /// HEADER_BYTES_MAX is 8 KiB (8192): headers whose held records total exactly 8192 bytes are
+    /// read, and the next size up the records can take (past 8192) is refused as invalid.
+    #[test]
+    fn header_bytes_max_admits_n_and_refuses_n_plus_one() {
+        assert_eq!(HEADER_BYTES_MAX, 8 * 1024);
+        const CAP: usize = 8192;
+        let padded = |len: usize| vec![("x-pad", vec![b'p'; len])];
+        let mut len = CAP - 64;
+        while header_bytes(&padded(len)) < CAP {
+            len += 1;
+        }
+        assert_eq!(
+            header_bytes(&padded(len)),
+            CAP,
+            "the headers total exactly 8 KiB"
+        );
+        let at = set_with(&padded(len));
+        assert!(parse_set(&at).is_ok(), "8192 bytes of headers are read");
+        let mut over = len + 1;
+        while header_bytes(&padded(over)) <= CAP {
+            over += 1;
+        }
+        let over = set_with(&padded(over));
+        assert_eq!(parse_set(&over).err(), Some(Refusal::Invalid));
+    }
+}

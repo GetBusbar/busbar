@@ -20,6 +20,10 @@ use busbar_ports::{CallCx, PortError};
 struct InventoryPlane {
     routes: Vec<RouteInfo>,
     seen: Mutex<Vec<(u32, u32)>>,
+    /// The output limit each inventory call was handed.
+    limits: Mutex<Vec<usize>>,
+    /// When set, the inventory wire answered instead of the one-resource default.
+    wire: Mutex<Option<Vec<u8>>>,
 }
 fn refused() -> PortError {
     PortError::Call(busbar_plugin_sdk::fail::CallError::NotDeclared)
@@ -56,13 +60,17 @@ impl PlanePort for InventoryPlane {
         mode: u32,
         req: &PlaneIn<'_>,
         body: &[u8],
-        _: usize,
+        limit: usize,
     ) -> Result<Vec<u8>, PortError> {
         assert_eq!(mode, busbar_plugin_sdk::plane::RESOURCE_INVENTORY);
         assert_eq!(req.route, 7);
         assert_eq!(req.auth, 0);
         assert!(req.identity.is_empty() && req.headers.is_empty() && body.is_empty());
         self.seen.lock().unwrap().push((mode, req.route));
+        self.limits.lock().unwrap().push(limit);
+        if let Some(wire) = self.wire.lock().unwrap().clone() {
+            return Ok(wire);
+        }
         use busbar_plugin_sdk::resource_admission::{write_resource, Forward, Resource, Scope};
         let mut wire = Reply::new();
         write_resource(
@@ -166,6 +174,8 @@ fn inventory_fixture() -> (PortDriver, Arc<InventoryPlane>, InventoryInputs) {
             resource_kinds: vec![Box::<str>::from("pool")].into(),
         }],
         seen: Mutex::default(),
+        limits: Mutex::default(),
+        wire: Mutex::default(),
     });
     let caller = Caller::issue(
         &busbar_kernel::seal::acquire(),
@@ -243,6 +253,85 @@ fn inventory_refuses_unbounded_or_oversize_output() {
     assert!(port.seen.lock().unwrap().is_empty());
     inputs.byte_limit = 1;
     assert!(build_inventory(&driver, &driver.routes().data[0], 37, &inputs).is_err());
+}
+
+/// A valid inventory wire of exactly `len` bytes (a multiple of 8, as every record is padded to
+/// 8): one `pool` resource whose forwards, each to the fixture's registered `chat` member, carry
+/// long targets, the last target sized so the wire ends exactly at `len`.
+fn inventory_of(len: usize) -> Vec<u8> {
+    use busbar_plugin_sdk::resource_admission::{write_resource, Forward, Resource, Scope};
+    let wire = |targets: &[String]| {
+        let mut wire = Reply::new();
+        write_resource(
+            &mut wire,
+            &Resource {
+                scope: Scope {
+                    kind: "pool",
+                    value: "chat",
+                },
+                forwards: targets
+                    .iter()
+                    .enumerate()
+                    .map(|(at, target)| Forward {
+                        descriptor: u32::try_from(at + 1).unwrap(),
+                        group: "chat",
+                        member: "plane/test\u{1f}shared",
+                        upstream: "shared",
+                        protocol: "",
+                        upstream_name: "",
+                        method: "POST",
+                        target: target.as_str(),
+                    })
+                    .collect(),
+            },
+        )
+        .unwrap();
+        wire.as_bytes().to_vec()
+    };
+    let path = |extra: usize| format!("/{}", "a".repeat(extra));
+    let mut targets = vec![path(0)];
+    while wire(&targets).len() + 60_000 < len {
+        targets.insert(0, path(30_000));
+    }
+    // A target `n` bytes longer grows its record, and so the wire, by exactly `n` when `n` is a
+    // multiple of 8.
+    let short = len - wire(&targets).len();
+    *targets.last_mut().unwrap() = path(short);
+    let sized = wire(&targets);
+    assert_eq!(sized.len(), len, "the inventory wire is sized exactly");
+    sized
+}
+
+/// LIM-RESOURCE_INVENTORY_OUTPUT_BYTES (1 MiB = 1_048_576 bytes): the cap each MIN-3 seat's
+/// inventory inputs carry bounds one plane's configuration-inventory output. The plane is handed
+/// the cap as its output limit; a valid inventory of exactly 1_048_576 bytes is admitted, and the
+/// same output one byte longer is refused as over the limit.
+#[test]
+fn a_plane_inventory_of_exactly_one_mib_is_admitted_and_one_byte_more_is_refused() {
+    let (driver, port, mut inputs) = inventory_fixture();
+    inputs.byte_limit = crate::root::min3_boot::RESOURCE_INVENTORY_OUTPUT_BYTES;
+    let at_cap = inventory_of(1_048_576);
+    *port.wire.lock().unwrap() = Some(at_cap.clone());
+    let admitted = build_inventory(&driver, &driver.routes().data[0], 37, &inputs);
+    assert!(
+        admitted.is_ok(),
+        "a 1_048_576-byte inventory is within the cap: {:?}",
+        admitted.err()
+    );
+    let mut past_cap = at_cap;
+    past_cap.push(0);
+    *port.wire.lock().unwrap() = Some(past_cap);
+    let refused = build_inventory(&driver, &driver.routes().data[0], 37, &inputs);
+    assert_eq!(
+        refused.err().as_deref(),
+        Some("native plane inventory exceeded its configured output limit"),
+        "a 1_048_577-byte inventory is refused by the cap"
+    );
+    assert_eq!(
+        *port.limits.lock().unwrap(),
+        vec![1_048_576, 1_048_576],
+        "the plane is handed the cap as its output limit"
+    );
 }
 
 fn core_line() -> Line {

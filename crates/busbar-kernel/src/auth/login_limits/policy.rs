@@ -152,3 +152,66 @@ impl LoginLimitsPolicy {
 
 // Resolve `auth.login_limits` (built once per config generation, off the request path).
 pub(crate) use crate::off_path::auth::login::resolve;
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "d")]
+mod limit_bounds {
+    use super::*;
+    use crate::auth::login_limits::node::{AlarmChange, GlobalAlarm, SourceRefusal, SourceTable};
+    use crate::auth::login_limits::source::SourceBucket;
+    use std::net::IpAddr;
+
+    const T0: u64 = 1_800_000_000;
+
+    fn ip(s: &str) -> IpAddr {
+        s.parse().expect("an address")
+    }
+
+    #[test]
+    fn default_aggregate_32_admits_n_and_refuses_n_plus_one() {
+        assert_eq!(DEFAULT_AGGREGATE_32, 500);
+        let policy = LoginLimitsPolicy::default();
+        assert_eq!(policy.source.aggregate_32, 500);
+        let mut t = SourceTable::default();
+        // 500 failures in one /32, each from its own /48 (so no /64 or /48 ceiling is near).
+        for i in 0..500u32 {
+            let a = format!("2001:db8:{i:x}::1");
+            assert!(
+                t.reserve(ip(&a), &policy, false, T0).is_ok(),
+                "failure {} of 500 is within the /32 aggregate",
+                i + 1
+            );
+        }
+        // The 501st, from a /48 and /64 with no failure yet, is refused by the /32 aggregate.
+        assert!(matches!(
+            t.reserve(ip("2001:db8:ffff::1"), &policy, false, T0),
+            Err(SourceRefusal::Failures(SourceBucket::V6(32, _)))
+        ));
+        // Another /32 is untouched.
+        assert!(t.reserve(ip("2001:db9::1"), &policy, false, T0).is_ok());
+    }
+
+    #[test]
+    fn default_global_per_minute_fires_at_its_published_value() {
+        assert_eq!(DEFAULT_GLOBAL_PER_MINUTE, 600);
+        let threshold = LoginLimitsPolicy::default().global.failures_per_minute;
+        assert_eq!(threshold, 600);
+        let mut alarm = GlobalAlarm::default();
+        // 599 failures in one minute: not yet.
+        for i in 0..599u64 {
+            assert_eq!(
+                alarm.failure(threshold, T0 + i / 10),
+                None,
+                "failure {}",
+                i + 1
+            );
+        }
+        assert_eq!(alarm.poll(threshold, T0 + 59), (false, None));
+        // The 600th within the minute trips it.
+        assert_eq!(
+            alarm.failure(threshold, T0 + 59),
+            Some(AlarmChange::Tripped(600))
+        );
+        assert_eq!(alarm.poll(threshold, T0 + 59), (true, None));
+    }
+}

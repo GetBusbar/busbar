@@ -68,3 +68,49 @@ fn reload_miss_warning_does_not_claim_an_artifact_was_present() {
     assert!(log.contains("missing"), "{log}");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// THREAT_MODEL.md:288-291 ("plugin fetch runs only when plugins are enabled"): a configuration
+/// that lists `plugins.fetch` entries with `plugins.enabled: false` fetches nothing. The fetch
+/// pass answers `Ok` without creating `plugins.dir` or reaching for the root's fetch (the gate
+/// `!plugins.enabled || plugins.fetch.is_empty()` in `fetch_for_read`, the same condition boot's
+/// `bootstrap_store_inputs` and the build's `wants_fetch` test). The control: the same entries
+/// with plugins enabled enter the fetch, which this kernel binary (no composition root fetch)
+/// refuses in the `plugins.fetch` words.
+#[test]
+fn a_plugins_fetch_list_with_plugins_disabled_fetches_nothing() {
+    let root = std::env::temp_dir().join(format!(
+        "busbar-plugins-fetch-disabled-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let dir = root.join("plugins");
+    let plugins = |enabled: bool| -> crate::config::PluginsCfg {
+        busbar_contract::yaml::from_str(&format!(
+            "enabled: {enabled}\ndir: {dir:?}\nfetch:\n  - url: https://fixtures.example/never-fetched.tar.gz\n"
+        ))
+        .expect("a plugins block")
+    };
+
+    let disabled = plugins(false);
+    assert!(!disabled.enabled);
+    assert_eq!(disabled.fetch.len(), 1, "the entry is listed");
+    assert_eq!(
+        super::fetch_for_read(&disabled, &[]),
+        Ok(()),
+        "plugins disabled: the listed entry is not fetched"
+    );
+    assert!(
+        !dir.exists(),
+        "plugins disabled: the fetch never prepared plugins.dir"
+    );
+
+    let enabled = plugins(true);
+    let entered = super::fetch_for_read(&enabled, &[]);
+    assert!(
+        entered
+            .as_ref()
+            .is_err_and(|refused| refused.starts_with("plugins.fetch")),
+        "plugins enabled: the same entry enters the fetch: {entered:?}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}

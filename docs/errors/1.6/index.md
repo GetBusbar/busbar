@@ -17,8 +17,8 @@ The thousands digit is the area.
 | [BUSBAR-1003](/docs/1.6/errors/BUSBAR-1003/) | Durable audit write-through held — ring not yet reconciled with the durable tail — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-1004](/docs/1.6/errors/BUSBAR-1004/) | Durable audit write-through failed (entry retained in the in-memory ring) — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-1005](/docs/1.6/errors/BUSBAR-1005/) | Durable audit chain has an unrepairable gap (a seq was pruned before it persisted) — RETIRED *(retired)* | 1.6.0 |
-| [BUSBAR-1006](/docs/1.6/errors/BUSBAR-1006/) | Admin store operation failed (generic 500; store detail logged server-side) | 1.6.0 |
-| [BUSBAR-1007](/docs/1.6/errors/BUSBAR-1007/) | Admin store blocking task failed to join (cancelled or panicked) | 1.6.0 |
+| [BUSBAR-1006](/docs/1.6/errors/BUSBAR-1006/) | Admin store operation failed (store detail logged server-side) | 1.6.0 |
+| [BUSBAR-1007](/docs/1.6/errors/BUSBAR-1007/) | Admin blocking task failed to join (cancelled or panicked) | 1.6.0 |
 | [BUSBAR-1008](/docs/1.6/errors/BUSBAR-1008/) | Group delete could not read keys to check bindings (admin 500) | 1.6.0 |
 | [BUSBAR-1009](/docs/1.6/errors/BUSBAR-1009/) | Admin /usage blocking task failed to join (cancelled or panicked) — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-1010](/docs/1.6/errors/BUSBAR-1010/) | Store in-flight queue exhausted: new store writes are refused until slots free up | 1.6.0 |
@@ -58,6 +58,7 @@ The thousands digit is the area.
 | [BUSBAR-2057](/docs/1.6/errors/BUSBAR-2057/) | Sealing a crashed predecessor is failing and is retried | 1.6.0 |
 | [BUSBAR-2059](/docs/1.6/errors/BUSBAR-2059/) | An amendment record names a class this build does not know | 1.6.0 |
 | [BUSBAR-2060](/docs/1.6/errors/BUSBAR-2060/) | Records have not been committed for longer than the stall limit; requests that need a record are refused | 1.6.0 |
+| [BUSBAR-2061](/docs/1.6/errors/BUSBAR-2061/) | Captured audit facts kept as a bounded record (over the size limit or unserializable) | 1.6.0 |
 
 ## 3xxx: Config
 
@@ -273,7 +274,7 @@ The thousands digit is the area.
 | [BUSBAR-5026](/docs/1.6/errors/BUSBAR-5026/) | Lane hard-down (breaker trip) — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-5029](/docs/1.6/errors/BUSBAR-5029/) | Usage tap: read_response failed to decode a same-protocol 2xx body — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-5032](/docs/1.6/errors/BUSBAR-5032/) | Metrics recorder install failed; /metrics will be empty | 1.6.0 |
-| [BUSBAR-5033](/docs/1.6/errors/BUSBAR-5033/) | Could not spawn the metrics maintenance thread (observations drain on scrape only) | 1.6.0 |
+| [BUSBAR-5033](/docs/1.6/errors/BUSBAR-5033/) | Could not spawn the metrics maintenance thread (histograms aggregate on insertion; other observations drain on scrape) | 1.6.0 |
 | [BUSBAR-5034](/docs/1.6/errors/BUSBAR-5034/) | Metrics scrape: failed to list virtual keys (per-key gauges skipped) | 1.6.0 |
 | [BUSBAR-5035](/docs/1.6/errors/BUSBAR-5035/) | Metrics scrape: virtual-key count exceeds the per-key gauge limit (truncating) | 1.6.0 |
 | [BUSBAR-5036](/docs/1.6/errors/BUSBAR-5036/) | Metrics scrape: usage read failed; skipping key | 1.6.0 |
@@ -309,8 +310,8 @@ The thousands digit is the area.
 | [BUSBAR-6008](/docs/1.6/errors/BUSBAR-6008/) | Plugin rollback rebuild failed AND reverting the version pin failed (disk out of sync) | 1.6.0 |
 | [BUSBAR-6009](/docs/1.6/errors/BUSBAR-6009/) | --validate plugin pre-flight failed (structure, trust, conflict, or store resolution) | 1.6.0 |
 | [BUSBAR-6010](/docs/1.6/errors/BUSBAR-6010/) | --list-plugins could not build a trust policy (plugins.trust is invalid) | 1.6.0 |
-| [BUSBAR-6011](/docs/1.6/errors/BUSBAR-6011/) | First-party anti-downgrade floor unreadable (booting with NO first-party floor) | 1.6.0 |
-| [BUSBAR-6012](/docs/1.6/errors/BUSBAR-6012/) | First-party anti-downgrade floor could not be persisted (it will not survive a restart) | 1.6.0 |
+| [BUSBAR-6011](/docs/1.6/errors/BUSBAR-6011/) | First-party anti-downgrade floor unreadable (booting with NO first-party floor) — RETIRED *(retired)* | 1.6.0 |
+| [BUSBAR-6012](/docs/1.6/errors/BUSBAR-6012/) | First-party anti-downgrade floor could not be persisted (it will not survive a restart) — RETIRED *(retired)* | 1.6.0 |
 | [BUSBAR-6013](/docs/1.6/errors/BUSBAR-6013/) | Plugin-supplied text exceeded its cap and was cut | 1.6.0 |
 | [BUSBAR-6014](/docs/1.6/errors/BUSBAR-6014/) | A plugin call was refused by an ABI rule | 1.6.0 |
 | [BUSBAR-6015](/docs/1.6/errors/BUSBAR-6015/) | A plugin requested the retired UPGRADE_VERIFY_OFF flag (refused) — RETIRED *(retired)* | 1.6.0 |

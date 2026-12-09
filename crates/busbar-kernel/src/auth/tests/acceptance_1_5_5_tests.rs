@@ -311,3 +311,22 @@ fn admin_request_debug_and_outcome_diagnostics_redact_credentials() {
         );
     }
 }
+
+#[test]
+fn dry_run_admin_scope_on_an_empty_chain_warns_busbar_4026() {
+    let mut app = (*crate::inbound::native::tests::app()).clone();
+    app.admin_chain = Vec::new();
+    let (grants, buf) = capture(|| dry_run_admin_scope(&app, &HeaderMap::new()));
+    assert_eq!(
+        grants,
+        busbar_contract::authz::Grants::default(),
+        "an empty admin chain earns no scope"
+    );
+    let text = buf.text();
+    assert_eq!(
+        text.matches("diag=BUSBAR-4026").count(),
+        1,
+        "exactly one BUSBAR-4026 warn: {text:?}"
+    );
+    assert!(text.contains("WARN"), "{text:?}");
+}

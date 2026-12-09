@@ -1499,3 +1499,82 @@ fn unix(t: SystemTime) -> i64 {
     t.duration_since(UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
+
+#[cfg(test)]
+mod limit_bounds {
+    use super::*;
+    use busbar_contract::crypto::testing::rcgen;
+
+    fn no_env(_: &str) -> Option<String> {
+        None
+    }
+
+    /// 2030-01-01T00:00:00Z.
+    fn at_2030() -> SystemTime {
+        UNIX_EPOCH + Duration::from_secs(1_893_456_000)
+    }
+
+    /// A store holding one operator anchor (a CA valid from 2020 to 2030-03-01), built at 2030-01-01, and
+    /// that anchor's `notAfter` as a time.
+    fn store() -> (TrustStore, SystemTime) {
+        let key = rcgen::KeyPair::generate().expect("key");
+        let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("params");
+        params
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, "Expiring CA");
+        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        params.not_before = rcgen::date_time_ymd(2020, 1, 1);
+        params.not_after = rcgen::date_time_ymd(2030, 3, 1);
+        let cert = params.self_signed(&key).expect("self-signed");
+        let cfg: OutboundTlsCfg =
+            busbar_contract::yaml::from_str(&format!("trust_anchors: [{:?}]\n", cert.pem()))
+                .expect("outbound.tls parses");
+        let store = TrustStore::build(&cfg, at_2030(), &no_env).expect("a valid store");
+        let not_after = {
+            let anchors: Vec<_> = store.anchors().collect();
+            assert_eq!(anchors.len(), 1);
+            UNIX_EPOCH
+                + Duration::from_secs(u64::try_from(anchors[0].not_after).expect("after 1970"))
+        };
+        (store, not_after)
+    }
+
+    fn warned_at(store: &TrustStore) -> Option<SystemTime> {
+        store
+            .warned
+            .lock()
+            .expect("warned")
+            .values()
+            .next()
+            .copied()
+    }
+
+    #[test]
+    fn expiry_warning_fires_at_its_published_value() {
+        assert_eq!(EXPIRY_WARNING, Duration::from_secs(30 * 24 * 3600));
+        let (store, not_after) = store();
+        // One second further out than 30 days: no warning.
+        store.warn_expiring(not_after - EXPIRY_WARNING - Duration::from_secs(1));
+        assert_eq!(warned_at(&store), None, "31 days less a second is not yet");
+        // Exactly 30 days before notAfter: warned.
+        let at = not_after - EXPIRY_WARNING;
+        store.warn_expiring(at);
+        assert_eq!(warned_at(&store), Some(at), "warned at exactly 30 days");
+    }
+
+    #[test]
+    fn expiry_warning_repeat_fires_at_its_published_value() {
+        assert_eq!(EXPIRY_WARNING_REPEAT, Duration::from_secs(24 * 3600));
+        let (store, not_after) = store();
+        let first = not_after - EXPIRY_WARNING;
+        store.warn_expiring(first);
+        assert_eq!(warned_at(&store), Some(first));
+        // A second short of a day: not repeated.
+        store.warn_expiring(first + EXPIRY_WARNING_REPEAT - Duration::from_secs(1));
+        assert_eq!(warned_at(&store), Some(first), "not repeated within a day");
+        // Exactly a day later: repeated.
+        let again = first + EXPIRY_WARNING_REPEAT;
+        store.warn_expiring(again);
+        assert_eq!(warned_at(&store), Some(again), "repeated at exactly a day");
+    }
+}

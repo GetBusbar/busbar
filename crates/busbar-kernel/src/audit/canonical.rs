@@ -286,3 +286,40 @@ fn push_string(out: &mut String, s: &str) {
     }
     out.push('"');
 }
+
+/// PD-LIM2TA: the canonical form's nesting limit at and over its boundary.
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "d")]
+mod lim_tests {
+    use super::{canonical_object, MAX_DEPTH};
+
+    /// `depth` objects, each but the innermost holding the next under `a`.
+    fn nested(depth: usize) -> String {
+        "{\"a\":".repeat(depth - 1) + "{}" + &"}".repeat(depth - 1)
+    }
+
+    #[test]
+    fn lim_max_depth_audit_at_limit_accepted() {
+        let text = nested(MAX_DEPTH);
+        let canonical = canonical_object(&text);
+        assert_eq!(
+            canonical,
+            Ok(text),
+            "objects nested exactly MAX_DEPTH deep are put in canonical form"
+        );
+    }
+
+    #[test]
+    fn lim_max_depth_audit_over_limit_refused() {
+        assert_eq!(
+            canonical_object(&nested(MAX_DEPTH + 1)),
+            Err(()),
+            "objects nested one deeper than MAX_DEPTH are refused"
+        );
+    }
+}
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "d")]
+#[path = "tests/canonical_tests.rs"]
+mod tests;

@@ -836,6 +836,22 @@ mod tests {
     }
 
     #[test]
+    fn lead_ms_fires_at_its_published_value() {
+        assert_eq!(LEAD_MS, 30_000);
+        assert_eq!(LEAD_S, 30);
+        let cache = book(4_096);
+        // A lead begun at second 100 that never settles, with one follower waiting on it.
+        let _hung = lead(cache.start(key(1, 7), 100));
+        let mut waiting = follow(cache.start(key(1, 7), 101));
+        // 29 s on, the lead still stands: nothing is handed and the follower still waits.
+        assert_eq!(cache.expire(100 + 29), 0);
+        assert!((&mut waiting).now_or_never().is_none(), "the lead stands");
+        // At exactly 30 s it lapses and passes to the follower, which now verifies.
+        assert_eq!(cache.expire(100 + 30), 1);
+        assert!(matches!(waiting.now_or_never(), Some(Err(_))));
+    }
+
+    #[test]
     fn the_tick_hands_a_lapsed_lead_to_a_follower() {
         let cache = book(4_096);
         let _hung = lead(cache.start(key(1, 1), 0));
@@ -985,5 +1001,66 @@ mod tests {
             hit(cache.start(key(1, 0), 5)).is_none(),
             "slot 0 was the victim"
         );
+    }
+
+    // ---- PD-LIM2TA: MAX_LEADS (every shard's leads together) at and over its boundary ----
+
+    /// Every lead the table holds: `LEADS_PER_SHARD` standing leads in each of the `SHARDS` shards.
+    fn lim_all_leads(cache: &Verdicts<Who, Answer>) -> Vec<VerdictLead<'_, Who, Answer>> {
+        let mut held = Vec::with_capacity(MAX_LEADS);
+        for shard in 0..SHARDS {
+            let byte = u8::try_from(shard).expect("16 shards");
+            for instance in 0..LEADS_PER_SHARD as u64 {
+                held.push(lead(cache.start(key(instance, byte), 0)));
+            }
+        }
+        held
+    }
+
+    #[test]
+    fn lim_max_leads_at_limit_accepted() {
+        let cache = book(4_096);
+        let held = lim_all_leads(&cache);
+        assert_eq!(
+            held.len(),
+            MAX_LEADS,
+            "MAX_LEADS standing leads, spread over every shard, all lead"
+        );
+    }
+
+    #[test]
+    fn lim_max_leads_over_limit_refused() {
+        let cache = book(4_096);
+        let _held = lim_all_leads(&cache);
+        let over = MAX_LEADS as u64 + 1;
+        for byte in 0..=u8::MAX {
+            assert!(
+                matches!(cache.start(key(over, byte), 0), VerdictGet::Bypass),
+                "with MAX_LEADS leads standing no further lead is taken (credential byte {byte})"
+            );
+        }
+    }
+
+    /// LIM-MAX_LEADS: the lead table holds 4,096 standing leads across its shards; the 4,097th
+    /// credential verifies unshared (`Bypass`), never refused.
+    #[test]
+    fn max_leads_admits_n_and_refuses_n_plus_one() {
+        assert_eq!(MAX_LEADS, 4_096);
+        let cache = book(4_096);
+        let mut held = Vec::new();
+        for byte in 0..16u8 {
+            for instance in 0..256u64 {
+                held.push(lead(cache.start(key(instance, byte), 0)));
+            }
+        }
+        assert_eq!(held.len(), 4_096, "4,096 leads stand at once");
+        for byte in 0..16u8 {
+            assert!(
+                matches!(cache.start(key(256, byte), 0), VerdictGet::Bypass),
+                "a 4,097th lead (shard {byte}) verifies unshared"
+            );
+        }
+        drop(held);
+        assert!(matches!(cache.start(key(256, 0), 1), VerdictGet::Lead(_)));
     }
 }

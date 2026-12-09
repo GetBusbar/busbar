@@ -2813,3 +2813,155 @@ fn key_hash_is_stable_and_shared_with_sticky_routing() {
         crate::plane_driver::sticky_hash(b"session-abc")
     );
 }
+
+/// DEFAULT_ERROR_RATE_WINDOW_S is 30 s: an error recorded at second t is in a lane's error rate
+/// read at t + 30 (the window reaches back 30 s) and out of it at t + 31.
+#[test]
+fn default_error_rate_window_s_holds_at_its_boundary() {
+    assert_eq!(super::in_memory::DEFAULT_ERROR_RATE_WINDOW_S, 30);
+    let all_errors = |rate: Option<f64>| rate.is_some_and(|r| (r - 1.0).abs() < 1e-9);
+    let store = Arc::new(HealthState::new(vec![make_lane_data(0, 10)]));
+    seed_outcome(&store, 0, 1000, true);
+    assert!(all_errors(store.error_rate_in("", 0, 1000)));
+    assert!(
+        all_errors(store.error_rate_in("", 0, 1030)),
+        "30 s on, the error is still in the window"
+    );
+    assert_eq!(
+        store.error_rate_in("", 0, 1031),
+        None,
+        "31 s on, the window holds no outcome"
+    );
+}
+
+// ---- published bounds (F3-SOURCES signoff bindings) ----
+
+/// A hard-down lane is cooled for 1,800 s: refused until the cooldown's last second, a probe is won at it.
+#[test]
+fn a_hard_down_lane_is_cooled_for_exactly_1800_seconds() {
+    assert_eq!(HARD_DOWN_COOLDOWN_SECS, 1800);
+    let store = Arc::new(HealthState::new(vec![make_lane_data(0, 10)]));
+    set_now_for_test(1000);
+    let _ = store
+        .unit
+        .hard_down_all(lane_destination(0), HealthState::now_secs());
+    let until = store.get_lane(0).cell.cooldown_until();
+    assert_eq!(
+        until,
+        1000 + 1800,
+        "the cooldown is 1,800 s from the report"
+    );
+    assert!(
+        !store.usable(0, until - 1),
+        "1,799 s in, the lane is still down"
+    );
+    assert!(
+        store.usable(0, until),
+        "1,800 s in, the lane is probed again"
+    );
+}
+
+/// The error rate is read over the last 30 s: an outcome 29 s old is counted, one 31 s old is not.
+#[test]
+fn the_error_rate_window_is_thirty_seconds() {
+    assert_eq!(super::in_memory::DEFAULT_ERROR_RATE_WINDOW_S, 30);
+    let store = Arc::new(HealthState::new(vec![make_lane_data(0, 10)]));
+    set_now_for_test(1000);
+    seed_outcome(&store, 0, 1000, true);
+    assert_eq!(
+        store.error_rate_in("", 0, 1029),
+        Some(1.0),
+        "an outcome 29 s old is inside the window"
+    );
+    assert_eq!(
+        store.error_rate_in("", 0, 1031),
+        None,
+        "an outcome 31 s old is outside it"
+    );
+}
+
+#[test]
+fn a_lane_lost_to_a_probe_in_flight_hints_a_retry_in_250_milliseconds() {
+    for now in [0, 1_800_000_000, u64::MAX] {
+        assert_eq!(Unavailable::ProbeInFlight.recovery_hint_ms(now), Some(250));
+    }
+}
+
+#[test]
+fn a_shed_request_hints_a_retry_in_1000_milliseconds() {
+    assert_eq!(super::vocab::SHED_RETRY_FLOOR_MS, 1000);
+    for now in [0, 1_800_000_000, u64::MAX] {
+        assert_eq!(Unavailable::Shedding.recovery_hint_ms(now), Some(1000));
+    }
+}
+
+#[test]
+fn a_lane_at_capacity_with_no_drain_estimate_hints_a_recovery_in_2000_milliseconds() {
+    assert_eq!(super::vocab::AT_CAPACITY_RECOVERY_FLOOR_MS, 2000);
+    for now in [0, 1_800_000_000, u64::MAX] {
+        assert_eq!(
+            Unavailable::AtCapacity {
+                drain_hint_ms: None
+            }
+            .recovery_hint_ms(now),
+            Some(2000)
+        );
+    }
+    assert_eq!(
+        Unavailable::AtCapacity {
+            drain_hint_ms: Some(40)
+        }
+        .recovery_hint_ms(0),
+        Some(40),
+        "a drain estimate replaces the floor"
+    );
+}
+
+/// BUSBAR-5040: a lane hard-down in every cell (a definitive answer that no pool can use it) warns once under
+/// 5040, naming the lane's member, trips the default cell and every pool's, and does not mark the lane dead: a
+/// later probe's recovery closes them.
+#[test]
+fn a_lane_hard_down_in_every_cell_warns_busbar_5040_once() {
+    let (lines, _guard) = crate::tests::diag_lines::record();
+    let store = Arc::new(HealthState::new(vec![make_lane_data(0, 10)]));
+    set_now_for_test(9500);
+    store.record_success_in("A", 0, HealthState::now_secs());
+    store.record_success_in("B", 0, HealthState::now_secs());
+    assert!(store.usable(0, 9500) && store.usable_in("A", 0, 9500));
+
+    assert!(
+        store.record_hard_down_all_cells(0, "the credential is revoked", 9500),
+        "the default cell was closed and is now tripped"
+    );
+    let logged = lines.with("BUSBAR-5040");
+    assert_eq!(logged.len(), 1, "{:?}", lines.all());
+    assert_eq!(logged[0].level, tracing::Level::WARN);
+    assert!(
+        logged[0].text.contains("model-0"),
+        "names the lane: {logged:?}"
+    );
+    assert!(
+        logged[0].text.contains("the credential is revoked"),
+        "{logged:?}"
+    );
+    assert!(!store.usable(0, 9500), "the default cell is tripped");
+    assert!(!store.usable_in("A", 0, 9500), "pool A is tripped");
+    assert!(!store.usable_in("B", 0, 9500), "pool B is tripped");
+    assert!(
+        !store.get_lane(0).dead.load(Ordering::Relaxed),
+        "a hard-down is not dead: it recovers"
+    );
+
+    store.recover_lane(0, 9500);
+    assert!(
+        store.usable(0, 9500),
+        "the probe's recovery closes the default cell"
+    );
+    assert!(store.usable_in("A", 0, 9500), "and pool A's");
+    assert!(store.usable_in("B", 0, 9500), "and pool B's");
+    assert_eq!(
+        lines.with("BUSBAR-5040").len(),
+        1,
+        "the recovery warns nothing more"
+    );
+}

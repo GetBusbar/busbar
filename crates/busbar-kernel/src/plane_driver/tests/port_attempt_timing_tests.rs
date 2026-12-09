@@ -601,3 +601,44 @@ fn a_first_contact_served_unchallenged_records_the_credential_attribute() {
         }
     }
 }
+
+/// DOC-SNIP-observability-6 (docs/observability.md): the hot-path level is DEBUG, so a timing span
+/// the hot path opens is recorded only by a subscriber that enables DEBUG.
+#[test]
+fn the_hot_path_trace_level_is_debug_and_the_hot_path_emits_nothing_above_it() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    #[derive(Clone, Default)]
+    struct Opened(Arc<AtomicUsize>);
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Opened {
+        fn on_new_span(
+            &self,
+            _: &tracing::span::Attributes<'_>,
+            _: &tracing::span::Id,
+            _: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    use tracing_subscriber::Layer as _;
+    assert_eq!(
+        crate::observability::HOTPATH_LEVEL,
+        tracing::Level::DEBUG,
+        "the documented hot-path level"
+    );
+    for (filter, expected) in [
+        (tracing::level_filters::LevelFilter::INFO, 0),
+        (tracing::level_filters::LevelFilter::DEBUG, 1),
+    ] {
+        let opened = Opened::default();
+        let subscriber = tracing_subscriber::registry().with(opened.clone().with_filter(filter));
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::callsite::rebuild_interest_cache();
+            let _span = crate::plane_driver::timing::attempt_span();
+        });
+        assert_eq!(
+            opened.0.load(Ordering::SeqCst),
+            expected,
+            "the hot-path span under a {filter} filter"
+        );
+    }
+}

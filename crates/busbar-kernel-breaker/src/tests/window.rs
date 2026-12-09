@@ -171,3 +171,36 @@ fn a_failure_queued_during_recovery_applies_its_window_sample_after_recovery() {
         assert_eq!(cell.outcomes_in_window(now, 1), (1, 1));
     });
 }
+
+/// OUTCOME_WINDOW_BUCKET_CAPACITY is 1024: a cell that saw one outcome in each of 1024 distinct
+/// seconds counts all 1024 in a window reaching back past the first; one more occupied second
+/// drops the oldest, so the same unbounded window counts 1024, not 1025.
+#[test]
+fn a_cell_keeps_exactly_the_bucket_capacity_of_occupied_seconds() {
+    assert_eq!(super::OUTCOME_WINDOW_BUCKET_CAPACITY, 1024);
+    let capacity = u64::try_from(super::OUTCOME_WINDOW_BUCKET_CAPACITY).expect("fits");
+    let at = super::BreakerCell::new();
+    for second in 1..=capacity {
+        at.record_success(second);
+    }
+    assert_eq!(at.outcomes_in_window(capacity, u64::MAX), (1024, 0));
+    assert_eq!(
+        at.outcomes_in_window(capacity, capacity - 1),
+        (1024, 0),
+        "the window from second 1 holds every outcome"
+    );
+    let over = super::BreakerCell::new();
+    for second in 1..=capacity + 1 {
+        over.record_success(second);
+    }
+    assert_eq!(
+        over.outcomes_in_window(capacity + 1, u64::MAX),
+        (1024, 0),
+        "the 1025th occupied second evicts the first"
+    );
+    assert_eq!(
+        over.outcomes_in_window(capacity + 1, capacity),
+        (1024, 0),
+        "second 1 is inside the window but no longer retained"
+    );
+}

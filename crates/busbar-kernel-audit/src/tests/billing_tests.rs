@@ -489,3 +489,157 @@ fn a_billing_line_is_written_under_names_no_build_wrote_before() {
         "a body under the dev build's names is read as a record"
     );
 }
+
+/// PD-LIM1: a selected (V9) journal body of exactly BILLING_RECORD_BYTES (16 MiB) is written and read back;
+/// one byte more is refused by the writer, and a body one byte over is refused by the reader.
+#[test]
+fn billing_record_bytes_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(BILLING_RECORD_BYTES, 16 * 1024 * 1024);
+    let sized = |pad: usize| {
+        let mut line = record(PartitionedBillingV1::new(facts(1)).unwrap());
+        line.controls.hold_ref = Some("x".repeat(pad));
+        line.hash = digest_record(&line);
+        line
+    };
+    let base = journal_body(&sized(0)).unwrap().len();
+    assert!(base < BILLING_RECORD_BYTES);
+    let at_limit = sized(BILLING_RECORD_BYTES - base);
+    let body = journal_body(&at_limit).expect("a 16 MiB body is written");
+    assert_eq!(body.len(), BILLING_RECORD_BYTES);
+    let decoded = from_journal_body(&body, &|_| None)
+        .expect("a 16 MiB body is read")
+        .expect("a record");
+    assert_eq!(decoded, at_limit);
+    assert!(
+        journal_body(&sized(BILLING_RECORD_BYTES - base + 1)).is_err(),
+        "one byte more is refused"
+    );
+    let mut over = body;
+    over.push(0);
+    assert_eq!(
+        from_journal_body(&over, &|_| None).err(),
+        Some("selected audit body exceeds its byte bound".to_owned())
+    );
+}
+
+/// A sink that counts the bytes a body frames: four before each text, eight for each number.
+struct Counting(usize);
+impl crate::recipe::FieldSink for Counting {
+    fn text(&mut self, _: &'static str, value: &str) {
+        self.0 += 4 + value.len();
+    }
+    fn text_fmt(&mut self, _: &'static str, value: std::fmt::Arguments<'_>) {
+        self.0 += 4 + std::fmt::format(value).len();
+    }
+    fn num(&mut self, _: &'static str, _: u64) {
+        self.0 += 8;
+    }
+}
+
+fn extension_bytes(billing: &PartitionedBillingV1) -> usize {
+    let mut counting = Counting(0);
+    billing.visit(&mut counting);
+    counting.0
+}
+
+/// Grow `text` by up to `*extra` bytes, never past `cap`.
+fn grow(text: &mut String, cap: usize, extra: &mut usize) {
+    let add = cap.saturating_sub(text.len()).min(*extra);
+    text.push_str(&"x".repeat(add));
+    *extra -= add;
+}
+
+/// 256 attempts whose identity texts carry `extra` bytes more than the shortest valid ones, each text within
+/// the 4096-byte identity bound.
+fn padded(mut extra: usize) -> BillingFacts {
+    let mut padded = facts(256);
+    grow(&mut padded.request_member_group, 4096, &mut extra);
+    for partition in &mut padded.partitions {
+        partition.resource = Some("r".into());
+    }
+    for partition in &mut padded.partitions {
+        grow(&mut partition.lane, 4096, &mut extra);
+        for text in [
+            partition.provider.as_mut(),
+            partition.selected_member_group.as_mut(),
+            partition.resource.as_mut(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            grow(text, 4096, &mut extra);
+        }
+    }
+    assert_eq!(extra, 0, "the facts hold the padding");
+    padded
+}
+
+/// LIM-ATTEMPTS (billing): 256 attempt partitions are admitted, with or without the session partition ahead of
+/// them; a 257th is refused.
+#[test]
+fn attempts_in_billing_admits_n_and_refuses_n_plus_one() {
+    let session = || BillingPartition {
+        scope: PartitionScope::Session,
+        kind: TargetKind::Session,
+        instance: "p".into(),
+        lane: "p\u{1f}".into(),
+        provider: None,
+        selected_member_group: None,
+        resource: None,
+        transport: None,
+        finality: Finality::Complete,
+        classes: BTreeMap::new(),
+    };
+    let with_session = |attempts: u32| {
+        let mut value = facts(attempts);
+        value.partitions.insert(0, session());
+        value
+    };
+    assert!(PartitionedBillingV1::new(facts(256)).is_ok());
+    assert!(PartitionedBillingV1::new(facts(257)).is_err());
+    let admitted = PartitionedBillingV1::new(with_session(256)).unwrap();
+    assert_eq!(admitted.facts().partitions.len(), 257);
+    assert!(PartitionedBillingV1::new(with_session(257)).is_err());
+}
+
+/// LIM-ID_BYTES (billing): an identity text of 4096 bytes is admitted, 4097 is refused, and so is the empty one.
+#[test]
+fn id_bytes_in_billing_admits_n_and_refuses_n_plus_one() {
+    let group = |n: usize| {
+        let mut value = facts(1);
+        value.request_member_group = "g".repeat(n);
+        value
+    };
+    assert!(PartitionedBillingV1::new(group(4096)).is_ok());
+    assert!(PartitionedBillingV1::new(group(4097)).is_err());
+    assert!(PartitionedBillingV1::new(group(0)).is_err());
+    let provider = |n: usize| {
+        let mut value = facts(1);
+        value.partitions[0].provider = Some("p".repeat(n));
+        value
+    };
+    assert!(PartitionedBillingV1::new(provider(4096)).is_ok());
+    assert!(PartitionedBillingV1::new(provider(4097)).is_err());
+    let reason = |n: usize| {
+        let mut value = facts(1);
+        value.disposition = BillingDisposition::Cancel("r".repeat(n));
+        value
+    };
+    assert!(PartitionedBillingV1::new(reason(4096)).is_ok());
+    assert!(PartitionedBillingV1::new(reason(4097)).is_err());
+}
+
+/// LIM-BILLING_BYTES (billing): a billing extension of exactly 4,194,304 framed bytes is admitted, one byte
+/// more is refused.
+#[test]
+fn billing_bytes_in_billing_admits_n_and_refuses_n_plus_one() {
+    const LIMIT: usize = 4_194_304;
+    let floor = extension_bytes(&PartitionedBillingV1::new(padded(0)).unwrap());
+    let exact = PartitionedBillingV1::new(padded(LIMIT - floor))
+        .expect("an extension of exactly 4 MiB is admitted");
+    assert_eq!(extension_bytes(&exact), LIMIT);
+    assert!(
+        PartitionedBillingV1::new(padded(LIMIT - floor + 1)).is_err(),
+        "an extension of 4 MiB + 1 is refused"
+    );
+}

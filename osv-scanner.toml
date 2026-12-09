@@ -1,5 +1,3 @@
-# Mirrors the deny.toml advisory exception: RUSTSEC-2024-0436 (`paste`, unmaintained proc-macro, no unsafe,
-# no runtime code) arrives only through tikv-jemalloc-ctl, a test-only dev-dependency (UNSAFE-MIN QJ, r3.1).
-[[IgnoredVulns]]
-id = "RUSTSEC-2024-0436"
-reason = "paste: unmaintained, proc-macro only; reached solely via the test-only tikv-jemalloc-ctl dev-dependency (see deny.toml)"
+# The root OSV policy: the vulnerabilities osv-scanner may ignore. Each one mirrors a row of deny.toml's
+# [advisories] ignore (busbar-ci-checks the_osv_policy_ignores_only_what_deny_toml_ignores). None today:
+# paste (RUSTSEC-2024-0436) is banned in deny.toml and left the graph (tikv-jemalloc-ctl takes pastey).

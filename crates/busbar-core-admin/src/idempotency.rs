@@ -192,6 +192,11 @@ pub mod durable {
 
     const MAX_GENERATIONS: u32 = 64;
 
+    /// Test seam: `MAX_GENERATIONS`, the claims one Idempotency-Key may take, for the boundary
+    /// tests that drive the durable store from the root crate.
+    #[cfg(any(test, feature = "test-support"))]
+    pub const TEST_MAX_GENERATIONS: u32 = MAX_GENERATIONS;
+
     /// Where the bounded sweep resumes: one page per settle, not the whole replay kind.
     static SWEEP_AFTER: std::sync::Mutex<Option<busbar_kernel::persistence::scoped::Cursor>> =
         std::sync::Mutex::new(None);

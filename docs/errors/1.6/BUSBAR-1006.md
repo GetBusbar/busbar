@@ -1,5 +1,5 @@
 ---
-title: "BUSBAR-1006: Admin store operation failed (generic 500; store detail logged server-side)"
+title: "BUSBAR-1006: Admin store operation failed (store detail logged server-side)"
 description: "What Busbar error BUSBAR-1006 means, why it happens, and how to fix it."
 slug: docs/1.6/errors/BUSBAR-1006
 ---
@@ -8,7 +8,7 @@ slug: docs/1.6/errors/BUSBAR-1006
 
 ## What it means
 
-An admin API CRUD or read operation against the governance/durable store returned an error, so busbar answers the admin request with a generic 500. The store's own error (which may embed SQL fragments or backend paths) is logged server-side only — the response body carries no store internals. The `operation` field names which call failed.
+An admin API CRUD or read operation against the governance/durable store (or, for a plugin install or removal, the plugins directory) returned an error. busbar answers the admin request with a generic 500, except where the outcome is known: when the Store could not read a key's credential index or record an Idempotency-Key, nothing was done and the answer is a retryable 503 `unavailable`; when a key mint committed but its cache reconciliation failed, the answer is 409 `mutation_applied` with no secret; when the Store did not keep an Idempotency-Key's outcome, the answer already sent stands and a retry is refused as in flight until the claim lapses. The store's own error (which may embed SQL fragments or backend paths) is logged server-side only — the response body carries no store internals. The `operation` field names which call failed.
 
 ## How to fix it
 

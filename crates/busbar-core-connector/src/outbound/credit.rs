@@ -345,6 +345,27 @@ mod tests {
         assert_eq!((credit.stream_bound(), credit.connection_bound()), (0, 0));
     }
 
+    /// MIB is 1 MiB (1_048_576), the multiplexed fixture's stream window: one stream holds
+    /// exactly MIB bytes, and one byte more is a stream overrun (not a connection overrun: the
+    /// connection window is 4 * MIB).
+    #[test]
+    fn a_stream_window_of_one_mib_holds_mib_bytes_and_refuses_one_more() {
+        assert_eq!(MIB, 1_048_576);
+        let mut credit = h2();
+        assert_eq!(credit.stream_bound(), MIB);
+        let mut stream = StreamCredit::default();
+        assert_eq!(credit.received(&mut stream, MIB - 1), Ok(()));
+        assert_eq!(credit.received(&mut stream, 1), Ok(()), "byte MIB is held");
+        assert_eq!(stream.held(), u64::from(MIB));
+        assert_eq!(
+            credit.received(&mut stream, 1),
+            Err(Overrun::Stream),
+            "byte MIB + 1 overruns the stream window"
+        );
+        assert_eq!(stream.held(), u64::from(MIB));
+        assert_eq!(credit.outstanding(), u64::from(MIB));
+    }
+
     /// The published grant share is 2 (one half of the window): with a 1 MiB stream window, one byte short
     /// of 524 288 owed gives no credit, and the byte that makes exactly 524 288 owed gives all of it.
     #[test]
@@ -363,5 +384,34 @@ mod tests {
             Some(524_288),
             "exactly half the window is owed: all of it is given"
         );
+    }
+}
+
+#[cfg(test)]
+mod limit_bounds {
+    use super::super::records::S_MULTIPLEX;
+    use super::*;
+
+    #[test]
+    fn grant_share_fires_at_its_published_value() {
+        assert_eq!(GRANT_SHARE, 2);
+        const WINDOW: u32 = 1024;
+        let mut credit = Credit::new(Session {
+            flags: S_MULTIPLEX,
+            stream_window: WINDOW,
+            conn_window: 1 << 30,
+            _r: 0,
+        });
+        let mut stream = StreamCredit::default();
+        credit.received(&mut stream, WINDOW).expect("a full window");
+        // Owed one byte short of half the stream window: no credit yet.
+        assert_eq!(credit.taken(&mut stream, 511), None, "511 of 1024 owed");
+        // Exactly half the window owed: the whole owed count is granted at once.
+        assert_eq!(
+            credit.taken(&mut stream, 1),
+            Some(512),
+            "512 of 1024 owed is due"
+        );
+        assert_eq!(stream.owed, 0);
     }
 }

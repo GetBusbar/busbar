@@ -334,8 +334,9 @@ pub(crate) fn default_block_private_addresses() -> bool {
 pub struct OutboundCfg {
     /// The destination guard refuses ordinary private-address dials (default `true`). A GLOBAL
     /// switch, kept until per-registration private reach replaces it: a core-selected
-    /// registration may carry its own `allow_private`; configured providers retain reach only to
-    /// their own base/token origins; operator-infrastructure Needs retain their declared-target
+    /// registration may carry its own `allow_private`; a provider reaches a private address only
+    /// when its `base_url` is written in config.yaml or it sets `allow_private: true` (a
+    /// catalog's `base_url` needs it); operator-infrastructure Needs retain their declared-target
     /// policy. Metadata, own-listener protection and TLS policy remain enforced either way.
     #[serde(default = "default_block_private_addresses")]
     pub block_private_addresses: bool,
@@ -623,7 +624,7 @@ const REMOVED_ADVANCED: [(&str, &str); 2] = [
     (
         "allow_destinations",
         "a private address is reached only by a registration that sets its own allow_private, \
-         or by a provider's own origin",
+         or by a provider whose base_url you wrote in config.yaml or that sets allow_private",
     ),
     (
         "rate_sweep_interval",

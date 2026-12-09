@@ -331,3 +331,71 @@ async fn actual_route_read_failure_reclaims_partial_input_before_refusing() {
     assert_eq!(response.status(), axum::http::StatusCode::BAD_REQUEST);
     assert_eq!(budget.used(), (0, 0));
 }
+
+/// The core routes a listener serves with no credential (`RouteAuth::None`), as `(method, path)`,
+/// leaving out the authorization server's public paths (documented with the issuer, and mounted only
+/// when an owner is linked).
+fn open_core_routes(table: &crate::core_routes::CoreRouteTable) -> Vec<(String, String)> {
+    let issuer = crate::issuer::seam::public_paths();
+    let mut open: Vec<(String, String)> = table
+        .routes()
+        .iter()
+        .filter(|r| r.auth == RouteAuth::None && !issuer.contains(&r.path))
+        .map(|r| (r.method.as_str().to_string(), r.path.clone()))
+        .collect();
+    open.sort();
+    open.dedup();
+    open
+}
+
+/// THREAT_MODEL.md T2 "Unauthenticated by design": on the data listener, core itself serves exactly
+/// the health endpoints and the two `/auth/*` exchanges (whose handlers judge their callers) with no
+/// credential. Any other core route a change opens fails here until the threat model names it.
+#[test]
+fn the_data_listeners_open_core_routes_are_exactly_the_documented_set() {
+    let table = crate::router::base_data_router(
+        &crate::plugin_routes::PluginRouteTable::default(),
+        &Default::default(),
+        Vec::new(),
+        crate::auth::login::LoginRoutes::default(),
+    )
+    .1;
+    let documented = [
+        ("DELETE", crate::auth::delegate::AUTH_DELEGATE_ITEM_PATH),
+        ("GET", crate::auth::HEALTHZ_PATH),
+        ("GET", crate::auth::LIVEZ_PATH),
+        ("GET", crate::auth::READYZ_PATH),
+        ("GET", crate::auth::exchange::AUTH_TOKEN_PATH),
+        ("POST", crate::auth::delegate::AUTH_DELEGATE_PATH),
+        ("POST", crate::auth::exchange::AUTH_TOKEN_PATH),
+    ];
+    let mut expected: Vec<(String, String)> = documented
+        .iter()
+        .map(|(method, path)| ((*method).to_string(), (*path).to_string()))
+        .collect();
+    expected.sort();
+    assert_eq!(open_core_routes(&table), expected);
+    // The data plane's own bar is still required everywhere else core mounts.
+    assert!(table
+        .routes()
+        .iter()
+        .any(|r| r.path == "/stats" && r.auth == RouteAuth::Key));
+}
+
+/// THREAT_MODEL.md T2: on the admin listener core serves only the health endpoints with no
+/// credential; every other admin route takes the admin bar.
+#[test]
+fn the_admin_listeners_open_core_routes_are_exactly_the_health_endpoints() {
+    let (_, table) =
+        crate::off_path::router::admin_routes(&crate::plugin_routes::PluginRouteTable::default());
+    let mut expected: Vec<(String, String)> = [
+        crate::auth::HEALTHZ_PATH,
+        crate::auth::LIVEZ_PATH,
+        crate::auth::READYZ_PATH,
+    ]
+    .iter()
+    .map(|path| ("GET".to_string(), (*path).to_string()))
+    .collect();
+    expected.sort();
+    assert_eq!(open_core_routes(&table), expected);
+}

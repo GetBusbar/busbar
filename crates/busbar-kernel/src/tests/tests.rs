@@ -14,6 +14,9 @@ use crate::router::{
 use axum::Router;
 use busbar_contract::json::{self, JsonValueTrait};
 
+#[path = "diag_lines.rs"]
+pub(crate) mod diag_lines;
+
 #[cfg(busbar_unit_tests = "c")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn test_inbound_concurrency_layer_added_only_when_positive() {
@@ -1053,4 +1056,132 @@ fn security_headers_stamp_hsts_over_tls_only_and_never_replace_an_answers_own() 
         HeaderMap::new(),
     );
     assert!(off.is_empty(), "both switched off send nothing: {off:?}");
+}
+
+/// The text of every event the thread logged, `name=value` per field, with its level.
+#[derive(Clone, Default)]
+struct Boot(std::sync::Arc<std::sync::Mutex<Vec<(tracing::Level, String)>>>);
+
+struct BootFields<'a>(&'a mut String);
+
+impl tracing::field::Visit for BootFields<'_> {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        use std::fmt::Write as _;
+        let _ = write!(self.0, " {}={:?}", field.name(), value);
+    }
+}
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Boot {
+    fn on_event(&self, e: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        let mut line = String::new();
+        e.record(&mut BootFields(&mut line));
+        self.0.lock().unwrap().push((*e.metadata().level(), line));
+    }
+}
+
+fn boot_log() -> (Boot, tracing::subscriber::DefaultGuard) {
+    use tracing_subscriber::layer::SubscriberExt as _;
+    let boot = Boot::default();
+    let guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(boot.clone()));
+    (boot, guard)
+}
+
+/// BUSBAR-8017: durable keys that the running auth chain does not verify are announced at ERROR
+/// with the code and the key count; with `keys` in the chain, an empty store or an ephemeral
+/// store nothing is.
+#[cfg(busbar_unit_tests = "c")]
+#[test]
+fn inert_durable_keys_are_announced_at_error_with_busbar_8017_and_only_then() {
+    let (boot, _guard) = boot_log();
+    for (durable, keys, in_chain) in [(true, 3, true), (true, 0, false), (false, 5, false)] {
+        assert!(!crate::appbuild::announce_inert_durable_keys(
+            durable, keys, in_chain
+        ));
+    }
+    assert!(
+        boot.0.lock().unwrap().is_empty(),
+        "{:?}",
+        boot.0.lock().unwrap()
+    );
+    assert!(crate::appbuild::announce_inert_durable_keys(true, 3, false));
+    let lines = boot.0.lock().unwrap().clone();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0].0, tracing::Level::ERROR);
+    assert!(
+        lines[0].1.contains("diag=BUSBAR-8017") && lines[0].1.contains("3 key"),
+        "{}",
+        lines[0].1
+    );
+}
+
+/// BUSBAR-8015: store settings holding a secret reference that does not resolve warn (not fail)
+/// with the code, the store module and the error; settings that resolve warn nothing.
+#[cfg(busbar_unit_tests = "c")]
+#[test]
+fn store_settings_with_an_unresolvable_secret_ref_warn_busbar_8015_and_resolvable_ones_do_not() {
+    use crate::config::secret::{fixed_reference, fixed_value, SecretResolver};
+    use busbar_contract::json;
+    let (boot, _guard) = boot_log();
+    let var = format!("BUSBAR_STORE_8015_{}", std::process::id());
+    let settings = |reference: &str| {
+        let credential =
+            json::to_value(&fixed_reference(reference).authoring(&crate::seal::acquire())).unwrap();
+        json::from_value::<busbar_contract::plugin_settings::Settings>(&json::json!({
+            "credential": credential,
+        }))
+        .expect("the fixture store settings are an object")
+    };
+    let declared = vec!["credential".to_string()];
+    assert!(!crate::appbuild::warn_unresolved_store_settings(
+        &settings(&var),
+        &declared,
+        &[],
+        "store-8015",
+        &fixed_value(&var, b"value"),
+    ));
+    // A reference that resolves logs its INFO line (plugin_settings: "resolved as a SECRET
+    // REFERENCE"), never a warning and never BUSBAR-8015.
+    {
+        let mut heard = boot.0.lock().unwrap();
+        assert!(
+            !heard.iter().any(|(level, line)| {
+                *level == tracing::Level::WARN
+                    || *level == tracing::Level::ERROR
+                    || line.contains("BUSBAR-8015")
+            }),
+            "{heard:?}"
+        );
+        heard.clear();
+    }
+    assert!(crate::appbuild::warn_unresolved_store_settings(
+        &settings(&var),
+        &declared,
+        &[],
+        "store-8015",
+        &SecretResolver::builtins_only(),
+    ));
+    let lines = boot.0.lock().unwrap().clone();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0].0, tracing::Level::WARN);
+    assert!(
+        lines[0].1.contains("diag=BUSBAR-8015")
+            && lines[0].1.contains("store-8015")
+            && lines[0].1.contains("credential"),
+        "{}",
+        lines[0].1
+    );
+}
+
+/// A request that dispatched no upstream call records `u64::MAX` as its round trip: only that value reads as
+/// none (its `Server-Timing` is the whole time), and the largest value below it is a real round trip.
+#[cfg(busbar_unit_tests = "c")]
+#[test]
+fn only_u64_max_reads_as_no_upstream_round_trip() {
+    assert_eq!(NO_UPSTREAM_RTT, u64::MAX);
+    assert!((server_timing_dur_ms(57, u64::MAX) - 0.057).abs() < 1e-9);
+    assert_eq!(
+        server_timing_dur_ms(57, u64::MAX - 1),
+        0.0,
+        "u64::MAX - 1 is a real round trip, longer than the whole time"
+    );
 }

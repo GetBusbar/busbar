@@ -144,3 +144,78 @@ pub fn plugin_cell_cfg(kind: busbar_contract::plugin::Kind) -> BreakerCfg {
         bench_below_trip_threshold: false,
     }
 }
+
+#[cfg(test)]
+mod limit_bounds {
+    use super::*;
+    use crate::cell::{BreakerCell, FailureEffect};
+
+    const T0: u64 = 1_800_000_000;
+
+    #[test]
+    fn default_window_secs_holds_at_its_boundary() {
+        assert_eq!(DEFAULT_WINDOW_SECS, 30);
+        let cfg = BreakerCfg::default();
+        assert_eq!(cfg.trip.window_s, 30);
+        assert_eq!(cfg.trip.min_requests, 5);
+        // Four failures at T0, the fifth exactly 30 s later: all five are in the window, so the
+        // error rate (5 of 5) trips the cell.
+        let within = BreakerCell::new();
+        for _ in 0..4 {
+            assert_ne!(
+                within.record_failure(T0, &cfg, None, 0),
+                FailureEffect::Tripped
+            );
+        }
+        assert_eq!(within.outcomes_in_window(T0 + 30, 30), (4, 4));
+        assert_eq!(
+            within.record_failure(T0 + 30, &cfg, None, 0),
+            FailureEffect::Tripped
+        );
+        // The fifth 31 s later: the four at T0 have left the window, one outcome is below
+        // min_requests, and the cell does not trip.
+        let past = BreakerCell::new();
+        for _ in 0..4 {
+            assert_ne!(
+                past.record_failure(T0, &cfg, None, 0),
+                FailureEffect::Tripped
+            );
+        }
+        assert_eq!(past.outcomes_in_window(T0 + 31, 30), (0, 0));
+        assert_eq!(
+            past.record_failure(T0 + 31, &cfg, None, 0),
+            FailureEffect::Benched
+        );
+    }
+
+    #[test]
+    fn default_base_cooldown_secs_holds_at_its_boundary() {
+        assert_eq!(DEFAULT_BASE_COOLDOWN_SECS, 15);
+        let cfg = BreakerCfg::default();
+        assert_eq!(cfg.base_cooldown_secs, 15);
+        // A fresh trip (streak 0) arms the base, jittered by at most a tenth (1 s): 14 to 16 s.
+        let mut seen = std::collections::BTreeSet::new();
+        for at in 0..2_000u64 {
+            let cell = BreakerCell::new();
+            seen.insert(cell.compute_cooldown_with_retry_after(T0 + at, &cfg, None, 0));
+        }
+        assert_eq!(
+            seen.iter().copied().collect::<Vec<_>>(),
+            vec![14, 15, 16],
+            "the base cooldown is 15 s within its 1 s jitter"
+        );
+        // A fresh cell opened at T0 cools through T0 + 13 and is admissible again by T0 + 16.
+        let cell = BreakerCell::new();
+        cell.open(T0, &cfg, None, 0);
+        let until = cell.cooldown_until();
+        assert!(
+            (T0 + 14..=T0 + 16).contains(&until),
+            "cooldown until {until} is T0 + 15 within jitter"
+        );
+        assert!(!cell.ready(T0 + 13), "still cooling 13 s after the trip");
+        assert!(
+            cell.ready(T0 + 16),
+            "a probe is admissible 16 s after the trip"
+        );
+    }
+}

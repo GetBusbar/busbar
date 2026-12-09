@@ -166,7 +166,7 @@ fn boot_1_5_5(dir: &Path, upstream: &Scripted) -> common::chat_spend::Gateway {
              token: {{ env: BUSBAR_ADMIN_TOKEN }}\n\
              auth:\n  chain: [keys]\n  signing_key: {{ file: \"{signing}\" }}\n  \
              admin_auth: [admin-tokens]\n\
-             providers:\n  mock:\n    api_key: none\n\
+             providers:\n  mock:\n    api_key: none\n    allow_private: true\n\
              models:\n  test-model:\n    provider: mock\n\
              per_request_fee: 0\n\
              rate_card:\n  test-model: {{ input_utok: 3.0, output_utok: 15.0 }}\n\

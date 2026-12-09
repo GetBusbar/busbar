@@ -109,3 +109,39 @@ fn the_plugin_cell_appears_in_the_stats_view() {
         "a caller holding a key sees no plugin instance"
     );
 }
+
+#[test]
+fn a_configured_plane_that_is_not_open_makes_the_node_not_ready_with_busbar_7112() {
+    let decl: &'static crate::plane_driver::registry::PlaneDecl = Box::leak(Box::new(
+        crate::plane_driver::dispatch::neutral_sibling_decl(
+            "unopened-plane",
+            "unopened-section",
+            "member",
+        ),
+    ));
+    crate::plane_driver::registry::publish_planes(&[decl]);
+    let mut app = (*crate::inbound::native::tests::app()).clone();
+    app.plane_slots.insert(
+        "unopened-plane",
+        std::sync::Arc::new(crate::plane_driver::door::DoorSlot {
+            section: crate::plane_driver::door::DoorSection::new(
+                None,
+                "unopened-section",
+                busbar_contract::yaml::Value::Null,
+            ),
+            facing: Default::default(),
+            opened: false,
+            refused_ms: 1_234,
+        }),
+    );
+    let probes = crate::endpoints::ProbeState::new(None);
+    let reasons = probes.readiness(&app);
+    let plane = reasons
+        .iter()
+        .find(|r| r.diagnostic.code == 7112)
+        .unwrap_or_else(|| panic!("a plane that is not open is a reason: {reasons:?}"));
+    assert_eq!(
+        plane.since_ms, 1_234,
+        "the reason states when it stopped serving"
+    );
+}

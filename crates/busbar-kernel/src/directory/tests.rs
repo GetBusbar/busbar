@@ -175,6 +175,23 @@ mod two_replicas {
         panic!("published directory did not refresh");
     }
 
+    /// INBOUND is the link's inbound auth id 7 (the id a provisioning instance's hold sets are
+    /// published under): a replica whose link names id 7 holds exactly one set under 7 and none
+    /// under either neighbour (6, 8).
+    #[tokio::test]
+    async fn inbound_holds_at_its_boundary() {
+        assert_eq!(INBOUND, 7);
+        let store = crate::real_store::core().await;
+        let published = replica(&store).await;
+        assert_eq!(
+            published.for_inbound(INBOUND).map(<[_]>::len),
+            Some(1),
+            "the one instance's hold set is published under inbound id 7"
+        );
+        assert!(published.for_inbound(INBOUND - 1).is_none(), "none under 6");
+        assert!(published.for_inbound(INBOUND + 1).is_none(), "none under 8");
+    }
+
     fn holds(h: &super::super::Holds, principal: &str) -> bool {
         h.for_inbound(INBOUND)
             .is_some_and(|sets| sets.iter().any(|s| s.holds(principal)))
@@ -218,6 +235,26 @@ mod two_replicas {
         assert!(seen, "the other replica never saw the committed hold");
         assert!(!holds(&b, "bob"));
     }
+}
+
+/// LIM-MAX_CLIENTS: a provisioning block may name 64 principals; a 65th is refused, naming the key
+/// and the bound.
+#[test]
+fn max_clients_admits_n_and_refuses_n_plus_one() {
+    let with = |n: usize| {
+        let mut c = cfg();
+        c.clients = (0..n).map(|i| format!("scim-client-{i}").into()).collect();
+        check_provisioning("scim", &c, OK, &|name| name == "example-auth")
+    };
+    assert!(with(64).is_ok(), "64 principals are accepted");
+    let refused = with(65).expect_err("a 65th principal is refused");
+    assert!(
+        refused
+            .iter()
+            .any(|r| r
+                == "identity-providers.scim.provisioning.clients: 1 to 64 principals required"),
+        "{refused:?}"
+    );
 }
 
 fn shape_refusals(edit: impl FnOnce(&mut ProvisioningCfg)) -> Vec<String> {

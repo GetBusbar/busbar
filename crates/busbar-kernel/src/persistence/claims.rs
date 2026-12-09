@@ -787,3 +787,51 @@ fn outcome(submission: Submission, expires_at: u64) -> Result<Option<Outcome>, E
 #[cfg(busbar_unit_tests = "b")]
 #[path = "claims_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "b")]
+mod limit_bounds {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn default_claim_sweep_max_rest_secs_holds_at_its_boundary() {
+        assert_eq!(crate::config::limits::DEFAULT_CLAIM_SWEEP_MAX_REST_SECS, 60);
+        assert_eq!(CLAIM_SWEEP_MAX_REST, std::time::Duration::from_secs(60));
+        let start = tokio::time::Instant::now();
+        let secs = std::time::Duration::from_secs;
+
+        // A complete pass that saw no live claim rests exactly the maximum.
+        let idle = SweepState::new("owner", "kind")
+            .expect("a scope")
+            .rested("owner", "kind")
+            .expect("rests");
+        assert_eq!(idle.rest_until, Some(start + secs(60)));
+        assert!(!idle.due(start + secs(59)), "not due before 60 s");
+        assert!(idle.due(start + secs(60)), "due at 60 s");
+
+        // A live claim lapsing far later is not waited for past the maximum.
+        let mut far = SweepState::new("owner", "kind").expect("a scope");
+        far.min_live = Some((1_000_000 + 3_600, 1_000_000));
+        let far = far.rested("owner", "kind").expect("rests");
+        assert_eq!(far.rest_until, Some(start + secs(60)));
+
+        // One lapsing sooner sets a shorter rest: 58 s to its expiry plus one is 59 s, under the cap.
+        let mut near = SweepState::new("owner", "kind").expect("a scope");
+        near.min_live = Some((1_000_000 + 58, 1_000_000));
+        let near = near.rested("owner", "kind").expect("rests");
+        assert_eq!(near.rest_until, Some(start + secs(59)));
+        // 59 s to its expiry plus one is exactly the cap; 60 s plus one is held to it.
+        let mut at = SweepState::new("owner", "kind").expect("a scope");
+        at.min_live = Some((1_000_000 + 59, 1_000_000));
+        assert_eq!(
+            at.rested("owner", "kind").expect("rests").rest_until,
+            Some(start + secs(60))
+        );
+        let mut over = SweepState::new("owner", "kind").expect("a scope");
+        over.min_live = Some((1_000_000 + 60, 1_000_000));
+        assert_eq!(
+            over.rested("owner", "kind").expect("rests").rest_until,
+            Some(start + secs(60))
+        );
+    }
+}

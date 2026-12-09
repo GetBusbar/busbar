@@ -8,7 +8,7 @@ slug: docs/1.6/errors/BUSBAR-4056
 
 ## What it means
 
-Mints and revokes are counted per root key, per node, in memory, against `delegated_mint.rate`; the window is spent.
+Mints and revokes are counted per root key, per node, in memory, against `delegated_mint.rate`; the window is spent. A node tracks at most 65,536 root keys at once: while every tracked root key is inside its window, a root key it does not yet track is refused the same way until one window ends.
 
 ## How to fix it
 

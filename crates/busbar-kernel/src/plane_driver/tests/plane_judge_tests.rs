@@ -457,3 +457,27 @@ async fn max_destination_admits_n_and_refuses_n_plus_one() {
     let over = "a".repeat(2_049);
     assert_eq!(judge.judge(&over, 0, 0, soon()).await, DEST_NO_HOST);
 }
+
+// ---- PD-LIM2TA: MAX_DESTINATION at and over its boundary, against the real constant ----
+
+#[tokio::test]
+async fn lim_max_destination_at_limit_accepted() {
+    let judge = PlaneJudge::new(Arc::new(Guarded::default()));
+    let at_limit = "a".repeat(MAX_DESTINATION);
+    assert_eq!(
+        judge.judge(&at_limit, 0, 0, soon()).await,
+        DEST_ALLOWED,
+        "a destination of MAX_DESTINATION bytes is judged"
+    );
+}
+
+#[tokio::test]
+async fn lim_max_destination_over_limit_refused() {
+    let judge = PlaneJudge::new(Arc::new(Guarded::default()));
+    let over = "a".repeat(MAX_DESTINATION + 1);
+    assert_eq!(
+        judge.judge(&over, 0, 0, soon()).await,
+        DEST_NO_HOST,
+        "a destination one byte over MAX_DESTINATION is DEST_NO_HOST"
+    );
+}

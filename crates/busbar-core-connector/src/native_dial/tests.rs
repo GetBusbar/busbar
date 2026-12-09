@@ -496,6 +496,9 @@ mod driven {
     /// How long any one step of these tests may take before it is a hang.
     const HANG: Duration = Duration::from_secs(10);
 
+    /// How late a far end's TLS completes after its connect or tunnel, well inside a dial's one open bound.
+    const LATE: Duration = Duration::from_secs(1);
+
     /// The request head the framer writes.
     const REQUEST: &[u8] = b"GET / HTTP/1.1\r\n\r\n";
 
@@ -1166,7 +1169,6 @@ mod driven {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn tls_after_connect_keeps_the_remaining_long_overall_budget() {
         const OPEN: Duration = Duration::from_secs(4);
-        const LATE: Duration = Duration::from_secs(1);
         let pki = pki();
         let listener = TcpListener::bind("127.0.0.1:0").expect("the proxy");
         let proxy = listener.local_addr().expect("its address");
@@ -1688,7 +1690,7 @@ mod driven {
     }
 
     /// A message core sends after the far end's end.
-    const LATE: &[u8] = b"late";
+    const LATE_BYTES: &[u8] = b"late";
 
     /// [`closing_with_a_code`], as a message transport that answers the far end's close with its own close frame,
     /// and writes the messages core sends.
@@ -1698,7 +1700,7 @@ mod driven {
                 sink(TransportOut::WirePart {
                     stream,
                     payload: true,
-                    bytes: LATE,
+                    bytes: LATE_BYTES,
                 });
             }
             Call::Ingest(bytes) if !bytes.is_empty() => {
@@ -1792,10 +1794,10 @@ mod driven {
             far.join().expect("the far end");
 
             let flags = wire::MSG_TEXT | wire::MSG_FIN;
-            let taken = until(|cx| conn.poll_send_message(cx, stream, LATE, flags)).await;
+            let taken = until(|cx| conn.poll_send_message(cx, stream, LATE_BYTES, flags)).await;
             assert_eq!(
                 taken.ok(),
-                Some(LATE.len()),
+                Some(LATE_BYTES.len()),
                 "{code}: the late message is taken"
             );
             last_words(&mut conn, stream, code).await;
@@ -1805,15 +1807,15 @@ mod driven {
         let (addr, far) = plain_far_end(|mut tcp| {
             tcp.write_all(b"end").expect("the stream's end");
             tcp.set_read_timeout(Some(HANG)).expect("a bounded read");
-            let mut late = [0_u8; LATE.len()];
+            let mut late = [0_u8; LATE_BYTES.len()];
             tcp.read_exact(&mut late).expect("the late message");
-            assert_eq!(late, LATE);
+            assert_eq!(late, LATE_BYTES);
         });
         let (mut conn, stream) = message_session(addr, ending_and_not_closing).await;
         in_hand(&mut conn, stream).await;
         let flags = wire::MSG_TEXT | wire::MSG_FIN;
-        let taken = until(|cx| conn.poll_send_message(cx, stream, LATE, flags)).await;
-        assert_eq!(taken.ok(), Some(LATE.len()));
+        let taken = until(|cx| conn.poll_send_message(cx, stream, LATE_BYTES, flags)).await;
+        assert_eq!(taken.ok(), Some(LATE_BYTES.len()));
         until(|cx| conn.poll_flushed(cx)).await.expect("it is sent");
         far.join().expect("the far end read it");
     }
@@ -1967,9 +1969,9 @@ mod driven {
         socket_is(&conn, |socket| socket.peer_addr().is_err()).await;
         if sending {
             conn.drive();
-            conn.wire.emitting_body(stream, LATE.len() as u64);
+            conn.wire.emitting_body(stream, LATE_BYTES.len() as u64);
             let flags = wire::MSG_TEXT | wire::MSG_FIN;
-            conn.emit(stream, wire::E_BODY, flags, LATE)
+            conn.emit(stream, wire::E_BODY, flags, LATE_BYTES)
                 .expect("the message is queued");
         }
         let driven = until(|cx| {
@@ -2596,5 +2598,63 @@ mod driven {
         );
         drop(conn);
         far.join().expect("the far end");
+    }
+
+    /// PD-LIM1 helper: a TLS dial held to `open` whose far end takes the connect and never answers, driven on
+    /// the paused clock: pending `spent + (open - spent - 1 ms)` after the dial, failed at its deadline 2 ms later.
+    async fn open_bound_fires_at(open: Duration, spent: Duration) {
+        crate::conns::native_dial::USE_TOKIO_DIAL_CLOCK
+            .scope((), async {
+                let pki = pki();
+                let (listener, addr) = untouched();
+                let mut conn = dial(
+                    &format!("https://localhost:{}/", addr.port()),
+                    addr,
+                    Some(pki.client()),
+                    open,
+                    None,
+                );
+                let mut cx = Context::from_waker(Waker::noop());
+                for _ in 0..16 {
+                    assert!(conn.poll_flushed(&mut cx).is_pending());
+                    tokio::task::yield_now().await;
+                }
+                if !spent.is_zero() {
+                    tokio::time::advance(spent).await;
+                    assert!(
+                        conn.poll_flushed(&mut cx).is_pending(),
+                        "a TLS late by {spent:?} is still inside the open bound"
+                    );
+                }
+                tokio::time::advance(open - spent - Duration::from_millis(1)).await;
+                assert!(
+                    conn.poll_flushed(&mut cx).is_pending(),
+                    "not before the open bound"
+                );
+                tokio::time::advance(Duration::from_millis(2)).await;
+                let Poll::Ready(Err(failure)) = conn.poll_flushed(&mut cx) else {
+                    panic!("the open bound ends the unanswered dial");
+                };
+                assert_eq!(failure.cause.stage, stage::DEADLINE);
+                drop(listener);
+            })
+            .await;
+    }
+
+    /// PD-LIM1: HANG (10 s) is the open bound these tests dial with, the dial's default
+    /// (`DEFAULT_OPEN_TIMEOUT`): a dial held to it fires at it, not 1 ms before.
+    #[tokio::test(start_paused = true)]
+    async fn hang_tests_fires_at_its_published_value() {
+        assert_eq!(HANG, Duration::from_secs(10));
+        assert_eq!(HANG, crate::conns::DEFAULT_OPEN_TIMEOUT);
+        open_bound_fires_at(HANG, Duration::ZERO).await;
+    }
+
+    /// PD-LIM1: a TLS LATE (1 s) after the connect keeps only what remains of the dial's one open bound: the
+    /// bound is not renewed at the late handshake, so a 4 s dial still fires at 4 s from the dial.
+    #[tokio::test(start_paused = true)]
+    async fn late_holds_at_its_boundary() {
+        assert_eq!(LATE, Duration::from_secs(1));
+        open_bound_fires_at(Duration::from_secs(4), LATE).await;
     }
 }

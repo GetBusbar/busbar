@@ -11,6 +11,7 @@
 //!   the page's five columns and carries the rotation limits in Notes.
 
 const CONFIGURATION_MD: &str = include_str!("../../../../docs/configuration.md");
+const HOOKS_MD: &str = include_str!("../../../../docs/hooks.md");
 
 /// The cells of the one table row whose first cell is `first`.
 fn row<'a>(page: &'a str, first: &str) -> Vec<&'a str> {
@@ -87,5 +88,293 @@ fn signing_keys_verify_only_is_optional_with_an_empty_default() {
     assert!(
         cells[4].contains("At most 2 older"),
         "the rotation limits are in Notes: {cells:?}"
+    );
+}
+
+#[test]
+fn the_failover_exclusions_example_says_the_member_is_excluded_from_selection() {
+    let comment = CONFIGURATION_MD
+        .lines()
+        .find(|line| line.trim_start().starts_with("- gemini-1.5-pro   #"))
+        .expect("the failover exclusions example names gemini-1.5-pro");
+    assert!(
+        !comment.contains("still receives primary traffic"),
+        "an excluded member is never selected by the pool, primary or failover: {comment}"
+    );
+    assert!(
+        comment.contains("excluded from selection"),
+        "the exclusions example must say the member is excluded from selection: {comment}"
+    );
+}
+
+/// The shipped config.yaml's failover example says the same as the reference: a member in
+/// `exclusions` is out of the pool's selection, not kept for primary traffic.
+#[test]
+fn the_shipped_config_exclusions_comment_says_the_member_is_excluded_from_selection() {
+    const CONFIG_YAML: &str = include_str!("../../../../config.yaml");
+    let comment = CONFIG_YAML
+        .lines()
+        .find(|line| line.trim_start().starts_with("- glm-4.6        #"))
+        .expect("the shipped failover exclusions example names glm-4.6");
+    assert!(
+        !comment.contains("kept in the pool for capacity"),
+        "an excluded member is never selected by the pool: {comment}"
+    );
+    assert!(
+        comment.contains("excluded from selection"),
+        "the shipped exclusions example must say the member is excluded from selection: {comment}"
+    );
+}
+
+#[test]
+fn provider_health_secs_rows_say_zero_is_refused_not_floored() {
+    for prefix in [
+        "| `interval_secs` | integer | `30` |",
+        "| `timeout_secs` | integer | `5` |",
+    ] {
+        let line = CONFIGURATION_MD
+            .lines()
+            .find(|line| line.starts_with(prefix))
+            .unwrap_or_else(|| panic!("no health row starting {prefix}"));
+        assert!(
+            !line.contains("Floored at 1"),
+            "the product refuses 0 rather than flooring it: {line}"
+        );
+        assert!(
+            line.contains("BUSBAR-3123"),
+            "the row must name the refusal code BUSBAR-3123: {line}"
+        );
+    }
+}
+
+#[test]
+fn idp_max_admin_scope_is_checked_only_where_a_chain_names_the_provider() {
+    let line = CONFIGURATION_MD
+        .lines()
+        .find(|line| line.starts_with("| `max_admin_scope` | string | no | `read-only` |"))
+        .expect("the identity-providers max_admin_scope row");
+    assert!(
+        !line.contains("is an unknown scope token and fails `--validate`/boot"),
+        "an unnamed provider's value is never checked, so it does not always fail: {line}"
+    );
+    assert!(
+        line.contains(
+            "checked only when an `auth.chain` or `auth.admin_auth` entry names this provider"
+        ),
+        "the row must say when the value is checked: {line}"
+    );
+}
+
+const FAILOVER_MD: &str = include_str!("../../../../docs/failover.md");
+const CIRCUIT_BREAKER_MD: &str = include_str!("../../../../docs/circuit-breaker.md");
+
+/// The line of `page` that contains `needle`.
+fn line_with<'a>(page: &'a str, needle: &str) -> &'a str {
+    let lines: Vec<&str> = page.lines().filter(|line| line.contains(needle)).collect();
+    assert_eq!(
+        lines.len(),
+        1,
+        "expected one line with `{needle}`: {lines:?}"
+    );
+    lines[0]
+}
+
+/// Core reads no size from a context-length refusal (`far_end_tests`
+/// `a_context_length_refusal_excludes_only_the_member_that_refused`): only the member that refused is
+/// left out of the walk, so the failover page may not promise exclusion by `context_max`.
+#[test]
+fn failover_page_says_only_the_refusing_member_is_left_out() {
+    assert!(
+        !FAILOVER_MD.contains("whose declared `context_max`"),
+        "the page promises context_max-based exclusion"
+    );
+    assert!(
+        !FAILOVER_MD.contains("larger (or unknown-context)"),
+        "the page promises a retry to a larger member"
+    );
+    assert!(
+        FAILOVER_MD
+            .contains("The member that refused is left out of the rest of this request's walk"),
+        "the page states what is excluded"
+    );
+}
+
+#[test]
+fn no_page_claims_a_context_length_failover_to_a_larger_context_member() {
+    for (name, page) in [
+        ("circuit-breaker.md", CIRCUIT_BREAKER_MD),
+        ("configuration.md", CONFIGURATION_MD),
+        ("failover.md", FAILOVER_MD),
+    ] {
+        assert!(
+            !page.to_ascii_lowercase().contains("larger-context member"),
+            "{name} claims a failover to a larger-context member"
+        );
+    }
+}
+
+#[test]
+fn the_context_max_row_does_not_promise_failover_by_size() {
+    let row = line_with(CONFIGURATION_MD, "| `context_max` |");
+    assert!(
+        row.contains("core does not exclude members by it"),
+        "context_max row: {row}"
+    );
+}
+
+const MIGRATION_MD: &str = include_str!("../../../../docs/migration-1.6.md");
+
+/// A refused 1.5.5 plugin is printed and not loaded; no audit record is written on a plugin
+/// refusal, and the download link appears only when the plugin's name is known
+/// (`busbar-artifact-verifier` `Refusal::named`).
+#[test]
+fn migration_note_states_what_a_refused_155_plugin_gets() {
+    let at = MIGRATION_MD
+        .find("**1.5.5 plugins are refused.**")
+        .expect("the 1.5.5 plugin refusal bullet");
+    let end = MIGRATION_MD[at..]
+        .find("\n- ")
+        .map_or(MIGRATION_MD.len(), |n| at + n + 1);
+    let bullet = MIGRATION_MD[at..end]
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        !bullet.contains("an audit record"),
+        "a plugin refusal writes no audit record: {bullet}"
+    );
+    assert!(
+        bullet.contains("an explanation"),
+        "the explanation: {bullet}"
+    );
+    assert!(
+        bullet.contains("a download link when the plugin's name is known"),
+        "the link is conditional on a known name: {bullet}"
+    );
+}
+
+#[test]
+fn the_hooks_page_states_hooks_are_accepted_only_at_the_section_level() {
+    assert!(
+        !HOOKS_MD.contains("ADDS to the section list"),
+        "a per-server or per-agent hooks list is refused at start, so it adds to nothing"
+    );
+    assert!(
+        HOOKS_MD.contains("accepted only at the section level"),
+        "the hooks page must say hooks: is section-level only"
+    );
+}
+
+const THREAT_MODEL_MD: &str = include_str!("../../../../THREAT_MODEL.md");
+
+/// The threat model with every run of whitespace folded to one space, so a wrapped sentence matches.
+fn guard_export_flat(page: &str) -> String {
+    page.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// T1 states what a guard-refused export URL does: the check-time refusals name the instance
+/// (BUSBAR-3132, BUSBAR-3160), the dial-time refusal is BUSBAR-5051 per delivery with the exporter
+/// still enabled, and nothing "disables" the exporter.
+#[test]
+fn the_threat_model_states_what_a_guard_refused_export_url_does() {
+    let flat = guard_export_flat(THREAT_MODEL_MD);
+    assert!(
+        !flat.contains("disables that exporter with a diagnostic"),
+        "no code path disables an exporter for a refused URL"
+    );
+    for needle in [
+        "BUSBAR-3132",
+        "BUSBAR-3160",
+        "BUSBAR-5051",
+        "the exporter stays enabled",
+    ] {
+        assert!(flat.contains(needle), "T1 must state `{needle}`");
+    }
+}
+
+/// The T1 connect-time bullet covers export and open-web destinations, not only provider dials.
+#[test]
+fn the_threat_model_connect_bullet_covers_export_and_open_web_destinations() {
+    let flat = guard_export_flat(THREAT_MODEL_MD);
+    let at = flat
+        .find("**At connect**")
+        .expect("T1 has an at-connect bullet");
+    let bullet = &flat[at..];
+    let end = bullet
+        .find("- The connector never follows")
+        .unwrap_or(bullet.len());
+    assert!(
+        bullet[..end].contains("export and open-web destinations"),
+        "the connect-time bullet: {}",
+        &bullet[..end]
+    );
+}
+
+const SECURITY_SUPPORTED_MD: &str = include_str!("../../../../SECURITY.md");
+
+/// The bullet of the supported-lines list that begins with `**<line>**`.
+fn security_supported_line<'a>(page: &'a str, line: &str) -> &'a str {
+    let marker = format!("- **{line}**");
+    page.lines()
+        .find(|l| l.starts_with(&marker))
+        .unwrap_or_else(|| panic!("no supported-lines bullet for {line}"))
+}
+
+#[test]
+fn security_md_lists_every_line_the_policy_still_supports() {
+    // The policy keeps a line for 12 months after x.y.0 (or 6 months after the next x.y.0, if later).
+    for (line, tag, until) in [
+        ("1.4.x", "`v1.4.0`, 2026-07-19", "until 2027-07-19"),
+        ("1.3.x", "`v1.3.0`, 2026-07-13", "until 2027-07-13"),
+        ("1.2.x", "`v1.2.0`, 2026-07-10", "until 2027-07-10"),
+        ("1.1.x", "`v1.1.0`, 2026-06-30", "until 2027-06-30"),
+        ("1.0.x", "`v1.0.0`, 2026-06-21", "until 2027-06-21"),
+    ] {
+        let bullet = security_supported_line(SECURITY_SUPPORTED_MD, line);
+        assert!(bullet.contains(tag), "{bullet}");
+        assert!(bullet.contains(until), "{bullet}");
+    }
+}
+
+const SECURITY_SIGNING_MD: &str = include_str!("../../../../SECURITY.md");
+
+/// The "Supported versions" section of SECURITY.md, up to the backport policy heading.
+fn security_supported_section(page: &str) -> &str {
+    let start = page
+        .find("## Supported versions")
+        .expect("Supported versions heading");
+    let rest = &page[start..];
+    &rest[..rest
+        .find("## Security backport policy")
+        .unwrap_or(rest.len())]
+}
+
+#[test]
+fn security_md_does_not_claim_signed_version_tags() {
+    let section = security_supported_section(SECURITY_SIGNING_MD);
+    assert!(
+        !section.contains("signed version tag"),
+        "released tags are annotated but carry no signature: {section}"
+    );
+}
+
+#[test]
+fn security_md_names_what_is_signed_and_how_it_is_verified() {
+    let section = security_supported_section(SECURITY_SIGNING_MD);
+    assert!(
+        in_order(
+            section,
+            &[
+                "SHA256SUMS",
+                "cosign",
+                "release/engine-artifacts.pub",
+                "docs/verify.md"
+            ]
+        ),
+        "name the signed SHA256SUMS, cosign, the committed key and the verify guide: {section}"
+    );
+    assert!(
+        section.contains("git tags are not signed"),
+        "state that git tags are not signed: {section}"
     );
 }

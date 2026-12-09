@@ -480,38 +480,26 @@ pub struct Build<'a> {
 pub struct Scan<'a> {
     pub policy: crate::sign::TrustPolicy,
 
-    pub data_dir: Option<&'a std::path::Path>,
-
     pub dir: Option<&'a std::path::Path>,
 }
 
 /// What [`registry`] tells its caller as it goes, in order, so the caller's log lines keep their
-/// order: the floor could not be read; the subsystem is off; the directory was scanned (every
-/// loadable and skipped row, before the floor rises); the risen floor could not be persisted.
+/// order: the subsystem is off, or the directory was scanned (every loadable and skipped row).
 #[derive(Debug)]
 pub enum Note<'r> {
-    /// The persisted first-party floor could not be used (booting with no floor).
-    FloorUnreadable(&'r str),
     /// The plugin subsystem is off: the registry is the linked rows.
     Off,
     /// The directory's rows, admitted, with the linked rows ahead of them.
     Scanned(&'r crate::PluginRegistry),
-    /// The first-party floor rose but could not be persisted (it still floors this process).
-    FloorUnwritable(&'r std::io::Error),
 }
 
 pub fn registry(
     b: Build<'_>,
     note: &mut dyn FnMut(Note<'_>),
 ) -> Result<crate::PluginRegistry, String> {
-    let Some(mut scan) = b.scan else {
+    let Some(scan) = b.scan else {
         return Ok(crate::PluginRegistry::empty());
     };
-    let (mut high_water, unreadable) = crate::HighWaterMarks::load(scan.data_dir);
-    if let Some(n) = unreadable {
-        note(Note::FloorUnreadable(&n));
-    }
-    scan.policy.first_party_high_water = high_water.marks();
     let Some(dir) = scan.dir else {
         note(Note::Off);
         return Ok(crate::PluginRegistry::empty());
@@ -519,11 +507,6 @@ pub fn registry(
     let registry = crate::scan_and_validate(dir, &scan.policy)
         .map_err(|errs| format!("plugin validation failed:\n  - {}", errs.join("\n  - ")))?;
     note(Note::Scanned(&registry));
-    if high_water.record_registry(&registry) {
-        if let Err(e) = high_water.persist() {
-            note(Note::FloorUnwritable(&e));
-        }
-    }
     Ok(registry)
 }
 
