@@ -1519,6 +1519,53 @@ mod tests {
         assert!(e.contains("nope"), "{e}");
     }
 
+    /// Inside single quotes `sh` expands nothing, so a placeholder written there would reach the
+    /// command as the literal `${HAMMER_VAR_K}`: no scenario's shell step may put one there.
+    #[test]
+    fn no_scenario_shell_step_puts_a_placeholder_inside_single_quotes() {
+        let dir = scenario::scenarios_dir();
+        for name in scenario::all_names(&dir).unwrap() {
+            let s = scenario::load(&dir, &name).unwrap();
+            for svc in &s.docker {
+                let steps = svc
+                    .pre
+                    .iter()
+                    .chain(&svc.init)
+                    .chain(&svc.cleanup)
+                    .chain(svc.capture_json.values());
+                for step in steps {
+                    let mut quoted = false;
+                    let mut double = false;
+                    let mut held = String::new();
+                    for c in step.chars() {
+                        match c {
+                            '\'' if !double => {
+                                quoted = !quoted;
+                                held.clear();
+                            }
+                            '"' if !quoted => double = !double,
+                            _ if quoted => held.push(c),
+                            _ => {}
+                        }
+                        if quoted && c == '}' {
+                            let open = held.rfind('{').map(|i| &held[i + 1..held.len() - 1]);
+                            let placeholder = open.is_some_and(|k| {
+                                !k.is_empty()
+                                    && k.bytes().all(|b| {
+                                        b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_'
+                                    })
+                            });
+                            assert!(
+                                !placeholder,
+                                "{name}: placeholder inside single quotes in {step:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// A captured multi-line PEM is saved as a JSON string a YAML flow scalar reads back whole.
     #[cfg(unix)]
     #[test]
