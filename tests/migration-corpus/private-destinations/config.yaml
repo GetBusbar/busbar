@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (C) 2026 Matthew Jackson
 #
-# A 1.5.5 deployment whose providers reach PRIVATE upstreams. 1.5.5 dialled a configured private or
-# loopback upstream with no allowlist; 1.6.0 refuses one in the provider class unless
-# `advanced.allow_destinations` names it. Hand-written (no tag shipped one): the configs in
+# A 1.5.5 deployment whose providers reach PRIVATE upstreams. 1.5.5 dialled a private or loopback
+# upstream with no allowlist; 1.6.0 refuses one unless the provider sets `providers.<name>.allow_private:
+# true` (a `base_url` written in config.yaml is no consent), and the first boot from 1.5.5 writes that key
+# for each provider below that needs it. Hand-written (no tag shipped one): the configs in
 # `from-tags/` name only public `https://` upstreams, so none exercises this. Each provider below is
 # one case the migration must decide and report:
 #   - an address literal (127.0.0.1, 10.0.0.5), a `localhost` name,
