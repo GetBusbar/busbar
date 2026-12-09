@@ -378,3 +378,28 @@ fn security_md_names_what_is_signed_and_how_it_is_verified() {
         "state that git tags are not signed: {section}"
     );
 }
+
+/// BUSBAR-3125 is not live in 1.6.0 (no admitted auth image declares the credential-endpoint flag), so
+/// the reference and the changelog say `api_key: none` beside `jwt-bearer`/`oauth-client-credentials`
+/// is not yet refused, instead of promising a refusal.
+#[test]
+fn keyless_signed_styles_are_documented_as_not_yet_refused() {
+    const CHANGELOG_FOR_3125: &str = include_str!("../../../../CHANGELOG.md");
+    assert!(
+        !CONFIGURATION_MD.contains("`none` is rejected with `auth: jwt-bearer`"),
+        "configuration.md still promises a refusal 1.6.0 does not make"
+    );
+    assert!(
+        CONFIGURATION_MD
+            .contains("1.6.0 does not yet refuse `api_key: none` with `auth: jwt-bearer`"),
+        "configuration.md must say the combination is not yet refused"
+    );
+    assert!(
+        !CHANGELOG_FOR_3125.contains("(not with `jwt-bearer` or `oauth-client-credentials`)"),
+        "CHANGELOG.md still implies the combination is refused"
+    );
+    assert!(
+        CHANGELOG_FOR_3125.contains("1.6.0 does not yet refuse that combination"),
+        "CHANGELOG.md must say the combination is not yet refused"
+    );
+}
