@@ -619,6 +619,81 @@ async fn a_refused_retirement_logs_busbar_9019_with_cause_retire_refused() {
     seen.still_admitted().await;
 }
 
+/// A BUSBAR-9019 line that names `cause` names it alone: the producer gate's own word must not
+/// shadow it.
+fn assert_not_shadowed(text: &str, cause: &str) {
+    assert_incomplete(text, cause, 75);
+    assert!(
+        !text.contains("cause=\"export_producers\""),
+        "cause={cause} is shadowed by export_producers: {text}"
+    );
+}
+
+/// The published text: a second signal gives cause=deadline. It arrives while a connection is
+/// still being served, which also leaves request work unquiesced; the deadline is still the
+/// cause the exit names, never export_producers.
+#[tokio::test(flavor = "current_thread")]
+async fn a_second_signal_while_serving_names_cause_deadline_not_export_producers() {
+    let fixture = Fixture::new(16).await;
+    let (shutdown_tx, _) = tokio::sync::broadcast::channel(1);
+    let (mut post, seen) = fixture.post(false, None, &shutdown_tx, None);
+    post.admin = Some(Box::pin(std::future::pending::<()>()));
+    let clock = DrainClock::new(Duration::from_secs(20));
+    let drain = seen.drain(Arc::clone(&clock));
+    coordinate_test(&drain, &shutdown_tx);
+    let signals = {
+        let clock = Arc::clone(&clock);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            clock.arm(Instant::now() + clock.budget());
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            clock.expire_now();
+        })
+    };
+    let (code, text) = logged(async {
+        tokio::time::timeout(Duration::from_secs(5), finish(post, &drain))
+            .await
+            .expect("the second signal ends the drain long before its budget")
+    })
+    .await;
+    signals.await.unwrap();
+    assert_eq!(code, 75, "{text}");
+    assert_not_shadowed(&text, "deadline");
+}
+
+/// The published text: request work still unsettled at its cut gives cause=undrained. Work
+/// recovery that never stops is cut at C1 with the budget not yet spent; the exit names
+/// undrained, never export_producers.
+#[tokio::test(flavor = "current_thread")]
+async fn a_stalled_work_recovery_names_cause_undrained_not_export_producers() {
+    let fixture = Fixture::new(16).await;
+    let (shutdown_tx, _) = tokio::sync::broadcast::channel(1);
+    let (mut post, seen) = fixture.post(false, None, &shutdown_tx, None);
+    post.work_recovery = tokio::spawn(std::future::pending::<()>());
+    let drain = seen.drain(DrainClock::new(SHORT));
+    coordinate_test(&drain, &shutdown_tx);
+    let ((code, _), text) = logged(finished(post, &drain)).await;
+    assert_eq!(code, 75, "{text}");
+    assert!(!drain.clock().expired(), "the budget was not spent: {text}");
+    assert_not_shadowed(&text, "undrained");
+}
+
+/// The published text: request work still unsettled at its cut gives cause=undrained. A data
+/// runtime thread that exceeded its detached-work grace is request work that did not settle;
+/// the exit names undrained, never export_producers.
+#[tokio::test(flavor = "current_thread")]
+async fn a_request_thread_over_its_grace_names_cause_undrained_not_export_producers() {
+    let fixture = Fixture::new(16).await;
+    let (shutdown_tx, _) = tokio::sync::broadcast::channel(1);
+    let (mut post, seen) = fixture.post(false, None, &shutdown_tx, None);
+    post.threads.push(std::thread::spawn(|| false));
+    let drain = seen.drain(DrainClock::new(SHORT));
+    coordinate_test(&drain, &shutdown_tx);
+    let ((code, _), text) = logged(finished(post, &drain)).await;
+    assert_eq!(code, 75, "{text}");
+    assert_not_shadowed(&text, "undrained");
+}
+
 /// Control: a clean drain that retires the writer logs neither BUSBAR-9019 nor BUSBAR-9020.
 #[tokio::test(flavor = "current_thread")]
 async fn a_clean_exit_logs_neither_busbar_9019_nor_9020() {
