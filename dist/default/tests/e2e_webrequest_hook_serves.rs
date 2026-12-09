@@ -207,3 +207,69 @@ fn a_catalog_entry_with_no_path_is_dialled_at_its_protocols_standard_path() {
         }
     }
 }
+
+/// PROM-8d1071f16bd43f41 (plugins/hooks/webrequest: "Forwards each hook op as a POST to a URL you
+/// run"), the op the served tests never observed: `notify`. A webrequest `kind: tap` hook on the
+/// response stage, attached to every pool, is POSTed the `notify` op (docs/hooks.md "The forwarded
+/// wire": the projection JSON with its `op` discriminator, the stage object naming `response`) for a
+/// served request, and the request is served whatever the tap answers.
+#[test]
+fn a_webrequest_tap_is_posted_the_notify_op_for_a_served_request() {
+    use busbar_contract::json::JsonValueTrait as _;
+    use e2e_support::Deployment;
+
+    let upstream = Scripted::start(200, &chat_answer(3, 2));
+    let tap = Scripted::start(500, &json!({ "not": "read" }));
+    let node = Deployment::new("hook-notify")
+        .keyless_provider("mock", "openai", &upstream.url(""))
+        .staged_image("hook", e2e_support::WEBREQUEST_HOOK_IMAGE)
+        .section(&format!(
+            "hooks:\n  tap:\n    module: webrequest\n    kind: tap\n    phase: [response]\n    \
+             timeout_ms: 2000\n    settings: {{ url: \"{}\" }}\n    \
+             insecure_transport: {{ accept: plaintext, reason: \"loopback test tap\" }}\n",
+            tap.url("/notify")
+        ))
+        .section(
+            "pools:\n  models:\n    test-model:\n      provider: mock\n  \
+             insecure_transport: { accept: plaintext, reason: \"loopback scripted upstream\" }\n  \
+             hooks: [tap]\n  e2e:\n    members:\n      - { model: test-model }\n",
+        )
+        .boot();
+    let key = node.mint(&json!({ "name": "e2e-hook-notify", "allowed_pools": ["e2e"] }));
+
+    let served = post_json(node.data, "/v1/chat/completions", &key.token, CHAT);
+    assert_eq!(
+        served.status,
+        200,
+        "the request is served whatever the tap answers: {}",
+        served.text()
+    );
+
+    let deadline = std::time::Instant::now() + e2e_support::WAIT;
+    let notified = loop {
+        let bodies: Vec<busbar_contract::json::Value> = tap
+            .post_bodies("/notify")
+            .iter()
+            .filter_map(|body| {
+                busbar_contract::json::parse_value(std::str::from_utf8(body).ok()?).ok()
+            })
+            .collect();
+        if let Some(found) = bodies
+            .into_iter()
+            .find(|body| body["op"].as_str() == Some("notify"))
+        {
+            break found;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the tap was never POSTed the notify op ({} POSTs)",
+            tap.posts("/notify")
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    assert_eq!(
+        notified["stage"]["at"].as_str(),
+        Some("response"),
+        "the notify names the response stage: {notified}"
+    );
+}
