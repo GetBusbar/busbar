@@ -220,7 +220,7 @@ fn check_style(op: &OperatorAuth<'_>, styles: &[(&str, Vec<&str>)]) -> Option<St
 /// The style word `auth` binds with (docs/configuration.md, the catalog and deployment `auth` rows): a
 /// catalog style, or a deployment `auth` that names no authored auth instance (an authored instance of
 /// that name wins) but a word an admitted auth plugin declares as an outbound style. Else `None`.
-fn style_word<'a>(
+pub fn style_word<'a>(
     auth: ProviderAuth<'a>,
     styles: &[(&str, Vec<&str>)],
     operator: &[OperatorAuth<'_>],

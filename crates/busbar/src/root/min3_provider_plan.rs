@@ -363,7 +363,15 @@ pub(crate) fn capture(
             .get("protocol")
             .and_then(|protocol| protocol.as_str())
             .ok_or("catalog provider protocol is missing")?;
-        let view = auth.as_view();
+        // A word that is no identity-providers instance is a style word; `bind_providers` refuses an unowned one.
+        let view = match auth.as_view() {
+            auth_bindings::ProviderAuth::Instance(word)
+                if !cfg.identity_providers.contains_key(word) =>
+            {
+                auth_bindings::ProviderAuth::Style(word)
+            }
+            view => view,
+        };
         // NEEDS 375(2): a catalog-styled binding takes the entry's keys its style's own D_STYLE_SCHEMA names.
         let keys = style_keys(files, &styles, &operator_views, view);
         let keys = keys.as_deref();
@@ -544,17 +552,7 @@ fn style_keys(
     operators: &[OperatorAuth<'_>],
     auth: auth_bindings::ProviderAuth<'_>,
 ) -> Option<Vec<String>> {
-    let word = match auth {
-        auth_bindings::ProviderAuth::Style(word) => word,
-        // A deployment `auth` naming no authored instance but a declared style word is that style.
-        auth_bindings::ProviderAuth::Instance(word)
-            if !operators.iter().any(|op| op.name == word)
-                && styles.iter().any(|(_, words)| words.contains(&word)) =>
-        {
-            word
-        }
-        _ => return None,
-    };
+    let word = auth_bindings::style_word(auth, styles, operators)?;
     let owner = busbar_contract::config::outbound_owner(styles, word).ok()?;
     files.images.style_schema(owner, word).map(schema_keys)
 }
