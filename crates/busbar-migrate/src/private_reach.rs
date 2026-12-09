@@ -37,6 +37,9 @@ pub struct Resolver {
     memo: Arc<Mutex<BTreeMap<String, Vec<IpAddr>>>>,
 }
 
+/// How long the upgrade waits for one name's answers.
+const LOOKUP_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
+
 impl Resolver {
     /// A resolver answering through `lookup`.
     #[must_use]
@@ -47,15 +50,22 @@ impl Resolver {
         }
     }
 
-    /// This host's own name service.
+    /// This host's own name service, each lookup bounded by [`LOOKUP_WITHIN`]: a name that does not answer in
+    /// time has no answers (the upgrade writes nothing for it), so a slow resolver never holds the first boot.
     #[must_use]
     pub fn system() -> Self {
         Self::new(|name| {
-            use std::net::ToSocketAddrs as _;
-            (name, 0)
-                .to_socket_addrs()
-                .map(|found| found.map(|at| at.ip()).collect())
-                .unwrap_or_default()
+            let (tx, rx) = std::sync::mpsc::channel();
+            let name = name.to_owned();
+            std::thread::spawn(move || {
+                use std::net::ToSocketAddrs as _;
+                let found = (name.as_str(), 0)
+                    .to_socket_addrs()
+                    .map(|found| found.map(|at| at.ip()).collect::<Vec<_>>())
+                    .unwrap_or_default();
+                let _ = tx.send(found);
+            });
+            rx.recv_timeout(LOOKUP_WITHIN).unwrap_or_default()
         })
     }
 

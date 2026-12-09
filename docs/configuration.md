@@ -2635,8 +2635,8 @@ never sees.
 
 **Operator opt-out, scope of `block_private_addresses: false`.** The switch opens private reach in every
 egress class to hosts a runtime plugin chooses, not only to hosts you wrote. Leave it
-`true` when any dropped-in plugin is enabled; `busbar --validate` prints one warning when it is `false`
-while `plugins.enabled` is `true`. With `proxy_resolution: proxy` and a proxy selected for the target, a
+`true` when any dropped-in plugin is enabled; `busbar --validate`, every boot and every apply print one warning
+when it is `false` (saying so when `plugins.enabled` is `true` too). With `proxy_resolution: proxy` and a proxy selected for the target, a
 name that does not resolve on the engine host (no answer, or the lookup failed) is handed to the proxy
 as `name:port` without the engine judging an address (`ProxyResolution::Proxy`): that is an operator
 mode, and the proxy's own egress policy is the only check on that origin. Core still judges the name
