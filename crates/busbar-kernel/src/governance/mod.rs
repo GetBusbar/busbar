@@ -1082,6 +1082,10 @@ pub struct GovState {
     /// This keyed node's boot re-seal pass completed (SA-16, decided once at boot): every at-rest
     /// key installed from then on refuses a `v1:plain:` row ([`at_rest::AtRestKeys::refuse_plain`]).
     plain_refused: std::sync::atomic::AtomicBool,
+    /// The process's first keyed pass (boot or reload) is prepared: the store's sealed-state check
+    /// for a missing plain refusal record runs once (F3 SECAUDIT U1). Held across that decision, so a
+    /// concurrent caller waits for it.
+    keyed_pass: tokio::sync::Mutex<bool>,
 
     pub(crate) denylist: Arc<revocation::RevocationSync>,
     /// The delegated-mint rate, per node, in memory (`delegate_mint::MintRate`).
