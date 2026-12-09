@@ -1303,12 +1303,10 @@ impl busbar_kernel::plane_driver::EndPost for NodeEndPost {
             policy_epoch: policy_in_force(open.history.as_ref(), open.arrived.ms()),
             hooks: HookFacts(&open.sealing.ran.hooks),
         };
-        // A failed write leaves no partial facts behind: the caller is told there are none.
-        if busbar_contract::json::to_writer(&mut *out, &captured).is_err() {
-            out.clear();
-            return false;
-        }
-        true
+        // A failed write answers `false` with what it wrote before the failure (at least the
+        // object's `{`, written first) left in `out`: the kernel keeps a bounded `unserializable`
+        // record of it (BUSBAR-2061), never the partial facts and never nothing.
+        busbar_contract::json::to_writer(&mut *out, &captured).is_ok()
     }
 
     fn post(&self, ctx: &UnitCtx, ended: Ended) {
