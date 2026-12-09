@@ -515,3 +515,149 @@ fn only_the_shipped_pools_comment_is_rewritten() {
         "the shipped sample's comment is corrected, the text before it untouched: {written}"
     );
 }
+
+/// The facts of a boot whose installed modules declare `fetch` positions (`D_ENDPOINT_PATH`): a store at
+/// `/url`, a directory at `/issuer` and an exporter at `/url`.
+fn fetching() -> Facts {
+    let mut facts = facts();
+    facts.moves.fetch_paths = [
+        ("pg", "/url"),
+        ("corp-oidc", "/issuer"),
+        ("trace-out", "/url"),
+    ]
+    .into_iter()
+    .map(|(word, pointer)| crate::FetchPaths {
+        words: vec![word.to_owned()],
+        pointers: vec![pointer.to_owned()],
+    })
+    .collect();
+    facts
+}
+
+/// The report lines of a `private_reach` entry the upgrade wrote.
+fn reach_lines(report: &[String]) -> Vec<&String> {
+    report
+        .iter()
+        .filter(|line| line.contains(".private_reach was written by the migration"))
+        .collect()
+}
+
+/// The `private_reach` list of the instance block at `path`, as text.
+fn reach_of(written: &str, path: &[&str]) -> Option<Vec<String>> {
+    use busbar_contract::yaml::{Value, ValueExt as _};
+    let doc: Value = busbar_contract::yaml::from_str(written).expect("the written config parses");
+    let block = path.iter().fold(&doc, |value, key| value.at(*key));
+    let items = block.get("private_reach")?.as_sequence()?;
+    Some(
+        items
+            .iter()
+            .filter_map(|item| item.as_str().map(str::to_owned))
+            .collect(),
+    )
+}
+
+/// 1.5.5 dialled a plugin instance's private address with no setting; 1.6.0 reaches it only at an origin the
+/// instance's `private_reach` names. The upgrade writes the origin of each private value at a declared `fetch`
+/// position, in the canonical form the guard reads: an https issuer on a name that resolves private as
+/// `https://host:443`, a database DSN as `tcp://host:port` (its userinfo never written or printed), a loopback
+/// http exporter as `http://localhost:port`; one line and one audit row per entry.
+#[test]
+fn a_private_instance_origin_is_written_into_its_private_reach_and_audited() {
+    let source = "listen: 127.0.0.1:8080\n\
+                  store:\n  module: pg\n  settings:\n    url: postgres://app:s3cr3t-pw@10.0.0.5:5432/busbar\n\
+                  identity-providers:\n  corp:\n    module: corp-oidc\n    settings:\n      \
+                  issuer: https://idp.corp.internal/realms/x\n\
+                  export:\n  traces:\n    module: trace-out\n    settings:\n      \
+                  url: http://localhost:4318/v1/traces\n";
+    let (written, report) = upgrade(source, &fetching());
+    assert_eq!(
+        reach_of(&written, &["store"]),
+        Some(vec!["tcp://10.0.0.5:5432".to_owned()]),
+        "{written}"
+    );
+    assert_eq!(
+        reach_of(&written, &["identity-providers", "corp"]),
+        Some(vec!["https://idp.corp.internal:443".to_owned()]),
+        "{written}"
+    );
+    assert_eq!(
+        reach_of(&written, &["export", "traces"]),
+        Some(vec!["http://localhost:4318".to_owned()]),
+        "{written}"
+    );
+    let lines = reach_lines(&report);
+    assert_eq!(lines.len(), 3, "{report:?}");
+    assert!(
+        report
+            .iter()
+            .all(|line| !line.contains("s3cr3t-pw") && !line.contains("app:")),
+        "never a userinfo: {report:?}"
+    );
+    let rows: Vec<_> = lines
+        .iter()
+        .map(|line| crate::carried_instance_audit(line))
+        .collect();
+    let action = crate::outbound_1_6::PRIVATE_REACH_ACTION;
+    assert_eq!(
+        rows,
+        [
+            Some((
+                action,
+                "instance:store:private_reach=tcp://10.0.0.5:5432".to_owned()
+            )),
+            Some((
+                action,
+                "instance:identity-providers.corp:private_reach=https://idp.corp.internal:443"
+                    .to_owned()
+            )),
+            Some((
+                action,
+                "instance:export.traces:private_reach=http://localhost:4318".to_owned()
+            )),
+        ]
+    );
+    assert!(
+        lines[1].contains("a name that resolves to a private or loopback address"),
+        "{lines:?}"
+    );
+}
+
+/// An entry the operator wrote is kept and never doubled (an equal origin in another spelling included); a
+/// missing one is appended. An http value on a private address that is not loopback cannot be carried
+/// (plaintext private reach is to loopback only): nothing is written and a line says to serve it over https. A
+/// public host needs nothing.
+#[test]
+fn private_reach_is_merged_and_an_uncarriable_or_public_origin_writes_nothing() {
+    let source = "listen: 127.0.0.1:8080\n\
+                  store:\n  module: pg\n  settings:\n    url: postgres://10.0.0.5:5432/busbar\n  \
+                  private_reach: [\"TCP://10.0.0.5:5432\"]\n\
+                  identity-providers:\n  corp:\n    module: corp-oidc\n    settings:\n      \
+                  issuer: https://idp.corp.internal/realms/x\n    private_reach:\n    \
+                  - https://other.internal:8443\n\
+                  export:\n  lan:\n    module: trace-out\n    settings:\n      \
+                  url: http://10.0.0.7:4318/v1/traces\n  \
+                  cloud:\n    module: trace-out\n    settings:\n      url: https://public.example/v1\n";
+    let (written, report) = upgrade(source, &fetching());
+    assert_eq!(
+        reach_of(&written, &["store"]),
+        Some(vec!["TCP://10.0.0.5:5432".to_owned()]),
+        "{written}"
+    );
+    assert_eq!(
+        reach_of(&written, &["identity-providers", "corp"]),
+        Some(vec![
+            "https://other.internal:8443".to_owned(),
+            "https://idp.corp.internal:443".to_owned()
+        ]),
+        "{written}"
+    );
+    assert_eq!(reach_of(&written, &["export", "lan"]), None, "{written}");
+    assert_eq!(reach_of(&written, &["export", "cloud"]), None, "{written}");
+    assert_eq!(reach_lines(&report).len(), 1, "{report:?}");
+    assert!(
+        report.iter().any(|line| line
+            .starts_with("export.lan.settings.url: an http URL to 10.0.0.7:4318")
+            && line.contains("serve it over https://")),
+        "{report:?}"
+    );
+}

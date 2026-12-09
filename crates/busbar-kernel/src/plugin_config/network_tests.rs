@@ -487,3 +487,106 @@ fn the_loopback_any_port_form_needs_a_declared_target_on_that_host() {
         assert!(!permit.lifted, "{url}");
     }
 }
+
+/// OWNER RULING (1.6.0 destination guard on every outbound path): a `tcp://host:port` entry names an OPEN at
+/// that exact authority in any TLS mode (a database or directory that upgrades in band, or speaks plaintext),
+/// never a FETCH; its port is written. A stated class grants no private reach: only the instance's
+/// `private_reach` does, and the lift judges the OPEN as operator infrastructure (loopback-allowed on loopback).
+#[test]
+fn a_tcp_entry_lifts_an_open_in_any_tls_mode_and_only_a_lift_reaches_private() {
+    let read = origin("tcp://DB.Internal:5432");
+    assert_eq!(
+        (&*read.authority, read.open, read.secure, read.any_port),
+        ("db.internal:5432", true, false, false)
+    );
+    assert_eq!(read.to_string(), "tcp://db.internal:5432");
+    assert_eq!(&*origin("tcp://10.0.0.5:5432").authority, "10.0.0.5:5432");
+    assert_eq!(&*origin("tcp://[fd00::5]:389").authority, "[fd00::5]:389");
+    for refused in [
+        "tcp://db.internal",
+        "tcp://db.internal:*",
+        "tcp://localhost:*",
+        "tcp://db.internal:5432/",
+        "tcp://u@db.internal:5432",
+        "tcp://10.0.0.0/8",
+        "tcp://db.internal:0",
+        "udp://db.internal:5432",
+    ] {
+        assert!(
+            ReachOrigin::parse(refused).is_err(),
+            "{refused:?} is refused"
+        );
+    }
+
+    let b = binder("unused");
+    b.bind(7, b"{}", &[], &[], &[], &[]).unwrap();
+    let store = endpoint(
+        op::OPEN,
+        need_flag::TLS_INBAND,
+        egress::OPERATOR_INFRASTRUCTURE,
+        "10.0.0.5:5432",
+    );
+    let directory = endpoint(
+        op::OPEN,
+        need_flag::TLS_REQUIRED,
+        egress::OPERATOR_INFRASTRUCTURE,
+        "10.0.0.6:636",
+    );
+    let unlisted = endpoint(
+        op::OPEN,
+        need_flag::TLS_NONE,
+        egress::OPERATOR_INFRASTRUCTURE,
+        "10.0.0.7:6379",
+    );
+    let collector = endpoint(
+        op::FETCH,
+        need_flag::TLS_NONE,
+        egress::LOOPBACK_ALLOWED,
+        "http://localhost:4318",
+    );
+    b.freeze_network(
+        7,
+        &[
+            store.clone(),
+            directory.clone(),
+            unlisted.clone(),
+            collector.clone(),
+        ],
+    )
+    .unwrap();
+    assert!(
+        b.lift_network(7, &[origin("tcp://localhost:4318")])
+            .is_err(),
+        "a tcp entry names an OPEN, never a FETCH"
+    );
+    assert!(
+        b.lift_network(7, &[origin("tcp://10.0.0.8:5432")]).is_err(),
+        "an undeclared OPEN"
+    );
+    b.lift_network(
+        7,
+        &[
+            origin("tcp://10.0.0.5:5432"),
+            origin("tcp://10.0.0.6:636"),
+            origin("http://localhost:4318"),
+        ],
+    )
+    .expect("declared origins lift");
+    for (declared, class) in [
+        (&store, egress::OPERATOR_INFRASTRUCTURE),
+        (&directory, egress::OPERATOR_INFRASTRUCTURE),
+        (&collector, egress::LOOPBACK_ALLOWED),
+    ] {
+        let permit = b.admit_network(7, declared).expect("admitted");
+        assert!(permit.lifted, "{}", declared.dest);
+        assert!(permit.private_reach(), "{}", declared.dest);
+        assert_eq!(permit.judged_class(), class, "{}", declared.dest);
+    }
+    let permit = b.admit_network(7, &unlisted).expect("admitted");
+    assert!(!permit.lifted);
+    assert!(
+        !permit.private_reach(),
+        "operator infrastructure grants no private reach without the operator's private_reach"
+    );
+    assert_eq!(permit.judged_class(), egress::OPERATOR_INFRASTRUCTURE);
+}

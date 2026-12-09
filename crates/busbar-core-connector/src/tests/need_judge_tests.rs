@@ -92,9 +92,16 @@ async fn one_refused_answer_refuses_the_dial() {
         Err(NeedErr::Denied)
     );
     let (j, _) = judge(Ok(vec!["10.0.0.7"]));
+    assert_eq!(
+        j.dial("db.example", 5432, OPS, OWNER).await,
+        Err(NeedErr::Denied),
+        "operator infrastructure alone reaches no private space"
+    );
     assert!(
-        j.dial("db.example", 5432, OPS, OWNER).await.is_ok(),
-        "operator infrastructure reaches private space"
+        j.plan("db.example", 5432, OPS, true, true, OWNER)
+            .await
+            .is_ok(),
+        "operator infrastructure under the operator's reach reaches private space"
     );
 }
 
@@ -111,9 +118,16 @@ async fn the_nodes_own_port_is_refused_in_every_class() {
         );
     }
     let (j, _) = judge(Ok(vec!["127.0.0.1"]));
+    assert_eq!(
+        j.dial("self.example", 8081, 4, OWNER).await,
+        Err(NeedErr::Denied),
+        "the loopback class alone reaches no loopback"
+    );
     assert!(
-        j.dial("self.example", 8081, 4, OWNER).await.is_ok(),
-        "another port on loopback in the loopback class"
+        j.plan("self.example", 8081, 4, true, true, OWNER)
+            .await
+            .is_ok(),
+        "another port on loopback in the loopback class, under the operator's reach"
     );
 }
 
@@ -169,12 +183,26 @@ async fn native_judge_keeps_its_own_listener_snapshot() {
         boot.dial("127.0.0.1", 8080, OPS, OWNER).await,
         Err(NeedErr::Denied)
     );
-    assert!(boot.dial("127.0.0.1", 9090, OPS, OWNER).await.is_ok());
     assert_eq!(
-        serving.dial("127.0.0.1", 9090, OPS, OWNER).await,
+        boot.dial("127.0.0.1", 9090, OPS, OWNER).await,
+        Err(NeedErr::Denied),
+        "loopback without the operator's reach"
+    );
+    assert!(boot
+        .plan("127.0.0.1", 9090, OPS, true, true, OWNER)
+        .await
+        .is_ok());
+    assert_eq!(
+        serving
+            .plan("127.0.0.1", 9090, OPS, true, true, OWNER)
+            .await
+            .map(|r| r.addrs),
         Err(NeedErr::Denied)
     );
-    assert!(serving.dial("127.0.0.1", 8080, OPS, OWNER).await.is_ok());
+    assert!(serving
+        .plan("127.0.0.1", 8080, OPS, true, true, OWNER)
+        .await
+        .is_ok());
 }
 
 #[tokio::test]
@@ -327,26 +355,39 @@ async fn a_need_never_reaches_the_engines_own_ports_as_the_root_composes_the_gua
         EGRESS_OPEN_WEB,
         EGRESS_LOOPBACK_ALLOWED,
     ];
-    // A deployment that allows private addresses lets every class reach these addresses; the
-    // shipped default still lets the operator-infrastructure class reach them.
+    // A deployment that allows private addresses lets every class reach these addresses; under the
+    // shipped default only the operator's reach does (here, in the operator-infrastructure class).
     let deployments = [
-        (own_doors_deployment(false), &every_class[..]),
+        (own_doors_deployment(false), &every_class[..], false),
         (
             own_doors_deployment(true),
             &[EGRESS_OPERATOR_INFRASTRUCTURE][..],
+            true,
         ),
     ];
     let mut judged = 0usize;
-    for (cfg, classes) in &deployments {
+    for (cfg, classes, reach) in &deployments {
+        let reach = *reach;
         for &class in *classes {
             for (port, targets) in [(DATA, data_door), (ADMIN, admin_door)] {
                 for &(target, answer) in targets {
                     let seen = Arc::default();
                     let judge = composed_judge(cfg, answer, &seen);
+                    if reach {
+                        assert_eq!(
+                            judge.dial(target, ELSEWHERE, class, OWNER).await,
+                            Err(NeedErr::Denied),
+                            "class {class}: {target}:{ELSEWHERE} without the operator's reach"
+                        );
+                        seen.drain();
+                    }
                     // Guard R2: the unspecified addresses are never a destination, on any port.
                     if answer.parse::<std::net::IpAddr>().unwrap().is_unspecified() {
                         assert_eq!(
-                            judge.dial(target, ELSEWHERE, class, OWNER).await,
+                            judge
+                                .plan(target, ELSEWHERE, class, reach, false, OWNER)
+                                .await
+                                .map(|r| r.addrs),
                             Err(NeedErr::Denied),
                             "class {class}: {target}:{ELSEWHERE} names the unspecified address"
                         );
@@ -361,13 +402,19 @@ async fn a_need_never_reaches_the_engines_own_ports_as_the_root_composes_the_gua
                         );
                     } else {
                         assert!(
-                            judge.dial(target, ELSEWHERE, class, OWNER).await.is_ok(),
+                            judge
+                                .plan(target, ELSEWHERE, class, reach, false, OWNER)
+                                .await
+                                .is_ok(),
                             "class {class}: {target}:{ELSEWHERE} is not one of the engine's ports \
                              and this deployment lets the class reach it"
                         );
                     }
                     assert_eq!(
-                        judge.dial(target, port, class, OWNER).await,
+                        judge
+                            .plan(target, port, class, reach, false, OWNER)
+                            .await
+                            .map(|r| r.addrs),
                         Err(NeedErr::Denied),
                         "class {class}: a Need reached the engine's own port {target}:{port}"
                     );
@@ -388,7 +435,7 @@ async fn a_need_never_reaches_the_engines_own_ports_as_the_root_composes_the_gua
 /// Rule 37: an auth issuer is judged under the private-address rule whichever class its documents go out in. With
 /// `ca_cert_pem` (a pinned destination) an auth plugin states the default class, without it the open-web class; under the
 /// shipped default (`block_private_addresses: true`) both refuse a private or loopback issuer, and only a
-/// deployment that turns the rule off reaches one. The operator-infrastructure class is the one that may.
+/// deployment that turns the rule off reaches one. The operator-infrastructure class is held by it too.
 #[tokio::test]
 async fn an_issuer_pinned_by_its_own_ca_stays_under_the_private_address_rule() {
     use busbar_contract::conn::codes::{
@@ -400,7 +447,11 @@ async fn an_issuer_pinned_by_its_own_ca_stays_under_the_private_address_rule() {
         ("idp.corp.example", "192.168.4.5"),
         ("idp.loopback.example", "127.0.0.1"),
     ];
-    for class in [EGRESS_DEFAULT, EGRESS_OPEN_WEB] {
+    for class in [
+        EGRESS_DEFAULT,
+        EGRESS_OPEN_WEB,
+        EGRESS_OPERATOR_INFRASTRUCTURE,
+    ] {
         assert!(
             crate::guard::PRIVATE_REFUSED_IN.contains(&class),
             "class {class} is held by the private-address rule"
@@ -420,5 +471,5 @@ async fn an_issuer_pinned_by_its_own_ca_stays_under_the_private_address_rule() {
             );
         }
     }
-    assert!(!crate::guard::PRIVATE_REFUSED_IN.contains(&EGRESS_OPERATOR_INFRASTRUCTURE));
+    assert!(crate::guard::PRIVATE_REFUSED_IN.contains(&EGRESS_OPERATOR_INFRASTRUCTURE));
 }

@@ -842,8 +842,9 @@ fn a_catalog_only_private_provider_gains_allow_private_and_one_line() {
 }
 
 /// Nothing is written for a public host, nor for cloud metadata or link-local, which stay refused whatever
-/// is written; and what the operator stated is theirs: an entry with its own `allow_private` or its own
-/// `base_url` is left alone (an operator-written `base_url` keeps its reach without the key).
+/// is written, whether the catalog or config.yaml states it or a name answers with it; and an entry with its
+/// own `allow_private` is the operator's. An operator-written private `base_url` is no consent in 1.6.0 (owner
+/// ruling): it gains the key as a catalog one does.
 #[test]
 fn allow_private_is_written_for_nothing_else() {
     use busbar_contract::yaml::{Value, ValueExt as _};
@@ -865,30 +866,107 @@ fn allow_private_is_written_for_nothing_else() {
         "http://169.254.10.10:80",
         "http://metadata.google.internal",
         "http://[fe80::1]:80",
+        "https://public.example",
+        "http://meta.example:80",
     ] {
         let doc = quiet(url, "  p:\n    api_key: none\n");
+        assert!(doc.at("providers").at("p").get("allow_private").is_none());
+        // Written in config.yaml over a private catalog entry: the configured one is judged.
+        let doc = quiet(
+            "http://127.0.0.1:11434",
+            &format!("  p:\n    api_key: none\n    base_url: {url}\n"),
+        );
         assert!(doc.at("providers").at("p").get("allow_private").is_none());
     }
     let doc = quiet(
         "http://127.0.0.1:11434",
-        "  p:\n    api_key: none\n    allow_private: false\n",
+        "  p:\n    api_key: none\n    allow_private: false\n    base_url: http://10.0.0.5:8000\n",
     );
     assert_eq!(
         doc.at("providers").at("p").get("allow_private"),
         Some(&Value::Bool(false))
     );
-    let doc = quiet(
-        "http://127.0.0.1:11434",
+    let (doc, _) = planned_catalog(
+        "p: { protocol: openai, base_url: \"http://127.0.0.1:11434\" }\n",
         "  p:\n    api_key: none\n    base_url: http://127.0.0.1:9\n",
     );
-    assert!(doc.at("providers").at("p").get("allow_private").is_none());
+    assert_eq!(
+        doc.at("providers").at("p").get("allow_private"),
+        Some(&Value::Bool(true)),
+        "an operator-written private base_url is no consent: {doc:?}"
+    );
+}
+
+/// 1.6.0 reaches a private address for a provider only under `allow_private`, whoever wrote its URL: a
+/// config.yaml `base_url` or `token_url` at a private literal, `localhost`, or a name the name service answers
+/// privately (and a catalog name so answered) gains `allow_private: true`. Its line names the configured or the
+/// catalog field and, for a name, that it resolves private; its audit row names the provider and the field.
+#[test]
+fn an_operator_written_private_url_gains_allow_private_and_an_audit_row() {
+    use busbar_contract::yaml::{Value, ValueExt as _};
+    let public = "p: { protocol: openai, base_url: \"https://api.example.com\" }\n";
+    let named = "a name that resolves to a private or loopback address";
+    for (catalog, entry, field, words) in [
+        (
+            public,
+            "base_url: http://10.0.0.5:8000/v1",
+            "base_url",
+            "its configured base_url (10.0.0.5:8000) is a private or loopback address".to_owned(),
+        ),
+        (
+            public,
+            "base_url: http://localhost:11434",
+            "base_url",
+            "its configured base_url (localhost:11434) is a private or loopback address".to_owned(),
+        ),
+        (
+            public,
+            "base_url: http://ollama.internal:11434",
+            "base_url",
+            format!("its configured base_url (ollama.internal:11434) is {named}"),
+        ),
+        (
+            public,
+            "token_url: https://idp.corp.internal/token",
+            "token_url",
+            format!("its configured token_url (idp.corp.internal) is {named}"),
+        ),
+        (
+            "p: { protocol: openai, base_url: \"http://ollama.internal:11434\" }\n",
+            "protocol: openai",
+            "base_url",
+            format!("its catalog base_url (ollama.internal:11434) is {named}"),
+        ),
+    ] {
+        let (doc, report) =
+            planned_catalog(catalog, &format!("  p:\n    api_key: none\n    {entry}\n"));
+        assert_eq!(
+            doc.at("providers").at("p").get("allow_private"),
+            Some(&Value::Bool(true)),
+            "{entry}: {doc:?}"
+        );
+        let lines: Vec<&String> = report
+            .iter()
+            .filter(|line| line.contains(ALLOW_PRIVATE_MARK))
+            .collect();
+        assert_eq!(lines.len(), 1, "{entry}: {report:?}");
+        assert!(lines[0].contains(&words), "{lines:?}");
+        assert_eq!(
+            crate::carried_provider_audit(lines[0]),
+            Some((
+                crate::outbound_1_6::PRIVATE_REACH_ACTION,
+                format!("provider:p:allow_private=true:{field}")
+            )),
+            "{entry}"
+        );
+    }
 }
 
 /// A provider whose catalog `base_url` is public but whose catalog `token_url` is private or loopback is
 /// reached at that address too (1.5.5 fetched its tokens there with no setting): the upgrade writes
 /// `allow_private: true` and the report line names `token_url` as the origin. Nothing is written when
-/// the token_url is public, metadata or link-local, or when the entry states its own `token_url`
-/// or `base_url`.
+/// the token_url is public, metadata or link-local, or when the entry states its own public `token_url`; an
+/// entry that states only its own public `base_url` still fetches its tokens from the catalog's private one.
 #[test]
 fn a_private_catalog_token_url_gains_allow_private_and_names_its_origin() {
     use busbar_contract::yaml::{Value, ValueExt as _};
@@ -932,8 +1010,20 @@ fn a_private_catalog_token_url_gains_allow_private_and_names_its_origin() {
         &catalog("http://127.0.0.1:7/token"),
         "  p:\n    api_key: none\n    token_url: https://login.example.com/token\n",
     );
-    quiet(
+    let (doc, report) = planned_catalog(
         &catalog("http://127.0.0.1:7/token"),
         "  p:\n    api_key: none\n    base_url: https://api.example.com\n",
+    );
+    assert_eq!(
+        doc.at("providers").at("p").get("allow_private"),
+        Some(&Value::Bool(true)),
+        "{doc:?}"
+    );
+    assert!(
+        report
+            .iter()
+            .any(|line| line.contains(ALLOW_PRIVATE_MARK)
+                && line.contains("its catalog token_url (")),
+        "{report:?}"
     );
 }
