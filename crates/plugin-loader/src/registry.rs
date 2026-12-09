@@ -801,7 +801,8 @@ pub fn try_inventory(dir: &Path, policy: &TrustPolicy) -> Result<Vec<InventoryEn
                     }
                     _ => format!("SKIPPED: {}", s.reason),
                 };
-                let fips = is_fips_active().then(|| classify_rejected_fips(&s.manifest, false));
+                let fips = is_fips_active()
+                    .then(|| classify_rejected_fips(&s.manifest, &policy.known_non_fips, false));
                 rows.push(InventoryEntry {
                     file: s.file,
                     manifest: Some(s.manifest),

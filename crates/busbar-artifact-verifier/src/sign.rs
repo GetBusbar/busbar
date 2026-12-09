@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 use crate::verification::{VerificationError, Verifier};
-use busbar_artifact_metadata::rows::{FipsClassification, FipsStatus};
+use busbar_artifact_metadata::rows::{lookup_known_non_fips, FipsClassification, FipsStatus};
 use busbar_artifact_metadata::{rendering, settings_schema::statement_schema};
 use busbar_crypto::{self as crypto, ed25519};
 use busbar_plugin_sdk::json::{
@@ -779,6 +779,9 @@ pub struct TrustPolicy {
     /// Under a FIPS crypto backend, fail closed on non-FIPS or unverified plugins (`true`) instead
     /// of admitting them with compliance warnings (`false`, default).
     pub fips_strict: bool,
+    /// Plugin identities/aliases classified as `known_non_fips`, mapped to operator-facing
+    /// reasons (supplied by distribution metadata or test policy).
+    pub known_non_fips: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug)]
@@ -883,7 +886,20 @@ impl TrustPolicy {
             allow_untrusted: i.allow_untrusted,
             min_versions: i.min_versions.clone(),
             fips_strict: false,
+            known_non_fips: BTreeMap::new(),
         })
+    }
+
+    /// Classifies `plugin` (canonical name, alias, or former name) as `known_non_fips` with
+    /// `reason`.
+    #[must_use]
+    pub fn with_known_non_fips(
+        mut self,
+        plugin: impl Into<String>,
+        reason: impl Into<String>,
+    ) -> Self {
+        self.known_non_fips.insert(plugin.into(), reason.into());
+        self
     }
 }
 
@@ -1731,10 +1747,25 @@ pub fn classify_fips(
     manifest: &Manifest,
     verdict: &Verdict,
     attest: Option<&crate::release_trust::Attest>,
+    known_non_fips: &BTreeMap<String, String>,
     external_crypto_stamp: bool,
 ) -> Option<FipsClassification> {
     if !is_fips_active() {
         return None;
+    }
+    if let Some(why) = lookup_known_non_fips(
+        &manifest.name,
+        &manifest.alias,
+        &manifest.former_names,
+        known_non_fips,
+    ) {
+        return Some(FipsClassification {
+            status: FipsStatus::KnownNonFips,
+            reason: Some(format!(
+                "engine is running in FIPS mode; plugin '{}' ({why})",
+                manifest.name
+            )),
+        });
     }
     if external_crypto_stamp {
         return Some(FipsClassification {
@@ -1792,8 +1823,23 @@ pub fn classify_fips(
 #[must_use]
 pub fn classify_rejected_fips(
     manifest: &Manifest,
+    known_non_fips: &BTreeMap<String, String>,
     external_crypto_stamp: bool,
 ) -> FipsClassification {
+    if let Some(why) = lookup_known_non_fips(
+        &manifest.name,
+        &manifest.alias,
+        &manifest.former_names,
+        known_non_fips,
+    ) {
+        return FipsClassification {
+            status: FipsStatus::KnownNonFips,
+            reason: Some(format!(
+                "engine is running in FIPS mode; plugin '{}' ({why})",
+                manifest.name
+            )),
+        };
+    }
     if external_crypto_stamp {
         return FipsClassification {
             status: FipsStatus::Unverified,
@@ -1826,8 +1872,40 @@ fn backend_admission(
     judged: Result<Verdict, Rejected>,
     attest: Option<&crate::release_trust::Attest>,
     fips_strict: bool,
+    known_non_fips: &BTreeMap<String, String>,
 ) -> Result<Verdict, Rejected> {
     if !is_fips_active() || !fips_strict {
+        return judged;
+    }
+    let known_why = lookup_known_non_fips(
+        &manifest.name,
+        &manifest.alias,
+        &manifest.former_names,
+        known_non_fips,
+    );
+    if let Some(why) = known_why {
+        let should_override = match &judged {
+            Ok(_) => true,
+            Err(rejected) => matches!(
+                rejected.kind,
+                RejectKind::Unsigned | RejectKind::UnknownPublisher
+            ),
+        };
+        if should_override {
+            let trusted_keys = judged.err().map(|r| r.trusted_keys).unwrap_or_default();
+            return Err(Rejected {
+                trusted_keys,
+                ..Rejected::new(
+                    RejectKind::ExternalCrypto,
+                    format!(
+                        "plugin '{}' version {} cannot load under plugins.trust.fips_strict=true \
+                         ({why}). Set plugins.trust.fips_strict=false to admit it with non-FIPS \
+                         compliance warnings.",
+                        manifest.name, manifest.version
+                    ),
+                )
+            });
+        }
         return judged;
     }
     let stands = match &judged {
@@ -2356,12 +2434,24 @@ pub(crate) fn evaluate_against_with_fips_evidence(
             }
         }
     };
-    backend_admission(manifest, verdict, attest.as_ref(), policy.fips_strict)
-        .map(|verdict| {
-            let fips = classify_fips(manifest, &verdict, attest.as_ref(), external_crypto_stamp);
-            (verdict, verification, fips)
-        })
-        .map_err(VerificationError::Refused)
+    backend_admission(
+        manifest,
+        verdict,
+        attest.as_ref(),
+        policy.fips_strict,
+        &policy.known_non_fips,
+    )
+    .map(|verdict| {
+        let fips = classify_fips(
+            manifest,
+            &verdict,
+            attest.as_ref(),
+            &policy.known_non_fips,
+            external_crypto_stamp,
+        );
+        (verdict, verification, fips)
+    })
+    .map_err(VerificationError::Refused)
 }
 
 #[cfg(feature = "test-support")]

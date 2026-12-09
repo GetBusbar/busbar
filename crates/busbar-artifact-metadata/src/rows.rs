@@ -83,3 +83,18 @@ pub struct FipsClassification {
     /// Human-readable reason when `status` is not [`FipsStatus::FipsVerified`].
     pub reason: Option<String>,
 }
+
+/// Matches a plugin's canonical name, config alias, or former names against a configured or
+/// distribution-supplied table of known non-FIPS plugins and their operator-facing reasons.
+#[must_use]
+pub fn lookup_known_non_fips<'a>(
+    name: &str,
+    alias: &str,
+    former_names: &[String],
+    known: &'a std::collections::BTreeMap<String, String>,
+) -> Option<&'a str> {
+    std::iter::once(name)
+        .chain(std::iter::once(alias))
+        .chain(former_names.iter().map(String::as_str))
+        .find_map(|candidate| known.get(candidate).map(String::as_str))
+}

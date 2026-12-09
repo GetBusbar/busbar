@@ -6,7 +6,9 @@
 use std::any::Any;
 use std::sync::Arc;
 
-pub use busbar_artifact_metadata::rows::{FipsClassification, FipsStatus, NeedLevel};
+pub use busbar_artifact_metadata::rows::{
+    lookup_known_non_fips, FipsClassification, FipsStatus, NeedLevel,
+};
 
 /// Whether the linked cryptographic backend is an active FIPS-validated module (`!EXTERNAL_PLUGINS`
 /// or `VALIDATED_MODE`).

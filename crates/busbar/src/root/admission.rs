@@ -300,6 +300,7 @@ impl PluginAdmission for RootAdmission {
             Err(_) if crate::root::loader::sign::is_fips_active() => {
                 Some(crate::root::loader::sign::classify_rejected_fips(
                     &unpacked.manifest,
+                    &policy.known_non_fips,
                     external_crypto,
                 ))
             }
@@ -309,10 +310,21 @@ impl PluginAdmission for RootAdmission {
 
     fn built_in_fips_classification(
         &self,
-        _name: &str,
+        name: &str,
     ) -> Option<busbar_contract::plugin_rows::FipsClassification> {
         if !crate::root::loader::sign::is_fips_active() {
             return None;
+        }
+        if let Some((_, why)) = crate::KNOWN_NON_FIPS
+            .iter()
+            .find(|(candidate, _)| *candidate == name)
+        {
+            return Some(busbar_contract::plugin_rows::FipsClassification {
+                status: busbar_contract::plugin_rows::FipsStatus::KnownNonFips,
+                reason: Some(format!(
+                    "engine is running in FIPS mode; plugin '{name}' ({why})"
+                )),
+            });
         }
         Some(busbar_contract::plugin_rows::FipsClassification {
             status: busbar_contract::plugin_rows::FipsStatus::FipsVerified,

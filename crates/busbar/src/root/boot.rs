@@ -478,6 +478,11 @@ pub fn trust_policy(
             binary_version,
         })?;
     policy.fips_strict = cfg.trust.fips_strict;
+    for (name, reason) in crate::KNOWN_NON_FIPS {
+        policy
+            .known_non_fips
+            .insert((*name).to_owned(), (*reason).to_owned());
+    }
     if let Some(authority) = PLUGIN_FLOOR.get() {
         policy.release_keys_floor = authority
             .release_keys
