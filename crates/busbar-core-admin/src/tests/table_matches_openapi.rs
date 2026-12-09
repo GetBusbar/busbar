@@ -263,3 +263,101 @@ fn no_verb_or_served_operation_resolves_a_ledger_operation_as_not_landed() {
         }
     }
 }
+
+/// Owner model (MAIN ruling, PROM-18c3143b3e2caa70): planes write usage to the one ledger and core bills the
+/// rate card x the ledger on every read, so nothing is sealed. The node answers `GET /ledger/checkpoints` with
+/// `{"checkpoints":[]}`, `GET /ledger/migration` with `{"migrated":false,"marker":null}` and
+/// `GET /ledger/reconciliation` with `discrepancies: []` and `holds` false exactly when `refused` is not empty
+/// (busbar root/units_admin/mod.rs render_ledger_view, render_reconciliation). MAIN ruling B (batch 3): every
+/// plugin ledger count is posted, priced or not; a thing no entry prices reads at nothing and never refuses, and
+/// `GET /usage` files its row under the subject `<kind>/<instance>`. PIN: the served schema text, the changelog
+/// and the 1.6 migration guide say exactly that, and none promises a sealed checkpoint, a migration marker or a
+/// reconciliation against the previous release's rows.
+#[test]
+fn the_ledger_view_schemas_and_release_notes_say_what_the_node_serves() {
+    const CHANGELOG: &str = include_str!("../../../../CHANGELOG.md");
+    const MIGRATION: &str = include_str!("../../../../docs/migration-1.6.md");
+    let flat = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let doc = json::parse_value(SERVED.as_bytes()).expect("the served document parses");
+    let schemas = &doc["components"]["schemas"];
+    let said = |schema: &str| flat(schemas[schema]["description"].as_str().unwrap_or_default());
+    let member = |schema: &str, field: &str| {
+        flat(
+            schemas[schema]["properties"][field]["description"]
+                .as_str()
+                .unwrap_or_default(),
+        )
+    };
+
+    let checkpoints = said("LedgerCheckpoints");
+    assert!(
+        checkpoints.contains("always an empty list")
+            && checkpoints.contains("no balance checkpoint is sealed"),
+        "LedgerCheckpoints: {checkpoints}"
+    );
+    for schema in [
+        "LedgerCheckpoint",
+        "LedgerChainHead",
+        "LedgerMigrationMarker",
+        "LedgerDiscrepancy",
+    ] {
+        let text = said(schema);
+        assert!(
+            text.contains("This node never serves one"),
+            "{schema} says the node never serves one: {text}"
+        );
+    }
+    let migration = said("LedgerMigration");
+    assert!(
+        migration.contains("always `migrated: false` and `marker: null`"),
+        "LedgerMigration: {migration}"
+    );
+    let reconciliation = said("LedgerReconciliation");
+    assert!(
+        reconciliation.contains("`discrepancies` is always empty")
+            && !reconciliation.contains("previous release's rows"),
+        "LedgerReconciliation: {reconciliation}"
+    );
+    let holds = member("LedgerReconciliation", "holds");
+    assert!(
+        holds.contains("exactly when `refused` is empty"),
+        "LedgerReconciliation.holds: {holds}"
+    );
+    let refused = said("LedgerRefusedBalance");
+    assert!(
+        refused.contains("A plugin's ledger thing no entry prices is never a refusal"),
+        "LedgerRefusedBalance: {refused}"
+    );
+    let by_member = member("MemberUsageView", "member");
+    assert!(
+        by_member.contains("`<kind>/<instance>`"),
+        "MemberUsageView.member names the plugin subject spelling: {by_member}"
+    );
+
+    let changelog = flat(CHANGELOG);
+    assert!(
+        !changelog.contains("The admin ledger exposes totals, checkpoints, reconciliation, migration and rate history. A full"),
+        "the changelog's ledger line still lists checkpoints with no qualifier"
+    );
+    for claim in [
+        "`GET /ledger/checkpoints` always answers an empty list",
+        "`GET /ledger/migration` always answers `migrated: false` with a null `marker`",
+        "`GET /ledger/reconciliation` always answers an empty `discrepancies`",
+        "**Every plugin ledger count is posted, priced or not.**",
+        "whose `member` is the subject `<kind>/<instance>`",
+    ] {
+        assert!(changelog.contains(claim), "the changelog says: {claim}");
+    }
+    let migration_guide = flat(MIGRATION);
+    assert!(
+        !migration_guide
+            .contains("The ledger exposes totals, checkpoints, reconciliation and migration reads"),
+        "the migration guide still lists checkpoints with no qualifier"
+    );
+    for claim in [
+        "`checkpoints` is always empty, `migration` always answers `migrated: false`",
+        "A plugin's ledger thing no `pricing` entry prices is posted and recorded, and bills nothing",
+    ] {
+        assert!(migration_guide.contains(claim), "the migration guide says: {claim}");
+    }
+}
