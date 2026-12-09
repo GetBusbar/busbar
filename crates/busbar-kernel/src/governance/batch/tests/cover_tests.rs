@@ -3,11 +3,11 @@
 
 //! M10 B2c: EVERY MONEY EVENT BUILDS ITS TAIL THROUGH THE SAME SEAM, not only the port's
 //! buffered terminal (B2), ported onto the switch's cold path (designer 1A-switch RULING
-//! 20:29/20:50: port, not retire). One test per event kind: a host measurement's terminal
-//! hand-off, every refund shape (in place in the admission's dated cohort, the plane fee unit,
-//! into a rolled window, the dated fee-unit refund, and each clamp), and the observed fee of a
-//! native admission (fee debt). The selected-session money path is deleted
-//! (DEL-SELECTED-SESSION), so no selected unit builds a tail here.
+//! 20:29/20:50: port, not retire). One test per event kind: every refund shape (in place in the
+//! admission's dated cohort, the plane fee unit, into a rolled window, the dated fee-unit refund,
+//! and each clamp), and the observed fee of a native admission (fee debt). The selected-session
+//! money path is deleted (DEL-SELECTED-SESSION), so no selected unit builds a tail here; the host
+//! measurement runtime was never wired into production and is deleted, so neither does it.
 //!
 //! With the capture on, each event builds EXACTLY ONE tail and the test spells its cells
 //! (bucket, window, segment, exact count) out by hand; a clamp builds none. Uncaptured (the
@@ -24,21 +24,10 @@ use crate::config::groups::{GroupCfg, LimitCfg, LimitMetric, LimitWindow};
 use crate::cost::CostBasis;
 use crate::governance::batch::build::era_tag;
 use crate::governance::batch::seam::{self, Built, TailEvent};
-use crate::governance::batch::{CellKey, MeterDelta, MoneyTail, Segment, TailError};
-use crate::governance::selected::UnitTarget;
-use crate::governance::{
-    metering_bucket, BudgetEra, FeeCharge, GovState, MeterIdentity, VirtualKey,
-};
-use crate::host_measurement::{
-    MeasurementBinding, MeasurementContext, MeasurementRuntime, Refusal,
-};
-use busbar_contract::caps::KernelSeal;
+use crate::governance::batch::{CellKey, MoneyTail, Segment, TailError};
+use crate::governance::{FeeCharge, GovState, VirtualKey};
 use busbar_contract::count::Count;
-use busbar_contract::kinds::codes::KindCode;
-use busbar_contract::services::Caller;
-use busbar_kernel_ledger::cost::{
-    measurement_lane, FeeUnits, RawRateEra, PER_REQUEST, PER_SESSION, PLANE_LANE_SEP,
-};
+use busbar_kernel_ledger::cost::{FeeUnits, PER_REQUEST, PER_SESSION, PLANE_LANE_SEP};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -47,7 +36,6 @@ const DAY: u64 = 86_400;
 const GROUP: &str = "widgets";
 const POOL: &str = "widget-pool";
 const KEY: &str = "vk_widgets";
-const MEASURED_UNIT: u64 = 9;
 const REFUSED_UNIT: u64 = 17;
 
 fn per_day(amount: u64) -> Vec<LimitCfg> {
@@ -113,13 +101,6 @@ async fn gov() -> Arc<GovState> {
     )
 }
 
-fn counts(pairs: &[(&str, &str)]) -> BTreeMap<String, Count> {
-    pairs
-        .iter()
-        .map(|(unit, n)| (unit.to_string(), Count::parse(n).expect("an exact count")))
-        .collect()
-}
-
 /// Every segment the buckets' cells hold now, under each cell's window (as B2's seam tests read
 /// them).
 fn held<'a>(g: &GovState, buckets: impl IntoIterator<Item = &'a str>) -> BTreeMap<CellKey, i128> {
@@ -166,17 +147,6 @@ fn held<'a>(g: &GovState, buckets: impl IntoIterator<Item = &'a str>) -> BTreeMa
     out
 }
 
-/// The pending metering rows, drained.
-fn pending(g: &GovState) -> BTreeMap<MeterIdentity, MeterDelta> {
-    let mut rows = BTreeMap::new();
-    for (identity, counts) in g.pending_metering.drain() {
-        if !counts.is_zero() {
-            rows.insert(identity, MeterDelta::from(&counts));
-        }
-    }
-    rows
-}
-
 /// The one tail of `built`, of event `event`.
 fn only(built: Vec<Built>, event: TailEvent) -> MoneyTail {
     assert_eq!(built.len(), 1, "exactly one tail: {built:?}");
@@ -187,12 +157,6 @@ fn only(built: Vec<Built>, event: TailEvent) -> MoneyTail {
 
 fn cells_of(tail: &MoneyTail) -> BTreeMap<CellKey, i128> {
     tail.cells().map(|(key, n)| (key.clone(), *n)).collect()
-}
-
-fn meters_of(tail: &MoneyTail) -> BTreeMap<MeterIdentity, MeterDelta> {
-    tail.meters()
-        .map(|(identity, delta)| (identity.clone(), delta.clone()))
-        .collect()
 }
 
 fn buckets_of(charge: &FeeCharge) -> BTreeSet<String> {
@@ -288,184 +252,6 @@ fn alone(capture: &seam::Capture, at: &str, expected: BTreeMap<CellKey, i128>) {
     } else {
         assert_eq!(cells_of(&only(built, TailEvent::Alone)), expected, "{at}");
     }
-}
-
-// ---- a host measurement ----------------------------------------------------------------------
-//
-// The switch measures with no unit custody (UNWIRE, SW-B3/SW-HOST): the terminal hand-off accrues
-// its counts and its metering row in memory inside its unit's end
-// (`GovState::accrue_measured_terminal`), so a bare governor measures.
-
-fn meter_caller(seal: &KernelSeal) -> Caller {
-    Caller::issue(seal, "widget-meter".into(), KindCode::Hook)
-}
-
-fn meter_binding(seal: &KernelSeal) -> MeasurementBinding {
-    MeasurementBinding {
-        caller: meter_caller(seal),
-        statement_digest: [3; 32],
-        classes: vec!["widgets".into(), "gadgets".into()],
-    }
-}
-
-fn meter_context(seal: &KernelSeal) -> MeasurementContext {
-    MeasurementContext::request(
-        seal,
-        MEASURED_UNIT,
-        KEY.into(),
-        GROUP.into(),
-        vec![
-            UnitTarget {
-                bucket: KEY.into(),
-                window: 0,
-                group: None,
-            },
-            UnitTarget {
-                bucket: POOL.into(),
-                window: 0,
-                group: Some(GROUP.into()),
-            },
-        ],
-        NOW,
-        RawRateEra::default(),
-    )
-    .expect("a request origin")
-}
-
-/// One request's measurement: a running report handed off, then the terminal.
-fn measure(seal: &KernelSeal, g: &Arc<GovState>, quiet: impl Fn(&str)) {
-    let runtime = MeasurementRuntime::new(seal, g.clone(), 1).expect("a runtime");
-    let op = runtime
-        .reserve(seal, meter_binding(seal), &meter_context(seal), 3)
-        .expect("reserved under custody");
-    op.capture(
-        1,
-        [
-            (0, Count::parse("1.5").expect("exact")),
-            (1, Count::from_micros(1)),
-        ],
-    )
-    .expect("a report");
-    op.released(false);
-    quiet("a running hand-off moves no money");
-    op.capture(
-        2,
-        [
-            (0, Count::parse("2.5").expect("exact")),
-            (1, Count::from_micros(1)),
-        ],
-    )
-    .expect("a report");
-    op.released(true);
-}
-
-#[tokio::test]
-async fn a_host_measurement_emits_one_tail_beside_its_custody_hand_off_and_keeps_its_refusal() {
-    let seal = crate::seal::acquire();
-    let capture = seam::capture();
-    // A refused measurement moves nothing: a runtime at its capacity refuses before any plugin
-    // work (the old path's custody refusal is gone with custody; this is the refusal that stays).
-    let bare = gov().await;
-    let runtime = MeasurementRuntime::new(&seal, bare.clone(), 1).expect("a runtime");
-    let place = runtime
-        .reserve(&seal, meter_binding(&seal), &meter_context(&seal), 3)
-        .expect("the one place");
-    assert!(matches!(
-        runtime.reserve(&seal, meter_binding(&seal), &meter_context(&seal), 4),
-        Err(Refusal::Unavailable)
-    ));
-    drop(place);
-    assert!(capture.take().is_empty(), "a refusal builds nothing");
-
-    let lit = gov().await;
-    measure(&seal, &lit, |at| {
-        assert!(capture.take().is_empty(), "{at}");
-    });
-    let tail = only(
-        capture.take(),
-        TailEvent::UnitEnd {
-            unit: MEASURED_UNIT,
-        },
-    );
-    let caller = meter_caller(&seal);
-    let lane = measurement_lane(caller.kind().word(), caller.namespace());
-    let era = era_tag(BudgetEra::at(RawRateEra::default(), NOW));
-    let mut expected = BTreeMap::new();
-    for bucket in [KEY, POOL] {
-        for (unit, n) in [("widgets", 2_500_000i128), ("gadgets", 1)] {
-            expected.insert(
-                CellKey {
-                    bucket: bucket.into(),
-                    window: 0,
-                    segment: Segment::Unit {
-                        lane: lane.clone(),
-                        unit: unit.into(),
-                        era: era.clone(),
-                    },
-                },
-                n,
-            );
-        }
-    }
-    assert_eq!(
-        cells_of(&tail),
-        expected,
-        "the last report's exact counts on every target"
-    );
-    assert_eq!(
-        cells_of(&tail),
-        held(&lit, [KEY, POOL]),
-        "what the hand-off published"
-    );
-    let identity = MeterIdentity::from((
-        KEY.to_string(),
-        metering_bucket(NOW),
-        lane.clone(),
-        String::new(),
-        0,
-        GROUP.to_string(),
-        String::new(),
-    ));
-    assert_eq!(
-        meters_of(&tail),
-        BTreeMap::from([(
-            identity,
-            MeterDelta {
-                pricing: None,
-                requests: 0,
-                usage_units: counts(&[("widgets", "2.5"), ("gadgets", "0.000001")]),
-            },
-        )]),
-        "the metering row the terminal's custody files: the lane as its member, no provider"
-    );
-    assert_eq!(
-        pending(&lit),
-        meters_of(&tail),
-        "the switch accrues that row in memory beside the cells (no custody files it), and the \
-         tail carries exactly it"
-    );
-    drop(capture);
-
-    let dark = gov().await;
-    measure(&seal, &dark, |_| {});
-    assert_eq!(
-        pending(&dark),
-        meters_of(&tail),
-        "uncaptured, the same metering row"
-    );
-    let capture = seam::capture();
-    assert!(capture.take().is_empty(), "nothing is kept uncaptured");
-    drop(capture);
-    assert_eq!(
-        held(&dark, [KEY, POOL]),
-        expected,
-        "the old path's hand-off, literal: 2.5 widgets and one micro-gadget on both targets"
-    );
-    assert_eq!(
-        held(&dark, [KEY, POOL]),
-        held(&lit, [KEY, POOL]),
-        "the capture changes nothing it observes"
-    );
 }
 
 // ---- refunds ---------------------------------------------------------------------------------
