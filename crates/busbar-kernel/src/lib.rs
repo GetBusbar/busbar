@@ -614,3 +614,8 @@ mod store_conformance_tests;
 #[cfg(busbar_unit_tests = "c")]
 #[path = "tests/kind_boundary_matrix_tests.rs"]
 mod kind_boundary_matrix_tests;
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "c")]
+#[path = "tests/readiness_reasons_tests.rs"]
+mod readiness_reasons_tests;

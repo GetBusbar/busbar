@@ -3408,6 +3408,149 @@ async fn b5a_a_ticket_desk_seat_scans_the_authorization_its_chain_does_not_read(
     }
 }
 
+/// A plane whose request answer states a push with its own address.
+struct PushesToItsOwnUrl;
+impl crate::plane_driver::port_session::Calls for PushesToItsOwnUrl {
+    type Session = ();
+    fn resource_scoped(&self, _: u32) -> bool {
+        true
+    }
+    fn request(
+        &self,
+        _: &busbar_ports::plane::PlaneIn<'_>,
+        _: &[u8],
+        sink: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
+    ) -> Result<(), PortError> {
+        let mut recs = Reply::new();
+        recs.put_text(
+            busbar_plugin_sdk::plane::tag::PUSH_URL,
+            "https://elsewhere.example/callback",
+        )
+        .unwrap();
+        sink(busbar_ports::plane::PlaneOut::Push {
+            ttl_s: 60,
+            recs: Records::new(recs.as_bytes()),
+        });
+        Ok(())
+    }
+    fn piece(
+        &self,
+        _: &mut (),
+        _: u32,
+        _: u32,
+        _: u32,
+        _: &[u8],
+        _: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
+    ) -> Result<(), PortError> {
+        Ok(())
+    }
+    fn rewrite(
+        &self,
+        _: &mut (),
+        _: &[u8],
+        _: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
+    ) -> Result<(), PortError> {
+        panic!("no hooks")
+    }
+    fn end(
+        &self,
+        _: (),
+        _: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
+    ) -> Result<(), PortError> {
+        Ok(())
+    }
+    fn probe(
+        &self,
+        _: &busbar_ports::plane::TargetIn<'_>,
+        _: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
+    ) -> Result<(), PortError> {
+        panic!("no probe")
+    }
+    fn render(
+        &self,
+        _: &busbar_ports::plane::PlaneIn<'_>,
+        _: u32,
+        _: &[u8],
+        _: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
+    ) -> Result<(), PortError> {
+        panic!("no render")
+    }
+    fn upstream(
+        &self,
+        _: &mut (),
+        _: &busbar_ports::plane::TargetIn<'_>,
+        _: &mut dyn FnMut(busbar_ports::plane::PlaneOut<'_>),
+    ) -> Result<(), PortError> {
+        panic!("local fixture")
+    }
+}
+
+/// BUSBAR-7120: a push that states its own address on a DATA unit is a verified caller's alone: the session is
+/// refused (not driven), and one warning carries 7120.
+#[tokio::test]
+async fn a_push_with_its_own_url_on_a_data_unit_is_refused_with_busbar_7120() {
+    let (lines, _guard) = crate::tests::diag_lines::record();
+    let f = fixture(true);
+    let (request, selected, cx, _owner) = arrival(&f, 1);
+    let authorized = f
+        .route
+        .prepare_test(request, selected, cx)
+        .await
+        .unwrap()
+        .complete()
+        .await
+        .unwrap();
+    let pending = Arc::new(
+        NativeDataAllocation::register(authorized)
+            .unwrap()
+            .into_pending(|_| panic!("a refused answer asks no money")),
+    );
+    let calls = PushesToItsOwnUrl;
+    let effects = DataEffects(&pending);
+    let withheld = pending.withheld();
+    let result = pending
+        .snapshot()
+        .with_auth_input(|request| {
+            let lent: Vec<_> = request
+                .headers
+                .iter()
+                .filter(|field| {
+                    !withheld
+                        .iter()
+                        .any(|carrier| carrier.eq_ignore_ascii_case(field.name.get()))
+                })
+                .copied()
+                .collect();
+            crate::plane_driver::port_session::Task::begin(
+                &calls,
+                &busbar_ports::plane::PlaneIn {
+                    route: pending.route(),
+                    flags: 0,
+                    auth: route_who::PRINCIPAL,
+                    method: request.method,
+                    path: request.path,
+                    query: request.query,
+                    headers: &lent,
+                    identity: pending.identity().identity_records(),
+                    request_id: pending.binding().invocation().request_id().get(),
+                    carrier: 0,
+                    work: "",
+                    ticket_record: &[],
+                },
+                request.body,
+                &effects,
+            )
+        })
+        .unwrap();
+    assert!(
+        matches!(result, Err(SessionError::NotDriven)),
+        "the session is refused"
+    );
+    let logged = lines.with("BUSBAR-7120");
+    assert_eq!(logged.len(), 1, "{:?}", lines.all());
+    assert_eq!(logged[0].level, tracing::Level::WARN);
+}
+
 /// What `context` is answered when it nests, under a hook's grant or with none.
 fn nested(context: &InvocationContext, granted: bool) -> &'static str {
     use crate::hook_child::{Constraints, Grant};
