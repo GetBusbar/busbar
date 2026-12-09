@@ -150,3 +150,78 @@ fn every_counter_precedes_every_gauge_precedes_every_distribution() {
          scrape order: {kinds:?}"
     );
 }
+
+/// The scrape's sample lines (every non-comment, non-empty line of the exposition).
+fn samples(body: &str) -> Vec<&str> {
+    body.lines()
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .collect()
+}
+
+/// PLG-WEB-prometheus (website: the metrics' label cardinality is bounded): a caller floods the node
+/// with 300 requests, each naming a model of its own choosing, then the operator scrapes `/metrics`.
+/// No caller-chosen value becomes a label, and the exposition's series count stays within a small
+/// fixed bound of what one served and one refused request left: a series' labels are the plane, phase, pool, caller
+/// protocol and outcome core states, never a value the caller wrote.
+#[test]
+fn a_flood_of_caller_chosen_label_values_never_grows_the_scraped_series() {
+    let upstream = Scripted::start(200, &chat_answer(3, 2));
+    let node = prometheus_node("metrics-label-flood", &upstream);
+    let token = key(&node, "metrics-label-flood");
+    let flood = |n: usize| {
+        let body = json!({
+            "model": format!("flood-label-{n}"),
+            "messages": [{ "role": "user", "content": "hi" }]
+        })
+        .to_string();
+        let _ = post_json(node.data, "/v1/chat/completions", &token, body.as_bytes());
+    };
+    // The baseline holds every label set a served request and a refused one leave: one of each.
+    let answered = post_json(node.data, "/v1/chat/completions", &token, e2e_support::CHAT);
+    assert_eq!(answered.status, 200, "served: {}", answered.text());
+    flood(0);
+    let again = post_json(node.data, "/v1/chat/completions", &token, e2e_support::CHAT);
+    assert_eq!(again.status, 200, "served: {}", again.text());
+    let before = steady(&node);
+
+    for n in 1..300 {
+        flood(n);
+    }
+    // A served request makes the sink take a fresh snapshot after the flood.
+    let again = post_json(node.data, "/v1/chat/completions", &token, e2e_support::CHAT);
+    assert_eq!(
+        again.status,
+        200,
+        "served after the flood: {}",
+        again.text()
+    );
+    let after = steady(&node);
+    let body = settled(&node, "/metrics").text();
+    assert!(
+        !body.contains("flood-label-"),
+        "no caller-chosen model became a label value:\n{body}"
+    );
+    assert!(
+        after <= before + 4,
+        "299 more distinct caller values added no series ({before} after one served and one \
+         refused request, {after} after the flood):\n{body}"
+    );
+}
+
+/// The scrape's sample count once two reads 300 ms apart agree (the sink's snapshot has caught up).
+fn steady(node: &Node) -> usize {
+    let deadline = Instant::now() + e2e_support::WAIT;
+    let mut last = samples(&settled(node, "/metrics").text()).len();
+    loop {
+        std::thread::sleep(Duration::from_millis(300));
+        let now = samples(&settled(node, "/metrics").text()).len();
+        if now == last {
+            return now;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the scrape never settled ({last} then {now} samples)"
+        );
+        last = now;
+    }
+}
