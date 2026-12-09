@@ -3259,3 +3259,35 @@ fn a_calls_hook_scope_names_the_registration_its_forward_routes_it_to() {
         assert_eq!(&*scope.container, container, "{wants:?}");
     }
 }
+
+/// XC-F10 with HOOKS-ATTACH (L2): a member pinned on its own (W_UPSTREAM) whose walk is its
+/// failover pool is scoped (pool, member): the pool's walk, selecting the pinned member's own
+/// table there (`native_hook_bindings` construction
+/// `a_section_pool_runs_its_members_one_list_and_one_whose_lists_differ_is_refused` proves that
+/// table holds the list every member of the pool shares).
+#[test]
+fn a_pinned_twin_walked_over_its_pool_is_scoped_by_the_pool_and_the_member() {
+    let tok = token();
+    let make = |_: &Wants, _: Option<&super::RequestMemberSetReceipt>| PricedFar {
+        scope: Some("twins".into()),
+        picks: Mutex::new(VecDeque::new()),
+        asked: AtomicUsize::new(0),
+        sent: Mutex::new(Vec::new()),
+    };
+    let targets = |_: &str, _: &str| -> Option<MemberTarget> { None };
+    let verify = crate::plane_driver::verify_step::SeatVerify::new(None, "seat");
+    let walk = EgressWalk::new(&make, &tok, &targets, &verify);
+    let wants = Wants {
+        upstream: Some("seat\u{1f}a".into()),
+        ..Wants::default()
+    };
+    let scope = walk
+        .members()
+        .hook_scope(&wants)
+        .expect("the walk states its scope");
+    assert_eq!(
+        (&*scope.member_set, &*scope.container),
+        ("twins", "a"),
+        "the pool's walk, the pinned member's table"
+    );
+}
