@@ -868,14 +868,12 @@ fn with_plugins_off_the_registry_scans_nothing_and_admits_no_dropped_in_plugin()
         Build {
             scan: Some(Scan {
                 policy: policy.clone(),
-                data_dir: None,
                 dir: None,
             }),
         },
         &mut |note| match note {
             Note::Off => off += 1,
             Note::Scanned(_) => scanned += 1,
-            _ => {}
         },
     )
     .expect("with plugins off the registry builds");
@@ -895,14 +893,12 @@ fn with_plugins_off_the_registry_scans_nothing_and_admits_no_dropped_in_plugin()
         Build {
             scan: Some(Scan {
                 policy,
-                data_dir: None,
                 dir: Some(&dir),
             }),
         },
         &mut |note| match note {
             Note::Off => off += 1,
             Note::Scanned(_) => scanned += 1,
-            _ => {}
         },
     )
     .expect("with plugins on the same directory scans");

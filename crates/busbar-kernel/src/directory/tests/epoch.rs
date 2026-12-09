@@ -528,7 +528,10 @@ async fn lim_max_held_at_limit_accepted() {
         dir::OK,
         "the write that makes the MAX_HELD-th hold is admitted"
     );
-    assert_eq!(f.instance.held.as_ref().expect("held set").len(), cap);
+    assert_eq!(
+        usize::try_from(f.instance.held.as_ref().expect("held set").len()).expect("fits"),
+        cap
+    );
     assert!(seen.0.lock().expect("events").is_empty());
 }
 
@@ -546,7 +549,10 @@ async fn lim_max_held_over_limit_refused() {
         *seen.0.lock().expect("events"),
         vec![r#"HeldFull { instance: "directory" }"#]
     );
-    assert_eq!(f.instance.held.as_ref().expect("held set").len(), cap);
+    assert_eq!(
+        usize::try_from(f.instance.held.as_ref().expect("held set").len()).expect("fits"),
+        cap
+    );
     assert_eq!(lookup_code(&f, "over@example.test").await, dir::NOT_FOUND);
 }
 

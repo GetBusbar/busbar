@@ -1690,7 +1690,7 @@ mod driven {
     }
 
     /// A message core sends after the far end's end.
-    const LATE: &[u8] = b"late";
+    const LATE_BYTES: &[u8] = b"late";
 
     /// [`closing_with_a_code`], as a message transport that answers the far end's close with its own close frame,
     /// and writes the messages core sends.
@@ -1700,7 +1700,7 @@ mod driven {
                 sink(TransportOut::WirePart {
                     stream,
                     payload: true,
-                    bytes: LATE,
+                    bytes: LATE_BYTES,
                 });
             }
             Call::Ingest(bytes) if !bytes.is_empty() => {
@@ -1794,10 +1794,10 @@ mod driven {
             far.join().expect("the far end");
 
             let flags = wire::MSG_TEXT | wire::MSG_FIN;
-            let taken = until(|cx| conn.poll_send_message(cx, stream, LATE, flags)).await;
+            let taken = until(|cx| conn.poll_send_message(cx, stream, LATE_BYTES, flags)).await;
             assert_eq!(
                 taken.ok(),
-                Some(LATE.len()),
+                Some(LATE_BYTES.len()),
                 "{code}: the late message is taken"
             );
             last_words(&mut conn, stream, code).await;
@@ -1807,15 +1807,15 @@ mod driven {
         let (addr, far) = plain_far_end(|mut tcp| {
             tcp.write_all(b"end").expect("the stream's end");
             tcp.set_read_timeout(Some(HANG)).expect("a bounded read");
-            let mut late = [0_u8; LATE.len()];
+            let mut late = [0_u8; LATE_BYTES.len()];
             tcp.read_exact(&mut late).expect("the late message");
-            assert_eq!(late, LATE);
+            assert_eq!(late, LATE_BYTES);
         });
         let (mut conn, stream) = message_session(addr, ending_and_not_closing).await;
         in_hand(&mut conn, stream).await;
         let flags = wire::MSG_TEXT | wire::MSG_FIN;
-        let taken = until(|cx| conn.poll_send_message(cx, stream, LATE, flags)).await;
-        assert_eq!(taken.ok(), Some(LATE.len()));
+        let taken = until(|cx| conn.poll_send_message(cx, stream, LATE_BYTES, flags)).await;
+        assert_eq!(taken.ok(), Some(LATE_BYTES.len()));
         until(|cx| conn.poll_flushed(cx)).await.expect("it is sent");
         far.join().expect("the far end read it");
     }
@@ -1969,9 +1969,9 @@ mod driven {
         socket_is(&conn, |socket| socket.peer_addr().is_err()).await;
         if sending {
             conn.drive();
-            conn.wire.emitting_body(stream, LATE.len() as u64);
+            conn.wire.emitting_body(stream, LATE_BYTES.len() as u64);
             let flags = wire::MSG_TEXT | wire::MSG_FIN;
-            conn.emit(stream, wire::E_BODY, flags, LATE)
+            conn.emit(stream, wire::E_BODY, flags, LATE_BYTES)
                 .expect("the message is queued");
         }
         let driven = until(|cx| {

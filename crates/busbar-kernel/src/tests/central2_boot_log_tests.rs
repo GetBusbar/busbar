@@ -121,36 +121,3 @@ fn the_plugin_loaded_unverified_diagnostic_is_logged_with_busbar_6003() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
-
-/// BUSBAR-6011: a persisted first-party floor that cannot be read is warned under 6011 with its reason, and the
-/// boot goes on (the note is the build's whole consequence: nothing is refused).
-#[test]
-fn an_unreadable_firstparty_floor_boots_with_no_floor_and_warns_busbar_6011() {
-    let (lines, _guard) = crate::tests::diag_lines::record();
-    super::log_build(
-        super::BuildNote::FloorUnreadable("the floor file is not valid JSON"),
-        "plugins",
-    );
-    let logged = lines.with("BUSBAR-6011");
-    assert_eq!(logged.len(), 1, "{:?}", lines.all());
-    assert_eq!(logged[0].level, tracing::Level::WARN);
-    assert!(
-        logged[0].text.contains("the floor file is not valid JSON"),
-        "{logged:?}"
-    );
-}
-
-/// BUSBAR-6012: a first-party floor that cannot be persisted is warned under 6012 with the OS error.
-#[test]
-fn an_unwritable_firstparty_floor_warns_busbar_6012() {
-    let (lines, _guard) = crate::tests::diag_lines::record();
-    let refused = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "read-only floor path");
-    super::log_build(super::BuildNote::FloorUnwritable(&refused), "plugins");
-    let logged = lines.with("BUSBAR-6012");
-    assert_eq!(logged.len(), 1, "{:?}", lines.all());
-    assert_eq!(logged[0].level, tracing::Level::WARN);
-    assert!(
-        logged[0].text.contains("read-only floor path"),
-        "{logged:?}"
-    );
-}

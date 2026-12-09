@@ -126,7 +126,8 @@ fn idempotency_ttl_secs_fires_at_its_published_value() {
         Probe::Reserved(r) => r.commit("answer".to_string(), written),
         _ => panic!("first sighting must reserve"),
     }
-    match expired.probe(k, written + 600) {
+    let again = expired.probe(k, written + 600);
+    match again {
         Probe::Reserved(_) => {}
         _ => {
             panic!("600 s after it was written the answer has expired and the key reserves afresh")
