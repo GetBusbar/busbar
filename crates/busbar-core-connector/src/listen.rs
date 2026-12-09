@@ -461,8 +461,11 @@ mod limit_bounds {
         let delays: Vec<Duration> = (0..12)
             .map(|_| backoff.next_delay(&emfile).expect("a delay"))
             .collect();
-        // 5 ms doubling: the last step below the cap is 160 ms, then the cap itself, never above it.
-        assert_eq!(delays[5], Duration::from_millis(160));
+        // 5 ms doubling: the last step below the cap is 160 ms, then the cap itself, never above it. backon
+        // doubles in f32, so the step reads 159.999996 ms: read on whole-millisecond ticks (rounded up), as
+        // the sequence's own pin (`the_accept_backoff_sequence_is_5ms_doubling_to_a_250ms_cap`) reads it.
+        assert_eq!(delays[5].as_nanos().div_ceil(1_000_000), 160);
+        assert!(delays[5] > Duration::from_millis(159));
         assert!(delays[5] < AcceptBackoff::CAP);
         assert_eq!(delays[6], AcceptBackoff::CAP, "320 ms is held at the cap");
         assert!(delays.iter().all(|d| *d <= AcceptBackoff::CAP));
