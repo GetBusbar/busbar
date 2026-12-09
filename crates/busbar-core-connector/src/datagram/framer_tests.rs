@@ -11,7 +11,7 @@
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
-use busbar_contract::crypto::{self, testing::rcgen};
+use busbar_contract::crypto::{self, testing::cert};
 use busbar_plugin_loader::test_host::{self, NativeTransports};
 use busbar_plugin_sdk::transport as wire;
 use busbar_ports::transport::{ConnIn, TransportOut, TransportPort, TransportSession};
@@ -70,13 +70,13 @@ pub(crate) fn session() -> TransportSession {
 /// rcgen's view of a P-256 point.
 struct Point<'a>(&'a [u8]);
 
-impl rcgen::PublicKeyData for Point<'_> {
+impl cert::PublicKeyData for Point<'_> {
     fn der_bytes(&self) -> &[u8] {
         self.0
     }
 
-    fn algorithm(&self) -> &'static rcgen::SignatureAlgorithm {
-        &rcgen::PKCS_ECDSA_P256_SHA256
+    fn algorithm(&self) -> &'static cert::SignatureAlgorithm {
+        &cert::PKCS_ECDSA_P256_SHA256
     }
 }
 
@@ -106,9 +106,9 @@ impl FarCert {
         let names: Vec<String> = (0..100)
             .map(|n| format!("name-{n:03}.far-end.example"))
             .collect();
-        let params = rcgen::CertificateParams::new(names).expect("certificate parameters");
-        let issuer_key = rcgen::KeyPair::generate().expect("an issuer key");
-        let issuer = rcgen::Issuer::from_params(&params, &issuer_key);
+        let params = cert::CertificateParams::new(names).expect("certificate parameters");
+        let issuer_key = cert::KeyPair::generate().expect("an issuer key");
+        let issuer = cert::Issuer::from_params(&params, &issuer_key);
         let der = params
             .signed_by(&Point(point), &issuer)
             .expect("a certificate")
@@ -145,9 +145,9 @@ impl FarCert {
             if rest > 0 {
                 names.push("x".repeat(rest - 2));
             }
-            let params = rcgen::CertificateParams::new(names).expect("certificate parameters");
-            let issuer_key = rcgen::KeyPair::generate().expect("an issuer key");
-            let issuer = rcgen::Issuer::from_params(&params, &issuer_key);
+            let params = cert::CertificateParams::new(names).expect("certificate parameters");
+            let issuer_key = cert::KeyPair::generate().expect("an issuer key");
+            let issuer = cert::Issuer::from_params(&params, &issuer_key);
             let der = params
                 .signed_by(&Point(point), &issuer)
                 .expect("a certificate")

@@ -49,7 +49,7 @@ pub const BACKEND: &str = b::NAME;
 /// nothing else; [`supports`] answers `"EXTERNAL_PLUGINS"` from it, so there is no second answer.
 pub const EXTERNAL_PLUGINS: bool = b::EXTERNAL_PLUGINS;
 
-/// The linked backend's contract version (3 in 1.6.0; the contract block refuses any other).
+/// The linked backend's contract version (7 in 1.6.0; the contract block refuses any other).
 pub const API: u32 = b::API;
 
 /// The linked backend's validation statement (a certificate reference), or `None`: the backend's
@@ -933,16 +933,59 @@ pub mod ecdsa_p256 {
     }
 }
 
-/// ECDSA P-384 with SHA-384, verification only: SEC 1 uncompressed public keys (97 bytes) or a
-/// DER `SubjectPublicKeyInfo`, fixed `r || s` signatures (96 bytes).
+/// ECDSA P-384 with SHA-384 (FIPS 186-5): PKCS#8 keys, SEC 1 uncompressed public keys
+/// (97 bytes), and fixed `r || s` (96 bytes) or ASN.1 DER signatures.
 pub mod ecdsa_p384 {
     use super::{map, Error};
     use busbar_crypto_backend as b;
+
+    /// A fresh P-384 key, PKCS#8 DER.
+    pub fn generate_pkcs8() -> Result<Vec<u8>, Error> {
+        crate::power_on::gate();
+        b::ecdsa_p384::generate_pkcs8().map_err(map)
+    }
+
+    /// A P-384 private key.
+    #[derive(Debug)]
+    pub struct KeyPair(b::ecdsa_p384::KeyPair);
+
+    /// The key in PKCS#8 DER `pkcs8`.
+    pub fn from_pkcs8(pkcs8: &[u8]) -> Result<KeyPair, Error> {
+        crate::power_on::gate();
+        b::ecdsa_p384::from_pkcs8(pkcs8).map(KeyPair).map_err(map)
+    }
+
+    impl KeyPair {
+        /// A fixed `r || s` signature of `msg`.
+        pub fn sign_fixed(&self, msg: &[u8]) -> Result<[u8; 96], Error> {
+            crate::power_on::gate();
+            self.0.sign_fixed(msg).map_err(map)
+        }
+
+        /// An ASN.1 DER signature of `msg`.
+        pub fn sign_asn1(&self, msg: &[u8]) -> Result<Vec<u8>, Error> {
+            crate::power_on::gate();
+            self.0.sign_asn1(msg).map_err(map)
+        }
+
+        /// The SEC 1 uncompressed public key.
+        #[must_use]
+        pub fn public_key(&self) -> [u8; 97] {
+            crate::power_on::gate();
+            self.0.public_key()
+        }
+    }
 
     /// Verify a fixed `r || s` signature under the SEC 1 key `pk`.
     pub fn verify_fixed(pk: &[u8], msg: &[u8], sig: &[u8]) -> Result<(), Error> {
         crate::power_on::gate();
         b::ecdsa_p384::verify_fixed(pk, msg, sig).map_err(map)
+    }
+
+    /// Verify an ASN.1 DER signature under the SEC 1 key `pk`.
+    pub fn verify_asn1(pk: &[u8], msg: &[u8], sig: &[u8]) -> Result<(), Error> {
+        crate::power_on::gate();
+        b::ecdsa_p384::verify_asn1(pk, msg, sig).map_err(map)
     }
 
     /// Verify a fixed `r || s` signature under the P-384 DER `SubjectPublicKeyInfo` `spki`:
@@ -959,6 +1002,12 @@ pub mod rsa {
     use busbar_crypto_backend as b;
 
     pub use b::rsa::Scheme;
+
+    /// A fresh 2048-bit RSA key, PKCS#8 v1 DER.
+    pub fn generate_pkcs8_2048() -> Result<Vec<u8>, Error> {
+        crate::power_on::gate();
+        b::rsa::generate_pkcs8_2048().map_err(map)
+    }
 
     /// Verify `sig` over `msg` under the PKCS#1 `RSAPublicKey` DER `pk`.
     pub fn verify(scheme: Scheme, pk: &[u8], msg: &[u8], sig: &[u8]) -> Result<(), Error> {
@@ -1112,5 +1161,82 @@ pub mod legacy {
     pub fn rsa_oaep_public_key_check(public_key_der: &[u8]) -> Result<(), Error> {
         crate::power_on::gate();
         b::legacy::rsa_oaep_public_key_check(public_key_der).map_err(map)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn api7_p384_signing_rsa_2048_and_x509_cert_builder() {
+        let msg = b"rcgen-out verification payload";
+
+        let pk8 = ecdsa_p384::generate_pkcs8().expect("P-384 PKCS#8 generation");
+        let kp = ecdsa_p384::from_pkcs8(&pk8).expect("load generated P-384 key");
+        let pk = kp.public_key();
+        assert_eq!(pk[0], 0x04);
+        let fixed = kp.sign_fixed(msg).expect("P-384 fixed sign");
+        ecdsa_p384::verify_fixed(&pk, msg, &fixed).expect("P-384 fixed verify");
+        let asn1 = kp.sign_asn1(msg).expect("P-384 ASN.1 sign");
+        ecdsa_p384::verify_asn1(&pk, msg, &asn1).expect("P-384 ASN.1 verify");
+        assert_eq!(
+            ecdsa_p384::verify_asn1(&pk, b"tampered", &asn1),
+            Err(Error::Mismatch)
+        );
+
+        let rsa_pk8 = rsa::generate_pkcs8_2048().expect("RSA-2048 PKCS#8 generation");
+        let rsa_key = rsa::SigningKey::from_pkcs8(&rsa_pk8).expect("load RSA-2048 key");
+        assert_eq!(rsa_key.modulus_len(), 256);
+        let rsa_sig = rsa_key.sign_pkcs1_sha256(msg).expect("RSA sign");
+        rsa::verify_pkcs1_sha256(&rsa_key.public_key(), msg, &rsa_sig)
+            .expect("RSA PKCS#1 SHA-256 verify");
+
+        #[cfg(feature = "test-support")]
+        {
+            use crate::testing::cert;
+            use x509_cert::der::Decode as _;
+
+            let simple = cert::generate_simple_self_signed(vec![
+                "localhost".to_owned(),
+                "127.0.0.1".to_owned(),
+            ])
+            .expect("self-signed SAN cert");
+            let parsed =
+                x509_cert::Certificate::from_der(simple.cert.der()).expect("RFC 5280 parse");
+            assert_eq!(parsed.tbs_certificate().version(), x509_cert::Version::V3);
+            assert!(simple.cert.pem().contains("BEGIN CERTIFICATE"));
+            assert!(simple
+                .signing_key
+                .serialize_pem()
+                .contains("BEGIN PRIVATE KEY"));
+
+            let mut ca_params = cert::CertificateParams::new(Vec::<String>::new()).unwrap();
+            ca_params.is_ca = cert::IsCa::Ca(cert::BasicConstraints::Unconstrained);
+            ca_params.key_usages = vec![
+                cert::KeyUsagePurpose::KeyCertSign,
+                cert::KeyUsagePurpose::CrlSign,
+            ];
+            let ca_key = cert::KeyPair::generate_for(&cert::PKCS_ECDSA_P384_SHA384).unwrap();
+            let ca_cert = ca_params.self_signed(&ca_key).unwrap();
+            let ca_issuer = cert::Issuer::new(ca_params, ca_key);
+
+            let mut leaf_params =
+                cert::CertificateParams::new(vec!["svc.internal".to_owned()]).unwrap();
+            leaf_params.is_ca = cert::IsCa::ExplicitNoCa;
+            leaf_params.key_usages = vec![cert::KeyUsagePurpose::DigitalSignature];
+            leaf_params.not_before = cert::date_time_ymd(2020, 1, 1);
+            leaf_params.not_after = cert::date_time_ymd(2035, 1, 1);
+            let leaf_key = cert::KeyPair::generate().unwrap();
+            let leaf_cert = leaf_params.signed_by(&leaf_key, &ca_issuer).unwrap();
+            assert!(ca_cert.der() != leaf_cert.der());
+
+            let ed = cert::KeyPair::generate_for(&cert::PKCS_ED25519).unwrap();
+            assert_eq!(cert::PublicKeyData::subject_public_key_info(&ed).len(), 44);
+            let rsa =
+                cert::KeyPair::generate_rsa_for(&cert::PKCS_RSA_SHA256, cert::RsaKeySize::_2048)
+                    .unwrap();
+            assert!(rsa.serialize_pem().contains("BEGIN PRIVATE KEY"));
+        }
     }
 }

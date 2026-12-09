@@ -676,7 +676,7 @@ fn an_otlp_url_held_in_a_file_to_an_untrusted_certificate_is_dialled_and_never_h
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
 
-    let certificate = busbar_contract::crypto::testing::rcgen::generate_simple_self_signed(vec![
+    let certificate = busbar_contract::crypto::testing::cert::generate_simple_self_signed(vec![
         "127.0.0.1".into(),
     ])
     .expect("the untrusted certificate");

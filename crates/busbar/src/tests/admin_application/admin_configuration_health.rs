@@ -369,7 +369,7 @@ async fn test_admin_v1_config_reload_swaps_disk_truth_and_carries_health() {
     document["identity-providers"][operator] = json::json!({
         "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
     });
-    let identity = busbar_contract::crypto::testing::rcgen::generate_simple_self_signed(vec![
+    let identity = busbar_contract::crypto::testing::cert::generate_simple_self_signed(vec![
         "127.0.0.1".into(),
     ])
     .expect("valid TLS identity for reference-change configuration");

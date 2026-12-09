@@ -13,11 +13,11 @@
 //! - the signature verifies over the TBS under that key, and the DER is canonical (re-encodes to
 //!   the same bytes), so its SHA-256 fingerprint is the one a peer computes;
 //! - each call is a fresh key: two certificates differ, and so do their fingerprints;
-//! - rcgen as the oracle (test-only, `testing::rcgen`): its default-parameter certificate over the
+//! - as the oracle (`testing::cert`): its default-parameter certificate over the
 //!   same P-256 point, issued under the same name, has a TBS byte-identical to ours.
 
 use busbar_crypto::dtls::dtls_self_signed;
-use busbar_crypto::testing::rcgen;
+use busbar_crypto::testing::cert;
 use x509_cert::der::{Decode, Encode};
 use x509_cert::{Certificate, Version};
 
@@ -133,23 +133,23 @@ fn each_dtls_certificate_is_a_fresh_key() {
     );
 }
 
-/// rcgen's view of a P-256 point: its key-derived serial and SPKI come from these bytes alone.
+/// Test builder view of a P-256 point: its key-derived serial and SPKI come from these bytes alone.
 struct Point<'a>(&'a [u8]);
 
-impl rcgen::PublicKeyData for Point<'_> {
+impl cert::PublicKeyData for Point<'_> {
     fn der_bytes(&self) -> &[u8] {
         self.0
     }
 
-    fn algorithm(&self) -> &'static rcgen::SignatureAlgorithm {
-        &rcgen::PKCS_ECDSA_P256_SHA256
+    fn algorithm(&self) -> &'static cert::SignatureAlgorithm {
+        &cert::PKCS_ECDSA_P256_SHA256
     }
 }
 
 #[test]
-fn dtls_certificate_tbs_matches_rcgen() {
-    let cert = dtls_self_signed().expect("a DTLS certificate");
-    let ours = Certificate::from_der(cert.der()).expect("ours");
+fn dtls_certificate_tbs_matches_testing_cert() {
+    let dtls_cert = dtls_self_signed().expect("a DTLS certificate");
+    let ours = Certificate::from_der(dtls_cert.der()).expect("ours");
     let spki = ours
         .tbs_certificate()
         .subject_public_key_info()
@@ -157,18 +157,18 @@ fn dtls_certificate_tbs_matches_rcgen() {
         .expect("spki");
     let point = &spki[SPKI_HEAD.len()..];
 
-    // rcgen's default parameters, issued under the same name by another P-256 key: the TBS holds
+    // Default parameters, issued under the same name by another P-256 key: the TBS holds
     // no issuer key material, so only the outer signature can differ.
-    let params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("params");
-    let other = rcgen::KeyPair::generate().expect("an issuer key");
-    let issuer = rcgen::Issuer::from_params(&params, &other);
+    let params = cert::CertificateParams::new(Vec::<String>::new()).expect("params");
+    let other = cert::KeyPair::generate().expect("an issuer key");
+    let issuer = cert::Issuer::from_params(&params, &other);
     let theirs = params
         .signed_by(&Point(point), &issuer)
-        .expect("rcgen's certificate");
+        .expect("testing::cert certificate");
     let theirs = Certificate::from_der(theirs.der()).expect("theirs");
     assert_eq!(
         ours.tbs_certificate().to_der().expect("our tbs"),
         theirs.tbs_certificate().to_der().expect("their tbs"),
-        "the TBS rcgen writes for the same key, byte for byte"
+        "the TBS testing::cert writes for the same key, byte for byte"
     );
 }

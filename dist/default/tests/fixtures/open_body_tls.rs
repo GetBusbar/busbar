@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use busbar_contract::crypto::testing::rcgen::{
+use busbar_contract::crypto::testing::cert::{
     BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair,
 };
 

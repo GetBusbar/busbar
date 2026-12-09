@@ -6,7 +6,7 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use busbar_contract::crypto::testing::rcgen;
+use busbar_contract::crypto::testing::cert;
 use busbar_kernel::config::tls::OutboundTlsCfg;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
 
@@ -18,9 +18,9 @@ fn at_2030() -> SystemTime {
 }
 
 struct Ca {
-    cert: rcgen::Certificate,
-    params: rcgen::CertificateParams,
-    key: rcgen::KeyPair,
+    cert: cert::Certificate,
+    params: cert::CertificateParams,
+    key: cert::KeyPair,
 }
 
 impl Ca {
@@ -29,11 +29,11 @@ impl Ca {
     }
 
     fn issue(&self, name: &str) -> (Vec<CertificateDer<'static>>, PrivateKeyDer<'static>) {
-        let key = rcgen::KeyPair::generate().expect("key");
-        let mut params = rcgen::CertificateParams::new(vec![name.to_owned()]).expect("params");
-        params.not_before = rcgen::date_time_ymd(2020, 1, 1);
-        params.not_after = rcgen::date_time_ymd(2040, 1, 1);
-        let issuer = rcgen::Issuer::from_params(&self.params, &self.key);
+        let key = cert::KeyPair::generate().expect("key");
+        let mut params = cert::CertificateParams::new(vec![name.to_owned()]).expect("params");
+        params.not_before = cert::date_time_ymd(2020, 1, 1);
+        params.not_after = cert::date_time_ymd(2040, 1, 1);
+        let issuer = cert::Issuer::from_params(&self.params, &self.key);
         let leaf = params.signed_by(&key, &issuer).expect("leaf");
         (
             vec![leaf.der().clone()],
@@ -45,25 +45,25 @@ impl Ca {
 fn ca_with(
     name: &str,
     is_ca: bool,
-    usages: Option<Vec<rcgen::KeyUsagePurpose>>,
+    usages: Option<Vec<cert::KeyUsagePurpose>>,
     from: (i32, u8, u8),
     to: (i32, u8, u8),
 ) -> Ca {
-    let key = rcgen::KeyPair::generate().expect("key");
-    let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("params");
+    let key = cert::KeyPair::generate().expect("key");
+    let mut params = cert::CertificateParams::new(Vec::<String>::new()).expect("params");
     params
         .distinguished_name
-        .push(rcgen::DnType::CommonName, name);
+        .push(cert::DnType::CommonName, name);
     params.is_ca = if is_ca {
-        rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained)
+        cert::IsCa::Ca(cert::BasicConstraints::Unconstrained)
     } else {
-        rcgen::IsCa::ExplicitNoCa
+        cert::IsCa::ExplicitNoCa
     };
     if let Some(u) = usages {
         params.key_usages = u;
     }
-    params.not_before = rcgen::date_time_ymd(from.0, from.1, from.2);
-    params.not_after = rcgen::date_time_ymd(to.0, to.1, to.2);
+    params.not_before = cert::date_time_ymd(from.0, from.1, from.2);
+    params.not_after = cert::date_time_ymd(to.0, to.1, to.2);
     let cert = params.self_signed(&key).expect("self-signed");
     Ca { cert, params, key }
 }
@@ -176,7 +176,7 @@ fn a_ca_whose_key_usage_cannot_sign_certificates_is_refused() {
     let a = ca_with(
         "No Cert Sign",
         true,
-        Some(vec![rcgen::KeyUsagePurpose::DigitalSignature]),
+        Some(vec![cert::KeyUsagePurpose::DigitalSignature]),
         (2020, 1, 1),
         (2040, 1, 1),
     );
@@ -216,14 +216,14 @@ fn not_before_has_five_minutes_of_clock_skew_tolerance() {
     // The clock is at_2030(): a CA valid from exactly five minutes later is accepted, one valid
     // from five minutes and one second later is refused as not valid yet (BUSBAR-3137).
     let valid_from = |ahead_s: u64| {
-        let key = rcgen::KeyPair::generate().expect("key");
-        let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("params");
+        let key = cert::KeyPair::generate().expect("key");
+        let mut params = cert::CertificateParams::new(Vec::<String>::new()).expect("params");
         params
             .distinguished_name
-            .push(rcgen::DnType::CommonName, "Skewed");
-        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-        params.not_before = rcgen::date_time_ymd(2030, 1, 1) + Duration::from_secs(ahead_s);
-        params.not_after = rcgen::date_time_ymd(2040, 1, 1);
+            .push(cert::DnType::CommonName, "Skewed");
+        params.is_ca = cert::IsCa::Ca(cert::BasicConstraints::Unconstrained);
+        params.not_before = cert::date_time_ymd(2030, 1, 1) + Duration::from_secs(ahead_s);
+        params.not_after = cert::date_time_ymd(2040, 1, 1);
         let cert = params.self_signed(&key).expect("self-signed");
         format!("trust_anchors: [{}]\n", inline(&cert.pem()))
     };
@@ -237,7 +237,7 @@ fn not_before_has_five_minutes_of_clock_skew_tolerance() {
 
 #[test]
 fn a_pem_holding_a_private_key_or_nothing_is_refused() {
-    let key = rcgen::KeyPair::generate().expect("key").serialize_pem();
+    let key = cert::KeyPair::generate().expect("key").serialize_pem();
     let why = refused_with(
         &format!("trust_anchors: [{}]\n", inline(&key)),
         "BUSBAR-3137",
@@ -428,8 +428,8 @@ fn a_pin_is_held_on_top_of_verification() {
 
 /// A self-signed server certificate for `name` (no CA issued it): what `verify: pin` exists for.
 fn self_signed(name: &str) -> (Vec<CertificateDer<'static>>, PrivateKeyDer<'static>) {
-    let rcgen::CertifiedKey { cert, signing_key } =
-        rcgen::generate_simple_self_signed(vec![name.to_owned()]).expect("self-signed");
+    let cert::CertifiedKey { cert, signing_key } =
+        cert::generate_simple_self_signed(vec![name.to_owned()]).expect("self-signed");
     (
         vec![cert.der().clone()],
         PrivateKeyDer::try_from(signing_key.serialize_der()).expect("key der"),
@@ -497,7 +497,7 @@ fn a_client_identity_is_read_by_core_and_its_key_must_match() {
         .has_certs());
     let other_key = pem_of(
         "PRIVATE KEY",
-        &rcgen::KeyPair::generate().expect("key").serialize_der(),
+        &cert::KeyPair::generate().expect("key").serialize_der(),
     );
     let why = refused_with(
         &format!(

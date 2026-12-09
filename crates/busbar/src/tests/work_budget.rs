@@ -319,7 +319,7 @@ where
 /// a leaf the CA signed for `127.0.0.1`. (A self-signed leaf is not a valid trust anchor: the
 /// product wants the CA that issued the server certificate.)
 fn https_identity() -> (String, tokio_rustls::TlsAcceptor) {
-    use busbar_contract::crypto::testing::rcgen::{
+    use busbar_contract::crypto::testing::cert::{
         BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair,
     };
     let ca_key = KeyPair::generate().expect("a CA key");
