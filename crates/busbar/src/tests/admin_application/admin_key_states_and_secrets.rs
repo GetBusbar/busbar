@@ -1040,3 +1040,138 @@ async fn an_issued_kind_mint_without_a_signing_key_answers_409_and_writes_nothin
     handle.abort();
     println!("{WITNESS}");
 }
+
+/// Every file under `root`, read whole (a file that cannot be read is skipped).
+fn every_file_under(root: &std::path::Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+    let mut found = Vec::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(&dir).expect("the directory reads") {
+            let path = entry.expect("a directory entry").path();
+            if path.is_dir() {
+                pending.push(path);
+            } else if let Ok(bytes) = std::fs::read(&path) {
+                found.push((path, bytes));
+            }
+        }
+    }
+    found
+}
+
+/// Whether `haystack` holds `needle` anywhere.
+fn holds(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty()
+        && haystack
+            .windows(needle.len())
+            .any(|window| window == needle)
+}
+
+/// THREAT_MODEL.md:135 (T3, narrowed: "A key must never reach a log, a host it is not for, or any
+/// client but the one it is issued to"), for store files and encoded credential records: a minted
+/// virtual key's token and an issued credential's secret are answered once, to the minting client,
+/// and are in no file the actual Store keeps (its SQLite database and journal included), neither as
+/// they were answered nor hex-encoded; the scan is shown to reach the stored records, which name
+/// the minted key's id (G13: a recoverable credential is stored sealed under the at-rest key).
+#[tokio::test]
+async fn a_minted_token_and_an_issued_secret_are_in_no_store_file_plain_or_hex_encoded() {
+    const CHILD: &str = "BUSBAR_ADMIN_BOOT_5D0C7A41E2B9";
+    const WITNESS: &str = "actual root case a_minted_token_and_an_issued_secret_are_in_no_store_file_plain_or_hex_encoded completed";
+    isolated!(CHILD, WITNESS);
+    busbar_kernel::snapshot::init_for_test(std::time::Duration::from_secs(3600));
+    let (module, directory, settings) = crate::distribution::rig::actual_store(
+        "a_minted_token_and_an_issued_secret_are_in_no_store_file_plain_or_hex_encoded-actual-store",
+    );
+    assert!(
+        settings.is_object(),
+        "the actual Store settings are an object"
+    );
+    // The reference I/O auth image declares the issued kind `ref-io-key` (20-character public id
+    // `RIO...`, 32-character secret).
+    let _issuer = crate::root::test_plugins::stage_dropped_in(
+        &directory,
+        "auth",
+        "BUSBAR_TEST_REF_AUTH_IO_CDYLIB",
+    );
+    let signing_key = directory.join("signing-key");
+    let operator_token = directory.join("operator-token");
+    std::fs::write(&signing_key, hex::encode([9u8; 32])).expect("write the test signing input");
+    std::fs::write(&operator_token, "admintok").expect("write the test operator input");
+    let operator = crate::distribution::rig::native_admin::bind_operator(
+        &crate::root::test_plugins::trusted_config(&directory),
+    );
+    let mut document = json::json!({
+        "providers": {},
+        "auth": { "chain": [], "admin_auth": [operator], "signing_key": { "file": signing_key } },
+        "store": { "module": module, "settings": settings },
+        "advanced": {  },
+        "identity-providers": {},
+    });
+    document["identity-providers"][operator] = json::json!({
+        "module": operator, "settings": { "sha256": crate::root::test_plugins::operator_sha256_of(&operator_token) },
+    });
+    let (addr, handle, _book) =
+        crate::distribution::rig::actual_root(document, &directory, &module).await;
+    let client = reqwest::Client::new();
+    let keys_url = format!("http://{addr}/api/v1/admin/keys");
+
+    let plain = client
+        .post(&keys_url)
+        .header("authorization", "Bearer admintok")
+        .json(&json::json!({"name": "stored-plain"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(plain.status().as_u16(), 201);
+    let plain = json::parse_value(&plain.bytes().await.unwrap()).unwrap();
+    let id = plain["id"]
+        .as_str()
+        .expect("the minted key's id")
+        .to_string();
+    let token = plain["token"]
+        .as_str()
+        .expect("the minted key's token, answered once")
+        .to_string();
+
+    let issued = client
+        .post(&keys_url)
+        .header("authorization", "Bearer admintok")
+        .json(&json::json!({"name": "stored-issued", "issue": ["ref-io-key"]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(issued.status().as_u16(), 201);
+    let issued = json::parse_value(&issued.bytes().await.unwrap()).unwrap();
+    let secret = issued["issued"][0]["secret"]
+        .as_str()
+        .expect("the issued credential's secret, answered once")
+        .to_string();
+    assert_eq!(secret.len(), 32, "{issued}");
+
+    let files = every_file_under(&directory);
+    assert!(
+        files
+            .iter()
+            .any(|(path, bytes)| path.starts_with(&directory) && holds(bytes, id.as_bytes())),
+        "the scan reaches the stored records: some Store file names the minted key's id {id}"
+    );
+    for (what, value) in [("token", &token), ("issued secret", &secret)] {
+        let forms = [
+            value.as_bytes().to_vec(),
+            hex::encode(value.as_bytes()).into_bytes(),
+            hex::encode(value.as_bytes()).to_uppercase().into_bytes(),
+        ];
+        for (path, bytes) in &files {
+            for form in &forms {
+                assert!(
+                    !holds(bytes, form),
+                    "the {what} is in {} ({} bytes of it as stored)",
+                    path.display(),
+                    form.len()
+                );
+            }
+        }
+    }
+
+    handle.abort();
+    println!("{WITNESS}");
+}

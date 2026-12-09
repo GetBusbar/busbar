@@ -750,3 +750,43 @@ fn a_plain_credential_refused_by_keys_that_refuse_plain_logs_busbar_8039() {
     assert!(text.contains("diag=BUSBAR-8039"), "{text}");
     assert!(text.contains("cred_8039_unique"), "{text}");
 }
+
+/// THREAT_MODEL.md:315-316: a missing at-rest key refuses the mint. A node with a signing key but
+/// no at-rest keys refuses to mint a recoverable credential with `NO_KEY_REFUSAL`, before anything
+/// is written: no credential row and no key row reach the store.
+#[tokio::test]
+async fn a_node_without_at_rest_keys_refuses_a_recoverable_mint_and_writes_nothing() {
+    let store = crate::real_store::core().await;
+    let g = signing_gov(store.clone(), 7).await;
+    g.set_at_rest_keys(None);
+    assert!(!g.at_rest_enabled());
+    let keys_before = store.identity().list_keys().await.unwrap().len();
+    let creds_before = store
+        .identity()
+        .list_credentials_since(0)
+        .await
+        .unwrap()
+        .len();
+
+    let refused = try_mint(&g)
+        .await
+        .expect_err("minted without an at-rest key");
+    assert_eq!(refused.0, NO_KEY_REFUSAL, "{refused}");
+
+    assert_eq!(
+        store
+            .identity()
+            .list_credentials_since(0)
+            .await
+            .unwrap()
+            .len(),
+        creds_before,
+        "a credential row was written"
+    );
+    assert_eq!(creds_before, 0);
+    assert_eq!(
+        store.identity().list_keys().await.unwrap().len(),
+        keys_before,
+        "a key row was written"
+    );
+}
