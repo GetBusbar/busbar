@@ -273,6 +273,29 @@ fn a_legacy_catalog_at_the_default_destination_stays_available_for_rollback() {
     assert!(report.iter().any(|line| line.contains(filename)));
 }
 
+/// LIM-MAX_CATALOG_BYTES: a catalog of exactly 67,108,864 bytes is read, one byte more is refused.
+#[test]
+fn max_catalog_bytes_admits_n_and_refuses_n_plus_one() {
+    const LIMIT: u64 = 67_108_864;
+    assert_eq!(super::MAX_CATALOG_BYTES, LIMIT);
+    let scratch = Scratch::new();
+    let path = scratch.dir().join("providers.yaml");
+    let sized = |len: u64| {
+        std::fs::File::create(&path)
+            .expect("a catalog")
+            .set_len(len)
+            .expect("sized");
+        super::read(&path, "BUSBAR_PROVIDERS")
+    };
+    assert_eq!(sized(LIMIT).map(|text| text.len() as u64), Ok(LIMIT));
+    let refused = sized(LIMIT + 1).unwrap_err();
+    assert_eq!(refused.word(), "CONFIG");
+    assert!(
+        refused.to_string().contains("larger than 67108864 bytes"),
+        "{refused}"
+    );
+}
+
 /// Aikido 1349745091: the upgrade seals a credential it lifts from the 1.5.5 catalog, so that file is
 /// a protected file of its own. When it is a link, a key beside its real target is refused at the plan
 /// and at the write, before anything is sealed; a key in a directory of its own seals the credential.

@@ -528,3 +528,19 @@ mod limit_bounds {
         assert_eq!(timeout("two"), Some(2));
     }
 }
+
+/// LIM-DEFAULT_TIMEOUT_MS: an overlay hook that states no `timeout_ms` reads as 1 ms, v1.5.5's default; one
+/// that states a timeout keeps it.
+#[test]
+fn default_timeout_ms_fires_at_its_published_value() {
+    assert_eq!(super::DEFAULT_TIMEOUT_MS, 1);
+    let timeout = |text: &str| {
+        let hook = busbar_contract::json::parse_value(text.as_bytes()).expect("a JSON hook");
+        super::read("hook", &hook, "busbar-overlay.json").map(|hook| hook.timeout_ms)
+    };
+    assert_eq!(timeout(r#"{"kind":"tap","module":"m"}"#), Ok(1));
+    assert_eq!(
+        timeout(r#"{"kind":"tap","module":"m","timeout_ms":5}"#),
+        Ok(5)
+    );
+}
