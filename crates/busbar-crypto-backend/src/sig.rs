@@ -187,29 +187,80 @@ pub mod ed25519 {
     }
 }
 
+/// Shared AWS-LC ECDSA key-pair state across P-256 and P-384.
+struct EcPair {
+    fixed: aws_lc_rs::signature::EcdsaKeyPair,
+    asn1: aws_lc_rs::signature::EcdsaKeyPair,
+}
+
+impl EcPair {
+    fn from_pkcs8(
+        pkcs8: &[u8],
+        fixed_alg: &'static aws_lc_rs::signature::EcdsaSigningAlgorithm,
+        asn1_alg: &'static aws_lc_rs::signature::EcdsaSigningAlgorithm,
+        what: &'static str,
+    ) -> Result<Self, Error> {
+        let load = |alg| {
+            aws_lc_rs::signature::EcdsaKeyPair::from_pkcs8(alg, pkcs8)
+                .map_err(|_| Error::Invalid(what))
+        };
+        Ok(Self {
+            fixed: load(fixed_alg)?,
+            asn1: load(asn1_alg)?,
+        })
+    }
+
+    fn sign_fixed<const N: usize>(&self, msg: &[u8]) -> Result<[u8; N], Error> {
+        let s = self
+            .fixed
+            .sign(&aws_lc_rs::rand::SystemRandom::new(), msg)
+            .map_err(|_| Error::Rng)?;
+        let mut out = [0_u8; N];
+        out.copy_from_slice(s.as_ref());
+        Ok(out)
+    }
+
+    fn sign_asn1(&self, msg: &[u8]) -> Result<Vec<u8>, Error> {
+        self.asn1
+            .sign(&aws_lc_rs::rand::SystemRandom::new(), msg)
+            .map(|s| s.as_ref().to_vec())
+            .map_err(|_| Error::Rng)
+    }
+
+    fn public_key<const N: usize>(&self) -> [u8; N] {
+        use aws_lc_rs::signature::KeyPair as _;
+        let mut out = [0_u8; N];
+        out.copy_from_slice(self.fixed.public_key().as_ref());
+        out
+    }
+}
+
+fn ec_generate_pkcs8(
+    alg: &'static aws_lc_rs::signature::EcdsaSigningAlgorithm,
+) -> Result<Vec<u8>, Error> {
+    aws_lc_rs::signature::EcdsaKeyPair::generate_pkcs8(alg, &aws_lc_rs::rand::SystemRandom::new())
+        .map(|d| d.as_ref().to_vec())
+        .map_err(|_| Error::Rng)
+}
+
 /// ECDSA over P-256 with SHA-256. Keys are PKCS#8; public keys SEC 1 uncompressed (65 bytes);
 /// signatures fixed `r || s` (64 bytes) or ASN.1 DER. Verification accepts both S forms.
 pub mod ecdsa_p256 {
-    use aws_lc_rs::rand::SystemRandom;
     use aws_lc_rs::signature::{
-        EcdsaKeyPair, KeyPair as _, UnparsedPublicKey, ECDSA_P256_SHA256_ASN1,
-        ECDSA_P256_SHA256_ASN1_SIGNING, ECDSA_P256_SHA256_FIXED, ECDSA_P256_SHA256_FIXED_SIGNING,
+        UnparsedPublicKey, ECDSA_P256_SHA256_ASN1, ECDSA_P256_SHA256_ASN1_SIGNING,
+        ECDSA_P256_SHA256_FIXED, ECDSA_P256_SHA256_FIXED_SIGNING,
     };
 
+    use super::EcPair;
     use crate::Error;
 
     /// A fresh P-256 key, PKCS#8 DER.
     pub fn generate_pkcs8() -> Result<Vec<u8>, Error> {
-        EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &SystemRandom::new())
-            .map(|d| d.as_ref().to_vec())
-            .map_err(|_| Error::Rng)
+        super::ec_generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING)
     }
 
     /// A P-256 private key.
-    pub struct KeyPair {
-        fixed: EcdsaKeyPair,
-        asn1: EcdsaKeyPair,
-    }
+    pub struct KeyPair(EcPair);
 
     impl core::fmt::Debug for KeyPair {
         fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -219,41 +270,30 @@ pub mod ecdsa_p256 {
 
     /// The key in PKCS#8 DER `pkcs8`.
     pub fn from_pkcs8(pkcs8: &[u8]) -> Result<KeyPair, Error> {
-        let load = |alg| {
-            EcdsaKeyPair::from_pkcs8(alg, pkcs8).map_err(|_| Error::Invalid("P-256 PKCS#8 key"))
-        };
-        Ok(KeyPair {
-            fixed: load(&ECDSA_P256_SHA256_FIXED_SIGNING)?,
-            asn1: load(&ECDSA_P256_SHA256_ASN1_SIGNING)?,
-        })
+        EcPair::from_pkcs8(
+            pkcs8,
+            &ECDSA_P256_SHA256_FIXED_SIGNING,
+            &ECDSA_P256_SHA256_ASN1_SIGNING,
+            "P-256 PKCS#8 key",
+        )
+        .map(KeyPair)
     }
 
     impl KeyPair {
         /// A fixed `r || s` signature of `msg`.
         pub fn sign_fixed(&self, msg: &[u8]) -> Result<[u8; 64], Error> {
-            let s = self
-                .fixed
-                .sign(&SystemRandom::new(), msg)
-                .map_err(|_| Error::Rng)?;
-            let mut out = [0_u8; 64];
-            out.copy_from_slice(s.as_ref());
-            Ok(out)
+            self.0.sign_fixed(msg)
         }
 
         /// An ASN.1 DER signature of `msg`.
         pub fn sign_asn1(&self, msg: &[u8]) -> Result<Vec<u8>, Error> {
-            self.asn1
-                .sign(&SystemRandom::new(), msg)
-                .map(|s| s.as_ref().to_vec())
-                .map_err(|_| Error::Rng)
+            self.0.sign_asn1(msg)
         }
 
         /// The SEC 1 uncompressed public key.
         #[must_use]
         pub fn public_key(&self) -> [u8; 65] {
-            let mut out = [0_u8; 65];
-            out.copy_from_slice(self.fixed.public_key().as_ref());
-            out
+            self.0.public_key()
         }
     }
 
@@ -291,16 +331,70 @@ pub mod ecdsa_p256 {
     }
 }
 
-/// ECDSA over P-384 with SHA-384 (FIPS 186-5), verification only: SEC 1 uncompressed public keys
-/// (97 bytes) or a DER `SubjectPublicKeyInfo`; signatures fixed `r || s` (96 bytes).
+/// ECDSA over P-384 with SHA-384 (FIPS 186-5): PKCS#8 keys, SEC 1 uncompressed public keys
+/// (97 bytes), and fixed `r || s` (96 bytes) or ASN.1 DER signatures.
 pub mod ecdsa_p384 {
-    use aws_lc_rs::signature::{UnparsedPublicKey, ECDSA_P384_SHA384_FIXED};
+    use aws_lc_rs::signature::{
+        UnparsedPublicKey, ECDSA_P384_SHA384_ASN1, ECDSA_P384_SHA384_ASN1_SIGNING,
+        ECDSA_P384_SHA384_FIXED, ECDSA_P384_SHA384_FIXED_SIGNING,
+    };
 
+    use super::EcPair;
     use crate::Error;
+
+    /// A fresh P-384 key, PKCS#8 DER.
+    pub fn generate_pkcs8() -> Result<Vec<u8>, Error> {
+        super::ec_generate_pkcs8(&ECDSA_P384_SHA384_FIXED_SIGNING)
+    }
+
+    /// A P-384 private key.
+    pub struct KeyPair(EcPair);
+
+    impl core::fmt::Debug for KeyPair {
+        fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+            f.debug_struct("KeyPair").finish_non_exhaustive()
+        }
+    }
+
+    /// The key in PKCS#8 DER `pkcs8`.
+    pub fn from_pkcs8(pkcs8: &[u8]) -> Result<KeyPair, Error> {
+        EcPair::from_pkcs8(
+            pkcs8,
+            &ECDSA_P384_SHA384_FIXED_SIGNING,
+            &ECDSA_P384_SHA384_ASN1_SIGNING,
+            "P-384 PKCS#8 key",
+        )
+        .map(KeyPair)
+    }
+
+    impl KeyPair {
+        /// A fixed `r || s` signature of `msg`.
+        pub fn sign_fixed(&self, msg: &[u8]) -> Result<[u8; 96], Error> {
+            self.0.sign_fixed(msg)
+        }
+
+        /// An ASN.1 DER signature of `msg`.
+        pub fn sign_asn1(&self, msg: &[u8]) -> Result<Vec<u8>, Error> {
+            self.0.sign_asn1(msg)
+        }
+
+        /// The SEC 1 uncompressed public key.
+        #[must_use]
+        pub fn public_key(&self) -> [u8; 97] {
+            self.0.public_key()
+        }
+    }
 
     /// Verify a fixed `r || s` signature under the SEC 1 public key `pk`.
     pub fn verify_fixed(pk: &[u8], msg: &[u8], sig: &[u8]) -> Result<(), Error> {
         UnparsedPublicKey::new(&ECDSA_P384_SHA384_FIXED, pk)
+            .verify(msg, sig)
+            .map_err(|_| Error::Mismatch)
+    }
+
+    /// Verify an ASN.1 DER signature under the SEC 1 public key `pk`.
+    pub fn verify_asn1(pk: &[u8], msg: &[u8], sig: &[u8]) -> Result<(), Error> {
+        UnparsedPublicKey::new(&ECDSA_P384_SHA384_ASN1, pk)
             .verify(msg, sig)
             .map_err(|_| Error::Mismatch)
     }
@@ -315,14 +409,24 @@ pub mod ecdsa_p384 {
 }
 
 /// RSA signatures (RFC 8017): PKCS#1 v1.5 and PSS verification for 2048..=8192-bit keys, and
-/// PKCS#1 v1.5 SHA-256 signing (RS256).
+/// PKCS#1 v1.5 SHA-256 signing (RS256) and 2048-bit key generation.
 pub mod rsa {
+    use aws_lc_rs::encoding::{AsDer, Pkcs8V1Der};
     use aws_lc_rs::rand::SystemRandom;
+    use aws_lc_rs::rsa::KeySize;
     use aws_lc_rs::signature::{
         self, RsaKeyPair, RsaParameters, RsaPublicKeyComponents, UnparsedPublicKey,
     };
 
     use crate::Error;
+
+    /// A fresh 2048-bit RSA key, PKCS#8 v1 DER.
+    pub fn generate_pkcs8_2048() -> Result<Vec<u8>, Error> {
+        let pair = RsaKeyPair::generate(KeySize::Rsa2048).map_err(|_| Error::Rng)?;
+        AsDer::<Pkcs8V1Der<'static>>::as_der(&pair)
+            .map(|der| der.as_ref().to_vec())
+            .map_err(|_| Error::Invalid("RSA PKCS#8 key"))
+    }
 
     /// An RSA verification scheme.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -49,7 +49,7 @@ pub const BACKEND: &str = b::NAME;
 /// nothing else; [`supports`] answers `"EXTERNAL_PLUGINS"` from it, so there is no second answer.
 pub const EXTERNAL_PLUGINS: bool = b::EXTERNAL_PLUGINS;
 
-/// The linked backend's contract version (3 in 1.6.0; the contract block refuses any other).
+/// The linked backend's contract version (7 in 1.6.0; the contract block refuses any other).
 pub const API: u32 = b::API;
 
 /// The linked backend's validation statement (a certificate reference), or `None`: the backend's
@@ -933,16 +933,59 @@ pub mod ecdsa_p256 {
     }
 }
 
-/// ECDSA P-384 with SHA-384, verification only: SEC 1 uncompressed public keys (97 bytes) or a
-/// DER `SubjectPublicKeyInfo`, fixed `r || s` signatures (96 bytes).
+/// ECDSA P-384 with SHA-384 (FIPS 186-5): PKCS#8 keys, SEC 1 uncompressed public keys
+/// (97 bytes), and fixed `r || s` (96 bytes) or ASN.1 DER signatures.
 pub mod ecdsa_p384 {
     use super::{map, Error};
     use busbar_crypto_backend as b;
+
+    /// A fresh P-384 key, PKCS#8 DER.
+    pub fn generate_pkcs8() -> Result<Vec<u8>, Error> {
+        crate::power_on::gate();
+        b::ecdsa_p384::generate_pkcs8().map_err(map)
+    }
+
+    /// A P-384 private key.
+    #[derive(Debug)]
+    pub struct KeyPair(b::ecdsa_p384::KeyPair);
+
+    /// The key in PKCS#8 DER `pkcs8`.
+    pub fn from_pkcs8(pkcs8: &[u8]) -> Result<KeyPair, Error> {
+        crate::power_on::gate();
+        b::ecdsa_p384::from_pkcs8(pkcs8).map(KeyPair).map_err(map)
+    }
+
+    impl KeyPair {
+        /// A fixed `r || s` signature of `msg`.
+        pub fn sign_fixed(&self, msg: &[u8]) -> Result<[u8; 96], Error> {
+            crate::power_on::gate();
+            self.0.sign_fixed(msg).map_err(map)
+        }
+
+        /// An ASN.1 DER signature of `msg`.
+        pub fn sign_asn1(&self, msg: &[u8]) -> Result<Vec<u8>, Error> {
+            crate::power_on::gate();
+            self.0.sign_asn1(msg).map_err(map)
+        }
+
+        /// The SEC 1 uncompressed public key.
+        #[must_use]
+        pub fn public_key(&self) -> [u8; 97] {
+            crate::power_on::gate();
+            self.0.public_key()
+        }
+    }
 
     /// Verify a fixed `r || s` signature under the SEC 1 key `pk`.
     pub fn verify_fixed(pk: &[u8], msg: &[u8], sig: &[u8]) -> Result<(), Error> {
         crate::power_on::gate();
         b::ecdsa_p384::verify_fixed(pk, msg, sig).map_err(map)
+    }
+
+    /// Verify an ASN.1 DER signature under the SEC 1 key `pk`.
+    pub fn verify_asn1(pk: &[u8], msg: &[u8], sig: &[u8]) -> Result<(), Error> {
+        crate::power_on::gate();
+        b::ecdsa_p384::verify_asn1(pk, msg, sig).map_err(map)
     }
 
     /// Verify a fixed `r || s` signature under the P-384 DER `SubjectPublicKeyInfo` `spki`:
@@ -959,6 +1002,12 @@ pub mod rsa {
     use busbar_crypto_backend as b;
 
     pub use b::rsa::Scheme;
+
+    /// A fresh 2048-bit RSA key, PKCS#8 v1 DER.
+    pub fn generate_pkcs8_2048() -> Result<Vec<u8>, Error> {
+        crate::power_on::gate();
+        b::rsa::generate_pkcs8_2048().map_err(map)
+    }
 
     /// Verify `sig` over `msg` under the PKCS#1 `RSAPublicKey` DER `pk`.
     pub fn verify(scheme: Scheme, pk: &[u8], msg: &[u8], sig: &[u8]) -> Result<(), Error> {

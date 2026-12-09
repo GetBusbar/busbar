@@ -16,7 +16,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 /// The contract this suite was written against: ci/crypto-api.pin's last line, verbatim (DES-3
 /// sign-off; tests/fips_gate.rs holds the two equal). A conformance record carries it, and a release
 /// matches it against the engine tag's pin.
-pub const CONTRACT_PIN: &str = "backend 6 0x63355ebc7cfb6948";
+pub const CONTRACT_PIN: &str = "backend 7 0x002353bd4d2ad248";
 
 /// The optional refusal sites (DES crypto-seam r3 §5.2), numbered 1 to 8: algorithms a FIPS
 /// boundary may exclude, where a refusal is accepted instead of the known answer.
@@ -550,6 +550,24 @@ pub fn signatures() {
     ecdsa_p256::verify_asn1(ec_pub, MSG, &kp.sign_asn1(MSG).unwrap()).unwrap();
     let fresh = ecdsa_p256::from_pkcs8(&ecdsa_p256::generate_pkcs8().unwrap()).unwrap();
     ecdsa_p256::verify_fixed(&fresh.public_key(), MSG, &fresh.sign_fixed(MSG).unwrap()).unwrap();
+
+    // ECDSA P-384 signing and verification (API 7).
+    let p384_pk8 = ecdsa_p384::generate_pkcs8().unwrap();
+    let p384_kp = ecdsa_p384::from_pkcs8(&p384_pk8).unwrap();
+    let p384_pub = p384_kp.public_key();
+    assert_eq!(p384_pub[0], 0x04);
+    let p384_fixed = p384_kp.sign_fixed(MSG).unwrap();
+    ecdsa_p384::verify_fixed(&p384_pub, MSG, &p384_fixed).unwrap();
+    assert_eq!(
+        ecdsa_p384::verify_fixed(&p384_pub, b"other", &p384_fixed),
+        Err(Error::Mismatch)
+    );
+    let p384_asn1 = p384_kp.sign_asn1(MSG).unwrap();
+    ecdsa_p384::verify_asn1(&p384_pub, MSG, &p384_asn1).unwrap();
+    assert_eq!(
+        ecdsa_p384::verify_asn1(&p384_pub, b"other", &p384_asn1),
+        Err(Error::Mismatch)
+    );
     // Low S: s = n/2 is low, n/2 + 1 is high and normalises to n - s, which still verifies.
     let mut s_half = [0_u8; 64];
     s_half[32..].copy_from_slice(&h(
@@ -586,6 +604,12 @@ pub fn signatures() {
         rsa::verify_pss_sha256(&pubk, b"other", pss),
         Err(Error::Mismatch)
     );
+    // RSA-2048 key generation (API 7).
+    let gen_rsa_pk8 = rsa::generate_pkcs8_2048().unwrap();
+    let gen_rsa = rsa::SigningKey::from_pkcs8(&gen_rsa_pk8).unwrap();
+    assert_eq!(gen_rsa.modulus_len(), 256);
+    let gen_rsa_sig = gen_rsa.sign_pkcs1_sha256(MSG).unwrap();
+    rsa::verify_pkcs1_sha256(&gen_rsa.public_key(), MSG, &gen_rsa_sig).unwrap();
 
     // ECDH P-256.
     let (x, y) = (
