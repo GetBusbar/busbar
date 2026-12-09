@@ -438,8 +438,11 @@ adapter, valid TLS config and a crypto backend are not evidence that a live sock
 the required handshake.
 
 **Default:** every kind verifies the peer's certificate on outbound TLS by default, on dials,
-STARTTLS, pool reuse and failure paths. Where verified TLS is impossible, acceptance is explicit,
-scoped to the instance and audited, through `insecure_transport`. A listener verifies a client
+STARTTLS, pool reuse and failure paths. Where verified TLS is impossible, acceptance is explicit
+and scoped to the instance, through `insecure_transport`. Each acceptance is audited once per instance
+when a configuration is applied (boot and reload, `config/min3.rs` `announce_instances`); a plaintext native
+dial that carries a credential is audited per connection (`native_conns.rs`, `credential_in_clear_audited`);
+every other admission is counted in `busbar_insecure_transport_admitted_total` (`need.rs`), not audited. A listener verifies a client
 certificate only where `client_ca` is set; a root listener bound to loopback alone serves plaintext
 without an acceptance, with a boot warning. The 1.5.5 upgrade writes plaintext acceptances for
 listeners and provider connections that 1.5.5 served in the clear, and reports each. Upstream TLS
