@@ -547,20 +547,23 @@ pub(crate) struct AmendRateHistoryView {
 /// verification is still a `200`; `ok` is the answer.
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct VerifyView {
-    /// How many sealed checkpoints the node holds.
+    /// Not applicable on this release: no balance checkpoints are sealed (money is computed on
+    /// every read as rate card x ledger), so always 0. Kept for API stability.
     checkpoints: u64,
-    /// The checkpoint the book was verified against (the last sealed one); null when none is sealed.
+    /// Not applicable on this release: no balance checkpoint is sealed to verify against, so
+    /// always null. Kept for API stability.
     since: Option<VerifySince>,
-    /// Whether the book as it stands was measured against `since` (false with no checkpoint, or a
-    /// node that binds no book).
+    /// Not applicable on this release: no book is measured against a checkpoint, so always
+    /// false. Kept for API stability.
     book_verified: bool,
-    /// Each thing verification found, in words: a checkpoint edited after it was sealed, a node
-    /// sequence that went backwards, a balance out of identity, a sealed balance no longer in the
-    /// book, a closed window that moved, a balance whose counts the rate card refused to price.
+    /// Each thing verification found, in words: a ledger bucket whose counts the rate card refused
+    /// to price, a journal record that did not verify at restart, a break in the amendment chain,
+    /// or a retained or stored audit chain whose links, sequence or signatures do not verify.
     findings: Vec<String>,
     /// Whether the ledger's postings reconcile with the previous release's rows.
     identity_holds: bool,
-    /// How many rows do not reconcile (`GET /ledger/reconciliation` names them).
+    /// Not applicable on this release: no rows are reconciled against a checkpoint, so always 0
+    /// (`GET /ledger/reconciliation` lists none). Kept for API stability.
     discrepancies: u64,
     /// True when there is no finding and the identity holds.
     ok: bool,
@@ -826,11 +829,14 @@ fn doc_for(
         },
 
         KernelVerb::Verify => VerbDoc {
-            summary: "Verify this node's ledger: checkpoints, sequences, the book and the identity",
-            description: "Every sealed checkpoint must re-hash to its own body, no node's sequence \
-                          may go backwards between two checkpoints, the book as it stands is \
-                          measured against the last checkpoint, and the ledger's postings must \
-                          reconcile with the previous release's rows. A failed verification is \
+            summary: "Verify this node's ledger: its priced counts, journal and audit chains",
+            description: "The ledger's counts must price under the rate card, journal records \
+                          must verify at restart, and the amendment chain and the retained and \
+                          stored audit chains must keep their hash links, record sequence and \
+                          signatures. No balance checkpoints are sealed on this release (money is \
+                          computed on every read as rate card x ledger), so `checkpoints`, \
+                          `since`, `book_verified` and `discrepancies` are not applicable and \
+                          answer as constants, kept for API stability. A failed verification is \
                           still a 200: `ok` is the answer and `findings` says why. A read: it \
                           mutates nothing and needs `read-only`."
                 .to_string(),

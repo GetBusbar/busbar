@@ -12485,11 +12485,11 @@
         "description": "`GET /verify`: everything that has to be true of this node's ledger, checked. A failed\nverification is still a `200`; `ok` is the answer.",
         "properties": {
           "book_verified": {
-            "description": "Whether the book as it stands was measured against `since` (false with no checkpoint, or a\nnode that binds no book).",
+            "description": "Not applicable on this release: no book is measured against a checkpoint, so always\nfalse. Kept for API stability.",
             "type": "boolean"
           },
           "checkpoints": {
-            "description": "How many sealed checkpoints the node holds.",
+            "description": "Not applicable on this release: no balance checkpoints are sealed (money is computed on\nevery read as rate card x ledger), so always 0. Kept for API stability.",
             "format": "uint64",
             "minimum": 0,
             "type": "integer",
@@ -12500,7 +12500,7 @@
             }
           },
           "discrepancies": {
-            "description": "How many rows do not reconcile (`GET /ledger/reconciliation` names them).",
+            "description": "Not applicable on this release: no rows are reconciled against a checkpoint, so always 0\n(`GET /ledger/reconciliation` lists none). Kept for API stability.",
             "format": "uint64",
             "minimum": 0,
             "type": "integer",
@@ -12511,7 +12511,7 @@
             }
           },
           "findings": {
-            "description": "Each thing verification found, in words: a checkpoint edited after it was sealed, a node\nsequence that went backwards, a balance out of identity, a sealed balance no longer in the\nbook, a closed window that moved, a balance whose counts the rate card refused to price.",
+            "description": "Each thing verification found, in words: a ledger bucket whose counts the rate card refused\nto price, a journal record that did not verify at restart, a break in the amendment chain,\nor a retained or stored audit chain whose links, sequence or signatures do not verify.",
             "items": {
               "type": "string"
             },
@@ -12534,7 +12534,7 @@
                 "type": "null"
               }
             ],
-            "description": "The checkpoint the book was verified against (the last sealed one); null when none is sealed."
+            "description": "Not applicable on this release: no balance checkpoint is sealed to verify against, so\nalways null. Kept for API stability."
           }
         },
         "required": [
@@ -48098,7 +48098,7 @@
     },
     "/api/v1/admin/verify": {
       "get": {
-        "description": "Every sealed checkpoint must re-hash to its own body, no node's sequence may go backwards between two checkpoints, the book as it stands is measured against the last checkpoint, and the ledger's postings must reconcile with the previous release's rows. A failed verification is still a 200: `ok` is the answer and `findings` says why. A read: it mutates nothing and needs `read-only`.",
+        "description": "The ledger's counts must price under the rate card, journal records must verify at restart, and the amendment chain and the retained and stored audit chains must keep their hash links, record sequence and signatures. No balance checkpoints are sealed on this release (money is computed on every read as rate card x ledger), so `checkpoints`, `since`, `book_verified` and `discrepancies` are not applicable and answer as constants, kept for API stability. A failed verification is still a 200: `ok` is the answer and `findings` says why. A read: it mutates nothing and needs `read-only`.",
         "operationId": "GetVerify",
         "responses": {
           "200": {
@@ -48315,7 +48315,7 @@
             "bearerAuth": []
           }
         ],
-        "summary": "Verify this node's ledger: checkpoints, sequences, the book and the identity",
+        "summary": "Verify this node's ledger: its priced counts, journal and audit chains",
         "x-busbar-required-scope": "read-only",
         "x-busbar-since": "1.6.0",
         "x-busbar-verb": "verify"
