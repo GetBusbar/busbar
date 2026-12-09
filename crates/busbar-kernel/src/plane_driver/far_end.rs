@@ -518,6 +518,9 @@ pub struct UnitRoute {
     /// Host-issued confinement of a nested dispatch to one configured member.
     /// Hook orderings and member set spill cannot widen this binding.
     pub allowed_member: Option<String>,
+    /// XC-F10: the member a pinned walk of its failover pool offers first, ahead of every other
+    /// member of the pool whatever its tier (`RequestMemberSetReceipt::first`); `None` on every other walk.
+    pub first: Option<Box<str>>,
     /// The configured provider the request names (the FORWARD's W_PROVIDER, plane revision 3): only the members
     /// that provider serves (their route's `provider`, exactly) are walked, on every member set, fallback and
     /// retry; `None` = no constraint (2A-sec W_PROVIDER ruling).
@@ -659,6 +662,7 @@ impl Default for UnitRoute {
             native_member_grants: None,
             member_grants: None,
             allowed_member: None,
+            first: None,
             provider: None,
             bound: None,
             connection_required: false,
@@ -1372,6 +1376,7 @@ impl EgressFarEnd<'_> {
         self.route.native_member_grants.is_some()
             || self.route.member_grants.is_some()
             || self.route.allowed_member.is_some()
+            || self.route.first.is_some()
             || self.route.provider.is_some()
             || self.route.bound.is_some()
     }
@@ -1411,6 +1416,21 @@ impl EgressFarEnd<'_> {
                 .is_none_or(|bound| bound.allows(member_set, m))
     }
 
+    /// XC-F10: `m` as the walk takes it. On a pinned walk of its failover pool (`UnitRoute::first`), the
+    /// primary set's pinned member is at tier 0 and every other member one tier behind its own, so the
+    /// pinned member is offered first and the pool's own order stands behind it.
+    fn first_ahead(&self, m: &Member, primary: bool) -> Member {
+        let mut member = m.clone();
+        if let Some(first) = self.route.first.as_deref().filter(|_| primary) {
+            member.tier = if super::route::operator_name(m.name.as_bytes()) == first.as_bytes() {
+                0
+            } else {
+                m.tier.saturating_add(1)
+            };
+        }
+        member
+    }
+
     /// The members are lent: with no constraint, grant or binding, or one that leaves them as they
     /// are, the answer names them as lent and no member is copied. A grant or a binding narrows
     /// the list in the same pass that copies it into the walk's lent `kept` (each member copied
@@ -1439,7 +1459,7 @@ impl EgressFarEnd<'_> {
                 members
                     .iter()
                     .filter(|m| self.grants_member(member_set, m, &needs))
-                    .cloned(),
+                    .map(|m| self.first_ahead(m, primary)),
             );
             return Ok(Shaped::Kept);
         };

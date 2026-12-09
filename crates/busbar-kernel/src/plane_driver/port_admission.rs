@@ -327,7 +327,7 @@ impl Pending {
         declaration: RequestDeclaration,
     ) -> Result<(), SessionError> {
         let mut members = members;
-        let resolved = self.resolve_walk(members.as_deref_mut(), wants, declaration)?;
+        let resolved = self.resolve_walk(members.as_deref_mut(), wants, declaration, false)?;
         self.admit_money(members, resolved)
     }
 
@@ -342,6 +342,7 @@ impl Pending {
         members: Option<&mut M>,
         wants: Option<&Wants>,
         declaration: RequestDeclaration,
+        pin_alone: bool,
     ) -> Result<ResolvedWalk, SessionError> {
         // Each way the walk cannot be resolved is said by name: the request is then answered as
         // failed (`port::drive_session`), and the log names which check it failed.
@@ -358,12 +359,18 @@ impl Pending {
             .unwrap()
             .take()
             .ok_or_else(|| unresolved("the admission was already taken"))?;
-        let allocation = self
+        let mut allocation = self
             .allocation
             .lock()
             .unwrap()
             .take()
             .ok_or_else(|| unresolved("the allocation was already taken"))?;
+        // XC-F10: a pinned member walks its failover pool only for a request that pins it (W_UPSTREAM)
+        // with no credential issued for that one member (`pin_alone`); a request naming its member
+        // (W_MEMBER) walks what it named.
+        if pin_alone || wants.is_some_and(|wants| wants.member.is_some()) {
+            allocation.pin_alone();
+        }
         let receipt = match wants {
             Some(wants)
                 if wants
