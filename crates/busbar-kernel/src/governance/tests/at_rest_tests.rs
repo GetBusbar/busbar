@@ -1283,3 +1283,91 @@ async fn a_boot_rewrap_pass_that_does_not_complete_warns_busbar_8024_once_and_ke
         "the credential stored in the clear is still accepted"
     );
 }
+
+/// A store whose reads answer `Unavailable` while `down` is set; its scans and commits still answer.
+struct ReadOutage {
+    inner: Arc<dyn busbar_contract::persistence::PersistenceBackend>,
+    down: std::sync::atomic::AtomicBool,
+}
+
+impl busbar_contract::persistence::PersistenceBackend for ReadOutage {
+    fn info(&self) -> busbar_contract::persistence::BackendInfo {
+        self.inner.info()
+    }
+    fn read(
+        &self,
+        request: Arc<busbar_contract::persistence::Read>,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::ReadResult> {
+        Box::pin(async move {
+            if self.down.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(busbar_contract::persistence::Failure::Unavailable);
+            }
+            self.inner.read(request).await
+        })
+    }
+    fn scan(
+        &self,
+        request: Arc<busbar_contract::persistence::Scan>,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::Page> {
+        self.inner.scan(request)
+    }
+    fn commit(
+        &self,
+        candidate: busbar_contract::persistence::PreparedCandidate,
+        key: busbar_contract::persistence::CommitKey,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::Decision> {
+        self.inner.commit(candidate, key)
+    }
+    fn clock(
+        &self,
+        dataset: busbar_contract::persistence::DatasetId,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::ClockObservation>
+    {
+        self.inner.clock(dataset)
+    }
+}
+
+/// F3 SECAUDIT U1 (`identity_runtime` `plain_refusal_decided`): an at-rest marker whose store read
+/// answers `Unavailable` fails closed, like a malformed record. Over a 1.5.5 store (one legacy
+/// plain row, no sealed state, no record) the boot re-seals nothing, the row stays plain, reading it
+/// is refused, and no refusal record is written.
+#[tokio::test]
+async fn an_unavailable_marker_read_refuses_plain_and_records_nothing() {
+    let (legacy, public_id, _) = legacy_store().await;
+    let rows = legacy.identity().list_credentials_since(0).await.unwrap();
+    let key = legacy
+        .identity()
+        .get_key(&rows[0].meta.key_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let outage = Arc::new(ReadOutage {
+        inner: crate::real_store::native_backend().await,
+        down: std::sync::atomic::AtomicBool::new(false),
+    });
+    let store = crate::real_store::core_over(outage.clone()).await;
+    store.identity().put_key(&key).await.unwrap();
+    store.identity().put_credential(&rows[0]).await.unwrap();
+    let g = node(store.clone(), 1, None).await;
+    outage.down.store(true, std::sync::atomic::Ordering::SeqCst);
+    let pass = g.boot_rewrap_credentials_async(now()).await;
+    outage
+        .down
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    if let Ok(pass) = &pass {
+        assert_eq!(pass.resealed, 0, "{pass:?}");
+    }
+    assert!(
+        is_plain(&row(&store).await.secret),
+        "the plain row was sealed"
+    );
+    g.refresh_async().await.unwrap();
+    let counted = Counted::default();
+    let refused = metrics::with_local_recorder(&counted, || read(&g, &public_id));
+    assert_eq!(refused, (String::new(), false));
+    assert_eq!(
+        counted.get("busbar_credential_at_rest_plain_refused_total{}"),
+        1
+    );
+    assert_eq!(refusal_record(&store).await, None, "nothing is recorded");
+}
