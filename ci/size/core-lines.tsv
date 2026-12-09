@@ -244,6 +244,7 @@
 # rc1 gap BUSBAR-3118 (mr/rc1-gap-3118-fee, 9 Dec 2026): a plane section's negative fee is refused coded BUSBAR-3118, as the published page states: busbar-kernel 199961 -> 199965 (+4); total 439941 -> 439945, re-taken by the core_lines rule (scratch-5040/cl.pl).
 # rc1 gap BUSBAR-9025 (mr/rc1-gap-9025-e, 9 Dec 2026, MAIN ruling: wait then refuse NEWER): boot.rs admit_format waits read-only on a live newer record-format conversion with the 9025 line, then refuses NEWER before any write: busbar 56052 -> 56150 (+98); total 439945 -> 440043, re-taken by the core_lines rule (scratch-5040/cl.pl).
 # rc1 gap BUSBAR-9025 wait cap (mr/rc1-gap-9025-cap, 9 Dec 2026, L2 LOW on 9d2cffa9ce): boot.rs wait_out_newer_conversion stops waiting after NEWER_CONVERSION_WAIT_CAP (2 x FIRST_START_STALL, 180 s) and refuses NEWER: busbar 56150 -> 56155 (+5); total 440043 -> 440048, re-taken by the core_lines rule (scratch-5040/cl.pl).
+# rc1 gap XC-F11 (mr/rc1-gap-xc-f08, 9 Dec 2026): appbuild.rs says the explicit open relay (auth: { chain: [anonymous] }) at boot as the BUSBAR-8014 ERROR banner, not only an (unbootable) empty chain: busbar-kernel 199964 -> 199968 (+4); total 440400 -> 440404, re-taken by the core_lines rule (scratch-5040/cl.pl).
 # rc1 ENG-GUARD (owner ruling: destination guard + allowlist on every outbound path; private reach only from allow_private / private_reach, tcp:// reach form, 1.5.5 migration carries reach with DNS): busbar +1, core-connector +7, kernel -1, migrate +319, ports +26; total 439922 -> 440274 (+352; incl. the unconditional block_private_addresses:false warning and the bounded migration lookup), re-taken by the core_lines rule (scratch-5040/cl.pl).
 # crate	lines
 
@@ -257,7 +258,7 @@ busbar-core-oauth2	9324
 busbar-crypto	2834
 busbar-crypto-backend	1720
 busbar-ffi	5104
-busbar-kernel	199964
+busbar-kernel	199968
 busbar-kernel-audit	8433
 busbar-kernel-breaker	1735
 busbar-kernel-egress	2379
@@ -269,4 +270,4 @@ busbar-plugin-sdk	39189
 busbar-ports	2734
 busbar-seal	41
 plugin-loader	21262
-total	440400
+total	440404
