@@ -2836,6 +2836,47 @@ fn max_settings_keys_admits_256_and_refuses_257() {
     }
 }
 
+/// A one-key settings object whose encoded form `{"k":"x..x"}` is exactly `encoded` bytes.
+fn settings_encoded_as(encoded: usize) -> busbar_contract::plugin_settings::Settings {
+    // `{"k":""}` is 8 bytes; every ASCII `x` adds one.
+    let mut map = serde_json::Map::new();
+    map.insert(
+        "k".to_string(),
+        serde_json::Value::from("x".repeat(encoded - 8)),
+    );
+    let settings = busbar_contract::plugin_settings::Settings::from(map);
+    let bytes = settings.encode().expect("a string map encodes");
+    let seal = busbar_kernel::seal::lend();
+    assert_eq!(
+        bytes.expose(&seal).len(),
+        encoded,
+        "the fixture encodes to the size under test"
+    );
+    settings
+}
+
+/// A hook's settings encode to at most 64 KiB: exactly 65_536 encoded bytes are accepted, 65_537
+/// are refused naming the size and the cap.
+#[test]
+fn max_settings_bytes_admits_64_kib_and_refuses_one_more_byte() {
+    assert_eq!(MAX_SETTINGS_BYTES, 65_536);
+    assert!(
+        validate_hook_settings_size(&settings_encoded_as(MAX_SETTINGS_BYTES)).is_ok(),
+        "settings encoding to exactly MAX_SETTINGS_BYTES are accepted"
+    );
+    match validate_hook_settings_size(&settings_encoded_as(MAX_SETTINGS_BYTES + 1)) {
+        Err(AdminError::Validation(why)) => {
+            assert!(
+                why.contains("settings too large (65537 bytes, max 65536)"),
+                "the refusal names the size and the cap: {why}"
+            );
+        }
+        other => {
+            panic!("65_537 encoded settings bytes are refused as a validation error: {other:?}")
+        }
+    }
+}
+
 /// A manifest `settings_schema` may nest 64 levels deep: 64 are accepted, 65 are refused naming
 /// the cap.
 #[test]
