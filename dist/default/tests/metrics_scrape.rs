@@ -148,3 +148,102 @@ fn metrics_scrape_is_served_to_the_operator_on_the_admin_listener_only() {
 
     assert_eq!(upstream.posts(""), 0, "no scrape reached a provider");
 }
+
+/// The scrape answered on the admin listener at `path` presenting `credential`, once it leaves the
+/// registry's not-ready 503 (`until_reason`: or once a 503 names that reason).
+fn settled_scrape(port: u16, path: &str, credential: &str, until_reason: Option<&str>) -> Reply {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let reply = scrape(port, path, Some(credential));
+        let named = until_reason.is_some_and(|reason| reply.text().contains(reason));
+        if reply.status != 503 || named {
+            return reply;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the scrape never left 503: {}",
+            reply.text()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+/// PROM-214dbf53b37a261c: the scrape is served "behind the admin chain (read-only scope is
+/// enough)". With the admin chain admitting keys (`admin_auth: [admin-tokens, keys]`), an admin key the operator minted with `scope: read-only` is served the Prometheus
+/// exposition with samples on the admin listener, and is told 404 on the data listener.
+#[test]
+fn a_read_only_admin_key_is_served_the_scrape() {
+    let upstream = Scripted::start(200, &chat_answer(1, 1));
+    let node = llm("metrics-scrape-read-only", &upstream, None)
+        .admin_auth("[admin-tokens, keys]")
+        .staged_release_image("export", PROMETHEUS_IMAGE)
+        .section(EXPORT)
+        .boot();
+    let reader = node.mint(&json!({ "name": "scraper", "admin": { "scope": "read-only" } }));
+
+    let served = settled_scrape(node.admin, "/metrics", &reader.token, None);
+    assert_eq!(
+        served.status,
+        200,
+        "a read-only admin key is served the scrape: {}",
+        served.text()
+    );
+    assert!(
+        served
+            .header("content-type")
+            .is_some_and(|value| value.starts_with("text/plain; version=0.0.4")),
+        "the read-only scrape is the Prometheus exposition: {:?}",
+        served.header("content-type")
+    );
+    assert!(
+        has_samples(&served),
+        "the read-only scrape carries samples:\n{}",
+        served.text()
+    );
+    let data = scrape(node.data, "/metrics", Some(&reader.token));
+    assert_eq!(
+        data.status,
+        404,
+        "the data listener does not serve the scrape: {}",
+        data.text()
+    );
+    assert!(!has_samples(&data), "{}", data.text());
+}
+
+/// PROM-214dbf53b37a261c: the scrape is "governed by `telemetry.enabled`". A node whose
+/// configuration writes `telemetry: { enabled: false }` answers the operator's `/metrics` on the
+/// admin listener 503 with reason `telemetry_disabled`, and no exposition.
+#[test]
+fn telemetry_enabled_false_answers_the_scrape_503_telemetry_disabled() {
+    use busbar_contract::json::JsonValueTrait as _;
+    let upstream = Scripted::start(200, &chat_answer(1, 1));
+    let node = llm("metrics-scrape-telemetry-off", &upstream, None)
+        .staged_release_image("export", PROMETHEUS_IMAGE)
+        .section(EXPORT)
+        .section("telemetry:\n  enabled: false\n")
+        .boot();
+
+    let refused = settled_scrape(
+        node.admin,
+        "/metrics",
+        ADMIN_TOKEN,
+        Some("telemetry_disabled"),
+    );
+    assert_eq!(
+        refused.status,
+        503,
+        "telemetry.enabled: false refuses the scrape: {}",
+        refused.text()
+    );
+    assert_eq!(
+        refused.json()["error"]["reason"].as_str(),
+        Some("telemetry_disabled"),
+        "the refusal names telemetry_disabled: {}",
+        refused.text()
+    );
+    assert!(
+        !has_samples(&refused) && !refused.text().contains("# TYPE"),
+        "a disabled scrape leaks exposition:\n{}",
+        refused.text()
+    );
+}
