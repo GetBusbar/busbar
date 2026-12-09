@@ -2002,3 +2002,40 @@ async fn a_failed_key_listing_skips_only_the_per_key_gauges() {
         .to_string();
     assert!(logged.contains(&code), "{code} is logged; got:\n{logged}");
 }
+
+/// LIM-GAUGE_IDLE_TIMEOUT: a gauge nothing has set for 24 h is still exported at exactly 24 h
+/// (idle is strictly longer than the timeout) and is gone one second later. The scrape is read at
+/// stated instants (`Source::snapshot_at`), so no test waits a day or needs a day-old clock.
+#[test]
+fn gauge_idle_timeout_keeps_a_gauge_24_hours_and_expires_it_after() {
+    assert_eq!(GAUGE_IDLE_TIMEOUT, Duration::from_secs(24 * 60 * 60));
+    let (recorder, _) = local_source(GAUGE_IDLE_TIMEOUT);
+    metrics::with_local_recorder(&recorder, || {
+        metrics::gauge!("busbar_test_gauge_idle_day").set(1.0);
+    });
+    let exported = |at: std::time::Instant| {
+        recorder
+            .snapshot_at(at)
+            .expect("the isolated source reads")
+            .iter()
+            .any(|family| family.name == "busbar_test_gauge_idle_day")
+    };
+    let base = std::time::Instant::now();
+    assert!(exported(base), "first seen now");
+    assert!(
+        exported(base + GAUGE_IDLE_TIMEOUT - Duration::from_secs(1)),
+        "24 h less 1 s idle: still exported"
+    );
+    assert!(
+        exported(base + GAUGE_IDLE_TIMEOUT),
+        "exactly 24 h idle: still exported"
+    );
+    assert!(
+        !exported(base + GAUGE_IDLE_TIMEOUT + Duration::from_secs(1)),
+        "24 h and 1 s idle: expired"
+    );
+    assert!(
+        !exported(base + GAUGE_IDLE_TIMEOUT + Duration::from_secs(2)),
+        "an expired gauge stays gone until it is set again"
+    );
+}
