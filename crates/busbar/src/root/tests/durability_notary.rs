@@ -1119,3 +1119,32 @@ async fn the_stall_threshold_is_ten_seal_intervals_with_a_one_second_floor() {
         task.stop().await.unwrap();
     }
 }
+
+/// docs/configuration.md (audit.seal_every): the notary-stall alert (`AUDIT_NOTARY_STALLED`, BUSBAR-2050) is raised
+/// by the audit watch once when the oldest unstamped line is older than the stall threshold (ten seal intervals, at
+/// least one second: the notary's `stall_after_ms`), and cleared once when stamping catches up. Nothing unstamped is
+/// never a stall.
+#[test]
+fn the_stall_alert_raises_once_past_the_threshold_and_clears_once_within_it() {
+    use crate::root::durability::audit_services::stall_transition;
+    let threshold = 1_000;
+    // Nothing unstamped: no stall, and a standing stall clears.
+    assert_eq!(stall_transition(0, 50_000, threshold, false), None);
+    assert_eq!(stall_transition(0, 50_000, threshold, true), Some(false));
+    // Exactly at the threshold: no alert; one millisecond past it: raised.
+    assert_eq!(stall_transition(10_000, 11_000, threshold, false), None);
+    assert_eq!(
+        stall_transition(10_000, 11_001, threshold, false),
+        Some(true)
+    );
+    // Still past it while already stalled: raised only once.
+    assert_eq!(stall_transition(10_000, 20_000, threshold, true), None);
+    // Stamped again (the oldest unstamped line is recent): cleared once, then quiet.
+    assert_eq!(
+        stall_transition(19_500, 20_000, threshold, true),
+        Some(false)
+    );
+    assert_eq!(stall_transition(19_500, 20_000, threshold, false), None);
+    // A wall clock behind the line never reads as a stall.
+    assert_eq!(stall_transition(30_000, 20_000, threshold, false), None);
+}
