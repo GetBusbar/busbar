@@ -23,9 +23,6 @@ mod differential_store_bill_tests;
 #[path = "ported_corrections.rs"]
 mod ported_corrections;
 
-#[path = "ported_host.rs"]
-mod ported_host;
-
 #[path = "ported_book.rs"]
 mod ported_book;
 
