@@ -461,6 +461,23 @@ async fn exchange_policy_refusals_carry_a_published_busbar_code() {
     }
 }
 
+/// BUSBAR-4001: a mint that fails inside busbar answers 500 under its code, and never the detail.
+#[tokio::test]
+async fn a_failed_exchange_mint_answers_500_with_busbar_4001() {
+    let error = ExchangeError::MintFailed("secret keystore detail".into());
+    let (status, text) = refusal_body(&error).await;
+    assert_eq!(status, 500);
+    assert!(
+        text.starts_with("BUSBAR-4001: ")
+            && text.ends_with("https://getbusbar.com/docs/1.6/errors/BUSBAR-4001"),
+        "a failed mint answers with BUSBAR-4001: {text}"
+    );
+    assert!(
+        !text.contains("secret keystore detail"),
+        "the failure detail is logged, never answered"
+    );
+}
+
 struct Fixture {
     module: String,
     id: String,
