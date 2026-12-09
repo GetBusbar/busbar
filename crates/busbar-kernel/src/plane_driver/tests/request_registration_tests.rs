@@ -1430,7 +1430,7 @@ async fn a_pinned_twin_admitted_over_its_pool_runs_the_pools_shared_hooks_end_to
     let mut inputs = capture();
     let pools = pools_of(&routes);
     inputs
-        .walk_section_pools(pools.iter().map(|(name, members, fallback)| {
+        .walk_section_member_sets(pools.iter().map(|(name, members, fallback)| {
             (name.as_str(), members.as_slice(), fallback.as_deref())
         }))
         .expect("q's twins attach one list");
@@ -1534,7 +1534,7 @@ async fn a_pinned_twin_admitted_over_its_pool_runs_the_pools_shared_hooks_end_to
         .unwrap();
     let chained_pools = pools_of(&chained);
     let refused = capture()
-        .walk_section_pools(chained_pools.iter().map(|(name, members, fallback)| {
+        .walk_section_member_sets(chained_pools.iter().map(|(name, members, fallback)| {
             (name.as_str(), members.as_slice(), fallback.as_deref())
         }))
         .expect_err("a pool whose fallback's members attach another list is refused");
