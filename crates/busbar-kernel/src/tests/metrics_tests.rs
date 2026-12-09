@@ -1628,8 +1628,8 @@ async fn err_busbar_5035_a_key_count_over_the_gauge_limit_warns_its_code_once() 
 }
 
 /// BUSBAR-5034: a scrape whose governance store cannot list the virtual keys logs the code (at
-/// debug, benign recurring) and skips the per-key gauges (the refresh reports the snapshot as
-/// unavailable).
+/// debug, benign recurring) and skips the per-key gauges; the rest of the scrape is served (the
+/// refresh answers Ok, !4241).
 #[tokio::test]
 async fn err_busbar_5034_a_failed_key_listing_logs_its_code_and_skips_the_key_gauges() {
     use crate::diagnostics::METRICS_SCRAPE_LIST_KEYS_FAILED as CODE;
@@ -1651,7 +1651,11 @@ async fn err_busbar_5034_a_failed_key_listing_logs_its_code_and_skips_the_key_ga
             crate::store::now(),
         ))
         .await;
-    assert_eq!(refreshed, Err("the current key snapshot is unavailable"));
+    assert_eq!(
+        refreshed,
+        Ok(()),
+        "a failed key listing skips the per-key gauges, not the scrape"
+    );
     let lines = log.lines_of(&CODE);
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(lines[0].contains("DEBUG"), "{lines:?}");
@@ -1900,7 +1904,9 @@ async fn a_group_bucket_whose_ledger_read_fails_is_skipped_and_the_rest_refresh(
     );
 }
 
-/// A store whose scans fail while `failing` is set: the key listing is a scan, a usage cell is not.
+/// A store whose next scan fails once `failing` is set (it clears itself): the scrape's first scan
+/// is its key listing, while the group buckets' ledger cells are read through scans of their own
+/// (node and correction rows), so only the listing fails.
 struct FailingScans {
     actual: Arc<dyn busbar_contract::persistence::PersistenceBackend>,
     failing: std::sync::atomic::AtomicBool,
@@ -1919,7 +1925,10 @@ impl busbar_contract::persistence::PersistenceBackend for FailingScans {
         &self,
         request: Arc<busbar_contract::persistence::Scan>,
     ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::Page> {
-        if self.failing.load(std::sync::atomic::Ordering::SeqCst) {
+        if self
+            .failing
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
             return Box::pin(async {
                 Err::<busbar_contract::persistence::Page, _>(
                     busbar_contract::persistence::Failure::Unavailable,
