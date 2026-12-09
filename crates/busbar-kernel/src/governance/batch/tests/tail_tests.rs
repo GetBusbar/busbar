@@ -467,3 +467,51 @@ fn lim_max_meter_units_over_limit_refused() {
     assert_eq!(over.add_meter(identity, delta), Err(TailError::TooLarge));
     assert!(over.is_empty());
 }
+
+/// A tail whose canonical encoding is exactly `MAX_TAIL_BYTES` + `extra` bytes: 15 request cells
+/// under a bucket name of `MAX_TAIL_TEXT` bytes (4 + 4096 + 8 + 1 + 16 = 4125 bytes each), then a
+/// usage-unread reason that fills the rest (version 1 + cell count 4 + meter count 4 + 4).
+fn tail_of_encoded_len(extra: usize) -> MoneyTail {
+    const CELLS: usize = 15;
+    let per_cell = 4 + MAX_TAIL_TEXT + 8 + 1 + 16;
+    let fixed = 1 + 4 + CELLS * per_cell + 4 + 4;
+    let bucket = "b".repeat(MAX_TAIL_TEXT);
+    let mut tail = MoneyTail::new();
+    for window in 0..CELLS as u64 {
+        let key = CellKey {
+            bucket: bucket.clone(),
+            window,
+            segment: Segment::Requests,
+        };
+        tail.add_cell(key, 1).expect("a cell within every bound");
+    }
+    tail.mark_unread(&"r".repeat(MAX_TAIL_BYTES + extra - fixed))
+        .expect("a reason within the text bound");
+    tail
+}
+
+/// LIM-MAX_TAIL_BYTES: a tail whose encoding is exactly `MAX_TAIL_BYTES` (64 KiB) encodes and
+/// round-trips; one byte more is refused by the encoder (leaving the buffer as it was) and, as the
+/// same well-formed bytes with a one-byte-longer reason, by the decoder before it is read.
+#[test]
+fn lim_max_tail_bytes_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(MAX_TAIL_BYTES, 64 * 1024);
+    let at = tail_of_encoded_len(0);
+    let bytes = encoded(&at);
+    assert_eq!(bytes.len(), MAX_TAIL_BYTES);
+    assert_eq!(MoneyTail::decode(&bytes), Ok(at));
+
+    let over = tail_of_encoded_len(1);
+    let mut out = vec![9u8];
+    assert_eq!(over.encode_into(&mut out), Err(TailError::TooLarge));
+    assert_eq!(out, [9u8], "a refused encoding leaves the buffer as it was");
+
+    // The same bytes, the reason one byte longer: well-formed, but one byte past the bound.
+    let reason_len = bytes.len() - 13 - 15 * (4 + MAX_TAIL_TEXT + 8 + 1 + 16);
+    let prefix_at = bytes.len() - reason_len - 4;
+    let mut longer = bytes;
+    longer[prefix_at..prefix_at + 4].copy_from_slice(&(reason_len as u32 + 1).to_be_bytes());
+    longer.push(b'r');
+    assert_eq!(longer.len(), MAX_TAIL_BYTES + 1);
+    assert_eq!(MoneyTail::decode(&longer), Err(TailError::TooLarge));
+}
