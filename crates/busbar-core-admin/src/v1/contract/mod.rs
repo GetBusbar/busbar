@@ -1430,7 +1430,9 @@ pub struct UsageBreakdown {
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
 pub struct MemberUsageView {
-    /// The member of the plane's walk kind the row was ledgered under.
+    /// The member of the plane's walk kind the row was ledgered under. A plugin's ledger row (no
+    /// plane) is filed under its subject, `<kind>/<instance>` (for example `auth/corp-ldap`), with an
+    /// empty `provider` and no `attributes`.
     pub member: String,
 
     #[serde(rename = "provider")]
