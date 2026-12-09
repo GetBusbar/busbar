@@ -2318,7 +2318,7 @@ fn resolve_advised(
                 .is_some_and(|listed| {
                     !listed
                         .as_array()
-                        .is_some_and(|names| names.iter().all(serde_json::Value::is_string))
+                        .is_some_and(|names| names.iter().all(|name| name.is_string()))
                 })
             {
                 errors.push(

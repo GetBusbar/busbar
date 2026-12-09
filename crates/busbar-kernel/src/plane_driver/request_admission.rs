@@ -371,33 +371,33 @@ impl RequestRoutes {
         }
     }
 
-    /// XC-F10 (docs/circuit-breaker.md "The failover pools"): the one section member set holding
+    /// XC-F10 (docs/circuit-breaker.md, the failover member sets): the one section member set holding
     /// `name` when `name` is a registered member named on its own ([`Held::Member`]); `None` when
     /// it is any other name or sits in no set, or in more than one.
-    fn pool_holding(&self, name: &str) -> Option<&str> {
+    fn member_set_holding(&self, name: &str) -> Option<&str> {
         self.walked_member(name)?;
         let mut holding = self
             .section_member_sets
             .iter()
             .filter(|(_, set)| set.members.iter().any(|member| member == name));
-        let (pool, _) = holding.next()?;
-        holding.next().is_none().then_some(pool.as_str())
+        let (set, _) = holding.next()?;
+        holding.next().is_none().then_some(set.as_str())
     }
 
-    /// The failover pool a member pinned on its own is walked over instead of alone, so a twin
-    /// can take a call it cannot: `pool_holding`, only when `key` may walk that pool and
+    /// The failover member set a member pinned on its own is walked over instead of alone, so a
+    /// twin can take a call it cannot: `member_set_holding`, only when `key` may walk that set and
     /// reach the member in it. Otherwise `None` and the member walks alone, so a pin never
     /// reaches what the key's grants do not.
-    fn failover_pool(
+    fn failover_member_set(
         &self,
         key: &VirtualKey,
         selection: Option<&SelectedResources>,
         name: &str,
     ) -> Option<&str> {
-        let pool = self.pool_holding(name)?;
-        (self.section_walk_admits(key, selection, pool)
-            && self.section_member_admits(key, selection, pool, name))
-        .then_some(pool)
+        let set = self.member_set_holding(name)?;
+        (self.section_walk_admits(key, selection, set)
+            && self.section_member_admits(key, selection, set, name))
+        .then_some(set)
     }
 
     /// [`Self::walk_grants`] for a domain already resolved: `member` is the registered member it
@@ -746,7 +746,7 @@ pub struct RequestAllocation {
     /// sum of their fees, and its budget downgrade read judges that fee. Every fee unit until told
     /// otherwise by [`Self::charging`] (fails closed, as a route that states no charges).
     fee_units: busbar_kernel_ledger::cost::FeeUnits,
-    /// A member it pins walks that member alone, never its failover pool (`pin_alone`).
+    /// A member it pins walks that member alone, never its failover member set (`pin_alone`).
     pinned_alone: bool,
     fleet_admission: Option<tokio::sync::OwnedMutexGuard<()>>,
     armed: bool,
@@ -792,7 +792,7 @@ impl RequestAllocation {
         self.downgrades = Some(governance);
         self
     }
-    /// A member this unit pins (W_UPSTREAM) walks that member alone, never its failover pool: a
+    /// A member this unit pins (W_UPSTREAM) walks that member alone, never its failover member set: a
     /// request whose credential was issued for one member, or that names its member (W_MEMBER).
     pub(crate) fn pin_alone(&mut self) {
         self.pinned_alone = true;
@@ -859,15 +859,15 @@ impl RequestAllocation {
                 }
                 (error, _) => error,
             })?;
-        // XC-F10: a member pinned on its own walks its failover pool when the key reaches the
-        // pool, offered first (`RequestMemberSetReceipt::first`), so a twin can take the call.
-        let pooled = selector.filter(|_| !self.pinned_alone).and_then(|name| {
+        // XC-F10: a member pinned on its own walks its failover member set when the key reaches the
+        // set, offered first (`RequestMemberSetReceipt::first`), so a twin can take the call.
+        let in_set = selector.filter(|_| !self.pinned_alone).and_then(|name| {
             routes
-                .failover_pool(&self.key, self.selection.as_deref(), name)
-                .map(|pool| (name, pool))
+                .failover_member_set(&self.key, self.selection.as_deref(), name)
+                .map(|set| (name, set))
         });
-        let key = pooled.map_or(key, |(_, pool)| pool.into());
-        let first = pooled.map(|(name, _)| Box::<str>::from(name));
+        let key = in_set.map_or(key, |(_, set)| set.into());
+        let first = in_set.map(|(name, _)| Box::<str>::from(name));
         let mut receipt = self.resolve(routes, domain, Some((walk.clone(), key)))?;
         receipt.first = first;
         Ok(receipt)
@@ -1069,15 +1069,15 @@ pub struct RequestMemberSetReceipt {
     /// The member the walk chose before the money is asked: the admission holds the estimates at
     /// its price on every spend budget. Unrouted until the session chooses.
     hold: super::port_upstream::RoutedHold,
-    /// XC-F10: the member a pinned walk of its failover pool offers first; `None` on every other walk.
+    /// XC-F10: the member a pinned walk of its failover member set offers first; `None` on every other walk.
     first: Option<Box<str>>,
     // Released with CommittingRequest after synchronous admission, before provider work.
     _fleet_admission: Option<tokio::sync::OwnedMutexGuard<()>>,
     armed: bool,
 }
 impl RequestMemberSetReceipt {
-    /// The member this walk of a failover pool offers first: the member the request pinned
-    /// (W_UPSTREAM), when admission walks the pool holding it (`RequestRoutes::failover_pool`).
+    /// The member this walk of a failover member set offers first: the member the request pinned
+    /// (W_UPSTREAM), when admission walks the set holding it (`RequestRoutes::failover_member_set`).
     pub fn first(&self) -> Option<&str> {
         self.first.as_deref()
     }
@@ -1456,9 +1456,9 @@ impl AdmittedRequest {
             && routes.resolve(selector).is_ok_and(|(domain, walk)| {
                 (domain == self.domain
                     && (self.walk_key() == Some(walk.as_str())
-                        // XC-F10: a pinned member admitted over its failover pool.
+                        // XC-F10: a pinned member admitted over its failover member set.
                         || self.walk_key().is_some_and(|key| {
-                            selector.and_then(|name| routes.pool_holding(name)) == Some(key)
+                            selector.and_then(|name| routes.member_set_holding(name)) == Some(key)
                         })))
                     || self
                         .asked

@@ -179,7 +179,7 @@ impl WalkBinding {
             Self::NamedMemberSet { name, .. } => (name, name),
             Self::DirectMember { name } => ("", name),
             Self::Walk { key, .. } => (key, ""),
-            Self::Pool { name, .. } => (name, ""),
+            Self::SectionSet { name, .. } => (name, ""),
         }
     }
 
@@ -187,7 +187,7 @@ impl WalkBinding {
         match self {
             Self::Registration { config, .. } | Self::NamedMemberSet { config, .. } => Some(config),
             Self::Walk { config, .. } => config.as_ref(),
-            Self::DirectMember { .. } | Self::Pool { .. } => None,
+            Self::DirectMember { .. } | Self::SectionSet { .. } => None,
         }
     }
 
@@ -211,9 +211,9 @@ impl WalkBinding {
                 config: Some(_),
                 ..
             } => label == name,
-            Self::Walk { config: None, .. } | Self::DirectMember { .. } | Self::Pool { .. } => {
-                false
-            }
+            Self::Walk { config: None, .. }
+            | Self::DirectMember { .. }
+            | Self::SectionSet { .. } => false,
         }
     }
 
@@ -311,7 +311,7 @@ impl WalkPlan {
                         _ => None,
                     }
                 }
-                WalkBinding::Pool {
+                WalkBinding::SectionSet {
                     members, fallback, ..
                 } => {
                     routed.extend(members.iter().map(String::as_str));
@@ -567,8 +567,8 @@ impl Inputs {
             .get(section.as_str())
             .map(|s| s.container_gates());
         // HOOKS-ATTACH: every registration of the seat with its own `hooks:` list: those at the
-        // registration pointers its plane declares (`tools.servers.<s>.hooks`,
-        // `agents.agents.<a>.hooks`, lifted off by the read) and its top-level registrations.
+        // registration pointers its plane declares (lifted
+        // off by the read) and its top-level registrations.
         let mut registrations = cfg
             .min3
             .registration_hooks
@@ -632,7 +632,7 @@ impl Inputs {
         })
     }
 
-    /// XC-F10 / HOOKS-ATTACH: the seat's section member sets (`tools.pools`, `agents.pools`), each
+    /// XC-F10 / HOOKS-ATTACH: the seat's plane section member sets, each
     /// `(name, members, fallback)`, walked under its own name. A call on one attaches the global
     /// and section lists and the one `hooks:` list its members share. A set whose members (with
     /// those of the sets it falls back to) attach differing lists is refused here (BUSBAR-3112),
@@ -640,11 +640,11 @@ impl Inputs {
     ///
     /// # Errors
     /// A set walked twice, or one whose registrations' lists differ.
-    pub fn walk_section_pools<'a>(
+    pub fn walk_section_member_sets<'a>(
         &mut self,
-        pools: impl IntoIterator<Item = (&'a str, &'a [String], Option<&'a str>)>,
+        sets: impl IntoIterator<Item = (&'a str, &'a [String], Option<&'a str>)>,
     ) -> Result<(), String> {
-        for (name, members, fallback) in pools {
+        for (name, members, fallback) in sets {
             if self
                 .plan
                 .walks
@@ -656,7 +656,7 @@ impl Inputs {
                     self.section
                 ));
             }
-            self.plan.walks.push(WalkBinding::Pool {
+            self.plan.walks.push(WalkBinding::SectionSet {
                 name: name.to_owned(),
                 members: members.to_vec(),
                 fallback: fallback.map(str::to_owned),

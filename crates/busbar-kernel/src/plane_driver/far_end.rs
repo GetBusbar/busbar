@@ -518,8 +518,8 @@ pub struct UnitRoute {
     /// Host-issued confinement of a nested dispatch to one configured member.
     /// Hook orderings and member set spill cannot widen this binding.
     pub allowed_member: Option<String>,
-    /// XC-F10: the member a pinned walk of its failover pool offers first, ahead of every other
-    /// member of the pool whatever its tier (`RequestMemberSetReceipt::first`); `None` on every other walk.
+    /// XC-F10: the member a pinned walk of its failover member set offers first, ahead of every other
+    /// member of the set whatever its tier (`RequestMemberSetReceipt::first`); `None` on every other walk.
     pub first: Option<Box<str>>,
     /// The configured provider the request names (the FORWARD's W_PROVIDER, plane revision 3): only the members
     /// that provider serves (their route's `provider`, exactly) are walked, on every member set, fallback and
@@ -1416,9 +1416,9 @@ impl EgressFarEnd<'_> {
                 .is_none_or(|bound| bound.allows(member_set, m))
     }
 
-    /// XC-F10: `m` as the walk takes it. On a pinned walk of its failover pool (`UnitRoute::first`), the
+    /// XC-F10: `m` as the walk takes it. On a pinned walk of its failover member set (`UnitRoute::first`), the
     /// primary set's pinned member is at tier 0 and every other member one tier behind its own, so the
-    /// pinned member is offered first and the pool's own order stands behind it.
+    /// pinned member is offered first and the set's own order stands behind it.
     fn first_ahead(&self, m: &Member, primary: bool) -> Member {
         let mut member = m.clone();
         if let Some(first) = self.route.first.as_deref().filter(|_| primary) {
