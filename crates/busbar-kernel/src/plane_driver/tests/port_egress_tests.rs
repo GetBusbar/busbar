@@ -1045,6 +1045,53 @@ async fn test_probe_server_error_is_transient_not_hard_down() {
     assert_eq!(rig.opened(), 0, "a report dials nothing");
 }
 
+/// BUSBAR-5040: a probe whose answer is a definitive failure trips the lane hard-down in every member-set cell
+/// at once (`probed(HardDown)`, `hard_down_all`), and that is named as 5040, at warn. A healthy or transient
+/// probe names no 5040.
+#[tokio::test]
+async fn test_a_probe_hard_down_across_all_cells_logs_busbar_5040() {
+    use crate::plane_driver::port_probes::ProbeFar as _;
+    use crate::plane_driver::port_upstream::ProbeOutcome;
+    use busbar_kernel_egress::ports::Outcome;
+    #[derive(Clone, Default)]
+    struct Lines(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Lines {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let code = crate::diagnostics::LANE_HARD_DOWN_ALL_CELLS
+        .banner()
+        .to_string();
+    for (outcome, hard) in [
+        (ProbeOutcome::Healthy, false),
+        (ProbeOutcome::Unhealthy, false),
+        (ProbeOutcome::Read(Outcome::HardDown), true),
+    ] {
+        let rig = crate::plane_driver::far_end::tests::ProbeEgress::new(true);
+        let walk = probe_walk(&rig);
+        let lines = Lines::default();
+        let writer = lines.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .without_time()
+            .finish();
+        tracing::subscriber::with_default(subscriber, || walk.reported(0, outcome));
+        let logged = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
+        assert_eq!(
+            logged.contains(&code),
+            hard,
+            "{code} names a hard-down across all cells, and only that; got:\n{logged}"
+        );
+    }
+}
+
 /// v1.5.5 `test_probe_with_an_unrepresentable_timeout_still_classifies` (PROOF-093-D row 73): a probe given a
 /// timeout no deadline can represent (2^63 seconds) still completes, and classifies its 401 as hard-down.
 #[tokio::test]
