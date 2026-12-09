@@ -1332,3 +1332,276 @@ fn a_starter_waiting_on_anothers_format_conversion_logs_busbar_9025_before_bindi
     assert!(logged.contains("since_change_s=12"), "{logged}");
     assert!(logged.contains("claim_in_s=18"), "{logged}");
 }
+
+fn seal_fips_attested_test_artifact(
+    root: &crate::root::loader::sign::SigningKey,
+    mut manifest: crate::root::loader::sign::Manifest,
+    artifact: &[u8],
+    attested_gates: Option<(&str, &[&str])>,
+) -> crate::root::loader::sign::Manifest {
+    use crate::root::loader::release_trust::{
+        wire, Attest, KeysDoc, ReleaseKey, Role, Target, TargetsDoc, PLUGINS_ROLE, PLUGIN_TARGET,
+    };
+    use crate::root::loader::sign::{
+        canonical_manifest_bytes, sha256_hex, Signer as _, SigningKey,
+    };
+
+    let signer = SigningKey::from_bytes(&[199; 32]);
+    let root_key = ReleaseKey::Ed25519(root.verifying_key());
+    let signing_key = ReleaseKey::Ed25519(signer.verifying_key());
+    let signer_id = wire::key_id(&signing_key);
+    let expires = wire::parse_time("2100-01-01T00:00:00Z").expect("test expiry is valid");
+    let keys = KeysDoc {
+        version: 1,
+        expires,
+        keys: [(signer_id.clone(), signing_key)].into_iter().collect(),
+        roles: [(
+            PLUGINS_ROLE.into(),
+            Role {
+                keyids: vec![signer_id.clone()],
+                threshold: 1,
+            },
+        )]
+        .into_iter()
+        .collect(),
+        ..KeysDoc::default()
+    };
+    manifest.sha256 = sha256_hex(artifact);
+    let canonical = canonical_manifest_bytes(&manifest);
+    let attest = attested_gates.map(|(backend, gates)| Attest {
+        backend: backend.to_string(),
+        gates: gates
+            .iter()
+            .map(|g| {
+                (
+                    g.to_string(),
+                    "0123456789abcdef0123456789abcdef01234567".into(),
+                )
+            })
+            .collect(),
+    });
+    let targets = TargetsDoc {
+        role: PLUGINS_ROLE.into(),
+        version: 1,
+        expires,
+        targets: vec![Target {
+            name: manifest.name.clone(),
+            version: manifest.version.clone(),
+            target: PLUGIN_TARGET.into(),
+            sha256: sha256_hex(&canonical),
+            length: canonical.len() as u64,
+            attest,
+        }],
+    };
+    let keys_payload = wire::keys_signed(&keys);
+    let keys_bytes = wire::canonical(&keys_payload).expect("test keys canonicalize");
+    let keys_envelope = wire::write_envelope(
+        &keys_payload,
+        &[(
+            wire::key_id(&root_key),
+            root.sign(&keys_bytes).to_bytes().to_vec(),
+        )],
+    )
+    .expect("test root envelope encodes");
+    let targets_payload = wire::targets_signed(&targets);
+    let targets_bytes = wire::canonical(&targets_payload).expect("test targets canonicalize");
+    let targets_envelope = wire::write_envelope(
+        &targets_payload,
+        &[(signer_id, signer.sign(&targets_bytes).to_bytes().to_vec())],
+    )
+    .expect("test signer envelope encodes");
+    manifest.signature =
+        wire::write_seal(&keys_envelope, &targets_envelope).expect("test seal encodes");
+    manifest
+}
+
+#[test]
+fn fips_full_plugin_scan_validate_and_strict_mode_policy() {
+    use crate::root::loader::sign::{
+        sha256_hex, sign, FipsBackend, FirstPartyKey, Manifest, SigningKey, FIRST_PARTY_PUBLISHER,
+    };
+    use busbar_contract::plugin_rows::{FipsStatus, PluginRows as _};
+
+    let dir = scratch("fips-full-plugins");
+    let store_abi = crate::root::loader::supported_abi("store").expect("store abi");
+    let release_root = SigningKey::from_bytes(&[0x41; 32]);
+    let acme_key = SigningKey::from_bytes(&[0x42; 32]);
+    let acme_pub = hex::encode(acme_key.verifying_key().as_bytes());
+
+    let mk = |name: &str, alias: &str, publisher: &str| Manifest {
+        name: name.into(),
+        alias: alias.into(),
+        kind: "store".into(),
+        version: "1.6.0".into(),
+        publisher: publisher.into(),
+        abi_version: store_abi,
+        ..Manifest::default()
+    };
+
+    let write_pkg = |file: &str, m: Manifest, lib: &[u8]| {
+        let pkg = crate::root::loader::tarball::package(&m, "lib.so", lib).expect("tarball packs");
+        std::fs::write(dir.join(file), pkg).expect("tarball writes");
+    };
+
+    let lib_fipsver = b"\x7fELF fips-verified first-party store";
+    write_pkg(
+        "busbar-store-fipsver.tar.gz",
+        seal_fips_attested_test_artifact(
+            &release_root,
+            mk("busbar-store-fipsver", "fipsver", FIRST_PARTY_PUBLISHER),
+            lib_fipsver,
+            Some(("fips", &["crypto-graph", "fips-verify"])),
+        ),
+        lib_fipsver,
+    );
+
+    let lib_unattested = b"\x7fELF unattested first-party store";
+    write_pkg(
+        "busbar-store-unattested.tar.gz",
+        seal_fips_attested_test_artifact(
+            &release_root,
+            mk(
+                "busbar-store-unattested",
+                "unattested",
+                FIRST_PARTY_PUBLISHER,
+            ),
+            lib_unattested,
+            None,
+        ),
+        lib_unattested,
+    );
+
+    let lib_third = b"\x7fELF third-party store";
+    write_pkg(
+        "acme-store-thirdparty.tar.gz",
+        sign(
+            &acme_key,
+            mk("acme-store-thirdparty", "thirdparty", "acme"),
+            lib_third,
+        ),
+        lib_third,
+    );
+
+    let lib_unsigned = b"\x7fELF unsigned store";
+    let mut m_unsigned = mk("acme-store-unsigned", "unsigned", "stranger");
+    m_unsigned.sha256 = sha256_hex(lib_unsigned);
+    write_pkg("acme-store-unsigned.tar.gz", m_unsigned, lib_unsigned);
+
+    // Known non-FIPS store plugin even if sealed with FIPS gate attestation: classified
+    // `known_non_fips` by `[package.metadata.busbar.known-non-fips]`.
+    let lib_oracle = b"\x7fELF oracle non-fips store";
+    write_pkg(
+        "busbar-store-oracle.tar.gz",
+        seal_fips_attested_test_artifact(
+            &release_root,
+            mk("busbar-store-oracle", "oracle", FIRST_PARTY_PUBLISHER),
+            lib_oracle,
+            Some(("fips", &["crypto-graph", "fips-verify"])),
+        ),
+        lib_oracle,
+    );
+
+    let yaml_for = |strict: bool| {
+        format!(
+            "enabled: true\ndir: {:?}\ntrust:\n  allow_untrusted: true\n  fips_strict: {strict}\n  publishers:\n    - name: acme\n      plugins: [acme-store-thirdparty]\n      keys:\n        - public_key: {acme_pub}\n          revoked: false\n",
+            dir.to_string_lossy()
+        )
+    };
+    let open_cfg: PluginsCfg = busbar_contract::yaml::from_str(&yaml_for(false))
+        .expect("plugins.trust.fips_strict: false parses");
+    let strict_cfg: PluginsCfg = busbar_contract::yaml::from_str(&yaml_for(true))
+        .expect("plugins.trust.fips_strict: true parses");
+
+    let mut open_policy =
+        trust_policy(&open_cfg, busbar_contract::release::RELEASE).expect("open policy builds");
+    open_policy.first_party_keys = vec![FirstPartyKey::unnamed(release_root.verifying_key())];
+    let mut strict_policy =
+        trust_policy(&strict_cfg, busbar_contract::release::RELEASE).expect("strict policy builds");
+    strict_policy.first_party_keys = vec![FirstPartyKey::unnamed(release_root.verifying_key())];
+
+    let (open_registry, strict_registry) = {
+        let _fips = FipsBackend::link();
+        let open = crate::root::loader::scan_and_validate(&dir, &open_policy)
+            .expect("default FIPS scan admits all plugins");
+        let strict = crate::root::loader::scan_and_validate(&dir, &strict_policy)
+            .expect("strict FIPS scan skips non-compliant plugins cleanly");
+        (open, strict)
+    };
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert_eq!(
+        open_registry.loadable().len(),
+        5,
+        "all 5 plugins load by default"
+    );
+    let skipped_lines: Vec<String> = open_registry
+        .skipped()
+        .iter()
+        .map(|s| format!("{}: {}", s.file, s.reason))
+        .collect();
+    assert!(
+        skipped_lines.is_empty(),
+        "no plugins skipped by default: {skipped_lines:?}"
+    );
+
+    let fv = open_registry
+        .fips_status("busbar-store-fipsver")
+        .expect("fipsver classified");
+    assert_eq!(fv.status, FipsStatus::FipsVerified, "{fv:?}");
+    assert!(fv.reason.is_none(), "{fv:?}");
+
+    let or = open_registry
+        .fips_status("busbar-store-oracle")
+        .expect("oracle classified");
+    assert_eq!(or.status, FipsStatus::KnownNonFips, "{or:?}");
+    assert!(
+        or.reason.as_deref().is_some_and(|r| !r.is_empty()),
+        "{or:?}"
+    );
+
+    for name in [
+        "busbar-store-unattested",
+        "acme-store-thirdparty",
+        "acme-store-unsigned",
+    ] {
+        let unv = open_registry
+            .fips_status(name)
+            .expect("unverified classified");
+        assert_eq!(unv.status, FipsStatus::Unverified, "{name}: {unv:?}");
+        assert!(
+            unv.reason.as_deref().is_some_and(|r| !r.is_empty()),
+            "{unv:?}"
+        );
+    }
+
+    let validate_warnings = crate::root::cli::fips_validate_warnings(&open_registry);
+    assert_eq!(
+        validate_warnings.len(),
+        4,
+        "4 BUSBAR-6022 warnings expected: {validate_warnings:?}"
+    );
+    let validate_joined = validate_warnings.join("\n");
+    for name in [
+        "busbar-store-oracle",
+        "busbar-store-unattested",
+        "acme-store-thirdparty",
+        "acme-store-unsigned",
+    ] {
+        assert!(
+            validate_joined.contains(name) && validate_joined.contains("BUSBAR-6022"),
+            "{name} missing from {validate_joined}"
+        );
+    }
+    assert!(
+        !validate_joined.contains("busbar-store-fipsver"),
+        "fipsver must not warn: {validate_joined}"
+    );
+
+    let strict_loaded: Vec<String> = strict_registry
+        .loadable()
+        .iter()
+        .map(|r| r.manifest.name.clone())
+        .collect();
+    assert_eq!(strict_loaded, ["busbar-store-fipsver"]);
+    assert_eq!(strict_registry.skipped().len(), 4);
+}
