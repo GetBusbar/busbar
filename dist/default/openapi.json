@@ -8320,7 +8320,7 @@
         "type": "object"
       },
       "LedgerChainHead": {
-        "description": "One node's journal head, as a checkpoint sealed it.",
+        "description": "One node's journal head, as a checkpoint would carry it. This node never serves one: no checkpoint\nis sealed.",
         "properties": {
           "hash": {
             "$ref": "#/components/schemas/Hash"
@@ -8354,7 +8354,7 @@
         "type": "object"
       },
       "LedgerCheckpoint": {
-        "description": "One sealed checkpoint. `body_hash` is what an auditor re-derives independently;\n`body_hash_verifies` is this node's own answer to the same question. A signature's presence is\nreported and its bytes are not.",
+        "description": "The shape of one sealed checkpoint, kept for clients that read it. This node never serves one:\n`GET /ledger/checkpoints` always answers an empty list.",
         "properties": {
           "backup_watermark": {
             "format": "uint64",
@@ -8447,7 +8447,7 @@
         "type": "object"
       },
       "LedgerCheckpoints": {
-        "description": "`GET /ledger/checkpoints`: the sealed checkpoint figures, oldest first.",
+        "description": "`GET /ledger/checkpoints`: always an empty list. Money is the ledger's counts x the rate card,\ncomputed on every read, so no balance checkpoint is sealed; the shape is kept for clients that read it.",
         "properties": {
           "checkpoints": {
             "items": {
@@ -8462,7 +8462,7 @@
         "type": "object"
       },
       "LedgerDiscrepancy": {
-        "description": "One row on which the identity does not hold. Spend and fee count are checked separately\nbecause they fail separately.",
+        "description": "The shape of a row on which an identity would not hold, kept for clients that read it. This node\nnever serves one: `discrepancies` is always empty.",
         "properties": {
           "bucket": {
             "type": "string"
@@ -8522,7 +8522,7 @@
         "type": "object"
       },
       "LedgerMigration": {
-        "description": "`GET /ledger/migration`: whether this deployment has migrated, and the marker if it has.\n`migrated` is a field of its own rather than inferred from a null marker.",
+        "description": "`GET /ledger/migration`: always `migrated: false` and `marker: null`. The previous release's rows\nare the ledger's counts, read as they are, so no migration marker is sealed. `migrated` is a\nfield of its own rather than inferred from a null marker.",
         "properties": {
           "marker": {
             "anyOf": [
@@ -8545,7 +8545,7 @@
         "type": "object"
       },
       "LedgerMigrationMarker": {
-        "description": "The marker the first boot after the upgrade sealed.",
+        "description": "The shape of a migration marker, kept for clients that read it. This node never serves one:\n`marker` is always null.",
         "properties": {
           "balances": {
             "description": "How many balances the opening carries.",
@@ -8630,7 +8630,7 @@
         "type": "object"
       },
       "LedgerReconciliation": {
-        "description": "`GET /ledger/reconciliation`: whether the ledger's postings reconcile with the previous\nrelease's rows, and every row on which they do not.",
+        "description": "`GET /ledger/reconciliation`: whether every key's counts price whole. There is one ledger, so there\nis no second set of figures to be out by: `discrepancies` is always empty, and a key whose counts\nthe rate card refused to price is named under `refused`.",
         "properties": {
           "discrepancies": {
             "items": {
@@ -8639,7 +8639,7 @@
             "type": "array"
           },
           "holds": {
-            "description": "True when every row reconciles. `discrepancies` and `refused` are then empty.",
+            "description": "True exactly when `refused` is empty: every key's counts priced against the rate card in\nforce. `discrepancies` is always empty.",
             "type": "boolean"
           },
           "refused": {
@@ -8658,7 +8658,7 @@
         "type": "object"
       },
       "LedgerRefusedBalance": {
-        "description": "A balance with no figure: a unit's counts on it that the rate card in force refused to price\n(a present rate card silent about the lane or a class). The row the balance folds into — the\nsame `bucket` and `day` — is withheld from the view that names this.",
+        "description": "A balance with no figure: a unit's counts on it that the rate card in force refused to price\n(a present rate card silent about a plane's lane or class). The row the balance folds into — the\nsame `bucket` and `day` — is withheld from the view that names this. A plugin's ledger thing no entry\nprices is never a refusal: it is recorded and reads at nothing.",
         "properties": {
           "bucket": {
             "description": "The balance's bucket.",
@@ -8727,7 +8727,7 @@
         "type": "object"
       },
       "LedgerTotals": {
-        "description": "`GET /ledger/totals`: what the ledger's lines come to, per bucket, day, lane and provider.",
+        "description": "`GET /ledger/totals`: what the ledger's counts come to, per key: each row is one key's all-time\nbucket (`lane` and `provider` are empty strings).",
         "properties": {
           "refused": {
             "description": "Every balance whose counts a present rate card refused to price: its row has no figure, so\nit is withheld from `rows` rather than served as the priced remainder. Empty is the good\nanswer.",
@@ -9259,7 +9259,7 @@
             "type": "object"
           },
           "member": {
-            "description": "The member of the plane's walk kind the row was ledgered under.",
+            "description": "The member of the plane's walk kind the row was ledgered under. A plugin's ledger row (no\nplane) is filed under its subject, `<kind>/<instance>` (for example `auth/corp-ldap`), with an\nempty `provider` and no `attributes`.",
             "type": "string"
           },
           "provider": {
@@ -38450,7 +38450,7 @@
                 }
               }
             },
-            "description": "The sealed checkpoints, oldest first",
+            "description": "Always an empty list: no checkpoint is sealed",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -38656,7 +38656,7 @@
             "bearerAuth": []
           }
         ],
-        "summary": "The sealed checkpoint figures",
+        "summary": "The sealed checkpoint figures: always an empty list",
         "x-busbar-required-scope": "read-only",
         "x-busbar-since": "1.6.0",
         "x-busbar-verb": "get_ledger_checkpoints"
@@ -38675,7 +38675,7 @@
                 }
               }
             },
-            "description": "Whether this deployment has migrated, and the marker if it has",
+            "description": "Always `migrated: false` and a null `marker`",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -38881,7 +38881,7 @@
             "bearerAuth": []
           }
         ],
-        "summary": "The marker the first boot after the upgrade sealed",
+        "summary": "Whether a migration marker was sealed: never, on this release",
         "x-busbar-required-scope": "read-only",
         "x-busbar-since": "1.6.0",
         "x-busbar-verb": "get_ledger_migration"
@@ -39186,7 +39186,7 @@
                 }
               }
             },
-            "description": "Whether the identity holds, and every row on which it does not",
+            "description": "Whether every key's counts price whole; `discrepancies` is always empty",
             "headers": {
               "Cache-Control": {
                 "description": "Administrative responses, including credential issuance and replay, must not be stored.",
@@ -39400,7 +39400,7 @@
     },
     "/api/v1/admin/ledger/totals": {
       "get": {
-        "description": "Each key's usage counts priced by the one function against the rate card each era was earned under — the figure `GET /keys/{id}/usage` derives. A key whose counts the rate card refused to price is withheld and named under `refused`; every other key with anything counted is served. A read: it mutates nothing, is never posture-gated, and needs no more authority than `GET /usage`.",
+        "description": "Each key's usage counts priced by the one function against the rate card each era was earned under — the figure `GET /keys/{id}/usage` derives. A key whose counts the rate card refused to price is withheld and named under `refused`; every other key whose counts come to a figure, or that carries a billable request, is served: a key whose counts all read at nothing (a plugin's ledger thing no entry prices bills nothing) and that has no billable request is not a row. A read: it mutates nothing, is never posture-gated, and needs no more authority than `GET /usage`.",
         "operationId": "GetLedgerTotals",
         "responses": {
           "200": {

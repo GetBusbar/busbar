@@ -977,7 +977,19 @@ Each of these is an owner-accepted difference from 1.5.5: additive, or strictly 
   refused as though it were not. The refund now resolves the same cell the charge did. Strictly in
   the caller's favour, reachable only on a boundary straddle, and the admission `requests` slot is
   still never refunded.
-- The admin ledger exposes totals, checkpoints, reconciliation, migration and rate history. A full admin grant can amend rate history. To repeat a usage read at its pricing boundary, pass the returned 40-hex-digit history entry key as `?as_of=<entry_key>` on `GET /api/v1/admin/usage`. See the [admin API guide](docs/admin-api.md).
+- The admin ledger exposes totals, reconciliation, checkpoints, migration and rate history under `/api/v1/admin/ledger/`. Money is the ledger's counts x the rate card, computed on every read, so nothing is sealed: `GET /ledger/checkpoints` always answers an empty list, `GET /ledger/migration` always answers `migrated: false` with a null `marker`, and `GET /ledger/reconciliation` always answers an empty `discrepancies`, with `holds` false exactly when `refused` names a key whose counts the rate card refused to price. `GET /ledger/totals` serves one row per key's all-time bucket. A full admin grant can amend rate history. To repeat a usage read at its pricing boundary, pass the returned 40-hex-digit history entry key as `?as_of=<entry_key>` on `GET /api/v1/admin/usage`. See the [admin API guide](docs/admin-api.md).
+- **Every plugin ledger count is posted, priced or not.** A count a non-plane plugin (auth, store,
+  export, hook, secret, transport) states for a request is posted onto that request's key, budget
+  chain and metering row under the plugin's subject; one stated for no admitted request is posted
+  to the plugin's system identity. A thing no `pricing` entry prices is recorded and metered, can be
+  limited by count, and bills nothing: the usage, budget and ledger reads price it at zero, and none
+  of them refuses it (a plane's unpriced class still answers `409 unpriced_class`). Busbar warns once
+  per subject and thing and counts it in `busbar_plugin_ledger_unpriced_total`. In
+  `GET /api/v1/admin/usage`, such a row is a `by_member` row whose `member` is the subject
+  `<kind>/<instance>` (for example `auth/corp-ldap`), with an empty `provider` and no
+  `attributes`; it is no plane member. The counts are read there and in the key's usage reads:
+  `GET /ledger/totals` serves money per key (no counts), so a key whose counts all read at nothing
+  and that has no billable request is not a totals row.
 - **A stream that dies mid-flight is no longer served, and billed, as a completed one.** Two
   upstream failure shapes reached the client as a clean success in 1.5.5. An OpenAI-compatible
   backend (OpenAI, Azure, vLLM, OpenRouter) that fails after its 200 headers are on the wire sends
