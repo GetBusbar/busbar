@@ -30,8 +30,7 @@ use e2e_support::xdialect::{
     bind_call_id, caller_request_valid, carriers_declared, cell_line, crc32, door_entries,
     ends_failed, ends_whole, measured_held, run_bill_holds, semantics, stream_holds, tool_call_id,
     unheld_admitted, Aftermath, AnswerExpect, Answered, Cut, Entries, Exchange, Fault, Framing,
-    Messages, PlaneBilling, Rule, Run, RunBill, StreamEvent, StreamExpect,
-    SESSION_HOLD,
+    Messages, PlaneBilling, Rule, Run, RunBill, StreamEvent, StreamExpect, SESSION_HOLD,
 };
 
 /// A plane's table as several tests: part `n` of `of` runs the cells of its share of the table's
@@ -336,7 +335,8 @@ fn e2e_xdialect_selftest_reports_every_planted_fault() {
             .replace(r#""id":"documented""#, r#""id":"unbilled""#)
             .replace(r#""units":{"input":2,"output":1}"#, r#""units":{}"#),
     );
-    let unreadable_env = tree(r#"{"body":{"output":"ok","usage":{"input_tokens":-1,"total_tokens":-1}}}"#);
+    let unreadable_env =
+        tree(r#"{"body":{"output":"ok","usage":{"input_tokens":-1,"total_tokens":-1}}}"#);
     let unread_row = tree(&format!(
         r#"{{"action":"plane-usage-unread","request_id":"{UNIT}"}}"#
     ));
