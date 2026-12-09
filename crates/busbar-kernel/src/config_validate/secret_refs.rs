@@ -302,7 +302,6 @@ fn walk_secret_refs_with_boot_token<'a>(
             allow_metadata_hosts: _,
             tls: _,
             table: _,
-            base_url_by_operator: _,
         } = p;
         refs.push((format!("providers.{name}.api_key"), api_key));
     }

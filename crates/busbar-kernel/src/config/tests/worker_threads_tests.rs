@@ -172,3 +172,122 @@ fn a_stated_count_above_128_runs_128_from_every_source() {
         "below the cap is run as stated"
     );
 }
+
+/// The first CPU this process may run on, from `/proc/self/status` (`Cpus_allowed_list`, e.g.
+/// `0-3,8`): a container's cpuset need not include CPU 0.
+#[cfg(target_os = "linux")]
+fn first_allowed_cpu() -> String {
+    let status = std::fs::read_to_string("/proc/self/status").expect("read /proc/self/status");
+    let list = status
+        .lines()
+        .find_map(|line| line.strip_prefix("Cpus_allowed_list:"))
+        .expect("the process states its allowed CPUs")
+        .trim();
+    list.split([',', '-'])
+        .next()
+        .expect("at least one allowed CPU")
+        .to_owned()
+}
+
+/// PROM-0ee0e4c0c53ef0f2 ("The default for advanced.worker_threads is one per CPU core the process
+/// may use (its CPU affinity and, on Linux, its container CPU limit)"), the affinity clause, on every
+/// Linux run: this test re-runs itself pinned to one CPU (`taskset -c <cpu>`, util-linux), and the
+/// pinned process's default worker count is exactly 1, whatever the machine's core count.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_process_pinned_to_one_cpu_defaults_to_one_data_worker() {
+    const TEST: &str =
+        "config::worker_threads_tests::a_process_pinned_to_one_cpu_defaults_to_one_data_worker";
+    const CHILD: &str = "BUSBAR_WORKER_AFFINITY_CHILD";
+    const WITNESS: &str = "pinned to one cpu: one data worker";
+    if std::env::var(CHILD).as_deref() == Ok(TEST) {
+        assert_eq!(
+            data_workers(),
+            1,
+            "a process pinned to one CPU runs one data worker"
+        );
+        assert_eq!(data_workers_for(None, None, None), 1);
+        println!("{WITNESS}");
+        return;
+    }
+    let cpu = first_allowed_cpu();
+    let output = std::process::Command::new("taskset")
+        .args(["-c", cpu.as_str()])
+        .arg(std::env::current_exe().expect("the test executable"))
+        .args(["--exact", TEST, "--nocapture"])
+        .env(CHILD, TEST)
+        .output()
+        .expect("taskset (util-linux) starts the pinned child");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains(WITNESS),
+        "the pinned child: {stdout}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// This process's cgroup CPU limit in whole cores (cgroup v2 `cpu.max`, else v1
+/// `cpu.cfs_quota_us`/`cpu.cfs_period_us`), `None` when no limit is set or none can be read.
+#[cfg(target_os = "linux")]
+fn cgroup_cpu_limit() -> Option<usize> {
+    let cgroups = std::fs::read_to_string("/proc/self/cgroup").ok()?;
+    for line in cgroups.lines() {
+        let mut parts = line.splitn(3, ':');
+        let (_, controllers, path) = (parts.next()?, parts.next()?, parts.next()?);
+        let path = path.trim_start_matches('/');
+        if controllers.is_empty() {
+            let max = std::fs::read_to_string(format!("/sys/fs/cgroup/{path}/cpu.max"))
+                .or_else(|_| std::fs::read_to_string("/sys/fs/cgroup/cpu.max"))
+                .ok()?;
+            let mut fields = max.split_whitespace();
+            let (quota, period) = (fields.next()?, fields.next()?);
+            if quota == "max" {
+                return None;
+            }
+            let (quota, period) = (quota.parse::<u64>().ok()?, period.parse::<u64>().ok()?);
+            return usize::try_from((quota / period.max(1)).max(1)).ok();
+        }
+        if controllers.split(',').any(|c| c == "cpu") {
+            let read = |file: &str| {
+                std::fs::read_to_string(format!("/sys/fs/cgroup/cpu,cpuacct/{path}/{file}"))
+                    .or_else(|_| {
+                        std::fs::read_to_string(format!("/sys/fs/cgroup/cpu/{path}/{file}"))
+                    })
+                    .or_else(|_| std::fs::read_to_string(format!("/sys/fs/cgroup/cpu/{file}")))
+                    .ok()
+            };
+            let quota = read("cpu.cfs_quota_us")?.trim().parse::<i64>().ok()?;
+            let period = read("cpu.cfs_period_us")?.trim().parse::<i64>().ok()?;
+            if quota <= 0 || period <= 0 {
+                return None;
+            }
+            return usize::try_from((quota / period).max(1)).ok();
+        }
+    }
+    None
+}
+
+/// PROM-0ee0e4c0c53ef0f2, the container CPU limit clause, HONESTLY conditional: where this runner
+/// gives the process a cgroup CPU limit of N cores, the default worker count is at most N (and at
+/// least 1), and the run prints `LIM-WORKERS-CGROUP-EXERCISED limit=<N> workers=<W>`. Where no limit
+/// is visible the clause was not exercised: the run prints `LIM-WORKERS-CGROUP-SKIPPED` with the
+/// reason and asserts nothing about it, so a binding credits the clause only from a run whose
+/// output carries the EXERCISED marker.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_container_cpu_limit_bounds_the_default_worker_count_where_the_runner_sets_one() {
+    match cgroup_cpu_limit() {
+        Some(limit) => {
+            let workers = data_workers();
+            println!("LIM-WORKERS-CGROUP-EXERCISED limit={limit} workers={workers}");
+            assert!(
+                (1..=limit.min(MAX_WORKER_THREADS)).contains(&workers),
+                "a container CPU limit of {limit} core(s) bounds the default worker count: {workers}"
+            );
+        }
+        None => println!(
+            "LIM-WORKERS-CGROUP-SKIPPED: this runner sets no cgroup CPU limit the process can read; \
+             the container-limit clause was not exercised here"
+        ),
+    }
+}

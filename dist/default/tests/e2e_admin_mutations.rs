@@ -127,3 +127,154 @@ fn an_operator_reloads_an_unchanged_config_with_public_url_set() {
         served(&node, &key.token, &format!("after reload {reload}"));
     }
 }
+
+/// PROM-9268287776fde1c0 / PROM-664461070c2da036 ("Engines keep serving if Console is down"),
+/// docs/architecture.md:69 ("A running engine continues serving if Console becomes unavailable"):
+/// Console reaches the engine only as an admin-API client, so its outage is, to the engine, an admin
+/// client that is absent, or one that connected and then stalled or vanished mid-request. Through
+/// all three the data plane serves every request, at the latency it served at with no admin client
+/// at all: a window with no admin client, a window with three half-open admin connections held
+/// (one silent, one stopped inside its head, one stopped inside its body), and a window after
+/// those connections vanish.
+#[test]
+fn the_data_plane_serves_while_its_admin_client_is_absent_stalled_or_gone() {
+    use std::io::Write as _;
+    use std::time::{Duration, Instant};
+
+    const CALLS: usize = 12;
+    let upstream = Scripted::start(200, &chat_answer(7, 3));
+    let node = llm_node("admin-client-outage", &upstream);
+    let key = node.mint(&json!({ "name": "admin-client-outage", "allowed_pools": [MODEL] }));
+    // Every call is served; the median of the window's latencies.
+    let window = |what: &str| -> Duration {
+        let mut took: Vec<Duration> = (0..CALLS)
+            .map(|n| {
+                let started = Instant::now();
+                served(&node, &key.token, &format!("{what}, call {n}"));
+                started.elapsed()
+            })
+            .collect();
+        took.sort();
+        took[CALLS / 2]
+    };
+
+    // The admin client is absent for the whole window.
+    let absent = window("no admin client");
+
+    // Three admin connections held half-open: silent, mid-head, mid-body.
+    let stalled: Vec<std::net::TcpStream> = [
+        Vec::new(),
+        b"POST /api/v1/admin/config/reload HTTP/1.1\r\nHost: admin\r\n".to_vec(),
+        format!(
+            "POST /api/v1/admin/keys HTTP/1.1\r\nHost: admin\r\nAuthorization: Bearer {}\r\n\
+             Content-Type: application/json\r\nContent-Length: 4096\r\n\r\n{{\"name\":",
+            e2e_support::ADMIN_TOKEN
+        )
+        .into_bytes(),
+    ]
+    .into_iter()
+    .map(|sent| {
+        let mut conn = std::net::TcpStream::connect(("127.0.0.1", node.admin))
+            .expect("an admin client connects");
+        conn.write_all(&sent)
+            .expect("the admin client sends part of its request");
+        conn
+    })
+    .collect();
+    let during = window("admin clients stalled");
+
+    // The admin clients vanish without finishing.
+    for conn in stalled {
+        let _ = conn.shutdown(std::net::Shutdown::Both);
+    }
+    let after = window("admin clients gone");
+
+    let bound = absent * 4 + Duration::from_millis(500);
+    for (what, median) in [("stalled", during), ("gone", after)] {
+        assert!(
+            median <= bound,
+            "with its admin clients {what} the data plane serves at its normal latency: median \
+             {median:?}, with no admin client {absent:?}"
+        );
+    }
+    assert_eq!(
+        upstream.posts("chat/completions"),
+        3 * CALLS,
+        "every data-plane call reached the provider once"
+    );
+    let answers = node.operator("GET", "/api/v1/admin/info", None);
+    assert_eq!(
+        answers.status,
+        200,
+        "the admin listener still answers a whole request: {}",
+        answers.text()
+    );
+}
+
+/// PROM-b35bc5ca3f388e38 (CHANGELOG 1.6.0): "every audit entry carries its `scheme`" and "every
+/// 1.5.5 member is unchanged". A node writes rows of several actions (a key mint, a group create and
+/// delete, two config reloads); the operator's audit page lists every row it holds, and EACH row
+/// carries `scheme` (an integer 1 to 4) beside the 1.5.5 members with their 1.5.5 JSON types:
+/// `seq` and `ts` non-negative integers, `action`, `resource`, `outcome`, `principal`, `prev_hash`
+/// and `hash` strings.
+#[test]
+fn every_audit_entry_carries_its_scheme_and_the_1_5_5_members() {
+    use busbar_contract::json::{JsonContainerTrait as _, JsonValueTrait as _};
+
+    let upstream = Scripted::start(200, &chat_answer(7, 3));
+    let node = llm_node("audit-scheme-every-entry", &upstream);
+    node.mint(&json!({ "name": "audit-scheme", "allowed_pools": [MODEL] }));
+    let created = node.operator(
+        "POST",
+        "/api/v1/admin/groups",
+        Some(&json!({ "name": "audit-scheme-group", "config": {} })),
+    );
+    assert!(created.status < 300, "group create: {}", created.text());
+    let deleted = node.operator("DELETE", "/api/v1/admin/groups/audit-scheme-group", None);
+    assert!(deleted.status < 300, "group delete: {}", deleted.text());
+    for _ in 0..2 {
+        let reloaded = node.operator("POST", "/api/v1/admin/config/reload", None);
+        assert!(reloaded.status < 300, "reload: {}", reloaded.text());
+    }
+
+    let page = node.operator("GET", "/api/v1/admin/audit?limit=200", None);
+    assert_eq!(page.status, 200, "the audit read: {}", page.text());
+    let page = page.json();
+    let items = page["items"]
+        .as_array()
+        .unwrap_or_else(|| panic!("an audit page has items: {page}"));
+    let actions: std::collections::BTreeSet<&str> = items
+        .iter()
+        .filter_map(|row| row["action"].as_str())
+        .collect();
+    assert!(
+        actions.len() >= 3,
+        "the page holds rows of several actions: {actions:?}"
+    );
+    for row in items.iter() {
+        let scheme = row["scheme"].as_u64();
+        assert!(
+            scheme.is_some_and(|scheme| (1..=4).contains(&scheme)),
+            "every audit entry carries its scheme: {row}"
+        );
+        for member in ["seq", "ts"] {
+            assert!(
+                row[member].as_u64().is_some(),
+                "`{member}` is a non-negative integer: {row}"
+            );
+        }
+        for member in [
+            "action",
+            "resource",
+            "outcome",
+            "principal",
+            "prev_hash",
+            "hash",
+        ] {
+            assert!(
+                row[member].as_str().is_some(),
+                "`{member}` is a string: {row}"
+            );
+        }
+    }
+}

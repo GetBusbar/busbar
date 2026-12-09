@@ -53,6 +53,8 @@ pub use moves::{
 mod operator_url_ports;
 pub use operator_url_ports::{FetchPaths, SchemePort};
 mod outbound_1_6;
+mod private_reach;
+pub use private_reach::{carried_instance_audit, Resolver};
 mod provider_userinfo;
 pub use outbound_1_6::{carried_provider_audit, CARRIED_PROVIDER_REASON};
 mod overlay;
@@ -296,6 +298,9 @@ pub struct Facts {
     /// The exporters a 1.x marker names, by their telemetry role ([`ExporterRoles::default`] names
     /// none): the distribution states them, this crate spells none.
     pub exporter_roles: ExporterRoles,
+    /// The name service a provider's or an instance's host is judged by (private reach): each name asked once
+    /// per boot, so the re-run at the write decides as the plan did.
+    pub resolver: Resolver,
 }
 
 impl Facts {
@@ -320,6 +325,7 @@ impl Facts {
             moves: Moves::default(),
             operator: Operator::of_process(),
             exporter_roles: ExporterRoles::default(),
+            resolver: Resolver::system(),
         }
     }
 }

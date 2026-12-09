@@ -237,28 +237,42 @@
 # RC1-DEBUG (!3668, transport-http TLSfuzzer test-tls13-finished padding rows): a refused server handshake closes after its alert, a FIN then a drain to a sink until the peer closes, inside the handshake deadline (tls/mod.rs linger, Accept::into_fallible): busbar-core-connector 26065 -> 26084, total 437753 -> 437772 (+19, stacked on !3662), measured p78055 macos-verdict core_lines_tests. Recorded in CORE-SIZE-PLAN Admissions; PM ACK main 2 Dec (pre-ACK up to +80).
 # errfix-migrate-allow-private: total 439994 -> 440044 (+50), MAIN ruling (a) 8 Dec, 1.5.5 migration writes allow_private for private catalog origins; stacks with !4240 +8, !4241 +28, !4244 +35 (a later merge carries the running sum). busbar-migrate +49, busbar-kernel +1 (audit action).
 # errfix-h2-idle-close (8 Dec 2026): total 439994 -> 440042 (+48), MAIN ruling 8 Dec (size data not owner-gated), THREAT_MODEL HTTP/2 idle close
+# rc1 Engine batch 2 (mr/rc1-engine-err-tests-f): pd-misc-13 audit_services.rs stall_transition seam (behaviour-identical, so BUSBAR-2050 raise/clear is testable): busbar 56016 -> 56033 (+17); total 439905 -> 439922, re-taken from the merged tree by the core_lines rule (scratch-5040/cl.pl).
+# 2026-12-08 rc1 gap BUSBAR-9019 (mr/rc1-gap-9019-fix): shutdown.rs names the published cause at the producer gate (deadline, then undrained, then export_producers; a split requests_quiescent flag): busbar 56033 -> 56041 (+8); total 439922 -> 439930, re-taken by the core_lines rule (scratch-5040/cl.pl).
+# errfix-3125-open-coded (9 Dec 2026): total 439930 -> 439933 (+3, busbar 56041 -> 56044), MAIN ruling 8 Dec (size data not owner-gated), BUSBAR-3125 code on the open-path credential refusal
+# rc1 gap BUSBAR-7113 (mr/rc1-gap-7113-g, 9 Dec 2026): the nest_refused audit row names the asking plane instance, as the published page states: busbar 56044 -> 56052 (+8); total 439933 -> 439941, re-taken by the core_lines rule (scratch-5040/cl.pl).
+# rc1 gap BUSBAR-3118 (mr/rc1-gap-3118-fee, 9 Dec 2026): a plane section's negative fee is refused coded BUSBAR-3118, as the published page states: busbar-kernel 199961 -> 199965 (+4); total 439941 -> 439945, re-taken by the core_lines rule (scratch-5040/cl.pl).
+# rc1 gap BUSBAR-9025 (mr/rc1-gap-9025-e, 9 Dec 2026, MAIN ruling: wait then refuse NEWER): boot.rs admit_format waits read-only on a live newer record-format conversion with the 9025 line, then refuses NEWER before any write: busbar 56052 -> 56150 (+98); total 439945 -> 440043, re-taken by the core_lines rule (scratch-5040/cl.pl).
+# rc1 gap BUSBAR-9025 wait cap (mr/rc1-gap-9025-cap, 9 Dec 2026, L2 LOW on 9d2cffa9ce): boot.rs wait_out_newer_conversion stops waiting after NEWER_CONVERSION_WAIT_CAP (2 x FIRST_START_STALL, 180 s) and refuses NEWER: busbar 56150 -> 56155 (+5); total 440043 -> 440048, re-taken by the core_lines rule (scratch-5040/cl.pl).
+# rc1 gap XC-F11 (mr/rc1-gap-xc-f08, 9 Dec 2026): appbuild.rs says the explicit open relay (auth: { chain: [anonymous] }) at boot as the BUSBAR-8014 ERROR banner, not only an (unbootable) empty chain: busbar-kernel 199964 -> 199968 (+4); total 440400 -> 440404, re-taken by the core_lines rule (scratch-5040/cl.pl).
+# rc1 guard c_retire fix (9 Dec 2026): busbar-migrate private_reach.rs names the 1.6 raw reach scheme through RAW_REACH_SCHEME (`tcp://`) instead of the retired carrier literal, behaviour unchanged: busbar-migrate 12323 -> 12330 (+7); total 440404 -> 440411, re-taken by the core_lines rule (scratch-5040/cl.pl).
+# rc1 ENG-GUARD (owner ruling: destination guard + allowlist on every outbound path; private reach only from allow_private / private_reach, tcp:// reach form, 1.5.5 migration carries reach with DNS): busbar +1, core-connector +7, kernel -1, migrate +319, ports +26; total 439922 -> 440274 (+352; incl. the unconditional block_private_addresses:false warning and the bounded migration lookup), re-taken by the core_lines rule (scratch-5040/cl.pl).
+# rc1 gap AUDIT-CHAIN-STABLE (MAIN ruling 9 Dec 2026: the admin audit chain is per stable node.id): auditlog.rs node_chain and events.rs stamp the stable node id, the audit roster ends a stable chain only once every incarnation of it stopped, node.id `admin` refused (the closed 1.5.5 chain): busbar-kernel 200034 -> 200060 (+26); total 440477 -> 440503, re-taken by the core_lines rule (scratch-5040/cl.pl).
+# rc1 gap XC-F10 core (mr/rc1-gap-xc-f10-core, 9 Dec 2026, PROOF-DEV design approval): a member pinned on its own (W_UPSTREAM) walks its one section failover pool when the key's grants already admit that pool, the pinned member offered first (receipt `first` -> UnitRoute::first re-tiers it ahead), else the one-member walk as before; an issued-member credential or a W_MEMBER name keeps the one-member walk: busbar-kernel 199968 -> 200034 (+66); total 440411 -> 440477, re-taken by the core_lines rule (scratch-5040/cl.pl).
+# rc1 gap HOOKS-ATTACH v2 (MAIN rulings 9 Dec 2026: tools.servers.<s>.hooks / agents.agents.<a>.hooks attach; fail closed; XC-F10 pool members share one list): min3.rs carries every registration's own list (Min3Config.registration_hooks), plane_native_hooks.rs binds one table per routed registration and refuses a member set whose members' lists differ (BUSBAR-3112), native_hook_bindings.rs selects by the routed registration with no walk fallback, port_egress.rs hook_scope names it (W_UPSTREAM, else W_MEMBER), resolve refuses a malformed top-level registration list, root walks the section pools in the hook plan: busbar 56156 -> 56176 (+20), busbar-kernel 199994 -> 200255 (+261); total 440437 -> 440718, re-taken by the core_lines rule (scratch-5040/cl.pl).
+# rc1 gap HOOKS-ATTACH v2 L2 fix (L2 NOT SAFE c312e156f0): WalkPlan::judge refuses, once a registration attaches a list, a registration named like the registration walk, and any list naming a hook twice (BUSBAR-3112): busbar-kernel 200255 -> 200283 (+28); total 440718 -> 440746, re-taken by the core_lines rule (scratch-5040/cl.pl).
 # crate	lines
 
-busbar	56016
+busbar	56176
 busbar-artifact-metadata	751
 busbar-artifact-verifier	3772
 busbar-contract	20419
 busbar-core-admin	22301
-busbar-core-connector	26227
+busbar-core-connector	26234
 busbar-core-oauth2	9324
 busbar-crypto	2834
 busbar-crypto-backend	1720
 busbar-ffi	5104
-busbar-kernel	199961
+busbar-kernel	200349
 busbar-kernel-audit	8433
 busbar-kernel-breaker	1735
 busbar-kernel-egress	2379
 busbar-kernel-identity	505
 busbar-kernel-ledger	2507
 busbar-kernel-wal	713
-busbar-migrate	12004
+busbar-migrate	12330
 busbar-plugin-sdk	39189
-busbar-ports	2708
+busbar-ports	2734
 busbar-seal	41
 plugin-loader	21262
-total	439905
+total	440812

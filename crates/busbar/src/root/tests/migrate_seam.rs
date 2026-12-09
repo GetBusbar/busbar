@@ -907,6 +907,70 @@ mod records_step {
         assert!(audits[0].0.starts_with(b"MIGRATION_COMPLETED/"));
     }
 
+    /// docs/migration-1.6.md (core carries its own records): one 1.5.5 import holding keys, credentials, usage,
+    /// metering (the ledger) and audit rows is converted by the one records step into the opened store, and each
+    /// converted record reads back at the address the kernel's own encoder gives it.
+    #[test]
+    fn keys_ledger_usage_and_audit_rows_are_each_read_back_from_the_opened_store() {
+        use busbar_contract::records::{AuditRecord, MeteringRow, UsageLedger};
+        use busbar_kernel::persistence::import_target::records as encode;
+        let rt = runtime();
+        let store = store(&rt);
+        put(&store, IMPORT_NS, &fixture());
+        let scratch = Scratch::new("records-all-four");
+        let config = scratch.config(super::CONFIG_1_5_5);
+        migrate_records::run_blocking(&store, &keyed(), &config, true)
+            .expect("the records step runs")
+            .expect("IMPORT held rows");
+        let present = |address: &busbar_contract::persistence::Address| {
+            store
+                .read(NamespaceId(address.namespace), &address.key)
+                .unwrap()
+                .is_some()
+        };
+        // keys
+        assert!(has_native_key(&store), "the key is a native record");
+        // usage: one cell per (bucket, window)
+        for bucket in ["vk_1", "team"] {
+            let rows =
+                encode::ledger::migration_usage(bucket, 1_767_225_600, &UsageLedger::default())
+                    .unwrap();
+            assert!(present(&rows[0].0), "usage cell of {bucket} is native");
+        }
+        // ledger: one metering row per lane
+        for lane in ["gpt", "o1"] {
+            let row = MeteringRow {
+                pricing: None,
+                scale: busbar_contract::count::COUNT_SCALE,
+                key_id: "vk_1".to_owned(),
+                lane: lane.to_owned(),
+                provider: "openai".to_owned(),
+                requests: 0,
+                billable_requests: 0,
+                key_group_at_use: "team".to_owned(),
+                pricing_version: "p1".to_owned(),
+                priced_from_ms: 0,
+                usage_units: Default::default(),
+            };
+            let rows = encode::ledger::migration_metering(1_767_225_600, &row).unwrap();
+            assert!(present(&rows[0].0), "metering row of {lane} is native");
+        }
+        // audit: the 1.5.5 row keeps its sequence under the audit owner
+        let record = AuditRecord {
+            seq: 1,
+            ts: 1_700_000_001,
+            action: "key.create".to_owned(),
+            resource: "vk_1".to_owned(),
+            outcome: "ok".to_owned(),
+            principal: "admin".to_owned(),
+            prev_hash: String::new(),
+            hash: "h1".to_owned(),
+        };
+        let rows = encode::history::migration_audit_rows(encode::AUDIT_OWNER, &record).unwrap();
+        assert!(present(&rows[0].0), "the 1.5.5 audit row is native");
+        assert!(all(&store, IMPORT_NS).is_empty(), "IMPORT is consumed");
+    }
+
     fn contains(haystack: &[u8], needle: &[u8]) -> bool {
         haystack.windows(needle.len()).any(|w| w == needle)
     }
@@ -1500,5 +1564,57 @@ fn a_written_allow_private_for_a_token_url_is_audited_with_its_origin() {
             "migrate.private_reach_added",
             "provider:oauth:allow_private=true:token_url".to_owned()
         )]
+    );
+}
+
+/// docs/migration-1.6.md (insecure transport): "The boot that writes config.yaml records one
+/// `migrate.insecure_transport_accepted` audit row per listener, resource
+/// `listener:<setting>:accept=plaintext`". A 1.5.5 config serving `listen` and `admin_listen` in
+/// the clear is planned and held as step 1 holds it; the step-5 follow-up
+/// ([`record_completed_changes`], which runs once the write stamped config.yaml) lands exactly two
+/// such rows in the audit log, one per listener, each applied by `system`. It
+/// sets the process-wide held plan, so it relies on one process per test (nextest).
+#[tokio::test]
+async fn the_write_that_stamps_config_lands_one_audit_row_per_plaintext_listener() {
+    busbar_kernel::audit::auditlog::ensure_global_audit_stream_registered().await;
+    let scratch = Scratch::new("plaintext-rows");
+    let config = scratch
+        .config("listen: 0.0.0.0:8080\nadmin_listen: 0.0.0.0:8081\nadmin_require_mtls: false\n");
+    let parse = |_: &str| -> Result<Vec<String>, String> { Ok(Vec::new()) };
+    let plan = step1(&config, false, false, &parse)
+        .unwrap_or_else(|refused| panic!("the 1.5.5 config plans: {refused}"))
+        .expect("an unstamped config is planned");
+    assert!(PENDING.set(plan).is_ok(), "this process holds no plan yet");
+
+    record_completed_changes(&Written::Stamped);
+
+    busbar_kernel::audit::auditlog::flush_pending()
+        .await
+        .expect("native audit publication");
+    let mut rows: Vec<(String, String, String)> = busbar_kernel::audit::auditlog::AUDIT_LOG
+        .list_filtered(
+            0,
+            busbar_kernel::audit_ring::MAX_AUDIT_ENTRIES,
+            Some(busbar_migrate::LISTENER_ACCEPTED_ACTION),
+            None,
+        )
+        .into_iter()
+        .map(|entry| (entry.action, entry.resource, entry.principal))
+        .collect();
+    rows.sort();
+    let row = |resource: &str| {
+        (
+            "migrate.insecure_transport_accepted".to_owned(),
+            resource.to_owned(),
+            "system".to_owned(),
+        )
+    };
+    assert_eq!(
+        rows,
+        [
+            row("listener:admin_listen:accept=plaintext"),
+            row("listener:listen:accept=plaintext"),
+        ],
+        "one row per plaintext listener, and no other"
     );
 }

@@ -132,6 +132,20 @@ impl Scripted {
             .count()
     }
 
+    /// The bodies of every POST whose request line names `path_part`, in arrival order.
+    pub fn post_bodies(&self, path_part: &str) -> Vec<Vec<u8>> {
+        self.received
+            .lock()
+            .expect("the requests")
+            .iter()
+            .filter(|(head, _)| {
+                let line = head.lines().next().unwrap_or("");
+                line.starts_with("POST ") && line.contains(path_part)
+            })
+            .map(|(_, body)| body.clone())
+            .collect()
+    }
+
     /// The request heads (request line and headers) of every POST whose request line names
     /// `path_part`, in arrival order.
     pub fn post_heads(&self, path_part: &str) -> Vec<String> {

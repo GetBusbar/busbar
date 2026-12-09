@@ -312,3 +312,35 @@ fn a_plane_entry_named_after_a_reserved_key_is_refused_at_its_position() {
     let saw = busbar_contract::yaml::to_string(&observed[0]).unwrap();
     assert!(saw.contains("srv") && !saw.contains("fees"), "{saw}");
 }
+
+/// BUSBAR-3118 names "a negative per-request fee" among its causes (docs/errors/1.6/BUSBAR-3118.md):
+/// a plane section's negative fee is refused with that code, naming the fee and its page, before
+/// the plane sees its section.
+#[test]
+fn a_negative_plane_fee_is_refused_as_busbar_3118() {
+    for (fees, name) in [
+        ("{ per_request: -1 }", "per_request"),
+        ("{ per_session: -5 }", "per_session"),
+    ] {
+        let mut observed = Vec::new();
+        let err = strip_from_document(
+            &format!("providers: {{}}\ntools:\n  fees: {fees}\n"),
+            &mut observed,
+        )
+        .expect_err("a negative fee is refused")
+        .to_string();
+        assert!(err.contains("BUSBAR-3118"), "{fees}: coded 3118: {err}");
+        assert!(
+            err.contains("https://getbusbar.com/docs/1.6/errors/BUSBAR-3118"),
+            "{fees}: links the 3118 page: {err}"
+        );
+        assert!(
+            err.contains(&format!("tools.fees.{name}")) && err.contains("never negative"),
+            "{fees}: names the fee and the rule: {err}"
+        );
+        assert!(
+            observed.is_empty(),
+            "the refused section never reached the plane"
+        );
+    }
+}

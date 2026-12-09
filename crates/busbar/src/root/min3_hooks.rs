@@ -32,6 +32,31 @@ impl Plan {
         )
     }
 
+    /// [`Self::capture`], each seat also walking its plane section's member sets
+    /// ([`crate::root::plane_seats::section_groups`]) under their own names. A set
+    /// whose members attach differing `hooks:` lists refuses the configuration (XC-F10,
+    /// `Inputs::walk_section_member_sets`).
+    pub(crate) fn capture_pooled(
+        cfg: &RootCfg,
+        instances: &[Configured],
+        section_sets: &crate::root::plane_seats::SectionGroupsByInstance,
+    ) -> Result<Self, String> {
+        let mut plan = Self::capture(cfg, instances)?;
+        for (instance, inputs) in &mut plan.inputs {
+            let Some(sets) = section_sets.get(instance) else {
+                continue;
+            };
+            inputs.walk_section_member_sets(sets.iter().map(|(name, set)| {
+                (
+                    name.as_str(),
+                    set.group.members.as_slice(),
+                    set.group.fallback.as_deref(),
+                )
+            }))?;
+        }
+        Ok(plan)
+    }
+
     /// [`Self::capture`] over the provider `catalogs` this configuration resolved (`None`: no plane
     /// keeps provider-backed members).
     fn capture_over(

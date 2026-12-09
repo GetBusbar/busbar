@@ -299,6 +299,11 @@ fn summarize(tally: Tally) {
     }
 }
 
+/// What a BUSBAR-5051 line for a private or loopback refusal adds: where the operator allowlists it.
+const INTERNAL_HINT: &str =
+    " (a private or loopback address: set allow_private: true on its provider \
+     or registration, or name the origin in its plugin instance's private_reach)";
+
 /// A REFUSED DIAL of `host` (as a record may name it): one BUSBAR-5051 line and one audit record,
 /// rate-limited per host and reason by the op's clock memo `now` through the same counting limiter
 /// as BUSBAR-5047: the record (`dest:<host>:<reason>:suppressed=<n>`) and the line state the repeats
@@ -316,6 +321,7 @@ pub(crate) fn dial_refused(
     };
     let owner_text =
         owner.map_or_else(|| "-".to_owned(), |(i, n)| format!("instance {i} need {n}"));
+    let hint = if why == "internal" { INTERNAL_HINT } else { "" };
     tracing::warn!(
         diag = %diag::EGRESS_DIAL_REFUSED.banner(),
         host = %host,
@@ -323,7 +329,7 @@ pub(crate) fn dial_refused(
         class = class.map_or(-1, i64::from),
         owner = %owner_text,
         suppressed = suppressed,
-        "outbound dial to {host} refused: {why}"
+        "outbound dial to {host} refused: {why}{hint}"
     );
     busbar_kernel::audit_ring::AUDIT.record_by(
         AUDIT_DIAL_REFUSED,

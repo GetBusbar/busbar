@@ -109,10 +109,15 @@ traffic there. **Mitigation, two layers:**
   it resolved to; one refused address refuses the whole answer, and the connector dials exactly the
   address it judged (`crates/busbar-core-connector/src/process.rs`), so a DNS-rebinding answer cannot
   slip an internal address past the check. Cloud metadata and IPv6 link-local are refused in every
-  egress class unless an IP or CIDR allowlist entry names them; private addresses are refused for
-  provider dials, request-derived destinations, and export and open-web destinations while
-  `block_private_addresses` holds (test `a_configured_open_web_target_keeps_its_class_and_is_refused_a_private_address`,
-  `crates/busbar-core-connector/src/tests/guard_tests.rs`).
+  egress class unless an IP or CIDR allowlist entry names them; private and loopback addresses are refused in
+  every egress class (provider, request-derived, operator infrastructure such as an identity provider, secret
+  service, directory or store, export, hook and open-web destinations) unless the operator's allowlist names the
+  destination (a provider's or registration's `allow_private`, a plugin instance's `private_reach`), while
+  `block_private_addresses` holds; a URL written in `config.yaml` is not consent (tests
+  `private_is_refused_in_every_class_without_the_operators_reach` and
+  `a_configured_open_web_target_keeps_its_class_and_is_refused_a_private_address`,
+  `crates/busbar-core-connector/src/tests/guard_tests.rs`). The egress proxy the operator configures is exempt:
+  it is the operator's own and lends no reach to what is dialled through it.
 - The connector never follows a redirect (test `a_redirect_is_the_answer_and_is_not_followed`,
   `crates/busbar-core-connector/src/tests/need_exchange_tests.rs`).
 
@@ -438,8 +443,11 @@ adapter, valid TLS config and a crypto backend are not evidence that a live sock
 the required handshake.
 
 **Default:** every kind verifies the peer's certificate on outbound TLS by default, on dials,
-STARTTLS, pool reuse and failure paths. Where verified TLS is impossible, acceptance is explicit,
-scoped to the instance and audited, through `insecure_transport`. A listener verifies a client
+STARTTLS, pool reuse and failure paths. Where verified TLS is impossible, acceptance is explicit
+and scoped to the instance, through `insecure_transport`. Each acceptance is audited once per instance
+when a configuration is applied (boot and reload, `config/min3.rs` `announce_instances`); a plaintext native
+dial that carries a credential is audited per connection (`native_conns.rs`, `credential_in_clear_audited`);
+every other admission is counted in `busbar_insecure_transport_admitted_total` (`need.rs`), not audited. A listener verifies a client
 certificate only where `client_ca` is set; a root listener bound to loopback alone serves plaintext
 without an acceptance, with a boot warning. The 1.5.5 upgrade writes plaintext acceptances for
 listeners and provider connections that 1.5.5 served in the clear, and reports each. Upstream TLS

@@ -932,11 +932,21 @@ their `provider` value. What the first 1.6.0 boot writes from a 1.5.5 configurat
 | Every provider name, shipped or your own | Unchanged | Nothing |
 | `providers.<p>.allow_metadata_hosts` | Removed, with one report line (BUSBAR-3411) | The upgrade |
 | A provider whose effective `base_url` is `http://` | The plane's `insecure_transport` acceptance, one audit row and one warning. A credentialed provider on a host that is not loopback is reported, not carried: see [transport security](#transport-security) | The upgrade |
-| A provider whose endpoint comes only from the providers catalog (no `base_url` of its own in `config.yaml`) and whose catalog `base_url` or `token_url` host is private or loopback (RFC 1918, loopback, `localhost`, `::1`, unique-local) | `providers.<p>.allow_private: true`, one report line, and one `migrate.private_reach_added` audit row (resource `provider:<p>:allow_private=true:base_url` or `:token_url`, the catalog field that triggered it). 1.6.0 reaches a private address for such a provider only under that key. Nothing is written for a public, cloud-metadata or link-local host, or where the entry already states `allow_private` or its own `base_url` (or, for the `token_url` case, its own `token_url`); metadata and link-local stay refused whatever is written | The upgrade |
+| A provider whose `base_url` or `token_url` host (the one written in `config.yaml`, else the catalog's) is, or resolves to, a private or loopback address (RFC 1918, loopback, `localhost`, `::1`, CGNAT, unique-local; a name such as `ollama.internal` is resolved once, at the upgrade) | `providers.<p>.allow_private: true`, one report line, and one `migrate.private_reach_added` audit row (resource `provider:<p>:allow_private=true:base_url` or `:token_url`). 1.6.0 reaches a private address for a provider only under that key, whoever wrote its `base_url`. Nothing is written for a public, cloud-metadata or link-local host, or where the entry already states `allow_private`; metadata and link-local stay refused whatever is written | The upgrade |
+| A plugin instance (identity provider, secret store, directory, store, exporter or hook) whose endpoint setting names a host that is, or resolves to, a private or loopback address | `private_reach: [<origin>]` on the instance: `https://host:port`, `http://host:port` on loopback, or `tcp://host:port` for a database, cache or directory URL; one report line and one `migrate.private_reach_added` audit row per origin. A plaintext `http://` endpoint on a private host that is not loopback cannot be listed: it is reported, not carried | The upgrade |
 | Root `models:` and its `provider:` references | `pools.models`, references unchanged | The upgrade |
 | The catalog 1.5.5 read (`BUSBAR_PROVIDERS`, `providers_file`, or beside `config.yaml`) | `providers_file:` names it. Your own file is kept; stray keys are removed and reported | The upgrade |
 | A deployment on the shipped catalog | Reads the 1.6.0 shipped file. The other planes' entries are inert until your `providers:` names them | Nothing |
 | MCP, A2A, decisions and streaming | Did not exist in 1.5.5: nothing is written | Nothing |
+
+Private and loopback destinations: 1.5.5 dialled a configured private or loopback host (a local Ollama, an
+on-premises identity provider, a database on 10.0.0.5) with no allowlist. 1.6.0's destination guard refuses one
+on every outbound path unless the operator allowlists it: `allow_private: true` on a provider or plane
+registration, or the origin in a plugin instance's `private_reach`. Writing a URL in `config.yaml` is not consent.
+The two rows above carry 1.5.5's reach forward, so an upgraded deployment keeps dialling what it dialled. A call
+to a host nobody allowlisted fails and logs BUSBAR-5051 naming the host and `allow_private`; boot is not refused
+for a provider, while a store, secret store or identity provider that cannot reach its host fails its open. A
+deployment that already ran a 1.6.0 pre-release does not rerun the upgrade: add the keys by hand.
 
 What changed for a catalog file: it states endpoints only. `api_key`, `allow_private` and `insecure_transport`
 are refused in it, naming the file, the entry and the key; write them under `providers.<name>` in `config.yaml`.
@@ -1028,7 +1038,7 @@ cannot be built (a `signing_key` that does not resolve or is not a P-256 key, an
 - **A node with a measured clock skew above 5 seconds refuses virtual-key and stateless-ticket
   admission.** The store's clock is the only expiry authority. 1.5.5 served these requests on
   any skew. A stale measurement does not refuse. Keep node clocks synchronized.
-- **An identified principal that earns no grant is refused with `401`.** 1.5.5 admitted it
+- **An identified principal that earns no grant is refused with `403` `insufficient_scope`.** 1.5.5 admitted it
   ungoverned and booked its spend to `anonymous`. The migrator's wildcard role bindings,
   described under [grants and hooks](#grants-and-hooks), keep existing access; narrow them.
 - **A key whose stored `expires_at` has passed is refused with `401`**, and the refusal is
@@ -1143,8 +1153,8 @@ A client that starts Busbar with `--stdio` supplies `BUSBAR_<INSTANCE>_STDIO_CRE
 
 - **1.5.5 plugins are refused.** Each plugin ABI version is its 1.5.5 value plus one and must
   match exactly. A 1.5.5 build, including the published 1.5.5 stores, is refused cleanly: the plugin is not loaded and the
-  refusal prints an explanation of what did not match, with a download link when the plugin's name is
-  known. The refusal is printed, not written to the audit log. Rebuild or install the 1.6.0 release.
+  refusal prints an explanation of what did not match and how to rebuild; it carries no download link.
+  The refusal is printed, not written to the audit log. Rebuild or install the 1.6.0 release.
   Third-party authors follow the [SDK migration note](#plugin-authors-rebuild-against-the-160-sdk).
 - **A plane plugin built before unit sums is refused at load.** A plane image that ledgers
   a class in the unit earlier releases summed by themselves is refused (`describe.usage_class`),
