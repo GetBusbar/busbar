@@ -64,3 +64,56 @@ fn threat_model_links_the_docs_site_not_github() {
         "THREAT_MODEL.md is synced to the docs site: link the docs site, not github.com"
     );
 }
+
+/// What ships (MAIN ruling 8 Dec): every release signature is the engine key's cosign signature with
+/// an RFC 3161 timestamp, and no transparency log. No page may promise a Rekor entry or keyless
+/// signing, each signing page states the timestamp, and every documented `cosign verify` command
+/// carries the flags that verify exactly that (the timestamp, with the transparency log off).
+#[test]
+fn release_signing_pages_state_key_signatures_with_rfc3161_timestamps() {
+    let root = walk::repo();
+    let read = |page: &str| {
+        std::fs::read_to_string(root.join(page)).unwrap_or_else(|e| panic!("{page}: {e}"))
+    };
+    let signing = [
+        "THREAT_MODEL.md",
+        "docs/security/1.6.0-security-posture.md",
+        "docs/verify.md",
+    ];
+    for page in signing.iter().chain(["conformance/registry.toml"].iter()) {
+        let text = read(page);
+        assert!(
+            !text.contains("Rekor")
+                && !text.to_ascii_lowercase().contains("transparency log entry"),
+            "{page} promises a Rekor transparency log entry; release signatures carry none"
+        );
+        assert!(
+            !text.contains("keyless"),
+            "{page} promises keyless signing; releases are signed with the engine key"
+        );
+    }
+    for page in signing {
+        assert!(
+            read(page).contains("RFC 3161"),
+            "{page} does not state the RFC 3161 timestamp on release signatures"
+        );
+    }
+    let verify = read("docs/verify.md").replace("\\\n", " ");
+    let commands: Vec<&str> = verify
+        .lines()
+        .map(str::trim_start)
+        .filter(|l| l.starts_with("cosign verify"))
+        .collect();
+    assert!(
+        commands.len() >= 3,
+        "docs/verify.md lost its cosign verify commands"
+    );
+    for command in commands {
+        assert!(
+            command.contains("--use-signed-timestamps")
+                && command.contains("--insecure-ignore-tlog=true")
+                && command.contains("--trusted-root busbar-trusted-root.json"),
+            "docs/verify.md `{command}` does not verify the RFC 3161 timestamp without a transparency log"
+        );
+    }
+}
