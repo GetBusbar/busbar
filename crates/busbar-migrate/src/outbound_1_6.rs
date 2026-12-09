@@ -145,13 +145,13 @@ fn host_of(url: &str) -> String {
     printable(authority_host(url))
 }
 
-/// The authority of a URL without its userinfo (`host[:port]`).
+/// The authority of a URL without its userinfo (`host[:port]`): the text after the last `@` before any query
+/// or fragment, so a userinfo holding an unescaped `/` is never read (or printed) as the host.
 fn authority_host(url: &str) -> &str {
     let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    authority
-        .rsplit_once('@')
-        .map_or(authority, |(_, host)| host)
+    let rest = rest.split(['?', '#']).next().unwrap_or_default();
+    let after = rest.rsplit_once('@').map_or(rest, |(_, host)| host);
+    after.split('/').next().unwrap_or_default()
 }
 
 /// Whether `url`'s host is a loopback address literal or `localhost`: the hosts 1.6.0 may send a
