@@ -249,9 +249,10 @@
 # rc1 ENG-GUARD (owner ruling: destination guard + allowlist on every outbound path; private reach only from allow_private / private_reach, tcp:// reach form, 1.5.5 migration carries reach with DNS): busbar +1, core-connector +7, kernel -1, migrate +319, ports +26; total 439922 -> 440274 (+352; incl. the unconditional block_private_addresses:false warning and the bounded migration lookup), re-taken by the core_lines rule (scratch-5040/cl.pl).
 # rc1 gap AUDIT-CHAIN-STABLE (MAIN ruling 9 Dec 2026: the admin audit chain is per stable node.id): auditlog.rs node_chain and events.rs stamp the stable node id, the audit roster ends a stable chain only once every incarnation of it stopped, node.id `admin` refused (the closed 1.5.5 chain): busbar-kernel 200034 -> 200060 (+26); total 440477 -> 440503, re-taken by the core_lines rule (scratch-5040/cl.pl).
 # rc1 gap XC-F10 core (mr/rc1-gap-xc-f10-core, 9 Dec 2026, PROOF-DEV design approval): a member pinned on its own (W_UPSTREAM) walks its one section failover pool when the key's grants already admit that pool, the pinned member offered first (receipt `first` -> UnitRoute::first re-tiers it ahead), else the one-member walk as before; an issued-member credential or a W_MEMBER name keeps the one-member walk: busbar-kernel 199968 -> 200034 (+66); total 440411 -> 440477, re-taken by the core_lines rule (scratch-5040/cl.pl).
+# rc1 gap HOOKS-ATTACH v2 (MAIN rulings 9 Dec 2026: tools.servers.<s>.hooks / agents.agents.<a>.hooks attach; fail closed; XC-F10 pool members share one list): min3.rs carries every registration's own list (Min3Config.registration_hooks), plane_native_hooks.rs binds one table per routed registration and refuses a member set whose members' lists differ (BUSBAR-3112), native_hook_bindings.rs selects by the routed registration with no walk fallback, port_egress.rs hook_scope names it (W_UPSTREAM, else W_MEMBER), resolve refuses a malformed top-level registration list, root walks the section pools in the hook plan: busbar 56156 -> 56176 (+20), busbar-kernel 199994 -> 200255 (+261); total 440437 -> 440718, re-taken by the core_lines rule (scratch-5040/cl.pl).
 # crate	lines
 
-busbar	56156
+busbar	56176
 busbar-artifact-metadata	751
 busbar-artifact-verifier	3772
 busbar-contract	20419
@@ -261,7 +262,7 @@ busbar-core-oauth2	9324
 busbar-crypto	2834
 busbar-crypto-backend	1720
 busbar-ffi	5104
-busbar-kernel	200060
+busbar-kernel	200321
 busbar-kernel-audit	8433
 busbar-kernel-breaker	1735
 busbar-kernel-egress	2379
@@ -273,4 +274,4 @@ busbar-plugin-sdk	39189
 busbar-ports	2734
 busbar-seal	41
 plugin-loader	21262
-total	440503
+total	440784
