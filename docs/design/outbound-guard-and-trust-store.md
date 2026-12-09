@@ -111,6 +111,10 @@ store:
 * A TLS mode is verified unless the instance accepted `unverified_tls`; a destination without TLS
   (`http://`, `unix:`, a TCP need with no TLS mode) is refused unless it accepted `plaintext`. Each
   value admits exactly what it names.
+* A `unix:` destination names an absolute socket path of at most 107 bytes (Linux's `sun_path` holds 108
+  bytes with its NUL; the check is the same on every platform, so on macOS, whose `sun_path` holds 104, a
+  path of 104 to 107 bytes passes it and fails when dialled): a 107-byte path passes this check, a 108-byte path, or one containing a NUL,
+  is refused as an invalid open before anything is dialled.
 * At `check`, an instance that declares an endpoint busbar would dial without TLS, with no
   acceptance, is refused before any connection opens (BUSBAR-3160); the message names the line to
   add.
