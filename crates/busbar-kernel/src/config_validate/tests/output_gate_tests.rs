@@ -166,3 +166,36 @@ fn default_output_window_bytes_admits_n_and_refuses_n_plus_one() {
         "{refusals:?}"
     );
 }
+
+/// LIM-DEFAULT_OUTPUT_WINDOW_BYTES: an output gate that states no window holds back 4,194,304
+/// client bytes; a stated window of 4,194,304 is accepted and 4,194,305 refused.
+#[test]
+fn default_output_window_bytes_is_its_published_default() {
+    assert_eq!(crate::config::DEFAULT_OUTPUT_WINDOW_BYTES, 4_194_304);
+    let gate = "{ module: m, kind: gate, phase: [output], prompt: ro, timeout_ms: 250 }";
+    let yaml = format!("{LISTENER_ACCEPTANCES}hooks:\n  screen: {gate}\n");
+    let deploy =
+        crate::config::deploy_from_yaml_str(&yaml, &Grammar::empty()).expect("the document parses");
+    let cfg = crate::config::resolve(&deploy, &HashMap::new())
+        .unwrap_or_else(|errors| panic!("{yaml:?} resolves: {errors:?}"));
+    let screen = cfg.hooks.get("screen").expect("the gate is registered");
+    assert_eq!(screen.output_window_bytes, None, "the setting is absent");
+    assert_eq!(
+        screen.output_window(),
+        4_194_304,
+        "absent: the effective window is 4 MiB"
+    );
+    let stated = |bytes: u64| {
+        output_gate_refusals(&format!(
+            "{{ module: m, kind: gate, phase: [output], prompt: ro, timeout_ms: 250, output_window_bytes: {bytes} }}"
+        ))
+    };
+    assert_eq!(stated(4_194_304), Vec::<String>::new(), "4 MiB is accepted");
+    let refused = stated(4_194_305);
+    assert!(
+        refused
+            .iter()
+            .any(|e| e.contains("(4194305) must be 1 to 4194304")),
+        "one byte past 4 MiB is refused: {refused:?}"
+    );
+}

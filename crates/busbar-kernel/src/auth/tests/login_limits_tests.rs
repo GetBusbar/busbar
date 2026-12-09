@@ -2418,3 +2418,18 @@ fn err_busbar_4041_sustained_account_throttle_logs_the_code() {
         "warned once, in the window past SUSTAINED_WINDOWS: {warns:?}"
     );
 }
+
+/// LIM-AUDIT_SWEEP: the refresher sweeps the login guard's audit gates every 60 seconds exactly.
+#[test]
+fn audit_sweep_reschedules_in_exactly_sixty_seconds() {
+    use crate::refresh::Refreshable as _;
+    assert_eq!(AUDIT_SWEEP, std::time::Duration::from_secs(60));
+    let guard = LoginGuard::default();
+    let now = std::time::Instant::now();
+    let next = guard.refresh(now);
+    assert_eq!(
+        next.duration_since(now),
+        std::time::Duration::from_secs(60),
+        "the next sweep is due exactly 60 seconds on"
+    );
+}
