@@ -313,6 +313,7 @@ auth:
 providers:
   mock:
     api_key: none
+    allow_private: true
 pools:
   insecure_transport: {{ accept: plaintext, reason: "loopback test upstream" }}
   models:

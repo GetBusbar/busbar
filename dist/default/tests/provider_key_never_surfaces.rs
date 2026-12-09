@@ -155,10 +155,13 @@ export:
 providers:
   ok:
     api_key: {{ env: LEAKCHECK_KEY }}
+    allow_private: true
   refusing:
     api_key: {{ env: LEAKCHECK_KEY }}
+    allow_private: true
   dead:
     api_key: {{ env: LEAKCHECK_KEY }}
+    allow_private: true
 pools:
   models:
     ok-model:

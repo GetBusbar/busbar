@@ -417,7 +417,9 @@ Consent is the operator's and is written under `providers.<name>` in `config.yam
 states `api_key`, `allow_private` or `insecure_transport` is refused, naming the file, the entry and the key.
 
 - `allow_private: true` lets the entry's own origin be a private or loopback address, which the destination guard
-  refuses otherwise. Cloud metadata stays refused. A plugin instance's analogue is its own `private_reach`
+  refuses otherwise. It is required when the `base_url` comes from the catalog; a `base_url` you write in
+  `config.yaml` already reaches its own private or loopback address. Cloud metadata, link-local and open-web
+  addresses stay refused either way. A plugin instance's analogue is its own `private_reach`
   list of exact origins ([Instance private reach](#outbound)).
 - An entry's `insecure_transport: { accept: plaintext, reason: "..." }` covers that provider's data dials.
   A provider without its own acceptance inherits its plane's (for example, `pools.insecure_transport`).
@@ -657,7 +659,7 @@ In `config.yaml`, a provider entry may selectively override the catalog's `proto
 |---|---|---|---|---|
 | `api_key` | secret reference | Required unless `auth` names the credential instance | n/a | The upstream credential as a secret reference: `{ env: VAR }`, `{ file: /path }`, `{ module: <secret-plugin>, settings: {...} }`, or the bare scalar `none`. Resolved once at boot, **fail-closed**: a reference that does not resolve (unset variable, missing or empty file, unknown module, secret-plugin error) **refuses boot** under `BUSBAR-8020` and fails `--validate` — it never degrades to an empty credential. `api_key: none` declares an upstream that takes NO credential (a local ollama or vLLM, reached under the [destination guard](#advanced)): the lane starts, no auth header is sent, and the health prober skips it. `none` is rejected with `auth: jwt-bearer` and `auth: oauth-client-credentials`, which mint their token FROM the credential. For an MCP or A2A registration that binds a credential-holding `identity-providers:` instance through `auth: <instance>`, omit `api_key` from the provider entry. Otherwise supply a reference or explicitly declare `api_key: none` if the upstream is keyless. |
 | `protocol` | string | no | Catalog value | Override the catalog protocol. Rarely needed. An omitted value takes the catalog entry's `protocol`, which is required there. |
-| `base_url` | string | no | Catalog value | Override the upstream base URL. Must use `https://` for public/external hosts. The scheme check admits plain `http://` for a private or loopback host (e.g. a local Ollama or vLLM instance); the connection itself is still judged by the [destination guard](#outbound), so a private or loopback host also needs `allow_private: true` on the entry. Cloud-metadata hosts are blocked regardless of scheme (see SSRF guard). |
+| `base_url` | string | no | Catalog value | Override the upstream base URL. Must use `https://` for public/external hosts. The scheme check admits plain `http://` for a private or loopback host (e.g. a local Ollama or vLLM instance); the connection itself is still judged by the [destination guard](#outbound), so a private or loopback host from the catalog also needs `allow_private: true` on the entry (a `base_url` written here does not). Cloud-metadata hosts are blocked regardless of scheme (see SSRF guard). |
 | `error_map` | map<string, string> | no | `{}` merged onto catalog | Merged with the catalog's `error_map`; deployment entries win per code. |
 | `path` | string | no | Catalog value | Override the upstream path. Must begin with `/`. |
 | `path_base` | string | no | Catalog value | Override the URL-model base segment (Gemini or Anthropic), keeping the per-request verb suffix. Must begin with `/`. For Gemini-on-Vertex and Claude-on-Vertex. |
@@ -668,7 +670,7 @@ In `config.yaml`, a provider entry may selectively override the catalog's `proto
 | `scope` | string | no | Catalog value | OAuth scope for `oauth-client-credentials`. |
 | `subject` | string | no | Catalog value | JWT-bearer assertion `sub` claim (RFC 7523 §3) for `jwt-bearer`. Opt-in. See the catalog `subject` row above; unset means no `sub` claim, the correct default for a plain Vertex AI service account. |
 | `health` | object | no | Catalog value | Override the catalog's health probe config. |
-| `allow_private` | bool | no | `false` | Lets this provider's own configured origin be a private or loopback address (the destination guard refuses one otherwise). Operator consent: refused in `providers.yaml`. Cloud metadata stays refused. |
+| `allow_private` | bool | no | `false` | Lets this provider's catalog `base_url` be a private or loopback address (the destination guard refuses one otherwise); a `base_url` written in `config.yaml` needs no flag. Operator consent: refused in `providers.yaml`. Cloud metadata, link-local and open-web addresses stay refused. |
 | `allow_metadata_hosts` | list<string> | no | — | **Retired in 1.6.0 and refused** (BUSBAR-3136): cloud metadata is refused for every outbound connection and no configuration admits it. the first-boot migration removes it (BUSBAR-3411). |
 
 **Credential format by protocol** (the VALUE the `api_key` reference resolves to):
@@ -2620,8 +2622,8 @@ launcher are applied over these keys, as 1.5.5 applied them, with one `BUSBAR-30
 to a destination that is, or resolves to, a private, loopback, link-local or similar address (see
 below). It is a **global** switch: with `false`, a request that can name a destination can make the
 engine connect to services inside your network. Prefer per-registration private reach (a
-registration's or provider entry's own `allow_private: true`), which opens only that entry's
-configured origin. Cloud-metadata addresses stay refused whatever this says.
+registration's or provider entry's own `allow_private: true`, or a provider `base_url` written in
+`config.yaml`), which opens only that entry's configured origin. Cloud-metadata addresses stay refused whatever this says.
 
 **`proxy_resolution`**: when outbound connections go through `HTTPS_PROXY` / `HTTP_PROXY` /
 `ALL_PROXY`, `local` (default) has the engine resolve the name, judge every address, and tell the
@@ -2647,7 +2649,7 @@ upstreams, token endpoints, health probes, export sinks, plugin fetches, plane a
 applies the default private-address refusal to a destination that comes from request data or the network (a
 target a caller or a plane names) is refused when it is, or resolves to, a private (RFC 1918),
 loopback, link-local, CGNAT, IPv6 unique-local (`fc00::/7`) or IPv6 site-local (`fec0::/10`)
-address. A provider entry with `allow_private: true` may reach its own configured origin.
+address. A provider may reach its own configured origin when its `base_url` is written in `config.yaml` or its entry sets `allow_private: true` (a catalog `base_url` needs it).
 Declared operator-infrastructure Needs, such as a database, secret service or directory, retain
 their declared-target policy. Neither grants arbitrary requests permission to the same hostname.
 A cloud-metadata address is refused for every destination, configured ones included (a configured

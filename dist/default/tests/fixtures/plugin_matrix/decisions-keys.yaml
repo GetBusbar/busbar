@@ -20,6 +20,7 @@ auth:
 providers:
   decide:
     api_key: none
+    allow_private: true
 decisions:
   insecure_transport: { accept: plaintext, reason: "loopback test upstream" }
   catalog:
