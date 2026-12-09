@@ -674,3 +674,22 @@ pub async fn admin_hydrate(port: &dyn PlanePort, stored: &[u8]) -> Result<Vec<u8
 #[cfg(busbar_unit_tests = "a")]
 #[path = "tests/port_routes_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[cfg(busbar_unit_tests = "a")]
+mod limit_bounds {
+    use super::*;
+
+    /// ADMIN_GRACE is 30 s: an admin call's deadline is exactly 30 s after the one monotonic clock
+    /// reading the plane is handed with it (not 29 s, not 31 s).
+    #[test]
+    fn admin_grace_fires_at_its_published_value() {
+        assert_eq!(ADMIN_GRACE, Duration::from_secs(30));
+        let cx = admin_cx();
+        let read = busbar_contract::mono_instant::instant_at(cx.mono_ns);
+        assert_eq!(cx.deadline, read + Duration::from_secs(30));
+        assert!(cx.deadline > read + Duration::from_secs(29));
+        assert!(cx.deadline < read + Duration::from_secs(31));
+        assert_eq!(cx.request_id, 0, "an admin call is made for no request");
+    }
+}

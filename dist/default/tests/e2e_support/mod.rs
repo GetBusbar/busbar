@@ -846,7 +846,9 @@ impl Deployment {
                 "{name}:\n  protocol: {protocol}\n  base_url: \"{base_url}\"\n{error_map}"
             ));
             if self.keyless.contains(name) {
-                keyed.push_str(&format!("  {name}:\n    api_key: none\n"));
+                keyed.push_str(&format!(
+                    "  {name}:\n    api_key: none\n    allow_private: true\n"
+                ));
             } else {
                 // The decisions plane declares no default egress style: a keyed provider it alone
                 // reaches states one.
@@ -856,7 +858,7 @@ impl Deployment {
                     ""
                 };
                 keyed.push_str(&format!(
-                    "  {name}:\n    api_key: {{ env: MOCK_KEY }}\n{auth}"
+                    "  {name}:\n    api_key: {{ env: MOCK_KEY }}\n    allow_private: true\n{auth}"
                 ));
             }
             for (_, line) in self.provider_keys.iter().filter(|(of, _)| of == name) {
@@ -1252,7 +1254,7 @@ pub fn realtime(deployment: Deployment, base_url: &str) -> Deployment {
 pub fn realtime_entries(base_url: &str) -> (String, &'static str) {
     (
         format!("rt:\n  protocol: {REALTIME_PROTOCOL}\n  base_url: \"{base_url}\"\n"),
-        "  rt:\n    api_key: { env: MOCK_KEY }\n    auth: bearer\n",
+        "  rt:\n    api_key: { env: MOCK_KEY }\n    auth: bearer\n    allow_private: true\n",
     )
 }
 

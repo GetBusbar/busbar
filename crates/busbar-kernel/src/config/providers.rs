@@ -515,6 +515,9 @@ pub struct ResolvedProvider {
     pub tls: Option<Value>,
     /// Every other key of the entry, unread.
     pub table: ProviderTable,
+    /// Whether the operator's own configuration wrote the `base_url` (a config-only provider, or a
+    /// catalog provider whose config entry overrides it) rather than the catalog.
+    pub base_url_by_operator: bool,
 }
 
 /// The entry's `tls:` taken out of its plane table: core's, never the plane's. A null (unset) is none.
@@ -1113,6 +1116,12 @@ fn protocol_key() -> &'static str {
 
 const ERROR_MAP_KEY: &str = "error_map";
 
+/// An optional setting: the operator's, else the catalog's; none when the operator unset it.
+fn pick<T: Clone>(set: bool, deploy: &Option<T>, def: &Option<T>) -> Option<T> {
+    set.then(|| deploy.clone().or_else(|| def.clone()))
+        .flatten()
+}
+
 impl ResolvedProvider {
     #[must_use]
     pub fn merge(def: &ProviderDef, deploy: &ProviderDeploy) -> Self {
@@ -1141,27 +1150,13 @@ impl ResolvedProvider {
             },
             api_key: deploy.api_key.clone(),
 
-            health: optional("health")
-                .then(|| deploy.health.clone().or_else(|| def.health.clone()))
-                .flatten(),
-            path: optional("path")
-                .then(|| deploy.path.clone().or_else(|| def.path.clone()))
-                .flatten(),
-            path_base: optional("path_base")
-                .then(|| deploy.path_base.clone().or_else(|| def.path_base.clone()))
-                .flatten(),
-            token_url: optional("token_url")
-                .then(|| deploy.token_url.clone().or_else(|| def.token_url.clone()))
-                .flatten(),
-            scope: optional("scope")
-                .then(|| deploy.scope.clone().or_else(|| def.scope.clone()))
-                .flatten(),
-            subject: optional("subject")
-                .then(|| deploy.subject.clone().or_else(|| def.subject.clone()))
-                .flatten(),
-            auth: optional("auth")
-                .then(|| deploy.auth.clone().or_else(|| def.auth.clone()))
-                .flatten(),
+            health: pick(optional("health"), &deploy.health, &def.health),
+            path: pick(optional("path"), &deploy.path, &def.path),
+            path_base: pick(optional("path_base"), &deploy.path_base, &def.path_base),
+            token_url: pick(optional("token_url"), &deploy.token_url, &def.token_url),
+            scope: pick(optional("scope"), &deploy.scope, &def.scope),
+            subject: pick(optional("subject"), &deploy.subject, &def.subject),
+            auth: pick(optional("auth"), &deploy.auth, &def.auth),
 
             allow_metadata_hosts: if optional("allow_metadata_hosts") {
                 deploy
@@ -1173,7 +1168,23 @@ impl ResolvedProvider {
             },
             tls,
             table,
+            base_url_by_operator: deploy.base_url.is_some(),
         }
+    }
+
+    /// The operator's own `allow_private: true` on this provider (the only form of consent to a
+    /// private or loopback address that a catalog base_url can have).
+    #[must_use]
+    pub fn consents_private(&self) -> bool {
+        self.table.get("allow_private").and_then(Value::as_bool) == Some(true)
+    }
+
+    /// Whether this provider's dials may reach a private or loopback address: a `base_url` the
+    /// operator wrote is consent enough; a catalog's needs `allow_private: true`. Metadata, link-local
+    /// and open-web addresses are refused either way, by the destination guard.
+    #[must_use]
+    pub fn private_reach(&self) -> bool {
+        self.base_url_by_operator || self.consents_private()
     }
 
     #[must_use]
@@ -1218,6 +1229,7 @@ impl From<ProviderCfg> for ResolvedProvider {
             allow_metadata_hosts: p.allow_metadata_hosts,
             tls,
             table,
+            base_url_by_operator: true,
         }
     }
 }
@@ -1360,6 +1372,7 @@ impl std::fmt::Debug for ResolvedProvider {
             allow_metadata_hosts,
             tls,
             table,
+            base_url_by_operator,
         } = self;
         f.debug_struct("ResolvedProvider")
             .field("base_url", &PrintedUrl(base_url))
@@ -1375,6 +1388,7 @@ impl std::fmt::Debug for ResolvedProvider {
             // Whether an identity is written, never its text.
             .field("tls", &tls.is_some())
             .field("table", &table.keys().collect::<Vec<_>>())
+            .field("base_url_by_operator", base_url_by_operator)
             .finish()
     }
 }

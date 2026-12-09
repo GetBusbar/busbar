@@ -2228,6 +2228,15 @@ impl EgressProbes {
             // The plane stated no reading: the far end's own, by the request path's table.
             ProbeOutcome::Read(outcome) => outcome,
         };
+        // A probe's definitive answer trips every member-set cell of the lane at once (`hard_down_all`).
+        if outcome == Outcome::HardDown {
+            crate::diagnostics::diag_warn!(
+                crate::diagnostics::LANE_HARD_DOWN_ALL_CELLS,
+                member_set = %selected.member_set,
+                lane = self.egress.telemetry.lane(selected.destination),
+                "a probe answered a definitive failure: the lane is hard-down in every member set for the sticky cooldown (recovers via half-open probe)"
+            );
+        }
         let token = Pass::<Route>::mint_bound(self.kernel.seal(), self.kernel.next_call());
         breaker.probed_after(
             selected.destination,

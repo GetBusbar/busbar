@@ -445,3 +445,163 @@ fn buffers_are_released_zeroed_after_cancel_returns_and_the_lease_last() {
         "cancelled inline"
     );
 }
+
+/// [`ParkNeeds`] that remembers the deadline every SECRET of its chains was handed.
+#[derive(Default)]
+struct DeadlineNeeds {
+    inner: ParkNeeds,
+    seen: std::sync::Mutex<Vec<Instant>>,
+}
+
+impl DeadlineNeeds {
+    fn deadlines(&self) -> Vec<Instant> {
+        self.seen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+}
+
+impl Needs for DeadlineNeeds {
+    fn open(
+        &self,
+        cx: &Caller<'_>,
+        n: OpenNeed<'_>,
+        res: &mut NeedOut<'_>,
+    ) -> impl core::future::Future<Output = Result<(), NeedErr>> + Send {
+        self.inner.open(cx, n, res)
+    }
+
+    fn starttls(
+        &self,
+        cx: &Caller<'_>,
+        c: ConnId,
+        tls: TlsMode<'_>,
+        res: &mut NeedOut<'_>,
+    ) -> impl core::future::Future<Output = Result<(), NeedErr>> + Send {
+        self.inner.starttls(cx, c, tls, res)
+    }
+
+    fn write(
+        &self,
+        cx: &Caller<'_>,
+        c: ConnId,
+        bytes: &[u8],
+        res: &mut NeedOut<'_>,
+    ) -> impl core::future::Future<Output = Result<(), NeedErr>> + Send {
+        self.inner.write(cx, c, bytes, res)
+    }
+
+    fn read(
+        &self,
+        cx: &Caller<'_>,
+        c: ConnId,
+        max: u32,
+        res: &mut NeedOut<'_>,
+    ) -> impl core::future::Future<Output = Result<(), NeedErr>> + Send {
+        self.inner.read(cx, c, max, res)
+    }
+
+    fn close(
+        &self,
+        cx: &Caller<'_>,
+        c: ConnId,
+        reusable: bool,
+    ) -> impl core::future::Future<Output = ()> + Send {
+        self.inner.close(cx, c, reusable)
+    }
+
+    fn fetch(
+        &self,
+        cx: &Caller<'_>,
+        n: FetchNeed<'_>,
+        res: &mut NeedOut<'_>,
+    ) -> impl core::future::Future<Output = Result<(), NeedErr>> + Send {
+        self.inner.fetch(cx, n, res)
+    }
+
+    fn secret(
+        &self,
+        cx: &Caller<'_>,
+        handle: u32,
+        res: &mut NeedOut<'_>,
+    ) -> impl core::future::Future<Output = Result<(), NeedErr>> + Send {
+        self.seen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(cx.deadline);
+        self.inner.secret(cx, handle, res)
+    }
+
+    fn record(
+        &self,
+        cx: &Caller<'_>,
+        n: RecordNeed<'_>,
+        res: &mut NeedOut<'_>,
+    ) -> impl core::future::Future<Output = Result<(), NeedErr>> + Send {
+        self.inner.record(cx, n, res)
+    }
+
+    fn directory(
+        &self,
+        cx: &Caller<'_>,
+        n: DirNeed<'_>,
+        res: &mut NeedOut<'_>,
+    ) -> impl core::future::Future<Output = Result<(), NeedErr>> + Send {
+        self.inner.directory(cx, n, res)
+    }
+
+    fn release(&self, cx: &Caller<'_>) {
+        self.inner.release(cx);
+    }
+}
+
+/// LIM-OPEN_DEADLINE (`plugin-loader` `chains.rs` `OPEN_DEADLINE` = 3600 s): an `open` chain runs under one
+/// deadline, 3600 s after the chain began, and every Need of the chain is handed it. The probe NEEDs SECRET of
+/// a handle that answers DENIED until the step cap ends the chain; each SECRET saw the same deadline, no
+/// earlier than 3600 s after the open was asked and no later than 3600 s after it ended.
+#[test]
+fn an_open_chain_runs_under_a_deadline_3600_s_after_it_began() {
+    let needs = Arc::new(DeadlineNeeds::default());
+    let registry = fx::registry(Arc::clone(&needs), MAX_STEPS, &[fx::probe::PLUGIN.plugin()]);
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a current-thread runtime");
+    let spec = fx::spec(
+        PROBE,
+        "open-deadline",
+        br#"{"tag":"open-deadline","loop":2}"#,
+    );
+    let began = Instant::now();
+    let opened = rt.block_on(registry.open_secret(
+        &spec,
+        &needs,
+        &busbar_plugin_test::suites::harness::no_refs(),
+    ));
+    let ended = Instant::now();
+    match opened {
+        Err(OpenError::Call(CallError::Steps)) => {}
+        Err(other) => panic!("the step cap ends the open: {other:?}"),
+        Ok(_) => panic!("an open that NEEDs for ever opened"),
+    }
+    let seen = needs.deadlines();
+    assert!(
+        seen.len() >= 2,
+        "the open chain NEEDed SECRET more than once: {}",
+        seen.len()
+    );
+    assert!(
+        seen.iter().all(|deadline| *deadline == seen[0]),
+        "every Need of one open chain is handed the one deadline"
+    );
+    let hour = Duration::from_secs(3_600);
+    assert!(
+        seen[0] >= began + hour,
+        "the deadline is no earlier than 3600 s after the open was asked"
+    );
+    assert!(
+        seen[0] <= ended + hour,
+        "the deadline is no later than 3600 s after the open ended"
+    );
+}

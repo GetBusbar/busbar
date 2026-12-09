@@ -317,8 +317,6 @@ fn registry_with_floor(
         Some(p) => Some(Scan {
             policy: trust_policy(p, busbar_contract::release::RELEASE)
                 .map_err(|e| format!("plugins.trust is invalid: {e}"))?,
-
-            data_dir: None,
             dir: p.enabled.then_some(std::path::Path::new(&p.dir)),
         }),
     };
@@ -335,7 +333,6 @@ pub(crate) fn registry_rows(
     note: &mut dyn FnMut(BuildNote<'_>),
 ) -> Result<Arc<dyn PluginRows>, String> {
     let registry = registry_with_floor(i.plugins, !i.inventory_only, &mut |n| match n {
-        Note::FloorUnreadable(detail) => note(BuildNote::FloorUnreadable(detail)),
         Note::Off => note(BuildNote::Off),
         // No linked row is copied by a dropped-in image: the old interface's linked rows are gone.
         Note::Scanned(scanned) => {
@@ -344,7 +341,6 @@ pub(crate) fn registry_rows(
                 copies: &[],
             });
         }
-        Note::FloorUnwritable(e) => note(BuildNote::FloorUnwritable(e)),
     })?;
     Ok(Arc::new(registry))
 }
@@ -1090,11 +1086,7 @@ fn scanned_registry(plugins: &PluginsCfg) -> Result<PluginRegistry, String> {
     }
     let registry = super::loader::boot::registry(
         Build {
-            scan: Some(Scan {
-                policy,
-                data_dir: None,
-                dir,
-            }),
+            scan: Some(Scan { policy, dir }),
         },
         &mut |_| {},
     )?;

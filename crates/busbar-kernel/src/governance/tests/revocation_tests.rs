@@ -367,3 +367,161 @@ async fn a_held_wait_cuts_only_at_an_expiry_still_listed() {
         "cut at the live request's expiry, not before it"
     );
 }
+
+/// The text of every event the thread logged, `name=value` per field.
+#[derive(Clone, Default)]
+struct Heard(Arc<std::sync::Mutex<String>>);
+
+struct HeardFields<'a>(&'a mut String);
+
+impl tracing::field::Visit for HeardFields<'_> {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        use std::fmt::Write as _;
+        let _ = write!(self.0, " {}={:?}", field.name(), value);
+    }
+}
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Heard {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        let mut line = String::new();
+        event.record(&mut HeardFields(&mut line));
+        let mut all = self.0.lock().unwrap();
+        all.push_str(&line);
+        all.push('\n');
+    }
+}
+
+fn listening() -> (Heard, tracing::subscriber::DefaultGuard) {
+    use tracing_subscriber::layer::SubscriberExt as _;
+    let heard = Heard::default();
+    let guard =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(heard.clone()));
+    (heard, guard)
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_failed_resync_logs_busbar_8002() {
+    let (heard, _guard) = listening();
+    let (backend, rev) = faulty_sync(0).await;
+    backend.mode.store(1, Ordering::SeqCst);
+    assert!(!heard.0.lock().unwrap().contains("BUSBAR-8002"));
+    rev.refresh_if_stale(REVOCATION_SYNC_TTL_SECS * 10);
+    finished(&rev).await;
+    let text = heard.0.lock().unwrap().clone();
+    assert!(text.contains("diag=BUSBAR-8002"), "{text}");
+    assert!(!text.contains("BUSBAR-8001"), "{text}");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_resync_still_outstanding_from_an_earlier_window_logs_busbar_8001() {
+    let (heard, _guard) = listening();
+    let (backend, rev) = faulty_sync(0).await;
+    backend.mode.store(2, Ordering::SeqCst);
+    rev.refresh_if_stale(REVOCATION_SYNC_TTL_SECS * 100);
+    tokio::time::timeout(Duration::from_secs(5), backend.entered.notified())
+        .await
+        .unwrap();
+    assert!(!heard.0.lock().unwrap().contains("BUSBAR-8001"));
+    rev.refresh_if_stale_at(0, REVOCATION_SYNC_TTL_SECS * 1_000 * 200);
+    let text = heard.0.lock().unwrap().clone();
+    assert!(text.contains("diag=BUSBAR-8001"), "{text}");
+    backend.mode.store(0, Ordering::SeqCst);
+    backend.release.notify_one();
+    finished(&rev).await;
+}
+
+#[derive(Clone, Default)]
+struct Said(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Said {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Said {
+    fn text(&self) -> String {
+        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+    }
+}
+
+/// Log to a buffer on this thread until the guard drops; the runtime of these tests is one thread.
+fn f3_listening() -> (tracing::subscriber::DefaultGuard, Said) {
+    let said = Said::default();
+    let writer = said.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_target(false)
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .finish();
+    let guard = tracing::subscriber::set_default(subscriber);
+    tracing::callsite::rebuild_interest_cache();
+    (guard, said)
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_resync_still_outstanding_from_an_earlier_window_warns_busbar_8001() {
+    let (backend, rev) = faulty_sync(0).await;
+    backend.mode.store(2, Ordering::SeqCst);
+    rev.refresh_if_stale(REVOCATION_SYNC_TTL_SECS * 100);
+    tokio::time::timeout(Duration::from_secs(5), backend.entered.notified())
+        .await
+        .unwrap();
+    let (_guard, said) = f3_listening();
+    rev.refresh_if_stale_at(0, REVOCATION_SYNC_TTL_SECS * 1_000 * 200);
+    let text = said.text();
+    assert_eq!(text.matches("diag=BUSBAR-8001").count(), 1, "{text:?}");
+    assert!(text.contains("WARN"), "{text:?}");
+    assert_eq!(
+        backend.calls.load(Ordering::SeqCst),
+        1,
+        "the outstanding re-sync is not started a second time"
+    );
+    backend.mode.store(0, Ordering::SeqCst);
+    backend.release.notify_one();
+    finished(&rev).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_failed_denylist_resync_keeps_known_revocations_and_warns_busbar_8002() {
+    let backend = Arc::new(ReadFault {
+        inner: crate::real_store::native_backend().await,
+        mode: AtomicU8::new(0),
+        calls: AtomicUsize::new(0),
+        entered: Notify::new(),
+        release: Notify::new(),
+    });
+    let core = crate::real_store::core_over(backend.clone()).await;
+    backend.mode.store(1, Ordering::SeqCst);
+    let rev = RevocationSync::native(
+        core,
+        HashSet::from_iter(["vk_known".into()]),
+        0,
+        crate::store::monotonic_ns(),
+        Arc::new(RwLock::new(crate::governance::GovCaches {
+            by_id: Default::default(),
+            by_credential: Default::default(),
+            ..Default::default()
+        })),
+        Arc::new(crate::governance::CacheOrder::default()),
+    );
+    let (_guard, said) = f3_listening();
+    rev.refresh_if_stale(REVOCATION_SYNC_TTL_SECS * 10);
+    finished(&rev).await;
+    assert!(
+        rev.contains("vk_known"),
+        "a failed re-sync keeps the revocations the node knew"
+    );
+    let text = said.text();
+    assert_eq!(text.matches("diag=BUSBAR-8002").count(), 1, "{text:?}");
+    assert!(text.contains("WARN"), "{text:?}");
+    assert!(
+        text.contains("error="),
+        "the warn carries the error: {text:?}"
+    );
+}

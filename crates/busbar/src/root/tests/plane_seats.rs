@@ -3297,6 +3297,8 @@ mod held_http_credential {
         opened: Mutex<Vec<Opened>>,
         /// Each open's body, as the opening carries it.
         bodies: Mutex<Vec<Vec<u8>>>,
+        /// Each open.s `timeout_ms`.
+        timeouts: Mutex<Vec<u64>>,
     }
 
     impl Conns for HeldTable {
@@ -3322,6 +3324,7 @@ mod held_http_credential {
                 .collect();
             self.opened.lock().unwrap().push((fields, require_secure));
             self.bodies.lock().unwrap().push(desc.body.to_vec());
+            self.timeouts.lock().unwrap().push(desc.timeout_ms);
             Err(ConnError::Refused)
         }
         fn write(
@@ -3702,6 +3705,30 @@ mod held_http_credential {
             "never dialled bare"
         );
     }
+
+    mod limit_bounds {
+        use super::*;
+
+        /// HELD_OPEN_MS is 30000: every held HTTP open, credentialed or sent as the plane wrote
+        /// it, is handed to the connection table with a `timeout_ms` of exactly 30000.
+        #[tokio::test]
+        async fn held_open_ms_holds_at_its_boundary() {
+            assert_eq!(crate::root::plane_seats::HELD_OPEN_MS, 30_000);
+            let split = split();
+            let set = SeatMemberSet::of("mcp", &split.definitions).expect("the seat's pool");
+            let def = |name: &str| split.definitions.get(name).expect("a registration");
+            let port = Arc::new(Minting::default());
+            let table = Arc::new(HeldTable::default());
+            let seat = held(&set, &table, bound(&set, Arc::clone(&port)));
+            assert!(seat.open(&def("named"), request()).await.is_err());
+            assert!(seat.open(&def("open"), request()).await.is_err());
+            assert_eq!(
+                table.timeouts.lock().unwrap().as_slice(),
+                &[30_000, 30_000],
+                "each held open is bounded by HELD_OPEN_MS"
+            );
+        }
+    }
 }
 
 /// The llm plane's settings schema, as much of it as says which member keys are the plane's own: a
@@ -3722,5 +3749,74 @@ fn an_empty_held_path_preserves_the_configured_endpoint() {
     assert_eq!(
         super::joined("https://member.example/base", "/events"),
         "https://member.example/base/events"
+    );
+}
+
+/// A secret source that answers at once and keeps every call context custody handed it.
+struct ContextSource(Mutex<Vec<CallCx>>);
+
+impl busbar_ports::secret::SecretPort for ContextSource {
+    fn resolve<'a>(
+        &'a self,
+        cx: CallCx,
+        _reference: &'a [u8],
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<busbar_ports::secret::SecretAnswer, PortError>>
+                + Send
+                + 'a,
+        >,
+    > {
+        self.0.lock().expect("contexts").push(cx);
+        Box::pin(std::future::ready(Ok(busbar_ports::secret::SecretAnswer {
+            value: busbar_contract::secure::SecureVec::from(b"child-env-value".as_slice()),
+            lease_s: None,
+        })))
+    }
+}
+
+/// LIM-SPAWN_SECRET_DEADLINE (`SPAWN_SECRET_DEADLINE` = 30 s): a child `env` reference resolved
+/// through custody at a spawn ([`SpawnCustody`], what every seat's stdio spawns use) reaches its
+/// secret source with a deadline exactly 30 s after the call's one monotonic clock reading, and
+/// the source's answer is the child's value.
+#[tokio::test]
+async fn a_child_env_reference_reaches_its_source_with_a_thirty_second_deadline() {
+    let source = std::sync::Arc::new(ContextSource(Mutex::default()));
+    let binder: std::sync::Arc<dyn busbar_kernel::plugin_config::ConfigBinder> =
+        std::sync::Arc::new(busbar_kernel::plugin_config::Binder::new(
+            std::sync::Arc::new(Default::default()),
+            Vec::new(),
+        ));
+    let prefix = crate::root::secret_custody::BootSecrets::empty(
+        binder,
+        std::sync::Arc::new(busbar_plugin_loader::instance::SlotTable::new()),
+    )
+    .with_opened(
+        "vault",
+        busbar_kernel::custody::SecretSource {
+            instance: 21,
+            port: source.clone(),
+        },
+    )
+    .expect("the vault instance opens into the prefix");
+    let reference = busbar_contract::secret_ref::SecretRef::Source(
+        busbar_contract::secret_ref::SourceReference {
+            module: "vault".into(),
+            settings: busbar_contract::json::parse(br#"{"path":"kv/child"}"#)
+                .expect("the reference's settings"),
+        },
+    );
+    let value =
+        busbar_kernel::channels::stdio::SpawnSecrets::resolve(&SpawnCustody(prefix), &reference)
+            .await;
+    assert_eq!(value.as_deref(), Some("child-env-value"));
+    let seen = source.0.lock().expect("contexts");
+    assert_eq!(seen.len(), 1, "one resolve reaches the source");
+    let cx = seen[0];
+    assert_eq!(
+        cx.deadline
+            .duration_since(busbar_contract::mono_instant::instant_at(cx.mono_ns)),
+        std::time::Duration::from_secs(30),
+        "the source is handed the spawn deadline"
     );
 }

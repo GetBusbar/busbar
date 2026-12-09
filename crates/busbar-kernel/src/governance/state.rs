@@ -234,6 +234,7 @@ impl GovState {
             signing: RwLock::new(keys.map(|k| Arc::new(SigningMaterial::new(k)))),
             at_rest: RwLock::new(at_rest),
             plain_refused: std::sync::atomic::AtomicBool::new(false),
+            keyed_pass: tokio::sync::Mutex::new(false),
             denylist,
             delegate_rate: Default::default(),
             refresh_order,

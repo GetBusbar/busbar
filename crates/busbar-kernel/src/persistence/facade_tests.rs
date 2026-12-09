@@ -566,3 +566,148 @@ async fn queue_capacity_is_bounded_by_max_slots() {
         Err(AccessError::InvalidLimits)
     ));
 }
+
+/// Every line logged on this thread while `f`'s future runs, as the fmt layer prints them.
+#[derive(Clone, Default)]
+struct Logged(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Logged {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// BUSBAR-1010: every slot held is logged once as the exhaustion starts (with the slot states)
+/// and once as it ends, both carrying the code.
+#[tokio::test]
+async fn err_busbar_1010_a_full_queue_logs_the_code_when_exhaustion_starts_and_ends() {
+    let logged = Logged::default();
+    let writer = logged.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::TRACE)
+        .with_writer(move || writer.clone())
+        .finish();
+    let _default = tracing::subscriber::set_default(subscriber);
+    tracing::callsite::rebuild_interest_cache();
+    let (_backend, store) = store_with(
+        vec![
+            unknown(),
+            unknown(),
+            unknown(),
+            unknown(),
+            applied(),
+            Some(Ok(Decision::Fenced)),
+            unknown(),
+            unknown(),
+        ],
+        4,
+    )
+    .await;
+    let mut ids = Vec::new();
+    for operation in 1..=4 {
+        ids.push(
+            store
+                .submit(candidate(&store, operation, 0))
+                .await
+                .unwrap()
+                .id,
+        );
+    }
+    assert_eq!(store.settle_in_doubt(SETTLE_PER_TICK).await.unwrap(), 4);
+    let banner = crate::diagnostics::STORE_INFLIGHT_EXHAUSTED
+        .banner()
+        .to_string();
+    let text = || String::from_utf8_lossy(&logged.0.lock().unwrap()).into_owned();
+    assert!(!text().contains(&banner), "{}", text());
+    assert!(matches!(
+        store.submit(candidate(&store, 9, 0)).await,
+        Err(AccessError::Overloaded)
+    ));
+    assert!(store.exhausted());
+    let started = text();
+    let line = started
+        .lines()
+        .find(|line| line.contains(&banner))
+        .unwrap_or_else(|| panic!("the exhaustion start carries {banner}: {started}"));
+    assert!(line.contains("starts=true"), "{line}");
+    assert!(line.contains("in_doubt=2"), "{line}");
+    assert!(line.contains("store in-flight queue exhausted"), "{line}");
+    assert!(matches!(
+        store.retry(ids[0]).await.unwrap().result,
+        SubmitResult::Decided(_)
+    ));
+    assert!(!store.exhausted());
+    let ended = text();
+    assert!(
+        ended
+            .lines()
+            .any(|line| line.contains(&banner) && line.contains("starts=false")),
+        "the exhaustion end carries {banner}: {ended}"
+    );
+}
+
+/// BUSBAR-1010: the submission that finds every slot held is refused and warns once, with the
+/// slot states the full queue held at that moment.
+#[tokio::test]
+async fn a_full_inflight_queue_warns_busbar_1010_with_slot_state_counts() {
+    #[derive(Clone, Default)]
+    struct Said(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for Said {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let (_backend, store) = store_with(
+        vec![
+            unknown(),
+            unknown(),
+            unknown(),
+            unknown(),
+            // settle pass, in slot order 0..4
+            applied(),
+            Some(Ok(Decision::Fenced)),
+            unknown(),
+            unknown(),
+        ],
+        4,
+    )
+    .await;
+    for operation in 1..=4 {
+        store.submit(candidate(&store, operation, 0)).await.unwrap();
+    }
+    assert_eq!(store.settle_in_doubt(SETTLE_PER_TICK).await.unwrap(), 4);
+    let said = Said::default();
+    let writer = said.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_target(false)
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .finish();
+    let refused = {
+        let _guard = tracing::subscriber::set_default(subscriber);
+        tracing::callsite::rebuild_interest_cache();
+        store.submit(candidate(&store, 9, 0)).await
+    };
+    assert!(
+        matches!(refused, Err(AccessError::Overloaded)),
+        "the new write is refused"
+    );
+    let text = String::from_utf8(said.0.lock().unwrap().clone()).unwrap();
+    assert_eq!(text.matches("diag=BUSBAR-1010").count(), 1, "{text:?}");
+    assert!(text.contains("WARN"), "{text:?}");
+    assert!(text.contains("in_doubt=2"), "{text:?}");
+    assert!(text.contains("resolved_uncollected=1"), "{text:?}");
+    assert!(text.contains("reconcile=1"), "{text:?}");
+    assert!(text.contains("starts=true"), "{text:?}");
+}

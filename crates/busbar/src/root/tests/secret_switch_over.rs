@@ -429,3 +429,124 @@ async fn effective_binding_keeps_bootstrap_bindings_and_source_leases_immutable(
         "each immutable binding generation has fresh custody"
     );
 }
+
+/// LIM-ROTATION_POLL: the host refresher keeps a prefix due again ROTATION_POLL (30 s) after each
+/// poll it runs (`Refreshable::refresh` answers the next due instant; the refresher runs an item
+/// once `due <= now`). Polled at an injected instant, the prefix is not yet due 29.999 s later and
+/// is due exactly 30 s later; three polls in a row land 90 s after the first.
+#[tokio::test]
+async fn the_rotation_poll_is_next_due_thirty_seconds_after_each_poll_and_not_before() {
+    use busbar_kernel::refresh::Refreshable;
+    let secrets = secrets();
+    let first = Instant::now() + Duration::from_secs(3_600);
+    let mut polled = first;
+    for _ in 0..3 {
+        let due = secrets.refresh(polled);
+        assert!(
+            due > polled + Duration::from_millis(29_999),
+            "not due one millisecond before 30 s"
+        );
+        assert!(due <= polled + Duration::from_secs(30), "due at 30 s");
+        assert_eq!(due.duration_since(polled), Duration::from_secs(30));
+        polled = due;
+    }
+    assert_eq!(polled.duration_since(first), Duration::from_secs(90));
+}
+
+mod limit_bounds {
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    use busbar_contract::secret::SecretResolve;
+    use busbar_contract::secure::SecureVec;
+    use busbar_kernel::custody::SecretSource;
+    use busbar_ports::secret::{SecretAnswer, SecretPort};
+    use busbar_ports::{CallCx, PortError};
+
+    use super::{secrets, source};
+
+    /// A source that records the deadline each call is given; it answers, or never does.
+    struct Timed {
+        answers: bool,
+        deadlines: Mutex<Vec<Instant>>,
+    }
+
+    impl SecretPort for Timed {
+        fn resolve<'a>(
+            &'a self,
+            cx: CallCx,
+            _reference: &'a [u8],
+        ) -> core::pin::Pin<
+            Box<dyn core::future::Future<Output = Result<SecretAnswer, PortError>> + Send + 'a>,
+        > {
+            self.deadlines.lock().expect("deadlines").push(cx.deadline);
+            if !self.answers {
+                return Box::pin(core::future::pending());
+            }
+            Box::pin(core::future::ready(Ok(SecretAnswer {
+                value: SecureVec::from(b"core-secret".as_slice()),
+                lease_s: None,
+            })))
+        }
+    }
+
+    /// CORE_SECRET_DEADLINE is 30 s: a core secret read hands its source a deadline 30 s after the
+    /// read began, and a source that never answers is given up on once 30 s have passed, not
+    /// before.
+    #[tokio::test(flavor = "current_thread")]
+    async fn core_secret_deadline_fires_at_its_published_value() {
+        assert_eq!(
+            crate::root::min3_boot::CORE_SECRET_DEADLINE,
+            Duration::from_secs(30)
+        );
+        let io = crate::root::boot::process::ProcessIo::new().unwrap();
+        let answering = Arc::new(Timed {
+            answers: true,
+            deadlines: Mutex::new(Vec::new()),
+        });
+        let hanging = Arc::new(Timed {
+            answers: false,
+            deadlines: Mutex::new(Vec::new()),
+        });
+        let secrets = Box::leak(Box::new(secrets()));
+        let secrets = secrets
+            .with_opened(
+                "answering-source",
+                SecretSource {
+                    instance: 51,
+                    port: Arc::clone(&answering) as Arc<dyn SecretPort>,
+                },
+            )
+            .expect("open the answering source")
+            .with_opened(
+                "hanging-source",
+                SecretSource {
+                    instance: 52,
+                    port: Arc::clone(&hanging) as Arc<dyn SecretPort>,
+                },
+            )
+            .expect("open the hanging source");
+        let resolver = secrets.resolver(io.handle(), Default::default());
+        let slack = Duration::from_millis(5);
+
+        let before = Instant::now();
+        assert!(resolver.resolve(&source("answering-source", "{}")).is_ok());
+        let after = Instant::now();
+        let deadline = answering.deadlines.lock().unwrap()[0];
+        assert!(
+            deadline + slack >= before + Duration::from_secs(30)
+                && deadline <= after + Duration::from_secs(30) + slack,
+            "the source is handed a 30 s deadline"
+        );
+
+        let before = Instant::now();
+        let refused = resolver.resolve(&source("hanging-source", "{}"));
+        let took = before.elapsed();
+        assert!(refused.is_err(), "a source that never answers is refused");
+        assert!(
+            took >= Duration::from_secs(30) - slack,
+            "given up before 30 s: {took:?}"
+        );
+        assert!(took < Duration::from_secs(32), "waited past 30 s: {took:?}");
+    }
+}

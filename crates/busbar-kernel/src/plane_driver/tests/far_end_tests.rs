@@ -93,6 +93,12 @@ struct Table {
     write_fails: Mutex<Option<ConnError>>,
     /// Maximum bytes accepted by each write; zero keeps the full-write default.
     write_chunk: AtomicU64,
+    /// How many writes in a row answer `ConnError::Pending` before one is accepted.
+    write_pending: AtomicU64,
+    /// When each write was asked for, on the runtime's clock.
+    write_at: Mutex<Vec<tokio::time::Instant>>,
+    /// The room of the buffer every read was lent.
+    rooms: Mutex<Vec<usize>>,
     /// The connections whose read fails once their scripted pieces are spent.
     broken: Mutex<std::collections::HashSet<u64>>,
     /// The connections whose stream FAILS once their scripted pieces are read.
@@ -336,6 +342,17 @@ impl Table {
         if let Some(err) = *self.write_fails.lock().unwrap() {
             return Err(err);
         }
+        self.write_at
+            .lock()
+            .unwrap()
+            .push(tokio::time::Instant::now());
+        if self
+            .write_pending
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .is_ok()
+        {
+            return Err(ConnError::Pending);
+        }
         let chunk = self.write_chunk.load(Ordering::SeqCst) as usize;
         let accepted = if chunk == 0 {
             b.len()
@@ -404,6 +421,7 @@ impl Table {
         buf: &mut [u8],
         fields: &mut busbar_contract::secure::SecureVec,
     ) -> Poll<Result<Piece, ConnError>> {
+        self.rooms.lock().unwrap().push(buf.len());
         let Some(p) = self
             .live
             .lock()
@@ -1956,6 +1974,47 @@ async fn every_read_is_lent_the_units_one_buffer() {
         }
     }
     assert_eq!(body, b"hello!");
+}
+
+/// One far-end read's worth of body: READ_BYTES (16 KiB).
+static FULL_READ: [u8; 16 * 1024] = [b'r'; 16 * 1024];
+
+/// LIM-READ_BYTES: every read is lent a buffer of exactly 16 KiB, so one far-end body piece is at
+/// most 16384 bytes: a piece of exactly 16384 bytes arrives whole, and a body one byte longer
+/// arrives as that piece and a 1-byte piece.
+#[tokio::test]
+async fn a_read_is_lent_read_bytes_and_a_piece_of_that_size_arrives_whole() {
+    let r = rig(
+        &[(
+            "a.test",
+            Script::Answer(200, None, vec![&FULL_READ[..], b"!"]),
+        )],
+        OnExhausted::Status503,
+        None,
+    );
+    let t = token();
+    let far = r.egress.unit(route());
+    assert!(matches!(far.member(&t, 1).await, Pick::Member { .. }));
+    assert!(far.send(&t, request()).await);
+    let pieces = drain(&far, &t).await;
+    let sizes: Vec<usize> = pieces
+        .iter()
+        .map(|p| p.bytes.len())
+        .filter(|n| *n > 0)
+        .collect();
+    assert_eq!(sizes, [16_384, 1]);
+    let body: Vec<u8> = pieces
+        .iter()
+        .flat_map(|p| p.bytes.iter().copied())
+        .collect();
+    assert_eq!(body.len(), 16_385);
+    assert_eq!(&body[..16_384], &FULL_READ[..]);
+    let rooms = r.table.rooms.lock().unwrap().clone();
+    assert!(!rooms.is_empty());
+    assert!(
+        rooms.iter().all(|room| *room == 16_384),
+        "every read is lent exactly 16 KiB: {rooms:?}"
+    );
 }
 
 #[tokio::test]
@@ -5452,6 +5511,73 @@ async fn an_outbound_framer_fault_before_the_answer_is_refused_as_internal_and_n
     assert_eq!(errors.load(Ordering::SeqCst), 1, "exactly one diagnostic");
 }
 
+/// The text of every ERROR event, `name=value` per field.
+#[derive(Clone, Default)]
+struct ErrorText(Arc<std::sync::Mutex<Vec<String>>>);
+
+struct ErrorFields<'a>(&'a mut String);
+
+impl tracing::field::Visit for ErrorFields<'_> {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        use std::fmt::Write as _;
+        let _ = write!(self.0, " {}={:?}", field.name(), value);
+    }
+}
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for ErrorText {
+    fn on_event(&self, e: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        if *e.metadata().level() == tracing::Level::ERROR {
+            let mut line = String::new();
+            e.record(&mut ErrorFields(&mut line));
+            self.0.lock().unwrap().push(line);
+        }
+    }
+}
+
+/// BUSBAR-5052: the host's own outbound framer fault is logged once at error with the code, the
+/// member set, the member and the framing fault text; a far end's framer fault (not `outbound`)
+/// never logs it.
+#[tokio::test]
+async fn an_outbound_framer_fault_logs_busbar_5052_naming_the_member_and_the_fault() {
+    use tracing_subscriber::layer::SubscriberExt;
+    for (outbound, logged) in [(true, 1usize), (false, 0usize)] {
+        let errors = ErrorText::default();
+        let _logs =
+            tracing::subscriber::set_default(tracing_subscriber::registry().with(errors.clone()));
+        let hosts: &[(&'static str, Script)] = &[(
+            "a.test",
+            Script::ReadFault(ConnCause {
+                stage: CAUSE_FRAMER,
+                text: "stream 5052 already carries a request".into(),
+                outbound,
+                untrusted: None,
+            }),
+        )];
+        let r = rig(hosts, OnExhausted::Status503, None);
+        let t = token();
+        let far = r.egress.unit(route());
+        let _ = far.member(&t, 1).await;
+        assert!(far.send(&t, request()).await);
+        let _ = far.next(&t).await;
+        let _ = far.member(&t, 2).await;
+        let lines = errors.0.lock().unwrap().clone();
+        let coded: Vec<&String> = lines
+            .iter()
+            .filter(|l| l.contains("diag=BUSBAR-5052"))
+            .collect();
+        assert_eq!(coded.len(), logged, "outbound {outbound}: {lines:?}");
+        if outbound {
+            assert!(
+                coded[0].contains("stream 5052 already carries a request")
+                    && coded[0].contains("member_set=")
+                    && coded[0].contains("member=m0"),
+                "the log names the member set, the member and the fault: {}",
+                coded[0]
+            );
+        }
+    }
+}
+
 /// THE DIRECTION SPLIT, pinned at the walk: a framer fault that is NOT the host's outbound emit
 /// (the framer rejected the far end's bytes, a resume failed, or a carried socket read failed:
 /// `CAUSE_FRAMER` without `outbound`) stays the member's failure. The walk fails over to the next
@@ -7889,5 +8015,48 @@ async fn the_opt_in_signals_are_read_for_a_hook_that_declared_them_and_only_then
         (breaker_only[0].error_rate, breaker_only[0].latency_p95_ms),
         (None, None),
         "only what was declared is read"
+    );
+}
+
+/// BUSBAR-5052: the host's own outbound framer fault before the answer leaves exactly one line under the
+/// published code, at error, naming the framer's text; the walk is refused as the internal error it is.
+#[tokio::test]
+async fn a_local_framer_failure_logs_busbar_5052() {
+    let (lines, _guard) = crate::tests::diag_lines::record();
+    let r = rig(
+        &[(
+            "a.test",
+            Script::ReadFault(ConnCause {
+                stage: CAUSE_FRAMER,
+                text: "stream 1 already carries a request".into(),
+                outbound: true,
+                untrusted: None,
+            }),
+        )],
+        OnExhausted::Status503,
+        None,
+    );
+    let t = token();
+    let far = r.egress.unit(route());
+    let _ = far.member(&t, 1).await;
+    assert!(far.send(&t, request()).await);
+    let _ = far.next(&t).await;
+    assert_eq!(
+        far.member(&t, 2).await,
+        Pick::Exhausted {
+            status: 500,
+            retry_after: None,
+            detail: busbar_kernel_egress::wire::DETAIL_INTERNAL_ERROR,
+        },
+    );
+    assert_eq!(far.unsent(&t), Some(RefusalCode::Internal));
+    let logged = lines.with("BUSBAR-5052");
+    assert_eq!(logged.len(), 1, "{:?}", lines.all());
+    assert_eq!(logged[0].level, tracing::Level::ERROR);
+    assert!(
+        logged[0]
+            .text
+            .contains("stream 1 already carries a request"),
+        "{logged:?}"
     );
 }

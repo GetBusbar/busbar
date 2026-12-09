@@ -160,3 +160,49 @@ fn proof_two_refuses_a_changed_scalar_under_a_template_slot() {
         "a changed slot was accepted: {kept:?}"
     );
 }
+
+/// A sequence of `items` scalars: `items + 1` YAML nodes. Built as the tree the parse yields, not
+/// as text: the facade's own parse budget (`yaml::budget().max_nodes`, 250,000) refuses a text of
+/// more nodes before this structure budget is reached, so text cannot carry the boundary here.
+fn a_sequence_of(items: usize) -> Value {
+    Value::Array(vec![Value::Null; items])
+}
+
+/// LIM-MAX_NODES: a document of exactly MAX_NODES YAML nodes is within the structure budget.
+#[test]
+fn lim_max_nodes_at_limit_accepted() {
+    let tree = a_sequence_of(MAX_NODES - 1);
+    let result = budget(&tree, "config.yaml");
+    assert!(
+        result.is_ok(),
+        "MAX_NODES nodes is within the budget: {result:?}"
+    );
+}
+
+/// LIM-MAX_NODES: a document of MAX_NODES + 1 YAML nodes is refused.
+#[test]
+fn lim_max_nodes_over_limit_refused() {
+    let tree = a_sequence_of(MAX_NODES);
+    match budget(&tree, "config.yaml") {
+        Err(Refusal::Config(message)) => assert!(
+            message.contains("YAML nodes"),
+            "the refusal names the node budget: {message}"
+        ),
+        other => panic!("MAX_NODES + 1 nodes is over the budget, got {other:?}"),
+    }
+}
+
+/// LIM-MAX_NODES: a document of exactly 262,144 YAML nodes is read, one node more is refused.
+#[test]
+fn max_nodes_admits_n_and_refuses_n_plus_one() {
+    use busbar_contract::yaml::Value;
+    assert_eq!(super::MAX_NODES, 262_144);
+    let nodes = |count: usize| Value::Array(vec![Value::Null; count - 1]);
+    assert_eq!(super::budget(&nodes(262_144), "config.yaml"), Ok(()));
+    let refused = super::budget(&nodes(262_145), "config.yaml").unwrap_err();
+    assert_eq!(refused.word(), "CONFIG");
+    assert!(
+        refused.to_string().contains("more than 262144 YAML nodes"),
+        "{refused}"
+    );
+}

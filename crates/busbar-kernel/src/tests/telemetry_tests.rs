@@ -1770,3 +1770,209 @@ fn each_plane_labels_its_own_series_with_its_own_words() {
         3
     );
 }
+
+/// BUSBAR-9003: a slot table at its cap refuses the next label set (the caller falls back to the
+/// metrics macros) and warns once, with the code, however many label sets are refused.
+#[test]
+fn a_full_slot_table_warns_busbar_9003_once_and_refuses_each_new_label_set() {
+    #[derive(Clone, Default)]
+    struct Buf(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for Buf {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let buf = Buf::default();
+    let writer = buf.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_target(false)
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .finish();
+    let text = |buf: &Buf| String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+    tracing::subscriber::with_default(subscriber, || {
+        tracing::callsite::rebuild_interest_cache();
+        let table: SlotTable<metrics::Counter> = SlotTable::new();
+        assert_eq!(table.intern("pd_err2b_full", &[("k", "a")], 2), Some(0));
+        assert_eq!(table.intern("pd_err2b_full", &[("k", "b")], 2), Some(1));
+        assert!(
+            !text(&buf).contains("diag=BUSBAR-9003"),
+            "nothing is warned while the table has room"
+        );
+        assert_eq!(table.intern("pd_err2b_full", &[("k", "c")], 2), None);
+        let first = text(&buf);
+        assert!(first.contains("diag=BUSBAR-9003"), "coded: {first}");
+        assert!(first.contains("pd_err2b_full"), "names the metric: {first}");
+        assert_eq!(table.intern("pd_err2b_full", &[("k", "d")], 2), None);
+        assert_eq!(
+            text(&buf).matches("diag=BUSBAR-9003").count(),
+            1,
+            "warned once per table, never per registration"
+        );
+        assert_eq!(
+            table.intern("pd_err2b_full", &[("k", "a")], 2),
+            Some(0),
+            "a label set already held still resolves"
+        );
+    });
+}
+
+/// HIST_PARK_BUDGET_BYTES is 8 MiB: the park table holds 16 full buffers of 65536 samples
+/// (16 x 65536 x 8 bytes = 8 MiB exactly). Sixteen full buffers (eight slots, two each) all park
+/// and none replays on the request thread; the seventeenth, on a ninth slot with none of its own
+/// parked, replays there and is counted.
+///
+/// The park table is process-wide and any other case's snapshot empties it: like the walk above,
+/// the case runs in a fresh process of this test binary that runs only it.
+#[test]
+fn hist_park_budget_bytes_admits_n_and_refuses_n_plus_one() {
+    const NAME: &str = "telemetry::tests::hist_park_budget_bytes_admits_n_and_refuses_n_plus_one";
+    const OWN_PROCESS: &str = "BUSBAR_TELEMETRY_PARK_BUDGET_OWN_PROCESS";
+    if std::env::var_os(OWN_PROCESS).is_some_and(|child| child == NAME) {
+        park_budget_walk();
+        return;
+    }
+    let out = std::process::Command::new(std::env::current_exe().expect("this test binary"))
+        .args(["--exact", NAME, "--test-threads=1", "--nocapture"])
+        .env(OWN_PROCESS, NAME)
+        .output()
+        .expect("run this test in its own process");
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert!(
+        out.status.success() && stdout.contains("test result: ok. 1 passed; 0 failed"),
+        "{NAME} in its own process: {}\n{stdout}\n{stderr}",
+        out.status
+    );
+}
+
+fn park_budget_walk() {
+    const REPLAYS: &str = "busbar_telemetry_overflow_replays_total";
+    assert_eq!(HIST_PARK_BUDGET_BYTES, 8 * 1024 * 1024);
+    assert_eq!(HIST_PARK_MAX_BUFFERS, 16);
+    assert_eq!(
+        HIST_PARK_MAX_BUFFERS * HIST_DRAIN_THRESHOLD * std::mem::size_of::<f64>(),
+        HIST_PARK_BUDGET_BYTES
+    );
+    crate::snapshot::init_for_test(std::time::Duration::from_secs(3600));
+    // As in the walk above: no maintenance tick may empty the park table between the fills.
+    let _no_maintenance_tick = crate::telemetry::drain_serial::lock();
+    let slots: Vec<HistogramSlot> = (0..9)
+        .map(|i| {
+            let slot = histogram_slot(
+                crate::snapshot::REQUEST_DURATION_SECONDS,
+                &[
+                    ("ingress_protocol", "acme"),
+                    ("pool", &format!("tel-park-cap-{i}-pool")),
+                ],
+            );
+            assert!(slot.is_valid(), "slot table must not be full in tests");
+            slot
+        })
+        .collect();
+    let replays0 = metric_sum(REPLAYS, &[]).round() as u64;
+    let (at_budget, past_budget) = std::thread::spawn(move || {
+        for slot in &slots[..8] {
+            for _ in 0..2 * HIST_DRAIN_THRESHOLD {
+                slot.record(0.25);
+            }
+        }
+        let at_budget = bank_internals::REQUEST_THREAD_RECORDS.with(std::cell::Cell::get);
+        for _ in 0..HIST_DRAIN_THRESHOLD {
+            slots[8].record(0.25);
+        }
+        let past_budget = bank_internals::REQUEST_THREAD_RECORDS.with(std::cell::Cell::get);
+        (at_budget, past_budget)
+    })
+    .join()
+    .expect("the recording thread exits cleanly");
+    assert_eq!(
+        at_budget, 0,
+        "sixteen full buffers (8 MiB) all park: none replays on the request thread"
+    );
+    assert_eq!(
+        past_budget, HIST_DRAIN_THRESHOLD as u64,
+        "the seventeenth buffer, past the 8 MiB budget, replays on the request thread"
+    );
+    let replays = metric_sum(REPLAYS, &[]).round() as u64;
+    assert_eq!(
+        replays - replays0,
+        1,
+        "the one replay past the budget is counted"
+    );
+}
+
+/// Full histogram buffers wait for the maintenance thread in a process-wide park of 8 MiB: exactly sixteen
+/// full buffers fit it, and a seventeenth is over it (and replays on the request thread).
+#[test]
+fn the_histogram_park_budget_is_8_mib_so_sixteen_full_buffers_fit_and_a_seventeenth_does_not() {
+    let buffer = HIST_DRAIN_THRESHOLD * std::mem::size_of::<f64>();
+    assert_eq!(buffer, 524_288);
+    assert_eq!(HIST_PARK_BUDGET_BYTES, 8_388_608);
+    assert_eq!(HIST_PARK_MAX_BUFFERS, 16);
+    assert_eq!(HIST_PARK_MAX_BUFFERS * buffer, HIST_PARK_BUDGET_BYTES);
+    assert!((HIST_PARK_MAX_BUFFERS + 1) * buffer > HIST_PARK_BUDGET_BYTES);
+}
+
+#[test]
+fn a_full_telemetry_slot_table_warns_busbar_9003_and_falls_back_to_the_macros() {
+    #[derive(Clone, Default)]
+    struct Said(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Said {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let said = Said::default();
+    let writer = said.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_target(false)
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .finish();
+    let table: SlotTable<u8> = SlotTable::new();
+    let (first, second, over, over_again) = tracing::subscriber::with_default(subscriber, || {
+        tracing::callsite::rebuild_interest_cache();
+        (
+            table.intern("busbar_slot_table_probe", &[("series", "a")], 2),
+            table.intern("busbar_slot_table_probe", &[("series", "b")], 2),
+            table.intern("busbar_slot_table_probe", &[("series", "c")], 2),
+            table.intern("busbar_slot_table_probe", &[("series", "d")], 2),
+        )
+    });
+    assert_eq!(
+        (first, second),
+        (Some(0), Some(1)),
+        "the table fills to its cap"
+    );
+    assert_eq!(
+        over, None,
+        "past the cap the caller falls back to the metrics macros"
+    );
+    assert_eq!(over_again, None);
+    assert_eq!(
+        table.intern("busbar_slot_table_probe", &[("series", "a")], 2),
+        Some(0),
+        "a label set already interned keeps its slot"
+    );
+    let text = String::from_utf8(said.0.lock().unwrap().clone()).unwrap();
+    assert_eq!(
+        text.matches("diag=BUSBAR-9003").count(),
+        1,
+        "warned once, however many label sets overflow: {text:?}"
+    );
+    assert!(text.contains("WARN"), "{text:?}");
+    assert!(text.contains("cap=2"), "{text:?}");
+}

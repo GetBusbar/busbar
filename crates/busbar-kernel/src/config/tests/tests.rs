@@ -3725,3 +3725,38 @@ fn node_id_is_read_under_node_and_refused_outside_its_grammar() {
         "`node:` holds `id` alone"
     );
 }
+
+/// LIM-RECORDS_LABELS_MAX: `records.labels` keeps up to 8 request headers; a ninth is refused,
+/// naming the bound.
+#[test]
+fn records_labels_max_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(crate::config::RECORDS_LABELS_MAX, 8);
+    let labels = |n: usize| {
+        let names: Vec<String> = (0..n).map(|i| format!("x-label-{i}")).collect();
+        parse_records(&format!("records:\n  labels: [{}]\n", names.join(", ")))
+    };
+    let eight = labels(8).expect("eight labels are kept");
+    assert_eq!(eight.records.labels.len(), 8);
+    let nine = labels(9).expect_err("a ninth label is refused");
+    assert!(
+        nine.contains("records.labels names 9 headers; at most 8 are kept"),
+        "{nine}"
+    );
+}
+
+/// LIM-DEFAULT_BREAKER_WINDOW_SECS: a member set's breaker that states no window reads the 30 s
+/// sliding window.
+#[test]
+fn default_breaker_window_secs_fires_at_its_published_value() {
+    assert_eq!(crate::config::DEFAULT_BREAKER_WINDOW_SECS, 30);
+    let absent: crate::config::BreakerTripConfig =
+        busbar_contract::yaml::from_str("{}").expect("an empty trip block parses");
+    assert_eq!(absent.window_secs, 30, "absent: the window is 30 seconds");
+    assert_eq!(crate::config::BreakerTripConfig::default().window_secs, 30);
+    let stated: crate::config::BreakerTripConfig =
+        busbar_contract::yaml::from_str("{ window_secs: 31 }").expect("a stated window parses");
+    assert_eq!(
+        stated.window_secs, 31,
+        "a stated window replaces the default"
+    );
+}

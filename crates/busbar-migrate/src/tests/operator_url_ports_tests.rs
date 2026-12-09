@@ -487,3 +487,159 @@ fn busbar_migrate_names_no_plugin_url_scheme() {
         named.join("\n")
     );
 }
+
+/// LIM-VALUE_MAX (`VALUE_MAX` = 2048): the longest `fetch` value the upgrade reads as an address. A
+/// portless URL of exactly 2048 bytes gets its port written in; one of 2049 bytes is not read, so it is
+/// left as written and no line names it. A host list of 2048 bytes gets the port after each listed host;
+/// one of 2049 bytes is left as written and named as one the upgrade cannot read.
+#[test]
+fn a_fetch_value_of_2048_bytes_is_read_and_one_of_2049_is_not() {
+    let value = |head: &str, len: usize| {
+        assert!(head.len() < len, "the padding fits");
+        format!("{head}{}", "a".repeat(len - head.len()))
+    };
+    let at = |url: &str| {
+        let text = format!("store:\n  module: valkey\n  settings:\n    url: \"{url}\"\n");
+        let (after, report) = upgraded(&text);
+        let written = after
+            .at("store")
+            .at("settings")
+            .at("url")
+            .as_str()
+            .map(str::to_owned);
+        (written, report)
+    };
+
+    let one_host = value("redis://cache.internal/", 2048);
+    assert_eq!(one_host.len(), 2048);
+    let (written, report) = at(&one_host);
+    assert_eq!(
+        written,
+        Some(one_host.replacen("cache.internal/", "cache.internal:6379/", 1)),
+        "a 2048-byte portless URL gets the scheme's port"
+    );
+    assert_eq!(report.len(), 1, "{report:?}");
+    assert!(report[0].contains("a redis URL with no port"), "{report:?}");
+
+    let one_host = value("redis://cache.internal/", 2049);
+    assert_eq!(one_host.len(), 2049);
+    let (written, report) = at(&one_host);
+    assert_eq!(
+        written.as_deref(),
+        Some(one_host.as_str()),
+        "a 2049-byte URL is not read: left as written"
+    );
+    assert!(report.is_empty(), "{report:?}");
+
+    let listed = value("redis://cache-a,cache-b/", 2048);
+    assert_eq!(listed.len(), 2048);
+    let (written, report) = at(&listed);
+    assert_eq!(
+        written,
+        Some(listed.replacen("cache-a,cache-b/", "cache-a:6379,cache-b:6379/", 1)),
+        "a 2048-byte host list gets the port after each listed host"
+    );
+    assert_eq!(report.len(), 1, "{report:?}");
+    assert!(
+        report[0].contains("the upgrade wrote :6379 after each listed host"),
+        "{report:?}"
+    );
+
+    let listed = value("redis://cache-a,cache-b/", 2049);
+    assert_eq!(listed.len(), 2049);
+    let (written, report) = at(&listed);
+    assert_eq!(
+        written.as_deref(),
+        Some(listed.as_str()),
+        "a 2049-byte host list is not read: left as written"
+    );
+    assert_eq!(report.len(), 1, "{report:?}");
+    assert!(
+        report[0].contains("cannot read as a host or host:port"),
+        "{report:?}"
+    );
+}
+
+/// A valkey instance block with a portless URL behind `wrappers` enclosing mappings
+/// (`n0:` .. `n<wrappers - 1>:`): the walk reaches the block at depth `wrappers`.
+fn nested_store(wrappers: usize) -> String {
+    let mut text = String::new();
+    for level in 0..wrappers {
+        text.push_str(&"  ".repeat(level));
+        text.push_str(&format!("n{level}:\n"));
+    }
+    let indent = "  ".repeat(wrappers);
+    text.push_str(&format!(
+        "{indent}module: valkey\n{indent}settings:\n{indent}  url: redis://cache.internal\n"
+    ));
+    text
+}
+
+/// NESTING_MAX is 32: an instance block reached at nesting depth 32 still gets its scheme port
+/// written in, and the same block one mapping deeper (depth 33) is not entered at all.
+#[test]
+fn an_instance_block_at_nesting_max_is_upgraded_and_one_level_deeper_is_not_entered() {
+    assert_eq!(NESTING_MAX, 32);
+    let (_, at_limit) = upgraded(&nested_store(NESTING_MAX));
+    assert_eq!(at_limit.len(), 1, "{at_limit:?}");
+    assert!(
+        at_limit[0].contains(":6379") && at_limit[0].contains("BUSBAR-3164"),
+        "{at_limit:?}"
+    );
+    let (_, over) = upgraded(&nested_store(NESTING_MAX + 1));
+    assert!(
+        over.is_empty(),
+        "a block past NESTING_MAX is never read: {over:?}"
+    );
+}
+
+/// LIM-NESTING_MAX: an instance block 32 mappings down is read, one 33 down is left as written.
+#[test]
+fn nesting_max_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(super::NESTING_MAX, 32);
+    let at_depth = |wrappers: usize| {
+        let mut text = String::new();
+        for level in 0..wrappers {
+            text.push_str(&format!("{}k:\n", "  ".repeat(level)));
+        }
+        let indent = "  ".repeat(wrappers);
+        text.push_str(&format!(
+            "{indent}module: valkey\n{indent}settings:\n{indent}  url: redis://cache.internal/0\n"
+        ));
+        let (after, _) = upgraded(&text);
+        let mut at = &after;
+        for _ in 0..wrappers {
+            at = at.at("k");
+        }
+        at.at("settings").at("url").as_str().map(str::to_owned)
+    };
+    assert_eq!(
+        at_depth(32).as_deref(),
+        Some("redis://cache.internal:6379/0")
+    );
+    assert_eq!(at_depth(33).as_deref(), Some("redis://cache.internal/0"));
+}
+
+/// LIM-SCHEME_MAX: a scheme of 32 bytes is read, one of 33 is not.
+#[test]
+fn scheme_max_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(super::SCHEME_MAX, 32);
+    let url = |len: usize| format!("{}://cache.internal/0", "a".repeat(len));
+    let at_32 = url(32);
+    let scheme = "a".repeat(32);
+    assert_eq!(
+        super::non_web_scheme(&at_32),
+        Some((scheme.as_str(), "cache.internal/0"))
+    );
+    assert_eq!(super::non_web_scheme(&url(33)), None);
+}
+
+/// LIM-VALUE_MAX: a value of 2048 bytes is read as an address, one of 2049 is not.
+#[test]
+fn value_max_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(super::VALUE_MAX, 2048);
+    let url = |len: usize| format!("kafka://{}", "h".repeat(len - "kafka://".len()));
+    assert_eq!(url(2048).len(), 2048);
+    assert!(super::portless(&url(2048), &[]).is_some());
+    assert!(super::portless(&url(2049), &[]).is_none());
+}

@@ -380,3 +380,26 @@ async fn a_deferred_open_refusal_cannot_erase_an_earlier_sent_attempt() {
         "the first attempt sent bytes on this walk"
     );
 }
+
+/// LIM-WRITE_PAUSE_MAX_MS: a write the connection cannot take yet is asked again after a pause
+/// that starts at 1 ms and doubles up to WRITE_PAUSE_MAX_MS (64 ms), then stays there: 64 ms is
+/// reached and never exceeded (the doubling that would give 128 ms is held at 64 ms).
+#[tokio::test(start_paused = true)]
+async fn a_pending_write_is_asked_again_after_pauses_that_double_up_to_write_pause_max_ms() {
+    let r = multiplexing(Script::Answer(200, None, vec![b"ok"]));
+    let t = token();
+    let far = r.egress.unit(route());
+    assert!(matches!(far.member(&t, 1).await, Pick::Member { .. }));
+    assert!(far.send(&t, open_request(b"opening")).await);
+    r.table.write_at.lock().unwrap().clear();
+    r.table.write_pending.store(9, Ordering::SeqCst);
+    assert!(far.write(&t, more(b"queued")).await);
+    let at = r.table.write_at.lock().unwrap().clone();
+    let pauses: Vec<u128> = at
+        .windows(2)
+        .map(|pair| pair[1].duration_since(pair[0]).as_millis())
+        .collect();
+    assert_eq!(pauses, [1, 2, 4, 8, 16, 32, 64, 64, 64]);
+    assert_eq!(written(&r), [(1, b"queued".to_vec(), true)]);
+    assert_eq!(far.next(&t).await.unwrap().status, Some((200, 1)));
+}

@@ -2624,3 +2624,42 @@ async fn a_resend_that_is_not_applied_after_an_undecided_put_keeps_the_run_undec
     work.open_run(&caller, &alice, "/runs/2", 60)
         .expect("the slot is freed at the run's close time");
 }
+
+/// DURABILITY_RETRY_AFTER_S is 1: a run create whose run was not recorded in time is refused 503
+/// with exactly one `retry-after` field, `1` (one second; never 0, never 2).
+#[test]
+fn durability_retry_after_s_fires_at_its_published_value() {
+    use crate::plane_driver::port_session::ToClient;
+    assert_eq!(DURABILITY_RETRY_AFTER_S, 1);
+    assert_eq!(RunNotRecorded::STALLED.retry_after_s, 1);
+    let answer = RunNotRecorded::STALLED.answer();
+    let Some(ToClient::Head { status, fields }) = answer.first() else {
+        panic!("the answer opens with its head: {answer:?}");
+    };
+    assert_eq!(*status, 503);
+    let retry_after: Vec<&[u8]> = fields
+        .iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case(b"retry-after"))
+        .map(|(_, value)| value.as_slice())
+        .collect();
+    assert_eq!(retry_after, [b"1".as_slice()], "Retry-After: {fields:?}");
+}
+
+/// The durability refusal of a run create that was not recorded in time tells the client to retry after
+/// exactly one second.
+#[test]
+fn the_durability_refusal_retry_after_is_exactly_one_second() {
+    use crate::plane_driver::port_session::ToClient;
+    assert_eq!(DURABILITY_RETRY_AFTER_S, 1);
+    assert_eq!(RunNotRecorded::STALLED.retry_after_s, 1);
+    let items = RunNotRecorded::STALLED.answer();
+    let Some(ToClient::Head { fields, .. }) = items.first() else {
+        panic!("the refusal answers its head first");
+    };
+    assert!(
+        fields
+            .iter()
+            .any(|(name, value)| name.as_slice() == b"retry-after" && value.as_slice() == b"1"),
+        "Retry-After: 1 rides the 503"
+    );
+}

@@ -954,3 +954,21 @@ async fn a_sweep_deletes_only_expired_records() {
     );
     assert_eq!(r.settle().await, 0, "nothing in doubt");
 }
+
+#[tokio::test]
+async fn a_record_key_of_1024_bytes_is_kept_and_1025_bytes_is_too_large() {
+    assert_eq!(MAX_KEY, 1024);
+    let r = records().await;
+    let who = caller("plane-x", "p");
+    let s = Scope::default();
+    let at = vec![b'k'; 1024];
+    r.put(&who, s, &at, b"v", 0)
+        .await
+        .expect("a key of 1,024 bytes is kept");
+    assert_eq!(get(&r, &who, s, &at).await, Some(b"v".to_vec()));
+    let past = vec![b'k'; 1025];
+    assert_eq!(
+        r.put(&who, s, &past, b"v", 0).await,
+        Err(RecordsDenied::TooLarge)
+    );
+}

@@ -495,3 +495,52 @@ fn without_a_legacy_plane_the_global_attachment_is_dropped_and_reported() {
         plan.report()
     );
 }
+
+mod limit_bounds {
+    use busbar_contract::yaml::ValueExt;
+
+    use super::{at, fold, tree};
+    use crate::scratch::Scratch;
+
+    /// v1.5.5's DEFAULT_POLICY_TIMEOUT_MS is 1: an overlay hook without `timeout_ms` is written
+    /// with exactly 1, and a hook that names one (0, 1 or 2) keeps its own value.
+    #[test]
+    fn default_timeout_ms_holds_at_its_boundary() {
+        assert_eq!(super::super::DEFAULT_TIMEOUT_MS, 1);
+        let scratch = Scratch::new();
+        let overlay = r#"{"hooks": {
+            "unset": {"kind": "tap", "module": "x"},
+            "zero": {"kind": "tap", "module": "x", "timeout_ms": 0},
+            "one": {"kind": "tap", "module": "x", "timeout_ms": 1},
+            "two": {"kind": "tap", "module": "x", "timeout_ms": 2}}}"#;
+        let plan = fold(
+            &scratch,
+            "hooks:\n  first:\n    module: old\n    kind: tap\n",
+            overlay,
+        )
+        .unwrap();
+        let planned = tree(plan.planned());
+        let timeout =
+            |name: &str| at(&planned, &["hooks", name, "timeout_ms"]).and_then(ValueExt::as_u64);
+        assert_eq!(timeout("unset"), Some(1), "the 1.5.5 default");
+        assert_eq!(timeout("zero"), Some(0));
+        assert_eq!(timeout("one"), Some(1));
+        assert_eq!(timeout("two"), Some(2));
+    }
+}
+
+/// LIM-DEFAULT_TIMEOUT_MS: an overlay hook that states no `timeout_ms` reads as 1 ms, v1.5.5's default; one
+/// that states a timeout keeps it.
+#[test]
+fn default_timeout_ms_fires_at_its_published_value() {
+    assert_eq!(super::DEFAULT_TIMEOUT_MS, 1);
+    let timeout = |text: &str| {
+        let hook = busbar_contract::json::parse_value(text.as_bytes()).expect("a JSON hook");
+        super::read("hook", &hook, "busbar-overlay.json").map(|hook| hook.timeout_ms)
+    };
+    assert_eq!(timeout(r#"{"kind":"tap","module":"m"}"#), Ok(1));
+    assert_eq!(
+        timeout(r#"{"kind":"tap","module":"m","timeout_ms":5}"#),
+        Ok(5)
+    );
+}

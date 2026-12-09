@@ -263,6 +263,40 @@ async fn a_listener_subscribed_after_the_shutdown_broadcast_observes_the_level()
         .expect("a late listener cannot miss the process shutdown");
 }
 
+/// BUSBAR-9002: an accept loop failing persistently (descriptor exhaustion) backs off and logs one
+/// WARN diagnostic per backed-off failure, with the error and the published first delay (5 ms); a
+/// per-connection transient logs none and does not sleep.
+#[tokio::test(start_paused = true)]
+async fn a_tls_accept_loop_failing_persistently_backs_off_and_warns_busbar_9002() {
+    use std::io::{Error, ErrorKind};
+    let (guard, captured) = crate::root::test_plugins::capture_logs();
+    let mut backoff = super::AcceptBackoff::new();
+    let slept = tokio::time::Instant::now();
+    backoff
+        .absorb("tls", &Error::from(ErrorKind::ConnectionAborted))
+        .await;
+    assert_eq!(
+        slept.elapsed(),
+        std::time::Duration::ZERO,
+        "a per-connection transient retries at once"
+    );
+    backoff.absorb("tls", &Error::from_raw_os_error(24)).await;
+    assert_eq!(
+        slept.elapsed(),
+        super::AcceptBackoff::FIRST,
+        "the first persistent failure sleeps the first delay"
+    );
+    drop(guard);
+    let logged = crate::root::test_plugins::captured_text(&captured);
+    assert_eq!(
+        logged.matches("BUSBAR-9002").count(),
+        1,
+        "exactly one BUSBAR-9002 line: {logged}"
+    );
+    assert!(logged.contains("WARN"), "{logged}");
+    assert!(logged.contains("backoff_ms=5"), "{logged}");
+}
+
 const SECOND_NS: u64 = 1_000_000_000;
 
 /// BODY_THROUGHPUT_GRACE is 10 s: a body is not judged against the throughput floor until it has
@@ -305,4 +339,40 @@ fn min_body_throughput_bytes_per_sec_admits_n_and_refuses_n_plus_one() {
             busbar_kernel_egress::upstream::max_translate_body_bytes() as u64 / 1024
         )
     );
+}
+
+mod limit_bounds {
+    use std::io::Error;
+    use std::time::Duration;
+
+    use super::super::AcceptBackoff;
+
+    /// The accept backoff's FIRST delay (the core connector's `AcceptBackoff::FIRST`) is 5 ms: the
+    /// first exhaustion waits exactly 5 ms, the next one 10 ms, and a reset starts at 5 ms again.
+    #[test]
+    fn first_listener_fires_at_its_published_value() {
+        assert_eq!(AcceptBackoff::FIRST, Duration::from_millis(5));
+        let emfile = Error::from_raw_os_error(24);
+        let mut b = AcceptBackoff::new();
+        assert_eq!(b.next_delay(&emfile), Some(Duration::from_millis(5)));
+        assert_eq!(b.next_delay(&emfile), Some(Duration::from_millis(10)));
+        b.reset();
+        assert_eq!(b.next_delay(&emfile), Some(Duration::from_millis(5)));
+    }
+
+    /// The accept backoff's CAP (the core connector's `AcceptBackoff::CAP`) is 250 ms: the
+    /// doubling delays 5..160 ms stay under it, the next (320 ms uncapped) is exactly 250 ms, and
+    /// every later one stays 250 ms.
+    #[test]
+    fn cap_listener_admits_n_and_refuses_n_plus_one() {
+        assert_eq!(AcceptBackoff::CAP, Duration::from_millis(250));
+        let emfile = Error::from_raw_os_error(24);
+        let mut b = AcceptBackoff::new();
+        for ms in [5, 10, 20, 40, 80, 160] {
+            assert_eq!(b.next_delay(&emfile), Some(Duration::from_millis(ms)));
+        }
+        for _ in 0..5 {
+            assert_eq!(b.next_delay(&emfile), Some(Duration::from_millis(250)));
+        }
+    }
 }

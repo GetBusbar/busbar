@@ -48,23 +48,6 @@ pub mod fetch;
 )]
 #[cfg(any(unix, windows))]
 mod ffi_thread;
-// busbar:request-path
-#[cfg_attr(
-    not(test),
-    deny(
-        clippy::disallowed_macros,
-        clippy::disallowed_methods,
-        clippy::disallowed_types,
-        clippy::redundant_clone,
-        clippy::format_push_string,
-        clippy::needless_collect,
-        clippy::or_fun_call,
-        clippy::needless_pass_by_value,
-        clippy::allow_attributes,
-        clippy::allow_attributes_without_reason
-    )
-)]
-pub mod highwater;
 pub mod migration_secrets;
 pub mod registry;
 pub mod release_trust;
@@ -139,7 +122,6 @@ pub mod rows;
 pub use sign::EgressPolicy;
 
 pub use fetch::{fetch_plugins, FetchOutcome, FetchSpec};
-pub use highwater::{HighWaterMarks, HIGH_WATER_FILE};
 pub use registry::{
     inventory as inventory_tarballs, scan_and_validate, supported_abi,
     try_inventory as try_inventory_tarballs, InventoryEntry, LoadablePlugin, PluginRegistry,

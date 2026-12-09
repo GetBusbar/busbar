@@ -496,3 +496,147 @@ async fn max_index_value_admits_n_and_refuses_n_plus_one() {
         dir::INVALID
     );
 }
+
+// ---- PD-LIM2TA: the directory limits at and over their boundary, against the real constants ----
+
+#[tokio::test]
+async fn lim_max_attempts_at_limit_accepted() {
+    // MAX_ATTEMPTS - 1 lost races: the last allowed attempt commits, nothing is raised.
+    let (outcome, events) = contended_create(super::super::MAX_ATTEMPTS - 1).await;
+    assert_eq!(
+        outcome.expect("the last allowed attempt commits").code,
+        dir::OK
+    );
+    assert!(events.is_empty(), "{events:?}");
+}
+
+#[tokio::test]
+async fn lim_max_attempts_over_limit_refused() {
+    // MAX_ATTEMPTS lost races: no further attempt, the write is Unavailable and contended is raised.
+    let (outcome, events) = contended_create(super::super::MAX_ATTEMPTS).await;
+    assert!(matches!(outcome, Err(NeedErr::Unavailable)));
+    assert_eq!(events, vec![r#"Contended { instance: "directory" }"#]);
+}
+
+#[tokio::test]
+async fn lim_max_held_at_limit_accepted() {
+    let cap = super::super::MAX_HELD as usize;
+    let f = Fixture::build(Some(cap - 1)).await;
+    let seen = Seen::default();
+    assert_eq!(
+        create_inactive(&f, "last@example.test", &seen).await,
+        dir::OK,
+        "the write that makes the MAX_HELD-th hold is admitted"
+    );
+    assert_eq!(
+        usize::try_from(f.instance.held.as_ref().expect("held set").len()).expect("fits"),
+        cap
+    );
+    assert!(seen.0.lock().expect("events").is_empty());
+}
+
+#[tokio::test]
+async fn lim_max_held_over_limit_refused() {
+    let cap = super::super::MAX_HELD as usize;
+    let f = Fixture::build(Some(cap)).await;
+    let seen = Seen::default();
+    assert_eq!(
+        create_inactive(&f, "over@example.test", &seen).await,
+        dir::TOO_MANY,
+        "the write that would hold one more than MAX_HELD answers TOO_MANY"
+    );
+    assert_eq!(
+        *seen.0.lock().expect("events"),
+        vec![r#"HeldFull { instance: "directory" }"#]
+    );
+    assert_eq!(
+        usize::try_from(f.instance.held.as_ref().expect("held set").len()).expect("fits"),
+        cap
+    );
+    assert_eq!(lookup_code(&f, "over@example.test").await, dir::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn lim_max_index_value_at_limit_accepted() {
+    let n = super::super::store::MAX_INDEX_VALUE;
+    let f = Fixture::new().await;
+    assert_eq!(lookup_code(&f, &"v".repeat(n)).await, dir::NOT_FOUND);
+    let at = email_index(&"v".repeat(n));
+    assert_eq!(
+        f.run_with(create_active_need(&at), &Seen::default())
+            .await
+            .expect("at")
+            .code,
+        dir::OK
+    );
+    assert_eq!(lookup_code(&f, &"v".repeat(n)).await, dir::OK);
+}
+
+#[tokio::test]
+async fn lim_max_index_value_over_limit_refused() {
+    let n = super::super::store::MAX_INDEX_VALUE + 1;
+    let f = Fixture::new().await;
+    assert_eq!(lookup_code(&f, &"v".repeat(n)).await, dir::INVALID);
+    let over = email_index(&"v".repeat(n));
+    assert_eq!(
+        f.run_with(create_active_need(&over), &Seen::default())
+            .await
+            .expect("over")
+            .code,
+        dir::INVALID
+    );
+}
+
+/// An index list of one PAIR `name` = `value`.
+fn lim_named_index(name: &str, value: &str) -> Reply {
+    let mut list = Reply::new();
+    list.put_pair(
+        busbar_plugin_sdk::records::tag::PAIR,
+        name,
+        value.as_bytes(),
+    )
+    .expect("index record");
+    list
+}
+
+async fn lim_lookup_named(f: &Fixture, index: &str) -> u32 {
+    f.run(DirNeed::Lookup {
+        kind: dir::SUBJECT,
+        index,
+        value: b"someone@example.test",
+    })
+    .await
+    .expect("lookup")
+    .code
+}
+
+#[tokio::test]
+async fn lim_max_index_name_at_limit_accepted() {
+    let name = "i".repeat(super::super::store::MAX_INDEX_NAME);
+    let f = Fixture::new().await;
+    assert_eq!(lim_lookup_named(&f, &name).await, dir::NOT_FOUND);
+    let at = lim_named_index(&name, "someone@example.test");
+    assert_eq!(
+        f.run_with(create_active_need(&at), &Seen::default())
+            .await
+            .expect("at")
+            .code,
+        dir::OK
+    );
+    assert_eq!(lim_lookup_named(&f, &name).await, dir::OK);
+}
+
+#[tokio::test]
+async fn lim_max_index_name_over_limit_refused() {
+    let name = "i".repeat(super::super::store::MAX_INDEX_NAME + 1);
+    let f = Fixture::new().await;
+    assert_eq!(lim_lookup_named(&f, &name).await, dir::INVALID);
+    let over = lim_named_index(&name, "someone@example.test");
+    assert_eq!(
+        f.run_with(create_active_need(&over), &Seen::default())
+            .await
+            .expect("over")
+            .code,
+        dir::INVALID
+    );
+}

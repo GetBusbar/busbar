@@ -322,3 +322,98 @@ fn a_unit_row_is_sealed_with_its_units_request_id() {
         "no node sealed the unit: no id"
     );
 }
+
+/// LIM-AUDIT_RETRY_AFTER_S: an operator refused for want of an audit place is told to retry after
+/// exactly 1 second; the last free place is still granted.
+#[test]
+fn audit_retry_after_s_fires_at_its_published_value() {
+    assert_eq!(AUDIT_RETRY_AFTER_S, 1);
+    let q = leaked(8);
+    let places: Vec<AuditPlace> = (0..8 / 4)
+        .map(|_| q.reserve().expect("a free operator place is granted"))
+        .collect();
+    let refused = q
+        .reserve()
+        .err()
+        .expect("no operator place is left: refused");
+    assert_eq!(
+        refused.retry_after_s, 1,
+        "the 503 audit_unavailable answer says Retry-After: 1"
+    );
+    drop(places);
+    drop(q.reserve().expect("a returned place admits the next one"));
+}
+
+/// LIM-HELD_AUDIT_BYTES_BOUND: held unit rows of exactly 8 MiB still admit new data-path units; one
+/// byte more and the data path is backpressured (`GatewayFull` at admission).
+#[tokio::test]
+async fn held_audit_bytes_bound_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(HELD_AUDIT_BYTES_BOUND, 8_388_608);
+    let _guard = crate::persistence::undrained::ledger_test_guard().await;
+    let hold = hold_admin_drain();
+    crate::persistence::undrained::fill_admin_queue();
+    let base = PENDING_AUDIT.held_bytes.load(Ordering::Relaxed);
+    assert!(base < 8_388_608, "the test starts under the bound: {base}");
+    let mut exact = row(AuditClass::Unit, 0);
+    exact.suffix = vec![0; 8_388_608 - base];
+    let mut one_more = row(AuditClass::Unit, 1);
+    one_more.suffix = vec![0; 1];
+
+    assert_eq!(PENDING_AUDIT.offer(exact), Offered::Held);
+    let at_bound = PENDING_AUDIT.held_bytes.load(Ordering::Relaxed);
+    let at_bound_backpressured = audit_backpressured();
+    assert_eq!(PENDING_AUDIT.offer(one_more), Offered::Held);
+    let past_bound = PENDING_AUDIT.held_bytes.load(Ordering::Relaxed);
+    let past_bound_backpressured = audit_backpressured();
+
+    // Give back the two rows this test held before anything else reads the bound.
+    {
+        let mut q = PENDING_AUDIT.lock_rows();
+        let taken: usize = (0..2)
+            .filter_map(|_| q.held.pop_back())
+            .map(|p| p.suffix.len())
+            .sum();
+        q.held_bytes = q.held_bytes.saturating_sub(taken);
+        PENDING_AUDIT
+            .held_bytes
+            .store(q.held_bytes, Ordering::Relaxed);
+    }
+    drop(hold);
+    flush_pending().await.expect("the queue drains");
+
+    assert_eq!(at_bound, 8_388_608);
+    assert!(
+        !at_bound_backpressured,
+        "exactly 8,388,608 held bytes: new units are still admitted"
+    );
+    assert_eq!(past_bound, 8_388_609);
+    assert!(
+        past_bound_backpressured,
+        "8,388,609 held bytes: new units are refused at admission"
+    );
+}
+
+/// LIM-PASS_JOIN_CAP: a background pass joins one busy send for at most exactly 1 second; the
+/// deadline less its send room binds only when it is sooner.
+#[test]
+fn pass_join_cap_is_exactly_its_published_value() {
+    assert_eq!(PASS_JOIN_CAP, std::time::Duration::from_secs(1));
+    let second = std::time::Duration::from_secs(1);
+    let tick = std::time::Duration::from_nanos(1);
+    let now = tokio::time::Instant::now();
+    assert_eq!(
+        JoinBound::Pass(now + std::time::Duration::from_secs(60)).until(now),
+        now + second,
+        "a far deadline: the join ends at exactly one second"
+    );
+    assert_eq!(
+        JoinBound::Pass(now + second + PASS_SEND_ROOM).until(now),
+        now + second,
+        "the cap and the deadline meet at one second"
+    );
+    assert_eq!(
+        JoinBound::Pass(now + second + PASS_SEND_ROOM - tick).until(now),
+        now + second - tick,
+        "one tick sooner the deadline binds, never past it"
+    );
+}

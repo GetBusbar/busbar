@@ -1829,6 +1829,238 @@ mod nest_custody {
         );
     }
 
+    /// BUSBAR-7113: the cross-claim refusal logs its code with the parent unit and the instances;
+    /// the operator's grant naming the other instance crosses and logs nothing.
+    #[tokio::test]
+    async fn a_cross_plane_nest_logs_busbar_7113_and_a_granted_one_does_not() {
+        #[derive(Clone, Default)]
+        struct Printed(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for Printed {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let printed = Printed::default();
+        let writer = printed.clone();
+        let _logs = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .with_writer(move || writer.clone())
+                .with_target(false)
+                .with_ansi(false)
+                .with_max_level(tracing::Level::DEBUG)
+                .finish(),
+        );
+        tracing::callsite::rebuild_interest_cache();
+        let lines = || -> Vec<String> {
+            String::from_utf8(printed.0.lock().unwrap().clone())
+                .unwrap()
+                .lines()
+                .filter(|line| line.contains("diag=BUSBAR-7113"))
+                .map(str::to_owned)
+                .collect()
+        };
+        let key = payer();
+        let (rig, _pooled) = pooled_rig(AUTH_PUBLIC).await;
+        let (rig, _admission) = neighbour_rig(rig);
+        let parent = rig.parent(Some(&key));
+        assert!(lines().is_empty(), "nothing logged before the nest");
+        let reply = NativeNests::run(
+            Arc::clone(&rig.snapshot),
+            &parent.context,
+            &nest(parent.id, Some(Arc::clone(&key))),
+            1,
+            ROUTE,
+            &*rig.audit,
+        )
+        .await;
+        assert!(
+            matches!(reply, NestReply::Unserved(why) if why.starts_with("cross_claim:")),
+            "{reply:?}"
+        );
+        let refused = lines();
+        assert_eq!(refused.len(), 1, "{refused:?}");
+        assert!(
+            refused[0].contains("other"),
+            "names the instance: {refused:?}"
+        );
+
+        let child = bound_nest(
+            parent.id,
+            &key,
+            busbar_kernel::hook_child::Grant {
+                plane: "other".to_string(),
+                ..grant_of("m-example", 1_000_000)
+            },
+            Arc::default(),
+        );
+        let granted = NativeNests::run(
+            Arc::clone(&rig.snapshot),
+            &parent.context,
+            &child,
+            1,
+            ROUTE,
+            &*rig.audit,
+        )
+        .await;
+        assert!(matches!(granted, NestReply::Answered { .. }), "{granted:?}");
+        assert_eq!(lines().len(), 1, "the grant crosses without a new line");
+    }
+
+    /// Every event's level and `diag` field (`""` when it carries none).
+    #[derive(Clone, Default)]
+    struct Diags(Arc<std::sync::Mutex<Vec<(tracing::Level, String)>>>);
+
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Diags {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            struct Diag(String);
+            impl tracing::field::Visit for Diag {
+                fn record_debug(
+                    &mut self,
+                    field: &tracing::field::Field,
+                    value: &dyn std::fmt::Debug,
+                ) {
+                    if field.name() == "diag" {
+                        self.0 = format!("{value:?}");
+                    }
+                }
+            }
+            let mut diag = Diag(String::new());
+            event.record(&mut diag);
+            self.0
+                .lock()
+                .unwrap()
+                .push((*event.metadata().level(), diag.0));
+        }
+    }
+
+    /// The `diag` codes of the WARN events this thread emits while `future` runs.
+    async fn warned<T>(future: impl std::future::Future<Output = T>) -> (T, Vec<String>) {
+        use tracing_subscriber::layer::SubscriberExt;
+        let seen = Diags::default();
+        let subscriber = tracing_subscriber::registry().with(seen.clone());
+        let guard = tracing::subscriber::set_default(subscriber);
+        tracing::callsite::rebuild_interest_cache();
+        let out = future.await;
+        drop(guard);
+        let warned = seen
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(level, _)| *level == tracing::Level::WARN)
+            .map(|(_, diag)| diag.clone())
+            .collect();
+        (out, warned)
+    }
+
+    /// SECURITY, PLANE ISOLATION (THREAT_MODEL.md:292-296, "a cross-plane nest is logged as
+    /// BUSBAR-7113"): the refused ordinary nest into another plane instance's route emits exactly
+    /// one WARN line carrying `diag = BUSBAR-7113` (`PLANE_NEST_CROSS_CLAIM`). The control: the
+    /// operator's grant naming that instance crosses and logs no 7113 line.
+    #[tokio::test]
+    async fn a_refused_cross_plane_nest_logs_exactly_one_busbar_7113_warning() {
+        let key = payer();
+        let (rig, _pooled) = pooled_rig(AUTH_PUBLIC).await;
+        let (rig, _admission) = neighbour_rig(rig);
+        let parent = rig.parent(Some(&key));
+        let (reply, lines) = warned(NativeNests::run(
+            Arc::clone(&rig.snapshot),
+            &parent.context,
+            &nest(parent.id, Some(Arc::clone(&key))),
+            1,
+            ROUTE,
+            &*rig.audit,
+        ))
+        .await;
+        assert!(
+            matches!(reply, NestReply::Unserved(why) if why.starts_with("cross_claim:")),
+            "a cross-plane nest is refused with the coded cross-claim reason: {reply:?}"
+        );
+        assert_eq!(
+            busbar_kernel::diagnostics::PLANE_NEST_CROSS_CLAIM
+                .banner()
+                .to_string(),
+            "BUSBAR-7113"
+        );
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|diag| diag.as_str() == "BUSBAR-7113")
+                .count(),
+            1,
+            "a refused cross-plane nest logs exactly one BUSBAR-7113 warning: {lines:?}"
+        );
+
+        let child = bound_nest(
+            parent.id,
+            &key,
+            busbar_kernel::hook_child::Grant {
+                plane: "other".to_string(),
+                ..grant_of("m-example", 1_000_000)
+            },
+            Arc::default(),
+        );
+        let (granted, lines) = warned(NativeNests::run(
+            Arc::clone(&rig.snapshot),
+            &parent.context,
+            &child,
+            1,
+            ROUTE,
+            &*rig.audit,
+        ))
+        .await;
+        assert!(
+            matches!(granted, NestReply::Answered { .. }),
+            "the operator's grant naming the other instance crosses: {granted:?}"
+        );
+        assert!(
+            !lines.iter().any(|diag| diag == "BUSBAR-7113"),
+            "a granted crossing logs no BUSBAR-7113 line: {lines:?}"
+        );
+    }
+
+    /// BUSBAR-7113: an ordinary nest into a route another plane instance claims is refused and
+    /// logs one WARN diagnostic naming the parent unit, the asking instance and the selected one.
+    #[tokio::test]
+    async fn a_nest_into_a_route_another_plane_instance_claims_is_refused_with_busbar_7113() {
+        let key = payer();
+        let (rig, _pooled) = pooled_rig(AUTH_PUBLIC).await;
+        let (rig, _admission) = neighbour_rig(rig);
+        let parent = rig.parent(Some(&key));
+        let (guard, captured) = crate::root::test_plugins::capture_logs();
+        let reply = NativeNests::run(
+            Arc::clone(&rig.snapshot),
+            &parent.context,
+            &nest(parent.id, Some(Arc::clone(&key))),
+            1,
+            ROUTE,
+            &*rig.audit,
+        )
+        .await;
+        drop(guard);
+        assert!(
+            matches!(reply, NestReply::Unserved(why) if why.starts_with("cross_claim:")),
+            "a cross-plane nest is refused: {reply:?}"
+        );
+        let logged = crate::root::test_plugins::captured_text(&captured);
+        assert_eq!(
+            logged.matches("BUSBAR-7113").count(),
+            1,
+            "exactly one BUSBAR-7113 line: {logged}"
+        );
+        assert!(logged.contains("WARN"), "{logged}");
+        assert!(logged.contains(&format!("unit={}", parent.id)), "{logged}");
+        assert!(logged.contains("selected=other"), "{logged}");
+    }
+
     /// A walk that cancels its parent once it is walked, then never ends.
     struct Cancelling(Arc<busbar_kernel::hook_child::Cancellation>);
 

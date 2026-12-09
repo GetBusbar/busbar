@@ -317,3 +317,32 @@ fn racing_first_sightings_lose_no_insert_and_double_none() {
     }
     assert_eq!(entries(&keys), principals.len(), "a hit inserted");
 }
+
+/// The table is 64 published shards: a principal sits in the shard its hash picks (`hash % 64`), and enough
+/// principals reach every one of the 64 and no other.
+#[test]
+fn the_table_publishes_exactly_64_shards_and_each_principal_sits_in_its_hashs_shard() {
+    assert_eq!(super::SHARDS, 64);
+    let bindings = bindings();
+    let keys = BoundKeys::default();
+    assert_eq!(keys.shards.len(), 64);
+    for n in 0..2048 {
+        let id = format!("p{n}");
+        get(&keys, &bindings, PROVIDER, &id, &["reader"]).expect("a principal is admitted");
+    }
+    assert_eq!(entries(&keys), 2048);
+    let mut populated = 0;
+    for (at, shard) in keys.shards.iter().enumerate() {
+        let shard = shard.load_full();
+        let shard = shard.as_deref().map_or(&[][..], Vec::as_slice);
+        populated += usize::from(!shard.is_empty());
+        for bound in shard {
+            assert_eq!(
+                (bound.hash as usize) % 64,
+                at,
+                "an entry outside its hash's shard"
+            );
+        }
+    }
+    assert_eq!(populated, 64, "2,048 principals reach all 64 shards");
+}

@@ -405,7 +405,7 @@ impl Listening {
                         drop(stream);
                         self.count.refuse();
                         let full = std::io::Error::other("the listener holds its connection cap");
-                        if let Some(d) = self.next_delay(&full) {
+                        if let Some(d) = self.backoff.next_delay(&full) {
                             tracing::warn!(
                                 listen = %self.local,
                                 %peer,
@@ -438,12 +438,51 @@ impl Listening {
         }
     }
 
-    /// The listener's [`AcceptBackoff`]: `None` = retry now.
+    /// The listener's [`AcceptBackoff`] for a failing accept: `None` = retry now. Each backoff is said
+    /// as BUSBAR-9002 (the delay bounds the cadence); the cap's own backoff is said by its refusal.
     fn next_delay(&mut self, e: &std::io::Error) -> Option<Duration> {
-        self.backoff.next_delay(e)
+        self.backoff.next_delay(e).inspect(|d| busbar_kernel::diag_warn!(busbar_kernel::diagnostics::TLS_ACCEPT_PERSISTENT_FAILURE, listen = %self.local, error = %e, backoff_ms = u64::try_from(d.as_millis()).unwrap_or(u64::MAX), "listen: accept is failing persistently (fd exhaustion?); backing off"))
     }
 }
 
 #[cfg(test)]
 #[path = "tests/listen_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod limit_bounds {
+    use super::*;
+
+    #[test]
+    fn cap_listen_holds_at_its_boundary() {
+        assert_eq!(AcceptBackoff::CAP, Duration::from_millis(250));
+        let mut backoff = AcceptBackoff::default();
+        let emfile = std::io::Error::other("descriptors exhausted");
+        let delays: Vec<Duration> = (0..12)
+            .map(|_| backoff.next_delay(&emfile).expect("a delay"))
+            .collect();
+        // 5 ms doubling: the last step below the cap is 160 ms, then the cap itself, never above it. backon
+        // doubles in f32, so the step reads 159.999996 ms: read on whole-millisecond ticks (rounded up), as
+        // the sequence's own pin (`the_accept_backoff_sequence_is_5ms_doubling_to_a_250ms_cap`) reads it.
+        assert_eq!(delays[5].as_nanos().div_ceil(1_000_000), 160);
+        assert!(delays[5] > Duration::from_millis(159));
+        assert!(delays[5] < AcceptBackoff::CAP);
+        assert_eq!(delays[6], AcceptBackoff::CAP, "320 ms is held at the cap");
+        assert!(delays.iter().all(|d| *d <= AcceptBackoff::CAP));
+        assert!(delays[6..].iter().all(|d| *d == AcceptBackoff::CAP));
+    }
+
+    #[test]
+    fn default_handshake_timeout_holds_at_its_boundary() {
+        assert_eq!(DEFAULT_HANDSHAKE_TIMEOUT, Duration::from_secs(10));
+        // The listener's bound when its settings name none is the configuration's own default.
+        assert_eq!(
+            DEFAULT_HANDSHAKE_TIMEOUT,
+            Duration::from_secs(
+                busbar_kernel::config::limits::default_tls_handshake_timeout_secs()
+            )
+        );
+        let limits = AcceptLimits::default();
+        assert_eq!(limits.handshake_timeout, DEFAULT_HANDSHAKE_TIMEOUT);
+    }
+}

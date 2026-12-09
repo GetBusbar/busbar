@@ -866,3 +866,50 @@ fn max_request_target_bytes_admits_n_and_refuses_n_plus_one() {
     );
     assert_eq!(budget.used(), (0, 0), "refused before any charge");
 }
+
+/// The pad of [`padded_head`] (128 fixed lines) whose encoded records total exactly MAX_HEAD_BYTES.
+fn pad_to_max_head_bytes() -> usize {
+    let base = padded_head("/", 128, 0).as_bytes().len();
+    let mut pad = MAX_HEAD_BYTES - base - 16;
+    while padded_head("/", 128, pad).as_bytes().len() < MAX_HEAD_BYTES {
+        pad += 1;
+    }
+    pad
+}
+
+/// LIM-MAX_HEAD_BYTES: a head whose encoded records total exactly MAX_HEAD_BYTES decodes.
+#[test]
+fn lim_max_head_bytes_at_limit_accepted() {
+    let at_cap = padded_head("/", 128, pad_to_max_head_bytes());
+    assert_eq!(
+        at_cap.as_bytes().len(),
+        MAX_HEAD_BYTES,
+        "the head totals exactly the bound"
+    );
+    let (budget, request) = request_budget(8 << 20);
+    let decoded = decode_head(at_cap.as_bytes(), &request);
+    assert!(decoded.is_ok(), "a head of exactly the bound decodes");
+    drop(decoded);
+    assert_eq!(budget.used(), (0, 0));
+}
+
+/// LIM-MAX_HEAD_BYTES: the next head size the encoding can express past MAX_HEAD_BYTES (records
+/// are padded to their alignment) is refused as too large before anything is charged.
+#[test]
+fn lim_max_head_bytes_over_limit_refused() {
+    let mut over_pad = pad_to_max_head_bytes() + 1;
+    while padded_head("/", 128, over_pad).as_bytes().len() <= MAX_HEAD_BYTES {
+        over_pad += 1;
+    }
+    let over = padded_head("/", 128, over_pad);
+    assert!(over.as_bytes().len() > MAX_HEAD_BYTES);
+    let (budget, request) = request_budget(8 << 20);
+    assert!(
+        matches!(
+            decode_head(over.as_bytes(), &request),
+            Err(InputError::HeadTooLarge)
+        ),
+        "a head past the bound is refused as too large"
+    );
+    assert_eq!(budget.used(), (0, 0), "refused before any charge");
+}

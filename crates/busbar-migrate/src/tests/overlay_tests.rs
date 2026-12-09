@@ -914,6 +914,31 @@ fn an_unauthenticated_overlay_or_index_leaves_both_active_paths_untouched() {
     }
 }
 
+/// LIM-MAX_OVERLAY_BYTES: an overlay of exactly 64 MiB is read, one byte more is refused.
+#[test]
+fn max_overlay_bytes_admits_n_and_refuses_n_plus_one() {
+    const LIMIT: u64 = 64 * 1024 * 1024;
+    assert_eq!(super::MAX_OVERLAY_BYTES, LIMIT);
+    let scratch = Scratch::new();
+    let path = scratch.dir().join(DEFAULT_OVERLAY_FILENAME);
+    let sized = |len: u64| {
+        std::fs::File::create(&path)
+            .expect("an overlay")
+            .set_len(len)
+            .expect("sized");
+        super::read_bounded(&path).map(|(bytes, _)| bytes.len() as u64)
+    };
+    assert_eq!(sized(LIMIT), Ok(LIMIT));
+    let refused = sized(LIMIT + 1).unwrap_err();
+    assert_eq!(refused.word(), "CONFIG");
+    assert!(
+        refused
+            .to_string()
+            .contains("is larger than 67108864 bytes"),
+        "{refused}"
+    );
+}
+
 /// Aikido 1349745091: a folded overlay is a protected file of its own. When it is a link, a key
 /// beside its real target is refused at the plan and at the write, before anything is sealed; a key
 /// in a directory of its own folds it.
@@ -948,4 +973,34 @@ fn a_recovery_key_beside_the_real_target_of_a_linked_overlay_is_refused_before_s
     assert_eq!(write(&plan, &accept), Ok(Written::Stamped));
     assert!(is_poison(&o));
     assert!(overlay_backup(&o).is_file());
+}
+
+/// LIM-MAX_OVERLAY_BYTES: a 1.5.5 overlay of exactly MAX_OVERLAY_BYTES bytes is read.
+#[test]
+fn lim_max_overlay_bytes_at_limit_accepted() {
+    let scratch = Scratch::new();
+    let path = scratch.dir().join("overlay-at.json");
+    let size = usize::try_from(super::MAX_OVERLAY_BYTES).expect("fits");
+    std::fs::write(&path, vec![b' '; size]).expect("written");
+    match super::read_bounded(&path) {
+        Ok((bytes, _)) => assert_eq!(bytes.len(), size, "every byte is read"),
+        Err(refusal) => panic!("an overlay of exactly the bound is read, got {refusal:?}"),
+    }
+}
+
+/// LIM-MAX_OVERLAY_BYTES: a 1.5.5 overlay one byte over MAX_OVERLAY_BYTES is refused.
+#[test]
+fn lim_max_overlay_bytes_over_limit_refused() {
+    let scratch = Scratch::new();
+    let path = scratch.dir().join("overlay-over.json");
+    let size = usize::try_from(super::MAX_OVERLAY_BYTES).expect("fits") + 1;
+    std::fs::write(&path, vec![b' '; size]).expect("written");
+    match super::read_bounded(&path) {
+        Err(crate::Refusal::Config(message)) => assert!(
+            message.contains("larger than"),
+            "the refusal names the size bound: {message}"
+        ),
+        Err(other) => panic!("expected the size refusal, got {other:?}"),
+        Ok(_) => panic!("an overlay one byte over the bound is refused"),
+    }
 }

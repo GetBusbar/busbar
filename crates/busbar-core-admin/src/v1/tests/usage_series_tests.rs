@@ -243,6 +243,76 @@ fn usage_day_parse_is_strict_utc() {
     assert_eq!(parse_utc_day("2024-02-29T00:00"), None);
 }
 
+fn observation_at(
+    rate_time: u64,
+    count: Count,
+) -> busbar_kernel::persistence::observations::DatedRecord {
+    busbar_kernel::persistence::observations::DatedRecord {
+        principal: "ka".into(),
+        group: "g1".into(),
+        instance: "series-instance".into(),
+        destination: "series-destination".into(),
+        accounting_namespace: "series".into(),
+        serving_subject: "series-subject".into(),
+        rated_subject: "series-subject".into(),
+        rate_time,
+        classes: std::collections::BTreeMap::from([(0, "input".to_string())]),
+        rates_nanos: std::collections::BTreeMap::from([(0, 0)]),
+        counts: std::collections::BTreeMap::from([(0, count)]),
+        spent_nanos: 0,
+    }
+}
+
+/// METERING_DAY (= METERING_BUCKET_SECS) is 86_400 s: a range day `D` reads the dated
+/// observations whose rate time lies in `[D, D + 86_400)`. An observation at the day's start and
+/// one at its last second (`D + 86_399`) are counted; one at exactly `D + 86_400` belongs to the
+/// next day and is not.
+#[test]
+fn a_series_day_reads_observations_up_to_metering_day_and_not_one_second_past() {
+    assert_eq!(DAY, 86_400);
+    let records = vec![
+        observation_at(D1, Count::ONE),
+        observation_at(D1 + DAY - 1, Count::ONE),
+        observation_at(D1 + DAY, Count::from_integer(100).unwrap()),
+    ];
+    let days = vec![(
+        D1,
+        (
+            (Vec::<MeteringRow>::new(), HashMap::new(), Vec::new()),
+            records,
+        ),
+    )];
+    let all =
+        project_usage_series(cost(), None, None, DAY * 20_000, days, &spec(D1, D1, &[])).unwrap();
+    assert_eq!(all.items.len(), 1);
+    assert_eq!(
+        all.items[0].usage.classes["input"].count,
+        Count::from_integer(2).unwrap(),
+        "the day holds its first and last second, not the next day's first"
+    );
+
+    let next_day_only = vec![(
+        D1,
+        (
+            (Vec::<MeteringRow>::new(), HashMap::new(), Vec::new()),
+            vec![observation_at(D1 + DAY, Count::ONE)],
+        ),
+    )];
+    let none = project_usage_series(
+        cost(),
+        None,
+        None,
+        DAY * 20_000,
+        next_day_only,
+        &spec(D1, D1, &[]),
+    )
+    .unwrap();
+    assert!(
+        none.items.is_empty(),
+        "an observation at D + 86_400 is not day D's"
+    );
+}
+
 static SERIES_PLANE: busbar_kernel::plane_driver::registry::PlaneDecl =
     busbar_kernel::plane_driver::registry::PlaneDecl {
         declaration: busbar_kernel::plane_driver::registry::PlaneDeclaration {

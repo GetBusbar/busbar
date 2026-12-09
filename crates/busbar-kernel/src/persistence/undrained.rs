@@ -489,8 +489,102 @@ mod limit_bounds {
         assert_eq!(FLUSH_WAIT, Duration::from_secs(2));
     }
 
+    /// FLUSH_WAIT is 2 s: with the admin audit queue's flush held, one settle pass is still waiting
+    /// on it 1.8 s in and gives up on it (counting the flush as not done) at 2 s, well before 3 s.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn flush_wait_holds_at_its_boundary() {
+        assert_eq!(FLUSH_WAIT, Duration::from_secs(2));
+        let _guard = ledger_test_guard().await;
+        let release = crate::audit::auditlog::hold_native_audit_drive().await;
+        let started = std::time::Instant::now();
+        let pass = tokio::spawn(undrained_records().settle_pass(Retrier::Owner));
+        tokio::time::sleep(Duration::from_millis(1_800)).await;
+        assert!(
+            !pass.is_finished(),
+            "1.8 s in, the pass still waits on the held flush"
+        );
+        let counts = tokio::time::timeout(Duration::from_secs(3), pass)
+            .await
+            .expect("the pass gives up on the flush at its bound")
+            .expect("the pass task completes");
+        let took = started.elapsed();
+        assert!(
+            took >= Duration::from_secs(2),
+            "the pass waited the whole 2 s, took {took:?}"
+        );
+        assert!(
+            took < Duration::from_secs(3),
+            "the pass gave up at 2 s, not later, took {took:?}"
+        );
+        assert_eq!(
+            counts.flush_failed, counts.recorded,
+            "a timed-out flush counts every recorded record as not flushed"
+        );
+        let _ = release.send(());
+        // The flush the timed-out pass kept now finishes; a further pass takes it, so the next
+        // holder of the guard starts with no pass in flight.
+        let _ = undrained_records().settle_pass(Retrier::Owner).await;
+    }
+
     #[test]
     fn retry_every_is_exactly_its_published_value() {
         assert_eq!(RETRY_EVERY, Duration::from_secs(1));
+    }
+
+    /// LIM-RETRY_EVERY: the retry task re-offers a refused record RETRY_EVERY (1 s) after it
+    /// starts and not before: at 999 ms the record is still refused and unretried; once the pass
+    /// due at 1000 ms has run it is accepted. A ledger of the test's own, so no other test's
+    /// record or closed retry task touches it; the admin queue it offers to is held exclusively.
+    #[tokio::test(start_paused = true)]
+    async fn the_retry_task_re_offers_a_refused_record_at_retry_every_and_not_before() {
+        let _guard = ledger_test_guard().await;
+        let ledger: &'static RecordLedger = Box::leak(Box::new(RecordLedger {
+            state: Mutex::new(LedgerState {
+                retained: BTreeMap::new(),
+                recorded: BTreeMap::new(),
+                generation: 0,
+                record_failed: BTreeMap::new(),
+                unconfirmed: BTreeMap::new(),
+                retry: Retry::Idle,
+                retried: 0,
+                confirmed: 0,
+            }),
+            pass: tokio::sync::Mutex::new(None),
+        }));
+        let seen = UndrainedWriter {
+            node: Some(7),
+            other_nodes: Vec::new(),
+            epoch: 3,
+            writer: [0x5a; 16],
+            host: None,
+            observed_by: ObservedBy::ExpiredLeasePass,
+        };
+        ledger
+            .lock()
+            .record_failed
+            .insert(seen.target(), seen.clone());
+        let retried = || ledger.lock().retried;
+
+        ledger.ensure_retry_task();
+        for _ in 0..200 {
+            tokio::task::yield_now().await;
+        }
+        tokio::time::advance(RETRY_EVERY - Duration::from_millis(1)).await;
+        for _ in 0..200 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(retried(), 0, "no retry pass before RETRY_EVERY");
+        assert!(ledger.has_unrecorded());
+
+        tokio::time::advance(Duration::from_millis(1)).await;
+        for _ in 0..10_000 {
+            if retried() == 1 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(retried(), 1, "the pass due at RETRY_EVERY re-offered it");
+        assert!(!ledger.has_unrecorded());
+        ledger.close_retry_task();
     }
 }

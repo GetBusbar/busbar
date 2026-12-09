@@ -221,6 +221,8 @@ struct Fake {
     seen: Arc<Seen>,
     dial: bool,
     silent: bool,
+    /// It takes the far end's answer and never opens the answered line (the answer never settles).
+    deaf: bool,
     /// The audio line's head was stated.
     opened: AtomicBool,
     /// The datagram security the offer asked for ([`secure_offer`]): the session's role, the far digest.
@@ -235,6 +237,7 @@ impl Fake {
             seen: Arc::clone(seen),
             dial,
             silent,
+            deaf: false,
             opened: AtomicBool::new(false),
             secure: Mutex::new(None),
             checks: AtomicUsize::new(0),
@@ -358,7 +361,7 @@ impl TransportPort for Fake {
         sink: &mut dyn FnMut(TransportOut<'_>),
     ) -> Result<(), PortError> {
         match ev {
-            TransportEvent::Rendezvous(_) if self.silent => {}
+            TransportEvent::Rendezvous(_) if self.silent || self.deaf => {}
             TransportEvent::Rendezvous(_) if self.dial => self.open_line(sink),
             TransportEvent::Rendezvous(description) => {
                 *self.secure.lock().unwrap() = asked_security(description);
@@ -750,6 +753,80 @@ fn the_outbox_drops_the_newest_past_its_bound_and_counts_them() {
     assert!(state.ended.is_none(), "a full outbox ends nothing");
 }
 
+/// PD-LIM1: a dialled leg's `answer` waits ANSWER_WAIT (30 s) for the answered lines: on the paused clock it is
+/// still waiting one millisecond short of it, and just past it the session is closed with its audited reason
+/// and the call answers `Unavailable`. The opening names a channel the deaf transport never opens: a dialled leg
+/// settles once its answer is taken and every channel its opening named has opened, so an opening that names
+/// none would settle at once and leave nothing to wait for.
+#[tokio::test]
+async fn answer_wait_fires_at_its_published_value() {
+    use std::task::{Context, Poll, Waker};
+
+    use super::{ANSWER_TIMEOUT, ANSWER_WAIT};
+
+    assert_eq!(ANSWER_WAIT, Duration::from_secs(30));
+    let seen = Arc::new(Seen::default());
+    let audit = Arc::new(Audit::default());
+    let writer = Audit::writer(&audit);
+    let session_audit = Arc::clone(&writer);
+    let opened = Arc::clone(&seen);
+    let open: Box<Open> = Box::new(
+        move |_: u32,
+              side: Side,
+              local: SocketAddr,
+              head: &[u8],
+              now: Instant,
+              mono_ns: u64,
+              fx: &mut Vec<Effect>|
+              -> Result<DatagramSession, RecordsDenied> {
+            // States its local offer, takes the far end's answer, and never opens the answered line.
+            let fake = Fake {
+                deaf: true,
+                ..Fake::new(&opened, matches!(side, Side::Dial), false)
+            };
+            DatagramSession::begin(
+                deps(fake, &session_audit),
+                side,
+                local,
+                head,
+                now,
+                mono_ns,
+                fx,
+            )
+        },
+    );
+    let carrier = ConnectorDatagramCarrier::over(open, listening(Some(LOOPBACK)), writer);
+    let mut opening = Reply::new();
+    opening
+        .put_pair(tag::PAIR, "channel", b"control")
+        .expect("the opening");
+    let (offer, leg) = carrier
+        .dial(ROUTE, opening.as_bytes())
+        .await
+        .unwrap_or_else(|_| panic!("dialled"));
+    assert_eq!(&*offer, "local-offer");
+    // From here the clock moves only as the test moves it.
+    tokio::time::pause();
+    let mut answering = leg.answer("far-answer");
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(answering.as_mut().poll(&mut cx).is_pending(), "waiting");
+    tokio::time::advance(ANSWER_WAIT - Duration::from_millis(1)).await;
+    assert!(
+        answering.as_mut().poll(&mut cx).is_pending(),
+        "still waiting one millisecond short of ANSWER_WAIT"
+    );
+    assert!(audit.ended().is_empty(), "nothing ended before the wait");
+    tokio::time::advance(Duration::from_millis(2)).await;
+    match answering.as_mut().poll(&mut cx) {
+        Poll::Ready(Err(RecordsDenied::Unavailable)) => {}
+        Poll::Ready(_) => panic!("the unanswered leg answers Unavailable"),
+        Poll::Pending => panic!("the wait ends at ANSWER_WAIT"),
+    }
+    assert_eq!(audit.ended(), vec![ended_row(ANSWER_TIMEOUT)]);
+    drop(answering);
+    drop(leg);
+}
+
 /// The published rendezvous wait is 10 s: a session that never states its description is still being waited for
 /// one second before it (9 s: nothing closed, nothing audited) and is closed `Unavailable` with
 /// `rendezvous_timeout` once ten seconds have passed, not before.
@@ -1010,4 +1087,82 @@ async fn a_large_peer_certificate_is_refused_cleanly_and_another_session_carries
         );
         drop(accepted(&carrier).await);
     }
+}
+
+/// LIM-MAX_DATAGRAM_SESSIONS: a carrier holding MAX_DATAGRAM_SESSIONS - 1 sessions still admits the
+/// MAX_DATAGRAM_SESSIONS-th (its own bound, not a test-sized one).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn lim_max_datagram_sessions_at_limit_accepted() {
+    let (carrier, seen, _) = fake(Some(LOOPBACK), false);
+    let held: Vec<_> = (0..super::super::MAX_DATAGRAM_SESSIONS - 1)
+        .map(|n| {
+            carrier
+                .sessions
+                .admit()
+                .unwrap_or_else(|| panic!("slot {n} is within the bound"))
+        })
+        .collect();
+    let last = accepted(&carrier).await;
+    assert_eq!(
+        seen.begun.load(Ordering::SeqCst),
+        1,
+        "the session at the bound is begun"
+    );
+    drop(last);
+    drop(held);
+}
+
+/// LIM-MAX_DATAGRAM_SESSIONS: with MAX_DATAGRAM_SESSIONS sessions held, one more is refused as
+/// capacity before any session is begun.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn lim_max_datagram_sessions_over_limit_refused() {
+    let (carrier, seen, _) = fake(Some(LOOPBACK), false);
+    let held: Vec<_> = (0..super::super::MAX_DATAGRAM_SESSIONS)
+        .map(|n| {
+            carrier
+                .sessions
+                .admit()
+                .unwrap_or_else(|| panic!("slot {n} is within the bound"))
+        })
+        .collect();
+    assert!(matches!(
+        carrier.accept(ROUTE, "offer").await,
+        Err(RecordsDenied::Quota)
+    ));
+    assert!(matches!(
+        carrier.dial(ROUTE, b"opening").await,
+        Err(RecordsDenied::Quota)
+    ));
+    assert_eq!(seen.begun.load(Ordering::SeqCst), 0, "no session begun");
+    drop(held);
+}
+
+/// LIM-MAX_DATAGRAM: the session's read buffer spans the whole UDP payload range, so no datagram a
+/// UDP length field can describe is cut short by it.
+#[test]
+fn lim_max_datagram_spans_every_udp_length() {
+    let largest_udp_length = usize::from(std::hint::black_box(u16::MAX));
+    assert!(
+        super::super::port::MAX_DATAGRAM > largest_udp_length,
+        "every UDP length value fits the read buffer"
+    );
+}
+
+/// LIM-MAX_DATAGRAM: the largest IPv4 UDP payload (65,507 bytes) is read whole by a session, within
+/// MAX_DATAGRAM.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn lim_max_datagram_at_limit_accepted() {
+    const LARGEST_IPV4_UDP_PAYLOAD: usize = 65_507;
+    assert!(std::hint::black_box(LARGEST_IPV4_UDP_PAYLOAD) <= super::super::port::MAX_DATAGRAM);
+    let (carrier, _, _) = fake(Some(LOOPBACK), false);
+    let leg = accepted(&carrier).await;
+    let far = UdpSocket::bind((LOOPBACK, 0)).unwrap();
+    let bytes = vec![b'y'; LARGEST_IPV4_UDP_PAYLOAD];
+    far.send_to(&bytes, leg.local).unwrap();
+    assert_eq!(
+        message(&leg).await,
+        bytes,
+        "the whole datagram is read, not cut short"
+    );
 }

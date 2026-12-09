@@ -2140,6 +2140,21 @@ fn a_data_unit_issues_once_after_a_successful_walk_for_its_own_verified_caller_o
     }
 }
 
+/// A plane-written member text goes to a log line cut to 64 bytes, on a character boundary.
+#[test]
+fn a_logged_member_text_keeps_sixty_four_bytes_and_cuts_the_sixty_fifth() {
+    assert_eq!(super::LOGGED_NAME_MAX, 64);
+    let at = "a".repeat(64);
+    assert_eq!(super::bounded(&at), at);
+    let past = "a".repeat(65);
+    assert_eq!(super::bounded(&past), at);
+    // A two-byte character that straddles byte 64 is cut whole; one that ends at byte 64 is kept.
+    let straddles = format!("{}é", "a".repeat(63));
+    assert_eq!(super::bounded(&straddles), "a".repeat(63));
+    let ends_at = format!("{}é", "a".repeat(62));
+    assert_eq!(super::bounded(&ends_at), ends_at);
+}
+
 #[test]
 fn client_body_clone_shares_payload_storage() {
     let body = ToClient::Body(vec![42_u8; 4096].into());
@@ -2182,4 +2197,48 @@ fn client_message_clone_shares_payload_storage() {
         "a message tee must retain the same allocation"
     );
     assert_eq!(*flags, 7);
+}
+
+/// EGRESS_CLASS_MAX is 4: a JUDGE in a `request` answer naming egress class 4 is taken as an
+/// intent, and one naming class 5 is the plane's fault (BadJudge), nothing taken.
+#[test]
+fn egress_class_max_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(super::EGRESS_CLASS_MAX, 4);
+    let judged = |class: u32| {
+        let effects = Emitted::default();
+        let mut once = super::Once::default();
+        let mut answer = super::Answer::default();
+        answer.take(
+            &PlaneOut::Judge {
+                check: 4,
+                class,
+                flags: 0,
+                dest: "example.com",
+            },
+            Origin::Request,
+            &mut once,
+            &effects,
+        );
+        (answer.violation, answer.intents.len())
+    };
+    assert_eq!(judged(4), (None, 1), "class 4 is judged");
+    assert_eq!(
+        judged(5),
+        (Some(Violation::BadJudge), 0),
+        "class 5 is the plane's fault"
+    );
+}
+
+/// LOGGED_NAME_MAX is 64: a plane-written name of 64 bytes is logged whole, one of 65 is cut to its
+/// first 64, and a cut never splits a character (a two-byte character straddling byte 64 is dropped).
+#[test]
+fn logged_name_max_admits_n_and_refuses_n_plus_one() {
+    assert_eq!(super::LOGGED_NAME_MAX, 64);
+    let at = "n".repeat(64);
+    assert_eq!(super::bounded(&at), at.as_str());
+    let over = "n".repeat(65);
+    assert_eq!(super::bounded(&over), &over[..64]);
+    let straddling = format!("{}é", "n".repeat(63));
+    assert_eq!(straddling.len(), 65);
+    assert_eq!(super::bounded(&straddling), "n".repeat(63));
 }
