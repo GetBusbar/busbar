@@ -214,3 +214,38 @@ fn stops_feed_no_breaker() {
     }
     assert_eq!(b.admit(NOW), Admit::Ready);
 }
+
+/// LIM-RETRY_AFTER_CLAMP_S (export/delivery.rs): a Retry-After of exactly 300 s is the retry
+/// schedule's business and opens no hold; one of 301 s holds the cell open for exactly 301 s.
+#[test]
+fn retry_after_clamp_s_holds_at_its_boundary() {
+    assert_eq!(RETRY_AFTER_CLAMP_S, 300);
+    let at = ExportBreaker::new();
+    at.record(
+        NOW,
+        Outcome::Failed {
+            code: F_UNAVAILABLE,
+            retry_after_s: Some(RETRY_AFTER_CLAMP_S),
+        },
+    );
+    assert_eq!(at.admit(NOW), Admit::Ready, "300 s: no hold");
+    let over = ExportBreaker::new();
+    over.record(
+        NOW,
+        Outcome::Failed {
+            code: F_UNAVAILABLE,
+            retry_after_s: Some(RETRY_AFTER_CLAMP_S + 1),
+        },
+    );
+    assert_eq!(
+        over.admit(NOW + RETRY_AFTER_CLAMP_S),
+        Admit::Held {
+            until: NOW + RETRY_AFTER_CLAMP_S + 1
+        },
+        "301 s: held for exactly the stated time"
+    );
+    assert!(matches!(
+        over.admit(NOW + RETRY_AFTER_CLAMP_S + 1),
+        Admit::Probe(_)
+    ));
+}
