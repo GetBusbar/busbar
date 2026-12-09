@@ -1136,8 +1136,9 @@ fn the_headless_minted_key_is_never_in_a_log_line_or_its_debug() {
 }
 
 /// BUSBAR-4001 (PD-ERR1): a verified identity whose exchange cannot mint (here the node runs no
-/// governance, so no key can be issued) is answered 500 `could not issue a key`, and the mint
-/// failure is logged at ERROR under BUSBAR-4001 (the code is in the log line, never the body).
+/// governance, so no key can be issued) is answered 500 with the coded line `BUSBAR-4001: could not
+/// issue a key` (its page last), and the mint failure is logged at ERROR under BUSBAR-4001 (the
+/// failure detail is in the log line, never the body).
 #[tokio::test]
 async fn err_busbar_4001_exchange_mint_failure_logs_the_code_and_answers_500() {
     #[derive(Clone, Default)]
@@ -1221,8 +1222,13 @@ async fn err_busbar_4001_exchange_mint_failure_logs_the_code_and_answers_500() {
     let body: json::Value = json::parse_value(&bytes).unwrap();
     assert_eq!(
         (status, body),
-        (500, json::json!({ "error": "could not issue a key" })),
-        "the client sees a generic 500 with no store detail"
+        (
+            500,
+            json::json!({
+                "error": "BUSBAR-4001: could not issue a key. See https://getbusbar.com/docs/1.6/errors/BUSBAR-4001"
+            })
+        ),
+        "the client sees a coded 500 with no store detail"
     );
 }
 
