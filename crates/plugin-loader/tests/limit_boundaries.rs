@@ -28,11 +28,19 @@ fn ref_chain(links: usize) -> String {
     )
 }
 
-/// A schema whose `properties` nest `levels` object schemas below the root.
-fn property_chain(levels: usize) -> String {
-    let mut schema = r#"{"type":"object"}"#.to_owned();
+/// A schema whose `properties` nest `levels` object schemas below the root, built as the validator's own
+/// document type rather than parsed: each level opens two JSON objects (the schema and its `properties`),
+/// so the text of 64 levels nests 129 deep and the JSON reader's own 128-level recursion limit would refuse
+/// it before the validator's bound is ever reached.
+fn property_chain<V>(levels: usize) -> V
+where
+    V: From<&'static str> + FromIterator<(&'static str, V)>,
+{
+    let object = || ("type", V::from("object"));
+    let mut schema: V = [object()].into_iter().collect();
     for _ in 0..levels {
-        schema = format!(r#"{{"type":"object","properties":{{"n":{schema}}}}}"#);
+        let properties: V = [("n", schema)].into_iter().collect();
+        schema = [object(), ("properties", properties)].into_iter().collect();
     }
     schema
 }
@@ -53,7 +61,7 @@ fn max_resolve_depth_admits_n_and_refuses_n_plus_one() {
 /// deep.
 #[test]
 fn max_scan_depth_admits_n_and_refuses_n_plus_one() {
-    assert_eq!(validate(&property_chain(64)), Ok(()));
-    let refused = validate(&property_chain(65)).unwrap_err();
+    assert_eq!(validate_secret_fields(&property_chain(64)), Ok(()));
+    let refused = validate_secret_fields(&property_chain(65)).unwrap_err();
     assert!(refused.contains("nests deeper than 64 levels"), "{refused}");
 }
