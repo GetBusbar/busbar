@@ -290,15 +290,17 @@ fn migration_note_states_what_a_refused_155_plugin_gets() {
     );
 }
 
+/// HOOKS-ATTACH (MAIN ruling 9 Dec 2026; CHANGELOG 1.6.0): a server's or agent's own `hooks:` list
+/// attaches, additive to the section's, and the hooks page says so.
 #[test]
-fn the_hooks_page_states_hooks_are_accepted_only_at_the_section_level() {
+fn the_hooks_page_states_a_registrations_own_hooks_add_to_the_section_list() {
     assert!(
-        !HOOKS_MD.contains("ADDS to the section list"),
-        "a per-server or per-agent hooks list is refused at start, so it adds to nothing"
+        HOOKS_MD.contains("ADDS to the section list"),
+        "a per-server or per-agent hooks list adds to the section list"
     );
     assert!(
-        HOOKS_MD.contains("accepted only at the section level"),
-        "the hooks page must say hooks: is section-level only"
+        !HOOKS_MD.contains("accepted only at the section level"),
+        "the hooks page no longer says hooks: is section-level only"
     );
 }
 

@@ -1472,3 +1472,66 @@ fn a_member_set_whose_members_attach_differing_lists_is_refused_at_capture() {
         "twins attaching the same list are one set"
     );
 }
+
+/// XC-F10 (MAIN ruling 3): a section pool (`tools.pools`, `agents.pools`) is walked under its own
+/// name; a call on it runs the global gate and the one list its members share, whether it names
+/// no member, the pool (W_MEMBER) or the member it pins (W_UPSTREAM, offered first by the pool
+/// walk), and is refused naming a registration outside the pool. A pool whose members, or the
+/// members of the pool it falls back to, attach differing lists is refused (BUSBAR-3112).
+#[tokio::test]
+async fn a_section_pool_runs_its_members_one_list_and_one_whose_lists_differ_is_refused() {
+    let cfg = nested_seat_config(
+        "servers",
+        "    a: { target: \"https://a.example\", hooks: [fs] }\n    \
+         b: { target: \"https://b.example\", hooks: [fs] }\n    \
+         c: { target: \"https://c.example\", hooks: [odd] }\n",
+    );
+    let capture = || {
+        Inputs::capture_walking(&cfg, "xyz".into(), Some("xyz".into()), None)
+            .unwrap_or_else(|why| panic!("the seat captures: {why}"))
+    };
+    let twins = ["a".to_owned(), "b".to_owned()];
+    let mut inputs = capture();
+    inputs
+        .walk_section_pools([("twins", &twins[..], None)])
+        .expect("twins attaching one list are a pool");
+    let bound = bind_nested(&inputs).await.expect("the seat binds");
+    let shared = Ok(vec!["guard".to_owned(), "fs".to_owned()]);
+    for container in ["", "twins", "a", "b"] {
+        assert_eq!(
+            gates_in(&bound, "twins", container),
+            shared,
+            "a call on the pool naming {container:?}"
+        );
+    }
+    assert!(
+        gates_in(&bound, "twins", "c").is_err(),
+        "a registration outside the pool is refused on its walk"
+    );
+    assert_eq!(
+        gates_in(&bound, "xyz", "c"),
+        Ok(vec!["guard".to_owned(), "odd".to_owned()]),
+        "the registration walk still runs each registration's own list"
+    );
+
+    let mixed = ["a".to_owned(), "c".to_owned()];
+    let refused = capture()
+        .walk_section_pools([("mixed", &mixed[..], None)])
+        .expect_err("a pool whose members attach differing lists is refused");
+    assert!(
+        refused.contains("BUSBAR-3112") && refused.contains("`mixed`"),
+        "{refused}"
+    );
+
+    let first = ["a".to_owned()];
+    let second = ["c".to_owned()];
+    assert!(
+        capture()
+            .walk_section_pools([
+                ("first", &first[..], Some("second")),
+                ("second", &second[..], None),
+            ])
+            .is_err(),
+        "a pool falling back to a pool whose members attach another list is refused"
+    );
+}
