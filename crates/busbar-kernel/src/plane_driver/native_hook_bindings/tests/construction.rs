@@ -1560,3 +1560,83 @@ fn a_registration_named_like_its_walk_or_a_list_naming_a_hook_twice_is_refused_a
         "a registration's list naming a hook twice is refused"
     );
 }
+
+/// [`nested_seat_config`] whose section block `rk` writes `section_hooks` as its section-level
+/// `hooks:` list. The section reaches the seat as `resolve` hands it on: core's view of the section
+/// (`DeployCfg::core_section`, the plane's bag with the lifted section words set back), carried raw
+/// under the instance name among the endpoint resources.
+fn sectioned_seat_config(key: &str, section_hooks: &str, registrations: &str) -> RootCfg {
+    use crate::config::grammar::{Item, ItemKind, Standing};
+    let grammar = crate::config::Grammar::new(Default::default(), Default::default(), Vec::new())
+        .with_items(vec![Item {
+            kind: ItemKind::Section,
+            name: "xyz".to_owned(),
+            module: "plane-xyz".to_owned(),
+            image: "linked".to_owned(),
+            standing: Standing::Counts,
+        }])
+        .with_section_keys([("rk".to_owned(), "xyz".to_owned())])
+        .with_registration_paths([("xyz".to_owned(), vec![format!("/{key}/*")])]);
+    let deploy = crate::config::deploy_from_yaml_str(
+        &format!("rk:\n  hooks: {section_hooks}\n  {key}:\n{registrations}providers: {{}}\n"),
+        &grammar,
+    )
+    .expect("a section list and registrations that attach hooks load");
+    let base = crate::config::deploy_from_yaml_str(
+        "store: { module: memory }\n",
+        &crate::config::Grammar::empty(),
+    )
+    .unwrap();
+    let mut cfg = crate::config::resolve(&base, &Default::default()).unwrap();
+    cfg.min3 = crate::config::min3::parse_min3(&deploy).expect("the plane's keys are read");
+    let written = deploy
+        .core_section("xyz")
+        .expect("the section `rk` is written for instance `xyz`");
+    let raw: std::sync::Arc<dyn std::any::Any + Send + Sync> =
+        std::sync::Arc::new(("xyz", written));
+    cfg.endpoint_resources.insert("xyz", raw);
+    for name in ["guard", "fs", "odd"] {
+        cfg.hooks.insert(name.into(), definition());
+    }
+    cfg.global_hooks = vec!["guard".into()];
+    cfg
+}
+
+/// docs/hooks.md "The other two planes": a section's `hooks:` (`tools.hooks`, `agents.hooks`) is
+/// the reserved all-server (all-agent) attach and fires for EVERY registration of the section; a
+/// server's (agent's) own `hooks:` list ADDS to it: it runs after the section's, for a call routed
+/// to that registration only, and a registration with no list of its own runs the section's
+/// alone. A name already in the section list fires once, at its first position. Section `rk`
+/// attaches `odd` (beside the global gate `guard`); `a` lists [odd, fs], `b` none. A call routed
+/// to `a` runs [guard, odd, fs] (`odd` once), to `b` [guard, odd]; a call naming no registration
+/// is refused (fail closed), never given the section list alone.
+#[tokio::test]
+async fn a_sections_hooks_fire_for_every_registration_and_its_own_list_adds_after_them() {
+    for key in ["servers", "agents"] {
+        let cfg = sectioned_seat_config(
+            key,
+            "[odd]",
+            "    a: { target: \"https://a.example\", hooks: [odd, fs] }\n    \
+             b: { target: \"https://b.example\" }\n",
+        );
+        let inputs = Inputs::capture_walking(&cfg, "xyz".into(), Some("xyz".into()), None)
+            .unwrap_or_else(|why| panic!("{key}: the seat captures: {why}"));
+        let bound = bind_nested(&inputs)
+            .await
+            .unwrap_or_else(|why| panic!("{key}: the seat binds: {why}"));
+        assert_eq!(
+            gates_in(&bound, "xyz", "a"),
+            Ok(vec!["guard".to_owned(), "odd".to_owned(), "fs".to_owned()]),
+            "{key}: a call routed to `a` runs the section's list, then a's own, `odd` once"
+        );
+        assert_eq!(
+            gates_in(&bound, "xyz", "b"),
+            Ok(vec!["guard".to_owned(), "odd".to_owned()]),
+            "{key}: `b`, with no list of its own, runs the section's list alone"
+        );
+        assert!(
+            gates_in(&bound, "xyz", "").is_err(),
+            "{key}: a call naming no registration is refused, never given the section list alone"
+        );
+    }
+}
