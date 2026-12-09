@@ -1066,3 +1066,154 @@ fn a_starter_waits_on_a_newer_owners_live_format_conversion_with_busbar_9025_the
     assert!(line.contains("claim_in_s="), "{line}");
     assert!(!logged.contains("BUSBAR-9013"), "{logged}");
 }
+
+/// The store as the boot hands it to admission, under a newer owner whose conversion never stops
+/// changing: every read naming the step cursor answers a cursor value no read answered before (the
+/// owner commits a new step between any two polls), and every commit attempted through it is
+/// counted.
+struct Progressing {
+    watched: Watched,
+    steps: std::sync::atomic::AtomicU64,
+}
+
+impl busbar_contract::persistence::PersistenceBackend for Progressing {
+    fn info(&self) -> busbar_contract::persistence::BackendInfo {
+        self.watched.info()
+    }
+    fn read(
+        &self,
+        request: std::sync::Arc<busbar_contract::persistence::Read>,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::ReadResult> {
+        Box::pin(async move {
+            let cursor = request
+                .addresses
+                .iter()
+                .position(|address| address.key == busbar_migrate::records::CURSOR_KEY);
+            let answer = self.watched.read(request).await?;
+            let Some(at) = cursor else {
+                return Ok(answer);
+            };
+            Ok(match answer {
+                busbar_contract::persistence::ReadResult::Values {
+                    observed_at,
+                    mut values,
+                } => {
+                    if values.get(at).is_some_and(Option::is_some) {
+                        let step = self.steps.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        values[at] = Some(busbar_contract::Secret::new(
+                            format!("page {step}").into_bytes(),
+                        ));
+                    }
+                    busbar_contract::persistence::ReadResult::Values {
+                        observed_at,
+                        values,
+                    }
+                }
+                other => other,
+            })
+        })
+    }
+    fn scan(
+        &self,
+        request: std::sync::Arc<busbar_contract::persistence::Scan>,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::Page> {
+        self.watched.scan(request)
+    }
+    fn commit(
+        &self,
+        candidate: busbar_contract::persistence::PreparedCandidate,
+        key: busbar_contract::persistence::CommitKey,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::Decision> {
+        self.watched.commit(candidate, key)
+    }
+    fn clock(
+        &self,
+        dataset: busbar_contract::persistence::DatasetId,
+    ) -> busbar_contract::persistence::Call<'_, busbar_contract::persistence::ClockObservation>
+    {
+        self.watched.clock(dataset)
+    }
+    fn max_commit_bytes(&self) -> Option<usize> {
+        self.watched.max_commit_bytes()
+    }
+}
+
+/// BUSBAR-9025's wait is bounded (docs/diagnostics.md "### BUSBAR-9025",
+/// docs/errors/1.6/BUSBAR-9025.md): a newer owner whose conversion rows keep changing (its writer
+/// heartbeating, a new step committed between every two polls) never stalls for the 90 s window,
+/// so without a total cap the boot would wait forever. Admission waits at most
+/// `NEWER_CONVERSION_WAIT_CAP` (2 x `FIRST_START_STALL`, 180 s) and then refuses NEWER exactly as
+/// it does once the owner publishes: "run that version", nothing written, no commit attempted.
+/// Driven on tokio's paused clock (a current-thread runtime started paused) so the 180 s are
+/// virtual; the store itself runs on its own runtime. A real-time guard fails the test when the
+/// wait does not end.
+#[test]
+fn a_newer_owners_conversion_that_never_stalls_is_waited_on_for_at_most_the_cap_then_refused_newer()
+{
+    use busbar_kernel::persistence::startup::{FIRST_START_STALL, RECORD_FORMAT};
+    let store_rt = runtime();
+    let backend = store_rt.block_on(crate::root::real_store::native_backend());
+    let (old, ns, key, manifest) = current_store(&store_rt, &backend);
+    let owner = [0x9bu8; 16];
+    let newer = RECORD_FORMAT + 1;
+    let mut converting = manifest.clone();
+    converting[48..64].copy_from_slice(&owner);
+    converting[72..76].copy_from_slice(&newer.to_le_bytes());
+    let mut c = Candidate::default();
+    c.put
+        .push((ns, key.clone(), SecureVec::from(converting.clone())));
+    c.put
+        .push((ns, b"step".to_vec(), SecureVec::from(b"page 0".to_vec())));
+    assert_eq!(old.commit(c).unwrap(), Committed::Applied);
+
+    let progressing = std::sync::Arc::new(Progressing {
+        watched: Watched::over(backend),
+        steps: std::sync::atomic::AtomicU64::new(1),
+    });
+    let admitting_over: std::sync::Arc<dyn busbar_contract::persistence::PersistenceBackend> =
+        progressing.clone();
+    let (answered, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let paused = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .start_paused(true)
+            .build()
+            .expect("a paused current-thread runtime");
+        let outcome = paused.block_on(async move {
+            let started = tokio::time::Instant::now();
+            let admitted = crate::root::boot::admit_format(admitting_over, false).await;
+            (admitted.err(), started.elapsed())
+        });
+        let _ = answered.send(outcome);
+    });
+    let (refused, waited) = answer
+        .recv_timeout(std::time::Duration::from_secs(120))
+        .expect(
+            "admission never answered while the newer owner's conversion kept changing: the \
+             BUSBAR-9025 wait has no total cap",
+        );
+    let refused = refused.expect("admission admitted a store at a format this build does not read");
+    let cap = FIRST_START_STALL * 2;
+    assert!(
+        waited >= cap,
+        "admission refused after {waited:?}, before the {cap:?} cap, while the owner's conversion \
+         kept changing: {refused}"
+    );
+    assert!(
+        waited < cap + std::time::Duration::from_secs(5),
+        "admission waited {waited:?}, past the {cap:?} cap: {refused}"
+    );
+    for part in ["NEWER", "run that version", "nothing was written"] {
+        assert!(refused.contains(part), "{part:?} missing from {refused}");
+    }
+    assert_eq!(
+        progressing.watched.commits(),
+        0,
+        "this process wrote nothing: no commit attempted ({refused})"
+    );
+    assert_eq!(
+        old.read(ns, &key).unwrap().map(|m| m.to_vec()),
+        Some(converting),
+        "the manifest is the owner's, untouched"
+    );
+}
