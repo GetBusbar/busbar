@@ -1086,3 +1086,29 @@ fn anonymous_profile_binding_of_a_kind_no_loaded_plane_states_is_refused() {
         "the refusal names the field and its code:\n{text}"
     );
 }
+
+/// XC-F11 (BUSBAR-8014, docs/errors/1.6/BUSBAR-8014.md): the explicit open relay
+/// (`auth: { chain: [anonymous] }`) is said at boot at ERROR and unconditionally on stderr, "so the
+/// state cannot be masked by log configuration". The anonymous profile boots and its log carries
+/// the `[error]` stderr line naming the OPEN RELAY and the explicit anonymous chain, beside the
+/// BUSBAR-8014 diagnostic.
+#[test]
+fn anonymous_profile_boot_says_the_open_relay_at_error_on_stderr() {
+    let upstream = Scripted::start(200, &chat_answer(1, 1));
+    let tools = Upstream::start();
+    let node = boot("open-relay-banner", &upstream, &tools, true);
+    let log = node.log();
+    let line = log
+        .lines()
+        .find(|line| line.starts_with("[error]") && line.contains("OPEN RELAY"))
+        .unwrap_or_else(|| panic!("no `[error]` OPEN RELAY line on stderr at boot:\n{log}"));
+    assert!(
+        line.contains("chain: [anonymous]"),
+        "the banner names the explicit anonymous chain: {line}"
+    );
+    assert!(
+        log.lines()
+            .any(|line| line.contains("BUSBAR-8014") && line.contains("OPEN RELAY")),
+        "the BUSBAR-8014 diagnostic names the open relay:\n{log}"
+    );
+}
