@@ -171,9 +171,12 @@ mod limit_bounds {
     use super::*;
     use crate::records::{Candidate, Committed, Page, StoreFail};
 
+    /// A row address: (namespace, key).
+    type RowKey = ([u8; 16], Vec<u8>);
+
     /// Rows by (namespace, key); commits apply puts and deletes, predicates ignored.
     #[derive(Default)]
-    struct Rows(RefCell<BTreeMap<([u8; 16], Vec<u8>), Vec<u8>>>);
+    struct Rows(RefCell<BTreeMap<RowKey, Vec<u8>>>);
 
     impl RecordStore for Rows {
         fn scan(

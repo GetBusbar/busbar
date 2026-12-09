@@ -758,7 +758,6 @@ fn the_outbox_drops_the_newest_past_its_bound_and_counts_them() {
 /// and the call answers `Unavailable`.
 #[tokio::test]
 async fn answer_wait_fires_at_its_published_value() {
-    use std::future::Future as _;
     use std::task::{Context, Poll, Waker};
 
     use super::{ANSWER_TIMEOUT, ANSWER_WAIT};
