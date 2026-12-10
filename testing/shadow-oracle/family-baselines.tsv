@@ -1,0 +1,7 @@
+# FAMILIES NEWER THAN 1.5.5. One row per family 1.5.5 never served: <family>TAB<the release it first
+# appears in>. The corpus recorder (busbar-release-oracle `baseline::newer_families`, called by the
+# upgrade tests' `record.rs`) leaves a family out when it drives a binary of an older release line.
+#
+# streams: the streaming plane is new in 1.6.0 (OWNER RULING 2026-09-30, docs/design/1.6.0-QUESTIONS.md,
+# STREAMS-ORACLE); a 1.5.5 binary is never driven through it.
+streams	1.6.0-pre
