@@ -459,12 +459,11 @@ fn permanently_retired_delegated_signers_remain_hard_policy_vetoes() {
     assert_eq!(hard_seal_refusal(&refusal), Some(RejectKind::RetiredKey));
 }
 
-/// #260 (DES-1): on a FIPS backend (`EXTERNAL_PLUGINS == false`) busbar's own release signature
-/// is not the whole proof. A first-party plugin whose release seal does not attest that the
-/// crypto-graph and fips-verify gates ran for it is refused `crypto_unattested`, whatever the
-/// operator opted in to; the same plugin still loads on a backend that admits external plugins.
+/// On a FIPS backend with default posture (`plugins.trust.fips_strict: false`), a first-party
+/// release without a FIPS gate claim is ADMITTED by default (non-FIPS/unverified plugins load with
+/// loud callouts rather than hard refusal).
 #[test]
-fn on_a_fips_backend_a_first_party_seal_without_the_gate_claim_is_refused() {
+fn on_a_fips_backend_an_unattested_first_party_seal_loads_by_default() {
     let r = Release::new();
     let m = r.good(unsealed(), &r.kms);
     let open = TrustPolicy {
@@ -475,18 +474,12 @@ fn on_a_fips_backend_a_first_party_seal_without_the_gate_claim_is_refused() {
         let _fips = FipsBackend::link();
         evaluate(LIB, &m, &open)
     };
-    let e = judged.expect_err("a FIPS build refuses an unattested first-party release");
-    assert_eq!(e.kind.code(), "crypto_unattested", "{}", e.reason);
-    assert!(
-        e.reason.contains("crypto-graph") && e.reason.contains("fips-verify"),
-        "the refusal names the gates the release must attest: {}",
-        e.reason
-    );
     assert_eq!(
-        evaluate(LIB, &m, &open),
+        judged,
         Ok(first_party()),
-        "a backend that admits external plugins never reads the gate claim"
+        "default FIPS posture admits unattested first-party plugins with callouts"
     );
+    assert_eq!(evaluate(LIB, &m, &open), Ok(first_party()));
 }
 
 const GATE_COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -529,38 +522,24 @@ fn on_a_fips_backend_a_release_attesting_both_gates_for_it_loads_as_first_party(
 }
 
 #[test]
-fn on_a_fips_backend_a_release_missing_a_gate_or_attesting_another_backend_is_refused() {
+fn on_a_fips_backend_a_release_missing_a_gate_or_attesting_another_backend_loads_by_default() {
     let r = Release::new();
     let open = TrustPolicy {
         allow_untrusted: true,
         ..r.policy()
     };
-    for (claim, names) in [
-        (attest("fips", &["crypto-graph"]), "fips-verify"),
-        (
-            attest("fips", &["fips-verify", "extra-gate"]),
-            "crypto-graph",
-        ),
-        (
-            attest("software", &["crypto-graph", "fips-verify"]),
-            "'software'",
-        ),
+    for claim in [
+        attest("fips", &["crypto-graph"]),
+        attest("fips", &["fips-verify", "extra-gate"]),
+        attest("software", &["crypto-graph", "fips-verify"]),
     ] {
         let m = r.attested(unsealed(), claim.clone());
-        let e = on_fips(&m, &open).expect_err("refused");
         assert_eq!(
-            e.kind,
-            RejectKind::CryptoUnattested,
-            "{claim:?}: {}",
-            e.reason
-        );
-        assert_eq!(e.kind.code(), "crypto_unattested");
-        assert!(e.reason.contains(names), "{claim:?}: {}", e.reason);
-        assert_eq!(
-            evaluate(LIB, &m, &open),
+            on_fips(&m, &open),
             Ok(first_party()),
-            "a backend that admits external plugins never reads the claim"
+            "{claim:?}: default FIPS posture admits unattested releases with callouts"
         );
+        assert_eq!(evaluate(LIB, &m, &open), Ok(first_party()));
     }
 }
 

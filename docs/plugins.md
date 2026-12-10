@@ -691,17 +691,22 @@ get code executed, and a compromised or replayed plugin must not load.
    explicitly allowlisted by key and exact plugin names. Unsigned or unknown-publisher plugins are logged and skipped
    unless the operator sets `allow_untrusted`,
    and a skipped plugin is never `dlopen`ed: its initialization code never runs, not at boot, not
-   from the admin catalog, not from `--list-plugins`. A build whose crypto backend admits no
-   external plugin (`EXTERNAL_PLUGINS = false`, a FIPS build) loads only a dropped-in plugin that
-   verifies against busbar's embedded release key. It refuses everything else (code
-   `external_crypto`, BUSBAR-6002, a rejected `plugin.trust` audit record) whatever `publishers`,
-   `allow_untrusted` says. Busbar's own release loads there only when its release seal also
-   attests that the crypto-graph and fips-verify gates ran for it for that backend; otherwise it is
-   refused `crypto_unattested` (BUSBAR-6002, the same audit record).
-   **Oracle is not available in the FIPS edition**: it ships no Oracle store, and a dropped-in
-   `busbar-store-oracle` is refused here. Use the standard edition for Oracle.
-   Compiled-in plugins are built in the same build and
-   are unaffected.
+   from the admin catalog, not from `--list-plugins`. A FIPS build (`EXTERNAL_PLUGINS = false`)
+   supports the same dropped-in and compiled-in plugins as the standard edition and classifies every
+   plugin into three compliance tiers: `fips_verified` (first-party busbar plugin whose release seal
+   attests the `crypto-graph` and `fips-verify` gates for the active backend and uses host
+   cryptography), `known_non_fips` (for example Oracle or MySQL store plugins that rely on
+   non-FIPS authentication or native client cryptography), or `unverified` (third-party plugins,
+   unsigned plugins permitted by `allow_untrusted`, or unattested releases). By default
+   (`plugins.trust.fips_strict: false`), `known_non_fips` and `unverified` plugins are admitted
+   under normal signature trust rules with explicit compliance callouts: `BUSBAR-6022` warnings in
+   boot logs and `--validate`, `non_fips_plugin_loaded` entries in `/api/v1/admin/info` warnings,
+   the structured `fips` object (`status`, `compliant`, `notice`) in `/api/v1/admin/plugins`, and a
+   degraded `plugin.fips.non_compliant` audit record. Operators who require strict fail-closed
+   enforcement can set `plugins.trust.fips_strict: true` to refuse `known_non_fips` and
+   `unverified` plugins (`external_crypto` or `crypto_unattested`, BUSBAR-6002, and a rejected
+   `plugin.trust` audit record).
+   Compiled-in plugins are built in the same build and are classified under the same policy.
 3. **Anti-downgrade.** A validly-signed but OLD release is still a signed artifact an attacker can
    replay. Every trusted plugin, Busbar's own and those signed by a publisher configured in
    `plugins.trust.publishers`, is automatically floored at the **highest version of that plugin

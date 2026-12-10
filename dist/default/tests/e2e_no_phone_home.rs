@@ -227,7 +227,7 @@ struct McpTls {
 
 impl McpTls {
     fn start(seen: Seen) -> McpTls {
-        use busbar_contract::crypto::testing::rcgen::{
+        use busbar_contract::crypto::testing::cert::{
             BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair, PublicKeyData as _,
         };
         let ca_key = KeyPair::generate().expect("a CA key");

@@ -240,9 +240,59 @@ impl AdminService {
             warnings.push(InfoWarning {
                 code: "overlay_ignored",
                 message: "booted with --config-only: the persisted config overlay was not \
-                          merged; a later reload or apply re-merges it",
+                          merged; a later reload or apply re-merges it"
+                    .to_owned(),
                 since_ms: started_at_ms.unwrap_or(0),
             });
+        }
+        let registry = &self.app.plugin_registry;
+        let mut fips_warned: Vec<_> = registry
+            .loadable()
+            .into_iter()
+            .filter_map(|row| {
+                let fips = registry.fips_status(&row.name)?;
+                (!fips.status.is_compliant()).then_some((row, fips))
+            })
+            .collect();
+        fips_warned.sort_by(|a, b| {
+            a.0.file
+                .cmp(&b.0.file)
+                .then_with(|| a.0.name.cmp(&b.0.name))
+        });
+        for (row, fips) in fips_warned {
+            let reason = fips
+                .reason
+                .as_deref()
+                .unwrap_or("not verified as FIPS-compliant");
+            warnings.push(InfoWarning {
+                code: "non_fips_plugin_loaded",
+                message: format!(
+                    "Engine is running in FIPS mode; plugin '{}' ({}) is {}: {reason}",
+                    row.name,
+                    row.version,
+                    fips.status.as_str()
+                ),
+                since_ms: started_at_ms.unwrap_or(0),
+            });
+        }
+        for row in registry.linked() {
+            let Some(fips) = built_in_fips_view(&row.name, self.app.plugin_admission) else {
+                continue;
+            };
+            if !fips.compliant {
+                let reason = fips
+                    .notice
+                    .as_deref()
+                    .unwrap_or("not verified as FIPS-compliant");
+                warnings.push(InfoWarning {
+                    code: "non_fips_plugin_loaded",
+                    message: format!(
+                        "Engine is running in FIPS mode; plugin '{}' ({}) is {}: {reason}",
+                        row.name, row.version, fips.status
+                    ),
+                    since_ms: started_at_ms.unwrap_or(0),
+                });
+            }
         }
         let deployment_id = live.map(|l| l.deployment_id().to_string());
         let node_id = live.map(|l| l.node_id());
@@ -799,6 +849,24 @@ impl AdminService {
                         .unwrap_or_default(),
                 ));
             }
+            if view.fips.is_none() {
+                view.fips = self
+                    .app
+                    .plugin_registry
+                    .fips_status(&view.name)
+                    .or_else(|| {
+                        (view.loader == "external")
+                            .then(|| {
+                                view.target
+                                    .as_deref()
+                                    .and_then(|target| self.app.plugin_registry.fips_status(target))
+                            })
+                            .flatten()
+                    })
+                    .as_ref()
+                    .map(plugin_fips_view)
+                    .or_else(|| built_in_fips_view(&view.name, self.app.plugin_admission));
+            }
             if view.configuration.is_none() {
                 let row = self.app.plugin_registry.resolve(&view.name);
                 let declaration = admission(&self.app).ok().and_then(|admission| {
@@ -889,6 +957,7 @@ impl AdminService {
             if let Some(entry) = catalog_cache().lock().unwrap().get(&self.app.plugins_dir) {
                 if entry.inserted_at == at && entry.key == key {
                     out.extend(entry.rows.iter().cloned());
+                    fill_registry_fips(&mut out, self.app.plugin_registry.as_ref());
                     return Ok(out);
                 }
             }
@@ -933,6 +1002,7 @@ impl AdminService {
             }
 
             out.extend(rows);
+            fill_registry_fips(&mut out, self.app.plugin_registry.as_ref());
             Ok(out)
         } else {
             out.extend(Self::scan_store_plugin_rows(
@@ -940,6 +1010,7 @@ impl AdminService {
                 admission,
                 &self.app.plugins_cfg,
             )?);
+            fill_registry_fips(&mut out, self.app.plugin_registry.as_ref());
             Ok(out)
         }
     }
@@ -960,6 +1031,12 @@ impl AdminService {
                 .as_ref()
                 .map(|bytes| busbar_contract::redacted::sha256_hex(bytes));
             let mut view = plugin_inventory_view(row);
+            if let Some(fips) = bytes
+                .as_deref()
+                .and_then(|bytes| admission.fips_classification(bytes, cfg))
+            {
+                view.fips = Some(plugin_fips_view(&fips));
+            }
             view.configuration = Some(
                 match bytes.as_ref().and_then(|bytes| {
                     admission
@@ -2632,6 +2709,47 @@ impl UsageRollup {
         }
         Ok(self.usage)
     }
+}
+
+fn plugin_fips_view(
+    fips: &busbar_contract::plugin_rows::FipsClassification,
+) -> crate::v1::contract::PluginFipsView {
+    crate::v1::contract::PluginFipsView {
+        status: fips.status.as_str(),
+        compliant: fips.status.is_compliant(),
+        notice: fips.reason.clone(),
+    }
+}
+
+fn fill_registry_fips(
+    rows: &mut [PluginView],
+    registry: &dyn busbar_contract::plugin_rows::PluginRows,
+) {
+    for view in rows {
+        if view.fips.is_some() {
+            continue;
+        }
+        if let Some(fips) = registry.fips_status(&view.name) {
+            view.fips = Some(plugin_fips_view(&fips));
+        }
+    }
+}
+
+fn built_in_fips_view(
+    name: &str,
+    admission: Option<&dyn PluginAdmission>,
+) -> Option<crate::v1::contract::PluginFipsView> {
+    if let Some(fips) = admission.and_then(|a| a.built_in_fips_classification(name)) {
+        return Some(plugin_fips_view(&fips));
+    }
+    if busbar_contract::plugin_rows::is_fips_backend() {
+        return Some(crate::v1::contract::PluginFipsView {
+            status: busbar_contract::plugin_rows::FipsStatus::FipsVerified.as_str(),
+            compliant: true,
+            notice: None,
+        });
+    }
+    None
 }
 
 /// The store catalog's compiled-in rows: the root's admitted compiled-in MIN-3 images of kind store.

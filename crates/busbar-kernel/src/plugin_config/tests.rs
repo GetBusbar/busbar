@@ -497,7 +497,7 @@ fn committed_reads_each_ref_digest_and_a_failed_successor_changes_nothing() {
 /// Real certificates for the trust-anchor rule: each with its own subject name (so no two share an issuer name by
 /// accident), self-signed unless an issuer is given.
 mod anchor {
-    use busbar_contract::crypto::testing::rcgen;
+    use busbar_contract::crypto::testing::cert;
 
     /// A validity window in force today.
     pub(super) const IN_FORCE: ((i32, u8, u8), (i32, u8, u8)) = ((2020, 1, 1), (2045, 1, 1));
@@ -515,37 +515,37 @@ mod anchor {
         pub pem: String,
         pub der: Vec<u8>,
         pub key_pem: String,
-        params: rcgen::CertificateParams,
-        key: rcgen::KeyPair,
+        params: cert::CertificateParams,
+        key: cert::KeyPair,
     }
 
     fn params(
         name: &str,
         kind: &Kind,
         (from, to): ((i32, u8, u8), (i32, u8, u8)),
-    ) -> rcgen::CertificateParams {
+    ) -> cert::CertificateParams {
         let mut params =
-            rcgen::CertificateParams::new(vec![name.to_owned()]).expect("certificate parameters");
+            cert::CertificateParams::new(vec![name.to_owned()]).expect("certificate parameters");
         params
             .distinguished_name
-            .push(rcgen::DnType::CommonName, name);
+            .push(cert::DnType::CommonName, name);
         params.is_ca = match kind {
             Kind::Ca | Kind::CaThatCannotSignCertificates => {
-                rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained)
+                cert::IsCa::Ca(cert::BasicConstraints::Unconstrained)
             }
-            Kind::Leaf => rcgen::IsCa::ExplicitNoCa,
+            Kind::Leaf => cert::IsCa::ExplicitNoCa,
         };
         if matches!(kind, Kind::CaThatCannotSignCertificates) {
-            params.key_usages = vec![rcgen::KeyUsagePurpose::DigitalSignature];
+            params.key_usages = vec![cert::KeyUsagePurpose::DigitalSignature];
         }
-        params.not_before = rcgen::date_time_ymd(from.0, from.1, from.2);
-        params.not_after = rcgen::date_time_ymd(to.0, to.1, to.2);
+        params.not_before = cert::date_time_ymd(from.0, from.1, from.2);
+        params.not_after = cert::date_time_ymd(to.0, to.1, to.2);
         params
     }
 
     /// A self-signed certificate for `name`.
     pub fn made(name: &str, kind: Kind, window: ((i32, u8, u8), (i32, u8, u8))) -> Made {
-        let key = rcgen::KeyPair::generate().expect("a key");
+        let key = cert::KeyPair::generate().expect("a key");
         let params = params(name, &kind, window);
         let cert = params.self_signed(&key).expect("the certificate");
         Made {
@@ -559,9 +559,9 @@ mod anchor {
 
     /// A `CA:FALSE` certificate for `name` that `ca` issued.
     pub(super) fn issued_by(ca: Made, name: &str) -> Made {
-        let key = rcgen::KeyPair::generate().expect("a key");
+        let key = cert::KeyPair::generate().expect("a key");
         let params = params(name, &Kind::Leaf, IN_FORCE);
-        let issuer = rcgen::Issuer::new(ca.params, ca.key);
+        let issuer = cert::Issuer::new(ca.params, ca.key);
         let cert = params
             .signed_by(&key, &issuer)
             .expect("the issued certificate");

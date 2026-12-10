@@ -24,8 +24,6 @@ mod rand;
 mod sig;
 mod weak;
 
-#[cfg(feature = "test-support")]
-pub mod testing;
 #[cfg(feature = "tls")]
 mod tls;
 
@@ -44,6 +42,8 @@ pub use tls::{
 };
 
 /// The backend contract version `busbar-crypto` asserts. Raised on any breaking change to this API.
+/// 7 (RCGEN-OUT): API 6 plus ECDSA P-384 signing and ASN.1 verification ([`ecdsa_p384`]) and
+/// RSA-2048 key generation ([`rsa::generate_pkcs8_2048`]); removes `testing::rcgen`.
 /// 6 (core 2.2 host crypto): API 5 plus PBKDF2-HMAC-SHA512 ([`pbkdf2_hmac_sha512`]) and raw
 /// AES-256-CBC ([`aes_cbc`]), the algorithms a legacy database login (Oracle O5LOGON) needs.
 /// 5 (the 1.6.0 contract, rc.2 HOSTDIGEST): API 4 plus the incremental SHA-384 and SHA-512
@@ -55,7 +55,7 @@ pub use tls::{
 /// verification authority, and [`VALIDATION`]. 2 (MIN-3 H0b): `EXTERNAL_PLUGINS`, `hmac_sha384`,
 /// `aes_ctr::apply`, `ecdsa_p384`, the SPKI verification forms and
 /// `ed25519::SigningKey::from_pkcs8`.
-pub const API: u32 = 6;
+pub const API: u32 = 7;
 
 /// The DTLS growth beside the backend contract (not part of [`API`]): this backend's
 /// [`dtls_provider`], [`dtls_self_signed`] and [`DtlsCert`], on forked dimpl, whose every random

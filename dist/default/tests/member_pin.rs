@@ -26,7 +26,7 @@ use busbar_contract::conn::codes::{DIRECTION_OUTBOUND, EGRESS_DEFAULT, KEEP_NAME
 use busbar_contract::conn::{
     ConnError, ConnId, Conns, DeclaredConns, InstanceId, OpenDesc, PieceKind, PollConns,
 };
-use busbar_contract::crypto::testing::rcgen::{
+use busbar_contract::crypto::testing::cert::{
     self, BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair, PublicKeyData as _,
 };
 use busbar_contract::json::{json, Value};
@@ -68,7 +68,7 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn issued(cert: &rcgen::Certificate, key: &KeyPair) -> Issued {
+fn issued(cert: &cert::Certificate, key: &KeyPair) -> Issued {
     Issued {
         der: cert.der().to_vec(),
         pem: cert.pem(),

@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::tls::Tls;
-use busbar_contract::crypto::testing::rcgen;
+use busbar_contract::crypto::testing::cert;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
 use tokio_util::compat::TokioAsyncReadCompatExt;
@@ -61,10 +61,10 @@ fn the_key_info_walk_refuses_what_is_not_a_certificate() {
 
 /// A CA and a leaf it signs for `sans`: (ca_der, leaf_chain_der, leaf_key_der).
 fn ca_and_leaf(sans: &[&str]) -> (Vec<u8>, Vec<Vec<u8>>, Vec<u8>) {
-    use busbar_contract::crypto::testing::rcgen::{CertificateParams, IsCa, Issuer, KeyPair};
+    use busbar_contract::crypto::testing::cert::{CertificateParams, IsCa, Issuer, KeyPair};
     let ca_kp = KeyPair::generate().unwrap();
     let mut ca_params = CertificateParams::new(Vec::new()).unwrap();
-    ca_params.is_ca = IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    ca_params.is_ca = IsCa::Ca(cert::BasicConstraints::Unconstrained);
     let ca_cert = ca_params.self_signed(&ca_kp).unwrap();
     let issuer = Issuer::from_params(&ca_params, ca_kp);
     let leaf_kp = KeyPair::generate().unwrap();
@@ -270,8 +270,8 @@ fn a_client_identity_that_does_not_parse_is_refused() {
 }
 
 /// A self-signed certificate over `kp` naming `names`.
-fn cert_over(kp: &rcgen::KeyPair, names: &[&str]) -> Vec<u8> {
-    rcgen::CertificateParams::new(names.iter().map(|n| (*n).to_string()).collect::<Vec<_>>())
+fn cert_over(kp: &cert::KeyPair, names: &[&str]) -> Vec<u8> {
+    cert::CertificateParams::new(names.iter().map(|n| (*n).to_string()).collect::<Vec<_>>())
         .expect("params")
         .self_signed(kp)
         .expect("self-signed")
@@ -282,7 +282,7 @@ fn cert_over(kp: &rcgen::KeyPair, names: &[&str]) -> Vec<u8> {
 /// WHY THE PIN IS ON THE KEY AND NOT ON THE CERTIFICATE: a renewal re-issues the certificate and
 #[test]
 fn two_certificates_over_the_same_key_pin_identically_and_a_new_key_does_not() {
-    let kp = rcgen::KeyPair::generate().expect("key");
+    let kp = cert::KeyPair::generate().expect("key");
     let first = cert_over(&kp, &["agent.vendor.test"]);
     let second = cert_over(&kp, &["agent.vendor.test", "other.test"]);
     assert_ne!(first, second, "the two certificates must genuinely differ");
@@ -293,7 +293,7 @@ fn two_certificates_over_the_same_key_pin_identically_and_a_new_key_does_not() {
         "a renewal keeps the key, so it must keep the pin"
     );
     let other = cert_over(
-        &rcgen::KeyPair::generate().expect("key"),
+        &cert::KeyPair::generate().expect("key"),
         &["agent.vendor.test"],
     );
     assert_ne!(
@@ -307,7 +307,7 @@ fn two_certificates_over_the_same_key_pin_identically_and_a_new_key_does_not() {
 #[test]
 fn a_truncated_certificate_refuses_rather_than_hashing_whatever_it_reached() {
     let cert = cert_over(
-        &rcgen::KeyPair::generate().expect("key"),
+        &cert::KeyPair::generate().expect("key"),
         &["agent.vendor.test"],
     );
     assert!(peer_key_pin(&cert).is_some(), "the whole certificate pins");

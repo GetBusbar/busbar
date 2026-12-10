@@ -533,7 +533,7 @@ pub struct InfoWarning {
     /// the persisted config overlay was not merged; a later reload or apply re-merges it).
     pub code: &'static str,
     /// Core-written English for an operator; never parsed.
-    pub message: &'static str,
+    pub message: String,
     /// Epoch milliseconds since the condition holds.
     pub since_ms: u64,
 }
@@ -994,6 +994,19 @@ pub struct HookHealthView {
     pub detail: Option<String>,
 }
 
+/// FIPS compliance classification of a plugin under a FIPS crypto backend.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "openapi-schema", derive(schemars::JsonSchema))]
+pub struct PluginFipsView {
+    /// Compliance tier: `"fips_verified"`, `"known_non_fips"`, or `"unverified"`.
+    pub status: &'static str,
+    /// Whether the plugin is verified FIPS-compliant under the active FIPS module.
+    pub compliant: bool,
+    /// Compliance callout when non-compliant (`None` when `compliant` is true).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
+}
+
 /// Signed admin image trust evidence (ADMIN-API-1.6.r5 §16.3). Signature presence
 /// is informational; only a satisfying verifier result supplies a fingerprint.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1072,6 +1085,9 @@ pub struct PluginView {
     /// Malformed legacy schema text reports `schema_error`; an unreadable installed archive
     /// instead reports unavailable and cannot publish a verifiable URL.
     pub has_schema: bool,
+    /// FIPS compliance classification under a FIPS crypto backend (`None` on non-FIPS builds).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fips: Option<PluginFipsView>,
     /// The registered plugin version, or the signed manifest version for a dropped-in artifact.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
@@ -1126,6 +1142,7 @@ impl PluginView {
             file: None,
             archive_sha256: None,
             has_schema: false,
+            fips: None,
             version: None,
             publisher: None,
             interface_version: None,
@@ -1586,6 +1603,7 @@ impl std::fmt::Debug for PluginView {
             .field("file", &self.file)
             .field("archive_sha256", &self.archive_sha256)
             .field("has_schema", &self.has_schema)
+            .field("fips", &self.fips)
             .field("version", &self.version)
             .field("publisher", &self.publisher)
             .field("interface_version", &self.interface_version)

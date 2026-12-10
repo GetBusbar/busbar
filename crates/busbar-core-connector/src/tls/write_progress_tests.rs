@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use busbar_contract::crypto::{testing::rcgen, tls};
+use busbar_contract::crypto::{testing::cert, tls};
 use busbar_contract::response_delivery::{CarrierFault, CarrierProgressReader};
 use rustls::ConnectionTrafficSecrets as Traffic;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf};
@@ -129,8 +129,8 @@ async fn established_with_limit() -> Fixture {
 }
 
 async fn established_with_peer() -> PeerFixture {
-    let rcgen::CertifiedKey { cert, signing_key } =
-        rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+    let cert::CertifiedKey { cert, signing_key } =
+        cert::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
     let certificate = cert.der().clone();
     let mut roots = rustls::RootCertStore::empty();
     roots.add(certificate.clone()).unwrap();
@@ -418,8 +418,8 @@ fn funded_handshake_retires_partial_state_before_refunding_on_every_exit() {
 /// A TLS 1.2 server behind [`TrackedTls`] (scripting off: the carrier passes through), the raw
 /// carrier of its handshaken rustls client, and that client's record sealer.
 async fn established_tls12() -> (TrackedTls<ScriptIo>, DuplexStream, Sealer) {
-    let rcgen::CertifiedKey { cert, signing_key } =
-        rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+    let cert::CertifiedKey { cert, signing_key } =
+        cert::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
     let certificate = cert.der().clone();
     let mut roots = rustls::RootCertStore::empty();
     roots.add(certificate.clone()).unwrap();
@@ -591,8 +591,8 @@ async fn a_fatal_alert_rustls_queues_while_reading_is_sent_whole() {
 /// for the rest of the request makes none, so each side waited for the other.
 #[tokio::test]
 async fn a_key_update_answer_reaches_the_peer_while_the_server_waits_for_the_request() {
-    let rcgen::CertifiedKey { cert, signing_key } =
-        rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+    let cert::CertifiedKey { cert, signing_key } =
+        cert::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
     let certificate = cert.der().clone();
     let mut roots = rustls::RootCertStore::empty();
     roots.add(certificate.clone()).unwrap();

@@ -83,7 +83,7 @@ fn config_only_requested_matches_the_exact_flag_only() {
 fn data_workers_share_the_certificate_and_key_resolved_for_the_bind() {
     use busbar_kernel::config::secret::SecretResolver;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    let identity = busbar_contract::crypto::testing::rcgen::generate_simple_self_signed(vec![
+    let identity = busbar_contract::crypto::testing::cert::generate_simple_self_signed(vec![
         "localhost".into(),
     ])
     .unwrap();

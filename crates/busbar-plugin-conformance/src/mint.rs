@@ -3,7 +3,7 @@
 
 //! `[[jwt]]`: the bearer tokens a cases file states by their claims, minted for each run (`jwt.rs`), so a file
 //! commits no token, signature or key. Each key is a fresh RSA-2048 key drawn through the engine's crypto
-//! (busbar-crypto; rcgen over the same backend for the key generation); its private half lives only in this
+//! (busbar-crypto, RSA-2048 PKCS#8 key generation over the engine's backend); its private half lives only in this
 //! process. The file's text is rendered once, before it is read: every `{jwt:<name>}` becomes the token and every
 //! `{jwks:<keys>}` the JWKS serving those keys.
 //!
@@ -16,8 +16,7 @@
 //! tamper = "signature"            # optional: the signature does not verify
 //! ```
 
-use busbar_contract::crypto::rsa::SigningKey;
-use busbar_contract::crypto::testing::rcgen;
+use busbar_contract::crypto::rsa::{generate_pkcs8_2048, SigningKey};
 
 use crate::jwt::{self, Key, Spec, Tamper};
 use crate::node::{error, index, join, Error, Node};
@@ -27,10 +26,8 @@ pub const TOP: &str = "jwt";
 
 /// A fresh RSA-2048 signing key.
 fn draw(name: &str) -> Result<Key, String> {
-    let pair = rcgen::KeyPair::generate_rsa_for(&rcgen::PKCS_RSA_SHA256, rcgen::RsaKeySize::_2048)
-        .map_err(|e| format!("key `{name}`: {e}"))?;
-    let key =
-        SigningKey::from_pkcs8(&pair.serialize_der()).map_err(|e| format!("key `{name}`: {e}"))?;
+    let pkcs8 = generate_pkcs8_2048().map_err(|e| format!("key `{name}`: {e}"))?;
+    let key = SigningKey::from_pkcs8(&pkcs8).map_err(|e| format!("key `{name}`: {e}"))?;
     Ok(Key {
         public_pkcs1: key.public_key(),
         sign_rs256: Box::new(move |msg: &[u8]| -> Result<Vec<u8>, String> {

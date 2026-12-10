@@ -167,16 +167,16 @@ fn unfilled(text: &str) -> Option<String> {
 /// Returns its PEM and its standard-base64 SHA-256 SPKI pin.
 fn mock_certificate() -> (String, String) {
     use base64::Engine as _;
-    use busbar_contract::crypto::testing::rcgen::{self, PublicKeyData as _};
-    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
+    use busbar_contract::crypto::testing::cert::{self, PublicKeyData as _};
+    let key = cert::KeyPair::generate_for(&cert::PKCS_ECDSA_P256_SHA256)
         .expect("a P-256 key for the mock certificate");
-    let mut params = rcgen::CertificateParams::new(vec!["127.0.0.1".to_owned()])
-        .expect("certificate parameters");
-    params.distinguished_name = rcgen::DistinguishedName::new();
+    let mut params =
+        cert::CertificateParams::new(vec!["127.0.0.1".to_owned()]).expect("certificate parameters");
+    params.distinguished_name = cert::DistinguishedName::new();
     params
         .distinguished_name
-        .push(rcgen::DnType::CommonName, "127.0.0.1");
-    params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        .push(cert::DnType::CommonName, "127.0.0.1");
+    params.is_ca = cert::IsCa::Ca(cert::BasicConstraints::Unconstrained);
     let cert = params.self_signed(&key).expect("the mock certificate");
     let pin = base64::engine::general_purpose::STANDARD.encode(busbar_contract::crypto::sha256(
         &key.subject_public_key_info(),
@@ -187,16 +187,16 @@ fn mock_certificate() -> (String, String) {
 /// A fresh ed25519 card-signing public key: its SubjectPublicKeyInfo DER, standard base64.
 fn ed25519_signer() -> String {
     use base64::Engine as _;
-    use busbar_contract::crypto::testing::rcgen::{self, PublicKeyData as _};
-    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).expect("an ed25519 key");
+    use busbar_contract::crypto::testing::cert::{self, PublicKeyData as _};
+    let key = cert::KeyPair::generate_for(&cert::PKCS_ED25519).expect("an ed25519 key");
     base64::engine::general_purpose::STANDARD.encode(key.subject_public_key_info())
 }
 
 /// A fresh RSA-2048 private key, PKCS#8 PEM (`-----BEGIN PRIVATE KEY-----`), as a Google service
 /// account carries it.
 fn rsa_service_account_key() -> String {
-    use busbar_contract::crypto::testing::rcgen;
-    rcgen::KeyPair::generate_rsa_for(&rcgen::PKCS_RSA_SHA256, rcgen::RsaKeySize::_2048)
+    use busbar_contract::crypto::testing::cert;
+    cert::KeyPair::generate_rsa_for(&cert::PKCS_RSA_SHA256, cert::RsaKeySize::_2048)
         .expect("an RSA-2048 key")
         .serialize_pem()
         .trim()

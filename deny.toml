@@ -96,16 +96,19 @@ deny = [
     # Not yet on: `ring` for busbar-auth-oauth, -oidc and -sigv4 (#173; dist/default has no deny.toml of its own and reads this
     # one; core's own graph builds no ring, held by crypto-graph), `sha2` (busbar-auth-oauth) and `getrandom`/`rand_core` (busbar-store-memory,
     # -postgres, -sqlite): core is clean since oauth-as 1.1 (decision 228), these plugins move in §8 5-7.
-    { crate = "aws-lc-rs", wrappers = ["busbar-crypto-backend", "busbar-system-hammer", "quinn-proto", "rcgen", "rustls", "rustls-webpki", "x509-parser"], reason = "AWS-LC only through the crypto backend" },
+    { crate = "aws-lc-rs", wrappers = ["busbar-crypto-backend", "busbar-system-hammer", "quinn-proto", "rustls", "rustls-webpki"], reason = "AWS-LC only through the crypto backend" },
     { crate = "aws-lc-sys", wrappers = ["busbar-crypto-backend", "aws-lc-rs"], reason = "AWS-LC only through the crypto backend" },
     { crate = "aws-lc-fips-sys", wrappers = ["aws-lc-rs"], reason = "the private FIPS build only" },
     { crate = "ed25519-dalek", wrappers = ["busbar-crypto-backend"], reason = "Ed25519 is AWS-LC's, through the facade" },
     { crate = "ed25519", wrappers = ["busbar-crypto-backend", "ed25519-dalek"], reason = "Ed25519 is AWS-LC's, through the facade" },
     { crate = "curve25519-dalek", wrappers = ["busbar-crypto-backend", "ed25519-dalek"], reason = "the backend's pinned-key point check only (QE-BOOT-KEYCHECK); Ed25519 signing and verification are AWS-LC's" },
-    { crate = "rcgen", wrappers = ["busbar-crypto-backend", "busbar-system-hammer"], reason = "test certificates only: the crypto backend's `test-support` (the shipped DTLS certificate is DER on `der`, signed by AWS-LC; crates/busbar/tests/release_graph_has_no_rcgen.rs) and busbar-system-hammer, the test-only hammer, which mints its mock TLS and card certificates on AWS-LC (#247, busbar#429)" },
-    { crate = "x509-parser", wrappers = ["busbar-crypto-backend", "rcgen"], reason = "only rcgen's verifier carries it" },
-    { crate = "der-parser", wrappers = ["x509-parser"], reason = "only x509-parser carries it" },
-    { crate = "num-bigint", wrappers = ["der-parser", "num", "num-rational"], reason = "no bignum outside protocol parsers (224: BigUint RSA-OAEP deleted)" },
+    { crate = "rcgen", reason = "RCGEN-OUT: removed everywhere; test certificates use x509-cert + busbar-crypto (testing::cert) and busbar-system-hammer encodes DER on AWS-LC" },
+    { crate = "yasna", reason = "RCGEN-OUT: only rcgen pulled it (bit-vec 0.9.1 CVE-2026-68510)" },
+    { crate = "x509-parser", reason = "RCGEN-OUT: only rcgen carried it (replaced by x509-cert)" },
+    { crate = "der-parser", reason = "RCGEN-OUT: only x509-parser carried it" },
+    { crate = "asn1-rs", reason = "RCGEN-OUT: only x509-parser and der-parser carried it" },
+    { crate = "pem", reason = "RCGEN-OUT: only rcgen carried it" },
+    { crate = "num-bigint", wrappers = ["num", "num-rational"], reason = "no bignum outside protocol parsers (224: BigUint RSA-OAEP deleted)" },
     { crate = "num", wrappers = ["fraction"], reason = "jsonschema's number type only" },
     { crate = "num-rational", wrappers = ["num"], reason = "jsonschema's number type only" },
     { crate = "fraction", wrappers = ["jsonschema", "jsonschema-value"], reason = "jsonschema's number type only" },
@@ -180,8 +183,7 @@ skip = [
     { crate = "block-buffer@0.12", reason = "follows digest 0.11 (ed25519-dalek 3)" },
     { crate = "crypto-common@0.2", reason = "follows digest 0.11 (ed25519-dalek 3)" },
     { crate = "cpufeatures@0.3", reason = "sha2 0.11 and curve25519-dalek 5 (ed25519-dalek 3)" },
-    { crate = "base64@0.23", reason = "pem 4 via rcgen's `pem` feature, which only the tests enable" },
-    { crate = "nom@7", reason = "x509-parser, der-parser, asn1-rs and rusticata-macros (rcgen's verifier) are on nom 7; the MattJackson/dimpl fork (0.9.0) is on nom 8" },
+    { crate = "base64@0.23", reason = "hyper-util and serde-saphyr carry base64 0.23 while workspace crates pin 0.22" },
 ]
 
 [sources]

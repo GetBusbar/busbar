@@ -430,8 +430,8 @@ mod funded_tests {
         version: &'static rustls::SupportedProtocolVersion,
         ticketer: Arc<dyn ProducesTickets>,
     ) -> (Arc<rustls::ClientConfig>, Arc<rustls::ServerConfig>) {
-        let crate::testing::rcgen::CertifiedKey { cert, signing_key } =
-            crate::testing::rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let crate::testing::cert::CertifiedKey { cert, signing_key } =
+            crate::testing::cert::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
         let mut roots = rustls::RootCertStore::empty();
         roots.add(cert.der().clone()).unwrap();
         let mut client = rustls::ClientConfig::builder_with_provider(super::super::provider())

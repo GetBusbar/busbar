@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::task::Poll;
 use std::time::Duration;
 
-use busbar_contract::crypto::{testing::rcgen, tls};
+use busbar_contract::crypto::{testing::cert, tls};
 use busbar_contract::transport::wire::{ConnectionSecurity, SecuredIo};
 use busbar_kernel::limits::process_admission::{AdmissionClass, ProcessAdmission};
 use futures::io::{AsyncRead, AsyncWriteExt};
@@ -35,8 +35,8 @@ const CONNECTIONS: usize = 8;
 const PING: &[u8] = b"ping";
 
 fn configs() -> (Arc<rustls::ServerConfig>, Arc<rustls::ClientConfig>) {
-    let rcgen::CertifiedKey { cert, signing_key } =
-        rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+    let cert::CertifiedKey { cert, signing_key } =
+        cert::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
     let certificate = cert.der().clone();
     let mut roots = rustls::RootCertStore::empty();
     roots.add(certificate.clone()).unwrap();

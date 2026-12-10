@@ -556,37 +556,37 @@ fn succeeded(reply: &Reply) -> bool {
 
 // ── TLS destinations: one CA, leaf keys the test chooses ─────────────────────────────────────
 
-use busbar_contract::crypto::testing::rcgen;
+use busbar_contract::crypto::testing::cert;
 
 struct Ca {
-    issuer: rcgen::Issuer<'static, rcgen::KeyPair>,
+    issuer: cert::Issuer<'static, cert::KeyPair>,
     pem: String,
 }
 
 impl Ca {
     fn new() -> Ca {
-        let key = rcgen::KeyPair::generate().expect("a CA key");
-        let mut params = rcgen::CertificateParams::new(Vec::new()).expect("CA parameters");
-        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        let key = cert::KeyPair::generate().expect("a CA key");
+        let mut params = cert::CertificateParams::new(Vec::new()).expect("CA parameters");
+        params.is_ca = cert::IsCa::Ca(cert::BasicConstraints::Unconstrained);
         let cert = params.self_signed(&key).expect("the CA certificate");
         Ca {
             pem: cert.pem(),
-            issuer: rcgen::Issuer::new(params, key),
+            issuer: cert::Issuer::new(params, key),
         }
     }
 }
 
 /// A leaf key for `127.0.0.1` and its key pin (the SHA-256 of its SubjectPublicKeyInfo).
 struct Leaf {
-    key: rcgen::KeyPair,
+    key: cert::KeyPair,
     /// The key as core's `tls.pin_spki` writes it: `sha256:<64 hex>` of the SubjectPublicKeyInfo.
     spki: String,
 }
 
 impl Leaf {
     fn new() -> Leaf {
-        use rcgen::PublicKeyData as _;
-        let key = rcgen::KeyPair::generate().expect("a leaf key");
+        use cert::PublicKeyData as _;
+        let key = cert::KeyPair::generate().expect("a leaf key");
         let mut h = busbar_contract::crypto::Sha256::new();
         h.update(&key.subject_public_key_info());
         let spki = format!("sha256:{}", hex::encode(h.finish()));
@@ -603,7 +603,7 @@ struct TlsServer {
 
 impl TlsServer {
     fn start(ca: &Ca, presented: &Leaf) -> TlsServer {
-        let leaf = rcgen::CertificateParams::new(vec!["127.0.0.1".into()])
+        let leaf = cert::CertificateParams::new(vec!["127.0.0.1".into()])
             .expect("the leaf SAN")
             .signed_by(&presented.key, &ca.issuer)
             .expect("the leaf certificate");

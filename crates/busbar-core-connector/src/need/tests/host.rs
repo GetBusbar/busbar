@@ -1076,7 +1076,7 @@ async fn transport_need_time_refusal_is_the_gates() {
 /// A self-signed TLS endpoint on loopback for `localhost`: it answers each accepted conn's handshake (at
 /// once, or after the client's plaintext phase: a STARTTLS client sends its ClientHello next).
 async fn self_signed() -> u16 {
-    use busbar_contract::crypto::testing::rcgen::{generate_simple_self_signed, CertifiedKey};
+    use busbar_contract::crypto::testing::cert::{generate_simple_self_signed, CertifiedKey};
     use rustls::pki_types::pem::PemObject as _;
     use rustls::pki_types::{CertificateDer, PrivateKeyDer};
     let CertifiedKey { cert, signing_key } =

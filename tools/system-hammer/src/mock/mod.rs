@@ -358,31 +358,204 @@ where
     let _ = b.serve_connection(TokioIo::new(io), svc).await;
 }
 
+mod der_cert {
+    use aws_lc_rs::rand::SystemRandom;
+    use aws_lc_rs::signature::{EcdsaKeyPair, ECDSA_P256_SHA256_ASN1_SIGNING};
+    use base64::Engine as _;
+
+    /// ecdsa-with-SHA256 (OID 1.2.840.10045.4.3.2), parameters absent.
+    const SIG_ALG: [u8; 12] = [
+        0x30, 0x0a, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02,
+    ];
+    /// AlgorithmIdentifier for id-ecPublicKey (1.2.840.10045.2.1) + prime256v1 (1.2.840.10045.3.1.7).
+    const P256_SPKI_ALG: [u8; 21] = [
+        0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a, 0x86,
+        0x48, 0xce, 0x3d, 0x03, 0x01, 0x07,
+    ];
+
+    pub(super) fn tlv(tag: u8, body: &[u8]) -> Vec<u8> {
+        let len = body.len();
+        let mut out = Vec::with_capacity(4 + len);
+        out.push(tag);
+        if len < 0x80 {
+            out.push(len as u8);
+        } else {
+            let bytes = len.to_be_bytes();
+            let first = bytes
+                .iter()
+                .position(|&b| b != 0)
+                .unwrap_or(bytes.len() - 1);
+            let slice = &bytes[first..];
+            out.push(0x80 | (slice.len() as u8));
+            out.extend_from_slice(slice);
+        }
+        out.extend_from_slice(body);
+        out
+    }
+
+    pub(super) fn parts_tlv(tag: u8, parts: &[&[u8]]) -> Vec<u8> {
+        let total: usize = parts.iter().map(|p| p.len()).sum();
+        let mut body = Vec::with_capacity(total);
+        for p in parts {
+            body.extend_from_slice(p);
+        }
+        tlv(tag, &body)
+    }
+
+    fn bit_string(unused_bits: u8, data: &[u8]) -> Vec<u8> {
+        let mut body = Vec::with_capacity(1 + data.len());
+        body.push(unused_bits);
+        body.extend_from_slice(data);
+        tlv(0x03, &body)
+    }
+
+    pub(super) fn p256_spki(point: &[u8]) -> Vec<u8> {
+        parts_tlv(0x30, &[&P256_SPKI_ALG, &bit_string(0, point)])
+    }
+
+    fn cn_name(cn: &str) -> Vec<u8> {
+        let atv = parts_tlv(
+            0x30,
+            &[&[0x06, 0x03, 0x55, 0x04, 0x03], &tlv(0x0c, cn.as_bytes())],
+        );
+        tlv(0x30, &tlv(0x31, &atv))
+    }
+
+    fn serial_der(point: &[u8]) -> Vec<u8> {
+        let d = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, point);
+        let mut serial = [0_u8; 20];
+        serial.copy_from_slice(&d.as_ref()[..20]);
+        serial[0] = (serial[0] & 0x7e) | 0x01;
+        tlv(0x02, &serial)
+    }
+
+    fn ext(oid_body: &[u8], critical: bool, val_der: &[u8]) -> Vec<u8> {
+        let oid = tlv(0x06, oid_body);
+        let oct = tlv(0x04, val_der);
+        if critical {
+            parts_tlv(0x30, &[&oid, &[0x01, 0x01, 0xff], &oct])
+        } else {
+            parts_tlv(0x30, &[&oid, &oct])
+        }
+    }
+
+    pub(super) fn ext_basic_constraints(ca: bool) -> Vec<u8> {
+        let val: &[u8] = if ca {
+            &[0x30, 0x03, 0x01, 0x01, 0xff]
+        } else {
+            &[0x30, 0x00]
+        };
+        ext(&[0x55, 0x1d, 0x13], true, val)
+    }
+
+    pub(super) fn ext_key_usage_ca() -> Vec<u8> {
+        ext(&[0x55, 0x1d, 0x0f], true, &[0x03, 0x02, 0x01, 0x06])
+    }
+
+    pub(super) fn ext_key_usage_leaf() -> Vec<u8> {
+        ext(&[0x55, 0x1d, 0x0f], true, &[0x03, 0x02, 0x07, 0x80])
+    }
+
+    pub(super) fn ext_san(names: &[&str]) -> Vec<u8> {
+        let mut encoded = Vec::new();
+        for name in names {
+            if let Ok(ip) = name.parse::<std::net::IpAddr>() {
+                match ip {
+                    std::net::IpAddr::V4(v) => encoded.extend_from_slice(&tlv(0x87, &v.octets())),
+                    std::net::IpAddr::V6(v) => encoded.extend_from_slice(&tlv(0x87, &v.octets())),
+                }
+            } else {
+                encoded.extend_from_slice(&tlv(0x82, name.as_bytes()));
+            }
+        }
+        ext(&[0x55, 0x1d, 0x11], false, &tlv(0x30, &encoded))
+    }
+
+    pub(super) fn generate_p256() -> std::io::Result<(Vec<u8>, EcdsaKeyPair)> {
+        let rng = SystemRandom::new();
+        let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng)
+            .map_err(std::io::Error::other)?;
+        let kp = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref())
+            .map_err(std::io::Error::other)?;
+        Ok((pkcs8.as_ref().to_vec(), kp))
+    }
+
+    pub(super) fn sign_cert(
+        issuer_kp: &EcdsaKeyPair,
+        issuer_cn: &str,
+        subject_cn: &str,
+        subject_point: &[u8],
+        exts: &[Vec<u8>],
+    ) -> std::io::Result<Vec<u8>> {
+        let version_v3 = [0xa0_u8, 0x03, 0x02, 0x01, 0x02];
+        let serial = serial_der(subject_point);
+        let issuer = cn_name(issuer_cn);
+        let validity = parts_tlv(
+            0x30,
+            &[&tlv(0x17, b"200101000000Z"), &tlv(0x17, b"491231235959Z")],
+        );
+        let subject = cn_name(subject_cn);
+        let spki = p256_spki(subject_point);
+        let ext_refs: Vec<&[u8]> = exts.iter().map(Vec::as_slice).collect();
+        let exts_tlv = tlv(0xa3, &parts_tlv(0x30, &ext_refs));
+        let tbs = parts_tlv(
+            0x30,
+            &[
+                &version_v3,
+                &serial,
+                &SIG_ALG,
+                &issuer,
+                &validity,
+                &subject,
+                &spki,
+                &exts_tlv,
+            ],
+        );
+        let sig = issuer_kp
+            .sign(&SystemRandom::new(), &tbs)
+            .map_err(std::io::Error::other)?;
+        Ok(parts_tlv(
+            0x30,
+            &[&tbs, &SIG_ALG, &bit_string(0, sig.as_ref())],
+        ))
+    }
+
+    pub(super) fn pem_certificate(der: &[u8]) -> String {
+        let b64 = base64::engine::general_purpose::STANDARD.encode(der);
+        let mut out = String::from("-----BEGIN CERTIFICATE-----\n");
+        for chunk in b64.as_bytes().chunks(64) {
+            out.push_str(std::str::from_utf8(chunk).unwrap_or(""));
+            out.push('\n');
+        }
+        out.push_str("-----END CERTIFICATE-----\n");
+        out
+    }
+}
+
 /// A self-signed LEAF certificate (`basicConstraints` critical `CA:FALSE`) for
 /// 127.0.0.1/localhost, its SPKI pin and its PEM. A scenario pins it with `cert_spki` AND names
 /// the PEM as the member's own root (`tls.ca_cert_pem`): the pin is checked on top of the chain,
 /// never instead of it, and a `CA:TRUE` certificate served as the leaf is refused.
 fn tls_acceptor() -> std::io::Result<(tokio_rustls::TlsAcceptor, String, String)> {
+    use aws_lc_rs::signature::KeyPair as _;
     use base64::Engine as _;
-    use rcgen::PublicKeyData as _;
-    let signing_key = rcgen::KeyPair::generate().map_err(std::io::Error::other)?;
-    let mut params =
-        rcgen::CertificateParams::new(vec!["127.0.0.1".to_string(), "localhost".into()])
-            .map_err(std::io::Error::other)?;
-    params.is_ca = rcgen::IsCa::ExplicitNoCa;
-    let cert = params
-        .self_signed(&signing_key)
-        .map_err(std::io::Error::other)?;
-    let ck = rcgen::CertifiedKey { cert, signing_key };
-    let spki = ck.signing_key.subject_public_key_info();
+    let (pkcs8_der, kp) = der_cert::generate_p256()?;
+    let point = kp.public_key().as_ref();
+    let exts = [
+        der_cert::ext_basic_constraints(false),
+        der_cert::ext_san(&["127.0.0.1", "localhost"]),
+    ];
+    let cert_der = der_cert::sign_cert(&kp, "hammer mock leaf", "hammer mock leaf", point, &exts)?;
+    let spki = der_cert::p256_spki(point);
     let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &spki);
     let pin = format!(
         "sha256/{}",
         base64::engine::general_purpose::STANDARD.encode(digest.as_ref())
     );
-    let pem = ck.cert.pem();
-    let key = rustls::pki_types::PrivateKeyDer::Pkcs8(ck.signing_key.serialize_der().into());
-    let acceptor = server_acceptor(vec![ck.cert.der().clone()], key)?;
+    let pem = der_cert::pem_certificate(&cert_der);
+    let cert = rustls::pki_types::CertificateDer::from(cert_der);
+    let key = rustls::pki_types::PrivateKeyDer::Pkcs8(pkcs8_der.into());
+    let acceptor = server_acceptor(vec![cert], key)?;
     Ok((acceptor, pin, pem))
 }
 
@@ -419,38 +592,52 @@ struct CaIssued {
 }
 
 fn ca_issued() -> std::io::Result<CaIssued> {
-    let other = std::io::Error::other;
-    let ca_key = rcgen::KeyPair::generate().map_err(other)?;
-    let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).map_err(other)?;
-    ca_params
-        .distinguished_name
-        .push(rcgen::DnType::CommonName, "hammer mock root");
-    ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-    ca_params.key_usages = vec![
-        rcgen::KeyUsagePurpose::KeyCertSign,
-        rcgen::KeyUsagePurpose::CrlSign,
+    use aws_lc_rs::signature::KeyPair as _;
+    let (_, ca_kp) = der_cert::generate_p256()?;
+    let ca_exts = [
+        der_cert::ext_basic_constraints(true),
+        der_cert::ext_key_usage_ca(),
     ];
-    let ca = ca_params.self_signed(&ca_key).map_err(other)?;
-    let leaf_key = rcgen::KeyPair::generate().map_err(other)?;
-    let names = ["localhost", "127.0.0.1"]
-        .into_iter()
-        .chain(VENDOR_HOSTS)
-        .map(String::from)
-        .collect::<Vec<_>>();
-    let mut leaf_params = rcgen::CertificateParams::new(names).map_err(other)?;
-    leaf_params.is_ca = rcgen::IsCa::ExplicitNoCa;
-    leaf_params.key_usages = vec![rcgen::KeyUsagePurpose::DigitalSignature];
-    let issuer = rcgen::Issuer::from_params(&ca_params, &ca_key);
-    let leaf = leaf_params.signed_by(&leaf_key, &issuer).map_err(other)?;
-    let key = rustls::pki_types::PrivateKeyDer::Pkcs8(leaf_key.serialize_der().into());
-    let acceptor = server_acceptor(vec![leaf.der().clone()], key)?;
+    let ca_der = der_cert::sign_cert(
+        &ca_kp,
+        "hammer mock root",
+        "hammer mock root",
+        ca_kp.public_key().as_ref(),
+        &ca_exts,
+    )?;
+    let (leaf_pkcs8, leaf_kp) = der_cert::generate_p256()?;
+    let mut names = vec!["localhost", "127.0.0.1"];
+    names.extend_from_slice(&VENDOR_HOSTS);
+    let leaf_exts = [
+        der_cert::ext_basic_constraints(false),
+        der_cert::ext_key_usage_leaf(),
+        der_cert::ext_san(&names),
+    ];
+    let leaf_der = der_cert::sign_cert(
+        &ca_kp,
+        "hammer mock root",
+        "hammer mock leaf",
+        leaf_kp.public_key().as_ref(),
+        &leaf_exts,
+    )?;
+    let ca_pem = der_cert::pem_certificate(&ca_der);
+    let leaf_cert = rustls::pki_types::CertificateDer::from(leaf_der);
+    let key = rustls::pki_types::PrivateKeyDer::Pkcs8(leaf_pkcs8.into());
+    #[cfg(test)]
+    let (ca_cert_der, leaf_cert_der) = (
+        rustls::pki_types::CertificateDer::from(ca_der),
+        leaf_cert.clone(),
+    );
+    #[cfg(not(test))]
+    let _ = ca_der;
+    let acceptor = server_acceptor(vec![leaf_cert], key)?;
     Ok(CaIssued {
         acceptor,
-        ca_pem: ca.pem(),
+        ca_pem,
         #[cfg(test)]
-        ca_der: ca.der().clone(),
+        ca_der: ca_cert_der,
         #[cfg(test)]
-        leaf_der: leaf.der().clone(),
+        leaf_der: leaf_cert_der,
     })
 }
 
@@ -937,5 +1124,31 @@ mod tests {
             "accept error must back off, not spin"
         );
         assert_eq!(stats.snapshot()["accept_errors"], 2);
+    }
+
+    #[test]
+    fn system_hammer_manifest_and_lock_hold_no_rcgen_or_yasna() {
+        let manifest = include_str!("../../Cargo.toml");
+        let lock = include_str!("../../Cargo.lock");
+        for banned in [
+            "rcgen",
+            "yasna",
+            "x509-parser",
+            "der-parser",
+            "asn1-rs",
+            "pem",
+        ] {
+            assert!(
+                !manifest.lines().any(|l| {
+                    let t = l.trim_start();
+                    !t.starts_with('#') && t.starts_with(&format!("{banned} "))
+                }),
+                "tools/system-hammer/Cargo.toml still names `{banned}`"
+            );
+            assert!(
+                !lock.contains(&format!("name = \"{banned}\"")),
+                "tools/system-hammer/Cargo.lock still locks `{banned}`"
+            );
+        }
     }
 }

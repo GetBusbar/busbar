@@ -2923,6 +2923,350 @@ fn lim_max_inspect_schema_json_depth_over_limit_refused() {
     }
 }
 
+/// FIPS full-plugin contract (`GET /info` + `GET /plugins`): when the plugin registry surfaces
+/// `fips_verified`, `known_non_fips`, and `unverified` plugins, `/info.warnings` emits
+/// `non_fips_plugin_loaded` only for the non-compliant plugins and `/plugins` renders each row's
+/// `fips` compliance tier object.
+#[tokio::test]
+async fn info_and_plugins_surface_non_fips_plugin_callouts_and_tiers() {
+    use busbar_contract::plugin_rows::FipsClassification;
+    use busbar_contract::plugin_rows::FipsStatus;
+    use busbar_contract::plugin_rows::{PluginRows, Provenance, Row, Skipped, Trust};
+    use busbar_kernel::admission::{Admitted, PluginAdmission, Refusal};
+
+    #[derive(Debug)]
+    struct StubFipsRegistry;
+
+    impl StubFipsRegistry {
+        fn rows() -> Vec<Row> {
+            [
+                (
+                    "busbar-store-fipsver.tar.gz",
+                    "fipsver",
+                    "busbar-store-fipsver",
+                    Trust::Trusted {
+                        publisher: "busbar".into(),
+                        first_party: true,
+                    },
+                ),
+                (
+                    "busbar-store-oracle.tar.gz",
+                    "oracle",
+                    "busbar-store-oracle",
+                    Trust::Trusted {
+                        publisher: "busbar".into(),
+                        first_party: true,
+                    },
+                ),
+                (
+                    "acme-store-thirdparty.tar.gz",
+                    "thirdparty",
+                    "acme-store-thirdparty",
+                    Trust::Allowed {
+                        reason: "allow_untrusted".into(),
+                        setting: "allow_untrusted",
+                    },
+                ),
+            ]
+            .into_iter()
+            .map(|(file, alias, name, trust)| Row {
+                file: file.into(),
+                key: alias.into(),
+                name: name.into(),
+                alias: alias.into(),
+                kind: "store".into(),
+                version: "1.6.0".into(),
+                abi_version: 3,
+                trust,
+                ephemeral: false,
+                provenance: Provenance::Directory,
+                needs_prompt: Default::default(),
+                needs_user: Default::default(),
+                settings_schema: None,
+            })
+            .collect()
+        }
+    }
+
+    impl PluginRows for StubFipsRegistry {
+        fn resolve(&self, name_or_alias: &str) -> Option<Row> {
+            Self::rows()
+                .into_iter()
+                .find(|r| r.name == name_or_alias || r.alias == name_or_alias)
+        }
+
+        fn fips_status(&self, name_or_alias: &str) -> Option<FipsClassification> {
+            match name_or_alias {
+                "busbar-store-fipsver" | "fipsver" => Some(FipsClassification {
+                    status: FipsStatus::FipsVerified,
+                    reason: None,
+                }),
+                "busbar-store-oracle" | "oracle" => Some(FipsClassification {
+                    status: FipsStatus::KnownNonFips,
+                    reason: Some("Oracle store uses non-FIPS authentication".into()),
+                }),
+                "acme-store-thirdparty" | "thirdparty" => Some(FipsClassification {
+                    status: FipsStatus::Unverified,
+                    reason: Some("third-party plugin cannot be verified as FIPS-compliant".into()),
+                }),
+                _ => None,
+            }
+        }
+
+        fn unresolved_reason(&self, _name_or_alias: &str) -> Option<Skipped> {
+            None
+        }
+
+        fn loadable(&self) -> Vec<Row> {
+            Self::rows()
+        }
+
+        fn linked(&self) -> Vec<Row> {
+            Vec::new()
+        }
+
+        fn skipped(&self) -> Vec<Skipped> {
+            Vec::new()
+        }
+
+        fn secret_refusal(&self, name_or_alias: &str) -> String {
+            name_or_alias.to_owned()
+        }
+
+        fn kind_refusal(&self, _kind: &str, _purpose: &str, name_or_alias: &str) -> String {
+            name_or_alias.to_owned()
+        }
+
+        fn secret_slots(&self, _name_or_alias: &str) -> Vec<String> {
+            Vec::new()
+        }
+
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn into_any(self: Arc<Self>) -> Arc<dyn std::any::Any + Send + Sync> {
+            self
+        }
+    }
+
+    struct StubFipsAdmission;
+
+    impl PluginAdmission for StubFipsAdmission {
+        fn is_tarball(&self, file: &str) -> bool {
+            file.ends_with(".tar.gz")
+        }
+
+        fn max_tarball_bytes(&self) -> u64 {
+            64 * 1024
+        }
+
+        fn restart_default(&self, _kind: &str) -> bool {
+            true
+        }
+
+        fn policy_resolves(&self, _cfg: &busbar_kernel::config::PluginsCfg) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn inventory(
+            &self,
+            _dir: &std::path::Path,
+            _cfg: &busbar_kernel::config::PluginsCfg,
+        ) -> Result<Vec<Inventoried>, String> {
+            Ok(StubFipsRegistry::rows()
+                .into_iter()
+                .map(|r| Inventoried {
+                    file: r.file,
+                    stated: Some(Stated {
+                        name: r.name,
+                        alias: r.alias,
+                        kind: r.kind,
+                        version: r.version,
+                        signature_present: matches!(r.trust, Trust::Trusted { .. }),
+                        publisher: match &r.trust {
+                            Trust::Trusted { publisher, .. } => publisher.clone(),
+                            Trust::Allowed { .. } => "acme".into(),
+                        },
+                        abi_version: r.abi_version,
+                        settings_schema: None,
+                        configuration: None,
+                    }),
+                    signature: match r.trust {
+                        Trust::Trusted { .. } => "first-party".into(),
+                        Trust::Allowed { .. } => "unsigned (allowed)".into(),
+                    },
+                    status: "ready".into(),
+                })
+                .collect())
+        }
+
+        fn admit_upload(
+            &self,
+            _dir: &std::path::Path,
+            _file: &str,
+            _tarball: &[u8],
+            _cfg: &busbar_kernel::config::PluginsCfg,
+        ) -> Result<Admitted, Refusal> {
+            Err(Refusal::Validation("unused".into()))
+        }
+
+        fn inspect(
+            &self,
+            _tarball: &[u8],
+            _cfg: &busbar_kernel::config::PluginsCfg,
+        ) -> Result<(Stated, Judged), Refusal> {
+            Err(Refusal::Validation("unused".into()))
+        }
+
+        fn rollback_target(
+            &self,
+            _file: &str,
+            _bytes: &[u8],
+            _cfg: &busbar_kernel::config::PluginsCfg,
+        ) -> Result<Stated, Refusal> {
+            Err(Refusal::Validation("unused".into()))
+        }
+    }
+
+    let dir = tmp_plugins_dir("fips-admin-view");
+    let registry: Arc<dyn PluginRows> = Arc::new(StubFipsRegistry);
+    let resolver = Arc::new(busbar_kernel::config::secret::SecretResolver::builtins_only());
+    let auth_cfg = busbar_kernel::config::AuthCfg::default_none();
+    let auth = Arc::new(
+        busbar_kernel::auth::AuthMiddleware::new(&auth_cfg, &registry, &resolver).unwrap(),
+    );
+    let admin_modules = Arc::new(
+        busbar_kernel::auth::AdminAuthChain::build(&auth_cfg, &registry, &resolver).unwrap(),
+    );
+    let app = Arc::new(busbar_kernel::state::App::from_test_parts(
+        busbar_kernel::state::AppParts {
+            fallback_runtime_key: "",
+            port_seats: Default::default(),
+            exports: Default::default(),
+            root_rules: Arc::new(busbar_kernel::appbuild::AcceptAll),
+            config_projection: Default::default(),
+            config_tables: Default::default(),
+            store: Arc::new(busbar_kernel::store::HealthState::new(Vec::new())),
+            limits: Default::default(),
+            session_store: Arc::new(busbar_kernel::session::SessionStore::new(1024, None)),
+            incremental_scan: false,
+            auth,
+            plugin_registry: registry,
+            hook_registry: Default::default(),
+            global_hooks: Default::default(),
+            base_hook_names: Default::default(),
+            groups_registry: Default::default(),
+            base_group_names: Default::default(),
+            identity_providers: Default::default(),
+            export_defs: Default::default(),
+            admin: Default::default(),
+            admin_chain: Default::default(),
+            admin_modules,
+            public_url: None,
+            issuer: None,
+            demotion_record: Default::default(),
+            amendments: Default::default(),
+            planes: Default::default(),
+            plane_slots: Default::default(),
+            plane_sections: None,
+            auth_scope_caps: Default::default(),
+            role_bindings: Default::default(),
+            config_path: None,
+            providers_path: None,
+            overlay_path: None,
+            config_version: 0,
+            max_keys_per_principal: 0,
+            max_auto_provisioned_groups: 0,
+            governance: None,
+            secret_resolver: resolver,
+            cost: Arc::new(busbar_kernel::cost::CostBasis::flat(1)),
+            plugins_dir: dir.clone(),
+            plugins_cfg: Default::default(),
+            plugin_admission: Some(&StubFipsAdmission),
+            self_key_ttl_secs: busbar_kernel::governance::mint_policy::DEFAULT_KEY_TTL_SECS,
+            mint_policy: Default::default(),
+            request_id_counter: Arc::new(std::sync::atomic::AtomicU64::new(1)),
+            plugin_routes: Arc::new(busbar_kernel::plugin_routes::PluginRouteTable::empty()),
+            boot_route_paths: Default::default(),
+            planes_awaiting_restart: Default::default(),
+        },
+    ));
+
+    let service = AdminService::new(app);
+    let info = service.info(&[]).await.expect("info answers");
+    let fips_warnings: Vec<_> = info
+        .warnings
+        .iter()
+        .filter(|w| w.code == "non_fips_plugin_loaded")
+        .collect();
+    assert_eq!(
+        fips_warnings.len(),
+        2,
+        "2 non-compliant plugins surfaced on /info: {fips_warnings:?}"
+    );
+    assert!(
+        fips_warnings
+            .iter()
+            .any(|w| w.message.contains("busbar-store-oracle")
+                && w.message.contains("known_non_fips")),
+        "missing known_non_fips warning: {fips_warnings:?}"
+    );
+    assert!(
+        fips_warnings.iter().any(
+            |w| w.message.contains("acme-store-thirdparty") && w.message.contains("unverified")
+        ),
+        "missing unverified warning: {fips_warnings:?}"
+    );
+    assert!(
+        !fips_warnings
+            .iter()
+            .any(|w| w.message.contains("busbar-store-fipsver")),
+        "fips_verified plugin must not emit a warning: {fips_warnings:?}"
+    );
+
+    let catalog = service
+        .list_plugins_current("store")
+        .expect("plugins catalog answers");
+    let serialized = serde_json::to_value(&catalog.items).expect("serialize plugin rows");
+    let items = serialized.as_array().expect("items array");
+    let find_item = |name: &str| {
+        items
+            .iter()
+            .find(|r| r["name"].as_str() == Some(name))
+            .unwrap_or_else(|| panic!("{name} missing in {serialized}"))
+    };
+
+    let fv = find_item("busbar-store-fipsver");
+    assert_eq!(fv["fips"]["status"].as_str(), Some("fips_verified"), "{fv}");
+    assert_eq!(fv["fips"]["compliant"].as_bool(), Some(true), "{fv}");
+    assert!(fv["fips"]["notice"].is_null(), "{fv}");
+
+    let or = find_item("busbar-store-oracle");
+    assert_eq!(
+        or["fips"]["status"].as_str(),
+        Some("known_non_fips"),
+        "{or}"
+    );
+    assert_eq!(or["fips"]["compliant"].as_bool(), Some(false), "{or}");
+    assert_eq!(
+        or["fips"]["notice"].as_str(),
+        Some("Oracle store uses non-FIPS authentication"),
+        "{or}"
+    );
+
+    let tp = find_item("acme-store-thirdparty");
+    assert_eq!(tp["fips"]["status"].as_str(), Some("unverified"), "{tp}");
+    assert_eq!(tp["fips"]["compliant"].as_bool(), Some(false), "{tp}");
+    assert_eq!(
+        tp["fips"]["notice"].as_str(),
+        Some("third-party plugin cannot be verified as FIPS-compliant"),
+        "{tp}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// configuration.md `pricing`: a plugin's ledger thing is priced on its subject `<kind>/<instance>`, and a thing no
 /// entry prices is recorded, never billed. Its metering row in `GET /usage` is a `by_member` row named by that
 /// subject (never the encoded lane, never a plane member: no plane facts), its counts are kept, and an unpriced

@@ -26,6 +26,7 @@ type RsaVerify = fn(b::rsa::Scheme, &[u8], &[u8], &[u8]) -> R<()>;
 type RsaVerifyComponents = fn(b::rsa::Scheme, &[u8], &[u8], &[u8], &[u8]) -> R<()>;
 type AesCtr = fn(&[u8], &[u8; 16], &[u8], &mut [u8]) -> R<()>;
 type AesCbc = fn(&[u8; 32], &[u8; 16], &[u8], &mut [u8]) -> R<()>;
+type P384KeyPair = b::ecdsa_p384::KeyPair;
 
 const fn const_str_eq(a: &str, b: &str) -> bool {
     let (a, b) = (a.as_bytes(), b.as_bytes());
@@ -112,8 +113,8 @@ const fn scheme_variant(s: b::rsa::Scheme) -> u8 {
 
 const _: () = {
     assert!(
-        b::API == 6,
-        "busbar-crypto-backend API must be 6 (the 1.6.0 contract: VALIDATION, the checked operations, the incremental SHA-384/SHA-512, PBKDF2-HMAC-SHA512 and raw AES-256-CBC, no DTLS provider); update the backend"
+        b::API == 7,
+        "busbar-crypto-backend API must be 7 (the 1.6.0 contract: VALIDATION, the checked operations, the incremental SHA-384/SHA-512, PBKDF2-HMAC-SHA512, raw AES-256-CBC, ECDSA P-384 signing/ASN.1 verify and RSA-2048 keygen, no DTLS provider); update the backend"
     );
     // Required, no default (IF §5.2 round 13): a backend that never states it does not build.
     let _: bool = b::EXTERNAL_PLUGINS;
@@ -213,6 +214,13 @@ const _: () = {
     let _: Verify = b::ecdsa_p256::verify_fixed_spki;
     let _: Verify = b::ecdsa_p384::verify_fixed;
     let _: Verify = b::ecdsa_p384::verify_fixed_spki;
+    let _: fn() -> R<Vec<u8>> = b::ecdsa_p384::generate_pkcs8;
+    let _: fn(&[u8]) -> R<P384KeyPair> = b::ecdsa_p384::from_pkcs8;
+    let _: fn(&P384KeyPair, &[u8]) -> R<[u8; 96]> = P384KeyPair::sign_fixed;
+    let _: fn(&P384KeyPair, &[u8]) -> R<Vec<u8>> = P384KeyPair::sign_asn1;
+    let _: fn(&P384KeyPair) -> [u8; 97] = P384KeyPair::public_key;
+    let _: Verify = b::ecdsa_p384::verify_asn1;
+    let _: fn() -> R<Vec<u8>> = b::rsa::generate_pkcs8_2048;
     let _: RsaVerify = b::rsa::verify;
     let _: RsaVerify = b::rsa::verify_spki;
     let _: RsaVerifyComponents = b::rsa::verify_components;
@@ -244,12 +252,6 @@ const _: () = {
     let _: fn(&rustls::ClientConfig) -> R<()> = b::approve_client_config;
     let _: fn(&rustls::ServerConfig) -> R<()> = b::approve_server_config;
     let _: fn(&rustls::Error) -> bool = b::ca_used_as_end_entity;
-};
-
-// The backend's test-certificate crate, re-exported by `testing::rcgen` (test-support builds only).
-#[cfg(feature = "test-support")]
-const _: () = {
-    let _: Option<&b::testing::rcgen::CertificateParams> = None;
 };
 
 /// The facade's start-up known answers, through this API (after the backend's own checks).

@@ -109,10 +109,6 @@ criteria = "safe-to-deploy"
 version = "0.7.8"
 criteria = "safe-to-deploy"
 
-[[exemptions.asn1-rs]]
-version = "0.7.2"
-criteria = "safe-to-deploy"
-
 [[exemptions.async-trait]]
 version = "0.1.92"
 criteria = "safe-to-deploy"
@@ -283,10 +279,6 @@ notes = "ed25519-dalek 3 line (busbar's ONE Ed25519; deny.toml [bans]): replaces
 version = "0.9.0@git:472c6c5667ac6dd24ea9ede9f447575a4c329d11"
 criteria = "safe-to-deploy"
 notes = "Allow-listed MattJackson/dimpl fork revision 472c6c5: dimpl 0.9.0 plus algesten/dimpl#217, #218 and #219 (the provider-random change), merged after 0.9.0, unreleased. No imported audit covers a Git revision and busbar writes no audits of its own (DEP-5): exempted until upstream releases them (0.9.1) or an imported audit covers it."
-
-[[exemptions.displaydoc]]
-version = "0.2.6"
-criteria = "safe-to-deploy"
 
 [[exemptions.dyn-clone]]
 version = "1.0.20"
@@ -558,10 +550,6 @@ criteria = "safe-to-deploy"
 version = "0.3.17"
 criteria = "safe-to-deploy"
 
-[[exemptions.minimal-lexical]]
-version = "0.2.1"
-criteria = "safe-to-deploy"
-
 [[exemptions.miniz_oxide]]
 version = "0.9.1"
 criteria = "safe-to-deploy"
@@ -654,10 +642,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.pbjson-build]]
 version = "0.9.0"
-criteria = "safe-to-deploy"
-
-[[exemptions.pem]]
-version = "4.0.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.petgraph]]
@@ -782,10 +766,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.raw-cpuid]]
 version = "11.6.0"
-criteria = "safe-to-deploy"
-
-[[exemptions.rcgen]]
-version = "0.14.10"
 criteria = "safe-to-deploy"
 
 [[exemptions.redox_syscall]]
@@ -1271,14 +1251,6 @@ criteria = "safe-to-deploy"
 version = "0.3.0"
 criteria = "safe-to-deploy"
 notes = "RustCrypto X.509 decoding (no crypto features) for the trust store's CA checks in busbar-core-connector; replaces x509-parser there (deny.toml keeps x509-parser rcgen-only) and drops the nom 7 duplicate. No imported audit from the trusted registries covers it."
-
-[[exemptions.x509-parser]]
-version = "0.18.1"
-criteria = "safe-to-deploy"
-
-[[exemptions.yasna]]
-version = "0.6.0"
-criteria = "safe-to-deploy"
 
 [[exemptions.zerocopy]]
 version = "0.8.63"

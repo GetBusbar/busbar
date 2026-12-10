@@ -998,19 +998,19 @@ struct Receiver {
 
 impl Receiver {
     fn start() -> Receiver {
-        let ca_key = busbar_contract::crypto::testing::rcgen::KeyPair::generate()
+        let ca_key = busbar_contract::crypto::testing::cert::KeyPair::generate()
             .expect("the receiver CA key");
         let mut ca_params =
-            busbar_contract::crypto::testing::rcgen::CertificateParams::new(Vec::new())
+            busbar_contract::crypto::testing::cert::CertificateParams::new(Vec::new())
                 .expect("CA parameters");
-        ca_params.is_ca = busbar_contract::crypto::testing::rcgen::IsCa::Ca(
-            busbar_contract::crypto::testing::rcgen::BasicConstraints::Unconstrained,
+        ca_params.is_ca = busbar_contract::crypto::testing::cert::IsCa::Ca(
+            busbar_contract::crypto::testing::cert::BasicConstraints::Unconstrained,
         );
         let ca = ca_params.self_signed(&ca_key).expect("the receiver CA");
-        let issuer = busbar_contract::crypto::testing::rcgen::Issuer::new(ca_params, ca_key);
-        let leaf_key = busbar_contract::crypto::testing::rcgen::KeyPair::generate()
+        let issuer = busbar_contract::crypto::testing::cert::Issuer::new(ca_params, ca_key);
+        let leaf_key = busbar_contract::crypto::testing::cert::KeyPair::generate()
             .expect("the receiver leaf key");
-        let params = busbar_contract::crypto::testing::rcgen::CertificateParams::new(vec![
+        let params = busbar_contract::crypto::testing::cert::CertificateParams::new(vec![
             "127.0.0.1".into(),
         ])
         .expect("the receiver's IP SAN");

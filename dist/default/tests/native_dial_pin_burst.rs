@@ -22,7 +22,7 @@ use busbar_contract::conn::codes::{DIRECTION_OUTBOUND, EGRESS_DEFAULT, KEEP_NAME
 use busbar_contract::conn::{
     ConnError, ConnId, Conns, DeclaredConns, InstanceId, NeedId, OpenDesc, PieceKind, PollConns,
 };
-use busbar_contract::crypto::testing::rcgen::{
+use busbar_contract::crypto::testing::cert::{
     BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair, PublicKeyData as _,
 };
 use busbar_contract::rendering::{ReadBlob, ReadNeed};

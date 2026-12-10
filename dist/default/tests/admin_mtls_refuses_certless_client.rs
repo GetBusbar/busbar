@@ -30,16 +30,16 @@ fn fixture_dir() -> PathBuf {
 }
 
 fn ca_and_leaf(sans: &[&str]) -> (String, String, String) {
-    let ca_key = busbar_contract::crypto::testing::rcgen::KeyPair::generate().unwrap();
+    let ca_key = busbar_contract::crypto::testing::cert::KeyPair::generate().unwrap();
     let mut ca_params =
-        busbar_contract::crypto::testing::rcgen::CertificateParams::new(Vec::new()).unwrap();
-    ca_params.is_ca = busbar_contract::crypto::testing::rcgen::IsCa::Ca(
-        busbar_contract::crypto::testing::rcgen::BasicConstraints::Unconstrained,
+        busbar_contract::crypto::testing::cert::CertificateParams::new(Vec::new()).unwrap();
+    ca_params.is_ca = busbar_contract::crypto::testing::cert::IsCa::Ca(
+        busbar_contract::crypto::testing::cert::BasicConstraints::Unconstrained,
     );
     let ca_pem = ca_params.self_signed(&ca_key).unwrap().pem();
-    let issuer = busbar_contract::crypto::testing::rcgen::Issuer::from_params(&ca_params, ca_key);
-    let leaf_key = busbar_contract::crypto::testing::rcgen::KeyPair::generate().unwrap();
-    let leaf = busbar_contract::crypto::testing::rcgen::CertificateParams::new(
+    let issuer = busbar_contract::crypto::testing::cert::Issuer::from_params(&ca_params, ca_key);
+    let leaf_key = busbar_contract::crypto::testing::cert::KeyPair::generate().unwrap();
+    let leaf = busbar_contract::crypto::testing::cert::CertificateParams::new(
         sans.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>(),
     )
     .unwrap()
@@ -100,13 +100,14 @@ fn client(
 fn admin_listener_with_admin_tls_client_ca_rejects_certless_client() {
     let dir = fixture_dir();
 
-    let server_key = busbar_contract::crypto::testing::rcgen::KeyPair::generate().unwrap();
-    let server_cert = busbar_contract::crypto::testing::rcgen::CertificateParams::new(vec![
-        "127.0.0.1".to_owned(),
-    ])
-    .unwrap()
-    .self_signed(&server_key)
-    .unwrap();
+    let server_key = busbar_contract::crypto::testing::cert::KeyPair::generate().unwrap();
+    let server_cert =
+        busbar_contract::crypto::testing::cert::CertificateParams::new(
+            vec!["127.0.0.1".to_owned()],
+        )
+        .unwrap()
+        .self_signed(&server_key)
+        .unwrap();
     let server_pem = server_cert.pem();
     let (client_ca, client_leaf, client_key) = ca_and_leaf(&["busbar-admin-client"]);
     let (_other_ca, other_leaf, other_key) = ca_and_leaf(&["impostor"]);
