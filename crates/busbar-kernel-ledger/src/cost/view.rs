@@ -390,7 +390,9 @@ enum Source<'a> {
 /// 2. **Rate card ABSENT** (billing off, #42): every class prices at nothing; the flat fee still posts.
 ///    The ONLY silent zero.
 /// 3. **Rate card PRESENT, lane not named**: [`MoneyError::LaneUnpriced`]. **Class not priced** (a hit —
-///    a zero count is still a hit): [`MoneyError::ClassUnpriced`]. Never a silent 0 (#42).
+///    a zero count is still a hit): [`MoneyError::ClassUnpriced`]. Never a silent 0 (#42). The one
+///    exception is a plugin's measurement lane (`kind/instance`): a thing no entry prices there is
+///    recorded, never billed (configuration.md `pricing`), so it adds nothing and is no refusal.
 /// 4. Per unit, MULTIPLY: count (scale 6) × integer nano-unit rate → scale 15, exact (#44: a
 ///    per-unit rate is a multiply, never a division, never rounded).
 /// 5. The flat fee is one dimension, a straight multiply, never rounded (#44).
@@ -497,7 +499,11 @@ impl<'a> Tally<'a> {
         let pricing = node_rate_card.lane_pricing(lane);
         let rate_card = pricing.rate_card;
 
-        if !pricing.lane_named() {
+        // A plugin's measurement lane (`kind/instance`): a thing no entry prices is recorded, never
+        // billed (configuration.md `pricing`), so it adds nothing here and never refuses. Asked only
+        // off the priced path.
+        let measured = || crate::cost::split_measurement_lane(lane).is_some();
+        if !pricing.lane_named() && !measured() {
             return Err(crate::cold::tally_lane_unpriced(rate_card_seq, &lane));
         }
         let mut amount: i128 = 0;
@@ -506,6 +512,7 @@ impl<'a> Tally<'a> {
                 ClassPrice::FeeMinor(fee_minor) => minor_nanos(fee_minor)?,
                 ClassPrice::Nanos(nanos) => i128::from(nanos),
 
+                ClassPrice::Unpriced if measured() => continue,
                 ClassPrice::Unpriced => {
                     return Err(crate::cold::tally_class_unpriced(
                         rate_card_seq,

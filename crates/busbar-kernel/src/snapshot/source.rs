@@ -558,8 +558,7 @@ impl Source {
         }
     }
 
-    fn fresh(&self, key: &Key, gen: Generation) -> bool {
-        let now = Instant::now();
+    fn fresh(&self, key: &Key, gen: Generation, now: Instant) -> bool {
         let mut seen = lock(&self.gauges_seen);
         let Some((g, at)) = seen.get_mut(key) else {
             seen.insert(key.clone(), (gen, now));
@@ -578,7 +577,13 @@ impl Source {
 
     #[must_use]
     pub fn snapshot(&self) -> Option<Vec<Family>> {
-        self.project(&mut None).ok().flatten()
+        self.snapshot_at(Instant::now())
+    }
+
+    /// The scrape as read at `now`: a gauge idle longer than the gauge timeout by then expires.
+    #[must_use]
+    pub(crate) fn snapshot_at(&self, now: Instant) -> Option<Vec<Family>> {
+        self.project(&mut None, now).ok().flatten()
     }
 
     pub(super) fn snapshot_budgeted(
@@ -586,7 +591,7 @@ impl Source {
         request: &RequestLease,
     ) -> Result<Option<Captured<Vec<Family>>>, OutputError> {
         let mut scope = Some(CaptureScope::new(request)?);
-        let result = self.project(&mut scope)?;
+        let result = self.project(&mut scope, Instant::now())?;
         Ok(result.map(|families| {
             scope
                 .take()
@@ -598,6 +603,7 @@ impl Source {
     fn project(
         &self,
         scope: &mut Option<CaptureScope>,
+        gauges_at: Instant,
     ) -> Result<Option<Vec<Family>>, OutputError> {
         if self.process_boot_nonce.is_none() {
             request_store::unavailable();
@@ -634,7 +640,7 @@ impl Source {
         }
         for (key, g) in gauges {
             // This may delete from the registry, so it runs AFTER visitor read guards drop.
-            if self.fresh(&key, g.get_generation()) {
+            if self.fresh(&key, g.get_generation(), gauges_at) {
                 if let Some(scope) = scope {
                     output::series(scope, &key, 1)?;
                 }
