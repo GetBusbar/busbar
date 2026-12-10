@@ -335,11 +335,15 @@ pub(crate) fn compatible(stamp: &Stamp, facts: &CryptoFacts) -> Result<KindCode,
 /// `compatible`, keeping what was agreed: the second numbers the image was built for, which the
 /// instance carries so nothing introduced later is ever sent to it.
 pub(crate) fn agreed(stamp: &Stamp, facts: &CryptoFacts) -> Result<Agreed, Refusal> {
-    checked(stamp, facts).map(|(agreed, _)| agreed)
+    checked(stamp, facts, true).map(|(agreed, _)| agreed)
 }
 
 /// `agreed`, with the ADDED items the image may receive (row 24 C): what admission keeps.
-pub(crate) fn checked(stamp: &Stamp, facts: &CryptoFacts) -> Result<(Agreed, Additions), Refusal> {
+pub(crate) fn checked(
+    stamp: &Stamp,
+    facts: &CryptoFacts,
+    fips_strict: bool,
+) -> Result<(Agreed, Additions), Refusal> {
     let name = scan::text(&stamp.name);
     let refuse = |code: RefusalCode,
                   field: &'static str,
@@ -403,8 +407,15 @@ pub(crate) fn checked(stamp: &Stamp, facts: &CryptoFacts) -> Result<(Agreed, Add
             release::RELEASE.to_owned(),
         );
     }
+    let stamp_crypto = scan::text(&stamp.crypto);
+    let effective_crypto = if !fips_strict && !facts.external_plugins && stamp_crypto == "external"
+    {
+        "host"
+    } else {
+        stamp_crypto
+    };
     crypto_gate(
-        scan::text(&stamp.crypto),
+        effective_crypto,
         stamp.flags & STAMP_OUT_OF_PROCESS != 0,
         facts,
     )
@@ -820,7 +831,7 @@ pub(crate) fn verify_bytes(
     let stamp = scan::stamp(&bytes).map_err(|e| e.refusal().named(manifest_name))?;
     let name = scan::text(&stamp.name).to_string();
     // 4-6 on the stamp; 7 against the signed manifest.
-    let (agreed, additions) = checked(&stamp, facts)?;
+    let (agreed, additions) = checked(&stamp, facts, trust.fips_strict)?;
     let kind = agreed.kind;
     manifest_matches(&stamp, kind, manifest)?;
     let former_names = joined(manifest);
@@ -974,7 +985,7 @@ fn admit_header_with(
 ) -> Result<Admitted, Refusal> {
     let header = header.map_err(|e| image_refusal(&e))?;
     let stamp = scan::check(&header.stamp().0).map_err(scan::StampScanErr::refusal)?;
-    let (_, additions) = checked(&stamp, facts)?;
+    let (_, additions) = checked(&stamp, facts, true)?;
     Ok(Admitted {
         stamp,
         image: Arc::new(Image::Linked),

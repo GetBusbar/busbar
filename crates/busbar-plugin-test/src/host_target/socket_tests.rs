@@ -294,8 +294,8 @@ fn targets_refuse_non_loopback_and_invalid_limits() {
 }
 
 fn certificate() -> (String, String) {
-    let busbar_contract::crypto::testing::rcgen::CertifiedKey { cert, signing_key } =
-        busbar_contract::crypto::testing::rcgen::generate_simple_self_signed(vec![
+    let busbar_contract::crypto::testing::cert::CertifiedKey { cert, signing_key } =
+        busbar_contract::crypto::testing::cert::generate_simple_self_signed(vec![
             "localhost".into()
         ])
         .unwrap();

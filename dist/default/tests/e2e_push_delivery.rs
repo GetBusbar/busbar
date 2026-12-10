@@ -278,14 +278,14 @@ struct Webhook {
 
 impl Webhook {
     fn start(status: u16) -> Webhook {
-        use busbar_contract::crypto::testing::rcgen;
-        let ca_key = rcgen::KeyPair::generate().expect("the webhook CA key");
-        let mut ca_params = rcgen::CertificateParams::new(Vec::new()).expect("CA parameters");
-        ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        use busbar_contract::crypto::testing::cert;
+        let ca_key = cert::KeyPair::generate().expect("the webhook CA key");
+        let mut ca_params = cert::CertificateParams::new(Vec::new()).expect("CA parameters");
+        ca_params.is_ca = cert::IsCa::Ca(cert::BasicConstraints::Unconstrained);
         let ca = ca_params.self_signed(&ca_key).expect("the webhook CA");
-        let issuer = rcgen::Issuer::new(ca_params, ca_key);
-        let leaf_key = rcgen::KeyPair::generate().expect("the webhook leaf key");
-        let leaf = rcgen::CertificateParams::new(vec![HOOK_IP.to_owned()])
+        let issuer = cert::Issuer::new(ca_params, ca_key);
+        let leaf_key = cert::KeyPair::generate().expect("the webhook leaf key");
+        let leaf = cert::CertificateParams::new(vec![HOOK_IP.to_owned()])
             .expect("the webhook's IP SAN")
             .signed_by(&leaf_key, &issuer)
             .expect("the webhook leaf");

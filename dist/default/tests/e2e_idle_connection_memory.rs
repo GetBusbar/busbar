@@ -776,14 +776,14 @@ fn allocator_summary(stats: &str) -> String {
 
 /// A CA and a leaf for 127.0.0.1 it signed: (CA PEM, leaf PEM, leaf key PEM).
 fn ca_and_leaf() -> (String, String, String) {
-    use busbar_contract::crypto::testing::rcgen;
-    let ca_key = rcgen::KeyPair::generate().expect("a CA key");
-    let mut ca_params = rcgen::CertificateParams::new(Vec::new()).expect("CA parameters");
-    ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    use busbar_contract::crypto::testing::cert;
+    let ca_key = cert::KeyPair::generate().expect("a CA key");
+    let mut ca_params = cert::CertificateParams::new(Vec::new()).expect("CA parameters");
+    ca_params.is_ca = cert::IsCa::Ca(cert::BasicConstraints::Unconstrained);
     let ca_pem = ca_params.self_signed(&ca_key).expect("the CA").pem();
-    let issuer = rcgen::Issuer::from_params(&ca_params, ca_key);
-    let leaf_key = rcgen::KeyPair::generate().expect("a leaf key");
-    let leaf = rcgen::CertificateParams::new(vec!["127.0.0.1".to_owned()])
+    let issuer = cert::Issuer::from_params(&ca_params, ca_key);
+    let leaf_key = cert::KeyPair::generate().expect("a leaf key");
+    let leaf = cert::CertificateParams::new(vec!["127.0.0.1".to_owned()])
         .expect("leaf parameters")
         .signed_by(&leaf_key, &issuer)
         .expect("the leaf");

@@ -24,9 +24,11 @@
 //! filename is irrelevant.
 
 use crate::sign::{
-    evaluate_with_verification, validate_structure, Manifest, TrustPolicy, Verdict, HOST_IDENTITY,
+    classify_rejected_fips, evaluate_with_fips, is_fips_active, validate_structure, Manifest,
+    TrustPolicy, Verdict, HOST_IDENTITY,
 };
 use crate::tarball;
+use busbar_artifact_metadata::rows::FipsClassification;
 use busbar_contract::plugin_settings::sugar_words::kind;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -70,6 +72,8 @@ pub struct LoadablePlugin {
     /// describe, never a door's, so it is not a door candidate and its secret and reference
     /// positions are its describe's.
     native: bool,
+    /// Assessed FIPS compliance classification when a FIPS crypto backend is active.
+    pub fips: Option<FipsClassification>,
 }
 
 impl LoadablePlugin {
@@ -494,8 +498,20 @@ fn examine(path: &Path, policy: &TrustPolicy) -> FileOutcome {
         return FileOutcome::Invalid { file, reason };
     }
 
-    match evaluate_with_verification(&unpacked.lib_bytes, &unpacked.manifest, policy) {
-        Ok((verdict, verification)) => {
+    let native_stamp = crate::sign::native_stamp(&unpacked.lib_bytes)
+        .ok()
+        .flatten();
+    let native = native_stamp.is_some();
+    let external_crypto = native_stamp
+        .as_ref()
+        .is_some_and(|stamp| crate::scan::text(&stamp.crypto) == "external");
+    match evaluate_with_fips(
+        &unpacked.lib_bytes,
+        &unpacked.manifest,
+        policy,
+        external_crypto,
+    ) {
+        Ok((verdict, verification, fips)) => {
             let configuration_statement = match unpacked.manifest.stated() {
                 Ok(statement) => statement.map(Box::new),
                 Err(reason) => return FileOutcome::Invalid { file, reason },
@@ -511,8 +527,6 @@ fn examine(path: &Path, policy: &TrustPolicy) -> FileOutcome {
                 }
                 None => unpacked.manifest.settings_schema.clone(),
             };
-            // validate_structure classified these bytes: a native stamp is read once, here.
-            let native = matches!(crate::sign::native_stamp(&unpacked.lib_bytes), Ok(Some(_)));
             let plugin = LoadablePlugin {
                 file,
                 manifest: unpacked.manifest,
@@ -524,6 +538,7 @@ fn examine(path: &Path, policy: &TrustPolicy) -> FileOutcome {
                 settings_schema,
                 configuration_statement,
                 native,
+                fips,
             };
 
             FileOutcome::Loadable(plugin)
@@ -717,6 +732,8 @@ pub struct InventoryEntry {
     pub signature: String,
 
     pub status: String,
+
+    pub fips: Option<FipsClassification>,
 }
 
 pub fn inventory(dir: &Path, policy: &TrustPolicy) -> Vec<InventoryEntry> {
@@ -726,6 +743,7 @@ pub fn inventory(dir: &Path, policy: &TrustPolicy) -> Vec<InventoryEntry> {
             manifest: None,
             signature: "-".into(),
             status: format!("INVALID: {error}"),
+            fips: None,
         }]
     })
 }
@@ -746,11 +764,13 @@ pub fn try_inventory(dir: &Path, policy: &TrustPolicy) -> Result<Vec<InventoryEn
                     Verdict::Trusted { publisher, .. } => format!("publisher:{publisher}"),
                     Verdict::Allowed { .. } => "unverified (allow_untrusted)".to_string(),
                 };
+                let fips = p.fips.clone();
                 rows.push(InventoryEntry {
                     file: p.file.clone(),
                     manifest: Some(p.manifest.clone()),
                     signature,
                     status: "ready".to_string(),
+                    fips,
                 });
                 loadable.push(p);
             }
@@ -781,11 +801,14 @@ pub fn try_inventory(dir: &Path, policy: &TrustPolicy) -> Result<Vec<InventoryEn
                     }
                     _ => format!("SKIPPED: {}", s.reason),
                 };
+                let fips = is_fips_active()
+                    .then(|| classify_rejected_fips(&s.manifest, &policy.known_non_fips, false));
                 rows.push(InventoryEntry {
                     file: s.file,
                     manifest: Some(s.manifest),
                     signature,
                     status,
+                    fips,
                 });
             }
             FileOutcome::Tampered { file, reason } => rows.push(InventoryEntry {
@@ -793,6 +816,7 @@ pub fn try_inventory(dir: &Path, policy: &TrustPolicy) -> Result<Vec<InventoryEn
                 manifest: None,
                 signature: "tampered".to_string(),
                 status: format!("REJECTED: {reason}"),
+                fips: None,
             }),
             FileOutcome::Invalid { file, reason } | FileOutcome::Outdated { file, reason, .. } => {
                 rows.push(InventoryEntry {
@@ -800,6 +824,7 @@ pub fn try_inventory(dir: &Path, policy: &TrustPolicy) -> Result<Vec<InventoryEn
                     manifest: None,
                     signature: "INVALID".to_string(),
                     status: format!("INVALID: {reason}"),
+                    fips: None,
                 })
             }
         }

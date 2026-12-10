@@ -1503,7 +1503,7 @@ fn unix(t: SystemTime) -> i64 {
 #[cfg(test)]
 mod limit_bounds {
     use super::*;
-    use busbar_contract::crypto::testing::rcgen;
+    use busbar_contract::crypto::testing::cert;
 
     fn no_env(_: &str) -> Option<String> {
         None
@@ -1517,14 +1517,14 @@ mod limit_bounds {
     /// A store holding one operator anchor (a CA valid from 2020 to 2030-03-01), built at 2030-01-01, and
     /// that anchor's `notAfter` as a time.
     fn store() -> (TrustStore, SystemTime) {
-        let key = rcgen::KeyPair::generate().expect("key");
-        let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("params");
+        let key = cert::KeyPair::generate().expect("key");
+        let mut params = cert::CertificateParams::new(Vec::<String>::new()).expect("params");
         params
             .distinguished_name
-            .push(rcgen::DnType::CommonName, "Expiring CA");
-        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
-        params.not_before = rcgen::date_time_ymd(2020, 1, 1);
-        params.not_after = rcgen::date_time_ymd(2030, 3, 1);
+            .push(cert::DnType::CommonName, "Expiring CA");
+        params.is_ca = cert::IsCa::Ca(cert::BasicConstraints::Unconstrained);
+        params.not_before = cert::date_time_ymd(2020, 1, 1);
+        params.not_after = cert::date_time_ymd(2030, 3, 1);
         let cert = params.self_signed(&key).expect("self-signed");
         let cfg: OutboundTlsCfg =
             busbar_contract::yaml::from_str(&format!("trust_anchors: [{:?}]\n", cert.pem()))

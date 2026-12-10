@@ -2924,8 +2924,8 @@ mod anchor_seals {
 
     use busbar_contract::conn::codes::EGRESS_PROVIDER;
     use busbar_contract::conn::{Bytes, ConnId, NO_TICKET};
-    use busbar_contract::crypto::testing::rcgen;
-    use busbar_contract::crypto::testing::rcgen::PublicKeyData as _;
+    use busbar_contract::crypto::testing::cert;
+    use busbar_contract::crypto::testing::cert::PublicKeyData as _;
     use busbar_contract::transport::trust::{Anchors, ClientIdentity, EgressTrust};
     use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 
@@ -2943,8 +2943,8 @@ mod anchor_seals {
 
     /// A private root, under a subject no other root of this process carries.
     struct Pki {
-        params: rcgen::CertificateParams,
-        key: rcgen::KeyPair,
+        params: cert::CertificateParams,
+        key: cert::KeyPair,
         der: Vec<u8>,
         pem: String,
     }
@@ -2960,14 +2960,14 @@ mod anchor_seals {
         fn new() -> Self {
             static ROOTS: AtomicUsize = AtomicUsize::new(0);
             let n = ROOTS.fetch_add(1, Ordering::Relaxed);
-            let key = rcgen::KeyPair::generate().expect("a root key");
+            let key = cert::KeyPair::generate().expect("a root key");
             let mut params =
-                rcgen::CertificateParams::new(Vec::<String>::new()).expect("root params");
+                cert::CertificateParams::new(Vec::<String>::new()).expect("root params");
             params.distinguished_name.push(
-                rcgen::DnType::CommonName,
+                cert::DnType::CommonName,
                 format!("anchor seal test root {n}"),
             );
-            params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+            params.is_ca = cert::IsCa::Ca(cert::BasicConstraints::Unconstrained);
             let cert = params.self_signed(&key).expect("the root");
             Self {
                 der: cert.der().to_vec(),
@@ -2978,9 +2978,9 @@ mod anchor_seals {
         }
 
         fn leaf(&self, name: &str) -> Leaf {
-            let key = rcgen::KeyPair::generate().expect("a leaf key");
-            let issuer = rcgen::Issuer::from_params(&self.params, &self.key);
-            let cert = rcgen::CertificateParams::new(vec![name.to_owned()])
+            let key = cert::KeyPair::generate().expect("a leaf key");
+            let issuer = cert::Issuer::from_params(&self.params, &self.key);
+            let cert = cert::CertificateParams::new(vec![name.to_owned()])
                 .expect("leaf params")
                 .signed_by(&key, &issuer)
                 .expect("the leaf");
@@ -4144,9 +4144,9 @@ mod anchor_seals {
         let names: Vec<String> = (0..6)
             .map(|n| format!("{}{n}.long-5047.test", "a".repeat(60)))
             .collect();
-        let key = rcgen::KeyPair::generate().expect("a leaf key");
-        let issuer = rcgen::Issuer::from_params(&pki.params, &pki.key);
-        let cert = rcgen::CertificateParams::new(names)
+        let key = cert::KeyPair::generate().expect("a leaf key");
+        let issuer = cert::Issuer::from_params(&pki.params, &pki.key);
+        let cert = cert::CertificateParams::new(names)
             .expect("leaf params")
             .signed_by(&key, &issuer)
             .expect("the leaf");
@@ -4343,8 +4343,8 @@ mod native_exchange {
 
     use busbar_contract::conn::codes::EGRESS_OPERATOR_INFRASTRUCTURE;
     use busbar_contract::conn::{ConnId, Ticket};
-    use busbar_contract::crypto::testing::rcgen;
-    use busbar_contract::crypto::testing::rcgen::PublicKeyData as _;
+    use busbar_contract::crypto::testing::cert;
+    use busbar_contract::crypto::testing::cert::PublicKeyData as _;
     use busbar_contract::transport::trust::{Anchors, EgressTrust};
 
     use super::*;
@@ -4684,7 +4684,7 @@ mod native_exchange {
         );
         c.carry_natively(vec![carrier(CARRIER_HTTP)], storage())
             .unwrap();
-        let key = rcgen::KeyPair::generate().expect("a key");
+        let key = cert::KeyPair::generate().expect("a key");
         let pin = Anchors {
             key_pin: Some(busbar_contract::transport::trust::key_pin(
                 &key.subject_public_key_info(),

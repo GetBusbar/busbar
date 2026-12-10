@@ -125,7 +125,7 @@ reqwest = { version = "0.12", default-features = false, features = ["stream"] }
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
 webpki-roots = "1"
 # Reading a CA certificate's basicConstraints, keyUsage and validity (core-connector trust store,
-# migrations); parsing only, no crypto features (x509-parser stays rcgen-only, deny.toml [bans]).
+# migrations) and building test-support certificates (`busbar-crypto::testing::cert`); parsing/encoding only, no crypto features (`x509-parser` and `rcgen` stay banned in `deny.toml`).
 x509-cert = { version = "0.3", default-features = false }
 rustls-pki-types = { version = "1", default-features = false, features = ["std"] }
 schemars = "1"
