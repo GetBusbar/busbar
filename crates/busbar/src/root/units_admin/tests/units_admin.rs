@@ -6005,3 +6005,125 @@ async fn verify_reports_a_tampered_or_missing_stored_audit_record() {
         );
     }
 }
+
+/// An audit view whose verify checks each report exactly the findings it was handed.
+#[derive(Default)]
+struct VerifyChecks {
+    restart: Vec<String>,
+    retained: Vec<String>,
+    stored: Vec<String>,
+}
+
+#[async_trait::async_trait]
+impl AuditView for VerifyChecks {
+    fn read(
+        &self,
+        _take: &mut dyn FnMut(
+            &busbar_kernel_audit::AuditChain,
+            Option<&[busbar_kernel_audit::AuditRecord]>,
+        ),
+    ) {
+    }
+
+    fn keys(&self) -> busbar_kernel_audit::AuditKeySet {
+        busbar_kernel_audit::AuditKeySet::new()
+    }
+
+    fn restart_findings(&self) -> Vec<String> {
+        self.restart.clone()
+    }
+
+    fn retained_audit_findings(&self) -> Vec<String> {
+        self.retained.clone()
+    }
+
+    async fn stored_chain_findings(&self) -> Vec<String> {
+        self.stored.clone()
+    }
+}
+
+/// MAIN ruling 13 (docs/admin-api.md `verify` row): `ok` means exactly the checks the page lists.
+/// It is true only when the counts price under the rate card (`identity_holds`), journal records
+/// verify at restart, and the retained and stored audit chains keep their links, sequence and
+/// signatures; each of those failing alone makes it false and is named in `findings`. The four
+/// members documented as not applicable (`checkpoints`, `since`, `book_verified`,
+/// `discrepancies`) are always 0, null, false and 0, and never decide `ok`. (The amendment chain
+/// leg is pinned by durability_amend's `tamper` phase.)
+#[tokio::test]
+async fn verify_ok_is_exactly_the_documented_checks() {
+    async fn verified(ledger: &dyn LedgerView, audit: &VerifyChecks) -> json::Value {
+        let answer = crate::root::units_admin::bound::verify_effect(ledger, Some(audit), None)
+            .await
+            .expect("verify answers");
+        json::parse_value(&answer.body).expect("valid JSON")
+    }
+    fn findings(body: &json::Value) -> Vec<String> {
+        body["findings"]
+            .as_array()
+            .expect("findings")
+            .iter()
+            .filter_map(json::Value::as_str)
+            .map(str::to_owned)
+            .collect()
+    }
+    fn not_applicable(body: &json::Value) {
+        assert_eq!(body["checkpoints"], json::json!(0), "{body}");
+        assert!(body["since"].is_null(), "{body}");
+        assert_eq!(body["book_verified"], false, "{body}");
+        assert_eq!(body["discrepancies"], json::json!(0), "{body}");
+    }
+    let lines = |found: &[&str]| found.iter().map(|f| (*f).to_owned()).collect::<Vec<_>>();
+
+    let clean = verified(&CleanLedger, &VerifyChecks::default()).await;
+    assert_eq!(clean["ok"], true, "every documented check passes: {clean}");
+    assert_eq!(clean["identity_holds"], true, "{clean}");
+    assert!(findings(&clean).is_empty(), "{clean}");
+    not_applicable(&clean);
+
+    for (checks, named) in [
+        (
+            VerifyChecks {
+                restart: lines(&["the journal does not verify"]),
+                ..VerifyChecks::default()
+            },
+            "restart: ",
+        ),
+        (
+            VerifyChecks {
+                retained: lines(&["a link is broken"]),
+                ..VerifyChecks::default()
+            },
+            "audit chain: ",
+        ),
+        (
+            VerifyChecks {
+                stored: lines(&["node 7 skips a sequence number"]),
+                ..VerifyChecks::default()
+            },
+            "stored chain: ",
+        ),
+    ] {
+        let failed = verified(&CleanLedger, &checks).await;
+        assert_eq!(failed["ok"], false, "{named}failing alone: {failed}");
+        assert_eq!(failed["identity_holds"], true, "{failed}");
+        let found = findings(&failed);
+        assert!(
+            found.len() == 1 && found[0].starts_with(named),
+            "the one failed check is named: {failed}"
+        );
+        not_applicable(&failed);
+    }
+
+    let unpriced = verified(&SeededLedger, &VerifyChecks::default()).await;
+    assert_eq!(
+        unpriced["ok"], false,
+        "a count the rate card refuses fails verify: {unpriced}"
+    );
+    assert_eq!(unpriced["identity_holds"], false, "{unpriced}");
+    let found = findings(&unpriced);
+    assert!(
+        found.len() == 1 && found[0].starts_with("refused counts: "),
+        "{unpriced}"
+    );
+    not_applicable(&unpriced);
+}

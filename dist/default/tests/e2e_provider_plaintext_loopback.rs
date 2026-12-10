@@ -190,4 +190,62 @@ mod e2e_provider_plaintext_loopback {
             "no credential rode in clear"
         );
     }
+
+    /// CFG-providers.<name>.auth ("The default for providers.<name>.auth is Catalog value", and the
+    /// key overrides it): two keyed openai entries at the same loopback mock, each accepting
+    /// plaintext, their catalog rows stating no `auth`. `open` sets `auth: api-key` in config.yaml;
+    /// `shut` sets nothing. The engine observes the setting: `open`'s upstream request carries the
+    /// key as `api-key: <key>` and no `authorization`, while `shut`'s carries the catalog default,
+    /// `Authorization: Bearer <key>`, and no `api-key`.
+    #[test]
+    fn a_providers_auth_set_in_config_yaml_is_the_style_its_upstream_request_carries() {
+        let mock = Scripted::start(200, &chat_answer(3, 2));
+        let node = Deployment::new("pv2-auth-style")
+            .provider("open", "openai", &mock.url(""))
+            .provider("shut", "openai", &mock.url(""))
+            .provider_key("open", ACCEPT_PLAINTEXT)
+            .provider_key("open", "auth: api-key")
+            .provider_key("shut", ACCEPT_PLAINTEXT)
+            .section(POOLS)
+            .boot();
+        let key = node
+            .mint(&json!({ "name": "pv2-auth-style", "allowed_pools": ["via-open", "via-shut"] }));
+        for pool in ["via-open", "via-shut"] {
+            let served = chat(&node, &key.token, pool);
+            assert_eq!(served.status, 200, "{pool} is served: {}", served.text());
+        }
+        let heads = mock.post_heads("chat/completions");
+        assert_eq!(heads.len(), 2, "one upstream request per pool: {heads:?}");
+        let field = |head: &str, name: &str| -> Option<String> {
+            head.lines().skip(1).find_map(|line| {
+                let (field, value) = line.split_once(':')?;
+                field
+                    .trim()
+                    .eq_ignore_ascii_case(name)
+                    .then(|| value.trim().to_owned())
+            })
+        };
+        // The mock's port is shared: the two requests arrive in the order the pools were called.
+        let (open, shut) = (&heads[0], &heads[1]);
+        assert_eq!(
+            field(open.as_str(), "api-key").as_deref(),
+            Some("k"),
+            "providers.open.auth: api-key sends the key as `api-key`: {open}"
+        );
+        assert_eq!(
+            field(open.as_str(), "authorization"),
+            None,
+            "providers.open.auth: api-key sends no bearer: {open}"
+        );
+        assert_eq!(
+            field(shut.as_str(), "authorization").as_deref(),
+            Some("Bearer k"),
+            "an entry stating no auth takes the catalog default, a bearer: {shut}"
+        );
+        assert_eq!(
+            field(shut.as_str(), "api-key"),
+            None,
+            "an entry stating no auth sends no `api-key`: {shut}"
+        );
+    }
 }

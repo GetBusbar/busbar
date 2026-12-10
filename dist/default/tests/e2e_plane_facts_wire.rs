@@ -636,11 +636,15 @@ fn ping_digest() -> String {
     format!("sha256:{}", hex::encode(h.finish()))
 }
 
+/// Every request the tool server read: its head (request line and fields, as sent) and body, in arrival order.
+type ToolRequests = Arc<std::sync::Mutex<Vec<(String, Vec<u8>)>>>;
+
 struct ToolServer {
     port: u16,
     pin: String,
     ca_pem: String,
     calls: Arc<AtomicUsize>,
+    seen: ToolRequests,
 }
 
 impl ToolServer {
@@ -675,9 +679,12 @@ impl ToolServer {
         let port = listener.local_addr().expect("its address").port();
         let calls = Arc::new(AtomicUsize::new(0));
         let counted = Arc::clone(&calls);
+        let seen: ToolRequests = Arc::default();
+        let kept = Arc::clone(&seen);
         std::thread::spawn(move || {
             for conn in listener.incoming().flatten() {
-                let (tls, counted) = (Arc::clone(&tls), Arc::clone(&counted));
+                let (tls, counted, kept) =
+                    (Arc::clone(&tls), Arc::clone(&counted), Arc::clone(&kept));
                 std::thread::spawn(move || {
                     if conn.set_read_timeout(Some(WAIT)).is_err()
                         || conn.set_write_timeout(Some(WAIT)).is_err()
@@ -687,7 +694,7 @@ impl ToolServer {
                     let Ok(session) = rustls::ServerConnection::new(tls) else {
                         return;
                     };
-                    serve_tool(rustls::StreamOwned::new(session, conn), &counted);
+                    serve_tool(rustls::StreamOwned::new(session, conn), &counted, &kept);
                 });
             }
         });
@@ -696,6 +703,7 @@ impl ToolServer {
             pin,
             ca_pem: ca.pem(),
             calls,
+            seen,
         }
     }
 
@@ -729,10 +737,14 @@ fn read_body(conn: &mut impl Read) -> Option<(String, Vec<u8>)> {
 fn serve_tool(
     mut conn: rustls::StreamOwned<rustls::ServerConnection, TcpStream>,
     calls: &AtomicUsize,
+    seen: &std::sync::Mutex<Vec<(String, Vec<u8>)>>,
 ) {
     let Some((head, body)) = read_body(&mut conn) else {
         return;
     };
+    seen.lock()
+        .expect("the tool server's requests")
+        .push((head.clone(), body.clone()));
     if !head.starts_with("POST ") {
         return common::upstream::respond(&mut conn, 404, &json!({}));
     }
@@ -1168,6 +1180,233 @@ mod e2e_plane_facts_wire {
         );
     }
 
+    /// PLG-WEB-request-log-file ("Append every request line as JSONL"), through the real binary and the
+    /// dropped-in file exporter: three served requests leave exactly three lines in requests.jsonl,
+    /// each one JSON object; two more requests leave exactly five, the first three lines' bytes an
+    /// unchanged prefix.
+    #[test]
+    fn case3_the_request_log_file_appends_one_json_line_per_request_and_keeps_the_earlier_lines() {
+        const FILE_IMAGE: &str = "BUSBAR_TEST_EXPORT_FILE_CDYLIB";
+        crate::common::needs_dropped_in_plugins(FILE_IMAGE);
+        assert!(
+            std::env::var_os(FILE_IMAGE).is_some(),
+            "{FILE_IMAGE} names the dropped-in file exporter (busbar-ci-checks test-libs row export-file)"
+        );
+        let out = std::env::temp_dir().join(format!(
+            "busbar-e2e-request-log-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |since| since.as_nanos())
+        ));
+        std::fs::create_dir_all(&out).expect("the export directory");
+        let path = out.join("requests.jsonl");
+        let east = Scripted::start(
+            200,
+            &chat_answer(EAST.prompt_tokens, EAST.completion_tokens),
+        );
+        let west = Scripted::start(
+            200,
+            &chat_answer(WEST.prompt_tokens, WEST.completion_tokens),
+        );
+        let node = priced_duo("request-log-append", &east, &west)
+            .staged_release_image("export", FILE_IMAGE)
+            .section(&format!(
+                "export:\n  req-file: {{ module: request-log-file, settings: {{ path: \"{}\" }} }}\n",
+                path.display()
+            ))
+            .boot();
+        let key = node.mint(&json!({ "name": "request-log-append", "allowed_pools": ["*"] }));
+        let serve = |n: usize| {
+            for _ in 0..n {
+                let reply = post_json(
+                    node.data,
+                    "/v1/chat/completions",
+                    &key.token,
+                    &chat(EAST.model),
+                );
+                assert_eq!(reply.status, 200, "the call is served: {}", reply.text());
+            }
+        };
+        // The file once it holds `lines` lines (and no more arrive within a short settle).
+        let holding = |lines: usize| -> Vec<u8> {
+            let deadline = Instant::now() + WAIT;
+            loop {
+                let bytes = std::fs::read(&path).unwrap_or_default();
+                let count = bytes.iter().filter(|b| **b == b'\n').count();
+                assert!(
+                    count <= lines,
+                    "more lines than requests ({count} > {lines}) in {}",
+                    path.display()
+                );
+                if count == lines {
+                    std::thread::sleep(Duration::from_millis(300));
+                    let settled = std::fs::read(&path).unwrap_or_default();
+                    assert_eq!(
+                        settled, bytes,
+                        "no further line arrives for {lines} requests"
+                    );
+                    return bytes;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "the request-log-file exporter wrote {count} of {lines} lines to {}",
+                    path.display()
+                );
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        };
+        serve(3);
+        let first = holding(3);
+        serve(2);
+        let second = holding(5);
+        let _ = std::fs::remove_dir_all(&out);
+        assert!(
+            second.starts_with(&first),
+            "the first batch's lines are an unchanged prefix of the file"
+        );
+        let text = String::from_utf8(second).expect("the file is UTF-8");
+        assert!(text.ends_with('\n'), "every record ends its line");
+        for line in text.lines() {
+            let record = busbar_contract::json::parse_value(line.as_bytes())
+                .unwrap_or_else(|e| panic!("each line is one JSON value ({e:?}): {line}"));
+            assert!(
+                record.as_object().is_some(),
+                "each line is one JSON object: {line}"
+            );
+        }
+    }
+
+    /// PLG-WEB-request-log-file ("Append every request line as JSONL") across two runs of the real
+    /// binary with the dropped-in file exporter: three served requests leave exactly their three
+    /// lines; the process stops (SIGTERM) and starts again on the same config, and two more served
+    /// requests leave exactly five. The first run's bytes are an unchanged prefix, and the five
+    /// lines' `correlation_id`s are the five answers' `x-request-id`s, in the order they were served:
+    /// none dropped, none duplicated, none reordered.
+    #[test]
+    fn case3_the_request_log_file_keeps_the_earlier_runs_lines_and_appends_each_request_in_order() {
+        const FILE_IMAGE: &str = "BUSBAR_TEST_EXPORT_FILE_CDYLIB";
+        crate::common::needs_dropped_in_plugins(FILE_IMAGE);
+        assert!(
+            std::env::var_os(FILE_IMAGE).is_some(),
+            "{FILE_IMAGE} names the dropped-in file exporter (busbar-ci-checks test-libs row export-file)"
+        );
+        let out = std::env::temp_dir().join(format!(
+            "busbar-e2e-request-log-runs-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |since| since.as_nanos())
+        ));
+        std::fs::create_dir_all(&out).expect("the export directory");
+        let path = out.join("requests.jsonl");
+        let east = Scripted::start(
+            200,
+            &chat_answer(EAST.prompt_tokens, EAST.completion_tokens),
+        );
+        let west = Scripted::start(
+            200,
+            &chat_answer(WEST.prompt_tokens, WEST.completion_tokens),
+        );
+        let mut node = priced_duo("request-log-runs", &east, &west)
+            .staged_release_image("export", FILE_IMAGE)
+            .section(&format!(
+                "export:\n  req-file: {{ module: request-log-file, settings: {{ path: \"{}\" }} }}\n",
+                path.display()
+            ))
+            .boot();
+        // Each served request's `x-request-id`, in the order served.
+        let mut answered: Vec<String> = Vec::new();
+        let mut serve = |node: &Node, token: &str, n: usize| {
+            for _ in 0..n {
+                let reply = post_json(node.data, "/v1/chat/completions", token, &chat(EAST.model));
+                assert_eq!(reply.status, 200, "the call is served: {}", reply.text());
+                let id = reply
+                    .header("x-request-id")
+                    .unwrap_or_else(|| panic!("a served answer carries x-request-id: {reply:?}"))
+                    .to_owned();
+                answered.push(id);
+            }
+        };
+        // The file once it holds `lines` lines (and no more arrive within a short settle).
+        let holding = |lines: usize| -> Vec<u8> {
+            let deadline = Instant::now() + WAIT;
+            loop {
+                let bytes = std::fs::read(&path).unwrap_or_default();
+                let count = bytes.iter().filter(|b| **b == b'\n').count();
+                assert!(
+                    count <= lines,
+                    "more lines than requests ({count} > {lines}) in {}",
+                    path.display()
+                );
+                if count == lines {
+                    std::thread::sleep(Duration::from_millis(500));
+                    let settled = std::fs::read(&path).unwrap_or_default();
+                    assert_eq!(
+                        settled, bytes,
+                        "no further line arrives for {lines} requests"
+                    );
+                    return bytes;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "the request-log-file exporter wrote {count} of {lines} lines to {}",
+                    path.display()
+                );
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        };
+
+        let first_key = node.mint(&json!({ "name": "request-log-run-1", "allowed_pools": ["*"] }));
+        serve(&node, first_key.token.as_str(), 3);
+        let first = holding(3);
+
+        // The first run ends; the second starts on the same config and the same file. The
+        // in-memory Store ends with the process, so the second run's caller holds a key minted there.
+        node.terminate();
+        assert!(
+            node.exited_within(Duration::from_secs(30)).is_some(),
+            "the first run stops on SIGTERM"
+        );
+        assert_eq!(
+            std::fs::read(&path).unwrap_or_default(),
+            first,
+            "stopping the first run leaves its three lines as they were"
+        );
+        node.reboot();
+        let second_key = node.mint(&json!({ "name": "request-log-run-2", "allowed_pools": ["*"] }));
+        serve(&node, second_key.token.as_str(), 2);
+        let second = holding(5);
+        let _ = std::fs::remove_dir_all(&out);
+
+        assert!(
+            second.starts_with(&first),
+            "the first run's lines are an unchanged prefix of the file after the second run"
+        );
+        let text = String::from_utf8(second).expect("the file is UTF-8");
+        assert!(text.ends_with('\n'), "every record ends its line");
+        let written: Vec<String> = text
+            .lines()
+            .map(|line| {
+                let record = busbar_contract::json::parse_value(line.as_bytes())
+                    .unwrap_or_else(|e| panic!("each line is one JSON value ({e:?}): {line}"));
+                assert!(
+                    record.as_object().is_some(),
+                    "each line is one JSON object: {line}"
+                );
+                record["correlation_id"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("each line carries its correlation_id: {line}"))
+                    .to_owned()
+            })
+            .collect();
+        assert_eq!(
+            written, answered,
+            "the file holds one line per served request, across both runs, in the order served \
+             (correlation_id = the answer's x-request-id)"
+        );
+    }
+
     /// Case 3: the export record of a dropped-in file exporter carries the unit's facts and class
     /// counts, opaque, equal to its ledger line's.
     #[test]
@@ -1316,6 +1555,78 @@ mod e2e_plane_facts_wire {
             "each call reached the tool server once"
         );
         one_chain(&node, &a, &b, "MCP tool calls");
+    }
+
+    /// PLN-UpCarrier: the MCP plane's upstream exchange is really carried to its member. One caller's
+    /// `tools/call` through the real binary reaches the HTTPS tool server as exactly one HTTP/1.1
+    /// `POST /mcp` carrying that call (`tools/call`, the caller's argument), without the caller's
+    /// key, and the member's answer reaches the caller. Nothing but the plane's carrier dials the
+    /// member: the caller only ever spoke to the node.
+    #[test]
+    fn a_tool_call_reaches_the_member_over_the_planes_upstream_carrier() {
+        let server = ToolServer::start();
+        let node = Deployment::new("upcarrier-mcp")
+            .section(&mcp_section(&server))
+            .boot();
+        let connected = node.operator(
+            "POST",
+            &format!("/api/v1/admin/tools/{MCP_SERVER}/connect"),
+            None,
+        );
+        assert_eq!(
+            connected.status,
+            200,
+            "the operator's connect answers: {}",
+            connected.text()
+        );
+        let audience = format!("http://127.0.0.1:{}/mcp", node.data);
+        let key = node.mint(
+            &json!({ "name": "upcarrier-mcp", "allowed_tools": ["*"], "audience": audience }),
+        );
+        let before = server
+            .seen
+            .lock()
+            .expect("the tool server's requests")
+            .len();
+        let label = "carried-through-the-plane";
+        tool_call(&node, &key, label);
+        assert_eq!(
+            server.calls.load(Ordering::SeqCst),
+            1,
+            "the call reached the tool server once"
+        );
+        let after: Vec<(String, Vec<u8>)> =
+            server.seen.lock().expect("the tool server's requests")[before..].to_vec();
+        let carried: Vec<&(String, Vec<u8>)> = after
+            .iter()
+            .filter(|(_, body)| {
+                busbar_contract::json::parse_value(body).is_ok_and(|request| {
+                    request.get("method").and_then(Value::as_str) == Some("tools/call")
+                })
+            })
+            .collect();
+        assert_eq!(
+            carried.len(),
+            1,
+            "exactly one tools/call reached the member: {after:?}"
+        );
+        let (head, body) = carried[0];
+        assert!(
+            head.starts_with("POST /mcp HTTP/1.1\r\n"),
+            "the member was dialled over HTTP/1.1 at its registered path: {head}"
+        );
+        assert!(
+            !head.contains(&key.token),
+            "the caller's key never crosses to the member: {head}"
+        );
+        let request: Value =
+            busbar_contract::json::parse_value(body).expect("the carried call is JSON");
+        assert_eq!(
+            busbar_contract::json::pointer(&request, "/params/arguments/label")
+                .and_then(Value::as_str),
+            Some(label),
+            "the carried call is the caller's: {request}"
+        );
     }
 
     /// Case 4, A2A: two callers' tasks sit on the node's one audit chain, which verifies.

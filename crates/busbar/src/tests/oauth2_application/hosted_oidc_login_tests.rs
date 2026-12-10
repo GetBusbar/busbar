@@ -265,6 +265,8 @@ fn serve_mock_idp() -> Arc<MockIdp> {
 struct Hosted {
     /// The data listener's origin (`public_url`).
     base: String,
+    /// The admin listener's origin, where the operator reads what a sign-in provisioned.
+    admin: String,
     _served: crate::distribution::rig::native_admin::ServedAdmin,
 }
 
@@ -360,6 +362,7 @@ async fn boot(staged: &Staged, mut document: busbar_contract::json::Value) -> Ho
     let served = prepared.serve(app).await;
     Hosted {
         base: staged.base.clone(),
+        admin: format!("http://{}", staged.admin_listen),
         _served: served,
     }
 }
@@ -600,6 +603,25 @@ async fn oidc_image_signs_in_through_the_hosted_login() {
             "Signed in as <span class=\"mono\">{subject}</span>"
         )),
         "the key page names the id_token's subject ({subject}): {page}"
+    );
+    // PLG-WEB-oidc ("Developers self-serve a budgeted key via SSO"): the sign-in provisioned the
+    // subject's own leaf group, stamped with `team`'s child_default budget (500 a month), and the
+    // key it issued is that leaf's: the operator reads both on the admin listener.
+    let leaf = format!("user:{subject}");
+    let (status, group) = operator_read(&hosted, &format!("/api/v1/admin/groups/{leaf}")).await;
+    assert_eq!(
+        status, 200,
+        "the signed-in subject's leaf group exists: {group}"
+    );
+    assert!(
+        group.contains("\"metric\":\"budget\",\"amount\":500,\"per\":\"month\""),
+        "the leaf carries team's child_default budget, 500 a month: {group}"
+    );
+    let (status, keys) = operator_read(&hosted, "/api/v1/admin/keys").await;
+    assert_eq!(status, 200, "the operator lists the keys: {keys}");
+    assert!(
+        keys.contains(&format!("\"group\":\"{leaf}\"")),
+        "the key the sign-in issued is bound to the budgeted leaf {leaf}: {keys}"
     );
     let exchanged = idp
         .received("code-signed-in")
@@ -1028,4 +1050,18 @@ async fn an_issuer_only_1_5_5_hosted_login_document_boots_whole_with_its_login_u
         "the unserved login's begin names its published code: {page}"
     );
     println!("{WITNESS}");
+}
+
+/// An operator `GET` of `path` on `hosted`'s admin listener: its status and its body with every
+/// whitespace run removed (so a figure reads the same however the answer is laid out).
+async fn operator_read(hosted: &Hosted, path: &str) -> (u16, String) {
+    let response = reqwest::Client::new()
+        .get(format!("{}{path}", hosted.admin))
+        .bearer_auth(super::NATIVE_OPERATOR)
+        .send()
+        .await
+        .expect("the admin listener answers");
+    let status = response.status().as_u16();
+    let body = response.text().await.expect("the admin answer's body");
+    (status, body.split_whitespace().collect::<String>())
 }

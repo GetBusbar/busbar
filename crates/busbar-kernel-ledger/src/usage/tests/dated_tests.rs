@@ -567,8 +567,10 @@ fn measurement_dated_readback_prices_only_reported_classes_at_the_serving_entry(
     )
     .unwrap();
     assert_eq!(got, Money::of_nanos(5_000).unwrap());
+    // configuration.md `pricing`: a thing no matching entry prices is recorded, never billed. On a
+    // measurement lane it reads at nothing, never a refusal (a plane lane keeps the fail-closed law).
     let unpriced = BTreeMap::from([("output".to_string(), Count::from_micros(1_000_000))]);
-    assert!(matches!(
+    assert_eq!(
         crate::usage::price_dated_counts_raw(
             [(lane.as_str(), old, &unpriced)],
             [],
@@ -576,8 +578,8 @@ fn measurement_dated_readback_prices_only_reported_classes_at_the_serving_entry(
             &live,
             Some(DatedHistory::of(&history)),
         ),
-        Err(MoneyError::ClassUnpriced { .. })
-    ));
+        Ok(Money::of_nanos(0).unwrap())
+    );
 }
 
 /// The fee eras against the list they replaced: a fixed pseudo-random run of charges and refunds
