@@ -2836,6 +2836,47 @@ fn max_settings_keys_admits_256_and_refuses_257() {
     }
 }
 
+/// A one-key settings object whose encoded form `{"k":"x..x"}` is exactly `encoded` bytes.
+fn settings_encoded_as(encoded: usize) -> busbar_contract::plugin_settings::Settings {
+    // `{"k":""}` is 8 bytes; every ASCII `x` adds one.
+    let mut map = serde_json::Map::new();
+    map.insert(
+        "k".to_string(),
+        serde_json::Value::from("x".repeat(encoded - 8)),
+    );
+    let settings = busbar_contract::plugin_settings::Settings::from(map);
+    let bytes = settings.encode().expect("a string map encodes");
+    let seal = busbar_kernel::seal::lend();
+    assert_eq!(
+        bytes.expose(&seal).len(),
+        encoded,
+        "the fixture encodes to the size under test"
+    );
+    settings
+}
+
+/// A hook's settings encode to at most 64 KiB: exactly 65_536 encoded bytes are accepted, 65_537
+/// are refused naming the size and the cap.
+#[test]
+fn max_settings_bytes_admits_64_kib_and_refuses_one_more_byte() {
+    assert_eq!(MAX_SETTINGS_BYTES, 65_536);
+    assert!(
+        validate_hook_settings_size(&settings_encoded_as(MAX_SETTINGS_BYTES)).is_ok(),
+        "settings encoding to exactly MAX_SETTINGS_BYTES are accepted"
+    );
+    match validate_hook_settings_size(&settings_encoded_as(MAX_SETTINGS_BYTES + 1)) {
+        Err(AdminError::Validation(why)) => {
+            assert!(
+                why.contains("settings too large (65537 bytes, max 65536)"),
+                "the refusal names the size and the cap: {why}"
+            );
+        }
+        other => {
+            panic!("65_537 encoded settings bytes are refused as a validation error: {other:?}")
+        }
+    }
+}
+
 /// A manifest `settings_schema` may nest 64 levels deep: 64 are accepted, 65 are refused naming
 /// the cap.
 #[test]
@@ -2880,4 +2921,74 @@ fn lim_max_inspect_schema_json_depth_over_limit_refused() {
         ),
         Ok(()) => panic!("a schema nested one level past the bound is refused"),
     }
+}
+
+/// configuration.md `pricing`: a plugin's ledger thing is priced on its subject `<kind>/<instance>`, and a thing no
+/// entry prices is recorded, never billed. Its metering row in `GET /usage` is a `by_member` row named by that
+/// subject (never the encoded lane, never a plane member: no plane facts), its counts are kept, and an unpriced
+/// thing reads at nothing (the read does not refuse).
+#[test]
+fn a_plugin_ledger_metering_row_is_filed_under_its_subject_and_an_unpriced_thing_reads_at_nothing()
+{
+    use busbar_contract::count::Count;
+    use busbar_contract::records::MeteringRow;
+    use busbar_kernel::cost::CostBasis;
+    use std::collections::BTreeMap;
+    let cost = CostBasis::resolve_parts(
+        Some(&BTreeMap::from([(
+            "priced-model".into(),
+            busbar_kernel::config::RateEntryCfg::of([
+                (busbar_contract::test_units::UNIT_INPUT, 16000),
+                (busbar_contract::test_units::UNIT_OUTPUT, 0),
+                (busbar_contract::test_units::UNIT_CACHE_READ, 0),
+                (busbar_contract::test_units::UNIT_CACHE_WRITE, 16000),
+            ]),
+        )])),
+        0,
+        &BTreeMap::new(),
+    );
+    let row = MeteringRow {
+        pricing: None,
+        scale: 6,
+        key_id: "ledger-key".into(),
+        lane: busbar_kernel::cost::measurement_lane("auth", "corp-ldap"),
+        provider: String::new(),
+        requests: 0,
+        billable_requests: 0,
+        key_group_at_use: String::new(),
+        pricing_version: String::new(),
+        priced_from_ms: 0,
+        usage_units: BTreeMap::from([("connections".to_string(), 3_000_000)]),
+    };
+    let view = super::operations::project_usage_rows(
+        Arc::new(cost),
+        None,
+        None,
+        UsageWindow {
+            start: 0,
+            end: 86_400,
+        },
+        0,
+        (vec![row], HashMap::new(), Vec::new()),
+    );
+    let Ok(view) = view else {
+        panic!("an unpriced plugin thing never refuses the usage read");
+    };
+    assert_eq!(view.by_member.len(), 1);
+    let member = &view.by_member[0];
+    assert_eq!(member.member, "auth/corp-ldap", "filed under its subject");
+    assert!(
+        member.attributes.is_empty(),
+        "no plane facts: it is no plane member"
+    );
+    assert_eq!(
+        member.usage.classes["connections"].count,
+        Count::from(3u64),
+        "its counts are kept"
+    );
+    assert_eq!(
+        member.usage.spend_micros, 0,
+        "an unpriced thing bills nothing"
+    );
+    assert_eq!(view.total.spend_micros, 0);
 }
