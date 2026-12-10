@@ -15,6 +15,12 @@ mod e2e_support;
 #[path = "../realtime_calls/mod.rs"]
 mod realtime_calls;
 
+#[path = "../e2e_caller_only_protocols.rs"]
+mod e2e_caller_only_protocols;
+
+#[path = "../e2e_oauth_refresh_ahead.rs"]
+mod e2e_oauth_refresh_ahead;
+
 #[path = "../e2e_push_delivery.rs"]
 mod e2e_push_delivery;
 

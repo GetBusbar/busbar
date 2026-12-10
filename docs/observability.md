@@ -47,7 +47,7 @@ Per-lane fields:
 | `available` | Free concurrency permits for a bounded lane, or the string `"unbounded"` when `max_concurrent` is omitted. |
 | `at_capacity` | `true` when a bounded lane is at its `max_concurrent` limit and is therefore shedding/spilling rather than queueing. |
 | `availability` | Unified availability from the shared `classify` taxonomy: `"available"` when the lane would admit a request, or the reason it can't, one of `"breaker_open"`, `"at_capacity"`, `"dead"`, `"budget_exhausted"`, `"probe_in_flight"`, or `"shedding"`. |
-| `recovery_hint_ms` | Honest lower bound (ms) on when an unavailable lane could next serve (`null` when available or the reason has no self-recovery, e.g. dead/budget). |
+| `recovery_hint_ms` | Honest lower bound (ms) on when an unavailable lane could next serve (`null` when available or the reason has no self-recovery, e.g. dead/budget). For `probe_in_flight` (another request holds the lane's half-open probe) it is `250`, a fixed lost-probe retry floor; for `at_capacity` with no drain estimate it is the 2000ms at-capacity floor. |
 | `breaker_state` | `"closed"`, `"half_open"`, or `"open"`. The independent breaker axis (can be `"open"` and `at_capacity: true` at the same time). |
 | `ok` | Lifetime successful upstream responses. |
 | `err` | Lifetime recorded upstream failures. |
@@ -84,6 +84,8 @@ Authorization: Bearer <admin-credential>
 `/metrics/hooks` carries the hook-reported families. Core encodes both, except that an export instance which declares an admin-listener scrape route answers the text forms there; the JSON form is always core's. The representation follows `Accept`: Prometheus text exposition by default (also `text/plain`; `text/plain; version=0.0.4`), `application/openmetrics-text` for OpenMetrics, or `application/json` for the same families as JSON. Responses carry `Cache-Control: no-store`.
 
 These routes are governed by the in-process registry, `telemetry.enabled` (default `true`, independent of any `export:` instance), not by an export instance: removing the export instance on a reload leaves core answering them. With `telemetry.enabled: false` they answer `503 unavailable` with reason `telemetry_disabled`; before the recorder is installed they answer `503 unavailable`.
+
+A gauge series that no write has touched for more than 24 hours, counted from the first scrape that saw its current value, is removed at the next scrape and no longer appears in `/metrics`, so an alert on a gauge that stops being written sees the series disappear rather than hold its last value; the next write brings the series back. This applies to core's own gauges only: plugin-reported families in `/metrics` and everything in `/metrics/hooks` are not removed this way.
 
 ### A Prometheus export instance
 

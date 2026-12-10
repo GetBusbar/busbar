@@ -26,6 +26,9 @@ mod e2e_admin_live_state;
 #[path = "../e2e_admin_mutations.rs"]
 mod e2e_admin_mutations;
 
+#[path = "../e2e_admin_token_compare.rs"]
+mod e2e_admin_token_compare;
+
 #[path = "../e2e_agents_library_reference.rs"]
 mod e2e_agents_library_reference;
 

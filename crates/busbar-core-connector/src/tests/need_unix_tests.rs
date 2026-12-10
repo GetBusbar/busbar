@@ -74,3 +74,25 @@ fn the_prefix_is_read_without_regard_to_case() {
     assert!(names_unix("unix:/s") && names_unix("UNIX:/s") && names_unix("unix:"));
     assert!(!names_unix("db:5432") && !names_unix("uni") && !names_unix("unixy:/s"));
 }
+
+/// LIM-MAX_PATH: `sun_path` holds 108 bytes with its NUL, so the bound is 107 path bytes, pinned in
+/// literals (not read back from the constant): a 107-byte path is admitted whole and a 108-byte path is
+/// INVALID, under the same TLS mode and class that admit the 107.
+#[test]
+fn a_unix_path_of_107_bytes_is_admitted_and_108_is_invalid() {
+    assert_eq!(MAX_PATH, 107);
+    let at = format!("unix:/{}", "p".repeat(106));
+    let past = format!("unix:/{}", "p".repeat(107));
+    assert_eq!(at.len() - "unix:".len(), 107);
+    assert_eq!(past.len() - "unix:".len(), 108);
+    assert_eq!(
+        unix_rules(&at, &TlsMode::None, OPS),
+        Ok(&at["unix:".len()..]),
+        "107 path bytes fit sun_path with its NUL"
+    );
+    assert_eq!(
+        unix_rules(&past, &TlsMode::None, OPS),
+        Err(NeedErr::Invalid),
+        "108 path bytes leave no room for the NUL"
+    );
+}

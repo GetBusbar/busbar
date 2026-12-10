@@ -512,6 +512,9 @@ pub struct Deployment {
     /// `store:` as flow YAML: the in-memory Store unless [`Deployment::durable_store`] names the
     /// application Store.
     store: String,
+    /// The data listener's `tls:` (its certificate and key files) written instead of its loopback
+    /// plaintext acceptance ([`Deployment::data_tls`]).
+    data_tls: Option<(PathBuf, PathBuf)>,
 }
 
 impl Deployment {
@@ -544,6 +547,7 @@ impl Deployment {
             public_url_override: None,
             role_bindings: String::new(),
             store: "{module: memory}".to_owned(),
+            data_tls: None,
         }
     }
 
@@ -552,6 +556,22 @@ impl Deployment {
         self.public_url_override
             .clone()
             .unwrap_or_else(|| format!("http://127.0.0.1:{}", self.data))
+    }
+
+    /// Serve the data listener over TLS with this certificate and key (PEM), written as its `tls:`
+    /// in place of the loopback plaintext acceptance (the two contradict each other), and publish
+    /// `https://127.0.0.1:<data>` unless a test names another `public_url`. The readiness wait then
+    /// reads the listening lines alone: a plaintext `/healthz` is not served by a TLS listener.
+    pub fn data_tls(mut self, cert_pem: &str, key_pem: &str) -> Deployment {
+        let cert = self.dir.join("data-cert.pem");
+        let key = self.dir.join("data-key.pem");
+        std::fs::write(&cert, cert_pem).expect("write the data listener's certificate");
+        std::fs::write(&key, key_pem).expect("write the data listener's key");
+        self.data_tls = Some((cert, key));
+        if self.public_url_override.is_none() {
+            self.public_url_override = Some(format!("https://127.0.0.1:{}", self.data));
+        }
+        self
     }
 
     /// Publish this `public_url` (a bare origin) instead of the loopback `http://` default.
@@ -734,6 +754,7 @@ impl Deployment {
     /// Write the deployment, start the real binary on it and wait until both listeners serve.
     pub fn boot(self) -> Node {
         let config = self.write();
+        let data_tls = self.data_tls.is_some();
         let log = self.dir.join("node.log");
         let out = std::fs::File::create(&log).expect("the node's log");
         let mut command = self.command(&config);
@@ -755,7 +776,7 @@ impl Deployment {
                 panic!("busbar exited before serving ({status:?})");
             }
             if common::boot::log_shows_data_and_admin_listening(&node.log())
-                && common::boot::healthz_answers(node.data)
+                && (data_tls || common::boot::healthz_answers(node.data))
             {
                 return node;
             }
@@ -903,8 +924,7 @@ impl Deployment {
                 r#"config_version: 1
 listen: "127.0.0.1:{data}"
 admin_listen: "127.0.0.1:{admin}"
-listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test node" }}
-admin_listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test node" }}
+{data_wire}admin_listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test node" }}
 admin_require_mtls: false
 store: {store}
 public_url: "{public_url}"
@@ -921,6 +941,14 @@ limits:
 {role_bindings}{providers}{sections}"#,
                 data = self.data,
                 admin = self.admin,
+                data_wire = match &self.data_tls {
+                    None => "listen_insecure_transport: { accept: [plaintext], reason: \"loopback test node\" }\n".to_owned(),
+                    Some((cert, key)) => format!(
+                        "tls:\n  cert: {{ file: \"{}\" }}\n  key: {{ file: \"{}\" }}\n",
+                        cert.display(),
+                        key.display()
+                    ),
+                },
                 upstream_timeout = self
                     .upstream_request_timeout_secs
                     .map_or_else(String::new, |secs| format!(

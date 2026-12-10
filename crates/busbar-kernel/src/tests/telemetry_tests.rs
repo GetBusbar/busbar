@@ -1976,3 +1976,102 @@ fn a_full_telemetry_slot_table_warns_busbar_9003_and_falls_back_to_the_macros() 
     assert!(text.contains("WARN"), "{text:?}");
     assert!(text.contains("cap=2"), "{text:?}");
 }
+
+words_plane!(
+    LANE_LD,
+    "ld-inst",
+    false,
+    crate::test_hooks::metric_words::FALLBACK
+);
+
+/// LIM-DEFAULT_TELEMETRY_RETENTION_SECONDS-enforced: a `telemetry:` block that states no
+/// `retention_seconds` retains 300 s (docs/configuration.md `retention_seconds: 300   # default
+/// 300`), through the retention `configure_telemetry` installs. An export recorder asking 299 s or
+/// 300 s is held to the 300 s default; one asking 301 s raises it to 301 s.
+#[test]
+fn default_telemetry_retention_seconds_is_the_runtime_retention_when_unset() {
+    use std::time::Duration;
+    assert_eq!(
+        crate::config::limits::DEFAULT_TELEMETRY_RETENTION_SECONDS,
+        300
+    );
+    let unset: crate::config::TelemetryCfg =
+        busbar_contract::yaml::from_str("{}").expect("an empty telemetry block parses");
+    assert_eq!(unset, crate::config::TelemetryCfg::default());
+    assert_eq!(unset.retention_seconds, 300);
+    let retained = |export: Option<u64>| {
+        crate::snapshot::retention_for(
+            unset.enabled,
+            unset.retention_seconds,
+            export.map(Duration::from_secs),
+        )
+    };
+    assert_eq!(retained(None), Some(Duration::from_secs(300)));
+    assert_eq!(retained(Some(299)), Some(Duration::from_secs(300)));
+    assert_eq!(retained(Some(300)), Some(Duration::from_secs(300)));
+    assert_eq!(retained(Some(301)), Some(Duration::from_secs(301)));
+}
+
+/// LIM-DEFAULT_TELEMETRY_MAX_LANE_SERIES-enforced: with `telemetry.max_lane_series` unset, the cap
+/// the lane table is built with is 1024 (docs/configuration.md `max_lane_series: 1024    # default
+/// 1024`): the 1024th lane keeps its own request-duration series and the 1025th folds into
+/// `target="other"`, counted once in `dropped.lane_series`.
+#[test]
+fn default_telemetry_max_lane_series_keeps_n_lanes_and_folds_the_next() {
+    assert_eq!(
+        crate::config::limits::DEFAULT_TELEMETRY_MAX_LANE_SERIES,
+        1024
+    );
+    let unset: crate::config::TelemetryCfg =
+        busbar_contract::yaml::from_str("{}").expect("an empty telemetry block parses");
+    assert_eq!(unset.max_lane_series, 1024);
+    // The value the lane table is built with (appbuild) when no configuration set it.
+    let cap = crate::telemetry::max_lane_series();
+    assert_eq!(cap, unset.max_lane_series);
+
+    crate::plane_driver::registry::publish_planes(&[&TELEMETRY_PLANE, &LANE_LD]);
+    let members: Vec<String> = (0..=cap)
+        .map(|i| format!("ld-inst\u{1f}ld-m-{i}"))
+        .collect();
+    let mut slots = AppSlots::default();
+    let mut per_lane = HashMap::default();
+    for idx in 0..members.len() {
+        per_lane.insert(
+            idx,
+            LaneFamily {
+                attempts: CounterSlot::INVALID,
+                failures: [CounterSlot::INVALID; DISPOSITIONS.len()],
+                trips: CounterSlot::INVALID,
+            },
+        );
+    }
+    slots.lane.insert(Box::from("ld-pool"), per_lane);
+    let dropped = lane_series_dropped();
+    slots.attach_lane_durations(
+        |idx| members.get(idx).map(String::as_str),
+        |_| Some("ld-target"),
+        cap,
+    );
+
+    assert_eq!(slots.lane_duration.len(), cap + 1);
+    assert_eq!(lane_hist_labels("ld-m-0").len(), 1);
+    assert_eq!(
+        lane_hist_labels(&format!("ld-m-{}", cap - 1)).len(),
+        1,
+        "the 1024th lane keeps its own series"
+    );
+    assert!(
+        lane_hist_labels(&format!("ld-m-{cap}")).is_empty(),
+        "the 1025th lane has no series of its own"
+    );
+    assert_eq!(
+        lane_series_dropped() - dropped,
+        1,
+        "exactly the one lane past the cap is folded"
+    );
+    assert_ne!(slots.lane_duration[cap - 1], slots.lane_duration[cap]);
+    assert!(lane_hist_labels("other").iter().any(|labels| {
+        labels.iter().any(|(k, v)| *k == "pool" && v == "ld-pool")
+            && labels.iter().any(|(k, v)| *k == "target" && v == "other")
+    }));
+}

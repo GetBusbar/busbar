@@ -1836,7 +1836,7 @@ pub(super) fn project_usage_rows_with_observations(
             &mut total,
             by_member
                 .entry((
-                    row_member(ledgered_lane(r)).to_owned(),
+                    row_member(ledgered_lane(r)).into_owned(),
                     r.provider.clone(),
                     lane_plane(ledgered_lane(r)),
                 ))
@@ -1996,10 +1996,16 @@ fn row_plane(lane: &str) -> Option<&str> {
 }
 
 /// The member a metering row was ledgered under: its ledgered lane, less the plane of a whole
-/// plane lane.
-fn row_member(lane: &str) -> &str {
-    lane.split_once(busbar_kernel::cost::PLANE_LANE_SEP)
-        .map_or(lane, |(_, member)| member)
+/// plane lane. A plugin's measurement lane is filed under its subject, `<kind>/<instance>` (the
+/// `pricing` grammar), never its encoded lane text.
+fn row_member(lane: &str) -> std::borrow::Cow<'_, str> {
+    if let Some((kind, instance)) = busbar_kernel::cost::split_measurement_lane(lane) {
+        return std::borrow::Cow::Owned(format!("{kind}/{instance}"));
+    }
+    std::borrow::Cow::Borrowed(
+        lane.split_once(busbar_kernel::cost::PLANE_LANE_SEP)
+            .map_or(lane, |(_, member)| member),
+    )
 }
 
 /// The lane a metering row was ledgered under. The stored record keeps the frozen 1.5.5 field name
@@ -2009,9 +2015,13 @@ fn ledgered_lane(r: &busbar_kernel::governance::MeteringRow) -> &str {
 }
 
 /// The registry key of the plane a ledgered lane (`<plane><sep><member>`) belongs to; an
-/// unqualified lane belongs to the fallback plane. Empty when no installed plane owns it.
+/// unqualified lane belongs to the fallback plane. Empty when no installed plane owns it, and for a
+/// plugin's measurement lane (it is no plane member).
 fn lane_plane(lane: &str) -> &'static str {
     use busbar_kernel::plane_driver::registry::{plane_decl_for, plane_decls};
+    if busbar_kernel::cost::split_measurement_lane(lane).is_some() {
+        return "";
+    }
     lane.split_once(busbar_kernel::cost::PLANE_LANE_SEP)
         .and_then(|(plane, _)| plane_decl_for(plane))
         .or_else(|| plane_decls().iter().copied().find(|decl| decl.fallback))
@@ -2155,7 +2165,7 @@ pub(super) fn project_usage_series(
             let dims = DimValues::of(
                 &r.key_id,
                 &r.key_group_at_use,
-                row_member(ledgered_lane(r)),
+                &row_member(ledgered_lane(r)),
                 &r.provider,
                 row_instance(row_plane(ledgered_lane(r)).unwrap_or(&r.provider)),
             );

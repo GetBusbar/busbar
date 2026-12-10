@@ -137,3 +137,71 @@ fn plugin_library_filename_matches_this_platforms_naming_convention() {
 
 #[path = "ffi_guard_tests.rs"]
 mod ffi_guard_tests;
+
+/// LIM-SESSION_CEILING_MAX_S (adapters/plane.rs): a plane's stated session ceiling
+/// (D_SESSION_CEILING_S) is at most the whole seconds the engine's nanosecond clock holds
+/// (u64::MAX / 1e9). A describe stating exactly that loads with it; one second more, or 0, is
+/// refused as `describe.session_ceiling_s`.
+#[test]
+fn session_ceiling_max_s_admits_n_and_refuses_n_plus_one() {
+    use crate::adapters::plane::{decode_describe, DescribeInvalid};
+    use busbar_plugin_sdk::plane::{self as p, tag as t};
+    use busbar_plugin_sdk::records::{tag as g, Records, Reply, U64Rec, Writer};
+    let max = u64::MAX / 1_000_000_000;
+    let stating = |seconds: u64| {
+        let mut r = Reply::new();
+        let route = 1;
+        r.put_pod(
+            t::D_ROUTE_CALLER,
+            &p::RouteCallerRec {
+                route,
+                class: p::CALLER_HOLDER,
+            },
+        )
+        .unwrap();
+        r.put_pod_tail(
+            t::D_ROUTE,
+            &p::RouteRec {
+                route,
+                methods: busbar_plugin_sdk::host_side::codec::plane::describe::METHOD_POST,
+                flags: 0,
+                auth: 0,
+            },
+            b"/v1/chat",
+        )
+        .unwrap();
+        r.put_pod_tail(
+            t::D_ROUTE_ADMISSION,
+            &p::RouteAdmissionRec {
+                route,
+                scope: p::SCOPE_NONE,
+                money: p::MONEY_NONE,
+                callers: p::CALLERS_SHARED,
+            },
+            b"",
+        )
+        .unwrap();
+        r.put_text(t::D_PROVIDER_PROTOCOL, "word-a").unwrap();
+        r.put(g::D_LEDGER, b"tokens.in").unwrap();
+        r.put(
+            g::D_LEDGER_SUM,
+            &busbar_plugin_sdk::unit_sum::body("tokens", &["tokens.in"]).unwrap(),
+        )
+        .unwrap();
+        r.put_pod(t::D_SESSION_CEILING_S, &U64Rec { value: seconds })
+            .unwrap();
+        decode_describe(Records::new(r.as_bytes()), p::ALL, 0).map(|d| d.session_ceiling_s)
+    };
+    assert_eq!(
+        stating(max),
+        Ok(Some(max)),
+        "the clock's whole seconds load"
+    );
+    for refused in [max + 1, 0] {
+        assert_eq!(
+            stating(refused),
+            Err(DescribeInvalid("describe.session_ceiling_s")),
+            "{refused} s is refused"
+        );
+    }
+}

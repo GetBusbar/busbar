@@ -4374,3 +4374,100 @@ async fn a_plane_stated_truncation_is_counted_once_per_unit_in_the_1_5_5_family(
 /// was declared from `money.rs` under the dark seam).
 #[path = "session_publish_cut_tests.rs"]
 mod session_publish_cut_tests;
+
+/// configuration.md `pricing`: a plugin's ledger thing no matching entry prices is recorded, never billed.
+/// Counts posted on its measurement lane (`kind/instance`) with no price read at nothing: the key's usage
+/// reads (no `unpriced_class` refusal), its spend is unchanged, the counts stay on the ledger, and a spend
+/// budget still admits (the unpriced thing neither blocks nor bills).
+#[tokio::test]
+async fn unpriced_measurement_counts_read_at_nothing_and_never_refuse_a_read_or_an_admission() {
+    let r = rig(Some(1_000), 0).await;
+    let lane = busbar_kernel_ledger::cost::measurement_lane("auth", "unpriced-reader-probe");
+    r.gov
+        .record_counts_served_in_era(
+            &r.cost,
+            &r.key,
+            "",
+            &lane,
+            None,
+            &BTreeMap::from([("connections".to_string(), Count::from(3u64))]),
+            NOW,
+            busbar_kernel_ledger::cost::RawRateEra::legacy(0),
+        )
+        .expect("the counts are posted");
+    let lanes = r
+        .gov
+        .bucket_lane_tokens_async(&r.key.id, WINDOW_TOTAL, NOW)
+        .await
+        .expect("lane read");
+    assert!(
+        lanes
+            .iter()
+            .any(|(l, units)| *l == lane
+                && units.get("connections").copied() == Some(Count::from(3u64))),
+        "the unpriced counts stay on the ledger: {lanes:?}"
+    );
+    let read = r
+        .gov
+        .derived_bucket_usage_async(&r.cost, &r.key.id, WINDOW_TOTAL, true, NOW)
+        .await;
+    assert!(
+        read.is_ok(),
+        "an unpriced measurement thing never refuses a usage read: {read:?}"
+    );
+    assert_eq!(read.unwrap().spend_cents, 0, "and it bills nothing");
+    assert!(
+        r.gov.try_admit(&r.cost, &r.key, "", NOW).is_ok(),
+        "a spend budget still admits: the unpriced thing neither blocks nor bills"
+    );
+}
+
+/// configuration.md `pricing`: every row a plugin states is posted to the principal of the request it was
+/// stated for, and a thing no matching entry prices is recorded, never billed. A settling unit's request
+/// ledger rows are posted onto the unit's account whether or not the thing is priced: the counts land on
+/// the key's ledger under the stater's subject lane and on its metering row, the key's usage still reads,
+/// and the unpriced thing bills nothing.
+#[tokio::test]
+async fn a_units_unpriced_ledger_rows_are_posted_onto_its_account_and_bill_nothing() {
+    use busbar_plugin_sdk::types::KindCode;
+    let r = rig(None, 0).await;
+    let stater = busbar_ports::ledger::Stater {
+        kind: KindCode::Auth,
+        instance: "unpriced-post-probe".into(),
+    };
+    let lane = crate::plane_driver::ledger_post::lane_of(&stater);
+    let rows = BTreeMap::from([(
+        stater,
+        BTreeMap::from([("connections".to_string(), 3_000_000u64)]),
+    )]);
+    crate::plane_driver::ledger_post::post_unit(&r.gov, &r.unit, rows);
+
+    let lanes = r
+        .gov
+        .bucket_lane_tokens_async(&r.key.id, WINDOW_TOTAL, NOW)
+        .await
+        .expect("lane read");
+    assert!(
+        lanes
+            .iter()
+            .any(|(l, units)| *l == lane
+                && units.get("connections").copied() == Some(Count::from(3u64))),
+        "the unpriced thing's counts are posted onto the key's ledger: {lanes:?}"
+    );
+    let read = r
+        .gov
+        .derived_bucket_usage_async(&r.cost, &r.key.id, WINDOW_TOTAL, true, NOW)
+        .await;
+    assert!(read.is_ok(), "the key's usage still reads: {read:?}");
+    assert_eq!(
+        read.unwrap().spend_cents,
+        0,
+        "the unpriced thing bills nothing"
+    );
+    let rows = metering_rows(&r).await;
+    assert!(
+        rows.iter()
+            .any(|row| metered(row, "connections") == 3_000_000),
+        "and it is metered: {rows:?}"
+    );
+}

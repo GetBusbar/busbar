@@ -98,19 +98,19 @@ fn connect() -> Connected {
         .expect("a TLS 1.3 suite");
     let secrets = c.dangerous_extract_secrets().expect("secrets");
     let split = |traffic: Traffic| match traffic {
-        Traffic::Aes128Gcm { key, iv }
-        | Traffic::Aes256Gcm { key, iv }
-        | Traffic::Chacha20Poly1305 { key, iv } => (key, iv),
+        Traffic::Aes128Gcm { key: k, iv: n }
+        | Traffic::Aes256Gcm { key: k, iv: n }
+        | Traffic::Chacha20Poly1305 { key: k, iv: n } => (k, n),
         _ => unreachable!("a TLS 1.3 AEAD suite"),
     };
     let (tx_seq, tx) = secrets.tx;
     let (rx_seq, rx) = secrets.rx;
-    let (tx_key, tx_iv) = split(tx);
-    let (rx_key, rx_iv) = split(rx);
+    let (tx_aead, tx_nonce) = split(tx);
+    let (rx_aead, rx_nonce) = split(rx);
     Connected {
         server: s,
-        tx: (tx_seq, suite.aead_alg.encrypter(tx_key, tx_iv)),
-        rx: (rx_seq, suite.aead_alg.decrypter(rx_key, rx_iv)),
+        tx: (tx_seq, suite.aead_alg.encrypter(tx_aead, tx_nonce)),
+        rx: (rx_seq, suite.aead_alg.decrypter(rx_aead, rx_nonce)),
     }
 }
 

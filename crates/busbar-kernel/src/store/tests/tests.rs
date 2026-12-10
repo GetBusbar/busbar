@@ -2965,3 +2965,28 @@ fn a_lane_hard_down_in_every_cell_warns_busbar_5040_once() {
         "the recovery warns nothing more"
     );
 }
+
+/// LIM-PROBE_RETRY_FLOOR_MS: a request that loses a half-open lane's single-flight probe to a peer
+/// is told to retry after exactly 250 ms, through the store's own classification. Before the probe
+/// is out the lane is winnable (no hint at all); from the moment a peer wins it every further read
+/// is `probe_in_flight` hinting 250, whatever the clock reads.
+#[test]
+fn probe_retry_floor_ms_is_the_lost_probe_hint_through_classify() {
+    let now = 1000u64;
+    let store = Arc::new(HealthState::new(vec![make_lane_data(0, 10)]));
+    store.force_open_in("p", 0, 0);
+    assert_eq!(
+        store.classify("p", 0, now),
+        Ok(()),
+        "the cooled lane's probe is winnable"
+    );
+    assert!(store.acquire_for_dispatch_in("p", 0, now), "win the probe");
+    let lost = store
+        .classify("p", 0, now)
+        .expect_err("a peer's probe is in flight");
+    assert_eq!(lost, Unavailable::ProbeInFlight);
+    assert_eq!(lost.variant_name(), "probe_in_flight");
+    for at in [now, now + 1, now + 3_600, u64::MAX] {
+        assert_eq!(lost.recovery_hint_ms(at), Some(250), "at {at}");
+    }
+}
