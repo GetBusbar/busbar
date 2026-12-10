@@ -13,7 +13,7 @@ use std::net::{Shutdown, SocketAddr, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use busbar_contract::crypto::testing::rcgen;
+use busbar_contract::crypto::testing::cert;
 use busbar_contract::crypto::{self, tls};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName, UnixTime};
@@ -27,8 +27,8 @@ use busbar_contract::transport::wire::ConnectionSecurity;
 
 /// A P-256 self-signed listener for `localhost`, with the funded output a listener's binding selects.
 fn listener() -> Arc<ServerConfig> {
-    let rcgen::CertifiedKey { cert, signing_key } =
-        rcgen::generate_simple_self_signed(vec!["localhost".into()]).expect("certificate");
+    let cert::CertifiedKey { cert, signing_key } =
+        cert::generate_simple_self_signed(vec!["localhost".into()]).expect("certificate");
     let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(signing_key.serialize_der()));
     tls::server_config(|b| {
         crate::off_path::tls::select_server_output(

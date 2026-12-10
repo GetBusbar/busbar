@@ -238,4 +238,23 @@ pub trait PluginAdmission: Send + Sync {
         bytes: &[u8],
         cfg: &crate::config::PluginsCfg,
     ) -> Result<Stated, Refusal>;
+
+    /// Assessed FIPS compliance classification for `tarball` under `cfg` when a FIPS backend is
+    /// active (`None` on non-FIPS builds or malformed archives).
+    fn fips_classification(
+        &self,
+        _tarball: &[u8],
+        _cfg: &crate::config::PluginsCfg,
+    ) -> Option<busbar_contract::plugin_rows::FipsClassification> {
+        None
+    }
+
+    /// Assessed FIPS compliance classification for a compiled-in/installed plugin named `name`
+    /// under an active FIPS backend (`None` on non-FIPS builds).
+    fn built_in_fips_classification(
+        &self,
+        _name: &str,
+    ) -> Option<busbar_contract::plugin_rows::FipsClassification> {
+        None
+    }
 }

@@ -69,7 +69,7 @@ fn runtime() -> &'static tokio::runtime::Runtime {
 fn anchor() -> &'static (Vec<u8>, Vec<u8>) {
     static ONE: OnceLock<(Vec<u8>, Vec<u8>)> = OnceLock::new();
     ONE.get_or_init(|| {
-        let certified = busbar_contract::crypto::testing::rcgen::generate_simple_self_signed(vec![
+        let certified = busbar_contract::crypto::testing::cert::generate_simple_self_signed(vec![
             "localhost".to_owned(),
             "127.0.0.1".to_owned(),
         ])

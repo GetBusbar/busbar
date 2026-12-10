@@ -35,7 +35,7 @@ async fn read_json(response: Response) -> busbar_contract::json::Value {
 fn tls_identity() -> (Arc<rustls::ServerConfig>, &'static str) {
     static IDENTITY: std::sync::LazyLock<(Arc<rustls::ServerConfig>, String)> =
         std::sync::LazyLock::new(|| {
-            let cert = busbar_contract::crypto::testing::rcgen::generate_simple_self_signed(vec![
+            let cert = busbar_contract::crypto::testing::cert::generate_simple_self_signed(vec![
                 "127.0.0.1".into(),
             ])
             .expect("the actual OAuth TLS identity");

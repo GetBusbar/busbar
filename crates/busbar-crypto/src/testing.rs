@@ -2,6 +2,6 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! Test support (dev-dependencies only, via `busbar-contract/test-support`): certificate
-//! generation for TLS tests, over the linked backend.
+//! generation for TLS tests using `x509-cert` and `busbar-crypto`.
 
-pub use busbar_crypto_backend::testing::rcgen;
+pub mod cert;

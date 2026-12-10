@@ -70,14 +70,14 @@ pub struct Truck {
 
 /// A server configuration for `127.0.0.1` issued by a fresh CA, and that CA's PEM.
 fn truck_tls() -> (Arc<rustls::ServerConfig>, String) {
-    use busbar_contract::crypto::testing::rcgen;
-    let ca_key = rcgen::KeyPair::generate().expect("the truck CA key");
-    let mut ca_params = rcgen::CertificateParams::new(Vec::new()).expect("CA parameters");
-    ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    use busbar_contract::crypto::testing::cert;
+    let ca_key = cert::KeyPair::generate().expect("the truck CA key");
+    let mut ca_params = cert::CertificateParams::new(Vec::new()).expect("CA parameters");
+    ca_params.is_ca = cert::IsCa::Ca(cert::BasicConstraints::Unconstrained);
     let ca = ca_params.self_signed(&ca_key).expect("the truck CA");
-    let issuer = rcgen::Issuer::new(ca_params, ca_key);
-    let leaf_key = rcgen::KeyPair::generate().expect("the truck leaf key");
-    let leaf = rcgen::CertificateParams::new(vec!["127.0.0.1".into()])
+    let issuer = cert::Issuer::new(ca_params, ca_key);
+    let leaf_key = cert::KeyPair::generate().expect("the truck leaf key");
+    let leaf = cert::CertificateParams::new(vec!["127.0.0.1".into()])
         .expect("the truck's IP SAN")
         .signed_by(&leaf_key, &issuer)
         .expect("the truck leaf");

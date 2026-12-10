@@ -128,6 +128,7 @@ pub fn security_digest(view: &SecurityView<'_>) -> SecurityDigest {
             "plugins.trust",
             json!({
                 "allow_untrusted": plugins.trust.allow_untrusted,
+                "fips_strict": plugins.trust.fips_strict,
                 "publishers": plugins.publisher_keys(),
             }),
         ),

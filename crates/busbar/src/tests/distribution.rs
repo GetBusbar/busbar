@@ -472,3 +472,6 @@ mod admin_application_admin_hook_timeout;
 
 #[path = "admin_application/admin_scope_ladder.rs"]
 mod admin_application_admin_scope_ladder;
+
+#[path = "admin_application/fips_plugins_contract.rs"]
+mod admin_application_fips_plugins_contract;
