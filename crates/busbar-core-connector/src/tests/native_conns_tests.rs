@@ -5805,3 +5805,49 @@ fn closing_a_checked_out_exchange_keeps_its_slot_retired() {
     held.end(exchange);
     assert!(held.begin(Waker::noop()).is_none());
 }
+
+/// LIM-SWEEP (cold/egress.rs): the root timer's pass sweeps the refusal limiter's keys at most once a
+/// second. With a sweep taken at `t`, a key whose minute ends just after it is still held by a pass
+/// 999 ms later (no sweep), and the pass at exactly one second sweeps it and hands its held repeats
+/// back for the summary.
+#[test]
+fn sweep_holds_at_its_boundary() {
+    use crate::cold::egress::{Action, Limiter};
+    let mut limiter = Limiter::default();
+    let t0 = Instant::now();
+    let swept_at = t0 + Duration::from_secs(120);
+    // A key first written 59.5 s before the sweep, and held once since: its minute ends 0.5 s after it.
+    let written = swept_at - Duration::from_millis(59_500);
+    assert_eq!(
+        limiter
+            .admit("late.test:443", Action::Dial, "refused", written)
+            .0,
+        Some(0)
+    );
+    assert_eq!(
+        limiter
+            .admit("late.test:443", Action::Dial, "refused", written)
+            .0,
+        None,
+        "held within its minute"
+    );
+    assert_eq!(
+        limiter.flush(swept_at, false).suppressed(Action::Dial),
+        0,
+        "the sweep at `t`: the key's minute is not over"
+    );
+    assert_eq!(
+        limiter
+            .flush(swept_at + Duration::from_millis(999), false)
+            .suppressed(Action::Dial),
+        0,
+        "999 ms after a sweep the pass does not sweep, though the key's minute is over"
+    );
+    assert_eq!(
+        limiter
+            .flush(swept_at + Duration::from_secs(1), false)
+            .suppressed(Action::Dial),
+        1,
+        "at one second the pass sweeps: the expired key's held repeat is handed back"
+    );
+}

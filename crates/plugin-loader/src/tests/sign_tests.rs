@@ -1698,6 +1698,16 @@ fn release_root_lists_are_complete_unique_and_never_restore_retired_keys() {
     );
 }
 
+/// The golden signed busbar-auth-oidc manifest (fixtures/oidc-original-signed-manifest.json): its
+/// canonical bytes, in ordinary and preserve_order builds alike, are byte-identical to what the
+/// original signer signed (fixtures/oidc-original-signer-canonical.json, sha256 pinned), that
+/// signature verifies strictly over them under the signer's pinned public key, and a one-character
+/// change to a nested declaration breaks it. Every assertion runs in every lane; nothing is gated on
+/// the environment.
+///
+/// Follow-up: the archive oracle (the unchanged original archive through the tar reader, image
+/// binding and signature checker) returns as a pinned-sha fetch of the published busbar-auth-oidc
+/// 1.6.0 rc archive once that is published.
 #[test]
 fn nested_manifest_canonical_bytes_match_original_oidc_signer() {
     let manifest: Manifest = json::parse(include_bytes!(
@@ -1727,34 +1737,6 @@ fn nested_manifest_canonical_bytes_match_original_oidc_signer() {
     assert!(public
         .verify_strict(&canonical_manifest_bytes(&tampered), &signature)
         .is_err());
-
-    // Native causal runs additionally exercise the unchanged original archive through
-    // the production tar reader, image binding and signature checker. The small golden
-    // manifest above remains sufficient for ordinary unit runs without an ELF fixture.
-    if let Some(path) = std::env::var_os("BUSBAR_CANONICAL_OIDC_ARCHIVE") {
-        let archive = std::fs::read(path).unwrap();
-        assert_eq!(
-            sha256_hex(&archive),
-            "8fa5eb41ac0fb764ce096586eea70d74b672621893e4d7deb052e1696b712e43"
-        );
-        let unpacked = crate::tarball::unpack(&archive).unwrap();
-        assert_eq!(unpacked.manifest, manifest);
-        signature_ok_guarded(
-            &Verifier::unrestricted(),
-            &unpacked.manifest,
-            &unpacked.lib_bytes,
-            &public,
-        )
-        .unwrap();
-        assert!(signature_ok_guarded(
-            &Verifier::unrestricted(),
-            &tampered,
-            &unpacked.lib_bytes,
-            &public
-        )
-        .is_err());
-        println!("original_oidc_archive_verified: unchanged signer, archive and library");
-    }
 }
 
 /// RFC 8032 §7.1 TEST 1 and TEST 2: the plugin-facing `SigningKey`/`VerifyingKey` derive the same

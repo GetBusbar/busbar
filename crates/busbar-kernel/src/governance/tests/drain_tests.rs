@@ -254,3 +254,35 @@ async fn a_refusal_after_the_hold_leaks_no_live_count() {
     );
     assert_eq!(gov.admissions().live(), 0, "a limit refusal leaks no count");
 }
+
+/// LIM-DRAIN_TIMEOUT: a drain clock over the published budget (20 s, docs/configuration.md
+/// `shutdown`), armed at the shutdown broadcast for `budget()` later as the root arms it, is still
+/// running 1 ms before 20 s and expires at 20 s (to the timer's 1 ms resolution), on its own.
+#[tokio::test(start_paused = true)]
+async fn lim_drain_timeout_expires_the_clock_at_twenty_seconds_and_not_before() {
+    assert_eq!(DRAIN_TIMEOUT, Duration::from_secs(20));
+    let clock = DrainClock::new(DRAIN_TIMEOUT);
+    assert_eq!(clock.budget(), DRAIN_TIMEOUT);
+    let start = Instant::now();
+    let deadline = start + clock.budget();
+    assert!(clock.arm(deadline));
+    let mut expired = clock.expired_rx();
+
+    tokio::time::sleep_until(deadline - Duration::from_millis(1)).await;
+    tokio::task::yield_now().await;
+    assert!(
+        !clock.expired(),
+        "1 ms before the 20 s budget the drain still runs"
+    );
+
+    expired
+        .wait_for(|e| *e)
+        .await
+        .expect("the clock's sender lives as long as the clock");
+    let at = Instant::now() - start;
+    assert!(
+        (DRAIN_TIMEOUT..=DRAIN_TIMEOUT + Duration::from_millis(1)).contains(&at),
+        "the drain expires at the 20 s budget: {at:?}"
+    );
+    assert!(clock.expired());
+}
