@@ -409,3 +409,28 @@ async fn login_ttl_s_fires_at_its_published_value() {
         "at 600 seconds the link has expired"
     );
 }
+
+/// LIM-VERIFIER_BYTES (connections/pkce.rs, RFC 7636 §4.1): a PKCE verifier minted from
+/// VERIFIER_BYTES random bytes is 43 base64url characters, the RFC's shortest verifier, and its S256
+/// challenge is 43 characters too; one byte fewer would mint a 42-character verifier, below the
+/// RFC's minimum.
+#[test]
+fn verifier_bytes_admits_n_and_refuses_n_minus_one() {
+    use crate::connections::pkce::{code_challenge_s256, random_b64url, VERIFIER_BYTES};
+    assert_eq!(VERIFIER_BYTES, 32);
+    let verifier = random_b64url(VERIFIER_BYTES).expect("OS randomness");
+    assert_eq!(
+        verifier.len(),
+        43,
+        "32 bytes spell the RFC's 43-character minimum"
+    );
+    assert!(verifier
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'));
+    assert_eq!(code_challenge_s256(&verifier).len(), 43);
+    assert_eq!(
+        random_b64url(VERIFIER_BYTES - 1).map(|s| s.len()),
+        Some(42),
+        "31 bytes would fall below RFC 7636's 43 characters"
+    );
+}

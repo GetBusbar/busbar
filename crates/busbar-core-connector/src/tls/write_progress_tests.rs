@@ -485,17 +485,17 @@ async fn established_tls12() -> (TrackedTls<ScriptIo>, DuplexStream, Sealer) {
         .dangerous_extract_secrets()
         .expect("the fixture client's secrets must be extractable")
         .tx;
-    let (key, iv) = match secrets {
-        Traffic::Aes128Gcm { key, iv }
-        | Traffic::Aes256Gcm { key, iv }
-        | Traffic::Chacha20Poly1305 { key, iv } => (key, iv),
+    let (aead_material, nonce_material) = match secrets {
+        Traffic::Aes128Gcm { key: k, iv: n }
+        | Traffic::Aes256Gcm { key: k, iv: n }
+        | Traffic::Chacha20Poly1305 { key: k, iv: n } => (k, n),
         _ => panic!("unexpected TLS 1.2 traffic secrets"),
     };
-    let (fixed, explicit) = iv
+    let (fixed, explicit) = nonce_material
         .as_ref()
         .split_at(suite.aead_alg.key_block_shape().fixed_iv_len);
     let sealer = Sealer {
-        encrypter: suite.aead_alg.encrypter(key, fixed, explicit),
+        encrypter: suite.aead_alg.encrypter(aead_material, fixed, explicit),
         seq,
     };
     let (tracked, _reader) = TrackedTls::new(server, plan).unwrap();

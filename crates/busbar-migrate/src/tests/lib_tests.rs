@@ -1027,3 +1027,50 @@ fn a_private_catalog_token_url_gains_allow_private_and_names_its_origin() {
         "{report:?}"
     );
 }
+
+/// docs/migration-1.6.md "Who converts what": core's own records (keys, ledger, usage, audit) are
+/// converted by core through the opened store at the upgrade boot, "after the config plan and
+/// before the config write". Step 5 (the write the converting boot runs, `write_with_records`)
+/// re-plans and judges the planned document, then runs the record conversion while config.yaml
+/// still holds the 1.5.5 bytes, and stamps config.yaml only once the conversion returned. A
+/// refused conversion leaves config.yaml exactly as the operator wrote it.
+#[test]
+fn record_conversion_runs_after_the_plan_and_before_the_config_write() {
+    let scratch = Scratch::new();
+    let path = scratch.deployment(CONFIG_1_5_5);
+    let planned = plan(&Inputs::new(&path, &facts(), &accept)).expect("planned");
+    let converted = Cell::new(0);
+    {
+        let _held = crate::lock::Held::take(&path).unwrap();
+        let result = crate::write_attempted(&planned, &[], &accept, None, |_| {
+            assert_eq!(
+                std::fs::read_to_string(&path).unwrap(),
+                CONFIG_1_5_5,
+                "the records convert before config.yaml is written"
+            );
+            converted.set(converted.get() + 1);
+            Ok(())
+        });
+        assert_eq!(result, Ok(Written::Stamped));
+    }
+    assert_eq!(converted.get(), 1, "the records convert once, in the write");
+    assert_eq!(
+        read_version(&read_config(&path).unwrap()),
+        Ok(CONFIG_FORMAT),
+        "config.yaml is stamped after the conversion"
+    );
+
+    let scratch = Scratch::new();
+    let path = scratch.deployment(CONFIG_1_5_5);
+    let planned = plan(&Inputs::new(&path, &facts(), &accept)).expect("planned");
+    let _held = crate::lock::Held::take(&path).unwrap();
+    let result = crate::write_attempted(&planned, &[], &accept, None, |_| {
+        Err(Refusal::Config("record conversion refused".into()))
+    });
+    assert!(result.is_err(), "a refused conversion refuses the write");
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        CONFIG_1_5_5,
+        "a refused conversion leaves config.yaml as it was"
+    );
+}
