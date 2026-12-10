@@ -119,18 +119,21 @@ reach every supported line per the policy below.
 
 | Version line | Supported |
 |---|---|
-| A minor line `x.y` | Security fixes until the later of 12 months after `x.y.0` or 6 months after the next `x.y.0` |
-| A line past that date | End of life; upgrade to a supported line |
+| `1.6.x` and `1.5.x` | Security fixes until the later of 12 months after `x.y.0` or 6 months after `v1.6.0` |
+| `1.0.x` through `1.4.x` | End of life; upgrade to a supported line (`1.5.x` or `1.6.x`) |
 
 Supported today, with dates taken from the release tags:
 
 - **1.6.x**: from its release.
 - **1.5.x** (`v1.5.0`, 2026-08-01): until the later of 2027-08-01 and 6 months after `v1.6.0`.
-- **1.4.x** (`v1.4.0`, 2026-07-19): until 2027-07-19.
-- **1.3.x** (`v1.3.0`, 2026-07-13): until 2027-07-13.
-- **1.2.x** (`v1.2.0`, 2026-07-10): until 2027-07-10.
-- **1.1.x** (`v1.1.0`, 2026-06-30): until 2027-06-30.
-- **1.0.x** (`v1.0.0`, 2026-06-21): until 2027-06-21.
+
+End of life (upgrade to `1.5.x` or `1.6.x`):
+
+- **1.4.x** (`v1.4.0`, 2026-07-19): End of life.
+- **1.3.x** (`v1.3.0`, 2026-07-13): End of life.
+- **1.2.x** (`v1.2.0`, 2026-07-10): End of life.
+- **1.1.x** (`v1.1.0`, 2026-06-30): End of life.
+- **1.0.x** (`v1.0.0`, 2026-06-21): End of life.
 
 Pin to a tag for production use, and verify your download with the recipes at
 <https://getbusbar.com/security/>.

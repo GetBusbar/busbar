@@ -361,17 +361,27 @@ fn security_supported_line<'a>(page: &'a str, line: &str) -> &'a str {
 
 #[test]
 fn security_md_lists_every_line_the_policy_still_supports() {
-    // The policy keeps a line for 12 months after x.y.0 (or 6 months after the next x.y.0, if later).
-    for (line, tag, until) in [
-        ("1.4.x", "`v1.4.0`, 2026-07-19", "until 2027-07-19"),
-        ("1.3.x", "`v1.3.0`, 2026-07-13", "until 2027-07-13"),
-        ("1.2.x", "`v1.2.0`, 2026-07-10", "until 2027-07-10"),
-        ("1.1.x", "`v1.1.0`, 2026-06-30", "until 2027-06-30"),
-        ("1.0.x", "`v1.0.0`, 2026-06-21", "until 2027-06-21"),
+    for (line, marker) in [
+        ("1.6.x", "from its release"),
+        (
+            "1.5.x",
+            "until the later of 2027-08-01 and 6 months after `v1.6.0`",
+        ),
+    ] {
+        let bullet = security_supported_line(SECURITY_SUPPORTED_MD, line);
+        assert!(bullet.contains(marker), "{bullet}");
+    }
+    for (line, tag) in [
+        ("1.4.x", "`v1.4.0`, 2026-07-19"),
+        ("1.3.x", "`v1.3.0`, 2026-07-13"),
+        ("1.2.x", "`v1.2.0`, 2026-07-10"),
+        ("1.1.x", "`v1.1.0`, 2026-06-30"),
+        ("1.0.x", "`v1.0.0`, 2026-06-21"),
     ] {
         let bullet = security_supported_line(SECURITY_SUPPORTED_MD, line);
         assert!(bullet.contains(tag), "{bullet}");
-        assert!(bullet.contains(until), "{bullet}");
+        assert!(bullet.contains("End of life"), "{bullet}");
+        assert!(!bullet.contains("until 2027-"), "{bullet}");
     }
 }
 
