@@ -24,7 +24,7 @@ fn entry(key: [u8; 20], from: u64, until: Option<u64>, author: Author, card: &[u
         base: None,
         writer: 7,
         set: Vec::new(),
-        card: card.to_vec(),
+        sheet: card.to_vec(),
         voided: false,
         stored: (Vec::new(), Vec::new()),
     }
@@ -45,7 +45,7 @@ fn card(input: u64) -> Vec<u8> {
     let resolved = format!(
         r#"{{"pools":{{"fees":{{"per_request":1,"per_session":0}},"rate_card":{{"chat":{{"input":{input}}}}}}}}}"#
     );
-    stored_card(resolved.as_bytes()).expect("a card")
+    stored_sheet(resolved.as_bytes()).expect("a card")
 }
 
 #[test]
@@ -60,14 +60,14 @@ fn an_entry_key_and_id_are_rc1s() {
 
 #[test]
 fn the_stored_rate_card_is_rc1s_and_prices_back() {
-    let stored = stored_card(RESOLVED).expect("a card");
+    let stored = stored_sheet(RESOLVED).expect("a card");
     assert_eq!(
         String::from_utf8(stored.clone()).expect("text"),
         r#"{"rate_card":null,"per_request_fee":0,"planes":{"llm":{"rate_card":{"chat":{"units":{"input":"2.5","output":3000}}},"fees":{"per_request":1,"per_session":0}}}}"#
     );
     assert_eq!(
-        card_of(&stored, "llm"),
-        Some(Card {
+        sheet_of(&stored, "llm"),
+        Some(RateCard {
             lanes: vec![(
                 "chat".to_owned(),
                 vec![("input".to_owned(), 2500), ("output".to_owned(), 3_000_000)]
@@ -76,7 +76,7 @@ fn the_stored_rate_card_is_rc1s_and_prices_back() {
             session_fee_minor: 0,
         })
     );
-    assert_eq!(card_of(&stored, "a2a"), None);
+    assert_eq!(sheet_of(&stored, "a2a"), None);
 }
 
 #[test]
@@ -122,7 +122,7 @@ fn an_era_is_the_newest_entry_in_force_and_an_amend_reprices_it() {
     ]);
     let rate = |at: u64| {
         amended
-            .card(&version(&b), at, "llm")
+            .sheet(&version(&b), at, "llm")
             .map(|card| card.lanes[0].1[0].1)
     };
     assert_eq!(rate(1_600), Some(3_000), "the amend covers it");
@@ -232,7 +232,7 @@ fn a_correction_follows_rc1s_amend_rules() {
     );
     assert_eq!((amended.from, amended.until), (DAY, Some(2 * DAY)));
     assert_eq!(
-        amended.card,
+        amended.sheet,
         card(3_000),
         "the cell laid over the base's stored card"
     );
@@ -241,7 +241,7 @@ fn a_correction_follows_rc1s_amend_rules() {
         ..flat
     };
     let fee = correct(&history, &NONE, &fee, writer).expect("a plane fee");
-    assert_eq!(card_of(&fee.card, "llm").map(|c| c.fee_minor), Some(2));
+    assert_eq!(sheet_of(&fee.sheet, "llm").map(|c| c.fee_minor), Some(2));
     let again = book(&[
         entry(key(1), 0, None, Author::Opening, &card(1_000)),
         amended,
@@ -327,7 +327,7 @@ fn a_correction_may_price_a_class_or_sum_its_lanes_plane_declares() {
         Err("unknown_unit")
     );
     let amended = correct(&history, &declares, &cells, writer).expect("a declared class");
-    let card = card_of(&amended.card, "llm").expect("the plane");
+    let card = sheet_of(&amended.sheet, "llm").expect("the plane");
     assert_eq!(
         card.lanes[0].1,
         vec![("input".to_owned(), 1_000), ("output".to_owned(), 4_000)]

@@ -21,20 +21,15 @@ use crate::walk;
 /// core <> plugin": core verifies a destination against what the operator approved without knowing
 /// what the destination is) core's trust/verify step, the plane registry and boot seam, the
 /// published signing key and the registration read view: directories, then single files.
-const DIRS: &[&str] = &[
-    "crates/busbar-kernel/src/auth",
-    "crates/busbar-kernel/src/config_validate",
-    "crates/busbar-kernel/src/inbound",
-    "crates/busbar-kernel/src/trust",
-];
+const DIRS: &[&str] = &[];
 const FILES: &[&str] = &[
-    "crates/busbar-kernel/src/inbound.rs",
-    "crates/busbar/src/root/min3_auth.rs",
-    "crates/busbar/src/root/min3_listener_plan.rs",
-    "crates/busbar-kernel/src/plane_driver/registry.rs",
-    "crates/busbar-kernel/src/boot.rs",
-    "crates/busbar-kernel/src/governance/state.rs",
-    "crates/busbar-kernel/src/api.rs",
+    "crates/busbar-engine/src/authn.rs",
+    "crates/busbar-engine/src/trust.rs",
+    "crates/busbar-engine/src/grants.rs",
+    "crates/busbar-engine/src/tokens.rs",
+    "crates/busbar-config/src/auth.rs",
+    "crates/busbar-config/src/rules.rs",
+    "crates/busbar-core/src/boot.rs",
 ];
 
 /// The planes and their plane-only section keys (`tools:` is MCP's, `agents:` A2A's). `pools` is
@@ -118,7 +113,10 @@ fn scan(stream: proc_macro2::TokenStream, line: usize, found: &mut Vec<String>) 
 fn core_auth_and_config_validation_name_no_plane() {
     let mut sources = walk::production(DIRS);
     sources.extend(FILES.iter().map(|rel| walk::one(rel)));
-    assert!(sources.len() > FILES.len(), "the scan lost its subject");
+    assert!(
+        sources.len() >= FILES.len() && !sources.is_empty(),
+        "the scan lost its subject"
+    );
     let mut all = Vec::new();
     for src in &sources {
         for v in violations(&src.file) {

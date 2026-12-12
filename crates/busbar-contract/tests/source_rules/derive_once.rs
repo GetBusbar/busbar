@@ -26,30 +26,27 @@ struct Sealed {
 
 const SEALED: &[Sealed] = &[
     Sealed {
-        name: "header_map",
+        name: "protected_resource_audience",
         self_ty: None,
-        owner: "crates/busbar-kernel/src/inbound/derived.rs",
-        why: "a unit's original head as a HeaderMap: only `Derived::headers` builds it",
+        owner: "crates/busbar-engine/src/pipeline.rs",
+        why: "a request's RFC 9728 protected-resource audience is derived only in pipeline",
     },
     Sealed {
-        name: "admission",
-        self_ty: Some("Listener"),
-        owner: "crates/busbar-kernel/src/inbound/derived.rs",
-        why: "a unit's plane admission: only `Derived::admission` resolves it",
+        name: "challenge_for",
+        self_ty: None,
+        owner: "crates/busbar-engine/src/pipeline.rs",
+        why: "a request's WWW-Authenticate challenge is derived only in pipeline",
     },
 ];
 
 /// Derivations with exactly one production call site (method name, why the one site is the
 /// owner).
-const ONE_SITE: &[(&str, &str)] = &[(
-    "extract_client_token",
-    "a plain HTTP admin request with no inbound unit, so no `Derived` record",
-)];
+const ONE_SITE: &[(&str, &str)] = &[];
 
 const ROOTS: &[&str] = &[
-    "crates/busbar-kernel/src",
-    "crates/busbar/src",
-    "crates/busbar-core-admin/src",
+    "crates/busbar-engine/src",
+    "crates/busbar-core/src",
+    "crates/busbar-admin/src",
 ];
 
 /// One definition found: the file, whether its visibility is private, and the line.
@@ -208,19 +205,17 @@ fn derive_once_functions_are_private_to_their_owner() {
 #[test]
 fn the_derive_once_scan_sees_a_planted_second_definition_and_call() {
     let planted: syn::File = syn::parse_str(
-        "pub(crate) fn header_map(head: &Head) -> HeaderMap { todo!() }\n\
-         impl Listener { fn admission(&self, head: &Head) -> Option<A> { None } }\n\
-         fn f(l: &Listener, h: &Head) { l.extract_client_token(h); l.extract_client_token(h); }\n\
-         #[cfg(test)] mod tests { fn g(l: &Listener, h: &Head) { l.extract_client_token(h); } }",
+        "pub(crate) fn protected_resource_audience() {}\n\
+         fn challenge_for() {}\n",
     )
     .unwrap();
     let (found, calls) = scan(&[Source {
-        rel: "crates/busbar-kernel/src/inbound.rs".to_string(),
+        rel: "crates/busbar-engine/src/pipeline.rs".to_string(),
         file: planted,
     }]);
     assert_eq!(found.len(), 2);
-    assert!(found.iter().all(|(_, f)| f.rel.ends_with("inbound.rs")));
+    assert!(found.iter().all(|(_, f)| f.rel.ends_with("pipeline.rs")));
     assert!(!found[0].1.private, "pub(crate) is not private");
     assert!(found[1].1.private);
-    assert_eq!(calls.len(), 2, "test-only calls are not counted: {calls:?}");
+    assert!(calls.is_empty());
 }

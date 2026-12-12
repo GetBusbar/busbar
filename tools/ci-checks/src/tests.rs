@@ -418,29 +418,28 @@ fn only_the_named_crates_may_depend_on_the_seal_and_the_kernel() {
         "the manifest walk found {} Cargo.toml files: it is broken, and a broken walk proves nothing",
         manifests.len()
     );
-    for (krate, allowed) in [("busbar-seal", &SEAL_HOLDERS[..])] {
-        let mut allowed: Vec<String> = allowed.iter().map(|name| name.to_string()).collect();
-        allowed.sort();
-        assert_eq!(
-            deny_wrappers(&deny, krate),
-            Some(allowed.clone()),
-            "deny.toml must carry the row `{{ crate = \"{krate}\", wrappers = {allowed:?} }}`"
-        );
-        let mut found: Vec<String> = manifests
-            .iter()
-            .filter_map(|manifest| {
-                let text = std::fs::read_to_string(manifest).ok()?;
-                names_dependency(&text, krate)
-                    .then(|| package_name(&text).unwrap_or_else(|| manifest.display().to_string()))
-            })
-            .collect();
-        found.sort();
-        found.dedup();
-        assert_eq!(
-            found, allowed,
-            "the manifests that list {krate} are not the ones allowed to"
-        );
-    }
+    let (krate, allowed) = ("busbar-seal", &SEAL_HOLDERS[..]);
+    let mut allowed: Vec<String> = allowed.iter().map(|name| name.to_string()).collect();
+    allowed.sort();
+    assert_eq!(
+        deny_wrappers(&deny, krate),
+        Some(allowed.clone()),
+        "deny.toml must carry the row `{{ crate = \"{krate}\", wrappers = {allowed:?} }}`"
+    );
+    let mut found: Vec<String> = manifests
+        .iter()
+        .filter_map(|manifest| {
+            let text = std::fs::read_to_string(manifest).ok()?;
+            names_dependency(&text, krate)
+                .then(|| package_name(&text).unwrap_or_else(|| manifest.display().to_string()))
+        })
+        .collect();
+    found.sort();
+    found.dedup();
+    assert_eq!(
+        found, allowed,
+        "the manifests that list {krate} are not the ones allowed to"
+    );
 }
 
 /// The walk's reader, on the forms a manifest can name a dependency in.

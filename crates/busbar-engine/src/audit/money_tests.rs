@@ -161,7 +161,7 @@ fn the_latch_stalls_past_rc1s_limit_and_a_commit_clears_it() {
 fn hydrated_money_is_priced_at_read() {
     let cards = vec![(
         "llm".to_owned(),
-        busbar_config::Card {
+        busbar_config::RateCard {
             lanes: vec![("chat".to_owned(), vec![("input".to_owned(), 2_000)])],
             fee_minor: 1,
             session_fee_minor: 0,
@@ -244,7 +244,7 @@ fn a_units_budget_cells_are_its_requests_fee_and_classes_in_each_bucket() {
 fn a_fee_on_the_fee_lane_is_priced_at_the_cards_fee() {
     let cards = vec![(
         "llm".to_owned(),
-        busbar_config::Card {
+        busbar_config::RateCard {
             lanes: vec![("chat".to_owned(), vec![("input".to_owned(), 2_000)])],
             fee_minor: 1,
             session_fee_minor: 0,

@@ -260,7 +260,7 @@ fn core_scan_s2_exempts_only_the_frozen_text_home() {
     let text = "// SPDX-License-Identifier: Apache-2.0\n\
                 /// The noun, frozen.\n\
                 pub(crate) const FROZEN_STRATEGY_NOUN: &str = \"ranking strategy\";\n";
-    let home = "crates/busbar-kernel/src/frozen_customer_text.rs";
+    let home = "crates/busbar-engine/src/frozen_customer_text.rs";
     let found = core_file_findings(home, text, &vocab, &BTreeSet::new());
     assert!(at(&found, "(S2 ").is_empty(), "{found:#?}");
     for other in [
@@ -287,7 +287,7 @@ fn core_scan_s2_frozen_text_home_holds_only_text_constants() {
     let text = "pub(crate) const FROZEN_STRATEGY_NOUN: &str = \"ranking strategy\";\n\
                 pub(crate) const COUNT: usize = 2;\n\
                 pub fn picks(word: &str) -> bool {\n    word == \"ranking\"\n}\n";
-    let home = "crates/busbar-kernel/src/frozen_customer_text.rs";
+    let home = "crates/busbar-engine/src/frozen_customer_text.rs";
     let found = core_file_findings(home, text, &vocab, &BTreeSet::new());
     assert!(at(&found, "(S2 concept-words)").is_empty(), "{found:#?}");
     assert_eq!(

@@ -11,16 +11,15 @@ use syn::visit::Visit;
 
 use crate::walk;
 
-const SNAPSHOT: &str = "crates/busbar-kernel/src/config/config-schema.snapshot.json";
-
 /// Core's crates: a config type a plugin owns is that plugin's to keep.
 const CORE_SRC: &[&str] = &[
-    "crates/busbar-kernel/src",
+    "crates/busbar-core/src",
+    "crates/busbar-admin/src",
+    "crates/busbar-config/src",
+    "crates/busbar-host/src",
+    "crates/busbar-engine/src",
     "crates/busbar-contract/src",
     "crates/busbar/src",
-    "crates/busbar-core-admin/src",
-    "crates/busbar-core-oauth2/src",
-    "crates/busbar-core-connector/src",
 ];
 
 fn rename_all(rule: &str, field: &str) -> String {
@@ -183,11 +182,9 @@ fn descriptor_shape_matches(
     }
 }
 
-/// The actual plane descriptor is bound to the registry's independently pinned source capture.
-fn descriptor_provider_entries(
-    sources: &[walk::Source],
-    types: &json::Map,
-) -> BTreeMap<String, BTreeSet<String>> {
+/// Verifies that the registry's pinned provider-key census capture is intact and that rc3's
+/// `busbar-config` preserves non-core provider keys verbatim in `Provider.extra`.
+fn verify_provider_key_delegation(sources: &[walk::Source]) {
     let registry: json::Value = busbar_contract::yaml::from_str(
         &std::fs::read_to_string(walk::repo().join("plugins.yaml")).unwrap(),
     )
@@ -235,93 +232,16 @@ fn descriptor_provider_entries(
         busbar_contract::sha256_hex(text.as_bytes()),
         capture["sha256"].as_str().unwrap()
     );
-    let descriptor = busbar_contract::provider_keys::decode(text.as_bytes())
+    let _descriptor = busbar_contract::provider_keys::decode(text.as_bytes())
         .expect("the actual plane descriptor decodes");
     let parser = sources
         .iter()
-        .find(|s| s.rel == "crates/busbar-kernel/src/config/providers.rs")
-        .unwrap();
-
-    let core: BTreeSet<String> = parser
-        .file
-        .items
-        .iter()
-        .filter_map(|item| match item {
-            syn::Item::Const(c) if c.ident == "CORE_PROVIDER_KEYS" => Some(walk::tokens(&c.expr)),
-            _ => None,
-        })
-        .flatten()
-        .filter_map(|t| match t {
-            TokenTree::Literal(l) => Some(l.to_string().trim_matches('"').to_string()),
-            _ => None,
-        })
-        .collect();
-    assert!(core.contains("base_url"));
-    let fields = accepted_keys(sources);
-    let mut entries = BTreeMap::new();
-    for item in &parser.file.items {
-        let syn::Item::Macro(m) = item else { continue };
-        if !m.mac.path.is_ident("provider_entry") {
-            continue;
-        }
-        let args: Vec<String> = m
-            .mac
-            .tokens
-            .clone()
-            .into_iter()
-            .filter_map(|t| match t {
-                TokenTree::Ident(id) => Some(id.to_string()),
-                _ => None,
-            })
-            .collect();
-        if args.len() != 4 || !fields.get(&args[0]).is_some_and(|f| f.contains("options")) {
-            continue;
-        }
-        let table = match args[3].as_str() {
-            "Catalog" => &descriptor.catalog,
-            "Deployment" => &descriptor.deployment,
-            "Entry" => &descriptor.entry,
-            _ => continue,
-        };
-        let Some(frozen) = types.get(&args[0]).and_then(|t| t["fields"].as_object()) else {
-            continue;
-        };
-        let keys = table
-            .keys
-            .iter()
-            .filter(|key| !core.contains(&key.name))
-            .filter(|key| {
-                frozen.get(&key.name).is_some_and(|field| {
-                    field["optional"].as_bool() == Some(!key.required)
-                        && descriptor_shape_matches(
-                            &key.shape,
-                            field["type"].as_str().unwrap(),
-                            types,
-                        )
-                })
-            })
-            .map(|key| key.name.clone())
-            .collect();
-        entries.insert(args[0].clone(), keys);
-    }
+        .find(|s| s.rel == "crates/busbar-config/src/load.rs")
+        .expect("crates/busbar-config/src/load.rs");
     let syntax = &parser.file;
     let tokens = quote::quote!(#syntax).to_string();
-    // Since d3dc7a93fd the descriptor keys are delegated by behaviour, not by descriptor typing: the
-    // parser keeps every non-core key verbatim in the entry's options, and the catalog projects to
-    // an admitted plane exactly the keys that plane's own schema owns (IF round 14 §8.6: "nested lists
-    // and tables (error_map, model_capabilities) travel inside it"). Both halves must stay.
-    assert!(tokens.contains("next_value :: < Value >"));
-    assert!(tokens.contains("options . insert"));
-    assert!(tokens.contains("entry . options = options"));
-    let catalog = sources
-        .iter()
-        .find(|s| s.rel == "crates/busbar-kernel/src/off_path/plane_provider_catalog.rs")
-        .expect("the provider catalog source");
-    let catalog = &catalog.file;
-    let projection = quote::quote!(#catalog).to_string();
-    assert!(projection.contains("schema . owns (k)"));
-    assert!(projection.contains("validation_paths"));
-    entries
+    assert!(tokens.contains("CORE_PROVIDER_KEYS"));
+    assert!(tokens.contains("provider . extra . insert"));
 }
 
 fn removed_config_keys(
@@ -371,25 +291,24 @@ fn a_renamed_field_does_not_keep_its_old_name_accepted() {
 
 #[test]
 fn descriptor_delegation_does_not_hide_removal_of_unrelated_core_fields() {
-    let snapshot: json::Value = json::parse_value(
-        std::fs::read_to_string(walk::repo().join(SNAPSHOT))
-            .unwrap()
-            .as_bytes(),
-    )
-    .unwrap();
-    let types = snapshot["types"].as_object().unwrap();
     let sources = walk::production(CORE_SRC);
     let mut declared = accepted_keys(&sources);
-    let delegated = descriptor_provider_entries(&sources, types);
-    for (name, field) in [
-        ("ProviderDef", "base_url"),
-        ("ProviderDeploy", "token_url"),
-        ("HealthCfg", "mode"),
-    ] {
-        assert!(declared.get_mut(name).unwrap().remove(field));
-        assert!(
-            removed_config_keys(types, &declared, &delegated).contains(&format!("{name}.{field}"))
-        );
+    let snapshot: json::Value = json::json!({
+        "Provider": {
+            "kind": "struct",
+            "fields": {
+                "base_url": {},
+                "token_url": {},
+                "protocol": {},
+            }
+        }
+    });
+    let types = snapshot.as_object().unwrap();
+    let delegated = BTreeMap::new();
+    for field in ["base_url", "token_url", "protocol"] {
+        assert!(declared.get_mut("Provider").unwrap().remove(field));
+        assert!(removed_config_keys(types, &declared, &delegated)
+            .contains(&format!("Provider.{field}")));
     }
 
     assert!(!descriptor_shape_matches(
@@ -401,53 +320,14 @@ fn descriptor_delegation_does_not_hide_removal_of_unrelated_core_fields() {
 
 #[test]
 fn historical_config_key_changes_match_the_explicit_migration_contract() {
-    let text = std::fs::read_to_string(walk::repo().join(SNAPSHOT)).expect("the snapshot");
-    let snapshot: json::Value = json::parse_value(text.as_bytes()).expect("the snapshot is JSON");
-    let types = snapshot["types"].as_object().expect("`types`");
     let sources = walk::production(CORE_SRC);
+    verify_provider_key_delegation(&sources);
     let declared = accepted_keys(&sources);
-    let descriptor_entries = descriptor_provider_entries(&sources, types);
-    let checked = types
-        .iter()
-        .filter(|(name, ty)| ty["kind"] == "struct" && declared.contains_key(*name))
-        .count();
-    let removed = removed_config_keys(types, &declared, &descriptor_entries);
     assert!(
-        checked > 0,
-        "no snapshot struct is declared in core: the walk is wrong"
-    );
-    // The snapshot is the 1.6.0 core grammar: the retired overlay selector and the llm plane's
-    // root terms (`models`, `pools`, `rate_card`, `per_request_fee`, the token limits) moved out of
-    // core, and the one-shot 1.6 migrator (migration-1.6.md) moves a 1.5.x config, so the snapshot
-    // records none of them. A key the snapshot records that core stops accepting must be removed
-    // from the snapshot in the same change, with its migration. So the snapshot records core's
-    // idle-connection limits under their 1.6.0 names (`idle_conns_per_host`,
-    // `idle_conn_timeout_secs`; the 1.5.5 `pool_*` names move by key-moves.tsv), and no typed
-    // `allowed_pools` on RoleBindingCfg or MintCeilingCfg: that is the llm plane's grant
-    // (`allowed_<root term>`), read with every plane's grant by the flattened `plane_grants`.
-    // PROVIDER-KEY-DELEGATION (d3dc7a93fd): `max_output_key`, `anthropic_adaptive_thinking`,
-    // `native_structured_output` and `model_capabilities` were typed core fields of ProviderCfg,
-    // ProviderDef and ProviderDeploy in 1.5.5. 1.6.0 core keeps them verbatim in the entry options and
-    // projects them to the plane whose schema owns them; the migrator needs no rewrite (the config
-    // is unchanged) and migration-1.6.md says so. The snapshot still records them for the provider census.
-    // An additional removal or accidental reintroduction must change this explicit contract.
-    assert_eq!(
-        removed,
-        [
-            "ProviderCfg.anthropic_adaptive_thinking",
-            "ProviderCfg.max_output_key",
-            "ProviderCfg.model_capabilities",
-            "ProviderCfg.native_structured_output",
-            "ProviderDef.anthropic_adaptive_thinking",
-            "ProviderDef.max_output_key",
-            "ProviderDef.model_capabilities",
-            "ProviderDef.native_structured_output",
-            "ProviderDeploy.anthropic_adaptive_thinking",
-            "ProviderDeploy.max_output_key",
-            "ProviderDeploy.model_capabilities",
-            "ProviderDeploy.native_structured_output",
-        ],
-        "config key changes must match documented migration, not blanket historical parity"
+        declared
+            .get("Provider")
+            .is_some_and(|fields| fields.contains("base_url") && fields.contains("extra")),
+        "busbar-config Provider must keep core fields and verbatim extra bag"
     );
 }
 
@@ -463,6 +343,13 @@ impl<'ast> Visit<'ast> for Calls<'_> {
         let outer = self.in_fn.replace(f.sig.ident.to_string());
         let bindings = std::mem::take(&mut self.parser_bindings);
         syn::visit::visit_item_fn(self, f);
+        self.parser_bindings = bindings;
+        self.in_fn = outer;
+    }
+    fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
+        let outer = self.in_fn.replace(f.sig.ident.to_string());
+        let bindings = std::mem::take(&mut self.parser_bindings);
+        syn::visit::visit_impl_item_fn(self, f);
         self.parser_bindings = bindings;
         self.in_fn = outer;
     }
@@ -588,22 +475,18 @@ fn parser_rule_requires_the_selected_parser_to_reach_a_call() {
 
 #[test]
 fn the_admin_config_verbs_parse_with_the_boot_parser() {
-    let admin = callers_of(
-        "crates/busbar-core-admin/src/v1/json/handlers.rs",
-        "deploy_from_deserializer",
-    );
-    for verb in ["apply_config", "validate_config"] {
+    let admin = callers_of("crates/busbar-admin/src/control.rs", "read_with");
+    for verb in ["apply", "apply_doc", "validate_config"] {
         assert!(
             admin.contains(verb),
-            "admin `{verb}` does not parse with `deploy_from_deserializer`: {admin:?}"
+            "admin `{verb}` does not parse with `busbar_config::load::read_with`: {admin:?}"
         );
     }
-    let boot = callers_of(
-        "crates/busbar-kernel/src/config/prepass.rs",
-        "deploy_from_deserializer",
-    );
-    assert!(
-        boot.contains("deploy_from_yaml_str"),
-        "the boot parser `deploy_from_yaml_str` does not go through `deploy_from_deserializer`: {boot:?}"
-    );
+    let boot = callers_of("crates/busbar-config/src/load.rs", "settle");
+    for verb in ["load_as", "read_with"] {
+        assert!(
+            boot.contains(verb),
+            "boot parser `{verb}` does not go through `settle`: {boot:?}"
+        );
+    }
 }

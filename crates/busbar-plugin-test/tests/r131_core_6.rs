@@ -10,19 +10,10 @@ use std::path::Path;
 
 use busbar_plugin_test::abi_scan::r131;
 
-const CRATE: &str = "crates/busbar-core-connector";
-
-const DOOR_DOUBLE: &str = "hand-written transport door double over the host's raw loans: needs the HostView row and the FramerSink writers (design 3.3, not built)";
+const CRATE: &str = "crates/busbar-host";
 
 /// Files not in R131's path list, relative to the repository root, each with why.
-const LEFT_OUT: &[(&str, &str)] = &[
-    (
-        "crates/busbar-core-connector/src/tests/support_lib.rs",
-        "owns the unsafe GlobalAlloc wipe and allocation probes (Q24: the /proc/self/mem canary scan replaces them; row not built) and the FramerSink writers pieces_on_lanes and writable_on_lane (FramerSink writer row, not built)",
-    ),
-    ("crates/busbar-core-connector/src/tests/framed_stream_tests.rs", DOOR_DOUBLE),
-    ("crates/busbar-core-connector/src/tests/listen_tests.rs", DOOR_DOUBLE),
-];
+const LEFT_OUT: &[(&str, &str)] = &[];
 
 fn repository() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
