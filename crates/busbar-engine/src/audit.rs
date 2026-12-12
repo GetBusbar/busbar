@@ -2061,4 +2061,19 @@ mod tests {
         assert_eq!(decimal(7_500_000, MICROS), "7.5");
         assert_eq!(decimal(1_250, 1000), "1.25");
     }
+
+    #[test]
+    fn per_request_ledger_row_sets_fee_count_not_classes() {
+        let mut free_card = card();
+        free_card.fee_minor = 0;
+        let ledger = Ledger::new(vec![("llm".into(), free_card)], Vec::new());
+        let mut u = unit(true);
+        u.ledger("per_request", MICROS as u64);
+        ledger.seal(u);
+        let page = ledger.records("key=vk_a&limit=10").expect("a page");
+        assert!(
+            page.contains(r#""usage":{"classes":{"input":"3","output":"2"},"fee_count":1}"#),
+            "{page}"
+        );
+    }
 }
