@@ -1,0 +1,4 @@
+# The 1.5.5 overlay's selectors, read only by the upgrade of an unstamped document (upgrade.rs): the variable
+# 1.5.5 read when `config.overlay` was unset, then the file beside config.yaml it used when nothing selected one.
+BUSBAR_CONFIG_OVERLAY
+busbar-overlay.json

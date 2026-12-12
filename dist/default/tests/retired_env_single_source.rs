@@ -17,7 +17,7 @@ const RETIRED: [&str; 4] = [
     "BUSBAR_UPSTREAM_H2_PRIOR_KNOWLEDGE",
 ];
 
-const SINGLE_SOURCE: &str = "crates/busbar/src/root/retired_env.rs";
+const SINGLE_SOURCE: &str = "crates/busbar-config/src/retired_env.txt";
 
 fn production_part(text: &str) -> &str {
     let mut at = 0;
@@ -60,8 +60,8 @@ fn retired_launch_env_names_are_spelled_only_in_the_retired_table() {
     let mut files = Vec::new();
     rust_sources(&root.join("crates"), &mut files);
     assert!(
-        files.iter().any(|f| f.ends_with(SINGLE_SOURCE)),
-        "the walk must reach {SINGLE_SOURCE}"
+        root.join(SINGLE_SOURCE).is_file(),
+        "the retired table must exist at {SINGLE_SOURCE}"
     );
     let mut offenders = Vec::new();
     for file in &files {

@@ -1,0 +1,277 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! Dynamic plugin staging and `dlopen` admission (Stage-2 Subsystem 3a, `#![forbid(unsafe_code)]`):
+//! runs every `dlopen`/`dlclose` on one permanent `busbar-ffi-worker` thread (preventing TLS-destructor
+//! SIGSEGV), prefers a sealed Linux `memfd` with a pinned `0700` temp-file fallback + TOCTOU re-hash,
+//! verifies the stamp + manifest + null fields + ABI contract (`judge`), and leaks admitted images (I13).
+
+use std::borrow::Cow;
+use std::fs::OpenOptions;
+use std::io::Write as _;
+#[cfg(target_os = "linux")]
+use std::path::PathBuf;
+use std::sync::mpsc::{self, SyncSender};
+use std::sync::{Mutex, OnceLock, PoisonError};
+
+use busbar_artifact_verifier::sign::{self, Manifest};
+use busbar_errors::Refusal;
+use busbar_plugin_sdk::ffi::image::ImageError;
+use busbar_plugin_sdk::ffi::loader::Opened;
+use busbar_plugin_sdk::ffi::os::worker::{run_on, Job};
+use busbar_plugin_sdk::stamp::Stamp;
+use zerocopy::{FromBytes as _, IntoBytes as _};
+
+use crate::image::{judge, parse_former_names, text, Image, PLUGIN_REFUSED};
+
+const MAX_REASON_CHARS: usize = 512;
+
+type Staged = Box<dyn std::any::Any + Send>;
+
+static WORKER: OnceLock<SyncSender<Job>> = OnceLock::new();
+static KEPT: OnceLock<Mutex<Vec<Staged>>> = OnceLock::new();
+
+fn format_image_error(err: &ImageError) -> String {
+    match err {
+        ImageError::Load(inner) => {
+            let clean: String = inner
+                .to_string()
+                .chars()
+                .take(MAX_REASON_CHARS)
+                .map(|c| match c {
+                    '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}' => {
+                        ' '
+                    }
+                    c if c.is_control() => ' ',
+                    c => c,
+                })
+                .collect();
+            format!("dlopen failed: {clean}")
+        }
+        ImageError::NoSymbol => "missing required `busbar_plugin` symbol".to_owned(),
+        ImageError::Parse => "not a readable native library image".to_owned(),
+        ImageError::Bounds(part) => format!("header part `{part}` lies outside image bounds"),
+        ImageError::Kind => "stamp names no known plugin kind".to_owned(),
+        ImageError::Null(field) => format!("header or entry table has null `{field}`"),
+        ImageError::Header(why) => format!("invalid plugin header: {why}"),
+    }
+}
+
+fn on_worker<F: FnOnce() -> R, R>(f: F) -> Result<R, String> {
+    let tx = WORKER.get_or_init(|| {
+        let (tx, rx) = mpsc::sync_channel::<Job>(0);
+        let _ = std::thread::Builder::new()
+            .name("busbar-ffi-worker".into())
+            .spawn(move || {
+                while let Ok(job) = rx.recv() {
+                    job.run();
+                }
+            });
+        tx
+    });
+    run_on(|job| _ = tx.send(job), f)
+        .map_err(|_| "plugin initializer panicked during dlopen".to_owned())
+}
+
+#[cfg(unix)]
+fn hash_file(file: &mut std::fs::File) -> Result<[u8; 32], String> {
+    use std::io::{Read as _, Seek as _};
+    let mut buf = Vec::new();
+    file.rewind()
+        .and_then(|()| file.read_to_end(&mut buf))
+        .map_err(|e| format!("staging file read failed: {e}"))?;
+    Ok(busbar_crypto::sha256(&buf))
+}
+
+#[cfg(target_os = "linux")]
+fn try_open_memfd(bytes: &[u8]) -> Result<(Opened, Staged), String> {
+    use rustix::fs::{fcntl_add_seals, memfd_create, MemfdFlags, SealFlags};
+    use std::os::fd::AsRawFd as _;
+    let fd = memfd_create(
+        c"busbar-plugin",
+        MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
+    )
+    .map_err(|e| format!("memfd_create: {}", std::io::Error::from(e)))?;
+    {
+        use std::io::Seek as _;
+        let mut f = std::fs::File::from(fd.try_clone().map_err(|e| format!("memfd dup: {e}"))?);
+        f.write_all(bytes)
+            .and_then(|()| f.flush())
+            .and_then(|()| f.rewind())
+            .map_err(|e| format!("memfd write: {e}"))?;
+    }
+    fcntl_add_seals(
+        &fd,
+        SealFlags::WRITE | SealFlags::GROW | SealFlags::SHRINK | SealFlags::SEAL,
+    )
+    .map_err(|e| format!("memfd seal: {}", std::io::Error::from(e)))?;
+    let path = PathBuf::from(format!("/proc/self/fd/{}", fd.as_raw_fd()));
+    let opened =
+        on_worker(|| Opened::open(path.as_os_str(), bytes))?.map_err(|e| format_image_error(&e))?;
+    Ok((opened, Box::new(fd)))
+}
+
+fn open_staged_file(bytes: &[u8]) -> Result<(Opened, Staged), String> {
+    #[cfg(unix)]
+    use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _};
+    #[cfg(unix)]
+    let dir = {
+        let euid = rustix::process::geteuid().as_raw();
+        let dir = std::env::temp_dir().join(format!("busbar-plugin-staging-{euid}"));
+        if std::fs::symlink_metadata(&dir).is_err() {
+            let _ = std::fs::DirBuilder::new().mode(0o700).create(&dir);
+        }
+        let dm = std::fs::symlink_metadata(&dir)
+            .map_err(|e| format!("cannot stat plugin staging dir '{}': {e}", dir.display()))?;
+        if dm.file_type().is_symlink()
+            || !dm.is_dir()
+            || dm.uid() != euid
+            || (dm.mode() & 0o077) != 0
+        {
+            return Err(format!(
+                "plugin staging dir '{}' must be a regular 0700 directory owned by euid {euid}",
+                dir.display()
+            ));
+        }
+        dir
+    };
+    #[cfg(not(unix))]
+    let dir = std::env::temp_dir();
+    let rnd = busbar_crypto::random::<12>().map_err(|_| "random generator failed".to_owned())?;
+    let hex = busbar_plugin_sdk::codec::hex_lower(&rnd);
+    let path = dir.join(format!("plugin-{hex}.{}", std::env::consts::DLL_EXTENSION));
+    let mut opts = OpenOptions::new();
+    opts.create_new(true).read(true).write(true);
+    #[cfg(unix)]
+    opts.mode(0o700);
+    let mut file = opts
+        .open(&path)
+        .map_err(|e| format!("cannot create plugin staging file: {e}"))?;
+    let drop_fail = |file: std::fs::File, why: String| {
+        drop(file);
+        let _ = std::fs::remove_file(&path);
+        Err(why)
+    };
+    if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+        return drop_fail(file, format!("cannot write plugin staging file: {e}"));
+    }
+    #[cfg(unix)]
+    let (expected, dev, ino) = {
+        let expected = busbar_crypto::sha256(bytes);
+        let Ok(om) = file.metadata() else {
+            return drop_fail(file, "cannot stat plugin staging handle".into());
+        };
+        if hash_file(&mut file)? != expected {
+            return drop_fail(file, "staging file hash mismatch before dlopen".into());
+        }
+        (expected, om.dev(), om.ino())
+    };
+    let opened = match on_worker(|| Opened::open(path.as_os_str(), bytes)) {
+        Ok(Ok(o)) => o,
+        Ok(Err(e)) => return drop_fail(file, format_image_error(&e)),
+        Err(why) => return drop_fail(file, why),
+    };
+    #[cfg(unix)]
+    {
+        let post = std::fs::symlink_metadata(&path)
+            .map_err(|e| format!("staging file disappeared after dlopen: {e}"))
+            .and_then(|m| {
+                if m.file_type().is_symlink() || m.dev() != dev || m.ino() != ino {
+                    return Err("staging file identity changed during dlopen (TOCTOU)".to_owned());
+                }
+                if hash_file(&mut file)? != expected {
+                    return Err("staging file digest changed during dlopen (TOCTOU)".to_owned());
+                }
+                Ok(())
+            });
+        if let Err(why) = post {
+            let _ = on_worker(move || opened.close());
+            return drop_fail(file, why);
+        }
+    }
+    Ok((opened, Box::new((file, path))))
+}
+
+/// Stages verified `bytes`, opens via `Opened::open` on the permanent worker, verifies stamp + manifest +
+/// null fields + ABI contract (`judge`), and leaks on `Ok` via `Opened::admit()` (or `close_on_worker` on `Err`).
+pub(crate) fn open_and_admit(
+    bytes: &[u8],
+    manifest: &Manifest,
+    slot: u32,
+    first_party: bool,
+) -> Result<Image, Refusal> {
+    let refuse = |why: String| {
+        Refusal::new(
+            PLUGIN_REFUSED,
+            format!("plugin `{}` was refused: {why}", manifest.name),
+        )
+    };
+    let scanned = sign::native_stamp(bytes)
+        .map_err(&refuse)?
+        .ok_or_else(|| refuse("missing 1.6.0 native plugin stamp".to_owned()))?;
+    #[cfg(target_os = "linux")]
+    let (opened, staged) = try_open_memfd(bytes)
+        .or_else(|_| open_staged_file(bytes))
+        .map_err(&refuse)?;
+    #[cfg(not(target_os = "linux"))]
+    let (opened, staged) = open_staged_file(bytes).map_err(&refuse)?;
+    let abort = |opened: Opened, why: String| {
+        let _ = on_worker(move || opened.close());
+        refuse(why)
+    };
+    if opened.stamp().0.as_slice() != scanned.as_bytes() {
+        return Err(abort(
+            opened,
+            "loaded plugin stamp differs from verified library bytes".to_owned(),
+        ));
+    }
+    if let Some(field) = opened.null_field() {
+        return Err(abort(
+            opened,
+            format!("header or entry table has null `{field}`"),
+        ));
+    }
+    let (kind, name, version, revision) = {
+        let Ok(s) = Stamp::ref_from_bytes(&opened.stamp().0[..]) else {
+            return Err(abort(opened, "its stamp cannot be read".to_owned()));
+        };
+        let kind = match judge(s) {
+            Ok(k) => k,
+            Err(why) => return Err(abort(opened, why.to_owned())),
+        };
+        (kind, text(&s.name), text(&s.version), s.kind_revision)
+    };
+    if name != manifest.name || version != manifest.version || kind.word() != manifest.kind {
+        return Err(abort(
+            opened,
+            format!(
+                "stamp ({name} {version} kind={}) disagrees with manifest ({} {} kind={})",
+                kind.word(),
+                manifest.name,
+                manifest.version,
+                manifest.kind
+            ),
+        ));
+    }
+    let admitted = match opened.admit() {
+        Ok(a) => a,
+        Err((opened, err)) => return Err(abort(opened, format_image_error(&err))),
+    };
+    let former_names = parse_former_names(admitted.former_names());
+    KEPT.get_or_init(|| Mutex::new(Vec::new()))
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(staged);
+    Ok(Image {
+        alias: Cow::Owned(manifest.alias.clone()),
+        name,
+        version,
+        kind,
+        revision,
+        slot,
+        former_names,
+        bundled: false,
+        first_party,
+        admitted,
+    })
+}

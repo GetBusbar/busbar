@@ -28,10 +28,7 @@ mod corpus {
 
     use super::common;
 
-    const CORPUS: &str = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../crates/busbar-migrate/corpus"
-    );
+    const CORPUS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../ci/upgrade-corpus");
     /// The case booted on the real binary: its ports, its upstream and its state directory are the
     /// launcher's environment.
     const SERVED: &str = "1.5.5/serve_llm";
@@ -477,8 +474,19 @@ mod corpus {
         // The node is stopped: the operator's restore opens the sealed copy with the recovery key and puts the
         // original back byte-identical.
         let config = dir.join("config.yaml");
-        busbar_migrate::restore_original(&config, &common::boot::recovery_key()).unwrap_or_else(
-            |why| panic!("the sealed rollback copy opens with the deployment recovery key: {why}"),
+        let restore = std::process::Command::new(common::boot::exe())
+            .arg("--restore")
+            .arg(&config)
+            .env(
+                busbar_config::stamp::RECOVERY_KEY_ENV,
+                common::boot::recovery_key(),
+            )
+            .output()
+            .expect("spawn busbar --restore");
+        assert!(
+            restore.status.success(),
+            "the sealed rollback copy opens with the deployment recovery key: {}",
+            String::from_utf8_lossy(&restore.stderr)
         );
         assert_eq!(
             std::fs::read(&config).ok().as_ref(),

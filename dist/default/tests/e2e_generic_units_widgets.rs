@@ -783,12 +783,14 @@ fn three_surfaces_accept_every_listed_unit_and_refuse_a_made_up_one() {
 }
 
 /// The core crates claim (7) reads, relative to this package's manifest.
-const CORE_CRATES: [&str; 5] = [
-    "busbar-kernel",
+const CORE_CRATES: [&str; 7] = [
+    "busbar-errors",
+    "busbar-core",
+    "busbar-admin",
+    "busbar-config",
+    "busbar-host",
+    "busbar-engine",
     "busbar-contract",
-    "busbar-core-admin",
-    "busbar-ports",
-    "plugin-loader",
 ];
 
 /// Whether `path` is test code by its path alone, as the boundary checker skips it: a file whose stem is `tests`,

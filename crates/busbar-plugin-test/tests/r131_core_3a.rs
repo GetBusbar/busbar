@@ -11,17 +11,13 @@ use std::path::Path;
 use busbar_plugin_test::abi_scan::r131;
 
 /// The crates whose `tests/` trees this lane owns.
-const CRATES: &[&str] = &["busbar-kernel", "busbar-contract"];
+const CRATES: &[&str] = &["busbar-engine", "busbar-contract"];
 
 /// Files not in R131's path list, relative to `crates/`, each with why.
 const LEFT_OUT: &[(&str, &str)] = &[
     // W3-D-CONTRACT's rule-13 serial handoff files (WBS rule 13): not ported, not deleted now.
     (
         "busbar-contract/tests/architecture_surface.rs",
-        "W3-D-CONTRACT handoff (WBS rule 13)",
-    ),
-    (
-        "busbar-kernel/tests/loader_host_contracts.rs",
         "W3-D-CONTRACT handoff (WBS rule 13)",
     ),
     // Modules of the plane_driver suite above; they swap an ops slot and read raw host-trait

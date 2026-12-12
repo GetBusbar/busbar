@@ -1,0 +1,897 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! Loading (RC3-DESIGN §1.1 `load.rs`): the config file and its provider catalog to a [`Settled`] value. The YAML
+//! is read by the SDK's one reader (`busbar_plugin_sdk::yaml`, pinned to 1.5.5's meaning). It settles the
+//! listeners, the provider library (config `providers:` over the catalog file), and the semantic rules pass.
+
+use std::path::{Path, PathBuf};
+
+use busbar_errors::Refusal;
+use busbar_plugin_sdk::yaml::{self, prelude::*};
+
+/// The variable naming the config file when `-c` does not.
+pub const ENV: &str = "BUSBAR_CONFIG";
+/// The config file when neither `-c` nor [`ENV`] names one.
+pub const DEFAULT_PATH: &str = "/etc/busbar/config.yaml";
+/// The data listener when `listen` is not stated.
+pub const DEFAULT_LISTEN: &str = "0.0.0.0:8080";
+/// The provider catalog beside the config file when `providers_file:` names none.
+pub const PROVIDERS_FILE: &str = "providers.yaml";
+/// rc1's BOOT_FATAL_ERROR.
+const BOOT_FATAL: u16 = 9007;
+/// rc1's `health.default_probe_interval_secs`.
+pub const PROBE_INTERVAL_SECS: u64 = 30;
+/// The words core lifts off a plane's block before the plane sees it (rc1's `PLANE_SECTION_CORE_WORDS` and
+/// `PLANE_CORE_KEYS`: its hooks, credentials, usage policy and work, its rate card and fees, its transport exception
+/// and its per-route keys, all core's).
+pub(crate) const CORE_WORDS: [&str; 8] = [
+    "hooks",
+    "upstream_credentials",
+    "usage_observations",
+    "work",
+    "rate_card",
+    "fees",
+    "insecure_transport",
+    "routes",
+];
+
+/// Where an upstream credential comes from.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Key {
+    /// `{env: NAME}`: read from the environment via `secret-env`.
+    Env(String),
+    /// `{file: PATH}`: read from the file via `secret-file`.
+    File(PathBuf),
+    /// `{module: NAME, settings: OBJECT}` (or expanded `D_SUGAR` shorthand).
+    Module {
+        module: String,
+        settings_json: String,
+    },
+    /// The key itself, written in the config.
+    Text(String),
+    /// `none`: the upstream takes no credential.
+    None,
+}
+
+impl std::fmt::Debug for Key {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Key::Env(name) => write!(f, "Env({name})"),
+            Key::File(path) => write!(f, "File({})", path.display()),
+            Key::Module { module, .. } => write!(f, "Module({module})"),
+            Key::Text(_) => f.write_str("Text(<redacted>)"),
+            Key::None => f.write_str("None"),
+        }
+    }
+}
+
+impl Key {
+    /// The key's value now (`None`: its variable is unset or empty, its file unreadable or empty, a dynamic module
+    /// reference resolved by custody, or `none`).
+    pub fn value(&self) -> Option<String> {
+        let text = match self {
+            Key::Env(name) => std::env::var(name).ok()?,
+            Key::File(path) => std::fs::read_to_string(path).ok()?.trim_end().to_owned(),
+            Key::Text(text) => return Some(text.clone()),
+            Key::Module { .. } | Key::None => return None,
+        };
+        (!text.trim().is_empty()).then_some(text)
+    }
+
+    /// Whether this reference resolved to an empty or whitespace-only value (exists/readable, but blank).
+    pub fn is_blank(&self) -> bool {
+        match self {
+            Key::Env(name) => std::env::var(name)
+                .ok()
+                .is_some_and(|text| text.trim().is_empty()),
+            Key::File(path) => std::fs::read_to_string(path)
+                .ok()
+                .is_some_and(|text| text.trim().is_empty()),
+            Key::Module { .. } | Key::Text(_) | Key::None => false,
+        }
+    }
+
+    /// The reference as the operator wrote it (`env:NAME`, `file:PATH`, `module:NAME`), never the key.
+    pub fn reference(&self) -> String {
+        match self {
+            Key::Env(name) => format!("env:{name}"),
+            Key::File(path) => format!("file:{}", path.display()),
+            Key::Module { module, .. } => format!("module:{module}"),
+            Key::Text(_) => "the inline key".to_owned(),
+            Key::None => "none".to_owned(),
+        }
+    }
+}
+
+/// One operator-configured `secrets.<name>` instance specification.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SecretInstanceConfig {
+    pub name: String,
+    pub module: String,
+    pub settings_json: String,
+    pub cache_ttl_s: u64,
+    pub accept: u8,
+}
+
+/// Parses `{ module: <name>, settings: <object> }` into `Key::Module` for kind-based resolution.
+pub fn parse_module_key(value: &Value) -> Option<Key> {
+    let module = value.get("module").and_then(Value::as_str)?.trim();
+    if module.is_empty() {
+        return None;
+    }
+    let mut settings_json = String::new();
+    match value.get("settings").filter(|s| !s.is_null()) {
+        Some(v) => json(v, &mut settings_json),
+        None => settings_json.push_str("{}"),
+    }
+    Some(Key::Module {
+        module: module.to_owned(),
+        settings_json,
+    })
+}
+
+/// One entry of the provider library: the catalog's `protocol` and `base_url`, the config's credential and its
+/// outbound binding (`auth:` style, `token_url`, and whether the entry states its own `insecure_transport`).
+#[derive(Clone, PartialEq, Eq)]
+pub struct Provider {
+    pub name: String,
+    pub protocol: String,
+    pub base_url: String,
+    pub api_key: Option<Key>,
+    pub style: Option<String>,
+    pub token_url: Option<String>,
+    /// The `scope` its minting style asks its token endpoint for.
+    pub scope: Option<String>,
+    pub accepts_plaintext: bool,
+    /// Its `insecure_transport.accept` as the transport judge reads it (`busbar_plugin_sdk::host_side::Accept` bits:
+    /// 1 plaintext, 2 unverified TLS); 0 when it states none. Its outbound binding is judged by it (rc1).
+    pub accept: u8,
+    /// rc1's refusal of a malformed `insecure_transport` on the entry (BUSBAR-3163), when it is one.
+    pub acceptance_refused: Option<String>,
+    /// The active health probe's interval in seconds, when the entry's `health:` block states `mode: active` (rc1's
+    /// `health.interval_secs`, at least one, default [`PROBE_INTERVAL_SECS`]); `none` and `dead` probe nothing here.
+    pub probe_secs: Option<u64>,
+    /// The entry's own `tls:` block (`trust`, `pin_spki`), on top of the outbound store.
+    pub tls: Option<busbar_host::tls::Trust>,
+    /// Whether this provider's dials may reach private/loopback addresses: true when the operator wrote `base_url`
+    /// in config.yaml (or set `allow_private: true`); false when `base_url` came from the catalog alone.
+    pub private_reach: bool,
+    /// Non-core provider keys (e.g. plane-owned `error_map`), each serialized as canonical JSON text.
+    pub extra: std::collections::BTreeMap<String, String>,
+}
+
+impl std::fmt::Debug for Provider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Provider")
+            .field("name", &self.name)
+            .field("protocol", &self.protocol)
+            .field(
+                "base_url",
+                &busbar_host::image::fetch::printable_url(&self.base_url),
+            )
+            .field("style", &self.style)
+            .field(
+                "token_url",
+                &self
+                    .token_url
+                    .as_deref()
+                    .map(busbar_host::image::fetch::printable_url),
+            )
+            .finish()
+    }
+}
+
+/// What boot and the engine read from a loaded config.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Settled {
+    /// `listen`: the data listener.
+    pub listen: String,
+    /// `admin_listen`: the admin listener, when stated.
+    pub admin_listen: Option<String>,
+    /// The provider catalog file read.
+    pub providers_path: PathBuf,
+    /// The provider library, in catalog order.
+    pub providers: Vec<Provider>,
+    /// The `${VAR}` names the config text interpolates that are unset here (`--validate` notes them; boot
+    /// refuses the first).
+    pub unset: Vec<String>,
+    /// What rc1's semantic pass refuses in this document, one line each ([`crate::rules`]).
+    pub refusals: Vec<String>,
+    /// What the 1.5.5 upgrade says of an unstamped document, one line each.
+    pub migration: Vec<String>,
+    /// Whether the document is unstamped (1.5.5): it was read as the upgrade plans it ([`crate::upgrade`]).
+    pub upgraded: bool,
+    /// The `plugins:` block and the module words a dropped-in plugin may supply.
+    pub plugins: busbar_host::image::dir::Plugins,
+    /// `outbound.tls`: the store every outbound TLS dial is verified against.
+    pub outbound: busbar_host::tls::Outbound,
+    /// `telemetry.response_headers.server_timing`: every answer states busbar's own time.
+    pub server_timing: bool,
+    /// `telemetry.response_headers.route_policy`: served calls state `x-busbar-route-policy` and `x-busbar-route-target`.
+    pub route_headers: bool,
+    /// The interpolated config text: the plane-owned blocks are read from it once the planes have declared
+    /// their terms (`planes.rs`).
+    pub source: Source,
+    /// The listeners' `tls:` blocks, read once ([`crate::launch`]).
+    pub tls: Vec<(&'static str, Result<crate::launch::TlsRefs, String>)>,
+    /// What boot read, as the first boot's write-back compares it: config.yaml's bytes and the 1.5.5 overlay folded
+    /// into an unstamped one ([`crate::stamp::read_set`]).
+    pub read: Source,
+}
+
+impl Settled {
+    /// Serializes top-level block `term` (minus core words) as JSON, or `"{}"` when absent.
+    pub fn block_json(&self, term: &str) -> String {
+        let Ok(doc) = document(&self.source.0) else {
+            return "{}".to_owned();
+        };
+        let mut block: Vec<(Value, Value)> = doc
+            .get(term)
+            .and_then(Value::as_mapping)
+            .cloned()
+            .unwrap_or_default();
+        block.retain(|(k, _)| {
+            k.as_str()
+                .is_none_or(|k| k == "work" || !CORE_WORDS.contains(&k))
+        });
+        let mut out = String::new();
+        json(&Value::Map(block), &mut out);
+        out
+    }
+}
+
+/// Config text, which may hold an inline key: never printed.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Source(pub String);
+
+impl std::fmt::Debug for Source {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Source(<redacted>)")
+    }
+}
+
+impl Settled {
+    /// The listener slots this config fills, in boot order: `(slot, address)`.
+    pub fn listeners(&self) -> impl Iterator<Item = (&'static str, &str)> {
+        let admin = self.admin_listen.as_deref().map(|a| ("admin_listen", a));
+        std::iter::once(("listen", self.listen.as_str())).chain(admin)
+    }
+
+    /// `limits.max_inbound_concurrent`: the data listener's inbound cap, when the document states one.
+    pub fn max_inbound(&self) -> Option<usize> {
+        let doc = document(&self.source.0).ok()?;
+        let cap = doc.get("limits")?.get("max_inbound_concurrent")?.as_u64()?;
+        usize::try_from(cap).ok()
+    }
+
+    /// `limits.request_body_max_bytes`: the data listener's request body size cap, when stated.
+    pub fn max_request_body(&self) -> Option<usize> {
+        let doc = document(&self.source.0).ok()?;
+        let cap = doc.get("limits")?.get("request_body_max_bytes")?.as_u64()?;
+        usize::try_from(cap).ok()
+    }
+
+    /// Top-level `public_url` (trimmed, trailing slash stripped), when configured.
+    pub fn public_url(&self) -> Option<String> {
+        let doc = document(&self.source.0).ok()?;
+        doc.get("public_url")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.trim_end_matches('/').to_owned())
+    }
+
+    /// The transport acceptance (`insecure_transport.accept`) the block at `path` states, as the transport judge
+    /// reads it (1 plaintext, 2 unverified TLS); 0 when it states none.
+    pub fn accept(&self, path: &[&str]) -> u8 {
+        let Ok(doc) = document(&self.source.0) else {
+            return 0;
+        };
+        let block = path.iter().try_fold(&doc, |node, key| node.get(*key));
+        block
+            .and_then(|block| block.get("insecure_transport"))
+            .filter(|value| !value.is_null())
+            .and_then(|value| crate::rules::acceptance_at("", value).ok())
+            .unwrap_or(0)
+    }
+
+    /// The `store:` section: its module word (`memory` when the section or its `module` is absent) and its `settings`
+    /// as JSON (`{}` when absent).
+    pub fn store(&self) -> (String, String) {
+        let doc = document(&self.source.0).ok();
+        let section = doc.as_ref().and_then(|doc| doc.get("store"));
+        let module = section
+            .and_then(|s| s.get("module"))
+            .and_then(Value::as_str)
+            .unwrap_or("memory");
+        let mut settings = String::new();
+        match section
+            .and_then(|s| s.get("settings"))
+            .filter(|s| !s.is_null())
+        {
+            Some(value) => json(value, &mut settings),
+            None => settings.push_str("{}"),
+        }
+        (module.to_owned(), settings)
+    }
+
+    /// The provider entry named `name`.
+    pub fn provider(&self, name: &str) -> Option<&Provider> {
+        self.providers.iter().find(|p| p.name == name)
+    }
+
+    /// Configured `secrets.<name>` plugin instances, in document order.
+    pub fn secrets(&self) -> Vec<SecretInstanceConfig> {
+        let Ok(doc) = document(&self.source.0) else {
+            return Vec::new();
+        };
+        let Some(entries) = doc.get("secrets").and_then(Value::as_mapping) else {
+            return Vec::new();
+        };
+        let mut out = Vec::with_capacity(entries.len());
+        for (name, def) in entries {
+            let Some(name) = name.as_str() else {
+                continue;
+            };
+            let module = def
+                .get("module")
+                .and_then(Value::as_str)
+                .unwrap_or(name)
+                .to_owned();
+            let mut settings_json = String::new();
+            match def.get("settings").filter(|v| !v.is_null()) {
+                Some(v) => json(v, &mut settings_json),
+                None => settings_json.push_str("{}"),
+            }
+            let cache_ttl_s = def
+                .get("cache_ttl_s")
+                .or_else(|| def.get("cache_ttl_secs"))
+                .and_then(Value::as_u64)
+                .unwrap_or(300);
+            let accept = self.accept(&["secrets", name]);
+            out.push(SecretInstanceConfig {
+                name: name.to_owned(),
+                module,
+                settings_json,
+                cache_ttl_s,
+                accept,
+            });
+        }
+        out
+    }
+}
+
+/// The config file: `-c`'s path, else [`ENV`]'s, else [`DEFAULT_PATH`].
+pub fn locate(flag: Option<&str>) -> PathBuf {
+    flag.map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os(ENV)
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        })
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_PATH))
+}
+
+fn read_file(path: &Path) -> Result<String, Refusal> {
+    std::fs::read_to_string(path).map_err(|e| {
+        let path = path.display();
+        Refusal::new(
+            BOOT_FATAL,
+            format!("cannot read config file '{path}': {e} (set {ENV})"),
+        )
+    })
+}
+
+/// Reads and settles the config file at `path` and its provider catalog (`--providers`, else `providers_file:`,
+/// else `providers.yaml` beside the config file; a missing catalog is an empty one).
+pub fn load(path: &Path, providers: Option<&str>) -> Result<Settled, Refusal> {
+    load_as(path, providers, false)
+}
+
+/// [`load`], with `--config-only` stated or not: an unstamped document is read as the 1.5.5 upgrade plans it
+/// ([`crate::upgrade`]), and under `--config-only` a 1.5.5 overlay still pending its fold refuses it.
+pub fn load_as(
+    path: &Path,
+    providers: Option<&str>,
+    config_only: bool,
+) -> Result<Settled, Refusal> {
+    let raw = read_file(path)?;
+    let (text, unset) = interpolate(&raw)?;
+    let mut doc = document(&text)?;
+    let read = crate::stamp::read_set(path, &raw, &doc);
+    let mut report = Vec::new();
+    let upgraded = !crate::upgrade::stamped(&doc);
+    if upgraded {
+        if providers.is_some() {
+            return Err(Refusal::new(
+                3015,
+                format!(
+                    "1.5.5 had no --providers flag; use {} or stamp config.yaml first",
+                    crate::retired::providers_name()
+                ),
+            ));
+        }
+        report = crate::upgrade::plan(&mut doc, Some(path), config_only)?;
+    }
+    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let env_providers = crate::retired::providers_path();
+    let named = doc.get("providers_file").and_then(Value::as_str);
+    let catalog_path = if let Some(file) = providers {
+        dir.join(file)
+    } else if let Some(file) = env_providers.as_deref() {
+        PathBuf::from(file)
+    } else if let Some(file) = named {
+        dir.join(file)
+    } else {
+        dir.join(PROVIDERS_FILE)
+    };
+    let explicit = providers.is_some() || env_providers.is_some();
+    let catalog = match std::fs::read_to_string(&catalog_path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !explicit => String::new(),
+        Err(_) => read_file(&catalog_path)?,
+    };
+    let mut settled = settle(&doc, &catalog, catalog_path)?;
+    settled.unset = unset;
+    settled.migration.append(&mut report);
+    settled.source = if upgraded {
+        let mut upgraded_src = String::new();
+        json(&doc, &mut upgraded_src);
+        Source(upgraded_src)
+    } else {
+        Source(text)
+    };
+    settled.read = Source(read);
+    Ok(settled)
+}
+
+/// Settles config text (no catalog file, no overlay).
+pub fn read(text: &str) -> Result<Settled, Refusal> {
+    read_with(text, "", PathBuf::from(PROVIDERS_FILE))
+}
+
+/// Settles config text over the provider `catalog` text, stated as read from `providers_path` (an admin apply's
+/// documents; no overlay).
+pub fn read_with(text: &str, catalog: &str, providers_path: PathBuf) -> Result<Settled, Refusal> {
+    let (text, unset) = interpolate(text)?;
+    let mut doc = document(&text)?;
+    let mut report = Vec::new();
+    let upgraded = !crate::upgrade::stamped(&doc);
+    if upgraded {
+        report = crate::upgrade::plan(&mut doc, None, false)?;
+    }
+    let mut settled = settle(&doc, catalog, providers_path)?;
+    settled.unset = unset;
+    settled.migration.append(&mut report);
+    settled.source = if upgraded {
+        let mut upgraded_src = String::new();
+        json(&doc, &mut upgraded_src);
+        Source(upgraded_src)
+    } else {
+        Source(text)
+    };
+    Ok(settled)
+}
+
+/// `text` under rc1 code `code`, as the operator reads it (`BUSBAR-nnnn: <text>. See …`).
+pub(crate) fn coded(code: u16, text: String) -> String {
+    Refusal::new(code, text).to_string()
+}
+
+fn refuse(why: String) -> Refusal {
+    Refusal::new(BOOT_FATAL, format!("config.yaml: {why}"))
+}
+
+/// rc1's `${VAR}` interpolation of the config text, as `--validate` reads it: an unset variable is replaced by
+/// its own name and recorded (first seen, once each); a value that could inject YAML structure is refused.
+pub(crate) fn interpolate(text: &str) -> Result<(String, Vec<String>), Refusal> {
+    let mut out = String::with_capacity(text.len());
+    let mut unset: Vec<String> = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("${") {
+        out.push_str(rest.get(..at).unwrap_or_default());
+        let tail = rest.get(at + 2..).unwrap_or_default();
+        let Some(end) = tail.find('}') else {
+            return Err(refuse(format!(
+                "unclosed variable reference starting at '${{{tail}'"
+            )));
+        };
+        let name = tail.get(..end).unwrap_or_default();
+        if name.is_empty() {
+            return Err(refuse("empty variable name in ${}".into()));
+        }
+        let value = std::env::var(name).unwrap_or_else(|_| {
+            if !unset.iter().any(|u| u == name) {
+                unset.push(name.to_owned());
+            }
+            name.to_owned()
+        });
+        let unsafe_char = |c: &char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+        if let Some(bad) = value.chars().find(unsafe_char) {
+            return Err(refuse(format!(
+                "environment variable '{name}' contains a control character (U+{:04X}) that could inject \
+                 YAML structure during config interpolation; remove it",
+                u32::from(bad)
+            )));
+        }
+        out.push_str(&value);
+        rest = tail.get(end + 1..).unwrap_or_default();
+    }
+    out.push_str(rest);
+    Ok((out, unset))
+}
+
+pub(crate) fn document(text: &str) -> Result<Value, Refusal> {
+    let doc: Value = yaml::from_str(text).map_err(|e| refuse(e.to_string()))?;
+    if !doc.is_mapping() {
+        return Err(refuse("the document is not a mapping".into()));
+    }
+    Ok(doc)
+}
+
+/// The text of a mapping key.
+fn key(value: &Value) -> Option<&str> {
+    value.as_str()
+}
+
+fn settle(doc: &Value, catalog: &str, providers_path: PathBuf) -> Result<Settled, Refusal> {
+    let address = |key: &str| match doc.get(key) {
+        None => Ok(None),
+        Some(value) => value
+            .as_str()
+            .map(|a| Some(a.to_owned()))
+            .ok_or_else(|| refuse(format!("`{key}` is an address such as \"127.0.0.1:8080\""))),
+    };
+    let catalog: Value = if catalog.trim().is_empty() {
+        Value::Map(Vec::new())
+    } else {
+        yaml::from_str(catalog)
+            .map_err(|e| Refusal::new(BOOT_FATAL, format!("{}: {e}", providers_path.display())))?
+    };
+    let (providers, provider_refusals) = library(doc.get("providers"), &catalog)?;
+    let mut judged = crate::rules::judge(doc, &providers);
+    judged.refusals.extend(provider_refusals);
+    Ok(Settled {
+        listen: address("listen")?.unwrap_or_else(|| DEFAULT_LISTEN.to_owned()),
+        admin_listen: address("admin_listen")?,
+        providers_path,
+        providers,
+        unset: Vec::new(),
+        refusals: judged.refusals,
+        migration: judged.migration,
+        upgraded: !crate::upgrade::stamped(doc),
+        plugins: crate::plugins::read(doc),
+        outbound: crate::outbound::read(doc)?,
+        server_timing: crate::outbound::server_timing(doc),
+        route_headers: crate::outbound::route_policy(doc),
+        source: Source::default(),
+        tls: crate::launch::tls_blocks(doc),
+        read: Source::default(),
+    })
+}
+
+/// The provider library: every catalog entry, then every config-only entry; the config's keys win.
+fn library(
+    config: Option<&Value>,
+    catalog: &Value,
+) -> Result<(Vec<Provider>, Vec<String>), Refusal> {
+    let mut out: Vec<Provider> = Vec::new();
+    let mut refusals: Vec<String> = Vec::new();
+    let has_catalog = catalog.as_mapping().is_some_and(|m| !m.is_empty());
+    let entries = catalog
+        .as_mapping()
+        .into_iter()
+        .flatten()
+        .map(|pair| (false, pair))
+        .chain(
+            config
+                .and_then(Value::as_mapping)
+                .into_iter()
+                .flatten()
+                .map(|pair| (true, pair)),
+        );
+    for (from_config, (name, entry)) in entries {
+        let name = key(name).ok_or_else(|| refuse("a provider name is not text".into()))?;
+        if from_config && has_catalog && entry.get("url").is_none() {
+            if entry.get("api_key").is_none() && entry.get("auth").is_none() {
+                return Err(Refusal::new(
+                    3015,
+                    format!("config.yaml: providers.{name}: missing field `api_key`"),
+                ));
+            }
+            if !out.iter().any(|p| p.name == name) {
+                refusals.push(coded(
+                    3128,
+                    format!(
+                        "provider '{name}' referenced in config.yaml not found in providers.yaml"
+                    ),
+                ));
+                continue;
+            }
+        }
+        let at = match out.iter().position(|p| p.name == name) {
+            Some(at) => at,
+            None => {
+                out.push(Provider {
+                    name: name.to_owned(),
+                    protocol: String::new(),
+                    base_url: String::new(),
+                    api_key: None,
+                    style: None,
+                    token_url: None,
+                    scope: None,
+                    accepts_plaintext: false,
+                    accept: 0,
+                    acceptance_refused: None,
+                    probe_secs: None,
+                    tls: None,
+                    private_reach: false,
+                    extra: std::collections::BTreeMap::new(),
+                });
+                out.len() - 1
+            }
+        };
+        let provider = out.get_mut(at).ok_or_else(|| refuse("provider".into()))?;
+        let text = |field: &str| entry.get(field).and_then(Value::as_str).map(str::to_owned);
+        if let Some(protocol) = text("protocol") {
+            provider.protocol = protocol;
+        }
+        // A registration's library entry states its connection as `url`.
+        if let Some(base_url) = text("base_url").or_else(|| text("url")) {
+            provider.base_url = base_url;
+            if from_config {
+                provider.private_reach = true;
+            }
+        }
+        if from_config && entry.get("allow_private").and_then(Value::as_bool) == Some(true) {
+            provider.private_reach = true;
+        }
+        if let Some(style) = text("auth") {
+            provider.style = Some(style);
+        }
+        if let Some(token_url) = text("token_url") {
+            provider.token_url = Some(token_url);
+        }
+        if let Some(scope) = text("scope") {
+            provider.scope = Some(scope);
+        }
+        provider.accepts_plaintext |= entry.get("insecure_transport").is_some();
+        if let Some(value) = entry.get("insecure_transport").filter(|v| !v.is_null()) {
+            match crate::rules::acceptance_at(
+                &format!("providers.{name}.insecure_transport"),
+                value,
+            ) {
+                Ok(bits) => provider.accept |= bits,
+                Err(why) => provider.acceptance_refused = Some(why),
+            }
+        }
+        if let Some(tls) = crate::outbound::provider(name, entry)? {
+            provider.tls = Some(tls);
+        }
+        if let Some(health) = entry.get("health") {
+            let active = health.get("mode").and_then(Value::as_str) == Some("active");
+            let secs = health.get("interval_secs").and_then(Value::as_u64);
+            provider.probe_secs = active.then_some(secs.unwrap_or(PROBE_INTERVAL_SECS).max(1));
+        }
+        const CORE_PROVIDER_KEYS: [&str; 12] = [
+            "protocol",
+            "base_url",
+            "url",
+            "api_key",
+            "auth",
+            "token_url",
+            "scope",
+            "insecure_transport",
+            "tls",
+            "health",
+            "allow_private",
+            "upstream_credentials",
+        ];
+        for (k, v) in entry.as_mapping().into_iter().flatten() {
+            if let Some(k) = k.as_str() {
+                if !CORE_PROVIDER_KEYS.contains(&k) {
+                    let mut encoded = String::new();
+                    json(v, &mut encoded);
+                    provider.extra.insert(k.to_owned(), encoded);
+                }
+            }
+        }
+        match entry.get("api_key") {
+            None => {}
+            Some(Value::Text(key)) if key == "none" => provider.api_key = Some(Key::None),
+            Some(Value::Text(key)) => provider.api_key = Some(Key::Text(key.clone())),
+            Some(other) => {
+                let field = |f: &str| other.get(f).and_then(Value::as_str);
+                provider.api_key = Some(match (field("env"), field("file")) {
+                    (Some(env), _) => Key::Env(env.to_owned()),
+                    (None, Some(file)) => Key::File(PathBuf::from(file)),
+                    (None, None) => {
+                        if let Some(module_key) = parse_module_key(other) {
+                            module_key
+                        } else {
+                            return Err(refuse(format!(
+                                "providers.{name}.api_key is a key, `none`, {{env: NAME}}, {{file: PATH}} or {{module: NAME, settings: {{..}}}}"
+                            )));
+                        }
+                    }
+                });
+            }
+        }
+    }
+    Ok((out, refusals))
+}
+
+/// One YAML value as JSON text.
+pub fn json(value: &Value, out: &mut String) {
+    json_inner(value, out, false);
+}
+
+/// One YAML value as JSON text with mapping keys sorted lexicographically (matching `BTreeMap` serialization).
+pub(crate) fn json_sorted(value: &Value, out: &mut String) {
+    json_inner(value, out, true);
+}
+
+fn json_inner(value: &Value, out: &mut String, sorted: bool) {
+    match value {
+        Value::Null => out.push_str("null"),
+        Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        Value::Integer(i) => out.push_str(&i128::from(*i).to_string()),
+        Value::Float(f) if f.is_finite() => out.push_str(&f.to_string()),
+        Value::Float(_) => out.push_str("null"),
+        Value::Text(text) => string(text, out),
+        Value::Bytes(_) => out.push_str("null"),
+        Value::Tag(_, inner) => json_inner(inner, out, sorted),
+        Value::Array(items) => {
+            out.push('[');
+            for (n, item) in items.iter().enumerate() {
+                if n > 0 {
+                    out.push(',');
+                }
+                json_inner(item, out, sorted);
+            }
+            out.push(']');
+        }
+        Value::Map(pairs) => {
+            out.push('{');
+            let mut entries: Vec<(String, &Value)> = pairs
+                .iter()
+                .map(|(k, v)| {
+                    let key = match k {
+                        Value::Text(text) => text.clone(),
+                        other => {
+                            let mut inner = String::new();
+                            json_inner(other, &mut inner, sorted);
+                            inner
+                        }
+                    };
+                    (key, v)
+                })
+                .collect();
+            if sorted {
+                entries.sort_by(|(a, _), (b, _)| a.cmp(b));
+            }
+            for (n, (k, v)) in entries.iter().enumerate() {
+                if n > 0 {
+                    out.push(',');
+                }
+                string(k, out);
+                out.push(':');
+                json_inner(v, out, sorted);
+            }
+            out.push('}');
+        }
+        _ => out.push_str("null"),
+    }
+}
+
+fn string(text: &str, out: &mut String) {
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if u32::from(c) < 0x20 => out.push_str(&format!("\\u{:04x}", u32::from(c))),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+#[cfg(test)]
+#[path = "load_tests.rs"]
+mod m17_tests;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BENCH: &str =
+        include_str!("../../../dist/default/tests/fixtures/benchmark-busbar/config.gen.yaml.tmpl");
+    const BENCH_PROVIDERS: &str = include_str!(
+        "../../../dist/default/tests/fixtures/benchmark-busbar/providers.gen.yaml.tmpl"
+    );
+
+    fn bench() -> Settled {
+        let doc = document(&BENCH.replacen("{GW_PORT}", "18080", 1)).expect("a mapping");
+        let catalog = BENCH_PROVIDERS.replace("{MOCK_PORT}", "9");
+        settle(&doc, &catalog, PathBuf::from("providers.yaml")).expect("settles")
+    }
+
+    #[test]
+    fn the_benchmark_config_settles_its_listener_library_and_members() {
+        let settled = bench();
+        assert_eq!(settled.listen, "127.0.0.1:18080");
+        assert_eq!(settled.admin_listen, None);
+        assert_eq!(
+            settled.listeners().collect::<Vec<_>>(),
+            [("listen", "127.0.0.1:18080")]
+        );
+        assert_eq!(settled.providers.len(), 6);
+        let openai = settled.provider("mock-openai").expect("an entry");
+        assert_eq!(openai.protocol, "openai");
+        assert_eq!(openai.base_url, "http://127.0.0.1:9");
+        assert_eq!(openai.api_key, Some(Key::Env("BENCH_MOCK_KEY".into())));
+    }
+
+    #[test]
+    fn both_listeners_are_read_and_listen_has_rc1s_default() {
+        let settled = read("admin_listen: \"127.0.0.1:9\"\nproviders: {}\n").expect("settles");
+        assert_eq!(settled.listen, DEFAULT_LISTEN);
+        assert_eq!(settled.admin_listen.as_deref(), Some("127.0.0.1:9"));
+        assert_eq!(settled.block_json("pools"), "{}");
+    }
+
+    #[test]
+    fn a_document_that_is_no_mapping_or_a_listen_that_is_no_text_is_refused() {
+        let refused = read("- a\n").expect_err("a sequence");
+        assert_eq!(refused.code, BOOT_FATAL);
+        let refused = read("listen: [1]\n").expect_err("a sequence");
+        assert!(refused.text.contains("`listen`"), "{}", refused.text);
+        assert!(read("listen: a\nlisten: b\n").is_err(), "a repeated key");
+    }
+
+    #[test]
+    fn the_flag_names_the_file_before_the_environment() {
+        assert_eq!(locate(Some("a.yaml")), PathBuf::from("a.yaml"));
+    }
+
+    #[test]
+    fn json_escapes_text_and_keeps_key_order() {
+        let doc = document("b: \"x\\\"y\"\na: [1, true, null]\n").expect("a mapping");
+        let mut out = String::new();
+        json(&doc, &mut out);
+        assert_eq!(out, r#"{"b":"x\"y","a":[1,true,null]}"#);
+    }
+
+    #[test]
+    fn the_plane_bag_is_the_pools_block_less_cores_words() {
+        let settled = read(
+            "pools:\n  insecure_transport: {accept: plaintext}\n  models: {a: {provider: p}}\nmodels:\n  b: {provider: q}\n",
+        )
+        .expect("settles");
+        let plane = crate::Plane {
+            term: "pools".into(),
+            members: vec!["/models/*".into()],
+            adopts: vec!["models".into()],
+            legacy: true,
+            ..crate::Plane::default()
+        };
+        assert_eq!(
+            settled.bag(&plane),
+            r#"{"models":{"a":{"provider":"p"},"b":{"provider":"q"}}}"#
+        );
+        assert_eq!(settled.walks(&plane).members.len(), 2);
+    }
+
+    #[test]
+    fn a_key_never_prints() {
+        assert_eq!(
+            format!("{:?}", Key::Text("sk-1".into())),
+            "Text(<redacted>)"
+        );
+    }
+}

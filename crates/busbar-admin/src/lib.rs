@@ -1,0 +1,1318 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! rc3: the admin listener and the built-in token issuer (budget 5,000). RC3-DESIGN §1.1 lists its modules; each arrives with the milestone that proves it (§4.1).
+//!
+//! [`Admin`] is the admin listener's [`Exchange`]: the process probes as the data listener answers them, then
+//! every `/api/v1/admin` call passes the admin chain (`auth.admin_auth`, walked by the engine's authenticate
+//! step: an operator auth plugin, or a key holding an admin grant; anything else is rc1's 401
+//! envelope with its `Bearer` challenge) and is served from the route table, or told rc1's 404 envelope. Any
+//! other path is the core 404. A refusal is rc1's envelope: the catalog code beside the error object, its reason
+//! and message.
+
+#![forbid(unsafe_code)]
+
+mod budget;
+mod control;
+mod groups;
+pub mod issuer;
+mod keys;
+mod planes;
+mod rates;
+mod reads;
+mod streams;
+mod trust;
+mod usage;
+mod versions;
+
+use std::borrow::Cow;
+use std::fmt::Write as _;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, PoisonError, RwLock};
+
+use busbar_config::Settled;
+use busbar_engine::pipeline::whole;
+use busbar_engine::{Chain, Link, Node, Outcome, Principal, Serving};
+use busbar_errors::quote;
+use busbar_host::carriers::{Exchange, Request, Respond};
+use busbar_host::kinds::{method_and_target, Auth};
+use busbar_host::Image;
+use busbar_plugin_sdk::records::{tag as g, Records};
+use busbar_plugin_sdk::yaml::{self, prelude::*};
+
+pub use reads::{blocked_hosts, METADATA};
+
+use groups::Groups;
+
+/// The admin API document `GET /api/v1/admin/openapi.json` serves, byte for byte (rc1 embeds the same file).
+const OPENAPI: &str = include_str!("../../../dist/default/openapi.json");
+/// Where the admin API is mounted.
+const MOUNT: &str = "/api/v1/admin";
+/// rc1's `ADMIN_API_REVISION`.
+const API_REVISION: u32 = 1;
+/// The auth modules this binary compiles in (rc1's `auth_modules_compiled_in`).
+const AUTH_MODULES: &str = r#"["keys"]"#;
+/// The challenge of the admin listener's 401.
+const CHALLENGE: &[u8] = b"Bearer";
+/// rc1's deployment id before a Store names one: the config ETag's first half.
+const NO_DEPLOYMENT: &str = "dep_00000000000000000000000000000000";
+
+const JSON: &[u8] = b"application/json";
+const TEXT: &[u8] = b"text/plain; charset=utf-8";
+
+/// One answer of the admin API: its status and body, or a refusal's reason and message (the envelope is written
+/// with the request id), and the config ETag it states.
+#[derive(Debug)]
+pub(crate) struct Answer {
+    status: u16,
+    body: Cow<'static, str>,
+    refusal: Option<(&'static str, String)>,
+    etag: Option<Box<str>>,
+    /// A long-lived event stream served in place of a body.
+    stream: Option<Box<streams::Feed>>,
+    /// Fields the answer states beside its own (a trust ruling's effect, a replay's mark).
+    fields: Vec<(&'static str, String)>,
+}
+
+impl Answer {
+    /// `status` with `body` (a refusal status with an empty body: rc1's default reason and message for it).
+    pub(crate) fn new(status: u16, body: impl Into<Cow<'static, str>>) -> Self {
+        Self {
+            status,
+            body: body.into(),
+            refusal: None,
+            etag: None,
+            stream: None,
+            fields: Vec::new(),
+        }
+    }
+
+    /// The event stream `feed`, served once the caller is admitted.
+    pub(crate) fn streamed(feed: streams::Feed) -> Self {
+        Self {
+            stream: Some(Box::new(feed)),
+            ..Self::new(200, "")
+        }
+    }
+
+    /// This answer stating the field `name: value`.
+    pub(crate) fn with(mut self, name: &'static str, value: impl Into<String>) -> Self {
+        self.fields.push((name, value.into()));
+        self
+    }
+
+    /// A refusal: `status`, rc1's `reason` and `message`.
+    pub(crate) fn refuse(status: u16, reason: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            refusal: Some((reason, message.into())),
+            ..Self::new(status, "")
+        }
+    }
+
+    /// This answer stating `etag`.
+    fn tagged(mut self, etag: String) -> Self {
+        self.etag = Some(etag.into_boxed_str());
+        self
+    }
+}
+
+/// Who the admin chain says the caller is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Who {
+    /// `key:<id>` for a key, else the subject the plugin named (`admin` for the operator token).
+    principal: String,
+    /// `operator`, `key` or `identity_provider`.
+    kind: &'static str,
+    /// The key id, or the provider's name.
+    id: String,
+    /// `full` or `read-only`.
+    scope: String,
+    /// Verb allow-list when restricted (`admin.verbs`); `None` allows all verbs of `scope`.
+    verbs: Option<Vec<String>>,
+}
+
+impl Who {
+    /// Whether this principal is permitted to call `(method, route)`.
+    fn permits(&self, method: &str, route: &str) -> bool {
+        let Some(verbs) = &self.verbs else {
+            return true;
+        };
+        let needed = match (method, route) {
+            ("GET" | "HEAD", "/info") => Some("get_info"),
+            (
+                "GET" | "HEAD",
+                "/config" | "/config/versions" | "/config/diff" | "/config/settings",
+            ) => Some("get_config"),
+            (
+                "GET" | "HEAD",
+                "/audit" | "/audit/stream" | "/audit/range" | "/audit/head" | "/audit/keys",
+            ) => Some("get_audit"),
+            ("GET" | "HEAD", "/records" | "/records/stream") => Some("get_records"),
+            ("GET" | "HEAD", "/usage") => Some("get_usage"),
+            ("GET" | "HEAD", "/keys") => Some("get_keys"),
+            ("POST", "/keys") => Some("post_keys"),
+            ("GET" | "HEAD", "/groups") => Some("get_groups"),
+            ("GET" | "HEAD", "/kinds") => Some("get_kinds"),
+            ("GET" | "HEAD", "/hooks") => Some("get_hooks"),
+            ("GET" | "HEAD", "/admin-auth" | "/auth") => Some("get_admin_auth"),
+            ("GET" | "HEAD", "/plugins") => Some("get_info"),
+            ("GET" | "HEAD", "/whoami" | "/openapi.json") => None,
+            _ => Some(""),
+        };
+        needed.is_none_or(|verb| !verb.is_empty() && verbs.iter().any(|held| held == verb))
+    }
+    /// The caller the admin chain verified, when it may use the admin API: an identity a plugin verified (the
+    /// operator credential, a plugin stating FB_OPERATOR, holds full scope), or a key holding an admin grant.
+    fn of(outcome: Outcome, keys: &busbar_engine::Keys) -> Option<Self> {
+        match outcome {
+            Outcome::Verified(Principal::Identity {
+                provider,
+                subject,
+                operator,
+                ..
+            }) => Some(Self {
+                principal: subject,
+                kind: if operator {
+                    "operator"
+                } else {
+                    "identity_provider"
+                },
+                id: provider,
+                // Another provider's identity holds the most restrictive admin scope (rc1's default ceiling).
+                scope: if operator { "full" } else { "read-only" }.to_owned(),
+                verbs: None,
+            }),
+            Outcome::Verified(Principal::Key {
+                id,
+                admin: Some(scope),
+                ..
+            }) => {
+                let key = keys.get(&id)?;
+                if key.audience.is_some() {
+                    return None;
+                }
+                Some(Self {
+                    principal: format!("key:{id}"),
+                    kind: "key",
+                    verbs: key.admin_verbs,
+                    id,
+                    scope,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// `GET /whoami`: the principal, its credential and its scope.
+    fn view(&self) -> String {
+        let (id, provider) = match self.kind {
+            "key" => (quote(&self.id), "null".to_owned()),
+            "operator" => ("null".to_owned(), quote(&self.id)),
+            _ => (quote(&self.principal), quote(&self.id)),
+        };
+        let verbs_all = self.verbs.is_none();
+        format!(
+            r#"{{"principal":{},"credential":{{"kind":{},"id":{id},"provider":{provider},"expires_at":null}},"scope":{},"verbs_all":{verbs_all},"require_if_match":false}}"#,
+            quote(&self.principal),
+            quote(self.kind),
+            quote(&self.scope),
+        )
+    }
+}
+
+/// An auth plugin instance the admin chain was opened with: its chain name, the instance, and whether it is the
+/// operator credential. `PUT /admin-auth` composes a new chain from these and the built-in `keys`.
+#[derive(Debug)]
+struct Verifier {
+    name: String,
+    auth: Arc<Auth>,
+    operator: bool,
+}
+
+/// One opened instance `GET /kinds/{kind}/instances` lists: its kind, id, and the image it runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Instance {
+    kind: &'static str,
+    id: String,
+    plugin: String,
+    version: String,
+}
+
+/// An apply's or reload's next generation, judged, opened and compiled as boot does: the plane servings, or every
+/// refusal.
+pub type Rebuild = dyn Fn(&Settled) -> Result<(Vec<Serving>, Chain), Vec<String>> + Send + Sync;
+
+/// The core's [`Rebuild`], when this node can publish a changed configuration.
+struct Rebuilder(Box<Rebuild>);
+
+impl std::fmt::Debug for Rebuilder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Rebuilder")
+    }
+}
+
+/// The configuration in force: its text, its provider library and `GET /config`'s members (an apply or reload
+/// replaces it whole).
+#[derive(Debug, Default)]
+struct Live {
+    source: busbar_config::Source,
+    providers: Vec<busbar_config::Provider>,
+    configured: String,
+}
+
+/// The admin listener's side of a request.
+#[derive(Debug)]
+pub struct Admin {
+    node: Arc<Node>,
+    /// The admin chain in force (`auth.admin_auth`, opened; `PUT /admin-auth` replaces it).
+    chain: RwLock<Arc<Chain>>,
+    /// The admin chain booted from config.yaml (restored by `DELETE /overlay/root`).
+    boot_chain: Arc<Chain>,
+    /// The initial config.yaml source text (restored by `DELETE /overlay/{root,hooks}`).
+    boot_source: String,
+    /// Every auth plugin instance the booted admin chain holds.
+    verifiers: Vec<Verifier>,
+    /// The groups, and the configuration generation.
+    groups: Groups,
+    /// The configuration in force, and the provider library's file.
+    live: RwLock<Live>,
+    providers_path: PathBuf,
+    /// How an apply or reload builds the next generation (none: a changed configuration is refused).
+    rebuild: Option<Rebuilder>,
+    /// The files `POST /config/reload` reads: the config path and the `--providers` override.
+    files: Option<(PathBuf, Option<String>)>,
+    instances: Vec<Instance>,
+    /// Every linked plane kind the admin discovery lists.
+    planes: Vec<planes::PlaneKind>,
+    release: &'static str,
+    config_only: bool,
+    /// Whether `config.locked: true` was configured: refuses config-mutating admin calls (400).
+    locked: bool,
+    /// Live root settings mutable via `PUT /config/settings` (`security.blocked_metadata_hosts`, etc.).
+    root_config: RwLock<Value>,
+    /// Live runtime hooks registry (`POST/GET/PUT/PATCH/DELETE /hooks...`).
+    hooks_store: RwLock<Vec<(String, Value)>>,
+    started_at_ms: u64,
+    incarnation: Option<String>,
+    /// The grant fields a key may state: `allowed_<root term>` of each linked plane, the term as it declares it.
+    /// The configuration history (`GET /config/versions`, `POST /config/rollback`).
+    versions: versions::Versions,
+    grants: Vec<String>,
+    /// The issued credential kinds the linked auth plugins declare, and the shape each is drawn in (a mint's
+    /// `issue`).
+    shapes: Vec<(
+        String,
+        busbar_plugin_sdk::host_side::codec::auth::IssuedShape,
+    )>,
+    /// The issuer, whose consent page the operator answers here.
+    issuer: Option<Arc<issuer::Issuer>>,
+    /// Mounted `KindCode::Export` pull scopes (`/metrics`, `/metrics/hooks`).
+    exports: Option<Arc<busbar_engine::export::ExportHub>>,
+    /// Retired operator auth header from `[package.metadata.busbar.operator-auth] retired_header`.
+    retired_header: Option<&'static str>,
+    /// rc1's admin mutation budget, per principal and class.
+    budget: budget::Budget,
+    next_id: AtomicU64,
+}
+
+impl Admin {
+    /// The admin side of `node`, for the config that settled as `settled`, authenticating by `chain` (the admin
+    /// chain, opened).
+    pub fn new(
+        node: Arc<Node>,
+        chain: Chain,
+        settled: &Settled,
+        release: &'static str,
+        config_only: bool,
+    ) -> Self {
+        let started_at_ms = now_ms();
+        let incarnation = busbar_crypto::random::<16>().ok().map(|bytes| hex(&bytes));
+        let verifiers: Vec<Verifier> = chain
+            .0
+            .iter()
+            .filter_map(|link| match link {
+                Link::Plugin {
+                    name,
+                    auth,
+                    operator,
+                } => Some(Verifier {
+                    name: name.clone(),
+                    auth: Arc::clone(auth),
+                    operator: *operator,
+                }),
+                _ => None,
+            })
+            .collect();
+        // The boot's generation is version 0 of the history.
+        let history = versions::Versions::default();
+        history.record(0, "system", "boot");
+        let parsed_doc = yaml::from_str::<Value>(&settled.source.0).unwrap_or(Value::Null);
+        let locked = parsed_doc
+            .get("config")
+            .and_then(|c| c.get("locked"))
+            .and_then(Value::as_bool)
+            == Some(true);
+        let mut init_settings = Vec::new();
+        if let Some(sec) = parsed_doc.get("security") {
+            init_settings.push((Value::Text("security".into()), sec.clone()));
+        }
+        let mut init_hooks = Vec::new();
+        for (k, v) in parsed_doc
+            .get("hooks")
+            .and_then(Value::as_mapping)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(name) = k.as_str() {
+                init_hooks.push((name.to_owned(), v.clone()));
+            }
+        }
+        let initial_chain = Arc::new(chain);
+        let active_chain = control::load_persisted_admin_auth(&node, &verifiers)
+            .map(Arc::new)
+            .unwrap_or_else(|| Arc::clone(&initial_chain));
+        Self {
+            node,
+            chain: RwLock::new(active_chain),
+            boot_chain: initial_chain,
+            boot_source: settled.source.0.clone(),
+            verifiers,
+            groups: Groups::from_config(&settled.source.0),
+            live: RwLock::new(Live {
+                source: settled.source.clone(),
+                providers: settled.providers.clone(),
+                configured: configured(settled),
+            }),
+            providers_path: settled.providers_path.clone(),
+            rebuild: None,
+            files: None,
+            instances: Vec::new(),
+            planes: Vec::new(),
+            release,
+            config_only,
+            locked,
+            root_config: RwLock::new(Value::Map(init_settings)),
+            hooks_store: RwLock::new(init_hooks),
+            started_at_ms,
+            incarnation,
+            grants: Vec::new(),
+            shapes: Vec::new(),
+            versions: history,
+            issuer: None,
+            exports: None,
+            retired_header: None,
+            budget: budget::Budget::default(),
+            next_id: AtomicU64::new(1),
+        }
+    }
+
+    /// This admin side listing the instances of the linked `images` (rc1: every linked transport image is an opened
+    /// instance named by its identity; the `store:` section is the one store instance, its plugin the linked image
+    /// its module names).
+    #[must_use]
+    pub fn with_images(mut self, images: &[Image]) -> Self {
+        let instances = control::instances(images, &self.live().source.0);
+        self.instances = instances;
+        self.planes = planes::kinds_of(images);
+        self.grants = images
+            .iter()
+            .filter(|image| image.is_plane())
+            .filter_map(|image| image.declared().term)
+            .map(|term| format!("allowed_{term}"))
+            .collect();
+        self.shapes = images
+            .iter()
+            .filter(|image| image.kind == busbar_plugin_sdk::ffi::KindCode::Auth)
+            .filter_map(|image| {
+                let describe = image.describe().ok()?;
+                let declared = busbar_plugin_sdk::host_side::codec::auth::decode_issued_shape(
+                    busbar_plugin_sdk::records::Records::new(&describe),
+                );
+                declared
+                    .ok()
+                    .flatten()
+                    .map(|(kind, shape)| (kind.into_string(), shape))
+            })
+            .collect();
+        self
+    }
+
+    /// This admin side serving `issuer`'s consent page to the operator.
+    #[must_use]
+    pub fn issuing(mut self, issuer: Option<Arc<issuer::Issuer>>) -> Self {
+        self.issuer = issuer;
+        self
+    }
+
+    /// Records the distribution's retired operator auth header (`[package.metadata.busbar.operator-auth]`).
+    #[must_use]
+    pub fn with_retired_header(mut self, header: Option<&'static str>) -> Self {
+        self.retired_header = header;
+        self
+    }
+
+    /// This admin side serving mounted `KindCode::Export` pull scopes (`/metrics`, `/metrics/hooks`).
+    #[must_use]
+    pub fn exporting(mut self, exports: Arc<busbar_engine::export::ExportHub>) -> Self {
+        self.exports = Some(exports);
+        self
+    }
+
+    /// This admin side reloading from `config` (and `providers`, the `--providers` override) on `POST
+    /// /config/reload`.
+    #[must_use]
+    pub fn reloading(mut self, config: PathBuf, providers: Option<String>) -> Self {
+        self.files = Some((config, providers));
+        self
+    }
+
+    /// This admin side publishing a changed configuration on `POST /config/apply` and `/config/reload` through
+    /// `rebuild` (boot's own judging, opening and compiling).
+    #[must_use]
+    pub fn rebuilding(
+        mut self,
+        rebuild: impl Fn(&Settled) -> Result<(Vec<Serving>, Chain), Vec<String>> + Send + Sync + 'static,
+    ) -> Self {
+        self.rebuild = Some(Rebuilder(Box::new(rebuild)));
+        self
+    }
+
+    /// The configuration in force.
+    fn live(&self) -> std::sync::RwLockReadGuard<'_, Live> {
+        self.live.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The admin chain in force.
+    fn chain(&self) -> Arc<Chain> {
+        Arc::clone(&self.chain.read().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Who the admin chain says the caller of `head` is, when it may use the admin API.
+    fn who(&self, head: Records<'_>) -> Option<Who> {
+        let outcome = self.chain().authenticate(head, self.node.keys());
+        // An identity's replay claim (its verdict's REPLAY) is won once, as rc1's admin door claims it: a replayed
+        // admin request is no caller. The admin chain's claims are kept apart from the data chain's.
+        if let Outcome::Verified(Principal::Identity {
+            provider,
+            replay: Some((key, ttl)),
+            ..
+        }) = &outcome
+        {
+            let scope = format!("admin:{provider}");
+            if self.node.keys().claim_replay(&scope, key, *ttl) != Some(true) {
+                return None;
+            }
+        }
+        Who::of(outcome, self.node.keys())
+    }
+
+    /// rc1's `key.create` audit row of a mint: `applied` on the key it minted, else `rejected`, and its sealed admin unit.
+    fn audit_mint(&self, who: &Who, answer: &Answer) {
+        let doc = if answer.status < 300 {
+            object(answer.body.as_bytes())
+        } else {
+            None
+        };
+        let id = doc
+            .as_ref()
+            .and_then(|doc| doc.get("id"))
+            .and_then(Value::as_str);
+        let (resource, outcome) = match id {
+            Some(id) => (format!("key:{id}"), "applied"),
+            None => ("key".to_owned(), "rejected"),
+        };
+        let ledger = self.node.ledger();
+        ledger.admin("key.create", &resource, outcome, &who.principal);
+        // rc1 seals one admin unit per admin write that changed state.
+        if id.is_some() {
+            ledger.seal_admin(answer.status);
+        }
+    }
+
+    /// The engine's ledger judges the group tree in force: taken again after a write published a generation.
+    fn meter_groups(&self) {
+        let (generation, ledger) = (self.groups.generation(), self.node.ledger());
+        if ledger.generation() != generation {
+            let (groups, frozen) = self.groups.metered();
+            ledger.govern(generation, groups, frozen);
+        }
+    }
+
+    /// The config ETag of the generation in force (rc1's `"<deployment_id>.<config_generation>"`).
+    fn etag(&self) -> String {
+        format!("\"{NO_DEPLOYMENT}.{}\"", self.groups.generation())
+    }
+
+    /// rc1's `If-Match` precondition on a config write: absent or `*` passes; anything but the quoted config ETag in
+    /// force is refused.
+    fn precondition(&self, head: Records<'_>) -> Result<(), Answer> {
+        let Some(value) = header(head, "if-match").map(str::trim) else {
+            return Ok(());
+        };
+        if value == "*" {
+            return Ok(());
+        }
+        let bare = value.strip_prefix("W/").unwrap_or(value);
+        if !(bare.len() >= 2 && bare.starts_with('"') && bare.ends_with('"')) {
+            return Err(Answer::refuse(
+                400,
+                "malformed_if_match",
+                "malformed If-Match: expected the quoted config ETag or *",
+            ));
+        }
+        let current = self.etag();
+        if bare != current {
+            return Err(Answer::refuse(
+                409,
+                "stale_if_match",
+                format!("If-Match {bare} is stale (current is {current})"),
+            ));
+        }
+        Ok(())
+    }
+
+    /// `GET /info`: rc1's `InfoView` members this core states (no Store identity yet: `deployment_id` and
+    /// `node_id` are absent, `config_digest` is null).
+    fn info(&self) -> String {
+        let ready = self.node.probe("GET", "/readyz") == Some((200, "ok"));
+        let mut body = String::with_capacity(512);
+        let _ = write!(
+            body,
+            r#"{{"version":{},"api_revision":{API_REVISION},"build":{{"auth_modules":{AUTH_MODULES},"hook_plugins":[],"weighted_floor":true}},"incarnation":{},"started_at_ms":{},"config_generation":{},"config_digest":null,"warnings":["#,
+            quote(self.release),
+            self.incarnation
+                .as_deref()
+                .map_or_else(|| "null".to_owned(), quote),
+            self.started_at_ms,
+            self.groups.generation(),
+        );
+        if self.config_only {
+            let _ = write!(
+                body,
+                r#"{{"code":"overlay_ignored","message":"booted with --config-only: the persisted config overlay was not merged; a later reload or apply re-merges it","since_ms":{}}}"#,
+                self.started_at_ms
+            );
+        }
+        let _ = write!(
+            body,
+            r#"],"readiness":{{"ready":{ready},"reasons":[]}},"crypto":{{"validated_mode":{},"validation":{}}}}}"#,
+            busbar_crypto::VALIDATED_MODE,
+            busbar_crypto::VALIDATION.map_or_else(|| "null".to_owned(), quote),
+        );
+        body
+    }
+
+    /// `GET /config`: the effective configuration this core runs.
+    fn config(&self) -> String {
+        format!(
+            r#"{{"version":1,"config_generation":{},"config_digest":null,{}}}"#,
+            self.groups.generation(),
+            self.live().configured
+        )
+    }
+
+    /// The answer to `method` on `route` (the path below [`MOUNT`]) for the caller `who`. A read-only caller is
+    /// refused every method but a read (403); a config write is held to its `If-Match` first.
+    fn route(&self, who: &Who, method: &str, route: &str, request: &Request) -> Answer {
+        let read = matches!(method, "GET" | "HEAD");
+        if (!read && who.scope != "full") || !who.permits(method, route) {
+            return Answer::refuse(
+                403,
+                "forbidden",
+                "admin credential does not hold the required permission",
+            );
+        }
+        let config_write = !read
+            && (route.starts_with("/groups")
+                || route == "/admin-auth"
+                || (route.starts_with("/config/") && route != "/config/validate")
+                || route.starts_with("/hooks")
+                || route.starts_with("/overlay/"));
+        if config_write {
+            if self.locked {
+                return control::locked_refusal();
+            }
+            if let Err(refused) = self.precondition(Records::new(&request.head)) {
+                return refused;
+            }
+        }
+        let body = request.body.as_slice();
+        let tagged = |answer: Answer| answer.tagged(self.etag());
+        match (method, route) {
+            ("GET" | "HEAD", "/openapi.json") => Answer::new(200, OPENAPI),
+            ("GET" | "HEAD", "/info") => Answer::new(200, self.info()),
+            ("GET" | "HEAD", "/config") => tagged(Answer::new(200, self.config())),
+            ("GET" | "HEAD", "/config/diff") => tagged(Answer::new(200, r#"{"diff":[]}"#)),
+            ("GET" | "HEAD", "/config/settings") => tagged(self.get_settings()),
+            ("POST", "/config/validate") => self.validate_config(body),
+            ("GET" | "HEAD", "/auth") => tagged(self.admin_auth()),
+            ("POST", "/auth/cache/flush") => Answer::new(200, r#"{"flushed":true}"#),
+            ("POST", "/restart") => Answer::new(200, r#"{"restarting":true}"#),
+            ("GET" | "HEAD", "/whoami") => Answer::new(200, who.view()),
+            ("GET" | "HEAD", "/admin-auth") => tagged(self.admin_auth()),
+            ("POST", "/config/rollback") => self.rollback(who, body),
+            ("GET" | "HEAD", "/config/versions") => self.versions.list(),
+            ("GET" | "HEAD", "/hooks") => self.hooks(),
+            ("GET" | "HEAD", "/kinds") => {
+                let (_, target) = method_and_target(Records::new(&request.head));
+                let query = target.split_once('?').map_or("", |(_, query)| query);
+                planes::list(&self.planes, &self.node.servings(), query)
+            }
+            _ => {
+                if let Some(v) = route.strip_prefix("/config/versions/").filter(|_| read) {
+                    return self.versions.one(v);
+                }
+                if let Some(answer) = self.route_hooks(method, route, body) {
+                    return answer;
+                }
+                if let Some(answer) = self.route_overlay_and_plugins(method, route, body) {
+                    return answer;
+                }
+                let servings = self.node.servings();
+                if let Some(answer) = planes::instances(&self.planes, &servings, method, route) {
+                    return answer;
+                }
+                if let Some(answer) = self.groups.route(self.node.keys(), method, route, body) {
+                    let ok = answer.status < 300;
+                    if !read {
+                        let action = match method {
+                            "POST" => "group.create",
+                            "DELETE" => "group.delete",
+                            _ => "group.update",
+                        };
+                        let outcome = if ok { "applied" } else { "rejected" };
+                        self.node
+                            .ledger()
+                            .admin(action, route, outcome, &who.principal);
+                    }
+                    if ok && !read {
+                        if let Some(summary) = versions::group_write(method, route, body) {
+                            self.versions.record(
+                                self.groups.generation(),
+                                &who.principal,
+                                &summary,
+                            );
+                        }
+                    }
+                    return if ok || read { tagged(answer) } else { answer };
+                }
+                if let Some(answer) =
+                    control::kinds(&self.instances, self.started_at_ms, method, route)
+                {
+                    return answer;
+                }
+                let (_, target) = method_and_target(Records::new(&request.head));
+                let query = target.split_once('?').map_or("", |(_, query)| query);
+                let resume = header(Records::new(&request.head), "last-event-id");
+                if let Some(answer) = streams::open(route, query, resume).filter(|_| read) {
+                    return answer;
+                }
+                if let Some(answer) = usage::route(&self.node, route, request).filter(|_| read) {
+                    return answer;
+                }
+                let answer = if ((method, route) == ("POST", "/keys")
+                    || (method == "PATCH" && route.starts_with("/keys/")))
+                    && keys::misnamed_grant(&self.grants, body)
+                {
+                    Answer::new(400, "")
+                } else if (method, route) == ("POST", "/keys") {
+                    keys::mint_issuing(
+                        self.node.keys(),
+                        &self.groups,
+                        body,
+                        &self.shapes,
+                        (who.scope.as_str(), who.verbs.as_deref()),
+                    )
+                } else {
+                    keys::route_query(self.node.keys(), &self.groups, method, route, query, body)
+                        .unwrap_or_else(|| Answer::new(404, ""))
+                };
+                if (method, route) == ("POST", "/keys") {
+                    self.audit_mint(who, &answer);
+                }
+                answer
+            }
+        }
+    }
+}
+
+impl Exchange for Admin {
+    async fn serve<R: Respond>(&self, request: &Request, out: &mut R) {
+        let head = Records::new(&request.head);
+        let (method, target) = method_and_target(head);
+        let path = target.split_once('?').map_or(target, |(path, _)| path);
+        let route = path
+            .strip_prefix(MOUNT)
+            .filter(|rest| rest.is_empty() || rest.starts_with('/'));
+        if let Some((status, body)) = self.node.probe(method, path) {
+            whole(out, status, TEXT, body, &[]);
+        } else if let Some(owner) = self
+            .issuer
+            .as_deref()
+            .filter(|_| path == issuer::CONSENT_PATH)
+        {
+            // The issuer's consent page: for an operator the admin chain verifies with full scope and no verb restriction.
+            match self.who(head) {
+                Some(who) if who.scope == "full" && who.permits(method, path) => {
+                    let opened = owner.operator(method, target, request).await;
+                    let opened = opened.unwrap_or_else(issuer::not_found);
+                    let fields: Vec<(&str, &[u8])> = opened
+                        .fields
+                        .iter()
+                        .map(|(name, value)| (name.as_str(), value.as_slice()))
+                        .collect();
+                    whole(out, opened.status, &opened.kind, &opened.body, &fields);
+                }
+                who => {
+                    let id = format!("r_{:016x}", self.next_id.fetch_add(1, Ordering::Relaxed));
+                    let status = if who.is_some() { 403 } else { 401 };
+                    let body = refusal(&Answer::new(status, ""), &id);
+                    let mut extra = vec![("x-request-id", id.as_bytes())];
+                    if status == 401 {
+                        extra.push(("www-authenticate", CHALLENGE));
+                    }
+                    whole(out, status, JSON, &body, &extra);
+                }
+            }
+        } else if let Some(route) = route {
+            let who = self.who(head);
+            let id = format!("r_{:016x}", self.next_id.fetch_add(1, Ordering::Relaxed));
+            let mut answer = match &who {
+                Some(who)
+                    if (!matches!(method, "GET" | "HEAD") && who.scope != "full")
+                        || !who.permits(method, route) =>
+                {
+                    Answer::refuse(
+                        403,
+                        "forbidden",
+                        "admin credential does not hold the required permission",
+                    )
+                }
+                // rc1's admin gate: a mutation spends its principal's budget before any route sees it.
+                Some(who) => match self.spend(who, method, route, path) {
+                    Some(refused) => refused,
+                    None => {
+                        // The trust verbs keep their decision in the store before answering: served here, off the
+                        // synchronous route table.
+                        let full = who.scope == "full";
+                        let trusted = Box::pin(trust::route(
+                            &self.node,
+                            (&who.principal, full),
+                            method,
+                            route,
+                            request,
+                        ))
+                        .await;
+                        let answer = match trusted {
+                            Some(answer) => answer,
+                            None => {
+                                let principal = (who.principal.as_str(), full);
+                                let priced =
+                                    rates::route(&self.node, principal, method, route, request);
+                                match Box::pin(priced).await {
+                                    Some(answer) => answer,
+                                    None => {
+                                        match Box::pin(
+                                            self.config_write(who, method, route, request),
+                                        )
+                                        .await
+                                        {
+                                            Some(answer) => answer,
+                                            None => self.route(who, method, route, request),
+                                        }
+                                    }
+                                }
+                            }
+                        };
+                        self.meter_groups();
+                        answer
+                    }
+                },
+                None => {
+                    let retired_reject = self.retired_header.and_then(|retired| {
+                        let has = header(head, retired).is_some();
+                        if has {
+                            eprintln!(
+                                " WARN busbar: admin request presented retired header {retired}"
+                            );
+                        }
+                        (has && header(head, "authorization").is_none()).then_some(retired)
+                    });
+                    if let Some(retired) = retired_reject {
+                        self.node.ledger().admin(
+                            "admin.retired_header",
+                            retired,
+                            "rejected",
+                            "anonymous",
+                        );
+                        Answer::refuse(
+                            401,
+                            "credential_invalid",
+                            format!(
+                                "{retired} is retired; send the operator credential in Authorization: Bearer <token>"
+                            ),
+                        )
+                    } else if let Some(reason) = self.node.keys().admin_cred_reason(head) {
+                        Answer::refuse(401, reason, "missing or invalid admin credential (Bearer)")
+                    } else {
+                        Answer::new(401, "")
+                    }
+                }
+            };
+            // Core's own routes first: only a path core does not serve may be a plane's admin verb (its `connect`), which
+            // answers in the plane's own words, for a caller of full scope.
+            let unserved =
+                answer.status == 404 && answer.refusal.is_none() && answer.body.is_empty();
+            if unserved
+                && who.as_ref().is_some_and(|who| who.scope == "full")
+                && Box::pin(self.node.admin_verb(method, route, request, out)).await
+            {
+                if let Err(why) = out.flush().await {
+                    eprintln!(" WARN busbar: admin answer not written: {why}");
+                }
+                return;
+            }
+            // An asynchronous read answered whole (it may scan the journal), not a stream.
+            if let Some(streams::Feed::Range { query }) = answer.stream.as_deref() {
+                let query = query.clone();
+                answer = usage::range(&self.node, &query).await;
+            }
+            if let Some(feed) = answer.stream.take() {
+                return streams::serve(&self.node, *feed, &id, out).await;
+            }
+            let body = match answer.status {
+                400.. => Cow::Owned(refusal(&answer, &id)),
+                _ => answer.body,
+            };
+            let mut extra = vec![("x-request-id", id.as_bytes())];
+            if answer.status == 401 {
+                extra.push(("www-authenticate", CHALLENGE));
+            }
+            if let Some(etag) = &answer.etag {
+                extra.push(("etag", etag.as_bytes()));
+            }
+            for (name, value) in &answer.fields {
+                extra.push((*name, value.as_bytes()));
+            }
+            whole(out, answer.status, JSON, &body, &extra);
+        } else if method == "GET" {
+            if let Some(rendered) = self
+                .exports
+                .as_deref()
+                .and_then(|hub| hub.render_scope(path))
+            {
+                match rendered {
+                    Ok((ct, body)) => {
+                        let text = String::from_utf8_lossy(&body);
+                        whole(out, 200, ct.as_bytes(), &text, &[]);
+                    }
+                    Err(why) => {
+                        let body = format!(
+                            r#"{{"error":{{"code":"export_failed","message":{}}}}}"#,
+                            quote(&why)
+                        );
+                        whole(out, 500, JSON, &body, &[]);
+                    }
+                }
+            } else if path == "/metrics"
+                || path.starts_with("/metrics/")
+                || issuer::owns_path(path)
+                || path.starts_with("/.well-known/")
+            {
+                let id = format!("r_{:016x}", self.next_id.fetch_add(1, Ordering::Relaxed));
+                let body = refusal(&Answer::new(404, ""), &id);
+                whole(out, 404, JSON, &body, &[("x-request-id", id.as_bytes())]);
+            } else {
+                let id = format!("r_{:016x}", self.next_id.fetch_add(1, Ordering::Relaxed));
+                let body = refusal(&Answer::new(401, ""), &id);
+                whole(
+                    out,
+                    401,
+                    JSON,
+                    &body,
+                    &[
+                        ("x-request-id", id.as_bytes()),
+                        ("www-authenticate", CHALLENGE),
+                    ],
+                );
+            }
+        } else if issuer::owns_path(path) || path.starts_with("/.well-known/") {
+            let id = format!("r_{:016x}", self.next_id.fetch_add(1, Ordering::Relaxed));
+            let body = refusal(&Answer::new(404, ""), &id);
+            whole(out, 404, JSON, &body, &[("x-request-id", id.as_bytes())]);
+        } else {
+            let id = format!("r_{:016x}", self.next_id.fetch_add(1, Ordering::Relaxed));
+            let body = refusal(&Answer::new(401, ""), &id);
+            whole(
+                out,
+                401,
+                JSON,
+                &body,
+                &[
+                    ("x-request-id", id.as_bytes()),
+                    ("www-authenticate", CHALLENGE),
+                ],
+            );
+        }
+        if let Err(why) = out.flush().await {
+            eprintln!(" WARN busbar: admin answer not written: {why}");
+        }
+    }
+}
+
+/// The envelope of a refused answer: its own body when it wrote one and named no reason, else rc1's envelope for its
+/// status with its reason and message (each status's own when it named none).
+fn refusal(answer: &Answer, id: &str) -> String {
+    let (catalog, code, reason, message) = match answer.status {
+        400 => (
+            "BUSBAR-8105",
+            "invalid_request",
+            "malformed_body",
+            "the request body is not a valid JSON object for this resource",
+        ),
+        401 => (
+            "BUSBAR-8102",
+            "unauthorized",
+            "credential_invalid",
+            "missing or invalid admin credential (Bearer)",
+        ),
+        403 => (
+            "BUSBAR-8104",
+            "forbidden",
+            "insufficient_scope",
+            "the credential's admin scope does not allow this request",
+        ),
+        404 => (
+            "BUSBAR-8101",
+            "not_found",
+            "unknown_resource",
+            "resource not found",
+        ),
+        428 => (
+            "BUSBAR-8105",
+            "invalid_request",
+            "reviewed_digest_required",
+            "a precondition the request must state is missing",
+        ),
+        409 if matches!(answer.refusal, Some(("stale_if_match", _))) => (
+            "BUSBAR-8106",
+            "version_conflict",
+            "stale_if_match",
+            "the resource changed",
+        ),
+        409 => (
+            "BUSBAR-8107",
+            "conflict",
+            "state_conflict",
+            "the request conflicts with the current state",
+        ),
+        429 => (
+            "BUSBAR-8108",
+            "rate_limited",
+            "mutation_budget",
+            "rate_limited",
+        ),
+        // rc1's `AdminError::Internal` (BUSBAR-8109): no reason, never retryable.
+        500 => ("BUSBAR-8109", "internal", "", "internal error"),
+        503 => (
+            "BUSBAR-8110",
+            "unavailable",
+            "unavailable",
+            "the request could not be served now; retry",
+        ),
+        _ => return answer.body.clone().into_owned(),
+    };
+    let (reason, message) = answer
+        .refusal
+        .as_ref()
+        .map_or((reason, message), |(reason, message)| {
+            (*reason, message.as_str())
+        });
+    envelope(catalog, code, reason, message, id)
+}
+
+/// rc1's admin error envelope: the catalog code beside the error object.
+fn envelope(catalog: &str, code: &str, reason: &str, message: &str, id: &str) -> String {
+    let retryable = matches!(code, "unavailable" | "rate_limited");
+    let reason = if reason.is_empty() {
+        "null".to_owned()
+    } else {
+        quote(reason)
+    };
+    format!(
+        r#"{{"code":"{catalog}","error":{{"code":"{code}","reason":{reason},"message":{},"request_id":"{id}","retryable":{retryable},"details":{{}}}}}}"#,
+        quote(message)
+    )
+}
+
+/// The value of the first `name` header (any case) of `head`.
+fn header<'h>(head: Records<'h>, name: &str) -> Option<&'h str> {
+    head.flatten()
+        .filter(|rec| rec.tag == g::PAIR)
+        .find_map(|rec| {
+            let (key, value) = rec.pair().ok()?;
+            if key.eq_ignore_ascii_case(name) {
+                std::str::from_utf8(value).ok()
+            } else {
+                None
+            }
+        })
+}
+
+/// A request body as one JSON object.
+pub(crate) fn object(body: &[u8]) -> Option<Value> {
+    std::str::from_utf8(body)
+        .ok()
+        .and_then(|text| yaml::from_str::<Value>(text).ok())
+        .filter(Value::is_mapping)
+}
+
+/// `GET /config`'s members after `config_digest`: the plane instances and settings, the provider library and
+/// the lists this core does not populate yet.
+fn configured(settled: &Settled) -> String {
+    let mut out = String::from(r#""auth":{},"planes":["#);
+    if let Some(inst) = busbar_engine::audit::first_plane_term() {
+        let bag = settled.block_json(inst);
+        if bag != "{}" {
+            let _ = write!(out, r#"{{"instance":{},"settings":{bag}}}"#, quote(inst));
+        }
+    }
+    out.push_str(r#"],"providers":["#);
+    for (n, provider) in settled.providers.iter().enumerate() {
+        let _ = write!(
+            out,
+            r#"{}{{"name":{},"protocol":{},"base_url":{}}}"#,
+            if n == 0 { "" } else { "," },
+            quote(&provider.name),
+            quote(&provider.protocol),
+            quote(&provider.base_url),
+        );
+    }
+    out.push_str(r#"],"library":[],"hooks":[],"global_hooks":[],"reload_to_apply":[]"#);
+    out
+}
+
+/// Lower-case hex.
+fn hex(bytes: &[u8]) -> String {
+    busbar_plugin_sdk::codec::hex_lower(bytes)
+}
+
+/// The wall clock in unix milliseconds (every admin timestamp reads it).
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// [`now_ms`] in whole seconds.
+fn now_secs() -> u64 {
+    now_ms() / 1000
+}
+
+impl busbar_engine::pipeline::GroupTree for Admin {
+    /// A self-serve mint's personal group, provisioned as an admin mint provisions one (rc1's `plan_mint_group`):
+    /// kept when it is there already under `parent`, refused when it is under another; the ledger judges it at once.
+    fn ensure_leaf(&self, leaf: &str, parent: &str) -> Result<(), String> {
+        match self.groups.plan_mint(leaf, Some(parent)) {
+            Ok(true) => self.groups.provision(leaf, parent),
+            Ok(false) => {}
+            Err(refused) => {
+                return Err(refused.refusal.map_or_else(
+                    || "the group cannot be provisioned".to_owned(),
+                    |(_, why)| why,
+                ))
+            }
+        }
+        self.meter_groups();
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use busbar_engine::authn::Mint;
+    use busbar_plugin_sdk::records::{Reply, Writer as _};
+
+    fn admin(chain: Chain, config_only: bool) -> Admin {
+        let initial_chain = Arc::new(chain);
+        Admin {
+            node: Arc::new(
+                Node::default()
+                    .signing(busbar_engine::tokens::Signer::of_secret(&[7; 32]).expect("a signer")),
+            ),
+            chain: RwLock::new(Arc::clone(&initial_chain)),
+            boot_chain: initial_chain,
+            boot_source: String::new(),
+            verifiers: Vec::new(),
+            groups: Groups::default(),
+            live: RwLock::new(Live {
+                configured: String::from(r#""planes":[]"#),
+                ..Live::default()
+            }),
+            providers_path: PathBuf::new(),
+            rebuild: None,
+            files: None,
+            instances: Vec::new(),
+            planes: Vec::new(),
+            release: "1.6.0",
+            config_only,
+            locked: false,
+            root_config: RwLock::new(Value::Map(Vec::new())),
+            hooks_store: RwLock::new(Vec::new()),
+            started_at_ms: 7,
+            incarnation: None,
+            grants: vec!["allowed_pools".to_owned()],
+            shapes: Vec::new(),
+            versions: versions::Versions::default(),
+            issuer: None,
+            budget: budget::Budget::default(),
+            next_id: AtomicU64::new(1),
+            exports: None,
+            retired_header: None,
+        }
+    }
+
+    fn head(pairs: &[(&str, &str)]) -> Reply {
+        let mut head = Reply::new();
+        for (name, value) in pairs {
+            head.put_pair(g::PAIR, name, value.as_bytes())
+                .expect("fits");
+        }
+        head
+    }
+
+    fn bearer(token: &str) -> String {
+        format!("Bearer {token}")
+    }
+
+    fn request(pairs: &[(&str, &str)], body: &[u8]) -> Request {
+        Request {
+            stream: 0,
+            head: head(pairs).as_bytes().to_vec(),
+            body: body.to_vec(),
+            ..Request::default()
+        }
+    }
+
+    fn mint(admin: &Admin, scope: Option<&str>) -> (String, String) {
+        let asked = Mint {
+            name: "k".into(),
+            admin: scope.map(str::to_owned),
+            ..Mint::default()
+        };
+        let (key, token) = admin.node.keys().mint(asked).expect("mints");
+        (key.id, token)
+    }
+
+    #[test]
+    fn only_a_key_holding_an_admin_grant_is_admitted_by_a_keys_chain() {
+        let admin = admin(Chain(vec![Link::Keys]), false);
+        let ((full, full_token), (_, data_token)) =
+            (mint(&admin, Some("full")), mint(&admin, None));
+        let judge = |token: Option<&str>| {
+            let line = token.map(bearer);
+            let pairs: Vec<(&str, &str)> =
+                line.iter().map(|l| ("Authorization", l.as_str())).collect();
+            admin.who(Records::new(head(&pairs).as_bytes()))
+        };
+        let who = judge(Some(full_token.as_str())).expect("admitted");
+        assert_eq!(who.principal, format!("key:{full}"));
+        assert_eq!(who.scope, "full");
+        assert!(who.view().contains(r#""scope":"full""#));
+        assert_eq!(judge(Some(data_token.as_str())), None);
+        assert_eq!(judge(None), None, "no credential");
+        assert_eq!(judge(Some("bbk_not.a.signed.key")), None);
+        assert_eq!(judge(Some("not-the-operator-token")), None);
+    }
+
+    #[test]
+    fn a_read_only_caller_is_refused_every_write() {
+        let admin = admin(Chain(vec![Link::Keys]), false);
+        let who = Who {
+            principal: "key:vk_1".into(),
+            kind: "key",
+            id: "vk_1".into(),
+            scope: "read-only".into(),
+            verbs: None,
+        };
+        let post = request(&[], b"{}");
+        assert_eq!(admin.route(&who, "POST", "/keys", &post).status, 403);
+        assert_eq!(
+            admin.route(&who, "GET", "/keys", &request(&[], b"")).status,
+            200
+        );
+    }
+
+    #[test]
+    fn info_states_the_overlay_warning_only_under_config_only() {
+        assert!(admin(Chain::default(), true)
+            .info()
+            .contains(r#""code":"overlay_ignored""#));
+        let info = admin(Chain::default(), false).info();
+        assert!(info.contains(r#""warnings":[]"#), "{info}");
+        assert!(
+            info.contains(r#""readiness":{"ready":true,"reasons":[]}"#),
+            "{info}"
+        );
+    }
+
+    #[test]
+    fn the_admin_chain_is_replaced_only_when_it_keeps_the_caller() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("rt");
+        let admin = admin(Chain(vec![Link::Keys]), false);
+        let (_, token) = mint(&admin, Some("full"));
+        let line = bearer(&token);
+        let who = admin
+            .who(Records::new(head(&[("Authorization", &line)]).as_bytes()))
+            .expect("admitted");
+        let put = |body: &[u8], if_match: Option<&str>| {
+            let mut pairs = vec![("Authorization", line.as_str())];
+            pairs.extend(if_match.map(|tag| ("If-Match", tag)));
+            let req = request(&pairs, body);
+            rt.block_on(admin.config_write(&who, "PUT", "/admin-auth", &req))
+                .expect("handled by config_write")
+        };
+        let read = admin.route(&who, "GET", "/admin-auth", &request(&[], b""));
+        assert_eq!(
+            &*read.body,
+            r#"{"configured":true,"modules":["keys"],"default":false}"#
+        );
+        assert_eq!(read.etag.as_deref(), Some(admin.etag().as_str()));
+        let empty = put(br#"{"admin_auth":[]}"#, None);
+        assert_eq!(empty.status, 409);
+        let unknown = put(br#"{"admin_auth":["corp"]}"#, None);
+        assert_eq!(unknown.refusal.map(|r| r.0), Some("unknown_module"));
+        let stale = put(br#"{"admin_auth":["keys"]}"#, Some("\"dep_x.9\""));
+        assert_eq!(stale.refusal.map(|r| r.0), Some("stale_if_match"));
+        let tag = admin.etag();
+        let no_store = put(br#"{"admin_auth":["keys"]}"#, Some(tag.as_str()));
+        assert_eq!(no_store.status, 503, "{}", no_store.body);
+    }
+
+    #[test]
+    fn a_refusal_is_rc1s_envelope_with_its_reason() {
+        let refused = Answer::refuse(409, "stale_if_match", "If-Match \"a\" is stale");
+        let body = refusal(&refused, "r_1");
+        assert_eq!(
+            body,
+            r#"{"code":"BUSBAR-8106","error":{"code":"version_conflict","reason":"stale_if_match","message":"If-Match \"a\" is stale","request_id":"r_1","retryable":false,"details":{}}}"#
+        );
+        assert!(refusal(&Answer::new(404, ""), "r_2").contains(r#""code":"BUSBAR-8101""#));
+        assert!(refusal(&Answer::refuse(409, "bound_keys", "m"), "r_3")
+            .contains(r#""code":"BUSBAR-8107""#));
+    }
+
+    #[test]
+    fn text_is_quoted_as_json() {
+        assert_eq!(quote("a\"b\\c\n"), r#""a\"b\\c\n""#);
+    }
+}
+#[cfg(test)]
+mod budget_tests;
+#[cfg(test)]
+mod rates_tests;

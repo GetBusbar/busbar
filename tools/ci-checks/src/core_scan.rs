@@ -33,14 +33,18 @@ use super::{is_test, rel, rust_files, sorted_entries, Outcome};
 fn scanned(name: &str) -> bool {
     matches!(
         name,
-        "busbar-migrate"
+        "busbar-errors"
+            | "busbar-host"
+            | "busbar-config"
+            | "busbar-engine"
+            | "busbar-admin"
+            | "busbar-core"
             | "plugin-loader"
             | "busbar-plugin-sdk"
-            | "busbar-kernel"
             | "busbar-contract"
             | "busbar-artifact-metadata"
             | "busbar-artifact-verifier"
-    ) || name.starts_with("busbar-core-")
+    )
 }
 
 struct Scan<'w> {

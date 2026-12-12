@@ -12,12 +12,13 @@ use proc_macro2::{Delimiter, TokenTree};
 use crate::walk;
 
 const CORE_SRC: &[&str] = &[
-    "crates/busbar-kernel/src",
+    "crates/busbar-core/src",
+    "crates/busbar-admin/src",
+    "crates/busbar-config/src",
+    "crates/busbar-host/src",
+    "crates/busbar-engine/src",
     "crates/busbar-contract/src",
     "crates/busbar/src",
-    "crates/busbar-core-admin/src",
-    "crates/busbar-core-oauth2/src",
-    "crates/busbar-core-connector/src",
 ];
 
 #[test]

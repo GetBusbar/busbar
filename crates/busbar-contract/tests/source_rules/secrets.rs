@@ -345,8 +345,8 @@ fn settings_comments_cannot_exempt_raw_bags_and_guards_apply_to_bytes_only() {
 /// The admin surface (ADMIN-API-1.6 §14.2 rule 3): the crate that serves `/api/v1/admin/*` and
 /// the kernel's configuration readback it serves. Core's other serialized types (Store rows, wire
 /// frames to upstreams) carry `Secret<..>` through their own sealed serializers on purpose.
-const ADMIN_SURFACE_ROOTS: &[&str] = &["crates/busbar-core-admin"];
-const ADMIN_SURFACE_FILES: &[&str] = &["crates/busbar-kernel/src/config/readback.rs"];
+const ADMIN_SURFACE_ROOTS: &[&str] = &["crates/busbar-admin/src"];
+const ADMIN_SURFACE_FILES: &[&str] = &[];
 /// The two answers that hand a caller the credential it just had issued, exactly once: the mint
 /// and the rotation. No read returns them (`no_secret_in_any_admin_body` proves it over HTTP).
 const ONCE_SHOWN: &[&str] = &["CreatedKeyView", "RotatedKeyView"];

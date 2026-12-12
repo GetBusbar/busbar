@@ -171,5 +171,5 @@ fn the_tree_is_at_or_below_its_baseline() {
     let baseline =
         std::fs::read_to_string(repo_root().join("ci/size/core-lines.tsv")).expect("baseline");
     let rows = parse_baseline(&baseline).expect("parses");
-    assert!(rows.contains_key("total") && rows.len() > 20, "{rows:?}");
+    assert!(rows.contains_key("total") && rows.len() >= 15, "{rows:?}");
 }

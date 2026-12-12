@@ -10,29 +10,13 @@ use std::path::Path;
 
 use busbar_plugin_test::abi_scan::r131;
 
-const SRC: &str = "crates/busbar-kernel/src/";
+const SRC: &str = "crates/busbar-engine/src/";
 
 /// Directories not in the path list (package scope).
-const LEFT_OUT_DIRS: &[&str] = &["crates/busbar-kernel/src/config/tests/"];
-
-const HANDOFF: &str = "W3-D-CONTRACT handoff (WBS rule 13)";
+const LEFT_OUT_DIRS: &[&str] = &[];
 
 /// Files not in R131's path list, relative to the repository root, each with why.
-const LEFT_OUT: &[(&str, &str)] = &[
-    // W3-D-CONTRACT's rule-13 serial handoff files in the kernel's src tree.
-    ("crates/busbar-kernel/src/tests/host_services_tests.rs", HANDOFF),
-    ("crates/busbar-kernel/src/tests/trust_native.rs", HANDOFF),
-    ("crates/busbar-kernel/src/tests/trust_rule_tests.rs", HANDOFF),
-    ("crates/busbar-kernel/src/tests/trust_verify_tests.rs", HANDOFF),
-    ("crates/busbar-kernel/src/tests/trust_ordering_tests.rs", HANDOFF),
-    ("crates/busbar-kernel/src/tests/trust_sight_ordering_tests.rs", HANDOFF),
-    ("crates/busbar-kernel/src/host_work/tests/host_work_tests.rs", HANDOFF),
-    // Rows not built.
-    (
-        "crates/busbar-kernel/src/plane_driver/tests/retirement_tests.rs",
-        "reads the far end's state mutex from inside a 'static effect callback through an AtomicPtr: needs a scoped-borrow probe row (or the far end's state behind an Arc)",
-    ),
-];
+const LEFT_OUT: &[(&str, &str)] = &[];
 
 fn repository() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -45,7 +29,7 @@ fn repository() -> std::path::PathBuf {
 fn r131_holds_over_the_kernels_in_src_test_modules() {
     let repo = repository();
     let mut found = Vec::new();
-    for f in r131(&repo.join("crates/busbar-kernel")) {
+    for f in r131(&repo.join("crates/busbar-engine")) {
         let rel = f
             .file
             .strip_prefix(&repo)

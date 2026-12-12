@@ -1,0 +1,512 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! The trust book's security rules (the trust review's findings): a sighting is the operator's act alone and is
+//! pinned to one member, a ruling outlives a generation (a revoke whatever the declaration, the rest over the same
+//! pin, the sightings with them), a sighting binds only the member in hand, a key naming two rows is ambiguous, and a
+//! signatures document is JSON.
+
+use super::*;
+use busbar_plugin_sdk::records::{Records, Reply, Writer as _};
+
+/// An Ed25519 SubjectPublicKeyInfo, standard base64 (public material an operator pins).
+const ROOT: &str = "MCowBQYDK2VwAyEAwaeFsg2AcaNLErUxrLhnt8SnYLoWai+5JzdzFCWRelI=";
+
+fn approval(fingerprint: Option<&str>) -> Approval {
+    Approval {
+        root: Some(ROOT.to_owned()),
+        mechanism: Some("jws_issuer_key".to_owned()),
+        fingerprint: fingerprint.map(str::to_owned),
+        ..Approval::default()
+    }
+}
+
+fn digest_text(byte: u8) -> String {
+    text(&[byte; 32])
+}
+
+/// The memory-only decision and re-admission these tests drive (the store-kept ones are `decide` and
+/// `readmit_kept`).
+trait Rules {
+    fn rule(
+        &self,
+        party: &str,
+        item: Option<&str>,
+        ruling: Ruling,
+        reviewed: Reviewed<'_>,
+    ) -> Result<KeyRow, Undecided>;
+    fn readmit(&self, parties: &[(String, Approval)]);
+}
+
+impl Rules for TrustBook {
+    fn rule(
+        &self,
+        party: &str,
+        item: Option<&str>,
+        ruling: Ruling,
+        reviewed: Reviewed<'_>,
+    ) -> Result<KeyRow, Undecided> {
+        let fact = self.plan(party, item, ruling, reviewed)?;
+        self.apply(&fact)
+    }
+
+    fn readmit(&self, parties: &[(String, Approval)]) {
+        self.readmit_kept(parties, &[], &self.epochs());
+    }
+}
+
+#[test]
+fn a_sighting_is_the_operators_act_and_names_one_member() {
+    assert!(
+        sighting(false, true, Some(0)).is_err(),
+        "a caller's W_SIGHT reaches no member"
+    );
+    assert!(
+        sighting(true, true, None).is_err(),
+        "an operator sighting names its member"
+    );
+    assert_eq!(sighting(true, true, Some(3)), Ok(Some(3)));
+    assert_eq!(sighting(false, false, None), Ok(None));
+    assert_eq!(sighting(true, false, Some(1)), Ok(None));
+}
+
+#[test]
+fn a_revoke_outlives_a_changed_declaration_and_a_ruling_the_same_one() {
+    let book = TrustBook::labelled("", &[("a".to_owned(), approval(None))]);
+    book.sight("a", None, &[("card", [7; 32])]);
+    let card = digest_text(7);
+    assert!(book
+        .rule("a", Some("card"), Ruling::Approve, Some(&card))
+        .is_ok());
+    book.readmit(&[("a".to_owned(), approval(None))]);
+    assert_eq!(
+        book.serves("a", Some(("card", None))),
+        DISTRUST_NONE,
+        "the same pin keeps the approval"
+    );
+    assert!(book.rule("a", None, Ruling::Revoke, None).is_ok());
+    book.readmit(&[("a".to_owned(), approval(Some(&digest_text(1))))]);
+    assert_eq!(
+        book.serves("a", None),
+        DISTRUST_NOT_APPROVED,
+        "a revoke is never undone by a changed declaration"
+    );
+}
+
+#[test]
+fn a_quarantine_carried_over_a_reload_is_never_approved_unseen() {
+    let pin = digest_text(1);
+    let book = TrustBook::labelled("", &[("a".to_owned(), approval(Some(&pin)))]);
+    book.sight("a", Some([1; 32]), &[]);
+    assert!(book.rule("a", None, Ruling::Approve, Some(&pin)).is_ok());
+    book.sight("a", Some([2; 32]), &[]);
+    assert_eq!(book.serves("a", None), DISTRUST_QUARANTINED);
+    book.readmit(&[("a".to_owned(), approval(Some(&pin)))]);
+    assert_eq!(
+        book.serves("a", None),
+        DISTRUST_QUARANTINED,
+        "the quarantine is carried"
+    );
+    assert_eq!(
+        book.rule("a", None, Ruling::Approve, None),
+        Err(Undecided::Stale),
+        "a quarantined key approved as never sighted"
+    );
+}
+
+#[test]
+fn a_sighting_binds_only_the_member_in_hand() {
+    let book = TrustBook::labelled(
+        "",
+        &[
+            ("billing".to_owned(), approval(None)),
+            ("other".to_owned(), approval(None)),
+        ],
+    );
+    let mut items = Reply::new();
+    items
+        .put_pair(p::tag::TR_ITEM, "card", &[9; 32])
+        .expect("fits");
+    let mut asked = Asked::default();
+    let rest = asked.take(PlaneOut::Sight {
+        party: "other",
+        catalog: None,
+        items: Records::new(items.as_bytes()),
+    });
+    assert!(rest.is_none());
+    asked.answer(&book, Some("billing")).expect("answered");
+    assert!(
+        book.state("other").2.is_empty(),
+        "another party's sighting is not recorded"
+    );
+}
+
+#[test]
+fn a_key_naming_two_rows_is_ambiguous_at_any_split() {
+    let book = TrustBook::labelled(
+        "",
+        &[
+            ("a".to_owned(), approval(None)),
+            ("a/b".to_owned(), approval(None)),
+        ],
+    );
+    book.sight("a", None, &[("b/c", [3; 32])]);
+    book.sight("a/b", None, &[("c", [4; 32])]);
+    assert_eq!(book.key("a/b/c"), Err(Undecided::Ambiguous));
+}
+
+#[test]
+fn a_signatures_document_is_json() {
+    let book = TrustBook::labelled("", &[("a".to_owned(), approval(None))]);
+    let (verdict, _) = book.verify("a", b"payload", b"- {protected: x, signature: y}\n");
+    assert_eq!(verdict, SIGNED_MALFORMED_SIGNATURE);
+}
+
+#[test]
+fn a_kept_ruling_and_quarantine_have_rc1s_keys_and_row_shape() {
+    assert_eq!(
+        ruling_key("a2a", "billing", Some("card")),
+        b"R\0\0\0\x03a2a\0\0\0\x07billing\0\0\0\x04card".to_vec()
+    );
+    assert_eq!(
+        ruling_key("a2a", "billing", None),
+        b"R\0\0\0\x03a2a\0\0\0\x07billing".to_vec()
+    );
+    assert_eq!(
+        quarantine_key("a2a", "billing"),
+        b"Da2a\x1fbilling".to_vec()
+    );
+    let fact = Fact {
+        party: "billing".to_owned(),
+        item: Some("card".to_owned()),
+        approved: Some(digest_text(7)),
+        demoted: false,
+        declared: approval(None),
+    };
+    let row = ruling_json("a2a", &fact, Decider::Principal("admin"), 10, None);
+    assert_eq!(
+        row,
+        format!(
+            r#"{{"instance":"a2a","counterparty":"billing","item":"card","approved":"{}","declared":{{"mechanism":"jws_issuer_key","root":true,"peer_key":false,"key":"{ROOT}","fingerprint":null}},"demoted":false,"decided_by":{{"kind":"principal","id":"admin"}},"decided_at":10}}"#,
+            digest_text(7)
+        )
+    );
+    assert_eq!(
+        quarantine_json("a2a", "billing", 5),
+        r#"{"server":"a2a\u001fbilling","reason":"quarantined","recorded_at":5}"#
+    );
+}
+
+#[test]
+fn kept_rows_replay_over_the_same_declaration_and_never_over_a_newer_decision() {
+    let book = TrustBook::labelled("a2a", &[("billing".to_owned(), approval(None))]);
+    book.sight("billing", None, &[("card", [7; 32])]);
+    let read_at = book.epochs();
+    let fact = Fact {
+        party: "billing".to_owned(),
+        item: Some("card".to_owned()),
+        approved: Some(digest_text(7)),
+        demoted: false,
+        declared: approval(None),
+    };
+    let kept = ruling_json("a2a", &fact, Decider::Principal("admin"), 10, None);
+    let elsewhere = Fact {
+        declared: approval(Some(&digest_text(1))),
+        ..fact.clone()
+    };
+    let other = ruling_json("a2a", &elsewhere, Decider::Principal("admin"), 10, None);
+    book.replay(
+        &[(
+            ruling_key("a2a", "billing", Some("card")),
+            other.into_bytes(),
+        )],
+        &read_at,
+    );
+    assert_eq!(
+        book.serves("billing", Some(("card", None))),
+        DISTRUST_NOT_APPROVED,
+        "another declaration's ruling"
+    );
+    book.replay(
+        &[(
+            ruling_key("a2a", "billing", Some("card")),
+            kept.clone().into_bytes(),
+        )],
+        &read_at,
+    );
+    assert_eq!(
+        book.serves("billing", Some(("card", None))),
+        DISTRUST_NONE,
+        "the kept approval replays"
+    );
+    let read_at = book.epochs();
+    assert!(book
+        .rule(
+            "billing",
+            Some("card"),
+            Ruling::Revoke,
+            Some(&digest_text(7))
+        )
+        .is_ok());
+    book.replay(
+        &[(
+            ruling_key("a2a", "billing", Some("card")),
+            kept.into_bytes(),
+        )],
+        &read_at,
+    );
+    assert_eq!(
+        book.serves("billing", Some(("card", None))),
+        DISTRUST_NOT_APPROVED,
+        "a row read before a newer decision never undoes it"
+    );
+    let quarantined = quarantine_json("a2a", "billing", 5);
+    book.replay(
+        &[(quarantine_key("a2a", "billing"), quarantined.into_bytes())],
+        &book.epochs(),
+    );
+    assert_eq!(
+        book.serves("billing", None),
+        DISTRUST_QUARANTINED,
+        "a kept quarantine replays"
+    );
+}
+
+#[test]
+fn a_refused_destination_is_one_row_per_window_carrying_its_repeats() {
+    let mut latch = Unverified::default();
+    let first = latch.admit(100, "a2a", "billing", "not_approved");
+    assert_eq!(
+        first.as_deref(),
+        Some("plane=a2a destination=billing why=not_approved")
+    );
+    assert_eq!(latch.admit(110, "a2a", "billing", "not_approved"), None);
+    assert_eq!(latch.admit(120, "a2a", "billing", "not_approved"), None);
+    assert_eq!(
+        latch
+            .admit(161, "a2a", "billing", "not_approved")
+            .as_deref(),
+        Some("plane=a2a destination=billing why=not_approved;suppressed=2")
+    );
+}
+
+#[test]
+fn held_back_refusals_are_written_once_their_window_passes_and_at_the_drain() {
+    let mut latch = Unverified::default();
+    assert!(latch.admit(100, "a2a", "billing", "not_approved").is_some());
+    assert_eq!(latch.admit(110, "a2a", "billing", "not_approved"), None);
+    assert!(
+        latch.owed(120, false).is_empty(),
+        "the window is still open"
+    );
+    assert_eq!(
+        latch.owed(161, false),
+        vec!["plane=a2a destination=billing why=not_approved;suppressed=1".to_owned()]
+    );
+    assert!(latch.owed(500, false).is_empty(), "nothing is owed twice");
+    assert_eq!(
+        latch.admit(600, "a2a", "billing", "not_approved"),
+        None.or(Some(
+            "plane=a2a destination=billing why=not_approved".to_owned()
+        ))
+    );
+    assert_eq!(latch.admit(601, "a2a", "billing", "not_approved"), None);
+    assert_eq!(
+        latch.owed(602, true),
+        vec!["plane=a2a destination=billing why=not_approved;suppressed=1".to_owned()],
+        "the drain writes every count left"
+    );
+}
+
+#[test]
+fn a_counterparty_the_read_did_not_know_replays_its_kept_rows() {
+    let book = TrustBook::labelled("a2a", &[("billing".to_owned(), approval(None))]);
+    book.sight("billing", None, &[("card", [7; 32])]);
+    let fact = Fact {
+        party: "billing".to_owned(),
+        item: Some("card".to_owned()),
+        approved: Some(digest_text(7)),
+        demoted: false,
+        declared: approval(None),
+    };
+    let kept = ruling_json("a2a", &fact, Decider::Principal("admin"), 10, None);
+    let read_at = std::collections::BTreeMap::new();
+    book.replay(
+        &[(
+            ruling_key("a2a", "billing", Some("card")),
+            kept.into_bytes(),
+        )],
+        &read_at,
+    );
+    assert_eq!(book.serves("billing", Some(("card", None))), DISTRUST_NONE);
+}
+
+#[test]
+fn a_generation_is_readmitted_with_its_kept_rows_in_one_step() {
+    let book = TrustBook::labelled("a2a", &[("billing".to_owned(), approval(None))]);
+    book.sight("billing", None, &[("card", [7; 32])]);
+    let read_at = book.epochs();
+    let fact = Fact {
+        party: "billing".to_owned(),
+        item: Some("card".to_owned()),
+        approved: Some(digest_text(7)),
+        demoted: false,
+        declared: approval(None),
+    };
+    let kept = ruling_json("a2a", &fact, Decider::Principal("admin"), 10, None);
+    let rows = [(
+        ruling_key("a2a", "billing", Some("card")),
+        kept.into_bytes(),
+    )];
+    book.readmit_kept(&[("billing".to_owned(), approval(None))], &rows, &read_at);
+    assert_eq!(book.serves("billing", Some(("card", None))), DISTRUST_NONE);
+}
+
+/// A `card` approval in the declaration, under the same pin as [`approval`].
+fn declaring(card: u8) -> Approval {
+    Approval {
+        items: vec![("card".to_owned(), digest_text(card))],
+        ..approval(None)
+    }
+}
+
+#[test]
+fn a_counterparty_is_due_until_its_catalogue_is_sighted_and_when_the_clock_goes_back() {
+    let book = TrustBook::labelled("a2a", &[("billing".to_owned(), approval(None))]);
+    assert!(book.due("billing", 1_000), "never sighted");
+    book.sight_at("billing", None, &[("card", [7; 32])], 1_000);
+    assert!(
+        book.due("billing", 1_000),
+        "an item alone stamps no re-verification"
+    );
+    book.sight_at("billing", Some([1; 32]), &[], 1_000);
+    assert!(
+        !book.due("billing", u64::MAX),
+        "a zero cadence re-verifies only an unsighted one"
+    );
+    assert!(book.due("billing", 999), "the clock went backwards");
+    assert!(!book.due("stranger", 1_000), "no such counterparty");
+}
+
+#[test]
+fn every_drift_is_counted_and_a_recovery_before_the_drift_is_disbelieved() {
+    let pin = digest_text(1);
+    let book = TrustBook::labelled("a2a", &[("billing".to_owned(), approval(Some(&pin)))]);
+    book.sight_at("billing", Some([1; 32]), &[], 10);
+    assert!(book
+        .rule("billing", None, Ruling::Approve, Some(&pin))
+        .is_ok());
+    book.sight_at("billing", Some([2; 32]), &[], 20);
+    book.sight_at("billing", Some([3; 32]), &[], 30);
+    let subject = book.subjects().pop().expect("one counterparty");
+    assert_eq!(
+        (
+            subject.last_checked_ms,
+            subject.last_drift_ms,
+            subject.drift_observations
+        ),
+        (Some(30), Some(30), 2)
+    );
+    book.sight_at("billing", Some([1; 32]), &[], 29);
+    assert_eq!(
+        book.serves("billing", None),
+        DISTRUST_QUARANTINED,
+        "a clean answer from before the drift clears nothing"
+    );
+    book.sight_at("billing", Some([1; 32]), &[], 30);
+    assert_eq!(book.serves("billing", None), DISTRUST_NONE);
+}
+
+#[test]
+fn a_sighting_stops_at_an_item_it_may_not_hold() {
+    let book = TrustBook::labelled("a2a", &[("billing".to_owned(), approval(None))]);
+    let long = "n".repeat(MAX_NAMED + 1);
+    let taken = book.sight_at(
+        "billing",
+        None,
+        &[("a", [1; 32]), (&long, [2; 32]), ("b", [3; 32])],
+        10,
+    );
+    assert!(!taken, "the sighting was not recorded whole");
+    let names: Vec<String> = book
+        .state("billing")
+        .2
+        .into_iter()
+        .map(|(n, ..)| n)
+        .collect();
+    assert_eq!(names, ["a"]);
+    assert!(!book.sight_at("stranger", None, &[], 10));
+}
+
+#[test]
+fn a_reload_approving_a_demoted_item_at_another_digest_decides_it() {
+    let book = TrustBook::labelled("a2a", &[("billing".to_owned(), declaring(1))]);
+    book.sight_at("billing", None, &[("card", [2; 32])], 10);
+    assert_eq!(
+        book.serves("billing", Some(("card", None))),
+        DISTRUST_CHANGED
+    );
+    book.readmit(&[("billing".to_owned(), declaring(1))]);
+    assert_eq!(
+        book.serves("billing", Some(("card", Some([1; 32])))),
+        DISTRUST_CHANGED,
+        "the same approval keeps its demotion"
+    );
+    book.readmit(&[("billing".to_owned(), declaring(2))]);
+    assert_eq!(book.serves("billing", Some(("card", None))), DISTRUST_NONE);
+}
+
+#[test]
+fn a_decision_made_under_a_declaration_that_changed_is_stale() {
+    let book = TrustBook::labelled("a2a", &[("billing".to_owned(), approval(None))]);
+    book.sight_at("billing", None, &[("card", [7; 32])], 10);
+    let card = digest_text(7);
+    let fact = book
+        .plan("billing", Some("card"), Ruling::Approve, Some(&card))
+        .expect("ruled");
+    let moved = Approval {
+        mechanism: Some("other".to_owned()),
+        ..approval(None)
+    };
+    book.readmit(&[("billing".to_owned(), moved)]);
+    assert_eq!(book.apply(&fact), Err(Undecided::Stale));
+    assert_eq!(
+        book.serves("billing", Some(("card", Some([7; 32])))),
+        DISTRUST_NOT_APPROVED
+    );
+}
+
+#[test]
+fn a_kept_row_that_is_not_its_keys_is_refused() {
+    let row = quarantine_json("a2a", "billing", 5).into_bytes();
+    assert!(identified(&quarantine_key("a2a", "billing"), &row));
+    assert!(!identified(&quarantine_key("a2a", "other"), &row));
+    assert!(!identified(&quarantine_key("a2a", "billing"), b"{"));
+    assert!(!identified(b"X", &row), "an unknown record");
+}
+
+#[test]
+fn a_sighting_stated_at_the_end_is_recorded_only_for_a_reply_read_whole() {
+    let book = TrustBook::labelled("a2a", &[("billing".to_owned(), approval(None))]);
+    let stated = || {
+        let mut items = Reply::new();
+        items
+            .put_pair(p::tag::TR_ITEM, "card", &[9; 32])
+            .expect("fits");
+        let mut asked = Asked::default();
+        let rest = asked.take(PlaneOut::Sight {
+            party: "billing",
+            catalog: Some([1; 32]),
+            items: Records::new(items.as_bytes()),
+        });
+        assert!(rest.is_none());
+        asked
+    };
+    stated().ended(&book, "billing", false).expect("ended");
+    assert!(book.due("billing", now_ms()), "the reply was cut short");
+    stated().ended(&book, "other", true).expect("ended");
+    assert!(book.due("billing", now_ms()), "another member's listing");
+    stated().ended(&book, "billing", true).expect("ended");
+    assert_eq!(book.state("billing").1, Some([1; 32]));
+    assert_eq!(book.state("billing").2.len(), 1);
+}

@@ -1,0 +1,3 @@
+# a whole-binary row (test column `*`) and a named row
+busbar-default::*	*	M9
+busbar-default::root_1	cli_validate::version_names_the_crypto_backend_and_its_module	M1

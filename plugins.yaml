@@ -432,7 +432,7 @@ plugins:
     kind: plane
     # Immutable capture used by the generic historical provider-key census.
     provider_key_census:
-      fixture: crates/busbar-kernel/src/config/tests/fixtures/provider-keys-llm.json
+      fixture: crates/busbar-contract/tests/fixtures/provider-keys-llm.json
       commit: "e1a3d6fb36f9474240101710b6926587b659213e"
       path: "plane-llm/src/meta.rs"
       constant: "PROVIDER_KEYS"
@@ -698,7 +698,7 @@ plugins:
     kind: auth
     alias: oauth
     vocabulary: [oauth, dpop, cimd]
-    issuer_crate: busbar-core-oauth2
+    issuer_crate: busbar-admin/src/issuer
     issuer_paths: [oauth-authorization-server, openid-configuration]
     resource_paths: [oauth-protected-resource]
     crate: busbar-auth-oauth-plugin

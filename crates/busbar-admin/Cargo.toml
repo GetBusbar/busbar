@@ -1,0 +1,41 @@
+[package]
+# rc3 (pm/designs/RC3-DESIGN.md §1.1): the admin listener and the OAuth 2.1 issuer (budget 5,000 lines)
+name = "busbar-admin"
+version = "1.6.0"
+publish = false
+edition = "2021"
+rust-version = "1.97"
+description = "rc3 core: the admin listener and the OAuth 2.1 issuer (budget 5,000 lines)"
+license = "Apache-2.0"
+
+[dependencies]
+busbar-errors = { path = "../busbar-errors" }
+busbar-host = { path = "../busbar-host" }
+busbar-config = { path = "../busbar-config" }
+busbar-engine = { path = "../busbar-engine" }
+# The request head's records, and the SDK's one YAML reader (`yaml`, feature `config`) for what `Settled` does not carry yet.
+busbar-plugin-sdk = { path = "../busbar-plugin-sdk", features = ["host", "config", "codec"] }
+# The operator token's SHA-256 and its constant-time compare; the process incarnation.
+busbar-crypto = { path = "../busbar-crypto" }
+# The OAuth 2.1 issuer (issuer.rs): rc1's library, rc1's features, no crypto of its own (decision 228: the issuer's
+# provider is busbar-crypto); its HTTP service takes an `http` request and its metadata serializes with serde_json.
+oauth-as = { version = "1.2", default-features = false, features = [
+    "http",
+    "jwt",
+    "consent",
+    "resource-metadata",
+    "par",
+    "dpop",
+    "client-assertion",
+] }
+http = "1"
+# The issuer store's cells, rows and index entries (issuer/shared.rs), in rc1's JSON layout.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# rc1's registration policy: a client name is judged by its NFKD skeleton (TR39 confusables).
+unicode-normalization = "0.1.25"
+# The registration budget is lent to the library's synchronous limiter for the one registration being answered.
+tokio = { version = "1", default-features = false, features = ["rt", "time", "net"] }
+
+[lints]
+workspace = true

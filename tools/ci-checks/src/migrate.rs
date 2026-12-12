@@ -45,22 +45,16 @@ pub(crate) struct Anchor {
 
 pub(crate) const ANCHORS: &[Anchor] = &[
     Anchor {
-        file: "crates/busbar-migrate/src/lib.rs",
+        file: "crates/busbar-config/src/upgrade.rs",
         owner: "",
         name: "plan",
-        symbol: "busbar_migrate::plan",
+        symbol: "busbar_config::upgrade::plan",
     },
     Anchor {
-        file: "crates/busbar/src/root/migrate.rs",
+        file: "crates/busbar-config/src/stamp.rs",
         owner: "",
-        name: "run",
-        symbol: "busbar::root::migrate::run",
-    },
-    Anchor {
-        file: "crates/busbar-kernel/src/persistence/startup.rs",
-        owner: "Manifest",
-        name: "decode",
-        symbol: "busbar_kernel::persistence::startup::Manifest::decode",
+        name: "write_back",
+        symbol: "busbar_config::stamp::write_back",
     },
 ];
 

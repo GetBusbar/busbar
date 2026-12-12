@@ -1,0 +1,1444 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! The cross-field rules (RC3-DESIGN §1.1 `rules.rs`): what rc1's semantic pass, its secret pass, its offline
+//! root rules and the provider credential judgement refuse in a read document, each in rc1's words; and the one
+//! 1.5.5 upgrade line an unstamped document's open relay gets (rc1's `migrate_1_6::write_absent_auth`).
+
+use busbar_plugin_sdk::yaml::{self, prelude::*};
+use busbar_plugin_sdk::{codec, net};
+
+use crate::load::{coded, Key, Provider};
+
+/// config.yaml's core-owned top-level keys (`DeployCfg` fields, in order). Plane-owned root sections
+/// (`D_ROOT_TERM` and `D_ADOPTS_ROOT`) are admitted dynamically from the loaded plane plugins.
+const CORE_ROOT_KEYS: [&str; 36] = [
+    "config_version",
+    "listen",
+    "public_url",
+    "tls",
+    "listen_insecure_transport",
+    "admin_listen",
+    "config",
+    "providers_file",
+    "log",
+    "issuer",
+    "admin_tls",
+    "admin_listen_insecure_transport",
+    "admin_require_mtls",
+    "auth",
+    "identity-providers",
+    "providers",
+    "hooks",
+    "groups",
+    "pricing",
+    "store",
+    "secrets",
+    "advanced",
+    "shutdown",
+    "node",
+    "client_address",
+    "outbound",
+    "export",
+    "plugins",
+    "security",
+    "limits",
+    "health",
+    "routing",
+    "telemetry",
+    "records",
+    "audit",
+    "trust",
+];
+
+/// rc1's `config_validate::OPEN_RELAY_REMEDY`.
+const OPEN_RELAY_REMEDY: &str = "add `auth: { chain: [anonymous] }` explicitly to serve callers that present no \
+     credential, naming under `auth.role_bindings.anonymous` what such a caller may reach (each role an \
+     `allowed_<root term>` grant; `[]` for none), or configure a chain (`auth: { chain: [keys] }` with virtual \
+     keys minted through the admin API)";
+
+/// Refusal text for a malformed service-account JSON credential.
+const NOT_A_SERVICE_ACCOUNT: &str = "service-account JSON is invalid: not a service-account key (the jwt-bearer \
+     credential is the service-account JSON with client_email and private_key; a 1.5.5 key-file name is not read \
+     as a path: name the file with an explicit file reference, api_key: {file: <path>})";
+
+/// The rules' verdict on one document.
+pub(crate) struct Judged {
+    /// One line per refusal, in rule order.
+    pub refusals: Vec<String>,
+    /// The 1.5.5 upgrade's lines for an unstamped document.
+    pub migration: Vec<String>,
+}
+
+/// Judges `doc` (the interpolated config document) and its provider library.
+pub(crate) fn judge(doc: &Value, providers: &[Provider]) -> Judged {
+    let stamped = doc.get("config_version").is_some();
+    let mut refusals = Vec::new();
+    // rc1's `open_relay_by_omission`: a stamped document with no `auth:` block is refused, never run open.
+    if stamped && doc.get("auth").is_none_or(Value::is_null) {
+        let listen = doc.get("listen").and_then(Value::as_str);
+        refusals.push(format!(
+            "no `auth:` block (BUSBAR-8014): busbar refuses to boot as an open relay that anyone who can reach {} \
+             may use to spend the configured provider credentials; {OPEN_RELAY_REMEDY}",
+            listen.unwrap_or(crate::load::DEFAULT_LISTEN)
+        ));
+    }
+    if stamped {
+        auth_keys(doc, &mut refusals);
+    }
+    public_url(doc, &mut refusals);
+    admin_mtls(doc, &mut refusals);
+    refusals.extend(crate::launch::listeners(doc).0);
+    signing_key(doc, &mut refusals);
+    inline_credentials(doc, &mut refusals);
+    store_references(doc, &mut refusals);
+    if stamped {
+        storeless(doc, &mut refusals);
+    }
+    acceptances(doc, &mut refusals);
+    budgets(doc, stamped, &mut refusals);
+    browser_login(doc, &mut refusals);
+    published_names(doc, &mut refusals);
+    crate::exports::judge(doc, &mut refusals);
+    crate::node::judge(doc, &mut refusals);
+    instance_ids(doc, &mut refusals);
+    metadata_lists(doc, stamped, &mut refusals);
+    ranges(doc, &mut refusals);
+    if doc
+        .get("store")
+        .and_then(|s| s.get("module"))
+        .and_then(Value::as_str)
+        .is_some_and(|m| m.trim().is_empty())
+    {
+        refusals.push(coded(
+            3120,
+            "store.module must be non-empty; name the configured Store plugin".into(),
+        ));
+    }
+    for provider in providers {
+        refusals.extend(provider.acceptance_refused.clone());
+        credential(provider, stamped, &mut refusals);
+    }
+    let migration = match open_relay(doc).filter(|_| !stamped) {
+        Some(found) => vec![format!(
+            "BUSBAR-8014: {found}: 1.5.5 ran this config as an open relay, so the upgrade wrote `auth: {{ chain: \
+             [anonymous] }}` and a `role_bindings.anonymous` binding granting every item, which keeps serving \
+             callers that present no credential exactly as 1.5.5 did. Anyone who can reach the listener can spend \
+             the configured provider credentials: {OPEN_RELAY_REMEDY}"
+        )],
+        None => Vec::new(),
+    };
+    Judged {
+        refusals,
+        migration,
+    }
+}
+
+/// rc1's `insecure_transport_at` and `resolve_at` (BUSBAR-3163): `value`, written at `at`
+/// (`<path>.insecure_transport`), as the transport judge's acceptance bits (1 plaintext, 2 unverified TLS), or the
+/// refusal naming the key at fault.
+pub(crate) fn acceptance_at(at: &str, value: &Value) -> Result<u8, String> {
+    let refuse = |key: &str, why: &str| format!("BUSBAR-3163: {at}{key} {why}");
+    let Some(pairs) = value.as_mapping() else {
+        return Err(refuse(
+            "",
+            "must be a map: { accept: plaintext | unverified_tls | [plaintext, unverified_tls], reason: \"...\" }",
+        ));
+    };
+    for (key, _) in pairs {
+        match key.as_str() {
+            Some("accept" | "reason") => {}
+            Some(other) => {
+                return Err(refuse(
+                    &format!(".{other}"),
+                    "is not a key of an acceptance: the keys are accept and reason",
+                ))
+            }
+            None => {
+                return Err(refuse(
+                    "",
+                    "has a key that is not a word: the keys are accept and reason",
+                ))
+            }
+        }
+    }
+    let bit = |v: &Value| match v.as_str() {
+        Some("plaintext") => Some(1u8),
+        Some("unverified_tls") => Some(2u8),
+        _ => None,
+    };
+    let words: Vec<u8> = match value.get("accept") {
+        None => {
+            return Err(refuse(
+                ".accept",
+                "is missing: name plaintext, unverified_tls or both",
+            ))
+        }
+        Some(one) if bit(one).is_some() => bit(one).into_iter().collect(),
+        Some(list) => match list
+            .as_sequence()
+            .map(|items| items.iter().map(bit).collect::<Option<Vec<u8>>>())
+        {
+            Some(Some(bits)) => bits,
+            _ => {
+                return Err(refuse(
+                    ".accept",
+                    "is not plaintext, unverified_tls or a list of them",
+                ))
+            }
+        },
+    };
+    let reason = value.get("reason").filter(|reason| !reason.is_null());
+    if reason.is_some_and(|reason| reason.as_str().is_none()) {
+        return Err(refuse(".reason", "must be one line of text"));
+    }
+    if words.is_empty() {
+        return Err(refuse(
+            ".accept",
+            "is an empty list: name plaintext, unverified_tls or both",
+        ));
+    }
+    let mut bits = 0u8;
+    for word in words {
+        if bits & word != 0 {
+            return Err(refuse(
+                ".accept",
+                "repeats a value: each of plaintext and unverified_tls is named once",
+            ));
+        }
+        bits |= word;
+    }
+    let reason = reason.and_then(Value::as_str).unwrap_or_default();
+    let bad = if reason.trim().is_empty() {
+        Some("is missing or empty: say why this instance may not use verified TLS")
+    } else if reason.chars().count() > 256 {
+        Some("is longer than 256 characters")
+    } else if reason.chars().any(char::is_control) {
+        Some("holds a newline or a control character: one printable line")
+    } else if reason.trim_start().starts_with("<why") {
+        Some("is the <why ...> placeholder: write the real reason")
+    } else {
+        None
+    };
+    match bad {
+        Some(why) => Err(refuse(".reason", why)),
+        None => Ok(bits),
+    }
+}
+
+/// rc1's `parse_insecure_transport` over the config's instance blocks (`store`, `secrets.<n>`,
+/// `identity-providers.<n>`, `hooks.<n>`, `export.<n>`, and each plane's block): every malformed acceptance refused.
+fn acceptances(doc: &Value, out: &mut Vec<String>) {
+    let at = |path: &str, block: &Value, out: &mut Vec<String>| {
+        if let Some(value) = block.get("insecure_transport").filter(|v| !v.is_null()) {
+            if let Err(why) = acceptance_at(&format!("{path}.insecure_transport"), value) {
+                out.push(why);
+            }
+        }
+    };
+    if let Some(store) = doc.get("store") {
+        at("store", store, out);
+    }
+    for section in ["secrets", "identity-providers", "hooks", "export"] {
+        let Some(pairs) = doc.get(section).and_then(Value::as_mapping) else {
+            continue;
+        };
+        for (name, block) in pairs {
+            if let Some(name) = name.as_str() {
+                at(&format!("{section}.{name}"), block, out);
+            }
+        }
+    }
+    // A plane's block: any other top-level section holding an acceptance (the listeners' own keys are judged apart).
+    let Some(pairs) = doc.as_mapping() else {
+        return;
+    };
+    for (key, block) in pairs {
+        let Some(key) = key.as_str() else {
+            continue;
+        };
+        let known = ["store", "secrets", "identity-providers", "hooks", "export"];
+        if !known.contains(&key) && block.is_mapping() {
+            at(key, block, out);
+        }
+    }
+}
+
+/// rc1's admin mTLS rule (BUSBAR-3130): an `admin_listen` that is not a loopback socket address needs
+/// `admin_tls.client_ca` (a required client certificate), unless `admin_require_mtls: false` is written.
+fn admin_mtls(doc: &Value, out: &mut Vec<String>) {
+    let Some(admin) = doc.get("admin_listen").and_then(Value::as_str) else {
+        return;
+    };
+    // Judged on the parsed block, never the raw key: a `client_ca` the reader refused is no mTLS.
+    let mtls = crate::launch::tls_blocks(doc).iter().any(|(slot, tls)| {
+        *slot == "admin_listen"
+            && tls
+                .as_ref()
+                .is_ok_and(|t| t.client_ca.is_some() && !t.optional)
+    });
+    if !crate::launch::loopback_only(admin)
+        && !mtls
+        && !matches!(doc.get("admin_require_mtls"), Some(Value::Bool(false)))
+    {
+        out.push(
+            busbar_errors::Refusal::new(
+                3130,
+                format!(
+                    "admin_listen '{admin}' is network-exposed but the admin plane has no mTLS \
+             (admin_tls.client_ca is unset, or admin_tls.client_auth is optional). Require client certificates by \
+             supplying admin_tls.client_ca, bind admin_listen to loopback, or set admin_require_mtls: false to \
+             deliberately run a token-only admin plane (e.g. behind a mesh).",
+                ),
+            )
+            .to_string(),
+        );
+    }
+}
+
+/// rc1's `AuthDeployCfg` fields (`deny_unknown_fields`): an `auth:` key it does not know, in serde's words (the
+/// issuer's settings are the top-level `issuer:` block; `auth.issuance` is no key).
+const AUTH_KEYS: [&str; 13] = [
+    "unknown_key_refresh_s",
+    "require_if_match",
+    "signing_key",
+    "signing_keys_verify_only",
+    "chain",
+    "admin_auth",
+    "role_bindings",
+    "key_ttl",
+    "policy",
+    "login_limits",
+    "verdict_cache",
+    "outbound",
+    "one_time_tokens",
+];
+
+fn auth_keys(doc: &Value, out: &mut Vec<String>) {
+    let pairs = doc.get("auth").and_then(Value::as_mapping);
+    for (key, _) in pairs.into_iter().flatten() {
+        let name = key.as_str().unwrap_or_default();
+        if !AUTH_KEYS.contains(&name) {
+            let expected: Vec<String> = AUTH_KEYS.iter().map(|k| format!("`{k}`")).collect();
+            out.push(format!(
+                "auth: unknown field `{name}`, expected one of {}",
+                expected.join(", ")
+            ));
+        }
+    }
+}
+
+/// A top-level key neither core nor any admitted plane (`D_ROOT_TERM` / `D_ADOPTS_ROOT`) owns, in serde's words.
+pub(crate) fn judge_roots(doc: &Value, planes: &[crate::Plane], out: &mut Vec<String>) {
+    for (key, _) in doc.as_mapping().into_iter().flatten() {
+        let name = key.as_str().unwrap_or_default();
+        let known_plane = planes
+            .iter()
+            .any(|p| p.term == name || p.adopts.iter().any(|k| k == name));
+        if !CORE_ROOT_KEYS.contains(&name) && !known_plane {
+            let expected: Vec<String> = CORE_ROOT_KEYS.iter().map(|k| format!("`{k}`")).collect();
+            out.push(format!(
+                "unknown field `{name}`, expected one of {}",
+                expected.join(", ")
+            ));
+        }
+    }
+}
+
+/// rc1's `SecretRef` refusal of a secret written as the value itself, which never echoes it.
+const INLINE_LITERAL: &str = "a secret value must be a REFERENCE, never an inline literal (the value is not echoed); use \
+     { module: <secret-module>, settings: {…} }, an admitted source shorthand, or the bare scalar `none` to declare an \
+     upstream needs no credential";
+
+/// rc1's `SecretRef` over each provider's `api_key`: a reference or `none`, never the credential itself (an
+/// interpolated `${VAR}` is one too, the value read into the document).
+fn inline_credentials(doc: &Value, out: &mut Vec<String>) {
+    for (name, entry) in doc
+        .get("providers")
+        .and_then(Value::as_mapping)
+        .into_iter()
+        .flatten()
+    {
+        if let Some(Value::Text(key)) = entry.get("api_key") {
+            if key != "none" {
+                let name = name.as_str().unwrap_or_default();
+                out.push(format!("providers.{name}.api_key: {INLINE_LITERAL}"));
+            }
+        }
+    }
+}
+
+/// rc1's `validate_public_url` (busbar-core-admin): an absolute http(s) bare origin with a host, https for a
+/// public host, never a cloud-metadata host.
+fn public_url(doc: &Value, out: &mut Vec<String>) {
+    let Some(url) = doc.get("public_url").and_then(Value::as_str) else {
+        return;
+    };
+    let rest = url.split_once("://").map_or("", |(_, rest)| rest);
+    let authority = rest.split(['/', '\\', '?', '#']).next().unwrap_or_default();
+    if authority.contains('@') {
+        out.push(
+            "public_url must not carry userinfo (a name or password before '@') in its authority; it is handed \
+             to clients verbatim as their base URL"
+                .to_owned(),
+        );
+        return;
+    }
+    let https = net::scheme_is(url, "https");
+    if !https && !net::scheme_is(url, "http") {
+        out.push(format!(
+            "public_url must be an absolute http(s) URL (got '{url}')"
+        ));
+        return;
+    }
+    let Some(host) = net::extract_normalized_host(url) else {
+        out.push(format!("public_url '{url}' has no host"));
+        return;
+    };
+    if !https && !net::host_is_private_or_loopback(&host) {
+        out.push(format!(
+            "public_url must use https for a public host (got '{url}'); plaintext http is permitted only for \
+             a loopback/private base"
+        ));
+    }
+    let rest = rest.replace('\\', "/");
+    if let Some(at) = rest.find(['/', '?', '#']) {
+        let tail = rest.get(at + 1..).unwrap_or_default();
+        if !rest.get(at..).is_some_and(|t| t.starts_with('/')) || !tail.is_empty() {
+            out.push(format!(
+                "public_url must be a bare origin (scheme://host[:port]) with no path, query, or fragment (got \
+                 '{url}'); BYOK clients append their own suffix"
+            ));
+        }
+    }
+    if net::host_is_cloud_metadata(&host) {
+        out.push(format!(
+            "public_url '{url}' targets a blocked cloud-metadata host '{host}'"
+        ));
+    }
+}
+
+/// `auth.signing_key`: required when the chain names `keys`, and never `none`.
+fn signing_key(doc: &Value, out: &mut Vec<String>) {
+    let Some(auth) = doc.get("auth") else {
+        return;
+    };
+    let keys = auth
+        .get("chain")
+        .and_then(Value::as_sequence)
+        .is_some_and(|chain| {
+            chain.iter().any(|entry| {
+                entry.as_str() == Some("keys")
+                    || entry.get("module").and_then(Value::as_str) == Some("keys")
+            })
+        });
+    match auth.get("signing_key") {
+        Some(Value::Text(none)) if none == "none" => out.push(
+            "auth.signing_key: `none` declares that there is NO credential, which is only meaningful for a \
+             provider `api_key` (a keyless local upstream); auth.signing_key requires a real secret reference, \
+             e.g. auth.signing_key: { env: MY_SECRET_VAR }"
+                .to_owned(),
+        ),
+        Some(Value::Text(_)) => out.push(format!("auth.signing_key: {INLINE_LITERAL}")),
+        None | Some(Value::Null) if keys => out.push(coded(
+            3115,
+            "auth.signing_key is required for signed-token auth (auth.chain names the built-in `keys` verifier), \
+             but none is set - and busbar no longer auto-generates one. Generate a key with `busbar \
+             --generate-signing-key`, then set auth.signing_key to a secret reference for it (a shorthand an \
+             admitted secret module declares, or `{ module: \u{2026}, settings: \u{2026} }`; a SHARED secret \
+             across nodes for a fleet)."
+                .to_owned(),
+        )),
+        _ => {}
+    }
+}
+
+/// A secret reference in the linked memory store's settings, which declare no secret (rc1's
+/// `secret_fields::undeclared_refusal`).
+fn store_references(doc: &Value, out: &mut Vec<String>) {
+    let Some(store) = doc.get("store") else {
+        return;
+    };
+    let module = store.get("module").and_then(Value::as_str);
+    if module.is_some_and(|m| m != "memory") {
+        return;
+    }
+    let found = store
+        .get("settings")
+        .and_then(|settings| first_reference(settings, &mut Vec::new()));
+    if let Some(at) = found {
+        out.push(format!(
+            "store.settings.{at}: this setting holds a secret reference, but the plugin 'memory' did not declare \
+             it as a secret, so busbar will not resolve a secret into it; write the value itself here instead \
+             (or, if the object is the plugin's own data, wrap it as {{ literal: \u{2026} }})"
+        ));
+    }
+}
+
+/// Features that need an application store (rc1's `storeless_refusals`): refused alike at validate and boot when
+/// `store:` is absent, naming `auth.chain` / the section and `store:`.
+fn storeless(doc: &Value, out: &mut Vec<String>) {
+    const REMEDY: &str =
+        "this config names no `store:`; add a `store:` block naming a store module";
+    if doc.get("store").is_some_and(|s| !s.is_null()) {
+        return;
+    }
+    if let Some(chain) = doc
+        .get("auth")
+        .and_then(|a| a.get("chain"))
+        .and_then(Value::as_sequence)
+    {
+        for entry in chain {
+            let name = entry.as_str().or_else(|| {
+                entry
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .or_else(|| entry.get("module").and_then(Value::as_str))
+            });
+            let module = entry.get("module").and_then(Value::as_str).or(name);
+            if let (Some(name), Some("keys")) = (name, module) {
+                out.push(format!(
+                    "auth.chain names `{name}`: keys minted by the admin API are kept in the store, and {REMEDY}, \
+                     or take `{name}` out of auth.chain"
+                ));
+            }
+        }
+    }
+    if let Some(groups) = doc.get("groups").and_then(Value::as_mapping) {
+        for (name, group) in groups {
+            let Some(name) = name.as_str() else {
+                continue;
+            };
+            if group
+                .get("limits")
+                .and_then(Value::as_sequence)
+                .is_some_and(|l| !l.is_empty())
+            {
+                out.push(format!(
+                    "groups.{name} sets limits: a group's usage and spend are kept in the store, and {REMEDY}, \
+                     or remove groups.{name}.limits"
+                ));
+            }
+        }
+    }
+}
+
+/// A provider's browser login secret resolves: rc1's secret pass over the auth instance's settings, which a
+/// `browser_login.client_secret` that cannot resolve refuses (never a silent skip).
+fn browser_login(doc: &Value, out: &mut Vec<String>) {
+    let has_public_url = doc
+        .get("public_url")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty());
+    let providers = doc.get("identity-providers").and_then(Value::as_mapping);
+    for (name, def) in providers.into_iter().flatten() {
+        let Some(login) = def.get("browser_login") else {
+            continue;
+        };
+        if let Some(secret) = login.get("client_secret") {
+            let field = |f: &str| secret.get(f).and_then(Value::as_str);
+            let key = match (field("env"), field("file")) {
+                (Some(env), _) => Some(Key::Env(env.to_owned())),
+                (None, Some(file)) => Some(Key::File(std::path::PathBuf::from(file))),
+                (None, None) => None,
+            };
+            if let Some(key) = key.filter(|k| k.value().is_none()) {
+                out.push(format!(
+                    "identity-providers.{}.browser_login.client_secret: {} did not resolve (unset, unreadable or empty)",
+                    name.as_str().unwrap_or_default(),
+                    key.reference()
+                ));
+            }
+        }
+        if !has_public_url {
+            out.push(coded(
+                3113,
+                format!(
+                    "identity-providers.{}.browser_login requires top-level `public_url`",
+                    name.as_str().unwrap_or_default()
+                ),
+            ));
+        }
+    }
+}
+
+/// Any plane's server-capability published-name rule (over every capability of every server in
+/// name order): one published wire name is one (server, capability).
+fn published_names(doc: &Value, out: &mut Vec<String>) {
+    let Some(root) = doc.as_mapping() else {
+        return;
+    };
+    let named = |pairs: &Pairs| -> Vec<(String, Value)> {
+        let mut named: Vec<(String, Value)> = pairs
+            .iter()
+            .filter_map(|(k, v)| Some((k.as_str()?.to_owned(), v.clone())))
+            .collect();
+        named.sort_by(|a, b| a.0.cmp(&b.0));
+        named
+    };
+    for (term, block) in named(root) {
+        let Some(servers) = block.get("servers").and_then(Value::as_mapping) else {
+            continue;
+        };
+        let mut seen: Vec<(String, String)> = Vec::new();
+        for (server, def) in named(servers) {
+            let Some(def_map) = def.as_mapping() else {
+                continue;
+            };
+            for (family, caps_val) in named(def_map) {
+                if !family.ends_with("_allow") {
+                    continue;
+                }
+                let Some(caps) = caps_val.as_mapping() else {
+                    continue;
+                };
+                for (capability, allow) in named(caps) {
+                    let renamed = allow.get("publish_as").and_then(Value::as_str);
+                    let at = format!("{term}.{server}.{family}.{capability}");
+                    let (name, claim) = match renamed {
+                        Some(name) => (name.to_owned(), format!("`{at}.publish_as:`")),
+                        None => (
+                            format!("{server}_{capability}"),
+                            format!("the default `{{server}}_{{capability}}` name of `{at}`"),
+                        ),
+                    };
+                    if let Some((_, prior)) = seen.iter().find(|(n, _)| *n == name) {
+                        out.push(format!(
+                            "`{term}`: two capabilities would both be published as `{name}` \u{2014} {prior} and {claim}. A \
+                             published name is the wire name busbar's listings emit, the name a call or read dispatches \
+                             on, AND the value a capability grant names, so one name meaning two (server, capability) \
+                             pairs would make one grant silently authorize both. busbar refuses to boot rather than \
+                             pick one. Change or remove a `publish_as:`, or rename one capability."
+                        ));
+                        return;
+                    }
+                    seen.push((name, claim));
+                }
+            }
+        }
+    }
+}
+
+/// Whether `value` is a secret reference (`{env: ..}` or `{file: ..}`).
+fn is_reference(value: &Value) -> bool {
+    value.as_mapping().is_some_and(|pairs| {
+        pairs.len() == 1
+            && pairs
+                .first()
+                .is_some_and(|(k, _)| matches!(k.as_str(), Some("env" | "file")))
+    })
+}
+
+/// The first position under `value` (`.`-joined) holding a secret reference; a `{literal: ..}` is not crossed.
+fn first_reference(value: &Value, at: &mut Vec<String>) -> Option<String> {
+    let items: Vec<(String, &Value)> = match value {
+        Value::Map(pairs) if pairs.len() == 1 && pairs.contains_key("literal") => return None,
+        Value::Map(pairs) => pairs
+            .iter()
+            .map(|(k, v)| (k.as_str().unwrap_or_default().to_owned(), v))
+            .collect(),
+        Value::Array(items) => items
+            .iter()
+            .enumerate()
+            .map(|(n, v)| (n.to_string(), v))
+            .collect(),
+        _ => return None,
+    };
+    for (key, item) in items {
+        at.push(key);
+        let found = if is_reference(item) {
+            Some(at.join("."))
+        } else {
+            first_reference(item, at)
+        };
+        at.pop();
+        if found.is_some() {
+            return found;
+        }
+    }
+    None
+}
+
+/// One provider's credential: it resolves (rc1 BUSBAR-8020 at boot, its secret pass at `--validate`), its
+/// shape is the one its `auth:` style takes, and its token endpoint is one the
+/// transport rules admit (the image's endpoint check, BUSBAR-3160, BUSBAR-3163).
+fn credential(provider: &Provider, stamped: bool, out: &mut Vec<String>) {
+    let name = &provider.name;
+    let style = provider.style.as_deref().unwrap_or_default();
+    if let Some(url) = provider.token_url.as_deref() {
+        let host = net::url_host(url).unwrap_or_default();
+        let loopback = net::host_is_loopback(&host);
+        let plaintext = net::scheme_is(url, "http");
+        let at = format!("providers.{name}.insecure_transport");
+        if provider.accepts_plaintext && !loopback {
+            out.push(format!(
+                "BUSBAR-3163: {at} is set, but the provider's token_url is not on a loopback host: plaintext is \
+                 accepted for a provider's token endpoint on loopback only (127.0.0.0/8, ::1, localhost), never \
+                 toward another host. Serve the token endpoint over verified TLS and remove {at}"
+            ));
+        } else if plaintext && !loopback {
+            out.push(format!(
+                "provider '{name}' {style} binding `auth.{name}-outbound` was refused: settings.token_url: must use \
+                 https (host {host}): plaintext http is allowed only toward loopback"
+            ));
+        } else if plaintext && !provider.accepts_plaintext && stamped {
+            out.push(plaintext_refusal(&format!("{name}-outbound"), url, &host));
+        }
+    }
+    let Some(key) = &provider.api_key else {
+        return;
+    };
+    let from = key.reference();
+    let value = key.value();
+    if matches!(key, Key::Env(_) | Key::File(_)) && value.is_none() {
+        let desc = match key {
+            Key::Env(_) => "(secret module 'env')".to_owned(),
+            Key::File(_) => "(secret module 'file')".to_owned(),
+            _ => "(secret module 'secret')".to_owned(),
+        };
+        if key.is_blank() {
+            out.push(format!(
+                "providers.{name}.api_key: provider '{name}' api_key {desc} did not resolve: \
+                 secret {from} resolved to an EMPTY or whitespace-only (BLANK) value; a secret must be non-empty \
+                 (fail-closed)"
+            ));
+        } else {
+            let detail = match key {
+                Key::Env(var) => format!(" (env:{var} unset or empty)"),
+                _ => " (unset, unreadable or empty)".to_owned(),
+            };
+            out.push(format!(
+                "BUSBAR-8020: providers.{name}.api_key: provider '{name}' api_key {desc} did not resolve{detail}. A provider credential \
+                 that cannot resolve refuses boot; if this upstream takes NO credential (a local server), declare it: \
+                 `api_key: none`"
+            ));
+        }
+        return;
+    }
+    let Some(value) = value else {
+        return;
+    };
+    if !stamped
+        && style == "jwt-bearer"
+        && matches!(key, Key::Env(_))
+        && !value.trim_start().starts_with('{')
+    {
+        return;
+    }
+    let judged = match style {
+        s if s.ends_with("-client-credentials") => client_pair(&value),
+        "jwt-bearer" => service_account(&value),
+        _ => Ok(()),
+    };
+    if let Err(why) = judged {
+        out.push(format!(
+            "provider '{name}' {style} credential (from {from}) is invalid: {why}"
+        ));
+    }
+}
+
+/// rc1's BUSBAR-3160 frame for an endpoint dialled without TLS and no acceptance.
+fn plaintext_refusal(instance: &str, dest: &str, host: &str) -> String {
+    format!(
+        "BUSBAR-3160: {instance} would connect to {dest} without TLS (http, plaintext).\n\
+         busbar 1.6.0 connects only over verified TLS, and nothing is exempt: not loopback, not unix sockets.\n\
+         Fix it one of two ways:\n\
+         \x20 1. Turn on TLS for this connection (the plugin's docs name its TLS setting) and make the server's\n\
+         \x20    certificate verifiable: put its CA under outbound.tls.trust_anchors, or pin its key under\n\
+         \x20    outbound.tls.destinations (match: {host}, verify: pin).\n\
+         \x20 2. If verified TLS is not possible here, accept the risk explicitly. Add this line to the {instance}\n\
+         \x20    block of your configuration, and replace the reason:\n\
+         \x20      insecure_transport: {{ accept: plaintext, reason: \"<why this is acceptable>\" }}\n\
+         See https://getbusbar.com/docs/1.6/errors/BUSBAR-3160 and docs/migration-1.6.md#transport-security"
+    )
+}
+
+/// A client-credentials pair: `client_id:client_secret`, both non-empty.
+fn client_pair(value: &str) -> Result<(), &'static str> {
+    match value.split_once(':') {
+        Some((id, secret)) if !id.is_empty() && !secret.is_empty() => Ok(()),
+        _ => Err("expected `client_id:client_secret`"),
+    }
+}
+
+/// A `jwt-bearer` credential: the service-account JSON, with a client_email and a PKCS#8 private_key (PEM or
+/// bare base64 DER).
+fn service_account(value: &str) -> Result<(), &'static str> {
+    let account: Value = yaml::from_str(value).map_err(|_| NOT_A_SERVICE_ACCOUNT)?;
+    let text = |field: &str| account.get(field).and_then(Value::as_str);
+    let (Some(email), Some(key)) = (text("client_email"), text("private_key")) else {
+        return Err(NOT_A_SERVICE_ACCOUNT);
+    };
+    if email.trim().is_empty() {
+        return Err("the service-account JSON names no client_email");
+    }
+    const BEGIN: &str = "-----BEGIN PRIVATE KEY-----";
+    const END: &str = "-----END PRIVATE KEY-----";
+    const BAD_ARMOR: &str =
+        "the service-account private_key must use matching PRIVATE KEY PEM boundaries";
+    let mut lines = key.trim().lines();
+    if lines.clone().next().map(str::trim) == Some(BEGIN) {
+        let _ = lines.next();
+        if lines.next_back().map(str::trim) != Some(END) {
+            return Err(BAD_ARMOR);
+        }
+    }
+    let mut body = String::new();
+    for line in lines {
+        if line.trim_start().starts_with("-----") {
+            return Err(BAD_ARMOR);
+        }
+        body.extend(line.chars().filter(|c| !c.is_whitespace()));
+    }
+    if body.is_empty() {
+        return Err("the service-account private_key has no base64 key body");
+    }
+    codec::base64_decode(body.as_bytes()).map(|_| ()).ok_or(
+        "the service-account private_key does not base64-decode (a stray character, a truncated body or a \
+         URL-safe `-` or `_` where `+` or `/` belong)",
+    )
+}
+
+/// Any plane's reasoning-effort table (`<section>.limits`, and 1.5.5's root `limits` when unstamped):
+/// every rung above zero and ascending, unset rungs at defaults.
+fn budgets(doc: &Value, stamped: bool, out: &mut Vec<String>) {
+    const DEFAULTS: [u64; 4] = [1024, 4096, 8192, 16384];
+    const RUNGS: [&str; 4] = ["minimal", "low", "medium", "high"];
+    let mut blocks: Vec<&Value> = Vec::new();
+    if !stamped {
+        if let Some(root) = doc.get("limits") {
+            blocks.push(root);
+        }
+    }
+    for (_, v) in doc.as_mapping().into_iter().flatten() {
+        if let Some(limits) = v.get("limits") {
+            blocks.push(limits);
+        }
+    }
+    for limits in blocks {
+        let Some(table) = limits
+            .get("reasoning_effort_budgets")
+            .filter(|t| t.is_mapping())
+        else {
+            continue;
+        };
+        let mut b = DEFAULTS;
+        for (rung, slot) in RUNGS.iter().zip(b.iter_mut()) {
+            if let Some(value) = table.get(*rung).and_then(ValueExt::as_u64) {
+                *slot = value;
+            }
+        }
+        let got = format!("{}/{}/{}/{}", b[0], b[1], b[2], b[3]);
+        if b.contains(&0) {
+            out.push(format!(
+                "limits.reasoning_effort_budgets entries must be > 0 (got {got})"
+            ));
+        }
+        if !b.is_sorted() {
+            out.push(format!(
+                "limits.reasoning_effort_budgets must be ascending (minimal <= low <= medium <= high); got {got}"
+            ));
+        }
+    }
+}
+
+/// rc1's `MAX_DURATION_SECS`: 30 years, the async runtime's own 'never' horizon.
+const MAX_DURATION_SECS: u64 = 30 * 365 * 86_400;
+/// The duration keys rc1 caps (`validate_limit_ceilings`), in its order: at [`MAX_DURATION_SECS`], a `_ms` key at as
+/// many milliseconds.
+const CEILED: [&str; 10] = [
+    "limits.upstream_request_timeout_secs",
+    "limits.idle_conn_timeout_secs",
+    "limits.hard_down_cooldown_secs",
+    "limits.tls_handshake_timeout_secs",
+    "limits.request_body_read_timeout_secs",
+    "limits.max_honored_retry_after_secs",
+    "health.default_probe_interval_secs",
+    "health.default_probe_timeout_secs",
+    "advanced.usage_flush_interval_ms",
+    "routing.default_policy_timeout_ms",
+];
+/// The settings rc1 refuses at 0 (`validate_limits_with`), in its order, by their refusals, each beginning with its
+/// key: [`BOUNDED`] is judged after the first four.
+const AT_LEAST_ONE: [&str; 8] = [
+    "limits.upstream_request_timeout_secs must be >= 1 (0 would time out every upstream call instantly)",
+    "limits.request_body_read_timeout_secs must be >= 1 (0 would abort every request whose body is not instantly \
+     buffered)",
+    "limits.max_honored_retry_after_secs must be >= 1 (a 0 ceiling would clamp every honored Retry-After to 0)",
+    "limits.hard_down_cooldown_secs must be >= 1 (a 0 sticky cooldown would re-ready a hard-down lane immediately)",
+    "limits.upstream_error_body_max_bytes must be >= 1 (0 would buffer no upstream error body)",
+    "health.default_probe_interval_secs must be >= 1",
+    "health.default_probe_timeout_secs must be >= 1",
+    "routing.default_policy_timeout_ms must be >= 1 (0 would make every policy decision time out instantly)",
+];
+/// The settings rc1 bounds otherwise: the least value, the greatest, and the refusal (`{v}`: the value).
+const BOUNDED: [(u64, u64, &str); 5] = [
+    (
+        1,
+        u64::MAX,
+        "limits.caller_watch_reauth_s must be a positive representable duration",
+    ),
+    (0, 4096, "limits.plane_watch_lines must be at most 4096"),
+    (
+        0,
+        u64::MAX >> 1,
+        "limits.watch_memory_bytes exceeds addressable storage",
+    ),
+    (
+        65_536,
+        u64::MAX,
+        "limits.request_body_max_bytes ({v}) is below the 65536-byte floor \u{2014} too small to admit a minimal \
+         request",
+    ),
+    (
+        0,
+        1_073_741_824,
+        "limits.request_body_max_bytes ({v}) exceeds the 1073741824-byte ceiling \u{2014} the body is buffered per \
+         request, so this risks memory exhaustion",
+    ),
+];
+/// The inbound cap above tokio's `Semaphore::MAX_PERMITS` (`usize::MAX >> 3`), judged last.
+const INBOUND: &str = "limits.max_inbound_concurrent must be <= 2305843009213693951 (tokio::sync::Semaphore's hard \
+     permit ceiling \u{2014} a value above it panics at build time instead of failing validation), or 0 to disable \
+     the inbound-concurrency layer entirely";
+
+/// rc1's `validate_limits_with` over the stated settings (BUSBAR-3117), in its order. A setting stated as no whole
+/// number is the reader's refusal, never judged here.
+fn ranges(doc: &Value, out: &mut Vec<String>) {
+    let number = |path: &str| {
+        path.split('.')
+            .try_fold(doc, |node, key| node.get(key))?
+            .as_u64()
+    };
+    for name in CEILED {
+        let (max, unit) = if name.ends_with("_ms") {
+            (MAX_DURATION_SECS * 1_000, "ms")
+        } else {
+            (MAX_DURATION_SECS, "s")
+        };
+        if let Some(v) = number(name).filter(|v| *v > max) {
+            out.push(coded(
+                3117,
+                format!(
+                    "{name} ({v}) exceeds the maximum of {max} {unit} (30 years, the async runtime's own 'never' \
+                     horizon); a larger duration overflows the clock arithmetic it feeds. Lower it to <= {max}"
+                ),
+            ));
+        }
+    }
+    let now = std::time::Instant::now();
+    let one = |text: &&'static str| (1, u64::MAX, *text);
+    let (before, after) = AT_LEAST_ONE.split_at(4);
+    let rows = before.iter().map(one).chain(BOUNDED);
+    let rows = rows.chain(after.iter().map(one));
+    for (least, most, text) in rows.chain([(0, u64::MAX >> 3, INBOUND)]) {
+        let name = text.split(' ').next().unwrap_or_default();
+        let Some(v) = number(name) else {
+            continue;
+        };
+        let endless = name == "limits.caller_watch_reauth_s"
+            && now.checked_add(std::time::Duration::from_secs(v)).is_none();
+        if endless || !(least..=most).contains(&v) {
+            out.push(coded(3117, text.replace("{v}", &v.to_string())));
+        }
+    }
+}
+
+/// rc1's core instances (`instance_ids::CORE_INSTANCES`): their ids are reserved.
+const CORE_INSTANCES: [&str; 9] = [
+    "process",
+    "routing",
+    "units",
+    "limits",
+    "ledger",
+    "credentials",
+    "durability",
+    "connector",
+    "trust",
+];
+
+/// rc1's `instance_id_collisions`: instance ids are unique across the deployment and core's are reserved, in
+/// section order (hooks and providers by name, as rc1's hash maps are read).
+fn instance_ids(doc: &Value, out: &mut Vec<String>) {
+    let mut seen: Vec<(&str, String)> = Vec::new();
+    for section in [
+        "identity-providers",
+        "export",
+        "hooks",
+        "secrets",
+        "providers",
+    ] {
+        let mut names: Vec<&str> = doc
+            .get(section)
+            .and_then(Value::as_mapping)
+            .into_iter()
+            .flatten()
+            .filter_map(|(name, _)| name.as_str())
+            .collect();
+        if matches!(section, "hooks" | "providers") {
+            names.sort();
+            names.dedup();
+        }
+        for id in names {
+            let position = format!("{section}.{id}");
+            if CORE_INSTANCES.contains(&id) {
+                out.push(format!(
+                    "instance id \"{id}\" is reserved for the core instance core/{id}; rename {position}"
+                ));
+                continue;
+            }
+            match seen.iter().find(|(name, _)| *name == id) {
+                Some((_, first)) => out.push(format!(
+                    "instance id \"{id}\" is used by both {first} and {position}; instance ids are unique across \
+                     the deployment in 1.6, rename one"
+                )),
+                None => seen.push((id, position)),
+            }
+        }
+    }
+}
+
+/// rc1's `metadata_carve_out_retired` (BUSBAR-3136).
+fn carve_out(key: &str) -> String {
+    format!(
+        "{key} is retired (BUSBAR-3136): cloud metadata is refused for every outbound connection and no \
+         configuration admits it; remove the key. security.blocked_metadata_hosts still extends the denylist"
+    )
+}
+
+/// rc1's `unmappable_metadata_entry`: why a host list entry could never match a destination, and its fix.
+pub(crate) fn unmappable(entry: &str) -> Option<(&'static str, &'static str)> {
+    let trimmed = entry.trim();
+    if !trimmed.is_ascii()
+        && !net::url_host_to_ascii(trimmed).is_ok_and(|m| !m.trim_end_matches('.').is_empty())
+    {
+        return Some((
+            "UTS #46 refuses it, so it is no name a URL client would dial",
+            "Write the host in ASCII (an internationalized name as its punycode 'xn--' form), or remove it",
+        ));
+    }
+    net::judged_host(trimmed).err()?;
+    let bare = trimmed.trim_start_matches('[');
+    let zone = bare.find('%').is_some_and(|at| {
+        bare.get(..at)
+            .is_some_and(|ip| ip.parse::<std::net::Ipv6Addr>().is_ok())
+    });
+    Some(if trimmed.contains('%') && !zone {
+        (
+            "it holds a '%' escape outside an IPv6 zone id, which a URL client decodes before it dials",
+            "Write the host decoded (the name or address it spells), or remove it",
+        )
+    } else {
+        (
+            "its last label reads as a number but it is no IPv4 address a URL client reads",
+            "Write an address as a dotted quad, or a name whose last label is not a number, or remove it",
+        )
+    })
+}
+
+/// rc1's `validate_bootstrap_security` (BUSBAR-3122, BUSBAR-3136): `security.blocked_metadata_hosts` lists exact
+/// usable hosts, and a stamped document states no retired carve-out (an unstamped one's are the upgrade's
+/// BUSBAR-3411 line).
+fn metadata_lists(doc: &Value, stamped: bool, out: &mut Vec<String>) {
+    let security = doc.get("security");
+    fn list<'v>(block: Option<&'v Value>, key: &str) -> &'v [Value] {
+        let items = block.and_then(|b| b.get(key)).and_then(Value::as_sequence);
+        items.map_or(&[], Vec::as_slice)
+    }
+    let refused = |entry: &str, why: String| {
+        coded(
+            3122,
+            format!("security.blocked_metadata_hosts entry '{entry}' {why}"),
+        )
+    };
+    let (cidr, hosts): (Vec<&str>, Vec<&str>) = list(security, "blocked_metadata_hosts")
+        .iter()
+        .filter_map(Value::as_str)
+        .partition(|entry| entry.contains('/'));
+    out.extend(cidr.into_iter().map(|entry| {
+        let why = "contains '/' (CIDR is not supported here): these lists are matched by EXACT IP or hostname, so a \
+                   CIDR/slash entry silently never matches and is a no-op. List exact IPs/hostnames instead (e.g. \
+                   '169.254.169.254', not '169.254.0.0/16')";
+        refused(entry, why.to_owned())
+    }));
+    const ALLOW: &str = "allow_metadata_hosts";
+    if stamped && !list(security, ALLOW).is_empty() {
+        out.push(carve_out("security.allow_metadata_hosts"));
+    }
+    let all = security.and_then(|s| s.get("allow_all_metadata"));
+    if stamped && matches!(all, Some(Value::Bool(true))) {
+        out.push(carve_out("security.allow_all_metadata"));
+    }
+    out.extend(hosts.into_iter().filter_map(|entry| {
+        let (why, fix) = unmappable(entry)?;
+        let why =
+            format!("names no usable host: {why}, so it could never match a destination. {fix}");
+        Some(refused(entry, why))
+    }));
+    let providers = doc.get("providers").and_then(Value::as_mapping);
+    for (name, entry) in providers.into_iter().flatten() {
+        if stamped && !list(Some(entry), ALLOW).is_empty() {
+            let name = name.as_str().unwrap_or_default();
+            out.push(carve_out(&format!("provider '{name}' {ALLOW}")));
+        }
+    }
+}
+
+/// rc1's `open_chain_spelling`: how a 1.5.5 document spelled the empty data chain 1.5.5 ran as an open relay.
+fn open_relay(doc: &Value) -> Option<&'static str> {
+    let Some(auth) = doc.get("auth").filter(|auth| !auth.is_null()) else {
+        return Some("no `auth:` block");
+    };
+    if !auth.is_mapping() {
+        return None;
+    }
+    match auth.get("chain") {
+        None => Some("an `auth:` block with no `chain:`"),
+        Some(chain) if chain.is_null() => Some("`auth.chain:` written with no value"),
+        Some(chain) => chain
+            .as_sequence()
+            .filter(|members| members.is_empty())
+            .map(|_| "`auth.chain: []`"),
+    }
+}
+
+#[cfg(test)]
+#[path = "rules_tests.rs"]
+mod m17_tests;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The refusals of `text` on a data listener that serves plaintext by its written acceptance.
+    fn refusals(text: &str) -> Vec<String> {
+        let accepted =
+            format!("listen_insecure_transport: {{accept: plaintext, reason: test}}\n{text}");
+        crate::load::read(&accepted).expect("settles").refusals
+    }
+
+    fn raw(text: &str) -> Vec<String> {
+        crate::load::read(text).expect("settles").refusals
+    }
+
+    #[test]
+    fn a_listener_without_tls_or_acceptance_is_refused_unless_it_is_loopback() {
+        let refused = raw(
+            "config_version: 1\nauth: {chain: [anonymous]}\nlisten: \"0.0.0.0:8080\"\nadmin_listen: \"127.0.0.1:9\"\nadmin_require_mtls: false\n",
+        );
+        assert!(
+            refused
+                .iter()
+                .any(|r| r.contains("`listen` 0.0.0.0:8080 has no TLS and no acceptance")),
+            "{refused:?}"
+        );
+        for loopback in ["127.0.0.1:1", "[::1]:1", "[::ffff:127.0.0.1]:1"] {
+            let refused = raw(&format!("listen: \"{loopback}\"\n"));
+            assert!(refused.is_empty(), "{loopback}: {refused:?}");
+        }
+    }
+
+    #[test]
+    fn tls_beside_an_acceptance_is_a_contradiction() {
+        let refused = raw("listen: \"127.0.0.1:1\"\ntls: {cert: {env: C}, key: {env: K}}\nlisten_insecure_transport: {accept: plaintext, reason: r}\n");
+        assert!(
+            refused
+                .iter()
+                .any(|r| r.contains("is written beside `tls`")),
+            "{refused:?}"
+        );
+    }
+
+    #[test]
+    fn a_client_ca_the_reader_cannot_use_never_reads_as_no_mtls() {
+        let head = "listen: \"127.0.0.1:1\"\nadmin_listen: \"0.0.0.0:9\"\n";
+        for ca in ["{path: x}", "[a]", "{env: A, extra: 1}"] {
+            let text = format!(
+                "{head}admin_tls: {{cert: {{env: C}}, key: {{env: K}}, client_ca: {ca}}}\n"
+            );
+            let refused = raw(&text);
+            assert!(
+                refused.iter().any(|r| r.contains("admin_tls:")),
+                "{ca}: {refused:?}"
+            );
+            assert!(
+                refused.iter().any(|r| r.contains("BUSBAR-3130")),
+                "{ca}: {refused:?}"
+            );
+        }
+        let refused = raw(&format!("{head}admin_tls: {{cert: {{env: C}}, key: {{env: K}}, client_ca: {{env: A}}, client_auth: maybe}}\n"));
+        assert!(
+            refused
+                .iter()
+                .any(|r| r.contains("`client_auth` is `required` or `optional`")),
+            "{refused:?}"
+        );
+        let refused = raw(&format!(
+            "{head}admin_tls: {{cert: {{env: C}}, key: {{env: K}}, clent_ca: {{env: A}}}}\n"
+        ));
+        assert!(
+            refused
+                .iter()
+                .any(|r| r.contains("unknown field `clent_ca`")),
+            "{refused:?}"
+        );
+        let ok = raw(&format!(
+            "{head}admin_tls: {{cert: {{env: C}}, key: {{env: K}}, client_ca: {{env: A}}}}\n"
+        ));
+        assert!(ok.is_empty(), "{ok:?}");
+    }
+
+    #[test]
+    fn a_handshake_bound_of_zero_or_the_wrong_type_is_refused() {
+        for bound in ["0", "\"ten\"", "-1"] {
+            let refused = raw(&format!(
+                "listen: \"127.0.0.1:1\"\nlimits: {{tls_handshake_timeout_secs: {bound}}}\n"
+            ));
+            assert!(
+                refused
+                    .iter()
+                    .any(|r| r.contains("tls_handshake_timeout_secs")),
+                "{bound}: {refused:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unknown_root_key_is_named_and_a_plane_section_is_not() {
+        let settled = crate::load::read("goovernance: {}\npools: {}\nauth: {chain: [anonymous]}\n")
+            .expect("loads");
+        let plane = crate::Plane {
+            term: "pools".to_owned(),
+            ..crate::Plane::default()
+        };
+        let refused = settled.judge_planes(&[plane], &[]);
+        assert_eq!(refused.len(), 1, "{refused:?}");
+        assert!(
+            refused[0].starts_with("unknown field `goovernance`, expected one of `config_version`")
+        );
+    }
+
+    #[test]
+    fn public_url_is_a_bare_https_origin_or_a_private_http_one() {
+        for (url, needle) in [
+            ("ftp://127.0.0.1", "absolute http(s) URL"),
+            ("https://", "has no host"),
+            ("http://example.com", "must use https for a public host"),
+            ("https://127.0.0.1/v1", "must be a bare origin"),
+            (
+                "https://169.254.169.254",
+                "blocked cloud-metadata host '169.254.169.254'",
+            ),
+        ] {
+            let refused = refusals(&format!(
+                "public_url: \"{url}\"\nauth: {{chain: [anonymous]}}\n"
+            ));
+            assert!(
+                refused.iter().any(|r| r.contains(needle)),
+                "{url}: {refused:?}"
+            );
+        }
+        for url in [
+            "https://busbar.example.com",
+            "http://127.0.0.1:8080",
+            "https://h/",
+        ] {
+            let refused = refusals(&format!(
+                "public_url: \"{url}\"\nauth: {{chain: [anonymous]}}\n"
+            ));
+            assert!(refused.is_empty(), "{url}: {refused:?}");
+        }
+    }
+
+    #[test]
+    fn a_keys_chain_needs_a_signing_key_that_is_not_none() {
+        let refused = refusals("auth:\n  chain: [keys]\n");
+        assert!(
+            refused[0].contains("auth.signing_key is required"),
+            "{refused:?}"
+        );
+        let refused = refusals("auth:\n  chain: [keys]\n  signing_key: none\n");
+        assert!(refused[0].contains("NO credential"), "{refused:?}");
+        assert!(refusals("auth:\n  chain: [keys]\n  signing_key: {env: K}\n").is_empty());
+    }
+
+    #[test]
+    fn an_inline_credential_is_refused_without_its_value() {
+        let refused = refusals("providers:\n  p:\n    api_key: sk-planted-value\n");
+        assert_eq!(refused.len(), 1, "{refused:?}");
+        assert!(
+            refused[0].starts_with(
+                "providers.p.api_key: a secret value must be a REFERENCE, never an inline literal"
+            ),
+            "{refused:?}"
+        );
+        assert!(!refused[0].contains("sk-planted-value"), "{refused:?}");
+        assert!(refusals("providers:\n  p:\n    api_key: none\n").is_empty());
+        assert!(refusals("providers:\n  p:\n    api_key: {env: PATH}\n").is_empty());
+        let refused = refusals("auth:\n  chain: [keys]\n  signing_key: 0011aabb\n");
+        assert!(
+            refused.iter().any(
+                |line| line.starts_with("auth.signing_key: a secret value must be a REFERENCE")
+            ),
+            "{refused:?}"
+        );
+        assert!(
+            !refused.iter().any(|line| line.contains("0011aabb")),
+            "{refused:?}"
+        );
+    }
+
+    #[test]
+    fn an_open_relay_in_an_unstamped_document_is_said_once() {
+        let settled = crate::load::read("listen: \"127.0.0.1:0\"\n").expect("settles");
+        assert!(settled.migration[0].starts_with("BUSBAR-8014: no `auth:` block: "));
+        let settled = crate::load::read("auth: {chain: []}\n").expect("settles");
+        assert!(settled.migration[0].contains("`auth.chain: []`"));
+        let settled = crate::load::read("config_version: 1\n").expect("settles");
+        assert!(settled.migration.is_empty());
+    }
+
+    #[test]
+    fn a_reference_in_the_memory_stores_settings_is_refused_by_its_path() {
+        let refused = refusals(
+            "store: {module: memory, settings: {pool: {path: {env: X}}}}\nauth: {chain: [anonymous]}\n",
+        );
+        assert!(
+            refused[0].starts_with("store.settings.pool.path: "),
+            "{refused:?}"
+        );
+        assert!(refused[0].contains("'memory' did not declare it as a secret"));
+    }
+
+    #[test]
+    fn an_unresolvable_browser_login_secret_is_named() {
+        let refused = refusals(
+            "identity-providers:\n  corp:\n    module: oidc\n    browser_login:\n      client_secret: \
+             {env: BUSBAR_RC3_RULES_TEST_NEVER_SET}\nauth: {chain: [anonymous]}\n",
+        );
+        assert!(
+            refused[0].starts_with("identity-providers.corp.browser_login.client_secret: "),
+            "{refused:?}"
+        );
+    }
+
+    #[test]
+    fn a_publish_as_naming_a_default_name_is_refused_naming_both() {
+        let tools = |publish: &str| {
+            refusals(&format!(
+                "tools:\n  servers:\n    foo: {{tools_allow: {{bar: {{}}}}}}\n    other: {{tools_allow: \
+                 {{anything: {{publish_as: {publish}}}}}}}\nauth: {{chain: [anonymous]}}\n"
+            ))
+        };
+        let refused = tools("foo_bar");
+        assert!(refused[0].contains("published as `foo_bar`"), "{refused:?}");
+        assert!(refused[0].contains("`tools.foo.tools_allow.bar`"));
+        assert!(refused[0].contains("`tools.other.tools_allow.anything.publish_as:`"));
+        assert!(tools("greet").is_empty());
+    }
+
+    #[test]
+    fn credential_shapes_follow_the_auth_style() {
+        assert!(client_pair("id:secret").is_ok());
+        assert!(client_pair("no-colon").is_err());
+        assert!(client_pair(":secret").is_err());
+        assert_eq!(
+            service_account("client-id:secret"),
+            Err(NOT_A_SERVICE_ACCOUNT)
+        );
+        let bad = service_account(r#"{"client_email":"a@b","private_key":"not-a-key"}"#);
+        assert!(bad.expect_err("refused").contains("does not base64-decode"));
+        assert!(service_account(r#"{"client_email":"a@b","private_key":"AAAA"}"#).is_ok());
+    }
+
+    #[test]
+    fn interpolation_notes_an_unset_variable_by_name() {
+        let settled =
+            crate::load::read("# ${BUSBAR_RC3_RULES_TEST_UNSET}\nauth: {chain: [anonymous]}\n")
+                .expect("settles");
+        assert_eq!(settled.unset, ["BUSBAR_RC3_RULES_TEST_UNSET"]);
+    }
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+
+    #[test]
+    fn an_inline_signing_key_is_refused_without_its_value() {
+        let doc: Value = busbar_plugin_sdk::yaml::from_str(
+            "config_version: 1\nauth:\n  chain: [keys]\n  signing_key: 00112233aabbccdd\n",
+        )
+        .expect("a document");
+        let mut refused = Vec::new();
+        signing_key(&doc, &mut refused);
+        assert_eq!(refused.len(), 1, "{refused:?}");
+        assert!(
+            refused[0].starts_with(
+                "auth.signing_key: a secret value must be a REFERENCE, never an inline literal"
+            ),
+            "{refused:?}"
+        );
+        assert!(!refused[0].contains("00112233aabbccdd"));
+    }
+
+    #[test]
+    fn an_instance_acceptance_is_judged_as_rc1_judges_it() {
+        let judged = |block: &str| {
+            let value: Value = busbar_plugin_sdk::yaml::from_str(block).expect("a value");
+            acceptance_at("store.insecure_transport", &value)
+        };
+        assert_eq!(judged("{accept: plaintext, reason: lab}"), Ok(1));
+        assert_eq!(
+            judged("{accept: [plaintext, unverified_tls], reason: lab}"),
+            Ok(3)
+        );
+        let refused = [
+            (
+                "plaintext",
+                "BUSBAR-3163: store.insecure_transport must be a map",
+            ),
+            (
+                "{accept: plaintext, why: x}",
+                "BUSBAR-3163: store.insecure_transport.why is not a key",
+            ),
+            (
+                "{reason: lab}",
+                "BUSBAR-3163: store.insecure_transport.accept is missing",
+            ),
+            (
+                "{accept: tls, reason: lab}",
+                "BUSBAR-3163: store.insecure_transport.accept is not plaintext",
+            ),
+            (
+                "{accept: [], reason: lab}",
+                "BUSBAR-3163: store.insecure_transport.accept is an empty list",
+            ),
+            (
+                "{accept: [plaintext, plaintext], reason: lab}",
+                "BUSBAR-3163: store.insecure_transport.accept repeats a value",
+            ),
+            (
+                "{accept: plaintext}",
+                "BUSBAR-3163: store.insecure_transport.reason is missing or empty",
+            ),
+            (
+                "{accept: plaintext, reason: \"<why this is acceptable>\"}",
+                "BUSBAR-3163: store.insecure_transport.reason is the <why ...> placeholder",
+            ),
+        ];
+        for (block, said) in refused {
+            assert!(
+                judged(block).is_err_and(|why| why.starts_with(said)),
+                "{block}"
+            );
+        }
+        let doc: Value = busbar_plugin_sdk::yaml::from_str(
+            "store:\n  module: memory\n  insecure_transport: {accept: plaintext}\npools:\n  insecure_transport: x\n",
+        )
+        .expect("a document");
+        let mut out = Vec::new();
+        acceptances(&doc, &mut out);
+        assert_eq!(out.len(), 2, "{out:?}");
+    }
+}

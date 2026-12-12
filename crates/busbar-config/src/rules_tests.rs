@@ -1,0 +1,127 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! M17: rc1's setting ranges (BUSBAR-3117), instance ids, the metadata host lists (BUSBAR-3122, BUSBAR-3136) and a
+//! blank store module (BUSBAR-3120), each in rc1's words.
+
+fn refused(text: &str) -> Vec<String> {
+    crate::load::read(&format!(
+        "config_version: 1\nlisten: \"127.0.0.1:1\"\nauth: {{chain: [anonymous]}}\n{text}"
+    ))
+    .expect("settles")
+    .refusals
+}
+
+fn one(text: &str, head: &str) {
+    let refused = refused(text);
+    assert!(
+        refused.iter().any(|r| r.starts_with(head)),
+        "{text}: {refused:?}"
+    );
+}
+
+#[test]
+fn a_zero_bound_is_refused_in_rc1s_words() {
+    one(
+        "limits: {upstream_request_timeout_secs: 0}\n",
+        "BUSBAR-3117: limits.upstream_request_timeout_secs must be >= 1 (0 would time out every upstream call \
+         instantly)",
+    );
+    one(
+        "limits: {hard_down_cooldown_secs: 0}\n",
+        "BUSBAR-3117: limits.hard_down_cooldown_secs must be >= 1 (a 0 sticky cooldown",
+    );
+    one(
+        "health: {default_probe_timeout_secs: 0}\n",
+        "BUSBAR-3117: health.default_probe_timeout_secs must be >= 1",
+    );
+    one(
+        "routing: {default_policy_timeout_ms: 0}\n",
+        "BUSBAR-3117: routing.default_policy_timeout_ms must be >= 1 (0 would make every policy decision",
+    );
+    one(
+        "limits: {caller_watch_reauth_s: 0}\n",
+        "BUSBAR-3117: limits.caller_watch_reauth_s must be a positive representable duration",
+    );
+    one(
+        "limits: {plane_watch_lines: 4097}\n",
+        "BUSBAR-3117: limits.plane_watch_lines must be at most 4096",
+    );
+    one(
+        "limits: {request_body_max_bytes: 10}\n",
+        "BUSBAR-3117: limits.request_body_max_bytes (10) is below the 65536-byte floor \u{2014} too small",
+    );
+    one(
+        "limits: {request_body_max_bytes: 1073741825}\n",
+        "BUSBAR-3117: limits.request_body_max_bytes (1073741825) exceeds the 1073741824-byte ceiling",
+    );
+    one(
+        "limits: {max_inbound_concurrent: 4611686018427387904}\n",
+        "BUSBAR-3117: limits.max_inbound_concurrent must be <= 2305843009213693951 (tokio::sync::Semaphore's",
+    );
+    one(
+        "limits: {idle_conn_timeout_secs: 946080001}\n",
+        "BUSBAR-3117: limits.idle_conn_timeout_secs (946080001) exceeds the maximum of 946080000 s (30 years, \
+         the async runtime's own 'never' horizon)",
+    );
+    one(
+        "advanced: {usage_flush_interval_ms: 946080000001}\n",
+        "BUSBAR-3117: advanced.usage_flush_interval_ms (946080000001) exceeds the maximum of 946080000000 ms",
+    );
+    let fine =
+        refused("limits: {upstream_request_timeout_secs: 5, request_body_max_bytes: 65536}\n");
+    assert!(fine.is_empty(), "{fine:?}");
+}
+
+#[test]
+fn instance_ids_are_unique_and_core_ids_are_reserved() {
+    one(
+        "secrets:\n  routing: {module: env}\n",
+        "instance id \"routing\" is reserved for the core instance core/routing; rename secrets.routing",
+    );
+    one(
+        "identity-providers:\n  corp: {module: oidc}\nsecrets:\n  corp: {module: env}\n",
+        "instance id \"corp\" is used by both identity-providers.corp and secrets.corp; instance ids are unique \
+         across the deployment in 1.6, rename one",
+    );
+}
+
+#[test]
+fn metadata_lists_name_exact_hosts_and_carve_outs_are_retired() {
+    one(
+        "security: {blocked_metadata_hosts: [\"169.254.0.0/16\"]}\n",
+        "BUSBAR-3122: security.blocked_metadata_hosts entry '169.254.0.0/16' contains '/' (CIDR is not supported \
+         here)",
+    );
+    one(
+        "security: {blocked_metadata_hosts: [\"a%41b\"]}\n",
+        "BUSBAR-3122: security.blocked_metadata_hosts entry 'a%41b' names no usable host: it holds a '%' escape \
+         outside an IPv6 zone id",
+    );
+    one(
+        "security: {blocked_metadata_hosts: [\"host.123\"]}\n",
+        "BUSBAR-3122: security.blocked_metadata_hosts entry 'host.123' names no usable host: its last label reads \
+         as a number",
+    );
+    one(
+        "security: {allow_all_metadata: true}\n",
+        "security.allow_all_metadata is retired (BUSBAR-3136): cloud metadata is refused for every outbound \
+         connection and no configuration admits it; remove the key. security.blocked_metadata_hosts still extends \
+         the denylist",
+    );
+    one(
+        "providers:\n  p: {allow_metadata_hosts: [a], api_key: none}\n",
+        "provider 'p' allow_metadata_hosts is retired (BUSBAR-3136)",
+    );
+    let fine =
+        refused("security: {blocked_metadata_hosts: [\"metadata.internal\", \"10.0.0.1\"]}\n");
+    assert!(fine.is_empty(), "{fine:?}");
+}
+
+#[test]
+fn a_blank_store_module_is_refused() {
+    one(
+        "store: {module: \" \"}\n",
+        "BUSBAR-3120: store.module must be non-empty; name the configured Store plugin",
+    );
+}

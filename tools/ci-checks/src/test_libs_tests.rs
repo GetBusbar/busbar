@@ -417,6 +417,24 @@ fn the_release_candidate_provisions_the_bundle_rows() {
 }
 
 #[test]
+fn an_explicit_test_libs_bundle_opt_in_provisions_the_bundle_rows() {
+    let opt = |value: &'static str| {
+        move |name: &str| (name == "TEST_LIBS_BUNDLE").then(|| value.to_owned())
+    };
+    assert!(provisions_bundle(opt("1")), "TEST_LIBS_BUNDLE=1 opts in");
+    for other in ["", "0", "true", "yes", " 1", "1 "] {
+        assert!(
+            !provisions_bundle(opt(other)),
+            "{other:?} is not the opt-in"
+        );
+    }
+    assert!(
+        !provisions_bundle(|_| None),
+        "unset, with no signing environment and no tag"
+    );
+}
+
+#[test]
 fn a_source_declaring_the_engine_green_tag_matches_the_pin_that_tag_resolves_to() {
     let sha = "64b59aaf6017e67b356160da7e41d9b3e730be80";
     let other = "407f4613352ef2960984e4876fde31ce5a633e15";

@@ -1,0 +1,10 @@
+# rc3 core line budgets (pm/designs/RC3-DESIGN.md section 1.1; REWRITE.md R16 ceilings). <crate>\t<lines>.
+# busbar-ci-checks corev3-arch (cv3-guards) fails the build when a crate is over its row, the crates total over
+# 59,291 (owner ruling C-43, 7 Dec), or these rows sum over 59,291. Rows only go down, except a MAIN-signed move that lowers one row by what it
+# raises another; only the owner raises the total. Counted as core-lines counts, plus build.rs.
+busbar-errors	48
+busbar-core	1483
+busbar-admin	11929
+busbar-config	9463
+busbar-host	7807
+busbar-engine	28561
