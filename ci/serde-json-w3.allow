@@ -22,12 +22,6 @@ crates/plugin-loader/src/pack.rs                                                
 crates/plugin-loader/src/settings_schema.rs                                                # W3-D-CONTRACT
 
 # D: #162 exit to busbar_contract::json.
-crates/busbar-admin/Cargo.toml                                                             # D
-crates/busbar-admin/src/issuer.rs                                                          # D
-crates/busbar-admin/src/issuer/cimd.rs                                                     # D
-crates/busbar-admin/src/issuer/consent.rs                                                  # D
-crates/busbar-admin/src/issuer/shared.rs                                                   # D
-crates/busbar-admin/src/issuer/shared_tests.rs                                             # D
 crates/busbar-contract/Cargo.toml                                                          # D
 crates/busbar-contract/src/auth_calls/domain.rs                                            # D
 crates/busbar-contract/src/conn.rs                                                         # D
