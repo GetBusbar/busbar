@@ -70,7 +70,6 @@ pub const RAW_LOG_ERROR: u32 = 65_607;
 
 /// The probe image's identity (its stamp name) and its `former_names` word.
 pub const PROBE: &str = "fixture-second-b";
-pub const PROBE_FORMER: &str = "second-old";
 /// The alias image's identity and its two `former_names` words.
 pub const ALIAS: &str = "fixture-alias-a";
 pub const ALIAS_WORDS: [&str; 2] = ["alias-old", "alias-older"];

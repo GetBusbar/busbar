@@ -32,7 +32,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use busbar_contract::json::{json, JsonValueTrait as _, Value};
-use busbar_kernel::governance::delegate_token::{DelegateKeyset, DelegateMint, DelegateScopes};
+use busbar_engine::tokens::Signer as DelegateKeyset;
 use e2e_support::{
     bearer, post_json, realtime, realtime_section, send, Deployment, Key, Node, CHAT, WAIT,
     WS_TRANSPORT_IMAGE,
@@ -643,33 +643,21 @@ fn key_claims(key: &Key) -> Value {
 /// `streams` (what `allowed_streams` grants), not the plane's name. It is presented as the root's
 /// key id (spend, records and every cut are the root's) with the `bbd_` token.
 fn delegate_of(node: &Node, root: &Key, exp: u64) -> Key {
-    let keyset = DelegateKeyset::new(&signing_secret(node), &[]).expect("the delegate keyset");
+    let keyset = DelegateKeyset::of_secret(&signing_secret(node)).expect("the delegate keyset");
     let claims = key_claims(root);
     let sub = claims["sub"].as_str().expect("the key names its subject");
-    let sc: DelegateScopes = [("pool", "e2e"), ("streams", "test-model")]
-        .into_iter()
-        .map(|(kind, scope)| (kind.to_owned(), vec![scope.to_owned()]))
-        .collect();
-    let minted = keyset
-        .mint(&DelegateMint {
-            sub,
-            g: claims["g"].as_str(),
-            ch: &[],
-            sc: &sc,
-            a: None,
-            iat: wall_secs(),
-            exp,
-            c: None,
-            via: None,
-        })
+    let g = claims["g"].as_str().unwrap_or("");
+    let sc: Vec<(String, Vec<String>)> = vec![
+        ("pool".to_owned(), vec!["e2e".to_owned()]),
+        ("streams".to_owned(), vec!["test-model".to_owned()]),
+    ];
+    let (_, token) = keyset
+        .mint_delegate(sub, g, &[], &sc, (wall_secs(), exp))
         .expect("mint the delegate");
-    assert!(
-        minted.token.starts_with("bbd_"),
-        "a delegate is a bbd_ token"
-    );
+    assert!(token.starts_with("bbd_"), "a delegate is a bbd_ token");
     Key {
         id: root.id.clone(),
-        token: minted.token.into_string(),
+        token,
     }
 }
 

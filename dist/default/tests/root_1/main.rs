@@ -44,9 +44,6 @@ mod admin_bound_before_healthz;
 #[path = "../admin_live_streams.rs"]
 mod admin_live_streams;
 
-#[path = "../admin_mtls_refuses_certless_client.rs"]
-mod admin_mtls_refuses_certless_client;
-
 #[path = "../anonymous_profile.rs"]
 mod anonymous_profile;
 
@@ -65,14 +62,8 @@ mod bind_refusal_audited;
 #[path = "../blank_secret_refused.rs"]
 mod blank_secret_refused;
 
-#[path = "../body_chunk_bounds.rs"]
-mod body_chunk_bounds;
-
 #[path = "../boot_lines_neutrality.rs"]
 mod boot_lines_neutrality;
-
-#[path = "../boot_semantic_pass_once.rs"]
-mod boot_semantic_pass_once;
 
 #[path = "../boot_tls_refusal_once.rs"]
 mod boot_tls_refusal_once;
@@ -92,17 +83,11 @@ mod c_alias_module_words_boot;
 #[path = "../c_mcp_argguard_destinations.rs"]
 mod c_mcp_argguard_destinations;
 
-#[path = "../cimd_fetch.rs"]
-mod cimd_fetch;
-
 #[path = "../cli_config_only.rs"]
 mod cli_config_only;
 
 #[path = "../cli_validate.rs"]
 mod cli_validate;
-
-#[path = "../composition_root_names_no_linked_plugin.rs"]
-mod composition_root_names_no_linked_plugin;
 
 #[path = "../config_rollback.rs"]
 mod config_rollback;

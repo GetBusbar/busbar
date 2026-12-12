@@ -34,7 +34,7 @@ use busbar_plugin_sdk::ffi::{ChainArgs, Table};
 use busbar_plugin_sdk::host::{Host, HostFns};
 use busbar_plugin_sdk::need::need::{self as needs, NeedErr};
 use busbar_plugin_sdk::need::{op, NeedResRec, SecretHandle};
-use busbar_plugin_sdk::records::{tag, FactRec, Rec, Records, Reply, U32Rec, U64Rec, Writer};
+use busbar_plugin_sdk::records::{tag, Rec, Records, Reply, U32Rec, U64Rec, Writer};
 
 /// The fixture's secret kind.
 pub type Secret = kind::Secret;
@@ -499,20 +499,6 @@ pub fn error_number(lease: &OutLease) -> Option<u32> {
                 .expect("an ERROR body is one U32Rec")
                 .value
         })
-}
-
-/// The FACT records' (key, value) pairs.
-pub fn facts(lease: &OutLease) -> Vec<(u32, u64)> {
-    answer(lease)
-        .into_iter()
-        .filter(|(t, _)| *t == tag::FACT)
-        .map(|(tag, body)| {
-            let fact = Rec { tag, body: &body }
-                .pod::<FactRec>()
-                .expect("a FACT body is one FactRec");
-            (fact.key, fact.value)
-        })
-        .collect()
 }
 
 /// The answer's TEXT bodies.
