@@ -1,0 +1,222 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! A store for the engine's own tests: an Ephemeral `kind: store` linked through the host as a shipped one is, its
+//! rows in memory. It evaluates every commit (predicates, then mutations, whole or not at all), replays a sent
+//! attempt's verdict, and fails on demand: [`Kept::lose`] applies a commit and withholds that many answers,
+//! [`Kept::reads`] says which of the next reads fail, [`Kept::gate`] holds one commit until the test lets it go. Its
+//! `scan` answers an empty page.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::{mpsc, Arc, Mutex};
+
+use busbar_plugin_sdk::fail::{failed, Fail};
+use busbar_plugin_sdk::host::Host;
+use busbar_plugin_sdk::kinds::store::plumbing::{decode_commit, holds, CommitSlot};
+use busbar_plugin_sdk::need::ChainBytes;
+use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+use busbar_plugin_sdk::records::{Out, Records, Reply, Writer};
+use busbar_plugin_sdk::store as wire;
+use busbar_plugin_sdk::Store;
+
+use crate::audit::lock;
+use crate::store::CoreStore;
+
+const AUTHORITY: [u8; 16] = [3; 16];
+const OBSERVED_AT: u64 = 1_800_000_000;
+
+type Gate = (mpsc::Sender<()>, mpsc::Receiver<()>);
+
+/// What one store holds, and what it is told to do next.
+#[derive(Default)]
+pub(crate) struct Kept {
+    pub(crate) rows: BTreeMap<([u8; 16], Vec<u8>), Vec<u8>>,
+    verdicts: BTreeMap<(u32, u64), u32>,
+    /// Commit answers still to withhold (a commit is sent three times before it is given up).
+    pub(crate) lose: u32,
+    /// Whether each of the next reads fails, the next one first.
+    pub(crate) reads: VecDeque<bool>,
+    /// The next commit says it arrived, then waits.
+    gate: Option<Gate>,
+}
+
+impl Kept {
+    /// Holds the next commit: the test hears it arrive, then lets it go.
+    pub(crate) fn hold(&mut self) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
+        let ((arrived, hear), (go, wait)) = (mpsc::channel(), mpsc::channel());
+        self.gate = Some((arrived, wait));
+        (hear, go)
+    }
+}
+
+pub(crate) type Held = Arc<Mutex<Kept>>;
+
+static ALL: Mutex<BTreeMap<Vec<u8>, Held>> = Mutex::new(BTreeMap::new());
+
+struct Fixture(Held);
+
+fn down() -> Fail {
+    Fail::failed_because(failed::F_UNAVAILABLE, "the fixture store was told to fail")
+}
+
+impl Open for Fixture {
+    async fn open(_h: &'static Host, config: ChainBytes) -> Result<Self, Fail> {
+        let held = config.with(|id| lock(&ALL).get(id).cloned());
+        held.map(Self).ok_or_else(down)
+    }
+
+    fn check(_h: &Host, _config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+        Ok(())
+    }
+
+    fn describe(d: &mut Describe<'_>) {
+        d.schema(r#"{"type":"object"}"#);
+        d.facts(wire::FB_EPHEMERAL | wire::FB_ATOMIC_COMMIT);
+    }
+}
+
+impl Fixture {
+    fn evaluate(&self, request: &[u8]) -> Result<u32, Fail> {
+        let commit = decode_commit(Records::new(request)).map_err(|_| down())?;
+        let CommitSlot::Slotted { slot, seq } = commit.head.slot else {
+            return Err(down());
+        };
+        let mut kept = lock(&self.0);
+        let code = match kept.verdicts.get(&(slot, seq)) {
+            Some(code) => *code,
+            None => {
+                let held = commit.predicates.iter().all(|c| {
+                    let row = kept.rows.get(&(c.namespace, c.key.to_vec()));
+                    holds(c.tag, c.expected, row.map(Vec::as_slice))
+                });
+                if held {
+                    for m in &commit.mutations {
+                        let at = (m.namespace, m.key.to_vec());
+                        if m.tag == wire::MUTATION_PUT {
+                            kept.rows.insert(at, m.value.to_vec());
+                        } else {
+                            kept.rows.remove(&at);
+                        }
+                    }
+                    wire::COMMIT_APPLIED
+                } else {
+                    wire::COMMIT_CONDITION_CONFLICT
+                }
+            }
+        };
+        kept.verdicts.insert((slot, seq), code);
+        if kept.lose > 0 {
+            kept.lose -= 1;
+            return Err(down());
+        }
+        Ok(code)
+    }
+}
+
+impl Store for Fixture {
+    async fn read(&self, _h: &'static Host, req: ChainBytes) -> Result<Reply, Fail> {
+        let mut kept = lock(&self.0);
+        if kept.reads.pop_front().unwrap_or(false) {
+            return Err(down());
+        }
+        let mut reply = Reply::new();
+        let done = wire::ReadDone {
+            code: wire::READ_VALUES,
+            _r: 0,
+            observed_at: OBSERVED_AT,
+            authority: AUTHORITY,
+        };
+        reply.put_pod(wire::tag::READ_DONE, &done)?;
+        req.with(|request| -> Result<(), Fail> {
+            for rec in Records::new(request).flatten() {
+                if rec.tag != wire::tag::ADDRESS {
+                    continue;
+                }
+                let (at, key) = rec.pod_tail::<wire::AddressRec>()?;
+                let row = kept.rows.get(&(at.namespace, key.to_vec()));
+                let found = wire::ValueRec {
+                    found: u32::from(row.is_some()),
+                    _r: 0,
+                };
+                let value = row.map_or(&[][..], Vec::as_slice);
+                reply.put_pod_tail(wire::tag::VALUE, &found, value)?;
+            }
+            Ok(())
+        })?;
+        Ok(reply)
+    }
+
+    async fn scan(&self, _h: &'static Host, _req: ChainBytes) -> Result<Reply, Fail> {
+        let mut reply = Reply::new();
+        let done = wire::ScanDone {
+            code: wire::SCAN_PAGE,
+            continuation: wire::SCAN_EXHAUSTED,
+            generation: 0,
+        };
+        reply.put_pod(wire::tag::SCAN_DONE, &done)?;
+        Ok(reply)
+    }
+
+    async fn commit(&self, _h: &'static Host, cand: ChainBytes) -> Result<Reply, Fail> {
+        let gate = lock(&self.0).gate.take();
+        if let Some((arrived, wait)) = gate {
+            let _ = arrived.send(());
+            let _ = wait.recv();
+        }
+        let code = cand.with(|request| self.evaluate(request))?;
+        let mut reply = Reply::new();
+        let done = wire::Committed {
+            code,
+            _r: 0,
+            observed_at: OBSERVED_AT,
+            authority: AUTHORITY,
+        };
+        reply.put_pod(wire::tag::COMMITTED, &done)?;
+        Ok(reply)
+    }
+
+    async fn clock(&self, _h: &'static Host, _dataset: ChainBytes) -> Result<Reply, Fail> {
+        let mut reply = Reply::new();
+        let clock = wire::ClockRec {
+            observed_at: OBSERVED_AT,
+            authority: AUTHORITY,
+        };
+        reply.put_pod(wire::tag::CLOCK, &clock)?;
+        Ok(reply)
+    }
+
+    fn info(&self, _h: &Host, out: &mut Out<'_>) -> Result<(), Fail> {
+        let info = wire::InfoRec {
+            dataset: [1; 16],
+            atomic_domain: [2; 16],
+            clock_authority: AUTHORITY,
+            physical_version: 1,
+            durability: wire::DUR_EPHEMERAL,
+        };
+        out.put_pod(wire::tag::INFO, &info)?;
+        Ok(())
+    }
+}
+
+busbar_plugin_sdk::plugin!(Store, Fixture, name: "engine-fixture-store");
+
+/// A fresh empty store named `id` (one name per test), and its rows.
+pub(crate) fn store(id: &str) -> (Arc<CoreStore>, Held) {
+    let settings = format!(r#"{{"id":"{id}"}}"#);
+    let held = Held::default();
+    lock(&ALL).insert(settings.clone().into_bytes(), Arc::clone(&held));
+    let linked = busbar_host::Linked {
+        alias: "engine-fixture-store",
+        plugin: &PLUGIN,
+    };
+    let image = busbar_host::admit(linked, 0).expect("the fixture is admitted");
+    let accept = busbar_host::egress::Accept::default();
+    let opened = busbar_host::store::Store::open(&image, settings.as_bytes(), accept);
+    let store = CoreStore::new(opened.expect("the fixture opens")).expect("a writer");
+    (Arc::new(store), held)
+}
+
+/// `task` run to its end on a runtime of its own.
+pub(crate) fn run<T>(task: impl std::future::Future<Output = T>) -> T {
+    busbar_host::carriers::complete(task).expect("a runtime")
+}

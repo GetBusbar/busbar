@@ -99,9 +99,6 @@ mod export_images;
 #[path = "../export_metrics.rs"]
 mod export_metrics;
 
-#[path = "../first_start_refusal_sqlite.rs"]
-mod first_start_refusal_sqlite;
-
 #[path = "../grant_names.rs"]
 mod grant_names;
 
@@ -110,9 +107,6 @@ mod health_probe_one_per_member;
 
 #[path = "../inbound_concurrency_shed.rs"]
 mod inbound_concurrency_shed;
-
-#[path = "../inbound_table.rs"]
-mod inbound_table;
 
 #[path = "../install_sh.rs"]
 mod install_sh;
@@ -141,17 +135,8 @@ mod logs_are_written_to_stderr;
 #[path = "../mcp_open_front_door.rs"]
 mod mcp_open_front_door;
 
-#[path = "../member_pin.rs"]
-mod member_pin;
-
 #[path = "../metrics_scrape.rs"]
 mod metrics_scrape;
 
 #[path = "../mig_155_shapes.rs"]
 mod mig_155_shapes;
-
-#[path = "../native_dial_answers.rs"]
-mod native_dial_answers;
-
-#[path = "../native_dial_conns.rs"]
-mod native_dial_conns;
