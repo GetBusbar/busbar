@@ -301,7 +301,7 @@ fn every_release_platform_admits_dropped_in_images() {
     let inspect = parsed("inspect.rs");
     let stage = parsed("stage.rs");
     let lib = parsed("lib.rs");
-    let boot_path = root().join("../busbar/src/root/min3_boot.rs");
+    let boot_path = root().join("../busbar-host/src/image/dir.rs");
     let boot_text =
         std::fs::read_to_string(&boot_path).unwrap_or_else(|e| panic!("{boot_path:?}: {e}"));
     let boot = syn::parse_file(&boot_text).unwrap_or_else(|e| panic!("{boot_path:?}: {e}"));
@@ -360,10 +360,10 @@ fn every_release_platform_admits_dropped_in_images() {
                 at,
             ),
             one(
-                "../../busbar/src/root/min3_boot.rs",
+                "../../busbar-host/src/image/dir.rs",
                 &boot,
-                "admit_dropped_images",
-                &["admit_bytes"],
+                "load_ready",
+                &["open_and_admit"],
                 at,
             ),
         ];

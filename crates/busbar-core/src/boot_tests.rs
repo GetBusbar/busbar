@@ -27,6 +27,13 @@ fn an_unlocked_config_without_a_store_says_nothing() {
 /// scopes the plane's stored records and its RECORD NEEDs, so a store rc1 wrote is read under the same name.
 #[test]
 fn a_plane_instance_is_named_as_rc1_names_it() {
+    busbar_engine::audit::register_plane_names(&[
+        ("pools", "llm"),
+        ("tools", "mcp"),
+        ("agents", "a2a"),
+        ("streams", "streaming"),
+        ("decisions", "decisions"),
+    ]);
     for (term, instance) in [
         ("pools", "llm"),
         ("tools", "mcp"),

@@ -178,29 +178,29 @@ fn the_runtime_client_decompresses_nothing() {
         users,
         BTreeSet::from([
             "busbar-artifact-verifier".to_string(),
-            "busbar-core-admin".to_string(),
             "plugin-loader".to_string(),
         ]),
         "a new decompression dependency must be judged against THREAT_MODEL.md T7"
     );
     for request_path in [
-        "busbar-core-connector",
-        "busbar-kernel",
-        "busbar-kernel-egress",
+        "busbar-core",
+        "busbar-admin",
+        "busbar-config",
+        "busbar-host",
+        "busbar-engine",
         "busbar-contract",
         "busbar-plugin-sdk",
     ] {
         assert!(!users.contains(request_path), "{request_path}");
     }
-    // core-admin inflates only the OpenAPI document the build embedded.
     let mut naming = BTreeSet::new();
     sources_naming(
-        &walk::repo().join("crates/busbar-core-admin/src"),
+        &walk::repo().join("crates/busbar-admin/src"),
         "flate2::",
         &mut naming,
     );
-    assert_eq!(
-        naming,
-        BTreeSet::from(["crates/busbar-core-admin/src/v1/json/handlers.rs".to_string()])
+    assert!(
+        naming.is_empty(),
+        "busbar-admin does not inflate request or admin payloads: {naming:?}"
     );
 }
