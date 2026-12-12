@@ -219,6 +219,13 @@ mod tests {
         assert!(union.reaches_any("pools", |n| n == "b"));
         assert!(!union.reaches_any("pools", |n| n == "z"));
     }
+
+    #[test]
+    fn malformed_non_string_entry_never_widens_wildcard_grant() {
+        let bad = key(&[("allowed_pools", r#"["*", 123]"#)]);
+        assert!(!bad.holds("pools"));
+        assert!(!bad.permits("pools", "e2e"));
+    }
 }
 
 #[cfg(test)]
