@@ -2529,4 +2529,30 @@ mod binding_tests {
         assert_eq!(member("http", false, false).egress_reach(), Reach::Public);
         assert_eq!(member("https", false, true).egress_reach(), Reach::Private);
     }
+
+    #[test]
+    fn undescribed_snapshot_check_defers_byok_carrier_assembly() {
+        let cfg = "\
+config_version: 1
+auth:
+  chain: [keys]
+providers:
+  byok:
+    protocol: alpha
+    base_url: http://127.0.0.1:9
+    api_key: none
+    insecure_transport: { accept: plaintext, reason: test }
+pools:
+  models:
+    m: { provider: byok }
+  fast:
+    upstream_credentials: passthrough
+    members: [{ model: m }]
+";
+        let settled = busbar_config::load::read(cfg).expect("settles");
+        assert!(
+            Snapshot::check(&settled).is_ok(),
+            "undescribed Snapshot::check should not run byok::assemble without plane carriers"
+        );
+    }
 }
