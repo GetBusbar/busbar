@@ -2084,7 +2084,7 @@ fn matches(pattern: &str, path: &str) -> Option<usize> {
     loop {
         match (want.next(), have.next()) {
             (None, None) => return Some(literal),
-            (Some(w), _) if w.starts_with("{*") => return Some(literal),
+            (Some(w), _) if w.starts_with("{*") => return want.next().is_none().then_some(literal),
             (Some(w), Some(_)) if w.starts_with('{') => {}
             (Some(w), Some(h)) if w == h => literal += 1,
             _ => return None,
@@ -2109,7 +2109,10 @@ impl Origin {
             "https" | "wss" => 443,
             _ => return None,
         };
-        let (authority, path) = rest.find('/').map_or((rest, ""), |at| rest.split_at(at));
+        let (authority, tail) = rest
+            .find(['/', '?', '#'])
+            .map_or((rest, ""), |at| rest.split_at(at));
+        let path = tail.split(['?', '#']).next().unwrap_or("");
         let (host, port) = match authority.rsplit_once(':') {
             Some((host, port)) if !port.contains(']') => (host, port.parse().ok()?),
             _ => (authority, default),
@@ -2117,17 +2120,10 @@ impl Origin {
         if host.is_empty() {
             return None;
         }
-        let authority = if port == default {
-            host.to_owned()
-        } else {
-            authority.to_owned()
-        };
+        let authority = if port == default { host } else { authority }.to_owned();
         Some(Self {
             scheme: scheme.to_owned(),
-            host: host
-                .trim_start_matches('[')
-                .trim_end_matches(']')
-                .to_owned(),
+            host: host.trim_matches(['[', ']']).to_owned(),
             port,
             authority,
             prefix: path.trim_end_matches('/').to_owned(),
@@ -2206,6 +2202,22 @@ mod tests {
             matches("/v1beta/{*rest}", "/v1beta/models/a:generate"),
             Some(1)
         );
+    }
+
+    #[test]
+    fn nonterminal_wildcard_pattern_does_not_match() {
+        assert_eq!(matches("/files/{*rest}/metadata", "/files/private"), None);
+    }
+
+    #[test]
+    fn origin_splits_query_and_fragment_from_authority() {
+        let q = Origin::of("https://upstream.example?region=us").expect("origin");
+        assert_eq!(q.host, "upstream.example");
+        assert_eq!(q.authority, "upstream.example");
+        assert_eq!(q.prefix, "");
+        let f = Origin::of("https://upstream.example#frag").expect("origin");
+        assert_eq!(f.host, "upstream.example");
+        assert_eq!(f.prefix, "");
     }
 
     #[test]

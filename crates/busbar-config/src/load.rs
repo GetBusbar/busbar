@@ -82,14 +82,11 @@ impl Key {
     /// Whether this reference resolved to an empty or whitespace-only value (exists/readable, but blank).
     pub fn is_blank(&self) -> bool {
         match self {
-            Key::Env(name) => std::env::var(name)
-                .ok()
-                .is_some_and(|text| text.trim().is_empty()),
-            Key::File(path) => std::fs::read_to_string(path)
-                .ok()
-                .is_some_and(|text| text.trim().is_empty()),
-            Key::Module { .. } | Key::Text(_) | Key::None => false,
+            Key::Env(name) => std::env::var(name).ok(),
+            Key::File(path) => std::fs::read_to_string(path).ok(),
+            Key::Module { .. } | Key::Text(_) | Key::None => None,
         }
+        .is_some_and(|text| text.trim().is_empty())
     }
 
     /// The reference as the operator wrote it (`env:NAME`, `file:PATH`, `module:NAME`), never the key.
@@ -105,7 +102,7 @@ impl Key {
 }
 
 /// One operator-configured `secrets.<name>` instance specification.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct SecretInstanceConfig {
     pub name: String,
     pub module: String,
@@ -114,20 +111,34 @@ pub struct SecretInstanceConfig {
     pub accept: u8,
 }
 
+impl std::fmt::Debug for SecretInstanceConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "SecretInstanceConfig {{ name: {:?}, module: {:?}, settings_json: <redacted>, cache_ttl_s: {}, accept: {} }}",
+            self.name, self.module, self.cache_ttl_s, self.accept
+        )
+    }
+}
+
+pub(crate) fn settings_of(value: &Value) -> String {
+    let mut out = String::new();
+    match value.get("settings").filter(|s| !s.is_null()) {
+        Some(v) => json(v, &mut out),
+        None => out.push_str("{}"),
+    }
+    out
+}
+
 /// Parses `{ module: <name>, settings: <object> }` into `Key::Module` for kind-based resolution.
 pub fn parse_module_key(value: &Value) -> Option<Key> {
     let module = value.get("module").and_then(Value::as_str)?.trim();
     if module.is_empty() {
         return None;
     }
-    let mut settings_json = String::new();
-    match value.get("settings").filter(|s| !s.is_null()) {
-        Some(v) => json(v, &mut settings_json),
-        None => settings_json.push_str("{}"),
-    }
     Some(Key::Module {
         module: module.to_owned(),
-        settings_json,
+        settings_json: settings_of(value),
     })
 }
 
@@ -305,14 +316,7 @@ impl Settled {
             .and_then(|s| s.get("module"))
             .and_then(Value::as_str)
             .unwrap_or("memory");
-        let mut settings = String::new();
-        match section
-            .and_then(|s| s.get("settings"))
-            .filter(|s| !s.is_null())
-        {
-            Some(value) => json(value, &mut settings),
-            None => settings.push_str("{}"),
-        }
+        let settings = section.map_or_else(|| "{}".to_owned(), settings_of);
         (module.to_owned(), settings)
     }
 
@@ -339,11 +343,7 @@ impl Settled {
                 .and_then(Value::as_str)
                 .unwrap_or(name)
                 .to_owned();
-            let mut settings_json = String::new();
-            match def.get("settings").filter(|v| !v.is_null()) {
-                Some(v) => json(v, &mut settings_json),
-                None => settings_json.push_str("{}"),
-            }
+            let settings_json = settings_of(def);
             let cache_ttl_s = def
                 .get("cache_ttl_s")
                 .or_else(|| def.get("cache_ttl_secs"))
@@ -417,16 +417,11 @@ pub fn load_as(
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
     let env_providers = crate::retired::providers_path();
     let named = doc.get("providers_file").and_then(Value::as_str);
-    let catalog_path = if let Some(file) = providers {
-        dir.join(file)
-    } else if let Some(file) = env_providers.as_deref() {
-        PathBuf::from(file)
-    } else if let Some(file) = named {
-        dir.join(file)
-    } else {
-        dir.join(PROVIDERS_FILE)
-    };
-    let explicit = providers.is_some() || env_providers.is_some();
+    let catalog_path = providers
+        .map(|file| dir.join(file))
+        .or_else(|| env_providers.as_deref().map(PathBuf::from))
+        .unwrap_or_else(|| dir.join(named.unwrap_or(PROVIDERS_FILE)));
+    let explicit = providers.is_some() || env_providers.is_some() || named.is_some();
     let catalog = match std::fs::read_to_string(&catalog_path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && !explicit => String::new(),
@@ -530,11 +525,6 @@ pub(crate) fn document(text: &str) -> Result<Value, Refusal> {
     Ok(doc)
 }
 
-/// The text of a mapping key.
-fn key(value: &Value) -> Option<&str> {
-    value.as_str()
-}
-
 fn settle(doc: &Value, catalog: &str, providers_path: PathBuf) -> Result<Settled, Refusal> {
     let address = |key: &str| match doc.get(key) {
         None => Ok(None),
@@ -592,7 +582,9 @@ fn library(
                 .map(|pair| (true, pair)),
         );
     for (from_config, (name, entry)) in entries {
-        let name = key(name).ok_or_else(|| refuse("a provider name is not text".into()))?;
+        let name = name
+            .as_str()
+            .ok_or_else(|| refuse("a provider name is not text".into()))?;
         if from_config && has_catalog && entry.get("url").is_none() {
             if entry.get("api_key").is_none() && entry.get("auth").is_none() {
                 return Err(Refusal::new(
@@ -893,5 +885,39 @@ mod tests {
             format!("{:?}", Key::Text("sk-1".into())),
             "Text(<redacted>)"
         );
+    }
+
+    #[test]
+    fn secret_instance_config_debug_redacts_settings_json() {
+        let cfg = SecretInstanceConfig {
+            name: "vault".into(),
+            module: "openbao".into(),
+            settings_json: r#"{"token":"super-secret-value"}"#.into(),
+            cache_ttl_s: 60,
+            accept: 0,
+        };
+        let rendered = format!("{cfg:?}");
+        assert!(!rendered.contains("super-secret-value"), "{rendered}");
+        assert!(rendered.contains("<redacted>"), "{rendered}");
+    }
+
+    #[test]
+    fn missing_explicit_providers_file_is_refused() {
+        let dir = std::env::temp_dir().join(format!(
+            "busbar-load-missing-providers-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let cfg = dir.join("config.yaml");
+        std::fs::write(
+            &cfg,
+            "config_version: 1\nproviders_file: does-not-exist.yaml\n",
+        )
+        .expect("write cfg");
+        let res = load_as(&cfg, None, false);
+        let _ = std::fs::remove_dir_all(&dir);
+        let err = res.expect_err("missing explicit providers_file must fail");
+        assert!(err.text.contains("does-not-exist.yaml"), "{}", err.text);
     }
 }

@@ -305,10 +305,11 @@ impl SecretCustody {
         );
         if !secret.meta().resolves_offline {
             let guard = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(hit) = guard.get(&cache_key) {
-                if Instant::now() < hit.expires_at {
-                    return Ok(hit.value.clone());
-                }
+            if let Some(hit) = guard
+                .get(&cache_key)
+                .filter(|h| Instant::now() < h.expires_at)
+            {
+                return Ok(hit.value.clone());
             }
         }
         let resolved = secret.resolve(settings_json, stack).await?;
@@ -318,14 +319,16 @@ impl SecretCustody {
                 .lease_s
                 .filter(|s| *s > 0)
                 .map_or(base_ttl, |s| Duration::from_secs(s).min(base_ttl));
-            let mut guard = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
-            guard.insert(
-                cache_key,
-                CachedSecret {
+            if let Some(expires_at) = Instant::now().checked_add(ttl) {
+                let entry = CachedSecret {
                     value: resolved.value.clone(),
-                    expires_at: Instant::now() + ttl,
-                },
-            );
+                    expires_at,
+                };
+                self.cache
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(cache_key, entry);
+            }
         }
         Ok(resolved.value)
     }
@@ -349,11 +352,12 @@ impl SecretCustody {
                     .resolve("file", settings.as_bytes(), CallStack::default())
                     .await
                     .map_err(|r| (r.code, r.text))?;
-                if let Some(envelope) = raw
+                if let Some(rest) = raw
                     .as_slice()
                     .strip_prefix(busbar_config::stamp::LIFTED.marker)
-                    .and_then(|s| std::str::from_utf8(s).ok())
                 {
+                    let envelope = std::str::from_utf8(rest)
+                        .map_err(|_| (0u16, "lifted secret failed authentication".to_owned()))?;
                     let key_path = std::env::var_os(busbar_config::stamp::RECOVERY_KEY_ENV)
                         .ok_or_else(|| {
                             (0u16, "missing recovery key for lifted secret".to_owned())

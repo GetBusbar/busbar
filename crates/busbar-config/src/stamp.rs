@@ -914,20 +914,24 @@ fn seal_lifted_credentials(
         let path_str = locator(&candidate)?;
         let path = PathBuf::from(&path_str);
         let sealed = sealer.seal(&LIFTED, &path_str, password.as_bytes())?;
+        let refuse = |e: &std::io::Error| io_refusal(&path, "cannot write lifted secret", e);
+        if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(refuse(&ErrorKind::AlreadyExists.into()));
+        }
+        let fresh = sibling(&path, &format!(".busbar-new.{}", std::process::id()));
+        let _ = fs::remove_file(&fresh);
         let mut opts = OpenOptions::new();
-        opts.write(true).create(true).truncate(true);
+        opts.write(true).create_new(true);
         #[cfg(unix)]
         opts.mode(0o600);
-        let mut file = opts
-            .open(&path)
-            .map_err(|e| io_refusal(&path, "cannot write lifted secret", &e))?;
+        let mut file = opts.open(&fresh).map_err(|e| refuse(&e))?;
         #[cfg(unix)]
-        {
-            let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
+        let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
+        if let Err(e) = file.write_all(&sealed).and_then(|()| file.sync_all()) {
+            let _ = fs::remove_file(&fresh);
+            return Err(refuse(&e));
         }
-        file.write_all(&sealed)
-            .and_then(|()| file.sync_all())
-            .map_err(|e| io_refusal(&path, "cannot write lifted secret", &e))?;
+        replace(&fresh, &path)?;
         let file_ref = Value::Map(vec![(Value::Text("file".into()), Value::Text(path_str))]);
         settings.insert_key(Value::Text("credential".into()), file_ref);
     }
@@ -1055,4 +1059,51 @@ pub fn restore_original<S: Seal>(
         let _ = fs::remove_file(held(&ov_path));
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[cfg(unix)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn seal_lifted_credentials_refuses_existing_symlink() {
+        struct FakeSeal;
+        impl Seal for FakeSeal {
+            fn seal(&self, _: &Archive, _: &str, plain: &[u8]) -> Result<Vec<u8>, Refusal> {
+                Ok(plain.to_vec())
+            }
+            fn holds(&self, _: &Archive, _: &str, _: &[u8], _: &[u8]) -> bool {
+                true
+            }
+            fn open(&self, _: &Archive, _: &str, sealed: &[u8]) -> Result<Vec<u8>, Refusal> {
+                Ok(sealed.to_vec())
+            }
+            fn digest(&self, _: &[u8]) -> String {
+                String::new()
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "busbar-stamp-lifted-symlink-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let cfg = dir.join("config.yaml");
+        let victim = dir.join("victim.txt");
+        let link = dir.join("ldap-password.busbar-sealed");
+        fs::write(&cfg, "config_version: 1\n").expect("write cfg");
+        fs::write(&victim, "untouched").expect("write victim");
+        std::os::unix::fs::symlink(&victim, &link).expect("create symlink");
+        let mut doc: Value = yaml::from_str(
+            "identity-providers:\n  ldap:\n    settings:\n      credential: super-secret\n",
+        )
+        .expect("parse yaml");
+        let res = seal_lifted_credentials(&mut doc, &cfg, &FakeSeal);
+        let after = fs::read_to_string(&victim).expect("read victim");
+        let _ = fs::remove_dir_all(&dir);
+        assert!(res.is_err(), "symlink destination must be refused");
+        assert_eq!(after, "untouched");
+    }
 }

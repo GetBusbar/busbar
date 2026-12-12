@@ -499,15 +499,12 @@ impl Ledger {
     /// The rate era in force at `at_ms` (rc1's `RawRateEra`): its effective start and the version metering rows name it
     /// by (`busbar.rate_card.entry.v1:<id>`). `None` before the history is read.
     pub fn era(&self, at_ms: u64) -> Option<(u64, String)> {
-        let staged = lock(&self.staged);
-        let newest = staged.iter().rev().find(|entry| entry.from <= at_ms);
-        if let Some(entry) = newest {
+        if let Some(e) = lock(&self.staged).iter().rev().find(|e| e.from <= at_ms) {
             return Some((
-                entry.from,
-                format!("{}{}", prices::VERSION_PREFIX, prices::id(&entry.key)),
+                e.from,
+                format!("{}{}", prices::VERSION_PREFIX, prices::id(&e.key)),
             ));
         }
-        drop(staged);
         read(&self.prices).era(at_ms)
     }
 
@@ -542,13 +539,9 @@ impl Ledger {
         // rc1's `unknown_unit`: a class or a sum the lane's plane declares may be priced.
         let entry = {
             let (things, sums) = (read(&self.things), self.sums());
-            let declared = |plane: &str, class: &str| {
-                things
-                    .iter()
-                    .any(|(at, thing)| at == plane && thing == class)
-                    || sums
-                        .iter()
-                        .any(|sum| sum.instance == plane && sum.name == class)
+            let declared = |p: &str, c: &str| {
+                things.iter().any(|(a, t)| a == p && t == c)
+                    || sums.iter().any(|s| s.instance == p && s.name == c)
             };
             prices::correct(
                 &book,
@@ -557,14 +550,14 @@ impl Ledger {
                 (key, self.node, actor, now_ms()),
             )?
         };
-        match prices::append(store, &book, &entry).await {
-            Ok(true) => {}
-            Ok(false) => return Err("stale_base"),
-            Err(_) => return Err("store_unavailable"),
+        if !prices::append(store, &book, &entry)
+            .await
+            .map_err(|_| "store_unavailable")?
+        {
+            return Err("stale_base");
         }
         self.reprice(store).await;
-        let held = read(&self.prices);
-        let seq = held
+        let seq = read(&self.prices)
             .entries
             .iter()
             .position(|e| e.key == key)
@@ -585,10 +578,7 @@ impl Ledger {
     }
 
     fn entry_key(&self, book: &prices::Book) -> [u8; 20] {
-        let counter = self
-            .entries
-            .1
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let counter = self.entries.1.fetch_add(1, Ordering::Relaxed);
         prices::next_key(book, self.entries.0, counter, now_ms())
     }
 
@@ -606,12 +596,16 @@ impl Ledger {
             self.stage(&book, sheet, &actor);
         }
         loop {
-            let front = lock(&self.staged).first().cloned();
-            let Some(front) = front else {
-                if lock(&self.rated).is_none() {
-                    self.rates_dirty.store(false, Ordering::Release);
-                }
-                return;
+            let front = {
+                let staged = lock(&self.staged);
+                let Some(front) = staged.first().cloned() else {
+                    let rated = lock(&self.rated);
+                    if rated.is_none() {
+                        self.rates_dirty.store(false, Ordering::Release);
+                    }
+                    return;
+                };
+                front
             };
             let book = read(&self.prices).clone();
             let activated = prices::activate(store, &book, &front).await;
@@ -1483,15 +1477,17 @@ fn price_with(cards: &[(String, RateCard)], unit: &Unit) -> (u32, Option<(Vec<u1
             && unit.status < 400
             && sheet.is_some_and(|sheet| sheet.fee_minor > 0),
     );
-    let sess_fee = if sheet.is_some_and(|sheet| sheet.session_fee_minor > 0) {
-        unit.session_fees
-    } else {
-        0
-    };
+    let sess_fee = sheet
+        .filter(|s| s.session_fee_minor > 0)
+        .map_or(0, |_| unit.session_fees);
     let fee_count = req_fee.saturating_add(sess_fee);
+    let fee = |n: u32, minor: u128| {
+        u128::from(n)
+            .saturating_mul(minor)
+            .saturating_mul(NANOS_PER_MINOR)
+    };
     let fee_total = sheet.map_or(0, |c| {
-        u128::from(req_fee) * c.fee_minor * NANOS_PER_MINOR
-            + u128::from(sess_fee) * c.session_fee_minor * NANOS_PER_MINOR
+        fee(req_fee, c.fee_minor).saturating_add(fee(sess_fee, c.session_fee_minor))
     });
     let lane = sheet
         .zip(unit.member.as_deref())
@@ -1507,10 +1503,10 @@ fn price_with(cards: &[(String, RateCard)], unit: &Unit) -> (u32, Option<(Vec<u1
         .iter()
         .map(|(class, micros)| {
             let rate = lane.iter().find(|(c, _)| c == class).map_or(0, |(_, r)| *r);
-            u128::from(*micros) * rate / MICROS
+            u128::from(*micros).saturating_mul(rate) / MICROS
         })
         .collect();
-    let total = costs.iter().sum::<u128>() + fee_total;
+    let total = costs.iter().copied().fold(fee_total, u128::saturating_add);
     (fee_count, Some((costs, total)))
 }
 
