@@ -670,6 +670,9 @@ impl Settled {
                     .is_none_or(|k| (plane.legacy && k == "work") || !CORE_WORDS.contains(&k))
             });
             for key in &plane.adopts {
+                if key == "per_request_fee" || CORE_WORDS.contains(&key.as_str()) {
+                    continue;
+                }
                 if let Some(adopted) = doc.get(key.as_str()) {
                     match pairs
                         .iter_mut()

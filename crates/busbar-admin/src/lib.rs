@@ -353,21 +353,7 @@ impl Admin {
             .and_then(|c| c.get("locked"))
             .and_then(Value::as_bool)
             == Some(true);
-        let mut init_settings = Vec::new();
-        if let Some(sec) = parsed_doc.get("security") {
-            init_settings.push((Value::Text("security".into()), sec.clone()));
-        }
-        let mut init_hooks = Vec::new();
-        for (k, v) in parsed_doc
-            .get("hooks")
-            .and_then(Value::as_mapping)
-            .into_iter()
-            .flatten()
-        {
-            if let Some(name) = k.as_str() {
-                init_hooks.push((name.to_owned(), v.clone()));
-            }
-        }
+        let (init_settings, init_hooks) = control::overlay_caches(&parsed_doc, &["security"]);
         let initial_chain = Arc::new(chain);
         let active_chain = control::load_persisted_admin_auth(&node, &verifiers)
             .map(Arc::new)
@@ -392,7 +378,7 @@ impl Admin {
             release,
             config_only,
             locked,
-            root_config: RwLock::new(Value::Map(init_settings)),
+            root_config: RwLock::new(init_settings),
             hooks_store: RwLock::new(init_hooks),
             started_at_ms,
             incarnation,
@@ -660,17 +646,16 @@ impl Admin {
                 planes::list(&self.planes, &self.node.servings(), query)
             }
             _ => {
-                if let Some(v) = route.strip_prefix("/config/versions/").filter(|_| read) {
-                    return self.versions.one(v);
-                }
-                if let Some(answer) = self.route_hooks(method, route, body) {
-                    return answer;
-                }
-                if let Some(answer) = self.route_overlay_and_plugins(method, route, body) {
-                    return answer;
-                }
-                let servings = self.node.servings();
-                if let Some(answer) = planes::instances(&self.planes, &servings, method, route) {
+                if let Some(answer) = route
+                    .strip_prefix("/config/versions/")
+                    .filter(|_| read)
+                    .map(|v| self.versions.one(v))
+                    .or_else(|| self.route_hooks(method, route, body))
+                    .or_else(|| self.route_overlay_and_plugins(method, route, body))
+                    .or_else(|| {
+                        planes::instances(&self.planes, &self.node.servings(), method, route)
+                    })
+                {
                     return answer;
                 }
                 if let Some(answer) = self.groups.route(self.node.keys(), method, route, body) {
@@ -685,30 +670,26 @@ impl Admin {
                         self.node
                             .ledger()
                             .admin(action, route, outcome, &who.principal);
-                    }
-                    if ok && !read {
-                        if let Some(summary) = versions::group_write(method, route, body) {
-                            self.versions.record(
-                                self.groups.generation(),
-                                &who.principal,
-                                &summary,
-                            );
+                        if ok {
+                            if let Some(summary) = versions::group_write(method, route, body) {
+                                self.versions.record(
+                                    self.groups.generation(),
+                                    &who.principal,
+                                    &summary,
+                                );
+                            }
                         }
                     }
                     return if ok || read { tagged(answer) } else { answer };
                 }
-                if let Some(answer) =
-                    control::kinds(&self.instances, self.started_at_ms, method, route)
-                {
-                    return answer;
-                }
                 let (_, target) = method_and_target(Records::new(&request.head));
                 let query = target.split_once('?').map_or("", |(_, query)| query);
                 let resume = header(Records::new(&request.head), "last-event-id");
-                if let Some(answer) = streams::open(route, query, resume).filter(|_| read) {
-                    return answer;
-                }
-                if let Some(answer) = usage::route(&self.node, route, request).filter(|_| read) {
+                if let Some(answer) =
+                    control::kinds(&self.instances, self.started_at_ms, method, route)
+                        .or_else(|| streams::open(route, query, resume).filter(|_| read))
+                        .or_else(|| usage::route(&self.node, route, request).filter(|_| read))
+                {
                     return answer;
                 }
                 let answer = if ((method, route) == ("POST", "/keys")
@@ -764,16 +745,7 @@ impl Exchange for Admin {
                         .collect();
                     whole(out, opened.status, &opened.kind, &opened.body, &fields);
                 }
-                who => {
-                    let id = format!("r_{:016x}", self.next_id.fetch_add(1, Ordering::Relaxed));
-                    let status = if who.is_some() { 403 } else { 401 };
-                    let body = refusal(&Answer::new(status, ""), &id);
-                    let mut extra = vec![("x-request-id", id.as_bytes())];
-                    if status == 401 {
-                        extra.push(("www-authenticate", CHALLENGE));
-                    }
-                    whole(out, status, JSON, &body, &extra);
-                }
+                who => self.write_refusal(out, if who.is_some() { 403 } else { 401 }),
             }
         } else if let Some(route) = route {
             let who = self.who(head);
@@ -793,37 +765,23 @@ impl Exchange for Admin {
                 Some(who) => match self.spend(who, method, route, path) {
                     Some(refused) => refused,
                     None => {
-                        // The trust verbs keep their decision in the store before answering: served here, off the
-                        // synchronous route table.
-                        let full = who.scope == "full";
-                        let trusted = Box::pin(trust::route(
-                            &self.node,
-                            (&who.principal, full),
-                            method,
-                            route,
-                            request,
-                        ))
-                        .await;
-                        let answer = match trusted {
-                            Some(answer) => answer,
-                            None => {
-                                let principal = (who.principal.as_str(), full);
-                                let priced =
-                                    rates::route(&self.node, principal, method, route, request);
-                                match Box::pin(priced).await {
-                                    Some(answer) => answer,
-                                    None => {
-                                        match Box::pin(
-                                            self.config_write(who, method, route, request),
-                                        )
-                                        .await
-                                        {
-                                            Some(answer) => answer,
-                                            None => self.route(who, method, route, request),
-                                        }
-                                    }
-                                }
-                            }
+                        let principal = (who.principal.as_str(), who.scope == "full");
+                        let answer = if let Some(a) =
+                            Box::pin(trust::route(&self.node, principal, method, route, request))
+                                .await
+                        {
+                            a
+                        } else if let Some(a) =
+                            Box::pin(rates::route(&self.node, principal, method, route, request))
+                                .await
+                        {
+                            a
+                        } else if let Some(a) =
+                            Box::pin(self.config_write(who, method, route, request)).await
+                        {
+                            a
+                        } else {
+                            self.route(who, method, route, request)
                         };
                         self.meter_groups();
                         answer
@@ -920,40 +878,14 @@ impl Exchange for Admin {
                 || issuer::owns_path(path)
                 || path.starts_with("/.well-known/")
             {
-                let id = format!("r_{:016x}", self.next_id.fetch_add(1, Ordering::Relaxed));
-                let body = refusal(&Answer::new(404, ""), &id);
-                whole(out, 404, JSON, &body, &[("x-request-id", id.as_bytes())]);
+                self.write_refusal(out, 404);
             } else {
-                let id = format!("r_{:016x}", self.next_id.fetch_add(1, Ordering::Relaxed));
-                let body = refusal(&Answer::new(401, ""), &id);
-                whole(
-                    out,
-                    401,
-                    JSON,
-                    &body,
-                    &[
-                        ("x-request-id", id.as_bytes()),
-                        ("www-authenticate", CHALLENGE),
-                    ],
-                );
+                self.write_refusal(out, 401);
             }
         } else if issuer::owns_path(path) || path.starts_with("/.well-known/") {
-            let id = format!("r_{:016x}", self.next_id.fetch_add(1, Ordering::Relaxed));
-            let body = refusal(&Answer::new(404, ""), &id);
-            whole(out, 404, JSON, &body, &[("x-request-id", id.as_bytes())]);
+            self.write_refusal(out, 404);
         } else {
-            let id = format!("r_{:016x}", self.next_id.fetch_add(1, Ordering::Relaxed));
-            let body = refusal(&Answer::new(401, ""), &id);
-            whole(
-                out,
-                401,
-                JSON,
-                &body,
-                &[
-                    ("x-request-id", id.as_bytes()),
-                    ("www-authenticate", CHALLENGE),
-                ],
-            );
+            self.write_refusal(out, 401);
         }
         if let Err(why) = out.flush().await {
             eprintln!(" WARN busbar: admin answer not written: {why}");
@@ -961,16 +893,24 @@ impl Exchange for Admin {
     }
 }
 
+impl Admin {
+    fn write_refusal<R: Respond>(&self, out: &mut R, status: u16) {
+        let id = format!("r_{:016x}", self.next_id.fetch_add(1, Ordering::Relaxed));
+        let body = refusal(&Answer::new(status, ""), &id);
+        let mut extra = vec![("x-request-id", id.as_bytes())];
+        if status == 401 {
+            extra.push(("www-authenticate", CHALLENGE));
+        }
+        whole(out, status, JSON, &body, &extra);
+    }
+}
+
 /// The envelope of a refused answer: its own body when it wrote one and named no reason, else rc1's envelope for its
 /// status with its reason and message (each status's own when it named none).
 fn refusal(answer: &Answer, id: &str) -> String {
+    let bad_req = "the request body is not a valid JSON object for this resource";
     let (catalog, code, reason, message) = match answer.status {
-        400 => (
-            "BUSBAR-8105",
-            "invalid_request",
-            "malformed_body",
-            "the request body is not a valid JSON object for this resource",
-        ),
+        400 => ("BUSBAR-8105", "invalid_request", "malformed_body", bad_req),
         401 => (
             "BUSBAR-8102",
             "unauthorized",
@@ -1013,7 +953,6 @@ fn refusal(answer: &Answer, id: &str) -> String {
             "mutation_budget",
             "rate_limited",
         ),
-        // rc1's `AdminError::Internal` (BUSBAR-8109): no reason, never retryable.
         500 => ("BUSBAR-8109", "internal", "", "internal error"),
         503 => (
             "BUSBAR-8110",
@@ -1026,9 +965,7 @@ fn refusal(answer: &Answer, id: &str) -> String {
     let (reason, message) = answer
         .refusal
         .as_ref()
-        .map_or((reason, message), |(reason, message)| {
-            (*reason, message.as_str())
-        });
+        .map_or((reason, message), |(r, m)| (*r, m.as_str()));
     envelope(catalog, code, reason, message, id)
 }
 
