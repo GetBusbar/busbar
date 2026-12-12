@@ -5,7 +5,7 @@
 //! ancestors: `requests` counted at admission, `concurrent` held until the unit ends, `budget` judged on the settled
 //! spend of a route that moves money), and the unit record every exchange seals when it ends: its plane instance
 //! and lane, its caller, its status and delivery, the usage the plane's LEDGER rows stated (the latest row of a
-//! class stands) and its price on the plane's rate card. The records are held in memory for the process's life
+//! class stands) and its price on the plane's rate sheet. The records are held in memory for the process's life
 //! (the memory store's lifetime), newest last, and read by the admin API's `/records`, `/usage` and
 //! `/keys/{id}/usage` in rc1's shapes.
 
@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock, RwLockReadGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use busbar_config::{Card, Group, Limit, Metric};
+use busbar_config::{Group, Limit, Metric, RateCard};
 use busbar_errors::quote;
 
 mod amend;
@@ -90,14 +90,39 @@ const SCHEMA: &str = "busbar.unit_record.v1";
 /// The instance an admin unit is sealed under.
 const ADMIN: &str = "admin";
 
-/// The instance name rc1 states for the plane whose root term is `term` (the plane's key: the lane's prefix).
+static PLANE_NAMES: OnceLock<&'static [(&'static str, &'static str)]> = OnceLock::new();
+
+/// Registers the distribution's plane root terms and instance names.
+pub fn register_plane_names(names: &'static [(&'static str, &'static str)]) {
+    if !names.is_empty() {
+        let _ = PLANE_NAMES.set(names);
+    }
+}
+
+/// The first plane root term in the distribution's linked table.
+pub fn first_plane_term() -> Option<&'static str> {
+    PLANE_NAMES.get()?.first().map(|&(term, _)| term)
+}
+
+/// The instance name for the plane whose root term is `term` (the plane's key: the lane's prefix).
 pub fn instance_of(term: &str) -> &str {
-    match term {
-        "pools" => "llm",
-        "agents" => "a2a",
-        "tools" => "mcp",
-        "streams" => "streaming",
-        other => other,
+    if let Some(names) = PLANE_NAMES.get() {
+        return names
+            .iter()
+            .find_map(|&(root, name)| (root == term).then_some(name))
+            .unwrap_or(term);
+    }
+    use crate::frozen_customer_text as f;
+    if term == f::LEGACY_TERM {
+        f::LEGACY_INSTANCE
+    } else if term == f::LEGACY_TERM_B {
+        f::LEGACY_INSTANCE_B
+    } else if term == f::LEGACY_TERM_C {
+        f::LEGACY_INSTANCE_C
+    } else if term == f::LEGACY_TERM_D {
+        f::LEGACY_INSTANCE_D
+    } else {
+        term
     }
 }
 
@@ -129,7 +154,7 @@ pub struct Unit {
     /// The caller's key id and its group, when a key was presented.
     pub key: Option<String>,
     pub group: Option<String>,
-    /// The core issuer and OAuth client id that minted an access token, when verified through the issuer.
+    /// The core issuer and delegated client id that minted an access token, when verified through the issuer.
     pub minted_via: Option<(String, String)>,
     /// Whether the route moves money (its admission states MONEY_UNIT and charges at least one class).
     pub money: bool,
@@ -168,7 +193,7 @@ impl Unit {
 }
 
 /// One sealed unit: its position, its fee count and its price (each class's cost and the total, in nano-units;
-/// `None` when the card does not price it).
+/// `None` when the sheet does not price it).
 #[derive(Debug)]
 struct Sealed {
     seq: u64,
@@ -249,9 +274,9 @@ struct Tree {
 /// The node's money and audit: the rate cards, the group limits and the sealed units.
 #[derive(Debug, Default)]
 pub struct Ledger {
-    /// Each plane instance's rate card.
-    cards: RwLock<Vec<(String, Card)>>,
-    /// True when any plane instance has a non-empty rate card (lock-free fast path for [`Ledger::unpriced`]).
+    /// Each plane instance's rate sheet.
+    cards: RwLock<Vec<(String, RateCard)>>,
+    /// True when any plane instance has a non-empty rate sheet (lock-free fast path for [`Ledger::unpriced`]).
     has_cards: AtomicBool,
     /// The sums the opened planes declared.
     sums: RwLock<Vec<UnitSum>>,
@@ -293,7 +318,7 @@ pub struct Ledger {
     rates_dirty: AtomicBool,
     /// Money's stall latch (BUSBAR-2060).
     latch: money::Latch,
-    /// The rate-card price history as last read (rc1's `busbar.prices1`), and the rate card the configuration resolved
+    /// The rate-sheet price history as last read (rc1's `busbar.prices1`), and the rate sheet the configuration resolved
     /// last with who resolved it, until the money task records it.
     prices: RwLock<prices::Book>,
     rated: Mutex<Option<(Vec<u8>, String)>>,
@@ -371,11 +396,11 @@ fn now_ms() -> u64 {
 }
 
 impl Ledger {
-    /// The ledger of a node whose planes price by `cards` (instance, card) and whose groups are `groups`.
-    pub fn new(cards: Vec<(String, Card)>, groups: Vec<Group>) -> Self {
+    /// The ledger of a node whose planes price by `cards` (instance, sheet) and whose groups are `groups`.
+    pub fn new(cards: Vec<(String, RateCard)>, groups: Vec<Group>) -> Self {
         let node = busbar_crypto::random::<8>().map_or(0, u64::from_le_bytes);
         let boot_nonce = busbar_crypto::random::<16>().map_or(0, u128::from_be_bytes);
-        let has_cards = cards.iter().any(|(_, card)| !card.lanes.is_empty());
+        let has_cards = cards.iter().any(|(_, sheet)| !sheet.lanes.is_empty());
         Self {
             cards: RwLock::new(cards),
             has_cards: AtomicBool::new(has_cards),
@@ -434,11 +459,11 @@ impl Ledger {
     /// units keep their prices.
     pub fn recard(
         &self,
-        cards: Vec<(String, Card)>,
+        cards: Vec<(String, RateCard)>,
         sums: Vec<UnitSum>,
         attributes: Vec<Attribute>,
     ) {
-        let has_cards = cards.iter().any(|(_, card)| !card.lanes.is_empty());
+        let has_cards = cards.iter().any(|(_, sheet)| !sheet.lanes.is_empty());
         *write(&self.cards) = cards;
         self.has_cards.store(has_cards, Ordering::Release);
         *write(&self.sums) = sums;
@@ -458,17 +483,17 @@ impl Ledger {
     /// The rate cards the configuration resolved (`Settled::rate_card_bytes` of the opened planes' terms; boot, an apply or a
     /// reload), resolved by `actor`: the money task records them in the price history (rc1's change entry).
     pub fn rated(&self, resolved: &[u8], actor: &str) {
-        let Some(card) = prices::stored_card(resolved) else {
+        let Some(sheet) = prices::stored_sheet(resolved) else {
             return;
         };
         let book = read(&self.prices).clone();
         if book.generation.is_none() {
             // The history is not read yet (boot): staged once it is, before the node serves.
-            *lock(&self.rated) = Some((card, actor.to_owned()));
+            *lock(&self.rated) = Some((sheet, actor.to_owned()));
             self.rates_dirty.store(true, Ordering::Release);
             return;
         }
-        self.stage(&book, card, actor);
+        self.stage(&book, sheet, actor);
     }
 
     /// The rate era in force at `at_ms` (rc1's `RawRateEra`): its effective start and the version metering rows name it
@@ -502,7 +527,7 @@ impl Ledger {
         Ok(book.page(after.as_deref(), limit, book.generation))
     }
 
-    /// `POST /ledger/amend-rate-history` (rc1's `amend_by`): correction `correction` laid over the rate card in force
+    /// `POST /ledger/amend-rate-history` (rc1's `amend_by`): correction `correction` laid over the rate sheet in force
     /// over its window, appended to the history by `actor`. `Err`: rc1's refusal (`no_history`, `stale_base`,
     /// `not_day_boundary`, `no_flat_fee`, `no_plane`, `unknown_unit`, `no_sole_price_table`, `already_applied`,
     /// `store_unavailable`).
@@ -567,7 +592,7 @@ impl Ledger {
         prices::next_key(book, self.entries.0, counter, now_ms())
     }
 
-    /// THE MONEY TASK'S PRICE STEP (rc1's own flow): a rate card resolved before the history was read is staged now;
+    /// THE MONEY TASK'S PRICE STEP (rc1's own flow): a rate sheet resolved before the history was read is staged now;
     /// then each staged entry in turn is prepared, its activation authorized and activated, and the history read
     /// again. One the history moved under is rebased onto the entry now in force, keeping its key (units already name
     /// it), and tried again next tick.
@@ -576,9 +601,9 @@ impl Ledger {
             return;
         }
         let due = lock(&self.rated).take();
-        if let Some((card, actor)) = due {
+        if let Some((sheet, actor)) = due {
             let book = read(&self.prices).clone();
-            self.stage(&book, card, &actor);
+            self.stage(&book, sheet, &actor);
         }
         loop {
             let front = lock(&self.staged).first().cloned();
@@ -611,9 +636,9 @@ impl Ledger {
         }
     }
 
-    /// Stages the entry rate card `card` (resolved by `actor`) adds after the newest staged one, or after the history:
+    /// Stages the entry rate sheet `sheet` (resolved by `actor`) adds after the newest staged one, or after the history:
     /// its era is the one units sealed from now carry (rc1's activation barrier).
-    fn stage(&self, book: &prices::Book, card: Vec<u8>, actor: &str) {
+    fn stage(&self, book: &prices::Book, sheet: Vec<u8>, actor: &str) {
         let mut staged = lock(&self.staged);
         let key = self.entry_key(book);
         let after = staged.last().map(|last| prices::Book {
@@ -622,7 +647,7 @@ impl Ledger {
         });
         if let Some(entry) = prices::change(
             after.as_ref().unwrap_or(book),
-            &card,
+            &sheet,
             key,
             self.node,
             actor,
@@ -942,7 +967,7 @@ impl Ledger {
         Some(out)
     }
 
-    /// Whether `instance` has a non-empty rate card in force without a lane for `name`.
+    /// Whether `instance` has a non-empty rate sheet in force without a lane for `name`.
     pub fn unpriced(&self, instance: &str, name: &str) -> bool {
         if !self.has_cards.load(Ordering::Acquire) {
             return false;
@@ -951,11 +976,11 @@ impl Ledger {
         cards
             .iter()
             .find(|(inst, _)| inst == instance)
-            .is_some_and(|(_, card)| !card.lanes.is_empty() && card.lane(name).is_none())
+            .is_some_and(|(_, sheet)| !sheet.lanes.is_empty() && sheet.lane(name).is_none())
     }
 
     /// The unit's fee count and price: a route that moves no money is priced at nothing; one that does is billed
-    /// one fee when it was served, and its classes at its lane's rates (unpriced when the card has no lane for it).
+    /// one fee when it was served, and its classes at its lane's rates (unpriced when the sheet has no lane for it).
     #[cfg(test)]
     fn price(&self, unit: &Unit) -> (u32, Option<(Vec<u128>, u128)>) {
         price_with(&read(&self.cards), unit)
@@ -1344,18 +1369,18 @@ impl Ledger {
         // A member row: its plane instance, member and provider.
         let mut members: Vec<((String, String, String), Tally)> = Vec::new();
         let mut keys: Vec<(String, Tally)> = Vec::new();
-        // rc1's readers: the day's metering cells of every node (committed) and this one (sealed), priced at the card in
+        // rc1's readers: the day's metering cells of every node (committed) and this one (sealed), priced at the sheet in
         // force.
         let book = read(&self.prices);
         let state = self.state();
         let cards = read(&self.cards);
         for (cell, n) in meter_cells(&state).filter(|(cell, _)| cell.day == start) {
-            // Priced at the rate card of the era it was metered under (rc1), else the card in force.
+            // Priced at the rate sheet of the era it was metered under (rc1), else the sheet in force.
             let (instance, member, _) = cell.member();
-            let era = book.card(&cell.version, cell.day.saturating_mul(1000), instance);
+            let era = book.sheet(&cell.version, cell.day.saturating_mul(1000), instance);
             let cost = match era {
-                Some(card) => price(
-                    &[(instance.to_owned(), card)],
+                Some(sheet) => price(
+                    &[(instance.to_owned(), sheet)],
                     instance,
                     member,
                     &cell.counter,
@@ -1423,7 +1448,7 @@ impl Ledger {
         self.flush_intake();
         let (sums, state) = (self.sums(), self.state());
         // rc1's reader of the `total` period: the key's own bucket at its lifetime window 0, every node's committed
-        // cells and this one's, priced at the card in force.
+        // cells and this one's, priced at the sheet in force.
         let cards = read(&self.cards);
         let spend = use_sum(&state, id, 0, true, &|c, n| priced_use(&cards, c, n));
         drop(cards);
@@ -1445,32 +1470,32 @@ impl Ledger {
 }
 
 /// Prices `unit` against a pre-locked slice of rate `cards`.
-fn price_with(cards: &[(String, Card)], unit: &Unit) -> (u32, Option<(Vec<u128>, u128)>) {
+fn price_with(cards: &[(String, RateCard)], unit: &Unit) -> (u32, Option<(Vec<u128>, u128)>) {
     if !unit.money {
         return (0, Some((vec![0; unit.classes.len()], 0)));
     }
-    let card = cards
+    let sheet = cards
         .iter()
         .find(|(instance, _)| *instance == unit.instance)
-        .map(|(_, card)| card);
+        .map(|(_, sheet)| sheet);
     let req_fee = u32::from(
         matches!(unit.end, End::Completed | End::CallerGone)
             && unit.status < 400
-            && card.is_some_and(|card| card.fee_minor > 0),
+            && sheet.is_some_and(|sheet| sheet.fee_minor > 0),
     );
-    let sess_fee = if card.is_some_and(|card| card.session_fee_minor > 0) {
+    let sess_fee = if sheet.is_some_and(|sheet| sheet.session_fee_minor > 0) {
         unit.session_fees
     } else {
         0
     };
     let fee_count = req_fee.saturating_add(sess_fee);
-    let fee_total = card.map_or(0, |c| {
+    let fee_total = sheet.map_or(0, |c| {
         u128::from(req_fee) * c.fee_minor * NANOS_PER_MINOR
             + u128::from(sess_fee) * c.session_fee_minor * NANOS_PER_MINOR
     });
-    let lane = card
+    let lane = sheet
         .zip(unit.member.as_deref())
-        .and_then(|(card, member)| card.lane(member));
+        .and_then(|(sheet, member)| sheet.lane(member));
     let Some(lane) = lane else {
         return (
             fee_count,
@@ -1635,57 +1660,57 @@ fn summed(sums: &[UnitSum], instance: &str, class: &str, name: &str) -> bool {
     sum.map_or(class == name, |sum| sum.classes.iter().any(|c| c == class))
 }
 
-/// What `n` of a hydrated cell's counter costs at the rate card in force (nano-units; 0 unpriced): its fees at the
-/// card's fee, its class at its lane's rate (rc1 prices metering at read).
-fn priced(cards: &[(String, Card)], cell: &money::Cell, n: u128) -> u128 {
+/// What `n` of a hydrated cell's counter costs at the rate sheet in force (nano-units; 0 unpriced): its fees at the
+/// sheet's fee, its class at its lane's rate (rc1 prices metering at read).
+fn priced(cards: &[(String, RateCard)], cell: &money::Cell, n: u128) -> u128 {
     let (instance, member, _) = cell.member();
     price(cards, instance, member, &cell.counter, n)
 }
 
 /// [`priced`] for a hydrated budget cell.
-fn priced_use(cards: &[(String, Card)], cell: &money::Use, n: u128) -> u128 {
+fn priced_use(cards: &[(String, RateCard)], cell: &money::Use, n: u128) -> u128 {
     let (instance, member) = cell.member();
     price(cards, instance, member, &cell.counter, n)
 }
 
 /// What `n` of `counter` on plane `instance`'s lane of `member` costs (nano-units; 0 unpriced): a fee unit on the fee
-/// lane (no member) at the card's fee, a class at its lane's rate.
+/// lane (no member) at the sheet's fee, a class at its lane's rate.
 fn price(
-    cards: &[(String, Card)],
+    cards: &[(String, RateCard)],
     instance: &str,
     member: &str,
     counter: &money::Counter,
     n: u128,
 ) -> u128 {
-    let Some(card) = cards
+    let Some(sheet) = cards
         .iter()
         .find(|(at, _)| at == instance)
-        .map(|(_, card)| card)
+        .map(|(_, sheet)| sheet)
     else {
         return 0;
     };
     match counter {
         money::Counter::Requests => 0,
         money::Counter::Billable => {
-            let fee = if card.fee_minor > 0 {
-                card.fee_minor
+            let fee = if sheet.fee_minor > 0 {
+                sheet.fee_minor
             } else {
-                card.session_fee_minor
+                sheet.session_fee_minor
             };
             n.saturating_mul(fee).saturating_mul(NANOS_PER_MINOR)
         }
         money::Counter::Unit(class) if member.is_empty() => {
             let fee = if class == "per_session" {
-                card.session_fee_minor
-            } else if card.fee_minor > 0 {
-                card.fee_minor
+                sheet.session_fee_minor
+            } else if sheet.fee_minor > 0 {
+                sheet.fee_minor
             } else {
-                card.session_fee_minor
+                sheet.session_fee_minor
             };
             n.saturating_mul(fee).saturating_mul(NANOS_PER_MINOR) / MICROS
         }
         money::Counter::Unit(class) => {
-            let rates = card.lane(member).unwrap_or_default();
+            let rates = sheet.lane(member).unwrap_or_default();
             let rate = rates
                 .iter()
                 .find(|(c, _)| c == class)
@@ -1906,8 +1931,8 @@ fn opt(text: Option<&str>) -> String {
 mod tests {
     use super::*;
 
-    fn card() -> Card {
-        Card {
+    fn card() -> RateCard {
+        RateCard {
             lanes: vec![(
                 "m".to_owned(),
                 vec![

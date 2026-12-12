@@ -267,8 +267,8 @@ pub struct Bound {
     directory: Option<Arc<dyn Directory>>,
     /// The operator's transport acceptance for this binding (empty: verified TLS only).
     accept: Accept,
-    /// Shared active-connection table and idle reuse pool for OPEN / STARTTLS / WRITE / READ / CLOSE.
-    pool: Arc<conn::ConnPool>,
+    /// Shared active-connection table and idle reuse cache for OPEN / STARTTLS / WRITE / READ / CLOSE.
+    conns: Arc<conn::ConnCache>,
     /// Operator trust-anchor handles (`{"$trust": n}`) bound for this instance.
     trust_handles: Arc<HashMap<u32, Trust>>,
     /// Operator client-certificate handles (`{"$cert": n}`) bound for this instance.
@@ -294,7 +294,7 @@ impl Bound {
             records: None,
             directory: None,
             accept: Accept::default(),
-            pool: Arc::new(conn::ConnPool::default()),
+            conns: Arc::new(conn::ConnCache::default()),
             trust_handles: Arc::default(),
             cert_handles: Arc::default(),
             unix_paths: Arc::from([]),
@@ -315,10 +315,10 @@ impl Bound {
         self
     }
 
-    /// This binding sharing `pool` for OPEN / STARTTLS / WRITE / READ / CLOSE NEEDs.
+    /// This binding sharing `conns` for OPEN / STARTTLS / WRITE / READ / CLOSE NEEDs.
     #[must_use]
-    fn pooling(mut self, pool: Arc<conn::ConnPool>) -> Self {
-        self.pool = pool;
+    fn with_conns(mut self, conns: Arc<conn::ConnCache>) -> Self {
+        self.conns = conns;
         self
     }
 
@@ -767,7 +767,7 @@ impl Bound {
 
 impl Needs for Bound {
     fn retire(&self, instance: u64) {
-        self.pool.retire(instance);
+        self.conns.retire(instance);
     }
 
     async fn open(
@@ -780,7 +780,7 @@ impl Needs for Bound {
             return Err(NeedErr::Denied);
         }
         let policy = self.open_policy();
-        self.pool.open(cx, n, &policy, res).await
+        self.conns.open(cx, n, &policy, res).await
     }
 
     async fn starttls(
@@ -794,7 +794,7 @@ impl Needs for Bound {
             return Err(NeedErr::Denied);
         }
         let policy = self.open_policy();
-        self.pool.starttls(cx, c, tls, &policy, res).await
+        self.conns.starttls(cx, c, tls, &policy, res).await
     }
 
     async fn write(
@@ -807,7 +807,7 @@ impl Needs for Bound {
         if *cx.name != *self.name {
             return Err(NeedErr::Denied);
         }
-        self.pool.write(cx, c, bytes, res).await
+        self.conns.write(cx, c, bytes, res).await
     }
 
     async fn read(
@@ -820,14 +820,14 @@ impl Needs for Bound {
         if *cx.name != *self.name {
             return Err(NeedErr::Denied);
         }
-        self.pool.read(cx, c, max, res).await
+        self.conns.read(cx, c, max, res).await
     }
 
     async fn close(&self, cx: &Caller<'_>, c: ConnId, reusable: bool) {
         if *cx.name != *self.name {
             return;
         }
-        self.pool.close(cx, c, reusable);
+        self.conns.close(cx, c, reusable);
     }
 
     async fn directory(
@@ -846,7 +846,7 @@ impl Needs for Bound {
     }
 
     fn release(&self, cx: &Caller<'_>) {
-        self.pool.release(cx);
+        self.conns.release(cx);
     }
 
     async fn fetch(
@@ -960,7 +960,7 @@ pub struct Opening {
     outbound: Arc<Outbound>,
     records: Option<Arc<dyn Records>>,
     directory: Option<Arc<dyn Directory>>,
-    pool: Arc<conn::ConnPool>,
+    conns: Arc<conn::ConnCache>,
     pub(crate) secret: Option<SecureVec>,
     /// Where a refused private-reach check (BUSBAR-3164) is audited, once the node holds a ledger, and when each
     /// instance last was (rc1's per-instance window).
@@ -987,7 +987,7 @@ impl Opening {
             outbound,
             records,
             directory: None,
-            pool: Arc::new(conn::ConnPool::default()),
+            conns: Arc::new(conn::ConnCache::default()),
             secret: None,
             audit: Arc::default(),
             audited: Arc::default(),
@@ -1062,7 +1062,7 @@ impl Opening {
         bound
             .recording(self.records.clone())
             .directing(self.directory.clone())
-            .pooling(Arc::clone(&self.pool))
+            .with_conns(Arc::clone(&self.conns))
     }
 }
 

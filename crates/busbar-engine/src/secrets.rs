@@ -188,7 +188,7 @@ impl SecretCustody {
         let mut ttls: HashMap<Box<str>, Duration> = HashMap::new();
         for img in images
             .iter()
-            .filter(|i| i.kind == KindCode::Secret && i.linked)
+            .filter(|i| i.kind == KindCode::Secret && i.bundled)
         {
             let meta = Secret::describe_meta(img)?;
             if !meta.resolves_offline {
@@ -407,9 +407,7 @@ impl SecretCustody {
     /// Synchronous coded helper for boot-time provider credential resolution through `SecretCustody`.
     pub fn resolve_key_coded_sync(&self, key: &Key) -> Result<Option<SecureVec>, (u16, String)> {
         let run = || {
-            let rt = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
+            let rt = busbar_host::rt::current_thread()
                 .map_err(|e| (0u16, format!("secret runtime failed: {e}")))?;
             rt.block_on(self.resolve_key_coded(key))
         };

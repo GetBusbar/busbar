@@ -381,7 +381,7 @@ impl Serving {
     }
 }
 
-/// An access token verified by the core OAuth 2.1 issuer (`Door::verify`).
+/// An access token verified by the core authorization issuer (`Door::verify`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VerifiedToken {
     pub subject: String,
@@ -429,7 +429,7 @@ pub struct Opened {
 
 /// The planes' rate cards, the sums and attributes they declared, and each declared thing by its instance.
 type Pricing = (
-    Vec<(String, busbar_config::Card)>,
+    Vec<(String, busbar_config::RateCard)>,
     Vec<crate::audit::UnitSum>,
     Vec<crate::audit::Attribute>,
     Vec<(String, String)>,
@@ -452,7 +452,7 @@ pub struct Node {
     stopping: AtomicBool,
     inflight: AtomicUsize,
     next_id: AtomicU64,
-    /// Every opened plane's routes, in table order (the first is the llm plane's): one snapshot, swapped whole when
+    /// Every opened plane's routes, in table order: one snapshot, swapped whole when
     /// an apply or reload publishes the next (built off the request path; a request loads it once).
     servings: ArcSwap<Vec<Serving>>,
     /// The data chain (`auth.chain`) every request but a probe is authenticated by.
@@ -829,7 +829,10 @@ impl Node {
         for serving in self.servings.load().iter() {
             let term = serving.snapshot.term.as_str();
             let instance = crate::audit::instance_of(term);
-            cards.push((instance.to_owned(), settled.card(term)));
+            cards.push((
+                instance.to_owned(),
+                settled.rate_card(term, serving.snapshot.legacy),
+            ));
             // The record attributes core fills: the member that served the unit, or the member set it named.
             let facts = serving.plane.describe().flatten();
             for rec in facts.filter(|rec| rec.tag == pt::D_FACT_KEY) {
@@ -1033,8 +1036,9 @@ impl Node {
         }
         if let Some(legacy) = next.iter().find(|s| s.snapshot.legacy) {
             eprintln!(
-                " INFO busbar: {} models, {} {}",
+                " INFO busbar: {} {}, {} {}",
                 legacy.snapshot.members.len(),
+                crate::frozen_customer_text::BOOT_MEMBER_NOUN,
                 legacy.snapshot.sets.len(),
                 legacy.snapshot.term,
             );
@@ -1127,7 +1131,7 @@ impl Node {
         }
     }
 
-    /// `GET /stats`: per-lane health snapshot and pool membership scoped to the caller's grants.
+    /// `GET /stats`: per-lane health snapshot and group membership scoped to the caller's grants.
     fn stats_json(&self, principal: &Principal) -> String {
         let bindings = self.bindings.load_full();
         let grants = self.grants(&bindings, principal);
@@ -1136,7 +1140,7 @@ impl Node {
         let mut first_lane = true;
         for serving in servings.iter() {
             let term = serving.snapshot.term.as_str();
-            if term != crate::snapshot::LLM_TERM {
+            if term != crate::frozen_customer_text::LEGACY_TERM {
                 continue;
             }
             for (at, member) in serving.snapshot.members.iter().enumerate() {
@@ -1171,7 +1175,8 @@ impl Node {
                 first_lane = false;
                 let _ = write!(
                     out,
-                    r#"{{"model":{},"provider":{},"availability":{},"breaker_state":{},"ok":{ok},"err":{err},"client_fault":0,"inflight":{inflight},"usable":{usable},"dead":false,"dead_reason":"","cooldown_remaining_s":0,"streak":{streak},"budget":{budget},"at_capacity":false,"recovery_hint_ms":null,"available":"unbounded"}}"#,
+                    r#"{{"{}":{},"provider":{},"availability":{},"breaker_state":{},"ok":{ok},"err":{err},"client_fault":0,"inflight":{inflight},"usable":{usable},"dead":false,"dead_reason":"","cooldown_remaining_s":0,"streak":{streak},"budget":{budget},"at_capacity":false,"recovery_hint_ms":null,"available":"unbounded"}}"#,
+                    crate::frozen_customer_text::STATS_MEMBER_KEY,
                     busbar_errors::quote(&member.name),
                     busbar_errors::quote(&member.provider),
                     busbar_errors::quote(availability),
@@ -1179,21 +1184,21 @@ impl Node {
                 );
             }
         }
-        out.push_str(r#"],"pools":{"#);
-        let mut first_pool = true;
+        out.push_str(crate::frozen_customer_text::STATS_GROUPS_OPEN);
+        let mut first_group = true;
         for serving in servings.iter() {
             let term = serving.snapshot.term.as_str();
-            if term != crate::snapshot::LLM_TERM {
+            if term != crate::frozen_customer_text::LEGACY_TERM {
                 continue;
             }
             for set in &serving.snapshot.sets {
                 if !grants.permits(term, &set.name) {
                     continue;
                 }
-                if !first_pool {
+                if !first_group {
                     out.push(',');
                 }
-                first_pool = false;
+                first_group = false;
                 let _ = write!(out, "{}:[", busbar_errors::quote(&set.name));
                 for (i, &idx) in set.members.iter().enumerate() {
                     if i > 0 {
@@ -1301,14 +1306,16 @@ impl Node {
                 );
                 return flush(out).await;
             }
-            // RFC 9728 protected-resource metadata (`GET /.well-known/oauth-protected-resource<suffix>`):
+            // RFC 9728 protected-resource metadata:
             // public before Authenticate, matching any mounted route's audience path suffix.
             if (method == "GET" || method == "HEAD")
-                && (path == "/.well-known/oauth-protected-resource"
-                    || path.starts_with("/.well-known/oauth-protected-resource/"))
+                && (path == crate::frozen_customer_text::WELL_KNOWN_PROTECTED_RESOURCE
+                    || path.starts_with(
+                        crate::frozen_customer_text::WELL_KNOWN_PROTECTED_RESOURCE_PREFIX,
+                    ))
             {
                 let suffix = path
-                    .strip_prefix("/.well-known/oauth-protected-resource")
+                    .strip_prefix(crate::frozen_customer_text::WELL_KNOWN_PROTECTED_RESOURCE)
                     .unwrap_or("");
                 let servings = self.servings.load_full();
                 if let Some(aud) = protected_resource_audience(&servings, suffix) {
@@ -1507,7 +1514,7 @@ impl Node {
                 }
                 return flush(out).await;
             }
-            // `GET /stats`: per-lane health snapshot and pool membership behind the data auth chain.
+            // `GET /stats`: per-lane health snapshot and group membership behind the data auth chain.
             if (method == "GET" || method == "HEAD") && path == "/stats" {
                 let body = self.stats_json(&principal);
                 whole(out, 200, JSON, &body, &[]);
@@ -1550,7 +1557,7 @@ impl Node {
                 };
                 // Approve (GS-1): refuse a caller whose grant reaches nothing on this plane before judging
                 // oversized bodies (413) or HTTP/1.1 trailers (400), while letting normal requests reach the
-                // plane so protocol-native refusal envelopes (e.g. gRPC status in trailers) are preserved.
+                // plane so protocol-native refusal envelopes (e.g. transport status in trailers) are preserved.
                 if over || has_header(Records::new(&request.head), "trailer") {
                     let term = serving.snapshot.term.as_str();
                     let plane_names = serving.snapshot.names();
@@ -1584,7 +1591,7 @@ impl Node {
                     }
                     return flush(out).await;
                 }
-                // Multi-plane listing route (CM-15, e.g. GET /v1/models across pools + decisions): pick the granted
+                // Multi-plane catalog listing route (CM-15): pick the granted
                 // plane when only one is granted, or merge all granted planes' visible names onto the first.
                 let mut extra_catalog: Vec<&str> = Vec::new();
                 if route.flags & busbar_plugin_sdk::plane::ROUTE_CATALOG != 0 {
@@ -1777,7 +1784,10 @@ fn challenge_for(matched: Option<(&Serving, &Route)>, rejected: bool) -> Cow<'st
     } else {
         format!("/{path}")
     };
-    let meta = format!("{origin}/.well-known/oauth-protected-resource{suffix}");
+    let meta = format!(
+        "{origin}{}{suffix}",
+        crate::frozen_customer_text::WELL_KNOWN_PROTECTED_RESOURCE
+    );
     let header = if rejected {
         format!("Bearer error=\"invalid_token\", resource_metadata=\"{meta}\"")
     } else {

@@ -905,7 +905,7 @@ pub struct SecretMeta {
     pub resolves_offline: bool,
 }
 
-/// An opened `KindCode::Secret` plugin instance (e.g. `secret-env`, `secret-file`, `secret-vault`).
+/// An opened `KindCode::Secret` plugin instance.
 pub struct Secret {
     proxy: SecretProxy,
     meta: SecretMeta,
@@ -940,7 +940,7 @@ impl Secret {
             .map_err(|e| fail(&format!("invalid D_SUGAR: {e:?}")))?;
         let resolves_offline = scodec::decode_resolves_offline(Records::new(&items))
             .map_err(|e| fail(&format!("invalid D_RESOLVES_OFFLINE: {e:?}")))?;
-        if resolves_offline && !image.linked {
+        if resolves_offline && !image.bundled {
             return Err(fail("describe.resolves_offline: only compiled-in secret images may declare D_RESOLVES_OFFLINE"));
         }
         let mut ref_schema: Option<Box<str>> = None;
@@ -1279,7 +1279,7 @@ pub enum AuditDeliverOut {
     Retry,
 }
 
-/// An opened `KindCode::Export` plugin instance (Prometheus, OTLP, webhook, file, or third-party).
+/// An opened `KindCode::Export` plugin instance.
 pub struct Export {
     proxy: ExportProxy,
     meta: ExportMeta,

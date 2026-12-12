@@ -2,10 +2,9 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! The plane kinds of the admin discovery (rc1's `GET /kinds?category=plane` rows, `GET /kinds/{kind}/instances`
-//! and `GET /kinds/{kind}/instances/{id}` for a plane kind). Every linked plane image is one kind, named by its
-//! instance key (rc1's `plane_kind` of the key: `llm`, `mcp`, `a2a`, `streaming`, `decisions`) and stating the
-//! root term its describe declares; a plane the generation in force opened is its one instance, whose describe
-//! lists the data and upgrade routes it serves (`runtime.plane.data_routes`).
+//! and `GET /kinds/{kind}/instances/{id}` for a plane kind). Every admitted plane image is one kind, named by its
+//! instance key and stating the root term its describe declares; a plane the generation in force opened is its one
+//! instance, whose describe lists the data and upgrade routes it serves (`runtime.plane.data_routes`).
 
 use std::fmt::Write as _;
 

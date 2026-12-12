@@ -21,19 +21,47 @@ use crate::tls::Outbound;
 const FETCH_MAX_BYTES: u64 = 128 * 1024 * 1024;
 
 /// One `plugins.fetch` entry specifying a tarball URL, optional SHA-256 hex pin, and local filename.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct FetchSpec {
     pub url: String,
     pub sha256: Option<String>,
     pub filename: String,
 }
 
+impl std::fmt::Debug for FetchSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "FetchSpec {{ url: {:?}, sha256: {:?}, filename: {:?} }}",
+            printable_url(&self.url),
+            self.sha256,
+            self.filename
+        )
+    }
+}
+
 /// Outcome of processing one [`FetchSpec`].
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum FetchOutcome {
     Cached { filename: String },
     Fetched { filename: String },
     Warned { url: String, error: String },
+}
+
+impl std::fmt::Debug for FetchOutcome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Cached { filename } => write!(f, "Cached {{ filename: {filename:?} }}"),
+            Self::Fetched { filename } => write!(f, "Fetched {{ filename: {filename:?} }}"),
+            Self::Warned { url, error } => {
+                write!(
+                    f,
+                    "Warned {{ url: {:?}, error: {error:?} }}",
+                    printable_url(url)
+                )
+            }
+        }
+    }
 }
 
 /// Redacts userinfo (`user:pass@`), `?query`, and `#fragment` from `raw` before logging/errors.
@@ -85,9 +113,7 @@ async fn fetch_one(
         let ok = std::fs::read(dir.join(f))
             .is_ok_and(|b| hex_lower(&busbar_crypto::sha256(&b)).eq_ignore_ascii_case(pin));
         if ok {
-            return Ok(FetchOutcome::Cached {
-                filename: f.clone(),
-            });
+            return Ok(FetchOutcome::Cached { filename: f.into() });
         }
     }
     let reach = if outbound.allow_private {
@@ -108,10 +134,10 @@ async fn fetch_one(
     let fetched = fetch(transport, outbound, req)
         .await
         .map_err(|e| format!("plugins.fetch '{safe}': download failed ({e:?})"))?;
-    if fetched.status != 200 {
+    let st = fetched.status;
+    if st != 200 {
         return Err(format!(
-            "plugins.fetch '{safe}': unexpected HTTP status {}",
-            fetched.status
+            "plugins.fetch '{safe}': unexpected HTTP status {st}"
         ));
     }
     let bytes = fetched.body.as_slice();
@@ -126,9 +152,7 @@ async fn fetch_one(
     tarball::unpack(bytes)
         .map_err(|why| format!("plugins.fetch '{safe}': invalid plugin tarball ({why})"))?;
     write_atomic(dir, f, bytes)?;
-    Ok(FetchOutcome::Fetched {
-        filename: f.clone(),
-    })
+    Ok(FetchOutcome::Fetched { filename: f.into() })
 }
 
 /// Downloads and pins tarballs into `dir` BEFORE `dir::preflight` / signature verification runs.
@@ -150,41 +174,28 @@ pub async fn fetch_plugins(
             }),
         }
     }
-    if errors.is_empty() {
-        Ok(outcomes)
-    } else {
-        Err(errors)
-    }
+    errors.is_empty().then_some(outcomes).ok_or(errors)
 }
 
 /// Synchronous wrapper around [`fetch_plugins`] for boot-time preflight.
 pub fn fetch_plugins_sync(
     dir: &Path,
     specs: &[FetchSpec],
-    fatal_on_miss: bool,
-    transport: &Transport,
-    outbound: &Outbound,
+    fatal: bool,
+    tx: &Transport,
+    out: &Outbound,
 ) -> Result<Vec<FetchOutcome>, Vec<String>> {
     let run = || {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
+        let rt = crate::rt::current_thread()
             .map_err(|e| vec![format!("plugins.fetch runtime failed: {e}")])?;
-        rt.block_on(fetch_plugins(
-            dir,
-            specs,
-            fatal_on_miss,
-            transport,
-            outbound,
-        ))
+        rt.block_on(fetch_plugins(dir, specs, fatal, tx, out))
     };
-    if tokio::runtime::Handle::try_current().is_ok() {
-        std::thread::scope(|s| {
-            s.spawn(run)
-                .join()
-                .map_err(|_| vec!["plugins.fetch thread panicked".to_owned()])?
-        })
-    } else {
-        run()
+    if tokio::runtime::Handle::try_current().is_err() {
+        return run();
     }
+    std::thread::scope(|s| {
+        s.spawn(run)
+            .join()
+            .map_err(|_| vec!["plugins.fetch thread panicked".into()])?
+    })
 }

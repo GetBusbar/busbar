@@ -27,10 +27,8 @@ pub use auth::{Binding, Ceiling, Chains, Delegated, Member, Minting, Provisionin
 pub use exports::{ExportConfig, ExportDest};
 pub use hooks::{HookDef, HookGrant, HookOnError, HookStage};
 pub use launch::TlsRefs;
-pub use load::{
-    load, load_as, locate, Key, Model, Provider, SecretInstanceConfig, Settled, Source,
-};
-pub use money::{Card, Group, Limit, Metric, Priced};
+pub use load::{load, load_as, locate, Key, Provider, SecretInstanceConfig, Settled, Source};
+pub use money::{Group, Limit, Metric, Priced, RateCard};
 pub use planes::{Approval, Entry, Plane, StdioCommand, Walks};
 
 #[cfg(test)]

@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! Hook runtime (Stage-2 Subsystem 2b): executes `KindCode::Hook` plugins at
-//! `POINT_ROUTE` (ranking/complexity/gates), `STAGE_SEND` (pre-send gates & taps),
+//! `POINT_ROUTE` (ordering/scoring/gates), `STAGE_SEND` (pre-send gates & taps),
 //! `STAGE_OUTPUT` (response gates & taps), and `POINT_NOTIFY` (post-exchange taps).
 
 use std::collections::HashMap;
@@ -70,10 +70,7 @@ fn spawn_tap_worker() -> tokio::sync::mpsc::Sender<TapJob> {
     std::thread::Builder::new()
         .name("busbar-hook-taps".into())
         .spawn(move || {
-            let Ok(rt) = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-            else {
+            let Ok(rt) = busbar_host::rt::current_thread() else {
                 return;
             };
             rt.block_on(async move {
@@ -167,7 +164,7 @@ impl HookRuntime {
         refusals
     }
 
-    /// Opens linked `D_WORD` routing hooks (`hooks-ranking`) plus every operator-configured `hooks.<name>`.
+    /// Opens linked `D_WORD` routing hooks plus every operator-configured `hooks.<name>`.
     pub fn open(images: &[Image], settled: &Settled, opening: &Opening) -> Result<Self, Refusal> {
         let mut word_hooks: HashMap<Box<str>, Arc<Hook>> = HashMap::new();
         let mut route_gates = Vec::new();
@@ -179,7 +176,7 @@ impl HookRuntime {
 
         for img in images
             .iter()
-            .filter(|i| i.kind == KindCode::Hook && i.linked)
+            .filter(|i| i.kind == KindCode::Hook && i.bundled)
         {
             let Ok(meta) = Hook::describe_meta(img) else {
                 continue;

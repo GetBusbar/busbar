@@ -143,10 +143,7 @@ fn spawn_stream_worker(
     std::thread::Builder::new()
         .name(format!("busbar-export-{stream}"))
         .spawn(move || {
-            let Ok(rt) = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-            else {
+            let Ok(rt) = busbar_host::rt::current_thread() else {
                 return;
             };
             rt.block_on(async move {
@@ -243,10 +240,7 @@ fn spawn_audit_worker(
     std::thread::Builder::new()
         .name("busbar-export-audit".into())
         .spawn(move || {
-            let Ok(rt) = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-            else {
+            let Ok(rt) = busbar_host::rt::current_thread() else {
                 return;
             };
             rt.block_on(async move {
@@ -498,7 +492,10 @@ impl ExportHub {
     /// Renders a mounted pull scope (e.g. `/metrics` or `/metrics/hooks`) via its `KindCode::Export` plugin.
     pub fn render_scope(&self, path: &str) -> Option<RenderedScope> {
         let (export, scope) = self.pull_scopes.get(path)?;
-        let families = crate::metrics::registry().families(("pool", "model"));
+        let families = crate::metrics::registry().families((
+            crate::frozen_customer_text::METRIC_LABEL_GROUP,
+            crate::frozen_customer_text::METRIC_LABEL_MEMBER,
+        ));
         let label_vecs: Vec<Vec<LabelGroup<'_>>> = families
             .iter()
             .map(|f| {

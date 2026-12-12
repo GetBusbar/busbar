@@ -47,7 +47,7 @@ pub struct Store {
     info: Info,
     /// The store's `max_out`: the largest request it accepts.
     max_out: usize,
-    /// Bound NEED answers for network stores (`postgres`, `mysql`, `valkey`); `None` falls back to `Host`.
+    /// Bound NEED answers for network stores; `None` falls back to `Host`.
     bound: Option<Bound>,
 }
 

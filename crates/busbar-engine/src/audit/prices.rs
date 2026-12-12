@@ -3,7 +3,7 @@
 
 //! The rate-card price history (rc1's `busbar.prices1`: `cost/history.rs`, `persistence/prices.rs` and
 //! `prices/runtime.rs`), byte for byte: the fleet-shared, dated history of the rate cards the configuration resolved,
-//! so money is priced at the rate card it was earned under.
+//! so money is priced at the rate sheet it was earned under.
 //!
 //! Rows in namespace `busbar.prices1`: `E ‖ key` the entry (JSON: `v`, `from`, `until`, `appended_at`, `author`,
 //! `actor`, `base`, `writer`, `set`, `rate_card` (rc1's `StoredRateCard`), `correction`), `S ‖ key` its status (JSON:
@@ -12,7 +12,7 @@
 //! bytes of its key's SHA-256, and a metering row names it as `busbar.rate_card.entry.v1:<24 hex>`.
 //!
 //! An entry this build writes is complete when written (`own: false`, `phase: active`, rc1's form of an entry no
-//! activation follows): the opening entry when the history is empty (the booting rate card, effective from 0), a
+//! activation follows): the opening entry when the history is empty (the booting rate sheet, effective from 0), a
 //! change whenever the configuration resolves different rate cards, an amend over a closed window, a void. Reading
 //! resolves as rc1's history does: at an instant, the newest live entry covering it; an amend covering the instance
 //! overrides the era an earlier entry opened; of several openings the oldest wins.
@@ -20,7 +20,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use busbar_config::Card;
+use busbar_config::RateCard;
 use busbar_plugin_sdk::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
 
 use super::body::hex;
@@ -43,7 +43,7 @@ pub(super) enum Author {
     Migrated(String),
 }
 
-/// One stored entry (rc1's `StoredEntry`), its rate card as stored and as the cards it prices by plane.
+/// One stored entry (rc1's `StoredEntry`), its rate sheet as stored and as the cards it prices by plane.
 #[derive(Clone, Debug)]
 pub(super) struct Entry {
     pub(super) key: [u8; 20],
@@ -55,7 +55,7 @@ pub(super) struct Entry {
     pub(super) base: Option<[u8; 20]>,
     pub(super) writer: u64,
     pub(super) set: Vec<String>,
-    pub(super) card: Vec<u8>,
+    pub(super) sheet: Vec<u8>,
     pub(super) voided: bool,
     /// Its entry and status rows as stored (empty for one not written yet): what a guard on it names.
     stored: (Vec<u8>, Vec<u8>),
@@ -118,17 +118,17 @@ fn read_rate(value: &json::Value) -> Option<u128> {
 /// Each lane's units and their nano-unit rates.
 type Lanes = BTreeMap<String, BTreeMap<String, u128>>;
 
-/// A plane's card in a [`Stored`]: its lanes, and its fees (per request, per session).
-type PlaneCard = (Option<Lanes>, Option<(i64, i64)>);
+/// A plane's sheet in a [`Stored`]: its lanes, and its fees (per request, per session).
+type PlaneSheet = (Option<Lanes>, Option<(i64, i64)>);
 
-/// rc1's `StoredRateCard` (`config/rate_card.rs`): the flat card, the flat request fee, and per plane its lanes and its
-/// fees (per request, per session). One model read and written by every use: the resolver, pricing, the history
+/// rc1's `StoredRateCard` (`config/rate_card.rs`): the flat sheet, the flat request fee, and per plane its lanes and its
+/// fees (per request, per session). One shape read and written by every use: the resolver, pricing, the history
 /// page and a correction's overlay.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Stored {
     flat: Option<Lanes>,
     fee: i64,
-    planes: BTreeMap<String, PlaneCard>,
+    planes: BTreeMap<String, PlaneSheet>,
 }
 
 fn lanes_of(value: &json::Value) -> Option<Lanes> {
@@ -208,14 +208,14 @@ impl Stored {
             None => out.push_str("null"),
         }
         let _ = write!(out, r#","per_request_fee":{},"planes":{{"#, self.fee);
-        for (n, (plane, (card, fees))) in self.planes.iter().enumerate() {
+        for (n, (plane, (sheet, fees))) in self.planes.iter().enumerate() {
             let _ = write!(out, "{}{}:{{", if n == 0 { "" } else { "," }, quote(plane));
-            if let Some(card) = card {
+            if let Some(sheet) = sheet {
                 out.push_str(r#""rate_card":"#);
-                lanes(&mut out, card);
+                lanes(&mut out, sheet);
             }
             if let Some((per_request, per_session)) = fees {
-                let comma = if card.is_some() { "," } else { "" };
+                let comma = if sheet.is_some() { "," } else { "" };
                 let _ = write!(
                     out,
                     r#"{comma}"fees":{{"per_request":{per_request},"per_session":{per_session}}}"#
@@ -229,13 +229,13 @@ impl Stored {
 }
 
 /// rc1's `StoredRateCard` bytes of the cards `resolved` names (`Settled::rate_card_bytes`: per plane term its fees and
-/// its lanes' nano-unit rates), each plane by its instance: no flat card, a flat fee of 0.
-pub(super) fn stored_card(resolved: &[u8]) -> Option<Vec<u8>> {
+/// its lanes' nano-unit rates), each plane by its instance: no flat sheet, a flat fee of 0.
+pub(super) fn stored_sheet(resolved: &[u8]) -> Option<Vec<u8>> {
     let doc = json::parse_value(resolved).ok()?;
     let mut stored = Stored::default();
-    for (term, card) in doc.as_object()?.iter() {
+    for (term, sheet) in doc.as_object()?.iter() {
         let mut lanes = Lanes::new();
-        for (lane, units) in card
+        for (lane, units) in sheet
             .get("rate_card")
             .and_then(json::Value::as_object)
             .iter()
@@ -248,32 +248,33 @@ pub(super) fn stored_card(resolved: &[u8]) -> Option<Vec<u8>> {
             lanes.insert(lane.to_owned(), rates.collect::<Option<_>>()?);
         }
         let fee = |name: &str| {
-            card.get("fees")
+            sheet
+                .get("fees")
                 .and_then(|f| f.get(name))
                 .and_then(json::Value::as_i64)
                 .unwrap_or(0)
         };
         let fees = (fee("per_request"), fee("per_session"));
-        let card = (!lanes.is_empty()).then_some(lanes);
+        let sheet = (!lanes.is_empty()).then_some(lanes);
         let fees = (fees != (0, 0)).then_some(fees);
-        if card.is_some() || fees.is_some() {
+        if sheet.is_some() || fees.is_some() {
             stored
                 .planes
-                .insert(super::instance_of(term).to_owned(), (card, fees));
+                .insert(super::instance_of(term).to_owned(), (sheet, fees));
         }
     }
     Some(stored.bytes())
 }
 
-/// The card of plane instance `plane` a stored rate card prices by (`None`: it names no such plane).
-pub(super) fn card_of(stored: &[u8], plane: &str) -> Option<Card> {
+/// The sheet of plane instance `plane` a stored rate sheet prices by (`None`: it names no such plane).
+pub(super) fn sheet_of(stored: &[u8], plane: &str) -> Option<RateCard> {
     let (lanes, fees) = Stored::parse(stored)?.planes.remove(plane)?;
     let lanes = lanes
         .unwrap_or_default()
         .into_iter()
         .map(|(lane, units)| (lane, units.into_iter().collect()));
     let (fee, session_fee) = fees.unwrap_or((0, 0));
-    Some(Card {
+    Some(RateCard {
         lanes: lanes.collect(),
         fee_minor: u128::try_from(fee).unwrap_or(0),
         session_fee_minor: u128::try_from(session_fee).unwrap_or(0),
@@ -302,7 +303,7 @@ impl Entry {
             quote(&self.actor),
             self.writer,
             set.join(","),
-            String::from_utf8_lossy(&self.card),
+            String::from_utf8_lossy(&self.sheet),
         )
         .into_bytes()
     }
@@ -342,8 +343,8 @@ impl Entry {
                 .and_then(json::Value::as_str)
                 .map(str::to_owned)
         };
-        let raw_card = json::to_vec(doc.get("rate_card")?).ok()?;
-        let card = Stored::parse(&raw_card).map_or(raw_card, |s| s.bytes());
+        let raw_sheet = json::to_vec(doc.get("rate_card")?).ok()?;
+        let sheet = Stored::parse(&raw_sheet).map_or(raw_sheet, |s| s.bytes());
         let entry = Self {
             key,
             from: activation.or_else(|| doc.get("from")?.as_u64())?,
@@ -354,7 +355,7 @@ impl Entry {
             base: text("base").and_then(|base| unhex(&base)),
             writer: doc.get("writer")?.as_u64()?,
             set: Vec::new(),
-            card,
+            sheet,
             voided: false,
             stored: (value.to_vec(), status.to_vec()),
         };
@@ -482,10 +483,10 @@ impl Book {
             .map(|entry| (entry.from, format!("{VERSION_PREFIX}{}", id(&entry.key))))
     }
 
-    /// The card of plane `plane` a metering row of era `version` is priced by at `wall` (ms; rc1's
+    /// The sheet of plane `plane` a metering row of era `version` is priced by at `wall` (ms; rc1's
     /// `rate_card_for_raw_era`): the era's entry, or a newer amend covering `wall`. `None`: an era this history does
-    /// not hold (priced at the card in force).
-    pub(super) fn card(&self, version: &str, wall: u64, plane: &str) -> Option<Card> {
+    /// not hold (priced at the sheet in force).
+    pub(super) fn sheet(&self, version: &str, wall: u64, plane: &str) -> Option<RateCard> {
         let wanted = version.strip_prefix(VERSION_PREFIX)?;
         let original = self.entries.iter().find(|entry| id(&entry.key) == wanted)?;
         let amended = self
@@ -493,7 +494,7 @@ impl Book {
             .iter()
             .rev()
             .find(|e| e.amend() && e.covers(wall) && e.key > original.key);
-        card_of(&amended.unwrap_or(original).card, plane)
+        sheet_of(&amended.unwrap_or(original).sheet, plane)
     }
 
     /// The spans each entry is the one in force over (rc1's `in_force`): every boundary of a live entry, each run of
@@ -681,16 +682,20 @@ fn row(
         let _ = write!(out, r#","envelope":{}"#, quote(&envelope));
     }
     out.push_str(r#","rate_card":"#);
-    card_row(out, &entry.card);
+    sheet_row(out, &entry.sheet);
     out.push('}');
 }
 
-/// A stored rate card as rc1's history row prints it (`RateHistoryRateCard`).
-fn card_row(out: &mut String, stored: &[u8]) {
-    let card = Stored::parse(stored).unwrap_or_default();
-    let _ = write!(out, r#"{{"per_request_fee_minor":"{}","cards":["#, card.fee);
-    let flat = card.flat.iter().map(|lanes| (None, lanes));
-    let planes = card
+/// A stored rate sheet as rc1's history row prints it (`RateHistoryRateCard`).
+fn sheet_row(out: &mut String, stored: &[u8]) {
+    let sheet = Stored::parse(stored).unwrap_or_default();
+    let _ = write!(
+        out,
+        r#"{{"per_request_fee_minor":"{}","cards":["#,
+        sheet.fee
+    );
+    let flat = sheet.flat.iter().map(|lanes| (None, lanes));
+    let planes = sheet
         .planes
         .iter()
         .filter_map(|(plane, (lanes, _))| Some((Some(plane), lanes.as_ref()?)));
@@ -725,7 +730,7 @@ fn card_row(out: &mut String, stored: &[u8]) {
         out.push_str("]}");
     }
     out.push_str(r#"],"plane_fees":["#);
-    let fees = card
+    let fees = sheet
         .planes
         .iter()
         .filter_map(|(plane, (_, fees))| Some((plane, (*fees)?)));
@@ -783,18 +788,18 @@ pub(super) fn next_key(book: &Book, boot: [u8; 8], counter: u32, now_ms: u64) ->
     key
 }
 
-/// The entry a configuration that resolved rate card `card` (rc1's `StoredRateCard` bytes) adds: the opening entry
-/// on an empty history, a change when the card in force differs, nothing when it is the same.
+/// The entry a configuration that resolved rate sheet `sheet` (rc1's `StoredRateCard` bytes) adds: the opening entry
+/// on an empty history, a change when the sheet in force differs, nothing when it is the same.
 pub(super) fn change(
     book: &Book,
-    card: &[u8],
+    sheet: &[u8],
     key: [u8; 20],
     node: u64,
     actor: &str,
     now_ms: u64,
 ) -> Option<Entry> {
     let previous = book.at(now_ms);
-    if previous.is_some_and(|entry| entry.card == card) {
+    if previous.is_some_and(|entry| entry.sheet == sheet) {
         return None;
     }
     let opening = book.entries.is_empty();
@@ -812,9 +817,9 @@ pub(super) fn change(
         base: previous.map(|entry| entry.key),
         writer: node,
         set: previous
-            .map(|entry| differing(&entry.card, card))
+            .map(|entry| differing(&entry.sheet, sheet))
             .unwrap_or_default(),
-        card: card.to_vec(),
+        sheet: sheet.to_vec(),
         voided: false,
         stored: (Vec::new(), Vec::new()),
     })
@@ -822,7 +827,7 @@ pub(super) fn change(
 
 /// One operator correction of the price history (rc1's `Correction`, `POST /ledger/amend-rate-history`): the window
 /// `[from_ms, until_ms)` (UTC day boundaries), the reason, the request fee it sets (the flat one, or `plane`'s), and
-/// the cells it prices: `(lane, class, nano-units per unit)`, a lane `<plane>\u{1f}<lane>` or a flat card's.
+/// the cells it prices: `(lane, class, nano-units per unit)`, a lane `<plane>\u{1f}<lane>` or a flat sheet's.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Correction {
     pub from_ms: u64,
@@ -841,18 +846,18 @@ pub struct Amended {
     pub reason_sha256_hex: String,
 }
 
-/// The rates `cell` names in a stored card: its plane's or the flat card's lane.
-fn lane_mut<'c>(card: &'c mut Stored, lane: &str) -> Option<&'c mut BTreeMap<String, u128>> {
+/// The rates `cell` names in a stored sheet: its plane's or the flat sheet's lane.
+fn lane_mut<'c>(sheet: &'c mut Stored, lane: &str) -> Option<&'c mut BTreeMap<String, u128>> {
     match lane.split_once('\u{1f}') {
-        Some((plane, lane)) => card.planes.get_mut(plane)?.0.as_mut()?.get_mut(lane),
-        None => card.flat.as_mut()?.get_mut(lane),
+        Some((plane, lane)) => sheet.planes.get_mut(plane)?.0.as_mut()?.get_mut(lane),
+        None => sheet.flat.as_mut()?.get_mut(lane),
     }
 }
 
 /// The amend entry of correction `c` (rc1's `amend_by` and its `AmendRefused` rules, in order): a history, a window on
-/// UTC day boundaries, a fee the card over it holds (the flat one, or the named plane's), a rate card in force at its
+/// UTC day boundaries, a fee the sheet over it holds (the flat one, or the named plane's), a rate sheet in force at its
 /// start, every cell a unit its lane prices, not applied already; then the cells and the fee laid over the base's
-/// stored card. A stale base is the append's to find.
+/// stored sheet. A stale base is the append's to find.
 pub(super) fn correct(
     book: &Book,
     declared: &dyn Fn(&str, &str) -> bool,
@@ -871,7 +876,7 @@ pub(super) fn correct(
     }
     let sole = book
         .sole(c.from_ms, c.until_ms)
-        .and_then(|base| Stored::parse(&base.card));
+        .and_then(|base| Stored::parse(&base.sheet));
     if let (Some(_), Some(base)) = (c.per_request_fee, &sole) {
         match &c.plane {
             None if base.flat.is_none() => return Err("no_flat_fee"),
@@ -880,10 +885,10 @@ pub(super) fn correct(
         }
     }
     let base = book.at(c.from_ms).ok_or("no_sole_price_table")?;
-    let mut card = Stored::parse(&base.card).ok_or("no_sole_price_table")?;
+    let mut sheet = Stored::parse(&base.sheet).ok_or("no_sole_price_table")?;
     if let Some(mut sole) = sole {
         if c.cells.iter().any(|(lane, class, _)| {
-            // rc1: a class the card prices on the lane, or a class or sum the lane's plane declares.
+            // rc1: a class the sheet prices on the lane, or a class or sum the lane's plane declares.
             let plane = lane.split_once('\u{1f}').map_or("", |(plane, _)| plane);
             !lane_mut(&mut sole, lane).is_some_and(|units| units.contains_key(class))
                 && !declared(plane, class)
@@ -892,15 +897,15 @@ pub(super) fn correct(
         }
     }
     let reason = hex(&busbar_crypto::sha256(c.reason.as_bytes()));
-    let fee_of = |card: &Stored| match &c.plane {
-        None => Some(card.fee),
-        Some(plane) => card
+    let fee_of = |sheet: &Stored| match &c.plane {
+        None => Some(sheet.fee),
+        Some(plane) => sheet
             .planes
             .get(plane)
             .and_then(|(_, fees)| fees.map(|(per_request, _)| per_request)),
     };
     let applied = book.entries.iter().any(|e| {
-        let Some(mut held) = Stored::parse(&e.card) else {
+        let Some(mut held) = Stored::parse(&e.sheet) else {
             return false;
         };
         e.author == Author::Amend(reason.clone())
@@ -916,15 +921,15 @@ pub(super) fn correct(
         return Err("already_applied");
     }
     for (lane, class, nanos) in &c.cells {
-        // rc1's `cells_onto`: the lane, and its plane's card, made when the base names neither.
+        // rc1's `cells_onto`: the lane, and its plane's sheet, made when the base names neither.
         let units = match lane.split_once('\u{1f}') {
-            Some((plane, _)) => card
+            Some((plane, _)) => sheet
                 .planes
                 .entry(plane.to_owned())
                 .or_default()
                 .0
                 .get_or_insert_with(Lanes::new),
-            None => card.flat.get_or_insert_with(Lanes::new),
+            None => sheet.flat.get_or_insert_with(Lanes::new),
         };
         let lane = lane
             .split_once('\u{1f}')
@@ -936,9 +941,9 @@ pub(super) fn correct(
     }
     if let Some(fee) = c.per_request_fee.map(|fee| fee.max(0)) {
         match &c.plane {
-            None => card.fee = fee,
+            None => sheet.fee = fee,
             Some(plane) => {
-                let fees = &mut card.planes.entry(plane.clone()).or_default().1;
+                let fees = &mut sheet.planes.entry(plane.clone()).or_default().1;
                 *fees = Some((fee, fees.map_or(0, |(_, per_session)| per_session)));
             }
         }
@@ -946,7 +951,7 @@ pub(super) fn correct(
     amend(
         book,
         (c.from_ms, c.until_ms),
-        card.bytes(),
+        sheet.bytes(),
         &c.reason,
         writer,
     )
@@ -957,7 +962,7 @@ pub(super) fn correct(
 pub(super) fn rebase(entry: &mut Entry, book: &Book) {
     let base = book.at(entry.from).filter(|base| base.key != entry.key);
     entry.set = base
-        .map(|base| differing(&base.card, &entry.card))
+        .map(|base| differing(&base.sheet, &entry.sheet))
         .unwrap_or_default();
     entry.base = base.map(|base| base.key);
 }
@@ -988,17 +993,17 @@ fn differing(old: &[u8], new: &[u8]) -> Vec<String> {
     out
 }
 
-/// The amend over `[from, until)` (ms) with rate card `card` and the SHA-256 of `reason` (rc1's `amend`): its base
+/// The amend over `[from, until)` (ms) with rate sheet `sheet` and the SHA-256 of `reason` (rc1's `amend`): its base
 /// must be the one live entry over the whole window (rc1's `sole_entry_over`), else the amend is stale.
 pub(super) fn amend(
     book: &Book,
     window: (u64, u64),
-    card: Vec<u8>,
+    sheet: Vec<u8>,
     reason: &str,
     (key, node, actor, now_ms): ([u8; 20], u64, &str, u64),
 ) -> Result<Entry, &'static str> {
     let (from, until) = window;
-    if until <= from || json::parse_value(&card).is_err() {
+    if until <= from || json::parse_value(&sheet).is_err() {
         return Err("invalid_amendment");
     }
     let base = book.sole(from, until).ok_or("stale_amendment")?;
@@ -1012,7 +1017,7 @@ pub(super) fn amend(
         base: Some(base.key),
         writer: node,
         set: Vec::new(),
-        card,
+        sheet,
         voided: false,
         stored: (Vec::new(), Vec::new()),
     })
@@ -1068,7 +1073,7 @@ async fn prepare(
     Ok(outcome == Outcome::Applied)
 }
 
-/// rc1's own flow for a rate card this node resolved (prepare, authorize activation, activate): the entry prepared
+/// rc1's own flow for a rate sheet this node resolved (prepare, authorize activation, activate): the entry prepared
 /// (status `own`, `prepared`) under the head and base as read, its activation authorized from `entry.from`
 /// (`activating`), then active with the head moved to it. Each step is one commit guarded by the rows the step before
 /// wrote; a step already taken (an earlier send that applied unseen) is read back and skipped. `Ok(false)`: the
