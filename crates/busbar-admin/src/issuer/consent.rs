@@ -515,7 +515,7 @@ impl Issuer {
 
     async fn consent_submit(&self, request: &Request, admin_origin: &str) -> Opened {
         let head = Records::new(&request.head);
-        let field = |name: &str| super::field(head, name);
+        let field = |name: &str| crate::header(head, name);
         let same_origin = match field("sec-fetch-site") {
             Some(site) => site.eq_ignore_ascii_case("same-origin"),
             None => field("origin").is_some_and(|o| o.eq_ignore_ascii_case(admin_origin)),

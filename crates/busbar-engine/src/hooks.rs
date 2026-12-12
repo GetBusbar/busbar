@@ -127,6 +127,7 @@ fn apply_order(eligible: &mut Vec<usize>, order: &[u32]) {
 impl HookRuntime {
     /// `--validate` check over configured `hooks.<name>` definitions (image admission, dry-run CHECK,
     /// and revision/points validation for `STAGE_SEND`/`STAGE_OUTPUT`).
+    #[must_use]
     pub fn check(images: &[Image], settled: &Settled) -> Vec<String> {
         let mut refusals = Vec::new();
         for def in settled.hooks() {
@@ -152,12 +153,14 @@ impl HookRuntime {
                     ));
                 }
             }
-            if let Err(r) = Hook::check(
-                img,
-                &def.name,
-                def.settings_json.as_bytes(),
-                Accept(def.accept),
-            ) {
+            let bound = match crate::secrets::SecretCustody::bind_check(img, &def.settings_json) {
+                Ok(b) => b,
+                Err(r) => {
+                    refusals.push(format!("hooks.{}: {}", def.name, r.text));
+                    continue;
+                }
+            };
+            if let Err(r) = Hook::check(img, &def.name, bound.as_bytes(), Accept(def.accept)) {
                 refusals.push(format!("hooks.{}: {}", def.name, r.text));
             }
         }
@@ -165,7 +168,15 @@ impl HookRuntime {
     }
 
     /// Opens linked `D_WORD` routing hooks plus every operator-configured `hooks.<name>`.
-    pub fn open(images: &[Image], settled: &Settled, opening: &Opening) -> Result<Self, Refusal> {
+    ///
+    /// # Errors
+    /// Returns a [`Refusal`] when a configured hook image is missing, fails secret binding, or refuses to open.
+    pub fn open(
+        images: &[Image],
+        settled: &Settled,
+        opening: &Opening,
+        custody: Option<&crate::secrets::SecretCustody>,
+    ) -> Result<Self, Refusal> {
         let mut word_hooks: HashMap<Box<str>, Arc<Hook>> = HashMap::new();
         let mut route_gates = Vec::new();
         let mut send_gates = Vec::new();
@@ -197,7 +208,7 @@ impl HookRuntime {
         }
 
         for def in settled.hooks() {
-            let bound = Self::open_def(images, &def, opening)?;
+            let bound = Self::open_def(images, &def, opening, custody)?;
             for w in &bound.hook.meta().words {
                 word_hooks.insert(w.clone(), Arc::clone(&bound.hook));
             }
@@ -238,7 +249,12 @@ impl HookRuntime {
         })
     }
 
-    fn open_def(images: &[Image], def: &HookDef, opening: &Opening) -> Result<BoundHook, Refusal> {
+    fn open_def(
+        images: &[Image],
+        def: &HookDef,
+        opening: &Opening,
+        custody: Option<&crate::secrets::SecretCustody>,
+    ) -> Result<BoundHook, Refusal> {
         let Some(img) = find_hook_image(images, &def.module) else {
             return Err(Refusal::new(
                 BOOT_FATAL,
@@ -248,11 +264,18 @@ impl HookRuntime {
                 ),
             ));
         };
+        let (bound_json, secrets) = match custody {
+            Some(c) => c
+                .bind_config(img, &def.settings_json)
+                .map_err(|r| Refusal::new(BOOT_FATAL, format!("hooks.{}: {}", def.name, r.text)))?,
+            None => (def.settings_json.clone(), Vec::new()),
+        };
+        let held = opening.clone().holding_all(secrets);
         let hook = Arc::new(Hook::open(
             img,
             &def.name,
-            def.settings_json.as_bytes(),
-            opening,
+            bound_json.as_bytes(),
+            &held,
             Accept(def.accept),
         )?);
         if def.stages.contains(&HookStage::Send) || def.stages.contains(&HookStage::Output) {

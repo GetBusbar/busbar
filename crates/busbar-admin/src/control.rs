@@ -9,7 +9,7 @@
 //! refused with nothing changed.
 
 use std::fmt::Write as _;
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 
 use busbar_engine::{Chain, Link};
 use busbar_host::carriers::Request;
@@ -18,7 +18,7 @@ use busbar_plugin_sdk::ffi::KindCode;
 use busbar_plugin_sdk::records::Records;
 use busbar_plugin_sdk::yaml::{self, prelude::*};
 
-use crate::{configured, hex, object, quote, Admin, Answer, Instance, Live, Who};
+use crate::{configured, hex, object, quote, rlock, wlock, Admin, Answer, Instance, Live, Who};
 
 /// The built-in key verifier's chain name.
 const KEYS: &str = "keys";
@@ -64,28 +64,28 @@ pub(crate) fn load_persisted_admin_auth(
     let Some(asked) = seq.iter().map(Value::as_str).collect::<Option<Vec<_>>>() else {
         return warn("entry is not a string");
     };
-    build_chain(&asked, verifiers).map_or_else(
-        |name| warn(&format!("verifier '{name}' is unavailable")),
-        Some,
-    )
+    build_chain(&asked, verifiers)
+        .map_or_else(|n| warn(&format!("verifier '{n}' is unavailable")), Some)
 }
 
 fn build_chain(asked: &[&str], verifiers: &[crate::Verifier]) -> Result<Chain, String> {
-    let mut links = Vec::with_capacity(asked.len());
-    for &name in asked {
-        if name == KEYS {
-            links.push(Link::Keys);
-        } else if let Some(v) = verifiers.iter().find(|v| v.name == name) {
-            links.push(Link::Plugin {
-                name: v.name.clone(),
-                auth: Arc::clone(&v.auth),
-                operator: v.operator,
-            });
-        } else {
-            return Err(name.to_owned());
-        }
-    }
-    Ok(Chain(links))
+    asked
+        .iter()
+        .map(|&name| {
+            if name == KEYS {
+                Ok(Link::Keys)
+            } else if let Some(v) = verifiers.iter().find(|v| v.name == name) {
+                Ok(Link::Plugin {
+                    name: v.name.clone(),
+                    auth: Arc::clone(&v.auth),
+                    operator: v.operator,
+                })
+            } else {
+                Err(name.to_owned())
+            }
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map(Chain)
 }
 
 fn to_json(v: &Value) -> String {
@@ -166,33 +166,23 @@ impl Admin {
             return invalid("missing field `admin_auth`");
         };
         if asked.is_empty() {
-            return Answer::refuse(
-                409,
-                "state_conflict",
-                "an empty admin_auth chain identifies no one: 1.6.0 has no open admin posture, so it would lock \
-                 every caller out of the admin API. Name at least one admin provider; nothing was changed",
-            );
+            return Answer::conflict("state_conflict", "an empty admin_auth chain identifies no one: 1.6.0 has no open admin posture, so it would lock every caller out of the admin API. Name at least one admin provider; nothing was changed");
         }
         let asked_refs: Vec<&str> = asked.iter().map(String::as_str).collect();
         let candidate = match build_chain(&asked_refs, &self.verifiers) {
             Ok(chain) => chain,
             Err(name) => {
-                return Answer::refuse(
-                    400,
+                return Answer::bad(
                     "unknown_module",
-                    format!("admin_auth names '{name}', which no admitted `kind: auth` plugin answers to"),
-                );
+                    format!(
+                    "admin_auth names '{name}', which no admitted `kind: auth` plugin answers to"
+                ),
+                )
             }
         };
         let outcome = candidate.authenticate(Records::new(&request.head), self.node.keys());
         if Who::of(outcome, self.node.keys()).is_none_or(|who| who.scope != "full") {
-            return Answer::refuse(
-                409,
-                "lockout_self",
-                "the new admin_auth chain would not grant THIS caller full scope — refusing to lock you out. \
-                 Authenticate with a credential the new chain accepts (at full scope) and retry, or change the chain \
-                 in config.yaml and restart",
-            );
+            return Answer::conflict("lockout_self", "the new admin_auth chain would not grant THIS caller full scope — refusing to lock you out. Authenticate with a credential the new chain accepts (at full scope) and retry, or change the chain in config.yaml and restart");
         }
         let serialized = strings(&asked);
         let Some(store) = self.node.store() else {
@@ -205,7 +195,7 @@ impl Admin {
         if let Err(err) = write_admin_auth_overlay(store, Some(serialized.as_bytes())).await {
             return err;
         }
-        *self.chain.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(candidate);
+        *wlock(&self.chain) = Arc::new(candidate);
         let version = self.groups.publish();
         Answer::new(
             200,
@@ -220,13 +210,8 @@ impl Admin {
     /// force). The configuration this node runs is applied as the next generation; a changed one is judged, opened
     /// and compiled as boot does and swapped in whole, or refused with nothing changed.
     pub(crate) async fn apply(&self, body: &[u8]) -> Answer {
-        let malformed = |why: &str| {
-            Answer::refuse(
-                400,
-                "malformed_body",
-                format!("malformed config body: {why}"),
-            )
-        };
+        let malformed =
+            |why: &str| Answer::bad("malformed_body", format!("malformed config body: {why}"));
         let Some(doc) = object(body) else {
             return malformed("expected a JSON object");
         };
@@ -347,7 +332,7 @@ impl Admin {
         self.node.remeter(&settled);
         self.groups.rebase(&settled.source.0);
         self.sync_overlay_caches(&settled.source.0);
-        *self.live.write().unwrap_or_else(PoisonError::into_inner) = Live {
+        *wlock(&self.live) = Live {
             configured: configured(&settled),
             source: settled.source,
             providers: settled.providers,
@@ -359,14 +344,8 @@ impl Admin {
     fn sync_overlay_caches(&self, source: &str) {
         let parsed = yaml::from_str::<Value>(source).unwrap_or(Value::Null);
         let (settings, hooks) = overlay_caches(&parsed, &["security", "limits"]);
-        *self
-            .root_config
-            .write()
-            .unwrap_or_else(PoisonError::into_inner) = settings;
-        *self
-            .hooks_store
-            .write()
-            .unwrap_or_else(PoisonError::into_inner) = hooks;
+        *wlock(&self.root_config) = settings;
+        *wlock(&self.hooks_store) = hooks;
     }
 
     /// Compiles and applies a mutated live config `Value` through `self.next`, or refuses without changing state.
@@ -547,15 +526,7 @@ fn merge_value(target: &mut Value, patch: &Value) {
 impl Admin {
     /// `GET /config/settings`: live root settings JSON.
     pub(crate) fn get_settings(&self) -> Answer {
-        Answer::new(
-            200,
-            to_json(
-                &self
-                    .root_config
-                    .read()
-                    .unwrap_or_else(PoisonError::into_inner),
-            ),
-        )
+        Answer::new(200, to_json(&rlock(&self.root_config)))
     }
 
     /// `PUT /config/settings`: merges live root settings into the running config and applies live via `next`.
@@ -570,12 +541,7 @@ impl Admin {
             Ok(v) => v,
             Err(refused) => return refused,
         };
-        let out = to_json(
-            &self
-                .root_config
-                .read()
-                .unwrap_or_else(PoisonError::into_inner),
-        );
+        let out = to_json(&rlock(&self.root_config));
         Answer::new(
             200,
             format!(r#"{{"applied":true,"config_version":{version},"settings":{out}}}"#),
@@ -722,8 +688,7 @@ impl Admin {
                     Err(refused) => return refused,
                 };
                 if section == "root" {
-                    *self.chain.write().unwrap_or_else(PoisonError::into_inner) =
-                        Arc::clone(&self.boot_chain);
+                    *wlock(&self.chain) = Arc::clone(&self.boot_chain);
                 }
                 self.cleared_answer(section, version)
             }
@@ -742,33 +707,26 @@ impl Admin {
     /// Read-only `/hooks/{name}` and sub-resources (`/health`, `/schema`, `/status`).
     pub(crate) fn route_hooks(&self, method: &str, route: &str, _body: &[u8]) -> Option<Answer> {
         let (name, sub) = split_hook_route(route)?;
-        match (method, sub) {
-            ("GET" | "HEAD", None) => {
-                let store = self
-                    .hooks_store
-                    .read()
-                    .unwrap_or_else(PoisonError::into_inner);
-                let Some((_, cfg)) = store.iter().find(|(n, _)| n == name) else {
-                    return Some(missing_hook(name));
-                };
-                Some(Answer::new(
-                    200,
-                    format!(r#"{{"name":{},"config":{}}}"#, quote(name), to_json(cfg)),
-                ))
-            }
-            ("GET" | "HEAD", Some("health" | "schema" | "status")) => {
-                let exists = self
-                    .hooks_store
-                    .read()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .iter()
-                    .any(|(n, _)| n == name);
-                Some(if exists {
-                    Answer::new(200, format!(r#"{{"name":{},"status":"ok"}}"#, quote(name)))
-                } else {
-                    missing_hook(name)
-                })
-            }
+        if !matches!(method, "GET" | "HEAD") {
+            return None;
+        }
+        let store = rlock(&self.hooks_store);
+        let found = store.iter().find(|(n, _)| n == name);
+        match sub {
+            None => Some(found.map_or_else(
+                || missing_hook(name),
+                |(_, cfg)| {
+                    Answer::new(
+                        200,
+                        format!(r#"{{"name":{},"config":{}}}"#, quote(name), to_json(cfg)),
+                    )
+                },
+            )),
+            Some("health" | "schema" | "status") => Some(if found.is_some() {
+                Answer::new(200, format!(r#"{{"name":{},"status":"ok"}}"#, quote(name)))
+            } else {
+                missing_hook(name)
+            }),
             _ => None,
         }
     }
@@ -818,55 +776,19 @@ impl Admin {
         route: &str,
         request: &Request,
     ) -> Option<Answer> {
-        enum Op<'a> {
-            Apply,
-            Reload,
-            AdminAuth,
-            Settings,
-            PostHook,
-            MutateHook,
-            DeleteOverlay(&'a str),
-        }
-        let (op, action, summary, honors_lock) = match (method, route) {
-            ("POST", "/config/apply") => (
-                Op::Apply,
-                "config.apply",
-                "config.apply (request body)",
-                true,
-            ),
-            ("POST", "/config/reload") => (
-                Op::Reload,
-                "config.reload",
-                "config.reload (from disk)",
-                false,
-            ),
-            ("PUT", "/admin-auth") => (
-                Op::AdminAuth,
-                "auth.admin_chain_put",
-                "auth.admin_chain_put",
-                true,
-            ),
-            ("PUT", "/config/settings") => (
-                Op::Settings,
-                "config.settings_put",
-                "config.settings_put",
-                true,
-            ),
-            ("POST", "/hooks") => (Op::PostHook, "hook.create", "hook.create", true),
+        let overlay = route
+            .strip_prefix("/overlay/")
+            .filter(|s| method == "DELETE" && !s.is_empty() && !s.contains('/'));
+        let (action, summary, honors_lock) = match (method, route) {
+            ("POST", "/config/apply") => ("config.apply", "config.apply (request body)", true),
+            ("POST", "/config/reload") => ("config.reload", "config.reload (from disk)", false),
+            ("PUT", "/admin-auth") => ("auth.admin_chain_put", "auth.admin_chain_put", true),
+            ("PUT", "/config/settings") => ("config.settings_put", "config.settings_put", true),
+            ("POST", "/hooks") => ("hook.create", "hook.create", true),
             ("PUT" | "DELETE" | "PATCH", r) if r.starts_with("/hooks/") => {
-                (Op::MutateHook, "hook.update", "hook.update", true)
+                ("hook.update", "hook.update", true)
             }
-            ("DELETE", r)
-                if r.strip_prefix("/overlay/")
-                    .is_some_and(|s| !s.is_empty() && !s.contains('/')) =>
-            {
-                (
-                    Op::DeleteOverlay(r.strip_prefix("/overlay/").unwrap_or_default()),
-                    "overlay.clear",
-                    "overlay.clear",
-                    true,
-                )
-            }
+            _ if overlay.is_some() => ("overlay.clear", "overlay.clear", true),
             _ => return None,
         };
         if who.scope != "full" {
@@ -878,14 +800,17 @@ impl Admin {
         if let Err(refused) = self.precondition(Records::new(&request.head)) {
             return Some(refused);
         }
-        let answer = match op {
-            Op::Apply => Box::pin(self.apply(&request.body)).await,
-            Op::Reload => Box::pin(self.reload()).await,
-            Op::AdminAuth => Box::pin(self.put_admin_auth(request)).await,
-            Op::Settings => Box::pin(self.put_settings(&request.body)).await,
-            Op::PostHook => Box::pin(self.post_hook(&request.body)).await,
-            Op::MutateHook => Box::pin(self.mutate_hook(method, route, &request.body)).await?,
-            Op::DeleteOverlay(sec) => Box::pin(self.delete_overlay(sec)).await,
+        let answer = if let Some(sec) = overlay {
+            Box::pin(self.delete_overlay(sec)).await
+        } else {
+            match (method, route) {
+                ("POST", "/config/apply") => Box::pin(self.apply(&request.body)).await,
+                ("POST", "/config/reload") => Box::pin(self.reload()).await,
+                ("PUT", "/admin-auth") => Box::pin(self.put_admin_auth(request)).await,
+                ("PUT", "/config/settings") => Box::pin(self.put_settings(&request.body)).await,
+                ("POST", "/hooks") => Box::pin(self.post_hook(&request.body)).await,
+                _ => Box::pin(self.mutate_hook(method, route, &request.body)).await?,
+            }
         };
         let outcome = if answer.status < 300 {
             "applied"

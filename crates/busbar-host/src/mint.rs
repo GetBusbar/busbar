@@ -133,7 +133,7 @@ impl Minter {
         }
         let auth = Auth::open(image, &name, config.as_bytes(), Some(&opening), spec.accept)
             .map_err(|refusal| refuse(&refusal.text))?;
-        if let Some(value) = &opening.secret {
+        if let Some(value) = opening.secrets.first() {
             auth.masking(CREDENTIAL, value);
         }
         let bound = opening
