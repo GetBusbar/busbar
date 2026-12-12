@@ -465,3 +465,18 @@ fn a_source_declaring_the_engine_green_tag_matches_the_pin_that_tag_resolves_to(
         Some(sha)
     ));
 }
+
+#[test]
+fn oidc_product_pin_matches_current_engine_green_tag() {
+    let pins = std::fs::read(crate::repo_root().join(PINS)).expect("read the product vector");
+    let pins = json::parse_value(&pins).expect("the product vector is JSON");
+    let pin = product_pin(&pins, "busbar-auth-oidc").expect("busbar-auth-oidc pin");
+    assert!(
+        declared_sdk_matches(
+            "engine-green 1.6.0",
+            &pin.sdk,
+            Some("45a6613c2874fcf2510793436b05e35e997c4840"),
+        ),
+        "busbar-auth-oidc tracks engine-green (45a6613c2874fcf2510793436b05e35e997c4840)"
+    );
+}
