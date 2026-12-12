@@ -99,6 +99,17 @@ pub struct Member {
     pub command: Option<busbar_config::StdioCommand>,
 }
 
+impl Member {
+    pub(crate) fn egress_reach(&self) -> busbar_host::egress::Reach {
+        use busbar_host::egress::Reach as R;
+        match (self.private_reach, self.accepts_plaintext) {
+            (true, _) => R::Private,
+            (false, true) if matches!(&*self.scheme, "http" | "ws") => R::Loopback,
+            _ => R::Public,
+        }
+    }
+}
+
 /// A member set: its name and its members (indexes into [`Snapshot::members`]), in config order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Set {
