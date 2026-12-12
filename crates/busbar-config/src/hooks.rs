@@ -187,3 +187,17 @@ impl Settled {
         out
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn hook_kind_tap_marks_tap_true() {
+        let settled = crate::load::read(
+            "config_version: 1\nauth: {chain: [anonymous]}\nhooks:\n  t:\n    module: webrequest\n    kind: tap\n",
+        )
+        .expect("settles");
+        let hooks = settled.hooks();
+        assert_eq!(hooks.len(), 1);
+        assert!(hooks[0].tap, "kind: tap must set tap=true");
+    }
+}
