@@ -137,7 +137,8 @@ fn tls_block(doc: &Value, section: &str) -> Option<Result<TlsRefs, String>> {
         Some(some) => some,
         None => None,
     };
-    let optional = match block.get("client_auth").filter(|a| !a.is_null()) {
+    let raw_auth = block.get("client_auth").filter(|a| !a.is_null());
+    let optional = match raw_auth {
         None => false,
         Some(a) => match a.as_str() {
             Some("required") => false,
@@ -145,9 +146,9 @@ fn tls_block(doc: &Value, section: &str) -> Option<Result<TlsRefs, String>> {
             _ => return refused("`client_auth` is `required` or `optional`".into()),
         },
     };
-    if optional && client_ca.is_none() {
+    if raw_auth.is_some() && client_ca.is_none() {
         return refused(
-            "client_auth: optional needs client_ca: with no CA there is no client certificate to verify; \
+            "client_auth needs client_ca: with no CA there is no client certificate to verify; \
              set client_ca or remove client_auth"
                 .into(),
         );

@@ -334,7 +334,12 @@ impl DatagramLeg {
             session,
             wire,
             cert,
-            allow_private: listen.is_loopback() || is_private_ip(listen),
+            allow_private: match listen {
+                IpAddr::V4(v4) => {
+                    v4.is_loopback() || v4.is_private() || v4.is_link_local() || v4.is_unspecified()
+                }
+                IpAddr::V6(v6) => v6.is_loopback() || v6.is_unspecified() || v6.is_unique_local(),
+            },
             paths: Vec::new(),
             next_path_id: 1,
             wake_at: None,
@@ -1053,12 +1058,7 @@ fn decode_actions(
 }
 
 fn is_private_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            v4.is_private() || v4.is_loopback() || v4.is_link_local() || v4.is_unspecified()
-        }
-        IpAddr::V6(v6) => v6.is_loopback() || v6.is_unspecified() || v6.is_unique_local(),
-    }
+    busbar_plugin_sdk::net::ip_is_internal(&ip)
 }
 
 /// Owned plane handles needed by a spawned held media session.
