@@ -1089,4 +1089,11 @@ mod blocked_host_tests {
         assert!(is_extra_blocked("META.INTERNAL.EXAMPLE."));
         set_blocked_metadata_hosts(Vec::new());
     }
+
+    #[test]
+    fn split_host_port_rejects_trailing_garbage_after_bracket() {
+        assert_eq!(split_host_port("[::1]evil.com"), None);
+        assert_eq!(split_host_port("[::1]:8443"), Some(("::1", Some("8443"))));
+        assert_eq!(split_host_port("[::1]"), Some(("::1", None)));
+    }
 }
