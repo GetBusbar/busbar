@@ -242,7 +242,7 @@
       "former_names": [
         "busbar-auth-oidc-plugin"
       ],
-      "sdk": "407f4613352ef2960984e4876fde31ce5a633e15"
+      "sdk": "45a6613c2874fcf2510793436b05e35e997c4840"
     },
     {
       "repo": "busbar-export-otlp",
