@@ -737,10 +737,23 @@ fn credential(provider: &Provider, stamped: bool, out: &mut Vec<String>) {
     }
 }
 
-/// rc1's BUSBAR-3160 frame for an endpoint dialled without TLS and no acceptance.
+/// rc1's BUSBAR-3160 frame for an endpoint dialled without TLS and no acceptance (userinfo/query redacted).
 fn plaintext_refusal(instance: &str, dest: &str, host: &str) -> String {
+    let base = dest.split(['?', '#']).next().unwrap_or(dest);
+    let safe = base.split_once("://").map_or_else(
+        || base.to_owned(),
+        |(s, r)| {
+            let r = r.trim_start_matches('/');
+            let i = r.find('/').unwrap_or(r.len());
+            format!(
+                "{s}://{}{}",
+                r[..i].rsplit('@').next().unwrap_or(&r[..i]),
+                &r[i..]
+            )
+        },
+    );
     format!(
-        "BUSBAR-3160: {instance} would connect to {dest} without TLS (http, plaintext).\n\
+        "BUSBAR-3160: {instance} would connect to {safe} without TLS (http, plaintext).\n\
          busbar 1.6.0 connects only over verified TLS, and nothing is exempt: not loopback, not unix sockets.\n\
          Fix it one of two ways:\n\
          \x20 1. Turn on TLS for this connection (the plugin's docs name its TLS setting) and make the server's\n\
@@ -1186,6 +1199,28 @@ mod tests {
             "{head}admin_tls: {{cert: {{env: C}}, key: {{env: K}}, client_ca: {{env: A}}}}\n"
         ));
         assert!(ok.is_empty(), "{ok:?}");
+    }
+
+    #[test]
+    fn client_auth_required_without_ca_and_plaintext_url_creds_are_safe() {
+        let head = "listen: \"127.0.0.1:1\"\nadmin_listen: \"127.0.0.1:9\"\n";
+        let refused = raw(&format!(
+            "{head}admin_tls: {{cert: {{env: C}}, key: {{env: K}}, client_auth: required}}\n"
+        ));
+        assert!(
+            refused
+                .iter()
+                .any(|r| r.contains("client_auth needs client_ca")),
+            "client_auth: required without client_ca must refuse: {refused:?}"
+        );
+        for url in [
+            "http://user:s3cr3t@127.0.0.1:8080/tok?client_secret=xyz",
+            "http:///user:s3cr3t@127.0.0.1:8080/tok?client_secret=xyz",
+        ] {
+            let msg = plaintext_refusal("p-outbound", url, "127.0.0.1");
+            assert!(!msg.contains("s3cr3t"), "userinfo leaked in {msg}");
+            assert!(!msg.contains("client_secret"), "query leaked in {msg}");
+        }
     }
 
     #[test]
