@@ -341,8 +341,10 @@ impl PushHub {
             expires_at_s,
         };
         let mut guard = self.targets.lock().unwrap_or_else(PoisonError::into_inner);
-        guard
-            .retain(|t| t.expires_at_s > now && !(t.instance == instance && t.task == parsed.task));
+        guard.retain(|t| {
+            t.expires_at_s > now
+                && !(t.instance == instance && t.subject == subject && t.task == parsed.task)
+        });
         guard.push(entry);
         Ok(reference)
     }

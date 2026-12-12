@@ -83,17 +83,24 @@ pub(crate) fn read(doc: &Value) -> Result<Outbound, Refusal> {
     let Some(tls) = outbound.get("tls") else {
         return Ok(out);
     };
-    match tls.get("roots").and_then(Value::as_str) {
-        None | Some("bundled" | "system") => {}
-        Some("none") => out.base.roots = false,
-        Some(other) => {
-            return Err(refuse(format!(
-                "outbound.tls.roots: `{other}` is not `bundled`, `system` or `none`"
-            )))
+    match tls.get("roots").filter(|v| !v.is_null()) {
+        None => {}
+        Some(v) if matches!(v.as_str(), Some("bundled" | "system")) => {}
+        Some(v) if v.as_str() == Some("none") => out.base.roots = false,
+        Some(_) => {
+            return Err(refuse(
+                "outbound.tls.roots: must be `bundled`, `system` or `none`".into(),
+            ))
         }
     }
     out.base.anchors = sources("outbound.tls.trust_anchors", tls.get("trust_anchors"))?;
-    let entries = tls.get("destinations").and_then(Value::as_sequence);
+    let entries = match tls.get("destinations").filter(|v| !v.is_null()) {
+        None => None,
+        Some(v) => Some(
+            v.as_sequence()
+                .ok_or_else(|| refuse("outbound.tls.destinations: must be a list".into()))?,
+        ),
+    };
     for (i, entry) in entries.into_iter().flatten().enumerate() {
         let at = format!("outbound.tls.destinations[{i}]");
         let matches = entry.get("match").and_then(Value::as_str).ok_or_else(|| {
@@ -216,5 +223,14 @@ mod tests {
         assert!(!server_timing(&doc(
             "telemetry:\n  response_headers:\n    server_timing: false\n"
         )));
+    }
+
+    #[test]
+    fn mistyped_roots_and_mapping_destinations_are_refused() {
+        assert!(read(&doc("outbound:\n  tls:\n    roots: false\n")).is_err());
+        assert!(read(&doc(
+            "outbound:\n  tls:\n    destinations:\n      match: a.example\n"
+        ))
+        .is_err());
     }
 }

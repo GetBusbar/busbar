@@ -334,7 +334,12 @@ impl DatagramLeg {
             session,
             wire,
             cert,
-            allow_private: listen.is_loopback() || is_private_ip(listen),
+            allow_private: match listen {
+                IpAddr::V4(v4) => {
+                    v4.is_loopback() || v4.is_private() || v4.is_link_local() || v4.is_unspecified()
+                }
+                IpAddr::V6(v6) => v6.is_loopback() || v6.is_unspecified() || v6.is_unique_local(),
+            },
             paths: Vec::new(),
             next_path_id: 1,
             wake_at: None,
@@ -1053,12 +1058,7 @@ fn decode_actions(
 }
 
 fn is_private_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            v4.is_private() || v4.is_loopback() || v4.is_link_local() || v4.is_unspecified()
-        }
-        IpAddr::V6(v6) => v6.is_loopback() || v6.is_unspecified() || v6.is_unique_local(),
-    }
+    busbar_plugin_sdk::net::ip_is_internal(&ip)
 }
 
 /// Owned plane handles needed by a spawned held media session.
@@ -2098,4 +2098,24 @@ async fn dial_http_up(
         turn.absorb(plane, PlaneCall::Piece(p::FROM_UPSTREAM), &ans, unit)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod private_ip_tests {
+    use super::is_private_ip;
+    use std::net::IpAddr;
+
+    #[test]
+    fn ipv6_link_local_and_ipv4_mapped_private_are_blocked() {
+        for addr in [
+            "fe80::1",
+            "::ffff:127.0.0.1",
+            "::ffff:10.0.0.1",
+            "::ffff:169.254.169.254",
+            "100.64.0.1",
+        ] {
+            let ip: IpAddr = addr.parse().expect("valid ip");
+            assert!(is_private_ip(ip), "{addr} must be treated as private");
+        }
+    }
 }

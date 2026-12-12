@@ -13,7 +13,7 @@ busbar-errors = { path = "../busbar-errors" }
 busbar-config = { path = "../busbar-config" }
 busbar-host = { path = "../busbar-host" }
 # The plane kind's request, target and answer codec (`host_side::codec::plane`): the one decoder of a plane answer.
-busbar-plugin-sdk = { path = "../busbar-plugin-sdk", features = ["host", "codec", "config", "date"] }
+busbar-plugin-sdk = { path = "../busbar-plugin-sdk", features = ["host", "codec", "config", "date", "net"] }
 # The generation in force: the plane servings an apply or reload swaps whole (RC3-DESIGN §1.4).
 arc-swap = { workspace = true }
 # The key table's token digest and its constant-time compare, and the mint's random id and secret.
