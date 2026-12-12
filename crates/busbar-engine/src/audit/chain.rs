@@ -591,9 +591,16 @@ impl Ledger {
     /// deployment key is the one the node's store keeps ([`super::keyset::deployment`]; minted for this process
     /// when the node has no store); a fresh notary key is certified under it on the chain. Both are approved by the
     /// backend; any failure refuses boot. The notary then stamps the newest lines every `every_ms` (rc1's
-    /// `audit.seal_every`) off the request path until the node stops. `at_rest`: the node has an
-    /// `auth.signing_key`, so its keyset row is kept sealed.
-    pub fn notarize(node: &Arc<Node>, every_ms: u64, at_rest: bool) -> Result<Running, Refusal> {
+    /// `audit.seal_every`) off the request path until the node stops. `at_rest_key`: `auth.signing_key` bytes
+    /// used to seal and open the deployment keyset row at rest.
+    ///
+    /// # Errors
+    /// Returns a [`Refusal`] when keyset binding, backend approval, or notary startup fails.
+    pub fn notarize(
+        node: &Arc<Node>,
+        every_ms: u64,
+        at_rest_key: Option<busbar_plugin_sdk::secure::SecureVec>,
+    ) -> Result<Running, Refusal> {
         let every_ms = every_ms.clamp(1, 1000);
         // The store is asked on the notary's own runtime; boot waits for the bind's answer before it serves.
         let (bound, answer) = std::sync::mpsc::channel();
@@ -605,7 +612,7 @@ impl Ledger {
             // rc1: money is decoupled from audit: its own task commits it, and a slow audit flush never stalls it.
             let money = money_task(Arc::clone(&node), every_ms, opened, drained.clone());
             let task = async move {
-                let bind = bind(&node, every_ms, at_rest).await;
+                let bind = bind(&node, every_ms, at_rest_key.as_deref()).await;
                 let ok = bind.is_ok();
                 let _ = bound.send(bind);
                 if !ok {
@@ -1974,10 +1981,10 @@ async fn money_task(
 
 /// Binds `node`'s audit keys (rc1's `bind_split`): the deployment key its store keeps, a fresh notary key, both
 /// approved, the certificate linked, the keys set once.
-async fn bind(node: &Node, every_ms: u64, at_rest: bool) -> Result<(), Refusal> {
+async fn bind(node: &Node, every_ms: u64, at_rest_key: Option<&[u8]>) -> Result<(), Refusal> {
     let refuse = |why: String| Refusal::new(BOOT_FATAL, format!("the audit notary: {why}"));
     let deployment = match node.store() {
-        Some(store) => super::keyset::deployment(store, at_rest).await,
+        Some(store) => super::keyset::deployment(store, at_rest_key).await,
         None => super::keyset::ephemeral(),
     }
     .map_err(refuse)?;

@@ -967,11 +967,9 @@ impl Upstream {
             .peer_addr()
             .map(|a| a.to_string())
             .unwrap_or_default();
-        let p = match proto {
-            Some(p @ ("http/1.1" | "h2c")) => p,
-            Some(s) if !s.is_empty() => "h2",
-            _ => "",
-        };
+        let p = proto
+            .filter(|p| matches!(*p, "h2" | "h2c" | "http/1.1"))
+            .unwrap_or_default();
         let (alpn, mut tcp): (String, Box<dyn Wire>) = match tls {
             Some(client) => {
                 let offered = (!p.is_empty() && p != "h2c").then(|| client.with_alpn(p));

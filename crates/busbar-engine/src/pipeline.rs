@@ -103,6 +103,8 @@ pub struct Serving {
     pub(crate) signals: Arc<crate::channel::SignalHub>,
     /// Optional datagram transport instance (`FB_DATAGRAM`) for `ROLE_DATAGRAM` media sessions.
     pub(crate) datagram: Option<Arc<Transport>>,
+    /// Opened client transport instances keyed by their declared `D_PROTOCOL` word.
+    pub(crate) protocol_transports: Vec<(String, Arc<Transport>)>,
 }
 
 /// Zero-allocation iterator over a walk's ordered member indices for single-member walks and 1-member sets.
@@ -155,6 +157,7 @@ impl Serving {
             channels: Arc::new(crate::channel::ChannelHub::new()),
             signals: Arc::new(crate::channel::SignalHub::new()),
             datagram: None,
+            protocol_transports: Vec::new(),
         }
     }
 
@@ -174,6 +177,31 @@ impl Serving {
     pub fn with_datagram(mut self, datagram: Option<Arc<Transport>>) -> Self {
         self.datagram = datagram;
         self
+    }
+
+    /// Attaches the data-driven `D_PROTOCOL -> Transport` table derived from admitted transport plugins.
+    #[must_use]
+    pub fn with_protocol_transports(mut self, transports: Vec<(String, Arc<Transport>)>) -> Self {
+        self.protocol_transports = transports;
+        self
+    }
+
+    /// Selects the client transport and wire ALPN token for an exchange's `UP_PROTOCOL` word.
+    pub(crate) fn transport_for<'a>(
+        &'a self,
+        proto: Option<&'a str>,
+    ) -> (&'a Transport, Option<&'a str>) {
+        if let Some(word) = proto {
+            if let Some((_, tr)) = self
+                .protocol_transports
+                .iter()
+                .find(|(p, _)| p.eq_ignore_ascii_case(word))
+            {
+                return (tr.as_ref(), tr.alpn());
+            }
+            return (self.transport.as_ref(), Some(word));
+        }
+        (self.transport.as_ref(), None)
     }
 
     /// Marks `member` as having emitted its plaintext-credential admission audit row for this serving;

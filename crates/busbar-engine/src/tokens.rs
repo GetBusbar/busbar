@@ -475,9 +475,65 @@ impl Signer {
     }
 }
 
-/// The 32-byte secret `key` names, read as rc1's `parse_signing_secret` reads it: the 32 raw bytes, or 64 hex
-/// characters (surrounding whitespace ignored). Every copy read is wiped.
+/// Parses a 32-byte signing secret (raw 32 bytes or 64 ASCII hex digits, surrounding whitespace ignored).
+fn parse_secret_bytes(bytes: &[u8]) -> Option<[u8; 32]> {
+    let mut secret = [0u8; 32];
+    if bytes.len() == 32 {
+        secret.copy_from_slice(bytes);
+        return Some(secret);
+    }
+    let hex = bytes.trim_ascii();
+    let nibble = |c: u8| {
+        char::from(c)
+            .to_digit(16)
+            .and_then(|d| u8::try_from(d).ok())
+    };
+    let ok = hex.len() == 64
+        && secret.iter_mut().zip(hex.chunks(2)).all(|(out, pair)| {
+            match (
+                pair.first().and_then(|c| nibble(*c)),
+                pair.get(1).and_then(|c| nibble(*c)),
+            ) {
+                (Some(high), Some(low)) => {
+                    *out = (high << 4) | low;
+                    true
+                }
+                _ => false,
+            }
+        });
+    if ok {
+        Some(secret)
+    } else {
+        wipe(&mut secret);
+        None
+    }
+}
+
+/// Resolves and decodes `auth.signing_key` into a wiping 32-byte [`busbar_plugin_sdk::secure::SecureVec`]
+/// for at-rest keyset sealing (rc1's `keyset_seal`), handling `env`, `file`, and `module` sources.
+///
+/// # Errors
+/// Returns an error string when the configured key cannot resolve or is not a valid 32-byte / 64-hex secret.
+pub fn at_rest_signing_key(
+    key: &busbar_config::Key,
+    custody: &crate::secrets::SecretCustody,
+) -> Result<busbar_plugin_sdk::secure::SecureVec, String> {
+    let raw = custody
+        .resolve_key_sync(key)?
+        .ok_or_else(|| "auth.signing_key did not resolve".to_owned())?;
+    let mut decoded = parse_secret_bytes(raw.as_slice()).ok_or_else(|| {
+        "auth.signing_key must resolve to a 32-byte ed25519 secret key (raw 32 bytes or 64 hex characters)"
+            .to_owned()
+    })?;
+    let out = busbar_plugin_sdk::secure::SecureVec::from(decoded.as_slice());
+    wipe(&mut decoded);
+    Ok(out)
+}
+
 /// The 32-byte secret `key` resolves to (raw, or 64 hex digits), or rc1's refusal naming `field`.
+///
+/// # Errors
+/// Returns an error string when `key` is unset/unreadable or not 32 raw bytes / 64 hex digits.
 pub fn secret_of(key: &busbar_config::Key, field: &str) -> Result<[u8; 32], String> {
     use busbar_config::Key;
     let read = match key {
@@ -502,40 +558,13 @@ pub fn secret_of(key: &busbar_config::Key, field: &str) -> Result<[u8; 32], Stri
              entirely if this deployment never issues busbar-signed keys."
         ));
     };
-    let mut secret = [0u8; 32];
-    let hex = bytes.trim_ascii();
-    let parsed = if bytes.len() == 32 {
-        secret.copy_from_slice(&bytes);
-        true
-    } else {
-        let nibble = |c: u8| {
-            char::from(c)
-                .to_digit(16)
-                .and_then(|d| u8::try_from(d).ok())
-        };
-        hex.len() == 64
-            && secret.iter_mut().zip(hex.chunks(2)).all(|(out, pair)| {
-                match (
-                    pair.first().and_then(|c| nibble(*c)),
-                    pair.get(1).and_then(|c| nibble(*c)),
-                ) {
-                    (Some(high), Some(low)) => {
-                        *out = (high << 4) | low;
-                        true
-                    }
-                    _ => false,
-                }
-            })
-    };
+    let parsed = parse_secret_bytes(&bytes);
     wipe(&mut bytes);
-    if parsed {
-        Ok(secret)
-    } else {
-        wipe(&mut secret);
-        Err(format!(
+    parsed.ok_or_else(|| {
+        format!(
             "{field} must resolve to a 32-byte ed25519 secret key (raw 32 bytes or 64 hex characters)"
-        ))
-    }
+        )
+    })
 }
 
 /// The JSON payload of `body` (`<payload>.<signature>`, both base64url) when `key`'s signature over it verifies.

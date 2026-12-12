@@ -281,17 +281,24 @@ impl Chain {
     /// refuses the boot (rc1's `serving auth` refusal), before any listener is bound. Each instance's NEEDs are
     /// answered over `opening`, its declared endpoints judged under the acceptance `accept` reads for its name
     /// (`identity-providers.<name>.insecure_transport`).
+    ///
+    /// # Errors
+    /// Returns a [`Refusal`] when a configured auth plugin cannot bind secrets or refuses to open.
     pub fn open(
         images: &[Image],
         members: &[Member],
         opening: Option<&busbar_host::needs::Opening>,
+        custody: Option<&crate::secrets::SecretCustody>,
         accept: &dyn Fn(&str) -> u8,
     ) -> Result<(Self, Vec<String>), Refusal> {
-        Self::open_granting(images, members, &[], opening, accept)
+        Self::open_granting(images, members, &[], opening, custody, accept)
     }
 
     /// `--validate`'s opens of `members` (rc1's DRY_RUN checks): each identity provider's CHECK alone, on the
     /// image [`Self::open`] would open; rc1's private-reach lines, or the first refusal in boot's words.
+    ///
+    /// # Errors
+    /// Returns a [`Refusal`] when an identity provider fails secret binding or plugin `CHECK`.
     pub fn check(
         images: &[Image],
         members: &[Member],
@@ -317,15 +324,24 @@ impl Chain {
                 continue;
             }
             let acceptance = busbar_host::egress::Accept(accept(name));
-            let checked = Auth::validate(image, name, settings.as_bytes(), acceptance).map_err(
-                |refusal| {
+            let bound =
+                crate::secrets::SecretCustody::bind_check(image, settings).map_err(|refusal| {
+                    Refusal::new(
+                        BOOT_FATAL,
+                        format!(
+                            "serving auth {index} (identity-providers.{name}): {}",
+                            refusal.text
+                        ),
+                    )
+                })?;
+            let checked =
+                Auth::validate(image, name, bound.as_bytes(), acceptance).map_err(|refusal| {
                     let text = format!(
                         "serving auth {index} (identity-providers.{name}): {}",
                         refusal.text
                     );
                     Refusal::new(BOOT_FATAL, text)
-                },
-            )?;
+                })?;
             lines.extend(checked);
         }
         Ok(lines)
@@ -333,11 +349,15 @@ impl Chain {
 
     /// [`Self::open`], each identity provider granted the issued kinds `granted` names for it (its `issued_kinds`):
     /// an instance whose image declares a granted kind is opened even with no settings (its credential is core's).
+    ///
+    /// # Errors
+    /// Returns a [`Refusal`] when a configured auth plugin does not verify callers, fails secret binding, or refuses to open.
     pub fn open_granting(
         images: &[Image],
         members: &[Member],
         granted: &[(String, Vec<String>)],
         opening: Option<&busbar_host::needs::Opening>,
+        custody: Option<&crate::secrets::SecretCustody>,
         accept: &dyn Fn(&str) -> u8,
     ) -> Result<(Self, Vec<String>), Refusal> {
         let (mut links, mut said) = (Vec::with_capacity(members.len()), Vec::new());
@@ -384,12 +404,25 @@ impl Chain {
                         ));
                     }
                     let acceptance = busbar_host::egress::Accept(accept(name));
+                    let (bound, secrets) = match custody {
+                        Some(c) => c.bind_config(image, settings).map_err(|refusal| {
+                            Refusal::new(
+                                BOOT_FATAL,
+                                format!(
+                                    "serving auth {index} (identity-providers.{name}): {}",
+                                    refusal.text
+                                ),
+                            )
+                        })?,
+                        None => (settings.to_owned(), Vec::new()),
+                    };
+                    let held = opening.map(|o| o.clone().holding_all(secrets));
                     let opened = Auth::open_granted(
                         image,
                         name,
-                        settings.as_bytes(),
+                        bound.as_bytes(),
                         kinds,
-                        opening,
+                        held.as_ref(),
                         acceptance,
                     );
                     let auth = opened.map_err(|refusal| {
