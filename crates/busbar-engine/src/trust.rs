@@ -244,7 +244,7 @@ pub enum Undecided {
 /// One plane instance's trust book.
 #[derive(Debug, Default)]
 pub struct TrustBook {
-    /// The plane instance label its kept rows are written under (rc1's instance name: `a2a`, `mcp`).
+    /// The plane instance label its kept rows are written under.
     label: String,
     parties: Mutex<BTreeMap<String, Party>>,
     /// Fast-path guard: avoids locking `parties` when the book tracks no counterparties.

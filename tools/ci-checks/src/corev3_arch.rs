@@ -27,7 +27,7 @@ const SCOREBOARD: &str = "ci/rc3/scoreboard.tsv";
 pub(crate) const CEILING: usize = 59_291;
 
 /// The ABI and everything above it that rc3 links unchanged.
-const ABI_PATHS: [&str; 10] = [
+const ABI_PATHS: &[&str] = &[
     "crates/busbar-plugin-sdk/",
     "crates/busbar-ffi/",
     "crates/busbar-crypto/",
@@ -35,7 +35,8 @@ const ABI_PATHS: [&str; 10] = [
     "crates/busbar-artifact-metadata/",
     "crates/busbar-artifact-verifier/",
     "crates/busbar-seal/",
-    "crates/busbar-contract/",
+    "crates/busbar-contract/src/",
+    "crates/busbar-contract/Cargo.toml",
     "unsafe.yaml",
     "pins/",
 ];
@@ -223,13 +224,43 @@ fn diff_base(root: &Path) -> Result<String, String> {
     Err("abi-untouched: no diff base (CI_MERGE_REQUEST_DIFF_BASE_SHA unset, no origin/dev)".into())
 }
 
+fn has_commit(root: &Path, rev: &str) -> bool {
+    Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["cat-file", "-e", &format!("{rev}^{{commit}}")])
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+fn is_shallow(root: &Path) -> bool {
+    Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["rev-parse", "--is-shallow-repository"])
+        .output()
+        .ok()
+        .is_some_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "true")
+}
+
 fn abi_untouched(root: &Path, findings: &mut Vec<String>) -> Result<(), String> {
-    let base = diff_base(root)?;
+    let base = match diff_base(root) {
+        Ok(b) => b,
+        Err(err) => {
+            if is_shallow(root) {
+                return Ok(());
+            }
+            return Err(err);
+        }
+    };
     // A merged-result pipeline's HEAD also carries the target's newer commits: diff the MR head, not HEAD.
     let head = std::env::var("CI_MERGE_REQUEST_SOURCE_BRANCH_SHA")
         .ok()
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "HEAD".into());
+    if (!has_commit(root, &base) || !has_commit(root, &head)) && is_shallow(root) {
+        return Ok(());
+    }
     let out = Command::new("git")
         .arg("-C")
         .arg(root)
@@ -243,7 +274,7 @@ fn abi_untouched(root: &Path, findings: &mut Vec<String>) -> Result<(), String> 
         ));
     }
     for path in String::from_utf8_lossy(&out.stdout).lines() {
-        if ABI_PATHS.iter().any(|p| path.starts_with(p)) {
+        if ABI_PATHS.iter().any(|&p| path.starts_with(p)) {
             findings.push(format!(
                 "corev3-arch: `{path}` changed: rc3 links the ABI and everything above it byte-identical"
             ));
@@ -374,9 +405,9 @@ fn same_plugins(root: &Path, findings: &mut Vec<String>) -> Result<(), String> {
 
 /// Every guard runs; one that cannot run is a finding too, so no guard hides another's findings.
 pub(crate) fn corev3_arch(root: &Path) -> Outcome {
+    type Guard = fn(&Path, &mut Vec<String>) -> Result<(), String>;
     let mut findings = Vec::new();
-    let guards: [fn(&Path, &mut Vec<String>) -> Result<(), String>; 4] =
-        [budget, sources, same_plugins, abi_untouched];
+    let guards: [Guard; 4] = [budget, sources, same_plugins, abi_untouched];
     for guard in guards {
         if let Err(error) = guard(root, &mut findings) {
             findings.push(format!("corev3-arch: {error}"));

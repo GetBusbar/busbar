@@ -274,10 +274,7 @@ where
     let thread = std::thread::Builder::new()
         .name(name.to_owned())
         .spawn(move || {
-            let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-            else {
+            let Ok(runtime) = crate::rt::current_thread() else {
                 return;
             };
             let local = tokio::task::LocalSet::new();
@@ -297,9 +294,7 @@ where
 
 /// `task` run to its end on a runtime of its own, before anything is served (boot's one-off store reads).
 pub fn complete<T>(task: impl Future<Output = T>) -> Result<T, Refusal> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
+    let runtime = crate::rt::current_thread()
         .map_err(|e| Refusal::new(BOOT_FATAL, format!("cannot start a boot runtime: {e}")))?;
     Ok(runtime.block_on(task))
 }
@@ -316,10 +311,7 @@ pub async fn within<T>(due: Duration, task: impl Future<Output = T>) -> Option<T
 
 /// One worker: its runtime, its sockets, until the stop.
 fn worker<E: Exchange>(share: Share, exchange: Arc<E>, mut stopped: watch::Receiver<bool>) {
-    let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    else {
+    let Ok(runtime) = crate::rt::current_thread() else {
         return;
     };
     let local = tokio::task::LocalSet::new();
@@ -812,26 +804,23 @@ pub struct Upstream {
     wake: Option<u64>,
 }
 
-/// Maximum idle pooled upstream connections retained per `(transport, host, port, tls, reach)` key on one worker.
-const POOL_PER_KEY: usize = 8;
-/// Maximum total idle pooled upstream connections retained on one worker.
-const POOL_MAX: usize = 16;
-/// Maximum idle lifetime before a pooled upstream connection is discarded.
-const POOL_IDLE_TTL: Duration = Duration::from_secs(60);
-/// Per-connection upstream read scratch buffer size (8 KiB keeps idle pooled connections lean).
+/// Idle keep-alive limits per `(transport, host, port, tls, reach)` key on one worker.
+const CACHE_PER_KEY: usize = 8;
+const CACHE_MAX: usize = 16;
+const CACHE_IDLE_TTL: Duration = Duration::from_secs(60);
 const UPSTREAM_READ: usize = 8 * 1024;
 
-type PoolKey = (usize, String, u16, u64, crate::egress::Reach);
-type PoolRef<'a> = (usize, &'a str, u16, u64, crate::egress::Reach);
+type CacheKey = (usize, String, u16, u64, crate::egress::Reach);
+type CacheRef<'a> = (usize, &'a str, u16, u64, crate::egress::Reach);
 
 #[derive(Default)]
-struct UpstreamPool {
-    buckets: Vec<(PoolKey, Vec<(Upstream, Instant)>)>,
+struct UpstreamCache {
+    buckets: Vec<(CacheKey, Vec<(Upstream, Instant)>)>,
     total: usize,
 }
 
-impl UpstreamPool {
-    fn take(&mut self, key: PoolRef<'_>) -> Option<Upstream> {
+impl UpstreamCache {
+    fn take(&mut self, key: CacheRef<'_>) -> Option<Upstream> {
         let now = Instant::now();
         let at = self
             .buckets
@@ -841,7 +830,7 @@ impl UpstreamPool {
         if let Some((_, list)) = self.buckets.get_mut(at) {
             while let Some((up, since)) = list.pop() {
                 self.total = self.total.saturating_sub(1);
-                if now.saturating_duration_since(since) <= POOL_IDLE_TTL && up.reusable() {
+                if now.saturating_duration_since(since) <= CACHE_IDLE_TTL && up.reusable() {
                     found = Some(up);
                     break;
                 }
@@ -853,22 +842,22 @@ impl UpstreamPool {
         found
     }
 
-    fn put(&mut self, key: PoolRef<'_>, up: Upstream) {
+    fn put(&mut self, key: CacheRef<'_>, up: Upstream) {
         if !up.reusable() {
             return;
         }
         let now = Instant::now();
-        if self.total >= POOL_MAX {
+        if self.total >= CACHE_MAX {
             let mut kept = 0usize;
             self.buckets.retain_mut(|(_, list)| {
                 list.retain(|(u, s)| {
-                    now.saturating_duration_since(*s) <= POOL_IDLE_TTL && u.reusable()
+                    now.saturating_duration_since(*s) <= CACHE_IDLE_TTL && u.reusable()
                 });
                 kept += list.len();
                 !list.is_empty()
             });
             self.total = kept;
-            if self.total >= POOL_MAX {
+            if self.total >= CACHE_MAX {
                 let oldest = self
                     .buckets
                     .iter()
@@ -895,7 +884,7 @@ impl UpstreamPool {
             .iter_mut()
             .find(|((t, h, p, tid, r), _)| (*t, h.as_str(), *p, *tid, *r) == key)
         {
-            if list.len() >= POOL_PER_KEY {
+            if list.len() >= CACHE_PER_KEY {
                 list.remove(0);
                 self.total = self.total.saturating_sub(1);
             }
@@ -911,16 +900,16 @@ impl UpstreamPool {
 }
 
 thread_local! {
-    static UPSTREAM_POOL: RefCell<UpstreamPool> = RefCell::new(UpstreamPool::default());
+    static UPSTREAM_CACHE: RefCell<UpstreamCache> = RefCell::new(UpstreamCache::default());
 }
 
-fn pool_ref<'a>(
+fn cache_ref<'a>(
     t: &Transport,
     h: &'a str,
     p: u16,
     tls: Option<&crate::tls::Client>,
     r: crate::egress::Reach,
-) -> PoolRef<'a> {
+) -> CacheRef<'a> {
     (
         std::ptr::from_ref(t) as usize,
         h,
@@ -931,7 +920,7 @@ fn pool_ref<'a>(
 }
 
 impl Upstream {
-    /// Checks out a pooled keep-alive connection on this worker, or dials a fresh one judged under `reach`.
+    /// Checks out a cached keep-alive connection on this worker, or dials a fresh one judged under `reach`.
     pub async fn checkout_judged(
         t: &Transport,
         h: &str,
@@ -940,7 +929,7 @@ impl Upstream {
         r: crate::egress::Reach,
     ) -> Result<(Self, bool), DialError> {
         if let Some(up) =
-            UPSTREAM_POOL.with(|pool| pool.borrow_mut().take(pool_ref(t, h, p, tls, r)))
+            UPSTREAM_CACHE.with(|cache| cache.borrow_mut().take(cache_ref(t, h, p, tls, r)))
         {
             return Ok((up, true));
         }
@@ -949,7 +938,7 @@ impl Upstream {
             .map(|up| (up, false))
     }
 
-    /// Returns a clean, reusable upstream connection to this worker's keep-alive pool under `reach`.
+    /// Returns a clean, reusable upstream connection to this worker's keep-alive cache under `reach`.
     pub fn release_judged(
         self,
         t: &Transport,
@@ -959,7 +948,7 @@ impl Upstream {
         r: crate::egress::Reach,
     ) {
         if self.reusable() {
-            UPSTREAM_POOL.with(|pool| pool.borrow_mut().put(pool_ref(t, h, p, tls, r), self));
+            UPSTREAM_CACHE.with(|cache| cache.borrow_mut().put(cache_ref(t, h, p, tls, r), self));
         }
     }
 
@@ -993,12 +982,9 @@ impl Upstream {
             .peer_addr()
             .map(|a| a.to_string())
             .unwrap_or_default();
-        let p = match proto {
-            Some("websocket") => "http/1.1",
-            Some("grpc") => "h2",
-            Some(p) => p,
-            None => "",
-        };
+        let p = proto
+            .filter(|p| matches!(*p, "h2" | "h2c" | "http/1.1"))
+            .unwrap_or_default();
         let (alpn, mut tcp): (String, Box<dyn Wire>) = match tls {
             Some(client) => {
                 let offered = (!p.is_empty() && p != "h2c").then(|| client.with_alpn(p));
@@ -1147,9 +1133,7 @@ impl Upstream {
 /// sent after it has returned is never the default (fatal) action.
 pub fn until_signal(ready: impl FnOnce() -> Result<(), Refusal>) -> Result<(), Refusal> {
     let fatal = |why: String| Refusal::new(BOOT_FATAL, why);
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
+    let runtime = crate::rt::current_thread()
         .map_err(|e| fatal(format!("cannot start the control runtime: {e}")))?;
     runtime.block_on(async move {
         let mut signals =

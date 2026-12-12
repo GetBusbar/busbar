@@ -43,9 +43,9 @@ const WITHHELD: [&str; 6] = [
     "authorization",
     "proxy-authorization",
     "cookie",
-    "x-api-key",
-    "x-goog-api-key",
-    "x-admin-token",
+    crate::frozen_customer_text::HEADER_API_KEY,
+    crate::frozen_customer_text::HEADER_GOOG_API_KEY,
+    crate::frozen_customer_text::HEADER_RETIRED_ADMIN,
 ];
 /// The hop-by-hop fields core drops from an upstream head before the plane reads it (rc1's `HOP_BY_HOP`).
 const HOP_BY_HOP: [&str; 9] = [
@@ -85,7 +85,7 @@ pub(crate) struct Meter<'m> {
     pub(crate) operator: bool,
     /// `telemetry.response_headers.route_policy`: stamp `x-busbar-route-policy` and `x-busbar-route-target` on served calls.
     pub(crate) route_headers: bool,
-    /// Core issuer and OAuth client id when authenticated via an issuer-minted access token.
+    /// Core issuer and delegated client id when authenticated via an issuer-minted access token.
     pub(crate) minted_via: Option<(&'m str, &'m str)>,
     /// Sealed record carried by a core-issued resource ticket (`PlaneReq.ticket_record`).
     pub(crate) ticket_record: &'m [u8],
@@ -273,7 +273,7 @@ struct Asks {
     wake_at: Option<u64>,
     /// `FINISH`: the plane ended its detached session.
     finish: bool,
-    /// `RENDEZVOUS(RV_ACCEPT)`: `(exchange, offer_sdp)` from a media session door.
+    /// `RENDEZVOUS(RV_ACCEPT)`: `(exchange, offer_desc)` from a media session door.
     rv_accept: Option<(u32, String)>,
 }
 
@@ -439,7 +439,7 @@ async fn exchange<'m, R: Respond>(
         let Some(datagram) = serving.datagram.as_ref() else {
             return Err("no datagram transport available for media rendezvous".into());
         };
-        let (caller_leg, local_sdp) =
+        let (caller_leg, local_desc) =
             crate::rendezvous::DatagramLeg::accept(datagram, rv_ex, listen, &offer).await?;
         let answer = Plane::piece_on(
             &mut session,
@@ -447,7 +447,7 @@ async fn exchange<'m, R: Respond>(
             p::FROM_CORE,
             rv_ex,
             p::P_RENDEZVOUS,
-            local_sdp.as_bytes(),
+            local_desc.as_bytes(),
         )?;
         absorb(plane, Call::Piece(p::FROM_CORE), &answer, &mut asks, client)?;
         drain_asks(
@@ -941,7 +941,7 @@ async fn run_forward<'m, R: Respond>(
                 .filter(|name| meter.ledger.unpriced(&client.unit.instance, name))
             {
                 client.unit.end = End::Refused("no_rate");
-                let text = format!("no configured rate for model '{name}'");
+                let text = format!("{}{name}'", crate::frozen_customer_text::NO_RATE_PREFIX);
                 exhausted(plane, session, buf, client, 400, refused::R_INVALID, &text)?;
             } else {
                 client.unit.end = End::Refused("not_found");
@@ -2588,7 +2588,7 @@ pub(crate) fn target_of(member: &Member) -> Target<'_> {
         attempt: 1,
         flags: 0,
         protocol: Str::new(&member.protocol),
-        member: Str::new(member.upstream_model.as_deref().unwrap_or(&member.name)),
+        member: Str::new(member.upstream_name.as_deref().unwrap_or(&member.name)),
         base_path: Str::EMPTY,
         upstream: Str::new(&member.upstream),
         provider: Str::new(&member.provider_json),

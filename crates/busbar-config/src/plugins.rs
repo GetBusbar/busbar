@@ -98,7 +98,8 @@ pub(crate) fn read(doc: &Value) -> Plugins {
                 } else {
                     format!("v{ver}")
                 };
-                format!("https://github.com/{repo}/releases/download/{tag}/{fname}")
+                const RELEASE_HOST: &str = "https://github.com";
+                format!("{RELEASE_HOST}/{repo}/releases/download/{tag}/{fname}")
             } else {
                 return None;
             };

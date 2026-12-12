@@ -55,7 +55,7 @@ pub(crate) fn open(route: &str, query: &str, resume: Option<&str>) -> Option<Ans
         },
         _ => return None,
     };
-    Some(Answer::streaming(feed))
+    Some(Answer::streamed(feed))
 }
 
 /// Serves `feed` to `out` until the caller goes away or the node drains; `id` is the answer's request id.

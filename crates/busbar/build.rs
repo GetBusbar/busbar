@@ -96,6 +96,8 @@ fn main() {
                      \" source-clean=\", env!(\"BUSBAR_BUILD_SOURCE_CLEAN\"),\n\
                  ),\n\
                  package: {package:?},\n\
+                 retired_header: None,\n\
+                 plane_names: &[],\n\
              }};\n"
         ),
     )

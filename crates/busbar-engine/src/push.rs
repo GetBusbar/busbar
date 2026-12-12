@@ -34,7 +34,7 @@ const HEADER_BYTES_MAX: usize = 8 * 1024;
 const TASK_MAX: usize = 128;
 /// Maximum body size accepted for a held push (1 MiB).
 const BODY_MAX: usize = 1024 * 1024;
-/// Maximum delivery attempts (`docs/a2a.md` "Delivery": 1 initial + 2 retries, 250ms then 500ms).
+/// Maximum delivery attempts ("Delivery": 1 initial + 2 retries, 250ms then 500ms).
 const RETRY_DELAYS_MS: [u64; 3] = [0, 250, 500];
 
 /// One push-related intent collected from a plane answer.

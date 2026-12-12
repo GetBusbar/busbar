@@ -15,7 +15,7 @@
 //! instance's own) or `1 ‖ SHA-256(subject) ‖ key` (one caller's), their value `1 ‖ expires_at (u64 BE, store
 //! seconds, 0 = never) ‖ value`.
 //!
-//! A commit is one slotted candidate of this process's writer (16 random bytes): a free slot of the writer's pool and
+//! A commit is one slotted candidate of this process's writer (16 random bytes): a free slot of the writer's set and
 //! the next sequence on it, so a commit whose answer was lost is driven again at the same (slot, sequence) and the
 //! store answers the verdict it recorded, never applying it twice.
 
@@ -34,7 +34,7 @@ pub const RECORDS: [u8; 16] = *b"busbar.records1\0";
 pub const HOST_RECORDS: [u8; 16] = *b"busbar.hostrec1\0";
 /// The plugin-records schema (rc1 `plugin_records::store::RECORDS`).
 pub const PLUGIN_RECORDS: &str = "busbar.plugin-records.v1";
-/// How many commits one writer has in flight at once (its slot pool).
+/// How many commits one writer has in flight at once (its slot set).
 const SLOTS: u32 = 64;
 /// How many times a commit whose answer was lost is driven again at its (slot, sequence).
 const REDRIVES: usize = 2;
@@ -362,17 +362,17 @@ pub struct CoreStore {
     restored_at: OnceLock<Option<u64>>,
 }
 
-/// A slot taken from the pool, its sequence spent; given back when dropped.
+/// A slot taken from the free list, its sequence spent; given back when dropped.
 struct Lease<'s> {
-    pool: &'s Mutex<Vec<(u32, u64)>>,
+    slots: &'s Mutex<Vec<(u32, u64)>>,
     slot: u32,
     seq: u64,
 }
 
 impl Drop for Lease<'_> {
     fn drop(&mut self) {
-        let mut pool = self.pool.lock().unwrap_or_else(PoisonError::into_inner);
-        pool.push((self.slot, self.seq + 1));
+        let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
+        slots.push((self.slot, self.seq + 1));
     }
 }
 
@@ -626,10 +626,10 @@ impl CoreStore {
     /// A retained attempt over native rows: a slot and sequence leased, an operation id minted.
     fn attempt(&self, conditions: Vec<Row>, writes: Vec<Row>) -> Result<Attempt<'_>, StoreError> {
         let lease = {
-            let mut pool = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
-            let (slot, seq) = pool.pop().ok_or(StoreError::Busy)?;
+            let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
+            let (slot, seq) = slots.pop().ok_or(StoreError::Busy)?;
             Lease {
-                pool: &self.slots,
+                slots: &self.slots,
                 slot,
                 seq,
             }
@@ -878,8 +878,8 @@ impl CoreStore {
                     let mut parked = self.parked.lock().unwrap_or_else(PoisonError::into_inner);
                     parked.remove(&logical);
                     drop(parked);
-                    let mut pool = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
-                    pool.push((head.slot, head.seq + 1));
+                    let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
+                    slots.push((head.slot, head.seq + 1));
                     return decided.map(Some);
                 }
             }
@@ -1121,7 +1121,7 @@ pub fn open(
     open_with(images, settled, None)
 }
 
-/// Like [`open`], passing `opening` so network stores (`postgres`, `mysql`, `valkey`) can use connection NEEDs.
+/// Like [`open`], passing `opening` so network store plugins can use connection NEEDs.
 pub fn open_with(
     images: &[busbar_host::Image],
     settled: &busbar_config::Settled,
@@ -1145,10 +1145,8 @@ pub fn open_with(
 pub fn read_principal_head(store: &Arc<CoreStore>) -> Result<Option<String>, String> {
     let store = Arc::clone(store);
     std::thread::spawn(move || {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|e| format!("store runtime failed: {e}"))?;
+        let rt =
+            busbar_host::rt::current_thread().map_err(|e| format!("store runtime failed: {e}"))?;
         rt.block_on(async move {
             let scope = Scope::host_private("busbar.principal-namespace")
                 .map_err(|e| format!("principal scope: {e:?}"))?;
@@ -1180,10 +1178,8 @@ pub enum PendingMode {
 pub fn check_principal_pending(store: &Arc<CoreStore>) -> Result<Option<Vec<u8>>, String> {
     let store = Arc::clone(store);
     std::thread::spawn(move || {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|e| format!("store runtime failed: {e}"))?;
+        let rt =
+            busbar_host::rt::current_thread().map_err(|e| format!("store runtime failed: {e}"))?;
         rt.block_on(async move {
             let scope = Scope::host_private("busbar.principal-namespace")
                 .map_err(|e| format!("principal scope: {e:?}"))?;
@@ -1211,10 +1207,8 @@ pub fn commit_principal_cas(
     let expected = expected_head.map(|s| s.as_bytes().to_vec());
     let head_bytes = new_head.as_bytes().to_vec();
     std::thread::spawn(move || {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|e| format!("store runtime failed: {e}"))?;
+        let rt =
+            busbar_host::rt::current_thread().map_err(|e| format!("store runtime failed: {e}"))?;
         rt.block_on(async move {
             let scope = Scope::host_private("busbar.principal-namespace")
                 .map_err(|e| format!("principal scope: {e:?}"))?;

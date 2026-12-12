@@ -20,8 +20,8 @@ use busbar_plugin_sdk::yaml::{self, prelude::*};
 
 /// rc1's BOOT_FATAL_ERROR.
 const BOOT_FATAL: u16 = 9007;
-/// The llm plane's root term: its members are the settled `models` (1.5.5's root `models:` moved in).
-pub const LLM_TERM: &str = "pools";
+/// The legacy default catalog plane root term.
+pub const LEGACY_TERM: &str = crate::frozen_customer_text::LEGACY_TERM;
 
 /// One of the plane's routes: its id, method bits (METHOD_*), class (ROUTE_*), caller class, admission scope
 /// (SCOPE_*; 0 when the describe states none) and path pattern.
@@ -54,7 +54,7 @@ pub struct Route {
 /// One member: what one attempt on it needs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Member {
-    /// The member's name (the model name the request names; its wire name).
+    /// The member's wire name (the name the request addresses).
     pub name: String,
     /// The provider entry it is served by (a registration: its own name).
     pub provider: String,
@@ -76,7 +76,7 @@ pub struct Member {
     pub credential: Option<Secret>,
     /// Leased registration bearer (`auth: { bearer, cache_max_s }`), renewed on lapse and dropped on two misses.
     pub bearer_lease: Option<std::sync::Arc<BearerLease>>,
-    /// The provider entry's `auth:` style, when it mints its credential at a token endpoint (`oauth-client-credentials`,
+    /// The provider entry's `auth:` style, when it mints its credential at a token endpoint (client-credentials,
     /// `jwt-bearer`): no static credential is sent for it.
     pub mints: Option<String>,
     /// The active health probe's interval, when the provider entry states `health: {mode: active}` and is not
@@ -89,8 +89,8 @@ pub struct Member {
     pub tls: Option<busbar_host::tls::Client>,
     /// Whether this member (via its provider entry or plane/registration `insecure_transport`) accepts plaintext HTTP.
     pub accepts_plaintext: bool,
-    /// Wire model id sent to the plane as `Target.member` when it differs from `name`.
-    pub upstream_model: Option<String>,
+    /// Wire upstream identifier sent to the plane as `Target.member` when it differs from `name`.
+    pub upstream_name: Option<String>,
     /// Whether this member's dials may reach private/loopback addresses (operator-written URL or `allow_private: true`).
     pub private_reach: bool,
     /// Plane-owned provider keys projected against `D_PROVIDER_SCHEMA` as canonical JSON (`"{}"` when none).
@@ -220,7 +220,7 @@ impl std::fmt::Debug for Secret {
 }
 
 /// The compiled request-path state of one plane.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Snapshot {
     /// The plane's root term.
     pub term: String,
@@ -259,6 +259,24 @@ pub struct Snapshot {
     pub parties: Vec<(String, busbar_config::Approval)>,
 }
 
+impl std::fmt::Debug for Snapshot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Snapshot")
+            .field("term", &self.term)
+            .field("catalog", &self.catalog)
+            .field(
+                "public_url",
+                &self
+                    .public_url
+                    .as_deref()
+                    .map(busbar_host::image::fetch::printable_url),
+            )
+            .field("routes", &self.routes.len())
+            .field("members", &self.members.len())
+            .finish()
+    }
+}
+
 /// What a request names, resolved against the plane's walks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Walk<'s> {
@@ -269,7 +287,7 @@ pub enum Walk<'s> {
 }
 
 impl Snapshot {
-    /// Compiles the plane `spec` declares (the llm plane's when `None`) against its `describe` items.
+    /// Compiles the plane `spec` declares (the legacy catalog plane when `None`) against its `describe` items.
     pub fn compile(
         settled: &Settled,
         spec: Option<&busbar_config::Plane>,
@@ -452,8 +470,9 @@ impl Snapshot {
                 route.charges = Some(names);
             }
         }
-        let term = spec.map_or(LLM_TERM, |spec| spec.term.as_str());
-        let default_aud = plane_audience(settled, term, mount.as_deref());
+        let term = spec.map_or(LEGACY_TERM, |spec| spec.term.as_str());
+        let adopts = spec.map_or(&[][..], |spec| spec.adopts.as_slice());
+        let default_aud = plane_audience(settled, term, adopts, mount.as_deref());
         for route in &mut routes {
             route.audience =
                 route_audience(settled, term, route.id).or_else(|| default_aud.clone());
@@ -485,16 +504,17 @@ impl Snapshot {
                     ),
                 ));
             }
-            let issuer_reserved = matches!(
-                route.pattern.as_str(),
-                "/token"
-                    | "/authorize"
-                    | "/register"
-                    | "/revoke"
-                    | "/jwks.json"
-                    | "/.well-known/oauth-authorization-server"
-                    | "/.well-known/openid-configuration"
-            );
+            let issuer_reserved = route.pattern
+                == crate::frozen_customer_text::WELL_KNOWN_AUTH_SERVER
+                || matches!(
+                    route.pattern.as_str(),
+                    "/token"
+                        | "/authorize"
+                        | "/register"
+                        | "/revoke"
+                        | "/jwks.json"
+                        | "/.well-known/openid-configuration"
+                );
             if issuer_reserved {
                 return Err(Refusal::new(
                     BOOT_FATAL,
@@ -522,47 +542,30 @@ impl Snapshot {
             }
             !unbound
         });
-        let walks = spec.map(|spec| settled.walks(spec)).unwrap_or_default();
-        let llm = term == LLM_TERM;
-        // A plane the provider catalog serves (D_PROVIDER_SCHEMA; the llm plane's settled members): every other plane's
-        // members are registrations, and its trust book's counterparties.
-        let catalog = llm || spec.is_some_and(|spec| spec.catalog);
-        let entries: Vec<busbar_config::Entry> = if llm {
-            settled
-                .models
-                .iter()
-                .map(|model| busbar_config::Entry {
-                    name: model.name.clone(),
-                    provider: Some(model.provider.clone()),
-                    url: None,
-                    command: None,
-                    max_requests: walks
-                        .members
-                        .iter()
-                        .find(|e| e.name == model.name)
-                        .and_then(|e| e.max_requests),
-                    tls: None,
-                    bearer: None,
-                    bearer_cache_max_s: None,
-                    style: None,
-                    accepts_plaintext: false,
-                    upstream_model: walks
-                        .members
-                        .iter()
-                        .find(|e| e.name == model.name)
-                        .and_then(|e| e.upstream_model.clone()),
-                    protocol: None,
-                })
-                .collect()
-        } else {
-            walks.members.clone()
+        use crate::frozen_customer_text as f;
+        let fallback = busbar_config::Plane {
+            term: LEGACY_TERM.to_owned(),
+            members: vec![format!("/{}/*", f::LEGACY_ADOPT_ROOT)],
+            adopts: vec![f::LEGACY_ADOPT_ROOT.to_owned()],
+            legacy: true,
+            upstream_name_key: Some(f::LEGACY_UPSTREAM_NAME_KEY.to_owned()),
+            ..busbar_config::Plane::default()
         };
+        let plane_spec = spec.unwrap_or(&fallback);
+        let walks = settled.walks(plane_spec);
+        let legacy = plane_spec.legacy;
+        let catalog = legacy || plane_spec.catalog;
+        let entries = &walks.members;
         let mut names: Vec<&str> = entries.iter().map(|m| m.name.as_str()).collect();
         names.sort();
         let mut members = Vec::with_capacity(entries.len());
         let mut clients: Vec<(&str, busbar_host::tls::Client)> = Vec::new();
-        let section = if llm { "models" } else { term };
-        for entry in &entries {
+        let section = if legacy {
+            crate::frozen_customer_text::LEGACY_ADOPT_ROOT
+        } else {
+            term
+        };
+        for entry in entries {
             let refuse =
                 |why: &str| Refusal::new(BOOT_FATAL, format!("{section}.{}: {why}", entry.name));
             let at = names.iter().position(|n| *n == entry.name).unwrap_or(0);
@@ -571,7 +574,7 @@ impl Snapshot {
             if let (None, Some(url)) = (provider, url) {
                 // A registration: its own URL, in the plane's own protocol, with no provider credential.
                 let Some(origin) = Origin::of(url) else {
-                    if llm {
+                    if legacy {
                         return Err(refuse(&format!("`{url}` is no http(s) URL")));
                     }
                     continue;
@@ -580,7 +583,9 @@ impl Snapshot {
                 let tls = if origin.scheme == "https" || origin.scheme == "wss" {
                     match client_for(settled, entry.tls.as_ref(), &origin.host) {
                         Ok(client) => Some(client),
-                        Err(why) if llm => return Err(refuse(&format!("the TLS trust: {why}"))),
+                        Err(why) if legacy => {
+                            return Err(refuse(&format!("the TLS trust: {why}")));
+                        }
                         Err(_) => continue,
                     }
                 } else {
@@ -628,7 +633,7 @@ impl Snapshot {
                     accepts_plaintext: entry.accepts_plaintext
                         || plane_plaintext
                         || settled.upgraded,
-                    upstream_model: entry.upstream_model.clone(),
+                    upstream_name: entry.upstream_name.clone(),
                     private_reach: true,
                     provider_json: "{}".to_owned(),
                     command: None,
@@ -657,7 +662,7 @@ impl Snapshot {
                     max_requests,
                     tls: None,
                     accepts_plaintext: true,
-                    upstream_model: entry.upstream_model.clone(),
+                    upstream_name: entry.upstream_name.clone(),
                     private_reach: true,
                     provider_json: "{}".to_owned(),
                     command: Some(command.clone()),
@@ -665,14 +670,14 @@ impl Snapshot {
                 continue;
             }
             let Some(provider) = provider.and_then(|name| settled.provider(name)) else {
-                if llm {
+                if legacy {
                     let named = provider.unwrap_or_default();
                     return Err(refuse(&format!("names no provider entry `{named}`")));
                 }
                 continue;
             };
             let Some(origin) = Origin::of(&provider.base_url) else {
-                if llm {
+                if legacy {
                     return Err(refuse(&format!(
                         "`{}` is no http(s) URL",
                         provider.base_url
@@ -694,7 +699,7 @@ impl Snapshot {
                             clients.push((provider.name.as_str(), client.clone()));
                             client
                         }
-                        Err(why) if llm => {
+                        Err(why) if legacy => {
                             let why = format!("the TLS trust of `{}`: {why}", provider.name);
                             return Err(refuse(&why));
                         }
@@ -769,7 +774,7 @@ impl Snapshot {
                 accepts_plaintext: provider.accepts_plaintext
                     || (settled.accept(&[term]) & 1 != 0)
                     || settled.upgraded,
-                upstream_model: entry.upstream_model.clone(),
+                upstream_name: entry.upstream_name.clone(),
                 private_reach: provider.private_reach
                     || settled.upgraded
                     || settled.outbound.allow_private,
@@ -808,7 +813,7 @@ impl Snapshot {
                         .get(set_idx)
                         .copied()
                         .flatten()
-                        .unwrap_or(llm),
+                        .unwrap_or(legacy),
                     fallback: walks.set_fallback.get(set_idx).cloned().flatten(),
                     explicit_weights: walks
                         .set_explicit_weights
@@ -869,7 +874,7 @@ impl Snapshot {
                             doc.get("style").and_then(|v| v.as_str()).map(str::to_owned)
                         })
                 };
-                authored.push((name, module, settings, style));
+                authored.push((name, module, settings.into_string(), style));
             }
         }
         let mut unmounted = Vec::new();
@@ -903,16 +908,7 @@ impl Snapshot {
                     })
             })
             .flatten();
-        let plane_bag = spec.map_or_else(
-            || {
-                if settled.plane.is_empty() {
-                    "{}".to_owned()
-                } else {
-                    settled.plane.clone()
-                }
-            },
-            |s| settled.bag_with_public_url(s, None),
-        );
+        let plane_bag = settled.bag(plane_spec);
         Ok(Self {
             term: term.to_owned(),
             catalog,
@@ -1002,16 +998,21 @@ impl Snapshot {
     }
 }
 
-/// Extracts plane-owned member keys (`D_WANT_KEY` + `D_PROVIDER_SCHEMA` properties) and whether
-/// a section plane closes unknown member keys (`additionalProperties: false`).
-pub fn plane_member_keys(image: &busbar_host::Image, is_section: bool) -> (Vec<String>, bool) {
+/// Extracts plane-owned member keys, whether unknown section member keys are refused, and the upstream name key.
+pub fn plane_member_keys(
+    image: &busbar_host::Image,
+    is_section: bool,
+    members: &[String],
+) -> (Vec<String>, bool, Option<String>) {
     use busbar_plugin_sdk::json::{JsonContainerTrait as _, JsonValueTrait as _};
     use busbar_plugin_sdk::plane::tag as pt;
+    use busbar_plugin_sdk::records::tag as g;
     let Ok(items) = image.describe() else {
-        return (Vec::new(), false);
+        return (Vec::new(), false, None);
     };
     let mut keys = Vec::new();
     let mut strict = false;
+    let mut upstream_name = None;
     for rec in Records::new(&items).flatten() {
         match rec.tag {
             pt::D_WANT_KEY => {
@@ -1040,10 +1041,32 @@ pub fn plane_member_keys(image: &busbar_host::Image, is_section: bool) -> (Vec<S
                     }
                 }
             }
+            g::D_SCHEMA if upstream_name.is_none() => {
+                if let Ok(doc) = busbar_plugin_sdk::json::parse_value(rec.body) {
+                    upstream_name =
+                        members.iter().find_map(|path| {
+                            let mut schema = &doc;
+                            for part in path.strip_prefix('/')?.split('/') {
+                                schema = if part == "*" {
+                                    schema.get("additionalProperties")?
+                                } else {
+                                    let key = part.replace("~1", "/").replace("~0", "~");
+                                    schema.get("properties")?.get(key.as_str())?
+                                };
+                            }
+                            schema.get("properties")?.as_object()?.iter().find_map(
+                                |(key, property)| {
+                                    (property.get("x-busbar-role")?.as_str()? == "upstream-name")
+                                        .then(|| key.to_owned())
+                                },
+                            )
+                        });
+                }
+            }
             _ => {}
         }
     }
-    (keys, strict)
+    (keys, strict, upstream_name)
 }
 
 /// Projects `extra` (non-core provider keys serialized as canonical JSON) onto the keys declared by a plane's
@@ -1950,22 +1973,26 @@ impl Origin {
     }
 }
 
-/// The plane's default RFC 8707 resource audience: its block's `canonical_uri` (or `mcp.canonical_uri` for
-/// `tools`), else `<public_url><mount>` when the plane declares `D_MOUNT` and `public_url` is configured.
-fn plane_audience(settled: &Settled, term: &str, mount: Option<&str>) -> Option<String> {
+/// The plane's default RFC 8707 resource audience: its block's `canonical_uri` (or an adopted
+/// root block's `canonical_uri`), else `<public_url><mount>` when the plane declares `D_MOUNT` and
+/// `public_url` is configured.
+fn plane_audience(
+    settled: &Settled,
+    term: &str,
+    adopts: &[String],
+    mount: Option<&str>,
+) -> Option<String> {
     let doc: Value = yaml::from_str(&settled.source.0).ok()?;
     let uri = doc
         .get(term)
         .and_then(|block| block.get("canonical_uri"))
         .and_then(Value::as_str)
         .or_else(|| {
-            (term == "tools")
-                .then(|| {
-                    doc.get("mcp")
-                        .and_then(|block| block.get("canonical_uri"))
-                        .and_then(Value::as_str)
-                })
-                .flatten()
+            adopts.iter().find_map(|alt| {
+                doc.get(alt.as_str())
+                    .and_then(|block| block.get("canonical_uri"))
+                    .and_then(Value::as_str)
+            })
         });
     if let Some(uri) = uri {
         return Some(uri.to_owned());

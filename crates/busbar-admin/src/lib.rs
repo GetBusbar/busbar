@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! rc3: the admin listener and the OAuth 2.1 issuer (budget 5,000). RC3-DESIGN §1.1 lists its modules; each arrives with the milestone that proves it (§4.1).
+//! rc3: the admin listener and the built-in token issuer (budget 5,000). RC3-DESIGN §1.1 lists its modules; each arrives with the milestone that proves it (§4.1).
 //!
 //! [`Admin`] is the admin listener's [`Exchange`]: the process probes as the data listener answers them, then
 //! every `/api/v1/admin` call passes the admin chain (`auth.admin_auth`, walked by the engine's authenticate
-//! step: the `admin-tokens` plugin's operator, or a key holding an admin grant; anything else is rc1's 401
+//! step: an operator auth plugin, or a key holding an admin grant; anything else is rc1's 401
 //! envelope with its `Bearer` challenge) and is served from the route table, or told rc1's 404 envelope. Any
 //! other path is the core 404. A refusal is rc1's envelope: the catalog code beside the error object, its reason
 //! and message.
@@ -71,7 +71,7 @@ pub(crate) struct Answer {
     etag: Option<Box<str>>,
     /// A long-lived event stream served in place of a body.
     stream: Option<Box<streams::Feed>>,
-    /// Fields the answer states beside its own (a trust decision's effect, a replay's mark).
+    /// Fields the answer states beside its own (a trust ruling's effect, a replay's mark).
     fields: Vec<(&'static str, String)>,
 }
 
@@ -89,7 +89,7 @@ impl Answer {
     }
 
     /// The event stream `feed`, served once the caller is admitted.
-    pub(crate) fn streaming(feed: streams::Feed) -> Self {
+    pub(crate) fn streamed(feed: streams::Feed) -> Self {
         Self {
             stream: Some(Box::new(feed)),
             ..Self::new(200, "")
@@ -290,7 +290,7 @@ pub struct Admin {
     /// Whether `config.locked: true` was configured: refuses config-mutating admin calls (400).
     locked: bool,
     /// Live root settings mutable via `PUT /config/settings` (`security.blocked_metadata_hosts`, etc.).
-    settings: RwLock<Value>,
+    root_config: RwLock<Value>,
     /// Live runtime hooks registry (`POST/GET/PUT/PATCH/DELETE /hooks...`).
     hooks_store: RwLock<Vec<(String, Value)>>,
     started_at_ms: u64,
@@ -309,6 +309,8 @@ pub struct Admin {
     issuer: Option<Arc<issuer::Issuer>>,
     /// Mounted `KindCode::Export` pull scopes (`/metrics`, `/metrics/hooks`).
     exports: Option<Arc<busbar_engine::export::ExportHub>>,
+    /// Retired operator auth header from `[package.metadata.busbar.operator-auth] retired_header`.
+    retired_header: Option<&'static str>,
     /// rc1's admin mutation budget, per principal and class.
     budget: budget::Budget,
     next_id: AtomicU64,
@@ -390,7 +392,7 @@ impl Admin {
             release,
             config_only,
             locked,
-            settings: RwLock::new(Value::Map(init_settings)),
+            root_config: RwLock::new(Value::Map(init_settings)),
             hooks_store: RwLock::new(init_hooks),
             started_at_ms,
             incarnation,
@@ -399,6 +401,7 @@ impl Admin {
             versions: history,
             issuer: None,
             exports: None,
+            retired_header: None,
             budget: budget::Budget::default(),
             next_id: AtomicU64::new(1),
         }
@@ -439,6 +442,13 @@ impl Admin {
     #[must_use]
     pub fn issuing(mut self, issuer: Option<Arc<issuer::Issuer>>) -> Self {
         self.issuer = issuer;
+        self
+    }
+
+    /// Records the distribution's retired operator auth header (`[package.metadata.busbar.operator-auth]`).
+    #[must_use]
+    pub fn with_retired_header(mut self, header: Option<&'static str>) -> Self {
+        self.retired_header = header;
         self
     }
 
@@ -820,26 +830,30 @@ impl Exchange for Admin {
                     }
                 },
                 None => {
-                    if header(head, "x-admin-token").is_some() {
-                        eprintln!(
-                            " WARN busbar: admin request presented retired header x-admin-token"
-                        );
-                    }
-                    if header(head, "x-admin-token").is_some()
-                        && header(head, "authorization").is_none()
-                    {
+                    let retired_reject = self.retired_header.and_then(|retired| {
+                        let has = header(head, retired).is_some();
+                        if has {
+                            eprintln!(
+                                " WARN busbar: admin request presented retired header {retired}"
+                            );
+                        }
+                        (has && header(head, "authorization").is_none()).then_some(retired)
+                    });
+                    if let Some(retired) = retired_reject {
                         self.node.ledger().admin(
                             "admin.retired_header",
-                            "x-admin-token",
+                            retired,
                             "rejected",
                             "anonymous",
                         );
                         Answer::refuse(
                             401,
                             "credential_invalid",
-                            "x-admin-token is retired; send the operator credential in Authorization: Bearer <token>",
+                            format!(
+                                "{retired} is retired; send the operator credential in Authorization: Bearer <token>"
+                            ),
                         )
-                    } else if let Some(reason) = self.node.keys().admin_token_reason(head) {
+                    } else if let Some(reason) = self.node.keys().admin_cred_reason(head) {
                         Answer::refuse(401, reason, "missing or invalid admin credential (Bearer)")
                     } else {
                         Answer::new(401, "")
@@ -903,7 +917,7 @@ impl Exchange for Admin {
                 }
             } else if path == "/metrics"
                 || path.starts_with("/metrics/")
-                || path.starts_with("/oauth/")
+                || issuer::owns_path(path)
                 || path.starts_with("/.well-known/")
             {
                 let id = format!("r_{:016x}", self.next_id.fetch_add(1, Ordering::Relaxed));
@@ -923,7 +937,7 @@ impl Exchange for Admin {
                     ],
                 );
             }
-        } else if path.starts_with("/oauth/") || path.starts_with("/.well-known/") {
+        } else if issuer::owns_path(path) || path.starts_with("/.well-known/") {
             let id = format!("r_{:016x}", self.next_id.fetch_add(1, Ordering::Relaxed));
             let body = refusal(&Answer::new(404, ""), &id);
             whole(out, 404, JSON, &body, &[("x-request-id", id.as_bytes())]);
@@ -1054,16 +1068,17 @@ pub(crate) fn object(body: &[u8]) -> Option<Value> {
         .filter(Value::is_mapping)
 }
 
-/// `GET /config`'s members after `config_digest`: the plane instance and its settings, the provider library and
+/// `GET /config`'s members after `config_digest`: the plane instances and settings, the provider library and
 /// the lists this core does not populate yet.
 fn configured(settled: &Settled) -> String {
-    let mut out = String::from(r#""auth":{},"planes":[{"instance":"pools","settings":"#);
-    out.push_str(if settled.plane.is_empty() {
-        "{}"
-    } else {
-        settled.plane.as_str()
-    });
-    out.push_str(r#"}],"providers":["#);
+    let mut out = String::from(r#""auth":{},"planes":["#);
+    if let Some(inst) = busbar_engine::audit::first_plane_term() {
+        let bag = settled.block_json(inst);
+        if bag != "{}" {
+            let _ = write!(out, r#"{{"instance":{},"settings":{bag}}}"#, quote(inst));
+        }
+    }
+    out.push_str(r#"],"providers":["#);
     for (n, provider) in settled.providers.iter().enumerate() {
         let _ = write!(
             out,
@@ -1144,7 +1159,7 @@ mod tests {
             release: "1.6.0",
             config_only,
             locked: false,
-            settings: RwLock::new(Value::Map(Vec::new())),
+            root_config: RwLock::new(Value::Map(Vec::new())),
             hooks_store: RwLock::new(Vec::new()),
             started_at_ms: 7,
             incarnation: None,
@@ -1155,6 +1170,7 @@ mod tests {
             budget: budget::Budget::default(),
             next_id: AtomicU64::new(1),
             exports: None,
+            retired_header: None,
         }
     }
 

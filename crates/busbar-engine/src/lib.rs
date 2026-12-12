@@ -17,6 +17,7 @@ pub mod directory;
 mod envelope;
 mod exchange;
 pub mod export;
+mod frozen_customer_text;
 pub mod grants;
 pub mod hooks;
 pub mod journal;

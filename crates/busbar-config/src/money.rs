@@ -2,27 +2,24 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! The money words core reads from the document (RC3-DESIGN design-M4): a plane block's `rate_card` and `fees`
-//! (lifted off the block before the plane opens; 1.5.5's root `rate_card` and `per_request_fee` for the llm
-//! plane's), and the `groups:` limits Admit holds a key's group and its ancestors to.
+//! (lifted off the block before the plane opens; 1.5.5's root `rate_card` and `per_request_fee` for the legacy
+//! plane), and the `groups:` limits Admit holds a key's group and its ancestors to.
 
 use busbar_plugin_sdk::yaml::prelude::*;
 
 use crate::load::{document, Settled};
 
-/// The llm plane's root term, whose card 1.5.5 wrote at the document's root.
-const LLM_TERM: &str = "pools";
-
 /// A plane's rate card: each lane's (member's) per-unit rate of each usage class, in nano-units of the cost unit
-/// (the card's micro-unit figure times 1,000), and the flat fee per billable request in minor units.
+/// (the rate card's micro-unit figure times 1,000), and the flat fee per billable request in minor units.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Card {
+pub struct RateCard {
     pub lanes: Vec<(String, Vec<(String, u128)>)>,
     pub fee_minor: u128,
     pub session_fee_minor: u128,
 }
 
-impl Card {
-    /// The rates of `member`'s lane, when the card prices it.
+impl RateCard {
+    /// The rates of `member`'s lane, when the rate card prices it.
     pub fn lane(&self, member: &str) -> Option<&[(String, u128)]> {
         self.lanes
             .iter()
@@ -158,9 +155,9 @@ fn window(per: &str) -> Option<u64> {
 }
 
 impl Settled {
-    /// The rate card and fees of the plane whose root term is `term`.
-    pub fn card(&self, term: &str) -> Card {
-        card(&self.source.0, term)
+    /// The rate card and fees of the plane whose root term is `term` (reading legacy root `rate_card` when `legacy`).
+    pub fn rate_card(&self, term: &str, legacy: bool) -> RateCard {
+        read_rate_card(&self.source.0, term, legacy)
     }
 
     /// The per-call unit estimates (`expected_units: { <class>: <count> }`) of the plane whose root term is `term`.
@@ -208,7 +205,7 @@ impl Settled {
     }
 }
 
-/// What a linked plane declares for its rate card ([`Settled::judge_cards`]): its ledger things, whether it carries
+/// What a linked plane declares for its rate card ([`Settled::judge_rate_cards`]): its ledger things, whether it carries
 /// 1.5.5's rate sheet, the words its members are called by and the noun one is called by.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Priced {
@@ -254,17 +251,17 @@ impl Priced {
     }
 }
 
-/// [`Settled::card`] of the document `text`.
-fn card(text: &str, term: &str) -> Card {
+/// [`Settled::rate_card`] of the document `text`.
+fn read_rate_card(text: &str, term: &str, legacy: bool) -> RateCard {
     let Ok(doc) = document(text) else {
-        return Card::default();
+        return RateCard::default();
     };
     let block = doc.get(term);
-    let root = (term == LLM_TERM).then_some(&doc);
+    let root = legacy.then_some(&doc);
     let rates = block
         .and_then(|b| b.get("rate_card"))
         .or_else(|| root.and_then(|d| d.get("rate_card")));
-    let mut card = Card::default();
+    let mut rate_card = RateCard::default();
     for (lane, entry) in rates.and_then(Value::as_mapping).into_iter().flatten() {
         let Some(lane) = lane.as_str() else {
             continue;
@@ -285,19 +282,19 @@ fn card(text: &str, term: &str) -> Card {
         if entry.get("units").is_none() {
             lift_1_5_5(&mut rates);
         }
-        card.lanes.push((lane.to_owned(), rates));
+        rate_card.lanes.push((lane.to_owned(), rates));
     }
     let fee = block
         .and_then(|b| b.get("fees"))
         .and_then(|fees| fees.get("per_request"))
         .or_else(|| root.and_then(|d| d.get("per_request_fee")));
-    card.fee_minor = fee.and_then(Value::as_u64).map_or(0, u128::from);
-    card.session_fee_minor = block
+    rate_card.fee_minor = fee.and_then(Value::as_u64).map_or(0, u128::from);
+    rate_card.session_fee_minor = block
         .and_then(|b| b.get("fees"))
         .and_then(|fees| fees.get("per_session"))
         .and_then(Value::as_u64)
         .map_or(0, u128::from);
-    card
+    rate_card
 }
 
 /// A 1.5.5 lane (`<class>_utok` per token, no `units:`) as 1.5.5 billed it: every cache write it does not price at
@@ -400,9 +397,10 @@ mod tests {
 
     #[test]
     fn a_card_prices_each_lane_in_nano_units_and_states_its_fee() {
-        let card = card(
+        let card = read_rate_card(
             "pools:\n  rate_card:\n    m: { units: { input: 2000, output: 0.5 } }\n  fees: { per_request: 1 }\n",
             "pools",
+            true,
         );
         assert_eq!(
             card.lane("m"),

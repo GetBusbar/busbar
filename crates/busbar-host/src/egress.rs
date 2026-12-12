@@ -370,7 +370,7 @@ impl Host {
 /// The image's describe positions R1 reads: its `fetch` endpoint paths and its secret and reference paths.
 struct Positions {
     fetch: Vec<Vec<String>>,
-    secret: Vec<Vec<String>>,
+    secret_paths: Vec<Vec<String>>,
 }
 
 impl Positions {
@@ -378,7 +378,7 @@ impl Positions {
         let text = |body: &[u8]| std::str::from_utf8(body).ok().and_then(tokens);
         let mut out = Self {
             fetch: Vec::new(),
-            secret: Vec::new(),
+            secret_paths: Vec::new(),
         };
         for rec in Records::new(describe).flatten() {
             match rec.tag {
@@ -390,7 +390,7 @@ impl Positions {
                         out.fetch.extend(text(pointer));
                     }
                 }
-                tag::D_SECRET_PATH | tag::D_REF_PATH => out.secret.extend(text(rec.body)),
+                tag::D_SECRET_PATH | tag::D_REF_PATH => out.secret_paths.extend(text(rec.body)),
                 _ => {}
             }
         }
@@ -435,7 +435,7 @@ pub(crate) fn operator_reach(
     let (mut lines, mut references) = (Vec::new(), Vec::new());
     for (at, node) in &values {
         let tokens = pointer_tokens_of(at);
-        if positions.secret.iter().any(|p| names(p, &tokens)) {
+        if positions.secret_paths.iter().any(|p| names(p, &tokens)) {
             references.push((at.clone(), *node));
             continue;
         }

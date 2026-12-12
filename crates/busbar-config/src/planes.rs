@@ -8,7 +8,7 @@
 
 use std::fmt::Write as _;
 
-use busbar_plugin_sdk::yaml::{self, prelude::*};
+use busbar_plugin_sdk::yaml::prelude::*;
 
 use crate::load::{coded, document, json_sorted, Provider, Settled, CORE_WORDS};
 
@@ -34,6 +34,8 @@ pub struct Plane {
     pub member_keys: Vec<String>,
     /// True when the plane's section member schema closes unknown member keys (`additionalProperties: false`).
     pub strict_member_keys: bool,
+    /// Optional member property key marked `"x-busbar-role": "upstream-name"` in `D_SCHEMA`.
+    pub upstream_name_key: Option<String>,
 }
 
 /// One stdio member's child command (`command: { argv, cwd, env }`).
@@ -45,7 +47,7 @@ pub struct StdioCommand {
 }
 
 /// One member of a plane's block, as the request walk reads it.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Entry {
     /// Its name: the key it sits under at its member path.
     pub name: String,
@@ -67,10 +69,27 @@ pub struct Entry {
     pub style: Option<String>,
     /// A registration's own `insecure_transport` plaintext acceptance.
     pub accepts_plaintext: bool,
-    /// Optional wire model id (`upstream_model`), when it differs from the configured member name.
-    pub upstream_model: Option<String>,
+    /// Optional wire identifier for this member, when it differs from the configured member name.
+    pub upstream_name: Option<String>,
     /// Optional inline protocol word (`protocol`), when stated on a registration (e.g. `ag-ui`).
     pub protocol: Option<String>,
+}
+
+impl std::fmt::Debug for Entry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Entry")
+            .field("name", &self.name)
+            .field("provider", &self.provider)
+            .field(
+                "url",
+                &self
+                    .url
+                    .as_deref()
+                    .map(busbar_host::image::fetch::printable_url),
+            )
+            .field("protocol", &self.protocol)
+            .finish()
+    }
 }
 
 /// One `trust.<term>.<registration>` approval as the trust book reads it (rc1's `approval_entry`): the authenticity
@@ -108,8 +127,7 @@ pub struct Walks {
     pub set_breaker: Vec<Option<(u64, u64)>>,
 }
 
-/// The block load settles itself ([`Settled::plane`]: 1.5.5's root `models:` moved in).
-const SETTLED_TERM: &str = "pools";
+/// Core's section-level words (stripped from a plane block before the plane opens).
 /// The member keys core consumes before a plane reads its block (D_UPSTREAM_PATH): the provider reference and the
 /// connection words.
 const MEMBER_WORDS: [&str; 10] = [
@@ -412,7 +430,7 @@ fn secret_ref(value: &Value) -> Option<crate::Key> {
     crate::load::parse_module_key(value)
 }
 
-/// The pairs of the map at `pointer`'s parent (`/models/*`: the block's `models` map).
+/// The pairs of the map at `pointer`'s parent (e.g. `/items/*`: the block's `items` map).
 fn parent<'v>(block: &'v Value, pointer: &str) -> Option<&'v Vec<(Value, Value)>> {
     let mut at = block;
     for key in pointer
@@ -642,21 +660,35 @@ impl Settled {
 
     /// The block as the plane's members are judged in it: core's section words lifted off.
     fn written(&self, doc: &Value, plane: &Plane) -> Value {
-        if plane.term == SETTLED_TERM {
-            return yaml::from_str(&self.plane).unwrap_or(Value::Null);
-        }
         let mut block = doc
             .get(plane.term.as_str())
             .cloned()
             .unwrap_or(Value::Map(Vec::new()));
         if let Value::Map(pairs) = &mut block {
-            pairs.retain(|(k, _)| k.as_str().is_none_or(|k| !CORE_WORDS.contains(&k)));
+            pairs.retain(|(k, _)| {
+                k.as_str()
+                    .is_none_or(|k| (plane.legacy && k == "work") || !CORE_WORDS.contains(&k))
+            });
+            for key in &plane.adopts {
+                if let Some(adopted) = doc.get(key.as_str()) {
+                    match pairs
+                        .iter_mut()
+                        .find(|(k, _)| k.as_str() == Some(key.as_str()))
+                    {
+                        Some((_, Value::Map(into))) => {
+                            into.extend(adopted.as_mapping().into_iter().flatten().cloned());
+                        }
+                        Some(_) => {}
+                        None => pairs.push((Value::Text(key.clone()), adopted.clone())),
+                    }
+                }
+            }
         }
         block
     }
 
     /// The settings bag `plane` opens with, as JSON: its block less core's section words, each member less the words
-    /// core consumes. The llm plane's is [`Settled::plane`], which the engine serves from.
+    /// core consumes.
     pub fn bag(&self, plane: &Plane) -> String {
         self.bag_with_public_url(plane, None)
     }
@@ -664,11 +696,8 @@ impl Settled {
     /// [`Self::bag`], injecting top-level `public_url` (JSON string or `null`) at JSON pointer `public_url_path`
     /// when the plane declares `D_PUBLIC_URL_PATH`.
     pub fn bag_with_public_url(&self, plane: &Plane, public_url_path: Option<&str>) -> String {
-        let mut block = if plane.term == SETTLED_TERM {
-            if public_url_path.is_none() {
-                return self.plane.clone();
-            }
-            yaml::from_str(&self.plane).unwrap_or_else(|_| Value::Map(Vec::new()))
+        let mut block = if plane.legacy {
+            self.written(&self.document(), plane)
         } else {
             let mut block = self.written(&self.document(), plane);
             let carry_protocol = !plane.catalog && plane.protocols.len() > 1;
@@ -775,7 +804,7 @@ impl Settled {
                     bearer_cache_max_s,
                     style,
                     accepts_plaintext,
-                    upstream_model: text("upstream_model"),
+                    upstream_name: plane.upstream_name_key.as_deref().and_then(text),
                     protocol: text("protocol"),
                 });
             }
@@ -842,7 +871,7 @@ impl Settled {
                     .get("on_exhausted")
                     .and_then(|v| {
                         v.get("fallback_set")
-                            .or_else(|| v.get("fallback_pool"))
+                            .or_else(|| v.get(crate::upgrade::LEGACY_FALLBACK_KEY))
                             .or_else(|| v.get("fallback"))
                     })
                     .and_then(Value::as_str)
@@ -903,10 +932,14 @@ impl Settled {
             .sum()
     }
 
+    /// Total configured members across every declared plane.
+    pub fn member_count(&self, planes: &[Plane]) -> usize {
+        planes.iter().map(|p| self.walks(p).members.len()).sum()
+    }
+
     /// rc1's heterogeneous-set advisory (BUSBAR-3010), one line per member set whose members reach more than one
-    /// provider protocol, in the declaring plane's word for a set (its term less the plural `s`): `heterogeneous
-    /// pool: ... pool=<name> protocols=<a>+<b>`. A member is named by the key its plane's member path ends in,
-    /// singular (`/models/*`: `model`). Boot says each line once, before it serves or refuses.
+    /// provider protocol, in the declaring plane's word for a set (its term less the plural `s`). A member is named
+    /// by the key its plane's member path ends in, singular. Boot says each line once, before it serves or refuses.
     pub fn advisories(&self, planes: &[Plane]) -> Vec<String> {
         let doc = self.document();
         let mut out = Vec::new();
@@ -955,8 +988,7 @@ impl Settled {
             }
         }
         // Warn on any unreferenced `providers.<name>` entry whose protocol no admitted plane declares.
-        let mut referenced_providers: Vec<String> =
-            self.models.iter().map(|m| m.provider.clone()).collect();
+        let mut referenced_providers: Vec<String> = Vec::new();
         for plane in planes {
             let block = self.written(&doc, plane);
             for pointer in &plane.members {
@@ -1047,7 +1079,7 @@ impl Settled {
     /// its plane (or prices them all with `*`); one it does not name is refused with a paste-ready zero stub of
     /// every class the plane declares. A named lane may leave any class unpriced: every ledger thing is
     /// price-optional (SDK rc.2), recorded and never billed.
-    pub fn judge_cards(&self, planes: &[Plane], priced: &[crate::Priced]) -> Vec<String> {
+    pub fn judge_rate_cards(&self, planes: &[Plane], priced: &[crate::Priced]) -> Vec<String> {
         let doc = self.document();
         let mut out = Vec::new();
         let mut all_units: Vec<String> = Vec::new();
@@ -1070,11 +1102,11 @@ impl Settled {
             } else {
                 None
             };
-            let card = doc.get(section).and_then(|block| block.get("rate_card"));
-            let Some(card) = card.or(root).and_then(Value::as_mapping) else {
+            let rate_card = doc.get(section).and_then(|block| block.get("rate_card"));
+            let Some(rate_card) = rate_card.or(root).and_then(Value::as_mapping) else {
                 continue;
             };
-            for (lane_k, spec) in card {
+            for (lane_k, spec) in rate_card {
                 let Some(lane) = lane_k.as_str() else {
                     continue;
                 };
@@ -1096,7 +1128,10 @@ impl Settled {
                     }
                 }
             }
-            let named: Vec<&str> = card.iter().filter_map(|(lane, _)| lane.as_str()).collect();
+            let named: Vec<&str> = rate_card
+                .iter()
+                .filter_map(|(lane, _)| lane.as_str())
+                .collect();
             if named.is_empty() || named.contains(&"*") {
                 continue;
             }
@@ -1401,8 +1436,7 @@ impl Settled {
                     for member in listed {
                         if member.get("weight").and_then(Value::as_u64) == Some(0) {
                             let name = member
-                                .get("model")
-                                .or_else(|| member.get(member_noun))
+                                .get(member_noun)
                                 .or_else(|| member.get("name"))
                                 .and_then(Value::as_str)
                                 .unwrap_or_default();
@@ -1503,12 +1537,13 @@ mod tests {
             legacy: false,
             member_keys: Vec::new(),
             strict_member_keys: false,
+            upstream_name_key: None,
         }
     }
 
     fn llm() -> Plane {
         Plane {
-            term: SETTLED_TERM.into(),
+            term: "pools".into(),
             protocols: vec!["openai".into(), "anthropic".into()],
             members: vec!["/models/*".into()],
             groups: Vec::new(),
@@ -1517,6 +1552,7 @@ mod tests {
             legacy: true,
             member_keys: Vec::new(),
             strict_member_keys: false,
+            upstream_name_key: Some("upstream_model".into()),
         }
     }
 

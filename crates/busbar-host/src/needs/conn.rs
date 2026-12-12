@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! Connection NEEDs (`open`, `starttls`, `write`, `read`, `close`, `release`) for `Bound`:
-//! per-chain active table, idle reuse pool keyed by `(instance, dest, sni, alpn, egress, tls, trust, cert)`,
+//! per-chain active table, idle reuse cache keyed by `(instance, dest, sni, alpn, egress, tls, trust, cert)`,
 //! SSRF-guarded TCP dialing, verified TLS/mTLS/STARTTLS, and operator-approved Unix domain sockets.
 
 use std::collections::HashMap;
@@ -27,9 +27,9 @@ use crate::tls::{self, ClientOpts, Outbound, Trust};
 
 const MAX_CONNS_PER_CHAIN: usize = 8;
 const MAX_READ_BYTES: u32 = 1 << 20;
-const MAX_POOLED_PER_KEY: usize = 16;
-const MAX_POOLED_TOTAL: usize = 256;
-const POOL_IDLE_TTL: Duration = Duration::from_secs(60);
+const MAX_IDLE_PER_KEY: usize = 16;
+const MAX_IDLE_TOTAL: usize = 256;
+const IDLE_TTL: Duration = Duration::from_secs(60);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const IO_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_UNIX_PATH: usize = 107;
@@ -44,18 +44,13 @@ pub(crate) enum ConnStream {
 impl ConnStream {
     fn is_healthy(&self) -> bool {
         let mut peek = [0u8; 1];
-        match self {
-            Self::Plain(tcp) => {
-                matches!(tcp.try_read(&mut peek), Err(e) if e.kind() == ErrorKind::WouldBlock)
-            }
-            Self::Tls(tls) => {
-                matches!(tls.get_ref().0.try_read(&mut peek), Err(e) if e.kind() == ErrorKind::WouldBlock)
-            }
+        let res = match self {
+            Self::Plain(tcp) => tcp.try_read(&mut peek),
+            Self::Tls(tls) => tls.get_ref().0.try_read(&mut peek),
             #[cfg(unix)]
-            Self::Unix(unix) => {
-                matches!(unix.try_read(&mut peek), Err(e) if e.kind() == ErrorKind::WouldBlock)
-            }
-        }
+            Self::Unix(unix) => unix.try_read(&mut peek),
+        };
+        matches!(res, Err(e) if e.kind() == ErrorKind::WouldBlock)
     }
 
     async fn write_chunk(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
@@ -85,7 +80,7 @@ pub(crate) enum TlsPhase {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct PoolKey {
+pub(crate) struct CacheKey {
     instance: u64,
     dest: Box<str>,
     sni: Box<str>,
@@ -98,13 +93,13 @@ pub(crate) struct PoolKey {
 
 pub(crate) struct HeldConn {
     stream: ConnStream,
-    key: PoolKey,
-    pooled_id: u64,
+    key: CacheKey,
+    socket_id: u64,
     alpn: Box<str>,
     inband_pending: bool,
 }
 
-struct PooledConn {
+struct IdleConn {
     id: u64,
     stream: ConnStream,
     alpn: Box<str>,
@@ -113,13 +108,13 @@ struct PooledConn {
 
 type ActiveTable = HashMap<(u64, u64), Vec<(u64, HeldConn)>>;
 
-/// Process-shared connection table and idle reuse pool for OPEN / STARTTLS / WRITE / READ / CLOSE.
+/// Process-shared connection table and idle reuse cache for OPEN / STARTTLS / WRITE / READ / CLOSE.
 #[derive(Default)]
-pub(crate) struct ConnPool {
+pub(crate) struct ConnCache {
     active: Mutex<ActiveTable>,
-    idle: Mutex<HashMap<PoolKey, Vec<PooledConn>>>,
+    idle: Mutex<HashMap<CacheKey, Vec<IdleConn>>>,
     next_conn: AtomicU64,
-    next_pooled: AtomicU64,
+    next_socket: AtomicU64,
 }
 
 /// Parameters borrowed from `Bound` to authorize and dial one connection.
@@ -260,7 +255,7 @@ fn map_io_err(e: &std::io::Error) -> NeedErr {
     }
 }
 
-impl ConnPool {
+impl ConnCache {
     fn insert_active(&self, instance: u64, chain: u64, held: HeldConn) -> Result<ConnId, NeedErr> {
         let mut active = self.active.lock().unwrap_or_else(PoisonError::into_inner);
         let list = active.entry((instance, chain)).or_default();
@@ -294,11 +289,11 @@ impl ConnPool {
             .push((id.0, held));
     }
 
-    fn pop_idle(&self, key: &PoolKey) -> Option<PooledConn> {
+    fn pop_idle(&self, key: &CacheKey) -> Option<IdleConn> {
         let mut idle = self.idle.lock().unwrap_or_else(PoisonError::into_inner);
         let bucket = idle.get_mut(key)?;
         while let Some(conn) = bucket.pop() {
-            if conn.parked_at.elapsed() < POOL_IDLE_TTL && conn.stream.is_healthy() {
+            if conn.parked_at.elapsed() < IDLE_TTL && conn.stream.is_healthy() {
                 if bucket.is_empty() {
                     idle.remove(key);
                 }
@@ -315,15 +310,15 @@ impl ConnPool {
         }
         let mut idle = self.idle.lock().unwrap_or_else(PoisonError::into_inner);
         let total: usize = idle.values().map(Vec::len).sum();
-        if total >= MAX_POOLED_TOTAL {
+        if total >= MAX_IDLE_TOTAL {
             return;
         }
         let bucket = idle.entry(held.key).or_default();
-        if bucket.len() >= MAX_POOLED_PER_KEY {
+        if bucket.len() >= MAX_IDLE_PER_KEY {
             return;
         }
-        bucket.push(PooledConn {
-            id: held.pooled_id,
+        bucket.push(IdleConn {
+            id: held.socket_id,
             stream: held.stream,
             alpn: held.alpn,
             parked_at: Instant::now(),
@@ -408,7 +403,7 @@ impl ConnPool {
             TlsMode::Required { .. } | TlsMode::Mutual { .. } => TlsPhase::Direct,
             TlsMode::Inband { .. } => TlsPhase::Upgraded,
         };
-        let key = PoolKey {
+        let key = CacheKey {
             instance: cx.instance,
             dest: endpoint.dest,
             sni: if matches!(n.tls, TlsMode::None) {
@@ -422,16 +417,16 @@ impl ConnPool {
             trust_digest: mat.trust_digest,
             cert_digest: mat.cert_digest,
         };
-        if let Some(pooled) = self.pop_idle(&key) {
+        if let Some(reused) = self.pop_idle(&key) {
             let mut fl = open_flag::REUSED;
             if matches!(n.tls, TlsMode::Inband { .. }) {
                 fl |= open_flag::TLS_DONE;
             }
             let held = HeldConn {
-                stream: pooled.stream,
+                stream: reused.stream,
                 key,
-                pooled_id: pooled.id,
-                alpn: pooled.alpn,
+                socket_id: reused.id,
+                alpn: reused.alpn,
                 inband_pending: false,
             };
             return self.finish_open(cx, held, fl, res);
@@ -485,13 +480,13 @@ impl ConnPool {
                 (ConnStream::Tls(Box::new(up.stream)), up.alpn, fl, false)
             }
         };
-        let pooled_id = self.next_pooled.fetch_add(1, Ordering::Relaxed) + 1;
+        let socket_id = self.next_socket.fetch_add(1, Ordering::Relaxed) + 1;
         self.finish_open(
             cx,
             HeldConn {
                 stream,
                 key,
-                pooled_id,
+                socket_id,
                 alpn: out_alpn,
                 inband_pending,
             },
@@ -508,11 +503,11 @@ impl ConnPool {
         res: &mut NeedOut<'_>,
     ) -> Result<(), NeedErr> {
         let alpn = held.alpn.clone();
-        let pooled_id = held.pooled_id;
+        let socket_id = held.socket_id;
         let conn_id = self.insert_active(cx.instance, cx.chain, held)?;
         res.set(conn_id.0, flags);
         res.put0(alpn.as_bytes())?;
-        res.put1(&pooled_id.to_le_bytes())?;
+        res.put1(&socket_id.to_le_bytes())?;
         Ok(())
     }
 
@@ -531,7 +526,7 @@ impl ConnPool {
         }
         #[cfg(unix)]
         {
-            let key = PoolKey {
+            let key = CacheKey {
                 instance: cx.instance,
                 dest: Box::from(format!("unix:{path}")),
                 sni: Box::from(""),
@@ -541,12 +536,12 @@ impl ConnPool {
                 trust_digest: [0u8; 32],
                 cert_digest: [0u8; 32],
             };
-            if let Some(pooled) = self.pop_idle(&key) {
+            if let Some(reused) = self.pop_idle(&key) {
                 let held = HeldConn {
-                    stream: pooled.stream,
+                    stream: reused.stream,
                     key,
-                    pooled_id: pooled.id,
-                    alpn: pooled.alpn,
+                    socket_id: reused.id,
+                    alpn: reused.alpn,
                     inband_pending: false,
                 };
                 return self.finish_open(cx, held, open_flag::REUSED, res);
@@ -555,11 +550,11 @@ impl ConnPool {
                 .await
                 .map_err(|_| NeedErr::Timeout)?
                 .map_err(|_| NeedErr::Unavailable)?;
-            let pooled_id = self.next_pooled.fetch_add(1, Ordering::Relaxed) + 1;
+            let socket_id = self.next_socket.fetch_add(1, Ordering::Relaxed) + 1;
             let held = HeldConn {
                 stream: ConnStream::Unix(unix),
                 key,
-                pooled_id,
+                socket_id,
                 alpn: Box::from(""),
                 inband_pending: false,
             };
@@ -628,11 +623,11 @@ impl ConnPool {
         };
         let updated = HeldConn {
             stream: ConnStream::Tls(Box::new(up.stream)),
-            key: PoolKey {
+            key: CacheKey {
                 tls: TlsPhase::Upgraded,
                 ..held.key
             },
-            pooled_id: held.pooled_id,
+            socket_id: held.socket_id,
             alpn: up.alpn,
             inband_pending: false,
         };

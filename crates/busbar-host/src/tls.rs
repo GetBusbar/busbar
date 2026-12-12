@@ -399,7 +399,7 @@ fn parse_client_identity(
 }
 
 impl Client {
-    /// Stable process-unique identifier for connection-pool keying.
+    /// Stable process-unique identifier for idle-connection keying.
     pub fn id(&self) -> u64 {
         self.id
     }

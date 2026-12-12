@@ -21,7 +21,11 @@ const CONSUMED: u16 = 3414;
 const MIXED: u16 = 3415;
 const GRANT_UNKNOWN: u16 = 3416;
 /// The head fields the built-in `keys` member reads a key from.
-const KEY_FIELDS: [&str; 3] = ["authorization", "x-api-key", "x-goog-api-key"];
+const KEY_FIELDS: [&str; 3] = [
+    "authorization",
+    crate::frozen_customer_text::HEADER_API_KEY,
+    crate::frozen_customer_text::HEADER_GOOG_API_KEY,
+];
 
 /// `sets` of plane `term`, each passthrough set fixed to its carrier (`carriers`: the plane's declared caller
 /// carriers, as protocol word, field and scheme).
@@ -130,8 +134,8 @@ pub(crate) fn assemble(
             bearer: scheme.as_deref() == Some("Bearer"),
         });
     }
-    // The grant names a passthrough set of the plane that serves the catalog (the llm plane), or `*`.
-    if term == crate::snapshot::LLM_TERM {
+    // The grant names a passthrough set of the plane that serves the catalog, or `*`.
+    if term == crate::frozen_customer_text::LEGACY_TERM {
         for grant in settled.caller_grants() {
             if grant != crate::grants::ALL && !passthrough.contains(&grant) {
                 return Err(Refusal::new(

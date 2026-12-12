@@ -57,7 +57,7 @@ const OPEN_RELAY_REMEDY: &str = "add `auth: { chain: [anonymous] }` explicitly t
      `allowed_<root term>` grant; `[]` for none), or configure a chain (`auth: { chain: [keys] }` with virtual \
      keys minted through the admin API)";
 
-/// The oauth image's refusal of a credential that is not a service-account JSON.
+/// Refusal text for a malformed service-account JSON credential.
 const NOT_A_SERVICE_ACCOUNT: &str = "service-account JSON is invalid: not a service-account key (the jwt-bearer \
      credential is the service-account JSON with client_email and private_key; a 1.5.5 key-file name is not read \
      as a path: name the file with an explicit file reference, api_key: {file: <path>})";
@@ -562,11 +562,10 @@ fn browser_login(doc: &Value, out: &mut Vec<String>) {
     }
 }
 
-/// The tools plane's published-name rule (plane-tools `validate_published_names`), over every capability of
-/// every server in name order: one published wire name is one (server, capability).
+/// Any plane's server-capability published-name rule (over every capability of every server in
+/// name order): one published wire name is one (server, capability).
 fn published_names(doc: &Value, out: &mut Vec<String>) {
-    let servers = doc.get("tools").and_then(|t| t.get("servers"));
-    let Some(servers) = servers.and_then(Value::as_mapping) else {
+    let Some(root) = doc.as_mapping() else {
         return;
     };
     let named = |pairs: &Pairs| -> Vec<(String, Value)> {
@@ -577,40 +576,44 @@ fn published_names(doc: &Value, out: &mut Vec<String>) {
         named.sort_by(|a, b| a.0.cmp(&b.0));
         named
     };
-    let families = [
-        "tools_allow",
-        "prompts_allow",
-        "resources_allow",
-        "resource_templates_allow",
-    ];
-    let mut seen: Vec<(String, String)> = Vec::new();
-    for (server, def) in named(servers) {
-        for family in families {
-            let Some(caps) = def.get(family).and_then(Value::as_mapping) else {
+    for (term, block) in named(root) {
+        let Some(servers) = block.get("servers").and_then(Value::as_mapping) else {
+            continue;
+        };
+        let mut seen: Vec<(String, String)> = Vec::new();
+        for (server, def) in named(servers) {
+            let Some(def_map) = def.as_mapping() else {
                 continue;
             };
-            for (capability, allow) in named(caps) {
-                let renamed = allow.get("publish_as").and_then(Value::as_str);
-                let renamed = renamed.filter(|_| family == "tools_allow");
-                let at = format!("tools.{server}.{family}.{capability}");
-                let (name, claim) = match renamed {
-                    Some(name) => (name.to_owned(), format!("`{at}.publish_as:`")),
-                    None => (
-                        format!("{server}_{capability}"),
-                        format!("the default `{{server}}_{{tool}}` name of `{at}`"),
-                    ),
-                };
-                if let Some((_, prior)) = seen.iter().find(|(n, _)| *n == name) {
-                    out.push(format!(
-                        "`tools`: two capabilities would both be published as `{name}` \u{2014} {prior} and {claim}. A \
-                         published name is the wire name busbar's listings emit, the name a call or read dispatches \
-                         on, AND the value an `mcp_tool:` grant names, so one name meaning two (server, capability) \
-                         pairs would make one grant silently authorize both. busbar refuses to boot rather than \
-                         pick one. Change or remove a `publish_as:`, or rename one capability."
-                    ));
-                    return;
+            for (family, caps_val) in named(def_map) {
+                if !family.ends_with("_allow") {
+                    continue;
                 }
-                seen.push((name, claim));
+                let Some(caps) = caps_val.as_mapping() else {
+                    continue;
+                };
+                for (capability, allow) in named(caps) {
+                    let renamed = allow.get("publish_as").and_then(Value::as_str);
+                    let at = format!("{term}.{server}.{family}.{capability}");
+                    let (name, claim) = match renamed {
+                        Some(name) => (name.to_owned(), format!("`{at}.publish_as:`")),
+                        None => (
+                            format!("{server}_{capability}"),
+                            format!("the default `{{server}}_{{capability}}` name of `{at}`"),
+                        ),
+                    };
+                    if let Some((_, prior)) = seen.iter().find(|(n, _)| *n == name) {
+                        out.push(format!(
+                            "`{term}`: two capabilities would both be published as `{name}` \u{2014} {prior} and {claim}. A \
+                             published name is the wire name busbar's listings emit, the name a call or read dispatches \
+                             on, AND the value a capability grant names, so one name meaning two (server, capability) \
+                             pairs would make one grant silently authorize both. busbar refuses to boot rather than \
+                             pick one. Change or remove a `publish_as:`, or rename one capability."
+                        ));
+                        return;
+                    }
+                    seen.push((name, claim));
+                }
             }
         }
     }
@@ -657,7 +660,7 @@ fn first_reference(value: &Value, at: &mut Vec<String>) -> Option<String> {
 }
 
 /// One provider's credential: it resolves (rc1 BUSBAR-8020 at boot, its secret pass at `--validate`), its
-/// shape is the one its `auth:` style takes (the oauth image's open check), and its token endpoint is one the
+/// shape is the one its `auth:` style takes, and its token endpoint is one the
 /// transport rules admit (the image's endpoint check, BUSBAR-3160, BUSBAR-3163).
 fn credential(provider: &Provider, stamped: bool, out: &mut Vec<String>) {
     let name = &provider.name;
@@ -723,7 +726,7 @@ fn credential(provider: &Provider, stamped: bool, out: &mut Vec<String>) {
         return;
     }
     let judged = match style {
-        "oauth-client-credentials" => client_pair(&value),
+        s if s.ends_with("-client-credentials") => client_pair(&value),
         "jwt-bearer" => service_account(&value),
         _ => Ok(()),
     };
@@ -737,7 +740,7 @@ fn credential(provider: &Provider, stamped: bool, out: &mut Vec<String>) {
 /// rc1's BUSBAR-3160 frame for an endpoint dialled without TLS and no acceptance.
 fn plaintext_refusal(instance: &str, dest: &str, host: &str) -> String {
     format!(
-        "BUSBAR-3160: {instance} (module auth-oauth) would connect to {dest} without TLS (http, plaintext).\n\
+        "BUSBAR-3160: {instance} would connect to {dest} without TLS (http, plaintext).\n\
          busbar 1.6.0 connects only over verified TLS, and nothing is exempt: not loopback, not unix sockets.\n\
          Fix it one of two ways:\n\
          \x20 1. Turn on TLS for this connection (the plugin's docs name its TLS setting) and make the server's\n\
@@ -750,11 +753,11 @@ fn plaintext_refusal(instance: &str, dest: &str, host: &str) -> String {
     )
 }
 
-/// An `oauth-client-credentials` credential: `client_id:client_secret`, both non-empty.
+/// A client-credentials pair: `client_id:client_secret`, both non-empty.
 fn client_pair(value: &str) -> Result<(), &'static str> {
     match value.split_once(':') {
         Some((id, secret)) if !id.is_empty() && !secret.is_empty() => Ok(()),
-        _ => Err("an oauth-client-credentials credential is `client_id:client_secret`"),
+        _ => Err("expected `client_id:client_secret`"),
     }
 }
 
@@ -796,14 +799,23 @@ fn service_account(value: &str) -> Result<(), &'static str> {
     )
 }
 
-/// The llm plane's reasoning-effort table (its `pools.limits`, and 1.5.5's root `limits` the upgrade moves there):
-/// every rung above zero and ascending, unset rungs at the plane's defaults, in the plane's words.
+/// Any plane's reasoning-effort table (`<section>.limits`, and 1.5.5's root `limits` when unstamped):
+/// every rung above zero and ascending, unset rungs at defaults.
 fn budgets(doc: &Value, stamped: bool, out: &mut Vec<String>) {
     const DEFAULTS: [u64; 4] = [1024, 4096, 8192, 16384];
     const RUNGS: [&str; 4] = ["minimal", "low", "medium", "high"];
-    let root = doc.get("limits").filter(|_| !stamped);
-    let block = doc.get("pools").and_then(|p| p.get("limits"));
-    for limits in [root, block].into_iter().flatten() {
+    let mut blocks: Vec<&Value> = Vec::new();
+    if !stamped {
+        if let Some(root) = doc.get("limits") {
+            blocks.push(root);
+        }
+    }
+    for (_, v) in doc.as_mapping().into_iter().flatten() {
+        if let Some(limits) = v.get("limits") {
+            blocks.push(limits);
+        }
+    }
+    for limits in blocks {
         let Some(table) = limits
             .get("reasoning_effort_budgets")
             .filter(|t| t.is_mapping())

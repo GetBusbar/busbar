@@ -20,7 +20,9 @@ fn main() {
     let mut rows = String::new();
     let mut linked_aliases: Vec<String> = Vec::new();
     let mut linked_sections: Vec<(String, String)> = Vec::new();
+    let mut linked_names: Vec<(String, String)> = Vec::new();
     let mut operator_auths: Vec<String> = Vec::new();
+    let mut retired_header: Option<String> = None;
     let mut always_on: Vec<String> = Vec::new();
     let mut secret_crates: Vec<String> = Vec::new();
 
@@ -65,9 +67,14 @@ fn main() {
                 "[package.metadata.busbar.linked-section]" => {
                     linked_sections.push((k.to_owned(), v.to_owned()));
                 }
+                "[package.metadata.busbar.linked-name]" => {
+                    linked_names.push((k.to_owned(), v.to_owned()));
+                }
                 "[package.metadata.busbar.operator-auth]" => {
                     if k == "row" {
                         operator_auths.push(v.to_owned());
+                    } else if k == "retired_header" {
+                        retired_header = Some(v.to_owned());
                     }
                 }
                 "[package.metadata.busbar.always-on]" => {
@@ -156,6 +163,12 @@ fn main() {
         "// @generated from package.metadata.busbar.test-common-sources.\n",
     )
     .expect("write common_test_sources.rs");
+    let mut plane_name_rows = String::new();
+    for (alias, sec) in &linked_sections {
+        if let Some((_, name)) = linked_names.iter().find(|(a, _)| a == alias) {
+            writeln!(plane_name_rows, "    ({sec:?}, {name:?}),").expect("write");
+        }
+    }
     std::fs::write(
         out_dir.join("linked.rs"),
         format!(
@@ -180,6 +193,8 @@ fn main() {
                      \" source-clean=\", env!(\"BUSBAR_BUILD_SOURCE_CLEAN\"),\n\
                  ),\n\
                  package: {package:?},\n\
+                 retired_header: {retired_header:?},\n\
+                 plane_names: &[\n{plane_name_rows}],\n\
              }};\n"
         ),
     )

@@ -13,6 +13,9 @@ use busbar_errors::Refusal;
 use busbar_plugin_sdk::net;
 use busbar_plugin_sdk::yaml::{self, prelude::*};
 
+/// Legacy 1.5.5 `on_exhausted` fallback member-set key name.
+pub(crate) const LEGACY_FALLBACK_KEY: &str = "fallback_pool";
+
 /// The 1.5.5 overlay's selectors (its variable, then its default file name), kept as data: only this upgrade of an
 /// unstamped document reads them, never a stamped boot.
 const SELECTORS: &str = include_str!("overlay_selectors.txt");
@@ -776,6 +779,70 @@ fn bindable(address: &str) -> bool {
         || address.rsplit_once(':').is_some_and(|(host, port)| {
             !host.is_empty() && !host.contains(':') && port.parse::<u16>().is_ok()
         })
+}
+
+/// 1.5.5 upgrade binding backfill: keeps what 1.5.5 reached (an omitted group grant was every item).
+pub(crate) fn backfill_bindings(
+    doc: &Value,
+    chain: &[crate::Member],
+    out: &mut Vec<crate::Binding>,
+) {
+    const UPGRADED_GRANT: &str = "allowed_pools";
+    const EVERY: &str = "*";
+    let passthrough = doc
+        .get("pools")
+        .and_then(Value::as_mapping)
+        .is_some_and(|pools| {
+            let default = pools
+                .get_key("upstream_credentials")
+                .and_then(Value::as_str);
+            pools.iter().any(|(_, pool)| {
+                pool.get("members").is_some()
+                    && pool
+                        .get("upstream_credentials")
+                        .filter(|mode| !mode.is_null())
+                        .map_or(default, Value::as_str)
+                        == Some("passthrough")
+            })
+        });
+    let every = || (UPGRADED_GRANT.to_owned(), vec![EVERY.to_owned()]);
+    let caller_every = || (crate::CALLER_GRANT.to_owned(), vec![EVERY.to_owned()]);
+    for binding in out.iter_mut() {
+        if !binding
+            .grants
+            .iter()
+            .any(|(field, _)| field == UPGRADED_GRANT)
+        {
+            binding.grants.push(every());
+        }
+        if passthrough
+            && !binding
+                .grants
+                .iter()
+                .any(|(field, _)| field == crate::CALLER_GRANT)
+        {
+            binding.grants.push(caller_every());
+        }
+    }
+    for member in chain {
+        let member = match member {
+            crate::Member::Keys => continue,
+            crate::Member::Anonymous => "anonymous".to_owned(),
+            crate::Member::Provider { name, .. } => name.clone(),
+        };
+        if !out.iter().any(|b| b.member == member && b.role == EVERY) {
+            let mut grants = vec![every()];
+            if passthrough {
+                grants.push(caller_every());
+            }
+            out.push(crate::Binding {
+                member,
+                role: EVERY.to_owned(),
+                grants,
+                group: None,
+            });
+        }
+    }
 }
 
 /// 1d (UD-22): each root listener 1.5.5 served to the network without TLS gets the acceptance that keeps it

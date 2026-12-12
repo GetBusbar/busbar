@@ -43,6 +43,11 @@ mod sign;
 mod throttle;
 
 pub use consent::CONSENT_PATH;
+
+/// Whether `path` belongs to the authorization-server mount (`/oauth/`).
+pub(crate) fn owns_path(path: &str) -> bool {
+    path.starts_with("/oauth/")
+}
 use sign::{Es256Key, Es256Verifier, Facade, Ps256Verifier};
 
 type Server = AuthorizationServer<shared::Kept, SystemClock>;
@@ -731,10 +736,7 @@ fn sweep_on_clock(server: &Arc<Server>) {
         .name("busbar-issuer-sweep".into())
         .spawn(move || {
             // Every driver the build has (timers, and I/O where it is compiled in), as the server's own runtime.
-            let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-            else {
+            let Ok(runtime) = busbar_host::rt::current_thread() else {
                 return;
             };
             let mut warned = false;

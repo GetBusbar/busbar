@@ -17,6 +17,7 @@ mod instance;
 pub mod kinds;
 pub mod mint;
 pub mod needs;
+pub mod rt;
 pub mod store;
 pub mod tls;
 

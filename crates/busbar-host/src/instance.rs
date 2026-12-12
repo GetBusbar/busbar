@@ -272,9 +272,7 @@ impl Image {
         name: &str,
         work: impl Future<Output = Result<T, Refusal>>,
     ) -> Result<T, Refusal> {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
+        let runtime = crate::rt::current_thread()
             .map_err(|e| self.refused(name, format!("no runtime to open it on: {e}")))?;
         runtime.block_on(work)
     }
@@ -478,9 +476,7 @@ fn on_own_runtime<T: Send, F: Future<Output = Result<T, Declined>>>(
     work: impl FnOnce() -> F + Send,
 ) -> Result<T, Declined> {
     off_runtime(|| {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
+        let runtime = crate::rt::current_thread()
             .map_err(|e| Declined::Other(format!("no runtime to check it on: {e}")))?;
         runtime.block_on(work())
     })

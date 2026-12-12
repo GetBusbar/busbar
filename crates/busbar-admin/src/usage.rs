@@ -40,7 +40,7 @@ pub(crate) fn route(node: &Node, route: &str, request: &Request) -> Option<Answe
         "/audit/head" => return Some(Answer::new(200, ledger.audit_head())),
         // The range read may scan the journal: it is answered on the admin listener's task (an asynchronous read).
         "/audit/range" => {
-            return Some(Answer::streaming(crate::streams::Feed::Range {
+            return Some(Answer::streamed(crate::streams::Feed::Range {
                 query: query.to_owned(),
             }))
         }

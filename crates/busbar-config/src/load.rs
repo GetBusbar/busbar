@@ -2,10 +2,8 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! Loading (RC3-DESIGN §1.1 `load.rs`): the config file and its provider catalog to a [`Settled`] value. The YAML
-//! is read by the SDK's one reader (`busbar_plugin_sdk::yaml`, pinned to 1.5.5's meaning). M3b settles what the
-//! openai>openai path needs: the listeners, the provider library (config `providers:` over the catalog file),
-//! the members (`models:`, 1.5.5's root term, which rc1's upgrade moves into the plane's `pools:` block) and the
-//! llm plane's settings bag. M2 grows this into rc1's eight load steps and every refusal.
+//! is read by the SDK's one reader (`busbar_plugin_sdk::yaml`, pinned to 1.5.5's meaning). It settles the
+//! listeners, the provider library (config `providers:` over the catalog file), and the semantic rules pass.
 
 use std::path::{Path, PathBuf};
 
@@ -135,7 +133,7 @@ pub fn parse_module_key(value: &Value) -> Option<Key> {
 
 /// One entry of the provider library: the catalog's `protocol` and `base_url`, the config's credential and its
 /// outbound binding (`auth:` style, `token_url`, and whether the entry states its own `insecure_transport`).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Provider {
     pub name: String,
     pub protocol: String,
@@ -163,11 +161,25 @@ pub struct Provider {
     pub extra: std::collections::BTreeMap<String, String>,
 }
 
-/// One member: a model name and the provider entry that serves it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Model {
-    pub name: String,
-    pub provider: String,
+impl std::fmt::Debug for Provider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Provider")
+            .field("name", &self.name)
+            .field("protocol", &self.protocol)
+            .field(
+                "base_url",
+                &busbar_host::image::fetch::printable_url(&self.base_url),
+            )
+            .field("style", &self.style)
+            .field(
+                "token_url",
+                &self
+                    .token_url
+                    .as_deref()
+                    .map(busbar_host::image::fetch::printable_url),
+            )
+            .finish()
+    }
 }
 
 /// What boot and the engine read from a loaded config.
@@ -181,10 +193,6 @@ pub struct Settled {
     pub providers_path: PathBuf,
     /// The provider library, in catalog order.
     pub providers: Vec<Provider>,
-    /// The members (`pools.models`, or 1.5.5's root `models:`), in config order.
-    pub models: Vec<Model>,
-    /// The llm plane's settings bag: the `pools:` block with the root `models:` moved in, as JSON.
-    pub plane: String,
     /// The `${VAR}` names the config text interpolates that are unset here (`--validate` notes them; boot
     /// refuses the first).
     pub unset: Vec<String>,
@@ -194,8 +202,6 @@ pub struct Settled {
     pub migration: Vec<String>,
     /// Whether the document is unstamped (1.5.5): it was read as the upgrade plans it ([`crate::upgrade`]).
     pub upgraded: bool,
-    /// The member groups the llm plane's block holds (its `D_GROUP_PATH` `/*`), in config order.
-    pub groups: Vec<String>,
     /// The `plugins:` block and the module words a dropped-in plugin may supply.
     pub plugins: busbar_host::image::dir::Plugins,
     /// `outbound.tls`: the store every outbound TLS dial is verified against.
@@ -212,6 +218,27 @@ pub struct Settled {
     /// What boot read, as the first boot's write-back compares it: config.yaml's bytes and the 1.5.5 overlay folded
     /// into an unstamped one ([`crate::stamp::read_set`]).
     pub read: Source,
+}
+
+impl Settled {
+    /// Serializes top-level block `term` (minus core words) as JSON, or `"{}"` when absent.
+    pub fn block_json(&self, term: &str) -> String {
+        let Ok(doc) = document(&self.source.0) else {
+            return "{}".to_owned();
+        };
+        let mut block: Vec<(Value, Value)> = doc
+            .get(term)
+            .and_then(Value::as_mapping)
+            .cloned()
+            .unwrap_or_default();
+        block.retain(|(k, _)| {
+            k.as_str()
+                .is_none_or(|k| k == "work" || !CORE_WORDS.contains(&k))
+        });
+        let mut out = String::new();
+        json(&Value::Map(block), &mut out);
+        out
+    }
 }
 
 /// Config text, which may hold an inline key: never printed.
@@ -523,9 +550,6 @@ fn settle(doc: &Value, catalog: &str, providers_path: PathBuf) -> Result<Settled
             .map_err(|e| Refusal::new(BOOT_FATAL, format!("{}: {e}", providers_path.display())))?
     };
     let (providers, provider_refusals) = library(doc.get("providers"), &catalog)?;
-    let pools = doc.get("pools");
-    let mut models = members(pools.and_then(|p| p.get("models")))?;
-    models.extend(members(doc.get("models"))?);
     let mut judged = crate::rules::judge(doc, &providers);
     judged.refusals.extend(provider_refusals);
     Ok(Settled {
@@ -533,13 +557,10 @@ fn settle(doc: &Value, catalog: &str, providers_path: PathBuf) -> Result<Settled
         admin_listen: address("admin_listen")?,
         providers_path,
         providers,
-        plane: bag(pools, doc.get("models")),
-        models,
         unset: Vec::new(),
         refusals: judged.refusals,
         migration: judged.migration,
         upgraded: !crate::upgrade::stamped(doc),
-        groups: groups(pools),
         plugins: crate::plugins::read(doc),
         outbound: crate::outbound::read(doc)?,
         server_timing: crate::outbound::server_timing(doc),
@@ -548,27 +569,6 @@ fn settle(doc: &Value, catalog: &str, providers_path: PathBuf) -> Result<Settled
         tls: crate::launch::tls_blocks(doc),
         read: Source::default(),
     })
-}
-
-/// The member groups of the llm plane's block (rc1's `group_entries`): every top-level entry stating `members`
-/// (its `D_GROUP_PATH` `/*`) but the block's reserved keys (`models`, `limits`) and core's words.
-fn groups(pools: Option<&Value>) -> Vec<String> {
-    pools
-        .and_then(Value::as_mapping)
-        .into_iter()
-        .flatten()
-        .filter(|(name, entry)| entry.get("members").is_some() && !lifted(name))
-        .filter_map(|(name, _)| name.as_str())
-        .filter(|name| !matches!(*name, "models" | "limits"))
-        .map(str::to_owned)
-        .collect()
-}
-
-/// Whether `key` is core's in the llm plane's block. Its member sets sit at the block's top, where `work` is no word
-/// of core's (rc1's `section_core_words`, config/prepass.rs:341): a member set may take it as its name.
-fn lifted(key: &Value) -> bool {
-    key.as_str()
-        .is_some_and(|k| k != "work" && CORE_WORDS.contains(&k))
 }
 
 /// The provider library: every catalog entry, then every config-only entry; the config's keys win.
@@ -637,7 +637,7 @@ fn library(
         if let Some(protocol) = text("protocol") {
             provider.protocol = protocol;
         }
-        // A registration's library entry (an MCP server's) states its connection as `url`.
+        // A registration's library entry states its connection as `url`.
         if let Some(base_url) = text("base_url").or_else(|| text("url")) {
             provider.base_url = base_url;
             if from_config {
@@ -720,45 +720,6 @@ fn library(
         }
     }
     Ok((out, refusals))
-}
-
-/// The members a `models:` mapping names (`<model>: {provider: <entry>}`).
-fn members(models: Option<&Value>) -> Result<Vec<Model>, Refusal> {
-    let mut out = Vec::new();
-    for (name, entry) in models.and_then(Value::as_mapping).into_iter().flatten() {
-        let name = key(name).ok_or_else(|| refuse("a model name is not text".into()))?;
-        let provider = entry
-            .get("provider")
-            .and_then(Value::as_str)
-            .ok_or_else(|| refuse(format!("models.{name}.provider names a provider entry")))?;
-        out.push(Model {
-            name: name.to_owned(),
-            provider: provider.to_owned(),
-        });
-    }
-    Ok(out)
-}
-
-/// The llm plane's settings bag: the `pools:` block, with 1.5.5's root `models:` moved into it (rc1's upgrade
-/// row `models -> pools.models`), as JSON.
-fn bag(pools: Option<&Value>, root_models: Option<&Value>) -> String {
-    let mut block: Vec<(Value, Value)> = pools
-        .and_then(Value::as_mapping)
-        .cloned()
-        .unwrap_or_default();
-    block.retain(|(k, _)| !lifted(k));
-    if let Some(models) = root_models {
-        match block.iter_mut().find(|(k, _)| k.as_str() == Some("models")) {
-            Some((_, Value::Map(into))) => {
-                into.extend(models.as_mapping().into_iter().flatten().cloned());
-            }
-            Some(_) => {}
-            None => block.push((Value::Text("models".into()), models.clone())),
-        }
-    }
-    let mut out = String::new();
-    json(&Value::Map(block), &mut out);
-    out
 }
 
 /// One YAML value as JSON text.
@@ -870,25 +831,10 @@ mod tests {
             [("listen", "127.0.0.1:18080")]
         );
         assert_eq!(settled.providers.len(), 6);
-        assert_eq!(settled.models.len(), 6);
         let openai = settled.provider("mock-openai").expect("an entry");
         assert_eq!(openai.protocol, "openai");
         assert_eq!(openai.base_url, "http://127.0.0.1:9");
         assert_eq!(openai.api_key, Some(Key::Env("BENCH_MOCK_KEY".into())));
-        assert_eq!(
-            settled.models.first(),
-            Some(&Model {
-                name: "gpt-4o-mini".into(),
-                provider: "mock-openai".into()
-            })
-        );
-        assert!(
-            settled
-                .plane
-                .starts_with(r#"{"models":{"gpt-4o-mini":{"provider":"mock-openai"},"#),
-            "{}",
-            settled.plane
-        );
     }
 
     #[test]
@@ -896,7 +842,7 @@ mod tests {
         let settled = read("admin_listen: \"127.0.0.1:9\"\nproviders: {}\n").expect("settles");
         assert_eq!(settled.listen, DEFAULT_LISTEN);
         assert_eq!(settled.admin_listen.as_deref(), Some("127.0.0.1:9"));
-        assert_eq!(settled.plane, "{}");
+        assert_eq!(settled.block_json("pools"), "{}");
     }
 
     #[test]
@@ -927,11 +873,18 @@ mod tests {
             "pools:\n  insecure_transport: {accept: plaintext}\n  models: {a: {provider: p}}\nmodels:\n  b: {provider: q}\n",
         )
         .expect("settles");
+        let plane = crate::Plane {
+            term: "pools".into(),
+            members: vec!["/models/*".into()],
+            adopts: vec!["models".into()],
+            legacy: true,
+            ..crate::Plane::default()
+        };
         assert_eq!(
-            settled.plane,
+            settled.bag(&plane),
             r#"{"models":{"a":{"provider":"p"},"b":{"provider":"q"}}}"#
         );
-        assert_eq!(settled.models.len(), 2);
+        assert_eq!(settled.walks(&plane).members.len(), 2);
     }
 
     #[test]
