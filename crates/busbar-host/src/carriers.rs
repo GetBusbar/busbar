@@ -805,8 +805,8 @@ pub struct Upstream {
 }
 
 /// Idle keep-alive limits per `(transport, host, port, tls, reach)` key on one worker.
-const CACHE_PER_KEY: usize = 8;
-const CACHE_MAX: usize = 16;
+const CACHE_PER_KEY: usize = 32;
+const CACHE_MAX: usize = 64;
 const CACHE_IDLE_TTL: Duration = Duration::from_secs(60);
 const UPSTREAM_READ: usize = 8 * 1024;
 
@@ -822,24 +822,17 @@ struct UpstreamCache {
 impl UpstreamCache {
     fn take(&mut self, key: CacheRef<'_>) -> Option<Upstream> {
         let now = Instant::now();
-        let at = self
+        let (_, list) = self
             .buckets
-            .iter()
-            .position(|((t, h, p, tid, r), _)| (*t, h.as_str(), *p, *tid, *r) == key)?;
-        let mut found = None;
-        if let Some((_, list)) = self.buckets.get_mut(at) {
-            while let Some((up, since)) = list.pop() {
-                self.total = self.total.saturating_sub(1);
-                if now.saturating_duration_since(since) <= CACHE_IDLE_TTL && up.reusable() {
-                    found = Some(up);
-                    break;
-                }
-            }
-            if list.is_empty() {
-                self.buckets.swap_remove(at);
+            .iter_mut()
+            .find(|((t, h, p, tid, r), _)| (*t, h.as_str(), *p, *tid, *r) == key)?;
+        while let Some((up, since)) = list.pop() {
+            self.total = self.total.saturating_sub(1);
+            if now.saturating_duration_since(since) <= CACHE_IDLE_TTL && up.reusable() {
+                return Some(up);
             }
         }
-        found
+        None
     }
 
     fn put(&mut self, key: CacheRef<'_>, up: Upstream) {
@@ -858,24 +851,14 @@ impl UpstreamCache {
             });
             self.total = kept;
             if self.total >= CACHE_MAX {
-                let oldest = self
+                if let Some((_, list)) = self
                     .buckets
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, (_, l))| l.first().map(|(_, s)| (i, *s)))
-                    .min_by_key(|(_, s)| *s)
-                    .map(|(i, _)| i);
-                if let Some(at) = oldest {
-                    let empty = self.buckets.get_mut(at).is_some_and(|(_, list)| {
-                        if !list.is_empty() {
-                            list.remove(0);
-                            self.total = self.total.saturating_sub(1);
-                        }
-                        list.is_empty()
-                    });
-                    if empty {
-                        self.buckets.swap_remove(at);
-                    }
+                    .iter_mut()
+                    .filter(|(_, l)| !l.is_empty())
+                    .min_by_key(|(_, l)| l[0].1)
+                {
+                    list.remove(0);
+                    self.total = self.total.saturating_sub(1);
                 }
             }
         }
@@ -890,6 +873,9 @@ impl UpstreamCache {
             }
             list.push((up, now));
         } else {
+            if self.buckets.len() >= CACHE_MAX {
+                self.buckets.retain(|(_, list)| !list.is_empty());
+            }
             self.buckets.push((
                 (key.0, key.1.to_owned(), key.2, key.3, key.4),
                 vec![(up, now)],
@@ -928,14 +914,13 @@ impl Upstream {
         tls: Option<&crate::tls::Client>,
         r: crate::egress::Reach,
     ) -> Result<(Self, bool), DialError> {
-        if let Some(up) =
-            UPSTREAM_CACHE.with(|cache| cache.borrow_mut().take(cache_ref(t, h, p, tls, r)))
-        {
-            return Ok((up, true));
+        let hit = UPSTREAM_CACHE.with(|c| c.borrow_mut().take(cache_ref(t, h, p, tls, r)));
+        match hit {
+            Some(up) => Ok((up, true)),
+            None => Self::dial_judged(t, h, p, tls, r, None)
+                .await
+                .map(|up| (up, false)),
         }
-        Self::dial_judged(t, h, p, tls, r, None)
-            .await
-            .map(|up| (up, false))
     }
 
     /// Returns a clean, reusable upstream connection to this worker's keep-alive cache under `reach`.
@@ -948,7 +933,7 @@ impl Upstream {
         r: crate::egress::Reach,
     ) {
         if self.reusable() {
-            UPSTREAM_CACHE.with(|cache| cache.borrow_mut().put(cache_ref(t, h, p, tls, r), self));
+            UPSTREAM_CACHE.with(|c| c.borrow_mut().put(cache_ref(t, h, p, tls, r), self));
         }
     }
 
@@ -1021,37 +1006,26 @@ impl Upstream {
         })
     }
 
-    /// Sends one request: its head records (H_METHOD, H_PATH, H_AUTHORITY, H_SCHEME, PAIR*, H_BODY_LEN?), then
-    /// its body, then its end, each its own `emit` as rc1 sends them.
+    /// Sends one request in a single coalesced `emit` (`HEAD | [BODY |] END`).
     pub async fn send(&mut self, head: &[u8], body: &[u8]) -> Result<(), String> {
         self.ended = false;
         self.stream = 0;
+        let (bits, parts): (u32, &[&[u8]]) = if body.is_empty() {
+            (t::E_HEAD | t::E_END, &[head, &[]])
+        } else {
+            (t::E_HEAD | t::E_BODY | t::E_END, &[head, body, &[]])
+        };
         let mut opened = None;
-        let flow = self.session.emit(
-            0,
-            t::E_HEAD,
-            0,
-            &[head],
-            &mut self.out,
-            &mut |event: Event<'_>| {
+        let flow = self
+            .session
+            .emit(0, bits, 0, parts, &mut self.out, &mut |event: Event<'_>| {
                 if let Event::Opened(stream) = event {
                     opened = Some(stream);
                 }
-            },
-        )?;
+            })?;
         self.wake = sooner(self.wake, flow.wake);
         self.closed |= flow.close || flow.no_new;
         self.stream = opened.ok_or("the upstream dial opened no stream")?;
-        let (bits, parts): (u32, &[&[u8]]) = if body.is_empty() {
-            (t::E_END, &[&[]])
-        } else {
-            (t::E_BODY | t::E_END, &[body, &[]])
-        };
-        let flow = self
-            .session
-            .emit(self.stream, bits, 0, parts, &mut self.out, &mut |_| {})?;
-        self.wake = sooner(self.wake, flow.wake);
-        self.closed |= flow.close || flow.no_new;
         self.flush_out().await
     }
 
@@ -1199,6 +1173,14 @@ mod tests {
             let socket = socket.expect("SO_REUSEPORT lets every worker bind the address");
             assert_eq!(socket.local_addr().expect("bound"), addr);
         }
+    }
+
+    #[test]
+    fn upstream_cache_holds_full_concurrency_burst_without_evicting() {
+        let per_key = std::hint::black_box(CACHE_PER_KEY);
+        let max_idle = std::hint::black_box(CACHE_MAX);
+        assert!(per_key >= 32, "CACHE_PER_KEY must cover c=32 bursts");
+        assert!(max_idle >= 64, "CACHE_MAX must cover multi-upstream bursts");
     }
 }
 

@@ -105,6 +105,21 @@ fn b32(bytes: &[u8], at: usize) -> Option<[u8; 32]> {
     bytes.get(at..at + 32)?.try_into().ok()
 }
 
+fn header_bytes(c: Class, n: [u64; 6], len: u32, h: [&[u8; 32]; 3]) -> [u8; HEADER] {
+    let mut b = [0u8; HEADER];
+    b[0..4].copy_from_slice(MAGIC);
+    b[4..6].copy_from_slice(&VERSION.to_le_bytes());
+    b[6] = c as u8;
+    for (i, v) in n.iter().enumerate() {
+        b[8 + i * 8..16 + i * 8].copy_from_slice(&v.to_le_bytes());
+    }
+    b[56..60].copy_from_slice(&len.to_le_bytes());
+    for (i, d) in h.iter().enumerate() {
+        b[64 + i * 32..96 + i * 32].copy_from_slice(*d);
+    }
+    b
+}
+
 impl Frame {
     /// The frame of `class` carrying `body` as node `node`'s `node_seq`th, linked after `prev`, at `wall` seconds.
     pub fn link(
@@ -134,27 +149,39 @@ impl Frame {
 
     /// The header, its chain hash field as the frame holds it.
     fn header(&self) -> Option<[u8; HEADER]> {
-        let body_len = u32::try_from(self.body.len()).ok()?;
-        let mut h = [0u8; HEADER];
-        let fields: [(usize, &[u8]); 13] = [
-            (0, MAGIC),
-            (4, &VERSION.to_le_bytes()),
-            (6, &[self.class as u8]),
-            (8, &self.node.to_le_bytes()),
-            (16, &self.node_seq.to_le_bytes()),
-            (24, &self.lease_epoch.to_le_bytes()),
-            (32, &self.policy_epoch.to_le_bytes()),
-            (40, &self.wall.to_le_bytes()),
-            (48, &self.mono.to_le_bytes()),
-            (56, &body_len.to_le_bytes()),
-            (64, &self.body_hash),
-            (96, &self.prev_hash),
-            (AT_HASH, &self.hash),
+        let s = self;
+        let n = [
+            s.node,
+            s.node_seq,
+            s.lease_epoch,
+            s.policy_epoch,
+            s.wall,
+            s.mono,
         ];
-        for (at, bytes) in fields {
-            h.get_mut(at..at + bytes.len())?.copy_from_slice(bytes);
-        }
-        Some(h)
+        let h = [&s.body_hash, &s.prev_hash, &s.hash];
+        Some(header_bytes(
+            s.class,
+            n,
+            u32::try_from(s.body.len()).ok()?,
+            h,
+        ))
+    }
+
+    /// Encodes a linked frame directly from a borrowed `body` without cloning into [`Frame`].
+    pub(crate) fn encode_linked(
+        c: Class,
+        n: [u64; 3],
+        body: &[u8],
+        prev: [u8; 32],
+    ) -> Option<([u8; 32], Vec<u8>)> {
+        let (bh, len) = (busbar_crypto::sha256(body), u32::try_from(body.len()).ok()?);
+        let mut h = header_bytes(c, [n[0], n[1], 0, 0, n[2], 0], len, [&bh, &prev, &[0; 32]]);
+        let hash = busbar_crypto::sha256(&h[..AT_HASH]);
+        h[AT_HASH..HEADER].copy_from_slice(&hash);
+        let mut out = Vec::with_capacity(HEADER + body.len());
+        out.extend_from_slice(&h);
+        out.extend_from_slice(body);
+        Some((hash, out))
     }
 
     /// The chain hash this frame's header should carry: SHA-256 over every header byte before it.
@@ -650,9 +677,9 @@ impl Journal {
     /// writer's commit wins and this one is refused, nothing applied. A refused commit whose stored head is the head
     /// after this run's first `k` frames (an earlier commit of them applied though its answer was lost) selects that
     /// head: `Ok(k)` is how many of the run the journal holds (`extra` then did not apply).
-    pub(crate) async fn append(
+    pub(crate) async fn append<B: AsRef<[u8]>>(
         &self,
-        entries: &[(Class, u64, Vec<u8>)],
+        entries: &[(Class, u64, B)],
         extra: &[Row],
     ) -> Result<usize, String> {
         if entries.is_empty() || entries.len() > APPEND_MAX {
@@ -678,15 +705,20 @@ impl Journal {
                 .sequence
                 .checked_add(1)
                 .ok_or("the journal's sequence overflowed")?;
-            let frame = Frame::link(*class, self.node, node_seq, *wall, body.clone(), head.hash);
-            let bytes = frame.encode().ok_or("the journal: a frame is too long")?;
+            let hdr = Frame::encode_linked(
+                *class,
+                [self.node, node_seq, *wall],
+                body.as_ref(),
+                head.hash,
+            );
+            let (hash, bytes) = hdr.ok_or("the journal: a frame is too long")?;
             head = Head {
                 count: head
                     .count
                     .checked_add(1)
                     .ok_or("the journal's count overflowed")?,
                 sequence: node_seq,
-                hash: frame.hash,
+                hash,
             };
             if *class == Class::Bootstrap {
                 originals.push(bytes.clone());

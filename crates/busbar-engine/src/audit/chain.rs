@@ -112,7 +112,7 @@ pub(super) struct Chain {
     base: u64,
     sealed: bool,
     /// The journal frames linked and stamped but not yet committed, in journal order (rc1's staged runs).
-    pub(super) pending: VecDeque<(Class, u64, Vec<u8>)>,
+    pub(super) pending: VecDeque<(Class, u64, Arc<[u8]>)>,
     /// The pending positions committed with the next one: a staged run is never split.
     joined: BTreeSet<u64>,
     /// The most frames, and bytes of them, one commit carries ([`Journal::limits`]; zero without a journal).
@@ -414,14 +414,15 @@ impl Chain {
         w.num(linked_ms);
         let mut frame = w.finish();
         frame.extend_from_slice(&content);
-        line.body = Arc::from(frame.as_slice());
-        line.at = self.journal(frame, linked_ms);
+        let body: Arc<[u8]> = Arc::from(frame);
+        line.body = Arc::clone(&body);
+        line.at = self.journal(body, linked_ms);
         self.push(line);
     }
 
     /// Queues one Transaction frame (rc1 journals every audit row as one, at its date's seconds), taking the next
     /// journal position.
-    fn journal(&mut self, body: Vec<u8>, at_ms: u64) -> u64 {
+    fn journal(&mut self, body: Arc<[u8]>, at_ms: u64) -> u64 {
         self.pending
             .push_back((Class::Transaction, at_ms / 1000, body));
         self.row()
@@ -444,12 +445,13 @@ impl Chain {
         let last = self.rows + u64::try_from(frames).ok()?;
         self.joined.extend(self.rows + 1..last);
         self.rows = last;
-        self.pending.extend(run);
+        self.pending
+            .extend(run.into_iter().map(|(c, w, b)| (c, w, Arc::from(b))));
         Some(last)
     }
 
     /// The pending frames the next commit carries (rc1's `take_group`): whole runs, within the store's limits.
-    fn group(&self) -> Vec<(Class, u64, Vec<u8>)> {
+    fn group(&self) -> Vec<(Class, u64, Arc<[u8]>)> {
         let (mut bytes, mut whole) = (0, 0);
         let first = self.rows.saturating_sub(self.pending.len() as u64) + 1;
         for ((n, (_, _, body)), at) in self.pending.iter().enumerate().zip(first..) {
@@ -510,9 +512,9 @@ impl Chain {
         w.bytes(&public.bytes);
         w.text(signed_by);
         w.bytes(&signature);
-        let body = w.finish();
+        let body: Arc<[u8]> = Arc::from(w.finish());
         self.pending
-            .push_back((Class::Transaction, linked_ms / 1000, body.clone()));
+            .push_back((Class::Transaction, linked_ms / 1000, Arc::clone(&body)));
         let text: Arc<str> = Arc::from(text);
         let cert = Cert {
             at,
@@ -527,17 +529,19 @@ impl Chain {
             hash,
             wall: linked_ms / 1000,
             text: Some(text),
-            body: Arc::from(body),
+            body,
         };
         Ok((cert, line))
     }
 }
 
 /// What `frames` weigh on the medium.
-fn bytes_of<'a>(frames: impl IntoIterator<Item = &'a (Class, u64, Vec<u8>)>) -> usize {
+fn bytes_of<'a, B: AsRef<[u8]> + 'a>(
+    frames: impl IntoIterator<Item = &'a (Class, u64, B)>,
+) -> usize {
     frames
         .into_iter()
-        .map(|(_, _, body)| body.len() + HEADER)
+        .map(|(_, _, body)| body.as_ref().len() + HEADER)
         .sum()
 }
 
@@ -702,7 +706,7 @@ impl Ledger {
             let mut fold = super::heads::Fold::new(current.as_ref());
             fold.frames(
                 self.node,
-                run.iter().map(|(class, _, body)| (*class, body.as_slice())),
+                run.iter().map(|(class, _, body)| (*class, body.as_ref())),
             );
             let (rows, next) = fold
                 .finish(self.node, current.as_ref())
@@ -915,7 +919,7 @@ impl Ledger {
         let journaled = keys.stamp_body(self.node, &stamp).encode();
         let mut state = self.state();
         // rc1 journals the stamp (`audit.stamp.v1`) at its signing date's seconds; it takes the next position.
-        stamp.at = state.chain.journal(journaled, stamp.stamped_ms);
+        stamp.at = state.chain.journal(Arc::from(journaled), stamp.stamped_ms);
         stamp.text = Arc::from(keys.stamp_json(self.node, &stamp));
         let chain = &mut state.chain;
         // With a journal only the newest stamps are held; the rest are read back by their position.
@@ -1476,16 +1480,12 @@ fn unit_content(sealed: &Sealed, node: u64) -> Vec<u8> {
     let unit = &sealed.unit;
     let (outcome, step, finish) = ended(unit.end);
     let mut w = Writer::default();
-    match unit.key.as_deref() {
-        Some(key) => {
-            w.text("principal");
-            w.text(key);
-        }
-        None => {
-            w.text("arrival");
-            w.text("");
-        }
-    }
+    let (tag, val) = unit
+        .key
+        .as_deref()
+        .map_or(("arrival", ""), |k| ("principal", k));
+    w.text(tag);
+    w.text(val);
     w.num(unit.request_id);
     w.num(0);
     w.text(if unit.instance == ADMIN {
@@ -1522,20 +1522,14 @@ fn unit_content(sealed: &Sealed, node: u64) -> Vec<u8> {
     // bucket_chain_ref, the hold, settle, slice and lease refs, their epochs, no hook, not replayed, no child, no
     // correlation.
     w.text("");
-    for _ in 0..4 {
-        w.num(0);
-    }
-    for _ in 0..6 {
+    for _ in 0..10 {
         w.num(0);
     }
     w.num(unit.arrived_ms);
-    let attribution = format!(
-        "{}\u{1f}{}\u{1f}{}",
-        unit.group.as_deref().unwrap_or_default(),
-        unit.named.as_deref().unwrap_or_default(),
-        unit.provider.as_deref().unwrap_or_default()
-    );
-    w.text(&attribution);
+    let g = unit.group.as_deref().unwrap_or_default();
+    let n = unit.named.as_deref().unwrap_or_default();
+    let p = unit.provider.as_deref().unwrap_or_default();
+    w.text(&format!("{g}\u{1f}{n}\u{1f}{p}"));
     w.bytes(&[0; 16]);
     w.num(u64::from(unit.status));
     w.num(0);
@@ -1578,53 +1572,39 @@ fn group(
     f: &mut Framer,
     r: &mut Reader<'_>,
     name: &str,
-    one: &dyn Fn(&mut Framer, &mut Reader<'_>) -> Option<String>,
+    one: &dyn Fn(&mut Framer, &mut Reader<'_>) -> Option<()>,
 ) -> Option<()> {
     let count = r.num()?;
-    if f.json.is_some() {
-        f.number(&format!("{name}_count"), count);
+    f.frame(&count.to_be_bytes());
+    if let Some(json) = &mut f.json {
+        let count_key = quote(&format!("{name}_count"));
+        let _ = write!(json, r#",{count_key}:"{count}",{}:["#, quote(name));
+    }
+    for n in 0..count {
         if let Some(json) = &mut f.json {
-            let _ = write!(json, ",{}:[", quote(name));
-        }
-        for n in 0..count {
-            if let Some(json) = &mut f.json {
-                if n > 0 {
-                    json.push(',');
-                }
-            }
-            let element = one(f, r)?;
-            if let Some(json) = &mut f.json {
-                json.push_str(&element);
+            if n > 0 {
+                json.push(',');
             }
         }
-        if let Some(json) = &mut f.json {
-            json.push(']');
-        }
-    } else {
-        f.frame(&count.to_be_bytes());
-        for _ in 0..count {
-            one(f, r)?;
-        }
+        one(f, r)?;
+    }
+    if let Some(json) = &mut f.json {
+        json.push(']');
     }
     Some(())
 }
 
-/// One element member: framed as text or a number, and its JSON member text (empty when JSON is off).
-fn member_text(f: &mut Framer, name: &str, value: &str) -> String {
+fn member_text(f: &mut Framer, sep: &str, name: &str, value: &str) {
     f.frame(value.as_bytes());
-    if f.json.is_some() {
-        format!("{}:{}", quote(name), quote(value))
-    } else {
-        String::new()
+    if let Some(json) = &mut f.json {
+        let _ = write!(json, "{sep}{}:{}", quote(name), quote(value));
     }
 }
 
-fn member_num(f: &mut Framer, name: &str, value: u64) -> String {
+fn member_num_end(f: &mut Framer, name: &str, value: u64) {
     f.frame(&value.to_be_bytes());
-    if f.json.is_some() {
-        format!(r#"{}:"{value}""#, quote(name))
-    } else {
-        String::new()
+    if let Some(json) = &mut f.json {
+        let _ = write!(json, r#",{}:"{value}"}}"#, quote(name));
     }
 }
 
@@ -1649,20 +1629,22 @@ fn publish(content: &[u8], with_json: bool) -> Option<(Framer, u64)> {
     f.number("node", r.num()?);
     f.text("origin_kind", r.text()?);
     f.text("outcome", r.text()?);
-    f.text(
-        "step",
-        &r.opt_text()?.unwrap_or_default().to_ascii_lowercase(),
-    );
+    let step = r.opt_text()?.unwrap_or_default();
+    let lower = step
+        .bytes()
+        .any(|b| b.is_ascii_uppercase())
+        .then(|| step.to_ascii_lowercase());
+    f.text("step", lower.as_deref().unwrap_or(step));
     f.text("finish", r.text()?);
     f.number("hook_failed", r.num()?);
     f.text("emission_delta", r.text()?);
     f.number("stale_policy", r.num()?);
     group(&mut f, &mut r, "lines", &|f, r| {
-        let class = member_text(f, "class", r.text()?);
-        let quantity = member_text(f, "quantity", r.text()?);
-        let source = member_text(f, "source", &source_tag(r)?);
-        let estimated = member_num(f, "estimated", r.num()?);
-        Some(format!("{{{class},{quantity},{source},{estimated}}}"))
+        member_text(f, "{", "class", r.text()?);
+        member_text(f, ",", "quantity", r.text()?);
+        member_text(f, ",", "source", &source_tag(r)?);
+        member_num_end(f, "estimated", r.num()?);
+        Some(())
     })?;
     f.number("tier_bp", r.num()?);
     f.number("fee_count", r.num()?);
@@ -1675,22 +1657,25 @@ fn publish(content: &[u8], with_json: bool) -> Option<(Framer, u64)> {
     };
     f.text("rate_card_version", &key);
     f.text("bucket_chain_ref", r.text()?);
-    for reference in ["hold_ref", "settle_ref", "slice_ref", "lease_ref"] {
-        f.text(reference, r.opt_text()?.unwrap_or_default());
+    for name in ["hold_ref", "settle_ref", "slice_ref", "lease_ref"] {
+        f.text(name, r.opt_text()?.unwrap_or_default());
     }
     f.number("lease_epoch", r.num()?);
     f.number("policy_epoch", r.num()?);
     group(&mut f, &mut r, "hooks", &|f, r| {
-        let hook = member_text(f, "hook", r.text()?);
-        let head = member_text(f, "head", r.text()?);
-        let failed = member_num(f, "failed", r.num()?);
-        Some(format!("{{{hook},{head},{failed}}}"))
+        member_text(f, "{", "hook", r.text()?);
+        member_text(f, ",", "head", r.text()?);
+        member_num_end(f, "failed", r.num()?);
+        Some(())
     })?;
     f.number("replayed", r.num()?);
     group(&mut f, &mut r, "children", &|f, r| {
         let child = r.num()?;
         f.frame(&child.to_be_bytes());
-        Some(format!(r#""{child}""#))
+        if let Some(json) = &mut f.json {
+            let _ = write!(json, r#""{child}""#);
+        }
+        Some(())
     })?;
     f.text("correlation_hash", r.opt_text()?.unwrap_or_default());
     f.number("wall_ms", r.num()?);
@@ -1700,11 +1685,11 @@ fn publish(content: &[u8], with_json: bool) -> Option<(Framer, u64)> {
     f.number("ttft_us", r.num()?);
     f.number("total_us", r.num()?);
     group(&mut f, &mut r, "attempts", &|f, r| {
-        let outcome = member_text(f, "outcome", r.text()?);
-        let target = member_text(f, "target", r.text()?);
-        let reason = member_text(f, "reason", r.text()?);
-        let us = member_num(f, "us", r.num()?);
-        Some(format!("{{{outcome},{target},{reason},{us}}}"))
+        member_text(f, "{", "outcome", r.text()?);
+        member_text(f, ",", "target", r.text()?);
+        member_text(f, ",", "reason", r.text()?);
+        member_num_end(f, "us", r.num()?);
+        Some(())
     })?;
     f.number("attempts_total", r.num()?);
     tails(&mut f, &mut r)?;
@@ -1728,19 +1713,18 @@ fn tails(f: &mut Framer, r: &mut Reader<'_>) -> Option<()> {
         f.number("user_present", u64::from(user.is_some()));
         f.text("user", user.unwrap_or_default());
         f.number("labels_count", labels);
-        if let Some(json) = &mut f.json {
-            let _ = write!(json, r#","labels":["#);
+        if let Some(j) = &mut f.json {
+            let _ = write!(j, r#","labels":["#);
         }
         for (n, (name, value)) in pairs.iter().enumerate() {
-            let name = member_text(f, "name", name);
-            let value = member_text(f, "value", value);
-            if let Some(json) = &mut f.json {
-                let comma = if n == 0 { "" } else { "," };
-                let _ = write!(json, "{comma}{{{name},{value}}}");
+            member_text(f, if n == 0 { "{" } else { ",{" }, "name", name);
+            member_text(f, ",", "value", value);
+            if let Some(j) = &mut f.json {
+                j.push('}');
             }
         }
-        if let Some(json) = &mut f.json {
-            json.push(']');
+        if let Some(j) = &mut f.json {
+            j.push(']');
         }
     }
     if !r.done() && !matches!(r.peek_text()?, body::MINTED_MARK | body::DELEGATE_MARK) {
@@ -1756,22 +1740,14 @@ fn tails(f: &mut Framer, r: &mut Reader<'_>) -> Option<()> {
     if !r.done() && r.peek_text()? == body::DELEGATE_MARK {
         f.text("delegate", r.text()?);
         f.text("delegate_id", r.text()?);
-        let chain = r.num()?;
-        f.number("delegate_chain_count", chain);
-        if let Some(json) = &mut f.json {
-            let _ = write!(json, r#","delegate_chain":["#);
-        }
-        for n in 0..chain {
+        group(f, r, "delegate_chain", &|f, r| {
             let id = r.text()?;
             f.frame(id.as_bytes());
             if let Some(json) = &mut f.json {
-                let comma = if n == 0 { "" } else { "," };
-                let _ = write!(json, "{comma}{}", quote(id));
+                let _ = write!(json, "{}", quote(id));
             }
-        }
-        if let Some(json) = &mut f.json {
-            json.push(']');
-        }
+            Some(())
+        })?;
         f.number("delegate_exp", r.num()?);
         let audience = r.opt_text()?;
         f.number("delegate_audience_present", u64::from(audience.is_some()));
