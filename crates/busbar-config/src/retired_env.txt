@@ -1,0 +1,9 @@
+# The launch variables 1.5.5 read and 1.6.0 retired (BUSBAR-3029), in the order boot says them: one row each,
+# `name|empty is unset (1 or 0)|carry|what 1.6 does with it`. The carry is `providers` (the catalog path),
+# `workers` (a data-plane worker count) or `upstream` (an outbound protocol flag). rc1's table is
+# crates/busbar/src/root/retired_env.rs `RETIRED_LAUNCH_ENV`; this is its data, word for word.
+BUSBAR_PROVIDERS|1|providers|read as the providers catalog path, as 1.5.5 read it, unless --providers names one; set `providers_file:` in config.yaml (default: providers.yaml beside config.yaml) or pass --providers, then remove it from the launcher
+BUSBAR_WORKER_THREADS|0|workers|chooses the data-plane worker count, as 1.5.5 ordered it: it wins over `advanced.worker_threads`; set that key in config.yaml, then remove it from the launcher
+TOKIO_WORKER_THREADS|0|workers|chooses the data-plane worker count when `advanced.worker_threads` is unset, as 1.5.5 ordered it; set that key in config.yaml, then remove it from the launcher
+BUSBAR_UPSTREAM_HTTP1_ONLY|0|upstream|applied over `outbound.http1_only`, as 1.5.5 applied it; set that key in config.yaml, then remove it from the launcher
+BUSBAR_UPSTREAM_H2_PRIOR_KNOWLEDGE|0|upstream|applied over `outbound.h2_prior_knowledge`, as 1.5.5 applied it; set that key in config.yaml, then remove it from the launcher

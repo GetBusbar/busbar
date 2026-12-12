@@ -83,6 +83,7 @@ use syn::{
 mod abi_frozen;
 mod core_bytes;
 mod core_lines;
+mod corev3_arch;
 mod migrate;
 mod migrate_overlay;
 mod migrate_size;
@@ -192,6 +193,25 @@ const THIRD_PARTY_RNG: [&str; 5] = ["rand", "rand_core", "rand_chacha", "chacha2
 fn main() -> ExitCode {
     let root = repo_root();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // corev3-filter prints only the filterset: core-default-corev3 reads it with $(...).
+    if args.first().map(String::as_str) == Some("corev3-filter") {
+        // The binary may run in another checkout than it was built in (core-default-corev3 takes it from
+        // macos-test-libs): read the scoreboard of the tree it runs in.
+        let here = std::env::current_dir()
+            .ok()
+            .filter(|dir| dir.join("ci/rc3/scoreboard.tsv").is_file())
+            .unwrap_or_else(|| root.clone());
+        return match corev3_arch::corev3_filter(&here) {
+            Ok(filter) => {
+                println!("{filter}");
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("corev3-filter: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if let Some(("with-test-libs", rest)) = args
         .split_first()
         .map(|(first, rest)| (first.as_str(), rest))
@@ -256,6 +276,7 @@ fn main() -> ExitCode {
             "verdict" => verdict::verdict(rest),
             "test-libs" => test_libs::test_libs(&root),
             "abi-frozen" => abi_frozen::abi_frozen(&root, rest),
+            "corev3-arch" => corev3_arch::corev3_arch(&root),
             other => Err(format!(
                 "unknown check `{other}` (checks: {}; with arguments: {})",
                 CHECKS.join(", "),
@@ -284,8 +305,12 @@ fn main() -> ExitCode {
     }
 }
 
-/// The repository root: two directories above this crate's manifest.
+/// The repository root: two directories above this crate's manifest, or `BUSBAR_CI_CHECKS_ROOT` when set (the
+/// fixture trees of tests/rc3_arch.rs).
 fn repo_root() -> PathBuf {
+    if let Some(root) = std::env::var_os("BUSBAR_CI_CHECKS_ROOT") {
+        return PathBuf::from(root);
+    }
     normalize(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
 }
 

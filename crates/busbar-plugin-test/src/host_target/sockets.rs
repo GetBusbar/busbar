@@ -615,9 +615,7 @@ impl SocketTargets {
                 .peer_certificates()
                 .and_then(<[_]>::first)
                 .map(|leaf| {
-                    Box::<[u8]>::from(&*busbar_core_connector::tls::client::end_point_binding(
-                        leaf.as_ref(),
-                    ))
+                    Box::<[u8]>::from(busbar_host::tls::end_point_binding(leaf.as_ref()).as_bytes())
                 })
                 .ok_or(NeedErr::Tls)?,
             Wire::Plain(_) => return Err(NeedErr::Tls),

@@ -1,0 +1,1058 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! The first boot's write-back of a 1.5.5 document (rc1's MIGRATE-ON-BOOT step 5, re-implemented compactly; rc1's
+//! busbar-migrate is the reference for its words, its names and its write order). An unstamped config.yaml is
+//! upgraded as the in-memory plan reads it ([`crate::upgrade::plan`]), plus the moves only a written document needs
+//! (the LLM plane's `pools:` adopting root `models:`, the explicit open chain of a 1.5.5 open relay), patched
+//! keeping every line the upgrade does not move ([`crate::edit::patch`]) and stamped `config_version: 1`.
+//!
+//! Write order (rc1's, so a crash at any point converges on the next boot): the stamped text to
+//! `<config>.busbar-new.<pid>` (`O_EXCL`, config.yaml's mode, fsynced); the original kept as
+//! `<config>.1.5.5`, sealed under the external recovery key (`\0busbar-config-rollback-v1\0` and rc1's at-rest
+//! envelope, which rc1's `restore_original` opens); then the rename over config.yaml and the directory's fsync.
+//! Writers serialise on `<config>.busbar-lock` (rc1's 5L), under which a dead holder's leftovers are removed and the
+//! document is read again; a kept original is accepted only when it is this config.yaml's.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{ErrorKind, Read, Write as _};
+#[cfg(unix)]
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+
+use busbar_errors::Refusal;
+use busbar_plugin_sdk::yaml::{self, prelude::*};
+
+/// rc1's BOOT_FATAL_ERROR, the code a refused upgrade write stops boot with.
+const BOOT_FATAL: u16 = 9007;
+/// The format this busbar stamps (`busbar_contract::upgrade::CONFIG_FORMAT`).
+const FORMAT: u64 = 1;
+/// The variable naming the external 32-byte recovery key the original is sealed under.
+pub const RECOVERY_KEY_ENV: &str = "BUSBAR_MIGRATION_RECOVERY_KEY_FILE";
+/// The largest config.yaml read (rc1's `MAX_CONFIG_BYTES`).
+const MAX_CONFIG_BYTES: u64 = 16 * 1024 * 1024;
+/// The largest 1.5.5 overlay archived (rc1's `MAX_OVERLAY_BYTES`).
+const MAX_OVERLAY_BYTES: u64 = 64 * 1024 * 1024;
+
+/// A refused upgrade write: rc1's BOOT_FATAL_ERROR with `text`.
+pub fn fatal(text: String) -> Refusal {
+    Refusal::new(BOOT_FATAL, text)
+}
+
+/// rc1's refusal of a file step: `CONFIG: <what> <path>: <error>; nothing was written`.
+pub fn io_refusal(path: &Path, what: &str, error: &std::io::Error) -> Refusal {
+    fatal(format!(
+        "CONFIG: {what} {}: {error}; nothing was written",
+        path.display()
+    ))
+}
+
+/// `<file><suffix>` beside `file`.
+fn sibling(file: &Path, suffix: &str) -> PathBuf {
+    let mut name = file.file_name().unwrap_or_default().to_os_string();
+    name.push(suffix);
+    file.with_file_name(name)
+}
+
+/// The directory `file` sits in (`.` for a bare name).
+pub fn directory(file: &Path) -> PathBuf {
+    match file.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+        _ => PathBuf::from("."),
+    }
+}
+
+/// One of rc1's rollback archives: its marker, its sealed context kind and its size bound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Archive {
+    pub marker: &'static [u8],
+    pub kind: &'static str,
+    pub key_id: &'static str,
+    pub limit: u64,
+}
+
+/// The kept config.yaml (`<config>.1.5.5`, public id empty, as rc1 froze it).
+pub const CONFIG: Archive = Archive {
+    marker: b"\0busbar-config-rollback-v1\0",
+    kind: "original-config-v1",
+    key_id: "rollback",
+    limit: (MAX_CONFIG_BYTES + 16) * 4 / 3 + 256,
+};
+/// The kept 1.5.5 overlay (`<overlay>.1.5.5`, its public id its own path).
+pub const OVERLAY: Archive = Archive {
+    marker: b"\0busbar-overlay-rollback-v1\0",
+    kind: "original-overlay-v1",
+    key_id: "rollback",
+    limit: (MAX_OVERLAY_BYTES + 16) * 4 / 3 + 256,
+};
+/// The overlay's index beside config.yaml (`<config>.1.5.5.overlay-index`, its public id its own path).
+pub const INDEX: Archive = Archive {
+    marker: b"\0busbar-overlay-index-v1\0",
+    kind: "overlay-index-v1",
+    key_id: "rollback",
+    limit: (64 * 1024 + 16) * 4 / 3 + 256,
+};
+/// A credential lifted from 1.5.5 config (`busbar-lift-v1:v1:aead:...`, mode 0600).
+pub const LIFTED: Archive = Archive {
+    marker: b"busbar-lift-v1:",
+    kind: "lifted-credential-v1",
+    key_id: "lifted-slot",
+    limit: 16 * 1024 * 1024,
+};
+
+/// The kept originals' sealing under the external recovery key (busbar-engine's `atrest`, rc1's at-rest
+/// envelope): config reads and writes files and holds no key.
+pub trait Seal {
+    /// The kept bytes of `plain` as `archive` at `public_id`.
+    ///
+    /// # Errors
+    /// The seal failed.
+    fn seal(&self, archive: &Archive, public_id: &str, plain: &[u8]) -> Result<Vec<u8>, Refusal>;
+    /// Whether the kept `sealed` copy opens to `plain` as `archive` at `public_id`.
+    fn holds(&self, archive: &Archive, public_id: &str, sealed: &[u8], plain: &[u8]) -> bool;
+    /// Opens a sealed rollback archive and returns its authenticated plaintext bytes.
+    ///
+    /// # Errors
+    /// Refuses missing/wrong marker, wrong key, or tampered ciphertext.
+    fn open(&self, archive: &Archive, public_id: &str, sealed: &[u8]) -> Result<Vec<u8>, Refusal>;
+    /// SHA-256 of `bytes`, lower-case hex (the overlay index's digests).
+    fn digest(&self, bytes: &[u8]) -> String;
+}
+
+/// `bytes` to `<target>.busbar-new.<pid>` (`O_EXCL`, 0600 then `like`'s mode, fsynced); its path.
+fn create_like(like: &Path, target: &Path, bytes: &[u8]) -> Result<PathBuf, Refusal> {
+    let fresh = sibling(target, &format!(".busbar-new.{}", std::process::id()));
+    let _ = fs::remove_file(&fresh);
+    let written = (|| -> std::io::Result<Option<(u32, u32)>> {
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+        let mut file = options.open(&fresh)?;
+        #[cfg(unix)]
+        {
+            let source = fs::metadata(like)?;
+            let mode = source.permissions().mode() & 0o7777;
+            file.set_permissions(fs::Permissions::from_mode(mode))?;
+            // Another owner's file stays this process's when it may not hand it over; the mode is kept.
+            let _ = std::os::unix::fs::fchown(&file, Some(source.uid()), Some(source.gid()));
+            let set = file.metadata()?.permissions().mode() & 0o7777;
+            if set != mode {
+                return Ok(Some((mode, set)));
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = like;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        Ok(None)
+    })();
+    match written {
+        Ok(None) => Ok(fresh),
+        Ok(Some((mode, set))) => {
+            let _ = fs::remove_file(&fresh);
+            Err(fatal(format!(
+                "CONFIG: {} did not take the mode {mode:o} of {} (it has {set:o}); the upgrade keeps the source's \
+                 mode. Nothing was renamed",
+                fresh.display(),
+                like.display()
+            )))
+        }
+        Err(error) => {
+            let _ = fs::remove_file(&fresh);
+            Err(io_refusal(&fresh, "cannot write", &error))
+        }
+    }
+}
+
+/// Renames `fresh` over `target`, then fsyncs the directory.
+fn replace(fresh: &Path, target: &Path) -> Result<(), Refusal> {
+    if let Err(error) = fs::rename(fresh, target) {
+        let _ = fs::remove_file(fresh);
+        return Err(io_refusal(target, "cannot replace", &error));
+    }
+    sync_parent(target)
+}
+
+/// The temporaries only a dead holder leaves beside config.yaml (rc1's `LEFTOVERS`): a new file is written only under
+/// the lock, so no live process owns one while this one holds it.
+const LEFTOVERS: [&str; 3] = [".busbar-new.", ".1.5.5.busbar-new.", ".catalog.busbar-new."];
+/// rc1's lock retry and bound.
+const RETRY: std::time::Duration = std::time::Duration::from_millis(250);
+const BOUND: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// rc1's 5L: `<config>.busbar-lock` (0600, never removed, never read), held exclusively; two busbars upgrading one
+/// directory serialise here. Held, a dead holder's leftovers are removed. Dropping it releases the lock.
+fn lock(config: &Path) -> Result<File, Refusal> {
+    let path = sibling(config, ".busbar-lock");
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let file = options.open(&path).map_err(|error| {
+        fatal(format!(
+            "CONFIG: cannot open the upgrade lock {}: {error}; nothing was written",
+            path.display()
+        ))
+    })?;
+    let started = std::time::Instant::now();
+    loop {
+        match file.try_lock() {
+            Ok(()) => break,
+            Err(fs::TryLockError::WouldBlock) if started.elapsed() < BOUND => {
+                std::thread::sleep(RETRY);
+            }
+            Err(fs::TryLockError::WouldBlock) => {
+                return Err(fatal(format!(
+                    "CONFIG: another busbar is upgrading this config directory ({}); if none is, stop every busbar \
+                     and boot again; nothing was written",
+                    path.display()
+                )))
+            }
+            Err(fs::TryLockError::Error(error)) => {
+                return Err(fatal(format!(
+                    "CONFIG: cannot lock {} ({error}); the one-time upgrade needs a filesystem with file locks for \
+                     config.yaml's directory; nothing was written",
+                    path.display()
+                )))
+            }
+        }
+    }
+    sweep(config);
+    Ok(file)
+}
+
+/// Removes a dead holder's temporaries (each leftover name ending in a pid).
+fn sweep(config: &Path) {
+    let name = config.file_name().unwrap_or_default().to_string_lossy();
+    let Ok(entries) = fs::read_dir(directory(config)) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let file = entry.file_name();
+        let leftover = file
+            .to_str()
+            .and_then(|file| file.strip_prefix(name.as_ref()))
+            .is_some_and(|rest| {
+                LEFTOVERS.iter().any(|tail| {
+                    rest.strip_prefix(tail).is_some_and(|pid| {
+                        pid.starts_with(|c: char| matches!(c, '1'..='9'))
+                            && pid.parse::<u32>().is_ok()
+                    })
+                })
+            });
+        if leftover {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Converts 1.5.5 root `rate_card` lane entries (`input_utok`/`output_utok`/`cached_input_utok`/`cache_write_utok`)
+/// into 1.6 `units: { input, output, ... }` shape, preserving lanes that already declare `units`.
+fn convert_legacy_rate_card(card: Value) -> Value {
+    let Value::Map(entries) = card else {
+        return card;
+    };
+    let mut out = Pairs::new();
+    for (lane, val) in entries {
+        let converted = match val {
+            Value::Map(mut fields) if !fields.contains_key("units") => {
+                let mut units = Pairs::new();
+                for (old, new) in [
+                    ("input_utok", "input"),
+                    ("output_utok", "output"),
+                    ("cache_read_utok", "cache_read"),
+                    ("cached_input_utok", "cached_input"),
+                    ("cache_write_utok", "cache_write"),
+                ] {
+                    if let Some(v) = fields.remove_key(old) {
+                        units.insert_key(Value::Text(new.into()), v);
+                    }
+                }
+                if let Some(input) = units.get_key("input").cloned() {
+                    for ttl in ["cache_write", "cache_write_30m", "cache_write_12h"] {
+                        if !units.contains_key(ttl) {
+                            units.insert_key(Value::Text(ttl.into()), input.clone());
+                        }
+                    }
+                }
+                if !units.is_empty() {
+                    fields.insert_key(Value::Text("units".into()), Value::Map(units));
+                }
+                Value::Map(fields)
+            }
+            other => other,
+        };
+        out.push((lane, converted));
+    }
+    Value::Map(out)
+}
+
+/// The moves only a written document needs. The LLM plane's section: the root `models:` (if any) move into
+/// `pools.models`, `per_request_fee` into `pools.fees.per_request`, and `rate_card` into `pools.rate_card`.
+fn written_moves(doc: &mut Value) {
+    let Some(root) = doc.as_mapping_mut() else {
+        return;
+    };
+    if root.get_key("pools").is_none() {
+        root.insert_key(Value::Text("pools".into()), Value::Map(Pairs::new()));
+    }
+    if let Some(models) = root.remove_key("models") {
+        if let Some(Value::Map(pools)) = root.get_key_mut("pools") {
+            if !pools.contains_key("models") {
+                pools.insert_key(Value::Text("models".into()), models);
+            }
+        }
+    }
+    // Move 1.5.5 root `per_request_fee` into `pools.fees.per_request` and root `rate_card` into `pools.rate_card`.
+    if let Some(fee) = root.remove_key("per_request_fee") {
+        if let Some(Value::Map(pools)) = root.get_key_mut("pools") {
+            let fees = pools.entry_or_insert_with("fees", || Value::Map(Pairs::new()));
+            if let Value::Map(map) = fees {
+                if !map.contains_key("per_request") {
+                    map.insert_key(Value::Text("per_request".into()), fee);
+                }
+            }
+        }
+    }
+    if let Some(card) = root.remove_key("rate_card") {
+        let converted = convert_legacy_rate_card(card);
+        if let Some(Value::Map(pools)) = root.get_key_mut("pools") {
+            if !pools.contains_key("rate_card") {
+                pools.insert_key(Value::Text("rate_card".into()), converted);
+            }
+        }
+    }
+    if root.get_key("store").is_none_or(Value::is_null) {
+        let mut store = Pairs::new();
+        store.insert_key(Value::Text("module".into()), Value::Text("memory".into()));
+        root.insert_key(Value::Text("store".into()), Value::Map(store));
+    }
+    let open = match root.get_key("auth") {
+        None | Some(Value::Null) => true,
+        Some(Value::Map(auth)) => match auth.get_key("chain") {
+            None | Some(Value::Null) => true,
+            Some(Value::Array(members)) => members.is_empty(),
+            Some(_) => false,
+        },
+        Some(_) => false,
+    };
+    if !open {
+        return;
+    }
+    let passthrough = root
+        .get_key("pools")
+        .and_then(Value::as_mapping)
+        .is_some_and(|pools| {
+            let default = pools
+                .get_key("upstream_credentials")
+                .and_then(Value::as_str);
+            pools.iter().any(|(_, pool)| {
+                pool.get("members").is_some()
+                    && pool
+                        .get("upstream_credentials")
+                        .filter(|mode| !mode.is_null())
+                        .map_or(default, Value::as_str)
+                        == Some("passthrough")
+            })
+        });
+    let every = || Value::Array(vec![Value::Text("*".into())]);
+    let mut grant = Pairs::new();
+    grant.insert_key(Value::Text("allowed_pools".into()), every());
+    if passthrough {
+        grant.insert_key(Value::Text("allow_caller_credential".into()), every());
+    }
+    let anonymous = Value::Array(vec![Value::Text("anonymous".into())]);
+    if !matches!(root.get_key("auth"), Some(Value::Map(_))) {
+        root.insert_key(Value::Text("auth".into()), Value::Map(Pairs::new()));
+    }
+    let Some(Value::Map(auth)) = root.get_key_mut("auth") else {
+        return;
+    };
+    auth.insert_key(Value::Text("chain".into()), anonymous);
+    // The binding goes into the role bindings the block states (rc1: an existing `"*"` role is kept as written).
+    let Value::Map(bindings) =
+        auth.entry_or_insert_with("role_bindings", || Value::Map(Pairs::new()))
+    else {
+        return;
+    };
+    let Value::Map(table) = bindings.entry_or_insert_with("anonymous", || Value::Map(Pairs::new()))
+    else {
+        return;
+    };
+    if !table.contains_key("*") {
+        table.insert_key(Value::Text("*".into()), Value::Map(grant));
+    }
+}
+
+/// config.yaml's text and document when it is unstamped (`None`: stamped, or not a document this write reads).
+fn unstamped(config: &Path) -> Result<Option<(String, Value)>, Refusal> {
+    let file = File::open(config).map_err(|error| io_refusal(config, "cannot read", &error))?;
+    let Some(raw) = bounded(file, MAX_CONFIG_BYTES, config)? else {
+        return Err(fatal(format!(
+            "CONFIG: {} is larger than {MAX_CONFIG_BYTES} bytes",
+            config.display()
+        )));
+    };
+    let Ok(text) = String::from_utf8(raw) else {
+        return Err(fatal(format!(
+            "CONFIG: {} is not UTF-8 text",
+            config.display()
+        )));
+    };
+    let Ok(doc) = yaml::from_str::<Value>(&text) else {
+        return Ok(None);
+    };
+    if !doc.is_map() || crate::upgrade::stamped(&doc) {
+        return Ok(None);
+    }
+    Ok(Some((text, doc)))
+}
+
+/// The root listeners' plaintext acceptances and the export instances' `uninstalled` acceptances the resolved
+/// document's plan wrote, written into `new` where it states none.
+fn carry_acceptances(resolved: &Value, new: &mut Value) {
+    let Some(root) = new.as_mapping_mut() else {
+        return;
+    };
+    for key in [
+        "listen_insecure_transport",
+        "admin_listen_insecure_transport",
+    ] {
+        let stated = root.get_key(key).is_some();
+        if let (Some(accepted), false) = (resolved.get(key), stated) {
+            root.insert_key(Value::Text(key.to_owned()), accepted.clone());
+        }
+    }
+    if let Some(block_private) = resolved
+        .get("outbound")
+        .and_then(|o| o.get("block_private_addresses"))
+    {
+        let outbound = root.entry_or_insert_with("outbound", || Value::Map(Pairs::new()));
+        if let Some(map) = outbound.as_mapping_mut() {
+            if !map.contains_key("block_private_addresses") {
+                map.insert_key(
+                    Value::Text("block_private_addresses".into()),
+                    block_private.clone(),
+                );
+            }
+        }
+    }
+    if let Some(Value::Map(providers)) = root.get_key_mut("providers") {
+        for (name, entry) in providers.iter_mut() {
+            let (Some(name), Value::Map(fields)) = (name.as_str(), entry) else {
+                continue;
+            };
+            let carried = resolved
+                .get("providers")
+                .and_then(|p| p.get(name))
+                .and_then(|p| p.get("insecure_transport"));
+            if let (Some(val), false) = (carried, fields.contains_key("insecure_transport")) {
+                fields.insert_key(Value::Text("insecure_transport".into()), val.clone());
+            }
+        }
+    }
+    let Some(Value::Map(instances)) = root.get_key_mut("export") else {
+        return;
+    };
+    for (name, entry) in instances.iter_mut() {
+        let (Some(name), Value::Map(fields)) = (name.as_str(), entry) else {
+            continue;
+        };
+        let carried = resolved
+            .get("export")
+            .and_then(|e| e.get(name))
+            .and_then(|e| e.get("uninstalled"));
+        if let (Some(accepted), false) = (carried, fields.contains_key("uninstalled")) {
+            fields.insert_key(Value::Text("uninstalled".into()), accepted.clone());
+        }
+    }
+}
+
+/// What boot read, as [`write_back`] compares it under the lock (rc1's plan digest, kept as the bytes): config.yaml's
+/// text, then the 1.5.5 overlay the plan of an unstamped `doc` folds.
+pub(crate) fn read_set(config: &Path, raw: &str, doc: &Value) -> String {
+    let mut read = raw.to_owned();
+    if !crate::upgrade::stamped(doc) {
+        if let Some(overlay) = crate::upgrade::folded(doc, config) {
+            read.push('\0');
+            let source = crate::upgrade::source(&overlay);
+            read.push_str(&fs::read_to_string(source).unwrap_or_default());
+        }
+    }
+    read
+}
+
+fn invalid(path: &Path) -> Refusal {
+    io_refusal(
+        path,
+        "cannot authenticate the rollback copy",
+        &ErrorKind::InvalidData.into(),
+    )
+}
+
+/// A kept archive as rc1's `rollback::read` reads it: absent, or a regular file (never a link) within `archive`'s
+/// bound, its handle the file its path names.
+fn read_archive(archive: &Archive, path: &Path) -> Result<Option<Vec<u8>>, Refusal> {
+    let named = match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        named => named.map_err(|error| io_refusal(path, "cannot inspect", &error))?,
+    };
+    if !named.is_file() {
+        return Err(invalid(path));
+    }
+    let file = File::open(path).map_err(|error| io_refusal(path, "cannot open", &error))?;
+    let opened = file
+        .metadata()
+        .map_err(|error| io_refusal(path, "cannot inspect", &error))?;
+    if !opened.is_file() || opened.len() > archive.limit {
+        return Err(invalid(path));
+    }
+    #[cfg(unix)]
+    if (opened.dev(), opened.ino()) != (named.dev(), named.ino()) {
+        return Err(invalid(path));
+    }
+    bounded(file, archive.limit, path)?
+        .map(Some)
+        .ok_or_else(|| invalid(path))
+}
+
+/// At most `limit` bytes of `file` (at `path`); `None` when it holds more.
+fn bounded(file: File, limit: u64, path: &Path) -> Result<Option<Vec<u8>>, Refusal> {
+    let mut bytes = Vec::new();
+    file.take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| io_refusal(path, "cannot read", &error))?;
+    Ok((u64::try_from(bytes.len()).unwrap_or(u64::MAX) <= limit).then_some(bytes))
+}
+
+/// rc1's public id of an overlay archive: its directory, resolved, joined with its file name.
+fn locator(path: &Path) -> Result<String, Refusal> {
+    let dir = directory(path).canonicalize().map_err(|_| invalid(path))?;
+    let name = path.file_name().ok_or_else(|| invalid(path))?;
+    dir.join(name)
+        .into_os_string()
+        .into_string()
+        .map_err(|_| invalid(path))
+}
+
+/// The public id `archive` is sealed under at `path` (rc1: the config's is empty).
+fn public_id(archive: &Archive, path: &Path) -> Result<String, Refusal> {
+    if *archive == CONFIG {
+        Ok(String::new())
+    } else {
+        locator(path)
+    }
+}
+
+/// rc1's precondition: the archive at `path` is absent, or a plain or sealed copy of exactly `original`.
+fn absent_or_equal(
+    sealer: &impl Seal,
+    archive: &Archive,
+    path: &Path,
+    original: &[u8],
+) -> Result<(), Refusal> {
+    match read_archive(archive, path)? {
+        None => Ok(()),
+        Some(kept) if kept == original => Ok(()),
+        Some(kept) if sealer.holds(archive, &public_id(archive, path)?, &kept, original) => Ok(()),
+        Some(_) => Err(fatal(format!(
+            "CONFIG: {} exists and is not this config.yaml's original; move it away, then boot again",
+            path.display()
+        ))),
+    }
+}
+
+/// rc1's `keep`: `original` sealed as `archive`, published at `path` by a hard link (an existing plain copy of it is
+/// replaced; a sealed one that opens to it is kept), then read back and opened to confirm, the directory fsynced.
+fn keep(
+    sealer: &impl Seal,
+    archive: &Archive,
+    like: &Path,
+    path: &Path,
+    original: &[u8],
+) -> Result<(), Refusal> {
+    let id = public_id(archive, path)?;
+    let copy = create_like(like, path, &sealer.seal(archive, &id, original)?)?;
+    let published = match fs::hard_link(&copy, path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+            match read_archive(archive, path)? {
+                Some(kept) if sealer.holds(archive, &id, &kept, original) => Ok(()),
+                Some(kept) if kept == original => replace(&copy, path),
+                _ => Err(invalid(path)),
+            }
+        }
+        Err(error) => Err(io_refusal(path, "cannot keep the backup", &error)),
+    };
+    let _ = fs::remove_file(&copy);
+    published?;
+    match read_archive(archive, path)? {
+        Some(kept) if sealer.holds(archive, &id, &kept, original) => {}
+        _ => return Err(invalid(path)),
+    }
+    sync_parent(path)
+}
+
+fn sync_parent(path: &Path) -> Result<(), Refusal> {
+    #[cfg(unix)]
+    File::open(directory(path))
+        .and_then(|dir| dir.sync_all())
+        .map_err(|error| io_refusal(path, "cannot fsync the directory of", &error))?;
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
+/// rc1's refusal when a 1.5.5 wrote the overlay during its retirement.
+fn guard_live(overlay: &Path) -> Refusal {
+    fatal(format!(
+        "LIVE_WRITER: the 1.5.5 overlay {} was written while the upgrade folded it: a 1.5.5 instance is still running. \
+         Stop every 1.5.5 instance and boot again; what it wrote is kept, and config.yaml was not stamped",
+        overlay.display()
+    ))
+}
+
+/// `<overlay><suffix>` beside the overlay.
+fn held(overlay: &Path) -> PathBuf {
+    sibling(overlay, crate::upgrade::FOLDING_SUFFIX)
+}
+
+/// The folded 1.5.5 overlay, retired as rc1's 5c retires it: its bytes kept sealed beside it (`<overlay>.1.5.5`) and
+/// indexed beside config.yaml (`<config>.1.5.5.overlay-index`: config.yaml's digest, `present`, the overlay's digest
+/// and its path); then the file moved aside (`<overlay>.busbar-folding`) and rc1's folded marker directory put at its
+/// path, which a still-running 1.5.5 cannot write. The held file is removed once config.yaml is stamped
+/// ([`retire_held`]).
+fn guard(
+    sealer: &impl Seal,
+    config: &Path,
+    original: &[u8],
+    overlay: &Path,
+    bytes: &[u8],
+) -> Result<(), Refusal> {
+    keep(
+        sealer,
+        &OVERLAY,
+        overlay,
+        &sibling(overlay, ".1.5.5"),
+        bytes,
+    )?;
+    let path = overlay.to_str().ok_or_else(|| invalid(overlay))?;
+    let index = format!(
+        "{}\npresent\n{}\n{path}",
+        sealer.digest(original),
+        sealer.digest(bytes)
+    );
+    keep(
+        sealer,
+        &INDEX,
+        config,
+        &sibling(config, ".1.5.5.overlay-index"),
+        index.as_bytes(),
+    )?;
+    if crate::upgrade::marker(overlay) {
+        return Ok(());
+    }
+    let building = sibling(overlay, &format!(".busbar-p.{}.0", std::process::id()));
+    let _ = fs::remove_file(building.join(crate::upgrade::MARKER));
+    let _ = fs::remove_dir(&building);
+    let made = (|| -> std::io::Result<()> {
+        fs::create_dir(&building)?;
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        options.mode(0o644);
+        let mut marker = options.open(building.join(crate::upgrade::MARKER))?;
+        marker.write_all(crate::upgrade::MARKER_TEXT.as_bytes())?;
+        marker.sync_all()?;
+        #[cfg(unix)]
+        File::open(&building)?.sync_all()?;
+        Ok(())
+    })();
+    let unbuild = || {
+        let _ = fs::remove_file(building.join(crate::upgrade::MARKER));
+        let _ = fs::remove_dir(&building);
+    };
+    if let Err(error) = made {
+        unbuild();
+        return Err(io_refusal(&building, "cannot write", &error));
+    }
+    let folding = held(overlay);
+    if let Err(error) = fs::rename(overlay, &folding) {
+        unbuild();
+        return Err(if error.kind() == ErrorKind::NotFound {
+            guard_live(overlay)
+        } else {
+            io_refusal(overlay, "cannot move the 1.5.5 overlay", &error)
+        });
+    }
+    // A 1.5.5 rewrote the overlay between the read and the move: put its file back.
+    if fs::read(&folding).ok().as_deref() != Some(bytes) {
+        if fs::hard_link(&folding, overlay).is_ok() {
+            let _ = fs::remove_file(&folding);
+        }
+        unbuild();
+        return Err(guard_live(overlay));
+    }
+    if let Err(error) = fs::rename(&building, overlay) {
+        unbuild();
+        return Err(match error.kind() {
+            ErrorKind::NotADirectory
+            | ErrorKind::IsADirectory
+            | ErrorKind::AlreadyExists
+            | ErrorKind::DirectoryNotEmpty => guard_live(overlay),
+            _ => io_refusal(overlay, "cannot put the folded marker at", &error),
+        });
+    }
+    sync_parent(overlay)
+}
+
+/// rc1's settle: the held overlay is removed only once its sealed archive authenticates to its bytes.
+fn retire_held(sealer: &impl Seal, overlay: &Path) -> Result<(), Refusal> {
+    let folding = held(overlay);
+    if !folding.is_file() {
+        return Ok(());
+    }
+    let bytes = fs::read(&folding).map_err(|error| io_refusal(&folding, "cannot read", &error))?;
+    let archive = sibling(overlay, ".1.5.5");
+    match read_archive(&OVERLAY, &archive)? {
+        Some(kept) if sealer.holds(&OVERLAY, &locator(&archive)?, &kept, &bytes) => {}
+        _ => return Err(guard_live(overlay)),
+    }
+    fs::remove_file(&folding).map_err(|error| io_refusal(&folding, "cannot remove", &error))?;
+    sync_parent(overlay)
+}
+
+/// The overlay a stamped document's held file is still beside (a crash after the stamp, before its retirement).
+fn held_overlay(config: &Path) -> Option<PathBuf> {
+    let text = fs::read_to_string(config).ok()?;
+    let (text, _) = crate::load::interpolate(&text).ok()?;
+    let doc = crate::load::document(&text).ok()?;
+    let overlay = crate::upgrade::selected(&doc, config)?;
+    (crate::upgrade::marker(&overlay) && held(&overlay).is_file()).then_some(overlay)
+}
+
+/// How [`write_back`] ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wrote {
+    /// config.yaml is stamped already: nothing written.
+    Nothing,
+    /// config.yaml was rewritten stamped, its original kept sealed.
+    Stamped,
+}
+
+/// Converts 1.5.5 `jwt-bearer` provider credentials whose `api_key: { env: VAR }` resolves to a
+/// filename (rather than inline JSON) into `{ file: <verbatim path> }`, enforcing the A-M2 leak
+/// guard (existing regular file, no control characters) before anything is written to disk.
+fn convert_legacy_key_files(doc: &mut Value, config: &Path) -> Result<(), Refusal> {
+    let catalog = crate::upgrade::sibling_catalog(Some(config));
+    let Some(Value::Map(providers)) = doc
+        .as_mapping_mut()
+        .and_then(|root| root.get_key_mut("providers"))
+    else {
+        return Ok(());
+    };
+    for (name, entry) in providers.iter_mut() {
+        let (Some(name), Value::Map(fields)) = (name.as_str(), entry) else {
+            continue;
+        };
+        let style = fields.get_key("auth").and_then(Value::as_str).or_else(|| {
+            catalog
+                .as_ref()
+                .and_then(|c| c.get(name))
+                .and_then(|p| p.get("auth"))
+                .and_then(Value::as_str)
+        });
+        if style != Some("jwt-bearer") {
+            continue;
+        }
+        let Some(var) = fields
+            .get_key("api_key")
+            .and_then(|k| k.get("env"))
+            .and_then(Value::as_str)
+        else {
+            continue;
+        };
+        let Ok(val) = std::env::var(var) else {
+            continue;
+        };
+        if val.trim_start().starts_with('{') {
+            continue;
+        }
+        let regular = !val.is_empty()
+            && !val.chars().any(char::is_control)
+            && fs::metadata(&val).is_ok_and(|meta| meta.is_file());
+        if !regular {
+            return Err(fatal(format!(
+                "CONFIG: `auth.{name}-outbound`: `/credential` was not converted to an existing key file"
+            )));
+        }
+        let file_ref = vec![(Value::Text("file".into()), Value::Text(val))];
+        fields.insert_key(Value::Text("api_key".into()), Value::Map(file_ref));
+    }
+    Ok(())
+}
+
+/// The backup path and write-back entry point.
+/// Boot step 0's write-back: an unstamped config.yaml is rewritten stamped, its original kept sealed beside it and a
+/// folded 1.5.5 overlay retired as rc1 retires it. `read` is what boot settled ([`crate::Settled::read`]):
+/// config.yaml (and the overlay it folded) must still hold those bytes under the lock.
+///
+/// # Errors
+/// A config.yaml this boot cannot rewrite as rc1 rewrites it: unreadable, changed since boot read it (LIVE_WRITER), no
+/// recovery key, a kept original that is not this one's, a shape the patch writer cannot keep, a 1.5.5 still writing
+/// its overlay, or a failed write (config.yaml is then as it was).
+#[cold]
+#[inline(never)]
+pub fn write_back<S: Seal>(
+    config: &Path,
+    config_only: bool,
+    read: &str,
+    open: impl FnOnce(&Path, &Path) -> Result<S, Refusal>,
+) -> Result<Wrote, Refusal> {
+    let key = || {
+        std::env::var_os(RECOVERY_KEY_ENV).ok_or_else(|| {
+            fatal(format!(
+                "CONFIG: set {RECOVERY_KEY_ENV} to an external 32-byte recovery key before upgrading"
+            ))
+        })
+    };
+    // A stamped document adds nothing to the operator's directory (no lock file), unless a crash left its folded
+    // overlay held beside it; an unstamped one is re-read under the lock, where a peer may have stamped it meanwhile.
+    if unstamped(config)?.is_none() {
+        let Some(overlay) = held_overlay(config) else {
+            return Ok(Wrote::Nothing);
+        };
+        let _held = lock(config)?;
+        let sealer = open(config, Path::new(&key()?))?;
+        retire_held(&sealer, &overlay)?;
+        return Ok(Wrote::Nothing);
+    }
+    let _held = lock(config)?;
+    let Some((text, old)) = unstamped(config)? else {
+        return Ok(Wrote::Nothing);
+    };
+    let (interpolated, _) = crate::load::interpolate(&text)?;
+    let mut resolved = crate::load::document(&interpolated)?;
+    if read_set(config, &text, &resolved) != read {
+        return Err(fatal(format!(
+            "LIVE_WRITER: {} or the 1.5.5 overlay changed between the plan and the write: stop every 1.5.5 instance \
+             and every other writer of these files, then boot again; nothing was written",
+            config.display()
+        )));
+    }
+    let overlay = crate::upgrade::folded(&resolved, config).map(|overlay| {
+        let bytes = fs::read(crate::upgrade::source(&overlay)).unwrap_or_default();
+        (overlay, bytes)
+    });
+    let mut new = old.clone();
+    crate::upgrade::plan(&mut new, Some(config), config_only)?;
+    // The acceptances are judged on the resolved document, as boot reads it and rc1 judges them: a templated
+    // address or module word is decided by what it resolves to, and the written text keeps the template.
+    crate::upgrade::plan(&mut resolved, Some(config), config_only)?;
+    carry_acceptances(&resolved, &mut new);
+    written_moves(&mut new);
+    convert_legacy_key_files(&mut new, config)?;
+    let sealer = open(config, Path::new(&key()?))?;
+    seal_lifted_credentials(&mut new, config, &sealer)?;
+    let stamped = crate::edit::patch(&text, &old, &new, Some(FORMAT))
+        .map_err(|why| fatal(format!("VERIFY: {why}; nothing was written")))?;
+    let backup = crate::upgrade::backup_path(config);
+    absent_or_equal(&sealer, &CONFIG, &backup, text.as_bytes())?;
+    if let Some((overlay, bytes)) = &overlay {
+        absent_or_equal(&sealer, &OVERLAY, &sibling(overlay, ".1.5.5"), bytes)?;
+    }
+    let fresh = create_like(config, config, stamped.as_bytes())?;
+    let kept =
+        keep(&sealer, &CONFIG, config, &backup, text.as_bytes()).and_then(|()| match &overlay {
+            Some((path, bytes)) => guard(&sealer, config, text.as_bytes(), path, bytes),
+            None => Ok(()),
+        });
+    if let Err(refusal) = kept {
+        let _ = fs::remove_file(&fresh);
+        return Err(refusal);
+    }
+    replace(&fresh, config)?;
+    if let Some((path, _)) = &overlay {
+        retire_held(&sealer, path)?;
+    }
+    Ok(Wrote::Stamped)
+}
+
+/// Seals any plaintext password lifted by `upgrade::provider_userinfo` into a `0o600` `.busbar-sealed` file beside
+/// `config.yaml` and rewrites `identity-providers.<id>.settings.credential` to `{ file: <path> }`.
+fn seal_lifted_credentials(
+    doc: &mut Value,
+    config: &Path,
+    sealer: &impl Seal,
+) -> Result<(), Refusal> {
+    let Some(Value::Map(idps)) = doc
+        .as_mapping_mut()
+        .and_then(|root| root.get_key_mut("identity-providers"))
+    else {
+        return Ok(());
+    };
+    let dir = directory(config);
+    for (id, entry) in idps.iter_mut() {
+        let (Some(id), Some(settings)) = (
+            id.as_str(),
+            entry
+                .as_mapping_mut()
+                .and_then(|m| m.get_key_mut("settings"))
+                .and_then(Value::as_mapping_mut),
+        ) else {
+            continue;
+        };
+        let Some(password) = settings
+            .get_key("credential")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+        else {
+            continue;
+        };
+        let candidate = dir.join(format!("{id}-password.busbar-sealed"));
+        let path_str = locator(&candidate)?;
+        let path = PathBuf::from(&path_str);
+        let sealed = sealer.seal(&LIFTED, &path_str, password.as_bytes())?;
+        let mut opts = OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        opts.mode(0o600);
+        let mut file = opts
+            .open(&path)
+            .map_err(|e| io_refusal(&path, "cannot write lifted secret", &e))?;
+        #[cfg(unix)]
+        {
+            let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
+        }
+        file.write_all(&sealed)
+            .and_then(|()| file.sync_all())
+            .map_err(|e| io_refusal(&path, "cannot write lifted secret", &e))?;
+        let file_ref = Value::Map(vec![(Value::Text("file".into()), Value::Text(path_str))]);
+        settings.insert_key(Value::Text("credential".into()), file_ref);
+    }
+    Ok(())
+}
+
+/// Restores the authenticated 1.5.5 rollback copy `<config>.1.5.5` (and any archived overlay)
+/// over `config` under the migration lock using the external recovery key named by [`RECOVERY_KEY_ENV`].
+///
+/// # Errors
+/// Refuses missing/unreadable key, missing/symlinked/malformed/tampered backup, or non-1.5.5 payload.
+pub fn restore_original<S: Seal>(
+    config: &Path,
+    load: fn(&Path, &Path) -> Result<S, Refusal>,
+) -> Result<(), Refusal> {
+    let _held = lock(config)?;
+    let key_path = std::env::var_os(RECOVERY_KEY_ENV)
+        .map(PathBuf::from)
+        .ok_or_else(|| {
+            fatal(format!(
+                "CONFIG: set {RECOVERY_KEY_ENV} to an external 32-byte recovery key before restoring"
+            ))
+        })?;
+    let sealer = load(config, &key_path)?;
+    let backup = crate::upgrade::backup_path(config);
+    let sealed = read_archive(&CONFIG, &backup)?.ok_or_else(|| {
+        io_refusal(
+            &backup,
+            "cannot find rollback copy",
+            &ErrorKind::NotFound.into(),
+        )
+    })?;
+    let cfg_id = public_id(&CONFIG, &backup)?;
+    let plain = sealer.open(&CONFIG, &cfg_id, &sealed)?;
+    let text = std::str::from_utf8(&plain)
+        .map_err(|_| fatal("CONFIG: rollback copy is not valid UTF-8".into()))?;
+    let parsed: Value = yaml::from_str(text)
+        .map_err(|_| fatal("CONFIG: rollback copy is not valid YAML".into()))?;
+    let version = match parsed.get("config_version") {
+        None | Some(Value::Null) => 0u64,
+        Some(v) => v
+            .as_u64()
+            .ok_or_else(|| fatal("CONFIG: rollback copy has invalid config_version".into()))?,
+    };
+    if !matches!(parsed, Value::Map(_) | Value::Null) || version != 0 {
+        return Err(fatal(
+            "CONFIG: rollback copy is not a 1.5.5 configuration".into(),
+        ));
+    }
+    let expected_cfg_digest = sealer.digest(&plain);
+    // Verify and stage any archived 1.5.5 overlay BEFORE mutating disk state (`guard` writes a 4-line
+    // record: `<cfg_digest>\n<present|absent>\n<overlay_digest>\n<overlay_path>`).
+    let index_path = sibling(config, ".1.5.5.overlay-index");
+    let mut staged_overlay: Option<(PathBuf, PathBuf)> = None;
+    if let Some(index_sealed) = read_archive(&INDEX, &index_path)? {
+        let index_id = public_id(&INDEX, &index_path)?;
+        let index_plain = sealer.open(&INDEX, &index_id, &index_sealed)?;
+        let index_text = std::str::from_utf8(&index_plain)
+            .map_err(|_| fatal("CONFIG: overlay rollback index is not valid UTF-8".into()))?;
+        let mut lines = index_text.lines();
+        let cfg_digest = lines
+            .next()
+            .ok_or_else(|| fatal("CONFIG: overlay rollback index is truncated".into()))?;
+        let status = lines
+            .next()
+            .ok_or_else(|| fatal("CONFIG: overlay rollback index missing status".into()))?;
+        let ov_digest = lines
+            .next()
+            .ok_or_else(|| fatal("CONFIG: overlay rollback index missing overlay digest".into()))?;
+        let ov_str = lines
+            .next()
+            .ok_or_else(|| fatal("CONFIG: overlay rollback index missing overlay path".into()))?;
+        if cfg_digest != expected_cfg_digest {
+            return Err(fatal(
+                "CONFIG: overlay rollback index does not match rollback config digest".into(),
+            ));
+        }
+        if status == "present" {
+            let ov_path = PathBuf::from(ov_str);
+            let ov_backup = crate::upgrade::backup_path(&ov_path);
+            let ov_sealed = read_archive(&OVERLAY, &ov_backup)?.ok_or_else(|| {
+                io_refusal(
+                    &ov_backup,
+                    "cannot find overlay rollback copy",
+                    &ErrorKind::NotFound.into(),
+                )
+            })?;
+            let ov_id = public_id(&OVERLAY, &ov_backup)?;
+            let ov_plain = sealer.open(&OVERLAY, &ov_id, &ov_sealed)?;
+            if sealer.digest(&ov_plain) != ov_digest {
+                return Err(fatal(
+                    "CONFIG: overlay rollback copy digest does not match index".into(),
+                ));
+            }
+            let ov_fresh = create_like(&ov_backup, &ov_path, &ov_plain)?;
+            staged_overlay = Some((ov_fresh, ov_path));
+        } else if status != "absent" {
+            return Err(fatal(
+                "CONFIG: overlay rollback index has unrecognized status".into(),
+            ));
+        }
+    }
+    // Stage config.yaml replacement and commit config first; only then commit overlay and retire marker/held.
+    let fresh = create_like(&backup, config, &plain)?;
+    replace(&fresh, config)?;
+    if let Some((ov_fresh, ov_path)) = staged_overlay {
+        let moved_marker = if crate::upgrade::marker(&ov_path) {
+            let aside = sibling(&ov_path, &format!(".busbar-restore.{}", std::process::id()));
+            let _ = fs::remove_dir_all(&aside);
+            fs::rename(&ov_path, &aside)
+                .map_err(|e| io_refusal(&ov_path, "cannot move overlay marker aside", &e))?;
+            Some(aside)
+        } else {
+            None
+        };
+        if let Err(err) = replace(&ov_fresh, &ov_path) {
+            if let Some(aside) = moved_marker {
+                let _ = fs::rename(&aside, &ov_path);
+            }
+            return Err(err);
+        }
+        if let Some(aside) = moved_marker {
+            let _ = fs::remove_dir_all(&aside);
+        }
+        let _ = fs::remove_file(held(&ov_path));
+    }
+    Ok(())
+}
