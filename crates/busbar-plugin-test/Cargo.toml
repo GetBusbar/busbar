@@ -140,10 +140,6 @@ path = "tests/bind_bag_wipe.rs"
 
 # The settings-bag custody of a whole check + open through core's real binder (its own binary: the allocation watch).
 [[test]]
-name = "loader_bag_wipe"
-path = "tests/loader_bag_wipe.rs"
-
-[[test]]
 name = "r131_core_3a"
 path = "tests/r131_core_3a.rs"
 
@@ -176,12 +172,6 @@ name = "store_no_growth_case"
 path = "tests/store_no_growth_case.rs"
 
 # LEDGER S-R39 / F-4: the secret-crossing canary on the process's one crossing recorder, so its own binary.
-[[test]]
-name = "crossing"
-path = "tests/crossing.rs"
-
-# The IF §14 conformance cases (W1-T1; WBS rule 10): one module per case file, each arm a test named for its
-# owner while ignored.
 [[test]]
 name = "cases"
 path = "tests/cases.rs"
@@ -222,12 +212,6 @@ path = "tests/typed_plane_twins.rs"
 
 # C-ALLOC counts heap calls with its own global allocator, so it is its own binary (the cases keep theirs).
 [[test]]
-name = "c_alloc"
-path = "tests/c_alloc.rs"
-
-# C-ZEROIZE-GROW's arena arm reads the crypto arena's block as it is freed at thread exit, through the allocation
-# watch as its global allocator, so it is its own binary (the cases keep theirs).
-[[test]]
 name = "c_zeroize_grow_arena"
 path = "tests/c_zeroize_grow_arena.rs"
 
@@ -237,18 +221,14 @@ name = "c_rendezvous"
 path = "tests/c_rendezvous.rs"
 
 # The widgets plane's describe: the image's one exported symbol (`busbar_plugin`) is this binary's own.
-[[test]]
-name = "widgets_plane_describe"
-path = "tests/widgets_plane_describe.rs"
-
 [features]
 # Host targets, off by default and never in a release build: a plugin repository enables one in its
 # [dev-dependencies]. Every crate here is already in core's lock.
 target-native-stream = ["dep:httparse"]
-target-sockets = ["tokio/net", "tokio/io-util", "tokio/macros", "busbar-contract/tls", "dep:rustls", "dep:tokio-rustls", "dep:busbar-core-connector"]
-# The live FETCH target (busbar-plugin-conformance `needs.fetch_live`): a case's loopback origins over the engine's own
-# FETCH transport (busbar-core-connector, already behind `target-sockets`).
-target-fetch = ["target-sockets"]
+target-sockets = ["tokio/net", "tokio/io-util", "tokio/macros", "busbar-contract/tls", "dep:rustls", "dep:tokio-rustls", "dep:busbar-host"]
+# The live FETCH target (busbar-plugin-conformance `needs.fetch_live`): a case's loopback origins over an
+# explicit loopback HTTP/1.1 exchange.
+target-fetch = ["target-sockets", "dep:httparse"]
 # STH-ROWS D-7: the contract's caller seal for a plugin repository's test host, a loud dev-only opt-in on
 # its `busbar-plugin-test` DEV edge (the guard `test_seal_is_dev_only` allows this forward, never a normal edge).
 test-seal = ["busbar-contract/test-seal"]
@@ -260,7 +240,7 @@ zeroize = { workspace = true }
 rustls = { workspace = true, optional = true }
 tokio-rustls = { workspace = true, optional = true }
 # The socket target answers STARTTLS with the one channel-binding function the real host uses (never a copy).
-busbar-core-connector = { path = "../busbar-core-connector", optional = true }
+busbar-host = { path = "../busbar-host", optional = true }
 busbar-contract = { path = "../busbar-contract", features = ["test-support"] }
 # The cross-dialect readers (`spec`) check messages against pinned vendor JSON Schema and OpenAPI documents, which
 # use the whole language (`format`, draft 4, `$ref` into components): jsonschema, offline (no default features).
@@ -286,15 +266,9 @@ url = { workspace = true }
 # C-ALLOC counts every heap call of a crossing.
 stats_alloc = { workspace = true }
 busbar-contract = { path = "../busbar-contract", features = ["test-seal"] }
-# W1-K2: the custody arms of C-SCRUB and C-SCRUB-HIT drive the kernel's custody, with its `conformance` miss-path
-# probe (IF §14 round 19). A dev edge only: a plugin repository resolving this facade never sees it.
-busbar-kernel = { path = "../busbar-kernel", features = ["conformance"] }
 # W1-H1: C-DEPLOYMENT-ID (c) arms host_vt's panic injection inside a real entry (busbar-plugin-sdk's dev-only
-# `conformance`). A dev edge only, like the kernel's above.
+# `conformance`).
 busbar-plugin-sdk = { path = "../busbar-plugin-sdk", features = ["host", "conformance"] }
-# W2-K8P: C-PROVISION drives the provisioning mount and the guard admin (busbar-core-admin `provision`) over
-# axum requests. Dev edges only.
-busbar-core-admin = { path = "../busbar-core-admin" }
 axum = { workspace = true }
 # The facade's own tests drive its targets; CI's test and red-proof jobs pass none of its features.
 busbar-plugin-test = { path = ".", features = ["target-sockets", "target-fetch", "target-native-stream", "test-seal"] }

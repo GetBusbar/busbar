@@ -1,0 +1,78 @@
+USAGE:
+    busbar [-c <path>] [--providers <path>]
+                        run the gateway (configured via environment + YAML; the two optional flags
+                        point busbar at its config.yaml / providers.yaml — see CONFIG INPUTS below)
+    busbar --stdio [-c <path>] [--providers <path>]
+                        serve the one configured plane line route on THIS PROCESS's stdin/stdout
+                        instead of binding any listener, for a host that runs busbar as a child
+                        process. stdout carries only that route's lines; every log goes to stderr.
+                        Refused (exit 1) unless exactly one admitted plane serves a line route.
+                        With a configured `auth.chain`, BUSBAR_<INSTANCE>_STDIO_CREDENTIAL must
+                        carry a credential the chain admits; the whole session runs as that key
+    busbar --help       print this help
+    busbar --version    print the version (and the build-provenance stamp)
+    busbar --build-info print the build-provenance stamp alone (profile / opt-level / lto /
+                        debug-assertions / pgo / target / target-cpu) — how this binary was built,
+                        for correlating a perf number to a build and for CI's build-parity gate
+    busbar --validate   parse + validate config.yaml/providers.yaml AND every plugin manifest
+                        (structure, signature/trust, conflicts, abi, version floors) and exit
+                        (0 = offline checks passed, 1 = errors); no server or network;
+                        no application Store opening or overlay recovery. Authorized native
+                        grammar/check callbacks may run. Passing does not guarantee boot,
+                        plugin readiness or backend reachability
+    busbar --list-plugins
+                        manifest-only inventory of the plugins dir (name/alias/kind/version,
+                        signature verdict, load status + exact reason); never loads plugin code
+    busbar --principal-transition <spec-or-plan.json>
+           --transition-action inspect|prepare|check|apply|verify|initialize-fresh|
+                               initialize-fresh-and-serve|reauthorize
+           [--transition-attestation <attestation.json>]
+                        principal maintenance using the configured Store.
+                        inspect requires --principal-transition - (no input) and prints only
+                        config, key, group, overlay and receipt hashes plus admitted auth bindings.
+                        prepare reads a specification and prints a plan; initialize-fresh reads
+                        a namespace creation receipt. apply requires a fresh cold attestation.
+                        initialize-fresh-and-serve requires an explicit exclusive ephemeral-instance
+                        creation receipt, initializes that opened Store, then runs ordinary boot.
+                        All other actions exit after maintenance; initialize-fresh requires a
+                        durable namespace witness and never authorizes an ephemeral instance.
+                        reauthorize requires explicit evidence that a new artifact/settings
+                        vector leaves all principal outputs unchanged; never infers issuer continuity.
+    busbar --restore <config.yaml>
+                        restore the authenticated 1.5.5 rollback copy using the external key
+                        named by BUSBAR_MIGRATION_RECOVERY_KEY_FILE, then exit.
+    busbar --generate-signing-key
+                        mint a fresh ed25519 signing key (64 hex chars) to stdout with a paste-
+                        ready auth.signing_key snippet on stderr; ZERO side effects, nothing is
+                        written — you place it in config.yaml (or wire it as a shared secret)
+    busbar --print-metadata-blocklist
+                        print the effective cloud-metadata SSRF denylist and exit
+
+CONFIG INPUTS:
+    -c, --config <path> path to config.yaml. Precedence: this flag > BUSBAR_CONFIG env >
+                        /etc/busbar/config.yaml (default). Accepts `-c <path>`, `--config <path>`,
+                        and `--config=<path>`.
+    --providers <path>  path to providers.yaml, the providers library document (named upstream
+                        connections any plane may reference). Precedence: this flag > `providers_file:` in
+                        config.yaml > providers.yaml next to the resolved config.yaml (default).
+                        Accepts `--providers <path>` and `--providers=<path>`.
+
+ENVIRONMENT:
+    BUSBAR_CONFIG       path to config.yaml     (default: /etc/busbar/config.yaml; overridden by
+                        -c/--config)
+
+LOGGING:
+    --log <filter>      the console log filter for this run; overrides config.yaml `log:` (which is
+                        reloadable) and a reload does not replace it. A filter is one level
+                        (off|error|warn|info|debug|trace) or comma-separated target=level
+                        directives, e.g. busbar=debug,hyper=warn (default: info). A filter that
+                        does not read is a warning and info. RUST_LOG is not read.
+
+Flags:
+    --config-only       boot from the config file alone: the admin overlay is not read at boot
+                        (the Store overlay is left untouched)
+
+ENDPOINTS (once running, listen address from config.yaml `listen`):
+    GET  /stats  /livez  /readyz  /healthz  /metrics
+
+Docs: https://getbusbar.com   ·   Source:

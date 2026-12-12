@@ -257,28 +257,26 @@
 # rc1 batch-3 PD-B3-LEDGER (PROOF-DEV ruling 9 Dec 2026): GET /usage files a plugin measurement lane's metering row under its subject <kind>/<instance> with no plane and no plane facts (row_member, lane_plane): busbar-core-admin 22301 -> 22309 (+8); total 440817 -> 440825, re-taken by the core_lines rule (scratch-5040/cl.pl).
 # rc1 FIPS full-plugin callout policy (OWNER RULING 2026-12-09T18:30Z): remove blanket FIPS drop-in refusal; classify every plugin as fips_verified / known_non_fips / unverified; emit BUSBAR-6022 warnings on --validate and boot, non_fips_plugin_loaded on /info, fips object on /api/v1/admin/plugins, plugin.fips.non_compliant degraded audit records, and optional plugins.trust.fips_strict toggle: busbar 56176 -> 56299 (+123), busbar-artifact-metadata 751 -> 788 (+37), busbar-artifact-verifier 3772 -> 3974 (+202), busbar-contract 20419 -> 20428 (+9), busbar-core-admin 22309 -> 22437 (+128), busbar-kernel 200352 -> 200410 (+58), plugin-loader 21262 -> 21303 (+41); total 440825 -> 441423 (+598), counted by the core_lines rule. Recorded in CORE-SIZE-PLAN Admissions.
 # rc1 RCGEN-OUT (owner directive): remove rcgen and yasna from the workspace and dist/default; add ecdsa_p384 signing/ASN.1 verify and rsa::generate_pkcs8_2048 to busbar-crypto-backend API 7 and implement test certificate generation on x509-cert in busbar-crypto testing::cert: busbar-crypto 2834 -> 3452 (+618), busbar-crypto-backend 1720 -> 1797 (+77); total 441423 -> 442118 (+695), counted by the core_lines rule. Recorded in CORE-SIZE-PLAN Admissions.
+# rc3 cutover to dev (mr/rc3-cutover-dev): replaced 12 superseded rc1 core crates with the 6 rc3 core crates
+# (busbar-errors, busbar-core, busbar-admin, busbar-config, busbar-host, busbar-engine) + thin unbundled busbar bin wrapper; total lowered 442118 -> 153344 (-288774).
 # crate	lines
 
-busbar	56299
+busbar	13
+busbar-admin	8358
 busbar-artifact-metadata	788
 busbar-artifact-verifier	3974
+busbar-config	7048
 busbar-contract	20428
-busbar-core-admin	22437
-busbar-core-connector	26234
-busbar-core-oauth2	9324
+busbar-core	1378
 busbar-crypto	3452
 busbar-crypto-backend	1797
+busbar-engine	28150
+busbar-errors	48
 busbar-ffi	5104
-busbar-kernel	200410
-busbar-kernel-audit	8433
+busbar-host	7804
 busbar-kernel-breaker	1735
-busbar-kernel-egress	2379
-busbar-kernel-identity	505
-busbar-kernel-ledger	2509
-busbar-kernel-wal	713
-busbar-migrate	12330
 busbar-plugin-sdk	39189
 busbar-ports	2734
 busbar-seal	41
 plugin-loader	21303
-total	442118
+total	153344

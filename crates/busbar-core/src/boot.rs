@@ -1,0 +1,1129 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! Serve mode (RC3-DESIGN §1.1 `boot.rs`): load the config, admit the linked images, open the transport each
+//! configured listener slot names and the linked planes (each with its block), compile the snapshot, bind the
+//! listeners, serve until SIGTERM or SIGINT, then stop. `--validate` runs the load, the planes' block rules and
+//! CHECKs (rc1 opens nothing there), and the snapshot's member resolution, and prints rc1's report. The log stream
+//! is stderr, as rc1's: stdout stays free for a plane that serves its protocol there.
+
+use std::sync::Arc;
+
+use busbar_errors::Refusal;
+use busbar_host::carriers::{self, Listener};
+use busbar_host::egress::Accept;
+use busbar_host::kinds::{Plane, Transport};
+use busbar_host::{Image, Linked};
+
+use crate::cli::Argv;
+
+/// The listener slot the admin API is served on.
+const ADMIN_SLOT: &str = "admin_listen";
+/// rc1's `--config-only` warning (BUSBAR-8012), word for word.
+const OVERLAY_IGNORED: &str = "CONFIG ONLY: config overlay NOT merged \u{2014} running on base config.yaml/providers.yaml alone \
+     (the Store overlay is untouched; boot without --config-only to re-apply it) diag=BUSBAR-8012";
+
+/// The log clock as rc1 stamps it: UTC, microseconds, `2026-12-06T18:31:08.974757Z`.
+fn stamp() -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let (days, rest) = (now.as_secs() / 86_400, now.as_secs() % 86_400);
+    let (year, month, day) =
+        busbar_engine::date::civil_from_days(i64::try_from(days).unwrap_or_default());
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:06}Z",
+        rest / 3_600,
+        rest % 3_600 / 60,
+        rest % 60,
+        now.subsec_micros()
+    )
+}
+
+/// One log line on stderr, in rc1's `TIMESTAMP LEVEL message fields` shape.
+fn log(level: &str, line: &str) {
+    eprintln!("{} {level:>5} {line}", stamp());
+}
+
+/// Whether `raw` is a valid `--log` directive list (`level` or `target=level`, comma-separated).
+fn valid_log_filter(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let is_level = |s: &str| {
+        matches!(
+            s.to_ascii_lowercase().as_str(),
+            "error" | "warn" | "info" | "debug" | "trace" | "off"
+        )
+    };
+    trimmed.split(',').all(|part| {
+        let part = part.trim();
+        if let Some((target, level)) = part.split_once('=') {
+            !target.is_empty()
+                && target
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b':' | b'.'))
+                && is_level(level.trim())
+        } else {
+            is_level(part)
+        }
+    })
+}
+
+fn settle(argv: &Argv) -> Result<(std::path::PathBuf, busbar_config::Settled), Refusal> {
+    let path = busbar_config::locate(argv.config.as_deref());
+    let settled = busbar_config::load_as(&path, argv.providers.as_deref(), argv.config_only)?;
+    Ok((path, settled))
+}
+
+/// A 1.5.5 launcher's retired variables, one BUSBAR-3029 line each, before the configuration is read.
+fn retired_notices() {
+    for note in busbar_config::retired::notices() {
+        eprintln!("[warn] {note}");
+    }
+}
+
+/// rc1's BOOT_FATAL_ERROR and CLI_VALIDATE_CONFIG_INVALID.
+const BOOT_FATAL: u16 = 9007;
+const VALIDATE_INVALID: u16 = 3015;
+/// rc1's CLI_VALIDATE_PLUGIN_PREFLIGHT_FAILED.
+const PLUGIN_PREFLIGHT: u16 = 6009;
+/// rc1's CONFIG_SECTION_INVALID: a plane refused its block.
+const SECTION_INVALID: u16 = 3129;
+
+/// rc1's refusal list: the coded head line, then one `  - ` line per refusal.
+fn listed(code: u16, items: &[String]) -> String {
+    let mut out = format!("[error] {}", Refusal::new(code, "config validation failed"));
+    for item in items {
+        out.push_str("\n  - ");
+        out.push_str(item);
+    }
+    out
+}
+
+/// The linked planes, each with what its describe declares for its block, in table order; and every strategy word
+/// a linked hook image declares.
+fn declared(images: &[Image]) -> (Vec<(&Image, busbar_config::Plane)>, Vec<String>) {
+    let (mut planes, mut words) = (Vec::new(), Vec::new());
+    for image in images {
+        let declared = image.declared();
+        words.extend(declared.words);
+        if let (true, Some(term)) = (image.is_plane(), declared.term) {
+            let (member_keys, strict_member_keys) =
+                busbar_engine::snapshot::plane_member_keys(image, !declared.groups.is_empty());
+            let plane = busbar_config::Plane {
+                term,
+                protocols: declared.protocols,
+                members: declared.members,
+                groups: declared.groups,
+                catalog: declared.catalog,
+                adopts: declared.adopts,
+                legacy: declared.legacy,
+                member_keys,
+                strict_member_keys,
+            };
+            planes.push((image, plane));
+        }
+    }
+    (planes, words)
+}
+
+/// What each linked plane declares for its rate card (BUSBAR-3118).
+fn priced(images: &[Image]) -> Vec<busbar_config::Priced> {
+    let declared = images.iter().map(Image::declared);
+    declared
+        .filter_map(|d| busbar_config::Priced::of(&d))
+        .collect()
+}
+
+/// The transport acceptance an identity provider's block states (`identity-providers.<name>.insecure_transport`).
+fn provider_accept(settled: &busbar_config::Settled) -> impl Fn(&str) -> u8 + '_ {
+    move |name| settled.accept(&["identity-providers", name])
+}
+
+/// The plane's instance name (rc1's `instance_name`, its image's alias): the scope of its stored records and RECORD
+/// NEEDs, and how its open and CHECK name it.
+fn instance(plane: &busbar_config::Plane) -> &str {
+    busbar_engine::audit::instance_of(&plane.term)
+}
+
+/// Opens each linked plane whose block the document writes (or `models:` at root for `pools`). Each is opened
+/// under its instance name, and stated with its index in `planes`.
+fn open_planes(
+    planes: &[(&Image, busbar_config::Plane)],
+    settled: &busbar_config::Settled,
+    opening: &busbar_host::needs::Opening,
+    custody: &busbar_engine::secrets::SecretCustody,
+) -> Vec<(usize, Result<Arc<Plane>, String>)> {
+    let mut opened = Vec::new();
+    for (n, (image, plane)) in planes.iter().enumerate() {
+        let written = settled.writes(&plane.term)
+            || plane.adopts.iter().any(|k| settled.writes(k))
+            || (plane.legacy && settled.upgraded && !settled.providers.is_empty());
+        if !written {
+            continue;
+        }
+        let bag = settled.bag_with_public_url(plane, image.declared().public_url_path.as_deref());
+        let (bag, held) = match custody.bind_plane(image, &plane.term, &bag, opening) {
+            Ok(bound) => bound,
+            Err(line) => {
+                opened.push((n, Err(line)));
+                continue;
+            }
+        };
+        let open = Plane::open(
+            image,
+            instance(plane),
+            bag.as_bytes(),
+            Some(&held),
+            Accept(settled.accept(&[plane.term.as_str()])),
+        );
+        let open = open.map_err(|refusal| {
+            let text = format!("`{}:` {}", plane.term, refusal.text);
+            Refusal::new(SECTION_INVALID, text).to_string()
+        });
+        opened.push((n, open));
+    }
+    opened
+}
+
+/// Compiles each opened plane (`opened`: its index in `planes` and its instance) into what its routes are served
+/// with over `transport`. A written block whose walk routes have nothing to reach says so, route by route.
+fn servings(
+    images: &[Image],
+    planes: &[(&Image, busbar_config::Plane)],
+    settled: &busbar_config::Settled,
+    opened: Vec<(usize, Arc<Plane>)>,
+    transport: &Arc<Transport>,
+    store: Option<&Arc<busbar_engine::store::CoreStore>>,
+    opening: &busbar_host::needs::Opening,
+    custody: Option<&busbar_engine::secrets::SecretCustody>,
+) -> Result<Vec<busbar_engine::Serving>, String> {
+    let mut out = Vec::with_capacity(opened.len());
+    // Plugin records (a plane's intents, a minting binding's RECORD NEEDs) live in the store, sealed under the
+    // at-rest key.
+    let plugin_records = store.map(|store| {
+        let key = busbar_engine::store::at_rest_key(settled);
+        Arc::new(busbar_engine::store::PluginRecords::new(
+            Arc::clone(store),
+            key.as_deref(),
+        ))
+    });
+    let records = plugin_records
+        .clone()
+        .map(|records| records as Arc<dyn busbar_host::needs::Records>);
+    let hooks = Arc::new(
+        busbar_engine::hooks::HookRuntime::open(images, settled, opening)
+            .map_err(|refusal| refusal.to_string())?,
+    );
+    let datagram = busbar_engine::rendezvous::open_datagram(images);
+    for (n, plane) in opened {
+        let spec = planes.get(n).map(|(_, spec)| spec);
+        let snapshot =
+            busbar_engine::Snapshot::compile_with(settled, spec, plane.describe(), custody)
+                .map_err(|refusal| refusal.to_string())?;
+        for line in &snapshot.said {
+            log("WARN", line);
+        }
+        let written = n > 0 || spec.is_some_and(|spec| settled.writes(&spec.term));
+        for pattern in snapshot.unmounted.iter().filter(|_| written) {
+            let term = &snapshot.term;
+            log(
+                "WARN",
+                &format!(
+                    "route {pattern} of plane `{term}` is not served: no configured member routes to this plane, \
+                     so the route has nothing to reach"
+                ),
+            );
+        }
+        // Each minting member's binding opens here; one that does not open refuses the generation.
+        let minters = busbar_engine::snapshot::minters_with(
+            images,
+            settled,
+            &snapshot,
+            transport,
+            records.as_ref(),
+            Some(opening),
+            custody,
+        )
+        .map_err(|refusal| refusal.to_string())?;
+        // The plane instance's records live in the store when one is open (rc1's plugin-records scope).
+        let records = match (&plugin_records, planes.get(n)) {
+            (Some(records), Some((image, spec))) => busbar_engine::records::Records::in_store(
+                Arc::clone(records),
+                &image.name,
+                instance(spec),
+            ),
+            _ => busbar_engine::records::Records::default(),
+        };
+        // Per-route `routes.<id>.auth_instances` chain overrides (e.g. SigV4 bound to Bedrock routes).
+        let mut route_chains = Vec::new();
+        let granted = settled.issued_kinds();
+        for route in &snapshot.routes {
+            if route.auth_instances.is_empty() {
+                continue;
+            }
+            let members: Vec<busbar_config::Member> = route
+                .auth_instances
+                .iter()
+                .map(|name| match name.as_str() {
+                    "anonymous" => Ok(busbar_config::Member::Anonymous),
+                    "keys" => Ok(busbar_config::Member::Keys),
+                    _ => settled.identity_provider(name).ok_or_else(|| {
+                        Refusal::new(
+                            BOOT_FATAL,
+                            format!("route '{}': unknown auth_instance '{name}'", route.id),
+                        )
+                        .to_string()
+                    }),
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let (chain, _) = busbar_engine::Chain::open_granting(
+                images,
+                &members,
+                &granted,
+                Some(opening),
+                &provider_accept(settled),
+            )
+            .map_err(|refusal| refusal.to_string())?;
+            route_chains.push((route.id, Arc::new(chain)));
+        }
+        let push_hub = Arc::new(busbar_engine::push::PushHub::new(
+            Arc::clone(transport),
+            Arc::new(settled.outbound.clone()),
+        ));
+        let serving = busbar_engine::Serving::new(snapshot, plane, Arc::clone(transport));
+        out.push(
+            serving
+                .minting(minters)
+                .recording(records)
+                .route_chaining(route_chains)
+                .with_hooks(Arc::clone(&hooks))
+                .with_push(push_hub)
+                .with_datagram(datagram.clone()),
+        );
+    }
+    Ok(out)
+}
+
+/// An apply's or reload's next generation (`settled`), judged, opened and compiled as boot judges, opens and
+/// compiles it: the plane servings over `transport`, or every refusal.
+fn rebuild(
+    images: &[Image],
+    settled: &busbar_config::Settled,
+    transport: &Arc<Transport>,
+    store: Option<&Arc<busbar_engine::store::CoreStore>>,
+    opening: &busbar_host::needs::Opening,
+) -> Result<(Vec<busbar_engine::Serving>, busbar_engine::Chain), Vec<String>> {
+    let (planes, words) = declared(images);
+    let specs: Vec<busbar_config::Plane> = planes.iter().map(|(_, plane)| plane.clone()).collect();
+    let mut refusals = settled.judge_planes(&specs, &words);
+    refusals.extend(settled.judge_cards(&specs, &priced(images)));
+    refusals.extend(settled.judge_bindings(&specs));
+    refusals.extend(settled.judge_mint_path());
+    let custody = busbar_engine::secrets::SecretCustody::open(images, settled, opening)
+        .map_err(|refusal| vec![refusal.to_string()])?;
+    let mut opened = Vec::new();
+    for (n, open) in open_planes(&planes, settled, opening, &custody) {
+        match open {
+            Ok(plane) => opened.push((n, plane)),
+            Err(line) => refusals.push(line),
+        }
+    }
+    if !refusals.is_empty() {
+        return Err(refusals);
+    }
+    let chains = settled.chains();
+    if chains.data.is_empty() {
+        return Err(vec![busbar_engine::authn::EMPTY_CHAIN.to_owned()]);
+    }
+    // The data chain opens as boot opens it; one that does not open refuses the apply, nothing changed.
+    let (chain, said) = busbar_engine::Chain::open_granting(
+        images,
+        &chains.data,
+        &settled.issued_kinds(),
+        Some(opening),
+        &provider_accept(settled),
+    )
+    .map_err(|refusal| vec![refusal.to_string()])?;
+    for line in &said {
+        log("WARN", line);
+    }
+    let servings = servings(
+        images,
+        &planes,
+        settled,
+        opened,
+        transport,
+        store,
+        opening,
+        Some(&custody),
+    )
+    .map_err(|line| vec![line])?;
+    Ok((servings, chain))
+}
+
+/// `--validate`: rc1's report on stdout and 0, or the refusal on stderr and 1. An unstamped document's upgrade
+/// lines are said first, as rc1 says its plan. The planes judge their blocks as at boot and run their CHECKs.
+pub(crate) fn validate(linked: &[Linked], argv: &Argv) -> u8 {
+    retired_notices();
+    let (path, settled) = match settle(argv) {
+        Ok(settled) => settled,
+        Err(refusal) => {
+            eprintln!("[error] {refusal}");
+            return 1;
+        }
+    };
+    for line in &settled.migration {
+        println!("migration: {line}");
+    }
+    if settled.upgraded {
+        println!(
+            "migration: {} predates 1.6.0: validated as boot upgrades it in memory; boot rewrites it in place and \
+             keeps the original as {} (this command writes nothing)",
+            path.display(),
+            busbar_config::upgrade::backup_path(&path).display()
+        );
+    }
+    let mut images = match crate::admit_all(linked) {
+        Ok(images) => images,
+        Err(refusal) => {
+            eprintln!("[error] {refusal}");
+            return 1;
+        }
+    };
+    let preflight = busbar_host::image::dir::preflight(&settled.plugins, &images);
+    if settled.plugins.enabled {
+        let count = u32::try_from(images.len()).unwrap_or(0);
+        if let Ok(extra) = busbar_host::image::dir::load_ready(&settled.plugins, count, &images) {
+            images.extend(extra);
+        }
+        if let Err(why) = &preflight {
+            eprintln!("[error] {}", Refusal::new(PLUGIN_PREFLIGHT, why.clone()));
+            return 1;
+        }
+    }
+    let (planes, words) = declared(&images);
+    let specs: Vec<busbar_config::Plane> = planes.iter().map(|(_, p)| p.clone()).collect();
+    let mut refusals = settled.refusals.clone();
+    refusals.extend(settled.judge_planes(&specs, &words));
+    refusals.extend(settled.judge_cards(&specs, &priced(&images)));
+    refusals.extend(settled.judge_bindings(&specs));
+    refusals.extend(settled.judge_mint_path());
+    refusals.extend(busbar_admin::issuer::judge(&settled));
+    refusals.extend(busbar_engine::snapshot::judge_styled(&images, &settled));
+    if !settled.plugins.enabled {
+        refusals.extend(busbar_engine::export::ExportHub::check(&images, &settled));
+        if !refusals.is_empty() {
+            eprintln!("{}", listed(VALIDATE_INVALID, &refusals));
+            return 1;
+        }
+    }
+    let plugins = match preflight {
+        Ok(lines) => lines,
+        Err(why) => {
+            eprintln!("[error] {}", Refusal::new(PLUGIN_PREFLIGHT, why));
+            return 1;
+        }
+    };
+    let mut reach = Vec::new();
+    let mut checked = |done: Result<Vec<String>, Refusal>| match done {
+        Ok(lines) => reach.extend(lines),
+        Err(refusal) => refusals.push(refusal.to_string()),
+    };
+    let mut transports: Vec<&str> = Vec::new();
+    for (slot, _) in settled.listeners() {
+        match carriers::supplier(&images, slot) {
+            Ok(image) if transports.contains(&image.alias.as_ref()) => {}
+            Ok(image) => {
+                transports.push(image.alias.as_ref());
+                checked(Transport::check(image, slot));
+            }
+            Err(_) => {}
+        }
+    }
+    checked(busbar_engine::store::check(&images, &settled));
+    let chains = settled.chains();
+    for members in [&chains.data, &chains.admin] {
+        checked(busbar_engine::Chain::check(
+            &images,
+            members,
+            &settled.unset,
+            &provider_accept(&settled),
+        ));
+    }
+    refusals.extend(busbar_engine::secrets::SecretCustody::check(
+        &images, &settled,
+    ));
+    refusals.extend(busbar_engine::hooks::HookRuntime::check(&images, &settled));
+    refusals.extend(busbar_engine::export::ExportHub::check(&images, &settled));
+    for (image, plane) in &planes {
+        let written = settled.writes(&plane.term)
+            || plane.adopts.iter().any(|k| settled.writes(k))
+            || (plane.legacy && settled.upgraded && !settled.providers.is_empty());
+        if !written {
+            continue;
+        }
+        let accept = Accept(settled.accept(&[plane.term.as_str()]));
+        let public_url_path = image.declared().public_url_path;
+        match Plane::check(
+            image,
+            instance(plane),
+            settled
+                .bag_with_public_url(plane, public_url_path.as_deref())
+                .as_bytes(),
+            accept,
+        ) {
+            Ok(lines) => reach.extend(lines),
+            Err(r) => refusals.push(
+                Refusal::new(SECTION_INVALID, format!("`{}:` {}", plane.term, r.text)).to_string(),
+            ),
+        }
+    }
+    if !refusals.is_empty() {
+        eprintln!("{}", listed(VALIDATE_INVALID, &refusals));
+        return 1;
+    }
+    if let Err(refusal) = busbar_engine::Snapshot::check(&settled) {
+        eprintln!("[error] {refusal}");
+        return 1;
+    }
+    println!(
+        "ok: config valid \u{2014} {} provider(s), {} member(s), {} member group(s)\n  config:    {}\n  providers: {}",
+        settled.providers.len(),
+        settled.models.len(),
+        settled.member_sets(&specs),
+        path.display(),
+        settled.providers_path.display(),
+    );
+    for line in reach.into_iter().chain(settled.advisories(&specs)) {
+        println!("  {line}");
+    }
+    for line in &plugins {
+        println!("{line}");
+    }
+    if !settled.unset.is_empty() {
+        println!(
+            "  note: {} env var(s) referenced but unset here \u{2014} required at runtime: {}",
+            settled.unset.len(),
+            settled.unset.join(", ")
+        );
+    }
+    0
+}
+
+/// Serves until a stop signal; the process's exit code.
+pub(crate) fn serve(linked: &[Linked], argv: &Argv) -> u8 {
+    serve_with_store(linked, argv, None)
+}
+
+/// Serves until a stop signal, optionally reusing an already-opened store instance.
+pub(crate) fn serve_with_store(
+    linked: &[Linked],
+    argv: &Argv,
+    preopened: Option<Arc<busbar_engine::store::CoreStore>>,
+) -> u8 {
+    match boot(linked, argv, preopened) {
+        Ok(()) => 0,
+        Err(Refused::One(refusal)) => {
+            eprintln!("[error] {refusal}");
+            1
+        }
+        Err(Refused::Config(items)) => {
+            eprintln!("{}", listed(BOOT_FATAL, &items));
+            1
+        }
+    }
+}
+
+/// `--stdio` pre-flight refusal checks (empty `auth.chain`, unclaimed line carrier).
+pub(crate) fn stdio(linked: &[Linked], argv: &Argv) -> u8 {
+    let r = settle(argv).map_or_else(
+        |r| r,
+        |(_, s)| {
+            let imgs = crate::admit_all(linked).unwrap_or_default();
+            busbar_engine::snapshot::stdio_refusal(&imgs, &s)
+        },
+    );
+    eprintln!("[error] {r}");
+    1
+}
+
+/// Why boot stopped: one refusal, or the config rules' list.
+enum Refused {
+    One(Refusal),
+    Config(Vec<String>),
+}
+
+impl From<Refusal> for Refused {
+    fn from(refusal: Refusal) -> Self {
+        Self::One(refusal)
+    }
+}
+
+fn config_line(settled: &busbar_config::Settled, images: &[Image]) -> Option<String> {
+    if settled.locked() {
+        return Some("config is LOCKED (config.locked: true): admin-API config mutations are refused; edit config.yaml and POST /config/reload to change config".into());
+    }
+    let store = settled.plugins.store.as_deref()?;
+    let held = if busbar_host::image::dir::is_ephemeral_store(images, store) {
+        "are held by the in-memory Store: live changes last until restart, restart-only changes are refused (BUSBAR-8016)"
+    } else {
+        "persist to the configured Store (restart durability follows that Store)"
+    };
+    Some(format!(
+        "config is mutable; admin-API changes {held} overlay=configured Store"
+    ))
+}
+
+fn said_at_start(settled: &busbar_config::Settled, images: &[Image]) {
+    if let Some(line) = settled.carve_outs() {
+        log("WARN", &line);
+    }
+    if let Some(line) = config_line(settled, images) {
+        log("INFO", &line);
+    }
+    let extra = busbar_admin::blocked_hosts(&settled.source.0).unwrap_or_default();
+    let blocked = busbar_admin::METADATA.len() - 2 + extra.len();
+    busbar_host::needs::set_blocked_metadata_hosts(extra);
+    log(
+        "INFO",
+        &format!(
+            "metadata protection: {blocked} hosts blocked (--print-metadata-blocklist to view)"
+        ),
+    );
+}
+
+fn said_then(settled: &busbar_config::Settled, images: &[Image]) {
+    let memory = settled
+        .plugins
+        .store
+        .as_deref()
+        .is_some_and(|s| busbar_host::image::dir::is_ephemeral_store(images, s));
+    if !settled.plugins.enabled {
+        log(
+            "INFO",
+            "plugins: disabled (plugins.enabled is false; tarballs in the directory are inert)",
+        );
+    }
+    if memory {
+        log("WARN", "store: in-memory (ephemeral) - keys, groups' usage, and ledgers reset on restart; configure a durable store plugin for persistence");
+    }
+    log("INFO", "reliability state (breakers, cooldowns, latency, hard-down) starts fresh on boot and is re-learned from live traffic");
+    if settled.admin_listen.is_some() {
+        log(
+            "INFO",
+            "native API surface mounted transport=\"json/v1\" prefix=/api/v1/admin",
+        );
+    }
+}
+
+fn read(
+    what: &str,
+    key: &busbar_config::Key,
+    custody: &busbar_engine::secrets::SecretCustody,
+) -> Result<(String, busbar_host::tls::Wiped), String> {
+    use busbar_config::Key;
+    let (module, src, kind) = match key {
+        Key::Env(v) => (
+            "secret module 'env'".into(),
+            format!("env:{}", v.escape_debug()),
+            "value",
+        ),
+        Key::File(p) => (
+            "secret module 'file'".into(),
+            format!("file:{}", p.display()),
+            "file",
+        ),
+        Key::Module { module, .. } => (
+            format!("secret module '{module}'"),
+            format!("module:{module}"),
+            "value",
+        ),
+        Key::Text(_) | Key::None => ("the inline value".into(), String::new(), "value"),
+    };
+    let resolved = custody
+        .resolve_key_sync(key)
+        .map_err(|why| {
+            if matches!(key, Key::Env(_) | Key::File(_)) {
+                format!("secret {src} cannot resolve: {why}")
+            } else {
+                why
+            }
+        })
+        .and_then(|opt| {
+            let bytes = opt.ok_or_else(|| "the inline value is empty".to_owned())?;
+            if bytes.is_empty() && !src.is_empty() {
+                return Err(format!("secret {src} resolved to an EMPTY {kind}; a secret must be non-empty (fail-closed)"));
+            }
+            let text = String::from_utf8(bytes.as_slice().to_vec())
+                .map_err(|_| format!("secret {src} is not valid UTF-8 PEM"))?;
+            Ok((key.reference(), text.into()))
+        });
+    resolved.map_err(|why| format!("cannot resolve TLS {what} ({module}): {why}"))
+}
+
+/// The TLS a listener terminates, from the `tls:` or `admin_tls:` block its slot names (fail closed: material that
+/// cannot be read, parsed or paired refuses the boot, naming the listener once). `None`: the slot serves plaintext
+/// (the config's `*_insecure_transport` acceptance, judged at load).
+fn secured(
+    settled: &busbar_config::Settled,
+    custody: &busbar_engine::secrets::SecretCustody,
+    slot: &str,
+    addr: &str,
+) -> Result<Option<carriers::Tls>, Refusal> {
+    let fail = |why: String| {
+        Refusal::new(
+            BOOT_FATAL,
+            format!("TLS configuration error for '{addr}': {why}"),
+        )
+    };
+    let Some(refs) = settled.tls(slot) else {
+        return Ok(None);
+    };
+    let refs = refs.map_err(fail)?;
+    let get = |what: &str, key: &busbar_config::Key| read(what, key, custody).map_err(fail);
+    let (cert, key) = (get("cert", &refs.cert)?, get("key", &refs.key)?);
+    let ca = refs
+        .client_ca
+        .as_ref()
+        .map(|k| get("client_ca", k))
+        .transpose()?;
+    let material = busbar_host::tls::Material {
+        cert: (cert.0.as_str(), cert.1.as_str()),
+        key: (key.0.as_str(), key.1.as_str()),
+        client_ca: ca.as_ref().map(|(src, pem)| (src.as_str(), pem.as_str())),
+        optional: refs.optional,
+    };
+    let config = busbar_host::tls::server(&material).map_err(fail)?;
+    Ok(Some(carriers::Tls::new(config, settled.handshake())))
+}
+
+fn boot(
+    linked: &[Linked],
+    argv: &Argv,
+    preopened: Option<Arc<busbar_engine::store::CoreStore>>,
+) -> Result<(), Refused> {
+    retired_notices();
+    let release = busbar_artifact_metadata::release::RELEASE;
+    if argv.config_only {
+        log("WARN", OVERLAY_IGNORED);
+    }
+    let (config_path, settled) = settle(argv)?;
+    // The effective `log:` is the console filter unless `--log` names one.
+    if std::env::var_os("RUST_LOG").is_some_and(|v| !v.is_empty()) {
+        log(
+            "WARN",
+            "RUST_LOG is set and is ignored; use --log or `log:` in config.yaml",
+        );
+    }
+    if let Some(raw) = argv.log.as_deref() {
+        if !valid_log_filter(raw) {
+            log(
+                "WARN",
+                &format!(
+                    "the log filter from --log is not used ({raw:?}); use a level or directive such as `info` or `busbar=debug`"
+                ),
+            );
+        }
+    }
+    let filter = argv.log.clone().or_else(|| settled.log());
+    let debug = filter
+        .as_deref()
+        .is_some_and(|filter| filter.contains("debug") || filter.contains("trace"));
+    let workers = settled.workers().unwrap_or_else(carriers::workers);
+    log(
+        "INFO",
+        &format!(
+            "busbar starting version=\"{release}\" crypto_backend=\"{}\" crypto_module=\"{}\" data_workers={workers}",
+            busbar_crypto::BACKEND,
+            busbar_crypto::module_version()
+        ),
+    );
+    // Boot reads strictly (rc1's EnvSubst::Strict): an unset interpolated variable refuses it.
+    if let Some(name) = settled.unset.first() {
+        let why = format!("config.yaml: unset environment variable: {name}");
+        return Err(Refusal::new(BOOT_FATAL, why).into());
+    }
+    if !settled.refusals.is_empty() {
+        return Err(Refused::Config(settled.refusals));
+    }
+    let mut images = crate::admit_all(linked)?;
+    said_at_start(&settled, &images);
+    // An explicitly empty data chain names no verifier: refused at load, as rc1 refuses it.
+    let chains = settled.chains();
+    if chains.data.is_empty() {
+        let mut refusals = settled.judge_mint_path();
+        if refusals.is_empty() {
+            return Err(Refusal::new(BOOT_FATAL, busbar_engine::authn::EMPTY_CHAIN).into());
+        }
+        refusals.push(Refusal::new(BOOT_FATAL, busbar_engine::authn::EMPTY_CHAIN).to_string());
+        return Err(Refused::Config(refusals));
+    }
+    if chains.data.contains(&busbar_config::Member::Anonymous) {
+        eprintln!(
+            "[error] BUSBAR-8014: OPEN RELAY: `auth: {{ chain: [anonymous] }}` serves callers that present no credential"
+        );
+    }
+    if settled.plugins.enabled && !settled.plugins.fetch.is_empty() {
+        let http = carriers::supplier(&images, "listen")?;
+        let transport = Transport::open(http, "fetch")?;
+        busbar_host::image::fetch::fetch_plugins_sync(
+            std::path::Path::new(&settled.plugins.dir),
+            &settled.plugins.fetch,
+            true,
+            &transport,
+            &settled.outbound,
+        )
+        .map_err(Refused::Config)?;
+    }
+    // The plugin pre-flight `--validate` runs: a module only a dropped-in plugin supplies, the trust block, the
+    // directory's tarballs (rc1 runs it before any image is opened).
+    busbar_host::image::dir::preflight(&settled.plugins, &images)
+        .map_err(|why| Refusal::new(BOOT_FATAL, why))?;
+    if settled.plugins.enabled {
+        let start = u32::try_from(images.len()).unwrap_or(0);
+        images.extend(busbar_host::image::dir::load_ready(
+            &settled.plugins,
+            start,
+            &images,
+        )?);
+        busbar_engine::transition::verify_release_pins(&images)?;
+    }
+    let (planes, words) = declared(&images);
+    let specs: Vec<busbar_config::Plane> = planes.iter().map(|(_, plane)| plane.clone()).collect();
+    // The one semantic pass's advisories, said once per boot, before a refusal of the same pass.
+    for line in settled.advisories(&specs) {
+        log("WARN", &line);
+    }
+    for line in settled.listener_notes() {
+        log("WARN", &line);
+    }
+    said_then(&settled, &images);
+    let mut refusals = settled.judge_planes(&specs, &words);
+    refusals.extend(settled.judge_cards(&specs, &priced(&images)));
+    refusals.extend(settled.judge_bindings(&specs));
+    refusals.extend(settled.judge_mint_path());
+    refusals.extend(busbar_admin::issuer::judge(&settled));
+    if !refusals.is_empty() {
+        return Err(Refused::Config(refusals));
+    }
+    // The client transport and the store open first (rc1): every later open answers its NEEDs over them.
+    let (client, store, opening, holds) =
+        busbar_engine::store::opening_with(&images, &settled, preopened)?;
+    if let Some(ref core_store) = store {
+        busbar_engine::transition::check_boot_fence(core_store)
+            .map_err(|why| Refusal::new(BOOT_FATAL, why))?;
+    }
+    // Open `KindCode::Secret` custody (`secret-env`, `secret-file`, and operator `secrets:` instances).
+    let custody = busbar_engine::secrets::SecretCustody::open(&images, &settled, &opening)?;
+    let exports = Arc::new(busbar_engine::export::ExportHub::open(
+        &images, &settled, &opening,
+    )?);
+    // Every opened plane serves its own routes; one other than the first that refuses its block refuses boot.
+    let mut opened_planes = open_planes(&planes, &settled, &opening, &custody).into_iter();
+    let first = opened_planes.next();
+    let (mut held, mut refused) = (Vec::new(), Vec::new());
+    for (n, open) in opened_planes {
+        match open {
+            Ok(plane) => held.push((n, plane)),
+            Err(line) => refused.push(line),
+        }
+    }
+    if !refused.is_empty() {
+        return Err(Refused::Config(refused));
+    }
+    // The key-token signing secret (`auth.signing_key`), read before any listener is bound: one that does not
+    // resolve, or is no 32-byte secret, refuses boot.
+    let signer = busbar_engine::tokens::Signer::configured(&settled)
+        .map_err(|why| Refusal::new(BOOT_FATAL, why))?;
+    // Authenticate (step 4): the data and admin chains, opened over the linked auth images before any listener is
+    // bound; an instance that does not open refuses the boot.
+    let (data_chain, said) = busbar_engine::Chain::open_granting(
+        &images,
+        &chains.data,
+        &settled.issued_kinds(),
+        Some(&opening),
+        &provider_accept(&settled),
+    )?;
+    let (admin_chain, more) = busbar_engine::Chain::open(
+        &images,
+        &chains.admin,
+        Some(&opening),
+        &provider_accept(&settled),
+    )?;
+    for line in said.iter().chain(&more) {
+        log("WARN", line);
+    }
+    // One instance per supplying image, shared by every listener it serves and by the upstream dials.
+    let mut opened: Vec<(std::borrow::Cow<'static, str>, Arc<Transport>)> = vec![client];
+    let (mut listeners, mut admin_listeners) = (Vec::new(), Vec::new());
+    for (slot, addr) in settled.listeners() {
+        let image = carriers::supplier(&images, slot)?;
+        let tls = secured(&settled, &custody, slot, addr)?;
+        let transport = match opened
+            .iter()
+            .find(|(alias, _)| alias.as_ref() == image.alias.as_ref())
+        {
+            Some((_, transport)) => Arc::clone(transport),
+            None => {
+                let transport = Arc::new(Transport::open(image, slot)?);
+                opened.push((image.alias.clone(), Arc::clone(&transport)));
+                transport
+            }
+        };
+        // The admin listener is the operator's, off the data path: one socket, one worker.
+        if slot == ADMIN_SLOT {
+            admin_listeners.push(carriers::bind(addr, transport, 1, tls)?);
+        } else {
+            listeners.push(carriers::bind(addr, transport, workers, tls)?);
+        }
+    }
+    let servings = match (first, opened.first()) {
+        (Some((n, Ok(plane))), Some((_, transport))) => {
+            let opened = std::iter::once((n, plane)).chain(held).collect();
+            servings(
+                &images,
+                &planes,
+                &settled,
+                opened,
+                transport,
+                store.as_ref(),
+                &opening,
+                Some(&custody),
+            )
+        }
+        (Some((_, Err(line))), Some(_)) => Err(line),
+        _ => Ok(Vec::new()),
+    };
+    let servings = servings.map_err(|line| Refused::Config(vec![line]))?;
+    log(
+        "INFO",
+        &format!("MIN-3 boot: {} planes served through ports", servings.len()),
+    );
+    if let Some(legacy) = servings.iter().find(|s| s.snapshot.legacy) {
+        log(
+            "INFO",
+            &format!(
+                "busbar: {} models, {} {}",
+                legacy.snapshot.members.len(),
+                legacy.snapshot.sets.len(),
+                legacy.snapshot.term
+            ),
+        );
+    }
+    let node = busbar_engine::Node::new(servings);
+    let node = node
+        .signing_by(signer)
+        .authenticating(data_chain)
+        .timed(settled.server_timing)
+        .route_headers(settled.route_headers)
+        .granting(&settled.bindings())
+        .capping(settled.max_inbound())
+        .body_capping(settled.max_request_body())
+        .metering(&settled)
+        .storing(store.clone())
+        .holding(holds);
+    node.admit_trust()?;
+    // The issuer: its public paths answer before Authenticate while its preconditions hold.
+    let door =
+        busbar_admin::issuer::build(&settled, &node).map_err(|why| Refused::Config(vec![why]))?;
+    let issuer = door.clone();
+    let node =
+        Arc::new(node.opening(door.map(|door| door as Arc<dyn busbar_engine::pipeline::Door>)));
+    node.remint(settled.minting());
+    node.ledger().set_audit_sink(exports.audit_sender());
+    // A refused private-reach check of a later open (BUSBAR-3164): one rejected row per instance per minute (rc1).
+    let ledger = Arc::downgrade(&node);
+    opening.auditing(Box::new(move |instance, module| {
+        if let Some(node) = ledger.upgrade() {
+            // rc1's `private_reach_refused_row`: the names escaped as rc1 escapes them; the row's text is JSON-quoted.
+            let instance = instance.escape_debug().to_string();
+            let message = format!(
+                "BUSBAR-3164: module={} declares a private-reach endpoint no operator-written endpoint setting names",
+                module.escape_debug()
+            );
+            node.ledger().admin_typed(&busbar_engine::audit::AdminRow {
+                action: "plugin.private_reach_refused",
+                resource: &format!("plugin:{instance}"),
+                outcome: "rejected",
+                actor: "busbar",
+                kind: Some("plugin"),
+                instance: Some(&instance),
+                severity: Some("warning"),
+                message: &message,
+                ..busbar_engine::audit::AdminRow::default()
+            });
+        }
+    }));
+    // Every instance opened: a 1.5.5 document is written upgraded now, its original kept sealed (rc1's first boot),
+    // and the upgrade's lines are said once.
+    match busbar_config::stamp::write_back(
+        &config_path,
+        argv.config_only,
+        &settled.read.0,
+        busbar_engine::atrest::Sealer::load,
+    )? {
+        busbar_config::stamp::Wrote::Stamped => {
+            for line in &settled.migration {
+                log("WARN", line);
+            }
+            // Verify any 1.5.5 jwt-bearer key-file converted to `{ file: <path> }` through the real
+            // `file` secret plugin so an over-bound file fails after write-back with BUSBAR-8020 (SA-14).
+            for provider in &settled.providers {
+                if provider.style.as_deref() != Some("jwt-bearer") {
+                    continue;
+                }
+                let Some(busbar_config::Key::Env(var)) = &provider.api_key else {
+                    continue;
+                };
+                let Ok(val) = std::env::var(var) else {
+                    continue;
+                };
+                if val.trim_start().starts_with('{') {
+                    continue;
+                }
+                let file_key = busbar_config::Key::File(std::path::PathBuf::from(val));
+                if let Err((code, _)) = custody.resolve_key_coded_sync(&file_key) {
+                    let class = busbar_engine::secrets::SecretCustody::class_text(code);
+                    return Err(Refused::One(Refusal::new(
+                        8020,
+                        format!(
+                            "provider '{}' api_key (secret module 'file') did not resolve: {class}",
+                            provider.name
+                        ),
+                    )));
+                }
+            }
+        }
+        busbar_config::stamp::Wrote::Nothing => {}
+    }
+    // A listener served in the clear under its written acceptance: one ERROR banner and one audit row each.
+    for (banner, resource) in settled.plaintext_accepted() {
+        log("ERROR", &banner);
+        node.ledger().admin(
+            "config.insecure_transport_accepted",
+            &resource,
+            "applied",
+            "system",
+        );
+    }
+    // Each provider entry stating its own `insecure_transport` plaintext acceptance: one audit row at boot.
+    for provider in settled.providers.iter().filter(|p| p.accepts_plaintext) {
+        let resource = format!("provider:{}:accept=plaintext", provider.name);
+        node.ledger().admin(
+            "config.insecure_transport_accepted",
+            &resource,
+            "applied",
+            "system",
+        );
+    }
+    // The images outlive boot: an apply or reload opens the next generation's planes from them.
+    let images = Arc::new(images);
+    // The health probers: one per member whose provider entry asks for active probing, off the data path.
+    let probers = busbar_engine::probe::start(&node)?;
+    // The audit notary: this boot's keys bound, the chain stamped every `audit.seal_every` ms, off the data path.
+    let at_rest = settled.signing_key().is_some();
+    let notary = busbar_engine::audit::Ledger::notarize(&node, settled.seal_every(), at_rest)?;
+    let admin = if admin_listeners.is_empty() {
+        None
+    } else {
+        let admin = busbar_admin::Admin::new(
+            Arc::clone(&node),
+            admin_chain,
+            &settled,
+            release,
+            argv.config_only,
+        )
+        .with_images(&images)
+        .issuing(issuer)
+        .exporting(Arc::clone(&exports))
+        .reloading(config_path, argv.providers.clone());
+        // An apply or reload rebuilds the plane servings over the data listener's transport, as boot built them.
+        let admin = match opened.first() {
+            Some((_, transport)) => {
+                let transport = Arc::clone(transport);
+                let images = Arc::clone(&images);
+                let (store, opening) = (store.clone(), opening.clone());
+                admin.rebuilding(move |settled| {
+                    rebuild(&images, settled, &transport, store.as_ref(), &opening)
+                })
+            }
+            None => admin,
+        };
+        let admin = Arc::new(admin);
+        node.grouping(&admin);
+        Some(admin)
+    };
+    let (mut running, mut admin_running) = (None, None);
+    carriers::until_signal(|| {
+        if debug {
+            log(
+                "DEBUG",
+                &format!(
+                    "thread-per-core data plane: one SO_REUSEPORT listener per worker (admin + background \
+                     tasks stay on the control runtime) runtimes={workers}"
+                ),
+            );
+        }
+        if debug {
+            for listener in &listeners {
+                for _ in 0..workers {
+                    let line = format!(
+                        "data door listening through the connector listen={}",
+                        listener.addr()
+                    );
+                    log("DEBUG", &line);
+                }
+            }
+            for listener in &admin_listeners {
+                let line = format!(
+                    "admin listening through the connector listen={}",
+                    listener.addr()
+                );
+                log("DEBUG", &line);
+            }
+        }
+        let addrs: Vec<_> = listeners
+            .iter()
+            .chain(&admin_listeners)
+            .map(Listener::addr)
+            .collect();
+        if let Some(admin) = admin {
+            admin_running = Some(carriers::serve(admin_listeners, admin)?);
+        }
+        running = Some(carriers::serve(listeners, Arc::clone(&node))?);
+        for addr in addrs {
+            log("INFO", &format!("busbar listening listen={addr}"));
+        }
+        Ok(())
+    })?;
+    log("INFO", "shutdown signal received");
+    log("INFO", "shutdown drain: phase=requests");
+    node.stop();
+    if let Some(running) = running {
+        running.stop();
+    }
+    if let Some(running) = admin_running {
+        running.stop();
+    }
+    log("INFO", "shutdown drain: phase=money");
+    if let Some(probers) = probers {
+        probers.stop();
+    }
+    // The last pass of the destination_unverified sweep: every count held back is written.
+    node.sweep_unverified(true);
+    // The data plane drained: every line it linked is vouched for by the final page before the notary stops.
+    node.ledger().drain_journal();
+    node.ledger().set_audit_sink(None);
+    exports.drain();
+    notary.stop();
+    log("INFO", "shutdown drain: phase=retire");
+    log("INFO", "busbar stopped");
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "boot_tests.rs"]
+mod tests;

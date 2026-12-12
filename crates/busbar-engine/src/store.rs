@@ -1,0 +1,1876 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! The core store (RC3-DESIGN §1.1 `store`): rc1's record addressing over the node's one store instance, byte for
+//! byte, so what rc1 wrote reads here and what this writes reads on rc1.
+//!
+//! A record lives in an owner namespace (`busbar.records1`, or `busbar.hostrec1` for core's own host-private
+//! records), under a schema, in an instance's scope (`u16 BE length ‖ instance label`). Its native address is:
+//! - namespace: the first 16 bytes of SHA-256(`busbar.persistence.partition/1\0` ‖ owner ‖ count ‖ each part length-
+//!   prefixed (u64 BE): schema, scope), the top bit set;
+//! - key: `R` ‖ (u32 BE length ‖ owner) ‖ (u32 BE length ‖ schema) ‖ scope ‖ the record's own key.
+//!
+//! Plugin records (a plane's LOOKUP and STORE, a plugin's RECORD NEED) are host-private records of the instance
+//! label `<len>:<stamp name>/<instance name>`, schema `busbar.plugin-records.v1`, their key `0 ‖ key` (the
+//! instance's own) or `1 ‖ SHA-256(subject) ‖ key` (one caller's), their value `1 ‖ expires_at (u64 BE, store
+//! seconds, 0 = never) ‖ value`.
+//!
+//! A commit is one slotted candidate of this process's writer (16 random bytes): a free slot of the writer's pool and
+//! the next sequence on it, so a commit whose answer was lost is driven again at the same (slot, sequence) and the
+//! store answers the verdict it recorded, never applying it twice.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+
+use busbar_host::store::{
+    AttemptId, CandidateHead, Condition, Failure, Mutation, ReadOut, ScanOut, ScanRequest, Store,
+    TimeGuard, Verdict, CODEC_VERSION,
+};
+use busbar_plugin_sdk::secure::SecureVec;
+
+/// The instance record namespace (rc1 `host_records::RECORDS`).
+pub const RECORDS: [u8; 16] = *b"busbar.records1\0";
+/// Core's host-private record namespace (rc1 `host_records::HOST_RECORDS`).
+pub const HOST_RECORDS: [u8; 16] = *b"busbar.hostrec1\0";
+/// The plugin-records schema (rc1 `plugin_records::store::RECORDS`).
+pub const PLUGIN_RECORDS: &str = "busbar.plugin-records.v1";
+/// How many commits one writer has in flight at once (its slot pool).
+const SLOTS: u32 = 64;
+/// How many times a commit whose answer was lost is driven again at its (slot, sequence).
+const REDRIVES: usize = 2;
+/// The most rows one scan page asks for, and its byte bound.
+const PAGE_ROWS: usize = 256;
+const PAGE_BYTES: usize = 4 << 20;
+
+/// Why a store call has no answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StoreError {
+    /// The store could not be reached, or the outcome of a commit is unknown after its redrives.
+    Unavailable(String),
+    /// The store refused the request (its FAIL code), or is at capacity.
+    Refused(u32),
+    /// What the store answered is not what was asked, or a stored value is not one this owner wrote.
+    Corrupt,
+    /// The request is not one rc1's addressing admits (an instance label over 65,535 bytes, a key that does not fit).
+    Invalid,
+    /// Every slot of the writer is in flight.
+    Busy,
+}
+
+impl From<Failure> for StoreError {
+    fn from(failure: Failure) -> Self {
+        match failure {
+            Failure::Unknown(why) => Self::Unavailable(why),
+            Failure::Refused(code) => Self::Refused(code),
+            Failure::Corrupt => Self::Corrupt,
+        }
+    }
+}
+
+/// rc1's `keys::framed`: `tag ‖ (u32 BE length ‖ part)*`.
+pub(crate) fn framed(tag: u8, parts: &[&[u8]]) -> Result<Vec<u8>, StoreError> {
+    let mut key = vec![tag];
+    for part in parts {
+        let len = u32::try_from(part.len()).map_err(|_| StoreError::Invalid)?;
+        key.extend_from_slice(&len.to_be_bytes());
+        key.extend_from_slice(part);
+    }
+    Ok(key)
+}
+
+/// rc1's `partition::namespace`.
+pub(crate) fn partition(owner: &[u8; 16], parts: &[&[u8]]) -> [u8; 16] {
+    let count = u64::try_from(parts.len()).unwrap_or(u64::MAX).to_be_bytes();
+    let mut fed: Vec<&[u8]> = vec![
+        b"busbar.persistence.partition/1\0".as_slice(),
+        owner.as_slice(),
+        count.as_slice(),
+    ];
+    let lens: Vec<[u8; 8]> = parts
+        .iter()
+        .map(|p| u64::try_from(p.len()).unwrap_or(u64::MAX).to_be_bytes())
+        .collect();
+    for (part, len) in parts.iter().zip(&lens) {
+        fed.push(len.as_slice());
+        fed.push(part);
+    }
+    let digest = busbar_crypto::sha256_parts(&fed);
+    let mut out = [0u8; 16];
+    if let Some(head) = digest.get(..16) {
+        out.copy_from_slice(head);
+    }
+    out[0] |= 0x80;
+    out
+}
+
+/// One instance's scope in an owner namespace: what precedes every one of its record keys.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Scope {
+    owner: [u8; 16],
+    /// rc1's `record_key(instance, [])`: u16 BE length ‖ the instance label.
+    scope: Vec<u8>,
+}
+
+impl Scope {
+    fn new(owner: [u8; 16], instance: &str) -> Result<Self, StoreError> {
+        let len = u16::try_from(instance.len()).map_err(|_| StoreError::Invalid)?;
+        let mut scope = len.to_be_bytes().to_vec();
+        scope.extend_from_slice(instance.as_bytes());
+        Ok(Self { owner, scope })
+    }
+
+    /// `instance`'s scope in the instance record namespace (rc1 `ScopedStore::authorized`).
+    pub fn records(instance: &str) -> Result<Self, StoreError> {
+        Self::new(RECORDS, instance)
+    }
+
+    /// `instance`'s scope in core's host-private namespace (rc1 `ScopedStore::host_private`).
+    pub fn host_private(instance: &str) -> Result<Self, StoreError> {
+        Self::new(HOST_RECORDS, instance)
+    }
+
+    /// A plugin instance's records (rc1 `plugin_records::store::label`): `<len>:<stamp name>/<instance name>`.
+    pub fn plugin(stamp: &str, instance: &str) -> Result<Self, StoreError> {
+        Self::host_private(&format!("{}:{stamp}/{instance}", stamp.len()))
+    }
+
+    /// The native namespace and the key prefix every record of `schema` here has.
+    fn frame(&self, schema: &str) -> Result<([u8; 16], Vec<u8>), StoreError> {
+        let namespace = partition(&self.owner, &[schema.as_bytes(), &self.scope]);
+        let mut prefix = framed(b'R', &[&self.owner, schema.as_bytes()])?;
+        prefix.extend_from_slice(&self.scope);
+        Ok((namespace, prefix))
+    }
+
+    /// The native address of record `key` of `schema` here.
+    pub fn address(&self, schema: &str, key: &[u8]) -> Result<([u8; 16], Vec<u8>), StoreError> {
+        let (namespace, mut at) = self.frame(schema)?;
+        at.extend_from_slice(key);
+        Ok((namespace, at))
+    }
+}
+
+/// A verified caller's record scope (rc1 `subject_scope`): SHA-256 of its ID_SUBJECT text.
+pub fn subject_scope(subject: &str) -> [u8; 32] {
+    busbar_crypto::sha256(subject.as_bytes())
+}
+
+/// The anonymous caller's record scope, bound by the session's HANDLE (rc1 `handle_scope`).
+pub fn handle_scope(handle: &[u8]) -> [u8; 32] {
+    busbar_crypto::sha256_parts(&[b"\xffbusbar.anonymous-handle\x00".as_slice(), handle])
+}
+
+/// A plugin record's key in its scope (rc1 `plugin_records::store::scoped_key`): `0 ‖ key`, or `1 ‖ scope ‖ key` for one
+/// caller's.
+pub fn plugin_key(caller: Option<&[u8; 32]>, key: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(33 + key.len());
+    match caller {
+        None => out.push(0),
+        Some(scope) => {
+            out.push(1);
+            out.extend_from_slice(scope);
+        }
+    }
+    out.extend_from_slice(key);
+    out
+}
+
+/// A plugin record's stored value (rc1 `envelope`): `1 ‖ expires_at (u64 BE) ‖ value`.
+pub fn envelope(expires_at: u64, value: &[u8]) -> SecureVec {
+    let mut out = SecureVec::default();
+    out.extend_from_slice(&[1]);
+    out.extend_from_slice(&expires_at.to_be_bytes());
+    out.extend_from_slice(value);
+    out
+}
+
+/// A stored plugin record opened (rc1 `opened`): `(expires_at, sealed, body)`; `None` for bytes no owner of the
+/// envelope wrote.
+pub fn opened(raw: &[u8]) -> Option<(u64, bool, &[u8])> {
+    let (&version, rest) = raw.split_first()?;
+    let sealed = match version {
+        1 => false,
+        2 => true,
+        _ => return None,
+    };
+    let at = rest.get(..8)?;
+    let expires_at = u64::from_be_bytes(at.try_into().ok()?);
+    Some((expires_at, sealed, rest.get(8..)?))
+}
+
+/// The HKDF label a sealed plugin record's keys are derived under (rc1 `SEALED_LABEL`).
+pub const SEALED_LABEL: &[u8] = b"busbar.records.sealed.v1";
+
+/// Core's at-rest key for sealed rows: `auth.signing_key`'s secret exactly as it resolves (a file's or variable's
+/// bytes, unaltered, as rc1's secret plugins read them); `None` without one.
+pub fn at_rest_key(settled: &busbar_config::Settled) -> Option<SecureVec> {
+    let read = match settled.signing_key()? {
+        busbar_config::Key::Env(name) => std::env::var_os(name)?.into_encoded_bytes(),
+        busbar_config::Key::File(path) => std::fs::read(path).ok()?,
+        busbar_config::Key::Module { .. }
+        | busbar_config::Key::Text(_)
+        | busbar_config::Key::None => return None,
+    };
+    let key = SecureVec::from(read);
+    (!key.is_empty()).then_some(key)
+}
+
+/// rc1's `RowSeal`: a sealed row is `iv (16) ‖ AES-256-CTR(value) ‖ HMAC-SHA256(binding ‖ iv ‖ ciphertext)`, its two
+/// keys derived by HKDF-SHA256 from the at-rest key (salt: the label; info: `enc`, `mac`).
+pub struct RowSeal {
+    enc: SecureVec,
+    mac: SecureVec,
+}
+
+impl std::fmt::Debug for RowSeal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RowSeal(..)")
+    }
+}
+
+impl RowSeal {
+    /// The seal under `label` of `at_rest_key` (at least 32 bytes).
+    pub fn new(label: &[u8], at_rest_key: &[u8]) -> Option<Self> {
+        if at_rest_key.len() < 32 {
+            return None;
+        }
+        let (mut enc, mut mac) = (SecureVec::zeroed(32), SecureVec::zeroed(32));
+        busbar_crypto::hkdf_sha256(label, at_rest_key, b"enc", &mut enc).ok()?;
+        busbar_crypto::hkdf_sha256(label, at_rest_key, b"mac", &mut mac).ok()?;
+        Some(Self { enc, mac })
+    }
+
+    pub fn seal(&self, binding: &[u8], plain: &[u8]) -> Option<Vec<u8>> {
+        let iv = busbar_crypto::random::<16>().ok()?;
+        let mut out = vec![0u8; 16 + plain.len()];
+        out.get_mut(..16)?.copy_from_slice(&iv);
+        busbar_crypto::aes_ctr::apply(&self.enc, &iv, plain, out.get_mut(16..)?).ok()?;
+        let tag = busbar_crypto::hmac_sha256_parts(&self.mac, &[binding, out.as_slice()]).ok()?;
+        out.extend_from_slice(&tag);
+        Some(out)
+    }
+
+    pub fn open(&self, binding: &[u8], sealed: &[u8]) -> Option<SecureVec> {
+        let split = sealed.len().checked_sub(32).filter(|at| *at >= 16)?;
+        let (body, tag) = sealed.split_at(split);
+        busbar_crypto::hmac_sha256_parts_verify(&self.mac, &[binding, body], tag).ok()?;
+        let iv: [u8; 16] = body.get(..16)?.try_into().ok()?;
+        let mut plain = SecureVec::zeroed(body.len() - 16);
+        busbar_crypto::aes_ctr::apply(&self.enc, &iv, body.get(16..)?, &mut plain).ok()?;
+        Some(plain)
+    }
+}
+
+/// rc1's `row_seal::framed`: each field as `u32 BE length ‖ field`.
+pub fn framed_fields(fields: &[&[u8]]) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    for field in fields {
+        out.extend_from_slice(&u32::try_from(field.len()).ok()?.to_be_bytes());
+        out.extend_from_slice(field);
+    }
+    Some(out)
+}
+
+/// What a sealed plugin record's MAC binds (rc1 `sealed_binding` then `bound_at`): `record`, the stamp name, the
+/// instance name, the record's scope (`0` or `1 ‖ SHA-256(subject)`) and key, length-framed, then its expiry.
+pub fn plugin_binding(
+    stamp: &str,
+    instance: &str,
+    caller: Option<&[u8; 32]>,
+    key: &[u8],
+    expires_at: u64,
+) -> Option<Vec<u8>> {
+    let scope = plugin_key(caller, &[]);
+    let mut out = framed_fields(&[
+        b"record".as_slice(),
+        stamp.as_bytes(),
+        instance.as_bytes(),
+        scope.as_slice(),
+        key,
+    ])?;
+    out.extend_from_slice(&8u32.to_be_bytes());
+    out.extend_from_slice(&expires_at.to_be_bytes());
+    Some(out)
+}
+
+/// A sealed plugin record's stored value (rc1 `sealed_envelope`): `2 ‖ expires_at (u64 BE) ‖ sealed`.
+pub fn sealed_envelope(expires_at: u64, sealed: &[u8]) -> SecureVec {
+    let mut out = SecureVec::default();
+    out.extend_from_slice(&[2]);
+    out.extend_from_slice(&expires_at.to_be_bytes());
+    out.extend_from_slice(sealed);
+    out
+}
+
+/// One operation of a commit: a condition the store judges, or a write it applies, all together or none.
+#[derive(Clone, Copy, Debug)]
+pub enum Op<'a> {
+    /// The record must be absent.
+    Absent {
+        scope: &'a Scope,
+        schema: &'a str,
+        key: &'a [u8],
+    },
+    /// The record must hold exactly `value`.
+    Exact {
+        scope: &'a Scope,
+        schema: &'a str,
+        key: &'a [u8],
+        value: &'a [u8],
+    },
+    Put {
+        scope: &'a Scope,
+        schema: &'a str,
+        key: &'a [u8],
+        value: &'a [u8],
+    },
+    Delete {
+        scope: &'a Scope,
+        schema: &'a str,
+        key: &'a [u8],
+    },
+}
+
+/// What a commit came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Applied,
+    /// A condition did not hold: nothing was applied.
+    Conflict,
+}
+
+/// One page of a scan: each row's own key (the scope's prefix taken off) and value, and where the next page
+/// starts.
+#[derive(Debug, Default)]
+pub struct Page {
+    pub rows: Vec<(Vec<u8>, SecureVec)>,
+    pub next: Option<Vec<u8>>,
+    /// The namespace's scan generation the page was read at (rc1 reports it with a ledger read).
+    pub generation: u64,
+}
+
+/// The node's store, as core reads and writes it.
+#[derive(Debug)]
+pub struct CoreStore {
+    store: Arc<Store>,
+    writer: [u8; 16],
+    /// The writer's free slots, each with its next sequence.
+    slots: Mutex<Vec<(u32, u64)>>,
+    /// The claim attempts kept across a cancelled or uncertain send, by logical claim (rc1's logical custody).
+    parked: Mutex<HashMap<[u8; 32], Parked>>,
+    /// The dataset's restore band second (`None`: never restored), read once.
+    restored_at: OnceLock<Option<u64>>,
+}
+
+/// A slot taken from the pool, its sequence spent; given back when dropped.
+struct Lease<'s> {
+    pool: &'s Mutex<Vec<(u32, u64)>>,
+    slot: u32,
+    seq: u64,
+}
+
+impl Drop for Lease<'_> {
+    fn drop(&mut self) {
+        let mut pool = self.pool.lock().unwrap_or_else(PoisonError::into_inner);
+        pool.push((self.slot, self.seq + 1));
+    }
+}
+
+impl CoreStore {
+    /// Core's store over `store`, with a fresh writer identity.
+    pub fn new(store: Arc<Store>) -> Result<Self, StoreError> {
+        let writer = busbar_crypto::random::<16>().map_err(|_| {
+            StoreError::Unavailable("no entropy for the writer identity".to_owned())
+        })?;
+        Ok(Self {
+            store,
+            writer,
+            slots: Mutex::new((0..SLOTS).rev().map(|slot| (slot, 1)).collect()),
+            parked: Mutex::new(HashMap::new()),
+            restored_at: OnceLock::new(),
+        })
+    }
+
+    /// The store instance's facts.
+    pub fn store(&self) -> &Store {
+        &self.store
+    }
+
+    /// This process's writer: its epoch and identity (the journal's owner, rc1's `WriterAuthority`).
+    pub(crate) fn writer(&self) -> (u64, [u8; 16]) {
+        (1, self.writer)
+    }
+
+    /// The store's authoritative UTC seconds (every record's clock).
+    pub async fn now(&self) -> Result<u64, StoreError> {
+        Ok(self.store.clock().await?.unix_seconds)
+    }
+
+    /// The records at `items` (scope, schema, key), read at one point: each value or `None`, in order.
+    pub async fn read(
+        &self,
+        items: &[(&Scope, &str, &[u8])],
+    ) -> Result<Vec<Option<SecureVec>>, StoreError> {
+        let addresses = items
+            .iter()
+            .map(|(scope, schema, key)| scope.address(schema, key))
+            .collect::<Result<Vec<_>, _>>()?;
+        let borrowed: Vec<([u8; 16], &[u8])> =
+            addresses.iter().map(|(n, k)| (*n, k.as_slice())).collect();
+        self.read_raw(&borrowed).await
+    }
+
+    /// The values at native `addresses` (namespace, key), read at one point: each value or `None`, in order. Core's
+    /// own fixed-layout owners (the journal) address rows outside the record framing.
+    pub(crate) async fn read_raw(
+        &self,
+        addresses: &[([u8; 16], &[u8])],
+    ) -> Result<Vec<Option<SecureVec>>, StoreError> {
+        match self.store.read(addresses, None).await? {
+            ReadOut::Values {
+                observed_at,
+                values,
+            } if values.len() == addresses.len()
+                && observed_at.authority == self.store.info().clock_authority =>
+            {
+                Ok(values
+                    .into_iter()
+                    .map(|v| v.map(|v| SecureVec::from(v.into_vec())))
+                    .collect())
+            }
+            _ => Err(StoreError::Corrupt),
+        }
+    }
+
+    /// The record at `key` of `schema` in `scope`.
+    pub async fn get(
+        &self,
+        scope: &Scope,
+        schema: &str,
+        key: &[u8],
+    ) -> Result<Option<SecureVec>, StoreError> {
+        self.read(&[(scope, schema, key)])
+            .await?
+            .pop()
+            .ok_or(StoreError::Corrupt)
+    }
+
+    /// One page of the records of `schema` in `scope` whose key starts with `prefix`, after `after` (a key a page
+    /// returned), in key order.
+    pub async fn scan(
+        &self,
+        scope: &Scope,
+        schema: &str,
+        prefix: &[u8],
+        after: Option<&[u8]>,
+    ) -> Result<Page, StoreError> {
+        let (namespace, frame) = scope.frame(schema)?;
+        let (_, wanted) = scope.address(schema, prefix)?;
+        let after = after
+            .map(|key| scope.address(schema, key).map(|(_, at)| at))
+            .transpose()?;
+        let raw = self.scan_raw(namespace, &wanted, after.as_deref()).await?;
+        let own = |key: &[u8]| {
+            key.strip_prefix(frame.as_slice())
+                .map(<[u8]>::to_vec)
+                .ok_or(StoreError::Corrupt)
+        };
+        Ok(Page {
+            rows: raw
+                .rows
+                .into_iter()
+                .map(|(key, value)| Ok((own(&key)?, value)))
+                .collect::<Result<_, StoreError>>()?,
+            next: raw.next.as_deref().map(own).transpose()?,
+            generation: raw.generation,
+        })
+    }
+
+    /// One page of the rows at native keys in `namespace` starting with `prefix`, after the native key `after`, in
+    /// key order: core's fixed-layout owners (the audit heads) list their rows here.
+    pub(crate) async fn scan_raw(
+        &self,
+        namespace: [u8; 16],
+        prefix: &[u8],
+        after: Option<&[u8]>,
+    ) -> Result<Page, StoreError> {
+        let request = ScanRequest {
+            dataset: self.store.info().dataset,
+            namespace,
+            prefix,
+            after,
+            generation: None,
+            allow_change: true,
+            max_items: PAGE_ROWS,
+            max_bytes: PAGE_BYTES,
+        };
+        match self.store.scan(&request).await? {
+            ScanOut::Page {
+                rows,
+                next,
+                generation,
+            } => {
+                let mut page = Page {
+                    rows: Vec::with_capacity(rows.len()),
+                    next,
+                    generation,
+                };
+                for (key, value) in rows {
+                    if !key.starts_with(prefix) {
+                        return Err(StoreError::Corrupt);
+                    }
+                    page.rows.push((key, SecureVec::from(value.into_vec())));
+                }
+                Ok(page)
+            }
+            ScanOut::Stale => Err(StoreError::Unavailable(
+                "the scan's generation changed".to_owned(),
+            )),
+        }
+    }
+
+    /// One atomic commit of `ops`: every condition holds and every write applies, or none does. An uncertain answer
+    /// is re-driven as the identical attempt ([`CoreStore::redrive`]) up to twice before it is reported.
+    pub async fn commit(&self, ops: &[Op<'_>]) -> Result<Outcome, StoreError> {
+        let attempt = self.commit_attempt(ops)?;
+        self.settle(&attempt).await
+    }
+
+    /// `ops` as one retained attempt (rc1's exactly-once candidate): its slot and sequence leased, its operation id
+    /// minted and its rows kept, so [`CoreStore::redrive`] re-sends the IDENTICAL attempt after an uncertain answer.
+    /// The attempt holds its slot until it is dropped; dropped undecided, the slot goes back at the next sequence, so
+    /// no later commit is read as this one.
+    pub fn commit_attempt(&self, ops: &[Op<'_>]) -> Result<Attempt<'_>, StoreError> {
+        let (conditions, writes) = rows_of(ops)?;
+        self.attempt(conditions, writes)
+    }
+
+    /// [`CoreStore::commit_attempt`] at native addresses (core's fixed-layout owners: the money writer): `conditions`
+    /// (namespace, key, the value it must hold, or `None` for absent) and `writes` (namespace, key, the value, or
+    /// `None` to delete).
+    pub(crate) fn commit_attempt_raw(
+        &self,
+        conditions: Vec<([u8; 16], Vec<u8>, Option<SecureVec>)>,
+        writes: Vec<([u8; 16], Vec<u8>, Option<SecureVec>)>,
+    ) -> Result<Attempt<'_>, StoreError> {
+        self.attempt(conditions, writes)
+    }
+
+    /// One send of `attempt`, identical every time (the same slot, sequence, operation and rows): its decision, or
+    /// `StoreError::Unavailable` when the store's answer is uncertain (send it again; never a new attempt).
+    pub async fn redrive(&self, attempt: &Attempt<'_>) -> Result<Outcome, StoreError> {
+        match self.verdict(attempt).await? {
+            Verdict::Applied => Ok(Outcome::Applied),
+            Verdict::ConditionConflict => Ok(Outcome::Conflict),
+            Verdict::CapacityRefused { .. } => Err(StoreError::Refused(
+                busbar_plugin_sdk::fail::refused::R_BUDGET,
+            )),
+            _ => Err(StoreError::Corrupt),
+        }
+    }
+
+    /// One send of `attempt`: the store's verdict, or `StoreError::Unavailable` when its answer is uncertain.
+    async fn verdict(&self, attempt: &Attempt<'_>) -> Result<Verdict, StoreError> {
+        self.verdict_of(&attempt.head, &attempt.conditions, &attempt.writes)
+            .await
+    }
+
+    /// One send of the attempt `head` names with `conditions` and `writes`.
+    async fn verdict_of(
+        &self,
+        head: &CandidateHead,
+        conditions: &[Row],
+        writes: &[Row],
+    ) -> Result<Verdict, StoreError> {
+        let predicates: Vec<Condition<'_>> = conditions
+            .iter()
+            .map(|(namespace, key, expected)| Condition {
+                namespace: *namespace,
+                key,
+                expected: expected.as_ref().map(SecureVec::as_slice),
+            })
+            .collect();
+        let mutations: Vec<Mutation<'_>> = writes
+            .iter()
+            .map(|(namespace, key, value)| match value {
+                Some(value) => Mutation::Put {
+                    namespace: *namespace,
+                    key,
+                    value: value.as_slice(),
+                },
+                None => Mutation::Delete {
+                    namespace: *namespace,
+                    key,
+                },
+            })
+            .collect();
+        match self.store.commit(head, &predicates, &mutations).await {
+            Ok(verdict) => Ok(verdict),
+            Err(Failure::Unknown(why)) => Err(StoreError::Unavailable(why)),
+            Err(other) => Err(other.into()),
+        }
+    }
+
+    /// `attempt` sent, and re-sent identically after an uncertain answer, up to [`REDRIVES`] times.
+    async fn settle(&self, attempt: &Attempt<'_>) -> Result<Outcome, StoreError> {
+        let mut last = StoreError::Unavailable(String::new());
+        for _ in 0..=REDRIVES {
+            match self.redrive(attempt).await {
+                Err(StoreError::Unavailable(why)) => last = StoreError::Unavailable(why),
+                decided => return decided,
+            }
+        }
+        Err(last)
+    }
+
+    /// A retained attempt over native rows: a slot and sequence leased, an operation id minted.
+    fn attempt(&self, conditions: Vec<Row>, writes: Vec<Row>) -> Result<Attempt<'_>, StoreError> {
+        let lease = {
+            let mut pool = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
+            let (slot, seq) = pool.pop().ok_or(StoreError::Busy)?;
+            Lease {
+                pool: &self.slots,
+                slot,
+                seq,
+            }
+        };
+        let operation = busbar_crypto::random::<16>()
+            .map_err(|_| StoreError::Unavailable("no entropy for the operation".to_owned()))?;
+        let head = CandidateHead {
+            id: AttemptId {
+                dataset: self.store.info().dataset,
+                writer: self.writer,
+                operation,
+                writer_epoch: 1,
+                execution_epoch: 1,
+            },
+            codec: CODEC_VERSION,
+            slot: lease.slot,
+            seq: lease.seq,
+            time: None,
+        };
+        Ok(Attempt {
+            _lease: lease,
+            head,
+            conditions,
+            writes,
+        })
+    }
+
+    /// One atomic commit at native addresses: `conditions` (namespace, key, the value it must hold, or `None` for
+    /// absent) all hold and `writes` (namespace, key, the value, or `None` to delete) all apply, or none does.
+    pub(crate) async fn commit_raw(
+        &self,
+        conditions: &[RawRow<'_>],
+        writes: &[RawRow<'_>],
+    ) -> Result<Outcome, StoreError> {
+        let owned = |rows: &[RawRow<'_>]| -> Vec<Row> {
+            rows.iter()
+                .map(|(n, k, v)| (*n, k.clone(), v.map(|v| SecureVec::from(v.to_vec()))))
+                .collect()
+        };
+        let attempt = self.attempt(owned(conditions), owned(writes))?;
+        self.settle(&attempt).await
+    }
+
+    /// `attempt` sent, and re-sent identically after an uncertain answer, up to [`REDRIVES`] times: its verdict.
+    async fn decide(&self, attempt: &Attempt<'_>) -> Result<Verdict, StoreError> {
+        let mut last = StoreError::Unavailable(String::new());
+        for _ in 0..=REDRIVES {
+            match self.verdict(attempt).await {
+                Err(StoreError::Unavailable(why)) => last = StoreError::Unavailable(why),
+                decided => return decided,
+            }
+        }
+        Err(last)
+    }
+
+    /// rc1's single-use claim (persistence `claims.rs` `redeem`): `token` claimed under (`owner`, `kind`) until
+    /// `expires_at` (store seconds, inclusive), committed ATOMICALLY with `effect` (rows written only by the one caller
+    /// that wins). The claim lives where rc1 keeps it: the namespace `partition(busbar.claims1, [owner, kind])`, the key
+    /// `C ‖ framed(busbar.claims1, owner, kind, token)`, the value `1 ‖ expires_at BE`. As rc1: a claim whose own
+    /// expiry has passed is `Expired` and nothing is written; a live claim is `AlreadyClaimed`; a lapsed one is replaced
+    /// only while both its lapse and the new expiry still hold at the store's clock (both time guards in the commit).
+    /// The attempt is the logical claim's own (rc1's `claim_logical`, keyed by the digest of owner, kind, token and
+    /// expiry): one cancelled or left uncertain is kept, its slot held, and the next call for the same claim re-sends it
+    /// identically before anything new is planned; a call while it is in flight is refused as contended.
+    pub async fn redeem(
+        &self,
+        owner: &str,
+        kind: &str,
+        token: &str,
+        expires_at: u64,
+        effect: &[Op<'_>],
+    ) -> Result<Claim, StoreError> {
+        let logical = claim_logical(owner, kind, token, expires_at);
+        let (namespace, key) = claim_address(owner, kind, token)?;
+        let before = expires_at.checked_add(1);
+        let (effect_conditions, effect_writes) = rows_of(effect)?;
+        let authority = self.store.info().clock_authority;
+        let within = |at: u64| before.is_none_or(|before| at < before);
+        for _ in 0..CLAIM_ATTEMPTS {
+            if let Some(verdict) = self.resume(logical).await? {
+                match claim_of(verdict, expires_at)? {
+                    Some(decided) => return Ok(decided),
+                    None => continue,
+                }
+            }
+            let time = TimeGuard {
+                not_before: None,
+                before,
+            };
+            let read =
+                Box::pin(self.store.read(&[(namespace, key.as_slice())], Some(time))).await?;
+            let (now, previous) = match read {
+                ReadOut::TimeGuardFailed { observed_at } => {
+                    if observed_at.authority != authority || within(observed_at.unix_seconds) {
+                        return Err(StoreError::Corrupt);
+                    }
+                    return Ok(Claim::Expired);
+                }
+                ReadOut::Values {
+                    observed_at,
+                    mut values,
+                } => {
+                    if observed_at.authority != authority
+                        || !within(observed_at.unix_seconds)
+                        || values.len() != 1
+                    {
+                        return Err(StoreError::Corrupt);
+                    }
+                    let previous = values.pop().flatten().map(|v| v.into_vec());
+                    (observed_at.unix_seconds, previous)
+                }
+            };
+            let lower = match &previous {
+                Some(value) => {
+                    let expiry = claim_expiry(value).ok_or(StoreError::Corrupt)?;
+                    if expiry >= now {
+                        return Ok(Claim::AlreadyClaimed);
+                    }
+                    Some(expiry.checked_add(1).ok_or(StoreError::Corrupt)?)
+                }
+                None => None,
+            };
+            let mut conditions = vec![(namespace, key.clone(), previous.map(SecureVec::from))];
+            conditions.extend(effect_conditions.iter().cloned());
+            let claimed = SecureVec::from(claim_value(expires_at));
+            let mut writes = vec![(namespace, key.clone(), Some(claimed))];
+            writes.extend(effect_writes.iter().cloned());
+            let time = TimeGuard {
+                not_before: lower,
+                before,
+            };
+            self.park(logical, time, conditions, writes)?;
+            if let Some(verdict) = self.resume(logical).await? {
+                if let Some(decided) = claim_of(verdict, expires_at)? {
+                    return Ok(decided);
+                }
+            }
+        }
+        Err(StoreError::Unavailable(
+            "the claim repeatedly conflicted".to_owned(),
+        ))
+    }
+
+    /// [`CoreStore::redeem`] for a SINGLE-USE claim guarding something outside the store (rc1's `redeem_since`):
+    /// `issued_at` (store seconds) is the earliest instant an earlier spend of the token could still bind this one.
+    /// After a detected store restore (the dataset's restore band, rc1's `busbar.restore.v1` `band` row in the
+    /// `busbar.boot` scope, read once), a claim binding back to before the restore was detected may have been spent in
+    /// the window the restore lost: it is `AlreadyClaimed` and nothing is written.
+    pub async fn redeem_since(
+        &self,
+        owner: &str,
+        kind: &str,
+        token: &str,
+        issued_at: u64,
+        expires_at: u64,
+        effect: &[Op<'_>],
+    ) -> Result<Claim, StoreError> {
+        let restored_at = match self.restored_at.get() {
+            Some(at) => *at,
+            None => {
+                let scope = Scope::host_private("busbar.boot")?;
+                let band = self.get(&scope, "busbar.restore.v1", b"band").await?;
+                let at = match band.as_ref().map(SecureVec::as_slice) {
+                    None => None,
+                    Some(row) => match (row.get(..8), row.get(8..)) {
+                        (Some(epoch), Some(at))
+                            if row.len() == 16 && epoch.iter().any(|b| *b != 0) =>
+                        {
+                            Some(u64::from_be_bytes(
+                                at.try_into().map_err(|_| StoreError::Corrupt)?,
+                            ))
+                        }
+                        _ => return Err(StoreError::Corrupt),
+                    },
+                };
+                *self.restored_at.get_or_init(|| at)
+            }
+        };
+        if restored_at.is_some_and(|at| issued_at < at) {
+            return Ok(Claim::AlreadyClaimed);
+        }
+        self.redeem(owner, kind, token, expires_at, effect).await
+    }
+
+    /// The logical claim `logical`'s attempt kept: a slot leased and an operation id minted for it.
+    fn park(
+        &self,
+        logical: [u8; 32],
+        time: TimeGuard,
+        conditions: Vec<Row>,
+        writes: Vec<Row>,
+    ) -> Result<(), StoreError> {
+        let attempt = self.attempt(conditions, writes)?;
+        let Attempt {
+            _lease: lease,
+            mut head,
+            conditions,
+            writes,
+        } = attempt;
+        // The slot stays leased while the attempt is kept: it goes back when the attempt is decided.
+        std::mem::forget(lease);
+        head.time = Some(time);
+        let mut parked = self.parked.lock().unwrap_or_else(PoisonError::into_inner);
+        parked.insert(
+            logical,
+            Parked {
+                head,
+                conditions,
+                writes,
+                sending: false,
+            },
+        );
+        Ok(())
+    }
+
+    /// The kept attempt of `logical` sent (re-sent identically after an uncertain answer, up to [`REDRIVES`] times):
+    /// its verdict once decided (the attempt dropped and its slot given back), `None` when none is kept, an error
+    /// while it is uncertain (it stays kept) or another call is sending it.
+    async fn resume(&self, logical: [u8; 32]) -> Result<Option<Verdict>, StoreError> {
+        let kept = {
+            let mut parked = self.parked.lock().unwrap_or_else(PoisonError::into_inner);
+            match parked.get_mut(&logical) {
+                None => return Ok(None),
+                Some(p) if p.sending => {
+                    return Err(StoreError::Unavailable("the claim is in flight".to_owned()))
+                }
+                Some(p) => {
+                    p.sending = true;
+                    (p.head, p.conditions.clone(), p.writes.clone())
+                }
+            }
+        };
+        // Cancelled mid-send, the attempt stays kept and the next call re-sends it.
+        let sending = Sending {
+            parked: &self.parked,
+            logical,
+        };
+        let (head, conditions, writes) = kept;
+        let mut last = StoreError::Unavailable(String::new());
+        for _ in 0..=REDRIVES {
+            match self.verdict_of(&head, &conditions, &writes).await {
+                Err(StoreError::Unavailable(why)) => last = StoreError::Unavailable(why),
+                // Decided (or refused with no effect): the attempt is dropped and its slot goes back.
+                decided => {
+                    drop(sending);
+                    let mut parked = self.parked.lock().unwrap_or_else(PoisonError::into_inner);
+                    parked.remove(&logical);
+                    drop(parked);
+                    let mut pool = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
+                    pool.push((head.slot, head.seq + 1));
+                    return decided.map(Some);
+                }
+            }
+        }
+        Err(last)
+    }
+
+    /// rc1's claim maintenance for (`owner`, `kind`): every claim lapsed at the store's clock deleted, each under a
+    /// guard over the value read and a time guard that it is still lapsed; how many.
+    pub async fn sweep_claims(&self, owner: &str, kind: &str) -> Result<u64, StoreError> {
+        let namespace = partition(&CLAIMS, &[owner.as_bytes(), kind.as_bytes()]);
+        let prefix = framed(b'C', &[&CLAIMS, owner.as_bytes(), kind.as_bytes()])?;
+        let now = self.now().await?;
+        let (mut after, mut removed) = (None::<Vec<u8>>, 0);
+        loop {
+            let page = Box::pin(self.scan_raw(namespace, &prefix, after.as_deref())).await?;
+            for (key, value) in page.rows {
+                let expiry = claim_expiry(value.as_slice()).ok_or(StoreError::Corrupt)?;
+                if expiry >= now {
+                    continue;
+                }
+                let held = vec![(namespace, key.clone(), Some(value))];
+                let mut attempt = self.attempt(held, vec![(namespace, key, None)])?;
+                attempt.head.time = Some(TimeGuard {
+                    not_before: expiry.checked_add(1),
+                    before: None,
+                });
+                if matches!(self.decide(&attempt).await, Ok(Verdict::Applied)) {
+                    removed += 1;
+                }
+            }
+            match page.next {
+                Some(next) => after = Some(next),
+                None => return Ok(removed),
+            }
+        }
+    }
+}
+
+/// A claim attempt kept across a cancelled or uncertain send: its identity (leased slot, sequence, operation, time
+/// guards) and rows, and whether a call is sending it now.
+struct Parked {
+    head: CandidateHead,
+    conditions: Vec<Row>,
+    writes: Vec<Row>,
+    sending: bool,
+}
+
+impl std::fmt::Debug for Parked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Parked")
+            .field("slot", &self.head.slot)
+            .field("seq", &self.head.seq)
+            .finish()
+    }
+}
+
+/// A kept attempt marked in flight; dropped (decided, uncertain or cancelled), it is free to be sent again.
+struct Sending<'s> {
+    parked: &'s Mutex<HashMap<[u8; 32], Parked>>,
+    logical: [u8; 32],
+}
+
+impl Drop for Sending<'_> {
+    fn drop(&mut self) {
+        let mut parked = self.parked.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(p) = parked.get_mut(&self.logical) {
+            p.sending = false;
+        }
+    }
+}
+
+/// rc1's logical claim digest: SHA-256(`busbar.claim-attempt.v1` ‖ (u64 BE len ‖ owner, kind, token) ‖ expiry BE).
+fn claim_logical(owner: &str, kind: &str, token: &str, expires_at: u64) -> [u8; 32] {
+    let lens =
+        [owner, kind, token].map(|p| u64::try_from(p.len()).unwrap_or(u64::MAX).to_be_bytes());
+    let expiry = expires_at.to_be_bytes();
+    busbar_crypto::sha256_parts(&[
+        b"busbar.claim-attempt.v1".as_slice(),
+        &lens[0],
+        owner.as_bytes(),
+        &lens[1],
+        kind.as_bytes(),
+        &lens[2],
+        token.as_bytes(),
+        &expiry,
+    ])
+}
+
+/// A claim commit's verdict as rc1 reads it (`outcome`): `None` for a lost race (plan again).
+fn claim_of(verdict: Verdict, expires_at: u64) -> Result<Option<Claim>, StoreError> {
+    Ok(Some(match verdict {
+        Verdict::Applied => Claim::Claimed,
+        Verdict::ConditionConflict => return Ok(None),
+        Verdict::TimeGuardFailed { observed_at } if observed_at.unix_seconds > expires_at => {
+            Claim::Expired
+        }
+        Verdict::TimeGuardFailed { .. } => Claim::AlreadyClaimed,
+        Verdict::CapacityRefused { .. } => {
+            return Err(StoreError::Refused(
+                busbar_plugin_sdk::fail::refused::R_BUDGET,
+            ))
+        }
+        _ => return Err(StoreError::Corrupt),
+    }))
+}
+
+/// rc1's claim owner namespace (persistence `claims.rs`).
+const CLAIMS: [u8; 16] = *b"busbar.claims1\0\0";
+/// The most attempts of one claim whose commit lost a race.
+const CLAIM_ATTEMPTS: usize = 8;
+
+/// What a claim came to (rc1's `ClaimOutcome`, decided).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Claim {
+    /// This caller won it: its effect was written with it.
+    Claimed,
+    /// Another caller holds it, live.
+    AlreadyClaimed,
+    /// Its expiry has passed at the store's clock.
+    Expired,
+}
+
+/// rc1's `claim_address`: (`partition(busbar.claims1, [owner, kind])`, `C ‖ framed(busbar.claims1, owner, kind,
+/// token)`).
+pub fn claim_address(
+    owner: &str,
+    kind: &str,
+    token: &str,
+) -> Result<([u8; 16], Vec<u8>), StoreError> {
+    let parts: [&[u8]; 4] = [&CLAIMS, owner.as_bytes(), kind.as_bytes(), token.as_bytes()];
+    Ok((
+        partition(&CLAIMS, &[owner.as_bytes(), kind.as_bytes()]),
+        framed(b'C', &parts)?,
+    ))
+}
+
+/// rc1's `claim_value`: `1 ‖ expires_at BE`.
+pub fn claim_value(expires_at: u64) -> Vec<u8> {
+    let mut value = vec![1];
+    value.extend_from_slice(&expires_at.to_be_bytes());
+    value
+}
+
+/// A claim value's expiry; `None` for anything but `1 ‖ 8 bytes`.
+pub fn claim_expiry(value: &[u8]) -> Option<u64> {
+    match value.split_first() {
+        Some((1, expiry)) => Some(u64::from_be_bytes(expiry.try_into().ok()?)),
+        _ => None,
+    }
+}
+
+/// `ops` as native rows: the conditions and the writes, each value owned (wiped as it drops).
+fn rows_of(ops: &[Op<'_>]) -> Result<(Vec<Row>, Vec<Row>), StoreError> {
+    let (mut conditions, mut writes) = (Vec::new(), Vec::new());
+    for op in ops {
+        let (scope, schema, key, value, write) = match *op {
+            Op::Absent { scope, schema, key } => (scope, schema, key, None, false),
+            Op::Exact {
+                scope,
+                schema,
+                key,
+                value,
+            } => (scope, schema, key, Some(value), false),
+            Op::Put {
+                scope,
+                schema,
+                key,
+                value,
+            } => (scope, schema, key, Some(value), true),
+            Op::Delete { scope, schema, key } => (scope, schema, key, None, true),
+        };
+        let (n, k) = scope.address(schema, key)?;
+        let row = (n, k, value.map(|v| SecureVec::from(v.to_vec())));
+        if write {
+            writes.push(row);
+        } else {
+            conditions.push(row);
+        }
+    }
+    Ok((conditions, writes))
+}
+
+/// One native row of an attempt: its namespace, key and value (`None`: absent, or a delete).
+type Row = ([u8; 16], Vec<u8>, Option<SecureVec>);
+/// A row as a caller names it: its value borrowed (`None`: absent, or a delete).
+type RawRow<'a> = ([u8; 16], Vec<u8>, Option<&'a [u8]>);
+
+/// One commit kept whole for an exactly-once re-drive (rc1's retained candidate): its identity (the leased slot and
+/// sequence, the operation id) and its rows, values wiped as they drop.
+pub struct Attempt<'s> {
+    _lease: Lease<'s>,
+    head: CandidateHead,
+    conditions: Vec<Row>,
+    writes: Vec<Row>,
+}
+
+impl std::fmt::Debug for Attempt<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Attempt")
+            .field("slot", &self.head.slot)
+            .field("seq", &self.head.seq)
+            .finish()
+    }
+}
+
+/// The linked store image `module` names: an image's stamp name, its alias, or either without its
+/// `busbar-store-`/`store-` prefix.
+fn store_image<'i>(
+    images: &'i [busbar_host::Image],
+    module: &str,
+) -> Option<&'i busbar_host::Image> {
+    images.iter().find(|image| {
+        image.kind == busbar_plugin_sdk::ffi::KindCode::Store && image.answers_to(module)
+    })
+}
+
+/// `--validate`'s open of the node's store (rc1's DRY_RUN check): its CHECK alone; nothing when no linked image is
+/// that store. rc1's private-reach lines, or its refusal.
+pub fn check(
+    images: &[busbar_host::Image],
+    settled: &busbar_config::Settled,
+) -> Result<Vec<String>, busbar_errors::Refusal> {
+    let (module, settings) = settled.store();
+    let accept = busbar_host::egress::Accept(settled.accept(&["store"]));
+    store_image(images, &module).map_or(Ok(Vec::new()), |image| {
+        busbar_host::store::Store::check(image, settings.as_bytes(), accept)
+    })
+}
+
+/// The node's store: the linked store image `settled`'s `store:` section names (its `module`: an image's stamp name,
+/// its alias, or either without its `busbar-store-`/`store-` prefix), opened with its `settings`. `Ok(None)`, said
+/// once, when no linked image is that store (a dropped-in store waits for its loader): what needs a store then
+/// refuses rather than keeping state nowhere.
+pub fn open(
+    images: &[busbar_host::Image],
+    settled: &busbar_config::Settled,
+) -> Result<Option<Arc<CoreStore>>, busbar_errors::Refusal> {
+    open_with(images, settled, None)
+}
+
+/// Like [`open`], passing `opening` so network stores (`postgres`, `mysql`, `valkey`) can use connection NEEDs.
+pub fn open_with(
+    images: &[busbar_host::Image],
+    settled: &busbar_config::Settled,
+    opening: Option<&busbar_host::needs::Opening>,
+) -> Result<Option<Arc<CoreStore>>, busbar_errors::Refusal> {
+    let (module, settings) = settled.store();
+    let Some(image) = store_image(images, &module) else {
+        crate::pipeline::warn(&format!(
+            "store: module `{module}` is not a linked store; nothing is kept in a store this run"
+        ));
+        return Ok(None);
+    };
+    let accept = busbar_host::egress::Accept(settled.accept(&["store"]));
+    let store = Store::open_with(image, settings.as_bytes(), opening, accept)?;
+    let core = CoreStore::new(store)
+        .map_err(|e| busbar_errors::Refusal::new(9007, format!("store: {e:?}")))?;
+    Ok(Some(Arc::new(core)))
+}
+
+/// Reads the persisted principal-namespace receipt head SHA-256 from `store` on a fresh runtime thread.
+pub fn read_principal_head(store: &Arc<CoreStore>) -> Result<Option<String>, String> {
+    let store = Arc::clone(store);
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| format!("store runtime failed: {e}"))?;
+        rt.block_on(async move {
+            let scope = Scope::host_private("busbar.principal-namespace")
+                .map_err(|e| format!("principal scope: {e:?}"))?;
+            let raw = store
+                .get(&scope, "receipt", b"head")
+                .await
+                .map_err(|e| format!("store read failed: {e:?}"))?;
+            match raw {
+                Some(bytes) => std::str::from_utf8(bytes.as_slice())
+                    .map(|s| Some(s.to_owned()))
+                    .map_err(|_| "stored principal receipt head is not valid UTF-8".to_owned()),
+                None => Ok(None),
+            }
+        })
+    })
+    .join()
+    .map_err(|_| "store worker panicked".to_owned())?
+}
+
+/// How [`commit_principal_cas`] predicates and mutates the `("receipt", b"pending")` fence row.
+pub enum PendingMode {
+    /// Require the pending fence row to be absent (never clears an active pending transition).
+    RequireAbsent,
+    /// Match the observed pending fence bytes by CAS and delete them if present.
+    ClearIfPresent(Option<Vec<u8>>),
+}
+
+/// Checks whether a principal transition pending fence marker exists in `store`, returning its bytes.
+pub fn check_principal_pending(store: &Arc<CoreStore>) -> Result<Option<Vec<u8>>, String> {
+    let store = Arc::clone(store);
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| format!("store runtime failed: {e}"))?;
+        rt.block_on(async move {
+            let scope = Scope::host_private("busbar.principal-namespace")
+                .map_err(|e| format!("principal scope: {e:?}"))?;
+            store
+                .get(&scope, "receipt", b"pending")
+                .await
+                .map(|v| v.map(|b| b.as_slice().to_vec()))
+                .map_err(|e| format!("store read failed: {e:?}"))
+        })
+    })
+    .join()
+    .map_err(|_| "store worker panicked".to_owned())?
+}
+
+/// Atomically updates the principal-namespace receipt head with compare-and-swap against `expected_head`
+/// and `pending_mode`.
+pub fn commit_principal_cas(
+    store: &Arc<CoreStore>,
+    expected_head: Option<&str>,
+    new_head: &str,
+    extra: Vec<(&'static str, &'static [u8], Vec<u8>)>,
+    pending_mode: PendingMode,
+) -> Result<(), String> {
+    let store = Arc::clone(store);
+    let expected = expected_head.map(|s| s.as_bytes().to_vec());
+    let head_bytes = new_head.as_bytes().to_vec();
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| format!("store runtime failed: {e}"))?;
+        rt.block_on(async move {
+            let scope = Scope::host_private("busbar.principal-namespace")
+                .map_err(|e| format!("principal scope: {e:?}"))?;
+            let mut ops = Vec::with_capacity(4 + extra.len());
+            ops.push(match expected.as_deref() {
+                Some(prev) => Op::Exact {
+                    scope: &scope,
+                    schema: "receipt",
+                    key: b"head",
+                    value: prev,
+                },
+                None => Op::Absent {
+                    scope: &scope,
+                    schema: "receipt",
+                    key: b"head",
+                },
+            });
+            match &pending_mode {
+                PendingMode::RequireAbsent | PendingMode::ClearIfPresent(None) => {
+                    ops.push(Op::Absent {
+                        scope: &scope,
+                        schema: "receipt",
+                        key: b"pending",
+                    });
+                }
+                PendingMode::ClearIfPresent(Some(prev_pending)) => {
+                    ops.push(Op::Exact {
+                        scope: &scope,
+                        schema: "receipt",
+                        key: b"pending",
+                        value: prev_pending,
+                    });
+                    ops.push(Op::Delete {
+                        scope: &scope,
+                        schema: "receipt",
+                        key: b"pending",
+                    });
+                }
+            }
+            ops.push(Op::Put {
+                scope: &scope,
+                schema: "receipt",
+                key: b"head",
+                value: &head_bytes,
+            });
+            for (schema, key, value) in &extra {
+                ops.push(Op::Put {
+                    scope: &scope,
+                    schema,
+                    key,
+                    value,
+                });
+            }
+            match store.commit(&ops).await {
+                Ok(Outcome::Applied) => Ok(()),
+                Ok(Outcome::Conflict) => {
+                    Err("principal transition store conflict: predecessor state changed".to_owned())
+                }
+                Err(e) => Err(format!("store commit failed: {e:?}")),
+            }
+        })
+    })
+    .join()
+    .map_err(|_| "store worker panicked".to_owned())?
+}
+
+/// The most bytes of a plugin record's key and value (rc1 `MAX_KEY`, `MAX_VALUE`), and the most ops of one commit.
+const MAX_RECORD_KEY: usize = 1024;
+const MAX_RECORD_VALUE: usize = 64 * 1024;
+const MAX_RECORD_OPS: usize = busbar_plugin_sdk::records::commit::MAX_OPS as usize;
+/// The longest life core grants a record (rc1 `MAX_TTL_S`).
+const MAX_RECORD_TTL: u64 = 30 * 24 * 3600;
+/// How many times a commit whose judged records changed under it is judged again (rc1 `conflict_retries`).
+const RECORD_RETRIES: usize = 3;
+/// The most store pages one LIST reads.
+const LIST_PAGES: usize = 64;
+
+/// Why a record op was not done (rc1 `RecordsDenied`, as a NEED's answer).
+pub use busbar_plugin_sdk::host_side::needs::NeedErr as RecordsDenied;
+
+/// One op of a plugin-records commit (rc1 `CommitOp`): `caller` = in the commit's caller scope, else the
+/// instance's own; a PUT `sealed` under [`RowSeal`].
+#[derive(Clone, Copy, Debug)]
+pub enum RecOp<'a> {
+    Absent {
+        key: &'a [u8],
+        caller: bool,
+    },
+    Present {
+        key: &'a [u8],
+        caller: bool,
+    },
+    Equals {
+        key: &'a [u8],
+        value: &'a [u8],
+        caller: bool,
+    },
+    Put {
+        key: &'a [u8],
+        value: &'a [u8],
+        ttl_s: u64,
+        caller: bool,
+        sealed: bool,
+    },
+    Del {
+        key: &'a [u8],
+        caller: bool,
+    },
+}
+
+impl RecOp<'_> {
+    fn parts(&self) -> (&[u8], &[u8], bool) {
+        match *self {
+            Self::Absent { key, caller }
+            | Self::Present { key, caller }
+            | Self::Del { key, caller } => (key, &[], caller),
+            Self::Equals { key, value, caller }
+            | Self::Put {
+                key, value, caller, ..
+            } => (key, value, caller),
+        }
+    }
+
+    fn predicate(&self) -> bool {
+        matches!(
+            self,
+            Self::Absent { .. } | Self::Present { .. } | Self::Equals { .. }
+        )
+    }
+}
+
+/// What a commit came to (rc1 `CommitOutcome`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecOutcome {
+    Applied,
+    /// The op at this index did not hold: nothing was applied.
+    Conflict(u32),
+}
+
+/// rc1's plugin records (`StoreRecords`): the host-private scope of one (stamp, instance), the store's clock, the
+/// 30-day ceiling, a sealed record under [`RowSeal`] (label [`SEALED_LABEL`]) bound to its stamp, instance, scope,
+/// key and expiry; a commit judged against one coherent read and applied under exact predicates on what it judged,
+/// judged again when a writer changed it.
+pub struct PluginRecords {
+    store: Arc<CoreStore>,
+    seal: Option<RowSeal>,
+}
+
+impl std::fmt::Debug for PluginRecords {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PluginRecords")
+    }
+}
+
+fn unavailable<T>(_: T) -> RecordsDenied {
+    RecordsDenied::Unavailable
+}
+
+/// A key and value within rc1's bounds.
+fn sized(key: &[u8], value: &[u8]) -> Result<(), RecordsDenied> {
+    if key.len() > MAX_RECORD_KEY || value.len() > MAX_RECORD_VALUE {
+        return Err(RecordsDenied::Limit);
+    }
+    Ok(())
+}
+
+/// The live record `(sealed, body)` of a stored value at `now`; bytes no owner wrote are a store fault.
+fn live(raw: Option<&[u8]>, now: u64) -> Result<Option<(bool, &[u8])>, RecordsDenied> {
+    let Some(raw) = raw else { return Ok(None) };
+    let (expires_at, sealed, body) = opened(raw).ok_or(RecordsDenied::Unavailable)?;
+    Ok((expires_at == 0 || now < expires_at).then_some((sealed, body)))
+}
+
+fn expiry(now: u64, ttl_s: u64) -> u64 {
+    if ttl_s == 0 {
+        0
+    } else {
+        now.saturating_add(ttl_s.min(MAX_RECORD_TTL))
+    }
+}
+
+impl PluginRecords {
+    pub fn new(store: Arc<CoreStore>, at_rest_key: Option<&[u8]>) -> Self {
+        let seal = at_rest_key.and_then(|key| RowSeal::new(SEALED_LABEL, key));
+        Self { store, seal }
+    }
+
+    /// The live record at `key` (in `caller`'s scope, or the instance's own); `sealed` reads a sealed one.
+    pub async fn get(
+        &self,
+        (stamp, name): (&str, &str),
+        caller: Option<&[u8; 32]>,
+        key: &[u8],
+        sealed: bool,
+    ) -> Result<Option<SecureVec>, RecordsDenied> {
+        sized(key, &[])?;
+        let seal = if sealed {
+            Some(self.seal.as_ref().ok_or(RecordsDenied::Denied)?)
+        } else {
+            None
+        };
+        let scope = Scope::plugin(stamp, name).map_err(unavailable)?;
+        let raw = self
+            .store
+            .get(&scope, PLUGIN_RECORDS, &plugin_key(caller, key))
+            .await;
+        let raw = raw.map_err(unavailable)?;
+        let now = self.store.now().await.map_err(unavailable)?;
+        let Some((was_sealed, body)) = live(raw.as_deref(), now)? else {
+            return Ok(None);
+        };
+        if was_sealed != sealed {
+            return Err(RecordsDenied::Invalid);
+        }
+        match seal {
+            None => Ok(Some(SecureVec::from(body))),
+            Some(seal) => {
+                let raw = raw.as_deref().unwrap_or_default();
+                let expires_at = opened(raw).map_or(0, |(at, _, _)| at);
+                let binding = plugin_binding(stamp, name, caller, key, expires_at)
+                    .ok_or(RecordsDenied::Limit)?;
+                seal.open(&binding, body)
+                    .map(Some)
+                    .ok_or(RecordsDenied::Unavailable)
+            }
+        }
+    }
+
+    /// The live plain records whose key starts with `prefix`, at most `limit`, in key order (a sealed one is
+    /// INVALID, as rc1's LIST).
+    pub async fn list(
+        &self,
+        (stamp, name): (&str, &str),
+        caller: Option<&[u8; 32]>,
+        prefix: &[u8],
+        limit: u32,
+    ) -> Result<Vec<(Vec<u8>, Vec<u8>)>, RecordsDenied> {
+        sized(prefix, &[])?;
+        let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+        let mut hits = Vec::new();
+        if limit == 0 {
+            return Ok(hits);
+        }
+        let scope = Scope::plugin(stamp, name).map_err(unavailable)?;
+        let at = plugin_key(caller, prefix);
+        let skip = at.len() - prefix.len();
+        let mut after: Option<Vec<u8>> = None;
+        for _ in 0..LIST_PAGES {
+            let page = self
+                .store
+                .scan(&scope, PLUGIN_RECORDS, &at, after.as_deref())
+                .await;
+            let page = page.map_err(unavailable)?;
+            let now = self.store.now().await.map_err(unavailable)?;
+            for (stored, raw) in &page.rows {
+                match live(Some(raw.as_slice()), now)? {
+                    Some((true, _)) => return Err(RecordsDenied::Invalid),
+                    Some((false, value)) => {
+                        let own = stored.get(skip..).ok_or(RecordsDenied::Unavailable)?;
+                        hits.push((own.to_vec(), value.to_vec()));
+                        if hits.len() == limit {
+                            return Ok(hits);
+                        }
+                    }
+                    None => {}
+                }
+            }
+            match page.next {
+                Some(next) => after = Some(next),
+                None => break,
+            }
+        }
+        Ok(hits)
+    }
+
+    /// A PUT (unconditional) or a DELETE.
+    pub async fn write(
+        &self,
+        who: (&str, &str),
+        caller: Option<&[u8; 32]>,
+        key: &[u8],
+        value: Option<(&[u8], u64, bool)>,
+    ) -> Result<(), RecordsDenied> {
+        let has_caller = caller.is_some();
+        let op = match value {
+            Some((value, ttl_s, sealed)) => RecOp::Put {
+                key,
+                value,
+                ttl_s,
+                caller: has_caller,
+                sealed,
+            },
+            None => RecOp::Del {
+                key,
+                caller: has_caller,
+            },
+        };
+        match self.commit(who, caller, &[op]).await? {
+            RecOutcome::Applied => Ok(()),
+            RecOutcome::Conflict(_) => Err(RecordsDenied::Unavailable),
+        }
+    }
+
+    /// A CLAIM: `value` written at `key` only when no live record is there; whether it won.
+    pub async fn claim(
+        &self,
+        who: (&str, &str),
+        key: &[u8],
+        value: &[u8],
+        ttl_s: u64,
+        sealed: bool,
+    ) -> Result<bool, RecordsDenied> {
+        let ops = [
+            RecOp::Absent { key, caller: false },
+            RecOp::Put {
+                key,
+                value,
+                ttl_s,
+                caller: false,
+                sealed,
+            },
+        ];
+        Ok(self.commit(who, None, &ops).await? == RecOutcome::Applied)
+    }
+
+    /// One commit of `ops` (rc1 `StoreRecords::run`): every predicate judged on one read of the store at its clock,
+    /// then the writes applied with exact predicates on what was judged, all or none; judged again when a writer
+    /// changed it.
+    pub async fn commit(
+        &self,
+        (stamp, name): (&str, &str),
+        caller: Option<&[u8; 32]>,
+        ops: &[RecOp<'_>],
+    ) -> Result<RecOutcome, RecordsDenied> {
+        if ops.is_empty() || ops.len() > MAX_RECORD_OPS {
+            return Err(RecordsDenied::Invalid);
+        }
+        let mut keys: Vec<Vec<u8>> = Vec::with_capacity(ops.len());
+        for op in ops {
+            let (key, value, in_caller) = op.parts();
+            sized(key, value)?;
+            let scope = match (in_caller, caller) {
+                (true, None) => return Err(RecordsDenied::Invalid),
+                (true, Some(scope)) => Some(scope),
+                (false, _) => None,
+            };
+            keys.push(plugin_key(scope, key));
+        }
+        for (i, op) in ops.iter().enumerate() {
+            let dup = keys
+                .iter()
+                .take(i)
+                .zip(ops)
+                .any(|(k, o)| !o.predicate() && *k == keys[i]);
+            if !op.predicate() && dup {
+                return Err(RecordsDenied::Invalid);
+            }
+        }
+        let scope = Scope::plugin(stamp, name).map_err(unavailable)?;
+        let mut seen: Vec<&[u8]> = Vec::new();
+        for (op, key) in ops.iter().zip(&keys) {
+            if op.predicate() && !seen.contains(&key.as_slice()) {
+                seen.push(key);
+            }
+        }
+        let writes = ops.iter().any(|op| !op.predicate());
+        for _ in 0..=RECORD_RETRIES {
+            let reads: Vec<(&Scope, &str, &[u8])> =
+                seen.iter().map(|k| (&scope, PLUGIN_RECORDS, *k)).collect();
+            let observed = if reads.is_empty() {
+                Vec::new()
+            } else {
+                self.store.read(&reads).await.map_err(unavailable)?
+            };
+            let now = self.store.now().await.map_err(unavailable)?;
+            for (i, (op, key)) in ops.iter().zip(&keys).enumerate() {
+                if !op.predicate() {
+                    continue;
+                }
+                let at = seen.iter().position(|k| *k == key.as_slice()).unwrap_or(0);
+                let raw = observed.get(at).and_then(Option::as_deref);
+                let record = live(raw, now)?;
+                let holds = match *op {
+                    RecOp::Absent { .. } => record.is_none(),
+                    RecOp::Present { .. } => record.is_some(),
+                    RecOp::Equals { value, .. } => match record {
+                        Some((true, _)) => return Err(RecordsDenied::Invalid),
+                        Some((false, held)) => held == value,
+                        None => false,
+                    },
+                    _ => true,
+                };
+                if !holds {
+                    return Ok(RecOutcome::Conflict(u32::try_from(i).unwrap_or(u32::MAX)));
+                }
+            }
+            if !writes {
+                return Ok(RecOutcome::Applied);
+            }
+            let mut stored: Vec<Option<SecureVec>> = Vec::with_capacity(ops.len());
+            for op in ops {
+                stored.push(match *op {
+                    RecOp::Put {
+                        key: own,
+                        value,
+                        ttl_s,
+                        caller: in_caller,
+                        sealed,
+                    } => {
+                        let expires_at = expiry(now, ttl_s);
+                        Some(if sealed {
+                            let seal = self.seal.as_ref().ok_or(RecordsDenied::Denied)?;
+                            let scope = if in_caller { caller } else { None };
+                            let binding = plugin_binding(stamp, name, scope, own, expires_at)
+                                .ok_or(RecordsDenied::Limit)?;
+                            let body = seal
+                                .seal(&binding, value)
+                                .ok_or(RecordsDenied::Unavailable)?;
+                            sealed_envelope(expires_at, &body)
+                        } else {
+                            envelope(expires_at, value)
+                        })
+                    }
+                    _ => None,
+                });
+            }
+            let mut native: Vec<Op<'_>> = Vec::with_capacity(seen.len() + ops.len());
+            for (key, raw) in seen.iter().zip(&observed) {
+                native.push(match raw {
+                    Some(raw) => Op::Exact {
+                        scope: &scope,
+                        schema: PLUGIN_RECORDS,
+                        key,
+                        value: raw,
+                    },
+                    None => Op::Absent {
+                        scope: &scope,
+                        schema: PLUGIN_RECORDS,
+                        key,
+                    },
+                });
+            }
+            for ((op, key), value) in ops.iter().zip(&keys).zip(&stored) {
+                match (op, value) {
+                    (RecOp::Put { .. }, Some(value)) => {
+                        native.push(Op::Put {
+                            scope: &scope,
+                            schema: PLUGIN_RECORDS,
+                            key,
+                            value,
+                        });
+                    }
+                    (RecOp::Del { .. }, _) => {
+                        native.push(Op::Delete {
+                            scope: &scope,
+                            schema: PLUGIN_RECORDS,
+                            key,
+                        });
+                    }
+                    _ => {}
+                }
+            }
+            if self.store.commit(&native).await.map_err(unavailable)? == Outcome::Applied {
+                return Ok(RecOutcome::Applied);
+            }
+        }
+        // Writers kept changing what this commit judged: it applied nothing.
+        Err(RecordsDenied::Unavailable)
+    }
+}
+
+/// The ops of a COMMIT's nested records (the SDK's reader), in order; `Err` for any the reader refuses.
+pub fn commit_ops(raw: &[u8]) -> Result<Vec<RecOp<'_>>, RecordsDenied> {
+    use busbar_plugin_sdk::host_side::codec::plane::walk::{read_commit_ops, CommitOpRead as R};
+    let mut ops = Vec::new();
+    read_commit_ops(raw, MAX_RECORD_KEY, &mut |op| {
+        ops.push(match op {
+            R::Absent { key, caller } => RecOp::Absent { key, caller },
+            R::Present { key, caller } => RecOp::Present { key, caller },
+            R::Equals { key, value, caller } => RecOp::Equals { key, value, caller },
+            R::Put {
+                key,
+                value,
+                ttl_s,
+                caller,
+            } => RecOp::Put {
+                key,
+                value,
+                ttl_s,
+                caller,
+                sealed: false,
+            },
+            R::Del { key, caller } => RecOp::Del { key, caller },
+        });
+    })
+    .map_err(|_| RecordsDenied::Invalid)?;
+    Ok(ops)
+}
+
+impl busbar_host::needs::Records for PluginRecords {
+    fn get<'a>(
+        &'a self,
+        plugin: &'a str,
+        name: &'a str,
+        key: &'a [u8],
+        sealed: bool,
+    ) -> busbar_host::needs::Answer<'a, Option<SecureVec>> {
+        Box::pin(PluginRecords::get(self, (plugin, name), None, key, sealed))
+    }
+
+    fn put<'a>(
+        &'a self,
+        plugin: &'a str,
+        name: &'a str,
+        key: &'a [u8],
+        value: &'a [u8],
+        ttl_s: u64,
+        sealed: bool,
+    ) -> busbar_host::needs::Answer<'a, ()> {
+        Box::pin(self.write((plugin, name), None, key, Some((value, ttl_s, sealed))))
+    }
+
+    fn delete<'a>(
+        &'a self,
+        plugin: &'a str,
+        name: &'a str,
+        key: &'a [u8],
+    ) -> busbar_host::needs::Answer<'a, ()> {
+        Box::pin(self.write((plugin, name), None, key, None))
+    }
+
+    fn claim<'a>(
+        &'a self,
+        plugin: &'a str,
+        name: &'a str,
+        key: &'a [u8],
+        value: &'a [u8],
+        ttl_s: u64,
+        sealed: bool,
+    ) -> busbar_host::needs::Answer<'a, bool> {
+        Box::pin(PluginRecords::claim(
+            self,
+            (plugin, name),
+            key,
+            value,
+            ttl_s,
+            sealed,
+        ))
+    }
+
+    fn list<'a>(
+        &'a self,
+        plugin: &'a str,
+        name: &'a str,
+        prefix: &'a [u8],
+        limit: u32,
+    ) -> busbar_host::needs::Answer<'a, Vec<(Vec<u8>, Vec<u8>)>> {
+        Box::pin(PluginRecords::list(
+            self,
+            (plugin, name),
+            None,
+            prefix,
+            limit,
+        ))
+    }
+
+    fn commit<'a>(
+        &'a self,
+        plugin: &'a str,
+        name: &'a str,
+        raw: &'a [u8],
+    ) -> busbar_host::needs::Answer<'a, (bool, u32)> {
+        Box::pin(async move {
+            let ops = commit_ops(raw)?;
+            Ok(
+                match PluginRecords::commit(self, (plugin, name), None, &ops).await? {
+                    RecOutcome::Applied => (true, 0),
+                    RecOutcome::Conflict(failed) => (false, failed),
+                },
+            )
+        })
+    }
+}
+
+/// The client transport (its image's alias and instance), the store, the NEED answers [`opening`] opened,
+/// and the optional directory provisioning hold set (`CA-5`).
+pub type Opened = (
+    (
+        std::borrow::Cow<'static, str>,
+        Arc<busbar_host::kinds::Transport>,
+    ),
+    Option<Arc<CoreStore>>,
+    busbar_host::needs::Opening,
+    Option<Arc<crate::directory::HoldSet>>,
+);
+
+/// What boot opens before any auth instance or plane, as rc1 does: the data listener's transport (the client session
+/// every FETCH rides; boot's listeners reuse it) and the node's store, and with them every later `open` chain's NEED
+/// answers ([`busbar_host::needs::Opening`]), handed to each open.
+pub fn opening(
+    images: &[busbar_host::Image],
+    settled: &busbar_config::Settled,
+) -> Result<Opened, busbar_errors::Refusal> {
+    opening_with(images, settled, None)
+}
+
+/// Like [`opening`], reusing `preopened` store when provided (e.g., `initialize-fresh-and-serve`).
+pub fn opening_with(
+    images: &[busbar_host::Image],
+    settled: &busbar_config::Settled,
+    preopened: Option<Arc<CoreStore>>,
+) -> Result<Opened, busbar_errors::Refusal> {
+    let image = busbar_host::carriers::supplier(images, "listen")?;
+    let transport = Arc::new(busbar_host::kinds::Transport::open(image, "listen")?);
+    let outbound = Arc::new(settled.outbound.clone());
+    let bootstrap =
+        busbar_host::needs::Opening::new(Arc::clone(&transport), Arc::clone(&outbound), None);
+    let store = match preopened {
+        Some(existing) => Some(existing),
+        None => open_with(images, settled, Some(&bootstrap))?,
+    };
+    let records = store.as_ref().map(|store| {
+        let key = at_rest_key(settled);
+        Arc::new(PluginRecords::new(Arc::clone(store), key.as_deref()))
+            as Arc<dyn busbar_host::needs::Records>
+    });
+    let mut opening = busbar_host::needs::Opening::new(Arc::clone(&transport), outbound, records);
+    let mut holds_out = None;
+    let prov = settled.provisioning();
+    if let Some(store) = store.as_ref().filter(|_| !prov.is_empty()) {
+        let policies = prov
+            .into_iter()
+            .map(|p| {
+                (
+                    p.instance.into_boxed_str(),
+                    crate::directory::ProvisioningPolicy {
+                        max_subjects: p.max_subjects,
+                        max_groups: p.max_groups,
+                        guard_max_deprovisions: p.guard_max_deprovisions,
+                        guard_window_s: p.guard_window_s,
+                    },
+                )
+            })
+            .collect();
+        let holds = Arc::new(crate::directory::HoldSet::default());
+        holds_out = Some(Arc::clone(&holds));
+        let dir = Arc::new(crate::directory::EngineDirectory::new(
+            Arc::clone(store),
+            policies,
+            holds,
+        ));
+        opening = opening.directing(Some(dir));
+    }
+    Ok(((image.alias.clone(), transport), store, opening, holds_out))
+}
+
+#[cfg(test)]
+#[path = "store_tests.rs"]
+mod store_tests;
