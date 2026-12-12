@@ -10,7 +10,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use arc_swap::ArcSwap;
 use busbar_host::needs::{Answer, Directory};
@@ -46,25 +46,34 @@ impl Default for ProvisioningPolicy {
     }
 }
 
-/// Lock-free hot-path CA-5 hold set: 1 Relaxed atomic load when empty.
+/// Lock-free hot-path CA-5 hold set: 1 Acquire atomic load when empty.
 #[derive(Debug, Default)]
 pub struct HoldSet {
     len: AtomicU32,
     set: ArcSwap<HashSet<Box<str>>>,
+    write: Mutex<()>,
 }
 
 impl HoldSet {
     /// Returns `true` when `(provider, subject)` is currently held/deprovisioned.
     pub fn holds(&self, provider: &str, subject: &str) -> bool {
-        if self.len.load(Ordering::Relaxed) == 0 {
-            return false;
+        self.len.load(Ordering::Acquire) != 0
+            && self.set.load().contains(&*format!("{provider}\0{subject}"))
+    }
+
+    fn write_with(&self, f: impl FnOnce(&mut HashSet<Box<str>>) -> bool) {
+        let _g = self.write.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut next = (**self.set.load()).clone();
+        if f(&mut next) {
+            let count = u32::try_from(next.len()).unwrap_or(u32::MAX);
+            self.set.store(Arc::new(next));
+            self.len.store(count, Ordering::Release);
         }
-        let key = format!("{provider}\0{subject}");
-        self.set.load().contains(key.as_str())
     }
 
     /// Replaces the entire hold set atomically.
     pub fn replace(&self, items: HashSet<Box<str>>) {
+        let _g = self.write.lock().unwrap_or_else(PoisonError::into_inner);
         let count = u32::try_from(items.len()).unwrap_or(u32::MAX);
         self.set.store(Arc::new(items));
         self.len.store(count, Ordering::Release);
@@ -72,22 +81,13 @@ impl HoldSet {
 
     /// Inserts `(provider, subject)` into the hold set.
     pub fn hold(&self, provider: &str, subject: &str) {
-        let key: Box<str> = format!("{provider}\0{subject}").into();
-        let mut next = (**self.set.load()).clone();
-        if next.insert(key) {
-            self.replace(next);
-        }
+        self.write_with(|s| s.insert(format!("{provider}\0{subject}").into()));
     }
 
     /// Releases `(provider, subject)` from the hold set.
     pub fn release(&self, provider: &str, subject: &str) {
-        if self.len.load(Ordering::Relaxed) == 0 {
-            return;
-        }
-        let key = format!("{provider}\0{subject}");
-        let mut next = (**self.set.load()).clone();
-        if next.remove(key.as_str()) {
-            self.replace(next);
+        if self.len.load(Ordering::Acquire) != 0 {
+            self.write_with(|s| s.remove(&*format!("{provider}\0{subject}")));
         }
     }
 }
