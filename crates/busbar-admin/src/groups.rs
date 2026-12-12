@@ -779,4 +779,43 @@ mod tests {
             400
         );
     }
+
+    #[test]
+    fn limit_rejects_multiple_metrics() {
+        let (groups, keys) = (
+            Groups::default(),
+            Keys::signed_by(busbar_engine::tokens::Signer::of_secret(&[7; 32]).ok()),
+        );
+        let res = groups
+            .route(
+                &keys,
+                "POST",
+                "/groups",
+                br#"{"name":"team-a","config":{"limits":[{"requests":10,"budget":5,"per":"minute"}]}}"#,
+            )
+            .expect("a group route");
+        assert_eq!(status(res), 400);
+    }
+
+    #[test]
+    fn limit_preserves_on_session_exhaust_qualifier() {
+        let (groups, keys) = (
+            Groups::default(),
+            Keys::signed_by(busbar_engine::tokens::Signer::of_secret(&[7; 32]).ok()),
+        );
+        let res = groups
+            .route(
+                &keys,
+                "POST",
+                "/groups",
+                br#"{"name":"team-a","config":{"limits":[{"budget":3000,"per":"month","on_session_exhaust":"close"}]}}"#,
+            )
+            .expect("a group route");
+        assert_eq!(res.status, 201);
+        assert!(
+            res.body.contains(r#""on_session_exhaust":"close""#),
+            "{}",
+            res.body
+        );
+    }
 }

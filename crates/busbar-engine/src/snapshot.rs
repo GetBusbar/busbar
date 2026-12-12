@@ -2209,6 +2209,22 @@ mod tests {
     }
 
     #[test]
+    fn nonterminal_wildcard_pattern_does_not_match() {
+        assert_eq!(matches("/files/{*rest}/metadata", "/files/private"), None);
+    }
+
+    #[test]
+    fn origin_splits_query_and_fragment_from_authority() {
+        let q = Origin::of("https://upstream.example?region=us").expect("origin");
+        assert_eq!(q.host, "upstream.example");
+        assert_eq!(q.authority, "upstream.example");
+        assert_eq!(q.prefix, "");
+        let f = Origin::of("https://upstream.example#frag").expect("origin");
+        assert_eq!(f.host, "upstream.example");
+        assert_eq!(f.prefix, "");
+    }
+
+    #[test]
     fn the_most_literal_route_wins_and_the_method_must_be_allowed() {
         let route = |id, methods, pattern: &str| Route {
             id,
