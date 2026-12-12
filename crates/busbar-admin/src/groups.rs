@@ -731,4 +731,50 @@ mod tests {
         assert!(groups.exists("leaf"));
         assert!(groups.rows()["leaf"].limits[0].contains(r#""metric":"requests""#));
     }
+
+    #[test]
+    fn create_rejects_slash_names() {
+        let (groups, keys) = (
+            Groups::default(),
+            Keys::signed_by(busbar_engine::tokens::Signer::of_secret(&[7; 32]).ok()),
+        );
+        let res = groups
+            .route(
+                &keys,
+                "POST",
+                "/groups",
+                br#"{"name":"team/sub","config":{}}"#,
+            )
+            .expect("a group route");
+        assert_eq!(status(res), 400);
+    }
+
+    #[test]
+    fn patch_rejects_non_array_clear() {
+        let (groups, keys) = (
+            Groups::default(),
+            Keys::signed_by(busbar_engine::tokens::Signer::of_secret(&[7; 32]).ok()),
+        );
+        let at = |method: &str, route: &str, body: &[u8]| {
+            groups
+                .route(&keys, method, route, body)
+                .expect("a group route")
+        };
+        assert_eq!(
+            status(at("POST", "/groups", br#"{"name":"root","config":{}}"#)),
+            201
+        );
+        assert_eq!(
+            status(at(
+                "POST",
+                "/groups",
+                br#"{"name":"child","config":{"parent":"root"}}"#
+            )),
+            201
+        );
+        assert_eq!(
+            status(at("PATCH", "/groups/child", br#"{"clear":"parent"}"#)),
+            400
+        );
+    }
 }

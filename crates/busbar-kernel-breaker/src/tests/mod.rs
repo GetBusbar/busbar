@@ -1252,6 +1252,33 @@ fn a_fresh_recovered_or_restored_ready_cell_does_not_lock_its_transition() {
 }
 
 #[test]
+fn restore_clears_stale_outcome_window() {
+    use crate::cell::CellSnapshot;
+
+    let cfg = BreakerCfg {
+        base_cooldown_secs: 10,
+        max_cooldown_secs: 60,
+        honor_retry_after: false,
+        trip: TripConfig {
+            mode: TripMode::ErrorRate,
+            window_s: 60,
+            threshold: 0.5,
+            min_requests: 3,
+            ..TripConfig::default()
+        },
+        bench_below_trip_threshold: false,
+    };
+    let cell = BreakerCell::new();
+    assert!(!cell.record_failure(NOW, &cfg, None, 3600).tripped());
+    assert!(!cell.record_failure(NOW, &cfg, None, 3600).tripped());
+    cell.restore(CellSnapshot::default());
+    assert!(
+        !cell.record_failure(NOW, &cfg, None, 3600).tripped(),
+        "a clean snapshot restore must clear the pre-restore outcome window"
+    );
+}
+
+#[test]
 fn a_soft_cooldown_keeps_fast_verdicts_for_historical_and_current_times() {
     use crate::cell::BreakerVerdict;
     use std::sync::mpsc;

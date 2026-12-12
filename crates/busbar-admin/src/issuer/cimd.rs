@@ -335,3 +335,20 @@ pub(super) async fn resolve(
         say(&format!("the client was not kept: {e}"));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn non_string_scope_is_rejected_instead_of_granting_full_ceiling() {
+        let ceiling = ScopeSet::from_tokens(["read", "write"]).expect("valid ceiling");
+        let url = "https://client.example/meta.json";
+        for body in [
+            br#"{"client_id":"https://client.example/meta.json","redirect_uris":["https://client.example/cb"],"scope":123}"#.as_slice(),
+            br#"{"client_id":"https://client.example/meta.json","redirect_uris":["https://client.example/cb"],"scope":null}"#.as_slice(),
+        ] {
+            assert!(materialize(url, body, &ceiling).is_err());
+        }
+    }
+}

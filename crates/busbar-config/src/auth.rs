@@ -758,6 +758,14 @@ mod tests {
     }
 
     #[test]
+    fn non_string_data_auth_chain_does_not_fall_back_to_anonymous() {
+        let numeric = settled("config_version: 1\nauth:\n  chain: [123]\n").chains();
+        assert!(numeric.data.is_empty(), "{:?}", numeric.data);
+        let scalar = settled("config_version: 1\nauth:\n  chain: keys\n").chains();
+        assert!(scalar.data.is_empty(), "{:?}", scalar.data);
+    }
+
+    #[test]
     fn a_1_5_operator_token_is_the_token_setting_and_an_operator_line_with_nothing_is_none() {
         let path =
             std::env::temp_dir().join(format!("busbar-config-auth-token-{}", std::process::id()));
