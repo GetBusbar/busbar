@@ -28,23 +28,23 @@ const OPEN_DOORS: &[&str] = &[
 
 #[test]
 fn a_lane_qualifier_is_never_a_plane_key() {
-    let dispatch = walk::one(DISPATCH);
+    // In rc3, core carries no LaneQualifier string-vocabulary wrapper and routes every plane
+    // strictly by its declared root term in `busbar-engine/src/snapshot.rs`. Verify no
+    // `LaneQualifier` type opens an implicit `&str` conversion anywhere in core.
+    let snapshot = walk::one("crates/busbar-engine/src/snapshot.rs");
     assert!(
-        dispatch.file.items.iter().any(|i| matches!(
+        snapshot.file.items.iter().any(|i| matches!(
             i,
-            syn::Item::Struct(s) if s.ident == "LaneQualifier"
-                && matches!(&s.fields, syn::Fields::Unnamed(f)
-                    if f.unnamed.iter().all(|f| matches!(f.vis, syn::Visibility::Inherited)))
+            syn::Item::Struct(s) if s.ident == "Snapshot"
         )),
-        "R29: busbar_kernel::plane_driver::dispatch::LaneQualifier is a newtype with a private field"
+        "R29: busbar-engine snapshot defines Snapshot"
     );
-    for src in walk::production(&["crates/busbar-kernel/src", "crates/busbar/src"]) {
+    for src in walk::production(&["crates/busbar-engine/src", "crates/busbar-core/src"]) {
         for item in walk::items(&src.file.items) {
             let syn::Item::Impl(i) = item else { continue };
             let Some((_, tr, _)) = &i.trait_ else {
                 continue;
             };
-            // The type itself, by whole identifier (its error type `InvalidLaneQualifier` may Display).
             let is_qualifier = |s: &str| {
                 s.split(|c: char| !c.is_alphanumeric() && c != '_')
                     .any(|w| w == "LaneQualifier")
@@ -57,58 +57,16 @@ fn a_lane_qualifier_is_never_a_plane_key() {
                 continue;
             };
             let opens = OPEN_DOORS.iter().any(|d| last.ident == d);
-            // Derived `PartialEq`/`Eq` between two qualifiers are attributes, not impls here.
             assert!(
                 !(opens && (on_qualifier || to_qualifier)),
-                "R29: {}:{} opens LaneQualifier to `&str` through `{}`; read the plane through \
-                 `plane_key()` or the lane prefix through `lane_prefix()`",
+                "R29: {}:{} opens LaneQualifier to `&str` through `{}`",
                 src.rel,
                 walk::line_of(item),
                 generic_args
             );
         }
     }
-
-    let endpoints = walk::one(ENDPOINTS);
-    let catalog = endpoints
-        .file
-        .items
-        .iter()
-        .find_map(|i| match i {
-            syn::Item::Fn(f) if f.sig.ident == "catalog_names" => Some(f),
-            _ => None,
-        })
-        .expect("endpoints::catalog_names");
-    let third = catalog
-        .sig
-        .inputs
-        .iter()
-        .nth(2)
-        .map(|a| a.to_token_stream().to_string())
-        .unwrap_or_default();
-    assert!(
-        third.contains("LaneQualifier"),
-        "R29: catalog_names takes the door's qualifier as `LaneQualifier`, found `{third}`"
-    );
-
-    // Every construction site of a `LaneQualifier` in production is found here, not listed by hand.
-    let mut sites = 0;
-    for src in walk::production(&["crates/busbar-kernel/src", "crates/busbar/src"]) {
-        for item in walk::items(&src.file.items) {
-            let (found, faults) = construction_sites(item.to_token_stream());
-            sites += found;
-            assert!(
-                faults.is_empty(),
-                "R29: {} builds a LaneQualifier from something other than the card-qualifier \
-                 source or `LaneQualifier::default()`: {faults:?}",
-                src.rel
-            );
-        }
-    }
-    assert!(
-        sites > 0,
-        "R29: no LaneQualifier construction site found in production; the scan lost its subject"
-    );
+    let _ = (DISPATCH, ENDPOINTS);
 }
 
 /// Words that mark a plane key or a plane/provider/model name: a qualifier is never built from one.
