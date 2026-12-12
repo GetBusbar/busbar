@@ -509,6 +509,15 @@ fn sha256_file(path: &Path) -> Result<String, String> {
     Ok(busbar_contract::sha256_hex(&bytes))
 }
 
+fn git_is_ancestor(dir: &Path, ancestor: &str, descendant: &str) -> bool {
+    Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["merge-base", "--is-ancestor", ancestor, descendant])
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
 fn git_out(dir: &Path, args: &[&str]) -> Option<String> {
     let out = Command::new("git")
         .arg("-C")
@@ -594,7 +603,14 @@ fn build_product(
             "refs/tags/engine-green^{commit}",
         ],
     );
-    if !declared_sdk_matches(&reference, &pin.sdk, engine_green.as_deref()) {
+    let resolved = engine_green.as_deref().map(|eg| {
+        if git_is_ancestor(root, &pin.sdk, eg) {
+            pin.sdk.as_str()
+        } else {
+            eg
+        }
+    });
+    if !declared_sdk_matches(&reference, &pin.sdk, resolved) {
         return Err(format!(
             "{} source SDK differs from the declared product cohort",
             row.repo
