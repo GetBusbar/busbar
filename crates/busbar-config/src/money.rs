@@ -140,7 +140,8 @@ fn nanos(value: &Value) -> Option<u128> {
     let f = value
         .as_f64()
         .or_else(|| value.as_str().and_then(|s| s.trim().parse::<f64>().ok()))?;
-    (f.is_finite() && f >= 0.0).then_some((f * 1000.0).round() as u128)
+    let rounded = (f * 1000.0).round();
+    (rounded.is_finite() && (0.0..u128::MAX as f64).contains(&rounded)).then_some(rounded as u128)
 }
 
 /// The window length of `per`, in seconds (`total`: none).

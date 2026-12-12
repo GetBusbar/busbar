@@ -359,15 +359,14 @@ fn trust(doc: &Value, planes: &[Plane], out: &mut Vec<String>) {
             ));
             continue;
         }
-        let has_tls_root = |tls: Option<&Value>| {
-            let pinned = tls
-                .and_then(|t| t.get("pin_spki"))
-                .and_then(Value::as_sequence);
-            pinned.is_some_and(|pins| !pins.is_empty())
-                || tls
-                    .and_then(|t| t.get("trust"))
-                    .is_some_and(|t| !t.is_null())
+        let ne = |v: Option<&Value>| match v {
+            Some(Value::Array(a)) => !a.is_empty(),
+            Some(Value::Text(s)) => !s.trim().is_empty(),
+            Some(Value::Map(m)) => !m.is_empty(),
+            _ => false,
         };
+        let has_tls_root =
+            |tls: Option<&Value>| tls.is_some_and(|t| ne(t.get("pin_spki")) || ne(t.get("trust")));
         let outbound_tls = doc.get("outbound").and_then(|o| o.get("tls"));
         let outbound_rooted = outbound_tls
             .and_then(|t| t.get("trust_anchors"))
@@ -392,7 +391,9 @@ fn trust(doc: &Value, planes: &[Plane], out: &mut Vec<String>) {
                 && !has_tls_root(m.and_then(|m| m.get("tls")))
                 && !has_tls_root(provider_tls)
                 && !outbound_rooted
-                && program.is_none_or(|pin| pin.as_str() == Some("unpinned") || pin.is_null())
+                && program
+                    .and_then(Value::as_str)
+                    .is_none_or(|p| p.trim().is_empty() || p == "unpinned")
         });
         if let Some((name, _)) = unrooted {
             out.push(format!(
@@ -1286,6 +1287,9 @@ impl Settled {
                         continue;
                     };
                     let at = format!("{term}.{path}.{name}");
+                    if let Err(why) = crate::outbound::provider(&at, member) {
+                        lines.push(coded(SECTION_INVALID, why.text));
+                    }
                     // Judge upstream registration secret references (`auth.bearer`, `auth.api_key.secret`,
                     // `auth.token_exchange.subject_token`, `command.env`, `tls.client_identity`) at validate & boot.
                     if let Some(auth) = member.get("auth") {
