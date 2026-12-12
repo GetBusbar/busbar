@@ -96,9 +96,11 @@ impl Outbound {
 fn matches(pattern: &str, host: &str) -> bool {
     let (pattern, host) = (pattern.trim(), host.trim_end_matches('.'));
     if let Some(domain) = pattern.strip_prefix("*.") {
-        let host = host.to_ascii_lowercase();
+        let lower = host.to_ascii_lowercase();
         let suffix = format!(".{}", domain.to_ascii_lowercase());
-        return host.len() > suffix.len() && host.ends_with(&suffix);
+        return host.parse::<IpAddr>().is_err()
+            && lower.len() > suffix.len()
+            && lower.ends_with(&suffix);
     }
     if let (Some((net, bits)), Ok(ip)) = (pattern.split_once('/'), host.parse::<IpAddr>()) {
         let (Ok(net), Ok(bits)) = (net.parse::<IpAddr>(), bits.parse::<u32>()) else {
@@ -803,5 +805,12 @@ mod tests {
             pin_only: false,
         };
         assert!(Client::new(&trust).is_err());
+    }
+
+    #[test]
+    fn wildcard_destination_does_not_match_ip_literals() {
+        assert!(!matches("*.0.0.1", "127.0.0.1"));
+        assert!(!matches("*.1", "127.0.0.1"));
+        assert!(matches("*.example.com", "api.example.com"));
     }
 }

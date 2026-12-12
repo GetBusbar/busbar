@@ -448,6 +448,7 @@ impl BreakerCell {
             .store(suppressed_since, Ordering::Release);
         self.breaker_state.store(state, Ordering::Release);
         self.probe_in_flight.store(false, Ordering::Release);
+        lock_recover(&self.outcome_window).clear();
         self.streak.store(snap.streak, Ordering::Relaxed);
         // A snapshot carries no reopen count: a restored cell's next failed probe is its first.
         self.reopens.store(0, Ordering::Relaxed);
