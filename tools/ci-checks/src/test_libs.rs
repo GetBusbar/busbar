@@ -846,7 +846,12 @@ fn build_examples(root: &Path) -> Result<Vec<(String, PathBuf)>, String> {
 /// environment, no tag) runs no bundle test.
 pub(crate) fn provisions_bundle(var: impl Fn(&str) -> Option<String>) -> bool {
     let set = |name: &str| var(name).is_some_and(|value| !value.is_empty());
-    (set("SIGN_ENV") && set("CI_COMMIT_TAG")) || var("TEST_LIBS_BUNDLE").as_deref() == Some("1")
+    let protected_dev = var("CI_PIPELINE_SOURCE").as_deref() == Some("push")
+        && var("CI_COMMIT_BRANCH").as_deref() == Some("dev")
+        && var("CI_COMMIT_REF_PROTECTED").as_deref() == Some("true");
+    (set("SIGN_ENV") && set("CI_COMMIT_TAG"))
+        || protected_dev
+        || var("TEST_LIBS_BUNDLE").as_deref() == Some("1")
 }
 
 /// The bundle's rows: each product image at its pin, built against this tree, and the native-listener fixture packed
