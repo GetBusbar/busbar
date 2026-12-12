@@ -421,4 +421,10 @@ mod tests {
         assert_eq!(groups[0].limits[1].per, None);
         assert_eq!(groups[1].parent.as_deref(), Some("a"));
     }
+
+    #[test]
+    fn huge_float_rate_does_not_saturate_to_u128_max() {
+        let v: Value = busbar_plugin_sdk::yaml::from_str("1e100").expect("yaml");
+        assert_eq!(nanos(&v), None);
+    }
 }

@@ -233,4 +233,20 @@ mod tests {
         ))
         .is_err());
     }
+
+    #[test]
+    fn unknown_verify_and_empty_match_are_refused() {
+        assert!(read(&doc(
+            "outbound:\n  tls:\n    destinations:\n      - match: a.example\n        verify: pni\n"
+        ))
+        .is_err());
+        assert!(read(&doc(
+            "outbound:\n  tls:\n    destinations:\n      - match: a.example\n        verify: true\n"
+        ))
+        .is_err());
+        assert!(read(&doc(
+            "outbound:\n  tls:\n    destinations:\n      - match: \"   \"\n"
+        ))
+        .is_err());
+    }
 }
