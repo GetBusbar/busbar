@@ -804,4 +804,11 @@ mod tests {
         };
         assert!(Client::new(&trust).is_err());
     }
+
+    #[test]
+    fn wildcard_destination_does_not_match_ip_literals() {
+        assert!(!matches("*.0.0.1", "127.0.0.1"));
+        assert!(!matches("*.1", "127.0.0.1"));
+        assert!(matches("*.example.com", "api.example.com"));
+    }
 }
