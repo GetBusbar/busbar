@@ -1200,6 +1200,14 @@ mod tests {
             assert_eq!(socket.local_addr().expect("bound"), addr);
         }
     }
+
+    #[test]
+    fn upstream_cache_holds_full_concurrency_burst_without_evicting() {
+        let per_key = std::hint::black_box(CACHE_PER_KEY);
+        let max_idle = std::hint::black_box(CACHE_MAX);
+        assert!(per_key >= 32, "CACHE_PER_KEY must cover c=32 bursts");
+        assert!(max_idle >= 64, "CACHE_MAX must cover multi-upstream bursts");
+    }
 }
 
 #[cfg(test)]
