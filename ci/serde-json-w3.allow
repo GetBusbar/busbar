@@ -8,8 +8,7 @@
 # covers the directory below it. A path not listed here that names serde_json fails the check, so no new
 # use can land. The list only shrinks: a line whose file is gone, or under which no file names serde_json
 # any more, fails the check, so the converting MR deletes its line. Never add a line: move the code to
-# busbar_contract::json. (The two rows added by RULING NO-SERDE-JSON-LEFTOVERS, the oracle and
-# key_grant_generated_tests.rs, are the designer's exceptions.)
+# busbar_contract::json.
 
 # W3-D-CONTRACT: the old ABI, its settings, services and lifecycle codecs, and their old-ABI users.
 crates/busbar-contract/src/plane_calls.rs                                                  # W3-D-CONTRACT
@@ -17,23 +16,18 @@ crates/busbar-contract/src/plugin_settings.rs                                   
 crates/busbar-contract/src/plugin_settings/owned.rs                                        # W3-D-CONTRACT
 crates/busbar-contract/src/transport/listener_bindings.rs                                  # W3-D-CONTRACT
 crates/busbar-contract/tests/architecture_surface.rs                                       # W3-D-CONTRACT
-crates/busbar-core-admin/src/keys.rs                                                       # W3-D-CONTRACT
-crates/busbar-core-admin/src/tests/key_grant_generated_tests.rs                            # W3-D-CONTRACT: lift_plane_grants in keys.rs hands these tests a serde_json Value; the row leaves with it
-crates/busbar-core-admin/src/v1/tests/service_tests.rs                                     # W3-D-CONTRACT
-crates/busbar-core-oauth2/src/cimd.rs                                                      # W3-D-CONTRACT
-crates/busbar-core-oauth2/src/tests/cimd_tests.rs                                          # W3-D-CONTRACT
-crates/busbar-kernel/src/off_path/plane_door.rs                                            # W3-D-CONTRACT
-crates/busbar-kernel/src/tests/trust_verify_tests.rs                                       # W3-D-CONTRACT
-crates/busbar/src/main.rs                                                                  # W3-D-CONTRACT
-crates/busbar/src/root/tests/auth_bindings.rs                                              # W3-D-CONTRACT
-crates/busbar/src/root/units_admin/tests/admin_path_without_plane_face.rs                  # W3-D-CONTRACT
-crates/busbar/src/tests/kernel_application/misc_router_door.rs                             # W3-D-CONTRACT
 crates/plugin-loader/src/boot.rs                                                           # W3-D-CONTRACT
 crates/plugin-loader/src/integer_token.rs                                                  # W3-D-CONTRACT
 crates/plugin-loader/src/pack.rs                                                           # W3-D-CONTRACT
 crates/plugin-loader/src/settings_schema.rs                                                # W3-D-CONTRACT
 
-# D: the #162 slices convert these (and drop the manifests' serde_json rows once no file in the crate names it).
+# D: #162 exit to busbar_contract::json.
+crates/busbar-admin/Cargo.toml                                                             # D
+crates/busbar-admin/src/issuer.rs                                                          # D
+crates/busbar-admin/src/issuer/cimd.rs                                                     # D
+crates/busbar-admin/src/issuer/consent.rs                                                  # D
+crates/busbar-admin/src/issuer/shared.rs                                                   # D
+crates/busbar-admin/src/issuer/shared_tests.rs                                             # D
 crates/busbar-contract/Cargo.toml                                                          # D
 crates/busbar-contract/src/auth_calls/domain.rs                                            # D
 crates/busbar-contract/src/conn.rs                                                         # D
@@ -48,157 +42,6 @@ crates/busbar-contract/src/tests/inbound_tests.rs                               
 crates/busbar-contract/src/tests/secret_fields_tests.rs                                    # D
 crates/busbar-contract/src/tests/secret_ref_tests.rs                                       # D
 crates/busbar-contract/src/tests/settings_public_tests.rs                                  # D
-crates/busbar-core-admin/Cargo.toml                                                        # D
-crates/busbar-core-admin/src/admin_state.rs                                                # D
-crates/busbar-core-admin/src/tests/admin_pure_contracts.rs                                 # D
-crates/busbar-core-admin/src/tests/idempotency_tests.rs                                    # D
-crates/busbar-core-admin/src/tests/versions_tests.rs                                       # D
-crates/busbar-core-admin/src/v1/contract/tests/tests.rs                                    # D
-crates/busbar-core-admin/src/v1/json/config_document.rs                                    # D
-crates/busbar-core-admin/src/v1/json/envelope.rs                                           # D
-crates/busbar-core-admin/src/v1/json/handlers.rs                                           # D
-crates/busbar-core-admin/src/v1/json/hook_attachments.rs                                   # D
-crates/busbar-core-admin/src/v1/json/instance_settings.rs                                  # D
-crates/busbar-core-admin/src/v1/json/mod.rs                                                # D
-crates/busbar-core-admin/src/v1/json/named_map.rs                                          # D
-crates/busbar-core-admin/src/v1/json/tests/admin_grant_tests.rs                            # D
-crates/busbar-core-admin/src/v1/json/tests/envelope_reasons.rs                             # D
-crates/busbar-core-admin/src/v1/json/tests/group_limit_removed_keys.rs                     # D
-crates/busbar-core-admin/src/v1/json/tests/hook_attachment_tests.rs                        # D
-crates/busbar-core-admin/src/v1/json/tests/named_map_tests.rs                              # D
-crates/busbar-core-admin/src/v1/json/tests/operator_file_policy_tests.rs                   # D
-crates/busbar-core-admin/src/v1/json/tests/patch_tests.rs                                  # D
-crates/busbar-core-admin/src/v1/json/tests/schema_fallback.rs                              # D
-crates/busbar-core-admin/src/v1/json/tests/tests.rs                                        # D
-crates/busbar-core-admin/src/v1/service_operations.rs                                      # D
-crates/busbar-core-admin/src/v1/service.rs                                                 # D
-crates/busbar-core-admin/src/v1/tests/read_view_redaction.rs                               # D
-crates/busbar-core-admin/src/versions.rs                                                   # D
-crates/busbar-core-oauth2/Cargo.toml                                                       # D
-crates/busbar-core-oauth2/src/config_schema.rs                                             # D
-crates/busbar-kernel/Cargo.toml                                                            # D
-crates/busbar-kernel/src/auth/tests/login_tests.rs                                         # D
-crates/busbar-kernel/src/auth/tests/plugin_chain_tests.rs                                  # D
-crates/busbar-kernel/src/config_validate/deal.rs                                           # D
-crates/busbar-kernel/src/config_validate/tests/deal.rs                                     # D
-crates/busbar-kernel/src/config_validate/tests/secret_shorthand_declared_tests.rs          # D
-crates/busbar-kernel/src/config_validate/tests/undeclared_secret_refs_tests.rs             # D
-crates/busbar-kernel/src/config/document_patch.rs                                          # D
-crates/busbar-kernel/src/config/filled.rs                                                  # D
-crates/busbar-kernel/src/config/named_map.rs                                               # D
-crates/busbar-kernel/src/config/overlay_native.rs                                          # D
-crates/busbar-kernel/src/config/overlay.rs                                                 # D
-crates/busbar-kernel/src/config/plane_sections.rs                                          # D
-crates/busbar-kernel/src/config/provider_grammar.rs                                        # D
-crates/busbar-kernel/src/config/providers.rs                                               # D
-crates/busbar-kernel/src/config/readback.rs                                                # D
-crates/busbar-kernel/src/config/secret.rs                                                  # D
-crates/busbar-kernel/src/config/security_policy.rs                                         # D
-crates/busbar-kernel/src/config/tests/bootstrap_tests.rs                                   # D
-crates/busbar-kernel/src/config/tests/filled_tests.rs                                      # D
-crates/busbar-kernel/src/config/tests/loader_declared_settings.rs                          # D
-crates/busbar-kernel/src/config/tests/min3_tests.rs                                        # D
-crates/busbar-kernel/src/config/tests/named_map_tests.rs                                   # D
-crates/busbar-kernel/src/config/tests/overlay_bytes_tests.rs                               # D
-crates/busbar-kernel/src/config/tests/overlay_native_tests.rs                              # D
-crates/busbar-kernel/src/config/tests/overlay_tests.rs                                     # D
-crates/busbar-kernel/src/config/tests/plane_boot_validation_tests.rs                       # D
-crates/busbar-kernel/src/config/tests/provider_debug_redaction_tests.rs                    # D
-crates/busbar-kernel/src/config/tests/provider_grammar_tests.rs                            # D
-crates/busbar-kernel/src/config/tests/readback_tests.rs                                    # D
-crates/busbar-kernel/src/config/tests/resolved_provider_tests.rs                           # D
-crates/busbar-kernel/src/config/tests/secret_tests.rs                                      # D
-crates/busbar-kernel/src/config/tests/security_policy_tests.rs                             # D
-crates/busbar-kernel/src/config/tests/settings_resolution_tests.rs                         # D
-crates/busbar-kernel/src/config/tests/tests.rs                                             # D
-crates/busbar-kernel/src/export/tests/plugin_tests.rs                                      # D
-crates/busbar-kernel/src/governance/tests/principal_transition_tests.rs                    # D
-crates/busbar-kernel/src/off_path/export.rs                                                # D
-crates/busbar-kernel/src/off_path/governance/principal_transition.rs                       # D
-crates/busbar-kernel/src/off_path/plane_provider_catalog.rs                                # D
-crates/busbar-kernel/src/off_path/plane_registry.rs                                        # D
-crates/busbar-kernel/src/persistence/observations.rs                                       # D
-crates/busbar-kernel/src/plane_driver/port_hooks/tests.rs                                  # D
-crates/busbar-kernel/src/plane_driver/tests/door_tests.rs                                  # D
-crates/busbar-kernel/src/plugin_config/binder.rs                                           # D
-crates/busbar-kernel/tests/authoring.rs                                                    # D
-crates/busbar-kernel/tests/grammar_generation.rs                                           # D
-crates/busbar-kernel/tests/operator_patch_reference.rs                                     # D
-crates/busbar-kernel/tests/removed_w2g_keys.rs                                             # D
-crates/busbar-kernel/tests/resource_ownership.rs                                           # D
-crates/busbar/Cargo.toml                                                                   # D
-crates/busbar/src/root/boot.rs                                                             # D
-crates/busbar/src/root/min3_boot.rs                                                        # D
-crates/busbar/src/root/min3_provider_plan.rs                                               # D
-crates/busbar/src/root/off_path/door_steps.rs                                              # D
-crates/busbar/src/root/principal_transition.rs                                             # D
-crates/busbar/src/root/tests/admin_plugin_admission.rs                                     # D
-crates/busbar/src/root/tests/boot.rs                                                       # D
-crates/busbar/src/root/tests/door_steps.rs                                                 # D
-crates/busbar/src/root/tests/fixture_bootstrap.rs                                          # D
-crates/busbar/src/root/tests/min3_boot.rs                                                  # D
-crates/busbar/src/root/tests/native_export_lifecycle.rs                                    # D
-crates/busbar/src/root/tests/principal_transition.rs                                       # D
-crates/busbar/src/root/tests/test_plugins.rs                                               # D
-crates/busbar/src/tests/admin_application/admin_effect_authority.rs                        # D
-crates/busbar/src/tests/admin_application/admin_openapi_route_parity.rs                    # D
-crates/busbar/src/tests/admin_application/admin_stuck_key_sentinel.rs                      # D
-crates/busbar/src/tests/admin_application/config_boundaries.rs                             # D
-crates/busbar/src/tests/admin_application/config_document_patch.rs                         # D
-crates/busbar/src/tests/admin_application/config_key_transactions.rs                       # D
-crates/busbar/src/tests/admin_application/config_transactions.rs                           # D
-crates/busbar/src/tests/admin_application/custody_provision.rs                             # D
-crates/busbar/src/tests/admin_application/custody_usage_range.rs                           # D
-crates/busbar/src/tests/admin_application/instance_settings.rs                             # D
-crates/busbar/src/tests/admin_application/service_bootstrap_rollback.rs                    # D
-crates/busbar/src/tests/admin_application/service_cross_usage.rs                           # D
-crates/busbar/src/tests/admin_application/service_group_deletion.rs                        # D
-crates/busbar/src/tests/admin_application/service_group_usage.rs                           # D
-crates/busbar/src/tests/admin_application/service_groups.rs                                # D
-crates/busbar/src/tests/admin_application/service_named_defs.rs                            # D
-crates/busbar/src/tests/admin_application/service_plane_usage.rs                           # D
-crates/busbar/src/tests/admin_application/service_plugin_integration.rs                    # D
-crates/busbar/src/tests/admin_application/service_plugin_policy.rs                         # D
-crates/busbar/src/tests/admin_application/service_store_usage.rs                           # D
-crates/busbar/src/tests/admin_application/service_usage_adjustment.rs                      # D
-crates/busbar/src/tests/admin_application/usage_reads_the_process_rate_history.rs          # D
-crates/busbar/src/tests/kernel_application/auth_admin_tests.rs                             # D
-crates/busbar/src/tests/kernel_application/auth_admit_tests.rs                             # D
-crates/busbar/src/tests/kernel_application/auth_chain_tests.rs                             # D
-crates/busbar/src/tests/kernel_application/auth_data_gate_tests.rs                         # D
-crates/busbar/src/tests/kernel_application/auth_dpop_tests.rs                              # D
-crates/busbar/src/tests/kernel_application/auth_governance_routes.rs                       # D
-crates/busbar/src/tests/kernel_application/auth_keys_tests.rs                              # D
-crates/busbar/src/tests/kernel_application/auth_linked_contracts.rs                        # D
-crates/busbar/src/tests/kernel_application/auth_preflight_tests.rs                         # D
-crates/busbar/src/tests/kernel_application/auth_scope_tests.rs                             # D
-crates/busbar/src/tests/kernel_application/auth_self_keys_tests.rs                         # D
-crates/busbar/src/tests/kernel_application/central_config_recovery_boot.rs                 # D
-crates/busbar/src/tests/kernel_application/central_rebuild.rs                              # D
-crates/busbar/src/tests/kernel_application/central_root_rules.rs                           # D
-crates/busbar/src/tests/kernel_application/central_router_headers.rs                       # D
-crates/busbar/src/tests/kernel_application/central2_config_export.rs                       # D
-crates/busbar/src/tests/kernel_application/central2_generation_limits.rs                   # D
-crates/busbar/src/tests/kernel_application/central2_provider_boot.rs                       # D
-crates/busbar/src/tests/kernel_application/central2_root_rules.rs                          # D
-crates/busbar/src/tests/kernel_application/central2_validator_order.rs                     # D
-crates/busbar/src/tests/kernel_application/config_parser_deploy.rs                         # D
-crates/busbar/src/tests/kernel_application/config_parser_groups_collision.rs               # D
-crates/busbar/src/tests/kernel_application/config_parser_named_map_replace.rs              # D
-crates/busbar/src/tests/kernel_application/config_validation_application.rs                # D
-crates/busbar/src/tests/kernel_application/config_validation_secrets.rs                    # D
-crates/busbar/src/tests/kernel_application/misc_ingress_terminal.rs                        # D
-crates/busbar/src/tests/kernel_application/misc_snapshot_fields.rs                         # D
-crates/busbar/src/tests/kernel_application/plane_driver_health.rs                          # D
-crates/busbar/src/tests/kernel_application/plane_driver_host.rs                            # D
-crates/busbar/src/tests/kernel_application/router.rs                                       # D
-crates/busbar/src/tests/kernel_application/state.rs                                        # D
-crates/busbar/src/tests/oauth2_application/consent_tests.rs                                # D
-crates/busbar/src/tests/oauth2_application/hosted_provider_tests.rs                        # D
-crates/busbar/src/tests/oauth2_application/hosted_routes_tests.rs                          # D
-crates/busbar/src/tests/oauth2_application/mod.rs                                          # D
-crates/busbar/src/tests/test_source_gen.rs                                                 # D
-crates/busbar/src/tests/tests.rs                                                           # D
 crates/plugin-loader/Cargo.toml                                                            # D
 crates/plugin-loader/src/tests/boot_tests.rs                                               # D
 crates/plugin-loader/src/tests/integer_token_tests.rs                                      # D
@@ -211,22 +54,7 @@ dist/default/tests/common/fresh_namespace.rs                                    
 dist/default/tests/common/lines.rs                                                         # D
 dist/default/tests/common/upstream.rs                                                      # D
 dist/default/tests/mcp_stdio_serve.rs                                                      # D
-dist/default/tests/product/auth_cross_plane.rs                                             # D
-dist/default/tests/product/endpoints_cross_plane.rs                                        # D
-dist/default/tests/product/law7_plane_gating.rs                                            # D
-dist/default/tests/product/plugin_preflight_scan.rs                                        # D
-dist/default/tests/product/rate_apply_commit.rs                                            # D
-dist/default/tests/product/registry_cross_plane.rs                                         # D
 dist/default/tests/provider_key_never_surfaces.rs                                          # D
 
-# The admin OpenAPI generator (CS-C3): a build-time tool, never linked into a shipped binary (no
-# manifest under crates/ names it; dist/default links it only under its optional openapi-schema
-# feature). Its schemars output IS serde_json values, so the whole directory is one row, manifest
-# included; a second row under it would be reported unused.
-tools/openapi-gen/                                                                         # D
-
-# oracle (RULING NO-SERDE-JSON-LEFTOVERS (a)): the ONE integration test that holds busbar_contract::json
-# against serde_json. The check proves it stays out of production: under a crate's tests/, built by no
-# [lib] or [[bin]], and serde_json is that crate's dev-dependency (which the oracle row licenses; a normal
-# or build dependency still needs its own row above). A second oracle row is a finding.
+# oracle: one file under tests/, dev-dependency only.
 crates/busbar-contract/tests/json_facade.rs                                                # oracle: the facade held against serde_json, a dev-dependency only (RULING NO-SERDE-JSON-LEFTOVERS a)

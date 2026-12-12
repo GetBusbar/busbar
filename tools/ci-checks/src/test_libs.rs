@@ -839,12 +839,14 @@ fn build_examples(root: &Path) -> Result<Vec<(String, PathBuf)>, String> {
 }
 
 /// Whether this run provisions the bundle's rows (the companion product images and the native-listener fixture):
-/// only the release candidate, as `.bundle-tests` (busbar-ci templates/bundle.yml) runs the bundle's tests, that is a
-/// signing environment AND a tag. Every engine dev, MR and train pipeline builds the in-tree kind fixtures alone
-/// (OWNER R5); the dev release rehearsal (a signing environment, no tag) runs no bundle test.
+/// the release candidate, as `.bundle-tests` (busbar-ci templates/bundle.yml) runs the bundle's tests, that is a
+/// signing environment AND a tag; or an explicit `TEST_LIBS_BUNDLE=1` (exactly `1`, anything else is no), which the
+/// corev3-profile MR pipelines set so the root suite's product-image rows have their images. Every other engine dev,
+/// MR and train pipeline builds the in-tree kind fixtures alone (OWNER R5); the dev release rehearsal (a signing
+/// environment, no tag) runs no bundle test.
 pub(crate) fn provisions_bundle(var: impl Fn(&str) -> Option<String>) -> bool {
     let set = |name: &str| var(name).is_some_and(|value| !value.is_empty());
-    set("SIGN_ENV") && set("CI_COMMIT_TAG")
+    (set("SIGN_ENV") && set("CI_COMMIT_TAG")) || var("TEST_LIBS_BUNDLE").as_deref() == Some("1")
 }
 
 /// The bundle's rows: each product image at its pin, built against this tree, and the native-listener fixture packed

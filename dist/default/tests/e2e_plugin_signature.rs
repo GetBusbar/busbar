@@ -148,16 +148,21 @@ fn boot_kind(tag: &str, kind: Kind, signer: Signer, pin: Pin, used: Use) -> Opti
 
     // The fixture publisher (the harness release key) trusted for exactly this plugin, and the
     // archive pinned by its SHA-256, as an operator states both.
-    let mut trust = plugins::trusted_config(&plugins_dir);
+    use busbar_contract::json::JsonValueMutTrait as _;
+    let mut document = plugins::trusted_config_document(&plugins_dir);
     if let Pin::Wrong = pin {
         let wrong = plugins::sha256(b"an archive the operator never dropped in");
-        trust.fetch = busbar_contract::json::from_value(&busbar_contract::json::json!([{
-            "url": format!("https://distribution-fixtures.example/{module}.tar.gz"),
-            "sha256": wrong,
-        }]))
-        .expect("the wrong pin");
+        document
+            .as_object_mut()
+            .expect("plugins config is an object")
+            .insert(
+                &"fetch",
+                busbar_contract::json::json!([{
+                    "url": format!("https://distribution-fixtures.example/{module}.tar.gz"),
+                    "sha256": wrong,
+                }]),
+            );
     }
-    let document = plugins::config_document(&trust);
     let (provider, store) = match (kind, used) {
         (Kind::Auth, Use::Named) => (
             format!("  sigcheck:\n    module: {module}\n"),

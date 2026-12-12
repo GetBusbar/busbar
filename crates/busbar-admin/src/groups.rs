@@ -1,0 +1,734 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! The group routes (rc1's `/api/v1/admin/groups` family) and the configuration generation every config write
+//! publishes. The base groups are config.yaml's `groups:` block (read-only over the API: rc1's `base_defined`); the
+//! rest are created, replaced, patched and deleted here, or auto-provisioned as a leaf by a key mint naming a
+//! `parent`. Every refused change answers rc1's coded envelope and changes nothing.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use busbar_engine::Keys;
+use busbar_plugin_sdk::yaml::{self, prelude::*};
+
+use crate::{object, quote, Answer};
+
+/// rc1's `MAX_GROUP_NAME_LEN`.
+const MAX_NAME: usize = 256;
+/// The fields of a group definition (rc1's `GroupCfg`, `deny_unknown_fields`).
+const FIELDS: &str = "`parent`, `enabled`, `limits`, `child_default`";
+/// The words of a limit that qualify its metric rather than name it.
+const QUALIFIERS: [&str; 6] = [
+    "per",
+    "of",
+    "member_set",
+    "on_exhaust",
+    "downgrade_to",
+    "on_session_exhaust",
+];
+
+/// One group definition.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Group {
+    parent: Option<String>,
+    enabled: bool,
+    /// The limits, each as its JSON view.
+    limits: Vec<String>,
+    /// The `child_default` template's limits, when the group sets one.
+    child_default: Option<Vec<String>>,
+}
+
+impl Default for Group {
+    fn default() -> Self {
+        Self {
+            parent: None,
+            enabled: true,
+            limits: Vec::new(),
+            child_default: None,
+        }
+    }
+}
+
+impl Group {
+    /// A definition as rc1's `GroupCfg` reads it; the error is serde's words for what is wrong.
+    fn read(value: &Value) -> Result<Self, String> {
+        let mut group = Self::default();
+        if value.is_null() {
+            return Ok(group);
+        }
+        let Some(pairs) = value.as_mapping() else {
+            return Err("invalid type: expected struct GroupCfg".into());
+        };
+        for (key, value) in pairs {
+            match key.as_str().unwrap_or_default() {
+                "parent" if value.is_null() => group.parent = None,
+                "parent" => {
+                    let parent = value
+                        .as_str()
+                        .ok_or("invalid type for `parent`: expected a string")?;
+                    group.parent = Some(parent.to_owned());
+                }
+                "enabled" => {
+                    group.enabled = value
+                        .as_bool()
+                        .ok_or("invalid type for `enabled`: expected a boolean")?;
+                }
+                "limits" => group.limits = limits(value)?,
+                "child_default" if value.is_null() => group.child_default = None,
+                "child_default" => {
+                    let Some(pairs) = value.as_mapping() else {
+                        return Err(
+                            "invalid type for `child_default`: expected struct ChildDefault".into(),
+                        );
+                    };
+                    let mut template = Vec::new();
+                    for (key, value) in pairs {
+                        match key.as_str().unwrap_or_default() {
+                            "limits" => template = limits(value)?,
+                            other => {
+                                return Err(format!("unknown field `{other}`, expected `limits`"))
+                            }
+                        }
+                    }
+                    group.child_default = Some(template);
+                }
+                other => return Err(format!("unknown field `{other}`, expected one of {FIELDS}")),
+            }
+        }
+        Ok(group)
+    }
+
+    /// rc1's `GroupView`.
+    fn view(&self, name: &str) -> String {
+        let mut out = format!(r#"{{"name":{}"#, quote(name));
+        if let Some(parent) = &self.parent {
+            let _ = write!(out, r#","parent":{}"#, quote(parent));
+        }
+        let _ = write!(
+            out,
+            r#","enabled":{},"limits":[{}]"#,
+            self.enabled,
+            self.limits.join(",")
+        );
+        if let Some(template) = &self.child_default {
+            let _ = write!(out, r#","child_default":[{}]"#, template.join(","));
+        }
+        out.push('}');
+        out
+    }
+}
+
+/// A `limits` list: each limit's explicit view (rc1's `LimitView`: the metric the compact form keys, its amount, then
+/// its qualifiers).
+fn limits(value: &Value) -> Result<Vec<String>, String> {
+    if value.is_null() {
+        return Ok(Vec::new());
+    }
+    let items = value
+        .as_sequence()
+        .ok_or("invalid type for `limits`: expected a sequence")?;
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let pairs = item
+            .as_mapping()
+            .ok_or("invalid type for a limit: expected a mapping")?;
+        let metric = pairs.iter().find_map(|(key, value)| {
+            let key = key.as_str()?;
+            (!QUALIFIERS.contains(&key)).then_some((key, value.as_u64()?))
+        });
+        let Some((metric, amount)) = metric else {
+            return Err("a limit names no metric with an amount".into());
+        };
+        let mut view = format!(r#"{{"metric":{}"#, quote(metric));
+        let qualifier = |word: &str| {
+            pairs
+                .iter()
+                .find(|(key, _)| key.as_str() == Some(word))
+                .and_then(|(_, value)| value.as_str())
+        };
+        if let Some(of) = qualifier("of") {
+            let _ = write!(view, r#","of":{}"#, quote(of));
+        }
+        let _ = write!(view, r#","amount":{amount}"#);
+        for word in ["per", "member_set", "on_exhaust", "downgrade_to"] {
+            if let Some(text) = qualifier(word) {
+                let _ = write!(view, r#",{}:{}"#, quote(word), quote(text));
+            }
+        }
+        view.push('}');
+        out.push(view);
+    }
+    Ok(out)
+}
+
+/// The groups, and the configuration generation (rc1's `config_generation`): every config write publishes the next.
+#[derive(Debug, Default)]
+pub(crate) struct Groups {
+    generation: AtomicU64,
+    rows: Mutex<BTreeMap<String, Group>>,
+    /// The names config.yaml's `groups:` defines.
+    base: Mutex<Vec<String>>,
+}
+
+/// A body that is no JSON object of this resource.
+fn malformed(what: &str, why: &str) -> Answer {
+    Answer::refuse(
+        400,
+        "malformed_body",
+        format!("malformed {what} body: {why}"),
+    )
+}
+
+fn not_found(name: &str) -> Answer {
+    Answer::refuse(404, "unknown_resource", format!("group `{name}` not found"))
+}
+
+fn base_owned(name: &str) -> Answer {
+    Answer::refuse(
+        409,
+        "base_defined",
+        format!(
+            "group `{name}` is defined in the base config file; edit config.yaml (the API cannot silently shadow \
+             operator file config)"
+        ),
+    )
+}
+
+impl Groups {
+    /// The groups config.yaml's `groups:` block defines (`source`: the config text).
+    pub(crate) fn from_config(source: &str) -> Self {
+        let doc = yaml::from_str::<Value>(source).unwrap_or(Value::Null);
+        let mut rows = BTreeMap::new();
+        for (name, cfg) in doc
+            .get("groups")
+            .and_then(Value::as_mapping)
+            .into_iter()
+            .flatten()
+        {
+            if let (Some(name), Ok(group)) = (name.as_str(), Group::read(cfg)) {
+                rows.insert(name.to_owned(), group);
+            }
+        }
+        Self {
+            generation: AtomicU64::new(0),
+            base: Mutex::new(rows.keys().cloned().collect()),
+            rows: Mutex::new(rows),
+        }
+    }
+
+    fn rows(&self) -> MutexGuard<'_, BTreeMap<String, Group>> {
+        self.rows.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The configuration generation in force.
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+
+    /// Publishes the next generation; its number.
+    pub(crate) fn publish(&self) -> u64 {
+        self.generation.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    fn base(&self, name: &str) -> bool {
+        let base = self.base.lock().unwrap_or_else(PoisonError::into_inner);
+        base.iter().any(|base| base == name)
+    }
+
+    /// An apply or reload: config.yaml's `groups:` in `source` replace the base groups (a base group wins over an
+    /// API group of its name); the groups the API created are kept.
+    pub(crate) fn rebase(&self, source: &str) {
+        let next = Self::from_config(source);
+        let (next_rows, next_base) = (
+            next.rows
+                .into_inner()
+                .unwrap_or_else(PoisonError::into_inner),
+            next.base
+                .into_inner()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        let mut rows = self.rows();
+        let mut base = self.base.lock().unwrap_or_else(PoisonError::into_inner);
+        for name in base.iter() {
+            rows.remove(name);
+        }
+        rows.extend(next_rows);
+        *base = next_base;
+    }
+
+    /// Whether `group` exists.
+    pub(crate) fn exists(&self, group: &str) -> bool {
+        self.rows().contains_key(group)
+    }
+
+    /// The answer to `method` on `route` (below the mount) when it is a group route. `keys`: the key table a delete
+    /// counts the group's bound keys in.
+    pub(crate) fn route(
+        &self,
+        keys: &Keys,
+        method: &str,
+        route: &str,
+        body: &[u8],
+    ) -> Option<Answer> {
+        if route == "/groups" {
+            return match method {
+                "GET" | "HEAD" => Some(self.list()),
+                "POST" => Some(self.create(body)),
+                _ => None,
+            };
+        }
+        let name = route.strip_prefix("/groups/")?;
+        if name.contains('/') {
+            return None;
+        }
+        match method {
+            "GET" | "HEAD" => Some(self.rows().get(name).map_or_else(
+                || not_found(name),
+                |group| Answer::new(200, group.view(name)),
+            )),
+            "PUT" => Some(self.replace(name, body)),
+            "PATCH" => Some(self.patch(name, body)),
+            "DELETE" => Some(self.delete(keys, name)),
+            _ => None,
+        }
+    }
+
+    /// `GET /groups`: every group, name-sorted, as one page.
+    fn list(&self) -> Answer {
+        let rows = self.rows();
+        let items: Vec<String> = rows.iter().map(|(name, group)| group.view(name)).collect();
+        Answer::new(
+            200,
+            format!(r#"{{"items":[{}],"next_cursor":null}}"#, items.join(",")),
+        )
+    }
+
+    /// `POST /groups`: `{name, config}`. 201 with the group (200 when it replaced an API group of that name).
+    fn create(&self, body: &[u8]) -> Answer {
+        let Some(doc) = object(body) else {
+            return malformed("group", "expected a JSON object");
+        };
+        for (key, _) in doc.as_mapping().into_iter().flatten() {
+            let key = key.as_str().unwrap_or_default();
+            if key != "name" && key != "config" {
+                return malformed(
+                    "group",
+                    &format!("unknown field `{key}`, expected `name` or `config`"),
+                );
+            }
+        }
+        let Some(name) = doc.get("name").and_then(Value::as_str) else {
+            return malformed("group", "missing field `name`");
+        };
+        let Some(config) = doc.get("config") else {
+            return malformed("group", "missing field `config`");
+        };
+        let group = match Group::read(config) {
+            Ok(group) => group,
+            Err(why) => return malformed("group", &why),
+        };
+        if self.base(name) {
+            return base_owned(name);
+        }
+        let mut rows = self.rows();
+        let existed = rows.contains_key(name);
+        self.install(&mut rows, name, group, if existed { 200 } else { 201 })
+    }
+
+    /// `PUT /groups/{name}`: `{config}`, the whole replacement definition.
+    fn replace(&self, name: &str, body: &[u8]) -> Answer {
+        let mut rows = self.rows();
+        if !rows.contains_key(name) {
+            return not_found(name);
+        }
+        if self.base(name) {
+            return base_owned(name);
+        }
+        let Some(doc) = object(body) else {
+            return malformed("group", "expected a JSON object");
+        };
+        let config = match doc.as_mapping().map(Vec::as_slice) {
+            Some([(key, config)]) if key.as_str() == Some("config") => config,
+            Some([]) => return malformed("group", "missing field `config`"),
+            _ => return malformed("group", "expected exactly the field `config`"),
+        };
+        match Group::read(config) {
+            Ok(group) => self.install(&mut rows, name, group, 200),
+            Err(why) => malformed("group", &why),
+        }
+    }
+
+    /// `PATCH /groups/{name}`: the fields present replace their current values; `clear` names `parent` or
+    /// `child_default` to remove.
+    fn patch(&self, name: &str, body: &[u8]) -> Answer {
+        let mut rows = self.rows();
+        let Some(current) = rows.get(name).cloned() else {
+            return not_found(name);
+        };
+        if self.base(name) {
+            return base_owned(name);
+        }
+        let refused = |why: &str| {
+            Answer::refuse(
+                400,
+                "malformed_body",
+                format!("malformed group patch: {why}"),
+            )
+        };
+        let Some(doc) = object(body) else {
+            return refused("expected a JSON object");
+        };
+        let mut fields = Vec::new();
+        let mut clear = Vec::new();
+        for (key, value) in doc.as_mapping().into_iter().flatten() {
+            match key.as_str().unwrap_or_default() {
+                "clear" => {
+                    for word in value.as_sequence().into_iter().flatten() {
+                        match word.as_str() {
+                            Some(word @ ("parent" | "child_default")) => clear.push(word),
+                            _ => return refused("`clear` names `parent` or `child_default`"),
+                        }
+                    }
+                }
+                // A legacy null is a no-op.
+                _ if value.is_null() => {}
+                _ => fields.push((key.clone(), value.clone())),
+            }
+        }
+        let patch = match Group::read(&Value::Map(fields.clone())) {
+            Ok(patch) => patch,
+            Err(why) => return refused(why.as_str()),
+        };
+        let mut merged = current;
+        for (key, _) in &fields {
+            match key.as_str().unwrap_or_default() {
+                "parent" => merged.parent.clone_from(&patch.parent),
+                "enabled" => merged.enabled = patch.enabled,
+                "limits" => merged.limits.clone_from(&patch.limits),
+                _ => merged.child_default.clone_from(&patch.child_default),
+            }
+        }
+        for word in clear {
+            match word {
+                "parent" => merged.parent = None,
+                _ => merged.child_default = None,
+            }
+        }
+        self.install(&mut rows, name, merged, 200)
+    }
+
+    /// `DELETE /groups/{name}`: 204; refused while a live key is bound to it or another group names it as parent.
+    fn delete(&self, keys: &Keys, name: &str) -> Answer {
+        let mut rows = self.rows();
+        if !rows.contains_key(name) {
+            return not_found(name);
+        }
+        if self.base(name) {
+            return base_owned(name);
+        }
+        let bound = keys
+            .list()
+            .iter()
+            .filter(|key| {
+                !key.revoked && key.deleted_at.is_none() && key.group.as_deref() == Some(name)
+            })
+            .count();
+        if bound > 0 {
+            return Answer::refuse(
+                409,
+                "bound_keys",
+                format!(
+                    "cannot delete group `{name}`: {bound} key(s) are still bound to it; rebind those keys to another \
+                     group (PATCH /api/v1/admin/keys/{{id}} with `group`) or delete them first"
+                ),
+            );
+        }
+        let children: Vec<&str> = rows
+            .iter()
+            .filter(|(_, group)| group.parent.as_deref() == Some(name))
+            .map(|(child, _)| child.as_str())
+            .collect();
+        if !children.is_empty() {
+            let errors: Vec<String> = children
+                .iter()
+                .map(|child| format!("group `{child}` names unknown parent `{name}`"))
+                .collect();
+            return Answer::refuse(
+                409,
+                "still_parent",
+                format!(
+                    "cannot delete group `{name}`: {} (re-parent or remove the referencing group first)",
+                    errors.join("; ")
+                ),
+            );
+        }
+        rows.remove(name);
+        self.publish();
+        Answer::new(204, "")
+    }
+
+    /// Installs `group` as `name` when the tree stays whole (every parent defined, no cycle); `status` and the
+    /// group's view on success.
+    fn install(
+        &self,
+        rows: &mut BTreeMap<String, Group>,
+        name: &str,
+        group: Group,
+        status: u16,
+    ) -> Answer {
+        if let Some(why) = tree_error(rows, name, &group) {
+            return Answer::refuse(400, "invalid_tree", why);
+        }
+        let view = group.view(name);
+        rows.insert(name.to_owned(), group);
+        self.publish();
+        Answer::new(status, view)
+    }
+
+    /// The groups as the engine's ledger judges them: each one's parent and limits, and the frozen ones' names.
+    pub(crate) fn metered(&self) -> (Vec<busbar_config::Group>, Vec<String>) {
+        let rows = self.rows();
+        let (mut groups, mut frozen) = (Vec::with_capacity(rows.len()), Vec::new());
+        for (name, group) in &*rows {
+            if !group.enabled {
+                frozen.push(name.clone());
+            }
+            groups.push(busbar_config::Group {
+                name: name.clone(),
+                parent: group.parent.clone(),
+                limits: group
+                    .limits
+                    .iter()
+                    .filter_map(|view| busbar_config::Limit::of_view(view.as_str()))
+                    .collect(),
+            });
+        }
+        (groups, frozen)
+    }
+
+    /// A mint's group: `Ok(true)` when `group` is to be auto-provisioned as a leaf under `parent`, `Ok(false)` when it
+    /// exists (and `parent`, if named, is its parent); else rc1's refusal.
+    pub(crate) fn plan_mint(&self, group: &str, parent: Option<&str>) -> Result<bool, Answer> {
+        let rows = self.rows();
+        if let Some(existing) = rows.get(group) {
+            if let Some(want) = parent {
+                if existing.parent.as_deref() != Some(want) {
+                    let actual = existing
+                        .parent
+                        .as_deref()
+                        .map_or_else(|| "(none: a root group)".to_owned(), |p| format!("`{p}`"));
+                    return Err(Answer::refuse(
+                        409,
+                        "state_conflict",
+                        format!(
+                            "group `{group}` already exists with parent {actual}; the mint named parent `{want}` — a \
+                             mint cannot re-home an existing group (PATCH the group to re-parent it, or drop `parent` \
+                             to bind as-is)"
+                        ),
+                    ));
+                }
+            }
+            return Ok(false);
+        }
+        let Some(parent) = parent else {
+            return Err(Answer::refuse(
+                400,
+                "malformed_body",
+                format!(
+                    "group '{group}' does not exist in the top-level groups block; either configure it first, or \
+                     pass `parent: <existing-group>` to auto-provision it as a leaf (e.g. `parent: team-payments` \
+                     creates {group} under team-payments and binds the key)"
+                ),
+            ));
+        };
+        if parent.len() > MAX_NAME {
+            return Err(Answer::refuse(
+                400,
+                "malformed_body",
+                format!(
+                    "parent name is {} chars; must be <= {MAX_NAME}",
+                    parent.len()
+                ),
+            ));
+        }
+        if !rows.contains_key(parent) {
+            return Err(Answer::refuse(
+                400,
+                "invalid_tree",
+                format!(
+                    "cannot auto-provision `{group}`: its `parent: {parent}` does not exist in the top-level groups \
+                     block; name an existing team/org group"
+                ),
+            ));
+        }
+        Ok(true)
+    }
+
+    /// Creates `group` as a leaf under `parent`, its limits the nearest ancestor's `child_default`.
+    pub(crate) fn provision(&self, group: &str, parent: &str) {
+        let mut rows = self.rows();
+        if rows.contains_key(group) {
+            return;
+        }
+        let mut template = None;
+        let mut at = Some(parent.to_owned());
+        for _ in 0..=rows.len() {
+            let Some(name) = at.take() else { break };
+            let Some(ancestor) = rows.get(&name) else {
+                break;
+            };
+            if let Some(limits) = &ancestor.child_default {
+                template = Some(limits.clone());
+                break;
+            }
+            at.clone_from(&ancestor.parent);
+        }
+        let leaf = Group {
+            parent: Some(parent.to_owned()),
+            limits: template.unwrap_or_default(),
+            ..Group::default()
+        };
+        rows.insert(group.to_owned(), leaf);
+        self.publish();
+    }
+}
+
+/// Why installing `group` as `name` would break the tree: a parent no group answers, or a cycle.
+fn tree_error(rows: &BTreeMap<String, Group>, name: &str, group: &Group) -> Option<String> {
+    let parent = group.parent.as_deref()?;
+    if parent == name {
+        return Some(format!("group `{name}` names itself as its parent"));
+    }
+    if !rows.contains_key(parent) {
+        return Some(format!("group `{name}` names unknown parent `{parent}`"));
+    }
+    let mut at = Some(parent);
+    for _ in 0..=rows.len() {
+        let current = at?;
+        if current == name {
+            return Some(format!(
+                "group `{name}`: its parent chain loops back to itself"
+            ));
+        }
+        at = rows.get(current).and_then(|g| g.parent.as_deref());
+    }
+    Some(format!("group `{name}`: its parent chain does not end"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn status(answer: Answer) -> u16 {
+        answer.status
+    }
+
+    #[test]
+    fn a_group_is_created_replaced_patched_and_deleted() {
+        let (groups, keys) = (
+            Groups::default(),
+            Keys::signed_by(busbar_engine::tokens::Signer::of_secret(&[7; 32]).ok()),
+        );
+        let at = |method: &str, route: &str, body: &[u8]| {
+            groups
+                .route(&keys, method, route, body)
+                .expect("a group route")
+        };
+        let created = at("POST", "/groups", br#"{"name":"team-a","config":{}}"#);
+        assert_eq!(created.status, 201);
+        assert_eq!(
+            &*created.body,
+            r#"{"name":"team-a","enabled":true,"limits":[]}"#
+        );
+        assert_eq!(status(at("GET", "/groups/team-a", b"")), 200);
+        assert_eq!(
+            status(at(
+                "PUT",
+                "/groups/team-a",
+                br#"{"config":{"limits":[{"budget":3000,"per":"month"}]}}"#
+            )),
+            200
+        );
+        let patched = at("PATCH", "/groups/team-a", br#"{"enabled":false}"#);
+        assert_eq!(
+            &*patched.body,
+            r#"{"name":"team-a","enabled":false,"limits":[{"metric":"budget","amount":3000,"per":"month"}]}"#
+        );
+        assert_eq!(status(at("DELETE", "/groups/team-a", b"")), 204);
+        assert_eq!(status(at("GET", "/groups/team-a", b"")), 404);
+        assert_eq!(groups.generation(), 4);
+    }
+
+    #[test]
+    fn refused_changes_are_coded_and_publish_nothing() {
+        let (groups, keys) = (
+            Groups::from_config("groups:\n  base: {}\n"),
+            Keys::signed_by(busbar_engine::tokens::Signer::of_secret(&[7; 32]).ok()),
+        );
+        let at = |method: &str, route: &str, body: &[u8]| {
+            groups
+                .route(&keys, method, route, body)
+                .expect("a group route")
+        };
+        let orphan = at(
+            "POST",
+            "/groups",
+            br#"{"name":"orphan","config":{"parent":"none"}}"#,
+        );
+        assert_eq!(
+            (orphan.status, orphan.refusal.map(|r| r.0)),
+            (400, Some("invalid_tree"))
+        );
+        assert_eq!(status(at("DELETE", "/groups/base", b"")), 409);
+        assert_eq!(
+            status(at(
+                "POST",
+                "/groups",
+                br#"{"name":"x","config":{"bogus":1}}"#
+            )),
+            400
+        );
+        assert_eq!(groups.generation(), 0);
+        keys.mint(busbar_engine::authn::Mint {
+            name: "k".into(),
+            group: Some("base".into()),
+            ..Default::default()
+        })
+        .expect("mints");
+        assert_eq!(
+            status(at(
+                "POST",
+                "/groups",
+                br#"{"name":"leaf","config":{"parent":"base"}}"#
+            )),
+            201
+        );
+        assert_eq!(status(at("DELETE", "/groups/leaf", b"")), 204);
+    }
+
+    #[test]
+    fn a_mint_provisions_a_leaf_only_under_an_existing_parent() {
+        let groups = Groups::from_config(
+            "groups:\n  team-a:\n    child_default: { limits: [ { requests: 5, per: day } ] }\n",
+        );
+        assert_eq!(groups.plan_mint("team-a", None).ok(), Some(false));
+        assert_eq!(groups.plan_mint("leaf", Some("team-a")).ok(), Some(true));
+        assert_eq!(
+            groups.plan_mint("leaf", None).err().map(|a| a.status),
+            Some(400)
+        );
+        assert_eq!(
+            groups
+                .plan_mint("leaf", Some("none"))
+                .err()
+                .and_then(|a| a.refusal.map(|r| r.0)),
+            Some("invalid_tree")
+        );
+        groups.provision("leaf", "team-a");
+        assert!(groups.exists("leaf"));
+        assert!(groups.rows()["leaf"].limits[0].contains(r#""metric":"requests""#));
+    }
+}

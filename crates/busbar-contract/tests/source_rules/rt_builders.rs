@@ -14,7 +14,7 @@ use quote::ToTokens;
 use crate::walk;
 
 /// The one file that may build a runtime.
-const RT: &str = "crates/busbar-kernel/src/rt.rs";
+const RT: &str = "crates/busbar-host/src/rt.rs";
 
 /// Justified exemptions: a path prefix and why it may build runtimes. Exactly this directory,
 /// not its crate.

@@ -7,17 +7,7 @@ experimental = ["setup-scripts"]
 # and the `perf` profile runs exactly them (CI's non-gating `perf-caps` job, `--profile perf`). Both
 # filters are generated from the list, one `(binary_id & test)` pair per line, no wildcard;
 # busbar-ci-checks `perf_cap_tests_tests` fails if either and the list differ. Nothing is retried.
-[profile.default]
-default-filter = '''
-not (
-(binary_id(=busbar-core-connector) & test(=conns::framed_stream::session::tests::an_accepted_connection_waiting_for_its_first_byte_has_made_nothing))
-)
-'''
-
-[profile.perf]
-default-filter = '''
-(binary_id(=busbar-core-connector) & test(=conns::framed_stream::session::tests::an_accepted_connection_waiting_for_its_first_byte_has_made_nothing))
-'''
+# (The root workspace currently has no perf-cap tests in ci/perf-cap-tests.txt, so no default-filter is set.)
 
 # The Q24 wipe proofs (busbar-plugin-test `canary_scan`, and the contract and kernel wipe tests that
 # include it) read freed memory back, so their test process keeps freed pages mapped: jemalloc's
@@ -29,7 +19,7 @@ default-filter = '''
 command = ["sh", "-c", "echo _RJEM_MALLOC_CONF=dirty_decay_ms:-1,muzzy_decay_ms:-1 >> \"$NEXTEST_ENV\""]
 
 [[profile.default.scripts]]
-filter = 'binary(=canary_scan) | binary(=verify_request_wipe) | binary(=owned_auth_and_service_wipe) | binary(=protocol_producer_custody) | binary(=sse_frames_compaction_wipe) | binary(=sdk_secure_custody) | binary(=r0_cell_custody) | binary_id(=busbar-kernel) | binary_id(=busbar-core-admin)'
+filter = 'binary(=canary_scan) | binary(=verify_request_wipe) | binary(=owned_auth_and_service_wipe) | binary(=protocol_producer_custody) | binary(=sse_frames_compaction_wipe) | binary(=sdk_secure_custody) | binary(=r0_cell_custody)'
 setup = 'canary-jemalloc'
 
 # Tests that run `git fetch --depth=1` on this checkout (the crypto pins and the kernel's escape
@@ -41,7 +31,7 @@ setup = 'canary-jemalloc'
 "whole-tree-parse" = { max-threads = 2 }
 
 [[profile.default.overrides]]
-filter = 'binary_id(=busbar-crypto::backend_pin) | binary_id(=busbar-crypto::contract_pin) | (binary_id(=busbar-kernel::architecture) & test(/^arch::escapes::/))'
+filter = 'binary_id(=busbar-crypto::backend_pin) | binary_id(=busbar-crypto::contract_pin)'
 test-group = "git-fetch"
 
 # busbar-contract source_rules: each of its whole-tree rules parses every production file under crates/ into one

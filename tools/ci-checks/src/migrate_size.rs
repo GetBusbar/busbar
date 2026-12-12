@@ -28,14 +28,11 @@ pub(crate) const LINE_GATE: usize = 5_000;
 /// AGREED 256: the gateway's migrator bytes. Printed, not gated.
 pub(crate) const BYTE_GATE: u64 = 300 * 1024;
 
-const MIGRATE_CRATE: &str = "busbar-migrate";
-/// The shared facade `busbar-migrate` is allowed to reach (YAML, digests); not entered.
+const MIGRATE_CRATE: &str = "busbar-config";
+/// The shared facade `busbar-config` is allowed to reach (YAML, digests); not entered.
 const FACADE: &str = "busbar-contract";
-/// The facade and the gateway's own config vocabulary the kept passes read (MIGRATE-ON-BOOT §A7
-/// "Build target": the kernel with default features off, and its ledger's rate encoding). They
-/// are the gateway's, linked anyway; a dependency of theirs is not one the migrator adds, so
-/// they are not entered. A forbidden crate named directly by `busbar-migrate` is still found.
-const NOT_ENTERED: [&str; 3] = [FACADE, "busbar-kernel", "busbar-kernel-ledger"];
+/// The facade and rc3's own contract/error crates.
+const NOT_ENTERED: [&str; 3] = [FACADE, "busbar-errors", "busbar-plugin-sdk"];
 /// Forbidden whatever the manifests say.
 const FORBIDDEN: [&str; 5] = [
     "busbar-plugin-loader",
@@ -51,15 +48,14 @@ const OVERLAY_WORDS: &[&str] = &[
 ];
 
 /// Fixed gateway prefixes (§7 table) and the anchor fn each carries (C1 rows).
-const FIXED_PREFIXES: [&str; 3] = [
-    "busbar_migrate::",
-    "busbar::root::migrate::",
-    "busbar_kernel::persistence::startup::Manifest::decode",
-];
+const FIXED_PREFIXES: [&str; 2] = ["busbar_config::upgrade::", "busbar_config::stamp::"];
 
 /// Lines counted for the 5,000 figure: crate, seam, and the call path.
-const COUNTED_DIRS: [&str; 1] = ["crates/busbar-migrate/src"];
-const COUNTED_FILES: [&str; 1] = ["crates/busbar/src/root/migrate.rs"];
+const COUNTED_DIRS: [&str; 0] = [];
+const COUNTED_FILES: [&str; 2] = [
+    "crates/busbar-config/src/upgrade.rs",
+    "crates/busbar-config/src/stamp.rs",
+];
 
 pub(crate) fn run(root: &Path) -> Result<Vec<String>, String> {
     let read = |file: &str| {

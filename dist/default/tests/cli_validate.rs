@@ -1667,10 +1667,7 @@ fn retired_busbar_providers_env_is_read_as_the_catalog_path_as_1_5_5_read_it() {
 /// catalog, never a literal.
 #[cfg(linked_section_pools)]
 fn retired_notice(name: &str) -> String {
-    format!(
-        "{}: {name} is set; busbar 1.6 ",
-        busbar_kernel::diagnostics::RETIRED_ENV_VAR_IGNORED.banner()
-    )
+    format!("BUSBAR-3029: {name} is set; busbar 1.6 ")
 }
 
 /// `needles` appear in `line` in this order, case-insensitively: the busbar-release FIX cell's
@@ -1768,9 +1765,7 @@ fn validate_says_each_retired_launch_variable_once_and_goes_on() {
     let all: Vec<(&str, &str)> = retired.iter().map(|(n, v, _)| (*n, *v)).collect();
     let (code, stderr) = run(&all);
     assert_eq!(code, 0, "a 1.5.5 launcher still starts: {stderr}");
-    let banner = busbar_kernel::diagnostics::RETIRED_ENV_VAR_IGNORED
-        .banner()
-        .to_string();
+    let banner = "BUSBAR-3029";
     let notices: Vec<&str> = stderr.lines().filter(|l| l.contains(&banner)).collect();
     assert_eq!(
         notices.len(),

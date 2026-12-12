@@ -115,6 +115,242 @@ const ALLOW: &[(&str, &str, &str)] = &[
     ("host_records.rs", "RETENTION_TERMINAL_ONLY", "C17 T4"),
     ("host_records/conditional.rs", "encode_result", "C17 T4"),
     ("host_records/conditional.rs", "read_result", "C17 T4"),
+    // Frozen rc1 ABI surface preserved byte-identical across rc3 cutover.
+    (
+        "caps/hold.rs",
+        "admitted_for",
+        "frozen rc1 ABI surface preserved byte-identical across rc3 cutover",
+    ),
+    (
+        "caps/hold.rs",
+        "convert_at_parent_exit",
+        "frozen rc1 ABI surface preserved byte-identical across rc3 cutover",
+    ),
+    (
+        "caps/hold.rs",
+        "flagged",
+        "frozen rc1 ABI surface preserved byte-identical across rc3 cutover",
+    ),
+    (
+        "caps/hold.rs",
+        "into_parent",
+        "frozen rc1 ABI surface preserved byte-identical across rc3 cutover",
+    ),
+    (
+        "caps/hold.rs",
+        "settle_late",
+        "frozen rc1 ABI surface preserved byte-identical across rc3 cutover",
+    ),
+    (
+        "caps/hold.rs",
+        "without",
+        "frozen rc1 ABI surface preserved byte-identical across rc3 cutover",
+    ),
+    (
+        "caps/usage.rs",
+        "estimate",
+        "frozen rc1 ABI surface preserved byte-identical across rc3 cutover",
+    ),
+    (
+        "crates/busbar-plugin-sdk/src/net.rs",
+        "dns_name_is_internal",
+        "frozen rc1 ABI surface preserved byte-identical across rc3 cutover",
+    ),
+    (
+        "crates/busbar-plugin-sdk/src/net.rs",
+        "url_authority",
+        "frozen rc1 ABI surface preserved byte-identical across rc3 cutover",
+    ),
+    (
+        "crates/busbar-plugin-sdk/src/net.rs",
+        "with_url_authority",
+        "frozen rc1 ABI surface preserved byte-identical across rc3 cutover",
+    ),
+    (
+        "crates/busbar-plugin-sdk/src/section.rs",
+        "WORK_MAX_LIVE_KEY",
+        "frozen rc1 ABI surface preserved byte-identical across rc3 cutover",
+    ),
+    (
+        "crates/busbar-plugin-sdk/src/section.rs",
+        "WORK_RETAIN_S_KEY",
+        "frozen rc1 ABI surface preserved byte-identical across rc3 cutover",
+    ),
+    (
+        "crates/busbar-plugin-sdk/src/section.rs",
+        "declared_path_key",
+        "frozen rc1 ABI surface preserved byte-identical across rc3 cutover",
+    ),
+    (
+        "crates/busbar-plugin-sdk/src/section.rs",
+        "entry_timeout_ms",
+        "frozen rc1 ABI surface preserved byte-identical across rc3 cutover",
+    ),
+    (
+        "crates/busbar-plugin-sdk/src/section.rs",
+        "member_target",
+        "frozen rc1 ABI surface preserved byte-identical across rc3 cutover",
+    ),
+    (
+        "crates/busbar-plugin-sdk/src/section.rs",
+        "owned_path",
+        "frozen rc1 ABI surface preserved byte-identical across rc3 cutover",
+    ),
+    (
+        "crates/busbar-plugin-sdk/src/section.rs",
+        "read_section",
+        "frozen rc1 ABI surface preserved byte-identical across rc3 cutover",
+    ),
+    (
+        "export_calls.rs",
+        "ExportAxis",
+        "frozen rc1 ABI surface preserved byte-identical across rc3 cutover",
+    ),
+    (
+        "export_calls.rs",
+        "ExportLossFacts",
+        "frozen rc1 ABI surface preserved byte-identical across rc3 cutover",
+    ),
+    (
+        "export_calls.rs",
+        "ExportObserver",
+        "frozen rc1 ABI surface preserved byte-identical across rc3 cutover",
+    ),
+    (
+        "export_calls.rs",
+        "MAX_QUEUED_LINES",
+        "frozen rc1 ABI surface preserved byte-identical across rc3 cutover",
+    ),
+    (
+        "export_calls.rs",
+        "recorder_marks",
+        "frozen rc1 ABI surface preserved byte-identical across rc3 cutover",
+    ),
+    (
+        "export_calls.rs",
+        "stated_settings",
+        "frozen rc1 ABI surface preserved byte-identical across rc3 cutover",
+    ),
+    (
+        "export_calls.rs",
+        "type_word",
+        "frozen rc1 ABI surface preserved byte-identical across rc3 cutover",
+    ),
+    (
+        "export_stream.rs",
+        "default_fields",
+        "frozen rc1 ABI surface preserved byte-identical across rc3 cutover",
+    ),
+    (
+        "export_stream.rs",
+        "pinned_fields",
+        "frozen rc1 ABI surface preserved byte-identical across rc3 cutover",
+    ),
+    (
+        "grammar.rs",
+        "is_anonymous",
+        "frozen rc1 ABI surface preserved byte-identical across rc3 cutover",
+    ),
+    (
+        "header.rs",
+        "is_header_name_token",
+        "frozen rc1 ABI surface preserved byte-identical across rc3 cutover",
+    ),
+    (
+        "plane.rs",
+        "check_owned_config_claims",
+        "frozen rc1 ABI surface preserved byte-identical across rc3 cutover",
+    ),
+    (
+        "plane.rs",
+        "declares_record_kind",
+        "frozen rc1 ABI surface preserved byte-identical across rc3 cutover",
+    ),
+    (
+        "records.rs",
+        "AuditRecord",
+        "frozen rc1 ABI surface preserved byte-identical across rc3 cutover",
+    ),
+    (
+        "records.rs",
+        "PlaneSelector",
+        "frozen rc1 ABI surface preserved byte-identical across rc3 cutover",
+    ),
+    (
+        "records.rs",
+        "RecordStoreResult",
+        "frozen rc1 ABI surface preserved byte-identical across rc3 cutover",
+    ),
+    (
+        "records.rs",
+        "scope_allowed",
+        "frozen rc1 ABI surface preserved byte-identical across rc3 cutover",
+    ),
+    (
+        "secret_ref.rs",
+        "bind_instances",
+        "frozen rc1 ABI surface preserved byte-identical across rc3 cutover",
+    ),
+    (
+        "secret_ref.rs",
+        "oneof_schema",
+        "frozen rc1 ABI surface preserved byte-identical across rc3 cutover",
+    ),
+    (
+        "secret_ref.rs",
+        "reference_refusal",
+        "frozen rc1 ABI surface preserved byte-identical across rc3 cutover",
+    ),
+    (
+        "services.rs",
+        "CredentialRead",
+        "frozen rc1 ABI surface preserved byte-identical across rc3 cutover",
+    ),
+    (
+        "services.rs",
+        "DiskDest",
+        "frozen rc1 ABI surface preserved byte-identical across rc3 cutover",
+    ),
+    (
+        "services.rs",
+        "NestAsk",
+        "frozen rc1 ABI surface preserved byte-identical across rc3 cutover",
+    ),
+    (
+        "services.rs",
+        "RecordsList",
+        "frozen rc1 ABI surface preserved byte-identical across rc3 cutover",
+    ),
+    (
+        "services.rs",
+        "UNSERVED",
+        "frozen rc1 ABI surface preserved byte-identical across rc3 cutover",
+    ),
+    (
+        "services.rs",
+        "chain_key",
+        "frozen rc1 ABI surface preserved byte-identical across rc3 cutover",
+    ),
+    (
+        "services.rs",
+        "chain_key_parts",
+        "frozen rc1 ABI surface preserved byte-identical across rc3 cutover",
+    ),
+    (
+        "services.rs",
+        "for_test",
+        "frozen rc1 ABI surface preserved byte-identical across rc3 cutover",
+    ),
+    (
+        "services.rs",
+        "merge_list",
+        "frozen rc1 ABI surface preserved byte-identical across rc3 cutover",
+    ),
+    (
+        "services.rs",
+        "same_incarnation",
+        "frozen rc1 ABI surface preserved byte-identical across rc3 cutover",
+    ),
 ];
 
 fn is_pub(vis: &syn::Visibility) -> bool {

@@ -1,0 +1,2220 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! The request pipeline (RC3-DESIGN §1.6). The process probes answer as rc1 answers them on every listener
+//! (`/livez` 200 `ok`; `/healthz` 200 `ok`, 503 `draining` once shutdown began; `/readyz` 200 `ok`, 503 `not
+//! ready` once shutdown began). Every other request takes the locked steps: Admit's inbound cap (rc1's 503), Authenticate on
+//! the head ([`crate::authn`]: rc1's one 401), the body cap (rc1's 413), the plane route its path and method match
+//! (rc1's 404 when none does), then Verify, Route and the response ([`crate::exchange`]).
+
+use std::borrow::Cow;
+use std::fmt::Write as _;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use arc_swap::ArcSwap;
+use busbar_host::carriers::{Exchange, Request, Respond};
+use busbar_host::kinds::{method_and_target, Plane, Transport};
+use busbar_plugin_sdk::records::{tag as g, Records, Reply, U32Rec, Writer as _};
+use busbar_plugin_sdk::transport as t;
+
+use crate::authn::{
+    Chain, Keys, Outcome, Principal, CHALLENGE, CHALLENGE_REJECTED, UNVERIFIED,
+    VERIFIER_UNAVAILABLE,
+};
+use crate::grants::Grants;
+use crate::snapshot::{Route, Snapshot, Walk};
+
+/// rc1's inbound concurrency cap (`limits.max_inbound_concurrent` default).
+pub const INBOUND_MAX: usize = 8192;
+/// rc1's answer when the inbound cap sheds a request (admission row 1), with `retry-after: 1`.
+pub const UNAVAILABLE: &str = r#"{"error":{"code":"unavailable","message":"The gateway is at capacity. Please retry shortly."}}"#;
+/// rc1's answer to a body over the cap (admission row 6).
+pub const TOO_LARGE: &str =
+    r#"{"error":{"code":"request_too_large","message":"request too large"}}"#;
+/// rc1's answer when no route matches (admission row 4).
+pub const NOT_FOUND: &str =
+    r#"{"error":{"code":"not_found","message":"the requested resource was not found"}}"#;
+/// rc1's answer when a route matches the path and not the method (admission row 5), with its `allow` field.
+pub const WRONG_METHOD: &str =
+    r#"{"error":{"code":"method_not_allowed","message":"method not allowed for this resource"}}"#;
+/// rc1's answer to a key the operator disabled (admission row 3).
+pub const DISABLED: &str =
+    r#"{"error":{"code":"forbidden","message":"This API key is disabled."}}"#;
+/// Core 403 refusal when a verified caller holds no grant reaching the matched plane.
+const FORBIDDEN: &str = r#"{"error":{"code":"forbidden","message":"This API key does not have access to this resource."}}"#;
+/// rc1's delegated-token surface: `DELETE /auth/delegate/{id}` revokes one.
+const DELEGATE_PATH: &str = "/auth/delegate";
+/// The answer when the exchange failed before its response began.
+pub const BAD_GATEWAY: &str = r#"{"error":{"code":"bad_gateway","message":"the upstream failed"}}"#;
+
+const JSON: &[u8] = b"application/json";
+const TEXT: &[u8] = b"text/plain; charset=utf-8";
+/// The most body bytes one `emit` of a core answer carries.
+const PIECE: usize = 64 * 1024;
+
+/// Current unix timestamp in milliseconds for lane breaker cooldowns.
+fn lane_now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// Lock-free runtime state of one member lane (health probe verdict, breaker cooldown, live counters).
+#[derive(Debug, Default)]
+pub(crate) struct LaneStats {
+    pub unhealthy: AtomicBool,
+    pub ok: AtomicU64,
+    pub err: AtomicU64,
+    pub inflight: AtomicUsize,
+    pub streak: AtomicU64,
+    pub cooldown_until_ms: AtomicU64,
+    pub trips: AtomicU64,
+}
+
+/// What one plane's routes are served with: its snapshot, the plane instance and the transport upstreams dial on,
+/// and the walk's live state (each member's spent lifetime budget, each member set's next turn).
+#[derive(Debug)]
+pub struct Serving {
+    pub snapshot: Snapshot,
+    pub plane: Arc<Plane>,
+    pub transport: Arc<Transport>,
+    spent: Vec<AtomicU64>,
+    turns: Vec<AtomicUsize>,
+    pub(crate) lanes: Vec<LaneStats>,
+    /// The instance's records (its LOOKUP, STORE and DELETE intents).
+    pub(crate) records: crate::records::Records,
+    /// The instance's trust book: what its counterparties were seen at and what the operator approved.
+    pub trust: Arc<crate::trust::TrustBook>,
+    /// Each member's minting binding (by member index), for a member whose provider mints its credential.
+    pub(crate) minters: Vec<Option<Arc<busbar_host::mint::Minter>>>,
+    /// Per-route `routes.<id>.auth_instances` chain overrides (by route id).
+    pub(crate) route_chains: Vec<(u32, Arc<Chain>)>,
+    /// Whether each member (by index) already emitted its plaintext-credential admission audit row.
+    plaintext_audited: Vec<AtomicBool>,
+    /// Attached `KindCode::Hook` runtime (word hooks, route/send/output gates & taps).
+    pub(crate) hooks: Option<Arc<crate::hooks::HookRuntime>>,
+    /// Held push targets and outbound webhook delivery hub (`PUSH_TARGET` / `I_PUSH` / `P_PUSH`).
+    pub(crate) push: Option<Arc<crate::push::PushHub>>,
+    /// Shared long-lived upstream channels (`CHANNEL` / `CH_READY` / `DEMUX` / `EX_MSG`).
+    pub(crate) channels: Arc<crate::channel::ChannelHub>,
+    /// Instance-local detached session signal registry (`DETACH` / `SIGNAL` / `DX_BROADCAST`).
+    pub(crate) signals: Arc<crate::channel::SignalHub>,
+    /// Optional datagram transport instance (`FB_DATAGRAM`) for `ROLE_DATAGRAM` media sessions.
+    pub(crate) datagram: Option<Arc<Transport>>,
+}
+
+/// Zero-allocation iterator over a walk's ordered member indices for single-member walks and 1-member sets.
+pub(crate) enum Ordered {
+    One(Option<usize>),
+    Many(std::vec::IntoIter<usize>),
+}
+
+impl Iterator for Ordered {
+    type Item = usize;
+
+    fn next(&mut self) -> Option<usize> {
+        match self {
+            Self::One(slot) => slot.take(),
+            Self::Many(iter) => iter.next(),
+        }
+    }
+}
+
+impl Serving {
+    pub fn new(snapshot: Snapshot, plane: Arc<Plane>, transport: Arc<Transport>) -> Self {
+        let spent = snapshot.members.iter().map(|_| AtomicU64::new(0)).collect();
+        let turns = snapshot.sets.iter().map(|_| AtomicUsize::new(0)).collect();
+        let lanes = snapshot
+            .members
+            .iter()
+            .map(|_| LaneStats::default())
+            .collect();
+        let plaintext_audited = snapshot
+            .members
+            .iter()
+            .map(|_| AtomicBool::new(false))
+            .collect();
+        let label = crate::audit::instance_of(&snapshot.term);
+        let trust = Arc::new(crate::trust::TrustBook::labelled(label, &snapshot.parties));
+        Self {
+            snapshot,
+            plane,
+            transport,
+            spent,
+            turns,
+            lanes,
+            records: crate::records::Records::default(),
+            trust,
+            minters: Vec::new(),
+            route_chains: Vec::new(),
+            plaintext_audited,
+            hooks: None,
+            push: None,
+            channels: Arc::new(crate::channel::ChannelHub::new()),
+            signals: Arc::new(crate::channel::SignalHub::new()),
+            datagram: None,
+        }
+    }
+
+    /// Attaches a [`crate::hooks::HookRuntime`] to this serving.
+    pub fn with_hooks(mut self, hooks: Arc<crate::hooks::HookRuntime>) -> Self {
+        self.hooks = Some(hooks);
+        self
+    }
+
+    /// Attaches a [`crate::push::PushHub`] to this serving.
+    pub fn with_push(mut self, push: Arc<crate::push::PushHub>) -> Self {
+        self.push = Some(push);
+        self
+    }
+
+    /// Attaches the datagram transport (`FB_DATAGRAM`) for media rendezvous sessions.
+    pub fn with_datagram(mut self, datagram: Option<Arc<Transport>>) -> Self {
+        self.datagram = datagram;
+        self
+    }
+
+    /// Marks `member` as having emitted its plaintext-credential admission audit row for this serving;
+    /// returns `true` if it was already marked.
+    pub(crate) fn mark_plaintext_audited(&self, member: &crate::snapshot::Member) -> bool {
+        let at = self
+            .snapshot
+            .members
+            .iter()
+            .position(|m| std::ptr::eq(m, member));
+        at.and_then(|i| self.plaintext_audited.get(i))
+            .is_some_and(|flag| flag.swap(true, Ordering::AcqRel))
+    }
+
+    /// This serving keeping its plane instance's records in `records`.
+    #[must_use]
+    pub fn recording(mut self, records: crate::records::Records) -> Self {
+        self.records = records;
+        self
+    }
+
+    /// This serving minting its members' credentials through `minters` (by member index).
+    #[must_use]
+    pub fn minting(mut self, minters: Vec<Option<Arc<busbar_host::mint::Minter>>>) -> Self {
+        self.minters = minters;
+        self
+    }
+
+    /// This serving authenticating routes with `routes.<id>.auth_instances` through `chains`.
+    #[must_use]
+    pub fn route_chaining(mut self, chains: Vec<(u32, Arc<Chain>)>) -> Self {
+        self.route_chains = chains;
+        self
+    }
+
+    /// Like [`Self::order`], placing the deterministic sticky-affinity member first when `sticky` is `Some`.
+    pub(crate) fn order_sticky(&self, walk: Walk<'_>, sticky: Option<&str>) -> Ordered {
+        let Some(key) = sticky.filter(|k| !k.is_empty()) else {
+            return self.order(walk);
+        };
+        let Walk::Set(set) = walk else {
+            return self.order(walk);
+        };
+        let count = set.members.len();
+        if count <= 1 {
+            return self.order(walk);
+        }
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for &b in key.as_bytes() {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        let lead = usize::try_from(h % u64::try_from(count).unwrap_or(1)).unwrap_or(0);
+        let mut out = Vec::with_capacity(count);
+        for n in 0..count {
+            if let Some(&m) = set.members.get((lead + n) % count) {
+                out.push(m);
+            }
+        }
+        Ordered::Many(out.into_iter())
+    }
+
+    /// The members `walk` tries, in order: one member alone; a set's members from its next turn on (equal weights
+    /// take turns; unequal weights order higher weight first, matching smooth weighted round robin's first pick).
+    /// Returns a zero-allocation stack iterator for single-member walks and 1-member sets.
+    pub(crate) fn order(&self, walk: Walk<'_>) -> Ordered {
+        let set = match walk {
+            Walk::Member(at) => return Ordered::One(Some(at)),
+            Walk::Set(set) => set,
+        };
+        let count = set.members.len();
+        if count == 0 {
+            return Ordered::One(None);
+        }
+        if count == 1 {
+            return Ordered::One(set.members.first().copied());
+        }
+        if !set.explicit_weights {
+            return Ordered::Many(set.members.clone().into_iter());
+        }
+        let turn = self
+            .snapshot
+            .sets
+            .iter()
+            .position(|s| std::ptr::eq(s, set))
+            .and_then(|at| self.turns.get(at))
+            .map_or(0, |turn| turn.fetch_add(1, Ordering::Relaxed));
+        let first_w = set.weights.first().copied().unwrap_or(1);
+        let weighted = set.weights.iter().any(|&w| w != first_w);
+        if !weighted {
+            return Ordered::Many(
+                (0..count)
+                    .filter_map(|n| set.members.get(turn.wrapping_add(n) % count).copied())
+                    .collect::<Vec<_>>()
+                    .into_iter(),
+            );
+        }
+        // Weighted set: pick via smooth weighted round-robin schedule position (`turn % total_weight`)
+        // then remaining members by descending weight.
+        let total: u64 = set.weights.iter().copied().sum::<u64>().max(1);
+        let slot = u64::try_from(turn).unwrap_or(0) % total;
+        let mut acc = 0u64;
+        let mut lead = 0usize;
+        for (i, &w) in set.weights.iter().enumerate() {
+            acc = acc.saturating_add(w);
+            if slot < acc {
+                lead = i;
+                break;
+            }
+        }
+        let mut rest: Vec<usize> = (0..count).filter(|&i| i != lead).collect();
+        rest.sort_by(|&a, &b| {
+            let wa = set.weights.get(a).copied().unwrap_or(1);
+            let wb = set.weights.get(b).copied().unwrap_or(1);
+            wb.cmp(&wa).then_with(|| a.cmp(&b))
+        });
+        let mut out = Vec::with_capacity(count);
+        if let Some(&m) = set.members.get(lead) {
+            out.push(m);
+        }
+        for i in rest {
+            if let Some(&m) = set.members.get(i) {
+                out.push(m);
+            }
+        }
+        Ordered::Many(out.into_iter())
+    }
+
+    /// Whether member `at` is within its lifetime budget (`max_requests`).
+    pub(crate) fn within_budget(&self, at: usize) -> bool {
+        let max = self.snapshot.members.get(at).and_then(|m| m.max_requests);
+        max.is_none_or(|max| {
+            self.spent
+                .get(at)
+                .is_some_and(|spent| spent.load(Ordering::Acquire) < max)
+        })
+    }
+
+    /// Member `at` served one request: its budget is spent by one.
+    pub(crate) fn spend(&self, at: usize) {
+        if let Some(spent) = self.spent.get(at) {
+            spent.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    /// Records the outcome of an active health probe on member `at`.
+    pub(crate) fn set_probe(&self, at: usize, ok: bool) {
+        if let Some(lane) = self.lanes.get(at) {
+            lane.unhealthy.store(!ok, Ordering::Release);
+            if ok {
+                lane.streak.store(0, Ordering::Release);
+            } else {
+                lane.streak.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// Whether member `at` is currently usable (within lifetime budget and not marked unhealthy by active probe).
+    pub(crate) fn lane_usable(&self, at: usize) -> bool {
+        self.within_budget(at)
+            && self
+                .lanes
+                .get(at)
+                .is_none_or(|lane| !lane.unhealthy.load(Ordering::Acquire))
+    }
+
+    /// Whether member `at`'s circuit breaker is closed or past its cooldown (ready for a half-open trial).
+    pub(crate) fn lane_open(&self, at: usize) -> bool {
+        let Some(lane) = self.lanes.get(at) else {
+            return true;
+        };
+        let until = lane.cooldown_until_ms.load(Ordering::Acquire);
+        until == 0 || lane_now_ms() >= until
+    }
+
+    /// Marks one in-flight attempt on member `at`.
+    pub(crate) fn enter_lane(&self, at: usize) {
+        if let Some(lane) = self.lanes.get(at) {
+            lane.inflight.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Records completion of one attempt on member `at`, updating its circuit breaker when configured.
+    pub(crate) fn leave_lane_with(&self, at: usize, ok: bool, breaker: Option<(u64, u64)>) {
+        if let Some(lane) = self.lanes.get(at) {
+            lane.inflight.fetch_sub(1, Ordering::Relaxed);
+            if ok {
+                lane.ok.fetch_add(1, Ordering::Relaxed);
+                lane.streak.store(0, Ordering::Release);
+                lane.cooldown_until_ms.store(0, Ordering::Release);
+            } else {
+                lane.err.fetch_add(1, Ordering::Relaxed);
+                let streak = lane.streak.fetch_add(1, Ordering::AcqRel) + 1;
+                if let Some((threshold, cooldown_s)) = breaker {
+                    if streak >= threshold {
+                        let until = lane_now_ms().saturating_add(cooldown_s.saturating_mul(1000));
+                        let prev = lane.cooldown_until_ms.swap(until, Ordering::AcqRel);
+                        if prev == 0 || lane_now_ms() >= prev {
+                            lane.trips.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// An access token verified by the core authorization issuer (`Door::verify`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VerifiedToken {
+    pub subject: String,
+    pub client_id: String,
+    pub scopes: Vec<String>,
+    pub audience: Option<String>,
+    pub issuer: String,
+}
+
+/// A door the data listener answers before Authenticate: the issuer's public endpoints (busbar-admin's issuer). It
+/// takes a path only when it serves it; every other path, and every path of a door that serves nothing, takes the
+/// locked steps as no door were there.
+pub trait Door: Send + Sync + std::fmt::Debug {
+    /// Its answer to `method` on `target` (with its query) of `request`, when the path is its own.
+    fn answer<'a>(
+        &'a self,
+        method: &'a str,
+        target: &'a str,
+        request: &'a Request,
+    ) -> Option<std::pin::Pin<Box<dyn std::future::Future<Output = Opened> + 'a>>>;
+
+    /// Verifies a bearer access token issued by this door (RFC 8707 audience, revocation, expiry).
+    fn verify<'a>(
+        &'a self,
+        _token: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<VerifiedToken>> + 'a>> {
+        Box::pin(std::future::ready(None))
+    }
+}
+
+/// The group tree a self-serve mint provisions its `user:<sub>` group in: the admin side's, so the ledger judges it.
+pub trait GroupTree: Send + Sync + std::fmt::Debug {
+    /// `leaf` as a group under `parent` (kept when it is one already; one under another parent refuses).
+    fn ensure_leaf(&self, leaf: &str, parent: &str) -> Result<(), String>;
+}
+
+/// A door's whole answer: its status, content type, extra fields and body.
+#[derive(Debug)]
+pub struct Opened {
+    pub status: u16,
+    pub kind: Vec<u8>,
+    pub fields: Vec<(String, Vec<u8>)>,
+    pub body: String,
+}
+
+/// The planes' rate cards, the sums and attributes they declared, and each declared thing by its instance.
+type Pricing = (
+    Vec<(String, busbar_config::RateCard)>,
+    Vec<crate::audit::UnitSum>,
+    Vec<crate::audit::Attribute>,
+    Vec<(String, String)>,
+);
+
+/// Pre-resolved authorization state for `Principal::Anonymous`, updated on `Node::rebind`.
+#[derive(Debug, Default)]
+struct AnonState {
+    grants: Grants,
+    group: Option<String>,
+}
+
+/// The serving node's state the pipeline reads.
+#[derive(Debug, Default)]
+pub struct Node {
+    /// The door answered before Authenticate (the issuer), when one is open.
+    door: Option<Arc<dyn Door>>,
+    /// The node's store (`store:`), when one is configured and opened.
+    store: Option<Arc<crate::store::CoreStore>>,
+    stopping: AtomicBool,
+    inflight: AtomicUsize,
+    next_id: AtomicU64,
+    /// Every opened plane's routes, in table order: one snapshot, swapped whole when
+    /// an apply or reload publishes the next (built off the request path; a request loads it once).
+    servings: ArcSwap<Vec<Serving>>,
+    /// The data chain (`auth.chain`) every request but a probe is authenticated by.
+    chain: ArcSwap<Chain>,
+    /// The key table the `keys` members of both chains judge against, and the admin API mints into.
+    keys: Keys,
+    /// `auth.role_bindings`: each chain member's roles and the grant each binds (an apply or reload swaps them).
+    bindings: ArcSwap<Vec<(String, String, Grants)>>,
+    /// `auth.role_bindings`: each chain member's roles and the optional metering group each binds.
+    binding_groups: ArcSwap<Vec<(String, String, String)>>,
+    /// Pre-resolved anonymous grants and metering group (zero-alloc hot path for `Principal::Anonymous`).
+    anon: ArcSwap<AnonState>,
+    /// `limits.max_inbound_concurrent` plus one, when stated (0: [`INBOUND_MAX`]).
+    cap: AtomicUsize,
+    /// `limits.request_body_max_bytes`, when stated (0: transport default).
+    max_body: AtomicUsize,
+    /// `telemetry.response_headers.server_timing`: every answer states busbar's own time (`Server-Timing`).
+    timing: AtomicBool,
+    /// `telemetry.response_headers.route_policy`: served answers state `x-busbar-route-policy` and `x-busbar-route-target`.
+    route_headers: AtomicBool,
+    /// What the self-serve and delegated mints read (`auth.policy`, `auth.key_ttl`, the teams, `public_url`).
+    minting: ArcSwap<busbar_config::Minting>,
+    /// The group tree a self-serve mint provisions its personal group in (the admin side's), once it is open.
+    tree: std::sync::OnceLock<std::sync::Weak<dyn GroupTree>>,
+    /// The delegate mint's rate per root key: its window's start and count.
+    rates: std::sync::Mutex<Vec<(String, u64, u32)>>,
+    /// Money and audit: the rate cards, the group limits and the sealed units.
+    ledger: Arc<crate::audit::Ledger>,
+    /// The operator's `node.id` (the stable identity the node registers as), when the config names one.
+    node_id: Option<String>,
+    /// Directory provisioning deprovision/disable hold set (`CA-5`).
+    holds: Option<Arc<crate::directory::HoldSet>>,
+}
+
+impl Node {
+    /// A node serving the plane routes of `servings`.
+    pub fn new(servings: Vec<Serving>) -> Self {
+        Self {
+            servings: ArcSwap::from_pointee(servings),
+            ..Self::default()
+        }
+    }
+
+    /// Attaches the directory provisioning hold set (`CA-5`) to reject held subjects on inbound auth.
+    #[must_use]
+    pub fn holding(mut self, holds: Option<Arc<crate::directory::HoldSet>>) -> Self {
+        self.holds = holds;
+        self
+    }
+
+    /// This node authenticating its data requests by `chain`.
+    #[must_use]
+    pub fn authenticating(mut self, chain: Chain) -> Self {
+        self.chain = ArcSwap::from_pointee(chain);
+        self
+    }
+
+    /// The data chain every request is authenticated by from now on (an apply or reload).
+    pub fn rechain(&self, chain: Chain) {
+        self.chain.store(Arc::new(chain));
+    }
+
+    /// This node reading and writing its records through `store`.
+    #[must_use]
+    pub fn storing(mut self, store: Option<Arc<crate::store::CoreStore>>) -> Self {
+        if let Some(store) = &store {
+            for serving in self.servings.load().iter() {
+                serving.trust.attach(store);
+            }
+        }
+        self.store = store;
+        self
+    }
+
+    /// Replays every trust book's kept rulings and quarantines from the store (rc1's `admit_trust`), before anything
+    /// is served. A plane holding counterparties with no store to read them from refuses the boot: nothing is served
+    /// on trust it cannot read.
+    pub fn admit_trust(&self) -> Result<(), busbar_errors::Refusal> {
+        let servings = self.servings.load_full();
+        let staged = busbar_host::carriers::complete(self.stage_trust(&servings))?
+            .map_err(|why| busbar_errors::Refusal::new(9007, why))?;
+        self.commit_trust(&staged);
+        Ok(())
+    }
+
+    /// rc1's `stage`: what a generation's trust books are admitted with, read before it is published (an apply,
+    /// a reload, or boot): every kept row, and each book in force's decision epochs at the read, so a decision made
+    /// meanwhile is never undone by a row read before it. `Err`: a plane of `next` holds counterparties and the rows
+    /// cannot be read (no store, or the store does not answer), in rc1's words.
+    pub async fn stage_trust(&self, next: &[Serving]) -> Result<StagedTrust, String> {
+        let Some(held) = next.iter().find(|s| !s.snapshot.parties.is_empty()) else {
+            return Ok(StagedTrust::default());
+        };
+        let refused = |denied: &str| {
+            let instance = crate::audit::instance_of(&held.snapshot.term);
+            format!(
+                "plane `{instance}`: its kept trust rulings could not be read ({denied}); nothing is served on trust it \
+                 cannot read"
+            )
+        };
+        let store = self.store.as_ref().ok_or_else(|| refused("Unavailable"))?;
+        let read_at = self
+            .servings
+            .load()
+            .iter()
+            .map(|s| (s.snapshot.term.clone(), s.trust.epochs()))
+            .collect();
+        let rows = crate::trust::kept_rows(store)
+            .await
+            .map_err(|_| refused("Unavailable"))?;
+        Ok(StagedTrust { rows, read_at })
+    }
+
+    /// Replays `staged` into every trust book in force (rc1's `admit_read_since`), once its generation is published.
+    pub fn commit_trust(&self, staged: &StagedTrust) {
+        for serving in self.servings.load().iter() {
+            let read_at = staged.read_at(&serving.snapshot.term);
+            serving.trust.replay(&staged.rows, read_at);
+        }
+    }
+
+    /// Writes the destination_unverified rows owed for refusals held back (rc1's once-a-minute sweep; `drain`: its
+    /// last pass, every count left).
+    pub fn sweep_unverified(&self, drain: bool) {
+        for serving in self.servings.load().iter() {
+            for resource in serving.trust.sweep(drain) {
+                self.ledger.admin_typed(&crate::audit::AdminRow {
+                    action: "destination_unverified",
+                    resource: &resource,
+                    outcome: "rejected",
+                    actor: "kernel",
+                    ..crate::audit::AdminRow::default()
+                });
+            }
+        }
+    }
+
+    /// The node's store, when one is open.
+    pub fn store(&self) -> Option<&Arc<crate::store::CoreStore>> {
+        self.store.as_ref()
+    }
+
+    /// This node answering `door`'s paths before Authenticate.
+    #[must_use]
+    pub fn opening(mut self, door: Option<Arc<dyn Door>>) -> Self {
+        self.door = door;
+        self
+    }
+
+    /// This node reading `minting` (an apply or reload replaces it).
+    pub fn remint(&self, minting: busbar_config::Minting) {
+        self.minting.store(Arc::new(minting));
+    }
+
+    /// The group tree self-serve mints provision in, once the admin side is open (set once).
+    pub fn grouping<T: GroupTree + 'static>(&self, tree: &Arc<T>) {
+        let _ = self
+            .tree
+            .set(Arc::downgrade(tree) as std::sync::Weak<dyn GroupTree>);
+    }
+
+    /// This node's key tokens signed by `signer`, when the configuration names one.
+    #[must_use]
+    pub fn signing_by(self, signer: Option<crate::tokens::Signer>) -> Self {
+        match signer {
+            Some(signer) => self.signing(signer),
+            None => self,
+        }
+    }
+
+    pub(crate) fn minting(&self) -> Arc<busbar_config::Minting> {
+        self.minting.load_full()
+    }
+
+    pub(crate) fn tree(&self) -> Option<Arc<dyn GroupTree>> {
+        self.tree.get().and_then(std::sync::Weak::upgrade)
+    }
+
+    /// The grant a chain member's role bindings give a principal holding `roles`, and the roles that grant it, in
+    /// rc1's order (`None` when no binding grants it).
+    pub(crate) fn bound(&self, member: &str, roles: &[String]) -> Option<(Grants, Vec<String>)> {
+        let bindings = self.bindings.load();
+        let granting = granting(&bindings, member, roles);
+        let names = granting.iter().map(|(_, role, _)| role.clone()).collect();
+        let grants: Vec<Grants> = granting.into_iter().map(|(_, _, g)| g.clone()).collect();
+        (!grants.is_empty()).then(|| (Grants::union(grants), names))
+    }
+
+    /// The root term of the plane whose routes walk `kind` (a delegate scope's kind), when a served plane does.
+    pub(crate) fn term_of(&self, kind: &str) -> Option<String> {
+        self.servings.load().iter().find_map(|serving| {
+            let snapshot = &serving.snapshot;
+            snapshot
+                .kinds
+                .iter()
+                .any(|(_, walked)| walked == kind)
+                .then(|| snapshot.term.clone())
+        })
+    }
+
+    /// Charges one delegate mint to `root` at `now`: at most `max` per `window` seconds per root, per node (rc1's
+    /// `MintRate`, at most 4096 roots tracked; a full table drops ended windows, else refuses a new root).
+    pub(crate) fn charge(&self, root: &str, now: u64, max: u32, window: u64) -> bool {
+        let mut rates = self
+            .rates
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let ended = |start: u64| now >= start.saturating_add(window);
+        if let Some((_, start, count)) = rates.iter_mut().find(|(r, _, _)| r == root) {
+            if ended(*start) {
+                (*start, *count) = (now, 0);
+            }
+            if *count >= max {
+                return false;
+            }
+            *count += 1;
+            return true;
+        }
+        if rates.len() >= 4096 {
+            rates.retain(|(_, start, _)| !ended(*start));
+            if rates.len() >= 4096 {
+                return false;
+            }
+        }
+        if max == 0 {
+            return false;
+        }
+        rates.push((root.to_owned(), now, 1));
+        true
+    }
+
+    /// This node's key tokens signed by `signer` (`auth.signing_key`).
+    #[must_use]
+    pub fn signing(mut self, signer: crate::tokens::Signer) -> Self {
+        self.keys = Keys::signed_by(Some(signer));
+        self
+    }
+
+    /// This node stating `Server-Timing: busbar;dur=<ms>` on every answer when `on`.
+    #[must_use]
+    pub fn timed(self, on: bool) -> Self {
+        self.retime(on);
+        self
+    }
+
+    /// This node stating `x-busbar-route-policy` / `x-busbar-route-target` on served calls when `on`.
+    #[must_use]
+    pub fn route_headers(self, on: bool) -> Self {
+        self.reheader(on);
+        self
+    }
+
+    /// This node admitting at most `cap` data requests at once (`limits.max_inbound_concurrent`), when stated.
+    #[must_use]
+    pub fn capping(self, cap: Option<usize>) -> Self {
+        self.recap(cap);
+        self
+    }
+
+    /// This node capping request bodies at `cap` bytes (`limits.request_body_max_bytes`), when stated.
+    #[must_use]
+    pub fn body_capping(self, cap: Option<usize>) -> Self {
+        self.max_body.store(cap.unwrap_or(0), Ordering::Release);
+        self
+    }
+
+    /// This node granting the principals `bindings` bind (`auth.role_bindings`).
+    #[must_use]
+    pub fn granting(self, bindings: &[busbar_config::Binding]) -> Self {
+        self.rebind(bindings);
+        self
+    }
+
+    /// `Server-Timing` on every answer from now on, when `on` (an apply or reload).
+    pub fn retime(&self, on: bool) {
+        self.timing.store(on, Ordering::Release);
+    }
+
+    /// `x-busbar-route-policy` / `x-busbar-route-target` on served calls from now on, when `on`.
+    pub fn reheader(&self, on: bool) {
+        self.route_headers.store(on, Ordering::Release);
+    }
+
+    /// At most `cap` data requests at once from now on (an apply or reload; [`INBOUND_MAX`] when `None`).
+    pub fn recap(&self, cap: Option<usize>) {
+        self.cap.store(
+            cap.map_or(0, |cap| cap.saturating_add(1)),
+            Ordering::Release,
+        );
+    }
+
+    /// The role bindings `bindings` judge every principal from now on (an apply or reload).
+    pub fn rebind(&self, bindings: &[busbar_config::Binding]) {
+        let bound: Vec<(String, String, Grants)> = bindings
+            .iter()
+            .map(|binding| {
+                let grants = Grants::stated(
+                    binding
+                        .grants
+                        .iter()
+                        .map(|(field, names)| (field.as_str(), names.clone())),
+                );
+                (binding.member.clone(), binding.role.clone(), grants)
+            })
+            .collect();
+        let anon_grants = granted(&bound, "anonymous", &[]).unwrap_or_default();
+        self.bindings.store(Arc::new(bound));
+        let groups: Vec<(String, String, String)> = bindings
+            .iter()
+            .filter_map(|binding| {
+                binding
+                    .group
+                    .as_ref()
+                    .map(|g| (binding.member.clone(), binding.role.clone(), g.clone()))
+            })
+            .collect();
+        let anon_group = bound_group(&groups, "anonymous", &[]).map(str::to_owned);
+        self.binding_groups.store(Arc::new(groups));
+        self.anon.store(Arc::new(AnonState {
+            grants: anon_grants,
+            group: anon_group,
+        }));
+    }
+
+    /// This node pricing its units on each opened plane's rate card in `settled`, holding them to its `groups:`
+    /// limits and sealing them.
+    #[must_use]
+    pub fn metering(mut self, settled: &busbar_config::Settled) -> Self {
+        self.node_id = settled.node_id();
+        let ledger = crate::audit::Ledger::new(Vec::new(), Vec::new());
+        let (cards, sums, attributes, things) = self.pricing(settled);
+        ledger.recard(cards, sums, attributes);
+        ledger.declare(things);
+        ledger.set_expected(self.expected_units(settled));
+        ledger.rated(&self.resolved(settled), "boot");
+        ledger.govern(0, settled.limit_groups(), settled.frozen_groups());
+        self.ledger = Arc::new(ledger);
+        self
+    }
+
+    /// An apply or reload: units sealed from now on are priced on the rate cards `settled` states for the planes in
+    /// force (call after [`Node::swap`]); the sealed units and the counters are kept.
+    pub fn remeter(&self, settled: &busbar_config::Settled) {
+        let (cards, sums, attributes, things) = self.pricing(settled);
+        self.ledger.recard(cards, sums, attributes);
+        self.ledger.declare(things);
+        self.ledger.set_expected(self.expected_units(settled));
+        self.ledger.rated(&self.resolved(settled), "config");
+    }
+
+    fn expected_units(&self, settled: &busbar_config::Settled) -> Vec<(String, u64)> {
+        let mut out = Vec::new();
+        for serving in self.servings.load().iter() {
+            out.extend(settled.expected_units(&serving.snapshot.term));
+        }
+        out
+    }
+
+    /// The rate cards `settled` resolves for the opened planes' root terms (C's canonical bytes).
+    fn resolved(&self, settled: &busbar_config::Settled) -> Vec<u8> {
+        let servings = self.servings.load();
+        let terms: Vec<&str> = servings
+            .iter()
+            .map(|serving| serving.snapshot.term.as_str())
+            .collect();
+        settled.rate_card_bytes(&terms)
+    }
+
+    /// Each opened plane's rate card in `settled`, and the sums it declared (`D_LEDGER_SUM`), by its instance.
+    fn pricing(&self, settled: &busbar_config::Settled) -> Pricing {
+        use busbar_plugin_sdk::plane::{tag as pt, KeyDeclRec, FK_CORE_NAMED, FK_CORE_SERVED};
+        let (mut cards, mut sums, mut attributes) = (Vec::new(), Vec::new(), Vec::new());
+        let mut things = Vec::new();
+        for serving in self.servings.load().iter() {
+            let term = serving.snapshot.term.as_str();
+            let instance = crate::audit::instance_of(term);
+            cards.push((
+                instance.to_owned(),
+                settled.rate_card(term, serving.snapshot.legacy),
+            ));
+            // The record attributes core fills: the member that served the unit, or the member set it named.
+            let facts = serving.plane.describe().flatten();
+            for rec in facts.filter(|rec| rec.tag == pt::D_FACT_KEY) {
+                let Ok((decl, name)) = rec.pod_tail::<KeyDeclRec>() else {
+                    continue;
+                };
+                if decl.flags & (FK_CORE_SERVED | FK_CORE_NAMED) != 0 {
+                    attributes.push(crate::audit::Attribute {
+                        instance: instance.to_owned(),
+                        name: String::from_utf8_lossy(name).into_owned(),
+                        served: decl.flags & FK_CORE_SERVED != 0,
+                    });
+                }
+            }
+            // The classes it states (D_LEDGER): a correction may price one its rate card does not yet (rc1).
+            let stated = serving.plane.describe().flatten();
+            for rec in stated.filter(|rec| rec.tag == busbar_plugin_sdk::records::tag::D_LEDGER) {
+                things.push((
+                    instance.to_owned(),
+                    String::from_utf8_lossy(rec.body).into_owned(),
+                ));
+            }
+            let declared = serving.plane.describe().flatten();
+            for rec in
+                declared.filter(|rec| rec.tag == busbar_plugin_sdk::records::tag::D_LEDGER_SUM)
+            {
+                if let Ok(sum) = busbar_plugin_sdk::unit_sum::read(rec.body, &|_| true) {
+                    sums.push(crate::audit::UnitSum {
+                        instance: instance.to_owned(),
+                        name: sum.name.to_owned(),
+                        classes: sum.classes.flatten().map(str::to_owned).collect(),
+                    });
+                }
+            }
+        }
+        (cards, sums, attributes, things)
+    }
+
+    /// The key table.
+    pub fn keys(&self) -> &Keys {
+        &self.keys
+    }
+
+    /// The money and audit ledger.
+    /// The operator's `node.id`, when the config names one.
+    pub fn node_id(&self) -> Option<&str> {
+        self.node_id.as_deref()
+    }
+
+    pub fn ledger(&self) -> &crate::audit::Ledger {
+        &self.ledger
+    }
+
+    pub(crate) fn ledger_arc(&self) -> Arc<crate::audit::Ledger> {
+        Arc::clone(&self.ledger)
+    }
+
+    /// Shutdown began: readiness closes and `/healthz` says the node is draining.
+    pub fn stop(&self) {
+        self.stopping.store(true, Ordering::Release);
+    }
+
+    /// Whether shutdown began.
+    pub(crate) fn stopping(&self) -> bool {
+        self.stopping.load(Ordering::Acquire)
+    }
+
+    /// The inbound cap in force.
+    fn cap(&self) -> usize {
+        match self.cap.load(Ordering::Acquire) {
+            0 => INBOUND_MAX,
+            stated => stated - 1,
+        }
+    }
+
+    /// What every opened plane's routes are served with, in the generation in force.
+    pub fn servings(&self) -> Arc<Vec<Serving>> {
+        self.servings.load_full()
+    }
+
+    /// The admin verb (ROUTE_ADMIN) a linked plane states for `method` on `path` (below the admin mount and below the
+    /// plane's own root term), the request [`Node::admin_verb`] serves: whether its plane holds it to the config budget
+    /// (`x-busbar-rate-class: config`); `None` when no plane states one.
+    pub fn admin_verb_class(&self, method: &str, path: &str) -> Option<bool> {
+        self.servings.load().iter().find_map(|serving| {
+            let below = path
+                .strip_prefix('/')
+                .and_then(|rest| rest.strip_prefix(serving.snapshot.term.as_str()))
+                .is_some_and(|rest| rest.starts_with('/'));
+            let snapshot = &serving.snapshot;
+            (below && snapshot.admin_route(method, path).is_some())
+                .then(|| snapshot.holds_to_config(method, path))
+        })
+    }
+
+    /// A linked plane's admin verb (ROUTE_ADMIN): `method` on `path` (below the admin mount), served for the
+    /// operator (who holds every name of the plane) through the plane's locked steps, its answer the plane's own.
+    /// False when no plane states a verb there.
+    pub async fn admin_verb<R: Respond>(
+        &self,
+        method: &str,
+        path: &str,
+        request: &Request,
+        out: &mut R,
+    ) -> bool {
+        let servings = self.servings.load_full();
+        let found = servings.iter().find_map(|serving| {
+            let route = serving.snapshot.admin_route(method, path)?;
+            Some((serving, route))
+        });
+        let Some((serving, route)) = found else {
+            return false;
+        };
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
+        let field = format!("allowed_{}", serving.snapshot.term);
+        let grants = Grants::stated([(field.as_str(), vec![crate::grants::ALL.to_owned()])]);
+        let meter = crate::exchange::Meter {
+            ledger: &self.ledger,
+            key: None,
+            group: None,
+            keys: None,
+            held: None,
+            operator: true,
+            route_headers: false,
+            minted_via: None,
+            ticket_record: &[],
+            node: None,
+            principal: None,
+        };
+        let caller = (&grants, Some("admin"), &[][..]);
+        let mut captured = AdminCapture::default();
+        crate::exchange::run(serving, route, request, id, caller, meter, &mut captured).await;
+        if captured.status >= 500 && captured.status != 503 {
+            let text = String::from_utf8_lossy(&captured.body);
+            let escaped = busbar_plugin_sdk::json::to_string(text.as_ref())
+                .unwrap_or_else(|_| "\"\"".to_owned());
+            let body = format!(
+                r#"{{"code":"BUSBAR-8109","error":{{"code":"internal","reason":"internal","message":"the plugin failed the request (its text is in `details`)","details":{{"text":{escaped}}}}}}}"#
+            );
+            answer_core(out, 500, &body, &[]);
+        } else {
+            for (pieces, arg, parts) in &captured.chunks {
+                let slices: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
+                let _ = out.emit(*pieces, *arg, &slices);
+            }
+            if captured.cut {
+                out.cut();
+            }
+        }
+        true
+    }
+
+    /// Publishes `next` as the generation in force (an apply or reload; requests already admitted finish on the one
+    /// they loaded). A member capped (`max_requests`) under the same plane and name in both carries what was left of
+    /// its budget, bounded by the new cap (1.5.5's and rc1's `min(old remaining, new cap)`); one uncapped in either
+    /// starts a fresh ledger.
+    pub fn swap(&self, next: Vec<Serving>) {
+        self.publish(next, &StagedTrust::default());
+    }
+
+    /// [`Node::swap`] with `staged`, the kept trust rows read for `next` ([`Node::stage_trust`]): each book is re-admitted
+    /// with the rows replayed into it before the generation is published (rc1's admission), so no request ever reads
+    /// a re-admitted book without them.
+    pub fn publish(&self, mut next: Vec<Serving>, staged: &StagedTrust) {
+        let was = self.servings.load_full();
+        for serving in &mut next {
+            let read_at = staged.read_at(&serving.snapshot.term);
+            let Some(old) = was
+                .iter()
+                .find(|old| old.snapshot.term == serving.snapshot.term)
+            else {
+                if let Some(store) = &self.store {
+                    serving.trust.attach(store);
+                }
+                serving.trust.replay(&staged.rows, read_at);
+                continue;
+            };
+            // One trust book for every generation (rc1's A2T-RELOAD): the next generation's declarations are re-admitted
+            // into the book in force with its kept rows replayed, under its one lock, so no ruling made meanwhile is lost
+            // and a request still on the generation before judges against the same book.
+            old.trust
+                .readmit_kept(&serving.snapshot.parties, &staged.rows, read_at);
+            serving.trust = Arc::clone(&old.trust);
+            for (member, spent) in serving.snapshot.members.iter().zip(&serving.spent) {
+                let Some(cap) = member.max_requests else {
+                    continue;
+                };
+                let prior = old
+                    .snapshot
+                    .members
+                    .iter()
+                    .zip(&old.spent)
+                    .find_map(|(m, used)| {
+                        let left = m.max_requests?.saturating_sub(used.load(Ordering::Acquire));
+                        (m.name == member.name).then_some(left)
+                    });
+                if let Some(left) = prior {
+                    spent.store(cap.saturating_sub(left), Ordering::Release);
+                }
+            }
+        }
+        if let Some(legacy) = next.iter().find(|s| s.snapshot.legacy) {
+            eprintln!(
+                " INFO busbar: {} {}, {} {}",
+                legacy.snapshot.members.len(),
+                crate::frozen_customer_text::BOOT_MEMBER_NOUN,
+                legacy.snapshot.sets.len(),
+                legacy.snapshot.term,
+            );
+        }
+        self.servings.store(Arc::new(next));
+    }
+
+    /// A delegated token's grant on `route`: the names its scope of the route's walk kind lists that its root key's
+    /// own grant reaches, of the route's plane alone (a delegate only ever narrows its root).
+    fn delegated(
+        &self,
+        id: &str,
+        scopes: &[(String, Vec<String>)],
+        serving: &Serving,
+        route: &Route,
+    ) -> Grants {
+        let term = serving.snapshot.term.as_str();
+        let Some(kind) = serving.snapshot.kind(route.id) else {
+            return Grants::default();
+        };
+        let root = self
+            .keys
+            .get(id)
+            .map(|key| key.data_grants())
+            .unwrap_or_default();
+        let names: Vec<String> = scopes
+            .iter()
+            .filter(|(scoped, _)| scoped == kind)
+            .flat_map(|(_, names)| names.iter())
+            .filter(|name| root.permits(term, name))
+            .cloned()
+            .collect();
+        let field = format!("allowed_{term}");
+        Grants::stated([(field.as_str(), names)])
+    }
+
+    /// The grant of a verified principal: the anonymous caller's and an identity's are their role bindings'; a key's
+    /// is its own (an admin key carries none on the data plane).
+    fn grants<'b>(
+        &self,
+        bindings: &'b [(String, String, Grants)],
+        principal: &Principal,
+    ) -> Cow<'b, Grants> {
+        let found = match principal {
+            Principal::Anonymous => granted(bindings, "anonymous", &[]),
+            Principal::Identity {
+                provider, roles, ..
+            } => granted(bindings, provider, roles),
+            Principal::Key {
+                id, admin: None, ..
+            } => {
+                let key = self.keys.get(id);
+                return Cow::Owned(
+                    key.map(|key| Grants::of_key(&key.grants))
+                        .unwrap_or_default(),
+                );
+            }
+            Principal::Key { .. } | Principal::Delegate { .. } => None,
+        };
+        Cow::Owned(found.unwrap_or_default())
+    }
+
+    /// The probe answer for `method` on `path`, when it is a probe.
+    pub fn probe(&self, method: &str, path: &str) -> Option<(u16, &'static str)> {
+        if method != "GET" && method != "HEAD" {
+            return None;
+        }
+        let stopping = self.stopping.load(Ordering::Acquire);
+        match path {
+            "/livez" => Some((200, "ok")),
+            "/healthz" if stopping => Some((503, "draining")),
+            "/readyz" if stopping => Some((503, "not ready")),
+            "/healthz" | "/readyz" => {
+                let servings = self.servings.load();
+                let has_members = servings.iter().any(|s| !s.snapshot.members.is_empty());
+                let any_usable = servings
+                    .iter()
+                    .any(|s| (0..s.snapshot.members.len()).any(|at| s.lane_usable(at)));
+                if has_members && !any_usable {
+                    if path == "/healthz" {
+                        Some((503, "no usable lanes"))
+                    } else {
+                        Some((503, "not ready"))
+                    }
+                } else {
+                    Some((200, "ok"))
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// `GET /stats`: per-lane health snapshot and group membership scoped to the caller's grants.
+    fn stats_json(&self, principal: &Principal) -> String {
+        let bindings = self.bindings.load_full();
+        let grants = self.grants(&bindings, principal);
+        let servings = self.servings.load();
+        let mut out = String::from(r#"{"lanes":["#);
+        let mut first_lane = true;
+        for serving in servings.iter() {
+            let term = serving.snapshot.term.as_str();
+            if term != crate::frozen_customer_text::LEGACY_TERM {
+                continue;
+            }
+            for (at, member) in serving.snapshot.members.iter().enumerate() {
+                if !grants.permits(term, &member.name) {
+                    continue;
+                }
+                let lane = serving.lanes.get(at);
+                let unhealthy = lane.is_some_and(|l| l.unhealthy.load(Ordering::Acquire));
+                let within = serving.within_budget(at);
+                let usable = within && !unhealthy;
+                let (availability, breaker_state) = if !within {
+                    ("budget_exhausted", "closed")
+                } else if unhealthy {
+                    ("breaker_open", "open")
+                } else {
+                    ("available", "closed")
+                };
+                let ok = lane.map_or(0, |l| l.ok.load(Ordering::Relaxed));
+                let err = lane.map_or(0, |l| l.err.load(Ordering::Relaxed));
+                let inflight = lane.map_or(0, |l| l.inflight.load(Ordering::Relaxed));
+                let streak = lane.map_or(0, |l| l.streak.load(Ordering::Relaxed));
+                let budget: i64 = member.max_requests.map_or(-1, |max| {
+                    let used = serving
+                        .spent
+                        .get(at)
+                        .map_or(0, |s| s.load(Ordering::Acquire));
+                    i64::try_from(max.saturating_sub(used)).unwrap_or(i64::MAX)
+                });
+                if !first_lane {
+                    out.push(',');
+                }
+                first_lane = false;
+                let _ = write!(
+                    out,
+                    r#"{{"{}":{},"provider":{},"availability":{},"breaker_state":{},"ok":{ok},"err":{err},"client_fault":0,"inflight":{inflight},"usable":{usable},"dead":false,"dead_reason":"","cooldown_remaining_s":0,"streak":{streak},"budget":{budget},"at_capacity":false,"recovery_hint_ms":null,"available":"unbounded"}}"#,
+                    crate::frozen_customer_text::STATS_MEMBER_KEY,
+                    busbar_errors::quote(&member.name),
+                    busbar_errors::quote(&member.provider),
+                    busbar_errors::quote(availability),
+                    busbar_errors::quote(breaker_state),
+                );
+            }
+        }
+        out.push_str(crate::frozen_customer_text::STATS_GROUPS_OPEN);
+        let mut first_group = true;
+        for serving in servings.iter() {
+            let term = serving.snapshot.term.as_str();
+            if term != crate::frozen_customer_text::LEGACY_TERM {
+                continue;
+            }
+            for set in &serving.snapshot.sets {
+                if !grants.permits(term, &set.name) {
+                    continue;
+                }
+                if !first_group {
+                    out.push(',');
+                }
+                first_group = false;
+                let _ = write!(out, "{}:[", busbar_errors::quote(&set.name));
+                for (i, &idx) in set.members.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    let name = serving
+                        .snapshot
+                        .members
+                        .get(idx)
+                        .map_or("", |m| m.name.as_str());
+                    out.push_str(&busbar_errors::quote(name));
+                }
+                out.push(']');
+            }
+        }
+        out.push_str(r#"},"plugins":[]}"#);
+        out
+    }
+}
+
+/// The plane route `method` and `path` match in `servings`: the most literal route of any plane (the earlier plane
+/// on a tie).
+fn route<'s>(
+    servings: &'s [Serving],
+    method: &str,
+    path: &str,
+) -> Option<(&'s Serving, &'s Route)> {
+    let mut best: Option<(usize, &Serving, &Route)> = None;
+    for serving in servings {
+        if let Some((literal, route)) = serving.snapshot.matched(method, path) {
+            if best.is_none_or(|(most, _, _)| literal > most) {
+                best = Some((literal, serving, route));
+            }
+        }
+    }
+    best.map(|(_, serving, route)| (serving, route))
+}
+
+/// One admitted request: it holds a place under [`INBOUND_MAX`] until dropped.
+struct Admitted<'n>(&'n AtomicUsize);
+
+impl<'n> Admitted<'n> {
+    fn enter(inflight: &'n AtomicUsize, cap: usize) -> Option<Self> {
+        let held = inflight.fetch_add(1, Ordering::AcqRel);
+        let admitted = Self(inflight);
+        (held < cap).then_some(admitted)
+    }
+}
+
+impl Drop for Admitted<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+impl Exchange for Node {
+    async fn serve<R: Respond>(&self, request: &Request, out: &mut R) {
+        if self.timing.load(Ordering::Acquire) {
+            let mut timed = Timed {
+                out,
+                start: Instant::now(),
+                upstream: Duration::ZERO,
+            };
+            self.answer(request, &mut timed).await;
+        } else {
+            self.answer(request, out).await;
+        }
+    }
+}
+
+impl Node {
+    /// One request's answer, through the locked steps.
+    async fn answer<R: Respond>(&self, request: &Request, out: &mut R) {
+        let (method, target) = method_and_target(Records::new(&request.head));
+        let path = target.split_once('?').map_or(target, |(path, _)| path);
+        if let Some((status, body)) = self.probe(method, path) {
+            whole(out, status, TEXT, body, &[]);
+        } else if let Some(_admitted) = Admitted::enter(&self.inflight, self.cap()) {
+            let body_cap = self.max_body.load(Ordering::Acquire);
+            let over = request.over || (body_cap > 0 && request.body.len() > body_cap);
+            // The door's own paths (the issuer's) are public: they answer before Authenticate, under the body cap.
+            let door = self.door.as_deref();
+            if let Some(answer) = door.and_then(|door| door.answer(method, target, request)) {
+                if over {
+                    answer_core(out, 413, TOO_LARGE, &[]);
+                } else {
+                    let opened = answer.await;
+                    let fields: Vec<(&str, &[u8])> = opened
+                        .fields
+                        .iter()
+                        .map(|(name, value)| (name.as_str(), value.as_slice()))
+                        .collect();
+                    whole(out, opened.status, &opened.kind, &opened.body, &fields);
+                }
+                return flush(out).await;
+            }
+            // Public sign-in page (`GET /auth/token`, inbound table R05 / V71).
+            if method == "GET" && path == crate::token_exchange::PATH {
+                whole(
+                    out,
+                    200,
+                    b"text/html; charset=utf-8",
+                    "<!doctype html><html><body>Busbar sign-in</body></html>",
+                    &[],
+                );
+                return flush(out).await;
+            }
+            // RFC 9728 protected-resource metadata:
+            // public before Authenticate, matching any mounted route's audience path suffix.
+            if (method == "GET" || method == "HEAD")
+                && (path == crate::frozen_customer_text::WELL_KNOWN_PROTECTED_RESOURCE
+                    || path.starts_with(
+                        crate::frozen_customer_text::WELL_KNOWN_PROTECTED_RESOURCE_PREFIX,
+                    ))
+            {
+                let suffix = path
+                    .strip_prefix(crate::frozen_customer_text::WELL_KNOWN_PROTECTED_RESOURCE)
+                    .unwrap_or("");
+                let servings = self.servings.load_full();
+                if let Some(aud) = protected_resource_audience(&servings, suffix) {
+                    let body = format!(
+                        r#"{{"resource":{},"bearer_methods_supported":["header"]}}"#,
+                        busbar_errors::quote(aud.as_ref()),
+                    );
+                    whole(out, 200, JSON, &body, &[]);
+                    return flush(out).await;
+                }
+            }
+            // Authenticate (step 4) runs on the head, before the body cap and the route: an unverified caller is
+            // told one answer whatever it asked, in the matched route's wire format where its plane renders every
+            // refusal there (D_REFUSAL_ENVELOPE, [`crate::envelope`]).
+            // Load the serving generation and match the route ONCE for the entire request.
+            let auth_body = if over { &[][..] } else { &request.body };
+            let servings = self.servings.load_full();
+            let matched = route(&servings, method, path);
+            let route_chain = matched.and_then(|(s, r)| {
+                s.route_chains
+                    .iter()
+                    .find(|(id, _)| *id == r.id)
+                    .map(|(_, chain)| chain.as_ref())
+            });
+            let mut minted_via: Option<(String, String)> = None;
+            let mut ticket_auth: Option<crate::authn::Ticket> = None;
+            let principal = if matched
+                .is_some_and(|(_, r)| r.caller == busbar_plugin_sdk::plane::CALLER_PUBLIC)
+            {
+                Principal::Anonymous
+            } else {
+                let auth_outcome = match route_chain {
+                    Some(chain) => {
+                        chain.authenticate_body(Records::new(&request.head), auth_body, &self.keys)
+                    }
+                    None => self.chain.load().authenticate_body(
+                        Records::new(&request.head),
+                        auth_body,
+                        &self.keys,
+                    ),
+                };
+                match auth_outcome {
+                    Outcome::Verified(principal) => principal,
+                    Outcome::Unverified { presented } => {
+                        let mut recovered: Option<Principal> = None;
+                        if !presented
+                            && matched.is_some_and(|(_, r)| {
+                                r.caller == busbar_plugin_sdk::plane::CALLER_ANYONE
+                            })
+                        {
+                            recovered = Some(Principal::Anonymous);
+                        } else if presented {
+                            if let Some(token) = bearer_token(Records::new(&request.head)) {
+                                if token.contains("bbt1.") {
+                                    if let Some(ticket) = self.keys.take_ticket(token) {
+                                        let sub = ticket.subject.clone();
+                                        ticket_auth = Some(ticket);
+                                        recovered = Some(Principal::Identity {
+                                            provider: "ticket".to_owned(),
+                                            subject: sub,
+                                            operator: false,
+                                            roles: Vec::new(),
+                                            replay: None,
+                                        });
+                                    }
+                                } else if let Some(verified) = match door {
+                                    Some(door) => door.verify(token).await,
+                                    None => None,
+                                } {
+                                    let expected_aud =
+                                        matched.and_then(|(_, r)| r.audience.as_deref());
+                                    if verified.audience.as_deref() == expected_aud {
+                                        minted_via = Some((verified.issuer, verified.client_id));
+                                        recovered = Some(Principal::Identity {
+                                            provider: "issuer".to_owned(),
+                                            subject: verified.subject,
+                                            operator: false,
+                                            roles: verified.scopes,
+                                            replay: None,
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                        match recovered {
+                            Some(principal) => principal,
+                            None => {
+                                let challenge = challenge_for(matched, presented);
+                                let extra = [("www-authenticate", challenge.as_ref())];
+                                crate::envelope::refuse(
+                                    matched,
+                                    (method, path),
+                                    out,
+                                    (401, UNVERIFIED),
+                                    &extra,
+                                );
+                                return flush(out).await;
+                            }
+                        }
+                    }
+                    Outcome::Unavailable => {
+                        crate::envelope::refuse(
+                            matched,
+                            (method, path),
+                            out,
+                            (503, VERIFIER_UNAVAILABLE),
+                            &[],
+                        );
+                        return flush(out).await;
+                    }
+                    // A disabled key presented at the token exchange is judged by the head as rc1 judges it: the one 401.
+                    Outcome::Disabled
+                        if method == "POST" && path == crate::token_exchange::PATH =>
+                    {
+                        answer_core(
+                            out,
+                            401,
+                            UNVERIFIED,
+                            &[("www-authenticate", CHALLENGE_REJECTED)],
+                        );
+                        return flush(out).await;
+                    }
+                    Outcome::Disabled => {
+                        answer_core(out, 403, DISABLED, &[]);
+                        return flush(out).await;
+                    }
+                }
+            };
+            if let (
+                Some(holds),
+                Principal::Identity {
+                    provider, subject, ..
+                },
+            ) = (&self.holds, &principal)
+            {
+                if holds.holds(provider, subject) {
+                    answer_core(out, 403, DISABLED, &[]);
+                    return flush(out).await;
+                }
+            }
+            // An identity's replay claim (its verdict's REPLAY) is won before it is served, as rc1's chain claims it; the
+            // token exchange claims it last, after every refusal of its own.
+            if let Principal::Identity {
+                provider,
+                replay: Some((key, ttl)),
+                ..
+            } = &principal
+            {
+                let exchange = method == "POST" && path == crate::token_exchange::PATH;
+                let claimed = exchange || self.keys.claim_replay(provider, key, *ttl) == Some(true);
+                if !claimed {
+                    let challenge = challenge_for(matched, true);
+                    let extra = [("www-authenticate", challenge.as_ref())];
+                    crate::envelope::refuse(
+                        matched,
+                        (method, path),
+                        out,
+                        (401, UNVERIFIED),
+                        &extra,
+                    );
+                    return flush(out).await;
+                }
+            }
+            // `DELETE /auth/delegate/{id}`: rc1's revoke of one delegated token by id, by a stored key or a delegate.
+            if let Some(rest) = path
+                .strip_prefix(DELEGATE_PATH)
+                .filter(|_| method == "DELETE")
+            {
+                match &principal {
+                    Principal::Key { .. } | Principal::Delegate { .. } => {
+                        let revoked = rest
+                            .strip_prefix('/')
+                            .filter(|id| !id.is_empty() && !id.contains('/'))
+                            .is_some_and(|id| self.keys.revoke_delegate(&principal, id));
+                        bare(out, if revoked { 204 } else { 404 });
+                    }
+                    Principal::Anonymous | Principal::Identity { .. } => answer_core(
+                        out,
+                        401,
+                        UNVERIFIED,
+                        &[("www-authenticate", CHALLENGE_REJECTED)],
+                    ),
+                }
+                return flush(out).await;
+            }
+            // `POST /auth/token` (the self-serve exchange) and `POST /auth/delegate` (the delegate mint).
+            if method == "POST"
+                && (path == crate::token_exchange::PATH || path == crate::token_exchange::DELEGATE)
+            {
+                if over {
+                    answer_core(out, 413, TOO_LARGE, &[]);
+                } else if path == crate::token_exchange::PATH {
+                    crate::token_exchange::exchange(self, &principal, out);
+                } else {
+                    crate::token_exchange::delegate(self, &principal, &request.body, out);
+                }
+                return flush(out).await;
+            }
+            // `GET /stats`: per-lane health snapshot and group membership behind the data auth chain.
+            if (method == "GET" || method == "HEAD") && path == "/stats" {
+                let body = self.stats_json(&principal);
+                whole(out, 200, JSON, &body, &[]);
+                return flush(out).await;
+            }
+            if let Some((mut serving, mut route)) = matched {
+                // RFC 8707 audience binding: a core-signed key's audience must match the route's audience exactly.
+                if let Principal::Key { id, .. } | Principal::Delegate { id, .. } = &principal {
+                    let key_aud = self.keys.get(id).and_then(|key| key.audience);
+                    if key_aud.as_deref() != route.audience.as_deref() {
+                        let challenge = challenge_for(Some((serving, route)), true);
+                        crate::envelope::refuse(
+                            Some((serving, route)),
+                            (method, path),
+                            out,
+                            (401, UNVERIFIED),
+                            &[("www-authenticate", challenge.as_ref())],
+                        );
+                        return flush(out).await;
+                    }
+                }
+                let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
+                let anon_holder: Option<Arc<AnonState>> = (ticket_auth.is_none()
+                    && matches!(principal, Principal::Anonymous))
+                .then(|| self.anon.load_full());
+                let grants = if let Some(ticket) = ticket_auth.as_ref() {
+                    Cow::Borrowed(&ticket.grants)
+                } else if let Some(anon) = anon_holder.as_ref() {
+                    Cow::Borrowed(&anon.grants)
+                } else {
+                    match &principal {
+                        Principal::Delegate { id, scopes, .. } => {
+                            Cow::Owned(self.delegated(id, scopes, serving, route))
+                        }
+                        _ => {
+                            let bindings = self.bindings.load();
+                            Cow::Owned(self.grants(&bindings, &principal).into_owned())
+                        }
+                    }
+                };
+                // Approve (GS-1): refuse a caller whose grant reaches nothing on this plane before judging
+                // oversized bodies (413) or HTTP/1.1 trailers (400), while letting normal requests reach the
+                // plane so protocol-native refusal envelopes (e.g. transport status in trailers) are preserved.
+                if over || has_header(Records::new(&request.head), "trailer") {
+                    let term = serving.snapshot.term.as_str();
+                    let plane_names = serving.snapshot.names();
+                    let can_reach_plane = route.scope == busbar_plugin_sdk::plane::SCOPE_NONE
+                        || route.flags & busbar_plugin_sdk::plane::ROUTE_CATALOG != 0
+                        || (grants.holds(term)
+                            && (plane_names.is_empty()
+                                || plane_names.iter().any(|n| grants.permits(term, n))
+                                || serving.snapshot.members.iter().any(|m| {
+                                    grants.permits(term, &format!("{}/{}", m.provider, m.name))
+                                })));
+                    if !can_reach_plane {
+                        crate::envelope::refuse(
+                            Some((serving, route)),
+                            (method, path),
+                            out,
+                            (403, FORBIDDEN),
+                            &[],
+                        );
+                        return flush(out).await;
+                    }
+                    if over {
+                        answer_core(out, 413, TOO_LARGE, &[]);
+                    } else {
+                        answer_core(
+                            out,
+                            400,
+                            r#"{"error":{"code":"bad_request","message":"request trailers are not supported"}}"#,
+                            &[],
+                        );
+                    }
+                    return flush(out).await;
+                }
+                // Multi-plane catalog listing route (CM-15): pick the granted
+                // plane when only one is granted, or merge all granted planes' visible names onto the first.
+                let mut extra_catalog: Vec<&str> = Vec::new();
+                if route.flags & busbar_plugin_sdk::plane::ROUTE_CATALOG != 0 {
+                    let catalog_matches: Vec<(&Serving, &Route)> = servings
+                        .iter()
+                        .filter_map(|s| {
+                            let (_, r) = s.snapshot.matched(method, path)?;
+                            (r.flags & busbar_plugin_sdk::plane::ROUTE_CATALOG != 0)
+                                .then_some((s, r))
+                        })
+                        .collect();
+                    if catalog_matches.len() > 1 {
+                        let granted_planes: Vec<(&Serving, &Route)> = catalog_matches
+                            .iter()
+                            .copied()
+                            .filter(|(s, _)| {
+                                let t = s.snapshot.term.as_str();
+                                grants.holds(t)
+                                    && s.snapshot.names().into_iter().any(|n| grants.permits(t, n))
+                            })
+                            .collect();
+                        if let Some(&(first_s, first_r)) = granted_planes.first() {
+                            serving = first_s;
+                            route = first_r;
+                            for &(other_s, _) in granted_planes.iter().skip(1) {
+                                let t = other_s.snapshot.term.as_str();
+                                for name in other_s.snapshot.names() {
+                                    if grants.permits(t, name) {
+                                        extra_catalog.push(name);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                let subject = subject(&principal);
+                let caller = (&*grants, subject.as_deref(), extra_catalog.as_slice());
+                let (key, group_owned, group_ref): (Option<&str>, Option<String>, Option<&str>) =
+                    if let Some(ticket) = ticket_auth.as_ref() {
+                        (ticket.key.as_deref(), None, ticket.group.as_deref())
+                    } else if let Some(anon) = anon_holder.as_ref() {
+                        (None, None, anon.group.as_deref())
+                    } else {
+                        match &principal {
+                            Principal::Key { id, .. } | Principal::Delegate { id, .. } => (
+                                Some(id.as_str()),
+                                self.keys.get(id).and_then(|key| key.group),
+                                None,
+                            ),
+                            Principal::Identity {
+                                provider, roles, ..
+                            } => {
+                                let binding_groups = self.binding_groups.load();
+                                (
+                                    None,
+                                    bound_group(&binding_groups, provider, roles)
+                                        .map(str::to_owned),
+                                    None,
+                                )
+                            }
+                            Principal::Anonymous => (None, None, None),
+                        }
+                    };
+                let meter = crate::exchange::Meter {
+                    ledger: &self.ledger,
+                    key,
+                    group: group_ref.or(group_owned.as_deref()),
+                    keys: Some(&self.keys),
+                    held: match &principal {
+                        Principal::Key { held, .. } => Some((held, &[][..])),
+                        Principal::Delegate { held, ids, .. } => Some((held, ids.as_slice())),
+                        _ => None,
+                    },
+                    operator: false,
+                    route_headers: self.route_headers.load(Ordering::Acquire),
+                    minted_via: minted_via
+                        .as_ref()
+                        .map(|(issuer, client)| (issuer.as_str(), client.as_str())),
+                    ticket_record: ticket_auth
+                        .as_ref()
+                        .map_or(&[][..], |t| t.record.as_slice()),
+                    node: Some(self),
+                    principal: Some(&principal),
+                };
+                crate::exchange::run(serving, route, request, id, caller, meter, out).await;
+            } else {
+                let allow = core_allowed(path)
+                    | servings
+                        .iter()
+                        .fold(0, |bits, s| bits | s.snapshot.allowed(path));
+                if allow == 0 {
+                    answer_core(out, 404, NOT_FOUND, &[]);
+                } else {
+                    answer_core(
+                        out,
+                        405,
+                        WRONG_METHOD,
+                        &[("allow", allow_value(allow).as_bytes())],
+                    );
+                }
+            }
+        } else {
+            answer_core(out, 503, UNAVAILABLE, &[("retry-after", b"1")]);
+        }
+        flush(out).await;
+    }
+}
+
+/// Finds a mounted route's RFC 8707 audience URL whose path suffix matches `suffix` (for RFC 9728 PRM),
+/// falling back to `<public_url><suffix>` when a serving plane declaring `D_PUBLIC_URL_PATH` serves `suffix`.
+fn protected_resource_audience<'a>(servings: &'a [Serving], suffix: &str) -> Option<Cow<'a, str>> {
+    for serving in servings {
+        for route in &serving.snapshot.routes {
+            let Some(aud) = route.audience.as_deref() else {
+                continue;
+            };
+            let Some(rest) = aud
+                .strip_prefix("https://")
+                .or_else(|| aud.strip_prefix("http://"))
+            else {
+                continue;
+            };
+            let path = rest.split_once('/').map_or("", |(_, p)| p);
+            let expected = if path.is_empty() {
+                ""
+            } else {
+                // `suffix` starts with `/` when non-empty.
+                suffix.strip_prefix('/').unwrap_or(suffix)
+            };
+            if path == expected && (path.is_empty() == suffix.is_empty()) {
+                return Some(Cow::Borrowed(aud));
+            }
+        }
+    }
+    if !suffix.is_empty() {
+        for serving in servings {
+            let Some(base) = serving.snapshot.public_url.as_deref() else {
+                continue;
+            };
+            if serving
+                .snapshot
+                .routes
+                .iter()
+                .any(|route| route.pattern == suffix)
+            {
+                return Some(Cow::Owned(format!(
+                    "{}{suffix}",
+                    base.trim_end_matches('/')
+                )));
+            }
+        }
+    }
+    None
+}
+
+/// Whether `head` contains a header named `name` (case-insensitive).
+fn has_header(head: Records<'_>, name: &str) -> bool {
+    head.flatten()
+        .filter(|rec| rec.tag == g::PAIR)
+        .any(|rec| rec.pair().is_ok_and(|(k, _)| k.eq_ignore_ascii_case(name)))
+}
+
+/// RFC 9728 §3.1 `WWW-Authenticate` challenge for a 401 on `matched`: carries `resource_metadata` when the route
+/// is bound to an RFC 8707 audience, and `error="invalid_token"` when a credential was presented and rejected.
+fn challenge_for(matched: Option<(&Serving, &Route)>, rejected: bool) -> Cow<'static, [u8]> {
+    let default = || {
+        Cow::Borrowed(if rejected {
+            CHALLENGE_REJECTED
+        } else {
+            CHALLENGE
+        })
+    };
+    let Some((_, route)) = matched else {
+        return default();
+    };
+    let Some(aud) = route.audience.as_deref() else {
+        return default();
+    };
+    let Some(rest) = aud
+        .strip_prefix("https://")
+        .or_else(|| aud.strip_prefix("http://"))
+    else {
+        return default();
+    };
+    let scheme_len = aud.len() - rest.len();
+    let (authority, path) = rest.split_once('/').map_or((rest, ""), |(a, p)| (a, p));
+    let origin = aud.get(..scheme_len + authority.len()).unwrap_or(aud);
+    let suffix = if path.is_empty() {
+        String::new()
+    } else {
+        format!("/{path}")
+    };
+    let meta = format!(
+        "{origin}{}{suffix}",
+        crate::frozen_customer_text::WELL_KNOWN_PROTECTED_RESOURCE
+    );
+    let header = if rejected {
+        format!("Bearer error=\"invalid_token\", resource_metadata=\"{meta}\"")
+    } else {
+        format!("Bearer resource_metadata=\"{meta}\"")
+    };
+    Cow::Owned(header.into_bytes())
+}
+
+/// The verified subject a caller-scoped record is kept under, rc1's ID_SUBJECT text exactly (port_auth `Subject::as_str`):
+/// a key's id (a delegate's, its root key's: rc1's `original_key().id`), an identity's subject as its plugin named it; the
+/// anonymous caller has none.
+fn subject(principal: &Principal) -> Option<String> {
+    match principal {
+        Principal::Anonymous => None,
+        Principal::Key { id, .. } | Principal::Delegate { id, .. } => Some(id.clone()),
+        // rc1 matches the shared anonymous principal by its subject text: one named so has no caller scope.
+        Principal::Identity { subject, .. } if subject == "anonymous" => None,
+        Principal::Identity { subject, .. } => Some(subject.clone()),
+    }
+}
+
+/// Extracts the raw token from an `Authorization: Bearer <token>` header in `head`.
+fn bearer_token(head: Records<'_>) -> Option<&str> {
+    head.flatten()
+        .filter(|rec| rec.tag == g::PAIR)
+        .filter_map(|rec| rec.pair().ok())
+        .find(|(name, _)| name.eq_ignore_ascii_case("authorization"))
+        .and_then(|(_, value)| std::str::from_utf8(value).ok())
+        .map(str::trim)
+        .and_then(|value| {
+            let (scheme, rest) = value.split_once(char::is_whitespace)?;
+            scheme
+                .eq_ignore_ascii_case("bearer")
+                .then(|| rest.trim())
+                .filter(|t| !t.is_empty())
+        })
+}
+
+/// Allowed HTTP method bitmask for core-owned data-listener paths (for verified 405 answers).
+fn core_allowed(path: &str) -> u32 {
+    use busbar_plugin_sdk::codes::route::{METHOD_DELETE, METHOD_GET, METHOD_HEAD, METHOD_POST};
+    match path {
+        "/healthz" | "/livez" | "/readyz" | "/stats" => METHOD_GET | METHOD_HEAD,
+        p if p == crate::token_exchange::PATH => METHOD_GET | METHOD_POST,
+        p if p == crate::token_exchange::DELEGATE => METHOD_POST,
+        p if p
+            .strip_prefix(DELEGATE_PATH)
+            .is_some_and(|rest| rest.starts_with('/')) =>
+        {
+            METHOD_DELETE
+        }
+        _ => 0,
+    }
+}
+
+/// Resolves the metering group bound to `(member, roles)` under `auth.role_bindings`.
+fn bound_group<'a>(
+    groups: &'a [(String, String, String)],
+    member: &str,
+    roles: &[String],
+) -> Option<&'a str> {
+    for role in roles {
+        if let Some((_, _, group)) = groups.iter().find(|(m, r, _)| m == member && r == role) {
+            return Some(group.as_str());
+        }
+    }
+    groups
+        .iter()
+        .find(|(m, r, _)| m == member && r == "*")
+        .map(|(_, _, g)| g.as_str())
+}
+
+/// The `allow` value of METHOD_* bits: the methods they hold, in the vocabulary's order.
+fn allow_value(methods: u32) -> String {
+    let names = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"];
+    let held: Vec<&str> = names
+        .iter()
+        .enumerate()
+        .filter(|(at, _)| methods & (1 << at) != 0)
+        .map(|(_, name)| *name)
+        .collect();
+    held.join(", ")
+}
+
+/// Writes what the answer holds; a failure is logged.
+async fn flush<R: Respond>(out: &mut R) {
+    if let Err(why) = out.flush().await {
+        warn(&why);
+    }
+}
+
+/// An answer stating `Server-Timing: busbar;dur=<ms>` (rc1's and 1.5.5's meaning): the request's time in busbar
+/// until its head goes out, less the upstream round trip it waited on, in milliseconds at microsecond precision.
+struct Timed<'o, R: Respond> {
+    out: &'o mut R,
+    start: Instant,
+    upstream: Duration,
+}
+
+impl<R: Respond> Respond for Timed<'_, R> {
+    fn emit(&mut self, pieces: u32, arg: u32, parts: &[&[u8]]) -> Result<(), String> {
+        let Some((head, rest)) = parts.split_first().filter(|_| pieces & t::E_HEAD != 0) else {
+            return self.out.emit(pieces, arg, parts);
+        };
+        let own = self.start.elapsed().saturating_sub(self.upstream);
+        let micros = own.as_micros().max(1);
+        let value = format!("busbar;dur={}.{:03}", micros / 1000, micros % 1000);
+        let mut field = Reply::new();
+        field
+            .put_pair(g::PAIR, "server-timing", value.as_bytes())
+            .map_err(|_| "a client head does not fit".to_owned())?;
+        let mut stamped = Vec::with_capacity(head.len() + field.len());
+        stamped.extend_from_slice(head);
+        stamped.extend_from_slice(field.as_bytes());
+        let mut all: Vec<&[u8]> = Vec::with_capacity(parts.len());
+        all.push(&stamped);
+        all.extend_from_slice(rest);
+        self.out.emit(pieces, arg, &all)
+    }
+
+    async fn flush(&mut self) -> Result<(), String> {
+        self.out.flush().await
+    }
+
+    fn cut(&mut self) {
+        self.out.cut();
+    }
+
+    fn waited(&mut self, upstream: Duration) {
+        self.upstream += upstream;
+    }
+
+    fn upgrade(&mut self) -> bool {
+        self.out.upgrade()
+    }
+
+    async fn message(&mut self) -> busbar_host::carriers::Msg {
+        self.out.message().await
+    }
+
+    fn close(&mut self, reason: u32) {
+        self.out.close(reason);
+    }
+}
+
+/// One emitted response frame captured from a plane admin verb.
+type EmittedChunk = (u32, u32, Vec<Vec<u8>>);
+
+/// Buffers a plane admin verb's emitted response so non-503 5xx answers can be wrapped in core's S-PLANE-ADMIN-TEXT envelope.
+#[derive(Default)]
+struct AdminCapture {
+    status: u16,
+    body: Vec<u8>,
+    chunks: Vec<EmittedChunk>,
+    cut: bool,
+}
+
+impl Respond for AdminCapture {
+    fn emit(&mut self, pieces: u32, arg: u32, parts: &[&[u8]]) -> Result<(), String> {
+        let mut idx = 0;
+        if pieces & t::E_HEAD != 0 {
+            if let Some(head) = parts.get(idx) {
+                for rec in Records::new(head).flatten() {
+                    if rec.tag == g::H_STATUS {
+                        if let Ok(code) = rec.pod::<U32Rec>() {
+                            self.status = u16::try_from(code.value).unwrap_or(500);
+                        }
+                    }
+                }
+            }
+            idx += 1;
+        }
+        if pieces & t::E_BODY != 0 {
+            if let Some(body) = parts.get(idx) {
+                self.body.extend_from_slice(body);
+            }
+        }
+        self.chunks.push((
+            pieces,
+            arg,
+            parts.iter().map(|part| (*part).to_vec()).collect(),
+        ));
+        Ok(())
+    }
+
+    async fn flush(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn cut(&mut self) {
+        self.cut = true;
+    }
+}
+
+/// One line on stderr in rc1's `LEVEL target: message` shape.
+pub(crate) fn warn(line: &str) {
+    eprintln!(" WARN busbar: {line}");
+}
+
+/// A core answer (rc1's admission table rows): JSON, whole.
+pub(crate) fn answer_core<R: Respond>(
+    out: &mut R,
+    status: u16,
+    body: &str,
+    extra: &[(&str, &[u8])],
+) {
+    whole(out, status, JSON, body, extra);
+}
+
+/// A bare status answer, as rc1's handlers answer a bare `StatusCode`: no content type and no body (a 204 states no
+/// length; any other status states length 0).
+pub(crate) fn bare<R: Respond>(out: &mut R, status: u16) {
+    let mut head = Reply::new();
+    let code = U32Rec {
+        value: u32::from(status),
+        _r: 0,
+    };
+    let mut wrote = head.put_pod(g::H_STATUS, &code);
+    if status != 204 {
+        wrote = wrote.and_then(|()| head.put_pair(g::PAIR, "content-length", b"0"));
+    }
+    let sent = wrote
+        .map_err(|_| "a core answer does not fit".to_owned())
+        .and_then(|()| out.emit(t::E_HEAD | t::E_END, 0, &[head.as_bytes(), &[]]));
+    if let Err(why) = sent {
+        warn(&why);
+        out.cut();
+    }
+}
+
+/// A whole answer: a head with `status`, the content type, the stated length and `extra`, the body and the end,
+/// in one `emit`; a body over `PIECE` bytes goes out as the head, its pieces and the end (the admin API document).
+pub fn whole<R: Respond>(
+    out: &mut R,
+    status: u16,
+    kind: &[u8],
+    body: &str,
+    extra: &[(&str, &[u8])],
+) {
+    let mut head = Reply::new();
+    let length = itoa(body.len());
+    let status = U32Rec {
+        value: u32::from(status),
+        _r: 0,
+    };
+    let mut wrote = head
+        .put_pod(g::H_STATUS, &status)
+        .and_then(|()| head.put_pair(g::PAIR, "content-type", kind))
+        .and_then(|()| head.put_pair(g::PAIR, "content-length", length.text()));
+    for (name, value) in extra {
+        wrote = wrote.and_then(|()| head.put_pair(g::PAIR, name, value));
+    }
+    let sent = wrote
+        .map_err(|_| "a core answer does not fit".to_owned())
+        .and_then(|()| {
+            if body.len() <= PIECE {
+                let pieces = t::E_HEAD | t::E_BODY | t::E_END;
+                return out.emit(pieces, 0, &[head.as_bytes(), body.as_bytes(), &[]]);
+            }
+            out.emit(t::E_HEAD, 0, &[head.as_bytes()])?;
+            for piece in body.as_bytes().chunks(PIECE) {
+                out.emit(t::E_BODY, 0, &[piece])?;
+            }
+            out.emit(t::E_END, 0, &[&[]])
+        });
+    if let Err(why) = sent {
+        warn(&why);
+        out.cut();
+    }
+}
+
+/// A decimal length, on the stack.
+struct Digits([u8; 20], usize);
+
+impl Digits {
+    fn text(&self) -> &[u8] {
+        self.0.get(self.1..).unwrap_or_default()
+    }
+}
+
+fn itoa(mut n: usize) -> Digits {
+    let mut digits = Digits([0; 20], 20);
+    loop {
+        digits.1 -= 1;
+        if let Some(d) = digits.0.get_mut(digits.1) {
+            *d = b'0' + (n % 10) as u8;
+        }
+        n /= 10;
+        if n == 0 || digits.1 == 0 {
+            return digits;
+        }
+    }
+}
+
+/// A generation's kept trust rows, read before it is published ([`Node::stage_trust`]), and the decision epochs of
+/// each book in force at the read, by plane root term.
+#[derive(Debug, Default)]
+pub struct StagedTrust {
+    rows: Vec<(Vec<u8>, Vec<u8>)>,
+    read_at: Vec<(String, std::collections::BTreeMap<String, u64>)>,
+}
+
+impl StagedTrust {
+    /// The decision epochs read for plane `term`'s book (none: a plane the read did not know).
+    fn read_at(&self, term: &str) -> &std::collections::BTreeMap<String, u64> {
+        static NONE: std::collections::BTreeMap<String, u64> = std::collections::BTreeMap::new();
+        self.read_at
+            .iter()
+            .find(|(at, _)| at == term)
+            .map_or(&NONE, |(_, epochs)| epochs)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_probes_answer_as_rc1s() {
+        let node = Node::default();
+        assert_eq!(node.probe("GET", "/livez"), Some((200, "ok")));
+        assert_eq!(node.probe("GET", "/healthz"), Some((200, "ok")));
+        assert_eq!(node.probe("GET", "/readyz"), Some((200, "ok")));
+        node.stop();
+        assert_eq!(node.probe("GET", "/livez"), Some((200, "ok")));
+        assert_eq!(node.probe("GET", "/healthz"), Some((503, "draining")));
+        assert_eq!(node.probe("HEAD", "/readyz"), Some((503, "not ready")));
+    }
+
+    #[test]
+    fn any_other_request_is_no_probe() {
+        assert_eq!(Node::default().probe("POST", "/healthz"), None);
+        assert_eq!(Node::default().probe("GET", "/v1/models"), None);
+    }
+
+    #[test]
+    fn the_inbound_cap_sheds_past_its_count_and_frees_on_drop() {
+        let inflight = AtomicUsize::new(INBOUND_MAX - 1);
+        let first = Admitted::enter(&inflight, INBOUND_MAX);
+        assert!(first.is_some());
+        assert!(Admitted::enter(&inflight, INBOUND_MAX).is_none());
+        drop(first);
+        assert_eq!(inflight.load(Ordering::Acquire), INBOUND_MAX - 1);
+    }
+
+    #[test]
+    fn a_length_is_its_decimal_text() {
+        assert_eq!(itoa(0).text(), b"0");
+        assert_eq!(itoa(413).text(), b"413");
+        assert_eq!(itoa(usize::MAX).text(), usize::MAX.to_string().as_bytes());
+    }
+}
+
+/// rc1's `granting_bindings`: the bindings of `member`'s roles `roles` holds, in its order; when it holds none of them
+/// and holds no named role (or the member binds only `"*"`), the `"*"` binding.
+fn granting<'b>(
+    bindings: &'b [(String, String, Grants)],
+    member: &str,
+    roles: &[String],
+) -> Vec<&'b (String, String, Grants)> {
+    const UNGOVERNED: &str = "*";
+    let table = || bindings.iter().filter(move |(name, _, _)| name == member);
+    let named = |role: &str| role != UNGOVERNED;
+    let mut out: Vec<&(String, String, Grants)> = roles
+        .iter()
+        .filter(|role| named(role.as_str()))
+        .filter_map(|role| table().find(|(_, bound, _)| bound == role))
+        .collect();
+    let roleless = !roles.iter().any(|role| named(role.as_str()));
+    let only_ungoverned = table().all(|(_, role, _)| !named(role.as_str()));
+    if out.is_empty() && (roleless || only_ungoverned) {
+        out.extend(table().find(|(_, role, _)| !named(role.as_str())));
+    }
+    out
+}
+
+/// The grant `member`'s role bindings give a principal holding `roles` (the union of the granting bindings').
+fn granted(
+    bindings: &[(String, String, Grants)],
+    member: &str,
+    roles: &[String],
+) -> Option<Grants> {
+    let granting = granting(bindings, member, roles);
+    (!granting.is_empty()).then(|| Grants::union(granting.into_iter().map(|(_, _, g)| g.clone())))
+}
+
+#[cfg(test)]
+mod role_binding_tests {
+    use super::*;
+
+    fn grant(name: &str) -> Grants {
+        Grants::stated([("allowed_pools", vec![name.to_owned()])])
+    }
+
+    #[test]
+    fn an_identity_is_granted_by_the_roles_it_holds_as_rc1_grants_it() {
+        let bindings = vec![
+            ("okta".to_owned(), "eng".to_owned(), grant("e2e")),
+            ("okta".to_owned(), "ops".to_owned(), grant("ops")),
+            ("okta".to_owned(), "*".to_owned(), grant("open")),
+            ("anon".to_owned(), "*".to_owned(), grant("anon")),
+        ];
+        let reach = |member: &str, roles: &[&str], name: &str| {
+            let roles: Vec<String> = roles.iter().map(|r| (*r).to_owned()).collect();
+            granted(&bindings, member, &roles).is_some_and(|g| g.permits("pools", name))
+        };
+        assert!(reach("okta", &["eng"], "e2e"));
+        assert!(
+            !reach("okta", &["eng"], "ops"),
+            "a role it does not hold grants nothing"
+        );
+        assert!(
+            !reach("okta", &["eng"], "open"),
+            "a granting named role keeps `*` out"
+        );
+        assert!(
+            reach("okta", &[], "open"),
+            "a roleless identity is granted `*`"
+        );
+        assert!(
+            !reach("okta", &["other"], "open"),
+            "a named role no binding names is no `*` caller"
+        );
+        assert!(
+            reach("anon", &["other"], "anon"),
+            "a member binding only `*` grants it to every role"
+        );
+        assert!(granted(&bindings, "nobody", &[]).is_none());
+    }
+}
