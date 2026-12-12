@@ -3374,7 +3374,7 @@ fn exhausted<R: Respond>(
 
 /// FROM_UPSTREAM P_HEAD bytes: H_STATUS, then every field but the hop-by-hop ones (and those `connection` names).
 fn upstream_head(head: Records<'_>) -> Reply {
-    let mut piece = Reply::new();
+    let mut piece = Reply::with_capacity(512);
     let mut connection: &[u8] = &[];
     let mut status = 0;
     for rec in head.flatten() {
@@ -3541,7 +3541,7 @@ impl<R: Respond> ToClient<'_, R> {
         let done = match item {
             PlaneOut::Respond { status } => self.flush_head().and_then(|()| {
                 self.unit.status = status;
-                let mut head = Reply::new();
+                let mut head = Reply::with_capacity(512);
                 let status = U32Rec {
                     value: u32::from(status),
                     _r: 0,
