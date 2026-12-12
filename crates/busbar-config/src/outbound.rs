@@ -217,4 +217,13 @@ mod tests {
             "telemetry:\n  response_headers:\n    server_timing: false\n"
         )));
     }
+
+    #[test]
+    fn mistyped_roots_and_mapping_destinations_are_refused() {
+        assert!(read(&doc("outbound:\n  tls:\n    roots: false\n")).is_err());
+        assert!(read(&doc(
+            "outbound:\n  tls:\n    destinations:\n      match: a.example\n"
+        ))
+        .is_err());
+    }
 }

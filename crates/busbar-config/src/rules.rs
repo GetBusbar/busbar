@@ -1189,6 +1189,28 @@ mod tests {
     }
 
     #[test]
+    fn client_auth_required_without_ca_and_plaintext_url_creds_are_safe() {
+        let head = "listen: \"127.0.0.1:1\"\nadmin_listen: \"127.0.0.1:9\"\n";
+        let refused = raw(&format!(
+            "{head}admin_tls: {{cert: {{env: C}}, key: {{env: K}}, client_auth: required}}\n"
+        ));
+        assert!(
+            refused
+                .iter()
+                .any(|r| r.contains("client_auth needs client_ca")),
+            "client_auth: required without client_ca must refuse: {refused:?}"
+        );
+        for url in [
+            "http://user:s3cr3t@127.0.0.1:8080/tok?client_secret=xyz",
+            "http:///user:s3cr3t@127.0.0.1:8080/tok?client_secret=xyz",
+        ] {
+            let msg = plaintext_refusal("p-outbound", url, "127.0.0.1");
+            assert!(!msg.contains("s3cr3t"), "userinfo leaked in {msg}");
+            assert!(!msg.contains("client_secret"), "query leaked in {msg}");
+        }
+    }
+
+    #[test]
     fn a_handshake_bound_of_zero_or_the_wrong_type_is_refused() {
         for bound in ["0", "\"ten\"", "-1"] {
             let refused = raw(&format!(
