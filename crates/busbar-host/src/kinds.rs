@@ -73,6 +73,8 @@ pub struct Transport {
     proxy: Proxy,
     /// `offer(ROLE_CLIENT)`'s default lines: added to an upstream head that lacks them.
     defaults: Vec<(Box<str>, Box<[u8]>)>,
+    /// First ALPN protocol id offered on `ROLE_CLIENT`, if any.
+    alpn: Option<Box<str>>,
 }
 
 impl std::fmt::Debug for Transport {
@@ -95,15 +97,40 @@ impl Transport {
         let proxy = Proxy::bind(instance)
             .ok_or_else(|| refused(format!("plugin `{}` is not a transport", image.alias)))?;
         let mut buf = BufQueues::global().acquire(OUT_MAX);
-        let mut defaults = Vec::new();
+        let (mut defaults, mut alpn) = (Vec::new(), None);
         if let Ok(answer) = proxy.offer(&mut buf, ROLE_CLIENT) {
             for rec in answer.records().flatten() {
                 if let (generic::PAIR, Ok((name, value))) = (rec.tag, rec.pair()) {
                     defaults.push((name.into(), value.into()));
+                } else if rec.tag == t::tag::ALPN && alpn.is_none() {
+                    alpn = rec.text().ok().map(Into::into);
                 }
             }
         }
-        Ok(Self { proxy, defaults })
+        Ok(Self {
+            proxy,
+            defaults,
+            alpn,
+        })
+    }
+
+    /// The first ALPN id this transport offered on `ROLE_CLIENT`, if any.
+    #[must_use]
+    pub fn alpn(&self) -> Option<&str> {
+        self.alpn.as_deref()
+    }
+
+    /// The `D_PROTOCOL` word declared by a transport `image`, if any.
+    #[must_use]
+    pub fn protocol(image: &Image) -> Option<String> {
+        if image.kind != KindCode::Transport {
+            return None;
+        }
+        let items = image.describe().ok()?;
+        Records::new(&items)
+            .flatten()
+            .find(|r| r.tag == t::tag::D_PROTOCOL)
+            .and_then(|r| r.text().ok().map(str::to_owned))
     }
 
     /// The client role's default lines (`accept: */*` for transport-http).

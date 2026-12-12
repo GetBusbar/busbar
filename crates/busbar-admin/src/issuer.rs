@@ -577,33 +577,24 @@ impl Issuer {
                 builder = builder.header(consent::HANDLE_FIELD, handle);
             }
         }
-        let body = oauth_as::http::Body::from(request.body.clone());
-        let Ok(built) = builder.body(body) else {
-            return Opened {
-                status: 400,
-                kind: b"application/json".to_vec(),
-                fields: Vec::new(),
-                body: r#"{"error":"invalid_request"}"#.to_owned(),
-            };
+        let Ok(built) = builder.body(oauth_as::http::Body::from(request.body.clone())) else {
+            return json_opened(400, r#"{"error":"invalid_request"}"#);
         };
         let registering = method == "POST" && path == "/register";
         let answered = if registering {
             let head = Records::new(&request.head);
-            let forwarded =
-                field(head, "forwarded").is_some() || field(head, "x-forwarded-for").is_some();
+            let forwarded = crate::header(head, "forwarded").is_some()
+                || crate::header(head, "x-forwarded-for").is_some();
             let source = throttle::Source::of(request.peer, forwarded);
-            let answer = self.service.handle(built);
-            throttle::registering(&self.registrations, source, answer).await
+            throttle::registering(&self.registrations, source, self.service.handle(built)).await
         } else {
             self.service.handle(built).await
         };
         let (parts, body) = answered.into_parts();
-        let mut opened = Opened {
-            status: parts.status.as_u16(),
-            kind: b"application/json".to_vec(),
-            fields: Vec::new(),
-            body: String::from_utf8_lossy(&body.into_bytes()).into_owned(),
-        };
+        let mut opened = json_opened(
+            parts.status.as_u16(),
+            &String::from_utf8_lossy(&body.into_bytes()),
+        );
         for (name, value) in &parts.headers {
             if *name == http::header::CONTENT_TYPE {
                 opened.kind = value.as_bytes().to_vec();
@@ -617,13 +608,13 @@ impl Issuer {
     }
 }
 
-/// The value of the first `name` field (any case) of `head`.
-fn field<'h>(head: Records<'h>, name: &str) -> Option<&'h str> {
-    head.flatten()
-        .filter(|rec| rec.tag == g::PAIR)
-        .filter_map(|rec| rec.pair().ok())
-        .find(|(key, _)| key.eq_ignore_ascii_case(name))
-        .and_then(|(_, value)| std::str::from_utf8(value).ok())
+fn json_opened(status: u16, body: &str) -> Opened {
+    Opened {
+        status,
+        kind: b"application/json".to_vec(),
+        fields: Vec::new(),
+        body: body.to_owned(),
+    }
 }
 
 /// rc1's `plain_metadata`: the server's RFC 8414 document with `client_secret_jwt`, the DPoP members and, unless a
@@ -718,12 +709,7 @@ impl Door for Issuer {
 
 /// rc1's answer on an issuer path nothing serves.
 pub fn not_found() -> Opened {
-    Opened {
-        status: 404,
-        kind: b"application/json".to_vec(),
-        fields: Vec::new(),
-        body: r#"{"error":"not_found"}"#.to_owned(),
-    }
+    json_opened(404, r#"{"error":"not_found"}"#)
 }
 
 /// rc1's `sweep_on_clock`: the store's lapsed records (and a registered client idle for a day) swept every

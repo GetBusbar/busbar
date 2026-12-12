@@ -328,44 +328,47 @@ async fn ship_audit_batch(export: &Export, destinations: &[ExportDest], buf: &mu
     buf.clear();
 }
 
+fn unknown_exporter(name: &str, module: &str, installed: &str) -> Refusal {
+    Refusal::new(
+        EXPORT_INVALID,
+        format!(
+            "export.{name}.module: unknown exporter '{module}': no installed export plugin provides `{module}`; \
+             installed: {installed}. Install the export plugin that answers to `{module}` (its identity or a former name)"
+        ),
+    )
+}
+
+fn check_metrics_gate(
+    name: &str,
+    module: &str,
+    meta: &busbar_host::kinds::ExportMeta,
+) -> Result<(), Refusal> {
+    if !meta.first_party && meta.scopes.iter().any(|(_, p)| p.as_ref() == "/metrics") {
+        return Err(Refusal::new(
+            EXPORT_INVALID,
+            format!("export.{name}: third-party exporter `{module}` may not mount `/metrics`"),
+        ));
+    }
+    Ok(())
+}
+
 impl ExportHub {
     /// `--validate` check over configured `export.<name>` instances against admitted images.
+    #[must_use]
     pub fn check(images: &[Image], settled: &Settled) -> Vec<String> {
         let mut refusals = Vec::new();
         let installed = installed_list(images);
         for cfg in settled.exports() {
-            if cfg.skip_reason.is_some() {
-                continue;
-            }
             let Some(img) = find_export_image(images, &cfg.module) else {
-                refusals.push(
-                    Refusal::new(
-                        EXPORT_INVALID,
-                        format!(
-                            "export.{}.module: unknown exporter '{}': no installed export plugin provides `{}`; \
-                             installed: {installed}. Install the export plugin that answers to `{}` (its identity or a former name)",
-                            cfg.name, cfg.module, cfg.module, cfg.module
-                        ),
-                    )
-                    .to_string(),
-                );
+                if cfg.skip_reason.is_none() {
+                    refusals.push(unknown_exporter(&cfg.name, &cfg.module, &installed).to_string());
+                }
                 continue;
             };
             match Export::describe_meta(img) {
                 Ok(meta) => {
-                    for (_, path) in &meta.scopes {
-                        if path.as_ref() == "/metrics" && !meta.first_party {
-                            refusals.push(
-                                Refusal::new(
-                                    EXPORT_INVALID,
-                                    format!(
-                                        "export.{}: third-party exporter `{}` may not mount `/metrics`",
-                                        cfg.name, cfg.module
-                                    ),
-                                )
-                                .to_string(),
-                            );
-                        }
+                    if let Err(r) = check_metrics_gate(&cfg.name, &cfg.module, &meta) {
+                        refusals.push(r.to_string());
                     }
                 }
                 Err(r) => {
@@ -373,12 +376,17 @@ impl ExportHub {
                     continue;
                 }
             }
-            if let Err(r) = Export::check(
-                img,
-                &cfg.name,
-                cfg.settings_json.as_bytes(),
-                Accept(cfg.accept),
-            ) {
+            let bound = match crate::secrets::SecretCustody::bind_check(img, &cfg.settings_json) {
+                Ok(b) => b,
+                Err(r) => {
+                    refusals.push(
+                        Refusal::new(EXPORT_INVALID, format!("export.{}: {}", cfg.name, r.text))
+                            .to_string(),
+                    );
+                    continue;
+                }
+            };
+            if let Err(r) = Export::check(img, &cfg.name, bound.as_bytes(), Accept(cfg.accept)) {
                 refusals.push(
                     Refusal::new(EXPORT_INVALID, format!("export.{}: {}", cfg.name, r.text))
                         .to_string(),
@@ -390,46 +398,42 @@ impl ExportHub {
 
     /// Opens all configured `export.<name>` instances, mounts pull scopes (with first-party `/metrics` gate),
     /// and starts bounded push/audit shippers.
-    pub fn open(images: &[Image], settled: &Settled, opening: &Opening) -> Result<Self, Refusal> {
+    ///
+    /// # Errors
+    /// Returns a [`Refusal`] when an exporter image is missing, fails secret binding, or refuses to open.
+    pub fn open(
+        images: &[Image],
+        settled: &Settled,
+        opening: &Opening,
+        custody: Option<&crate::secrets::SecretCustody>,
+    ) -> Result<Self, Refusal> {
         let mut pull_scopes: HashMap<Box<str>, (Arc<Export>, u32)> = HashMap::new();
-        let mut audit_tx = None;
-        let mut stream_txs = Vec::new();
-        let mut workers = Vec::new();
-        let audit_target = settled.audit_export();
-        let installed = installed_list(images);
-
+        let (mut audit_tx, mut stream_txs, mut workers) = (None, Vec::new(), Vec::new());
+        let (audit_target, installed) = (settled.audit_export(), installed_list(images));
         for cfg in settled.exports() {
-            if cfg.skip_reason.is_some() {
-                continue;
-            }
             let Some(img) = find_export_image(images, &cfg.module) else {
-                return Err(Refusal::new(
-                    EXPORT_INVALID,
-                    format!(
-                        "export.{}.module: unknown exporter '{}': no installed export plugin provides `{}`; \
-                         installed: {installed}. Install the export plugin that answers to `{}` (its identity or a former name)",
-                        cfg.name, cfg.module, cfg.module, cfg.module
-                    ),
-                ));
+                if cfg.skip_reason.is_some() {
+                    continue;
+                }
+                return Err(unknown_exporter(&cfg.name, &cfg.module, &installed));
             };
+            let (bound, secrets) = match custody {
+                Some(c) => c.bind_config(img, &cfg.settings_json).map_err(|r| {
+                    Refusal::new(EXPORT_INVALID, format!("export.{}: {}", cfg.name, r.text))
+                })?,
+                None => (cfg.settings_json.clone(), Vec::new()),
+            };
+            let held = opening.clone().holding_all(secrets);
             let opened = Arc::new(Export::open(
                 img,
                 &cfg.name,
-                cfg.settings_json.as_bytes(),
-                opening,
+                bound.as_bytes(),
+                &held,
                 Accept(cfg.accept),
             )?);
             let meta = opened.meta();
+            check_metrics_gate(&cfg.name, &cfg.module, meta)?;
             for (scope_id, path) in &meta.scopes {
-                if path.as_ref() == "/metrics" && !meta.first_party {
-                    return Err(Refusal::new(
-                        EXPORT_INVALID,
-                        format!(
-                            "export.{}: third-party exporter `{}` may not mount `/metrics`",
-                            cfg.name, cfg.module
-                        ),
-                    ));
-                }
                 pull_scopes.insert(path.clone(), (Arc::clone(&opened), *scope_id));
             }
             if audit_target.as_deref() == Some(cfg.name.as_str()) {
