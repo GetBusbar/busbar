@@ -185,7 +185,7 @@ impl Serving {
             .iter()
             .position(|m| std::ptr::eq(m, member));
         at.and_then(|i| self.plaintext_audited.get(i))
-            .is_some_and(|flag| flag.swap(true, Ordering::AcqRel))
+            .is_some_and(|flag| flag.load(Ordering::Acquire) || flag.swap(true, Ordering::AcqRel))
     }
 
     /// This serving keeping its plane instance's records in `records`.
@@ -362,8 +362,12 @@ impl Serving {
             lane.inflight.fetch_sub(1, Ordering::Relaxed);
             if ok {
                 lane.ok.fetch_add(1, Ordering::Relaxed);
-                lane.streak.store(0, Ordering::Release);
-                lane.cooldown_until_ms.store(0, Ordering::Release);
+                if lane.streak.load(Ordering::Acquire) != 0 {
+                    lane.streak.store(0, Ordering::Release);
+                }
+                if lane.cooldown_until_ms.load(Ordering::Acquire) != 0 {
+                    lane.cooldown_until_ms.store(0, Ordering::Release);
+                }
             } else {
                 lane.err.fetch_add(1, Ordering::Relaxed);
                 let streak = lane.streak.fetch_add(1, Ordering::AcqRel) + 1;
@@ -485,9 +489,32 @@ pub struct Node {
     node_id: Option<String>,
     /// Directory provisioning deprovision/disable hold set (`CA-5`).
     holds: Option<Arc<crate::directory::HoldSet>>,
+    /// Per-node unique epoch (>= 1) isolating thread-local request-id batches across nodes.
+    id_epoch: std::sync::OnceLock<u64>,
 }
 
 impl Node {
+    /// Allocates a globally unique request id using per-thread stride-256 batching.
+    fn next_request_id(&self) -> u64 {
+        static NEXT_EPOCH: AtomicU64 = AtomicU64::new(1);
+        thread_local! {
+            static LOCAL: std::cell::Cell<(u64, u64, u64)> = const { std::cell::Cell::new((0, 0, 0)) };
+        }
+        let ep = *self
+            .id_epoch
+            .get_or_init(|| NEXT_EPOCH.fetch_add(1, Ordering::Relaxed));
+        LOCAL.with(|c| {
+            let (e, cur, end) = c.get();
+            if e == ep && cur < end {
+                c.set((e, cur + 1, end));
+                return cur;
+            }
+            let base = self.next_id.fetch_add(256, Ordering::Relaxed) + 1;
+            c.set((ep, base + 1, base + 256));
+            base
+        })
+    }
+
     /// A node serving the plane routes of `servings`.
     pub fn new(servings: Vec<Serving>) -> Self {
         Self {
@@ -1536,7 +1563,7 @@ impl Node {
                         return flush(out).await;
                     }
                 }
-                let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
+                let id = self.next_request_id();
                 let anon_holder: Option<Arc<AnonState>> = (ticket_auth.is_none()
                     && matches!(principal, Principal::Anonymous))
                 .then(|| self.anon.load_full());
