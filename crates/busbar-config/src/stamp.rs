@@ -914,20 +914,24 @@ fn seal_lifted_credentials(
         let path_str = locator(&candidate)?;
         let path = PathBuf::from(&path_str);
         let sealed = sealer.seal(&LIFTED, &path_str, password.as_bytes())?;
+        let refuse = |e: &std::io::Error| io_refusal(&path, "cannot write lifted secret", e);
+        if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(refuse(&ErrorKind::AlreadyExists.into()));
+        }
+        let fresh = sibling(&path, &format!(".busbar-new.{}", std::process::id()));
+        let _ = fs::remove_file(&fresh);
         let mut opts = OpenOptions::new();
-        opts.write(true).create(true).truncate(true);
+        opts.write(true).create_new(true);
         #[cfg(unix)]
         opts.mode(0o600);
-        let mut file = opts
-            .open(&path)
-            .map_err(|e| io_refusal(&path, "cannot write lifted secret", &e))?;
+        let mut file = opts.open(&fresh).map_err(|e| refuse(&e))?;
         #[cfg(unix)]
-        {
-            let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
+        let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
+        if let Err(e) = file.write_all(&sealed).and_then(|()| file.sync_all()) {
+            let _ = fs::remove_file(&fresh);
+            return Err(refuse(&e));
         }
-        file.write_all(&sealed)
-            .and_then(|()| file.sync_all())
-            .map_err(|e| io_refusal(&path, "cannot write lifted secret", &e))?;
+        replace(&fresh, &path)?;
         let file_ref = Value::Map(vec![(Value::Text("file".into()), Value::Text(path_str))]);
         settings.insert_key(Value::Text("credential".into()), file_ref);
     }

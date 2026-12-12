@@ -549,16 +549,20 @@ async fn tunnel(
 /// `host`, `host:port`, `[v6]` or `[v6]:port` split into its host (brackets off) and its port text, as written;
 /// `None` for a bracket that does not close.
 fn split_host_port(hostport: &str) -> Option<(&str, Option<&str>)> {
-    match hostport.strip_prefix('[') {
-        Some(v6) => {
-            let (host, after) = v6.split_once(']')?;
-            Some((host, after.strip_prefix(':')))
-        }
-        None => Some(match hostport.rsplit_once(':') {
-            Some((host, port)) => (host, Some(port)),
-            None => (hostport, None),
-        }),
+    if let Some(v6) = hostport.strip_prefix('[') {
+        let (host, after) = v6.split_once(']')?;
+        let port = if after.is_empty() {
+            None
+        } else {
+            Some(after.strip_prefix(':')?)
+        };
+        return Some((host, port));
     }
+    Some(
+        hostport
+            .rsplit_once(':')
+            .map_or((hostport, None), |(h, p)| (h, Some(p))),
+    )
 }
 
 /// An `https://` (or `http://` when `plaintext` is true) URL's `(is_https, host, port, authority, target)`.
@@ -1017,6 +1021,9 @@ impl Opening {
 
     /// rc1's point 7: the refusal of `instance` (module `module`) audited, the first in [`AUDIT_WINDOW`] only.
     pub(crate) fn reach_refused(&self, instance: &str, module: &str) {
+        let Some(audit) = self.audit.get() else {
+            return;
+        };
         let due = {
             let mut audited = self
                 .audited
@@ -1038,7 +1045,7 @@ impl Opening {
                 }
             }
         };
-        if let Some(audit) = self.audit.get().filter(|_| due) {
+        if due {
             audit(instance, module);
         }
     }

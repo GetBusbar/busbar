@@ -135,13 +135,18 @@ fn limits(value: &Value) -> Result<Vec<String>, String> {
         let pairs = item
             .as_mapping()
             .ok_or("invalid type for a limit: expected a mapping")?;
-        let metric = pairs.iter().find_map(|(key, value)| {
-            let key = key.as_str()?;
-            (!QUALIFIERS.contains(&key)).then_some((key, value.as_u64()?))
+        let mut metrics = pairs.iter().filter_map(|(k, v)| {
+            k.as_str()
+                .filter(|k| !QUALIFIERS.contains(k))
+                .map(|k| (k, v))
         });
-        let Some((metric, amount)) = metric else {
+        let Some((metric, amount)) = metrics.next().and_then(|(k, v)| Some((k, v.as_u64()?)))
+        else {
             return Err("a limit names no metric with an amount".into());
         };
+        if metrics.next().is_some() {
+            return Err("a limit must name at most one metric".into());
+        }
         let mut view = format!(r#"{{"metric":{}"#, quote(metric));
         let qualifier = |word: &str| {
             pairs
@@ -153,7 +158,7 @@ fn limits(value: &Value) -> Result<Vec<String>, String> {
             let _ = write!(view, r#","of":{}"#, quote(of));
         }
         let _ = write!(view, r#","amount":{amount}"#);
-        for word in ["per", "member_set", "on_exhaust", "downgrade_to"] {
+        for word in QUALIFIERS.into_iter().filter(|w| *w != "of") {
             if let Some(text) = qualifier(word) {
                 let _ = write!(view, r#",{}:{}"#, quote(word), quote(text));
             }
@@ -576,17 +581,16 @@ impl Groups {
             return;
         }
         let mut template = None;
-        let mut at = Some(parent.to_owned());
+        let mut at = Some(parent);
         for _ in 0..=rows.len() {
-            let Some(name) = at.take() else { break };
-            let Some(ancestor) = rows.get(&name) else {
+            let Some(ancestor) = at.take().and_then(|name| rows.get(name)) else {
                 break;
             };
             if let Some(limits) = &ancestor.child_default {
                 template = Some(limits.clone());
                 break;
             }
-            at.clone_from(&ancestor.parent);
+            at = ancestor.parent.as_deref();
         }
         let leaf = Group {
             parent: Some(parent.to_owned()),
