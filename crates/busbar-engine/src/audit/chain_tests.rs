@@ -206,7 +206,10 @@ fn a_run_is_staged_whole_or_refused_whole() {
         None,
         "over the node's bytes"
     );
-    chain.pending = run_of(&vec![0; 65_535]).into();
+    chain.pending = run_of(&vec![0; 65_535])
+        .into_iter()
+        .map(|(c, w, b)| (c, w, std::sync::Arc::from(b)))
+        .collect();
     assert_eq!(
         chain.stage(run_of(&[1, 1])),
         None,

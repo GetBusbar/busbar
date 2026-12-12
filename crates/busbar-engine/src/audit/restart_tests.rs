@@ -128,7 +128,7 @@ impl Book {
         for (class, wall, body) in std::mem::take(&mut self.chain.pending) {
             let at = u64::try_from(self.frames.len()).expect("small") + 1;
             self.frames
-                .push(Frame::link(class, 7, at, wall, body, [0; 32]));
+                .push(Frame::link(class, 7, at, wall, body.to_vec(), [0; 32]));
         }
     }
 
