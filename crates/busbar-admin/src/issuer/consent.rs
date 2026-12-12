@@ -251,14 +251,17 @@ fn found(location: &str) -> Opened {
 
 /// rc1's authorization error page over the library's JSON refusal.
 fn error_page(status: u16, body: &[u8]) -> Opened {
-    let error: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+    use busbar_plugin_sdk::json::{self, JsonValueTrait as _};
+    let error = json::parse_value(body).ok();
     let code = error
-        .get("error")
-        .and_then(serde_json::Value::as_str)
+        .as_ref()
+        .and_then(|doc| doc.get("error"))
+        .and_then(json::Value::as_str)
         .map_or_else(|| format!("HTTP {status}"), str::to_owned);
     let description = error
-        .get("error_description")
-        .and_then(serde_json::Value::as_str)
+        .as_ref()
+        .and_then(|doc| doc.get("error_description"))
+        .and_then(json::Value::as_str)
         .unwrap_or_default();
     let html = format!(
         "<!doctype html><meta charset=utf-8><title>busbar — authorization error</title>\
