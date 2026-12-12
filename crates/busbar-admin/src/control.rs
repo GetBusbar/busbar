@@ -547,11 +547,15 @@ fn merge_value(target: &mut Value, patch: &Value) {
 impl Admin {
     /// `GET /config/settings`: live root settings JSON.
     pub(crate) fn get_settings(&self) -> Answer {
-        let guard = self
-            .root_config
-            .read()
-            .unwrap_or_else(PoisonError::into_inner);
-        Answer::new(200, to_json(&guard))
+        Answer::new(
+            200,
+            to_json(
+                &self
+                    .root_config
+                    .read()
+                    .unwrap_or_else(PoisonError::into_inner),
+            ),
+        )
     }
 
     /// `PUT /config/settings`: merges live root settings into the running config and applies live via `next`.
@@ -590,6 +594,10 @@ impl Admin {
         let text = to_json(config);
         let disk = std::fs::read_to_string(&self.providers_path).unwrap_or_default();
         match busbar_config::load::read_with(&text, &disk, self.providers_path.clone()) {
+            Ok(settled) if !settled.unset.is_empty() => invalid(format!(
+                "config.yaml: unset environment variable: {}",
+                settled.unset.first().map_or("", String::as_str)
+            )),
             Ok(settled) if settled.refusals.is_empty() => Answer::new(200, r#"{"valid":true}"#),
             Ok(settled) => invalid(listed(&settled.refusals)),
             Err(refusal) => invalid(refusal.to_string()),

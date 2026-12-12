@@ -14,6 +14,7 @@ use std::path::Path;
 use busbar_config::stamp::{directory, fatal, io_refusal, Archive};
 use busbar_errors::Refusal;
 use busbar_plugin_sdk::codec::{base64url_decode, base64url_encode, hex_lower};
+use busbar_plugin_sdk::secure::SecureVec;
 
 const AEAD: &str = "v1:aead:";
 /// rc1's at-rest key derivation labels.
@@ -36,8 +37,8 @@ impl Sealer {
         };
         let dir = directory(config).canonicalize().map_err(refused)?;
         let key = external.canonicalize().map_err(refused)?;
-        let meta = std::fs::metadata(&key).map_err(refused)?;
-        if key.starts_with(&dir) || !meta.is_file() || meta.len() != 32 {
+        let meta = std::fs::symlink_metadata(&key).map_err(refused)?;
+        if key.starts_with(&dir) || !meta.file_type().is_file() || meta.len() != 32 {
             return Err(refused(ErrorKind::InvalidData.into()));
         }
         // The opened handle is judged too (rc1: a regular file of exactly 32 bytes), not only the path.
@@ -46,28 +47,27 @@ impl Sealer {
         if !opened.is_file() || opened.len() != 32 {
             return Err(refused(ErrorKind::InvalidData.into()));
         }
-        let mut raw = [0u8; 32];
+        let mut raw = SecureVec::zeroed(32);
         file.read_exact(&mut raw).map_err(refused)?;
-        let sealer = Self::of_material(&raw);
-        raw.fill(0);
-        sealer.map_err(|e| fatal(format!("CONFIG: {e}")))
+        Self::of_material(&raw).map_err(|e| fatal(format!("CONFIG: {e}")))
     }
 
     /// rc1's `CredentialKek::derive` over `material`: the AES-256-GCM key (HKDF-SHA256, no salt, info [`LABEL`]) and
     /// its id (the first 8 bytes, hex, of SHA-256 of the HKDF under [`KID_LABEL`]).
     pub fn of_material(material: &[u8]) -> Result<Self, String> {
         let expand = |label: &[u8]| {
-            let mut out = [0u8; 32];
+            let mut out = SecureVec::zeroed(32);
             busbar_crypto::hkdf_sha256(&[], material, label, &mut out).map(|()| out)
         };
-        let derived = expand(LABEL).and_then(|key| expand(KID_LABEL).map(|kid| (key, kid)));
-        let (mut secret, kid) = derived.map_err(|e| format!("{e:?}"))?;
+        let (secret, kid) = expand(LABEL)
+            .and_then(|key| expand(KID_LABEL).map(|kid| (key, kid)))
+            .map_err(|e| format!("{e:?}"))?;
         let digest = busbar_crypto::sha256(&kid);
-        let key = busbar_crypto::Aes256Gcm::new(&secret);
-        secret.fill(0);
+        let key_bytes: &[u8; 32] = secret.as_slice().try_into().map_err(|_| "bad key len")?;
+        let key = busbar_crypto::Aes256Gcm::new(key_bytes).map_err(|e| format!("{e:?}"))?;
         Ok(Self {
             kid: hex_lower(digest.get(..8).unwrap_or_default()),
-            key: key.map_err(|e| format!("{e:?}"))?,
+            key,
         })
     }
 
@@ -83,20 +83,18 @@ impl Sealer {
 
     /// rc1's `KeyCustody::seal`: `v1:aead:<kid>:<nonce>:<ciphertext and tag>` of `plain` under `meta`.
     pub fn seal_credential(&self, meta: [&str; 4], plain: &[u8]) -> Result<String, String> {
-        let mut buf = plain.to_vec();
-        let sealed = self
+        let mut buf = SecureVec::from(plain.to_vec());
+        let (nonce, tag) = self
             .key
-            .seal_random_nonce(&Self::credential_aad(meta), &mut buf);
-        let (nonce, tag) = sealed.map_err(|e| format!("{e:?}"))?;
+            .seal_random_nonce(&Self::credential_aad(meta), &mut buf)
+            .map_err(|e| format!("{e:?}"))?;
         buf.extend_from_slice(&tag);
-        let envelope = format!(
+        Ok(format!(
             "{AEAD}{}:{}:{}",
             self.kid,
             base64url_encode(&nonce),
             base64url_encode(&buf)
-        );
-        buf.fill(0);
-        Ok(envelope)
+        ))
     }
 
     /// The plaintext of an envelope [`Self::seal_credential`] wrote under this key and `meta`; `None` otherwise.
