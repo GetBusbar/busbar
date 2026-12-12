@@ -19,6 +19,7 @@ mod driver;
 mod gateway;
 mod idp_tokens;
 mod mock;
+mod pgo_tsv;
 mod procstat;
 mod report;
 mod run;
@@ -58,6 +59,7 @@ USAGE:
                        [--long] [--out <dir>] [--label <text>] [--busbar-sha <sha>]
                        [--plugins-dir <dir>] [--scenarios <dir>] [--work <dir>] [--keep-work]
                        [--driver-threads N] [--mock-threads N] [--no-ceiling]
+                       [--pgo-tsv <dir>]
   busbar-system-hammer selftest [--seconds N] [--concurrency N] [--proto h1|h2c]
                        [--driver-threads N] [--mock-threads N]
   busbar-system-hammer --list
@@ -68,6 +70,7 @@ USAGE:
   --out          where the JSON report goes (default: ./hammer-reports)
   --plugins-dir  plugin tarballs for scenarios that load dynamic plugins (else they are skipped)
   --busbar-sha   the busbar source commit, when the binary's build-info cannot say
+  --pgo-tsv      D9 mixed PGO run: write plane-requests.tsv, slot-runs.tsv, skipped.tsv and boots.tsv there (busbar-release pgo-mix check)
 ";
 
 struct Args {
@@ -79,6 +82,7 @@ struct Args {
     label: String,
     sha: Option<String>,
     plugins_dir: Option<PathBuf>,
+    pgo_tsv: Option<PathBuf>,
     scenarios_dir: PathBuf,
     work: PathBuf,
     keep_work: bool,
@@ -110,6 +114,7 @@ fn parse() -> Result<Args, String> {
         label: String::new(),
         sha: None,
         plugins_dir: None,
+        pgo_tsv: None,
         scenarios_dir: scenario::scenarios_dir(),
         work: std::env::temp_dir().join(format!("busbar-system-hammer-{}", std::process::id())),
         keep_work: false,
@@ -136,6 +141,7 @@ fn parse() -> Result<Args, String> {
             "--label" => a.label = text(val()?)?,
             "--busbar-sha" => a.sha = Some(text(val()?)?),
             "--plugins-dir" => a.plugins_dir = Some(PathBuf::from(val()?)),
+            "--pgo-tsv" => a.pgo_tsv = Some(PathBuf::from(val()?)),
             "--scenarios" => a.scenarios_dir = PathBuf::from(val()?),
             "--work" => a.work = PathBuf::from(val()?),
             "--keep-work" => a.keep_work = true,
@@ -431,6 +437,8 @@ fn main() {
         keep_work: a.keep_work,
     };
     let mut results = Vec::new();
+    let mut ran: Vec<(Vec<String>, bool)> = Vec::new();
+    let mut boots: Vec<pgo_tsv::Boot> = Vec::new();
     for n in &names {
         eprintln!("scenario {n}");
         let s = match scenario::load(&a.scenarios_dir, n) {
@@ -447,7 +455,16 @@ fn main() {
                 continue;
             }
         };
+        boots.push(pgo_tsv::Boot {
+            scenario: s.name.clone(),
+            plugins: s.plugins.clone(),
+            start_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        });
         let rs = run::run_scenario(&env, &s, &mut |m| eprintln!("{m}"));
+        ran.push((
+            s.plugins.clone(),
+            !rs.is_empty() && rs.iter().all(|r| r.status == "ok"),
+        ));
         for r in &rs {
             if r.status == "ok" {
                 eprintln!(
@@ -529,6 +546,18 @@ fn main() {
             eprintln!("report: {e}");
             std::process::exit(1);
         }
+    }
+    if let Some(dir) = &a.pgo_tsv {
+        if let Err(e) = pgo_tsv::write(dir, &rep.results, &ran)
+            .and_then(|()| pgo_tsv::write_runs(dir, &rep.results, &boots))
+        {
+            eprintln!("pgo-tsv: {e}");
+            std::process::exit(1);
+        }
+        eprintln!(
+            "pgo-tsv: {}/plane-requests.tsv, slot-runs.tsv, skipped.tsv and boots.tsv",
+            dir.display()
+        );
     }
     let failed = failed_cases(&rep.results);
     if !failed.is_empty() {
@@ -640,5 +669,136 @@ mod tests {
         assert!(!json.exists());
         assert_eq!(std::fs::read_to_string(text).unwrap(), "previous table");
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// D9 `--pgo-tsv`: plane-requests.tsv counts the answered requests of the ok cases per plane: a `plane-<name>` scenario
+    /// in its plane, admin-ops in none, every other scenario in the request relay.
+    #[test]
+    fn requests_are_counted_per_plane_over_ok_cases() {
+        let case = |scenario: &str, status: &str, ok: u64| run::CaseResult {
+            scenario: scenario.into(),
+            status: status.into(),
+            ok,
+            ..Default::default()
+        };
+        let results = [
+            case("llm-core", "ok", 900),
+            case("store-postgres", "ok", 100),
+            case("plane-mcp", "ok", 300),
+            case("plane-decisions", "failed", 50),
+            case("admin-ops", "ok", 70),
+        ];
+        let planes = pgo_tsv::plane_requests(&results);
+        assert_eq!(planes.get("relay"), Some(&1000));
+        assert_eq!(planes.get("mcp"), Some(&300));
+        assert_eq!(planes.get("decisions"), None);
+        assert_eq!(pgo_tsv::render(&planes), "mcp\t300\nrelay\t1000\n");
+    }
+
+    /// D9 `--pgo-tsv`: slot-runs.tsv counts a plugin's scenario only when every case of it was ok.
+    #[test]
+    fn a_plugin_counts_only_scenarios_that_passed() {
+        let ran = vec![
+            (vec!["busbar-store-postgres".to_owned()], true),
+            (
+                vec![
+                    "busbar-store-postgres".to_owned(),
+                    "busbar-export-file".to_owned(),
+                ],
+                false,
+            ),
+        ];
+        let slots = pgo_tsv::slot_runs(&ran);
+        assert_eq!(slots.get("busbar-store-postgres"), Some(&1));
+        assert_eq!(slots.get("busbar-export-file"), Some(&0));
+    }
+
+    /// D9 `--pgo-tsv <dir>`: both tables are written into the dir (created if missing), as busbar-release pgo-mix check reads them.
+    #[test]
+    fn pgo_tsv_writes_both_tables_into_the_dir() {
+        let root = std::env::temp_dir().join(format!("hammer-pgo-tsv-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("pgo");
+        let results = [run::CaseResult {
+            scenario: "plane-a2a".into(),
+            status: "ok".into(),
+            ok: 40,
+            ..Default::default()
+        }];
+        let ran = vec![(vec!["busbar-store-sqlite".to_owned()], true)];
+        let written = pgo_tsv::write(&dir, &results, &ran);
+        let planes = std::fs::read_to_string(dir.join("plane-requests.tsv"));
+        let slots = std::fs::read_to_string(dir.join("slot-runs.tsv"));
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(written.is_ok(), "{written:?}");
+        assert_eq!(planes.unwrap(), "a2a\t40\n");
+        assert_eq!(slots.unwrap(), "busbar-store-sqlite\t1\n");
+    }
+
+    /// D9 `--pgo-tsv <dir>`: skipped.tsv (every scenario the run skipped, and why) and boots.tsv (each boot: the
+    /// scenario, its plugin set, when it started in the run, its spawn-to-ready time and its outcome), so the PGO
+    /// check can judge what the training covered. Each starts with its header row.
+    #[test]
+    fn pgo_tsv_writes_the_skipped_and_boots_tables() {
+        let root = std::env::temp_dir().join(format!("hammer-pgo-runs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("pgo");
+        let result =
+            |scenario: &str, status: &str, boot_ms: f64, note: Option<&str>| run::CaseResult {
+                scenario: scenario.into(),
+                case: if boot_ms > 0.0 { "c1" } else { "-" }.into(),
+                status: status.into(),
+                boot_ms,
+                note: note.map(str::to_owned),
+                ..Default::default()
+            };
+        let results = [
+            result("llm-core", "ok", 412.4, None),
+            result("store-postgres", "ok", 980.0, None),
+            result(
+                "store-postgres",
+                "failed",
+                980.0,
+                Some("lost\tanswers\nsecond line"),
+            ),
+            result("hooks", "failed", 0.0, Some("boot: exited 1")),
+            result(
+                "export-file",
+                "skipped",
+                0.0,
+                Some("needs --plugins-dir for dynamic plugins"),
+            ),
+        ];
+        let boot = |scenario: &str, plugins: &[&str], start_ms: u64| pgo_tsv::Boot {
+            scenario: scenario.into(),
+            plugins: plugins.iter().map(|p| (*p).to_owned()).collect(),
+            start_ms,
+        };
+        let boots = [
+            boot("llm-core", &[], 0),
+            boot(
+                "store-postgres",
+                &["busbar-store-postgres", "busbar-export-file"],
+                5100,
+            ),
+            boot("hooks", &[], 9000),
+            boot("export-file", &["busbar-export-file"], 9500),
+        ];
+        let written = pgo_tsv::write_runs(&dir, &results, &boots);
+        let skipped = std::fs::read_to_string(dir.join("skipped.tsv"));
+        let booted = std::fs::read_to_string(dir.join("boots.tsv"));
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(written.is_ok(), "{written:?}");
+        assert_eq!(
+            skipped.unwrap(),
+            "scenario\twhy\nexport-file\tneeds --plugins-dir for dynamic plugins\n"
+        );
+        assert_eq!(
+            booted.unwrap(),
+            "scenario\tplugins\tstart_ms\tboot_ms\toutcome\tnote\n\
+             llm-core\t-\t0\t412\tok\t-\n\
+             store-postgres\tbusbar-store-postgres,busbar-export-file\t5100\t980\tfailed\tlost answers\n\
+             hooks\t-\t9000\t-\tboot-failed\tboot: exited 1\n"
+        );
     }
 }

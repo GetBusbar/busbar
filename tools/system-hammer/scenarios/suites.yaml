@@ -81,3 +81,70 @@ pgo:
   - secrets
   - admin-ops
   - production-mix
+# The D9 mixed PGO run (busbar-release PGO-DESIGN v2 §3(2); qa candidate only): the `pgo` mix plus every scenario that
+# loads a dynamic plugin (--plugins-dir: the instrumented .so of every plugin) or a docker backend, so the core is
+# profiled with its plugins loaded. Run with --pgo-tsv <dir> for the plane-requests and slot-runs tables
+# `busbar-release pgo-mix check` gates on.
+pgo-mix:
+  - stub-plugins
+  - llm-openai-openai
+  - llm-core
+  - llm-bodies
+  - llm-tools
+  - plane-mcp
+  - plane-a2a
+  - plane-streams
+  - plane-decisions
+  - auth
+  - hooks
+  - secrets
+  - admin-ops
+  - production-mix
+  - store-memory
+  - store-sqlite
+  - store-postgres
+  - store-valkey
+  - store-mysql
+  - store-dynamodb
+  - store-dynamodb-admin
+  - store-mongodb
+  - store-mongodb-admin
+  - store-mssql
+  - store-mssql-admin
+  - store-oracle
+  - store-oracle-admin
+  - export-file
+  - export-file-rotate
+  - export-otlp
+  - export-otlp-multi
+  - export-prometheus
+  - export-prometheus-hooks
+  - export-webhook
+  - export-webhook-auth
+  - hooks-complexity
+  - hooks-webrequest
+  - secrets-vault
+  - secrets-akv-client-secret
+  - secrets-akv-managed-identity
+  - secrets-aws-sm-fields
+  - secrets-aws-sm-static
+  - secrets-cyberark-ccp
+  - secrets-cyberark-conjur
+  - secrets-gsm-metadata
+  - secrets-gsm-service-account
+  - auth-ad-nested
+  - auth-ad-upn
+  - auth-entra-graph-groups
+  - auth-entra-roles
+  - auth-github-orgs
+  - auth-github-user
+  - auth-google-workspace-direct
+  - auth-google-workspace-nested
+  - auth-ldap-direct
+  - auth-ldap-search
+  - auth-oidc-groups
+  - auth-oidc-roles
+  - auth-sigv4-bedrock
+  - auth-sigv4-scopes
+  - auth-webhook-reject
+  - auth-webhook-standard
