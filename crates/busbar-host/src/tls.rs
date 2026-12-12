@@ -128,39 +128,22 @@ pub fn pin(text: &str) -> Option<[u8; 32]> {
     let text = text.trim();
     let hex = text.strip_prefix("sha256:").unwrap_or(text);
     if hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-        let mut out = [0u8; 32];
-        for (byte, pair) in out.iter_mut().zip(hex.as_bytes().chunks(2)) {
-            let pair = std::str::from_utf8(pair).ok()?;
-            *byte = u8::from_str_radix(pair, 16).ok()?;
-        }
-        return Some(out);
+        return busbar_plugin_sdk::codec::hex_decode(hex.as_bytes())?
+            .as_slice()
+            .try_into()
+            .ok();
     }
-    base64(text.strip_prefix("sha256/").unwrap_or(text))?
+    let raw = text.strip_prefix("sha256/").unwrap_or(text);
+    let body = raw.strip_suffix('=').unwrap_or(raw);
+    if body.len() != 43 {
+        return None;
+    }
+    let mut padded = [b'='; 44];
+    padded[..43].copy_from_slice(body.as_bytes());
+    busbar_plugin_sdk::codec::base64_decode(&padded)?
+        .as_slice()
         .try_into()
         .ok()
-}
-
-/// Standard base64 (padding optional).
-fn base64(text: &str) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(text.len() * 3 / 4);
-    let (mut acc, mut bits) = (0u32, 0u32);
-    for c in text.trim_end_matches('=').bytes() {
-        let v = match c {
-            b'A'..=b'Z' => c - b'A',
-            b'a'..=b'z' => c - b'a' + 26,
-            b'0'..=b'9' => c - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            _ => return None,
-        };
-        acc = ((acc << 6) | u32::from(v)) & 0x3fff;
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push(((acc >> bits) & 0xff) as u8);
-        }
-    }
-    Some(out)
 }
 
 /// A PEM held as text that wipes itself as it drops.

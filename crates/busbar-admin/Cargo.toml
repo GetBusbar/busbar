@@ -18,7 +18,7 @@ busbar-plugin-sdk = { path = "../busbar-plugin-sdk", features = ["host", "config
 # The operator token's SHA-256 and its constant-time compare; the process incarnation.
 busbar-crypto = { path = "../busbar-crypto" }
 # The OAuth 2.1 issuer (issuer.rs): rc1's library, rc1's features, no crypto of its own (decision 228: the issuer's
-# provider is busbar-crypto); its HTTP service takes an `http` request and its metadata serializes with serde_json.
+# provider is busbar-crypto); its HTTP service takes an `http` request and its metadata serializes through the SDK JSON facade.
 oauth-as = { version = "1.2", default-features = false, features = [
     "http",
     "jwt",
@@ -29,9 +29,8 @@ oauth-as = { version = "1.2", default-features = false, features = [
     "client-assertion",
 ] }
 http = "1"
-# The issuer store's cells, rows and index entries (issuer/shared.rs), in rc1's JSON layout.
+# The issuer store's cells, rows and index entries (issuer/shared.rs), in rc1's JSON layout via busbar-plugin-sdk::json.
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
 # rc1's registration policy: a client name is judged by its NFKD skeleton (TR39 confusables).
 unicode-normalization = "0.1.25"
 # The registration budget is lent to the library's synchronous limiter for the one registration being answered.

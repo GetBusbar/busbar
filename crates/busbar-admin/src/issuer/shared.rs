@@ -111,12 +111,12 @@ fn live_of<T: DeserializeOwned>(what: &str, raw: Option<&[u8]>) -> Result<Option
 }
 
 fn encode<T: Serialize>(what: &str, value: &T) -> Result<Vec<u8>, StorageError> {
-    serde_json::to_vec(value)
+    busbar_plugin_sdk::json::to_vec(value)
         .map_err(|e| StorageError::new(format!("oauth_as store: {what} did not encode: {e}")))
 }
 
 fn decode<T: DeserializeOwned>(what: &str, body: &[u8]) -> Result<T, StorageError> {
-    serde_json::from_slice(body)
+    busbar_plugin_sdk::json::parse_foreign(body)
         .map_err(|e| StorageError::new(format!("oauth_as store: {what} did not decode: {e}")))
 }
 
@@ -1004,14 +1004,17 @@ impl Kept {
     ) -> Result<u64, StorageError> {
         let now_s = secs_of(now);
         if matches!(name, "replay" | "session" | "stake") {
-            let row: serde_json::Value = decode(name, &raw)?;
+            use busbar_plugin_sdk::json::{self, JsonValueTrait as _};
+            let row = json::parse_value(&raw).map_err(|e| {
+                StorageError::new(format!("oauth_as store: {name} did not decode: {e}"))
+            })?;
             let until = row
                 .get("until")
-                .and_then(serde_json::Value::as_u64)
+                .and_then(json::Value::as_u64)
                 .unwrap_or(u64::MAX);
             let id = row
                 .get("id")
-                .and_then(serde_json::Value::as_str)
+                .and_then(json::Value::as_str)
                 .unwrap_or_default();
             if until > now_s || id.is_empty() {
                 return Ok(0);
