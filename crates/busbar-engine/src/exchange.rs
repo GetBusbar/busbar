@@ -2199,11 +2199,7 @@ async fn exchanges<R: Respond>(
                 });
             }
         }
-        let reach = if member.private_reach {
-            busbar_host::egress::Reach::Private
-        } else {
-            busbar_host::egress::Reach::Public
-        };
+        let reach = member.egress_reach();
         let mut fresh_only = ex.protocol.is_some();
         let up_conn = loop {
             let reached = if fresh_only {
