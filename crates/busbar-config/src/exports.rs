@@ -219,3 +219,22 @@ impl Settled {
             .map(str::to_owned)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn uninstalled_export_acceptance_requires_accept_skip() {
+        let settled = crate::load::read(
+            "config_version: 1\nexport:\n  audit:\n    module: otlp\n    uninstalled: { accept: deny, reason: required for audit }\n",
+        )
+        .expect("settles");
+        assert!(
+            !settled.refusals.is_empty(),
+            "accept: deny must not pass uninstalled export acceptance"
+        );
+        assert!(
+            settled.exports()[0].skip_reason.is_none(),
+            "accept: deny must not populate skip_reason"
+        );
+    }
+}

@@ -894,4 +894,38 @@ mod tests {
             "Text(<redacted>)"
         );
     }
+
+    #[test]
+    fn secret_instance_config_debug_redacts_settings_json() {
+        let cfg = SecretInstanceConfig {
+            name: "vault".into(),
+            module: "openbao".into(),
+            settings_json: r#"{"token":"super-secret-value"}"#.into(),
+            cache_ttl_s: 60,
+            accept: 0,
+        };
+        let rendered = format!("{cfg:?}");
+        assert!(!rendered.contains("super-secret-value"), "{rendered}");
+        assert!(rendered.contains("<redacted>"), "{rendered}");
+    }
+
+    #[test]
+    fn missing_explicit_providers_file_is_refused() {
+        let dir = std::env::temp_dir().join(format!(
+            "busbar-load-missing-providers-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let cfg = dir.join("config.yaml");
+        std::fs::write(
+            &cfg,
+            "config_version: 1\nproviders_file: does-not-exist.yaml\n",
+        )
+        .expect("write cfg");
+        let res = load_as(&cfg, None, false);
+        let _ = std::fs::remove_dir_all(&dir);
+        let err = res.expect_err("missing explicit providers_file must fail");
+        assert!(err.text.contains("does-not-exist.yaml"), "{}", err.text);
+    }
 }

@@ -1056,3 +1056,50 @@ pub fn restore_original<S: Seal>(
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[cfg(unix)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn seal_lifted_credentials_refuses_existing_symlink() {
+        struct FakeSeal;
+        impl Seal for FakeSeal {
+            fn seal(&self, _: &Archive, _: &str, plain: &[u8]) -> Result<Vec<u8>, Refusal> {
+                Ok(plain.to_vec())
+            }
+            fn holds(&self, _: &Archive, _: &str, _: &[u8], _: &[u8]) -> bool {
+                true
+            }
+            fn open(&self, _: &Archive, _: &str, sealed: &[u8]) -> Result<Vec<u8>, Refusal> {
+                Ok(sealed.to_vec())
+            }
+            fn digest(&self, _: &[u8]) -> String {
+                String::new()
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "busbar-stamp-lifted-symlink-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let cfg = dir.join("config.yaml");
+        let victim = dir.join("victim.txt");
+        let link = dir.join("ldap-password.busbar-sealed");
+        fs::write(&cfg, "config_version: 1\n").expect("write cfg");
+        fs::write(&victim, "untouched").expect("write victim");
+        std::os::unix::fs::symlink(&victim, &link).expect("create symlink");
+        let mut doc: Value = yaml::from_str(
+            "identity-providers:\n  ldap:\n    settings:\n      credential: super-secret\n",
+        )
+        .expect("parse yaml");
+        let res = seal_lifted_credentials(&mut doc, &cfg, &FakeSeal);
+        let after = fs::read_to_string(&victim).expect("read victim");
+        let _ = fs::remove_dir_all(&dir);
+        assert!(res.is_err(), "symlink destination must be refused");
+        assert_eq!(after, "untouched");
+    }
+}
