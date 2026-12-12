@@ -99,6 +99,17 @@ pub struct Member {
     pub command: Option<busbar_config::StdioCommand>,
 }
 
+impl Member {
+    pub(crate) fn egress_reach(&self) -> busbar_host::egress::Reach {
+        use busbar_host::egress::Reach as R;
+        match (self.private_reach, self.accepts_plaintext) {
+            (true, _) => R::Private,
+            (false, true) if matches!(&*self.scheme, "http" | "ws") => R::Loopback,
+            _ => R::Public,
+        }
+    }
+}
+
 /// A member set: its name and its members (indexes into [`Snapshot::members`]), in config order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Set {
@@ -2334,5 +2345,37 @@ mod binding_tests {
             "file:/run/secrets/sa.json"
         );
         assert_eq!(reference_of(&busbar_config::Key::None), "none");
+    }
+
+    #[test]
+    fn plaintext_acceptance_lifts_cleartext_member_to_loopback_only() {
+        let member = |scheme: &str, accepts_plaintext: bool, private_reach: bool| Member {
+            name: "m".into(),
+            provider: "p".into(),
+            protocol: "p".into(),
+            upstream: "catalog-0".into(),
+            scheme: scheme.into(),
+            host: "127.0.0.1".into(),
+            port: 8080,
+            authority: "127.0.0.1:8080".into(),
+            prefix: String::new(),
+            credential: None,
+            bearer_lease: None,
+            mints: None,
+            probe: None,
+            max_requests: None,
+            tls: None,
+            accepts_plaintext,
+            upstream_name: None,
+            private_reach,
+            provider_json: "{}".into(),
+            command: None,
+        };
+        use busbar_host::egress::Reach;
+        assert_eq!(member("http", true, false).egress_reach(), Reach::Loopback);
+        assert_eq!(member("ws", true, false).egress_reach(), Reach::Loopback);
+        assert_eq!(member("https", true, false).egress_reach(), Reach::Public);
+        assert_eq!(member("http", false, false).egress_reach(), Reach::Public);
+        assert_eq!(member("https", false, true).egress_reach(), Reach::Private);
     }
 }

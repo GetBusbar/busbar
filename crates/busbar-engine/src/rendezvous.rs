@@ -1923,11 +1923,7 @@ async fn dial_http_up(
     if !has_ae {
         let _ = head.put_pair(g::PAIR, "accept-encoding", b"identity");
     }
-    let reach = if member.private_reach {
-        busbar_host::egress::Reach::Private
-    } else {
-        busbar_host::egress::Reach::Public
-    };
+    let reach = member.egress_reach();
     let dial_res = busbar_host::carriers::Upstream::dial_judged(
         &serving.transport,
         &member.host,
