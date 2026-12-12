@@ -21,6 +21,10 @@ pub struct Build {
     pub info: &'static str,
     /// The distribution package that linked the plugins.
     pub package: &'static str,
+    /// Retired operator auth header from `[package.metadata.busbar.operator-auth] retired_header`.
+    pub retired_header: Option<&'static str>,
+    /// Linked plane `(root_term, instance_name)` pairs from `[package.metadata.busbar.linked-*]`.
+    pub plane_names: &'static [(&'static str, &'static str)],
 }
 
 /// `busbar --version`: rc1's three lines (the release with the crypto backend and its module identity, verbatim;
@@ -53,6 +57,7 @@ pub fn admit_all(linked: &[Linked]) -> Result<Vec<busbar_host::Image>, busbar_er
 /// The process: `args` without the program name.
 pub fn main(linked: &[Linked], build: Build, args: &[String]) -> ExitCode {
     busbar_host::crypto::install();
+    busbar_engine::audit::register_plane_names(build.plane_names);
     cli::run(linked, build, args)
 }
 
@@ -63,6 +68,8 @@ mod tests {
     const BUILD: Build = Build {
         info: "profile=debug opt-level=0",
         package: "busbar-corev3",
+        retired_header: None,
+        plane_names: &[],
     };
 
     #[test]

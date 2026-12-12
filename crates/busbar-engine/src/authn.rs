@@ -37,7 +37,10 @@ pub const EMPTY_CHAIN: &str =
      it: `chain: [anonymous]`, and grant it under `role_bindings.anonymous`";
 
 /// The header fields a key may arrive in after `authorization`, in rc1's order.
-const KEY_FIELDS: [&str; 2] = ["x-api-key", "x-goog-api-key"];
+const KEY_FIELDS: [&str; 2] = [
+    crate::frozen_customer_text::HEADER_API_KEY,
+    crate::frozen_customer_text::HEADER_GOOG_API_KEY,
+];
 /// A core key's token prefix, and its id's.
 pub const TOKEN_PREFIX: &str = "bbk_";
 const KEY_ID_PREFIX: &str = "vk_";
@@ -131,8 +134,8 @@ impl Chain {
         let mut headers = Vec::new();
         let mut presented = false;
         let mut bearer = None;
-        // rc1's token extraction order on the data plane: `Authorization: Bearer`, then `x-api-key`, then
-        // `x-goog-api-key` (a blank value is absent).
+        // rc1's token extraction order on the data plane: `Authorization: Bearer`, then the two
+        // frozen API-key header carriers (a blank value is absent).
         let mut keyed: [Option<&str>; 2] = [None, None];
         for rec in head.flatten() {
             match rec.tag {
@@ -507,9 +510,9 @@ pub struct Mint {
 const KEY_TTL_S: u64 = 90 * 86_400;
 
 /// A core-issued resource ticket (`I_ISSUE_FOR_RESOURCE` / `P_ISSUED`), held until expiry or one-time use.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Ticket {
-    pub token: String,
+    pub token: crate::snapshot::Secret,
     pub subject: String,
     pub grants: crate::grants::Grants,
     pub group: Option<String>,
@@ -519,6 +522,18 @@ pub struct Ticket {
     pub once: bool,
     pub expires_at_s: u64,
     consumed: bool,
+}
+
+impl std::fmt::Debug for Ticket {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Ticket")
+            .field("token", &"<redacted>")
+            .field("subject", &self.subject)
+            .field("resource", &self.resource)
+            .field("once", &self.once)
+            .field("expires_at_s", &self.expires_at_s)
+            .finish()
+    }
 }
 
 /// The key table, held in memory (the memory store's lifetime: a restart forgets it), the signer of its tokens, and
@@ -593,7 +608,7 @@ impl Keys {
         let mut guard = self.tickets.lock().unwrap_or_else(PoisonError::into_inner);
         guard.retain(|t| t.expires_at_s > now && !t.consumed);
         guard.push(Ticket {
-            token: token.clone(),
+            token: crate::snapshot::Secret(token.clone()),
             subject: spec.subject,
             grants: spec.grants,
             group: spec.group,
@@ -613,7 +628,7 @@ impl Keys {
         let now = now_s();
         let mut guard = self.tickets.lock().unwrap_or_else(PoisonError::into_inner);
         guard.retain(|t| t.expires_at_s > now && !t.consumed);
-        let found = guard.iter_mut().find(|t| t.token == bare)?;
+        let found = guard.iter_mut().find(|t| t.token.0 == bare)?;
         let out = found.clone();
         if found.once {
             found.consumed = true;
@@ -684,7 +699,7 @@ impl Keys {
 
     /// The admin-door refusal reason for a stored-key token (`bbk_`) signed by this node and holding an admin grant
     /// that is revoked or expired. Data-only keys and forged tokens return `None` (generic `credential_invalid`).
-    pub fn admin_token_reason(&self, head: Records<'_>) -> Option<&'static str> {
+    pub fn admin_cred_reason(&self, head: Records<'_>) -> Option<&'static str> {
         let token = head.flatten().find_map(|rec| {
             if rec.tag != g::PAIR {
                 return None;
@@ -907,7 +922,7 @@ impl Keys {
             key: key.id.clone(),
             kind: kind.to_owned(),
             public_id: public_id.clone(),
-            secret: secret.clone().into_bytes(),
+            secret: SecureVec(secret.clone().into_bytes()),
         });
         Ok((key, token, (public_id, secret)))
     }
@@ -918,7 +933,7 @@ impl Keys {
         let owner = locked(&self.issued)
             .iter()
             .find(|issued| issued.kind == kind && issued.public_id == id)
-            .map(|issued| (issued.key.clone(), issued.secret.clone()));
+            .map(|issued| (issued.key.clone(), issued.secret.0.clone()));
         let now = now_s();
         match owner {
             Some((key, secret)) if self.get(&key).is_some_and(|key| key.stands(now)) => secret,
@@ -1141,12 +1156,21 @@ const SELF_OTHER_PROVIDER: &str = "BUSBAR-4043: your self-serve key is on hold: 
      sign-in provider; sign in with that provider, or ask your Busbar administrator to delete it. See \
      https://getbusbar.com/docs/1.6/errors/BUSBAR-4043";
 
+/// Wiped-on-drop byte buffer for issued credential secrets.
+struct SecureVec(Vec<u8>);
+
+impl Drop for SecureVec {
+    fn drop(&mut self) {
+        self.0.fill(0);
+    }
+}
+
 /// One credential core issued for a key. Its secret is never printed.
 struct Issued {
     key: String,
     kind: String,
     public_id: String,
-    secret: Vec<u8>,
+    secret: SecureVec,
 }
 
 impl std::fmt::Debug for Issued {
@@ -1157,12 +1181,6 @@ impl std::fmt::Debug for Issued {
             .field("public_id", &self.public_id)
             .field("secret", &"<redacted>")
             .finish()
-    }
-}
-
-impl Drop for Issued {
-    fn drop(&mut self) {
-        self.secret.fill(0);
     }
 }
 

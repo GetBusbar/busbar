@@ -67,7 +67,7 @@ pub struct Image {
     /// Comma-separated `former_names` declared in the plugin header (round 11).
     pub former_names: Vec<String>,
     /// True when compiled into the shipped binary; false when dynamically loaded via `dlopen`.
-    pub linked: bool,
+    pub bundled: bool,
     /// True for linked images and Busbar-signed first-party artifacts.
     pub first_party: bool,
     pub(crate) admitted: Admitted,
@@ -145,7 +145,7 @@ pub fn admit(linked: Linked, slot: u32) -> Result<Image, Refusal> {
         revision: s.kind_revision,
         slot,
         former_names,
-        linked: true,
+        bundled: true,
         first_party: true,
         admitted,
     })

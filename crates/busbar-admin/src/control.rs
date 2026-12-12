@@ -20,8 +20,6 @@ use busbar_plugin_sdk::yaml::{self, prelude::*};
 
 use crate::{configured, hex, object, quote, Admin, Answer, Instance, Live, Who};
 
-/// rc1's default admin chain (`default_admin_auth_names`).
-const DEFAULT_ADMIN: [&str; 2] = ["admin-tokens", "keys"];
 /// The built-in key verifier's chain name.
 const KEYS: &str = "keys";
 
@@ -33,9 +31,7 @@ pub(crate) fn load_persisted_admin_auth(
 ) -> Option<Chain> {
     let store = Arc::clone(node.store()?);
     let loaded = std::thread::spawn(move || {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
+        let rt = busbar_host::rt::current_thread()
             .map_err(|e| format!("admin-auth boot runtime: {e}"))?;
         rt.block_on(async move {
             let scope = busbar_engine::store::Scope::host_private("admin-overlay")
@@ -115,13 +111,18 @@ impl Admin {
     /// `GET /admin-auth`: the admin chain in force.
     pub(crate) fn admin_auth(&self) -> Answer {
         let modules = names(&self.chain());
+        let is_default = self
+            .verifiers
+            .iter()
+            .find(|v| v.operator)
+            .is_some_and(|op| modules.len() == 2 && modules[0] == op.name && modules[1] == KEYS);
         Answer::new(
             200,
             format!(
                 r#"{{"configured":{},"modules":{},"default":{}}}"#,
                 !modules.is_empty(),
                 strings(&modules),
-                modules == DEFAULT_ADMIN,
+                is_default,
             ),
         )
     }
@@ -397,7 +398,7 @@ impl Admin {
             }
         }
         *self
-            .settings
+            .root_config
             .write()
             .unwrap_or_else(PoisonError::into_inner) = Value::Map(settings);
         let mut hooks = Vec::new();
@@ -565,7 +566,10 @@ fn merge_value(target: &mut Value, patch: &Value) {
 impl Admin {
     /// `GET /config/settings`: live root settings JSON.
     pub(crate) fn get_settings(&self) -> Answer {
-        let guard = self.settings.read().unwrap_or_else(PoisonError::into_inner);
+        let guard = self
+            .root_config
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
         let mut out = String::new();
         busbar_config::load::json(&guard, &mut out);
         Answer::new(200, out)
@@ -586,7 +590,10 @@ impl Admin {
             Err(refused) => return refused,
         };
         let mut out = String::new();
-        let guard = self.settings.read().unwrap_or_else(PoisonError::into_inner);
+        let guard = self
+            .root_config
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
         busbar_config::load::json(&guard, &mut out);
         Answer::new(
             200,

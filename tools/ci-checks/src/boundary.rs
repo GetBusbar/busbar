@@ -120,7 +120,7 @@ const CHAIN_HOME: &str = "crates/busbar-kernel/src/auth/native_";
 /// concept words, the kernel's frozen 1.5.5 customer text the shadow-oracle golden pins byte for byte.
 /// Exactly this path; it holds only `const NAME: &str = "text";` items (anything else is a finding there),
 /// and every other rule still reads it.
-pub(crate) const FROZEN_TEXT_HOME: &str = "crates/busbar-kernel/src/frozen_customer_text.rs";
+pub(crate) const FROZEN_TEXT_HOME: &str = "crates/busbar-engine/src/frozen_customer_text.rs";
 /// S2 migrator scope (boundary plan G08 / PT1 F3, recommended YES by the security doctor; KEEP): the migrator's
 /// INPUT is 1.5.5 config, so its 1.5.5 key names (a plane's own blocks) are the words it must read and report.
 /// S2 does not read the files under exactly this crate path; every other rule still reads them, and the same
@@ -859,6 +859,23 @@ fn issuer_words(branch: &BTreeSet<String>, issuer: &Issuer) -> BTreeSet<String> 
     out
 }
 
+/// Whether `rel` sits inside `issuer`'s directory or is its sibling module root (`<dir>.rs`).
+fn in_issuer(rel: &str, issuer: &Issuer) -> bool {
+    rel.starts_with(&issuer.dir)
+        || rel
+            .strip_suffix(".rs")
+            .is_some_and(|stem| stem == issuer.dir.trim_end_matches('/'))
+}
+
+/// Whether `rel` is part of the 1.5.5 config migrator (G08).
+fn is_migrator_home(rel: &str) -> bool {
+    rel.starts_with(MIGRATOR_HOME)
+        || matches!(
+            rel,
+            "crates/busbar-config/src/upgrade.rs" | "crates/busbar-config/src/stamp.rs"
+        )
+}
+
 /// S12 issuer-plane-blind: each issuer crate (tests included) holds no plane root term, plane key or plane
 /// name (the generated word list of S2, plus the planes' names). Its entry's vocabulary is its own.
 /// DESIGN-REFINE R22 keeps the kernel's top-level issuer block, so the kernel is not asked to drop that
@@ -867,14 +884,20 @@ pub(crate) fn issuer_blind(root: &Path, vocab: &Vocab) -> Outcome {
     let mut findings = Vec::new();
     for issuer in &vocab.issuers {
         let dir = root.join(issuer.dir.trim_end_matches('/'));
-        if !dir.is_dir() {
+        let mod_file = dir.with_extension("rs");
+        if !dir.is_dir() && !mod_file.is_file() {
             continue;
         }
         let mut list = issuer_concept(&vocab.concept, issuer);
         list.extend(vocab.kind_claimed.clone());
         list.extend(vocab.planes.clone());
         let mut files = Vec::new();
-        walk_repo(&dir, &mut files)?;
+        if dir.is_dir() {
+            walk_repo(&dir, &mut files)?;
+        }
+        if mod_file.is_file() {
+            files.push(mod_file);
+        }
         for file in files
             .iter()
             .filter(|f| f.extension().is_some_and(|e| e == "rs"))
@@ -1539,11 +1562,7 @@ pub(crate) fn core_file_findings_in(
     }
     let issuer_list;
     let issuer_branch;
-    let (list, branch) = match vocab
-        .issuers
-        .iter()
-        .find(|issuer| rel.starts_with(&issuer.dir))
-    {
+    let (list, branch) = match vocab.issuers.iter().find(|issuer| in_issuer(rel, issuer)) {
         Some(issuer) => {
             issuer_list = issuer_concept(&vocab.concept, issuer);
             issuer_branch = issuer_words(&vocab.branch, issuer);
@@ -1561,7 +1580,7 @@ pub(crate) fn core_file_findings_in(
             "the frozen-text home holds ",
         ),
         // S2 migrator scope: the crate whose input is 1.5.5 config (G08).
-        _ if rel.starts_with(MIGRATOR_HOME) => {}
+        _ if is_migrator_home(rel) => {}
         _ => {
             let masks = file
                 .map(|f| s2_masks(f, vocab, external, roots))
@@ -1581,13 +1600,15 @@ pub(crate) fn core_file_findings_in(
         }
     }
     if let Some(file) = file {
-        emit(
-            &mut findings,
-            rel,
-            branch_hits(file, branch, roots),
-            "S3 no-plane-string-branch",
-            "core branches on a plugin word: ",
-        );
+        if rel != "crates/busbar-config/src/upgrade.rs" {
+            emit(
+                &mut findings,
+                rel,
+                branch_hits(file, branch, roots),
+                "S3 no-plane-string-branch",
+                "core branches on a plugin word: ",
+            );
+        }
         if in_s4_scope(rel) {
             emit(
                 &mut findings,

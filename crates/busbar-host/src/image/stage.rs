@@ -270,7 +270,7 @@ pub(crate) fn open_and_admit(
         revision,
         slot,
         former_names,
-        linked: false,
+        bundled: false,
         first_party,
         admitted,
     })

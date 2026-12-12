@@ -297,7 +297,11 @@ fn restore_config(argv: &Argv) -> (String, String, u8) {
 }
 
 /// `--principal-transition`: dispatches to `busbar_engine::transition::run`.
-fn principal_transition(linked: &[Linked], argv: &Argv) -> (String, String, u8, bool) {
+fn principal_transition(
+    linked: &[Linked],
+    build: Build,
+    argv: &Argv,
+) -> (String, String, u8, bool) {
     let [input, action, attestation, bootstrap] = &argv.transition;
     let path = busbar_config::locate(argv.config.as_deref());
     let settled = match busbar_config::load(&path, argv.providers.as_deref()) {
@@ -317,7 +321,7 @@ fn principal_transition(linked: &[Linked], argv: &Argv) -> (String, String, u8, 
         (
             String::new(),
             String::new(),
-            crate::boot::serve_with_store(linked, argv, res.store),
+            crate::boot::serve_with_store(linked, build, argv, res.store),
             true,
         )
     } else {
@@ -331,7 +335,7 @@ pub(crate) fn run(linked: &[Linked], build: Build, args: &[String]) -> ExitCode 
     let (stdout, stderr, code) = match (argv.usage(), argv.words.first().map(String::as_str)) {
         (Err(text), _) => (String::new(), format!("{text}\n"), USAGE),
         (Ok(true), _) => {
-            let (out, err, code, served) = principal_transition(linked, &argv);
+            let (out, err, code, served) = principal_transition(linked, build, &argv);
             if served {
                 return ExitCode::from(code);
             }
@@ -345,8 +349,8 @@ pub(crate) fn run(linked: &[Linked], build: Build, args: &[String]) -> ExitCode 
         (_, Some("--print-metadata-blocklist")) => metadata_blocklist(&argv),
         (_, Some("--list-plugins")) => list_plugins(&argv),
         (_, Some("--restore")) => restore_config(&argv),
-        (_, None) if argv.stdio => return ExitCode::from(crate::boot::stdio(linked, &argv)),
-        (_, None) => return ExitCode::from(crate::boot::serve(linked, &argv)),
+        (_, None) if argv.stdio => return ExitCode::from(crate::boot::stdio(linked, build, &argv)),
+        (_, None) => return ExitCode::from(crate::boot::serve(linked, build, &argv)),
         (_, Some(word)) => {
             let text = format!("unrecognized argument '{word}'; try 'busbar --help'");
             let text = format!("[error] {}\n", Refusal::new(9101, text));

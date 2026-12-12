@@ -110,8 +110,12 @@ fn declared(images: &[Image]) -> (Vec<(&Image, busbar_config::Plane)>, Vec<Strin
         let declared = image.declared();
         words.extend(declared.words);
         if let (true, Some(term)) = (image.is_plane(), declared.term) {
-            let (member_keys, strict_member_keys) =
-                busbar_engine::snapshot::plane_member_keys(image, !declared.groups.is_empty());
+            let (member_keys, strict_member_keys, upstream_name_key) =
+                busbar_engine::snapshot::plane_member_keys(
+                    image,
+                    !declared.groups.is_empty(),
+                    &declared.members,
+                );
             let plane = busbar_config::Plane {
                 term,
                 protocols: declared.protocols,
@@ -122,6 +126,7 @@ fn declared(images: &[Image]) -> (Vec<(&Image, busbar_config::Plane)>, Vec<Strin
                 legacy: declared.legacy,
                 member_keys,
                 strict_member_keys,
+                upstream_name_key,
             };
             planes.push((image, plane));
         }
@@ -148,7 +153,7 @@ fn instance(plane: &busbar_config::Plane) -> &str {
     busbar_engine::audit::instance_of(&plane.term)
 }
 
-/// Opens each linked plane whose block the document writes (or `models:` at root for `pools`). Each is opened
+/// Opens each admitted plane whose block the document writes (or adopted root section). Each is opened
 /// under its instance name, and stated with its index in `planes`.
 fn open_planes(
     planes: &[(&Image, busbar_config::Plane)],
@@ -257,7 +262,7 @@ fn servings(
             ),
             _ => busbar_engine::records::Records::default(),
         };
-        // Per-route `routes.<id>.auth_instances` chain overrides (e.g. SigV4 bound to Bedrock routes).
+        // Per-route `routes.<id>.auth_instances` chain overrides.
         let mut route_chains = Vec::new();
         let granted = settled.issued_kinds();
         for route in &snapshot.routes {
@@ -319,9 +324,11 @@ fn rebuild(
     let (planes, words) = declared(images);
     let specs: Vec<busbar_config::Plane> = planes.iter().map(|(_, plane)| plane.clone()).collect();
     let mut refusals = settled.judge_planes(&specs, &words);
-    refusals.extend(settled.judge_cards(&specs, &priced(images)));
+    refusals.extend(settled.judge_rate_cards(&specs, &priced(images)));
     refusals.extend(settled.judge_bindings(&specs));
-    refusals.extend(settled.judge_mint_path());
+    let ops = busbar_host::image::dir::operator_modules(images);
+    let op_refs: Vec<&str> = ops.iter().map(String::as_str).collect();
+    refusals.extend(settled.judge_mint_path(&op_refs));
     let custody = busbar_engine::secrets::SecretCustody::open(images, settled, opening)
         .map_err(|refusal| vec![refusal.to_string()])?;
     let mut opened = Vec::new();
@@ -366,7 +373,7 @@ fn rebuild(
 
 /// `--validate`: rc1's report on stdout and 0, or the refusal on stderr and 1. An unstamped document's upgrade
 /// lines are said first, as rc1 says its plan. The planes judge their blocks as at boot and run their CHECKs.
-pub(crate) fn validate(linked: &[Linked], argv: &Argv) -> u8 {
+pub(crate) fn validate(built_in: &[Linked], argv: &Argv) -> u8 {
     retired_notices();
     let (path, settled) = match settle(argv) {
         Ok(settled) => settled,
@@ -386,7 +393,7 @@ pub(crate) fn validate(linked: &[Linked], argv: &Argv) -> u8 {
             busbar_config::upgrade::backup_path(&path).display()
         );
     }
-    let mut images = match crate::admit_all(linked) {
+    let mut images = match crate::admit_all(built_in) {
         Ok(images) => images,
         Err(refusal) => {
             eprintln!("[error] {refusal}");
@@ -408,9 +415,11 @@ pub(crate) fn validate(linked: &[Linked], argv: &Argv) -> u8 {
     let specs: Vec<busbar_config::Plane> = planes.iter().map(|(_, p)| p.clone()).collect();
     let mut refusals = settled.refusals.clone();
     refusals.extend(settled.judge_planes(&specs, &words));
-    refusals.extend(settled.judge_cards(&specs, &priced(&images)));
+    refusals.extend(settled.judge_rate_cards(&specs, &priced(&images)));
     refusals.extend(settled.judge_bindings(&specs));
-    refusals.extend(settled.judge_mint_path());
+    let ops = busbar_host::image::dir::operator_modules(&images);
+    let op_refs: Vec<&str> = ops.iter().map(String::as_str).collect();
+    refusals.extend(settled.judge_mint_path(&op_refs));
     refusals.extend(busbar_admin::issuer::judge(&settled));
     refusals.extend(busbar_engine::snapshot::judge_styled(&images, &settled));
     if !settled.plugins.enabled {
@@ -492,7 +501,7 @@ pub(crate) fn validate(linked: &[Linked], argv: &Argv) -> u8 {
     println!(
         "ok: config valid \u{2014} {} provider(s), {} member(s), {} member group(s)\n  config:    {}\n  providers: {}",
         settled.providers.len(),
-        settled.models.len(),
+        settled.member_count(&specs),
         settled.member_sets(&specs),
         path.display(),
         settled.providers_path.display(),
@@ -514,17 +523,18 @@ pub(crate) fn validate(linked: &[Linked], argv: &Argv) -> u8 {
 }
 
 /// Serves until a stop signal; the process's exit code.
-pub(crate) fn serve(linked: &[Linked], argv: &Argv) -> u8 {
-    serve_with_store(linked, argv, None)
+pub(crate) fn serve(built_in: &[Linked], build: crate::Build, argv: &Argv) -> u8 {
+    serve_with_store(built_in, build, argv, None)
 }
 
 /// Serves until a stop signal, optionally reusing an already-opened store instance.
 pub(crate) fn serve_with_store(
-    linked: &[Linked],
+    built_in: &[Linked],
+    build: crate::Build,
     argv: &Argv,
     preopened: Option<Arc<busbar_engine::store::CoreStore>>,
 ) -> u8 {
-    match boot(linked, argv, preopened) {
+    match boot(built_in, build, argv, preopened) {
         Ok(()) => 0,
         Err(Refused::One(refusal)) => {
             eprintln!("[error] {refusal}");
@@ -538,11 +548,11 @@ pub(crate) fn serve_with_store(
 }
 
 /// `--stdio` pre-flight refusal checks (empty `auth.chain`, unclaimed line carrier).
-pub(crate) fn stdio(linked: &[Linked], argv: &Argv) -> u8 {
+pub(crate) fn stdio(built_in: &[Linked], _build: crate::Build, argv: &Argv) -> u8 {
     let r = settle(argv).map_or_else(
         |r| r,
         |(_, s)| {
-            let imgs = crate::admit_all(linked).unwrap_or_default();
+            let imgs = crate::admit_all(built_in).unwrap_or_default();
             busbar_engine::snapshot::stdio_refusal(&imgs, &s)
         },
     );
@@ -701,7 +711,8 @@ fn secured(
 }
 
 fn boot(
-    linked: &[Linked],
+    built_in: &[Linked],
+    build: crate::Build,
     argv: &Argv,
     preopened: Option<Arc<busbar_engine::store::CoreStore>>,
 ) -> Result<(), Refused> {
@@ -749,12 +760,14 @@ fn boot(
     if !settled.refusals.is_empty() {
         return Err(Refused::Config(settled.refusals));
     }
-    let mut images = crate::admit_all(linked)?;
+    let mut images = crate::admit_all(built_in)?;
     said_at_start(&settled, &images);
     // An explicitly empty data chain names no verifier: refused at load, as rc1 refuses it.
     let chains = settled.chains();
     if chains.data.is_empty() {
-        let mut refusals = settled.judge_mint_path();
+        let ops = busbar_host::image::dir::operator_modules(&images);
+        let op_refs: Vec<&str> = ops.iter().map(String::as_str).collect();
+        let mut refusals = settled.judge_mint_path(&op_refs);
         if refusals.is_empty() {
             return Err(Refusal::new(BOOT_FATAL, busbar_engine::authn::EMPTY_CHAIN).into());
         }
@@ -802,9 +815,11 @@ fn boot(
     }
     said_then(&settled, &images);
     let mut refusals = settled.judge_planes(&specs, &words);
-    refusals.extend(settled.judge_cards(&specs, &priced(&images)));
+    refusals.extend(settled.judge_rate_cards(&specs, &priced(&images)));
     refusals.extend(settled.judge_bindings(&specs));
-    refusals.extend(settled.judge_mint_path());
+    let ops = busbar_host::image::dir::operator_modules(&images);
+    let op_refs: Vec<&str> = ops.iter().map(String::as_str).collect();
+    refusals.extend(settled.judge_mint_path(&op_refs));
     refusals.extend(busbar_admin::issuer::judge(&settled));
     if !refusals.is_empty() {
         return Err(Refused::Config(refusals));
@@ -903,11 +918,20 @@ fn boot(
         &format!("MIN-3 boot: {} planes served through ports", servings.len()),
     );
     if let Some(legacy) = servings.iter().find(|s| s.snapshot.legacy) {
+        let member_noun = planes
+            .iter()
+            .find(|(_, spec)| spec.term == legacy.snapshot.term)
+            .and_then(|(_, spec)| spec.members.first())
+            .and_then(|path| path.strip_suffix("/*"))
+            .and_then(|path| path.rsplit('/').next())
+            .filter(|name| !name.is_empty())
+            .unwrap_or("members");
         log(
             "INFO",
             &format!(
-                "busbar: {} models, {} {}",
+                "busbar: {} {}, {} {}",
                 legacy.snapshot.members.len(),
+                member_noun,
                 legacy.snapshot.sets.len(),
                 legacy.snapshot.term
             ),
@@ -1037,6 +1061,7 @@ fn boot(
             argv.config_only,
         )
         .with_images(&images)
+        .with_retired_header(build.retired_header)
         .issuing(issuer)
         .exporting(Arc::clone(&exports))
         .reloading(config_path, argv.providers.clone());

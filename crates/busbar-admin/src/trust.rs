@@ -21,11 +21,11 @@ use busbar_plugin_sdk::yaml::{self, prelude::*};
 
 use crate::{header, quote, Answer};
 
-/// The field a trust decision's answer states whether it was applied (`applied`, `not_applied`).
+/// The field a trust ruling's answer states whether it was applied (`applied`, `not_applied`).
 const EFFECT: &str = "x-busbar-trust-effect";
 /// The field of an answer replayed for a repeated `Idempotency-Key`.
 const REPLAYED: &str = "idempotent-replayed";
-/// How long an applied decision's answer is replayed for its `Idempotency-Key` (rc1's `IDEMPOTENCY_TTL_SECS`).
+/// How long an applied ruling's answer is replayed for its `Idempotency-Key` (rc1's `IDEMPOTENCY_TTL_SECS`).
 const REPLAY_SECS: u64 = 600;
 /// rc1's list page sizes (`LIST_LIMIT_DEFAULT`, `LIST_LIMIT_MAX`) and the longest cursor a URL carries.
 const LIMIT_DEFAULT: usize = 200;
@@ -36,7 +36,7 @@ const HEADER_CURSOR_MAX: usize = 11 * 1024 + 512;
 /// The operation a `GET /trust` cursor is bound to.
 const LIST_OP: &str = "trust";
 
-/// One applied decision's answer, replayed for its `Idempotency-Key`: when, the bytes the key bound, the answer.
+/// One applied ruling's answer, replayed for its `Idempotency-Key`: when, the bytes the key bound, the answer.
 pub(crate) struct Held {
     at: u64,
     digest: [u8; 32],
@@ -96,9 +96,9 @@ pub(crate) async fn route(
     Some(replayable(&by, verb, &bound, decision, replayed).await)
 }
 
-/// rc1's `replayable`: with no `Idempotency-Key` the decision runs; a key seen within the window with the same bytes
-/// answers what the first decision answered (`idempotent-replayed: true`), with other bytes `idempotency_mismatch`,
-/// and while the first is still deciding `idempotency_in_flight`. Only an applied decision's answer is kept.
+/// rc1's `replayable`: with no `Idempotency-Key` the ruling runs; a key seen within the window with the same bytes
+/// answers what the first ruling answered (`idempotent-replayed: true`), with other bytes `idempotency_mismatch`,
+/// and while the first is still deciding `idempotency_in_flight`. Only an applied ruling's answer is kept.
 pub(crate) async fn replayable(
     by: &By<'_>,
     verb: &str,

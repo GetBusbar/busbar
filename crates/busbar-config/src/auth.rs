@@ -19,16 +19,56 @@ const GRANT: &str = "allowed_";
 /// rc1's caller-credential grant: the member sets whose callers may bring their own upstream key
 /// (`upstream_credentials: passthrough`).
 pub const CALLER_GRANT: &str = "allow_caller_credential";
-/// The grant a 1.5.5 document's bindings are upgraded with (the llm plane's: 1.5.5 served one plane), and the name
-/// (and role) that is every item.
-const UPGRADED_GRANT: &str = "allowed_pools";
-const EVERY: &str = "*";
 /// rc1's CONFIG_AUTH_CHAIN_INVALID.
 const CHAIN_INVALID: u16 = 3115;
-/// The operator credential's module words (the linked admin-tokens image), and the admin chain an absent
-/// `auth.admin_auth` is (its operator position, then `keys`).
-const OPERATOR: [&str; 2] = ["admin-tokens", "busbar-auth-admin-tokens"];
-const DEFAULT_ADMIN: [&str; 2] = ["admin-tokens", "keys"];
+
+/// Guarded encoded JSON settings bytes for an identity provider: redacted in `Debug` and wiped on drop.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SecureString(String);
+
+impl SecureString {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn as_bytes(&self) -> &[u8] {
+        self.0.as_bytes()
+    }
+    pub fn into_string(mut self) -> String {
+        std::mem::take(&mut self.0)
+    }
+}
+
+impl std::ops::Deref for SecureString {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<String> for SecureString {
+    fn from(value: String) -> Self {
+        Self(value)
+    }
+}
+
+impl From<&str> for SecureString {
+    fn from(value: &str) -> Self {
+        Self(value.to_owned())
+    }
+}
+
+impl std::fmt::Debug for SecureString {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<redacted>")
+    }
+}
+
+impl Drop for SecureString {
+    fn drop(&mut self) {
+        let mut bytes = std::mem::take(&mut self.0).into_bytes();
+        bytes.fill(0);
+    }
+}
 
 /// One member of a chain.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -43,9 +83,9 @@ pub enum Member {
         name: String,
         /// The module word its plugin answers to.
         module: String,
-        /// Its `settings:` as JSON, a `token` reference resolved (a 1.5 provider-level `token` is the `token` setting);
-        /// `None` when the entry states neither (an operator line with nothing to judge).
-        settings: Option<String>,
+        /// Its `settings:` as guarded JSON, a `token` reference resolved (a 1.5 provider-level `token` is the `token`
+        /// setting); `None` when the entry states neither (an operator line with nothing to judge).
+        settings: Option<SecureString>,
     },
 }
 
@@ -187,7 +227,7 @@ impl Settled {
     /// rc1's rule over a data chain naming `keys`: some admin credential can mint a key. An admin chain position is
     /// one when it is the operator credential with settings, or another provider with `max_admin_scope: full`; a 1.5
     /// operator `token` is one too. Else one coded refusal.
-    pub fn judge_mint_path(&self) -> Vec<String> {
+    pub fn judge_mint_path(&self, operator_modules: &[&str]) -> Vec<String> {
         let doc = document(&self.source.0).unwrap_or(Value::Null);
         let written: Option<Vec<&str>> = doc
             .get("auth")
@@ -214,11 +254,13 @@ impl Settled {
                 .trim()
                 .to_owned()
         };
-        let names = written.unwrap_or_else(|| DEFAULT_ADMIN.to_vec());
+        let default_op = operator_modules.first().copied().unwrap_or("operator");
+        let names = written.unwrap_or_else(|| vec![default_op, "keys"]);
+        let is_operator = |m: &str| operator_modules.contains(&m);
         let usable = names.iter().any(|name| {
             let entry = providers.and_then(|p| p.get(*name));
             let stated = |key: &str| entry.and_then(|e| e.get(key));
-            if OPERATOR.contains(&module(name).as_str()) {
+            if is_operator(&module(name)) {
                 stated("settings")
                     .and_then(Value::as_mapping)
                     .is_some_and(|settings| !settings.is_empty())
@@ -232,18 +274,16 @@ impl Settled {
             .flatten()
             .any(|(name, entry)| {
                 let name = name.as_str().unwrap_or_default();
-                entry.get("token").is_some_and(|t| !t.is_null())
-                    && OPERATOR.contains(&module(name).as_str())
+                entry.get("token").is_some_and(|t| !t.is_null()) && is_operator(&module(name))
             });
         if usable || token {
             return Vec::new();
         }
         let text = format!(
             "auth.chain names the built-in `keys` verifier, but no admin credential can mint a key, so the data plane \
-             would reject every request. Either name `{}` in auth.admin_auth with its `settings` in config.yaml, or \
+             would reject every request. Either name `{default_op}` in auth.admin_auth with its `settings` in config.yaml, or \
              define an admin provider with `max_admin_scope: full` whose role bindings grant `admin_scope: full`, or \
-             remove `keys` from auth.chain.",
-            OPERATOR[0]
+             remove `keys` from auth.chain."
         );
         vec![Refusal::new(CHAIN_INVALID, text).to_string()]
     }
@@ -295,64 +335,7 @@ impl Settled {
             }
         }
         if self.upgraded {
-            // rc1's 1.5.5 upgrade keeps what 1.5.5 reached (one plane, an omitted group grant was every item): each
-            // binding that states no pool grant gains `allowed_pools: ["*"]`, and each chain member but `keys` with no
-            // `"*"` role gains one granting every pool (the open relay's `anonymous` included); with a passthrough
-            // pool, `allow_caller_credential: ["*"]` is granted too.
-            let passthrough = doc
-                .get("pools")
-                .and_then(Value::as_mapping)
-                .is_some_and(|pools| {
-                    let default = pools
-                        .get_key("upstream_credentials")
-                        .and_then(Value::as_str);
-                    pools.iter().any(|(_, pool)| {
-                        pool.get("members").is_some()
-                            && pool
-                                .get("upstream_credentials")
-                                .filter(|mode| !mode.is_null())
-                                .map_or(default, Value::as_str)
-                                == Some("passthrough")
-                    })
-                });
-            let every = || (UPGRADED_GRANT.to_owned(), vec![EVERY.to_owned()]);
-            let caller_every = || (CALLER_GRANT.to_owned(), vec![EVERY.to_owned()]);
-            for binding in &mut out {
-                if !binding
-                    .grants
-                    .iter()
-                    .any(|(field, _)| field == UPGRADED_GRANT)
-                {
-                    binding.grants.push(every());
-                }
-                if passthrough
-                    && !binding
-                        .grants
-                        .iter()
-                        .any(|(field, _)| field == CALLER_GRANT)
-                {
-                    binding.grants.push(caller_every());
-                }
-            }
-            for member in self.chains().data {
-                let member = match member {
-                    Member::Keys => continue,
-                    Member::Anonymous => "anonymous".to_owned(),
-                    Member::Provider { name, .. } => name,
-                };
-                if !out.iter().any(|b| b.member == member && b.role == EVERY) {
-                    let mut grants = vec![every()];
-                    if passthrough {
-                        grants.push(caller_every());
-                    }
-                    out.push(Binding {
-                        member,
-                        role: EVERY.to_owned(),
-                        grants,
-                        group: None,
-                    });
-                }
-            }
+            crate::upgrade::backfill_bindings(&doc, &self.chains().data, &mut out);
         }
         out
     }
@@ -420,12 +403,12 @@ fn member(word: &str, providers: Option<&Value>) -> Member {
                         }
                     }
                     out.push('}');
-                    Some(out)
+                    Some(SecureString::from(out))
                 }
                 (Some(value), _) => {
                     let mut out = String::new();
                     json(value, &mut out);
-                    Some(out)
+                    Some(SecureString::from(out))
                 }
                 // A 1.5 operator line: the provider's own `token` (a literal or a secret reference) is the
                 // plugin's `token` setting, which the plugin converts at open.
@@ -433,7 +416,7 @@ fn member(word: &str, providers: Option<&Value>) -> Member {
                     let mut out = String::from(r#"{"token":"#);
                     reference(token, &mut out);
                     out.push('}');
-                    Some(out)
+                    Some(SecureString::from(out))
                 }
                 (None, None) => None,
             };
@@ -468,7 +451,7 @@ fn reference(value: &Value, out: &mut String) {
 /// What the self-serve (`POST /auth/token`) and delegated (`POST /auth/delegate`) mints read of the document: rc1's
 /// `auth.policy` (`self_mint`, the block `max_ttl`, `delegated_mint`), `auth.key_ttl`, each chain member's team (the
 /// `group` of its first role binding that names one) and `public_url`.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Minting {
     /// `auth.policy.self_mint` (absent: allowed).
     pub self_mint: Option<bool>,
@@ -486,6 +469,24 @@ pub struct Minting {
     /// `auth.policy.mint_ceilings`: per role, its ceiling.
     pub ceilings: Vec<(String, Ceiling)>,
     pub public_url: Option<String>,
+}
+
+impl std::fmt::Debug for Minting {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Minting")
+            .field("self_mint", &self.self_mint)
+            .field("max_ttl_secs", &self.max_ttl_secs)
+            .field("key_ttl_secs", &self.key_ttl_secs)
+            .field("delegated", &self.delegated)
+            .field(
+                "public_url",
+                &self
+                    .public_url
+                    .as_deref()
+                    .map(busbar_host::image::fetch::printable_url),
+            )
+            .finish()
+    }
 }
 
 /// One role's mint ceiling (`auth.policy.mint_ceilings.<role>`, rc1's `RoleCeiling`): the longest ttl, the binding
@@ -790,7 +791,8 @@ mod tests {
 
     #[test]
     fn a_keys_chain_needs_an_admin_credential_that_can_mint() {
-        let judge = |doc: &str| settled(&format!("config_version: 1\n{doc}")).judge_mint_path();
+        let ops = ["admin-tokens", "busbar-auth-admin-tokens"];
+        let judge = |doc: &str| settled(&format!("config_version: 1\n{doc}")).judge_mint_path(&ops);
         let refused = judge("auth:\n  chain: [keys]\n");
         assert_eq!(refused.len(), 1, "{refused:?}");
         assert!(refused[0].contains("BUSBAR-3115"), "{}", refused[0]);

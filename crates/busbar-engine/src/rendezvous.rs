@@ -309,7 +309,7 @@ pub(crate) struct DatagramLeg {
 }
 
 impl DatagramLeg {
-    /// Opens an accepted caller media leg (`CONN_ACCEPT`) and returns `(leg, local_sdp_answer)`.
+    /// Opens an accepted caller media leg (`CONN_ACCEPT`) and returns `(leg, local_answer)`.
     pub(crate) async fn accept(
         transport: &Transport,
         exchange: u32,
@@ -351,11 +351,11 @@ impl DatagramLeg {
         let ev_actions = leg.event_sync(t::EV_RENDEZVOUS, ev_arg.as_bytes())?;
         leg.apply_actions(ev_actions, &mut rv, &mut events).await?;
         let answer =
-            rv.ok_or_else(|| "datagram transport answered no rendezvous SDP".to_owned())?;
+            rv.ok_or_else(|| "datagram transport answered no rendezvous description".to_owned())?;
         Ok((leg, answer))
     }
 
-    /// Opens a dialled provider media leg (`CONN_DIAL`) and returns `(leg, local_sdp_offer)`.
+    /// Opens a dialled provider media leg (`CONN_DIAL`) and returns `(leg, local_offer)`.
     async fn dial(
         transport: &Transport,
         exchange: u32,
@@ -393,19 +393,20 @@ impl DatagramLeg {
         let mut rv = None;
         leg.apply_actions(begin_actions, &mut rv, &mut events)
             .await?;
-        let offer = rv.ok_or_else(|| "dial datagram transport answered no offer SDP".to_owned())?;
+        let offer =
+            rv.ok_or_else(|| "dial datagram transport answered no offer description".to_owned())?;
         Ok((leg, offer))
     }
 
-    /// Feeds the far end's SDP answer (`RV_REMOTE`) to a dialled leg.
+    /// Feeds the far end's session answer (`RV_REMOTE`) to a dialled leg.
     async fn apply_remote(
         &mut self,
-        remote_sdp: &str,
+        remote_desc: &str,
         events: &mut Vec<LegEvent>,
     ) -> Result<(), String> {
         let mut ev_arg = Reply::new();
-        encode_rendezvous(&mut ev_arg, remote_sdp)
-            .map_err(|_| "remote SDP does not fit".to_owned())?;
+        encode_rendezvous(&mut ev_arg, remote_desc)
+            .map_err(|_| "remote description does not fit".to_owned())?;
         let actions = self.event_sync(t::EV_RENDEZVOUS, ev_arg.as_bytes())?;
         let mut rv = None;
         self.apply_actions(actions, &mut rv, events).await
@@ -680,7 +681,7 @@ impl DatagramLeg {
                 break;
             }
             match act {
-                Action::Rendezvous(sdp) => *rv = Some(sdp),
+                Action::Rendezvous(desc) => *rv = Some(desc),
                 Action::WakeAt(at) => self.wake_at = Some(at),
                 Action::Close => {
                     self.closed = true;
@@ -1025,7 +1026,7 @@ fn decode_actions(
             alg,
             fp: peer_fingerprint.to_vec(),
         }),
-        TransportOut::Rendezvous(sdp) => actions.push(Action::Rendezvous(sdp.to_owned())),
+        TransportOut::Rendezvous(desc) => actions.push(Action::Rendezvous(desc.to_owned())),
         TransportOut::PathTarget(addr) => actions.push(Action::PathTarget(addr.to_owned())),
         TransportOut::PathProven { path } => actions.push(Action::PathProven(path)),
         TransportOut::PathBind { path, .. } => actions.push(Action::PathBind(path)),
@@ -1675,10 +1676,10 @@ async fn drain_turn(
 
         // RV_REMOTE -> provider leg.
         let mut leg_events = Vec::new();
-        for (ex, sdp) in turn.rv_remotes.drain(..) {
+        for (ex, desc) in turn.rv_remotes.drain(..) {
             if let Some(p_leg) = st.provider_leg.as_mut() {
                 if p_leg.exchange == ex {
-                    p_leg.apply_remote(&sdp, &mut leg_events).await?;
+                    p_leg.apply_remote(&desc, &mut leg_events).await?;
                 }
             }
         }
@@ -1833,7 +1834,7 @@ async fn drain_turn(
     Ok(())
 }
 
-/// Dials a plain HTTP `UP_NEW` exchange emitted inside a held call (e.g. `POST /v1/realtime/calls` to provider).
+/// Dials a plain HTTP `UP_NEW` exchange emitted inside a held call (e.g. outbound session creation).
 async fn dial_http_up(
     serving: &HeldServing,
     member: &Member,

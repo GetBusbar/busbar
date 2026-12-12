@@ -508,13 +508,11 @@ pub fn run(
                             .into(),
                     );
                 }
-            } else if action == "verify" {
-                if pending || head.as_deref() != Some(digest.as_str()) {
-                    return fail(
-                        "stored principal receipt head does not match the completed transition document"
-                            .into(),
-                    );
-                }
+            } else if action == "verify" && (pending || head.as_deref() != Some(digest.as_str())) {
+                return fail(
+                    "stored principal receipt head does not match the completed transition document"
+                        .into(),
+                );
             }
             TransitionResult {
                 stdout: format!(

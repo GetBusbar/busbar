@@ -2,8 +2,8 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! Upstream credentials minted at a token endpoint (rc1's `auth_bindings` and `custody::CredCache`): a provider
-//! entry whose `auth:` style mints (`oauth-client-credentials`, `jwt-bearer`) is served through the implicit
-//! instance `auth.<provider>-outbound` of the linked auth image declaring that style (D_OUTBOUND_STYLE), opened with
+//! entry whose `auth:` style mints a bearer token is served through the implicit
+//! instance `auth.<provider>-outbound` of the auth image declaring that style (D_OUTBOUND_STYLE), opened with
 //! `{"style", "credential": {"$secret": 1}, "settings"}`: the credential reaches the plugin only through the SECRET
 //! NEED ([`crate::needs::Bound`]), never in its config, and is masked in what it says. Core alone holds the minted
 //! lines (until the issuer's stated lifetime, less the refresh-ahead margin, at most a day), single-flights the mint,

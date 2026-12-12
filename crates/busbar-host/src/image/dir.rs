@@ -33,15 +33,28 @@ fn has_linked(linked: &[Image], kind: KindCode, word: &str) -> bool {
     linked.iter().any(|i| i.kind == kind && i.answers_to(word))
 }
 
+fn is_operator(i: &Image) -> bool {
+    i.kind == KindCode::Auth && i.masks().1 & busbar_plugin_sdk::auth::FB_OPERATOR != 0
+}
+
 fn builtin_identity_words(linked: &[Image]) -> Vec<String> {
     let mut out = vec!["keys".to_owned()];
-    for i in linked.iter().filter(|i| {
-        i.kind == KindCode::Auth && i.masks().1 & busbar_plugin_sdk::auth::FB_OPERATOR != 0
-    }) {
+    for i in linked.iter().filter(|i| is_operator(i)) {
         let w = i.alias.strip_prefix("auth-").unwrap_or(&i.alias);
         if !out.iter().any(|x| x == w) {
             out.push(w.to_owned());
         }
+    }
+    out
+}
+
+/// The words by which each admitted operator auth image can be configured.
+pub fn operator_modules(images: &[Image]) -> Vec<String> {
+    let mut out = Vec::new();
+    for img in images.iter().filter(|i| is_operator(i)) {
+        out.extend(img.name.strip_prefix("busbar-auth-").map(str::to_owned));
+        out.extend([img.name.clone(), img.alias.to_string()]);
+        out.extend(img.former_names.iter().cloned());
     }
     out
 }
@@ -620,12 +633,12 @@ fn skip_line(file: &str, kind: &str, reject: RejectKind) -> String {
     format!("\"{cut}\" (kind {kind}) was not admitted: {why}")
 }
 
-/// Scans `p.dir` under `p`'s trust policy, checks for conflicts against other dropped-in plugins and `linked`,
+/// Scans `p.dir` under `p`'s trust policy, checks for conflicts against other dropped-in plugins and `admitted`,
 /// and stages + `dlopen`-admits every ready tarball starting at host slot `start_slot`.
 pub fn load_ready(
     p: &Plugins,
     start_slot: u32,
-    linked: &[crate::image::Image],
+    admitted: &[crate::image::Image],
 ) -> Result<Vec<crate::image::Image>, busbar_errors::Refusal> {
     if !p.enabled {
         return Ok(Vec::new());
@@ -645,7 +658,7 @@ pub fn load_ready(
         };
         if claimed_words(manifest)
             .iter()
-            .any(|w| linked.iter().any(|img| img.answers_to(w)))
+            .any(|w| admitted.iter().any(|img| img.answers_to(w)))
         {
             return Err(fail(format!(
                 "dropped-in plugin '{}' ({}) collides with a linked built-in plugin - remove it from '{}'",
