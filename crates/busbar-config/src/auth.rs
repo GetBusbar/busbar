@@ -161,12 +161,11 @@ impl Settled {
             words.map(|word| member(word, providers)).collect()
         };
         let mut data = chain("chain");
-        let explicit_empty = doc.get("config_version").is_some()
+        let chain_written = doc.get("config_version").is_some()
             && auth
                 .and_then(|a| a.get("chain"))
-                .and_then(Value::as_sequence)
-                .is_some_and(|written| written.is_empty());
-        if data.is_empty() && !explicit_empty {
+                .is_some_and(|v| !v.is_null());
+        if data.is_empty() && !chain_written {
             data.push(Member::Anonymous);
         }
         Chains {
@@ -755,6 +754,14 @@ mod tests {
         let open = settled("config_version: 1\nlisten: x\n").chains();
         assert_eq!(open.data, [Member::Anonymous]);
         assert!(open.admin.is_empty());
+    }
+
+    #[test]
+    fn non_string_data_auth_chain_does_not_fall_back_to_anonymous() {
+        let numeric = settled("config_version: 1\nauth:\n  chain: [123]\n").chains();
+        assert!(numeric.data.is_empty(), "{:?}", numeric.data);
+        let scalar = settled("config_version: 1\nauth:\n  chain: keys\n").chains();
+        assert!(scalar.data.is_empty(), "{:?}", scalar.data);
     }
 
     #[test]
