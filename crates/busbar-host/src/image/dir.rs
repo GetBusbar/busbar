@@ -454,6 +454,17 @@ pub fn preflight(p: &Plugins, linked: &[Image]) -> Result<Vec<String>, String> {
             ),
         )?;
     }
+    for (name, module) in &p.identity {
+        if !module.is_empty()
+            && !is_auth(module)
+            && !found.iter().any(|f| {
+                f.ready()
+                    .is_some_and(|m| m.kind == "auth" && m.answers_to(module))
+            })
+        {
+            return Err(not_admitted(p, linked, name, module));
+        }
+    }
     let skipped: Vec<String> = found
         .iter()
         .filter_map(|f| match (&f.verdict, &f.manifest) {
