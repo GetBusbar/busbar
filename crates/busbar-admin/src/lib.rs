@@ -110,11 +110,27 @@ impl Answer {
         }
     }
 
+    pub(crate) fn bad(reason: &'static str, message: impl Into<String>) -> Self {
+        Self::refuse(400, reason, message)
+    }
+
+    pub(crate) fn conflict(reason: &'static str, message: impl Into<String>) -> Self {
+        Self::refuse(409, reason, message)
+    }
+
     /// This answer stating `etag`.
     fn tagged(mut self, etag: String) -> Self {
         self.etag = Some(etag.into_boxed_str());
         self
     }
+}
+
+pub(crate) fn rlock<T>(lock: &RwLock<T>) -> std::sync::RwLockReadGuard<'_, T> {
+    lock.read().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub(crate) fn wlock<T>(lock: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
+    lock.write().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Who the admin chain says the caller is.
@@ -138,26 +154,24 @@ impl Who {
         let Some(verbs) = &self.verbs else {
             return true;
         };
-        let needed = match (method, route) {
-            ("GET" | "HEAD", "/info") => Some("get_info"),
-            (
-                "GET" | "HEAD",
-                "/config" | "/config/versions" | "/config/diff" | "/config/settings",
-            ) => Some("get_config"),
-            (
-                "GET" | "HEAD",
-                "/audit" | "/audit/stream" | "/audit/range" | "/audit/head" | "/audit/keys",
-            ) => Some("get_audit"),
-            ("GET" | "HEAD", "/records" | "/records/stream") => Some("get_records"),
-            ("GET" | "HEAD", "/usage") => Some("get_usage"),
-            ("GET" | "HEAD", "/keys") => Some("get_keys"),
-            ("POST", "/keys") => Some("post_keys"),
-            ("GET" | "HEAD", "/groups") => Some("get_groups"),
-            ("GET" | "HEAD", "/kinds") => Some("get_kinds"),
-            ("GET" | "HEAD", "/hooks") => Some("get_hooks"),
-            ("GET" | "HEAD", "/admin-auth" | "/auth") => Some("get_admin_auth"),
-            ("GET" | "HEAD", "/plugins") => Some("get_info"),
-            ("GET" | "HEAD", "/whoami" | "/openapi.json") => None,
+        let read = matches!(method, "GET" | "HEAD");
+        let needed = match route {
+            "/whoami" | "/openapi.json" if read => None,
+            "/info" | "/plugins" if read => Some("get_info"),
+            "/config" | "/config/versions" | "/config/diff" | "/config/settings" if read => {
+                Some("get_config")
+            }
+            "/audit" | "/audit/stream" | "/audit/range" | "/audit/head" | "/audit/keys" if read => {
+                Some("get_audit")
+            }
+            "/records" | "/records/stream" if read => Some("get_records"),
+            "/usage" if read => Some("get_usage"),
+            "/keys" if read => Some("get_keys"),
+            "/keys" if method == "POST" => Some("post_keys"),
+            "/groups" if read => Some("get_groups"),
+            "/kinds" if read => Some("get_kinds"),
+            "/hooks" if read => Some("get_hooks"),
+            "/admin-auth" | "/auth" if read => Some("get_admin_auth"),
             _ => Some(""),
         };
         needed.is_none_or(|verb| !verb.is_empty() && verbs.iter().any(|held| held == verb))
@@ -466,12 +480,12 @@ impl Admin {
 
     /// The configuration in force.
     fn live(&self) -> std::sync::RwLockReadGuard<'_, Live> {
-        self.live.read().unwrap_or_else(PoisonError::into_inner)
+        rlock(&self.live)
     }
 
     /// The admin chain in force.
     fn chain(&self) -> Arc<Chain> {
-        Arc::clone(&self.chain.read().unwrap_or_else(PoisonError::into_inner))
+        Arc::clone(&rlock(&self.chain))
     }
 
     /// Who the admin chain says the caller of `head` is, when it may use the admin API.
@@ -541,16 +555,14 @@ impl Admin {
         }
         let bare = value.strip_prefix("W/").unwrap_or(value);
         if !(bare.len() >= 2 && bare.starts_with('"') && bare.ends_with('"')) {
-            return Err(Answer::refuse(
-                400,
+            return Err(Answer::bad(
                 "malformed_if_match",
                 "malformed If-Match: expected the quoted config ETag or *",
             ));
         }
         let current = self.etag();
         if bare != current {
-            return Err(Answer::refuse(
-                409,
+            return Err(Answer::conflict(
                 "stale_if_match",
                 format!("If-Match {bare} is stale (current is {current})"),
             ));
@@ -765,24 +777,28 @@ impl Exchange for Admin {
                 Some(who) => match self.spend(who, method, route, path) {
                     Some(refused) => refused,
                     None => {
-                        let principal = (who.principal.as_str(), who.scope == "full");
-                        let answer = if let Some(a) =
-                            Box::pin(trust::route(&self.node, principal, method, route, request))
+                        let p = (who.principal.as_str(), who.scope == "full");
+                        let answer =
+                            match Box::pin(trust::route(&self.node, p, method, route, request))
                                 .await
-                        {
-                            a
-                        } else if let Some(a) =
-                            Box::pin(rates::route(&self.node, principal, method, route, request))
+                            {
+                                Some(a) => a,
+                                None => match Box::pin(rates::route(
+                                    &self.node, p, method, route, request,
+                                ))
                                 .await
-                        {
-                            a
-                        } else if let Some(a) =
-                            Box::pin(self.config_write(who, method, route, request)).await
-                        {
-                            a
-                        } else {
-                            self.route(who, method, route, request)
-                        };
+                                {
+                                    Some(a) => a,
+                                    None => match Box::pin(
+                                        self.config_write(who, method, route, request),
+                                    )
+                                    .await
+                                    {
+                                        Some(a) => a,
+                                        None => self.route(who, method, route, request),
+                                    },
+                                },
+                            };
                         self.meter_groups();
                         answer
                     }
@@ -908,9 +924,14 @@ impl Admin {
 /// The envelope of a refused answer: its own body when it wrote one and named no reason, else rc1's envelope for its
 /// status with its reason and message (each status's own when it named none).
 fn refusal(answer: &Answer, id: &str) -> String {
-    let bad_req = "the request body is not a valid JSON object for this resource";
+    let stale = matches!(answer.refusal, Some(("stale_if_match", _)));
     let (catalog, code, reason, message) = match answer.status {
-        400 => ("BUSBAR-8105", "invalid_request", "malformed_body", bad_req),
+        400 => (
+            "BUSBAR-8105",
+            "invalid_request",
+            "malformed_body",
+            "the request body is not a valid JSON object for this resource",
+        ),
         401 => (
             "BUSBAR-8102",
             "unauthorized",
@@ -935,7 +956,7 @@ fn refusal(answer: &Answer, id: &str) -> String {
             "reviewed_digest_required",
             "a precondition the request must state is missing",
         ),
-        409 if matches!(answer.refusal, Some(("stale_if_match", _))) => (
+        409 if stale => (
             "BUSBAR-8106",
             "version_conflict",
             "stale_if_match",

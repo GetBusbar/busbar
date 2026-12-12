@@ -296,14 +296,26 @@ impl Image {
                 KindCode::Transport => None,
                 _ => opening.map(|opening| opening.bound(name, frozen.clone()).accepting(accept)),
             };
+            let scrub = Arc::new(Scrub::new());
+            if let Some(op) = opening {
+                for (i, secret) in op.secrets.iter().enumerate() {
+                    if let Ok(handle) = u32::try_from(i + 1) {
+                        scrub.register(handle, &[secret.as_slice()]);
+                    }
+                }
+            }
+            let mask = |text: String| {
+                busbar_plugin_sdk::host_side::scrub::fail_text(&scrub, &text).into_owned()
+            };
             let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
             let opened = match &bound {
                 Some(b) => self.chain::<K, _>(name, config, b, false, id).await,
                 None => self.chain::<K, _>(name, config, &Host, false, id).await,
             };
-            let Finished { answer, instance } = opened.map_err(|why| self.refused(name, why))?;
+            let Finished { answer, instance } =
+                opened.map_err(|why| self.refused(name, mask(why)))?;
             let Some(live) = instance else {
-                return Err(self.refused(name, said(&answer)));
+                return Err(self.refused(name, mask(said(&answer))));
             };
             let (methods, facts) = self.masks();
             let parts = InstanceParts {
@@ -318,7 +330,7 @@ impl Image {
                 max_out: OUT_MAX,
                 methods,
                 facts,
-                scrub: Arc::new(Scrub::new()),
+                scrub,
                 tether: Box::new(()),
             };
             Ok((Instance::new::<K>(parts, live), frozen))

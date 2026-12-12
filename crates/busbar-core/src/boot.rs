@@ -238,10 +238,18 @@ fn servings(
         .clone()
         .map(|records| records as Arc<dyn busbar_host::needs::Records>);
     let hooks = Arc::new(
-        busbar_engine::hooks::HookRuntime::open(images, settled, opening)
+        busbar_engine::hooks::HookRuntime::open(images, settled, opening, custody)
             .map_err(|refusal| refusal.to_string())?,
     );
     let datagram = busbar_engine::rendezvous::open_datagram(images);
+    let protocol_transports: Vec<(String, Arc<Transport>)> = images
+        .iter()
+        .filter_map(|img| {
+            let proto = Transport::protocol(img)?;
+            let tr = Arc::new(Transport::open(img, &proto).ok()?);
+            Some((proto, tr))
+        })
+        .collect();
     for (n, plane) in opened {
         let spec = planes.get(n).map(|(_, spec)| spec);
         let snapshot =
@@ -308,6 +316,7 @@ fn servings(
                 &members,
                 &granted,
                 Some(opening),
+                custody,
                 &provider_accept(settled),
             )
             .map_err(|refusal| refusal.to_string())?;
@@ -325,7 +334,8 @@ fn servings(
                 .route_chaining(route_chains)
                 .with_hooks(Arc::clone(&hooks))
                 .with_push(push_hub)
-                .with_datagram(datagram.clone()),
+                .with_datagram(datagram.clone())
+                .with_protocol_transports(protocol_transports.clone()),
         );
     }
     Ok(out)
@@ -365,6 +375,7 @@ fn rebuild(
         &chains.data,
         &settled.issued_kinds(),
         Some(opening),
+        Some(&custody),
         &provider_accept(settled),
     )
     .map_err(|refusal| vec![refusal.to_string()])?;
@@ -476,22 +487,24 @@ pub(crate) fn validate(built_in: &[Linked], argv: &Argv) -> u8 {
     ));
     refusals.extend(busbar_engine::hooks::HookRuntime::check(&images, &settled));
     refusals.extend(busbar_engine::export::ExportHub::check(&images, &settled));
-    let mut written_planes = Vec::new();
     for (image, plane) in &planes {
         if !is_written(&settled, plane) {
             continue;
         }
-        written_planes.push((*image, plane));
         let accept = Accept(settled.accept(&[plane.term.as_str()]));
         let public_url_path = image.declared().public_url_path;
-        match Plane::check(
-            image,
-            instance(plane),
-            settled
-                .bag_with_public_url(plane, public_url_path.as_deref())
-                .as_bytes(),
-            accept,
-        ) {
+        let bag = settled.bag_with_public_url(plane, public_url_path.as_deref());
+        let bag = match busbar_engine::secrets::SecretCustody::bind_check(image, &bag) {
+            Ok(b) => b,
+            Err(r) => {
+                refusals.push(
+                    Refusal::new(SECTION_INVALID, format!("`{}:` {}", plane.term, r.text))
+                        .to_string(),
+                );
+                continue;
+            }
+        };
+        match Plane::check(image, instance(plane), bag.as_bytes(), accept) {
             Ok(lines) => reach.extend(lines),
             Err(r) => refusals.push(
                 Refusal::new(SECTION_INVALID, format!("`{}:` {}", plane.term, r.text)).to_string(),
@@ -502,19 +515,9 @@ pub(crate) fn validate(built_in: &[Linked], argv: &Argv) -> u8 {
         eprintln!("{}", listed(VALIDATE_INVALID, &refusals));
         return 1;
     }
-    if written_planes.is_empty() {
-        if let Err(refusal) = busbar_engine::Snapshot::check(&settled) {
-            eprintln!("[error] {refusal}");
-            return 1;
-        }
-    } else {
-        for (image, plane) in written_planes {
-            let desc = image.describe().unwrap_or_default();
-            if let Err(refusal) = busbar_engine::Snapshot::check_plane(&settled, plane, &desc) {
-                eprintln!("[error] {refusal}");
-                return 1;
-            }
-        }
+    if let Err(refusal) = busbar_engine::Snapshot::check(&settled) {
+        eprintln!("[error] {refusal}");
+        return 1;
     }
     println!(
         "ok: config valid \u{2014} {} provider(s), {} member(s), {} member group(s)\n  config:    {}\n  providers: {}",
@@ -847,7 +850,10 @@ fn boot(
     // Open `KindCode::Secret` custody (`secret-env`, `secret-file`, and operator `secrets:` instances).
     let custody = busbar_engine::secrets::SecretCustody::open(&images, &settled, &opening)?;
     let exports = Arc::new(busbar_engine::export::ExportHub::open(
-        &images, &settled, &opening,
+        &images,
+        &settled,
+        &opening,
+        Some(&custody),
     )?);
     // Every opened plane serves its own routes; one other than the first that refuses its block refuses boot.
     let mut opened_planes = open_planes(&planes, &settled, &opening, &custody).into_iter();
@@ -873,12 +879,14 @@ fn boot(
         &chains.data,
         &settled.issued_kinds(),
         Some(&opening),
+        Some(&custody),
         &provider_accept(&settled),
     )?;
     let (admin_chain, more) = busbar_engine::Chain::open(
         &images,
         &chains.admin,
         Some(&opening),
+        Some(&custody),
         &provider_accept(&settled),
     )?;
     for line in said.iter().chain(&more) {
@@ -1061,8 +1069,12 @@ fn boot(
     // The health probers: one per member whose provider entry asks for active probing, off the data path.
     let probers = busbar_engine::probe::start(&node)?;
     // The audit notary: this boot's keys bound, the chain stamped every `audit.seal_every` ms, off the data path.
-    let at_rest = settled.signing_key().is_some();
-    let notary = busbar_engine::audit::Ledger::notarize(&node, settled.seal_every(), at_rest)?;
+    let at_rest_key = settled
+        .signing_key()
+        .map(|k| busbar_engine::tokens::at_rest_signing_key(&k, &custody))
+        .transpose()
+        .map_err(|why| Refusal::new(BOOT_FATAL, why))?;
+    let notary = busbar_engine::audit::Ledger::notarize(&node, settled.seal_every(), at_rest_key)?;
     let admin = if admin_listeners.is_empty() {
         None
     } else {

@@ -258,7 +258,7 @@ pub struct Bound {
     outbound: Arc<Outbound>,
     /// The instance name it answers; any other caller is DENIED.
     name: Box<str>,
-    secret: Option<SecureVec>,
+    secrets: Vec<SecureVec>,
     /// The endpoints its CHECK froze: a private-reach FETCH or OPEN reaches only these.
     frozen: Box<[Endpoint]>,
     /// Core's plugin records its RECORD NEEDs reach (`None`: no store is open; DENIED).
@@ -278,29 +278,6 @@ pub struct Bound {
 }
 
 impl Bound {
-    pub fn new(
-        transport: Arc<Transport>,
-        outbound: Arc<Outbound>,
-        name: &str,
-        secret: Option<SecureVec>,
-        frozen: Box<[Endpoint]>,
-    ) -> Self {
-        Self {
-            transport,
-            outbound,
-            name: name.into(),
-            secret,
-            frozen,
-            records: None,
-            directory: None,
-            accept: Accept::default(),
-            conns: Arc::new(conn::ConnCache::default()),
-            trust_handles: Arc::default(),
-            cert_handles: Arc::default(),
-            unix_paths: Arc::from([]),
-        }
-    }
-
     /// This binding answering its RECORD NEEDs through `records`.
     #[must_use]
     pub fn recording(mut self, records: Option<Arc<dyn Records>>) -> Self {
@@ -312,13 +289,6 @@ impl Bound {
     #[must_use]
     pub fn directing(mut self, directory: Option<Arc<dyn Directory>>) -> Self {
         self.directory = directory;
-        self
-    }
-
-    /// This binding sharing `conns` for OPEN / STARTTLS / WRITE / READ / CLOSE NEEDs.
-    #[must_use]
-    fn with_conns(mut self, conns: Arc<conn::ConnCache>) -> Self {
-        self.conns = conns;
         self
     }
 
@@ -878,8 +848,9 @@ impl Needs for Bound {
         handle: u32,
         res: &mut NeedOut<'_>,
     ) -> Result<(), NeedErr> {
-        match &self.secret {
-            Some(value) if handle == CREDENTIAL && *cx.name == *self.name => res.put0(value),
+        let idx = usize::try_from(handle).ok().and_then(|h| h.checked_sub(1));
+        match idx.and_then(|i| self.secrets.get(i)) {
+            Some(value) if *cx.name == *self.name => res.put0(value),
             _ => Err(NeedErr::Denied),
         }
     }
@@ -965,7 +936,7 @@ pub struct Opening {
     records: Option<Arc<dyn Records>>,
     directory: Option<Arc<dyn Directory>>,
     conns: Arc<conn::ConnCache>,
-    pub(crate) secret: Option<SecureVec>,
+    pub(crate) secrets: Vec<SecureVec>,
     /// Where a refused private-reach check (BUSBAR-3164) is audited, once the node holds a ledger, and when each
     /// instance last was (rc1's per-instance window).
     audit: Arc<std::sync::OnceLock<ReachAudit>>,
@@ -992,7 +963,7 @@ impl Opening {
             records,
             directory: None,
             conns: Arc::new(conn::ConnCache::default()),
-            secret: None,
+            secrets: Vec::new(),
             audit: Arc::default(),
             audited: Arc::default(),
         }
@@ -1053,23 +1024,33 @@ impl Opening {
     /// These answers, the SECRET NEED answering `secret` ([`CREDENTIAL`]).
     #[must_use]
     pub fn holding(mut self, secret: Option<SecureVec>) -> Self {
-        self.secret = secret;
+        self.secrets = secret.into_iter().collect();
+        self
+    }
+
+    /// These answers, SECRET NEEDs answering 1-based handles `1..=secrets.len()`.
+    #[must_use]
+    pub fn holding_all(mut self, secrets: Vec<SecureVec>) -> Self {
+        self.secrets = secrets;
         self
     }
 
     /// The NEED answers of the instance `name`, whose CHECK froze `frozen`.
     pub(crate) fn bound(&self, name: &str, frozen: Box<[Endpoint]>) -> Bound {
-        let bound = Bound::new(
-            Arc::clone(&self.transport),
-            Arc::clone(&self.outbound),
-            name,
-            self.secret.clone(),
+        Bound {
+            transport: Arc::clone(&self.transport),
+            outbound: Arc::clone(&self.outbound),
+            name: name.into(),
+            secrets: self.secrets.clone(),
             frozen,
-        );
-        bound
-            .recording(self.records.clone())
-            .directing(self.directory.clone())
-            .with_conns(Arc::clone(&self.conns))
+            records: self.records.clone(),
+            directory: self.directory.clone(),
+            accept: Accept::default(),
+            conns: Arc::clone(&self.conns),
+            trust_handles: Arc::default(),
+            cert_handles: Arc::default(),
+            unix_paths: Arc::from([]),
+        }
     }
 }
 

@@ -448,14 +448,7 @@ impl Groups {
             })
             .count();
         if bound > 0 {
-            return Answer::refuse(
-                409,
-                "bound_keys",
-                format!(
-                    "cannot delete group `{name}`: {bound} key(s) are still bound to it; rebind those keys to another \
-                     group (PATCH /api/v1/admin/keys/{{id}} with `group`) or delete them first"
-                ),
-            );
+            return Answer::conflict("bound_keys", format!("cannot delete group `{name}`: {bound} key(s) are still bound to it; rebind those keys to another group (PATCH /api/v1/admin/keys/{{id}} with `group`) or delete them first"));
         }
         let errors: Vec<String> = rows
             .iter()
@@ -463,14 +456,7 @@ impl Groups {
             .map(|(c, _)| format!("group `{c}` names unknown parent `{name}`"))
             .collect();
         if !errors.is_empty() {
-            return Answer::refuse(
-                409,
-                "still_parent",
-                format!(
-                    "cannot delete group `{name}`: {} (re-parent or remove the referencing group first)",
-                    errors.join("; ")
-                ),
-            );
+            return Answer::conflict("still_parent", format!("cannot delete group `{name}`: {} (re-parent or remove the referencing group first)", errors.join("; ")));
         }
         rows.remove(name);
         self.publish();
@@ -527,33 +513,16 @@ impl Groups {
                         .parent
                         .as_deref()
                         .map_or_else(|| "(none: a root group)".to_owned(), |p| format!("`{p}`"));
-                    return Err(Answer::refuse(
-                        409,
-                        "state_conflict",
-                        format!(
-                            "group `{group}` already exists with parent {actual}; the mint named parent `{want}` — a \
-                             mint cannot re-home an existing group (PATCH the group to re-parent it, or drop `parent` \
-                             to bind as-is)"
-                        ),
-                    ));
+                    return Err(Answer::conflict("state_conflict", format!("group `{group}` already exists with parent {actual}; the mint named parent `{want}` — a mint cannot re-home an existing group (PATCH the group to re-parent it, or drop `parent` to bind as-is)")));
                 }
             }
             return Ok(false);
         }
         let Some(parent) = parent else {
-            return Err(Answer::refuse(
-                400,
-                "malformed_body",
-                format!(
-                    "group '{group}' does not exist in the top-level groups block; either configure it first, or \
-                     pass `parent: <existing-group>` to auto-provision it as a leaf (e.g. `parent: team-payments` \
-                     creates {group} under team-payments and binds the key)"
-                ),
-            ));
+            return Err(Answer::bad("malformed_body", format!("group '{group}' does not exist in the top-level groups block; either configure it first, or pass `parent: <existing-group>` to auto-provision it as a leaf (e.g. `parent: team-payments` creates {group} under team-payments and binds the key)")));
         };
         if parent.len() > MAX_NAME {
-            return Err(Answer::refuse(
-                400,
+            return Err(Answer::bad(
                 "malformed_body",
                 format!(
                     "parent name is {} chars; must be <= {MAX_NAME}",
@@ -562,14 +531,7 @@ impl Groups {
             ));
         }
         if !rows.contains_key(parent) {
-            return Err(Answer::refuse(
-                400,
-                "invalid_tree",
-                format!(
-                    "cannot auto-provision `{group}`: its `parent: {parent}` does not exist in the top-level groups \
-                     block; name an existing team/org group"
-                ),
-            ));
+            return Err(Answer::bad("invalid_tree", format!("cannot auto-provision `{group}`: its `parent: {parent}` does not exist in the top-level groups block; name an existing team/org group")));
         }
         Ok(true)
     }

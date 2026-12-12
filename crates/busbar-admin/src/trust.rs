@@ -112,8 +112,7 @@ pub(crate) async fn replayable(
     };
     let valid = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-');
     if key.len() > 128 || !key.bytes().all(valid) {
-        return not_applied(Answer::refuse(
-            400,
+        return not_applied(Answer::bad(
             "malformed_body",
             "Idempotency-Key must be 1 to 128 of A-Z a-z 0-9 . _ : -",
         ));
@@ -125,15 +124,13 @@ pub(crate) async fn replayable(
         held.retain(|_, h| now.saturating_sub(h.at) < REPLAY_SECS);
         if let Some(first) = held.get(&slot) {
             if first.digest != digest {
-                return not_applied(Answer::refuse(
-                    409,
+                return not_applied(Answer::conflict(
                     "idempotency_mismatch",
                     "this Idempotency-Key was already used with a different request body",
                 ));
             }
             if first.status == 0 {
-                return not_applied(Answer::refuse(
-                    409,
+                return not_applied(Answer::conflict(
                     "idempotency_in_flight",
                     "a request with this Idempotency-Key is already in flight",
                 ));
@@ -143,27 +140,30 @@ pub(crate) async fn replayable(
             answer.fields.clone_from(&first.fields);
             return answer.with(REPLAYED, "true");
         }
-        // The key is held while its decision runs: a second request with it is in flight, never a second decision.
-        let reserved = Held {
-            at: now,
-            digest,
-            status: 0,
-            body: String::new(),
-            fields: Vec::new(),
-        };
-        held.insert(slot.clone(), reserved);
+        held.insert(
+            slot.clone(),
+            Held {
+                at: now,
+                digest,
+                status: 0,
+                body: String::new(),
+                fields: Vec::new(),
+            },
+        );
     }
     let (answer, applied) = decide.await;
     let mut held = REPLAYS.lock().unwrap_or_else(PoisonError::into_inner);
     if applied {
-        let first = Held {
-            at: now,
-            digest,
-            status: answer.status,
-            body: answer.body.to_string(),
-            fields: answer.fields.clone(),
-        };
-        held.insert(slot, first);
+        held.insert(
+            slot,
+            Held {
+                at: now,
+                digest,
+                status: answer.status,
+                body: answer.body.to_string(),
+                fields: answer.fields.clone(),
+            },
+        );
     } else {
         held.remove(&slot);
     }
@@ -524,14 +524,12 @@ async fn decide(by: &By<'_>, servings: &[Serving], ruling: Ruling, body: &[u8]) 
 /// same decision as `POST /trust/approve`.
 async fn approve(by: &By<'_>, servings: &[Serving], route: &str, body: &[u8]) -> (Answer, bool) {
     let refused = |answer: Answer| (answer.with(EFFECT, "not_applied"), false);
-    let Some((term, member)) = member_of(servings, route) else {
-        return refused(Answer::refuse(
-            404,
-            "unknown_resource",
-            "the path names no member",
-        ));
-    };
-    let Some(serving) = servings.iter().find(|s| s.snapshot.term == term) else {
+    let Some((term, member, serving)) = member_of(servings, route).and_then(|(t, m)| {
+        servings
+            .iter()
+            .find(|s| s.snapshot.term == t)
+            .map(|s| (t, m, s))
+    }) else {
         return refused(Answer::refuse(
             404,
             "unknown_resource",
@@ -540,31 +538,21 @@ async fn approve(by: &By<'_>, servings: &[Serving], route: &str, body: &[u8]) ->
     };
     let fingerprint = match fingerprint_of(body) {
         Ok(fingerprint) => fingerprint,
-        Err(why) => return refused(Answer::refuse(400, "malformed_body", why)),
+        Err(why) => return refused(Answer::bad("malformed_body", why)),
     };
     let item = match serving.trust.sighted_item(member) {
         Ok(item) => item,
-        Err(Undecided::Ambiguous) => {
-            return refused(Answer::refuse(
-                409,
-                "state_conflict",
-                format!(
-                    "`{term}` member `{member}` names more than one sighted item key: approve the one you \
-                     reviewed through POST /api/v1/admin/trust/approve"
-                ),
-            ))
-        }
-        Err(_) => {
-            return refused(Answer::refuse(
-                404,
-                "unknown_resource",
-                format!("no item of `{term}` member `{member}` has been sighted"),
-            ))
-        }
+        Err(Undecided::Ambiguous) => return refused(Answer::conflict(
+            "state_conflict",
+            format!("`{term}` member `{member}` names more than one sighted item key: approve the one you reviewed through POST /api/v1/admin/trust/approve"),
+        )),
+        Err(_) => return refused(Answer::refuse(404, "unknown_resource", format!("no item of `{term}` member `{member}` has been sighted"))),
     };
-    let instance = instance_of(term);
-    let key = format!("{instance}/{member}/{item}");
-    let reviewed = format!("sha256:{fingerprint}");
+    let (instance, key, reviewed) = (
+        instance_of(term),
+        format!("{}/{member}/{item}", instance_of(term)),
+        format!("sha256:{fingerprint}"),
+    );
     let asked = Asked {
         key: &key,
         instance,
@@ -572,7 +560,7 @@ async fn approve(by: &By<'_>, servings: &[Serving], route: &str, body: &[u8]) ->
         item: Some(&item),
         reviewed: Some(&reviewed),
     };
-    let ruled = serving
+    match serving
         .trust
         .decide(
             (member, Some(&item)),
@@ -580,8 +568,8 @@ async fn approve(by: &By<'_>, servings: &[Serving], route: &str, body: &[u8]) ->
             Some(&reviewed),
             (by.actor, by.operation),
         )
-        .await;
-    match ruled {
+        .await
+    {
         Ok(row) => {
             let body = format!(
                 r#"{{"member":{},"key":{},"fingerprint":{},"state":"approved"}}"#,
@@ -589,12 +577,11 @@ async fn approve(by: &By<'_>, servings: &[Serving], route: &str, body: &[u8]) ->
                 quote(&key),
                 quote(&fingerprint)
             );
-            let approved = row.approved.as_deref();
             decided(
                 by,
                 Ruling::Approve,
                 &asked,
-                Ok(approved),
+                Ok(row.approved.as_deref()),
                 Answer::new(200, body),
             )
         }

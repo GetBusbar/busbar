@@ -2203,13 +2203,14 @@ async fn exchanges<R: Respond>(
         let mut fresh_only = ex.protocol.is_some();
         let up_conn = loop {
             let reached = if fresh_only {
+                let (up_transport, up_alpn) = serving.transport_for(ex.protocol.as_deref());
                 match Upstream::dial_judged(
-                    &serving.transport,
+                    up_transport,
                     &member.host,
                     member.port,
                     tls,
                     reach,
-                    ex.protocol.as_deref(),
+                    up_alpn,
                 )
                 .await
                 {
@@ -2969,15 +2970,10 @@ pub(crate) async fn probe(serving: &Serving, member: &Member) -> Result<bool, St
             } else {
                 busbar_host::egress::Reach::Public
             };
-            if let Ok(mut up) = Upstream::dial_judged(
-                &serving.transport,
-                &member.host,
-                member.port,
-                tls,
-                reach,
-                ex.protocol.as_deref(),
-            )
-            .await
+            let (up_transport, up_alpn) = serving.transport_for(ex.protocol.as_deref());
+            if let Ok(mut up) =
+                Upstream::dial_judged(up_transport, &member.host, member.port, tls, reach, up_alpn)
+                    .await
             {
                 if up.send(head.as_bytes(), &ex.body).await.is_ok() {
                     let mut relay =
