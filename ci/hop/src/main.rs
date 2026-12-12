@@ -36,15 +36,12 @@ use syn::visit::{self, Visit};
 use syn::{Attribute, Expr, ExprCall, ExprMethodCall, ImplItemFn, ItemFn, ItemImpl, ItemMod, Meta};
 
 /// The MIN-3 entry machinery, relative to the repository root.
-const SCOPE: [&str; 8] = [
+const SCOPE: [&str; 5] = [
     "crates/busbar-plugin-sdk/src/host_side",
-    "crates/plugin-loader/src/adapters",
-    "crates/busbar-ports/src",
-    "crates/plugin-loader/src/admit.rs",
-    "crates/plugin-loader/src/instance.rs",
-    "crates/plugin-loader/src/refusal.rs",
-    "crates/plugin-loader/src/scan.rs",
-    "crates/plugin-loader/src/stage.rs",
+    "crates/busbar-host/src/image.rs",
+    "crates/busbar-host/src/image/stage.rs",
+    "crates/busbar-host/src/instance.rs",
+    "crates/busbar-host/src/store.rs",
 ];
 const STAGE: &str = "crates/plugin-loader/src/stage.rs";
 /// stage.rs's dlopen and dlclose on the worker and its RTLD_NOLOAD probe (§11.1): no plugin code runs there
@@ -59,10 +56,10 @@ const STAGE_HOPS: [&str; 5] = [
 const ADMIT: &str = "crates/plugin-loader/src/admit.rs";
 const STORE_ADAPTER: &str = "crates/plugin-loader/src/adapters/store.rs";
 
-/// Where a request runs: the kernel's plane driver and the root.
+/// Where a request runs: the rc3 engine hot-path files (excluding boot-only fetch/load paths).
 const DATA_PATH: [&str; 2] = [
-    "crates/busbar-kernel/src/plane_driver",
-    "crates/busbar/src/root",
+    "crates/busbar-engine/src/exchange.rs",
+    "crates/busbar-engine/src/pipeline.rs",
 ];
 
 /// The calls that hand work to another thread or block a thread on a runtime.

@@ -4,24 +4,21 @@ resolver = "2"
 # lock root so a private build can [patch] a backend of the same name in.
 exclude = ["dist/default", "tools/system-hammer", "crates/busbar-crypto-backend", "tools/ci-checks/tests/fixtures"]
 members = [
+    # rc3 (pm/designs/RC3-DESIGN.md): the ground-up core, six crates under ci/rc3/budgets.tsv.
+    "crates/busbar-errors",
+    "crates/busbar-host",
+    "crates/busbar-config",
+    "crates/busbar-engine",
+    "crates/busbar-admin",
+    "crates/busbar-core",
     "crates/busbar",
-    "crates/busbar-core-connector",
-    "crates/busbar-core-admin",
-    "crates/busbar-core-oauth2",
     "crates/busbar-contract",
     "crates/busbar-artifact-metadata",
     "crates/busbar-artifact-verifier",
-    # The capability mint; only busbar-kernel and busbar-contract may list it (deny.toml).
+    # The capability mint (frozen ABI crate).
     "crates/busbar-seal",
     "crates/busbar-crypto",
-    "crates/busbar-kernel",
-    "crates/busbar-migrate",
-    "crates/busbar-kernel-identity",
-    "crates/busbar-kernel-ledger",
-    "crates/busbar-kernel-egress",
     "crates/busbar-kernel-breaker",
-    "crates/busbar-kernel-wal",
-    "crates/busbar-kernel-audit",
     "crates/plugin-loader",
     "crates/busbar-ports",
     # The plugin ABI and its one codec (SDK-CRATE-DESIGN): core and every plugin build on it.
@@ -36,8 +33,6 @@ members = [
     "tools/ci-checks",
     # The additive-only gate for the admin OpenAPI document (#309), one CI job line.
     "tools/openapi-diff",
-    # The admin OpenAPI generator: build-time only, so the product crates carry no generator (CS-C3).
-    "tools/openapi-gen",
     # The release scripts' evidence tools, ported from scripts/release/*.py (NOPY-RELEASE-SCRIPTS).
     "tools/release-tools",
     # The canonical contract text of the plugin ABI and its diff (SDK-CRATE-DESIGN §4).

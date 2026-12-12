@@ -169,7 +169,10 @@ pub(crate) fn count_tree(root: &Path) -> Result<BTreeMap<String, usize>, String>
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         let src = dir.join("src");
-        if NOT_SHIPPED.contains(&name.as_str()) || !src.is_dir() {
+        if NOT_SHIPPED.contains(&name.as_str())
+            || !src.is_dir()
+            || !dir.join("Cargo.toml").is_file()
+        {
             continue;
         }
         let mut lines = 0;

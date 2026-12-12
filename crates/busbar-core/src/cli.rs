@@ -1,0 +1,517 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! The command line (RC3-DESIGN §1.1 `cli.rs`): rc1's grammar, its refusal texts and its exit codes, read in one
+//! pass. The commands that answer from the command line alone run here; the ones that need the configuration,
+//! the plugins or the Store are refused until the milestone that loads them.
+
+use std::fmt::Write as _;
+use std::io::Write as _;
+use std::process::ExitCode;
+
+use busbar_errors::Refusal;
+use busbar_host::Linked;
+
+use crate::Build;
+
+const FAILURE: u8 = 1;
+const USAGE: u8 = 2;
+const PATH_VALUES: &str = "configuration path flags require explicit values";
+const LOG_VALUE: &str = "--log requires a filter value, e.g. --log debug";
+const TRANSITION_VALUES: &str = "principal transition flags require explicit values";
+/// The principal-transition flags, in [`Argv::transition`] order; the first one's value may be `-`.
+const TRANSITION: [&str; 4] = [
+    "--principal-transition",
+    "--transition-action",
+    "--transition-attestation",
+    "--fresh-record-bootstrap",
+];
+const ACTIONS: [&str; 8] = [
+    "inspect",
+    "prepare",
+    "check",
+    "apply",
+    "verify",
+    "initialize-fresh",
+    "initialize-fresh-and-serve",
+    "reauthorize",
+];
+/// Flags 1.6 removed in favour of `--config-only`, refused wherever they stand.
+const REMOVED: [&str; 2] = ["--safe-mode", "--ignore-overlay"];
+/// `--help` between its `busbar <release>` line and the source repository.
+const HELP: &str = include_str!("cli/help.txt");
+/// What `--generate-signing-key` says on stderr after the key.
+const SIGNING_KEY_GUIDE: &str = include_str!("cli/signing-key.txt");
+
+/// The command line. Every option takes its own value, so a value spelled like a flag is never read as one.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Argv {
+    /// `-c`/`--config <path>`.
+    pub config: Option<String>,
+    /// `--providers <path>`.
+    pub providers: Option<String>,
+    /// `--config-only`: boot from the config file alone.
+    pub config_only: bool,
+    /// `--stdio`: serve the one plane line route on stdin/stdout.
+    pub stdio: bool,
+    /// `--log <filter>`: this run's console log filter.
+    pub log: Option<String>,
+    /// The principal-transition values, in `TRANSITION` order.
+    pub transition: [Option<String>; 4],
+    /// Every other argument, in order: the first one is the command.
+    pub words: Vec<String>,
+    /// The first malformed option; nothing runs past it.
+    pub refusal: Option<&'static str>,
+}
+
+impl Argv {
+    /// Reads `args` (without the program name) as rc1 reads them.
+    pub fn parse(args: &[String]) -> Self {
+        let mut argv = Self::default();
+        let mut rest = args.iter();
+        while let Some(arg) = rest.next() {
+            // `--name=value` splits; `--`, `-` and short clusters (`-cfoo`, `-c=x`) stay whole words.
+            let (name, mut attached) = match arg.strip_prefix("--").and_then(|n| n.split_once('='))
+            {
+                Some((name, value)) => (&arg[..name.len() + 2], Some(value.to_owned())),
+                None => (arg.as_str(), None),
+            };
+            let slot = TRANSITION.iter().position(|flag| *flag == name);
+            let refusal = match (name, slot) {
+                ("--config" | "-c" | "--providers", _) => PATH_VALUES,
+                ("--log", _) => LOG_VALUE,
+                (_, Some(_)) => TRANSITION_VALUES,
+                ("--stdio", _) => {
+                    let again = argv.stdio.then_some("--stdio is given more than once");
+                    let wrong = attached.is_some().then_some("--stdio takes no value");
+                    argv.refuse(wrong.or(again));
+                    argv.stdio = true;
+                    continue;
+                }
+                _ => {
+                    if attached.is_none() && name == "--config-only" {
+                        argv.config_only = true;
+                    } else {
+                        let short = name.starts_with("-c=");
+                        argv.refuse(short.then_some("use -c <path> or --config=<path>"));
+                        argv.words.push(arg.clone());
+                    }
+                    continue;
+                }
+            };
+            let value = attached.take().or_else(|| rest.next().cloned());
+            let value = value.unwrap_or_default();
+            let dash = slot == Some(0) && value == "-";
+            argv.refuse((value.is_empty() || (value.starts_with('-') && !dash)).then_some(refusal));
+            let again = match (name, slot) {
+                (_, Some(slot)) => argv.transition[slot]
+                    .replace(value)
+                    .map(|_| "duplicate principal transition flag"),
+                ("--log", _) => argv
+                    .log
+                    .replace(value)
+                    .map(|_| "--log is given more than once"),
+                ("--providers", _) => {
+                    argv.providers = Some(value);
+                    None
+                }
+                _ => {
+                    argv.config = Some(value);
+                    None
+                }
+            };
+            argv.refuse(again);
+        }
+        argv
+    }
+
+    fn refuse(&mut self, refusal: Option<&'static str>) {
+        if let Some(refusal) = refusal {
+            self.refusal.get_or_insert(refusal);
+        }
+    }
+
+    /// The command line's shape: `Err` is the usage refusal to print; `Ok(true)` means a principal transition
+    /// owns the whole command line.
+    fn usage(&self) -> Result<bool, String> {
+        let invalid = |reason: &str| {
+            let text = format!("{reason}; try 'busbar --help'");
+            format!("[error] {}", Refusal::new(9102, text))
+        };
+        if let Some(refusal) = self.refusal {
+            return Err(invalid(refusal));
+        }
+        if self.transition.iter().any(Option::is_some) {
+            return self.transition().map(|()| true).map_err(invalid);
+        }
+        if let (true, Some(word)) = (self.stdio, self.words.first()) {
+            let reason = format!("--stdio serves and does not combine with '{word}'");
+            return Err(invalid(&reason));
+        }
+        match REMOVED
+            .iter()
+            .find(|flag| self.words.iter().any(|w| w == *flag))
+        {
+            Some(flag) => Err(format!(
+                "busbar: the flag '{flag}' is removed, use --config-only. Try 'busbar --help'."
+            )),
+            None => Ok(false),
+        }
+    }
+
+    /// A principal transition's flags fit together (rc1 runs it once the Store is open).
+    fn transition(&self) -> Result<(), &'static str> {
+        let [input, action, attestation, bootstrap] = &self.transition;
+        if self.config_only || self.stdio || !self.words.is_empty() {
+            return Err(
+                "principal transition accepts only --config and --providers alongside its flags",
+            );
+        }
+        let input = input
+            .as_deref()
+            .ok_or("--transition-action requires --principal-transition")?;
+        let action = action.as_deref().filter(|a| ACTIONS.contains(a)).ok_or(
+            "--transition-action must be inspect, prepare, check, apply, verify, initialize-fresh, initialize-fresh-and-serve or reauthorize",
+        )?;
+        if action == "inspect" && input != "-" {
+            Err("inspect requires --principal-transition - (no input document)")
+        } else if (action == "apply") != attestation.is_some() {
+            Err("--transition-attestation is required only for apply")
+        } else if bootstrap.is_some() && action != "initialize-fresh-and-serve" {
+            Err("--fresh-record-bootstrap requires initialize-fresh-and-serve")
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// `busbar --help`, byte for byte as rc1 renders it.
+pub(crate) fn help() -> String {
+    let release = busbar_artifact_metadata::release::RELEASE;
+    let source = env!("CARGO_PKG_REPOSITORY");
+    format!("busbar {release}\n\n{} {source}\n", HELP.trim_end())
+}
+
+/// `--generate-signing-key`: a fresh ed25519 seed as 64 hex chars on stdout, the wiring guidance on stderr.
+fn signing_key() -> (String, String, u8) {
+    match busbar_crypto::ed25519::SigningKey::generate() {
+        Ok(key) => {
+            let mut hex = String::with_capacity(65);
+            for byte in key.seed() {
+                let _ = write!(hex, "{byte:02x}");
+            }
+            hex.push('\n');
+            (hex, format!("\n{SIGNING_KEY_GUIDE}"), 0)
+        }
+        Err(error) => {
+            let text = format!("could not generate a signing key: {error}");
+            (
+                String::new(),
+                format!("[error] {}\n", Refusal::new(9011, text)),
+                FAILURE,
+            )
+        }
+    }
+}
+
+/// `--print-metadata-blocklist`: the built-in metadata denylist, then the operator's `security.blocked_metadata_hosts`, one
+/// entry a line. A config file that does not parse adds nothing and is named on stderr (never its text).
+fn metadata_blocklist(argv: &Argv) -> (String, String, u8) {
+    let path = busbar_config::locate(argv.config.as_deref());
+    let mut stderr = String::new();
+    let read = || {
+        std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| busbar_admin::blocked_hosts(&text))
+    };
+    let added = match path.exists().then(read) {
+        Some(Some(added)) => added,
+        Some(None) => {
+            let path = path.display();
+            let text = format!(
+                "config at {path} did not parse; printing the built-in metadata denylist \
+                 only (security.blocked_metadata_hosts skipped). Run busbar normally to see \
+                 the parse error"
+            );
+            stderr = format!("warning: {}\n", Refusal::new(3014, text));
+            Vec::new()
+        }
+        None => Vec::new(),
+    };
+    let mut stdout = String::new();
+    for entry in busbar_admin::METADATA
+        .iter()
+        .copied()
+        .chain(added.iter().map(String::as_str))
+    {
+        stdout.push_str(entry);
+        stdout.push('\n');
+    }
+    (stdout, stderr, 0)
+}
+
+/// `--list-plugins`: the plugins directory's inventory under the config's `plugins:` block, from the manifests
+/// alone (nothing is loaded, nothing written). Informational: it succeeds over untrusted or invalid tarballs.
+fn list_plugins(argv: &Argv) -> (String, String, u8) {
+    let path = busbar_config::locate(argv.config.as_deref());
+    let listed = busbar_config::load(&path, argv.providers.as_deref())
+        .map_err(|refusal| refusal.to_string())
+        .and_then(|settled| {
+            // rc1's CLI_LIST_PLUGINS_TRUST_INVALID.
+            busbar_host::image::dir::inventory(&settled.plugins)
+                .map_err(|why| Refusal::new(6010, why).to_string())
+        });
+    match listed {
+        Ok(text) => (text, String::new(), 0),
+        Err(why) => (String::new(), format!("[error] {why}\n"), FAILURE),
+    }
+}
+
+/// `--restore <config.yaml>`: restores the authenticated 1.5.5 rollback copy `<config>.1.5.5`.
+fn restore_config(argv: &Argv) -> (String, String, u8) {
+    let Some(target) = argv
+        .words
+        .get(1)
+        .map(String::as_str)
+        .or(argv.config.as_deref())
+    else {
+        return (
+            String::new(),
+            format!(
+                "[error] {}\n",
+                Refusal::new(
+                    9102,
+                    "--restore requires <config.yaml>; try 'busbar --help'"
+                )
+            ),
+            USAGE,
+        );
+    };
+    match busbar_config::stamp::restore_original(
+        std::path::Path::new(target),
+        busbar_engine::atrest::Sealer::load,
+    ) {
+        Ok(()) => (format!("restored {target}\n"), String::new(), 0),
+        Err(refusal) => (String::new(), format!("[error] {refusal}\n"), FAILURE),
+    }
+}
+
+/// `--principal-transition`: dispatches to `busbar_engine::transition::run`.
+fn principal_transition(linked: &[Linked], argv: &Argv) -> (String, String, u8, bool) {
+    let [input, action, attestation, bootstrap] = &argv.transition;
+    let path = busbar_config::locate(argv.config.as_deref());
+    let settled = match busbar_config::load(&path, argv.providers.as_deref()) {
+        Ok(s) => s,
+        Err(r) => return (String::new(), format!("[error] {r}\n"), FAILURE, false),
+    };
+    let images = crate::admit_all(linked).unwrap_or_default();
+    let res = busbar_engine::transition::run(
+        &images,
+        &settled,
+        input.as_deref().unwrap_or_default(),
+        action.as_deref().unwrap_or_default(),
+        attestation.as_deref(),
+        bootstrap.as_deref(),
+    );
+    if res.should_serve {
+        (
+            String::new(),
+            String::new(),
+            crate::boot::serve_with_store(linked, argv, res.store),
+            true,
+        )
+    } else {
+        (res.stdout, res.stderr, res.code, false)
+    }
+}
+
+/// The process's command line: answers what needs no configuration and refuses the rest.
+pub(crate) fn run(linked: &[Linked], build: Build, args: &[String]) -> ExitCode {
+    let argv = Argv::parse(args);
+    let (stdout, stderr, code) = match (argv.usage(), argv.words.first().map(String::as_str)) {
+        (Err(text), _) => (String::new(), format!("{text}\n"), USAGE),
+        (Ok(true), _) => {
+            let (out, err, code, served) = principal_transition(linked, &argv);
+            if served {
+                return ExitCode::from(code);
+            }
+            (out, err, code)
+        }
+        (_, Some("--version" | "-V")) => (crate::version_text(build, linked), String::new(), 0),
+        (_, Some("--build-info")) => (format!("{}\n", build.info), String::new(), 0),
+        (_, Some("--help" | "-h")) => (help(), String::new(), 0),
+        (_, Some("--generate-signing-key")) => signing_key(),
+        (_, Some("--validate")) => return ExitCode::from(crate::boot::validate(linked, &argv)),
+        (_, Some("--print-metadata-blocklist")) => metadata_blocklist(&argv),
+        (_, Some("--list-plugins")) => list_plugins(&argv),
+        (_, Some("--restore")) => restore_config(&argv),
+        (_, None) if argv.stdio => return ExitCode::from(crate::boot::stdio(linked, &argv)),
+        (_, None) => return ExitCode::from(crate::boot::serve(linked, &argv)),
+        (_, Some(word)) => {
+            let text = format!("unrecognized argument '{word}'; try 'busbar --help'");
+            let text = format!("[error] {}\n", Refusal::new(9101, text));
+            (String::new(), text, USAGE)
+        }
+    };
+    let _ = std::io::stdout().lock().write_all(stdout.as_bytes());
+    let _ = std::io::stderr().lock().write_all(stderr.as_bytes());
+    ExitCode::from(code)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Argv {
+        Argv::parse(&args.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>())
+    }
+
+    fn usage(args: &[&str]) -> Result<bool, String> {
+        parse(args).usage()
+    }
+
+    #[test]
+    fn options_take_their_values_in_every_spelling() {
+        let argv = parse(&[
+            "-c",
+            "a.yaml",
+            "--providers=p.yaml",
+            "--config-only",
+            "--validate",
+        ]);
+        assert_eq!(argv.config.as_deref(), Some("a.yaml"));
+        assert_eq!(argv.providers.as_deref(), Some("p.yaml"));
+        assert!(argv.config_only);
+        assert_eq!(argv.words, ["--validate"]);
+        assert_eq!(argv.refusal, None);
+        assert_eq!(parse(&["--config=x"]).config.as_deref(), Some("x"));
+    }
+
+    #[test]
+    fn a_missing_empty_or_flag_like_value_is_refused() {
+        for args in [
+            &["--config"][..],
+            &["-c"],
+            &["--providers"],
+            &["--config", "--version"],
+            &["--config="],
+            &["--validate", "--config"],
+        ] {
+            let refused = usage(args).expect_err("refused");
+            assert!(refused.contains(PATH_VALUES), "{args:?}: {refused}");
+            assert!(refused.starts_with("[error] BUSBAR-9102: "), "{refused}");
+        }
+        assert_eq!(parse(&["--log"]).refusal, Some(LOG_VALUE));
+        assert_eq!(
+            parse(&["-c=x"]).refusal,
+            Some("use -c <path> or --config=<path>")
+        );
+    }
+
+    #[test]
+    fn removed_flags_name_config_only_in_any_position() {
+        for args in [
+            &["--safe-mode"][..],
+            &["--validate", "--safe-mode"],
+            &["--config-only", "--safe-mode"],
+        ] {
+            let refused = usage(args).expect_err("refused");
+            assert_eq!(
+                refused,
+                "busbar: the flag '--safe-mode' is removed, use --config-only. Try 'busbar --help'."
+            );
+        }
+        assert!(usage(&["--ignore-overlay"])
+            .expect_err("refused")
+            .contains("'--ignore-overlay' is removed"));
+    }
+
+    #[test]
+    fn stdio_is_stated_once_and_combines_with_no_command() {
+        assert_eq!(
+            parse(&["--stdio", "--stdio"]).refusal,
+            Some("--stdio is given more than once")
+        );
+        assert_eq!(
+            parse(&["--stdio=1"]).refusal,
+            Some("--stdio takes no value")
+        );
+        assert!(usage(&["--stdio", "--validate"])
+            .expect_err("refused")
+            .contains("does not combine with '--validate'"));
+        assert_eq!(usage(&["--stdio", "-c", "x"]), Ok(false));
+    }
+
+    #[test]
+    fn a_principal_transition_owns_the_command_line() {
+        assert_eq!(
+            usage(&[
+                "--principal-transition",
+                "-",
+                "--transition-action",
+                "inspect"
+            ]),
+            Ok(true)
+        );
+        let apply = usage(&[
+            "--principal-transition",
+            "p.json",
+            "--transition-action",
+            "apply",
+        ]);
+        assert!(apply
+            .expect_err("refused")
+            .contains("--transition-attestation is required only for apply"));
+        let extra = usage(&[
+            "--principal-transition",
+            "-",
+            "--transition-action",
+            "inspect",
+            "--validate",
+        ]);
+        assert!(extra
+            .expect_err("refused")
+            .contains("accepts only --config and --providers"));
+        let twice = parse(&[
+            "--transition-action",
+            "check",
+            "--transition-action",
+            "check",
+        ]);
+        assert_eq!(twice.refusal, Some("duplicate principal transition flag"));
+    }
+
+    #[test]
+    fn unknown_words_and_values_stay_words() {
+        let argv = parse(&["--migrate-config", "x", "--validate=1", "--", "-Vx"]);
+        assert_eq!(
+            argv.words,
+            ["--migrate-config", "x", "--validate=1", "--", "-Vx"]
+        );
+        assert_eq!(argv.usage(), Ok(false));
+    }
+
+    #[test]
+    fn the_help_is_rc1s_text() {
+        let help = help();
+        assert!(help.starts_with(&format!(
+            "busbar {}\n\nUSAGE:\n",
+            busbar_artifact_metadata::release::RELEASE
+        )));
+        assert!(help.contains("\n    --config-only       boot from the config file alone"));
+        assert!(help.contains("(the Store overlay is left untouched)\n\nENDPOINTS (once running"));
+        assert!(help.ends_with(
+            "metrics\n\nDocs: https://getbusbar.com   ·   Source: https://github.com/GetBusbar/busbar\n"
+        ));
+    }
+
+    #[test]
+    fn the_signing_key_is_64_hex_and_the_guide_names_no_key() {
+        let (key, guide, code) = signing_key();
+        assert_eq!(code, 0);
+        assert_eq!(key.trim_end().len(), 64);
+        assert!(key.trim_end().bytes().all(|b| b.is_ascii_hexdigit()));
+        assert!(!guide.contains(key.trim_end()));
+        assert!(guide.starts_with("\n# ed25519 signing key") && guide.ends_with("virtual key.\n"));
+    }
+}

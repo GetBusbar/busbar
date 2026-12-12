@@ -1,0 +1,32 @@
+[package]
+# rc3 (pm/designs/RC3-DESIGN.md §1.1): the six locked steps, money, audit and stored formats (budget 14,000 lines)
+name = "busbar-engine"
+version = "1.6.0"
+publish = false
+edition = "2021"
+rust-version = "1.97"
+description = "rc3 core: the six locked steps, money, audit and stored formats (budget 14,000 lines)"
+license = "Apache-2.0"
+
+[dependencies]
+busbar-errors = { path = "../busbar-errors" }
+busbar-config = { path = "../busbar-config" }
+busbar-host = { path = "../busbar-host" }
+# The plane kind's request, target and answer codec (`host_side::codec::plane`): the one decoder of a plane answer.
+busbar-plugin-sdk = { path = "../busbar-plugin-sdk", features = ["host", "codec", "config", "date"] }
+# The generation in force: the plane servings an apply or reload swaps whole (RC3-DESIGN §1.4).
+arc-swap = { workspace = true }
+# The key table's token digest and its constant-time compare, and the mint's random id and secret.
+busbar-crypto = { path = "../busbar-crypto", features = ["dtls"] }
+# DTLS 1.2 endpoint for ROLE_DATAGRAM media sessions (pinned in workspace Cargo.lock).
+dimpl = { version = "=0.9.0", default-features = false }
+# The live-answer cut: a key change wakes every answer admitted on it (watch), and its expiry is a deadline (time).
+tokio = { version = "1", default-features = false, features = ["sync", "time", "macros", "net", "rt"] }
+# The quantile sketch of the metric registry's distributions, with rc1's parameters (rc1 reaches it through metrics-util).
+sketches-ddsketch = "0.3"
+
+[features]
+release-engine = []
+
+[lints]
+workspace = true

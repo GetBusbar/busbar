@@ -1,0 +1,15 @@
+[package]
+# rc3 (pm/designs/RC3-DESIGN.md §1.1): every refusal code, status and text (budget 500 lines)
+name = "busbar-errors"
+version = "1.6.0"
+publish = false
+edition = "2021"
+rust-version = "1.97"
+description = "rc3 core: every refusal code, status and text (budget 500 lines)"
+license = "Apache-2.0"
+
+[dependencies]
+
+
+[lints]
+workspace = true

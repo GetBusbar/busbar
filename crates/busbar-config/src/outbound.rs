@@ -1,0 +1,220 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! The outbound trust a deployment states, read into busbar-host's `tls` values: rc1's `outbound.tls` store
+//! (`roots`, `trust_anchors`, `destinations`) and a provider entry's own `tls:` block (`trust`, `pin_spki`). Also
+//! `telemetry.response_headers.server_timing` (1.5.x's `advanced.response_headers`), the one response header core
+//! adds on request.
+
+use busbar_errors::Refusal;
+use busbar_host::tls::{Destination, Outbound, Trust};
+use busbar_plugin_sdk::yaml::prelude::*;
+
+/// rc1's BOOT_FATAL_ERROR.
+const BOOT_FATAL: u16 = 9007;
+
+fn refuse(why: String) -> Refusal {
+    Refusal::new(BOOT_FATAL, format!("config.yaml: {why}"))
+}
+
+/// One PEM source: inline text, `{file: PATH}` (read once, here) or `{env: NAME}`.
+fn source(at: &str, value: &Value) -> Result<String, Refusal> {
+    if let Some(text) = value.as_str() {
+        return Ok(text.to_owned());
+    }
+    if let Some(path) = value.get("file").and_then(Value::as_str) {
+        return std::fs::read_to_string(path)
+            .map_err(|e| refuse(format!("{at}: cannot read {path}: {e}")));
+    }
+    if let Some(name) = value.get("env").and_then(Value::as_str) {
+        return std::env::var(name)
+            .map_err(|_| refuse(format!("{at}: the environment variable {name} is not set")));
+    }
+    Err(refuse(format!(
+        "{at}: a PEM source is inline text, {{file: PATH}} or {{env: NAME}}"
+    )))
+}
+
+/// The items of a one-or-many value (absent and null: none).
+fn items(value: Option<&Value>) -> Vec<&Value> {
+    match value {
+        None | Some(Value::Null) => Vec::new(),
+        Some(value) => match value.as_sequence() {
+            Some(seq) => seq.iter().collect(),
+            None => vec![value],
+        },
+    }
+}
+
+fn sources(at: &str, value: Option<&Value>) -> Result<Vec<String>, Refusal> {
+    let mut out = Vec::new();
+    for (i, item) in items(value).into_iter().enumerate() {
+        out.push(source(&format!("{at}[{i}]"), item)?);
+    }
+    Ok(out)
+}
+
+fn pins(at: &str, value: Option<&Value>) -> Result<Vec<[u8; 32]>, Refusal> {
+    let mut out: Vec<[u8; 32]> = Vec::new();
+    for (i, item) in items(value).into_iter().enumerate() {
+        let pin = item.as_str().and_then(busbar_host::tls::pin).ok_or_else(|| {
+            refuse(format!(
+                "{at}[{i}] is not a SHA-256 SubjectPublicKeyInfo digest; write `sha256/<base64>` of the \
+                 32-byte digest, or 64 hex digits optionally prefixed `sha256:`"
+            ))
+        })?;
+        if !out.contains(&pin) {
+            out.push(pin);
+        }
+    }
+    Ok(out)
+}
+
+/// `outbound.tls`: rc1's defaults when absent (the bundled roots, no destination).
+pub(crate) fn read(doc: &Value) -> Result<Outbound, Refusal> {
+    let mut out = Outbound::default();
+    let Some(outbound) = doc.get("outbound") else {
+        return Ok(out);
+    };
+    out.allow_private = outbound
+        .get("block_private_addresses")
+        .and_then(Value::as_bool)
+        == Some(false);
+    let Some(tls) = outbound.get("tls") else {
+        return Ok(out);
+    };
+    match tls.get("roots").and_then(Value::as_str) {
+        None | Some("bundled" | "system") => {}
+        Some("none") => out.base.roots = false,
+        Some(other) => {
+            return Err(refuse(format!(
+                "outbound.tls.roots: `{other}` is not `bundled`, `system` or `none`"
+            )))
+        }
+    }
+    out.base.anchors = sources("outbound.tls.trust_anchors", tls.get("trust_anchors"))?;
+    let entries = tls.get("destinations").and_then(Value::as_sequence);
+    for (i, entry) in entries.into_iter().flatten().enumerate() {
+        let at = format!("outbound.tls.destinations[{i}]");
+        let matches = entry.get("match").and_then(Value::as_str).ok_or_else(|| {
+            refuse(format!(
+                "{at}: `match` names a host, a *.domain, an IP or a CIDR"
+            ))
+        })?;
+        if entry.get("plaintext").and_then(Value::as_bool) == Some(true) {
+            return Err(refuse(
+                "`plaintext` on an `outbound.tls.destinations` entry is refused: set `insecure_transport: \
+                 { accept: plaintext, reason: \"...\" }` on the instance that needs it"
+                    .into(),
+            ));
+        }
+        let pin_only = entry.get("verify").and_then(Value::as_str) == Some("pin");
+        let pins = pins(
+            &format!("{at}.pin_spki_sha256"),
+            entry.get("pin_spki_sha256"),
+        )?;
+        if pin_only && pins.is_empty() {
+            return Err(refuse(format!(
+                "outbound.tls.destinations entry `{matches}` sets `verify: pin` but lists no `pin_spki_sha256` pin"
+            )));
+        }
+        out.destinations.push(Destination {
+            matches: matches.to_owned(),
+            trust: Trust {
+                roots: false,
+                anchors: sources(&format!("{at}.trust_anchors"), entry.get("trust_anchors"))?,
+                pins,
+                pin_only,
+            },
+            include_roots: entry.get("include_roots").and_then(Value::as_bool) == Some(true),
+        });
+    }
+    Ok(out)
+}
+
+/// A provider entry's own `tls:` block (`trust:` an operator CA for this upstream, `pin_spki:` its key pins), on top
+/// of the outbound store.
+pub(crate) fn provider(name: &str, entry: &Value) -> Result<Option<Trust>, Refusal> {
+    let Some(tls) = entry.get("tls").filter(|tls| !matches!(tls, Value::Null)) else {
+        return Ok(None);
+    };
+    let at = format!("providers.{name}.tls");
+    Ok(Some(Trust {
+        roots: true,
+        anchors: sources(&format!("{at}.trust"), tls.get("trust"))?,
+        pins: pins(&format!("{at}.pin_spki"), tls.get("pin_spki"))?,
+        pin_only: false,
+    }))
+}
+
+/// Whether `Server-Timing` is on: `telemetry.response_headers.server_timing` (or its 1.5.x home under
+/// `advanced:`); off by default, as rc1's.
+pub(crate) fn server_timing(doc: &Value) -> bool {
+    response_header(doc, "server_timing")
+}
+
+/// Whether `x-busbar-route-policy` / `x-busbar-route-target` are on: `telemetry.response_headers.route_policy`
+/// (or its 1.5.x home under `advanced:`); off by default, as rc1's.
+pub(crate) fn route_policy(doc: &Value) -> bool {
+    response_header(doc, "route_policy")
+}
+
+fn response_header(doc: &Value, name: &str) -> bool {
+    ["telemetry", "advanced"].iter().any(|root| {
+        doc.get(root)
+            .and_then(|r| r.get("response_headers"))
+            .and_then(|h| h.get(name))
+            .and_then(Value::as_bool)
+            == Some(true)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn doc(text: &str) -> Value {
+        let parsed: Result<Value, _> = busbar_plugin_sdk::yaml::from_str(text);
+        parsed.unwrap_or(Value::Null)
+    }
+
+    #[test]
+    fn the_store_reads_its_roots_anchors_and_destinations() {
+        let hex = "ab".repeat(32);
+        let store = read(&doc(&format!(
+            "outbound:\n  tls:\n    roots: none\n    trust_anchors: [\"BASE\"]\n    destinations:\n      - match: \"127.0.0.1\"\n        trust_anchors: [\"CA\"]\n        pin_spki_sha256: \"sha256:{hex}\"\n"
+        )))
+        .expect("reads");
+        assert!(!store.base.roots);
+        assert_eq!(store.base.anchors, ["BASE"]);
+        let entry = store.destinations.first().expect("one entry");
+        assert_eq!(entry.matches, "127.0.0.1");
+        assert_eq!(entry.trust.anchors, ["CA"]);
+        assert_eq!(entry.trust.pins, [[0xab; 32]]);
+        assert_eq!(
+            read(&doc("listen: a\n")).expect("reads"),
+            Outbound::default()
+        );
+    }
+
+    #[test]
+    fn a_pin_only_entry_without_a_pin_and_a_bad_pin_are_refused() {
+        assert!(read(&doc(
+            "outbound:\n  tls:\n    destinations:\n      - match: a.example\n        verify: pin\n"
+        ))
+        .is_err());
+        assert!(provider("p", &doc("tls:\n  pin_spki: [\"sha256:zz\"]\n")).is_err());
+        assert_eq!(provider("p", &doc("base_url: x\n")).expect("reads"), None);
+    }
+
+    #[test]
+    fn server_timing_is_off_unless_turned_on() {
+        assert!(!server_timing(&doc("listen: a\n")));
+        assert!(server_timing(&doc(
+            "telemetry:\n  response_headers:\n    server_timing: true\n"
+        )));
+        assert!(!server_timing(&doc(
+            "telemetry:\n  response_headers:\n    server_timing: false\n"
+        )));
+    }
+}

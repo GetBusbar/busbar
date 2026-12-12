@@ -1,27 +1,14 @@
 [package]
 name = "busbar"
 version = "1.6.0"
-publish = false            # internal workspace crate; never goes to crates.io
+publish = false
 edition = "2021"
-# `rust-version` rationale: see busbar-kernel/Cargo.toml — one pinned number, set to what CI verifies.
 rust-version = "1.97"
-description = "Busbar composition root: one governed path (authenticate, verify, approve, admit, route, audit) for every plane plugin, in one self-contained Rust binary."
-# The help footer's Source line reads this (`env!("CARGO_PKG_REPOSITORY")`), never a literal in core.
+description = "Unbundled Busbar core binary (rc3): every plugin arrives dropped into plugins/."
 repository = "https://github.com/GetBusbar/busbar"
 license = "Apache-2.0"
-autotests = false
-autobenches = false
-autoexamples = false
 
-# CORE: the composition root with no plugin linked; every plugin arrives dropped into `plugins/`.
-# Packaging assigns the HTTP carrier to its separately installed image. This grants no admission:
-# boot requires the signed image and checks its transport kind and role before serving claims.
-# The default distribution (dist/default) compiles this same source with standard plugins linked.
-# framed-duplex: the separately installed transport-ws image (owner ruling: former built-ins are separate
-# plugins), which also takes the upgraded connection of a WebSocket route; as in dist/default.
 [package.metadata.busbar.installed-carriers]
-# framed-messages: the separately installed transport-grpc image (owner ruling: former built-ins are separate plugins),
-# whose protocol word `grpc` is the one the A2A plane's gRPC leg names (T_PROTOCOL); as in dist/default.
 framed-messages = "busbar-transport-grpc"
 http = "busbar-transport-http"
 framed-duplex = "busbar-transport-ws"
@@ -30,159 +17,20 @@ rtc = "busbar-transport-webrtc"
 [[bin]]
 name = "busbar"
 path = "src/main.rs"
-test = false
-bench = false
-
-[[test]]
-name = "test_source_gen"
-path = "src/test_source_gen_tests.rs"
-
-# The engine binary names the installed transport-grpc image as its framed-messages carrier (a gRPC-only A2A agent
-# is dialled, not refused 503).
-[[test]]
-name = "framed_messages_carrier"
-path = "tests/framed_messages_carrier.rs"
-
-# LINT-RULES R16 (SHUTDOWN-HANG §7a): parses root/shutdown.rs and main.rs; every shutdown wait is
-# bounded by the drain owner, nothing is aborted, nothing blocks the control thread.
-[[test]]
-name = "shutdown_waits"
-path = "tests/shutdown_waits.rs"
-
-# SEALING-FIX r20 §9 test 31: the release graph never enables busbar-kernel-audit/test-support.
-[[test]]
-name = "release_build_has_no_test_support"
-path = "tests/release_build_has_no_test_support.rs"
-
-# DEPENDENCY HEALTH (7 Dec 2026): the release graph holds no rcgen or yasna (bit-vec CVE-2026-68510).
-[[test]]
-name = "release_graph_has_no_rcgen"
-path = "tests/release_graph_has_no_rcgen.rs"
-
-# RELEASE-ENGINE: core alone and the default distribution reach the loader's release mode only with `release-engine`.
-[[test]]
-name = "release_engine_feature"
-path = "tests/release_engine_feature.rs"
-
-[[test]]
-name = "installed_carriers"
-path = "tests/installed_carriers.rs"
-
-[[test]]
-name = "blank_store_module"
-path = "tests/blank_store_module.rs"
 
 [dependencies]
-busbar-ports = { path = "../busbar-ports" }
-async-trait = { workspace = true }
-busbar-core-oauth2 = { path = "../busbar-core-oauth2" }
-busbar-core-admin = { path = "../busbar-core-admin", default-features = false }
-busbar-core-connector = { path = "../busbar-core-connector" }
-busbar-plugin-loader = { path = "../plugin-loader" }
-busbar-plugin-sdk = { path = "../busbar-plugin-sdk", features = ["host"] }
-busbar-kernel = { path = "../busbar-kernel", default-features = false }
-busbar-migrate = { path = "../busbar-migrate" }
-busbar-contract = { path = "../busbar-contract" }
-# Named only to turn on the facade's `dtls` feature from this crate's default features (DATAGRAM-CARRIER design section 9).
-busbar-crypto = { path = "../busbar-crypto" }
-busbar-kernel-identity = { path = "../busbar-kernel-identity" }
-busbar-kernel-ledger = { path = "../busbar-kernel-ledger" }
-busbar-kernel-egress = { path = "../busbar-kernel-egress" }
-busbar-kernel-breaker = { path = "../busbar-kernel-breaker" }
-busbar-kernel-wal = { path = "../busbar-kernel-wal" }
-busbar-kernel-audit = { path = "../busbar-kernel-audit" }
-serde_json = { workspace = true }
-hex = { workspace = true }
-serde = { workspace = true }
-arc-swap = { workspace = true }
-foldhash = { workspace = true }
-tower = { workspace = true, features = ["util"] }
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal", "io-util", "process"] }
-axum = { workspace = true }
-http-body = { workspace = true }
-hyper = { workspace = true }
-hyper-util = { workspace = true }
-tokio-util = { workspace = true }
-bytes = { workspace = true }
-zeroize = { workspace = true }
-tracing = { workspace = true }
-idna_adapter = { workspace = true }
-lexopt = { workspace = true }
-metrics = { workspace = true }
-core_affinity = { workspace = true }
-socket2 = { workspace = true }
+busbar-core = { path = "../busbar-core" }
+busbar-crypto = { path = "../busbar-crypto", default-features = false }
+busbar-host = { path = "../busbar-host" }
 
 [target.'cfg(not(target_env = "msvc"))'.dependencies]
-tikv-jemallocator = { workspace = true }
-
-# Close-on-exec before the migrate re-exec (root/migrate.rs).
-[target.'cfg(unix)'.dependencies]
-close_fds = { workspace = true }
+tikv-jemallocator = "0.6"
 
 [features]
-# DTLS (busbar-crypto `dtls`): the root crates turn it on, never a library crate. A private backend
-# without DTLS items builds with `--no-default-features`.
 default = ["dtls"]
 dtls = ["busbar-crypto/dtls"]
-# The harness build (never shipped): HARNESS-SIGN's first-party key hook and `--store-kit`.
-test-harness = ["busbar-kernel/store-kit"]
-# An engine built for release (opt-in; RELEASE-ENGINE): the loader admits released contract lines only (pins/),
-# so a dev-stamped plugin is refused. busbar-release passes it for the tag builds and their rehearsal, as
-# dist/default's `release-engine` does for the default distribution; every other build is a dev engine.
-release-engine = ["busbar-plugin-loader/release-engine"]
-
-[build-dependencies]
-# Gzips the admin API document the manifest declares (`[package.metadata.busbar.admin-openapi]`).
-flate2 = { workspace = true }
-serde_json = { workspace = true }
-
-[dev-dependencies]
-tokio = { workspace = true, features = ["test-util"] }
-tracing-subscriber = { workspace = true }
-# The legacy-signing chain builder of the existing audit fixtures (SEALING-FIX §3.2).
-busbar-kernel-audit = { path = "../busbar-kernel-audit", features = ["test-support"] }
-# Root trust tests bind admin trust to one real KernelServices (kernel test fixtures).
-busbar-kernel = { path = "../busbar-kernel", default-features = false, features = ["test-support"] }
-busbar-core-admin = { path = "../busbar-core-admin", default-features = false, features = ["test-support"] }
-# First-party fixtures carry a real release seal (`sign::seal_test_artifact`); no admission bypass.
-busbar-plugin-loader = { path = "../plugin-loader", features = ["test-support"] }
-busbar-contract = { path = "../busbar-contract", features = ["tls", "stage-probe", "test-seal"] }
-# The seam's tests count busbar_migrate's entries (MIGRATE-ON-BOOT §9 C1 (sz2)).
-busbar-migrate = { path = "../busbar-migrate", features = ["counted"] }
-proc-macro2 = { workspace = true }
-syn = { workspace = true }
-# External fixtures used by this source when the distribution runs its unit tests.
-
-[target.'cfg(not(target_env = "msvc"))'.dev-dependencies]
-tikv-jemalloc-ctl = { workspace = true }
-stats_alloc = { workspace = true }
+test-harness = ["busbar-core/test-harness"]
+release-engine = ["busbar-core/release-engine"]
 
 [lints]
 workspace = true
-
-# THE CLIENT CREDENTIAL FIELDS OF THE CORE-ONLY DOWNLOAD (G04; reviewer 2A-sec n1, designs/TWO-DOWNLOADS): this
-# manifest builds the shipped core-only binary, and a plane dropped into it reaches the same client credentials
-# as in the default distribution, so it states the same two lists dist/default/Cargo.toml states (read by
-# src/linked_gen.rs, stated once by the root before any configuration is read; a build stating none does not
-# start). The root test `stated_credential_fields_tests` holds the two manifests to the same lists.
-# The header 1.5.5 read the operator credential from, retired by 1.6.0: refused naming Bearer, never a carrier.
-[package.metadata.busbar.operator-auth]
-retired_header = "x-admin-token"
-
-# The request head fields, beyond core's own `authorization`, `proxy-authorization` and `cookie`, a client
-# presents a credential in: withheld from every plane, kept by no keep list, never a record label.
-[package.metadata.busbar.client-credentials]
-fields = "x-api-key api-key x-goog-api-key x-amz-security-token"
-
-# Known non-FIPS plugins: plugins whose native client drivers or authentication rely on non-FIPS
-# cryptography. Under default FIPS posture (plugins.trust.fips_strict: false), they load with
-# compliance callouts classified as `known_non_fips`; under fips_strict: true they are refused.
-[package.metadata.busbar.known-non-fips]
-busbar-store-oracle = "Oracle store requires non-FIPS authentication algorithms and native driver cannot use a FIPS-validated crypto module"
-busbar-store-oracle-plugin = "Oracle store requires non-FIPS authentication algorithms and native driver cannot use a FIPS-validated crypto module"
-store-oracle = "Oracle store requires non-FIPS authentication algorithms and native driver cannot use a FIPS-validated crypto module"
-oracle = "Oracle store requires non-FIPS authentication algorithms and native driver cannot use a FIPS-validated crypto module"
-busbar-store-mysql = "MySQL store uses native client authentication and TLS that cannot use a FIPS-validated crypto module"
-busbar-store-mysql-plugin = "MySQL store uses native client authentication and TLS that cannot use a FIPS-validated crypto module"
-store-mysql = "MySQL store uses native client authentication and TLS that cannot use a FIPS-validated crypto module"
-mysql = "MySQL store uses native client authentication and TLS that cannot use a FIPS-validated crypto module"

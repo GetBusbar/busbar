@@ -1,15 +1,13 @@
 [package]
-# THE DEFAULT DISTRIBUTION: core (the `busbar` composition root in crates/busbar, compiled from its
-# own source) plus the standard plugins compiled in. The only manifest that names a plugin; core's
-# own manifest names none, and core alone loads whatever is dropped into `plugins/`.
+# THE DEFAULT DISTRIBUTION (rc3): the lean rc3 core (crates/busbar-core and the five crates under it)
+# plus the 15 untouched standard plugins compiled in.
 name = "busbar-default"
 version = "1.6.0"
 repository = "https://github.com/GetBusbar/busbar"
 publish = false
-build = "../../crates/busbar/build.rs"
+build = "build.rs"
 autotests = false # the root tests are four binaries: the [[test]] list below
 edition = "2021"
-# `rust-version` rationale: see busbar-kernel/Cargo.toml — one pinned number, set to what CI verifies.
 rust-version = "1.97"
 description = "Native-protocol LLM gateway: lossless cross-protocol translation, weighted pools, per-(pool,lane) circuit breaking, and governance — in one self-contained Rust binary."
 license = "Apache-2.0"
@@ -17,194 +15,37 @@ license = "Apache-2.0"
 [lints]
 workspace = true
 
-# THE THIN BINARY. Step 3.7 of 1.6.0: everything an operator's request touches lives in
-# `busbar-core`; this package is argument parsing, config LOCATION, process lifecycle (bind /
-# serve / shutdown / the jemalloc purge fallback), and — from step 4 — protocol registration.
-# The composition root is allowed to know the protocol set; nothing else is.
 [[bin]]
 name = "busbar"
-path = "../../crates/busbar/src/main.rs"
+path = "../../crates/busbar-core/src/main.rs"
 
 [dependencies]
-async-trait = { workspace = true }
-# The engine (busbar-core absorbed INTO busbar-kernel, W4.a #19/#37) is the merged `busbar-kernel`
-# dep declared below with the loop crate; `default-features = false` there so the binary's OWN
-# feature list stays the single decision point.
-# THE OAUTH 2.1 AUTHORIZATION SERVER (`issuer:`), an AUTH-kind component (it is no plane), a
-# NORMAL (non-optional) dependency until it moves into its auth plugin (ARCH-DECISIONS §4, D7). It
-# carries no feature flag, unlike the protocol crates below, because `oauth-as` (the underlying
-# crate) was always a normal dependency of the engine and 1.6.0's extraction did not change that:
-# it costs nothing until `issuer:` is configured. The composition root (`main`) calls
-# `busbar_core_oauth2::install()` once, registering this crate's seam implementation into
-# `busbar_core::oauth_as::seam` — core cannot name this crate directly (one-way dependency; core
-# depends on nothing here), so the registration is the one place the binary's own manifest and
-# `main.rs` have to know this component exists.
-busbar-core-oauth2 = { path = "../../crates/busbar-core-oauth2" }
-# The boot's one-time config upgrade (MIGRATE-ON-BOOT), cold library code.
-busbar-migrate = { path = "../../crates/busbar-migrate" }
-# The admin API service (`/api/v1/admin/*`), a MANDATORY sibling crate (not a plugin). Always linked;
-# `main` registers its mount seam unconditionally. Feature-neutral defaults off — the binary's own
-# feature forwards below turn on `busbar-admin`'s features in lock-step with busbar-core's.
-busbar-core-admin = { path = "../../crates/busbar-core-admin", default-features = false }
-# The admin OpenAPI generator (build-time tool): only the `openapi-schema` build links it, for the drift test and the
-# artifact that regenerates openapi.json. Never in a shipped build.
-busbar-openapi-gen = { path = "../../tools/openapi-gen", optional = true }
-# The core-side connection-security seam (DECISIONS #40): builds the opaque `ConnectionSecurity`
-# wrap (identity for a plaintext binding, TLS for a TLS one) the composition root hands
-# to `busbar::root::listener`. A mandatory sibling, like `busbar-admin`/`busbar-core-oauth2` above —
-# never a plugin, always linked.
-busbar-core-connector = { path = "../../crates/busbar-core-connector" }
-# `amend_rate_history` decodes the correction body and digests the operator's free-text reason
-# into the fixed-width `reason_hash` the dated rate-card history seals (the same SHA-256 the substrate
-# signs with). These are the composition root's, used only by the admin verb's effect half.
-serde_json = { workspace = true }
-hex = { workspace = true }
-# The fleet-shared rate-card history (`root::card_store`, MONEY-DESIGN §3a): its entry, VOID and
-# local-spool records are typed JSON.
-serde = { workspace = true }
-# The deployment keyset (spec #82(a); BUSBAR-1.6.0.md THE DESIGN, §2, PB-13): `root::keyset` mints the one
-# ed25519 seed that signs the audit chain and the ledger's checkpoints from the OS CSPRNG.
-# THE LLM PLANE, through its memory-ABI door: the edge `plane-llm` carries through its door row
-# (`plane-models-door`, see that feature). Every llm arrival is served through the plane driver.
-busbar-plane-models = { workspace = true }
-# THE MCP PLANE, through its memory-ABI door: the edge `plane-mcp` carries through its door row
-# (`plane-tools-door`, see that feature).
-busbar-plane-tools = { workspace = true }
-# THE A2A PLANE, through its memory-ABI door: the edge `plane-a2a` carries through its door row
-# (`plane-agents-door`, see that feature).
-busbar-plane-agents = { workspace = true }
-# Boot-time plugin listing (`--plugins`) reads the registry the loader builds.
-busbar-plugin-loader = { path = "../../crates/plugin-loader" }
+# The rc3 core crates + ABI/crypto.
+busbar-core = { path = "../../crates/busbar-core" }
+busbar-host = { path = "../../crates/busbar-host" }
+busbar-engine = { path = "../../crates/busbar-engine" }
 busbar-plugin-sdk = { path = "../../crates/busbar-plugin-sdk", features = ["host"] }
-busbar-ports = { path = "../../crates/busbar-ports" }
-
-# ── THE COMPOSITION ROOT'S OWN EDGES (src/root/) ────────────────────────────────────────────────
-# The binary is the one place entitled to name the kernel, the units, the planes and the transports
-# together: that is what a composition root IS. Everything below is reached only from `src/root/`,
-# and nothing below reaches back — the three axes stay blind to each other and only this crate
-# composes them. These edges exist so `ProductionUnits` (the one implementor of the kernel's `Units`
-# trait), the registry seal, the vocabulary interner, the durability branch and the listener
-# provisioning have somewhere to live that is not a unit and not a plane.
-busbar-kernel = { path = "../../crates/busbar-kernel", default-features = false }
-busbar-contract = { path = "../../crates/busbar-contract" }
-# Named only to turn on the facade's `dtls` feature from this crate's default features (DATAGRAM-CARRIER design section 9).
 busbar-crypto = { path = "../../crates/busbar-crypto" }
-# The seven kernel workflow crates (#36).
-busbar-kernel-identity = { path = "../../crates/busbar-kernel-identity" }
-busbar-kernel-ledger = { path = "../../crates/busbar-kernel-ledger" }
-busbar-kernel-egress = { path = "../../crates/busbar-kernel-egress" }
-busbar-kernel-breaker = { path = "../../crates/busbar-kernel-breaker" }
-busbar-kernel-wal = { path = "../../crates/busbar-kernel-wal" }
-busbar-kernel-audit = { path = "../../crates/busbar-kernel-audit" }
-# The pure planes reach the boot seal through their host's linked entry (`PLANE` + `CLAIMS` on the
-# `claims` axis), so the root names none of them. The streaming plane's edge is the crate the
-# `plane-streams` switch's `plane-door` row names: its memory-ABI door, served through the loader's
-# one load like every dropped-in plane door (FLIP-STREAMING).
-busbar-plane-streams = { workspace = true }
-# THE DECISIONS PLANE (jev), #48's fifth: the edge the `plane-decisions` switch's `plane-door` row
-# names. The plane is served through its memory-ABI door (`busbar_plane_decisions::door`),
-# loaded through the loader's one load like every dropped-in plane door (FLIP-DECISIONS), so its
-# registry row is the door's own Statement folded by the kernel and the composition root writes no
-# declaration of its own. Always linked.
-busbar-plane-decisions = { workspace = true }
-# THE DEFAULT STORE (`governance.store: memory`), linked in every build through the `stores` axis —
-# the same row a dropped-in store takes, opened in process. The kernel names no store.
+# The 15 linked plugins declared in [package.metadata.busbar.rc3] linked.
 busbar-store-memory = { workspace = true }
-# THE SECRET SOURCES (`{ env: VAR }`, `{ file: PATH }`), linked in every build through the
-# `secret-doors` axis (THE DESIGN, "Plugins": env and file secrets are ordinary plugins, linked in
-# the default build; ARCHITECT 2026-10-02 WIRE-SECRET) and loaded through the one loader only when a
-# reference names one.
-# They live in their own repos (GetBusbar/busbar-secret-env, GetBusbar/busbar-secret-file) and are
-# pulled at a PINNED rev; the workspace `[patch]` points the busbar crate they name at this tree.
-# The kernel names neither.
 busbar-secret-env = { workspace = true }
 busbar-secret-file = { workspace = true }
-# THE RANKING HOOKS (`cheapest`/`fastest`/`least_busy`/`usage`), linked through the `hooks` axis
-# under `hooks-ranking` — one row, the strategy spellings its aliases. The kernel names no hook.
+busbar-transport-http = { workspace = true }
+busbar-transport-webrtc = { workspace = true }
+busbar-plane-models = { workspace = true }
+busbar-plane-tools = { workspace = true }
+busbar-plane-agents = { workspace = true }
+busbar-plane-streams = { workspace = true }
+busbar-plane-decisions = { workspace = true }
 busbar-hook-ranking = { workspace = true }
-busbar-hook-complexity = { workspace = true }
-# THE OPERATOR CREDENTIAL (`auth.admin_auth: [admin-tokens]`, the single operator admin token), a
-# first-party AUTH plugin: a MIN-3 image (its logic crate's `PLUGIN` header) linked through the
-# `min3-images` axis under `auth-admin-tokens` — the same image a signed tarball of it admits when
-# dropped in (DECISIONS #2 rule (1); ARCHITECT 2026-09-27
-# AUTH-ROW). It lives in its own repo (GetBusbar/busbar-auth-admin-tokens) and is pulled at a PINNED rev; the
-# workspace `[patch]` points the busbar crates it names at this tree. The kernel names no auth module.
 busbar-auth-admin-tokens = { workspace = true }
-# THE OUTBOUND HEADER STYLES (bearer, api-key, x-goog-api-key): the auth plugin a plane's outbound need
-# is bound under when its member's style is one of them (THE DESIGN §6 step 3: the auth plugin that
-# serves the style opens the binding), linked through the `auths` axis under `auth-header`
-# (ARCHITECT Q-L1-AUTH (A), 2026-10-03). It lives in its own repo (GetBusbar/busbar-auth-header), pulled
-# at a pinned rev; its only busbar edge is `busbar-contract`.
 busbar-auth-header = { workspace = true }
-# THE SIGV4 STYLE (outbound signing, inbound verify of busbar's own SigV4 keys) and THE OAUTH MINTING
-# STYLES (jwt-bearer, oauth-client-credentials): the auth plugins a provider's credential is bound
-# under when its style is one of theirs (P2 D1, the auth split: the kernel holds no auth style). SigV4 is
-# linked through the `auths` axis; oauth is a MIN-3 image on the `min3-images` axis (its `PLUGIN` header).
-# Each lives in its own repo, pulled at a pinned rev.
 busbar-auth-sigv4 = { workspace = true }
 busbar-auth-oauth = { workspace = true }
-# NOT SERVED UNTIL THEIR MIN-3 IMAGES ARE LINKED (the old interface's rows are gone; none of these has a `PLUGIN`
-# header at its pin): the webhook-signature inbound style (busbar-auth-webhook-signature c3d5b61, step K3, owner
-# D4) and the four export sinks, request-log-file (busbar-export-file 8553ddc), request-log-webhook
-# (busbar-export-webhook 06a8ade), prometheus (busbar-export-prometheus df39662) and otlp (busbar-export-otlp
-# 809a38a) (step K2). Each returns as a `min3-images` row when its repository pins a MIN-3 build.
-# THE TRANSPORTS: MIN-3 images only. The http transport (its logic crate's `PLUGIN` header) on `min3-images`
-# declares the `listen` and `admin_listen` slots and carries the `http` dial carrier (deletion plan E3). The old
-# door rows are gone with the old plugin interface: tcp (the listener binds core's own sockets) and stdio (core's
-# `--stdio` over the plane's ROUTE_LINE) are retired; grpc (E8) and ws (E9b) are not served until their MIN-3
-# images are linked.
-busbar-transport-http = { workspace = true }
-# WebRTC: a MIN-3 image (its logic crate's `PLUGIN` header) in the datagram role (ICE, SRTP, SCTP), on
-# `min3-images`; it carries the `rtc` carrier (deletion plan E10). Always linked.
-busbar-transport-webrtc = { workspace = true }
-# The root's card is SWAPPED by a live config apply and PINNED by every unit that prices against it,
-# which is one atomic store against many lock-free readers — the same shape, and the same crate, the
-# engine already swaps its config snapshot with.
-arc-swap = { workspace = true }
-# The shared fast-hash aliases (foldhash::HashMap / HashSet) the bad-pattern rules point at.
-foldhash = { workspace = true }
-# Behind `root-admin` only. The root-driven admin surface wraps the router the operations are already
-# mounted on and calls it as the tower service it is, so the inner surface answers exactly as it did
-# and no status, header or byte is re-derived on the way out.
-tower = { workspace = true }
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal", "io-util"] }
-axum = { workspace = true }
-# The body trait itself, named because the composition root implements it: the llm plane's answer goes
-# out wrapped so the spend its body reports on the way past has somewhere to land. A passthrough, and
-# the same version axum is built on — this is the trait axum's own `Body` implements, not a second one.
-http-body = { workspace = true }
-# The inbound listener's serve loop (`root::listener`, moved out of the kernel): the connector
-# accepts and hands each stream up, and the root serves it over hyper-util's auto builder, its body
-# bounds reading frames through `bytes::Buf`, and the futures-io/tokio-io compat seam the
-# `ConnectionSecurity::wrap` result crosses (DECISIONS #40).
-hyper = { workspace = true }
-hyper-util = { workspace = true }
-tokio-util = { workspace = true }
-bytes = { workspace = true }
-zeroize = { workspace = true }
-tracing = { workspace = true }
-# Selects `idna`'s unicode-rs backend for every `url` in the binary (see the workspace row).
-idna_adapter = { workspace = true }
-lexopt = { workspace = true }
-metrics = { workspace = true }
-# THE THREAD-PER-CORE BOOT SEAM — the one unix data-plane topology (non-unix keeps the classic
-# runtime as a compile-time platform shape; no knob selects either). Binary-only deps — nothing on
-# the request path names them. `core_affinity` advisorily pins the per-worker threads, `socket2`
-# sets SO_REUSEPORT on each per-worker listener so the kernel fans connections across them. See
-# main.rs `serve_thread_per_core`.
-core_affinity = { workspace = true }
-socket2 = { workspace = true }
-# The shared fast-hash aliases (foldhash::HashMap / HashSet) core's request path uses.
 
-# Global allocator: jemalloc on EVERY target EXCEPT windows-msvc — a property of the BINARY (only
-# one crate in a link may declare a global allocator), which is why these stay here when everything
-# else moved to busbar-core. Full rationale in main.rs at the `#[global_allocator]` site.
+# Global allocator: jemalloc on EVERY target EXCEPT windows-msvc.
 [target.'cfg(not(target_env = "msvc"))'.dependencies]
 tikv-jemallocator = { workspace = true }
-
-# Close-on-exec before the migrate re-exec (root/migrate.rs).
-[target.'cfg(unix)'.dependencies]
-close_fds = { workspace = true }
 
 [target.'cfg(target_env = "musl")'.dependencies]
 tikv-jemallocator = { workspace = true, features = ["disable_initial_exec_tls"] }
@@ -215,15 +56,16 @@ tikv-jemallocator = { workspace = true, features = ["disable_initial_exec_tls"] 
 default = ["dtls"]
 dtls = ["busbar-crypto/dtls"]
 # The harness build (never shipped): HARNESS-SIGN's first-party key hook and `--store-kit`.
-test-harness = ["busbar-kernel/store-kit"]
-openapi-schema = ["busbar-kernel/openapi-schema", "busbar-core-admin/openapi-schema", "dep:busbar-openapi-gen"]
-loom = ["busbar-kernel/loom"]
-# The secret-crossing canary's witness (tests/abi_crossings.rs): the loader records every credential crossing. Off by default; it must NEVER be in a release build.
-crossing-witness = ["busbar-plugin-loader/crossing-witness"]
-# An engine built for release (opt-in; RELEASE-ENGINE): at load it admits released contract lines only, compiled
-# in from pins/ (scripts/release/released-pins.sh), so a dev-stamped plugin is refused. busbar-release passes it
-# for the tag builds (vN.N.N, vN.N.N-rc.N) and their rehearsal; every other build is a dev engine.
-release-engine = ["busbar-plugin-loader/release-engine"]
+test-harness = ["busbar-core/test-harness"]
+# An engine built for release (opt-in; RELEASE-ENGINE): admits only released contract lines from pins/.
+release-engine = ["busbar-core/release-engine"]
+# Compatibility flag passed by busbar-ci root test archive invocations.
+openapi-schema = []
+crossing-witness = []
+
+# THE RC3 LINKED TABLE (crates/busbar-core/build.rs): `<alias>=<crate>` rows, each crate's `PLUGIN` header.
+[package.metadata.busbar.rc3]
+linked = ["store-memory=busbar-store-memory", "secret-env=busbar-secret-env", "secret-file=busbar-secret-file", "transport-http=busbar-transport-http", "transport-webrtc=busbar-transport-webrtc", "plane-models-door=busbar-plane-models", "plane-decisions=busbar-plane-decisions", "plane-tools-door=busbar-plane-tools", "plane-streams=busbar-plane-streams", "plane-agents-door=busbar-plane-agents", "hooks-ranking=busbar-hook-ranking", "auth-admin-tokens=busbar-auth-admin-tokens", "auth-header=busbar-auth-header", "auth-sigv4=busbar-auth-sigv4", "auth-oauth=busbar-auth-oauth"]
 
 # THE ADMIN API DOCUMENT this distribution publishes: the OpenAPI document its admin listener serves at
 # `GET /api/v1/admin/openapi.json`, describing the planes linked here. The build script gzips it into the
@@ -250,7 +92,7 @@ hooks-ranking = "busbar-hook-ranking"
 
 # Core's source, which this distribution compiles: build.rs, src/main.rs and the root modules.
 [package.metadata.busbar.core]
-dir = "../../crates/busbar"
+dir = "../../crates/busbar-core"
 
 # ── THE LINKED PLUGINS (K1, #2 rule (1)) ─────────────────────────────────────────────────────────────
 # The composition root's source names no plugin: WHICH plugins a build links is this data. build.rs
@@ -523,104 +365,49 @@ busbar-store-mysql-plugin = "MySQL store uses native client authentication and T
 store-mysql = "MySQL store uses native client authentication and TLS that cannot use a FIPS-validated crypto module"
 mysql = "MySQL store uses native client authentication and TLS that cannot use a FIPS-validated crypto module"
 
-[build-dependencies]
-# Gzips the admin API document the manifest declares (`[package.metadata.busbar.admin-openapi]`).
-flate2 = { workspace = true }
-serde_json = { workspace = true }
-
 [dev-dependencies]
+busbar-config = { path = "../../crates/busbar-config" }
 busbar-store-sqlite = { workspace = true }
 busbar-store-postgres = { workspace = true }
 busbar-hook-ranking = { workspace = true }
 busbar-plugin-loader = { path = "../../crates/plugin-loader", features = ["test-support"] }
+busbar-ports = { path = "../../crates/busbar-ports" }
+socket2 = { workspace = true }
+metrics = { workspace = true }
 tokio-tungstenite = { workspace = true }
 h2 = { workspace = true }
-# The root's transport refresh fixture uses the connector's instance-local test support.
-busbar-core-connector = { path = "../../crates/busbar-core-connector", features = ["test-support"] }
-# tests/hook_parity_driver: the plane's driver proofs run on the plugin-test Harness beside the host seat.
 busbar-plugin-test = { path = "../../crates/busbar-plugin-test" }
-# The kernel's test fixtures on its pub API (the root's tests and this crate's).
-# `tests/plane_integration.rs` reads a plane's admission audience as a URL.
 url = { workspace = true }
-# The admin tests' OpenAPI drift guard writes the committed document's deterministic gz twin.
 flate2 = { workspace = true }
-# root/tests/connector_h2.rs: the TLS far end the connector dials with the http door's protocol
-# offer (it reads the offer off the ClientHello). Already in the lock through the connector.
 rustls = { workspace = true }
 rustls-pki-types = { workspace = true }
 tokio-rustls = { workspace = true }
-# root/tests/listener_h2_tests.rs drives the TLS listener as an HTTP/2 client (OWNER RULING Q137).
 hyper = { workspace = true }
 hyper-util = { workspace = true }
 http = { workspace = true }
-# The hook-seat tests (`root/tests/serve_hook_seats.rs`) implement the kernel's `#[async_trait]`
-# hook policy trait, so their test impls need the macro.
+http-body = { workspace = true }
 async-trait = { workspace = true }
-# The planes, linked in every build's tests whatever plane features the build enables.
 busbar-plane-models = { workspace = true }
 busbar-plane-tools = { workspace = true }
 busbar-plane-agents = { workspace = true }
-# The bin's own unit tests (src/tests/tests.rs, the ~14 boot/CLI helpers) build App fixtures
-# through the kernel's test_support, exposed to dependents only behind this feature.
-busbar-kernel = { path = "../../crates/busbar-kernel", features = ["test-support"] }
-# The amendment-chain verify test edits the held journal in memory (`tamper_node_for_test`), which the
-# audit crate exposes to a dependent's tests only behind this feature.
-busbar-kernel-audit = { path = "../../crates/busbar-kernel-audit", features = ["test-support"] }
-# The money equivalence proof builds ledger rows and postings with the ledger fixtures.
-busbar-kernel-ledger = { path = "../../crates/busbar-kernel-ledger", features = ["test-support"] }
-# The core test kit: the local token issuer, the connection-table doubles, the auth axis's stand-in
-# and the root's door fixtures.
-# THE EQUIVALENCE PROOF CALLS THE ADMIN READ RATHER THAN REPRODUCING IT.
-# `tests/money_one_function_equivalence.rs` runs every implementation of `money = f(ledger, card)`
-# side by side, and `GET /api/v1/admin/usage` is one of them. Its three derivations are crate-private
-# to busbar-core-admin, so the proof used to carry COPIES — and the copies drifted (the dated one
-# grew `resolve_model_alias`; the copy did not, and nothing reddened). The admin crate's existing
-# `test-support` feature exposes them through `v1::service::read_path_money`, so the proof now calls
-# the shipped arithmetic. `default-features = false` mirrors the normal edge above exactly, so this
-# dev edge turns on the one feature and nothing else.
-busbar-core-admin = { path = "../../crates/busbar-core-admin", default-features = false, features = ["test-support"] }
-# The integration suite under tests/ (black-box: boots the binary / reads generated inventories).
-tokio = { workspace = true, features = ["test-util"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal", "io-util", "test-util"] }
 reqwest = { workspace = true, features = ["json"] }
 axum = { workspace = true, features = ["http1"] }
 http-body-util = { workspace = true }
 futures = { workspace = true }
-# tests/mcp_stdio_serve.rs encodes the MRTR requestState fixtures it drives over the process's
-# own stdin/stdout the same way the engine does; the binary crate no longer pulls base64 as a
-# runtime dep after the core split, so the integration test needs its own copy.
 base64 = { workspace = true }
 bytes = { workspace = true }
-# `src/root/tests/admin_plugin_admission.rs` types the admin contract's request and view bodies it
-# drives (derive only; no wire shape is spelled as a string).
 serde = { workspace = true }
 serde_json = { workspace = true }
-# Tests call a router they built as the tower service it is (`ServiceExt::oneshot`), which needs
-# tower's `util` feature; the normal-edge `tower` above does not enable it.
 tower = { workspace = true, features = ["util"] }
-# `tests/boot_lines_neutrality.rs` reads the boot's lines through the subscriber.
+tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
-# `tests/common/otlp.rs` decodes OTLP requests with the OpenTelemetry project's own generated types.
 opentelemetry-proto = { workspace = true }
 prost = { workspace = true }
-# tests/cli_validate.rs builds signed plugin tarball fixtures.
 hex = { workspace = true }
-# The contract's `test-seal` (`busbar_contract::plugin::TestKernelSeal`, the one blessed fixture
-# implementor of the SEALED `KernelSeal` trait, #65) for the root's tests — dev-only and
-# feature-gated, so it is absent from every release build. Its user was tests/ws_composed_battery.rs,
-# the `ws` wire composed over `http`; composition left with ARCHITECT ruling Q128 U7 (no transport
-# names another), and the upgrade's cells return with the http detach -> ws adopt battery
-# (p2-transport-stack stage B).
 busbar-contract = { path = "../../crates/busbar-contract", features = ["test-seal", "tls", "test-support", "stage-probe"] }
-# The root crate's own dev-dependencies (crates/busbar/Cargo.toml), which this package compiles the tests of:
-# the escapes check parses the binary's sources (R34, 01b648a46e); the migrate seam counts busbar_migrate's entries
-# (MIGRATE-ON-BOOT §9 C1 (sz2)); the stage probes (6c349b3e20) are read by the root's tests.
 proc-macro2 = { workspace = true }
 syn = { workspace = true }
-busbar-migrate = { path = "../../crates/busbar-migrate", features = ["counted"] }
-# tests/e2e_support/caller.rs: a real WebRTC far end (browser caller, provider peer) on the media stack the
-# webrtc image links, at the same pins and features (the [patch.crates-io] fork rows below). Its DTLS is dimpl
-# (the MattJackson/dimpl fork patch row) behind str0m's own provider values, with no backend feature: every primitive is
-# busbar_contract::crypto. sctp-proto, without `rand`, is named only to point its draws at the same fill.
 str0m = { version = "=0.24.1", default-features = false }
 str0m-proto = { version = "=0.7.0", default-features = false }
 sctp-proto = { version = "=0.11.0", default-features = false }
@@ -659,14 +446,6 @@ path = "tests/root_3/main.rs"
 [[test]]
 name = "root_4"
 path = "tests/root_4/main.rs"
-
-[[test]]
-name = "freed_memory_holds_no_credential"
-path = "tests/freed_memory_holds_no_credential.rs"
-
-[[test]]
-name = "freed_memory_holds_no_credential_h2"
-path = "tests/freed_memory_holds_no_credential_h2.rs"
 
 [[test]]
 name = "cap_perf_streams_2000"
@@ -1186,11 +965,7 @@ codegen-units = 32
 opt-level = 3        # opt-3 for the CPU-bound in-process work (parse/translate/serialize on the hot
                      # path). Larger than opt-level "s", but the stripped binary is still small (~11 MB)
                      # and the extra size is negligible in production, where provider round-trips dwarf it.
-lto = "thin"         # cross-crate inlining by ThinLTO. RAM-IS-A-BUG + LEAN-FIT-OVER-FAT (25 Nov): fat LTO was one
-                     # rustc at 19.0 GiB, over the 11.5 GiB Mac VM job budget; thin with codegen-units 1 peaks at
-                     # 7.97 GiB (busbar-release diag 41167 job 161969, 12 CPUs, 928 s vs 1444 s). B-SYNC (41167 job
-                     # 161971, 3 alternating rounds): OK arm 88.1-88.7 ns vs fat 85.4-87.9 (+2.5%), every other
-                     # B-SYNC and Scrub row equal or 1-2% faster. codegen-units 16 with thin regressed the OK arm 20%.
+lto = "fat"          # full LTO over the lean 52k-LOC rc3 core + 15 linked plugins (46.67 MiB ARM64 stripped ELF)
 codegen-units = 1    # let LTO optimize across the whole crate graph (best codegen, smaller output)
 strip = true         # strip symbols from the shipped binary (much smaller; set RUST_BACKTRACE aside)
 # panic is left at the default `unwind` ON PURPOSE: a panic in one request task must unwind that

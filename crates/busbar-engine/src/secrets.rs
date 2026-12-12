@@ -1,0 +1,673 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! Secret custody (Stage-2 Subsystem 2c): manages opened `KindCode::Secret` plugin instances,
+//! zeroizing TTL-bounded secret cache, `D_SUGAR` role uniqueness, and cycle-guarded resolution.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use busbar_config::{Key, Settled};
+use busbar_errors::Refusal;
+use busbar_host::egress::Accept;
+use busbar_host::kinds::Secret;
+use busbar_host::needs::Opening;
+use busbar_host::Image;
+use busbar_plugin_sdk::ffi::KindCode;
+use busbar_plugin_sdk::host_side::CallStack;
+use busbar_plugin_sdk::secret as s;
+use busbar_plugin_sdk::secure::SecureVec;
+
+const BOOT_FATAL: u16 = 9007;
+const DEFAULT_TTL_SECS: u64 = 300;
+
+type CacheKey = (Box<str>, [u8; 32]);
+
+struct CachedSecret {
+    value: SecureVec,
+    expires_at: Instant,
+}
+
+/// Core's secret custody layer: owns opened `KindCode::Secret` instances and a zeroizing TTL cache.
+pub struct SecretCustody {
+    sources: HashMap<Box<str>, Arc<Secret>>,
+    ttls: HashMap<Box<str>, Duration>,
+    cache: Mutex<HashMap<CacheKey, CachedSecret>>,
+    default_ttl: Duration,
+}
+
+impl std::fmt::Debug for SecretCustody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SecretCustody")
+            .field("sources", &self.sources.len())
+            .finish()
+    }
+}
+
+fn json_string(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 2);
+    out.push('"');
+    for ch in raw.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                use std::fmt::Write as _;
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn find_secret_image<'a>(images: &'a [Image], module: &str) -> Option<&'a Image> {
+    images.iter().find(|img| {
+        if img.kind != KindCode::Secret {
+            return false;
+        }
+        if img.answers_to(module) {
+            return true;
+        }
+        Secret::describe_meta(img).is_ok_and(|meta| {
+            meta.sugars
+                .iter()
+                .any(|sugar| sugar.alias && sugar.word.as_ref() == module)
+        })
+    })
+}
+
+/// Validates `D_SUGAR` role uniqueness (`SUGAR_ROLE_FILL` and `SUGAR_ROLE_PATH` at most once each)
+/// and `D_RESOLVES_OFFLINE` linked-only invariant across all admitted `KindCode::Secret` images.
+fn validate_secret_images(images: &[Image]) -> Result<(), String> {
+    let mut fill_owner: Option<Box<str>> = None;
+    let mut path_owner: Option<Box<str>> = None;
+    for img in images.iter().filter(|i| i.kind == KindCode::Secret) {
+        let meta = Secret::describe_meta(img).map_err(|r| r.text)?;
+        for sugar in &meta.sugars {
+            if sugar.role == s::SUGAR_ROLE_FILL {
+                if let Some(prev) = &fill_owner {
+                    return Err(format!(
+                        "two secret plugins declare SUGAR_ROLE_FILL: '{}' and '{}'",
+                        prev, sugar.word
+                    ));
+                }
+                fill_owner = Some(sugar.word.clone());
+            } else if sugar.role == s::SUGAR_ROLE_PATH {
+                if let Some(prev) = &path_owner {
+                    return Err(format!(
+                        "two secret plugins declare SUGAR_ROLE_PATH: '{}' and '{}'",
+                        prev, sugar.word
+                    ));
+                }
+                path_owner = Some(sugar.word.clone());
+            }
+        }
+    }
+    Ok(())
+}
+
+impl SecretCustody {
+    /// `--validate` check over `KindCode::Secret` images, `secrets:` instances, and `Key::Module` references.
+    pub fn check(images: &[Image], settled: &Settled) -> Vec<String> {
+        let mut refusals = Vec::new();
+        if let Err(why) = validate_secret_images(images) {
+            refusals.push(why);
+        }
+        let mut configured = Vec::new();
+        for spec in settled.secrets() {
+            let Some(img) = find_secret_image(images, &spec.module) else {
+                refusals.push(format!(
+                    "secrets.{}: secret module '{}' is not admitted",
+                    spec.name, spec.module
+                ));
+                continue;
+            };
+            if let Err(refusal) = Secret::check(
+                img,
+                &spec.name,
+                spec.settings_json.as_bytes(),
+                Accept(spec.accept),
+            ) {
+                refusals.push(format!("secrets.{}: {}", spec.name, refusal.text));
+            }
+            configured.push(spec.name);
+        }
+        let known = |module: &str| {
+            configured.iter().any(|n| n == module) || find_secret_image(images, module).is_some()
+        };
+        for provider in &settled.providers {
+            if let Some(Key::Module { module, .. }) = &provider.api_key {
+                if !known(module) {
+                    refusals.push(format!(
+                        "providers.{}.api_key: secret module '{module}' is not admitted",
+                        provider.name
+                    ));
+                }
+            }
+        }
+        for (at, module, _) in settled.module_auth_secrets() {
+            if !known(&module) {
+                refusals.push(format!(
+                    "BUSBAR-3129: `{at}`: secret module '{module}' is not admitted"
+                ));
+            }
+        }
+        match settled.signing_key() {
+            Some(Key::Module { module, .. }) if !known(&module) => {
+                refusals.push(format!(
+                    "auth.signing_key: secret module '{module}' is not admitted"
+                ));
+            }
+            Some(Key::File(path)) => {
+                let readable = std::fs::read_to_string(&path)
+                    .ok()
+                    .is_some_and(|s| !s.trim().is_empty());
+                if !readable {
+                    refusals.push(format!(
+                        "auth.signing_key: cannot read signing key file '{}'",
+                        path.display()
+                    ));
+                }
+            }
+            _ => {}
+        }
+        refusals
+    }
+
+    /// Opens every linked `D_RESOLVES_OFFLINE` secret plugin (`secret-env`, `secret-file`) followed by
+    /// operator-configured `secrets.<name>` instances.
+    pub fn open(images: &[Image], settled: &Settled, opening: &Opening) -> Result<Self, Refusal> {
+        validate_secret_images(images).map_err(|why| Refusal::new(BOOT_FATAL, why))?;
+        let mut sources: HashMap<Box<str>, Arc<Secret>> = HashMap::new();
+        let mut ttls: HashMap<Box<str>, Duration> = HashMap::new();
+        for img in images
+            .iter()
+            .filter(|i| i.kind == KindCode::Secret && i.linked)
+        {
+            let meta = Secret::describe_meta(img)?;
+            if !meta.resolves_offline {
+                continue;
+            }
+            let opened = Arc::new(Secret::open(
+                img,
+                img.alias.as_ref(),
+                b"{}",
+                opening,
+                Accept::default(),
+            )?);
+            sources.insert(img.alias.as_ref().into(), Arc::clone(&opened));
+            sources.insert(img.name.as_str().into(), Arc::clone(&opened));
+            for sugar in &meta.sugars {
+                sources.insert(sugar.word.clone(), Arc::clone(&opened));
+            }
+        }
+        for spec in settled.secrets() {
+            let Some(img) = find_secret_image(images, &spec.module) else {
+                return Err(Refusal::new(
+                    BOOT_FATAL,
+                    format!(
+                        "secrets.{}: secret module '{}' is not admitted",
+                        spec.name, spec.module
+                    ),
+                ));
+            };
+            let opened = Arc::new(Secret::open(
+                img,
+                &spec.name,
+                spec.settings_json.as_bytes(),
+                opening,
+                Accept(spec.accept),
+            )?);
+            let ttl = Duration::from_secs(spec.cache_ttl_s.max(1));
+            ttls.insert(spec.name.as_str().into(), ttl);
+            sources.insert(spec.name.as_str().into(), Arc::clone(&opened));
+            if !sources.contains_key(spec.module.as_str()) {
+                ttls.insert(spec.module.as_str().into(), ttl);
+                sources.insert(spec.module.as_str().into(), opened);
+            }
+        }
+        for provider in &settled.providers {
+            if let Some(Key::Module { module, .. }) = &provider.api_key {
+                if !sources.contains_key(module.as_str()) {
+                    return Err(Refusal::new(
+                        BOOT_FATAL,
+                        format!(
+                            "providers.{}.api_key: secret module '{module}' is not admitted",
+                            provider.name
+                        ),
+                    ));
+                }
+            }
+        }
+        let custody = Self {
+            sources,
+            ttls,
+            cache: Mutex::new(HashMap::new()),
+            default_ttl: Duration::from_secs(DEFAULT_TTL_SECS),
+        };
+        for (at, module, settings_json) in settled.module_auth_secrets() {
+            let Some(secret) = custody.sources.get(module.as_str()) else {
+                return Err(Refusal::new(
+                    3129,
+                    format!("`{at}`: secret module '{module}' is not admitted"),
+                ));
+            };
+            if secret.meta().resolves_offline {
+                let key = Key::Module {
+                    module: module.clone(),
+                    settings_json,
+                };
+                match custody.resolve_key_coded_sync(&key) {
+                    Ok(Some(bytes)) if !bytes.as_slice().iter().all(u8::is_ascii_whitespace) => {}
+                    Ok(_) => {
+                        return Err(Refusal::new(
+                            3129,
+                            format!(
+                                "`{at}`: secret module '{module}' did not resolve: empty or blank value"
+                            ),
+                        ));
+                    }
+                    Err((code, _)) => {
+                        let class = Self::class_text(code);
+                        return Err(Refusal::new(
+                            3129,
+                            format!("`{at}`: secret module '{module}' did not resolve: {class}"),
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(custody)
+    }
+
+    /// Resolves `(source, settings_json)` through the opened `KindCode::Secret` instance with zeroizing TTL caching.
+    pub async fn resolve(
+        &self,
+        source: &str,
+        settings_json: &[u8],
+        stack: CallStack,
+    ) -> Result<SecureVec, Refusal> {
+        let Some(secret) = self.sources.get(source).cloned() else {
+            return Err(Refusal::new(
+                BOOT_FATAL,
+                format!("secret module '{source}' is not admitted"),
+            ));
+        };
+        let cache_key = (
+            Box::<str>::from(source),
+            busbar_crypto::sha256(settings_json),
+        );
+        if !secret.meta().resolves_offline {
+            let guard = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(hit) = guard.get(&cache_key) {
+                if Instant::now() < hit.expires_at {
+                    return Ok(hit.value.clone());
+                }
+            }
+        }
+        let resolved = secret.resolve(settings_json, stack).await?;
+        if !secret.meta().resolves_offline {
+            let base_ttl = self.ttls.get(source).copied().unwrap_or(self.default_ttl);
+            let ttl = resolved
+                .lease_s
+                .filter(|s| *s > 0)
+                .map_or(base_ttl, |s| Duration::from_secs(s).min(base_ttl));
+            let mut guard = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.insert(
+                cache_key,
+                CachedSecret {
+                    value: resolved.value.clone(),
+                    expires_at: Instant::now() + ttl,
+                },
+            );
+        }
+        Ok(resolved.value)
+    }
+
+    /// Resolves a [`Key`] through the real `KindCode::Secret` ABI, returning `(refusal_code, text)` on failure.
+    pub async fn resolve_key_coded(&self, key: &Key) -> Result<Option<SecureVec>, (u16, String)> {
+        match key {
+            Key::None => Ok(None),
+            Key::Text(text) => Ok(Some(SecureVec::from(text.as_bytes()))),
+            Key::Env(var) => {
+                let settings = format!(r#"{{"key":{}}}"#, json_string(var));
+                self.resolve("env", settings.as_bytes(), CallStack::default())
+                    .await
+                    .map(Some)
+                    .map_err(|r| (r.code, r.text))
+            }
+            Key::File(path) => {
+                let path_str = path.to_string_lossy();
+                let settings = format!(r#"{{"path":{}}}"#, json_string(&path_str));
+                let raw = self
+                    .resolve("file", settings.as_bytes(), CallStack::default())
+                    .await
+                    .map_err(|r| (r.code, r.text))?;
+                if let Some(envelope) = raw
+                    .as_slice()
+                    .strip_prefix(busbar_config::stamp::LIFTED.marker)
+                    .and_then(|s| std::str::from_utf8(s).ok())
+                {
+                    let key_path = std::env::var_os(busbar_config::stamp::RECOVERY_KEY_ENV)
+                        .ok_or_else(|| {
+                            (0u16, "missing recovery key for lifted secret".to_owned())
+                        })?;
+                    let sealer = crate::atrest::Sealer::load(path, std::path::Path::new(&key_path))
+                        .map_err(|r| (r.code, r.text))?;
+                    let opened = sealer
+                        .open_credential(
+                            [
+                                "config-migration",
+                                busbar_config::stamp::LIFTED.key_id,
+                                busbar_config::stamp::LIFTED.kind,
+                                &path_str,
+                            ],
+                            envelope,
+                        )
+                        .ok_or_else(|| (0u16, "lifted secret failed authentication".to_owned()))?;
+                    return Ok(Some(opened));
+                }
+                Ok(Some(raw))
+            }
+            Key::Module {
+                module,
+                settings_json,
+            } => self
+                .resolve(module, settings_json.as_bytes(), CallStack::default())
+                .await
+                .map(Some)
+                .map_err(|r| (r.code, r.text)),
+        }
+    }
+
+    /// Fixed core class text for a secret refusal code (SA-14: never relays plugin refusal text).
+    pub fn class_text(code: u16) -> &'static str {
+        match u32::from(code) {
+            busbar_plugin_sdk::fail::refused::R_NOT_FOUND => {
+                "not found (the source cannot resolve it)"
+            }
+            busbar_plugin_sdk::fail::refused::R_DENIED => "not entitled",
+            busbar_plugin_sdk::fail::refused::R_INVALID => "invalid settings or value",
+            _ => "internal fault in the source",
+        }
+    }
+
+    /// Resolves a [`Key`] through the real `KindCode::Secret` ABI (`secret-env`, `secret-file`, or
+    /// any configured `secrets.<name>` source).
+    pub async fn resolve_key(&self, key: &Key) -> Result<Option<SecureVec>, String> {
+        self.resolve_key_coded(key).await.map_err(|(_, msg)| msg)
+    }
+
+    /// Synchronous coded helper for boot-time provider credential resolution through `SecretCustody`.
+    pub fn resolve_key_coded_sync(&self, key: &Key) -> Result<Option<SecureVec>, (u16, String)> {
+        let run = || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|e| (0u16, format!("secret runtime failed: {e}")))?;
+            rt.block_on(self.resolve_key_coded(key))
+        };
+        if tokio::runtime::Handle::try_current().is_ok() {
+            std::thread::scope(|s| {
+                s.spawn(run)
+                    .join()
+                    .map_err(|_| (0u16, "secret resolution thread panicked".to_owned()))?
+            })
+        } else {
+            run()
+        }
+    }
+
+    /// Synchronous helper for boot-time / reload-time TLS and signing key resolution through `SecretCustody`.
+    pub fn resolve_key_sync(&self, key: &Key) -> Result<Option<SecureVec>, String> {
+        self.resolve_key_coded_sync(key).map_err(|(_, msg)| msg)
+    }
+
+    /// Resolves every `D_REF_PATH` (plain JSON string) and `D_SECRET_PATH` (opaque `{"$secret": n}` handle,
+    /// 1-based) declared by `image` in `config_json`, returning the rewritten JSON and the held secret slots.
+    pub fn bind_config(
+        &self,
+        image: &Image,
+        config_json: &str,
+    ) -> Result<(String, Vec<SecureVec>), Refusal> {
+        use busbar_plugin_sdk::records::{tag as g, Records};
+        use busbar_plugin_sdk::yaml::{self, prelude::*};
+
+        let Ok(items) = image.describe() else {
+            return Ok((config_json.to_owned(), Vec::new()));
+        };
+        let mut secret_paths: Vec<String> = Vec::new();
+        let mut ref_paths: Vec<String> = Vec::new();
+        for rec in Records::new(&items).flatten() {
+            match rec.tag {
+                g::D_SECRET_PATH => {
+                    if let Ok(p) = rec.text() {
+                        secret_paths.push(p.to_owned());
+                    }
+                }
+                g::D_REF_PATH => {
+                    if let Ok(p) = rec.text() {
+                        ref_paths.push(p.to_owned());
+                    }
+                }
+                _ => {}
+            }
+        }
+        if secret_paths.is_empty() && ref_paths.is_empty() {
+            return Ok((config_json.to_owned(), Vec::new()));
+        }
+        let Ok(mut doc) = yaml::from_str::<Value>(config_json) else {
+            return Ok((config_json.to_owned(), Vec::new()));
+        };
+        let mut secrets: Vec<SecureVec> = Vec::new();
+        let ref_segs: Vec<Vec<&str>> = ref_paths
+            .iter()
+            .map(|p| p.split('/').filter(|s| !s.is_empty()).collect())
+            .collect();
+        for (pointer, segs) in ref_paths.iter().zip(ref_segs.iter()) {
+            visit_pointer(&mut doc, segs, &mut |node| {
+                if let Some(key) = parse_inline_key(node) {
+                    let bytes = self
+                        .resolve_key_sync(&key)
+                        .map_err(|why| Refusal::new(BOOT_FATAL, why))?;
+                    if let Some(bytes) = bytes {
+                        let text = String::from_utf8(bytes.as_slice().to_vec()).map_err(|_| {
+                            Refusal::new(
+                                BOOT_FATAL,
+                                format!("D_REF_PATH `{pointer}` resolved to non-UTF-8 bytes"),
+                            )
+                        })?;
+                        *node = Value::Text(text);
+                    }
+                }
+                Ok(())
+            })?;
+        }
+        for pointer in &secret_paths {
+            let segs: Vec<&str> = pointer.split('/').filter(|s| !s.is_empty()).collect();
+            visit_pointer(&mut doc, &segs, &mut |node| {
+                if node.get("$secret").is_some() {
+                    return Ok(());
+                }
+                let bytes = if let Some(key) = parse_inline_key(node) {
+                    self.resolve_key_sync(&key)
+                        .map_err(|why| Refusal::new(BOOT_FATAL, why))?
+                } else {
+                    node.as_str()
+                        .filter(|s| !s.is_empty())
+                        .map(|raw| SecureVec::from(raw.as_bytes()))
+                };
+                if let Some(bytes) = bytes {
+                    secrets.push(bytes);
+                    let handle = i64::try_from(secrets.len()).unwrap_or(1);
+                    *node = Value::Map(vec![(Value::Text("$secret".into()), Value::from(handle))]);
+                }
+                Ok(())
+            })?;
+        }
+        let mut walk_path = Vec::new();
+        check_undeclared(&doc, &mut walk_path, &ref_segs, &secrets)?;
+        let mut out = String::new();
+        busbar_config::load::json(&doc, &mut out);
+        Ok((out, secrets))
+    }
+
+    /// Binds `D_REF_PATH` and `D_SECRET_PATH` entries in a plane's config bag and attaches the held secret to `opening`.
+    pub fn bind_plane(
+        &self,
+        image: &Image,
+        term: &str,
+        bag: &str,
+        opening: &busbar_host::needs::Opening,
+    ) -> Result<(String, busbar_host::needs::Opening), String> {
+        let (bag, secrets) = self.bind_config(image, bag).map_err(|refusal| {
+            Refusal::new(3129, format!("`{term}:` {}", refusal.text)).to_string()
+        })?;
+        Ok((bag, opening.clone().holding(secrets.into_iter().next())))
+    }
+}
+
+fn is_ref_path(path: &[&str], ref_segs: &[Vec<&str>]) -> bool {
+    ref_segs.iter().any(|pattern| {
+        pattern.len() == path.len()
+            && pattern
+                .iter()
+                .zip(path.iter())
+                .all(|(p, s)| *p == "*" || p == s)
+    })
+}
+
+fn is_exact_secret_ref(
+    pairs: &[(
+        busbar_plugin_sdk::yaml::prelude::Value,
+        busbar_plugin_sdk::yaml::prelude::Value,
+    )],
+) -> bool {
+    use busbar_plugin_sdk::yaml::prelude::*;
+    if pairs.len() == 1 {
+        return pairs.first().is_some_and(|(k, v)| {
+            matches!(k.as_str(), Some("env" | "file" | "module")) && v.as_str().is_some()
+        });
+    }
+    if pairs.len() == 2 {
+        let has_module = pairs
+            .iter()
+            .any(|(k, v)| k.as_str() == Some("module") && v.as_str().is_some());
+        let has_settings = pairs.iter().any(|(k, _)| k.as_str() == Some("settings"));
+        return has_module && has_settings;
+    }
+    false
+}
+
+fn check_undeclared<'a>(
+    node: &'a busbar_plugin_sdk::yaml::prelude::Value,
+    path: &mut Vec<&'a str>,
+    ref_segs: &[Vec<&str>],
+    secrets: &[SecureVec],
+) -> Result<(), Refusal> {
+    use busbar_plugin_sdk::yaml::prelude::*;
+    if is_ref_path(path, ref_segs) {
+        return Ok(());
+    }
+    match node {
+        Value::Map(pairs) => {
+            if pairs.len() == 1
+                && matches!(
+                    pairs.first().and_then(|(k, _)| k.as_str()),
+                    Some("$secret" | "literal")
+                )
+            {
+                return Ok(());
+            }
+            if is_exact_secret_ref(pairs) {
+                return Err(Refusal::new(
+                    3129,
+                    format!(
+                        "undeclared secret reference at `/{}`: plugin did not declare it as a secret",
+                        path.join("/")
+                    ),
+                ));
+            }
+            for (k, v) in pairs {
+                if let Some(key) = k.as_str() {
+                    path.push(key);
+                    check_undeclared(v, path, ref_segs, secrets)?;
+                    path.pop();
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                check_undeclared(item, path, ref_segs, secrets)?;
+            }
+        }
+        Value::Text(text) if !text.is_empty() => {
+            let leaked = secrets.iter().any(|secret| {
+                secret.len() >= 8
+                    && std::str::from_utf8(secret.as_slice()).is_ok_and(|raw| text.contains(raw))
+            });
+            if leaked {
+                return Err(Refusal::new(
+                    3129,
+                    format!(
+                        "undeclared interpolated credential at `/{}`",
+                        path.join("/")
+                    ),
+                ));
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn parse_inline_key(node: &busbar_plugin_sdk::yaml::prelude::Value) -> Option<Key> {
+    use busbar_plugin_sdk::yaml::prelude::*;
+    let map = node.as_mapping()?;
+    if let Some(var) = map.get_key("env").and_then(Value::as_str) {
+        return Some(Key::Env(var.to_owned()));
+    }
+    if let Some(path) = map.get_key("file").and_then(Value::as_str) {
+        return Some(Key::File(std::path::PathBuf::from(path)));
+    }
+    busbar_config::load::parse_module_key(node)
+}
+
+fn visit_pointer(
+    node: &mut busbar_plugin_sdk::yaml::prelude::Value,
+    segs: &[&str],
+    f: &mut impl FnMut(&mut busbar_plugin_sdk::yaml::prelude::Value) -> Result<(), Refusal>,
+) -> Result<(), Refusal> {
+    use busbar_plugin_sdk::yaml::prelude::*;
+    let Some((&head, tail)) = segs.split_first() else {
+        return f(node);
+    };
+    if head == "*" {
+        match node {
+            Value::Map(pairs) => {
+                for (_, child) in pairs.iter_mut() {
+                    visit_pointer(child, tail, f)?;
+                }
+            }
+            Value::Array(items) => {
+                for child in items.iter_mut() {
+                    visit_pointer(child, tail, f)?;
+                }
+            }
+            _ => {}
+        }
+        return Ok(());
+    }
+    if let Some(map) = node.as_mapping_mut() {
+        if let Some(child) = map.get_key_mut(head) {
+            return visit_pointer(child, tail, f);
+        }
+    }
+    Ok(())
+}
