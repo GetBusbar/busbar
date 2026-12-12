@@ -242,14 +242,14 @@ impl Groups {
     /// API group of its name); the groups the API created are kept.
     pub(crate) fn rebase(&self, source: &str) {
         let next = Self::from_config(source);
-        let (next_rows, next_base) = (
-            next.rows
-                .into_inner()
-                .unwrap_or_else(PoisonError::into_inner),
-            next.base
-                .into_inner()
-                .unwrap_or_else(PoisonError::into_inner),
-        );
+        let next_rows = next
+            .rows
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner);
+        let next_base = next
+            .base
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner);
         let mut rows = self.rows();
         let mut base = self.base.lock().unwrap_or_else(PoisonError::into_inner);
         for name in base.iter() {
@@ -323,6 +323,9 @@ impl Groups {
         let Some(name) = doc.get("name").and_then(Value::as_str) else {
             return malformed("group", "missing field `name`");
         };
+        if name.is_empty() || name.contains('/') {
+            return malformed("group", "invalid group `name`");
+        }
         let Some(config) = doc.get("config") else {
             return malformed("group", "missing field `config`");
         };
@@ -330,10 +333,10 @@ impl Groups {
             Ok(group) => group,
             Err(why) => return malformed("group", &why),
         };
+        let mut rows = self.rows();
         if self.base(name) {
             return base_owned(name);
         }
-        let mut rows = self.rows();
         let existed = rows.contains_key(name);
         self.install(&mut rows, name, group, if existed { 200 } else { 201 })
     }
@@ -385,8 +388,11 @@ impl Groups {
         let mut clear = Vec::new();
         for (key, value) in doc.as_mapping().into_iter().flatten() {
             match key.as_str().unwrap_or_default() {
-                "clear" => {
-                    for word in value.as_sequence().into_iter().flatten() {
+                "clear" if !value.is_null() => {
+                    let Some(words) = value.as_sequence() else {
+                        return refused("`clear` must be an array");
+                    };
+                    for word in words {
                         match word.as_str() {
                             Some(word @ ("parent" | "child_default")) => clear.push(word),
                             _ => return refused("`clear` names `parent` or `child_default`"),
@@ -446,16 +452,12 @@ impl Groups {
                 ),
             );
         }
-        let children: Vec<&str> = rows
+        let errors: Vec<String> = rows
             .iter()
-            .filter(|(_, group)| group.parent.as_deref() == Some(name))
-            .map(|(child, _)| child.as_str())
+            .filter(|(_, g)| g.parent.as_deref() == Some(name))
+            .map(|(c, _)| format!("group `{c}` names unknown parent `{name}`"))
             .collect();
-        if !children.is_empty() {
-            let errors: Vec<String> = children
-                .iter()
-                .map(|child| format!("group `{child}` names unknown parent `{name}`"))
-                .collect();
+        if !errors.is_empty() {
             return Answer::refuse(
                 409,
                 "still_parent",
@@ -730,5 +732,51 @@ mod tests {
         groups.provision("leaf", "team-a");
         assert!(groups.exists("leaf"));
         assert!(groups.rows()["leaf"].limits[0].contains(r#""metric":"requests""#));
+    }
+
+    #[test]
+    fn create_rejects_slash_names() {
+        let (groups, keys) = (
+            Groups::default(),
+            Keys::signed_by(busbar_engine::tokens::Signer::of_secret(&[7; 32]).ok()),
+        );
+        let res = groups
+            .route(
+                &keys,
+                "POST",
+                "/groups",
+                br#"{"name":"team/sub","config":{}}"#,
+            )
+            .expect("a group route");
+        assert_eq!(status(res), 400);
+    }
+
+    #[test]
+    fn patch_rejects_non_array_clear() {
+        let (groups, keys) = (
+            Groups::default(),
+            Keys::signed_by(busbar_engine::tokens::Signer::of_secret(&[7; 32]).ok()),
+        );
+        let at = |method: &str, route: &str, body: &[u8]| {
+            groups
+                .route(&keys, method, route, body)
+                .expect("a group route")
+        };
+        assert_eq!(
+            status(at("POST", "/groups", br#"{"name":"root","config":{}}"#)),
+            201
+        );
+        assert_eq!(
+            status(at(
+                "POST",
+                "/groups",
+                br#"{"name":"child","config":{"parent":"root"}}"#
+            )),
+            201
+        );
+        assert_eq!(
+            status(at("PATCH", "/groups/child", br#"{"clear":"parent"}"#)),
+            400
+        );
     }
 }

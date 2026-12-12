@@ -42,11 +42,17 @@ pub(crate) enum ConnStream {
 }
 
 impl ConnStream {
-    fn is_healthy(&self) -> bool {
+    fn is_healthy(&mut self) -> bool {
         let mut peek = [0u8; 1];
         let res = match self {
             Self::Plain(tcp) => tcp.try_read(&mut peek),
-            Self::Tls(tls) => tls.get_ref().0.try_read(&mut peek),
+            Self::Tls(tls) => {
+                let (tcp, c) = tls.get_mut();
+                match std::io::Read::read(&mut c.reader(), &mut peek) {
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => tcp.try_read(&mut peek),
+                    _ => return false,
+                }
+            }
             #[cfg(unix)]
             Self::Unix(unix) => unix.try_read(&mut peek),
         };
@@ -127,6 +133,14 @@ pub(crate) struct OpenPolicy<'a> {
     pub(crate) unix_paths: &'a [Box<str>],
 }
 
+fn resumed_flag(resumed: bool) -> u64 {
+    if resumed {
+        open_flag::TLS_RESUMED
+    } else {
+        0
+    }
+}
+
 fn tls_bits(tls: TlsMode<'_>) -> u32 {
     match tls {
         TlsMode::None => need_flag::TLS_NONE,
@@ -159,15 +173,12 @@ fn trust_digest(trust: &Trust) -> [u8; 32] {
     let mut parts: Vec<&[u8]> = Vec::with_capacity(trust.anchors.len() + trust.pins.len() + 2);
     parts.push(if trust.roots { b"1" } else { b"0" });
     parts.push(if trust.pin_only { b"1" } else { b"0" });
-    for a in &trust.anchors {
-        parts.push(a.as_bytes());
-    }
-    for p in &trust.pins {
-        parts.push(p.as_slice());
-    }
+    parts.extend(trust.anchors.iter().map(String::as_bytes));
+    parts.extend(trust.pins.iter().map(<[u8; 32]>::as_slice));
     busbar_crypto::sha256_parts(&parts)
 }
 
+#[derive(Default)]
 struct TlsMaterials<'a> {
     trust: Trust,
     trust_digest: [u8; 32],
@@ -292,7 +303,7 @@ impl ConnCache {
     fn pop_idle(&self, key: &CacheKey) -> Option<IdleConn> {
         let mut idle = self.idle.lock().unwrap_or_else(PoisonError::into_inner);
         let bucket = idle.get_mut(key)?;
-        while let Some(conn) = bucket.pop() {
+        while let Some(mut conn) = bucket.pop() {
             if conn.parked_at.elapsed() < IDLE_TTL && conn.stream.is_healthy() {
                 if bucket.is_empty() {
                     idle.remove(key);
@@ -304,7 +315,7 @@ impl ConnCache {
         None
     }
 
-    fn push_idle(&self, held: HeldConn) {
+    fn push_idle(&self, mut held: HeldConn) {
         if held.inband_pending || !held.stream.is_healthy() {
             return;
         }
@@ -389,12 +400,7 @@ impl ConnCache {
             }
         }
         let mat = if matches!(n.tls, TlsMode::None) {
-            TlsMaterials {
-                trust: Trust::default(),
-                trust_digest: [0u8; 32],
-                cert: None,
-                cert_digest: [0u8; 32],
-            }
+            TlsMaterials::default()
         } else {
             resolve_tls_materials(policy, host, trust_h, cert_h)?
         };
@@ -472,11 +478,7 @@ impl ConnCache {
                     .await
                     .map_err(|_| NeedErr::Timeout)?
                     .map_err(|_| NeedErr::Tls)?;
-                let fl = if up.resumed {
-                    open_flag::TLS_RESUMED
-                } else {
-                    0
-                };
+                let fl = resumed_flag(up.resumed);
                 (ConnStream::Tls(Box::new(up.stream)), up.alpn, fl, false)
             }
         };
@@ -502,12 +504,10 @@ impl ConnCache {
         flags: u64,
         res: &mut NeedOut<'_>,
     ) -> Result<(), NeedErr> {
-        let alpn = held.alpn.clone();
-        let socket_id = held.socket_id;
+        res.put0(held.alpn.as_bytes())?;
+        res.put1(&held.socket_id.to_le_bytes())?;
         let conn_id = self.insert_active(cx.instance, cx.chain, held)?;
         res.set(conn_id.0, flags);
-        res.put0(alpn.as_bytes())?;
-        res.put1(&socket_id.to_le_bytes())?;
         Ok(())
     }
 
@@ -616,11 +616,7 @@ impl ConnCache {
             .map_err(|_| NeedErr::Tls)?;
         let alpn_copy = up.alpn.clone();
         let binding = up.channel_binding;
-        let fl = if up.resumed {
-            open_flag::TLS_RESUMED
-        } else {
-            0
-        };
+        let fl = resumed_flag(up.resumed);
         let updated = HeldConn {
             stream: ConnStream::Tls(Box::new(up.stream)),
             key: CacheKey {
@@ -650,15 +646,13 @@ impl ConnCache {
         }
         let budget = step_budget(cx, IO_TIMEOUT)?;
         let mut held = self.take_active(cx.instance, cx.chain, id)?;
-        match tokio::time::timeout(budget, held.stream.write_chunk(bytes)).await {
-            Ok(Ok(n)) => {
-                self.restore_active(cx.instance, cx.chain, id, held);
-                res.set(u64::try_from(n).unwrap_or(u64::MAX), 0);
-                Ok(())
-            }
-            Ok(Err(e)) => Err(map_io_err(&e)),
-            Err(_) => Err(NeedErr::Timeout),
-        }
+        let n = tokio::time::timeout(budget, held.stream.write_chunk(bytes))
+            .await
+            .map_err(|_| NeedErr::Timeout)?
+            .map_err(|e| map_io_err(&e))?;
+        self.restore_active(cx.instance, cx.chain, id, held);
+        res.set(u64::try_from(n).unwrap_or(u64::MAX), 0);
+        Ok(())
     }
 
     pub(crate) async fn read(
@@ -674,26 +668,25 @@ impl ConnCache {
         let budget = step_budget(cx, IO_TIMEOUT)?;
         let mut held = self.take_active(cx.instance, cx.chain, id)?;
         let cap = usize::try_from(max.min(MAX_READ_BYTES)).unwrap_or(usize::MAX);
+        if cap == 0 {
+            self.restore_active(cx.instance, cx.chain, id, held);
+            return Err(NeedErr::Invalid);
+        }
         let dst = res.spare0(cap);
-        if dst.is_empty() && cap > 0 {
+        if dst.is_empty() {
             self.restore_active(cx.instance, cx.chain, id, held);
             return Err(NeedErr::Limit);
         }
-        match tokio::time::timeout(budget, held.stream.read_chunk(dst)).await {
-            Ok(Ok(0)) => {
-                self.restore_active(cx.instance, cx.chain, id, held);
-                res.set(0, 1);
-                Ok(())
-            }
-            Ok(Ok(n)) => {
-                self.restore_active(cx.instance, cx.chain, id, held);
-                res.commit0(n);
-                res.set(u64::try_from(n).unwrap_or(u64::MAX), 0);
-                Ok(())
-            }
-            Ok(Err(e)) => Err(map_io_err(&e)),
-            Err(_) => Err(NeedErr::Timeout),
+        let n = tokio::time::timeout(budget, held.stream.read_chunk(dst))
+            .await
+            .map_err(|_| NeedErr::Timeout)?
+            .map_err(|e| map_io_err(&e))?;
+        self.restore_active(cx.instance, cx.chain, id, held);
+        if n > 0 {
+            res.commit0(n);
         }
+        res.set(u64::try_from(n).unwrap_or(u64::MAX), u64::from(n == 0));
+        Ok(())
     }
 
     pub(crate) fn close(&self, cx: &Caller<'_>, id: ConnId, reusable: bool) {

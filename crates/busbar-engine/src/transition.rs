@@ -32,9 +32,7 @@ const fn pin_has_line(text: &str, first: u32, second: u32, wire: u64) -> bool {
             while i < b.len() && b[i] != b'\n' {
                 i += 1;
             }
-            if i < b.len() {
-                i += 1;
-            }
+            i += (i < b.len()) as usize;
             continue;
         }
         i += 1;
@@ -47,11 +45,9 @@ const fn pin_has_line(text: &str, first: u32, second: u32, wire: u64) -> bool {
             s = s.wrapping_mul(10).wrapping_add((b[i] - b'0') as u32);
             i += 1;
         }
-        if i > s_start && i + 18 <= b.len() && b[i] == b' ' && b[i + 1] == b'0' && b[i + 2] == b'x'
+        if i > s_start && i + 19 <= b.len() && b[i] == b' ' && b[i + 1] == b'0' && b[i + 2] == b'x'
         {
-            let mut w: u64 = 0;
-            let mut ok = true;
-            let mut k = 0;
+            let (mut w, mut ok, mut k) = (0u64, true, 0);
             while k < 16 {
                 let c = b[i + 3 + k];
                 let nib = match c {
@@ -65,16 +61,15 @@ const fn pin_has_line(text: &str, first: u32, second: u32, wire: u64) -> bool {
                 w = (w << 4) | nib;
                 k += 1;
             }
-            if ok && f == first && s == second && w == wire {
+            let end = i + 19 == b.len() || matches!(b[i + 19], b' ' | b'\n' | b'\r' | b'\t');
+            if ok && end && f == first && s == second && w == wire {
                 return true;
             }
         }
         while i < b.len() && b[i] != b'\n' {
             i += 1;
         }
-        if i < b.len() {
-            i += 1;
-        }
+        i += (i < b.len()) as usize;
     }
     false
 }
@@ -261,19 +256,27 @@ fn usage(msg: String) -> TransitionResult {
 }
 
 fn read_json_object(path: &str, what: &str) -> Result<(String, Value), String> {
+    use std::io::Read as _;
     const MAX_BYTES: u64 = 8 * 1024 * 1024;
-    let meta =
-        std::fs::metadata(path).map_err(|err| format!("cannot inspect {what} '{path}': {err}"))?;
+    let err = |op, e| format!("cannot {op} {what} '{path}': {e}");
+    let pre = std::fs::metadata(path).map_err(|e| err("inspect", e))?;
+    if !pre.is_file() {
+        return Err(format!("{what} '{path}' must be a regular file"));
+    }
+    let file = std::fs::File::open(path).map_err(|e| err("read", e))?;
+    let meta = file.metadata().map_err(|e| err("inspect", e))?;
     if !meta.is_file() {
         return Err(format!("{what} '{path}' must be a regular file"));
     }
-    if meta.len() > MAX_BYTES {
+    let mut text = String::new();
+    file.take(MAX_BYTES + 1)
+        .read_to_string(&mut text)
+        .map_err(|e| err("read", e))?;
+    if meta.len() > MAX_BYTES || text.len() as u64 > MAX_BYTES {
         return Err(format!("{what} '{path}' exceeds 8 MiB"));
     }
-    let text = std::fs::read_to_string(path)
-        .map_err(|err| format!("cannot read {what} '{path}': {err}"))?;
     let val: Value = yaml::from_str(&text)
-        .map_err(|err| format!("{what} '{path}' is not valid JSON/YAML: {err}"))?;
+        .map_err(|e| format!("{what} '{path}' is not valid JSON/YAML: {e}"))?;
     if !val.is_mapping() {
         return Err(format!("{what} '{path}' must be a JSON object"));
     }
