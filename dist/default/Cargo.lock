@@ -272,7 +272,6 @@ dependencies = [
  "http",
  "oauth-as",
  "serde",
- "serde_json",
  "tokio",
  "unicode-normalization",
 ]

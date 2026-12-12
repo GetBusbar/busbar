@@ -644,7 +644,7 @@ fn plain_metadata(server: &Server, provisioned: bool) -> Result<String, String> 
         })
         .filter(|algs| !algs.is_empty());
     meta.dpop_signing_alg_values_supported = None;
-    serde_json::to_string(&meta).map_err(|e| format!("the issuer's metadata: {e}"))
+    busbar_plugin_sdk::json::to_string(&meta).map_err(|e| format!("the issuer's metadata: {e}"))
 }
 
 /// The issuer's public paths on the data listener. The device and PAR endpoints answer as no route until their
