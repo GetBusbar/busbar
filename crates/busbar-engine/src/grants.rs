@@ -160,18 +160,16 @@ impl Grants {
     }
 }
 
-/// The names of one JSON list (anything else names none).
+/// The names of one JSON list of strings (any non-string element rejects the list).
 fn names(list: &str) -> Vec<String> {
     yaml::from_str::<Value>(list)
         .ok()
         .and_then(|value| {
-            value.as_sequence().map(|names| {
-                names
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect()
-            })
+            value
+                .as_sequence()?
+                .iter()
+                .map(|v| v.as_str().map(str::to_owned))
+                .collect()
         })
         .unwrap_or_default()
 }
@@ -218,6 +216,13 @@ mod tests {
         assert!(union.permits("tools", "x"));
         assert!(union.reaches_any("pools", |n| n == "b"));
         assert!(!union.reaches_any("pools", |n| n == "z"));
+    }
+
+    #[test]
+    fn malformed_non_string_entry_never_widens_wildcard_grant() {
+        let bad = key(&[("allowed_pools", r#"["*", 123]"#)]);
+        assert!(!bad.holds("pools"));
+        assert!(!bad.permits("pools", "e2e"));
     }
 }
 

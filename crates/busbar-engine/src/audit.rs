@@ -693,11 +693,11 @@ impl Ledger {
         if chain.iter().all(|g| g.limits.is_empty()) {
             return false;
         }
+        let now = now_ms() / 1000;
+        let state = self.state();
         let cards = read(&self.cards);
         let (_, costs) = price_with(&cards, unit);
         let unit_total = costs.map_or(0, |(_, total)| total);
-        let now = now_ms() / 1000;
-        let state = self.state();
         for g in &chain {
             for limit in &g.limits {
                 if limit.metric == Metric::Budget && limit.unit.is_none() {
@@ -788,6 +788,7 @@ impl Ledger {
                 .sum()
         };
         let mut state = self.state();
+        let cards = money.then(|| read(&self.cards));
         for g in &chain {
             for (at, limit) in g.limits.iter().enumerate() {
                 let start = bounds(limit.per.as_deref(), now).map_or(0, |(start, _)| start);
@@ -825,9 +826,8 @@ impl Ledger {
                         }
                     }
                     Metric::Budget if money => {
-                        let cards = read(&self.cards);
                         let spent = use_sum(&state, &bucket, start, true, &|c, n| {
-                            priced_use(&cards, c, n)
+                            cards.as_deref().map_or(0, |k| priced_use(k, c, n))
                         });
                         spent >= limit.amount * NANOS_PER_MINOR
                     }
@@ -1033,11 +1033,11 @@ impl Ledger {
 
     /// Prices, links, meters, and records a batch of ended units under a single `state` lock acquisition.
     fn seal_batch(&self, batch: Vec<(Unit, u64)>) {
-        let cards = read(&self.cards);
-        let declared = read(&self.attributes);
         let tree = self.tree();
         let staged = lock(&self.staged);
         let prices_book = read(&self.prices);
+        let cards = read(&self.cards);
+        let declared = read(&self.attributes);
         let has_era = !staged.is_empty() || !prices_book.entries.is_empty();
         let mut prepared = Vec::with_capacity(batch.len());
         for (mut unit, linked_ms) in batch {
