@@ -181,4 +181,13 @@ mod tests {
             )]
         );
     }
+
+    #[test]
+    fn non_boolean_revoked_fails_closed_and_numeric_min_version_is_preserved() {
+        let p = plugins(
+            "plugins:\n  min_versions:\n    foo: 1.6\n  trust:\n    publishers:\n      - {name: acme, plugins: [a], keys: [{public_key: ab, revoked: \"true\"}]}\n",
+        );
+        assert_eq!(p.publishers[0].2, vec![("ab".to_owned(), true)]);
+        assert_eq!(p.min_versions.get("foo").map(String::as_str), Some("1.6"));
+    }
 }

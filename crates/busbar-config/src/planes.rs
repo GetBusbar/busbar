@@ -1671,6 +1671,44 @@ mod tests {
             "core-owned money keys must not enter plane bag: {bag}"
         );
     }
+
+    #[test]
+    fn trust_authenticity_root_rejects_empty_trust_and_non_string_program_pin_and_accepts_scalar_pin(
+    ) {
+        let h = "ab".repeat(32);
+        let check = |member_yaml: &str| {
+            let text = format!(
+                "decisions:\n  models:\n    v: {member_yaml}\ntrust:\n  decisions:\n    v:\n      items:\n        tool: \"sha256:{h}\"\n"
+            );
+            let doc = document(&text).expect("doc");
+            let mut out = Vec::new();
+            trust(&doc, &[decisions()], &mut out);
+            out
+        };
+        assert!(
+            !check("{tls: {trust: []}}").is_empty(),
+            "empty trust: [] must not count as an authenticity root"
+        );
+        assert!(
+            !check("{command: {pin: false}}").is_empty(),
+            "non-string command.pin must not count as an authenticity root"
+        );
+        assert!(
+            check(&format!("{{tls: {{pin_spki: \"sha256:{h}\"}}}}")).is_empty(),
+            "scalar pin_spki must count as an authenticity root"
+        );
+    }
+
+    #[test]
+    fn invalid_member_tls_is_refused_by_judge_planes() {
+        let refused = judged(
+            "decisions:\n  models:\n    v: {url: \"https://a.example\", tls: {pin_spki: [\"sha256:zz\"]}}\n",
+        );
+        assert!(
+            !refused.is_empty(),
+            "invalid member tls.pin_spki must be refused"
+        );
+    }
 }
 
 #[cfg(test)]
