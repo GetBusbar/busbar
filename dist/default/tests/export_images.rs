@@ -1010,10 +1010,11 @@ impl Receiver {
         let issuer = busbar_contract::crypto::testing::cert::Issuer::new(ca_params, ca_key);
         let leaf_key = busbar_contract::crypto::testing::cert::KeyPair::generate()
             .expect("the receiver leaf key");
-        let params = busbar_contract::crypto::testing::cert::CertificateParams::new(vec![
-            "127.0.0.1".into(),
-        ])
-        .expect("the receiver's IP SAN");
+        let params =
+            busbar_contract::crypto::testing::cert::CertificateParams::new(
+                vec!["127.0.0.1".into()],
+            )
+            .expect("the receiver's IP SAN");
         let leaf = params
             .signed_by(&leaf_key, &issuer)
             .expect("the receiver leaf");

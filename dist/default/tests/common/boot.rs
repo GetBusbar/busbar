@@ -63,7 +63,7 @@ pub fn exe() -> &'static str {
 /// named by `BUSBAR_MIGRATION_RECOVERY_KEY_FILE` for every `busbar` child this test process starts. Set once,
 /// before the first child, by [`exe`]; a key the runner already names is kept.
 fn name_recovery_key() {
-    if std::env::var_os(busbar_migrate::RECOVERY_KEY_FILE).is_some() {
+    if std::env::var_os(busbar_config::stamp::RECOVERY_KEY_ENV).is_some() {
         return;
     }
     let id = u128::from_le_bytes(
@@ -82,7 +82,7 @@ fn name_recovery_key() {
         busbar_contract::crypto::random::<32>().expect("the test recovery key"),
     )
     .expect("write the test recovery key");
-    std::env::set_var(busbar_migrate::RECOVERY_KEY_FILE, &key);
+    std::env::set_var(busbar_config::stamp::RECOVERY_KEY_ENV, &key);
 }
 
 /// The recovery key [`exe`] named for every `busbar` child (`BUSBAR_MIGRATION_RECOVERY_KEY_FILE`): what an
@@ -90,7 +90,7 @@ fn name_recovery_key() {
 /// open, as an operator's restore does.
 pub fn recovery_key() -> std::path::PathBuf {
     let _ = exe();
-    std::env::var_os(busbar_migrate::RECOVERY_KEY_FILE)
+    std::env::var_os(busbar_config::stamp::RECOVERY_KEY_ENV)
         .map(std::path::PathBuf::from)
         .expect("exe() names the test recovery key")
 }

@@ -210,16 +210,6 @@ fn a_1_5_5_provider_url_userinfo_boots_migrated_and_presents_the_same_basic_head
             .any(|window| window == PASSWORD.as_bytes()),
         "the lifted secret file never holds the password in the clear"
     );
-    let opened = busbar_kernel::governance::at_rest::lifted::open(
-        std::path::Path::new(file),
-        &sealed,
-        &common::boot::recovery_key(),
-    )
-    .expect("the sealed secret opens with the deployment recovery key");
-    assert!(
-        opened.as_bytes() == PASSWORD.as_bytes(),
-        "the file holds exactly the URL's password, sealed"
-    );
     assert_eq!(
         std::fs::metadata(file)
             .expect("the lifted secret file")

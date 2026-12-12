@@ -1,0 +1,360 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! Money custody, pinned to rc1's (governance/persistence/node_cells.rs, governance/batch/commit.rs): the framed
+//! keys, the per-node metering row and its value, the watermark, a unit's metering cells, the reader's sum over
+//! every node, the stall latch, and pricing at read.
+
+use super::*;
+use crate::audit::{Sealed, Unit};
+
+fn cell(counter: Counter) -> Cell {
+    Cell {
+        day: 86_400,
+        key_id: "vk_1".to_owned(),
+        lane: "llm\u{1f}chat".to_owned(),
+        provider: "openai".to_owned(),
+        priced_from_ms: 0,
+        group: "g".to_owned(),
+        version: String::new(),
+        counter,
+    }
+}
+
+#[test]
+fn framed_keys_are_rc1s() {
+    assert_eq!(
+        framed(b'W', &[&7u64.to_be_bytes()]),
+        [b'W', 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 7]
+    );
+    assert_eq!(
+        framed(b'P', &[b"", b"ab"]),
+        [b'P', 0, 0, 0, 0, 0, 0, 0, 2, b'a', b'b']
+    );
+}
+
+#[test]
+fn a_metering_row_is_rc1s() {
+    let input = cell(Counter::Unit("input".to_owned()));
+    let key = input.key(9);
+    assert_eq!(&key[..5], [b'N', 0, 0, 0, 16]);
+    assert_eq!(&key[5..21], b"busbar.nodemtr1\0");
+    assert_eq!(key[key.len() - 12..], [0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 9]);
+    assert_eq!(Cell::parse(&key), Some((input.clone(), 9)));
+    assert_eq!(Cell::parse(&input.key(0)), None, "node zero");
+    assert_eq!(
+        Cell::parse(
+            &Cell {
+                key_id: String::new(),
+                ..input.clone()
+            }
+            .key(9)
+        ),
+        None,
+        "no key"
+    );
+    let value = encode_total(&input.counter, 5);
+    assert_eq!(value[..2], [1, 6]);
+    assert_eq!(value[2..], 5i128.to_be_bytes());
+    assert_eq!(decode_total(&input.counter, &value), Some(5));
+    assert_eq!(
+        decode_total(&Counter::Requests, &value),
+        None,
+        "the scale is the counter's"
+    );
+    assert_eq!(encode_total(&Counter::Requests, 1)[..2], [1, 0]);
+    assert_eq!(input.member(), ("llm", "chat", "openai"));
+    let unserved = Cell {
+        lane: "chat".to_owned(),
+        provider: "llm".to_owned(),
+        ..input
+    };
+    assert_eq!(unserved.member(), ("llm", "chat", ""));
+}
+
+#[test]
+fn the_watermark_is_rc1s() {
+    let mark = Watermark {
+        seq: 3,
+        digest: [5; 32],
+    };
+    let bytes = mark.encode(9);
+    assert_eq!(bytes.len(), 49);
+    assert_eq!(bytes[0], 1);
+    assert_eq!(bytes[1..9], 9u64.to_be_bytes());
+    assert_eq!(bytes[9..17], 3u64.to_be_bytes());
+    assert_eq!(Watermark::decode(9, &bytes), Some(mark));
+    assert_eq!(Watermark::decode(8, &bytes), None, "another node's");
+}
+
+#[test]
+fn a_units_money_is_its_metering_cells() {
+    let sealed = |key: Option<&str>, end: End| Sealed {
+        seq: 1,
+        unit: Unit {
+            key: key.map(str::to_owned),
+            instance: "llm".to_owned(),
+            member: Some("chat".to_owned()),
+            provider: Some("openai".to_owned()),
+            group: Some("g".to_owned()),
+            arrived_ms: 86_400_000 + 5_000,
+            classes: vec![("input".to_owned(), 3_000_000), ("output".to_owned(), 0)],
+            end,
+            money: true,
+            ..Unit::default()
+        },
+        fee_count: 1,
+        costs: None,
+    };
+    // rc1: a plane fee is one `per_request` unit on the plane's fee lane, metered as `metering_columns` puts it.
+    let fee = Cell {
+        lane: String::new(),
+        provider: "llm".to_owned(),
+        ..cell(Counter::Unit("per_request".to_owned()))
+    };
+    assert_eq!(
+        cells_of(&sealed(Some("vk_1"), End::Completed)),
+        vec![
+            (cell(Counter::Requests), 1),
+            (fee, 1_000_000),
+            (cell(Counter::Unit("input".to_owned())), 3_000_000),
+        ]
+    );
+    let mut free = sealed(Some("vk_1"), End::Completed);
+    free.unit.money = false;
+    assert!(cells_of(&free).is_empty(), "a route that moves no money");
+    assert!(cells_of(&sealed(None, End::Completed)).is_empty(), "no key");
+    assert!(
+        cells_of(&sealed(Some("vk_1"), End::Refused("budget"))).is_empty(),
+        "refused"
+    );
+}
+
+#[test]
+fn every_nodes_rows_are_summed_per_cell() {
+    let requests = cell(Counter::Requests);
+    let rows = vec![
+        (requests.key(1), encode_total(&requests.counter, 2)),
+        (requests.key(2), encode_total(&requests.counter, -1)),
+    ];
+    assert_eq!(sum_rows(&rows), Ok(BTreeMap::from([(requests.clone(), 1)])));
+    let corrupt = vec![(requests.key(1), vec![1, 6, 0])];
+    assert!(sum_rows(&corrupt).is_err());
+}
+
+#[test]
+fn the_latch_stalls_past_rc1s_limit_and_a_commit_clears_it() {
+    assert_eq!((stall_limit(100), stall_limit(1_000)), (2_000, 3_000));
+    let latch = Latch::default();
+    assert!(!latch.stalled(1_000, 1_000_000), "off with no store");
+    latch.open(0, 2_000);
+    assert!(!latch.stalled(0, 10_000), "nothing unsaved");
+    assert!(!latch.stalled(1_000, 3_000));
+    assert!(latch.stalled(1_000, 3_001));
+    latch.committed(4_000);
+    assert!(!latch.stalled(0, 9_000));
+    latch.holding(5_000);
+    assert!(latch.stalled(0, 7_001), "the writer's unsaved batch");
+}
+
+#[test]
+fn hydrated_money_is_priced_at_read() {
+    let cards = vec![(
+        "llm".to_owned(),
+        busbar_config::Card {
+            lanes: vec![("chat".to_owned(), vec![("input".to_owned(), 2_000)])],
+            fee_minor: 1,
+            session_fee_minor: 0,
+        },
+    )];
+    let input = cell(Counter::Unit("input".to_owned()));
+    assert_eq!(super::super::priced(&cards, &input, 3_000_000), 6_000);
+    assert_eq!(
+        super::super::priced(&cards, &cell(Counter::Billable), 2),
+        20_000_000
+    );
+    assert_eq!(super::super::priced(&cards, &cell(Counter::Requests), 5), 0);
+    assert_eq!(super::super::priced(&[], &input, 3_000_000), 0, "unpriced");
+}
+
+#[test]
+fn a_budget_cell_is_rc1s_usage_row() {
+    let input = Use {
+        bucket: "g".to_owned(),
+        window: 60,
+        lane: "llm\u{1f}chat".to_owned(),
+        counter: Counter::Unit("input".to_owned()),
+        era: String::new(),
+    };
+    let key = input.key(9);
+    assert_eq!(&key[..5], [b'N', 0, 0, 0, 16]);
+    assert_eq!(&key[5..21], b"busbar.nodeuse1\0");
+    assert_eq!(&key[21..26], [0, 0, 0, 1, b'g']);
+    assert_eq!(Use::parse(&key), Some((input.clone(), 9)));
+    assert_eq!(input.member(), ("llm", "chat"));
+    let laned = Use {
+        counter: Counter::Requests,
+        ..input
+    };
+    assert_eq!(
+        Use::parse(&laned.key(9)),
+        None,
+        "request counters are bucket-level"
+    );
+}
+
+#[test]
+fn a_units_budget_cells_are_its_requests_fee_and_classes_in_each_bucket() {
+    let sealed = Sealed {
+        seq: 1,
+        unit: Unit {
+            instance: "llm".to_owned(),
+            member: Some("chat".to_owned()),
+            classes: vec![("input".to_owned(), 3_000_000)],
+            money: true,
+            ..Unit::default()
+        },
+        fee_count: 1,
+        costs: None,
+    };
+    let cell = |lane: &str, counter| Use {
+        bucket: "g".to_owned(),
+        window: 60,
+        lane: lane.to_owned(),
+        counter,
+        era: String::new(),
+    };
+    assert_eq!(
+        uses_of(&sealed, &[("g".to_owned(), 60)]),
+        vec![
+            (cell("", Counter::Requests), 1),
+            (
+                cell("llm\u{1f}", Counter::Unit("per_request".to_owned())),
+                1_000_000
+            ),
+            (
+                cell("llm\u{1f}chat", Counter::Unit("input".to_owned())),
+                3_000_000
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_fee_on_the_fee_lane_is_priced_at_the_cards_fee() {
+    let cards = vec![(
+        "llm".to_owned(),
+        busbar_config::Card {
+            lanes: vec![("chat".to_owned(), vec![("input".to_owned(), 2_000)])],
+            fee_minor: 1,
+            session_fee_minor: 0,
+        },
+    )];
+    let fee = Cell {
+        lane: String::new(),
+        provider: "llm".to_owned(),
+        ..cell(Counter::Unit("per_request".to_owned()))
+    };
+    assert_eq!(super::super::priced(&cards, &fee, 2_000_000), 20_000_000);
+}
+
+#[test]
+fn a_frozen_shared_metering_row_reads_as_its_cells() {
+    let key = framed(
+        b'M',
+        &[
+            b"busbar.meter.v1\0",
+            &86_400u64.to_be_bytes(),
+            b"vk_1",
+            "llm\u{1f}chat".as_bytes(),
+            b"openai",
+            &0u64.to_be_bytes(),
+            b"g",
+            b"",
+        ],
+    );
+    let value = br#"{"version":1,"record":{"key_id":"vk_1","lane":"llm\u001fchat","provider":"openai","requests":2,"billable_requests":1,"key_group_at_use":"g","pricing_version":"","priced_from_ms":0,"usage_units":{"input":3}}}"#;
+    assert_eq!(
+        shared_meter(&key, value),
+        Some(vec![
+            (cell(Counter::Requests), 2),
+            (cell(Counter::Billable), 1),
+            (cell(Counter::Unit("input".to_owned())), 3_000_000),
+        ]),
+        "whole units at scale 0 read as micro-units"
+    );
+    assert_eq!(shared_meter(&key, br#"{"version":2,"record":{}}"#), None);
+    let other = br#"{"version":1,"record":{"key_id":"vk_2","requests":1}}"#;
+    assert_eq!(shared_meter(&key, other), None, "a row of another key");
+}
+
+#[test]
+fn a_frozen_shared_usage_row_reads_as_its_budget_cells() {
+    let key = framed(b'U', &[b"busbar.usage.v1\0", b"g", &60u64.to_be_bytes()]);
+    let value = br#"{"version":1,"record":{"requests":2,"billable_requests":0,"lanes":[{"scale":6,"lane":"llm\u001fchat","usage_units":{"input":5}}]}}"#;
+    let cell = |lane: &str, counter| Use {
+        bucket: "g".to_owned(),
+        window: 60,
+        lane: lane.to_owned(),
+        counter,
+        era: String::new(),
+    };
+    assert_eq!(
+        shared_use(&key, value),
+        Some(vec![
+            (cell("", Counter::Requests), 2),
+            (cell("llm\u{1f}chat", Counter::Unit("input".to_owned())), 5),
+        ])
+    );
+    assert_eq!(shared_use(&key, b"not json"), None);
+}
+
+#[test]
+fn the_horizon_never_prunes_the_lifetime_window() {
+    assert_eq!(HORIZON_S, 31 * 86_400);
+    assert!(!expired(0, 1_000_000));
+    assert!(expired(5, 10));
+    assert!(!expired(10, 10));
+}
+
+#[test]
+fn a_keys_own_bucket_is_its_lifetime_window() {
+    assert_eq!(
+        super::super::budget_buckets(&[], None, Some("vk_1"), 100),
+        vec![("vk_1".to_owned(), 0)]
+    );
+    assert!(super::super::budget_buckets(&[], None, None, 100).is_empty());
+}
+
+#[test]
+fn a_group_bucket_id_is_rc1s() {
+    assert_eq!(bucket_id("team-a", "month", None), "group:team-a@month");
+    assert_eq!(
+        bucket_id("team-a", "total", Some(("pool", "fast"))),
+        "group:team-a@total#pool:fast"
+    );
+}
+
+#[test]
+fn a_group_charges_one_bucket_per_window_its_limits_count() {
+    use busbar_config::{Group, Limit, Metric};
+    let group = Group {
+        name: "g".to_owned(),
+        parent: None,
+        limits: vec![
+            Limit::new(Metric::Requests, 5, Some("minute")),
+            Limit::new(Metric::Budget, 9, Some("minute")),
+            Limit::new(Metric::Budget, 100, Some("day")),
+            Limit::new(Metric::Concurrent, 2, None),
+        ],
+    };
+    // At midnight the minute and the day start at the same second: still two buckets, as rc1 keeps them.
+    assert_eq!(
+        super::super::budget_buckets(&[group], Some("g"), Some("vk_1"), 86_400),
+        vec![
+            ("vk_1".to_owned(), 0),
+            ("group:g@minute".to_owned(), 86_400),
+            ("group:g@day".to_owned(), 86_400),
+        ]
+    );
+}

@@ -93,16 +93,18 @@ fn budget_spend_code_names_no_store_operation() {
 
 #[test]
 fn root_adapter_spend_budget_names_no_store_operation() {
-    // The request path reaches the budget through the root's egress adapter.
-    let adapters = include_str!("../../../busbar/src/root/adapters.rs");
-    let body = adapters
-        .split("fn spend_budget(&self, destination: DestinationId) -> bool {")
+    // The request path checks and reserves budgets in-memory through rc3's ledger admission.
+    let audit = include_str!("../../../busbar-engine/src/audit.rs");
+    let body = audit
+        .split(
+            "pub fn admit(&self, group: Option<&str>, money: bool) -> Result<Hold<'_>, Refused> {",
+        )
         .nth(1)
-        .and_then(|s| s.split("fn refund_budget(").next())
-        .expect("the adapter's spend_budget");
+        .and_then(|s| s.split("pub fn group_usage(").next())
+        .expect("Ledger::admit");
     assert!(
-        body.contains("debit_admitted"),
-        "the adapter spends the in-memory budget"
+        body.contains("Metric::Budget"),
+        "the admission path checks in-memory budgets"
     );
-    assert_names_no_store("adapter spend_budget", &code_of(body));
+    assert_names_no_store("rc3 Ledger::admit", &code_of(body));
 }

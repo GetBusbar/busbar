@@ -1,0 +1,335 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! The rate-card price history, pinned to rc1's (cost/history.rs, persistence/prices.rs, prices/runtime.rs,
+//! config/rate_card.rs): the entry key and id, the stored rate card and its unit rates, the entry and status rows,
+//! eras, amendments, changes and stale amends.
+
+use super::*;
+
+const RESOLVED: &[u8] = br#"{"pools":{"fees":{"per_request":1,"per_session":0},"rate_card":{"chat":{"input":2500,"output":3000000}}}}"#;
+
+fn key(t_ms: u64) -> [u8; 20] {
+    next_key(&Book::default(), [9; 8], 3, t_ms)
+}
+
+fn entry(key: [u8; 20], from: u64, until: Option<u64>, author: Author, card: &[u8]) -> Entry {
+    Entry {
+        key,
+        from,
+        until,
+        appended_at: from,
+        author,
+        actor: "boot".to_owned(),
+        base: None,
+        writer: 7,
+        set: Vec::new(),
+        card: card.to_vec(),
+        voided: false,
+        stored: (Vec::new(), Vec::new()),
+    }
+}
+
+/// A history of `entries`, read back from their rows as the store keeps them.
+fn book(entries: &[Entry]) -> Book {
+    let mut rows = Vec::new();
+    for entry in entries {
+        let value = entry.value();
+        rows.push(([b"S".as_slice(), &entry.key].concat(), status(&value)));
+        rows.push(([b"E".as_slice(), &entry.key].concat(), value));
+    }
+    Book::load(&rows).expect("the rows read")
+}
+
+fn card(input: u64) -> Vec<u8> {
+    let resolved = format!(
+        r#"{{"pools":{{"fees":{{"per_request":1,"per_session":0}},"rate_card":{{"chat":{{"input":{input}}}}}}}}}"#
+    );
+    stored_card(resolved.as_bytes()).expect("a card")
+}
+
+#[test]
+fn an_entry_key_and_id_are_rc1s() {
+    let at = key(5);
+    assert_eq!(at[..8], 5u64.to_be_bytes());
+    assert_eq!(at[8..16], [9; 8]);
+    assert_eq!(at[16..], 3u32.to_be_bytes());
+    assert_eq!(id(&at), hex(&busbar_crypto::sha256(&at)[..12]));
+    assert_eq!(parse_key(&hex(&at)), Some(at));
+}
+
+#[test]
+fn the_stored_rate_card_is_rc1s_and_prices_back() {
+    let stored = stored_card(RESOLVED).expect("a card");
+    assert_eq!(
+        String::from_utf8(stored.clone()).expect("text"),
+        r#"{"rate_card":null,"per_request_fee":0,"planes":{"llm":{"rate_card":{"chat":{"units":{"input":"2.5","output":3000}}},"fees":{"per_request":1,"per_session":0}}}}"#
+    );
+    assert_eq!(
+        card_of(&stored, "llm"),
+        Some(Card {
+            lanes: vec![(
+                "chat".to_owned(),
+                vec![("input".to_owned(), 2500), ("output".to_owned(), 3_000_000)]
+            )],
+            fee_minor: 1,
+            session_fee_minor: 0,
+        })
+    );
+    assert_eq!(card_of(&stored, "a2a"), None);
+}
+
+#[test]
+fn an_entry_and_its_status_are_rc1s_rows() {
+    let opening = entry(key(5), 0, None, Author::Opening, b"{}");
+    let value = String::from_utf8(opening.value()).expect("text");
+    assert_eq!(
+        value,
+        r#"{"v":1,"from":0,"until":null,"appended_at":0,"author":{"kind":"opening"},"actor":"boot","base":null,"writer":7,"set":[],"rate_card":{},"correction":null}"#
+    );
+    let state = String::from_utf8(status(value.as_bytes())).expect("text");
+    assert!(state.starts_with(r#"{"version":1,"digest":["#));
+    assert!(state.ends_with(r#"],"own":false,"phase":"active","activation":null}"#));
+    assert_eq!(book(&[opening]).entries.len(), 1);
+}
+
+#[test]
+fn an_era_is_the_newest_entry_in_force_and_an_amend_reprices_it() {
+    let (a, b) = (key(1), key(2));
+    let history = book(&[
+        entry(a, 0, None, Author::Opening, &card(1_000)),
+        entry(b, 1_000, None, Author::Change, &card(2_000)),
+    ]);
+    let version = |at: &[u8; 20]| format!("{VERSION_PREFIX}{}", id(at));
+    assert_eq!(history.era(500), Some((0, version(&a))));
+    assert_eq!(history.era(2_000), Some((1_000, version(&b))));
+    let amend = amend(
+        &history,
+        (1_500, 1_800),
+        card(3_000),
+        "typo",
+        (key(3), 7, "admin", 4),
+    )
+    .expect("amends");
+    assert_eq!(amend.base, Some(b));
+    let amended = book(&[
+        entry(a, 0, None, Author::Opening, &card(1_000)),
+        entry(b, 1_000, None, Author::Change, &card(2_000)),
+        Entry {
+            stored: (Vec::new(), Vec::new()),
+            ..amend
+        },
+    ]);
+    let rate = |at: u64| {
+        amended
+            .card(&version(&b), at, "llm")
+            .map(|card| card.lanes[0].1[0].1)
+    };
+    assert_eq!(rate(1_600), Some(3_000), "the amend covers it");
+    assert_eq!(
+        rate(1_900),
+        Some(2_000),
+        "past the amend, the era's own card"
+    );
+    assert_eq!(
+        super::amend(
+            &history,
+            (500, 1_500),
+            card(3_000),
+            "x",
+            (key(4), 7, "admin", 4)
+        )
+        .map(|e| e.key),
+        Err("stale_amendment"),
+        "the window crosses an entry"
+    );
+}
+
+#[test]
+fn a_change_is_recorded_only_when_the_card_differs() {
+    let empty = Book::default();
+    let opening = change(&empty, &card(1_000), key(1), 7, "boot", 50).expect("an opening");
+    assert_eq!((opening.author.clone(), opening.from), (Author::Opening, 0));
+    let history = book(&[opening]);
+    assert!(change(&history, &card(1_000), key(2), 7, "config", 60).is_none());
+    let changed = change(&history, &card(2_000), key(2), 7, "config", 60).expect("a change");
+    assert_eq!((changed.author.clone(), changed.from), (Author::Change, 60));
+    assert_eq!(changed.set, vec!["planes.llm.rate_card".to_owned()]);
+}
+
+const DAY: u64 = 86_400_000;
+
+/// A plane that declares nothing.
+const NONE: fn(&str, &str) -> bool = |_, _| false;
+
+fn correction(cells: &[(&str, &str, u64)]) -> Correction {
+    Correction {
+        from_ms: DAY,
+        until_ms: 2 * DAY,
+        reason: "typo".to_owned(),
+        per_request_fee: None,
+        plane: None,
+        cells: cells
+            .iter()
+            .map(|(lane, class, nanos)| ((*lane).to_owned(), (*class).to_owned(), *nanos))
+            .collect(),
+    }
+}
+
+#[test]
+fn a_correction_follows_rc1s_amend_rules() {
+    let writer = (key(9), 7, "admin", 3 * DAY);
+    let history = book(&[entry(key(1), 0, None, Author::Opening, &card(1_000))]);
+    let lane = "llm\u{1f}chat";
+    assert_eq!(
+        correct(
+            &Book::default(),
+            &NONE,
+            &correction(&[(lane, "input", 3_000)]),
+            writer
+        )
+        .map(|e| e.key),
+        Err("no_history")
+    );
+    let late = Correction {
+        from_ms: DAY + 1,
+        ..correction(&[(lane, "input", 3_000)])
+    };
+    assert_eq!(
+        correct(&history, &NONE, &late, writer).map(|e| e.key),
+        Err("not_day_boundary")
+    );
+    let flat = Correction {
+        per_request_fee: Some(2),
+        ..correction(&[])
+    };
+    assert_eq!(
+        correct(&history, &NONE, &flat, writer).map(|e| e.key),
+        Err("no_flat_fee")
+    );
+    let other = Correction {
+        plane: Some("a2a".to_owned()),
+        ..flat.clone()
+    };
+    assert_eq!(
+        correct(&history, &NONE, &other, writer).map(|e| e.key),
+        Err("no_plane")
+    );
+    assert_eq!(
+        correct(&history, &NONE, &correction(&[(lane, "output", 1)]), writer).map(|e| e.key),
+        Err("unknown_unit")
+    );
+    let amended = correct(
+        &history,
+        &NONE,
+        &correction(&[(lane, "input", 3_000)]),
+        writer,
+    )
+    .expect("amends");
+    assert_eq!(
+        amended.author,
+        Author::Amend(hex(&busbar_crypto::sha256(b"typo")))
+    );
+    assert_eq!((amended.from, amended.until), (DAY, Some(2 * DAY)));
+    assert_eq!(
+        amended.card,
+        card(3_000),
+        "the cell laid over the base's stored card"
+    );
+    let fee = Correction {
+        plane: Some("llm".to_owned()),
+        ..flat
+    };
+    let fee = correct(&history, &NONE, &fee, writer).expect("a plane fee");
+    assert_eq!(card_of(&fee.card, "llm").map(|c| c.fee_minor), Some(2));
+    let again = book(&[
+        entry(key(1), 0, None, Author::Opening, &card(1_000)),
+        amended,
+    ]);
+    assert_eq!(
+        correct(
+            &again,
+            &NONE,
+            &correction(&[(lane, "input", 3_000)]),
+            writer
+        )
+        .map(|e| e.key),
+        Err("already_applied")
+    );
+}
+
+#[test]
+fn the_history_page_is_rc1s() {
+    let (a, b) = (key(1), key(2));
+    let history = book(&[
+        entry(a, 0, None, Author::Opening, &card(1_000)),
+        entry(b, 1_000, None, Author::Change, &card(2_000)),
+    ]);
+    let page = history.page(None, 1, Some(5));
+    let first = format!(
+        r#"{{"items":[{{"key":"{}","entry_id":"{}","effective_from_ms":0,"authored_from_ms":0,"in_force":[{{"from_ms":0,"until_ms":1000}}],"voided":false,"written_as":"configuration","author":"opening","actor":"boot","writer_node":"0000000000000007","appended_at_ms":0,"set_fields":[],"rate_card":{{"per_request_fee_minor":"0","cards":[{{"plane":"llm","lanes":[{{"lane":"chat","rate_card_lane":"llm\u001fchat","rates":[{{"class":"input","micro_per_unit":"1","nanos_per_unit":"1000"}}]}}]}}],"plane_fees":[{{"plane":"llm","per_request_minor":"1","per_session_minor":"0"}}],"measurements":[]}}}}],"next_cursor":"#,
+        hex(&a),
+        id(&a)
+    );
+    assert!(page.starts_with(&first), "{page}");
+    assert!(page.ends_with(r#","generation":"5"}"#), "{page}");
+    let next = cursor(&hex(&a));
+    assert_eq!(after(&next), Some(hex(&a)));
+    assert!(history
+        .page(Some(&hex(&a)), 10, None)
+        .contains(&format!(r#""key":"{}""#, hex(&b))));
+    assert_eq!(after("k1.other..00"), None);
+}
+
+#[test]
+fn an_own_entry_is_active_only_once_activated_from_its_activation() {
+    let own = entry(key(1), 0, None, Author::Opening, &card(1_000));
+    let value = own.value();
+    let prepared = status_of(&value, true, "prepared", None);
+    assert!(String::from_utf8_lossy(&prepared)
+        .ends_with(r#""own":true,"phase":"prepared","activation":null}"#));
+    let rows = |state: Vec<u8>| {
+        vec![
+            ([b"E".as_slice(), &own.key].concat(), value.clone()),
+            ([b"S".as_slice(), &own.key].concat(), state),
+        ]
+    };
+    assert!(
+        Book::load(&rows(prepared))
+            .expect("reads")
+            .entries
+            .is_empty(),
+        "prepared is no entry yet"
+    );
+    let change = entry(key(2), 10, None, Author::Change, &card(2_000));
+    let active = status_of(&change.value(), true, "active", Some(7));
+    assert!(String::from_utf8_lossy(&active).ends_with(r#""activation":{"effective_from":7}}"#));
+    let history = Book::load(&[
+        ([b"E".as_slice(), &change.key].concat(), change.value()),
+        ([b"S".as_slice(), &change.key].concat(), active),
+    ])
+    .expect("reads");
+    assert_eq!(
+        history.era(8).map(|(from, _)| from),
+        Some(7),
+        "in force from its activation"
+    );
+}
+
+#[test]
+fn a_correction_may_price_a_class_or_sum_its_lanes_plane_declares() {
+    let writer = (key(9), 7, "admin", 3 * DAY);
+    let history = book(&[entry(key(1), 0, None, Author::Opening, &card(1_000))]);
+    let cells = correction(&[("llm\u{1f}chat", "output", 4_000)]);
+    let declares = |plane: &str, class: &str| plane == "llm" && class == "output";
+    assert_eq!(
+        correct(&history, &NONE, &cells, writer).map(|e| e.key),
+        Err("unknown_unit")
+    );
+    let amended = correct(&history, &declares, &cells, writer).expect("a declared class");
+    let card = card_of(&amended.card, "llm").expect("the plane");
+    assert_eq!(
+        card.lanes[0].1,
+        vec![("input".to_owned(), 1_000), ("output".to_owned(), 4_000)]
+    );
+}

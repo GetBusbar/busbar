@@ -536,7 +536,7 @@ fn starttls_answers_the_far_end_channel_binding_of_the_served_leaf() {
         let leaf = CertificateDer::from_pem_slice(pem.as_bytes()).unwrap();
         assert_eq!(
             &binding[..],
-            &busbar_core_connector::tls::client::end_point_binding(leaf.as_ref())[..]
+            busbar_host::tls::end_point_binding(leaf.as_ref()).as_bytes()
         );
         assert!(matches!(binding.len(), 32 | 48 | 64));
         needs.close(&cx, ConnId(a.id), false).await;

@@ -1,7 +1,0 @@
-// SPDX-License-Identifier: Apache-2.0
-// Copyright (C) 2026 Busbar Inc and contributors
-
-//! The usage unit under test: the closed sources and the dated pricing — and the settlement table's
-
-mod dated_tests;
-mod source_tests;

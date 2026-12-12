@@ -274,7 +274,8 @@ fn readme_startup_probe_covers_the_first_start_wait() {
     let budget = std::time::Duration::from_secs(
         flow_number(probe, "failureThreshold") * flow_number(probe, "periodSeconds"),
     );
-    let floor = busbar_kernel::persistence::startup::first_start_probe_floor(7);
+    // REGISTER_TO_FREEZE (55s) + 7 * READY_STEP (35s) = 300s; floor = 2*300 + (90 + 245) = 935s.
+    let floor = std::time::Duration::from_secs(935);
     assert!(
         budget >= floor,
         "README startupProbe budget {budget:?} is below the first-start floor {floor:?}"
