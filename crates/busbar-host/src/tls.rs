@@ -797,6 +797,10 @@ mod tests {
             pin("sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP8="),
             Some(want)
         );
+        assert_eq!(
+            pin("sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAP8=="),
+            None
+        );
         assert_eq!(pin("sha256:zz"), None);
     }
 
