@@ -153,6 +153,28 @@ fn instance(plane: &busbar_config::Plane) -> &str {
     busbar_engine::audit::instance_of(&plane.term)
 }
 
+fn is_written(settled: &busbar_config::Settled, plane: &busbar_config::Plane) -> bool {
+    settled.writes(&plane.term)
+        || plane.adopts.iter().any(|k| settled.writes(k))
+        || (plane.legacy && settled.upgraded && !settled.providers.is_empty())
+}
+
+fn judge_config(
+    images: &[Image],
+    settled: &busbar_config::Settled,
+    specs: &[busbar_config::Plane],
+    words: &[String],
+) -> Vec<String> {
+    let mut refusals = settled.judge_planes(specs, words);
+    refusals.extend(settled.judge_rate_cards(specs, &priced(images)));
+    refusals.extend(settled.judge_bindings(specs));
+    let ops = busbar_host::image::dir::operator_modules(images);
+    let op_refs: Vec<&str> = ops.iter().map(String::as_str).collect();
+    refusals.extend(settled.judge_mint_path(&op_refs));
+    refusals.extend(busbar_engine::snapshot::judge_providers(images, settled));
+    refusals
+}
+
 /// Opens each admitted plane whose block the document writes (or adopted root section). Each is opened
 /// under its instance name, and stated with its index in `planes`.
 fn open_planes(
@@ -163,10 +185,7 @@ fn open_planes(
 ) -> Vec<(usize, Result<Arc<Plane>, String>)> {
     let mut opened = Vec::new();
     for (n, (image, plane)) in planes.iter().enumerate() {
-        let written = settled.writes(&plane.term)
-            || plane.adopts.iter().any(|k| settled.writes(k))
-            || (plane.legacy && settled.upgraded && !settled.providers.is_empty());
-        if !written {
+        if !is_written(settled, plane) {
             continue;
         }
         let bag = settled.bag_with_public_url(plane, image.declared().public_url_path.as_deref());
@@ -323,12 +342,7 @@ fn rebuild(
 ) -> Result<(Vec<busbar_engine::Serving>, busbar_engine::Chain), Vec<String>> {
     let (planes, words) = declared(images);
     let specs: Vec<busbar_config::Plane> = planes.iter().map(|(_, plane)| plane.clone()).collect();
-    let mut refusals = settled.judge_planes(&specs, &words);
-    refusals.extend(settled.judge_rate_cards(&specs, &priced(images)));
-    refusals.extend(settled.judge_bindings(&specs));
-    let ops = busbar_host::image::dir::operator_modules(images);
-    let op_refs: Vec<&str> = ops.iter().map(String::as_str).collect();
-    refusals.extend(settled.judge_mint_path(&op_refs));
+    let mut refusals = judge_config(images, settled, &specs, &words);
     let custody = busbar_engine::secrets::SecretCustody::open(images, settled, opening)
         .map_err(|refusal| vec![refusal.to_string()])?;
     let mut opened = Vec::new();
@@ -414,12 +428,7 @@ pub(crate) fn validate(built_in: &[Linked], argv: &Argv) -> u8 {
     let (planes, words) = declared(&images);
     let specs: Vec<busbar_config::Plane> = planes.iter().map(|(_, p)| p.clone()).collect();
     let mut refusals = settled.refusals.clone();
-    refusals.extend(settled.judge_planes(&specs, &words));
-    refusals.extend(settled.judge_rate_cards(&specs, &priced(&images)));
-    refusals.extend(settled.judge_bindings(&specs));
-    let ops = busbar_host::image::dir::operator_modules(&images);
-    let op_refs: Vec<&str> = ops.iter().map(String::as_str).collect();
-    refusals.extend(settled.judge_mint_path(&op_refs));
+    refusals.extend(judge_config(&images, &settled, &specs, &words));
     refusals.extend(busbar_admin::issuer::judge(&settled));
     refusals.extend(busbar_engine::snapshot::judge_styled(&images, &settled));
     if !settled.plugins.enabled {
@@ -467,13 +476,12 @@ pub(crate) fn validate(built_in: &[Linked], argv: &Argv) -> u8 {
     ));
     refusals.extend(busbar_engine::hooks::HookRuntime::check(&images, &settled));
     refusals.extend(busbar_engine::export::ExportHub::check(&images, &settled));
+    let mut written_planes = Vec::new();
     for (image, plane) in &planes {
-        let written = settled.writes(&plane.term)
-            || plane.adopts.iter().any(|k| settled.writes(k))
-            || (plane.legacy && settled.upgraded && !settled.providers.is_empty());
-        if !written {
+        if !is_written(&settled, plane) {
             continue;
         }
+        written_planes.push((*image, plane));
         let accept = Accept(settled.accept(&[plane.term.as_str()]));
         let public_url_path = image.declared().public_url_path;
         match Plane::check(
@@ -494,9 +502,19 @@ pub(crate) fn validate(built_in: &[Linked], argv: &Argv) -> u8 {
         eprintln!("{}", listed(VALIDATE_INVALID, &refusals));
         return 1;
     }
-    if let Err(refusal) = busbar_engine::Snapshot::check(&settled) {
-        eprintln!("[error] {refusal}");
-        return 1;
+    if written_planes.is_empty() {
+        if let Err(refusal) = busbar_engine::Snapshot::check(&settled) {
+            eprintln!("[error] {refusal}");
+            return 1;
+        }
+    } else {
+        for (image, plane) in written_planes {
+            let desc = image.describe().unwrap_or_default();
+            if let Err(refusal) = busbar_engine::Snapshot::check_plane(&settled, plane, &desc) {
+                eprintln!("[error] {refusal}");
+                return 1;
+            }
+        }
     }
     println!(
         "ok: config valid \u{2014} {} provider(s), {} member(s), {} member group(s)\n  config:    {}\n  providers: {}",
@@ -814,12 +832,7 @@ fn boot(
         log("WARN", &line);
     }
     said_then(&settled, &images);
-    let mut refusals = settled.judge_planes(&specs, &words);
-    refusals.extend(settled.judge_rate_cards(&specs, &priced(&images)));
-    refusals.extend(settled.judge_bindings(&specs));
-    let ops = busbar_host::image::dir::operator_modules(&images);
-    let op_refs: Vec<&str> = ops.iter().map(String::as_str).collect();
-    refusals.extend(settled.judge_mint_path(&op_refs));
+    let mut refusals = judge_config(&images, &settled, &specs, &words);
     refusals.extend(busbar_admin::issuer::judge(&settled));
     if !refusals.is_empty() {
         return Err(Refused::Config(refusals));

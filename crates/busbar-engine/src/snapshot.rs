@@ -328,7 +328,7 @@ impl Snapshot {
         let mut kinds = Vec::new();
         let mut carriers: Vec<(String, String, Option<String>)> = Vec::new();
         let mut openapi: Option<String> = None;
-        let mut schema_keys: Vec<String> = Vec::new();
+        let mut schema_keys: Vec<(String, bool)> = Vec::new();
         // Whether the plane described itself (`--validate`'s check compiles with no describe: no binding is judged).
         let mut described = false;
         for rec in describe.flatten() {
@@ -337,16 +337,7 @@ impl Snapshot {
                 pt::D_ADMIN_OPENAPI => openapi = rec.text().ok().map(str::to_owned),
                 pt::D_PROVIDER_SCHEMA => {
                     if let Ok(text) = rec.text() {
-                        use busbar_plugin_sdk::json::{
-                            JsonContainerTrait as _, JsonValueTrait as _,
-                        };
-                        if let Ok(doc) = busbar_plugin_sdk::json::parse_value(text.as_bytes()) {
-                            if let Some(props) = doc.get("properties").and_then(|v| v.as_object()) {
-                                for (k, _) in props.iter() {
-                                    schema_keys.push(k.to_owned());
-                                }
-                            }
-                        }
+                        schema_keys.extend(provider_schema_keys(text).0);
                     }
                 }
                 pt::D_ROUTE => {
@@ -946,6 +937,18 @@ impl Snapshot {
         Self::compile(settled, None, Records::new(&[]))
     }
 
+    /// Resolves every member of `settled` against one plane's spec and `describe` bytes for `--validate`.
+    ///
+    /// # Errors
+    /// Returns a [`Refusal`] when a member binding or provider route cannot compile against `describe`.
+    pub fn check_plane(
+        settled: &Settled,
+        spec: &busbar_config::Plane,
+        describe: &[u8],
+    ) -> Result<Self, Refusal> {
+        Self::compile(settled, Some(spec), Records::new(describe))
+    }
+
     /// The route `method` and `path` (no query) match: the one with the most literal segments, and how many.
     pub fn route(&self, method: &str, path: &str) -> Option<&Route> {
         self.matched(method, path).map(|(_, route)| route)
@@ -1054,24 +1057,10 @@ pub fn plane_member_keys(
             }
             g::D_SCHEMA if upstream_name.is_none() => {
                 if let Ok(doc) = busbar_plugin_sdk::json::parse_value(rec.body) {
-                    upstream_name =
-                        members.iter().find_map(|path| {
-                            let mut schema = &doc;
-                            for part in path.strip_prefix('/')?.split('/') {
-                                schema = if part == "*" {
-                                    schema.get("additionalProperties")?
-                                } else {
-                                    let key = part.replace("~1", "/").replace("~0", "~");
-                                    schema.get("properties")?.get(key.as_str())?
-                                };
-                            }
-                            schema.get("properties")?.as_object()?.iter().find_map(
-                                |(key, property)| {
-                                    (property.get("x-busbar-role")?.as_str()? == "upstream-name")
-                                        .then(|| key.to_owned())
-                                },
-                            )
-                        });
+                    upstream_name = members.iter().find_map(|path| {
+                        let parts: Vec<&str> = path.strip_prefix('/')?.split('/').collect();
+                        find_upstream_name(&doc, &doc, &parts, 0)
+                    });
                 }
             }
             _ => {}
@@ -1080,11 +1069,173 @@ pub fn plane_member_keys(
     (keys, strict, upstream_name)
 }
 
+fn find_upstream_name(
+    root: &busbar_plugin_sdk::json::Value,
+    node: &busbar_plugin_sdk::json::Value,
+    parts: &[&str],
+    depth: u8,
+) -> Option<String> {
+    use busbar_plugin_sdk::json::{JsonContainerTrait as _, JsonValueTrait as _};
+    if depth > 8 {
+        return None;
+    }
+    if let Some(ptr) = node
+        .get("$ref")
+        .and_then(|v| v.as_str())
+        .and_then(|s| s.strip_prefix("#/"))
+    {
+        let target = ptr.split('/').try_fold(root, |cur, seg| {
+            cur.get(seg.replace("~1", "/").replace("~0", "~").as_str())
+        })?;
+        return find_upstream_name(root, target, parts, depth + 1);
+    }
+    for kw in ["anyOf", "oneOf", "allOf"] {
+        if let Some(found) = node.get(kw).and_then(|v| v.as_array()).and_then(|a| {
+            a.iter()
+                .find_map(|b| find_upstream_name(root, b, parts, depth + 1))
+        }) {
+            return Some(found);
+        }
+    }
+    let Some((&head, tail)) = parts.split_first() else {
+        return node
+            .get("properties")?
+            .as_object()?
+            .iter()
+            .find_map(|(k, p)| {
+                (p.get("x-busbar-role")?.as_str()? == "upstream-name").then(|| k.to_owned())
+            });
+    };
+    let next = if head == "*" {
+        node.get("additionalProperties")?
+    } else {
+        node.get("properties")?
+            .get(head.replace("~1", "/").replace("~0", "~").as_str())?
+    };
+    find_upstream_name(root, next, tail, depth)
+}
+
+fn decode_pattern_key(pat: &str) -> Option<(String, bool)> {
+    let (mut out, mut ci, mut b) = (
+        String::new(),
+        false,
+        pat.strip_prefix('^')?.strip_suffix('$')?.as_bytes(),
+    );
+    while let Some(&c) = b.first() {
+        if c == b'[' && b.len() >= 4 && b[3] == b']' && b[1].eq_ignore_ascii_case(&b[2]) {
+            out.push(b[2] as char);
+            ci = true;
+            b = &b[4..];
+        } else {
+            out.push(c as char);
+            b = &b[1..];
+        }
+    }
+    Some((out, ci))
+}
+
+fn provider_schema_keys(text: &str) -> (Vec<(String, bool)>, bool) {
+    use busbar_plugin_sdk::json::{JsonContainerTrait as _, JsonValueTrait as _};
+    let Ok(doc) = busbar_plugin_sdk::json::parse_value(text.as_bytes()) else {
+        return (Vec::new(), false);
+    };
+    let deny = doc.get("additionalProperties").and_then(|v| v.as_bool()) == Some(false);
+    let mut keys: Vec<(String, bool)> = doc
+        .get("properties")
+        .and_then(|v| v.as_object())
+        .into_iter()
+        .flat_map(|o| o.iter().map(|(k, _)| (k.to_owned(), false)))
+        .collect();
+    if let Some(pats) = doc.get("patternProperties").and_then(|v| v.as_object()) {
+        keys.extend(pats.iter().filter_map(|(p, _)| decode_pattern_key(p)));
+    }
+    (keys, deny)
+}
+
+fn key_matches(allowed: &[(String, bool)], key: &str) -> bool {
+    allowed.iter().any(|(p, ci)| {
+        if *ci {
+            p.eq_ignore_ascii_case(key)
+        } else {
+            p == key
+        }
+    })
+}
+
+/// Validates non-core provider keys (`providers.<name>`) against the owning plane's `D_PROVIDER_SCHEMA`.
+#[must_use]
+pub fn judge_providers(images: &[busbar_host::Image], settled: &Settled) -> Vec<String> {
+    use busbar_plugin_sdk::json::{JsonContainerTrait as _, JsonValueTrait as _};
+    use busbar_plugin_sdk::records::tag as g;
+    let mut style_keys: Vec<String> = vec!["command".into(), "resource".into()];
+    for img in images
+        .iter()
+        .filter(|i| i.kind == busbar_plugin_sdk::ffi::KindCode::Auth)
+    {
+        if let Ok(items) = img.describe() {
+            for rec in Records::new(&items)
+                .flatten()
+                .filter(|r| r.tag == g::D_SCHEMA)
+            {
+                if let Ok(doc) = busbar_plugin_sdk::json::parse_value(rec.body) {
+                    if let Some(props) = doc.get("properties") {
+                        if let Some(obj) = props.as_object() {
+                            style_keys.extend(obj.iter().map(|(k, _)| k.to_owned()));
+                        }
+                        if let Some(sp) = props
+                            .get("settings")
+                            .and_then(|s| s.get("properties"))
+                            .and_then(|v| v.as_object())
+                        {
+                            style_keys.extend(sp.iter().map(|(k, _)| k.to_owned()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut refusals = Vec::new();
+    for p in &settled.providers {
+        if p.extra.is_empty() || p.protocol.is_empty() {
+            continue;
+        }
+        let Some(img) = images
+            .iter()
+            .find(|i| i.is_plane() && i.declared().protocols.iter().any(|w| w == &p.protocol))
+        else {
+            continue;
+        };
+        let Ok(items) = img.describe() else { continue };
+        let Some(text) = Records::new(&items)
+            .flatten()
+            .find(|r| r.tag == pt::D_PROVIDER_SCHEMA)
+            .and_then(|r| r.text().ok())
+        else {
+            continue;
+        };
+        let (allowed, deny) = provider_schema_keys(text);
+        if !deny {
+            continue;
+        }
+        let expected = allowed
+            .iter()
+            .map(|(k, _)| format!("`{k}`"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        for k in p.extra.keys() {
+            if !style_keys.iter().any(|s| s == k) && !key_matches(&allowed, k) {
+                refusals.push(format!("providers.{}: unknown field `{k}`, expected one of {expected} for protocol `{}`", p.name, p.protocol));
+            }
+        }
+    }
+    refusals
+}
+
 /// Projects `extra` (non-core provider keys serialized as canonical JSON) onto the keys declared by a plane's
 /// `D_PROVIDER_SCHEMA`, returning a canonical UTF-8 JSON object (`"{}"` when none match).
 fn project_provider(
     extra: &std::collections::BTreeMap<String, String>,
-    schema_keys: &[String],
+    schema_keys: &[(String, bool)],
 ) -> String {
     if schema_keys.is_empty() || extra.is_empty() {
         return "{}".to_owned();
@@ -1092,7 +1243,7 @@ fn project_provider(
     let mut out = String::from("{");
     let mut first = true;
     for (k, v) in extra {
-        if !schema_keys.iter().any(|allowed| allowed == k) {
+        if !key_matches(schema_keys, k) {
             continue;
         }
         if !first {

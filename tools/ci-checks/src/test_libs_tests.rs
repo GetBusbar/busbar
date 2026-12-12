@@ -414,6 +414,16 @@ fn the_release_candidate_provisions_the_bundle_rows() {
         _ => None,
     };
     assert!(provisions_bundle(finals), "a final tag runs them too");
+    let dev_push = |name: &str| match name {
+        "CI_PIPELINE_SOURCE" => Some("push".to_owned()),
+        "CI_COMMIT_BRANCH" => Some("dev".to_owned()),
+        "CI_COMMIT_REF_PROTECTED" => Some("true".to_owned()),
+        _ => None,
+    };
+    assert!(
+        provisions_bundle(dev_push),
+        "a protected dev push runs macos-root and needs the bundle product rows"
+    );
 }
 
 #[test]

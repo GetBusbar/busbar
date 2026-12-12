@@ -670,6 +670,9 @@ impl Settled {
                     .is_none_or(|k| (plane.legacy && k == "work") || !CORE_WORDS.contains(&k))
             });
             for key in &plane.adopts {
+                if key == "per_request_fee" || CORE_WORDS.contains(&key.as_str()) {
+                    continue;
+                }
                 if let Some(adopted) = doc.get(key.as_str()) {
                     match pairs
                         .iter_mut()
@@ -1648,6 +1651,25 @@ mod tests {
         )
         .expect("settles");
         assert_eq!(sets.member_sets(&[llm(), decisions()]), 1);
+    }
+
+    #[test]
+    fn adopted_core_money_keys_are_not_copied_into_plane_bag() {
+        let mut plane = llm();
+        plane.adopts = vec![
+            "models".into(),
+            "rate_card".into(),
+            "per_request_fee".into(),
+        ];
+        let settled = crate::load::read(
+            "per_request_fee: 0\nrate_card: {}\nmodels:\n  m: {provider: p}\npools: {}\n",
+        )
+        .expect("settles");
+        let bag = settled.bag(&plane);
+        assert!(
+            !bag.contains("per_request_fee") && !bag.contains("rate_card"),
+            "core-owned money keys must not enter plane bag: {bag}"
+        );
     }
 }
 
