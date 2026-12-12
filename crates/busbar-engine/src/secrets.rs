@@ -433,94 +433,47 @@ impl SecretCustody {
 
     /// Resolves every `D_REF_PATH` (plain JSON string) and `D_SECRET_PATH` (opaque `{"$secret": n}` handle,
     /// 1-based) declared by `image` in `config_json`, returning the rewritten JSON and the held secret slots.
+    ///
+    /// # Errors
+    /// Returns a [`Refusal`] when a secret reference fails resolution, is undeclared, or uses a reserved handle.
     pub fn bind_config(
         &self,
         image: &Image,
         config_json: &str,
     ) -> Result<(String, Vec<SecureVec>), Refusal> {
-        use busbar_plugin_sdk::records::{tag as g, Records};
-        use busbar_plugin_sdk::yaml::{self, prelude::*};
-
-        let Ok(items) = image.describe() else {
-            return Ok((config_json.to_owned(), Vec::new()));
-        };
-        let mut secret_paths: Vec<String> = Vec::new();
-        let mut ref_paths: Vec<String> = Vec::new();
-        for rec in Records::new(&items).flatten() {
-            match rec.tag {
-                g::D_SECRET_PATH => {
-                    if let Ok(p) = rec.text() {
-                        secret_paths.push(p.to_owned());
-                    }
-                }
-                g::D_REF_PATH => {
-                    if let Ok(p) = rec.text() {
-                        ref_paths.push(p.to_owned());
-                    }
-                }
-                _ => {}
-            }
-        }
-        if secret_paths.is_empty() && ref_paths.is_empty() {
-            return Ok((config_json.to_owned(), Vec::new()));
-        }
-        let Ok(mut doc) = yaml::from_str::<Value>(config_json) else {
-            return Ok((config_json.to_owned(), Vec::new()));
-        };
-        let mut secrets: Vec<SecureVec> = Vec::new();
-        let ref_segs: Vec<Vec<&str>> = ref_paths
-            .iter()
-            .map(|p| p.split('/').filter(|s| !s.is_empty()).collect())
-            .collect();
-        for (pointer, segs) in ref_paths.iter().zip(ref_segs.iter()) {
-            visit_pointer(&mut doc, segs, &mut |node| {
-                if let Some(key) = parse_inline_key(node) {
-                    let bytes = self
-                        .resolve_key_sync(&key)
-                        .map_err(|why| Refusal::new(BOOT_FATAL, why))?;
-                    if let Some(bytes) = bytes {
-                        let text = String::from_utf8(bytes.as_slice().to_vec()).map_err(|_| {
-                            Refusal::new(
-                                BOOT_FATAL,
-                                format!("D_REF_PATH `{pointer}` resolved to non-UTF-8 bytes"),
-                            )
-                        })?;
-                        *node = Value::Text(text);
-                    }
-                }
-                Ok(())
-            })?;
-        }
-        for pointer in &secret_paths {
-            let segs: Vec<&str> = pointer.split('/').filter(|s| !s.is_empty()).collect();
-            visit_pointer(&mut doc, &segs, &mut |node| {
-                if node.get("$secret").is_some() {
-                    return Ok(());
-                }
-                let bytes = if let Some(key) = parse_inline_key(node) {
-                    self.resolve_key_sync(&key)
-                        .map_err(|why| Refusal::new(BOOT_FATAL, why))?
-                } else {
-                    node.as_str()
-                        .filter(|s| !s.is_empty())
-                        .map(|raw| SecureVec::from(raw.as_bytes()))
-                };
-                if let Some(bytes) = bytes {
-                    secrets.push(bytes);
-                    let handle = i64::try_from(secrets.len()).unwrap_or(1);
-                    *node = Value::Map(vec![(Value::Text("$secret".into()), Value::from(handle))]);
-                }
-                Ok(())
-            })?;
-        }
-        let mut walk_path = Vec::new();
-        check_undeclared(&doc, &mut walk_path, &ref_segs, &secrets)?;
-        let mut out = String::new();
-        busbar_config::load::json(&doc, &mut out);
-        Ok((out, secrets))
+        bind_config_with(image, config_json, |key, _| {
+            self.resolve_key_sync(key)
+                .map_err(|why| Refusal::new(BOOT_FATAL, why))
+        })
     }
 
-    /// Binds `D_REF_PATH` and `D_SECRET_PATH` entries in a plane's config bag and attaches the held secret to `opening`.
+    /// `--validate` dry-run equivalent of [`Self::bind_config`]: rewrites `D_SECRET_PATH` references to
+    /// opaque `{"$secret": n}` handles and resolves offline `env`/`file` `D_REF_PATH` references so
+    /// plugin `CHECK` validates the same JSON shape `OPEN` receives.
+    ///
+    /// # Errors
+    /// Returns a [`Refusal`] on undeclared secret references, reserved handles, or non-UTF-8 `D_REF_PATH` values.
+    pub fn bind_check(image: &Image, config_json: &str) -> Result<String, Refusal> {
+        let (out, _) = bind_config_with(image, config_json, |key, is_secret| {
+            if is_secret {
+                return Ok(Some(SecureVec::default()));
+            }
+            Ok(match key {
+                Key::Env(var) => std::env::var(var)
+                    .ok()
+                    .map(|s| SecureVec::from(s.into_bytes())),
+                Key::File(path) => std::fs::read(path).ok().map(SecureVec::from),
+                Key::Text(s) => Some(SecureVec::from(s.as_bytes())),
+                Key::Module { .. } | Key::None => None,
+            })
+        })?;
+        Ok(out)
+    }
+
+    /// Binds `D_REF_PATH` and `D_SECRET_PATH` entries in a plane's config bag and attaches held secrets to `opening`.
+    ///
+    /// # Errors
+    /// Returns an error string when config secret binding refuses the plane's bag.
     pub fn bind_plane(
         &self,
         image: &Image,
@@ -531,17 +484,116 @@ impl SecretCustody {
         let (bag, secrets) = self.bind_config(image, bag).map_err(|refusal| {
             Refusal::new(3129, format!("`{term}:` {}", refusal.text)).to_string()
         })?;
-        Ok((bag, opening.clone().holding(secrets.into_iter().next())))
+        Ok((bag, opening.clone().holding_all(secrets)))
     }
 }
 
-fn is_ref_path(path: &[&str], ref_segs: &[Vec<&str>]) -> bool {
+fn bind_config_with(
+    image: &Image,
+    config_json: &str,
+    resolve: impl Fn(&Key, bool) -> Result<Option<SecureVec>, Refusal>,
+) -> Result<(String, Vec<SecureVec>), Refusal> {
+    use busbar_plugin_sdk::records::{tag as g, Records};
+    use busbar_plugin_sdk::yaml::{self, prelude::*};
+
+    let Ok(items) = image.describe() else {
+        return Ok((config_json.to_owned(), Vec::new()));
+    };
+    let (mut secret_paths, mut ref_paths) = (Vec::new(), Vec::new());
+    for rec in Records::new(&items).flatten() {
+        if let Ok(p) = rec.text() {
+            if rec.tag == g::D_SECRET_PATH {
+                secret_paths.push(p.to_owned());
+            } else if rec.tag == g::D_REF_PATH {
+                ref_paths.push(p.to_owned());
+            }
+        }
+    }
+    let Ok(mut doc) = yaml::from_str::<Value>(config_json) else {
+        return Ok((config_json.to_owned(), Vec::new()));
+    };
+    reject_reserved_handles(&doc)?;
+    let mut secrets: Vec<SecureVec> = Vec::new();
+    let ref_segs: Vec<Vec<String>> = ref_paths.iter().map(|p| parse_pointer(p)).collect();
+    for (pointer, segs) in ref_paths.iter().zip(ref_segs.iter()) {
+        visit_pointer(&mut doc, segs, &mut |node| {
+            if let Some(bytes) = parse_inline_key(node).and_then(|k| resolve(&k, false).transpose())
+            {
+                let text = String::from_utf8(bytes?.as_slice().to_vec()).map_err(|_| {
+                    Refusal::new(
+                        BOOT_FATAL,
+                        format!("D_REF_PATH `{pointer}` resolved to non-UTF-8 bytes"),
+                    )
+                })?;
+                *node = Value::Text(text);
+            }
+            Ok(())
+        })?;
+    }
+    for pointer in &secret_paths {
+        let segs = parse_pointer(pointer);
+        visit_pointer(&mut doc, &segs, &mut |node| {
+            let bytes = match parse_inline_key(node) {
+                Some(key) => resolve(&key, true)?,
+                None => node
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(|raw| SecureVec::from(raw.as_bytes())),
+            };
+            if let Some(bytes) = bytes {
+                secrets.push(bytes);
+                let handle = i64::try_from(secrets.len()).unwrap_or(1);
+                *node = Value::Map(vec![(Value::Text("$secret".into()), Value::from(handle))]);
+            }
+            Ok(())
+        })?;
+    }
+    check_undeclared(&doc, &mut Vec::new(), &ref_segs, &secrets)?;
+    if secret_paths.is_empty() && ref_paths.is_empty() {
+        return Ok((config_json.to_owned(), Vec::new()));
+    }
+    let mut out = String::new();
+    busbar_config::load::json(&doc, &mut out);
+    Ok((out, secrets))
+}
+
+fn parse_pointer(pointer: &str) -> Vec<String> {
+    let trimmed = pointer.strip_prefix('/').unwrap_or(pointer);
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    trimmed
+        .split('/')
+        .map(|s| s.replace("~1", "/").replace("~0", "~"))
+        .collect()
+}
+
+fn reject_reserved_handles(node: &busbar_plugin_sdk::yaml::prelude::Value) -> Result<(), Refusal> {
+    use busbar_plugin_sdk::yaml::prelude::*;
+    match node {
+        Value::Map(pairs) => {
+            if pairs.iter().any(|(k, _)| k.as_str() == Some("$secret")) {
+                return Err(Refusal::new(
+                    3129,
+                    "reserved `$secret` handle is not allowed in config",
+                ));
+            }
+            pairs
+                .iter()
+                .try_for_each(|(_, v)| reject_reserved_handles(v))
+        }
+        Value::Array(items) => items.iter().try_for_each(reject_reserved_handles),
+        _ => Ok(()),
+    }
+}
+
+fn is_ref_path(path: &[&str], ref_segs: &[Vec<String>]) -> bool {
     ref_segs.iter().any(|pattern| {
         pattern.len() == path.len()
             && pattern
                 .iter()
                 .zip(path.iter())
-                .all(|(p, s)| *p == "*" || p == s)
+                .all(|(p, s)| p == "*" || p.as_str() == *s)
     })
 }
 
@@ -570,7 +622,7 @@ fn is_exact_secret_ref(
 fn check_undeclared<'a>(
     node: &'a busbar_plugin_sdk::yaml::prelude::Value,
     path: &mut Vec<&'a str>,
-    ref_segs: &[Vec<&str>],
+    ref_segs: &[Vec<String>],
     secrets: &[SecureVec],
 ) -> Result<(), Refusal> {
     use busbar_plugin_sdk::yaml::prelude::*;
@@ -606,7 +658,9 @@ fn check_undeclared<'a>(
         }
         Value::Array(items) => {
             for item in items {
+                path.push("*");
                 check_undeclared(item, path, ref_segs, secrets)?;
+                path.pop();
             }
         }
         Value::Text(text) if !text.is_empty() => {
@@ -643,11 +697,11 @@ fn parse_inline_key(node: &busbar_plugin_sdk::yaml::prelude::Value) -> Option<Ke
 
 fn visit_pointer(
     node: &mut busbar_plugin_sdk::yaml::prelude::Value,
-    segs: &[&str],
+    segs: &[String],
     f: &mut impl FnMut(&mut busbar_plugin_sdk::yaml::prelude::Value) -> Result<(), Refusal>,
 ) -> Result<(), Refusal> {
     use busbar_plugin_sdk::yaml::prelude::*;
-    let Some((&head, tail)) = segs.split_first() else {
+    let Some((head, tail)) = segs.split_first() else {
         return f(node);
     };
     if head == "*" {
@@ -667,7 +721,7 @@ fn visit_pointer(
         return Ok(());
     }
     if let Some(map) = node.as_mapping_mut() {
-        if let Some(child) = map.get_key_mut(head) {
+        if let Some(child) = map.get_key_mut(head.as_str()) {
             return visit_pointer(child, tail, f);
         }
     }

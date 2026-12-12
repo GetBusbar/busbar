@@ -105,21 +105,19 @@ pub(crate) fn correction(body: &[u8], now_ms: u64) -> Result<Correction, ()> {
     if doc.get("currency").is_some() {
         return Err(());
     }
-    let per_request_fee = match field("per_request_fee") {
-        None => None,
-        Some(v) => Some(v.as_i64().filter(|fee| *fee >= 0).ok_or(())?),
-    };
-    let plane = match field("plane") {
-        None => None,
-        Some(v) => Some(
+    let per_request_fee = field("per_request_fee")
+        .map(|v| v.as_i64().filter(|fee| *fee >= 0).ok_or(()))
+        .transpose()?;
+    let plane = field("plane")
+        .map(|v| {
             v.as_str()
                 .filter(|p| {
                     !p.is_empty() && !p.contains('\u{1f}') && !p.starts_with("\u{1e}measurement:")
                 })
-                .ok_or(())?
-                .to_owned(),
-        ),
-    };
+                .map(str::to_owned)
+                .ok_or(())
+        })
+        .transpose()?;
     if plane.is_some() && per_request_fee.is_none() {
         return Err(());
     }
@@ -167,7 +165,7 @@ fn refused(word: &str) -> Answer {
         "no_history" => Answer::refuse(404, "unknown_resource", "not_found"),
         "stale_base" | "already_applied" => Answer::refuse(429, "mutation_budget", "rate_limited"),
         "store_unavailable" => Answer::refuse(503, "service_unavailable", "unavailable"),
-        _ => Answer::refuse(400, "malformed_body", SHAPE),
+        _ => Answer::bad("malformed_body", SHAPE),
     }
 }
 
@@ -198,7 +196,7 @@ pub(crate) async fn route(
             let param = |name: &str| {
                 query
                     .split('&')
-                    .find_map(|pair| pair.strip_prefix(name)?.strip_prefix('='))
+                    .find_map(|p| p.strip_prefix(name)?.strip_prefix('='))
             };
             let limit = match param("limit") {
                 None => LIMIT_DEFAULT,
@@ -207,11 +205,10 @@ pub(crate) async fn route(
                     .unwrap_or(LIMIT_MAX)
                     .clamp(1, LIMIT_MAX),
                 Some(_) => {
-                    return Some(Answer::refuse(
-                        400,
+                    return Some(Answer::bad(
                         "invalid_query_value",
                         format!("invalid `limit`: expected an integer (max {LIMIT_MAX})"),
-                    ))
+                    ));
                 }
             };
             let Some(store) = node.store() else {
@@ -225,7 +222,7 @@ pub(crate) async fn route(
                 {
                     Ok(page) => Answer::new(200, page),
                     Err("invalid_cursor") => {
-                        Answer::refuse(400, "malformed_cursor", "invalid pagination cursor")
+                        Answer::bad("malformed_cursor", "invalid pagination cursor")
                     }
                     Err(word) => refused(word),
                 },
@@ -238,7 +235,7 @@ pub(crate) async fn route(
             let by = By {
                 node,
                 actor,
-                operation: header(head, "idempotency-key").filter(|key| !key.is_empty()),
+                operation: header(head, "idempotency-key").filter(|k| !k.is_empty()),
             };
             let decide = async {
                 let answer = match (correction(&request.body, crate::now_ms()), node.store()) {
@@ -262,8 +259,12 @@ pub(crate) async fn route(
                     }
                 };
                 let applied = answer.status < 300;
-                let outcome = if applied { "applied" } else { "rejected" };
-                node.ledger().admin(ACTION, TEMPLATE, outcome, actor);
+                node.ledger().admin(
+                    ACTION,
+                    TEMPLATE,
+                    if applied { "applied" } else { "rejected" },
+                    actor,
+                );
                 (answer, applied)
             };
             Some(replayable(&by, ACTION, &request.body, decide, replayed).await)

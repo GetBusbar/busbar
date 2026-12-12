@@ -13,7 +13,7 @@ use busbar_crypto::{ed25519, LocalSigner, Signer};
 use busbar_host::store::Durability;
 use busbar_plugin_sdk::secure::SecureVec;
 
-use super::{absent, put};
+use super::{absent, exact, put};
 use crate::journal::{Body, Class, Frame, Journal, Reader};
 use crate::store::{CoreStore, Outcome, Scope};
 
@@ -26,23 +26,28 @@ const SEALED: &[u8] = b"v1:aead:";
 /// How often a commit that lost to another node's is read again before the bind gives up.
 const ATTEMPTS: usize = 8;
 const DIGITS: &[u8; 16] = b"0123456789abcdef";
-/// rc1's `KEYSET_NO_AT_REST_KEY`.
+/// rc1's `KEYSET_NO_AT_REST_KEY` and `KEYSET_UNOPENABLE`.
 const NO_AT_REST_KEY: &str = "the deployment keyset is sealed under the at-rest key derived from auth.signing_key, \
      and this node has no auth.signing_key: set the same auth.signing_key on every node that shares the store";
+const KEYSET_UNOPENABLE: &str = "the deployment keyset does not open under the at-rest key derived \
+     from this node's auth.signing_key: it was sealed under a different auth.signing_key. Every node \
+     that shares the store must use the same auth.signing_key";
+const KEYSET_META: [&str; 4] = ["deployment", "", KEYSET_SCHEMA, ""];
 
 fn store_error(error: crate::store::StoreError) -> String {
     format!("the deployment keyset: the store answered {error:?}")
 }
 
-/// THE ONE PLACE A KEYSET ROW IS SEALED (rc1's `AtRestKeys::seal` under the key `auth.signing_key` derives). Until
-/// the store's row seal lands this refuses, fail closed, on a store that outlives the process while an at-rest key
-/// is configured, rather than keep the seed plain there; the memory store (`Ephemeral`) keeps the row plain in the
-/// process, where rc1's sealed row lives for the same span.
-fn seal(plain: SecureVec, at_rest: bool, durability: Durability) -> Result<SecureVec, String> {
-    if at_rest && durability != Durability::Ephemeral {
-        return Err("the deployment keyset must be kept sealed under the at-rest key auth.signing_key derives, \
-                    and this build cannot seal a store row yet: nothing was written"
-            .to_owned());
+/// Seals `plain` under `at_rest_key` (`v1:aead:`) when configured on a durable store.
+fn seal(
+    plain: SecureVec,
+    at_rest_key: Option<&[u8]>,
+    durability: Durability,
+) -> Result<SecureVec, String> {
+    if let Some(material) = at_rest_key.filter(|_| durability != Durability::Ephemeral) {
+        let sealer = crate::atrest::Sealer::of_material(material)?;
+        let env = sealer.seal_credential(KEYSET_META, plain.as_slice())?;
+        return Ok(SecureVec::from(env.into_bytes()));
     }
     Ok(plain)
 }
@@ -58,25 +63,21 @@ fn hex_of(seed: &[u8; 32]) -> Result<SecureVec, String> {
     Ok(out)
 }
 
-/// The signer of a kept row: rc1's plain seed, re-sealed through [`seal`] when an at-rest key is configured; a
-/// sealed row is refused (fail closed) until the store's row seal can open it.
-fn opened(row: &SecureVec, at_rest: bool, durability: Durability) -> Result<LocalSigner, String> {
-    let text = row.as_slice();
-    if text.starts_with(SEALED) {
-        return Err(if at_rest {
-            "the deployment keyset is sealed under the at-rest key, and this build cannot open a sealed store row \
-             yet: boot refused, nothing was changed"
-                .to_owned()
-        } else {
-            NO_AT_REST_KEY.to_owned()
-        });
-    }
-    // rc1 re-writes a plain row sealed on its first read once an at-rest key is configured: the same one seal.
-    if at_rest {
-        let mut plain = SecureVec::default();
-        plain.extend_from_slice(text);
-        seal(plain, at_rest, durability)?;
-    }
+/// The signer of a kept row: opens `v1:aead:` under `at_rest_key`, or decodes a plain seed row.
+fn opened(row: &SecureVec, at_rest_key: Option<&[u8]>) -> Result<LocalSigner, String> {
+    let owned;
+    let text = if row.as_slice().starts_with(SEALED) {
+        let material = at_rest_key.ok_or_else(|| NO_AT_REST_KEY.to_owned())?;
+        let env = std::str::from_utf8(row.as_slice())
+            .map_err(|_| "the deployment keyset row is malformed".to_owned())?;
+        let sealer = crate::atrest::Sealer::of_material(material)?;
+        owned = sealer
+            .open_credential(KEYSET_META, env)
+            .ok_or_else(|| KEYSET_UNOPENABLE.to_owned())?;
+        owned.as_slice()
+    } else {
+        row.as_slice()
+    };
     let invalid = || "the stored deployment keyset is invalid".to_owned();
     if text.len() != 64 {
         return Err(invalid());
@@ -102,8 +103,11 @@ fn opened(row: &SecureVec, at_rest: bool, durability: Durability) -> Result<Loca
 
 /// The deployment key `store` keeps (rc1's `bind_key` with a store and no sealed Bootstrap record yet): the kept
 /// seed, or one minted from the backend's CSPRNG and kept with one conditional commit; another node's that won the
-/// commit is read and used. `at_rest`: the node has an `auth.signing_key` (rc1's `keyset_seal`).
-pub(super) async fn deployment(store: &CoreStore, at_rest: bool) -> Result<LocalSigner, String> {
+/// commit is read and used. `at_rest_key`: `auth.signing_key` bytes (rc1's `keyset_seal`).
+pub(super) async fn deployment(
+    store: &CoreStore,
+    at_rest_key: Option<&[u8]>,
+) -> Result<LocalSigner, String> {
     let scope = Scope::host_private(INSTANCE).map_err(store_error)?;
     let durability = store.store().info().durability;
     for _ in 0..ATTEMPTS {
@@ -112,13 +116,28 @@ pub(super) async fn deployment(store: &CoreStore, at_rest: bool) -> Result<Local
             .await
             .map_err(store_error)?
         {
-            return opened(&row, at_rest, durability);
+            let signer = opened(&row, at_rest_key)?;
+            if !row.as_slice().starts_with(SEALED)
+                && at_rest_key.is_some()
+                && durability != Durability::Ephemeral
+            {
+                let sealed = seal(row.clone(), at_rest_key, durability)?;
+                let ops = [
+                    exact(&scope, KEYSET_SCHEMA, KEYSET_KEY, row.as_slice()),
+                    put(&scope, KEYSET_SCHEMA, KEYSET_KEY, sealed.as_slice()),
+                ];
+                match store.commit(&ops).await.map_err(store_error)? {
+                    Outcome::Applied => return Ok(signer),
+                    Outcome::Conflict => continue,
+                }
+            }
+            return Ok(signer);
         }
         let minted = ed25519::SigningKey::generate().map_err(|_| {
             "the operating system's random source gave no bytes, so the deployment keyset could not be minted"
                 .to_owned()
         })?;
-        let value = seal(hex_of(minted.seed())?, at_rest, durability)?;
+        let value = seal(hex_of(minted.seed())?, at_rest_key, durability)?;
         let ops = [
             absent(&scope, KEYSET_SCHEMA, KEYSET_KEY),
             put(&scope, KEYSET_SCHEMA, KEYSET_KEY, value.as_slice()),

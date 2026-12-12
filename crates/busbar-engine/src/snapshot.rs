@@ -828,7 +828,11 @@ impl Snapshot {
             })
             .collect::<Vec<Set>>();
         // Passthrough sets (BYOK): each fixed to the one carrier its callers present their own key on.
-        let sets = crate::byok::assemble(settled, term, sets, &members, &carriers)?;
+        let sets = if spec.is_some() {
+            crate::byok::assemble(settled, term, sets, &members, &carriers)?
+        } else {
+            sets
+        };
         // The trust book's counterparties: each registration of a plane the catalog does not serve, with its
         // `trust.<term>` approval (none: nothing approved).
         let parties = if catalog {
@@ -935,18 +939,6 @@ impl Snapshot {
     /// Resolves every member of `settled` (its provider entry and origin) with no plane: `--validate`'s check.
     pub fn check(settled: &Settled) -> Result<Self, Refusal> {
         Self::compile(settled, None, Records::new(&[]))
-    }
-
-    /// Resolves every member of `settled` against one plane's spec and `describe` bytes for `--validate`.
-    ///
-    /// # Errors
-    /// Returns a [`Refusal`] when a member binding or provider route cannot compile against `describe`.
-    pub fn check_plane(
-        settled: &Settled,
-        spec: &busbar_config::Plane,
-        describe: &[u8],
-    ) -> Result<Self, Refusal> {
-        Self::compile(settled, Some(spec), Records::new(describe))
     }
 
     /// The route `method` and `path` (no query) match: the one with the most literal segments, and how many.
@@ -2540,5 +2532,31 @@ mod binding_tests {
         assert_eq!(member("https", true, false).egress_reach(), Reach::Public);
         assert_eq!(member("http", false, false).egress_reach(), Reach::Public);
         assert_eq!(member("https", false, true).egress_reach(), Reach::Private);
+    }
+
+    #[test]
+    fn undescribed_snapshot_check_defers_byok_carrier_assembly() {
+        let cfg = "\
+config_version: 1
+auth:
+  chain: [keys]
+providers:
+  byok:
+    protocol: alpha
+    base_url: http://127.0.0.1:9
+    api_key: none
+    insecure_transport: { accept: plaintext, reason: test }
+pools:
+  models:
+    m: { provider: byok }
+  fast:
+    upstream_credentials: passthrough
+    members: [{ model: m }]
+";
+        let settled = busbar_config::load::read(cfg).expect("settles");
+        assert!(
+            Snapshot::check(&settled).is_ok(),
+            "undescribed Snapshot::check should not run byok::assemble without plane carriers"
+        );
     }
 }
