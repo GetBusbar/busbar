@@ -62,26 +62,27 @@ fn prototype(c: char) -> Option<&'static str> {
 
 /// A character that draws nothing (default-ignorable): skipped in a skeleton.
 fn draws_nothing(c: char) -> bool {
-    matches!(
-        c,
-        '\u{00AD}'
-            | '\u{034F}'
-            | '\u{061C}'
-            | '\u{115F}'..='\u{1160}'
-            | '\u{17B4}'..='\u{17B5}'
-            | '\u{180B}'..='\u{180F}'
-            | '\u{200B}'..='\u{200F}'
-            | '\u{202A}'..='\u{202E}'
-            | '\u{2060}'..='\u{206F}'
-            | '\u{3164}'
-            | '\u{FE00}'..='\u{FE0F}'
-            | '\u{FEFF}'
-            | '\u{FFA0}'
-            | '\u{FFF0}'..='\u{FFF8}'
-            | '\u{1BCA0}'..='\u{1BCA3}'
-            | '\u{1D173}'..='\u{1D17A}'
-            | '\u{E0000}'..='\u{E0FFF}'
-    )
+    const RANGES: [(u32, u32); 17] = [
+        (0x00AD, 0x00AD),
+        (0x034F, 0x034F),
+        (0x061C, 0x061C),
+        (0x115F, 0x1160),
+        (0x17B4, 0x17B5),
+        (0x180B, 0x180F),
+        (0x200B, 0x200F),
+        (0x202A, 0x202E),
+        (0x2060, 0x206F),
+        (0x3164, 0x3164),
+        (0xFE00, 0xFE0F),
+        (0xFEFF, 0xFEFF),
+        (0xFFA0, 0xFFA0),
+        (0xFFF0, 0xFFF8),
+        (0x1BCA0, 0x1BCA3),
+        (0x1D173, 0x1D17A),
+        (0xE0000, 0xE0FFF),
+    ];
+    let n = u32::from(c);
+    RANGES.iter().any(|&(lo, hi)| (lo..=hi).contains(&n))
 }
 
 /// rc1's safe redirect: https anywhere, http only to a loopback IP (RFC 8252), never with userinfo; or a private-use
@@ -330,49 +331,11 @@ pub(super) fn provisioned(clients: &[Provisioned], ceiling: &ScopeSet) -> Vec<Cl
 /// The confusables whose prototype can spell `busbar` (Unicode TR39 `confusables.txt`, rc1's table): each prototype
 /// and every source character that reads as it.
 const PROTOTYPES: [(&str, &str); 12] = [
-    (
-        "b",
-        "\u{0184}\u{0392}\u{0412}\u{042C}\u{07D5}\u{13CF}\u{13F4}\u{1472}\u{15AF}\u{15F7}\
-         \u{212C}\u{2C82}\u{A4D0}\u{A557}\u{A7B4}\u{FF22}\u{FF42}\u{10282}\u{102A1}\u{10301}\
-         \u{1031C}\u{16EB6}\u{1CCD7}\u{1D207}\u{1D401}\u{1D41B}\u{1D435}\u{1D44F}\u{1D469}\u{1D483}\
-         \u{1D4B7}\u{1D4D1}\u{1D4EB}\u{1D505}\u{1D51F}\u{1D539}\u{1D553}\u{1D56D}\u{1D587}\u{1D5A1}\
-         \u{1D5BB}\u{1D5D5}\u{1D5EF}\u{1D609}\u{1D623}\u{1D63D}\u{1D657}\u{1D671}\u{1D68B}\u{1D6A9}\
-         \u{1D6E3}\u{1D71D}\u{1D757}\u{1D791}",
-    ),
-    (
-        "r",
-        "\u{01A6}\u{024C}\u{0433}\u{13A1}\u{13D2}\u{1587}\u{1D26}\u{211B}\u{211C}\u{211D}\
-         \u{2C85}\u{A4E3}\u{AB47}\u{AB48}\u{AB81}\u{FF32}\u{FF52}\u{104B4}\u{16A19}\u{16F35}\
-         \u{1CCE7}\u{1D216}\u{1D411}\u{1D42B}\u{1D445}\u{1D45F}\u{1D479}\u{1D493}\u{1D4C7}\u{1D4E1}\
-         \u{1D4FB}\u{1D52F}\u{1D563}\u{1D57D}\u{1D597}\u{1D5B1}\u{1D5CB}\u{1D5E5}\u{1D5FF}\u{1D619}\
-         \u{1D633}\u{1D64D}\u{1D667}\u{1D681}\u{1D69B}",
-    ),
-    (
-        "s",
-        "\u{01BD}\u{0405}\u{0455}\u{054F}\u{0D1F}\u{10BD}\u{10FD}\u{13D5}\u{13DA}\u{1CBD}\
-         \u{A4E2}\u{A576}\u{A731}\u{ABAA}\u{FF33}\u{FF53}\u{10296}\u{10420}\u{10448}\u{118C1}\
-         \u{16AD6}\u{16F3A}\u{1CCE8}\u{1D412}\u{1D42C}\u{1D446}\u{1D460}\u{1D47A}\u{1D494}\u{1D4AE}\
-         \u{1D4C8}\u{1D4E2}\u{1D4FC}\u{1D516}\u{1D530}\u{1D54A}\u{1D564}\u{1D57E}\u{1D598}\u{1D5B2}\
-         \u{1D5CC}\u{1D5E6}\u{1D600}\u{1D61A}\u{1D634}\u{1D64E}\u{1D668}\u{1D682}\u{1D69C}",
-    ),
-    (
-        "a",
-        "\u{0251}\u{0391}\u{03B1}\u{0410}\u{0430}\u{13AA}\u{15C5}\u{237A}\u{A4EE}\u{AB64}\
-         \u{FF21}\u{FF41}\u{102A0}\u{16F40}\u{1CCD6}\u{1D400}\u{1D41A}\u{1D434}\u{1D44E}\u{1D468}\
-         \u{1D482}\u{1D49C}\u{1D4B6}\u{1D4D0}\u{1D4EA}\u{1D504}\u{1D51E}\u{1D538}\u{1D552}\u{1D56C}\
-         \u{1D586}\u{1D5A0}\u{1D5BA}\u{1D5D4}\u{1D5EE}\u{1D608}\u{1D622}\u{1D63C}\u{1D656}\u{1D670}\
-         \u{1D68A}\u{1D6A8}\u{1D6C2}\u{1D6E2}\u{1D6FC}\u{1D71C}\u{1D736}\u{1D756}\u{1D770}\u{1D790}\
-         \u{1D7AA}\u{1DF5A}\u{1DF6A}",
-    ),
-    (
-        "u",
-        "\u{028B}\u{03C5}\u{054D}\u{057D}\u{1200}\u{144C}\u{1D1C}\u{222A}\u{22C3}\u{A4F4}\
-         \u{A79F}\u{AB4E}\u{AB52}\u{FF35}\u{FF55}\u{104CE}\u{104F6}\u{118B8}\u{118D8}\u{16F42}\
-         \u{1CCEA}\u{1D414}\u{1D42E}\u{1D448}\u{1D462}\u{1D47C}\u{1D496}\u{1D4B0}\u{1D4CA}\u{1D4E4}\
-         \u{1D4FE}\u{1D518}\u{1D532}\u{1D54C}\u{1D566}\u{1D580}\u{1D59A}\u{1D5B4}\u{1D5CE}\u{1D5E8}\
-         \u{1D602}\u{1D61C}\u{1D636}\u{1D650}\u{1D66A}\u{1D684}\u{1D69E}\u{1D6D6}\u{1D710}\u{1D74A}\
-         \u{1D784}\u{1D7BE}",
-    ),
+    ("b", "\u{0184}\u{0392}\u{0412}\u{042C}\u{07D5}\u{13CF}\u{13F4}\u{1472}\u{15AF}\u{15F7}\u{212C}\u{2C82}\u{A4D0}\u{A557}\u{A7B4}\u{FF22}\u{FF42}\u{10282}\u{102A1}\u{10301}\u{1031C}\u{16EB6}\u{1CCD7}\u{1D207}\u{1D401}\u{1D41B}\u{1D435}\u{1D44F}\u{1D469}\u{1D483}\u{1D4B7}\u{1D4D1}\u{1D4EB}\u{1D505}\u{1D51F}\u{1D539}\u{1D553}\u{1D56D}\u{1D587}\u{1D5A1}\u{1D5BB}\u{1D5D5}\u{1D5EF}\u{1D609}\u{1D623}\u{1D63D}\u{1D657}\u{1D671}\u{1D68B}\u{1D6A9}\u{1D6E3}\u{1D71D}\u{1D757}\u{1D791}"),
+    ("r", "\u{01A6}\u{024C}\u{0433}\u{13A1}\u{13D2}\u{1587}\u{1D26}\u{211B}\u{211C}\u{211D}\u{2C85}\u{A4E3}\u{AB47}\u{AB48}\u{AB81}\u{FF32}\u{FF52}\u{104B4}\u{16A19}\u{16F35}\u{1CCE7}\u{1D216}\u{1D411}\u{1D42B}\u{1D445}\u{1D45F}\u{1D479}\u{1D493}\u{1D4C7}\u{1D4E1}\u{1D4FB}\u{1D52F}\u{1D563}\u{1D57D}\u{1D597}\u{1D5B1}\u{1D5CB}\u{1D5E5}\u{1D5FF}\u{1D619}\u{1D633}\u{1D64D}\u{1D667}\u{1D681}\u{1D69B}"),
+    ("s", "\u{01BD}\u{0405}\u{0455}\u{054F}\u{0D1F}\u{10BD}\u{10FD}\u{13D5}\u{13DA}\u{1CBD}\u{A4E2}\u{A576}\u{A731}\u{ABAA}\u{FF33}\u{FF53}\u{10296}\u{10420}\u{10448}\u{118C1}\u{16AD6}\u{16F3A}\u{1CCE8}\u{1D412}\u{1D42C}\u{1D446}\u{1D460}\u{1D47A}\u{1D494}\u{1D4AE}\u{1D4C8}\u{1D4E2}\u{1D4FC}\u{1D516}\u{1D530}\u{1D54A}\u{1D564}\u{1D57E}\u{1D598}\u{1D5B2}\u{1D5CC}\u{1D5E6}\u{1D600}\u{1D61A}\u{1D634}\u{1D64E}\u{1D668}\u{1D682}\u{1D69C}"),
+    ("a", "\u{0251}\u{0391}\u{03B1}\u{0410}\u{0430}\u{13AA}\u{15C5}\u{237A}\u{A4EE}\u{AB64}\u{FF21}\u{FF41}\u{102A0}\u{16F40}\u{1CCD6}\u{1D400}\u{1D41A}\u{1D434}\u{1D44E}\u{1D468}\u{1D482}\u{1D49C}\u{1D4B6}\u{1D4D0}\u{1D4EA}\u{1D504}\u{1D51E}\u{1D538}\u{1D552}\u{1D56C}\u{1D586}\u{1D5A0}\u{1D5BA}\u{1D5D4}\u{1D5EE}\u{1D608}\u{1D622}\u{1D63C}\u{1D656}\u{1D670}\u{1D68A}\u{1D6A8}\u{1D6C2}\u{1D6E2}\u{1D6FC}\u{1D71C}\u{1D736}\u{1D756}\u{1D770}\u{1D790}\u{1D7AA}\u{1DF5A}\u{1DF6A}"),
+    ("u", "\u{028B}\u{03C5}\u{054D}\u{057D}\u{1200}\u{144C}\u{1D1C}\u{222A}\u{22C3}\u{A4F4}\u{A79F}\u{AB4E}\u{AB52}\u{FF35}\u{FF55}\u{104CE}\u{104F6}\u{118B8}\u{118D8}\u{16F42}\u{1CCEA}\u{1D414}\u{1D42E}\u{1D448}\u{1D462}\u{1D47C}\u{1D496}\u{1D4B0}\u{1D4CA}\u{1D4E4}\u{1D4FE}\u{1D518}\u{1D532}\u{1D54C}\u{1D566}\u{1D580}\u{1D59A}\u{1D5B4}\u{1D5CE}\u{1D5E8}\u{1D602}\u{1D61C}\u{1D636}\u{1D650}\u{1D66A}\u{1D684}\u{1D69E}\u{1D6D6}\u{1D710}\u{1D74A}\u{1D784}\u{1D7BE}"),
     ("rs", "\u{20A8}"),
     ("au", "\u{3373}\u{A736}\u{A737}"),
     ("bar", "\u{3374}"),

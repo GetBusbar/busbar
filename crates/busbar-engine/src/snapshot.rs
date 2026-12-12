@@ -828,7 +828,11 @@ impl Snapshot {
             })
             .collect::<Vec<Set>>();
         // Passthrough sets (BYOK): each fixed to the one carrier its callers present their own key on.
-        let sets = crate::byok::assemble(settled, term, sets, &members, &carriers)?;
+        let sets = if spec.is_some() {
+            crate::byok::assemble(settled, term, sets, &members, &carriers)?
+        } else {
+            sets
+        };
         // The trust book's counterparties: each registration of a plane the catalog does not serve, with its
         // `trust.<term>` approval (none: nothing approved).
         let parties = if catalog {
@@ -935,18 +939,6 @@ impl Snapshot {
     /// Resolves every member of `settled` (its provider entry and origin) with no plane: `--validate`'s check.
     pub fn check(settled: &Settled) -> Result<Self, Refusal> {
         Self::compile(settled, None, Records::new(&[]))
-    }
-
-    /// Resolves every member of `settled` against one plane's spec and `describe` bytes for `--validate`.
-    ///
-    /// # Errors
-    /// Returns a [`Refusal`] when a member binding or provider route cannot compile against `describe`.
-    pub fn check_plane(
-        settled: &Settled,
-        spec: &busbar_config::Plane,
-        describe: &[u8],
-    ) -> Result<Self, Refusal> {
-        Self::compile(settled, Some(spec), Records::new(describe))
     }
 
     /// The route `method` and `path` (no query) match: the one with the most literal segments, and how many.

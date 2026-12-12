@@ -11,7 +11,7 @@ use std::fmt::Write as _;
 use busbar_engine::authn::{Key, Mint};
 use busbar_engine::Keys;
 use busbar_plugin_sdk::host_side::codec::auth::IssuedShape;
-use busbar_plugin_sdk::yaml::{self, prelude::*};
+use busbar_plugin_sdk::yaml::prelude::*;
 
 use crate::groups::Groups;
 use crate::{hex, quote, Answer};
@@ -96,11 +96,7 @@ pub(crate) fn mint_issuing(
             "admin credential does not hold the required permission",
         );
     }
-    let doc = std::str::from_utf8(body)
-        .ok()
-        .and_then(|text| yaml::from_str::<Value>(text).ok())
-        .filter(Value::is_mapping);
-    let Some(doc) = doc else {
+    let Some(doc) = crate::object(body) else {
         return Answer::new(400, "");
     };
     let text = |value: Option<&Value>| value.and_then(Value::as_str).map(str::to_owned);
@@ -112,29 +108,22 @@ pub(crate) fn mint_issuing(
             _ => return Answer::new(400, ""),
         },
     };
-    let admin_verbs = match doc.get("admin").and_then(|a| a.get("verbs")) {
+    let admin_verbs: Option<Vec<String>> = match admin.and_then(|a| a.get("verbs")) {
         None => None,
-        Some(list) => match list.as_sequence() {
-            Some(items) => {
-                let verbs: Option<Vec<String>> = items
-                    .iter()
-                    .map(|v| v.as_str().map(str::to_owned))
-                    .collect();
-                match verbs {
-                    Some(verbs) => Some(verbs),
-                    None => return Answer::new(400, ""),
-                }
-            }
+        Some(list) => match list.as_sequence().and_then(|items| {
+            items
+                .iter()
+                .map(|v| v.as_str().map(str::to_owned))
+                .collect()
+        }) {
+            Some(verbs) => Some(verbs),
             None => return Answer::new(400, ""),
         },
     };
     if let (Some(allowed), Some(_)) = (caller_verbs, &scope) {
-        let widens = match &admin_verbs {
-            None => true,
-            Some(requested) => requested
-                .iter()
-                .any(|v| !allowed.iter().any(|held| held == v)),
-        };
+        let widens = admin_verbs
+            .as_ref()
+            .is_none_or(|req| req.iter().any(|v| !allowed.iter().any(|held| held == v)));
         if widens {
             return Answer::refuse(
                 403,
@@ -173,9 +162,8 @@ pub(crate) fn mint_issuing(
             return Answer::new(400, "");
         }
     }
-    let labels = match parse_labels(doc.get("labels")) {
-        Ok(labels) => labels,
-        Err(()) => return Answer::new(400, ""),
+    let Ok(labels) = parse_labels(doc.get("labels")) else {
+        return Answer::new(400, "");
     };
     let issue = match doc.get("issue") {
         None => Vec::new(),
@@ -188,33 +176,13 @@ pub(crate) fn mint_issuing(
         [] => None,
         [want] => match shapes.iter().find(|(kind, _)| kind == want) {
             Some((kind, shape)) => Some((kind.as_str(), shape)),
-            None => {
-                return Answer::refuse(
-                    400,
-                    "malformed_body",
-                    format!("`issue` names `{want}`, which no admitted auth plugin declares as its issued kind"),
-                )
-            }
+            None => return Answer::bad("malformed_body", format!("`issue` names `{want}`, which no admitted auth plugin declares as its issued kind")),
         },
-        _ => {
-            return Answer::refuse(
-                400,
-                "malformed_body",
-                "`issue` names more than one kind; a mint issues at most one",
-            )
-        }
+        _ => return Answer::bad("malformed_body", "`issue` names more than one kind; a mint issues at most one"),
     };
-    let group = text(doc.get("group"));
-    let parent = text(doc.get("parent"));
+    let (group, parent) = (text(doc.get("group")), text(doc.get("parent")));
     let provision = match (group.as_deref(), parent.as_deref()) {
-        (None, Some(_)) => {
-            return Answer::refuse(
-                400,
-                "parent_without_group",
-                "`parent` was given without `group`; `parent` names the group to auto-provision `group` under, so \
-                 `group` is required with it",
-            )
-        }
+        (None, Some(_)) => return Answer::bad("parent_without_group", "`parent` was given without `group`; `parent` names the group to auto-provision `group` under, so `group` is required with it"),
         (None, None) => false,
         (Some(group), parent) => match groups.plan_mint(group, parent) {
             Ok(provision) => provision,
@@ -284,17 +252,12 @@ pub(crate) fn mint_issuing(
 /// member). 200 with the key's view; 400 for a body that is no JSON object, a member of the wrong type, an unknown
 /// group or any other member, and nothing changes; 404 for no such key.
 fn patch(keys: &Keys, groups: &Groups, id: &str, body: &[u8]) -> Answer {
-    let doc = std::str::from_utf8(body)
-        .ok()
-        .and_then(|text| yaml::from_str::<Value>(text).ok());
-    let Some(pairs) = doc.as_ref().and_then(Value::as_mapping) else {
+    let Some(doc) = crate::object(body) else {
         return Answer::new(400, "");
     };
-    let mut enabled = None;
-    let mut group = None;
-    let mut expires_at = None;
-    let mut labels = None;
-    let mut grants = Vec::new();
+    let pairs = doc.as_mapping().map_or(&[][..], Vec::as_slice);
+    let (mut enabled, mut group, mut expires_at, mut labels, mut grants) =
+        (None, None, None, None, Vec::new());
     for (field, value) in pairs {
         match (field.as_str().unwrap_or_default(), value) {
             ("enabled", value) if value.as_bool().is_some() => enabled = value.as_bool(),
@@ -372,10 +335,8 @@ fn lifetime(span: &str) -> Option<u64> {
 /// Whether a mint body states a grant field (`allowed_*`) that is none of `grants` (each linked plane's
 /// `allowed_<root term>`, the term exactly as the plane declares it): rc1 refuses it 400 and mints nothing.
 pub(crate) fn misnamed_grant(grants: &[String], body: &[u8]) -> bool {
-    let doc = std::str::from_utf8(body)
-        .ok()
-        .and_then(|text| yaml::from_str::<Value>(text).ok());
-    doc.as_ref()
+    crate::object(body)
+        .as_ref()
         .and_then(Value::as_mapping)
         .into_iter()
         .flatten()
