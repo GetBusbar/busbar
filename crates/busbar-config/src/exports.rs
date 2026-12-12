@@ -12,7 +12,7 @@ use busbar_errors::Refusal;
 use busbar_plugin_sdk::export as x;
 use busbar_plugin_sdk::yaml::prelude::*;
 
-use crate::load::{document, json, Settled};
+use crate::load::{document, settings_of, Settled};
 
 /// rc1's CONFIG_EXPORT_INVALID.
 const EXPORT_INVALID: u16 = 3131;
@@ -54,10 +54,10 @@ fn stream_id(word: &str) -> Option<u32> {
 }
 
 fn parse_dest(value: &Value) -> Option<ExportDest> {
-    let path = value.get("path").and_then(Value::as_str)?;
-    if path.is_empty() {
-        return None;
-    }
+    let path = value
+        .get("path")
+        .and_then(Value::as_str)
+        .filter(|p| !p.is_empty())?;
     let rotate_mb = value
         .get("rotate_mb")
         .and_then(Value::as_u64)
@@ -77,6 +77,9 @@ fn parse_dest(value: &Value) -> Option<ExportDest> {
 
 /// The reason of the acceptance at `at` (its full key), or rc1's refusal of it.
 fn reason_at<'v>(accepted: &'v Value, at: &str) -> Result<&'v str, String> {
+    if accepted.get("accept").and_then(Value::as_str) != Some("skip") {
+        return Err(format!("{at}.accept must be `skip`"));
+    }
     let reason = accepted
         .get("reason")
         .and_then(Value::as_str)
@@ -155,45 +158,39 @@ impl Settled {
             let module = def
                 .get("module")
                 .and_then(Value::as_str)
-                .map(str::trim)
-                .unwrap_or(name)
+                .map_or(name, str::trim)
                 .to_owned();
             let skip_reason = def
                 .get("uninstalled")
-                .and_then(|u| u.get("reason"))
-                .and_then(Value::as_str)
+                .filter(|u| u.get("accept").and_then(Value::as_str) == Some("skip"))
+                .and_then(|u| u.get("reason")?.as_str())
                 .map(|r| r.trim().to_owned());
-            let mut settings_json = String::new();
-            let settings_val = def.get("settings").filter(|v| !v.is_null());
-            match settings_val {
-                Some(v) => json(v, &mut settings_json),
-                None => settings_json.push_str("{}"),
-            }
+            let settings_json = settings_of(def);
             let mut streams = Vec::new();
-            if let Some(seq) = def.get("streams").and_then(Value::as_sequence) {
-                for item in seq {
-                    if let Some(id) = item.as_str().and_then(stream_id) {
-                        if !streams.contains(&id) {
-                            streams.push(id);
-                        }
-                    }
+            for id in def
+                .get("streams")
+                .and_then(Value::as_sequence)
+                .into_iter()
+                .flatten()
+                .filter_map(|i| stream_id(i.as_str()?))
+            {
+                if !streams.contains(&id) {
+                    streams.push(id);
                 }
             }
-            let mut destinations = Vec::new();
-            if let Some(settings) = settings_val {
-                if let Some(d) = parse_dest(settings) {
-                    destinations.push(d);
-                } else if let Some(d) = settings.get("destination").and_then(parse_dest) {
-                    destinations.push(d);
-                } else if let Some(seq) = settings.get("destinations").and_then(Value::as_sequence)
-                {
-                    for item in seq {
-                        if let Some(d) = parse_dest(item) {
-                            destinations.push(d);
-                        }
-                    }
-                }
-            }
+            let destinations = match def.get("settings").filter(|v| !v.is_null()) {
+                Some(s) => match parse_dest(s).or_else(|| parse_dest(s.get("destination")?)) {
+                    Some(d) => vec![d],
+                    None => s
+                        .get("destinations")
+                        .and_then(Value::as_sequence)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(parse_dest)
+                        .collect(),
+                },
+                None => Vec::new(),
+            };
             let accept = self.accept(&["export", name]);
             out.push(ExportConfig {
                 name: name.to_owned(),
@@ -217,5 +214,24 @@ impl Settled {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn uninstalled_export_acceptance_requires_accept_skip() {
+        let settled = crate::load::read(
+            "config_version: 1\nexport:\n  audit:\n    module: otlp\n    uninstalled: { accept: deny, reason: required for audit }\n",
+        )
+        .expect("settles");
+        assert!(
+            !settled.refusals.is_empty(),
+            "accept: deny must not pass uninstalled export acceptance"
+        );
+        assert!(
+            settled.exports()[0].skip_reason.is_none(),
+            "accept: deny must not populate skip_reason"
+        );
     }
 }
