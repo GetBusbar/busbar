@@ -28,7 +28,7 @@ fn a_cell_is_written_in_rc1s_field_order() {
         id: "x".to_owned(),
         e: "y".to_owned(),
     };
-    let text = serde_json::to_string(&cell).unwrap_or_default();
+    let text = busbar_plugin_sdk::json::to_string(&cell).unwrap_or_default();
     assert_eq!(text, r#"{"v":2,"b":0,"at":5,"id":"x","e":"y"}"#);
 }
 
