@@ -313,23 +313,8 @@ fn the_real_deny_toml_records_the_webrtc_exceptions_and_none_for_postgres() {
 }
 
 /// The packages that may list `busbar-seal`, the crate whose two free functions mint every capability
-/// seal: the kernel, which mints, and the contract, which re-exports the two seal TYPES only.
-const SEAL_HOLDERS: [&str; 2] = ["busbar-contract", "busbar-kernel"];
-
-/// The packages that may list `busbar-kernel`. The kernel's `seal` module is public, so each of these can
-/// obtain a seal; every other crate cannot name one. `busbar-openapi-gen` is the build-time admin
-/// OpenAPI generator (tools/openapi-gen, publish = false): it schemas the kernel's config types and its
-/// tests author them with a seal.
-const KERNEL_DEPENDENTS: [&str; 8] = [
-    "busbar",
-    "busbar-core-admin",
-    "busbar-core-connector",
-    "busbar-core-oauth2",
-    "busbar-default",
-    "busbar-migrate",
-    "busbar-openapi-gen",
-    "busbar-plugin-test",
-];
+/// seal: only `busbar-contract`, which re-exports the two seal types.
+const SEAL_HOLDERS: [&str; 1] = ["busbar-contract"];
 
 /// Every `Cargo.toml` in the repository (separate workspaces included), skipping build output.
 fn every_manifest(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
@@ -433,32 +418,28 @@ fn only_the_named_crates_may_depend_on_the_seal_and_the_kernel() {
         "the manifest walk found {} Cargo.toml files: it is broken, and a broken walk proves nothing",
         manifests.len()
     );
-    for (krate, allowed) in [
-        ("busbar-seal", &SEAL_HOLDERS[..]),
-        ("busbar-kernel", &KERNEL_DEPENDENTS[..]),
-    ] {
-        let mut allowed: Vec<String> = allowed.iter().map(|name| name.to_string()).collect();
-        allowed.sort();
-        assert_eq!(
-            deny_wrappers(&deny, krate),
-            Some(allowed.clone()),
-            "deny.toml must carry the row `{{ crate = \"{krate}\", wrappers = {allowed:?} }}`"
-        );
-        let mut found: Vec<String> = manifests
-            .iter()
-            .filter_map(|manifest| {
-                let text = std::fs::read_to_string(manifest).ok()?;
-                names_dependency(&text, krate)
-                    .then(|| package_name(&text).unwrap_or_else(|| manifest.display().to_string()))
-            })
-            .collect();
-        found.sort();
-        found.dedup();
-        assert_eq!(
-            found, allowed,
-            "the manifests that list {krate} are not the ones allowed to"
-        );
-    }
+    let (krate, allowed) = ("busbar-seal", &SEAL_HOLDERS[..]);
+    let mut allowed: Vec<String> = allowed.iter().map(|name| name.to_string()).collect();
+    allowed.sort();
+    assert_eq!(
+        deny_wrappers(&deny, krate),
+        Some(allowed.clone()),
+        "deny.toml must carry the row `{{ crate = \"{krate}\", wrappers = {allowed:?} }}`"
+    );
+    let mut found: Vec<String> = manifests
+        .iter()
+        .filter_map(|manifest| {
+            let text = std::fs::read_to_string(manifest).ok()?;
+            names_dependency(&text, krate)
+                .then(|| package_name(&text).unwrap_or_else(|| manifest.display().to_string()))
+        })
+        .collect();
+    found.sort();
+    found.dedup();
+    assert_eq!(
+        found, allowed,
+        "the manifests that list {krate} are not the ones allowed to"
+    );
 }
 
 /// The walk's reader, on the forms a manifest can name a dependency in.

@@ -1,0 +1,1656 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! The plane-owned root blocks (RC3-DESIGN §1.1 `rules.rs`, its plane half): what each linked plane opens with,
+//! and what core judges in those blocks against what the planes declare in their describe (their root term,
+//! provider `protocol` words and member paths) and the hook images' strategy words. Core keeps no list of protocol
+//! words or sections of its own. [`crate::rules`] judges the document itself before any plane is known.
+
+use std::fmt::Write as _;
+
+use busbar_plugin_sdk::yaml::prelude::*;
+
+use crate::load::{coded, document, json_sorted, Provider, Settled, CORE_WORDS};
+
+/// What one linked plane declares for its block.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Plane {
+    /// D_ROOT_TERM: the root key whose block the plane owns.
+    pub term: String,
+    /// D_PROVIDER_PROTOCOL: the provider `protocol` words it serves.
+    pub protocols: Vec<String>,
+    /// D_UPSTREAM_PATH: where its members sit in its block (RFC 6901, ending in `/*`).
+    pub members: Vec<String>,
+    /// D_GROUP_PATH: where its member sets sit in its block (RFC 6901, ending in `/*`; default `/*`).
+    pub groups: Vec<String>,
+    /// Whether it states a D_PROVIDER_SCHEMA: the provider catalog serves its members, whose callers may bring the
+    /// upstream's own key (`upstream_credentials: passthrough`). Every other plane's members are registrations.
+    pub catalog: bool,
+    /// Legacy root keys this plane adopts into its block (`D_ADOPTS_ROOT`).
+    pub adopts: Vec<String>,
+    /// Whether this plane carries 1.5.5's legacy rate sheet (`D_LEGACY_CLASS`).
+    pub legacy: bool,
+    /// Plane-owned member keys declared via `D_WANT_KEY` and `D_PROVIDER_SCHEMA` properties.
+    pub member_keys: Vec<String>,
+    /// True when the plane's section member schema closes unknown member keys (`additionalProperties: false`).
+    pub strict_member_keys: bool,
+    /// Optional member property key marked `"x-busbar-role": "upstream-name"` in `D_SCHEMA`.
+    pub upstream_name_key: Option<String>,
+}
+
+/// One stdio member's child command (`command: { argv, cwd, env }`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StdioCommand {
+    pub argv: Vec<String>,
+    pub cwd: Option<String>,
+    pub env: Vec<(String, String)>,
+}
+
+/// One member of a plane's block, as the request walk reads it.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Entry {
+    /// Its name: the key it sits under at its member path.
+    pub name: String,
+    /// The provider entry it is served by, when it names one.
+    pub provider: Option<String>,
+    /// Its own upstream URL (a registration), when it states one.
+    pub url: Option<String>,
+    /// Its child command (a stdio registration), when it states `command: { argv, ... }`.
+    pub command: Option<StdioCommand>,
+    /// Its lifetime request budget (`max_requests`; negative: unlimited).
+    pub max_requests: Option<i64>,
+    /// A registration's own `tls:` block (`trust`, `pin_spki`), on top of the outbound store.
+    pub tls: Option<busbar_host::tls::Trust>,
+    /// A registration's inline `auth: { bearer: <secret> }` credential, when stated.
+    pub bearer: Option<crate::Key>,
+    /// Optional `auth.cache_max_s` lease ceiling in seconds for `bearer`.
+    pub bearer_cache_max_s: Option<u64>,
+    /// A registration's inline `auth: <instance_or_style>` word, when stated.
+    pub style: Option<String>,
+    /// A registration's own `insecure_transport` plaintext acceptance.
+    pub accepts_plaintext: bool,
+    /// Optional wire identifier for this member, when it differs from the configured member name.
+    pub upstream_name: Option<String>,
+    /// Optional inline protocol word (`protocol`), when stated on a registration (e.g. `ag-ui`).
+    pub protocol: Option<String>,
+}
+
+impl std::fmt::Debug for Entry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Entry")
+            .field("name", &self.name)
+            .field("provider", &self.provider)
+            .field(
+                "url",
+                &self
+                    .url
+                    .as_deref()
+                    .map(busbar_host::image::fetch::printable_url),
+            )
+            .field("protocol", &self.protocol)
+            .finish()
+    }
+}
+
+/// One `trust.<term>.<registration>` approval as the trust book reads it (rc1's `approval_entry`): the authenticity
+/// root's key (`root.key`, an Ed25519 SubjectPublicKeyInfo in standard base64), the catalogue fingerprint the
+/// operator approved, and each item's approved `sha256:` digest (lower-case; an item written blank approves none).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Approval {
+    pub root: Option<String>,
+    /// The root's `mechanism` word (the plane's), kept with every ruling as the declaration it was made under.
+    pub mechanism: Option<String>,
+    pub fingerprint: Option<String>,
+    pub items: Vec<(String, String)>,
+}
+
+/// Per-member routing parameters in a member set: `(weight, capacities)`.
+pub type SetMemberParams = (u64, Vec<(String, u64)>);
+
+/// A plane's members and member sets ([`Settled::walks`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Walks {
+    pub members: Vec<Entry>,
+    /// Each member set: its name and the member names it lists, in order.
+    pub sets: Vec<(String, Vec<String>)>,
+    /// Per set (parallel to `sets`): `(weight, capacities)` for each listed member.
+    pub set_params: Vec<Vec<SetMemberParams>>,
+    /// Per set (parallel to `sets`): optional strategy/policy word (e.g. `cheapest`, `fastest`).
+    pub set_strategies: Vec<Option<String>>,
+    /// Per set (parallel to `sets`): explicit `repeatable` override (`None` = plane default).
+    pub set_repeatable: Vec<Option<bool>>,
+    /// Per set (parallel to `sets`): optional `on_exhausted.fallback` set name.
+    pub set_fallback: Vec<Option<String>>,
+    /// Per set (parallel to `sets`): whether `weights:` or any member `weight:` was explicitly written.
+    pub set_explicit_weights: Vec<bool>,
+    /// Per set (parallel to `sets`): optional `(consecutive_n, base_cooldown_secs)` circuit breaker config.
+    pub set_breaker: Vec<Option<(u64, u64)>>,
+}
+
+/// Core's section-level words (stripped from a plane block before the plane opens).
+/// The member keys core consumes before a plane reads its block (D_UPSTREAM_PATH): the provider reference and the
+/// connection words.
+const MEMBER_WORDS: [&str; 10] = [
+    "provider",
+    "protocol",
+    "base_url",
+    "api_key",
+    "url",
+    "command",
+    "tls",
+    "auth",
+    "upstream_credentials",
+    "allow_private",
+];
+/// The ordering a member set may name with no hook (smooth weighted round robin, the default).
+const WEIGHTED: &str = "weighted";
+/// rc1's CONFIG_MEMBER_SET_HOOKS_INVALID, CONFIG_HOOK_INVALID, CONFIG_PROVIDER_PROTOCOL_UNKNOWN and
+/// CONFIG_PROVIDER_REFERENCE_UNKNOWN.
+const SET_HOOKS_INVALID: u16 = 3111;
+/// rc1's CONFIG_MEMBER_SET_MEMBERS_INVALID.
+const MEMBER_SET_MEMBERS_INVALID: u16 = 3105;
+const HOOK_INVALID: u16 = 3112;
+const PROTOCOL_UNKNOWN: u16 = 3126;
+/// rc1's CONFIG_MEMBER_SET_FIELD_UNKNOWN.
+const MEMBER_SET_FIELD_UNKNOWN: u16 = 3127;
+const REFERENCE_UNKNOWN: u16 = 3128;
+/// rc1's CONFIG_SECTION_INVALID.
+const SECTION_INVALID: u16 = 3129;
+/// rc1's CONFIG_RATE_CARD_INVALID.
+const RATE_CARD_INVALID: u16 = 3118;
+/// Core's credential word, at a registration and at a block's top.
+const CREDENTIALS: &str = "upstream_credentials";
+/// rc1's refusal of `passthrough` on a plane the provider catalog does not serve, less its closing remedy.
+const PASSTHROUGH: &str =
+    "would send the caller's credential to this plane's upstream; this plane does not take a \
+     caller's own upstream key. Use `own` (Busbar's credential)";
+
+/// rc1's `unnamed_lanes_detail`: the members a present rate card of `plane` leaves unnamed (`missing`, sorted), and
+/// the stub that prices each at zero for every class the plane declares but the fees core counts. The plane
+/// carrying 1.5.5's rate sheet keeps 1.5.5's sentence, its stub aligned.
+fn unnamed_lanes(plane: &crate::Priced, missing: &[String]) -> String {
+    let zero: Vec<String> = plane
+        .things
+        .iter()
+        .filter(|class| !matches!(class.as_str(), "per_request" | "per_session"))
+        .map(|class| format!("{class}: 0"))
+        .collect();
+    let zero = zero.join(", ");
+    let (section, one) = (plane.term.as_str(), missing.len() == 1);
+    let mut stub = String::new();
+    if plane.legacy {
+        let width = missing.iter().map(String::len).max().unwrap_or(0) + 1;
+        for member in missing {
+            let named = format!("{member}:");
+            let _ = writeln!(stub, "    {named:width$} {{ units: {{ {zero} }} }}");
+        }
+        let (noun, has) = if one {
+            (&plane.member, "has")
+        } else {
+            (&plane.members, "have")
+        };
+        return format!(
+            "{section}.rate_card is present but {} configured {noun} {has} no rate entry (rate_card is \
+             AUTHORITATIVE and COMPLETE: you either price nothing or price everything).\n\
+             Paste these under {section}.rate_card and fill in your rates (micro-units per token):\n\n{stub}",
+            missing.len()
+        );
+    }
+    for member in missing {
+        let _ = writeln!(stub, "    {member}: {{ units: {{ {zero} }} }}");
+    }
+    format!(
+        "{section}.rate_card is present but {} {}{} no rate entry (a present rate card is AUTHORITATIVE and \
+         COMPLETE: you either price nothing or price everything).\n\
+         Paste these under {section}.rate_card and fill in your rates:\n\n{stub}",
+        missing.len(),
+        plane.subject,
+        if one { " has" } else { "s have" }
+    )
+}
+
+/// rc1's judgement of a block's `upstream_credentials` default on a plane the provider catalog does not serve: any
+/// mode but `own` would be honoured by nothing, so it is refused, never dropped.
+fn section_default(doc: &Value, term: &str) -> Option<String> {
+    let mode = doc.get(term)?.get(CREDENTIALS).filter(|m| !m.is_null())?;
+    let line = match mode.as_str() {
+        Some("own") => return None,
+        Some("passthrough") => format!(
+            "`{term}.{CREDENTIALS}: passthrough` {PASSTHROUGH}, or state `connection` on each registration."
+        ),
+        Some("connection") => format!(
+            "`{term}.{CREDENTIALS}`: a section credential default applies only to the members busbar's provider \
+             catalog serves, and `{term}` has none, so it would be honoured by nothing. Remove it, or state the \
+             mode on each registration."
+        ),
+        _ => format!("`{term}.{CREDENTIALS}` must be `own`, `passthrough` or `connection`"),
+    };
+    Some(coded(SECTION_INVALID, line))
+}
+
+/// The protocol words a plane declares, for a refusal: "`a`, `b`", or "no protocol word".
+fn words(protocols: &[String]) -> String {
+    if protocols.is_empty() {
+        return "no protocol word".to_owned();
+    }
+    let quoted: Vec<String> = protocols.iter().map(|w| format!("`{w}`")).collect();
+    quoted.join(", ")
+}
+
+/// The Ed25519 SubjectPublicKeyInfo DER head (RFC 8410) a `root.key` starts with, before its 32 key bytes.
+const ED25519_SPKI_HEAD: [u8; 12] = [
+    0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
+];
+
+/// rc1's `approval_entry` judgement of one `trust.<term>.<name>` value at `at`: a mapping of `root` (`{mechanism,
+/// key}`, the key an Ed25519 SubjectPublicKeyInfo in standard base64), `fingerprint` and `items` (each a `sha256:`
+/// digest), every one optional and text where text is due; the first refusal in rc1's words.
+fn approval_shape(at: &str, value: &Value) -> Result<(), String> {
+    let map = value
+        .as_mapping()
+        .ok_or_else(|| format!("`{at}` must be a mapping"))?;
+    if let Some((key, _)) = map
+        .iter()
+        .find(|(k, _)| !matches!(k.as_str(), Some("root" | "fingerprint" | "items")))
+    {
+        let key = key.as_str().unwrap_or_default();
+        return Err(format!(
+            "`{at}.{key}` is not a trust approval key; the keys are root, fingerprint, items"
+        ));
+    }
+    let text = |v: Option<&Value>, name: &str| -> Result<Option<String>, String> {
+        match v {
+            None => Ok(None),
+            Some(v) if v.is_null() => Ok(None),
+            Some(v) => match v.as_str() {
+                Some(s) if s.trim().is_empty() => Ok(None),
+                Some(s) => Ok(Some(s.to_owned())),
+                None => Err(format!("`{at}.{name}` must be text")),
+            },
+        }
+    };
+    text(value.get("fingerprint"), "fingerprint")?;
+    if let Some(root) = value.get("root").filter(|v| !v.is_null()) {
+        if !root.is_mapping() {
+            return Err(format!("`{at}.root` must be a mapping"));
+        }
+        let mechanism = text(root.get("mechanism"), "root.mechanism")?
+            .ok_or_else(|| format!("`{at}.root.mechanism` is required"))?;
+        let key = text(root.get("key"), "root.key")?
+            .ok_or_else(|| format!("`{at}.root.key` is required"))?;
+        let der = busbar_plugin_sdk::codec::base64_decode(key.trim().as_bytes());
+        let ed25519 = der.is_some_and(|der| {
+            let raw = der.as_slice().strip_prefix(&ED25519_SPKI_HEAD[..]);
+            let raw: Option<[u8; 32]> = raw.and_then(|raw| raw.try_into().ok());
+            raw.is_some_and(|raw| busbar_host::crypto::ed25519_point(&raw))
+        });
+        if !ed25519 {
+            return Err(format!(
+                "`{at}.root.key` is not an Ed25519 public key (RFC 8410 SubjectPublicKeyInfo, standard base64), \
+                 which `root.mechanism: {mechanism}` verifies signatures with"
+            ));
+        }
+    }
+    if let Some(items) = value.get("items").filter(|v| !v.is_null()) {
+        let items = items
+            .as_mapping()
+            .ok_or_else(|| format!("`{at}.items` must be a mapping"))?;
+        for (item, digest) in items {
+            let item = item.as_str().unwrap_or_default();
+            let Some(digest) = text(Some(digest), &format!("items.{item}"))? else {
+                continue;
+            };
+            let hex = digest
+                .strip_prefix("sha256:")
+                .filter(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()));
+            if hex.is_none() {
+                return Err(format!(
+                    "`{at}.items.{item}` must be `sha256:` and 64 hex digits"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// rc1's `trust:` rules (its approvals reader and `min3_trust`): each `trust.<term>` is an admitted plane's block,
+/// each approval there names one of that block's registrations, and an approval holding `items` needs an
+/// authenticity root (its own `root`, or a key pin, operator CA or program pin on the registration). The first
+/// refusal per block, in name order; names the key, never a digest.
+fn trust(doc: &Value, planes: &[Plane], out: &mut Vec<String>) {
+    let blocks = doc.get("trust").and_then(Value::as_mapping);
+    for (term, approvals) in blocks.into_iter().flatten() {
+        let term = term.as_str().unwrap_or_default();
+        let Some(plane) = planes.iter().find(|p| p.term == term) else {
+            out.push(format!(
+                "`trust.{term}`: `{term}` is not an admitted plane's section key; a trust approval belongs to a \
+                 plane section's configured upstream"
+            ));
+            continue;
+        };
+        let block = doc.get(term);
+        let member = |name: &str| {
+            let mut all = plane
+                .members
+                .iter()
+                .filter_map(|p| block.and_then(|b| parent(b, p)));
+            all.find_map(|pairs| pairs.iter().find(|(k, _)| k.as_str() == Some(name)))
+                .map(|(_, v)| v)
+        };
+        let mut named: Vec<(&str, &Value)> = approvals
+            .as_mapping()
+            .into_iter()
+            .flatten()
+            .filter_map(|(k, v)| Some((k.as_str()?, v)))
+            .collect();
+        named.sort_by_key(|entry| entry.0);
+        // rc1's approval reader (`approval_entry`): each approval's shape, in name order; the first refusal per block.
+        let shaped = named.iter().find_map(|(name, approval)| {
+            approval_shape(&format!("trust.{term}.{name}"), approval).err()
+        });
+        if let Some(why) = shaped {
+            out.push(why);
+            continue;
+        }
+        if let Some((stray, _)) = named.iter().find(|entry| member(entry.0).is_none()) {
+            out.push(format!(
+                "`trust.{term}.{stray}`: plane `{term}` configures no upstream `{stray}`; a trust approval belongs \
+                 to one of the instance's configured upstreams"
+            ));
+            continue;
+        }
+        let has_tls_root = |tls: Option<&Value>| {
+            let pinned = tls
+                .and_then(|t| t.get("pin_spki"))
+                .and_then(Value::as_sequence);
+            pinned.is_some_and(|pins| !pins.is_empty())
+                || tls
+                    .and_then(|t| t.get("trust"))
+                    .is_some_and(|t| !t.is_null())
+        };
+        let outbound_tls = doc.get("outbound").and_then(|o| o.get("tls"));
+        let outbound_rooted = outbound_tls
+            .and_then(|t| t.get("trust_anchors"))
+            .and_then(Value::as_sequence)
+            .is_some_and(|a| !a.is_empty())
+            || outbound_tls
+                .and_then(|t| t.get("destinations"))
+                .and_then(Value::as_sequence)
+                .is_some_and(|d| !d.is_empty());
+        let unrooted = named.iter().find(|entry| {
+            let (name, approval) = **entry;
+            let items = approval.get("items").and_then(Value::as_mapping);
+            let m = member(name);
+            let provider_tls = m
+                .and_then(|m| m.get("provider"))
+                .and_then(Value::as_str)
+                .and_then(|p| doc.get("providers").and_then(|ps| ps.get(p)))
+                .and_then(|p| p.get("tls"));
+            let program = m.and_then(|m| m.get("command")).and_then(|c| c.get("pin"));
+            items.is_some_and(|items| !items.is_empty())
+                && approval.get("root").is_none_or(Value::is_null)
+                && !has_tls_root(m.and_then(|m| m.get("tls")))
+                && !has_tls_root(provider_tls)
+                && !outbound_rooted
+                && program.is_none_or(|pin| pin.as_str() == Some("unpinned") || pin.is_null())
+        });
+        if let Some((name, _)) = unrooted {
+            out.push(format!(
+                "`trust.{term}.{name}.items`: `{term}.{name}` has no authenticity root (no \
+                 `trust.{term}.{name}.root`, and no key pin, operator CA or program pin on the upstream), so it is \
+                 unpinned and approves nothing; pin the upstream, or remove its item approvals"
+            ));
+        }
+    }
+}
+
+/// Parses an inline secret reference (`{ env: NAME }`, `{ file: PATH }`, `{ module: env|file, settings: ... }`, or literal text).
+fn secret_ref(value: &Value) -> Option<crate::Key> {
+    if value.is_null() {
+        return None;
+    }
+    if let Some(s) = value.as_str() {
+        if s == "none" || s.trim().is_empty() {
+            return None;
+        }
+        return Some(crate::Key::Text(s.to_owned()));
+    }
+    let map = value.as_mapping()?;
+    let field = |name: &str| {
+        map.iter()
+            .find(|(k, _)| k.as_str() == Some(name))
+            .and_then(|(_, v)| v.as_str())
+    };
+    if let Some(env) = field("env") {
+        return Some(crate::Key::Env(env.to_owned()));
+    }
+    if let Some(file) = field("file") {
+        return Some(crate::Key::File(std::path::PathBuf::from(file)));
+    }
+    crate::load::parse_module_key(value)
+}
+
+/// The pairs of the map at `pointer`'s parent (e.g. `/items/*`: the block's `items` map).
+fn parent<'v>(block: &'v Value, pointer: &str) -> Option<&'v Vec<(Value, Value)>> {
+    let mut at = block;
+    for key in pointer
+        .strip_suffix("/*")?
+        .split('/')
+        .filter(|k| !k.is_empty())
+    {
+        let Value::Map(pairs) = at else {
+            return None;
+        };
+        at = pairs
+            .iter()
+            .find(|(k, _)| k.as_str() == Some(key))
+            .map(|(_, v)| v)?;
+    }
+    match at {
+        Value::Map(pairs) => Some(pairs),
+        _ => None,
+    }
+}
+
+/// Sets `value` at JSON pointer `pointer` (e.g. `"/public_url"`) inside mapping `root`, creating intermediate maps.
+fn inject_pointer(root: &mut Value, pointer: &str, value: Value) {
+    let parts: Vec<&str> = pointer.split('/').filter(|k| !k.is_empty()).collect();
+    let Some((leaf, parents)) = parts.split_last() else {
+        return;
+    };
+    let mut at = root;
+    for key in parents {
+        let Value::Map(pairs) = at else {
+            return;
+        };
+        if let Some(pos) = pairs.iter().position(|(k, _)| k.as_str() == Some(*key)) {
+            at = &mut pairs[pos].1;
+        } else {
+            pairs.push((Value::Text((*key).to_owned()), Value::Map(Vec::new())));
+            let Some((_, next)) = pairs.last_mut() else {
+                return;
+            };
+            at = next;
+        }
+    }
+    let Value::Map(pairs) = at else {
+        return;
+    };
+    if let Some((_, existing)) = pairs.iter_mut().find(|(k, _)| k.as_str() == Some(*leaf)) {
+        *existing = value;
+    } else {
+        pairs.push((Value::Text((*leaf).to_owned()), value));
+    }
+}
+
+/// [`parent`], to change.
+fn parent_mut<'v>(block: &'v mut Value, pointer: &str) -> Option<&'v mut Vec<(Value, Value)>> {
+    let mut at = block;
+    for key in pointer
+        .strip_suffix("/*")?
+        .split('/')
+        .filter(|k| !k.is_empty())
+    {
+        let Value::Map(pairs) = at else {
+            return None;
+        };
+        at = pairs
+            .iter_mut()
+            .find(|(k, _)| k.as_str() == Some(key))
+            .map(|(_, v)| v)?;
+    }
+    match at {
+        Value::Map(pairs) => Some(pairs),
+        _ => None,
+    }
+}
+
+/// The names a `hooks:` list holds.
+fn hooks(block: &Value) -> impl Iterator<Item = &str> {
+    block
+        .get("hooks")
+        .and_then(Value::as_sequence)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+}
+
+impl Settled {
+    fn document(&self) -> Value {
+        document(&self.source.0).unwrap_or(Value::Null)
+    }
+
+    /// Every `{ module, settings }` secret reference authored under any section's member `auth` block
+    /// (`<section>.<collection>.<member>.auth.{bearer,api_key.secret,token_exchange.subject_token}`).
+    pub fn module_auth_secrets(&self) -> Vec<(String, String, String)> {
+        let doc = self.document();
+        let Some(root) = doc.as_mapping() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (section_k, section_v) in root {
+            let (Some(section), Some(section_map)) = (section_k.as_str(), section_v.as_mapping())
+            else {
+                continue;
+            };
+            for (coll_k, coll_v) in section_map {
+                let (Some(coll), Some(members)) = (coll_k.as_str(), coll_v.as_mapping()) else {
+                    continue;
+                };
+                for (name_k, member) in members {
+                    let (Some(name), Some(auth)) = (name_k.as_str(), member.get("auth")) else {
+                        continue;
+                    };
+                    let at = format!("{section}.{coll}.{name}");
+                    for (field, val) in [
+                        ("auth.bearer", auth.get("bearer")),
+                        (
+                            "auth.api_key.secret",
+                            auth.get("api_key").and_then(|a| a.get("secret")),
+                        ),
+                        (
+                            "auth.token_exchange.subject_token",
+                            auth.get("token_exchange")
+                                .and_then(|t| t.get("subject_token")),
+                        ),
+                    ] {
+                        if let Some(crate::Key::Module {
+                            module,
+                            settings_json,
+                        }) = val.and_then(crate::load::parse_module_key)
+                        {
+                            out.push((format!("{at}.{field}"), module, settings_json));
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Whether the document writes `term`'s block.
+    pub fn writes(&self, term: &str) -> bool {
+        self.document()
+            .get(term)
+            .is_some_and(|block| !block.is_null())
+    }
+
+    /// The `trust.<term>` approvals, by registration name, in config order ([`Approval`]; judged by
+    /// [`Settled::judge_planes`]).
+    pub fn approvals(&self, term: &str) -> Vec<(String, Approval)> {
+        let doc = self.document();
+        let block = doc.get("trust").and_then(|t| t.get(term));
+        let text = |v: Option<&Value>| {
+            v.and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_owned)
+        };
+        let mut out = Vec::new();
+        for (name, entry) in block.and_then(Value::as_mapping).into_iter().flatten() {
+            let Some(name) = name.as_str() else {
+                continue;
+            };
+            let items = entry.get("items").and_then(Value::as_mapping);
+            out.push((
+                name.to_owned(),
+                Approval {
+                    root: text(entry.get("root").and_then(|r| r.get("key"))),
+                    mechanism: text(entry.get("root").and_then(|r| r.get("mechanism"))),
+                    fingerprint: text(entry.get("fingerprint")),
+                    items: items
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|(item, digest)| {
+                            Some((
+                                item.as_str()?.to_owned(),
+                                text(Some(digest))?.to_ascii_lowercase(),
+                            ))
+                        })
+                        .collect(),
+                },
+            ));
+        }
+        out
+    }
+
+    /// Whether `term`'s block binds its route `id` to auth instances (`routes.<id>.auth_instances`, a non-empty
+    /// list; the id written as a number or as text).
+    pub fn binds_route(&self, term: &str, id: u32) -> bool {
+        !self.route_auth_instances(term, id).is_empty()
+    }
+
+    /// The auth instance names `term`'s block binds to route `id` (`routes.<id>.auth_instances`), in order.
+    pub fn route_auth_instances(&self, term: &str, id: u32) -> Vec<String> {
+        let doc = self.document();
+        let routes = doc.get(term).and_then(|b| b.get("routes"));
+        let text = id.to_string();
+        let route = routes
+            .and_then(Value::as_mapping)
+            .into_iter()
+            .flatten()
+            .find(|(k, _)| k.as_str() == Some(text.as_str()) || k.as_u64() == Some(u64::from(id)))
+            .map(|(_, route)| route);
+        route
+            .and_then(|r| r.get("auth_instances"))
+            .and_then(Value::as_sequence)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// The IP address configured at `<term>.routes.<id>.media.listen`, when stated.
+    pub fn route_media_listen(&self, term: &str, id: u32) -> Option<String> {
+        let doc = self.document();
+        let routes = doc.get(term).and_then(|b| b.get("routes"))?;
+        let text = id.to_string();
+        let route = routes
+            .as_mapping()?
+            .iter()
+            .find(|(k, _)| k.as_str() == Some(text.as_str()) || k.as_u64() == Some(u64::from(id)))
+            .map(|(_, route)| route)?;
+        route
+            .get("media")
+            .and_then(|m| m.get("listen"))
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+    }
+
+    /// The block as the plane's members are judged in it: core's section words lifted off.
+    fn written(&self, doc: &Value, plane: &Plane) -> Value {
+        let mut block = doc
+            .get(plane.term.as_str())
+            .cloned()
+            .unwrap_or(Value::Map(Vec::new()));
+        if let Value::Map(pairs) = &mut block {
+            pairs.retain(|(k, _)| {
+                k.as_str()
+                    .is_none_or(|k| (plane.legacy && k == "work") || !CORE_WORDS.contains(&k))
+            });
+            for key in &plane.adopts {
+                if let Some(adopted) = doc.get(key.as_str()) {
+                    match pairs
+                        .iter_mut()
+                        .find(|(k, _)| k.as_str() == Some(key.as_str()))
+                    {
+                        Some((_, Value::Map(into))) => {
+                            into.extend(adopted.as_mapping().into_iter().flatten().cloned());
+                        }
+                        Some(_) => {}
+                        None => pairs.push((Value::Text(key.clone()), adopted.clone())),
+                    }
+                }
+            }
+        }
+        block
+    }
+
+    /// The settings bag `plane` opens with, as JSON: its block less core's section words, each member less the words
+    /// core consumes.
+    pub fn bag(&self, plane: &Plane) -> String {
+        self.bag_with_public_url(plane, None)
+    }
+
+    /// [`Self::bag`], injecting top-level `public_url` (JSON string or `null`) at JSON pointer `public_url_path`
+    /// when the plane declares `D_PUBLIC_URL_PATH`.
+    pub fn bag_with_public_url(&self, plane: &Plane, public_url_path: Option<&str>) -> String {
+        let mut block = if plane.legacy {
+            self.written(&self.document(), plane)
+        } else {
+            let mut block = self.written(&self.document(), plane);
+            let carry_protocol = !plane.catalog && plane.protocols.len() > 1;
+            for pointer in &plane.members {
+                for (_, member) in parent_mut(&mut block, pointer).into_iter().flatten() {
+                    if let Value::Map(words) = member {
+                        let resolved_proto = carry_protocol
+                            .then(|| {
+                                words
+                                    .get_key("provider")
+                                    .and_then(Value::as_str)
+                                    .and_then(|p| self.provider(p))
+                                    .map(|p| p.protocol.clone())
+                                    .or_else(|| {
+                                        words
+                                            .get_key("protocol")
+                                            .and_then(Value::as_str)
+                                            .map(str::to_owned)
+                                    })
+                                    .filter(|p| !p.is_empty())
+                            })
+                            .flatten();
+                        words
+                            .retain(|(k, _)| k.as_str().is_none_or(|k| !MEMBER_WORDS.contains(&k)));
+                        if let Some(proto) = resolved_proto {
+                            words.insert_key(Value::Text("protocol".into()), Value::Text(proto));
+                        }
+                    }
+                }
+            }
+            block
+        };
+        if let Some(pointer) = public_url_path {
+            let val = match self.public_url() {
+                Some(url) => Value::Text(url),
+                None => Value::Null,
+            };
+            inject_pointer(&mut block, pointer, val);
+        }
+        let mut out = String::new();
+        json_sorted(&block, &mut out);
+        out
+    }
+
+    /// What the request walk reads of `plane`'s block: each member at its member paths (its provider reference, its
+    /// own `url`, its lifetime `max_requests`), and each member set (an entry whose `members` is a list) with the
+    /// member names it lists, in config order.
+    pub fn walks(&self, plane: &Plane) -> Walks {
+        let block = self.written(&self.document(), plane);
+        let mut out = Walks::default();
+        let mut words = Vec::new();
+        for pointer in &plane.members {
+            if let Some(path) = pointer.strip_suffix("/*") {
+                let word = path.rsplit('/').next().unwrap_or(path);
+                words.push(word.strip_suffix('s').unwrap_or(word).to_owned());
+            }
+            for (name, entry) in parent(&block, pointer).into_iter().flatten() {
+                let Some(name) = name.as_str() else {
+                    continue;
+                };
+                let text = |key: &str| entry.get(key).and_then(Value::as_str).map(str::to_owned);
+                let auth = entry.get("auth");
+                let bearer = auth.and_then(|a| a.get("bearer")).and_then(secret_ref);
+                let bearer_cache_max_s = auth
+                    .and_then(|a| a.get("cache_max_s"))
+                    .and_then(Value::as_u64);
+                let style = auth.and_then(Value::as_str).map(str::to_owned);
+                let accepts_plaintext = entry
+                    .get("insecure_transport")
+                    .and_then(|v| crate::rules::acceptance_at("", v).ok())
+                    .is_some_and(|bits| bits & 1 != 0);
+                let command = entry.get("command").and_then(|c| {
+                    let argv: Vec<String> = c
+                        .get("argv")
+                        .and_then(Value::as_sequence)?
+                        .iter()
+                        .filter_map(|v| v.as_str().map(str::to_owned))
+                        .collect();
+                    if argv.is_empty() {
+                        return None;
+                    }
+                    let cwd = c.get("cwd").and_then(Value::as_str).map(str::to_owned);
+                    let env = c
+                        .get("env")
+                        .and_then(Value::as_mapping)
+                        .map(|m| {
+                            m.iter()
+                                .filter_map(|(k, v)| {
+                                    Some((k.as_str()?.to_owned(), v.as_str()?.to_owned()))
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    Some(StdioCommand { argv, cwd, env })
+                });
+                out.members.push(Entry {
+                    name: name.to_owned(),
+                    provider: text("provider"),
+                    url: text("url").or_else(|| text("base_url")),
+                    command,
+                    max_requests: entry.get("max_requests").and_then(Value::as_i64),
+                    tls: crate::outbound::provider(name, entry).ok().flatten(),
+                    bearer,
+                    bearer_cache_max_s,
+                    style,
+                    accepts_plaintext,
+                    upstream_name: plane.upstream_name_key.as_deref().and_then(text),
+                    protocol: text("protocol"),
+                });
+            }
+        }
+        let pointers: Vec<&str> = if plane.groups.is_empty() {
+            vec!["/*"]
+        } else {
+            plane.groups.iter().map(String::as_str).collect()
+        };
+        for pointer in pointers {
+            for (set, entry) in parent(&block, pointer).into_iter().flatten() {
+                let (Some(set), Some(listed)) = (
+                    set.as_str(),
+                    entry.get("members").and_then(Value::as_sequence),
+                ) else {
+                    continue;
+                };
+                let mut names = Vec::new();
+                let mut params = Vec::new();
+                let set_weights = entry.get("weights").and_then(Value::as_mapping);
+                for member in listed {
+                    let Some(name) = member
+                        .as_str()
+                        .or_else(|| {
+                            words
+                                .iter()
+                                .find_map(|word| member.get(word.as_str()).and_then(Value::as_str))
+                        })
+                        .or_else(|| member.get("name").and_then(Value::as_str))
+                    else {
+                        continue;
+                    };
+                    names.push(name.to_owned());
+                    let weight = member
+                        .get("weight")
+                        .and_then(Value::as_u64)
+                        .or_else(|| {
+                            set_weights.and_then(|map| {
+                                map.iter()
+                                    .find(|(k, _)| k.as_str() == Some(name))
+                                    .and_then(|(_, v)| v.as_u64())
+                            })
+                        })
+                        .filter(|&w| w >= 1)
+                        .unwrap_or(1);
+                    let mut caps = Vec::new();
+                    for (k, v) in member.as_mapping().into_iter().flatten() {
+                        if let (Some(k), Some(n)) = (k.as_str(), v.as_u64()) {
+                            if k != "weight" {
+                                caps.push((k.to_owned(), n));
+                            }
+                        }
+                    }
+                    params.push((weight, caps));
+                }
+                let strategy = entry
+                    .get("strategy")
+                    .or_else(|| entry.get("policy"))
+                    .or_else(|| entry.get("routing"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let repeatable = entry.get("repeatable").and_then(Value::as_bool);
+                let fallback = entry
+                    .get("on_exhausted")
+                    .and_then(|v| {
+                        v.get("fallback_set")
+                            .or_else(|| v.get(crate::upgrade::LEGACY_FALLBACK_KEY))
+                            .or_else(|| v.get("fallback"))
+                    })
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let explicit_weights =
+                    set_weights.is_some() || listed.iter().any(|m| m.get("weight").is_some());
+                let breaker = entry.get("breaker").map(|b| {
+                    let cooldown = b
+                        .get("base_cooldown_secs")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(30)
+                        .max(1);
+                    let consecutive = b
+                        .get("trip")
+                        .and_then(|t| t.get("consecutive_n"))
+                        .and_then(Value::as_u64)
+                        .unwrap_or(5)
+                        .max(1);
+                    (consecutive, cooldown)
+                });
+                out.sets.push((set.to_owned(), names));
+                out.set_params.push(params);
+                out.set_strategies.push(strategy);
+                out.set_repeatable.push(repeatable);
+                out.set_fallback.push(fallback);
+                out.set_explicit_weights.push(explicit_weights);
+                out.set_breaker.push(breaker);
+            }
+        }
+        out
+    }
+
+    /// The member sets the planes' blocks write (an entry whose `members` is a list).
+    pub fn member_sets(&self, planes: &[Plane]) -> usize {
+        let doc = self.document();
+        planes
+            .iter()
+            .map(|plane| {
+                let block = self.written(&doc, plane);
+                let pointers: Vec<&str> = if plane.groups.is_empty() {
+                    vec!["/*"]
+                } else {
+                    plane.groups.iter().map(String::as_str).collect()
+                };
+                pointers
+                    .into_iter()
+                    .map(|pointer| {
+                        parent(&block, pointer)
+                            .into_iter()
+                            .flatten()
+                            .filter(|(_, set)| {
+                                set.get("members").and_then(Value::as_sequence).is_some()
+                            })
+                            .count()
+                    })
+                    .sum::<usize>()
+            })
+            .sum()
+    }
+
+    /// Total configured members across every declared plane.
+    pub fn member_count(&self, planes: &[Plane]) -> usize {
+        planes.iter().map(|p| self.walks(p).members.len()).sum()
+    }
+
+    /// rc1's heterogeneous-set advisory (BUSBAR-3010), one line per member set whose members reach more than one
+    /// provider protocol, in the declaring plane's word for a set (its term less the plural `s`). A member is named
+    /// by the key its plane's member path ends in, singular. Boot says each line once, before it serves or refuses.
+    pub fn advisories(&self, planes: &[Plane]) -> Vec<String> {
+        let doc = self.document();
+        let mut out = Vec::new();
+        for plane in planes {
+            let set_word = plane.term.strip_suffix('s').unwrap_or(plane.term.as_str());
+            let block = self.written(&doc, plane);
+            for (set, entry) in block.as_mapping().into_iter().flatten() {
+                let (Some(set), Some(members)) = (
+                    set.as_str(),
+                    entry.get("members").and_then(Value::as_sequence),
+                ) else {
+                    continue;
+                };
+                let mut protocols = std::collections::BTreeSet::new();
+                for pointer in &plane.members {
+                    let Some(path) = pointer.strip_suffix("/*") else {
+                        continue;
+                    };
+                    let word = path.rsplit('/').next().unwrap_or(path);
+                    let word = word.strip_suffix('s').unwrap_or(word);
+                    let named = parent(&block, pointer);
+                    for member in members {
+                        let Some(name) = member.get(word).and_then(Value::as_str) else {
+                            continue;
+                        };
+                        let provider = named
+                            .into_iter()
+                            .flatten()
+                            .find(|(key, _)| key.as_str() == Some(name))
+                            .and_then(|(_, m)| m.get("provider").and_then(Value::as_str))
+                            .and_then(|provider| self.provider(provider));
+                        if let Some(provider) = provider.filter(|p| !p.protocol.is_empty()) {
+                            protocols.insert(provider.protocol.as_str());
+                        }
+                    }
+                }
+                if protocols.len() > 1 {
+                    let label = set_word.replace(' ', "_");
+                    let protocols: Vec<&str> = protocols.into_iter().collect();
+                    out.push(format!(
+                        "heterogeneous {set_word}: cross-protocol failover translates via the IR and may not \
+                         preserve all provider features {label}={set} protocols={}",
+                        protocols.join("+")
+                    ));
+                }
+            }
+        }
+        // Warn on any unreferenced `providers.<name>` entry whose protocol no admitted plane declares.
+        let mut referenced_providers: Vec<String> = Vec::new();
+        for plane in planes {
+            let block = self.written(&doc, plane);
+            for pointer in &plane.members {
+                for (_, entry) in parent(&block, pointer).into_iter().flatten() {
+                    if let Some(p) = entry.get("provider").and_then(Value::as_str) {
+                        referenced_providers.push(p.to_owned());
+                    }
+                }
+            }
+        }
+        let declared_protocols: Vec<&str> = planes
+            .iter()
+            .flat_map(|p| p.protocols.iter().map(String::as_str))
+            .collect();
+        if !declared_protocols.is_empty() {
+            for provider in &self.providers {
+                let proto = provider.protocol.as_str();
+                if !proto.is_empty()
+                    && !declared_protocols.contains(&proto)
+                    && !referenced_providers.iter().any(|r| r == &provider.name)
+                {
+                    out.push(format!(
+                        "warning: providers.{} speaks protocol `{proto}`, which no admitted plane declares; it is inert",
+                        provider.name
+                    ));
+                }
+            }
+        }
+        // Each `export:` instance its `uninstalled` acceptance skips (rc1 says it where the configuration resolves).
+        out.extend(crate::exports::judge(&doc, &mut Vec::new()));
+        out
+    }
+
+    /// rc1's `resolve_connection` rules for a registration at `at` (of `plane`, which the provider catalog does not
+    /// serve) naming the library entry `name`: the operator's document states the entry, and the entry belongs to
+    /// the plane declaring its protocol (an entry stating none, to a plane declaring exactly one word). The refusal
+    /// names the entry, its protocol and the blocks, never a value.
+    fn reference(
+        &self,
+        doc: &Value,
+        planes: &[Plane],
+        plane: &Plane,
+        at: &str,
+        name: &str,
+    ) -> Option<String> {
+        let term = plane.term.as_str();
+        let stated = doc.get("providers").and_then(|p| p.get(name)).is_some();
+        let Some(entry) = self.provider(name).filter(|_| stated) else {
+            return Some(format!(
+                "`{at}.provider` names `providers.{name}`, which is not configured"
+            ));
+        };
+        let speaks = words(&plane.protocols);
+        let word = entry.protocol.as_str();
+        if word.is_empty() {
+            return (plane.protocols.len() != 1).then(|| {
+                format!(
+                    "`providers.{name}` (referenced by `{at}`) states no `protocol`, and the plane of `{term}` \
+                     speaks {speaks}: state the one it speaks"
+                )
+            });
+        }
+        if plane.protocols.iter().any(|w| w == word) {
+            return None;
+        }
+        let owner = planes
+            .iter()
+            .find(|p| p.protocols.iter().any(|w| w == word));
+        Some(match owner {
+            Some(owner) => format!(
+                "`{at}` is written in `{term}`, but `providers.{name}` speaks protocol `{word}`, which the plane of \
+                 `{o}` declares: an entry belongs to the plane declaring its protocol, and only that plane's \
+                 registrations reference it. Reference it from `{o}`, or use an entry speaking one of {speaks}",
+                o = owner.term
+            ),
+            None => format!(
+                "`providers.{name}` (referenced by `{at}`) speaks protocol `{word}`, which no admitted plane \
+                 declares; the plane of `{term}` speaks {speaks}"
+            ),
+        })
+    }
+
+    /// rc1's rules over the plane-owned blocks, each refusal one line: a block's `hooks:` names a defined hook; a
+    /// member set's `hooks:` names a defined hook, `weighted` or a word a hook image declares; a member names a
+    /// provider entry, whose protocol its plane speaks; and every provider a member reaches names a word some
+    /// linked plane declares (`words`: the hook images' strategy words).
+    /// rc1's BUSBAR-3118: a present rate card is AUTHORITATIVE and COMPLETE, so it names every configured member of
+    /// its plane (or prices them all with `*`); one it does not name is refused with a paste-ready zero stub of
+    /// every class the plane declares. A named lane may leave any class unpriced: every ledger thing is
+    /// price-optional (SDK rc.2), recorded and never billed.
+    pub fn judge_rate_cards(&self, planes: &[Plane], priced: &[crate::Priced]) -> Vec<String> {
+        let doc = self.document();
+        let mut out = Vec::new();
+        let mut all_units: Vec<String> = Vec::new();
+        for p in priced {
+            for u in p.things.iter().chain(&p.sums) {
+                if !all_units.iter().any(|seen| seen == u) {
+                    all_units.push(u.clone());
+                }
+            }
+        }
+        let all_list = all_units.join(", ");
+        for plane in planes {
+            let Some(declared) = priced.iter().find(|p| p.term == plane.term) else {
+                continue;
+            };
+            let section = plane.term.as_str();
+            // The plane carrying 1.5.5's rate sheet also reads one still written at the document's root.
+            let root = if declared.legacy {
+                doc.get("rate_card")
+            } else {
+                None
+            };
+            let rate_card = doc.get(section).and_then(|block| block.get("rate_card"));
+            let Some(rate_card) = rate_card.or(root).and_then(Value::as_mapping) else {
+                continue;
+            };
+            for (lane_k, spec) in rate_card {
+                let Some(lane) = lane_k.as_str() else {
+                    continue;
+                };
+                if let Some(units) = spec.get("units").and_then(Value::as_mapping) {
+                    for (uk, _) in units {
+                        let Some(unit) = uk.as_str() else {
+                            continue;
+                        };
+                        let ok = declared.things.iter().any(|t| t == unit)
+                            || declared.sums.iter().any(|s| s == unit);
+                        if !ok {
+                            out.push(coded(
+                                RATE_CARD_INVALID,
+                                format!(
+                                    "{section}.rate_card.{lane}.units.{unit}: `{unit}` is not a unit any admitted plane ledgers; the units are: {all_list}"
+                                ),
+                            ));
+                        }
+                    }
+                }
+            }
+            let named: Vec<&str> = rate_card
+                .iter()
+                .filter_map(|(lane, _)| lane.as_str())
+                .collect();
+            if named.is_empty() || named.contains(&"*") {
+                continue;
+            }
+            let block = self.written(&doc, plane);
+            let mut missing: Vec<String> = Vec::new();
+            for pointer in &plane.members {
+                for (name, _) in parent(&block, pointer).into_iter().flatten() {
+                    match name.as_str() {
+                        Some(name) if !named.contains(&name) => missing.push(name.to_owned()),
+                        _ => {}
+                    }
+                }
+            }
+            missing.sort();
+            missing.dedup();
+            if !missing.is_empty() {
+                out.push(coded(RATE_CARD_INVALID, unnamed_lanes(declared, &missing)));
+            }
+        }
+        if !all_units.is_empty() {
+            const LIMIT_KEYS: [&str; 17] = [
+                "per",
+                "budget",
+                "of",
+                "mode",
+                "action",
+                "burst",
+                "window",
+                "currency",
+                "soft",
+                "hard",
+                "requests",
+                "concurrent",
+                "in_flight",
+                "cost",
+                "usd",
+                "spend",
+                "usd_micros",
+            ];
+            for (gk, group) in doc
+                .get("groups")
+                .and_then(Value::as_mapping)
+                .into_iter()
+                .flatten()
+            {
+                let gname = gk.as_str().unwrap_or("");
+                for entry in group
+                    .get("limits")
+                    .and_then(Value::as_sequence)
+                    .into_iter()
+                    .flatten()
+                {
+                    if let Some(of) = entry.get("of").and_then(Value::as_str) {
+                        if !matches!(of, "usd" | "cost" | "requests")
+                            && !all_units.iter().any(|u| u == of)
+                        {
+                            out.push(coded(
+                                RATE_CARD_INVALID,
+                                format!(
+                                    "groups.{gname}.limits: `{of}` is not a unit any admitted plane ledgers; the units are: {all_list}"
+                                ),
+                            ));
+                        }
+                    }
+                    for (k, _) in entry.as_mapping().into_iter().flatten() {
+                        if let Some(k) = k.as_str() {
+                            if !LIMIT_KEYS.contains(&k) && !all_units.iter().any(|u| u == k) {
+                                out.push(coded(
+                                    RATE_CARD_INVALID,
+                                    format!(
+                                        "groups.{gname}.limits: `{k}` is not a unit any admitted plane ledgers; the units are: {all_list}"
+                                    ),
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    pub fn judge_planes(&self, planes: &[Plane], words: &[String]) -> Vec<String> {
+        let doc = self.document();
+        let defined: Vec<&str> = doc
+            .get("hooks")
+            .and_then(Value::as_mapping)
+            .into_iter()
+            .flatten()
+            .filter_map(|(name, _)| name.as_str())
+            .collect();
+        let mut names: Vec<&str> = self.providers.iter().map(|p| p.name.as_str()).collect();
+        names.sort();
+        let valid = if names.is_empty() {
+            "(none configured)".to_owned()
+        } else {
+            names.join(", ")
+        };
+        let (mut out, mut lines) = (Vec::new(), Vec::new());
+        crate::rules::judge_roots(&doc, planes, &mut out);
+        let mut reached: Vec<&Provider> = Vec::new();
+        for plane in planes {
+            let term = plane.term.as_str();
+            if let Some(routes) = doc
+                .get(term)
+                .and_then(|b| b.get("routes"))
+                .and_then(Value::as_mapping)
+            {
+                for (rk, rv) in routes {
+                    if let Some(ai) = rv.get("auth_instances").filter(|v| !v.is_null()) {
+                        let bad = match ai.as_sequence() {
+                            Some(seq) if !seq.is_empty() => seq
+                                .iter()
+                                .any(|v| v.as_str().is_none_or(|s| s.trim().is_empty())),
+                            _ => true,
+                        };
+                        if bad {
+                            let rid = rk
+                                .as_str()
+                                .map(str::to_owned)
+                                .or_else(|| rk.as_u64().map(|n| n.to_string()))
+                                .unwrap_or_default();
+                            out.push(format!(
+                                "{term}.routes.{rid}.auth_instances must be a non-empty list of auth instance names"
+                            ));
+                        }
+                    }
+                }
+            }
+            for hook in doc.get(term).into_iter().flat_map(hooks) {
+                if !defined.contains(&hook) {
+                    lines.push(coded(
+                        HOOK_INVALID,
+                        format!(
+                            "{term}.hooks: names `{hook}`, which is not defined in the top-level `hooks:` map. \
+                             Define it there, or remove the reference."
+                        ),
+                    ));
+                }
+            }
+            let block = self.written(&doc, plane);
+            for pointer in &plane.members {
+                let path = pointer
+                    .trim_start_matches('/')
+                    .trim_end_matches("/*")
+                    .replace('/', ".");
+                for (name, member) in parent(&block, pointer).into_iter().flatten() {
+                    let Some(name) = name.as_str() else {
+                        continue;
+                    };
+                    let at = format!("{term}.{path}.{name}");
+                    // Judge upstream registration secret references (`auth.bearer`, `auth.api_key.secret`,
+                    // `auth.token_exchange.subject_token`, `command.env`, `tls.client_identity`) at validate & boot.
+                    if let Some(auth) = member.get("auth") {
+                        for (field, val) in [
+                            ("auth.bearer", auth.get("bearer")),
+                            (
+                                "auth.api_key.secret",
+                                auth.get("api_key").and_then(|a| a.get("secret")),
+                            ),
+                            (
+                                "auth.token_exchange.subject_token",
+                                auth.get("token_exchange")
+                                    .and_then(|t| t.get("subject_token")),
+                            ),
+                        ] {
+                            let Some(val) = val else {
+                                continue;
+                            };
+                            let key = match (
+                                val.get("env").and_then(Value::as_str),
+                                val.get("file").and_then(Value::as_str),
+                            ) {
+                                (Some(var), _) => crate::Key::Env(var.to_owned()),
+                                (None, Some(file)) => {
+                                    crate::Key::File(std::path::PathBuf::from(file))
+                                }
+                                (None, None) => continue,
+                            };
+                            if key.value().is_none() {
+                                let desc = match &key {
+                                    crate::Key::Env(var) => {
+                                        format!("env:{var} (secret module 'env')")
+                                    }
+                                    crate::Key::File(_) => "secret module 'file'".to_owned(),
+                                    _ => "secret module 'secret'".to_owned(),
+                                };
+                                lines.push(coded(
+                                    SECTION_INVALID,
+                                    format!(
+                                        "`{at}.{field}`: {desc} did not resolve (unset, unreadable or empty)"
+                                    ),
+                                ));
+                            }
+                        }
+                    }
+                    let mode = member.get(CREDENTIALS).and_then(Value::as_str);
+                    if !plane.catalog && mode == Some("passthrough") {
+                        lines.push(coded(
+                            SECTION_INVALID,
+                            format!(
+                                "`{at}.{CREDENTIALS}: passthrough` {PASSTHROUGH} or `connection`."
+                            ),
+                        ));
+                    }
+                    let Some(provider) = member.get("provider").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    if !plane.catalog {
+                        const RESTATED: [&str; 5] =
+                            ["base_url", "url", "protocol", "api_key", "auth"];
+                        if let Some(field) = RESTATED
+                            .iter()
+                            .find(|field| member.get(**field).is_some_and(|v| !v.is_null()))
+                        {
+                            lines.push(coded(
+                                SECTION_INVALID,
+                                format!(
+                                    "`{at}` names `providers.{provider}`, which states the connection; remove `{field}`"
+                                ),
+                            ));
+                        }
+                        if let Some(entry) = self.provider(provider) {
+                            let keyed = entry
+                                .api_key
+                                .as_ref()
+                                .is_some_and(|k| *k != crate::Key::None);
+                            if keyed {
+                                lines.push(coded(
+                                    SECTION_INVALID,
+                                    format!(
+                                        "`providers.{provider}.api_key`: protocol `{}` accepts no `api_key`; configure `providers.<name>.auth` (`auth:`) or use token exchange for per-caller credentials",
+                                        entry.protocol
+                                    ),
+                                ));
+                            }
+                        }
+                        lines.extend(self.reference(&doc, planes, plane, &at, provider));
+                        continue;
+                    }
+                    let Some(entry) = self.provider(provider) else {
+                        lines.push(coded(
+                            REFERENCE_UNKNOWN,
+                            format!(
+                                "member '{name}' references unknown provider '{provider}' ({at}.provider); valid \
+                                 providers: {valid}. Define it in the top-level `providers:` map, or fix the \
+                                 reference."
+                            ),
+                        ));
+                        continue;
+                    };
+                    if !reached.iter().any(|p| p.name == entry.name) {
+                        reached.push(entry);
+                    }
+                    let protocol = entry.protocol.as_str();
+                    if !protocol.is_empty() && !plane.protocols.iter().any(|w| w == protocol) {
+                        lines.push(format!(
+                            "{at}.provider '{provider}' resolves to protocol '{protocol}', but this plane speaks \
+                             only: {}. Point it at a provider whose protocol resolves to one of those, or remove \
+                             the reference.",
+                            plane.protocols.join(", ")
+                        ));
+                    }
+                }
+            }
+            if !plane.catalog {
+                lines.extend(section_default(&doc, term));
+            }
+            let group_pointers: Vec<&str> = if plane.groups.is_empty() {
+                vec!["/*"]
+            } else {
+                plane.groups.iter().map(String::as_str).collect()
+            };
+            for pointer in group_pointers {
+                let noun = pointer
+                    .strip_suffix("/*")
+                    .and_then(|p| p.rsplit('/').next())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(term);
+                let noun = noun.strip_suffix('s').unwrap_or(noun);
+                for (set, entry) in parent(&block, pointer).into_iter().flatten() {
+                    let (Some(set), Some(listed)) = (
+                        set.as_str(),
+                        entry.get("members").and_then(Value::as_sequence),
+                    ) else {
+                        continue;
+                    };
+                    if listed.is_empty() {
+                        lines.push(coded(
+                            MEMBER_SET_MEMBERS_INVALID,
+                            format!("{noun} '{set}' has no members"),
+                        ));
+                    }
+                    let member_noun = plane
+                        .members
+                        .first()
+                        .and_then(|p| p.strip_suffix("/*"))
+                        .and_then(|p| p.rsplit('/').next())
+                        .filter(|s| !s.is_empty())
+                        .map(|s| s.strip_suffix('s').unwrap_or(s))
+                        .unwrap_or("member");
+                    for member in listed {
+                        if member.get("weight").and_then(Value::as_u64) == Some(0) {
+                            let name = member
+                                .get(member_noun)
+                                .or_else(|| member.get("name"))
+                                .and_then(Value::as_str)
+                                .unwrap_or_default();
+                            lines.push(coded(
+                                MEMBER_SET_MEMBERS_INVALID,
+                                format!(
+                                    "member set '{set}' member '{name}' weight must be >= 1 (got 0)"
+                                ),
+                            ));
+                        }
+                        if plane.strict_member_keys {
+                            const CORE_MEMBER_KEYS: [&str; 5] =
+                                ["name", "weight", "tier", "tags", "attempt_timeout_ms"];
+                            for (k, _) in member.as_mapping().into_iter().flatten() {
+                                let Some(k) = k.as_str() else {
+                                    continue;
+                                };
+                                let ok = k == member_noun
+                                    || CORE_MEMBER_KEYS.contains(&k)
+                                    || plane.member_keys.iter().any(|allowed| allowed == k);
+                                if !ok {
+                                    let mut expected: Vec<String> = Vec::new();
+                                    expected.push(format!("`{member_noun}`"));
+                                    for c in CORE_MEMBER_KEYS {
+                                        if c != member_noun {
+                                            expected.push(format!("`{c}`"));
+                                        }
+                                    }
+                                    for m in &plane.member_keys {
+                                        expected.push(format!("`{m}`"));
+                                    }
+                                    lines.push(coded(
+                                        MEMBER_SET_FIELD_UNKNOWN,
+                                        format!(
+                                            "{noun} '{set}': unknown field `{k}`, expected one of {}",
+                                            expected.join(", ")
+                                        ),
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    for hook in hooks(entry) {
+                        if hook != WEIGHTED
+                            && !defined.contains(&hook)
+                            && !words.iter().any(|w| w == hook)
+                        {
+                            lines.push(coded(
+                                SET_HOOKS_INVALID,
+                                format!(
+                                    "member set '{set}' references unknown hook '{hook}'; define it under top-level \
+                                     `hooks:`"
+                                ),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        // docs/errors/1.6/BUSBAR-3126.md: the words in sorted order, one stable list whatever the admission order.
+        let mut declared: Vec<&str> = planes
+            .iter()
+            .flat_map(|plane| plane.protocols.iter().map(String::as_str))
+            .collect();
+        declared.sort();
+        declared.dedup();
+        for provider in reached {
+            let protocol = provider.protocol.as_str();
+            if !protocol.is_empty() && !declared.contains(&protocol) {
+                out.push(coded(
+                    PROTOCOL_UNKNOWN,
+                    format!(
+                        "provider '{}' has unknown protocol '{protocol}': must be one of: {}",
+                        provider.name,
+                        declared.join(", ")
+                    ),
+                ));
+            }
+        }
+        out.append(&mut lines);
+        trust(&doc, planes, &mut out);
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn decisions() -> Plane {
+        Plane {
+            term: "decisions".into(),
+            protocols: vec!["jev".into(), "nanojev".into()],
+            members: vec!["/models/*".into()],
+            groups: Vec::new(),
+            catalog: true,
+            adopts: Vec::new(),
+            legacy: false,
+            member_keys: Vec::new(),
+            strict_member_keys: false,
+            upstream_name_key: None,
+        }
+    }
+
+    fn llm() -> Plane {
+        Plane {
+            term: "pools".into(),
+            protocols: vec!["openai".into(), "anthropic".into()],
+            members: vec!["/models/*".into()],
+            groups: Vec::new(),
+            catalog: true,
+            adopts: vec!["models".into()],
+            legacy: true,
+            member_keys: Vec::new(),
+            strict_member_keys: false,
+            upstream_name_key: Some("upstream_model".into()),
+        }
+    }
+
+    const PROVIDERS: &str =
+        "providers:\n  mock: {protocol: anthropic, base_url: \"http://127.0.0.1:9\"}\n";
+
+    fn judged(text: &str) -> Vec<String> {
+        let settled = crate::load::read(&format!("{PROVIDERS}{text}")).expect("settles");
+        settled.judge_planes(&[llm(), decisions()], &["cheapest".into()])
+    }
+
+    #[test]
+    fn a_member_names_a_provider_its_plane_speaks() {
+        let refused = judged("decisions:\n  models:\n    verdicts: {provider: ghost}\n");
+        assert_eq!(refused.len(), 1, "{refused:?}");
+        assert!(refused[0].starts_with(
+            "BUSBAR-3128: member 'verdicts' references unknown provider 'ghost' \
+             (decisions.models.verdicts.provider); valid providers: mock."
+        ));
+        let refused = judged("decisions:\n  models:\n    verdicts: {provider: mock}\n");
+        assert!(refused[0].starts_with(
+            "decisions.models.verdicts.provider 'mock' resolves to protocol 'anthropic', but this plane speaks \
+             only: jev, nanojev. "
+        ));
+        assert!(judged("models:\n  m: {provider: mock}\n").is_empty());
+    }
+
+    #[test]
+    fn an_unknown_protocol_names_every_declared_word_sorted() {
+        let settled = crate::load::read(
+            "providers:\n  mock: {protocol: bogus}\nmodels:\n  m: {provider: mock}\n",
+        )
+        .expect("settles");
+        let refused = settled.judge_planes(&[llm(), decisions()], &[]);
+        assert!(refused[0].starts_with(
+            "BUSBAR-3126: provider 'mock' has unknown protocol 'bogus': must be one of: anthropic, jev, nanojev, \
+             openai. See "
+        ));
+    }
+
+    #[test]
+    fn hooks_name_a_definition_or_a_declared_word() {
+        let refused = judged("decisions:\n  hooks: [ghost-hook]\n");
+        assert!(
+            refused[0].contains("decisions.hooks: names `ghost-hook`"),
+            "{refused:?}"
+        );
+        assert!(
+            judged("pools:\n  ranked: {hooks: [cheapest], members: [{model: m}]}\n").is_empty()
+        );
+        let refused = judged("pools:\n  ranked: {hooks: [dearest], members: [{model: m}]}\n");
+        assert!(
+            refused[0].contains("'ranked' references unknown hook 'dearest'"),
+            "{refused:?}"
+        );
+    }
+
+    #[test]
+    fn a_set_reaching_two_protocols_is_advised_once() {
+        let settled = crate::load::read(
+            "providers:\n  a: {protocol: anthropic}\n  o: {protocol: openai}\n\
+             models:\n  ma: {provider: a}\n  mo: {provider: o}\n\
+             pools:\n  mixed:\n    members:\n      - model: ma\n      - model: mo\n  \
+             plain:\n    members:\n      - model: ma\n",
+        )
+        .expect("settles");
+        assert_eq!(
+            settled.advisories(&[llm(), decisions()]),
+            vec![
+                "heterogeneous pool: cross-protocol failover translates via the IR and may not preserve all \
+                 provider features pool=mixed protocols=anthropic+openai"
+                    .to_owned()
+            ]
+        );
+    }
+
+    #[test]
+    fn a_bag_is_the_block_less_cores_words() {
+        let settled = crate::load::read(
+            "decisions:\n  insecure_transport: {accept: plaintext}\n  hooks: []\n  models:\n    v: {provider: p, upstream_model: x}\n",
+        )
+        .expect("settles");
+        assert!(settled.writes("decisions"));
+        assert!(!settled.writes("tools"));
+        assert_eq!(
+            settled.bag(&decisions()),
+            r#"{"models":{"v":{"upstream_model":"x"}}}"#
+        );
+        let scalar = crate::load::read("decisions: hello\n").expect("settles");
+        assert_eq!(scalar.bag(&decisions()), r#""hello""#);
+        let sets = crate::load::read(
+            "pools:\n  a: {members: []}\n  models: {}\nmodels: {m: {provider: p}}\n",
+        )
+        .expect("settles");
+        assert_eq!(sets.member_sets(&[llm(), decisions()]), 1);
+    }
+}
+
+#[cfg(test)]
+#[path = "trust_tests.rs"]
+mod trust_tests;

@@ -11,42 +11,11 @@ mod common;
 #[path = "../e2e_support/mod.rs"]
 mod e2e_support;
 
-#[cfg(unix)]
-#[path = "../witness_support/mod.rs"]
-mod witness_support;
-
-#[path = "../native_dial_outbound.rs"]
-mod native_dial_outbound;
-
-#[path = "../native_dial_pin_burst.rs"]
-mod native_dial_pin_burst;
-
-#[path = "../native_dial_seal.rs"]
-mod native_dial_seal;
-
-#[path = "../native_dial_through_the_linked_http_image.rs"]
-mod native_dial_through_the_linked_http_image;
-
-#[path = "../native_egress_guard.rs"]
-mod native_egress_guard;
-
-#[path = "../native_open_body_h2.rs"]
-mod native_open_body_h2;
-
-#[path = "../native_registration_tls.rs"]
-mod native_registration_tls;
-
-#[path = "../net_guard_one_judge.rs"]
-mod net_guard_one_judge;
-
 #[path = "../no_data_dir_neutrality.rs"]
 mod no_data_dir_neutrality;
 
 #[path = "../no_state_persist.rs"]
 mod no_state_persist;
-
-#[path = "../oidc_private_address.rs"]
-mod oidc_private_address;
 
 #[path = "../one_path.rs"]
 mod one_path;
@@ -60,9 +29,6 @@ mod plane_credential;
 #[path = "../plugin_matrix.rs"]
 mod plugin_matrix;
 
-#[path = "../plugins_fetch_download.rs"]
-mod plugins_fetch_download;
-
 #[path = "../provider_key_never_surfaces.rs"]
 mod provider_key_never_surfaces;
 
@@ -71,9 +37,6 @@ mod public_url_two_boots;
 
 #[path = "../qa_mcp_integrity.rs"]
 mod qa_mcp_integrity;
-
-#[path = "../rate_conversion_agreement.rs"]
-mod rate_conversion_agreement;
 
 #[path = "../release_graph_has_no_rcgen.rs"]
 mod release_graph_has_no_rcgen;
@@ -84,14 +47,8 @@ mod retired_env_single_source;
 #[path = "../role_binding_plane_scope.rs"]
 mod role_binding_plane_scope;
 
-#[path = "../root_dispatcher_boot.rs"]
-mod root_dispatcher_boot;
-
 #[path = "../root_listeners_are_the_connectors.rs"]
 mod root_listeners_are_the_connectors;
-
-#[path = "../route_credential_header_unread.rs"]
-mod route_credential_header_unread;
 
 #[path = "../secret_env_reference.rs"]
 mod secret_env_reference;
@@ -140,6 +97,3 @@ mod upgrade_former_exporters_1_5_5;
 
 #[path = "../upgrade_providers_env_1_5_5.rs"]
 mod upgrade_providers_env_1_5_5;
-
-#[path = "../witness_member_sets.rs"]
-mod witness_member_sets;

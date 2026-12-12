@@ -33,14 +33,14 @@ pub(crate) const WORDS: [&str; 3] = [
     "DEFAULT_OVERLAY_FILENAME",
 ];
 /// The one crate that may name them: the boot's one-time migration.
-const HELPER: &str = "busbar-migrate";
+const HELPER: &str = "busbar-config";
 /// The overlay key only the overlay-shape pass may name.
 pub(crate) const HOOK_KEY: &str = "global_hooks";
 /// That pass.
-const HOOK_PASS: &str = "crates/busbar-migrate/src/overlay_hooks.rs";
+const HOOK_PASS: &str = "crates/busbar-config/src/upgrade.rs";
 /// 1a's port of v1.5.5's marker function, which must name the retired top-level key in its refusal
 /// (MIGRATE-ON-BOOT §A7: banned "outside `config/markers.rs` (1a's port, which must name them)").
-const MARKERS: &str = "crates/busbar-migrate/src/legacy_markers.rs";
+const MARKERS: &str = "crates/busbar-config/src/upgrade.rs";
 const DOCS: &str = "docs/migration-1.6.md";
 /// (f2) the sentence the upgrade page carries.
 pub(crate) const ONE_BOOT: &str = "1.6.0 checks the overlay only on this one upgrade boot";

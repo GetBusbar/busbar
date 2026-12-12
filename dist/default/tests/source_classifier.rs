@@ -177,11 +177,11 @@ fn an_absent_item_is_absent_rather_than_the_whole_file() {
 
 #[test]
 fn the_classifier_reads_this_crate_s_own_root() {
-    let main = Path::new(env!("BUSBAR_CORE_DIR")).join("src/main.rs");
+    let main = Path::new(env!("BUSBAR_CORE_DIR")).join("src/boot.rs");
     let lines = production_lines(&main);
     assert!(
         lines.len() > 50,
-        "crates/busbar/src/main.rs classified to {} production lines. The scanning gates are \
+        "crates/busbar-core/src/boot.rs classified to {} production lines. The scanning gates are \
          reading nothing, and a scan that reads nothing passes everything.",
         lines.len()
     );

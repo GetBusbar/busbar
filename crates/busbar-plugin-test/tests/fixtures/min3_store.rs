@@ -32,7 +32,7 @@
 //! - `"deployment": true`: `check` and `open` record what `Host::deployment_id` answered (`checks_saw`,
 //!   `opens_saw`: the 16 bytes, or empty for None) (C-DEPLOYMENT-ID).
 //! - `"install": text`: the install binding `check` decides on once `deployment_id()` is Some: 16 bytes other than
-//!   the id refuse R_CONFIG with [`INSTALL_REFUSAL`] (whose URL carries [`INSTALL_PASSWORD`]); None skips.
+//!   the id refuse R_CONFIG with [`INSTALL_REFUSAL`]; None skips.
 //! - `"check_recovery": true`: `check` also asks the `"recovery"` gate (`Host::migrate_admit`), which the
 //!   config-only CHECK denies. Every open runs `check` first, and `check` calls no host service unless
 //!   `"deployment"`, `"install"` or this asks it to.
@@ -81,7 +81,6 @@ pub const LANE_SCAN_CLAMPED_US: u64 = 120_000_000;
 const STALL_DESCRIBE: Duration = Duration::from_secs(6);
 
 /// The password in the URL an `"install"` refusal names (core's scrub masks URL userinfo).
-pub const INSTALL_PASSWORD: &str = "pw-install-7781";
 /// The text a wrong install binding refuses with.
 const INSTALL_REFUSAL: &str =
     "the install binding https://installer:pw-install-7781@binding.example names another deployment";

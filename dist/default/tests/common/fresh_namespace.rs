@@ -11,7 +11,6 @@ use busbar_contract::json::JsonContainerTrait as _;
 use busbar_contract::json::{self, JsonValueTrait};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const CREATION_FILE: &str = "principal-namespace-creation.json";
@@ -185,120 +184,6 @@ fn run(command: &Command, input: &Path, action: &str, directory: &Path) -> json:
     json::parse_value(&output.stdout).expect("actual principal CLI report is JSON")
 }
 
-/// A writer admitted in this process on the fixture's actual durable Store: the native Store image
-/// opened through `Registry::open_store` (the loader's test `NativeStores`) with the exact settings
-/// boot uses, and `Startup` advanced to `Admitted`. On a new namespace it owns the unpublished first
-/// start. Dropping it without [`busbar_kernel::persistence::first_start::FirstStart::abandon`] is a
-/// crash for that owner: nothing retires its writer row.
-pub struct Owner {
-    pub stores: busbar_plugin_loader::test_host::NativeStores,
-    pub startup: busbar_kernel::persistence::startup::Startup,
-    pub store: Arc<busbar_kernel::persistence::facade::CoreStore>,
-}
-
-/// Open the namespace `stage` created, through the same actual Store image, and admit a writer on
-/// it in this process (FIRST-START-TAKEOVER §2.4). Every Store call opens and ends its own
-/// transaction inside the call, so once this returns the owner holds no Store lock.
-pub async fn admit_in_process(directory: &Path) -> Owner {
-    use busbar_plugin_loader::test_host::{admit_bytes, test_sign, NativeStores, TEST_PUBLISHER};
-    let creation = std::fs::read(directory.join(CREATION_FILE)).expect("creation provenance reads");
-    let provenance = json::parse_value(&creation).unwrap();
-    let library = PathBuf::from(
-        provenance["library"]
-            .as_str()
-            .expect("actual Store image path"),
-    );
-    let image = std::fs::read(&library).expect("the same actual Store image reads");
-    assert_eq!(provenance["library_sha256"], super::plugins::sha256(&image));
-    // The native image (store-sqlite opens with no NEED: it calls only host services).
-    let manifest = test_sign(
-        super::plugins::native_manifest("store", &library, TEST_PUBLISHER),
-        &image,
-    );
-    let identity = manifest.name.clone();
-    let admitted =
-        admit_bytes(&image, &manifest, &identity).expect("the actual Store image is admitted");
-    let binder: Arc<dyn busbar_ports::binder::ConfigBinder> =
-        Arc::new(busbar_kernel::plugin_config::Binder::new(
-            Arc::new(busbar_contract::secret_ref::Sugars::default()),
-            Vec::new(),
-        ));
-    let stores = NativeStores::new(admitted, binder).expect("one registry over the Store image");
-    let config =
-        busbar_contract::json::to_vec(&super::plugins::application_store_settings(directory))
-            .unwrap();
-    let spec = busbar_plugin_loader::instance::InstanceSpec {
-        purpose: busbar_plugin_loader::instance::OpenPurpose::Canonical,
-        store_migration: None,
-        identity: &identity,
-        name: "fixture-in-process-writer",
-        config_json: &config,
-        limits: Default::default(),
-        public_url: None,
-        caller_upstreams: &[],
-        token_exchange_upstreams: &[],
-        route_auth: None,
-        expected_units: None,
-        private_reach: &[],
-    };
-    let backend = stores
-        .open(&spec, Arc::new(|| Box::new(busbar_kernel::seal::lend())))
-        .await
-        .expect("the actual durable Store opens natively")
-        .backend;
-    assert_ne!(
-        backend.info().durability,
-        busbar_contract::persistence::Durability::Ephemeral
-    );
-    let mut startup = busbar_kernel::persistence::startup::Startup::new(
-        backend,
-        busbar_kernel::persistence::facade::Limits {
-            pending_operations: 1024,
-            conflict_retries: 8,
-            scan_items: 128,
-            scan_bytes: 1024 * 1024,
-        },
-        true,
-    )
-    .expect("native in-process storage authority");
-    let deadline =
-        std::time::Instant::now() + busbar_kernel::persistence::startup::FIRST_START_STALL;
-    loop {
-        use busbar_kernel::persistence::startup::Progress;
-        match startup
-            .advance()
-            .await
-            .expect("admit the in-process writer")
-        {
-            Progress::Advanced => {}
-            Progress::Admitted => break,
-            Progress::Pending => {
-                // Waiting out another first-start owner is a process that left without handing
-                // its first start over: a fault, never waited out here.
-                if let Some(waiting) = startup.waiting_on() {
-                    panic!(
-                        "in-process writer waits on a first-start owner that did not hand over: {waiting:?}"
-                    );
-                }
-                // A busy or uncertain submit: the same Startup reconciles its own candidate on the
-                // next advance, as boot does (root/boot.rs), never allocating a replacement.
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "in-process writer still pending after the first-start window"
-                );
-                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-            }
-            other => panic!("in-process writer not admitted: {other:?}"),
-        }
-    }
-    let store = startup.store().expect("admitted in-process Store");
-    Owner {
-        stores,
-        startup,
-        store,
-    }
-}
-
 /// Initialize only the namespace this fixture just created, then prove the actual durable head.
 /// No provider identity, grants or baseline bytes are fabricated by the fixture.
 pub fn initialize(directory: &Path, command: &Command) -> Result<json::Value, String> {
@@ -318,45 +203,58 @@ pub fn initialize(directory: &Path, command: &Command) -> Result<json::Value, St
         "the actual auth providers declare their principal formats"
     );
     let creation = std::fs::read(directory.join(CREATION_FILE)).expect("creation provenance reads");
+    let provenance = json::parse_value(&creation).unwrap();
+    let library = PathBuf::from(
+        provenance["library"]
+            .as_str()
+            .expect("actual Store image path"),
+    );
+    let image = std::fs::read(&library).expect("the same actual Store image reads");
+    assert_eq!(provenance["library_sha256"], super::plugins::sha256(&image));
     let witness = super::plugins::sha256(&creation).into_bytes();
-    let stores = tokio::runtime::Builder::new_current_thread()
+    let plugins = busbar_host::image::dir::Plugins {
+        enabled: true,
+        dir: directory.join("plugins").display().to_string(),
+        allow_untrusted: true,
+        ..Default::default()
+    };
+    let loaded =
+        busbar_host::image::dir::load_ready(&plugins, 0, &[]).expect("the staged Store admits");
+    let store_img = loaded
+        .iter()
+        .find(|img| img.kind == busbar_plugin_sdk::ffi::KindCode::Store)
+        .expect("the staged Store image is admitted");
+    let config =
+        busbar_contract::json::to_vec(&super::plugins::application_store_settings(directory))
+            .unwrap();
+    let store = busbar_host::store::Store::open(store_img, &config, busbar_host::egress::Accept(0))
+        .expect("the actual durable Store opens natively");
+    let core = busbar_engine::store::CoreStore::new(store).expect("core store");
+    let owner = busbar_engine::store::Scope::host_private("busbar.fixture.principal-creation")
+        .expect("private creation-witness owner");
+    tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("the isolated witness writer runtime")
         .block_on(async {
-            let writer = admit_in_process(directory).await;
-            let owner = busbar_kernel::persistence::scoped::ScopedStore::host_private(
-                writer.store.clone(),
-                "busbar.fixture.principal-creation",
-                [SCHEMA],
-            )
-            .expect("private creation-witness owner");
-            assert_eq!(
-                owner
-                    .put(
-                        SCHEMA,
-                        WITNESS_KEY,
-                        busbar_contract::Secret::new(witness.clone())
-                    )
-                    .await
-                    .expect("native creation-witness commit"),
-                busbar_kernel::persistence::scoped::Outcome::Applied
+            let attempt = core
+                .commit_attempt(&[busbar_engine::store::Op::Put {
+                    scope: &owner,
+                    schema: SCHEMA,
+                    key: WITNESS_KEY,
+                    value: &witness,
+                }])
+                .expect("witness attempt");
+            let outcome = core
+                .redrive(&attempt)
+                .await
+                .expect("native creation-witness commit");
+            assert!(
+                matches!(outcome, busbar_engine::store::Outcome::Applied),
+                "witness commit applied: {outcome:?}"
             );
-            // The witness writer owns the unpublished first start: hand it over before it drops,
-            // as the binary does on exit, so the next process takes over at once instead of
-            // waiting out the stall window (FIRST-START-TAKEOVER §2.4, §2.7).
-            if let Some(first_start) = writer.store.first_start() {
-                assert_eq!(
-                    first_start.abandon().await,
-                    Ok(busbar_kernel::persistence::first_start::Abandoned::Retired),
-                    "the witness writer hands its first start over"
-                );
-            }
-            // The Store and its writer close inside the runtime; its registry outlives it.
-            let Owner { stores, .. } = writer;
-            stores
         });
-    drop(stores);
+    drop(core);
     let receipt = json::json!({
         "version": 2,
         "witness_binding": {"instance": "busbar.fixture.principal-creation", "private": true,

@@ -1,0 +1,221 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! The `export:` instances against the export modules this build answers (rc1's `resolve_export_in` and
+//! `configured_instance`). This core links no export plugin, so no `module:` word is installed: an instance is
+//! refused as an unknown exporter (BUSBAR-3131), unless its `uninstalled: { accept: skip, reason }` acceptance lets
+//! the configuration skip it with one warning (the 1.6.0 upgrade of a 1.5.5 built-in exporter writes one).
+
+use std::path::PathBuf;
+
+use busbar_errors::Refusal;
+use busbar_plugin_sdk::export as x;
+use busbar_plugin_sdk::yaml::prelude::*;
+
+use crate::load::{document, json, Settled};
+
+/// rc1's CONFIG_EXPORT_INVALID.
+const EXPORT_INVALID: u16 = 3131;
+/// rc1's bound on every acceptance's reason (`MAX_REASON_CHARS`).
+const MAX_REASON_CHARS: usize = 256;
+
+/// One operator file-sink destination bound to `{"$dest": idx}` declared by `D_DEST_PATH`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExportDest {
+    pub path: PathBuf,
+    pub rotate_mb: u64,
+    pub keep_files: usize,
+}
+
+/// One configured `export.<name>` instance specification.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExportConfig {
+    pub name: String,
+    pub module: String,
+    pub settings_json: String,
+    pub accept: u8,
+    pub streams: Vec<u32>,
+    pub destinations: Vec<ExportDest>,
+    pub skip_reason: Option<String>,
+}
+
+fn stream_id(word: &str) -> Option<u32> {
+    match word {
+        "metrics" => Some(x::STREAM_METRICS),
+        "logs" => Some(x::STREAM_LOGS),
+        "traces" => Some(x::STREAM_TRACES),
+        "costs" => Some(x::STREAM_COSTS),
+        "routing" => Some(x::STREAM_ROUTING),
+        "events" => Some(x::STREAM_EVENTS),
+        "identity" => Some(x::STREAM_IDENTITY),
+        "content" => Some(x::STREAM_CONTENT),
+        _ => None,
+    }
+}
+
+fn parse_dest(value: &Value) -> Option<ExportDest> {
+    let path = value.get("path").and_then(Value::as_str)?;
+    if path.is_empty() {
+        return None;
+    }
+    let rotate_mb = value
+        .get("rotate_mb")
+        .and_then(Value::as_u64)
+        .unwrap_or(100);
+    let keep_files = value
+        .get("keep")
+        .or_else(|| value.get("keep_files"))
+        .and_then(Value::as_u64)
+        .and_then(|v| usize::try_from(v).ok())
+        .unwrap_or(5);
+    Some(ExportDest {
+        path: PathBuf::from(path),
+        rotate_mb,
+        keep_files,
+    })
+}
+
+/// The reason of the acceptance at `at` (its full key), or rc1's refusal of it.
+fn reason_at<'v>(accepted: &'v Value, at: &str) -> Result<&'v str, String> {
+    let reason = accepted
+        .get("reason")
+        .and_then(Value::as_str)
+        .map_or("", str::trim);
+    if reason.is_empty() {
+        return Err(format!(
+            "{at}.reason is required: say why this instance may run without its plugin"
+        ));
+    }
+    if reason.chars().count() > MAX_REASON_CHARS {
+        return Err(format!(
+            "{at}.reason is longer than {MAX_REASON_CHARS} characters"
+        ));
+    }
+    if reason.chars().any(char::is_control) {
+        return Err(format!(
+            "{at}.reason must be one line with no control character"
+        ));
+    }
+    Ok(reason)
+}
+
+/// Every `export:` instance judged at static load time. When `plugins.enabled` is true, unknown-module
+/// refusals are deferred to `Settled::judge_exports` once dropped-in export images are admitted.
+pub(crate) fn judge(doc: &Value, refusals: &mut Vec<String>) -> Vec<String> {
+    let plugins_enabled = doc
+        .get("plugins")
+        .and_then(|p| p.get("enabled"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let mut skipped = Vec::new();
+    let instances = doc.get("export").and_then(Value::as_mapping);
+    for (name, def) in instances.into_iter().flatten() {
+        let name = name.as_str().unwrap_or_default();
+        let module = def
+            .get("module")
+            .and_then(Value::as_str)
+            .map_or("", str::trim);
+        let refuse = |detail: String| Refusal::new(EXPORT_INVALID, detail).to_string();
+        if let Some(accepted) = def.get("uninstalled") {
+            let at = format!("export.{name}.uninstalled");
+            match reason_at(accepted, &at) {
+                Err(why) => refusals.push(refuse(why)),
+                Ok(reason) => skipped.push(format!(
+                    "export.{name}: no installed export plugin answers to `{module}`, so the instance is skipped \
+                     and exports nothing ({at} accepts it: {reason}). Install the export plugin that answers to \
+                     `{module}` (its identity or a former name), then remove the acceptance"
+                )),
+            }
+            continue;
+        }
+        if !plugins_enabled {
+            refusals.push(refuse(format!(
+                "export.{name}.module: unknown exporter '{module}': no installed export plugin provides `{module}`; \
+                 installed: none. Install the export plugin that answers to `{module}` (its identity or a former name)"
+            )));
+        }
+    }
+    skipped
+}
+
+impl Settled {
+    /// Configured `export.<name>` instances, in document order.
+    pub fn exports(&self) -> Vec<ExportConfig> {
+        let Ok(doc) = document(&self.source.0) else {
+            return Vec::new();
+        };
+        let Some(instances) = doc.get("export").and_then(Value::as_mapping) else {
+            return Vec::new();
+        };
+        let mut out = Vec::with_capacity(instances.len());
+        for (name, def) in instances {
+            let Some(name) = name.as_str() else {
+                continue;
+            };
+            let module = def
+                .get("module")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or(name)
+                .to_owned();
+            let skip_reason = def
+                .get("uninstalled")
+                .and_then(|u| u.get("reason"))
+                .and_then(Value::as_str)
+                .map(|r| r.trim().to_owned());
+            let mut settings_json = String::new();
+            let settings_val = def.get("settings").filter(|v| !v.is_null());
+            match settings_val {
+                Some(v) => json(v, &mut settings_json),
+                None => settings_json.push_str("{}"),
+            }
+            let mut streams = Vec::new();
+            if let Some(seq) = def.get("streams").and_then(Value::as_sequence) {
+                for item in seq {
+                    if let Some(id) = item.as_str().and_then(stream_id) {
+                        if !streams.contains(&id) {
+                            streams.push(id);
+                        }
+                    }
+                }
+            }
+            let mut destinations = Vec::new();
+            if let Some(settings) = settings_val {
+                if let Some(d) = parse_dest(settings) {
+                    destinations.push(d);
+                } else if let Some(d) = settings.get("destination").and_then(parse_dest) {
+                    destinations.push(d);
+                } else if let Some(seq) = settings.get("destinations").and_then(Value::as_sequence)
+                {
+                    for item in seq {
+                        if let Some(d) = parse_dest(item) {
+                            destinations.push(d);
+                        }
+                    }
+                }
+            }
+            let accept = self.accept(&["export", name]);
+            out.push(ExportConfig {
+                name: name.to_owned(),
+                module,
+                settings_json,
+                accept,
+                streams,
+                destinations,
+                skip_reason,
+            });
+        }
+        out
+    }
+
+    /// Configured `audit.to` exporter instance name, when present.
+    pub fn audit_export(&self) -> Option<String> {
+        let doc = document(&self.source.0).ok()?;
+        doc.get("audit")?
+            .get("to")?
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    }
+}

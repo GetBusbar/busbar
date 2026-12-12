@@ -12,7 +12,6 @@ pub mod lines;
 pub mod llm_card;
 pub mod otlp;
 pub mod pinned_planes;
-#[path = "../../../../crates/busbar/src/root/tests/test_plugins.rs"]
 pub mod plugins;
 pub mod upstream;
 

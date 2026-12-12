@@ -1,0 +1,87 @@
+busbar_requests_total	counter	ingress_protocol,{set},outcome	Total ingress requests, by ingress protocol, {set}, and outcome
+busbar_plane_requests_total	counter	plane,ingress_protocol,{set},outcome	Total mounted-plane requests, by plane, ingress protocol, {set}, and outcome
+busbar_request_duration_seconds	histogram	ingress_protocol,{set}	End-to-end request duration in seconds
+busbar_plane_request_duration_seconds	histogram	plane,ingress_protocol,{set}	End-to-end mounted-plane request duration in seconds, by plane
+busbar_lane_request_duration_seconds	histogram	{set},target,{member},instance	Request duration in seconds by lane, labelled {set}, target, {member} and instance
+busbar_upstream_attempts_total	counter	{set},lane	Upstream call attempts, by {set} and lane
+busbar_upstream_failures_total	counter	{set},lane,disposition	Upstream failures, by {set}, lane, and breaker disposition
+busbar_breaker_trips_total	counter	{set},lane	Circuit-breaker trips, by {set} and lane
+busbar_failovers_total	counter	{set},reason	Failover events, by {set} and reason
+busbar_upstream_untrusted_total	counter	{set},lane,trigger	Upstream dials refused as not trusted (a possible interception: the far end's key moved from its pin, or its certificate does not name the host, or it chains to no root the destination trusts), by {set}, lane and trigger (pin_mismatch, name_mismatch, unknown_issuer); never counted as an outage
+busbar_route_policy_selections_total	counter	policy,{set}	Requests whose routing policy produced a ranked order, by policy name and {set}
+busbar_route_policy_rejections_total	counter	policy,{set},status	Requests deliberately rejected by the routing policy's reject verb, by policy name, {set}, and status
+busbar_translations_total	counter	from,to	Cross-protocol translations, by source and target protocol
+busbar_unit_refusals_total	counter	reason,instance	Units that did not complete, by closed reason and plane instance
+busbar_insecure_transport_admitted_total	counter	kind,instance,accept	Needs (OPEN, STARTTLS, FETCH) admitted under an instance's insecure_transport acceptance, by kind, instance and accept; pooled reuse included, not TCP dials
+busbar_egress_private_reach_total	counter	instance	Dials admitted under an instance's private_reach lift, by instance; a pooled reuse dials nothing and is not counted
+busbar_admission_denied_total	counter	gate	Work refused by a bounded admission gate, by gate
+busbar_request_phase_duration_seconds	histogram	plane,phase,{set},ingress_protocol,outcome	Request phase duration observations, by plane, phase, {set}, ingress protocol and outcome; exported as the request phase count, sum, error and bin counters
+busbar_request_phase_observations_dropped_total	counter	reason	Request phase observations the bounded request store could not record, by reason
+busbar_request_phase_duration_count_total	counter	plane,phase,{set},ingress_protocol,process_boot_nonce	Request phase observations, cumulative since the process booted
+busbar_request_phase_duration_sum_us_total	counter	plane,phase,{set},ingress_protocol,process_boot_nonce	Sum of request phase durations in microseconds, cumulative since the process booted
+busbar_request_phase_errors_total	counter	plane,phase,{set},ingress_protocol,process_boot_nonce	Request phase observations whose outcome was exhausted or error
+busbar_request_phase_client_errors_total	counter	plane,phase,{set},ingress_protocol,process_boot_nonce	Request phase observations whose outcome was client_error
+busbar_request_phase_duration_bin_total	counter	plane,phase,{set},ingress_protocol,process_boot_nonce,upper_bound_ms	Request phase observations per exclusive duration bin, by upper bound in milliseconds (+Inf for the last bin)
+busbar_telemetry_request_capture_refusals_total	counter	reason	Request telemetry captures refused, by reason
+busbar_telemetry_request_cells	gauge	state	Request telemetry store cells, by state (reserved or observed)
+busbar_telemetry_request_reserved_bytes	gauge		Bytes reserved by the request telemetry store
+busbar_telemetry_overflow_replays_total	counter		Full histogram buffers replayed into the recorder on the request thread because the slot already had two buffers parked or the 8 MiB park budget was spent
+busbar_budget_overshoot_micros_total	counter	limit	Micros live sessions and streams ran past an on_exhaustion: finish budget limit, by limit id; each checkpoint adds what it overshoots beyond the last
+busbar_billing_truncated_total	counter		Units whose answer the plane said was truncated before their usage could be read (each is also a plane-usage-unread row, unread:truncated); the unit bills only the usage the plane stated, never an estimate
+busbar_metering_pending_coalesced_total	counter		Metering cells coalesced into a per-bucket overflow sentinel because the write-behind accumulator was at its cap (sustained store outage); totals preserved, per-key attribution collapsed
+busbar_run_spend_unposted_total	counter		Committed run-final cells this node's admission view did not take (no cell of the bucket held here, a cell already on a later window, or a count that does not fit); the spend is in the store, but this node's cap sees it only when it next installs the bucket
+busbar_run_rider_unknown_total	counter		Money rider ends told to the run book that named no run entry riding in it (never issued, or ended already); counted, nothing marked bound, billed or settled
+busbar_money_results_refused_total	counter	site	Money steps at a unit's end that answered an error, so their money was not carried and the step is retried (BUSBAR-8034), by site
+busbar_rate_card_history_alarms_total	counter		Rate-card history alarms raised by the prices runtime
+busbar_key_spend_cents	gauge	key	Per-virtual-key accumulated all-time spend in cents (all-time attribution bucket), plus the key's mint labels (scrape-time)
+busbar_key_units_total	gauge	key,unit	Per-(virtual key, unit) accumulated all-time count of each unit of the one list the key consumed (all-time attribution bucket), plus the key's mint labels (scrape-time)
+busbar_bucket_units	gauge	bucket,{member},unit	Per-(bucket, {member}, unit) count of each unit of the one list in the bucket's current budget window (key buckets add the key's mint labels, budget-group buckets add group and window; derived from the ledger at scrape time)
+busbar_bucket_spend_cents	gauge	bucket,group,window	Derived spend (abstract minor units) per budget-group bucket for its current window, recomputed from the token ledger x the current rate card at scrape time
+busbar_bucket_budget_remaining_cents	gauge	bucket,group,window	Budget-group cap minus derived spend for the current window
+busbar_lane_state	gauge	{set},lane	Per-({set},lane) circuit-breaker health: 0=healthy, 1=half-open, 2=tripped (scrape-time)
+busbar_plugin_breaker_state	gauge	kind,instance	Per-(kind,instance) plugin breaker state: 0=closed, 1=probing, 2=open, 3=stopped (scrape-time)
+busbar_plugin_breaker_trips_total	counter	kind,instance	Plugin instance breaker trips (closed to open), by kind and instance (scrape-time)
+busbar_lane_available	gauge	{set},lane	Per-({set},lane) availability from the shared classify taxonomy: 1 = would admit, 0 = unavailable for any reason (breaker/capacity/dead/budget) (scrape-time)
+busbar_lane_recovery_hint_ms	gauge	{set},lane	Per-({set},lane) honest lower bound (ms) on when an unavailable lane could next serve; 0 when available or no self-recovery basis (scrape-time)
+busbar_lane_inflight	gauge	{set},lane	Per-({set},lane) in-flight requests (held concurrency permits) (scrape-time)
+busbar_lane_available_permits	gauge	{set},lane	Per-({set},lane) available concurrency permits for a BOUNDED lane (scrape-time; unbounded lanes emit no sample)
+busbar_member_set_queued	gauge	{set}	Per-{set} requests currently parked in the on_exhausted queue bounded wait (scrape-time)
+busbar_governed_admissions_live	gauge		Governed admissions alive: released only after the unit's terminal checkpoint is staged (scrape-time)
+busbar_store_slots	gauge	state	Store slot-queue entries by state (free, in_flight, in_doubt, resolved_uncollected, reconcile); the states add up to the pending operations
+busbar_audit_stage_failures_total	counter		Terminal audit originals refused before native confirmation
+busbar_audit_late_rows_served_total	counter	view	Audit rows that arrived behind a reader's cursor (a fork of a read seq, a row stamped below the cursor, a chain new to the reader) and were served on the reader's next page, by view: fleet or chain
+busbar_audit_cursor_refused_total	counter	reason	Audit feed cursors refused, by reason: bad_signature (the cursor's tag did not verify: edited, forged, or minted under a signing key this node does not hold)
+busbar_audit_queue_refusals_total	counter	class	Admin audit rows the bounded queue refused, by class: an operator mutation refused before it acted, or a unit, engine or background row its owner holds; never a loss
+busbar_export_dropped_total	counter	instance,reason	Terminally discarded export lines by instance and bounded reason
+busbar_export_disk_faults_total	counter	instance,fault	Export disk-lane faults by instance and fault (open, append, retention, shift, rename)
+busbar_export_custody_total	counter	instance,stream,level	Accepted export lines by instance, stream and checked custody level
+busbar_export_capture_refusals_total	counter	instance,reason	Export capture admission refusals by instance and bounded reason
+busbar_export_audit_integrity_failures_total	counter	instance	Export audit integrity failure occurrences by instance
+busbar_export_held_lines	gauge	instance,reason	Current retained export ciphertext lines with an unavailable key by instance
+busbar_webhook_logs_dropped_total	counter		Request-log webhook deliveries shed because the bounded in-flight delivery cap was saturated
+busbar_file_logs_dropped_total	counter		Request-log file appends shed because the sink's bounded in-flight append cap was saturated
+busbar_tap_notifications_dropped_total	counter		Fire-and-forget tap notifications dropped because the in-flight cap was reached
+busbar_hook_calls_total	counter	hook,point	Calls made to a hook, by hook name and call point (route, rewrite, notify); every attempt counts, fallbacks included
+busbar_hook_call_failures_total	counter	hook,point,reason	Hook calls that produced no answer, by hook name, call point and reason (unconfirmed, unprojected, port)
+busbar_hook_call_duration_seconds	histogram	hook,point	Hook call duration in seconds, by hook name and call point
+busbar_hook_project_over_cap_total	counter	part	Request answers refused because the plane's projection passed a host cap, by part: conversation (a second document: a CONVERSATION beside another CONVERSATION or a CONTENT; its size is held by the request body limit), content (over 4 MiB, or a second document), fields (a declared key stated twice; at most 64 keys of at most 1,024 bytes), facts (a projection fact id stated twice)
+busbar_hook_rewrite_refused_total	counter		Hook REWRITEs refused before the plane because they were not one JSON object or named a top-level key the plane did not declare rewritable (BUSBAR-6021); each is the rewriting hook's failure
+busbar_plane_retired_word_refusals_total	counter		Plane answers refused because they stated a word the plugin interface retired (BUSBAR-7115) or opened work without a valid run lifetime (BUSBAR-7116); each is a plane fault and nothing in it takes effect
+busbar_plane_channel_unattributed_total	counter		Plane channel messages dropped because no ask was open and there was no fallback to write them to
+busbar_plane_channel_slot_full_total	counter		Plane channel messages dropped because the receiving slot's queue was full
+busbar_plane_watch_refused_total	counter	reason	Plane channel holds refused because their member was past its line or resource hold quota, by reason
+busbar_plane_judge_rate_limited_total	counter		Plane JUDGE lookups refused because a plane instance was past its lookup rate
+busbar_plane_forward_walk_refused_total	counter		Plane FORWARDs refused because they named another walk than the one their unit was admitted on
+busbar_line_break_refused_total	counter		Messages refused before they were written because a line break inside would make them more than one framed message
+busbar_listener_cap_refusals_total	counter		Connections a listener accepted past its connection cap and closed unanswered
+busbar_plugin_inspect_cap_refusals_total	counter		Plugin inspections refused because the process opened its cap of distinct images for inspection
+busbar_plugin_inspect_slot_held_seconds	gauge		How long the one plugin inspection slot has been held, in seconds (0 when free)
+busbar_plugin_request_headers_truncated_total	counter		Plugin route requests whose forwarded headers were truncated to the plugin cap
+busbar_plugin_response_headers_rejected_total	counter		Plugin route responses whose headers the host rejected
+busbar_plugin_label_refused_total	counter		Plugin-reported metric labels the host refused
+busbar_credential_issues_total	counter	outcome,reason	Credentials planes asked core to issue (I_ISSUE_FOR_RESOURCE), by outcome (issued, denied, not_trusted) and reason
+busbar_credential_at_rest_plain_refused_total	counter		Recoverable credential rows stored in the clear (v1:plain) that a keyed node refused after its boot re-seal pass completed; never used to authenticate (BUSBAR-8039)
+busbar_login_attempts_total	counter	method,outcome	Credential submissions, by login method and outcome
+busbar_login_throttled_total	counter	method,limiter	Throttled credential submissions, by login method and limiter
+busbar_build_info	gauge	version	Build identity: always 1, labelled with the running version
+busbar_caller_credential_refused_total	counter	cause	Passthrough attempts refused for the caller's own upstream key, by cause: absent (no key on the carrier its passthrough member reads, refused before dialling) or refused (the key was not accepted by the upstream or the member's outbound auth)

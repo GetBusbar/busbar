@@ -1,0 +1,31 @@
+[package]
+# rc3 (pm/designs/RC3-DESIGN.md §1.1): the busbar process: CLI, boot order, shutdown (budget 1,000 lines)
+name = "busbar-core"
+version = "1.6.0"
+# `--help` names it as the source (rc1 reads the same field).
+repository = "https://github.com/GetBusbar/busbar"
+publish = false
+edition = "2021"
+rust-version = "1.97"
+description = "rc3 core: the busbar process: CLI, boot order, shutdown (budget 1,000 lines)"
+license = "Apache-2.0"
+# The library only: src/main.rs is compiled by dist/corev3, whose build script (this crate's build.rs) writes
+# the linked-plugin table from that manifest. The root workspace builds no binary and runs no build script here.
+autobins = false
+build = false
+
+[dependencies]
+busbar-errors = { path = "../busbar-errors" }
+busbar-host = { path = "../busbar-host" }
+busbar-config = { path = "../busbar-config" }
+busbar-engine = { path = "../busbar-engine" }
+busbar-admin = { path = "../busbar-admin" }
+busbar-artifact-metadata = { path = "../busbar-artifact-metadata" }
+busbar-crypto = { path = "../busbar-crypto" }
+
+[features]
+test-harness = ["busbar-host/test-harness"]
+release-engine = ["busbar-engine/release-engine"]
+
+[lints]
+workspace = true

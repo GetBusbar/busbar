@@ -568,7 +568,7 @@ fn e2e_boot_refusals_promised_c94_locked_refuses_admin_config_mutations_changes_
         before.etag.is_some(),
         "C94: GET /config states the generation's ETag"
     );
-    let refusal = busbar_kernel::config::overlay::NO_WRITABLE_OVERLAY_MSG;
+    let refusal = "config mutation refused: this busbar has no writable Store-backed config overlay (the config is locked, or it names no `store:`); edit config.yaml and reload";
     // Every verb is tried and every state check runs before the verdict, so one run shows which
     // verbs answer the locked refusal and that nothing changed whatever they answered.
     let mut not_the_locked_refusal = Vec::new();
@@ -650,12 +650,16 @@ fn drop_in(dir: &Path, name: &str, archive: &[u8]) {
 /// The `plugins:` block over `dir/plugins`: on, every archive pinned by its exact SHA-256 (so no
 /// pin is what refuses an archive here), and the `min_versions` floors given.
 fn plugins_block(dir: &Path, floors: &[(&str, &str)]) -> String {
-    let mut cfg = plugins::trusted_config(&dir.join("plugins"));
-    cfg.min_versions = floors
-        .iter()
-        .map(|(name, floor)| ((*name).to_owned(), (*floor).to_owned()))
-        .collect();
-    format!("plugins: {}\n", plugins::config_document(&cfg))
+    use busbar_contract::json::JsonValueMutTrait as _;
+    let mut doc = plugins::trusted_config_document(&dir.join("plugins"));
+    let min_versions: std::collections::BTreeMap<&str, &str> = floors.iter().copied().collect();
+    doc.as_object_mut()
+        .expect("plugins config is an object")
+        .insert(
+            &"min_versions",
+            busbar_contract::json::to_value(&min_versions).expect("min_versions"),
+        );
+    format!("plugins: {doc}\n")
 }
 
 /// `dir/inventory.yaml`: the same `plugins:` block in a deployment that holds no secret reference

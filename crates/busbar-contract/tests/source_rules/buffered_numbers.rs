@@ -38,15 +38,7 @@ struct Allowed {
     reader: &'static str,
 }
 
-const READ_ELSEWHERE: &[Allowed] = &[
-    Allowed {
-        name: "HookPosition",
-        file: "crates/busbar-core-admin/src/v1/contract/mod.rs",
-        reader: "the `PUT /hooks/{name}/attachments/{target}` body, read only by `json_body` through \
-                 serde_json, which hands an integer that fits a u64 as a u64 (not as its number \
-                 map); give it a plain wire struct before that body moves to the exact-number reader",
-    },
-];
+const READ_ELSEWHERE: &[Allowed] = &[];
 
 /// Number types serde reads by type, whatever path names them.
 const NUMBERS: &[&str] = &[

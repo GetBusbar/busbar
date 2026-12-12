@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! rc3: config text to a validated value, and every mutation (budget 7,000). RC3-DESIGN §1.1 lists its modules; each arrives with the milestone that proves it (§4.1).
+
+#![forbid(unsafe_code)]
+
+mod auth;
+mod cards;
+mod edit;
+mod exports;
+mod hooks;
+mod launch;
+pub mod load;
+mod money;
+pub mod node;
+pub mod open_refusal;
+mod outbound;
+mod planes;
+mod plugins;
+pub mod retired;
+mod rules;
+pub mod stamp;
+pub mod upgrade;
+
+pub use auth::{Binding, Ceiling, Chains, Delegated, Member, Minting, Provisioning, CALLER_GRANT};
+pub use exports::{ExportConfig, ExportDest};
+pub use hooks::{HookDef, HookGrant, HookOnError, HookStage};
+pub use launch::TlsRefs;
+pub use load::{load, load_as, locate, Key, Provider, SecretInstanceConfig, Settled, Source};
+pub use money::{Group, Limit, Metric, Priced, RateCard};
+pub use planes::{Approval, Entry, Plane, StdioCommand, Walks};
+
+#[cfg(test)]
+mod cards_tests;
+#[cfg(test)]
+mod locked_tests;
+#[cfg(test)]
+mod node_tests;
+#[cfg(test)]
+mod open_refusal_tests;
