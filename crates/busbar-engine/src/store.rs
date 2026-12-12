@@ -829,19 +829,18 @@ impl CoreStore {
             conditions,
             writes,
         } = attempt;
-        // The slot stays leased while the attempt is kept: it goes back when the attempt is decided.
-        std::mem::forget(lease);
         head.time = Some(time);
         let mut parked = self.parked.lock().unwrap_or_else(PoisonError::into_inner);
-        parked.insert(
-            logical,
-            Parked {
+        if let std::collections::hash_map::Entry::Vacant(slot) = parked.entry(logical) {
+            // The slot stays leased while the attempt is kept: it goes back when the attempt is decided.
+            std::mem::forget(lease);
+            slot.insert(Parked {
                 head,
                 conditions,
                 writes,
                 sending: false,
-            },
-        );
+            });
+        }
         Ok(())
     }
 
@@ -874,10 +873,11 @@ impl CoreStore {
                 Err(StoreError::Unavailable(why)) => last = StoreError::Unavailable(why),
                 // Decided (or refused with no effect): the attempt is dropped and its slot goes back.
                 decided => {
-                    drop(sending);
-                    let mut parked = self.parked.lock().unwrap_or_else(PoisonError::into_inner);
-                    parked.remove(&logical);
-                    drop(parked);
+                    self.parked
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .remove(&logical);
+                    std::mem::forget(sending);
                     let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
                     slots.push((head.slot, head.seq + 1));
                     return decided.map(Some);

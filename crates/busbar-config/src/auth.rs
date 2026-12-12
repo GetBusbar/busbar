@@ -161,12 +161,11 @@ impl Settled {
             words.map(|word| member(word, providers)).collect()
         };
         let mut data = chain("chain");
-        let explicit_empty = doc.get("config_version").is_some()
+        let chain_written = doc.get("config_version").is_some()
             && auth
                 .and_then(|a| a.get("chain"))
-                .and_then(Value::as_sequence)
-                .is_some_and(|written| written.is_empty());
-        if data.is_empty() && !explicit_empty {
+                .is_some_and(|v| !v.is_null());
+        if data.is_empty() && !chain_written {
             data.push(Member::Anonymous);
         }
         Chains {

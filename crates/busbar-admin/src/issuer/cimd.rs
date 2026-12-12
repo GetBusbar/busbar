@@ -75,8 +75,8 @@ impl Documents {
         })
     }
 
-    /// `url`'s client stands for [`DOCUMENT_TTL`]; `false` when the held set is full of standing ones.
-    fn hold(&self, url: &str) -> bool {
+    /// `url`'s client stands for [`DOCUMENT_TTL`] when `commit` is true; `false` when the held set is full.
+    fn hold(&self, url: &str, commit: bool) -> bool {
         let now = Instant::now();
         let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
         if held.len() >= MAX_CACHED_DOCUMENTS && !held.contains_key(url) {
@@ -85,7 +85,9 @@ impl Documents {
                 return false;
             }
         }
-        held.insert(url.to_owned(), now + DOCUMENT_TTL);
+        if commit {
+            held.insert(url.to_owned(), now + DOCUMENT_TTL);
+        }
         true
     }
 }
@@ -242,9 +244,10 @@ fn materialize(url: &str, body: &[u8], ceiling: &ScopeSet) -> Result<Client, Str
     if name.is_some_and(super::policy::impersonates) {
         return Err("the document's client_name impersonates this deployment".to_owned());
     }
-    let default_scopes = match doc.get("scope").and_then(Value::as_str) {
+    let default_scopes = match doc.get("scope") {
         None => ceiling.clone(),
-        Some(scope) => {
+        Some(v) => {
+            let scope = v.as_str().ok_or("the document's scope must be a string")?;
             let requested = ScopeSet::from_tokens(scope.split_ascii_whitespace())
                 .map_err(|e| format!("the document's scope is not a scope list: {e}"))?;
             if !requested.is_subset(ceiling) {
@@ -316,24 +319,20 @@ pub(super) async fn resolve(
     };
     match fetched.status {
         200..=299 => {}
-        status @ 300..=399 => {
-            return say(&format!(
-                "it answered HTTP {status}, a redirect; a client metadata document is served at its client_id and \
-                 is never followed elsewhere"
-            ))
-        }
-        status => return say(&format!("it answered HTTP {status}")),
+        s @ 300..=399 => return say(&format!("it answered HTTP {s}, a redirect; a client metadata document is served at its client_id and is never followed elsewhere")),
+        s => return say(&format!("it answered HTTP {s}")),
     }
     let client = match materialize(url, &fetched.body, ceiling) {
         Ok(client) => client,
         Err(why) => return say(&why),
     };
-    if !documents.hold(url) {
+    if !documents.hold(url, false) {
         return say("the held documents are full");
     }
     if let Err(e) = server.register_client(client).await {
-        say(&format!("the client was not kept: {e}"));
+        return say(&format!("the client was not kept: {e}"));
     }
+    let _ = documents.hold(url, true);
 }
 
 #[cfg(test)]
