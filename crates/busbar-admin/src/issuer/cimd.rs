@@ -151,11 +151,11 @@ fn is_absolute_uri(value: &str) -> bool {
 
 /// The client a fetched document describes, judged in rc1's words.
 fn materialize(url: &str, body: &[u8], ceiling: &ScopeSet) -> Result<Client, String> {
-    use serde_json::Value;
-    let doc: Value = serde_json::from_slice(body).map_err(|e| format!("not JSON: {e}"))?;
-    let Some(doc) = doc.as_object() else {
+    use busbar_plugin_sdk::json::{self, JsonContainerTrait as _, JsonValueTrait as _, Value};
+    let doc = json::parse_value(body).map_err(|e| format!("not JSON: {e}"))?;
+    if doc.as_object().is_none() {
         return Err("the document is not a JSON object".to_owned());
-    };
+    }
     match doc.get("client_id").and_then(Value::as_str) {
         Some(id) if id == url => {}
         Some(id) => {
@@ -171,7 +171,7 @@ fn materialize(url: &str, body: &[u8], ceiling: &ScopeSet) -> Result<Client, Str
         "jwks",
         "jwks_uri",
     ] {
-        if doc.contains_key(member) {
+        if doc.get(member).is_some() {
             return Err(format!(
                 "the document carries `{member}`; a metadata-document client is public by construction"
             ));
@@ -188,7 +188,7 @@ fn materialize(url: &str, body: &[u8], ceiling: &ScopeSet) -> Result<Client, Str
         ));
     }
     let mut redirect_uris = Vec::with_capacity(listed.len());
-    for uri in listed {
+    for uri in listed.iter() {
         let uri = uri
             .as_str()
             .filter(|s| is_absolute_uri(s))
@@ -218,9 +218,12 @@ fn materialize(url: &str, body: &[u8], ceiling: &ScopeSet) -> Result<Client, Str
     }
     let grant_types = match doc.get("grant_types") {
         None => vec![GrantType::AuthorizationCode, GrantType::RefreshToken],
-        Some(Value::Array(list)) => {
+        Some(value) => {
+            let Some(list) = value.as_array() else {
+                return Err("grant_types is not an array".to_owned());
+            };
             let mut grants = Vec::new();
-            for grant in list {
+            for grant in list.iter() {
                 match grant.as_str() {
                     Some("authorization_code") => grants.push(GrantType::AuthorizationCode),
                     Some("refresh_token") => grants.push(GrantType::RefreshToken),
@@ -234,7 +237,6 @@ fn materialize(url: &str, body: &[u8], ceiling: &ScopeSet) -> Result<Client, Str
             }
             grants
         }
-        Some(_) => return Err("grant_types is not an array".to_owned()),
     };
     let name = doc.get("client_name").and_then(Value::as_str);
     if name.is_some_and(super::policy::impersonates) {

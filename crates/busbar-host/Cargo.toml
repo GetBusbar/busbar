@@ -10,7 +10,7 @@ license = "Apache-2.0"
 
 [dependencies]
 # The ABI and its host side (IF §10), reused byte-identical; never busbar-ffi directly (unsafe.yaml).
-busbar-plugin-sdk = { path = "../busbar-plugin-sdk", features = ["host", "loader"] }
+busbar-plugin-sdk = { path = "../busbar-plugin-sdk", features = ["host", "loader", "net", "codec"] }
 busbar-crypto = { path = "../busbar-crypto", features = ["tls"] }
 busbar-errors = { path = "../busbar-errors" }
 # The plugins directory (image/dir.rs): tarball, manifest, digest and trust evaluation, reused byte-identical.
