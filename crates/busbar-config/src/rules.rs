@@ -1334,6 +1334,20 @@ mod tests {
     }
 
     #[test]
+    fn a_stamped_empty_auth_block_is_refused_naming_auth_chain() {
+        let settled = crate::load::read("config_version: 1\nlisten: \"127.0.0.1:0\"\nauth: {}\n")
+            .expect("settles");
+        assert!(
+            settled
+                .refusals
+                .iter()
+                .any(|r| r.contains("BUSBAR-8014") && r.contains("auth.chain")),
+            "{:?}",
+            settled.refusals
+        );
+    }
+
+    #[test]
     fn a_reference_in_the_memory_stores_settings_is_refused_by_its_path() {
         let refused = refusals(
             "store: {module: memory, settings: {pool: {path: {env: X}}}}\nauth: {chain: [anonymous]}\n",
