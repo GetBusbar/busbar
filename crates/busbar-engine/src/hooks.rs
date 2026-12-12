@@ -308,18 +308,20 @@ impl HookRuntime {
         signals: &[(u32, hcodec::ViewFact<'_>)],
         eligible: &mut Vec<usize>,
     ) -> Result<(), HookReject> {
-        let hv = hcodec::HookView {
-            signals,
-            fields: &[],
-            candidates,
-            budgets: &[],
-            conversation: None,
-            content_type: None,
-            body: None,
-            identity: None,
-        };
+        let hv = hook_view(signals, candidates, None, None);
         let Some(base_view) = encode_view_bytes(&hv, None) else {
-            return Ok(());
+            return if self
+                .route_gates
+                .iter()
+                .any(|b| b.on_error == HookOnError::FailClosed)
+            {
+                Err(HookReject {
+                    status: 503,
+                    message: "route gate view encoding failed".into(),
+                })
+            } else {
+                Ok(())
+            };
         };
         if let Some(word) = strategy {
             if let Some(hook) = self.word_hooks.get(word) {
@@ -414,16 +416,12 @@ impl HookRuntime {
             if resend {
                 sigs.push((h::S_RESEND, hcodec::ViewFact::U(1)));
             }
-            let hv = hcodec::HookView {
-                signals: &sigs,
-                fields: &[],
-                candidates: &[],
-                budgets: &[],
-                conversation: (bound.grant != HookGrant::None).then_some(body.as_slice()),
-                content_type: Some(wire_format),
-                body: None,
-                identity: None,
-            };
+            let hv = hook_view(
+                &sigs,
+                &[],
+                (bound.grant != HookGrant::None).then_some(body.as_slice()),
+                Some(wire_format),
+            );
             let Some(view_bytes) = encode_view_bytes(&hv, None) else {
                 if bound.on_error == HookOnError::FailClosed {
                     return Err(HookReject {
@@ -482,24 +480,13 @@ impl HookRuntime {
                     (h::S_PATH, hcodec::ViewFact::Text(path)),
                     (h::S_FINAL, hcodec::ViewFact::U(1)),
                 ];
-                let hv = hcodec::HookView {
-                    signals: &sigs,
-                    fields: &[],
-                    candidates: &[],
-                    budgets: &[],
-                    conversation: (bound.grant != HookGrant::None).then_some(body.as_slice()),
-                    content_type: Some(wire_format),
-                    body: None,
-                    identity: None,
-                };
-                if let Some(view) = encode_view_bytes(&hv, None) {
-                    let _ = tx.try_send(TapJob {
-                        hook: Arc::clone(&bound.hook),
-                        point: h::POINT_NOTIFY,
-                        view,
-                        timeout: bound.timeout,
-                    });
-                }
+                let hv = hook_view(
+                    &sigs,
+                    &[],
+                    (bound.grant != HookGrant::None).then_some(body.as_slice()),
+                    Some(wire_format),
+                );
+                send_tap(tx, bound, &hv);
             }
         }
         Ok(rewritten)
@@ -526,16 +513,12 @@ impl HookRuntime {
             if final_window {
                 sigs.push((h::S_FINAL, hcodec::ViewFact::U(1)));
             }
-            let hv = hcodec::HookView {
-                signals: &sigs,
-                fields: &[],
-                candidates: &[],
-                budgets: &[],
-                conversation: (bound.grant != HookGrant::None).then_some(body.as_slice()),
-                content_type: Some(wire_format),
-                body: None,
-                identity: None,
-            };
+            let hv = hook_view(
+                &sigs,
+                &[],
+                (bound.grant != HookGrant::None).then_some(body.as_slice()),
+                Some(wire_format),
+            );
             let tail = (bound.grant != HookGrant::None).then_some(prior_tail);
             let Some(view_bytes) = encode_view_bytes(&hv, tail) else {
                 if bound.on_error == HookOnError::FailClosed {
@@ -594,24 +577,13 @@ impl HookRuntime {
                 if final_window {
                     sigs.push((h::S_FINAL, hcodec::ViewFact::U(1)));
                 }
-                let hv = hcodec::HookView {
-                    signals: &sigs,
-                    fields: &[],
-                    candidates: &[],
-                    budgets: &[],
-                    conversation: (bound.grant != HookGrant::None).then_some(body.as_slice()),
-                    content_type: Some(wire_format),
-                    body: None,
-                    identity: None,
-                };
-                if let Some(view) = encode_view_bytes(&hv, None) {
-                    let _ = tx.try_send(TapJob {
-                        hook: Arc::clone(&bound.hook),
-                        point: h::POINT_NOTIFY,
-                        view,
-                        timeout: bound.timeout,
-                    });
-                }
+                let hv = hook_view(
+                    &sigs,
+                    &[],
+                    (bound.grant != HookGrant::None).then_some(body.as_slice()),
+                    Some(wire_format),
+                );
+                send_tap(tx, bound, &hv);
             }
         }
         Ok(())
@@ -631,24 +603,36 @@ impl HookRuntime {
             if let Some(m) = member {
                 sigs.push((h::S_STAGE_MEMBER, hcodec::ViewFact::Text(m)));
             }
-            let hv = hcodec::HookView {
-                signals: &sigs,
-                fields: &[],
-                candidates: &[],
-                budgets: &[],
-                conversation: None,
-                content_type: None,
-                body: None,
-                identity: None,
-            };
-            if let Some(view) = encode_view_bytes(&hv, None) {
-                let _ = tx.try_send(TapJob {
-                    hook: Arc::clone(&bound.hook),
-                    point: h::POINT_NOTIFY,
-                    view,
-                    timeout: bound.timeout,
-                });
-            }
+            send_tap(tx, bound, &hook_view(&sigs, &[], None, None));
         }
+    }
+}
+
+fn send_tap(tx: &tokio::sync::mpsc::Sender<TapJob>, bound: &BoundHook, hv: &hcodec::HookView<'_>) {
+    if let Some(view) = encode_view_bytes(hv, None) {
+        let _ = tx.try_send(TapJob {
+            hook: Arc::clone(&bound.hook),
+            point: h::POINT_NOTIFY,
+            view,
+            timeout: bound.timeout,
+        });
+    }
+}
+
+const fn hook_view<'a>(
+    signals: &'a [(u32, hcodec::ViewFact<'a>)],
+    candidates: &'a [hcodec::CandidateIn<'a>],
+    conversation: Option<&'a [u8]>,
+    content_type: Option<&'a str>,
+) -> hcodec::HookView<'a> {
+    hcodec::HookView {
+        signals,
+        fields: &[],
+        candidates,
+        budgets: &[],
+        conversation,
+        content_type,
+        body: None,
+        identity: None,
     }
 }

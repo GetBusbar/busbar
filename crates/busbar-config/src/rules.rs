@@ -737,10 +737,23 @@ fn credential(provider: &Provider, stamped: bool, out: &mut Vec<String>) {
     }
 }
 
-/// rc1's BUSBAR-3160 frame for an endpoint dialled without TLS and no acceptance.
+/// rc1's BUSBAR-3160 frame for an endpoint dialled without TLS and no acceptance (userinfo/query redacted).
 fn plaintext_refusal(instance: &str, dest: &str, host: &str) -> String {
+    let base = dest.split(['?', '#']).next().unwrap_or(dest);
+    let safe = base.split_once("://").map_or_else(
+        || base.to_owned(),
+        |(s, r)| {
+            let r = r.trim_start_matches('/');
+            let i = r.find('/').unwrap_or(r.len());
+            format!(
+                "{s}://{}{}",
+                r[..i].rsplit('@').next().unwrap_or(&r[..i]),
+                &r[i..]
+            )
+        },
+    );
     format!(
-        "BUSBAR-3160: {instance} would connect to {dest} without TLS (http, plaintext).\n\
+        "BUSBAR-3160: {instance} would connect to {safe} without TLS (http, plaintext).\n\
          busbar 1.6.0 connects only over verified TLS, and nothing is exempt: not loopback, not unix sockets.\n\
          Fix it one of two ways:\n\
          \x20 1. Turn on TLS for this connection (the plugin's docs name its TLS setting) and make the server's\n\
