@@ -626,6 +626,10 @@ pub struct TicketSpec {
     pub ttl_s: u64,
 }
 
+/// Audit target paired with a key mutation (`(ledger, actor)`) so key and audit row commit atomically.
+pub type KeyAudit<'a> = (&'a crate::audit::Ledger, &'a str);
+pub type MintOutcome = (Key, String, Option<(String, String)>);
+
 impl Keys {
     /// An empty table whose tokens `signer` signs.
     pub fn signed_by(signer: Option<crate::tokens::Signer>) -> Self {
@@ -698,8 +702,37 @@ impl Keys {
         Ok(())
     }
 
+    fn commit_mem(
+        &self,
+        rows: Vec<Key>,
+        rev: Vec<(String, u64)>,
+        iss: Vec<Issued>,
+        raw: Option<Vec<u8>>,
+    ) {
+        *locked(&self.issued) = iss;
+        *locked(&self.revoked) = rev;
+        self.sync_index(&rows);
+        *locked(&self.rows) = rows;
+        if let Some(raw) = raw {
+            *locked(&self.last_raw) = Some(raw);
+        }
+        self.notify();
+    }
+
     fn mutate<R>(
         &self,
+        apply: impl FnMut(
+            &mut Vec<Key>,
+            &mut Vec<(String, u64)>,
+            &mut Vec<Issued>,
+        ) -> Result<(R, bool), String>,
+    ) -> Result<R, String> {
+        self.mutate_with(None, apply)
+    }
+
+    fn mutate_with<R>(
+        &self,
+        audit: Option<(&crate::audit::Ledger, &str, &str, &str)>,
         mut apply: impl FnMut(
             &mut Vec<Key>,
             &mut Vec<(String, u64)>,
@@ -707,36 +740,35 @@ impl Keys {
         ) -> Result<(R, bool), String>,
     ) -> Result<R, String> {
         let _serial = locked(&self.persist_lock);
+        let snap = || {
+            (
+                locked(&self.rows).clone(),
+                locked(&self.revoked).clone(),
+                locked(&self.issued).clone(),
+            )
+        };
         let Some(store) = locked(&self.store).clone() else {
-            let (mut rows, mut rev, mut iss) = (
-                locked(&self.rows),
-                locked(&self.revoked),
-                locked(&self.issued),
-            );
+            let (mut rows, mut rev, mut iss) = snap();
             let (out, changed) = apply(&mut rows, &mut rev, &mut iss)?;
             if changed {
-                self.sync_index(&rows);
-            }
-            drop((rows, rev, iss));
-            if changed {
-                self.notify();
+                if let Some((l, act, res, actor)) = audit {
+                    l.try_admin(act, res, "applied", actor)?;
+                }
+                self.commit_mem(rows, rev, iss, None);
             }
             return Ok(out);
         };
         for attempt in 0..8 {
             let (mut rows, mut rev, mut iss, expected) = if attempt == 0 {
-                (
-                    locked(&self.rows).clone(),
-                    locked(&self.revoked).clone(),
-                    locked(&self.issued).clone(),
-                    locked(&self.last_raw).clone(),
-                )
+                let (r, v, i) = snap();
+                (r, v, i, locked(&self.last_raw).clone())
             } else {
                 let raw = crate::store::host_get_sync(&store, "busbar.keys", "keys.v1", b"table")?;
-                let (r, v, i) = match raw.as_deref() {
-                    Some(b) => decode_state(b)?,
-                    None => (Vec::new(), Vec::new(), Vec::new()),
-                };
+                let (r, v, i) = raw
+                    .as_deref()
+                    .map(decode_state)
+                    .transpose()?
+                    .unwrap_or_default();
                 (r, v, i, raw)
             };
             let (out, changed) = apply(&mut rows, &mut rev, &mut iss)?;
@@ -744,21 +776,41 @@ impl Keys {
                 return Ok(out);
             }
             let next = encode_state(&rows, &rev, &iss)?;
-            if crate::store::host_cas_sync(
-                &store,
+            let mut staged = audit
+                .map(|(l, a, r, p)| l.prepare_audit(a, r, p))
+                .transpose()?;
+            let key_w = (
                 "busbar.keys",
                 "keys.v1",
-                b"table",
+                b"table".as_slice(),
                 expected.as_deref(),
-                &next,
-            )? {
-                *locked(&self.issued) = iss;
-                *locked(&self.revoked) = rev;
-                self.sync_index(&rows);
-                *locked(&self.rows) = rows;
-                *locked(&self.last_raw) = Some(next);
-                self.notify();
+                next.as_slice(),
+            );
+            let applied = match staged.as_ref().filter(|s| s.has_store) {
+                Some(s) => crate::store::host_cas_batch_sync(
+                    &store,
+                    &[
+                        key_w,
+                        (
+                            crate::audit::AUDIT_STORE_INSTANCE,
+                            &s.schema,
+                            &s.key,
+                            None,
+                            &s.bytes,
+                        ),
+                    ],
+                )?,
+                None => crate::store::host_cas_batch_sync(&store, &[key_w])?,
+            };
+            if applied {
+                if let Some(s) = staged.take() {
+                    s.commit();
+                }
+                self.commit_mem(rows, rev, iss, Some(next));
                 return Ok(out);
+            }
+            if let Some(s) = staged.filter(|s| s.has_store) {
+                let _ = s.resync_if_present(&store)?;
             }
         }
         Err("key table write conflict after retries".to_owned())
@@ -766,13 +818,7 @@ impl Keys {
 
     /// Mints a short-lived ticket for `spec.resource` carrying `spec.record`, clamped to 1..=3600 seconds.
     pub fn issue_ticket(&self, spec: TicketSpec) -> Option<(String, u64)> {
-        let bytes = busbar_crypto::random::<16>().ok()?;
-        let mut token = String::with_capacity(37);
-        token.push_str("bbt1.");
-        for byte in bytes {
-            use std::fmt::Write as _;
-            let _ = write!(token, "{byte:02x}");
-        }
+        let token = format!("bbt1.{}", hex_lower(&busbar_crypto::random::<16>().ok()?));
         let now = now_s();
         let ttl = if spec.ttl_s == 0 {
             60
@@ -780,7 +826,7 @@ impl Keys {
             spec.ttl_s.clamp(1, 3600)
         };
         let expires_at_s = now.saturating_add(ttl);
-        let mut guard = self.tickets.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut guard = locked(&self.tickets);
         guard.retain(|t| t.expires_at_s > now && !t.consumed);
         guard.push(Ticket {
             token: crate::snapshot::Secret(token.clone()),
@@ -848,12 +894,53 @@ impl Keys {
 
     /// Mints a key: its row and its token, shown once. A stated expiry is the token's and the row's.
     pub fn mint(&self, mint: Mint) -> Result<(Key, String), String> {
+        self.mint_audited(mint, None, None).map(|(k, t, _)| (k, t))
+    }
+
+    /// Mints a key (with optional core-issued credential `issue`) and optional atomic admin audit row.
+    pub fn mint_audited(
+        &self,
+        mint: Mint,
+        issue: Option<(
+            &str,
+            &busbar_plugin_sdk::host_side::codec::auth::IssuedShape,
+        )>,
+        audit: Option<KeyAudit<'_>>,
+    ) -> Result<MintOutcome, String> {
+        let drawn = match issue {
+            Some((kind, shape)) => {
+                let mut public_id = shape.id_prefix.to_string();
+                public_id.push_str(&draw(
+                    &shape.id_alphabet,
+                    shape.id_len.saturating_sub(public_id.len()),
+                )?);
+                Some((
+                    kind,
+                    public_id,
+                    draw(&shape.secret_alphabet, shape.secret_len)?,
+                ))
+            }
+            None => None,
+        };
         let (key, token) = self.build_key(mint)?;
-        self.mutate(|rows, _, _| {
-            rows.push(key.clone());
-            Ok(((), true))
-        })?;
-        Ok((key, token))
+        let cred = drawn.as_ref().map(|(kind, public_id, secret)| Issued {
+            key: key.id.clone(),
+            kind: (*kind).to_owned(),
+            public_id: public_id.clone(),
+            secret: SecureVec(secret.clone().into_bytes()),
+        });
+        let res = format!("key:{}", key.id);
+        self.mutate_with(
+            audit.map(|(l, a)| (l, "key.create", res.as_str(), a)),
+            |rows, _, issued| {
+                rows.push(key.clone());
+                if let Some(c) = &cred {
+                    issued.push(c.clone());
+                }
+                Ok(((), true))
+            },
+        )?;
+        Ok((key, token, drawn.map(|(_, id, sec)| (id, sec))))
     }
 
     /// The id and admin scope of the standing key a stored-key token (`bbk_`) this table signed names, at its
@@ -1081,25 +1168,12 @@ impl Keys {
         kind: &str,
         shape: &busbar_plugin_sdk::host_side::codec::auth::IssuedShape,
     ) -> Result<(Key, String, (String, String)), String> {
-        let mut public_id = shape.id_prefix.to_string();
-        public_id.push_str(&draw(
-            &shape.id_alphabet,
-            shape.id_len.saturating_sub(public_id.len()),
-        )?);
-        let secret = draw(&shape.secret_alphabet, shape.secret_len)?;
-        let (key, token) = self.build_key(mint)?;
-        let cred = Issued {
-            key: key.id.clone(),
-            kind: kind.to_owned(),
-            public_id: public_id.clone(),
-            secret: SecureVec(secret.clone().into_bytes()),
-        };
-        self.mutate(|rows, _, issued| {
-            rows.push(key.clone());
-            issued.push(cred.clone());
-            Ok(((), true))
-        })?;
-        Ok((key, token, (public_id, secret)))
+        let (k, t, cred) = self.mint_audited(mint, Some((kind, shape)), None)?;
+        Ok((
+            k,
+            t,
+            cred.ok_or_else(|| "missing issued credential".to_owned())?,
+        ))
     }
 
     /// The secret of the live credential of `kind` with public id `id` (rc1's ISSUED_WANTED lookup): empty when no
@@ -1181,33 +1255,68 @@ impl Keys {
 
     /// Revokes the key `id`: its token is refused from now on. The key as revoked, when it exists.
     pub fn revoke(&self, id: &str) -> Result<Option<Key>, String> {
-        self.mutate(|rows, _, _| {
-            let Some(key) = rows.iter_mut().find(|key| key.id == id) else {
-                return Ok((None, false));
-            };
-            key.revoked = true;
-            Ok((Some(key.clone()), true))
-        })
+        self.revoke_with(id, None)
+    }
+
+    pub fn revoke_with(
+        &self,
+        id: &str,
+        audit: Option<KeyAudit<'_>>,
+    ) -> Result<Option<Key>, String> {
+        let res = format!("key:{id}");
+        self.mutate_with(
+            audit.map(|(l, a)| (l, "key.revoke", res.as_str(), a)),
+            |rows, _, _| {
+                let Some(key) = rows.iter_mut().find(|key| key.id == id) else {
+                    return Ok((None, false));
+                };
+                key.revoked = true;
+                Ok((Some(key.clone()), true))
+            },
+        )
+    }
+
+    fn change_key<E>(
+        &self,
+        id: &str,
+        action: &str,
+        audit: Option<KeyAudit<'_>>,
+        mut change: impl FnMut(&mut Key) -> Result<(), E>,
+    ) -> Result<Option<Result<Key, E>>, String> {
+        let res = format!("key:{id}");
+        self.mutate_with(
+            audit.map(|(l, a)| (l, action, res.as_str(), a)),
+            |rows, _, _| {
+                let Some(key) = rows
+                    .iter_mut()
+                    .find(|k| k.id == id && k.deleted_at.is_none())
+                else {
+                    return Ok((None, false));
+                };
+                match change(key) {
+                    Ok(()) => Ok((Some(Ok(key.clone())), true)),
+                    Err(e) => Ok((Some(Err(e)), false)),
+                }
+            },
+        )
     }
 
     /// Applies `change` to the key `id` (not deleted). Returning `Err` aborts with no state change.
     pub fn try_change<E>(
         &self,
         id: &str,
-        mut change: impl FnMut(&mut Key) -> Result<(), E>,
+        change: impl FnMut(&mut Key) -> Result<(), E>,
     ) -> Result<Option<Result<Key, E>>, String> {
-        self.mutate(|rows, _, _| {
-            let Some(key) = rows
-                .iter_mut()
-                .find(|key| key.id == id && key.deleted_at.is_none())
-            else {
-                return Ok((None, false));
-            };
-            match change(key) {
-                Ok(()) => Ok((Some(Ok(key.clone())), true)),
-                Err(e) => Ok((Some(Err(e)), false)),
-            }
-        })
+        self.change_key(id, "key.update", None, change)
+    }
+
+    pub fn try_change_with<E>(
+        &self,
+        id: &str,
+        audit: Option<KeyAudit<'_>>,
+        change: impl FnMut(&mut Key) -> Result<(), E>,
+    ) -> Result<Option<Result<Key, E>>, String> {
+        self.change_key(id, "key.update", audit, change)
     }
 
     /// Applies `change` to the key `id` (not deleted). The key as changed, when it exists.
@@ -1216,40 +1325,64 @@ impl Keys {
         id: &str,
         mut change: impl FnMut(&mut Key),
     ) -> Result<Option<Key>, String> {
-        self.try_change(id, |key| {
-            change(key);
+        self.try_change(id, |k| {
+            change(k);
             Ok::<(), std::convert::Infallible>(())
         })
-        .map(|opt| opt.map(|res| res.unwrap_or_else(|e| match e {})))
+        .map(|o| o.map(|r| r.unwrap_or_else(|e| match e {})))
     }
 
     /// Deletes the key `id`: its token is refused from now on. The key as deleted, when it existed.
     pub fn delete(&self, id: &str) -> Result<Option<Key>, String> {
-        self.change(id, |key| key.deleted_at = Some(now_s()))
+        self.delete_with(id, None)
+    }
+
+    pub fn delete_with(
+        &self,
+        id: &str,
+        audit: Option<KeyAudit<'_>>,
+    ) -> Result<Option<Key>, String> {
+        self.change_key(id, "key.delete", audit, |k| {
+            k.deleted_at = Some(now_s());
+            Ok::<(), std::convert::Infallible>(())
+        })
+        .map(|o| o.map(|r| r.unwrap_or_else(|e| match e {})))
     }
 
     /// Rotates the key `id` (not revoked): a new generation and its token, every earlier token (and every delegate of
     /// one) refused from now on. The key and its new token, shown once; `Ok(None)` when there is no such key.
     pub fn rotate(&self, id: &str) -> Result<Option<(Key, String)>, String> {
+        self.rotate_with(id, None)
+    }
+
+    pub fn rotate_with(
+        &self,
+        id: &str,
+        audit: Option<KeyAudit<'_>>,
+    ) -> Result<Option<(Key, String)>, String> {
         let fresh_gen = generation()?;
-        self.mutate(|rows, _, _| {
-            // rc1 judges the key first (an unknown one is 404), then the signing key.
-            let Some(key) = rows
-                .iter_mut()
-                .find(|key| key.id == id && key.deleted_at.is_none() && !key.revoked)
-            else {
-                return Ok((None, false));
-            };
-            let signer = self.signer("cannot rotate a signed-token key")?;
-            key.generation.clone_from(&fresh_gen);
-            let token = signer.mint_for(
-                &key.id,
-                now_s().saturating_add(KEY_TTL_S),
-                &key.generation,
-                key.audience.as_deref(),
-            );
-            Ok((Some((key.clone(), token)), true))
-        })
+        let res = format!("key:{id}");
+        self.mutate_with(
+            audit.map(|(l, a)| (l, "key.rotate", res.as_str(), a)),
+            |rows, _, _| {
+                // rc1 judges the key first (an unknown one is 404), then the signing key.
+                let Some(key) = rows
+                    .iter_mut()
+                    .find(|key| key.id == id && key.deleted_at.is_none() && !key.revoked)
+                else {
+                    return Ok((None, false));
+                };
+                let signer = self.signer("cannot rotate a signed-token key")?;
+                key.generation.clone_from(&fresh_gen);
+                let token = signer.mint_for(
+                    &key.id,
+                    now_s().saturating_add(KEY_TTL_S),
+                    &key.generation,
+                    key.audience.as_deref(),
+                );
+                Ok((Some((key.clone(), token)), true))
+            },
+        )
     }
 
     /// Installs the signing key a reloaded or applied configuration names (`None`: it names none), as rc1 installs
@@ -1480,24 +1613,23 @@ type DecodedState = (Vec<Key>, Vec<(String, u64)>, Vec<Issued>);
 
 fn decode_state(raw: &[u8]) -> Result<DecodedState, String> {
     use busbar_plugin_sdk::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
+    fn opt_v<'a>(item: &'a json::Value, f: &str) -> Option<&'a json::Value> {
+        item.get(f).filter(|v| !v.is_null())
+    }
     let val = json::parse_value(raw).map_err(|e| format!("corrupt key table JSON: {e}"))?;
-    let opt_arr = |k: &str| {
+    let req_arr = |k: &str| {
         val.get(k)
-            .filter(|v| !v.is_null())
-            .map(|v| {
-                v.as_array()
-                    .ok_or_else(|| format!("corrupt key table: {k}"))
-            })
-            .transpose()
+            .and_then(json::Value::as_array)
+            .ok_or_else(|| format!("corrupt key table: {k}"))
     };
     let (arr, rev_arr, iss_arr) = if let Some(arr) = val.as_array() {
         (arr, None, None)
     } else if val.as_object().is_some() {
-        let keys = val
-            .get("keys")
-            .and_then(json::Value::as_array)
-            .ok_or_else(|| "corrupt key table: missing keys array".to_owned())?;
-        (keys, opt_arr("revoked")?, opt_arr("issued")?)
+        (
+            req_arr("keys")?,
+            Some(req_arr("revoked")?),
+            Some(req_arr("issued")?),
+        )
     } else {
         return Err("corrupt key table: expected JSON array or object".to_owned());
     };
@@ -1506,15 +1638,10 @@ fn decode_state(raw: &[u8]) -> Result<DecodedState, String> {
             .map(str::to_owned)
             .ok_or_else(|| format!("corrupt key row: {f}"))
     };
-    let opt_str = |item: &json::Value, f: &str| {
-        item.get(f)
-            .filter(|v| !v.is_null())
-            .map(|v| req_str(Some(v), f))
-            .transpose()
-    };
+    let opt_str =
+        |item: &json::Value, f: &str| opt_v(item, f).map(|v| req_str(Some(v), f)).transpose();
     let opt_u64 = |item: &json::Value, f: &str| {
-        item.get(f)
-            .filter(|v| !v.is_null())
+        opt_v(item, f)
             .map(|v| v.as_u64().ok_or_else(|| format!("corrupt key row: {f}")))
             .transpose()
     };
@@ -1530,9 +1657,7 @@ fn decode_state(raw: &[u8]) -> Result<DecodedState, String> {
         if item.as_object().is_none() {
             return Err("corrupt key row: expected object".to_owned());
         }
-        let grants = item
-            .get("grants")
-            .filter(|v| !v.is_null())
+        let grants = opt_v(item, "grants")
             .map(|v| {
                 v.as_array()
                     .ok_or_else(|| "corrupt key row: grants".to_owned())?
@@ -1542,9 +1667,7 @@ fn decode_state(raw: &[u8]) -> Result<DecodedState, String> {
             })
             .transpose()?
             .unwrap_or_default();
-        let labels = item
-            .get("labels")
-            .filter(|v| !v.is_null())
+        let labels = opt_v(item, "labels")
             .map(|v| {
                 v.as_object()
                     .ok_or_else(|| "corrupt key row: labels".to_owned())?
@@ -1554,9 +1677,7 @@ fn decode_state(raw: &[u8]) -> Result<DecodedState, String> {
             })
             .transpose()?
             .unwrap_or_default();
-        let admin_verbs = item
-            .get("admin_verbs")
-            .filter(|v| !v.is_null())
+        let admin_verbs = opt_v(item, "admin_verbs")
             .map(|v| {
                 v.as_array()
                     .ok_or_else(|| "corrupt key row: admin_verbs".to_owned())?
@@ -1565,11 +1686,7 @@ fn decode_state(raw: &[u8]) -> Result<DecodedState, String> {
                     .collect::<Result<Vec<_>, _>>()
             })
             .transpose()?;
-        let idp = item
-            .get("idp")
-            .filter(|v| !v.is_null())
-            .map(|v| pair_str(v, "idp"))
-            .transpose()?;
+        let idp = opt_v(item, "idp").map(|v| pair_str(v, "idp")).transpose()?;
         let req_bool = |f: &str| {
             item.get(f)
                 .and_then(json::Value::as_bool)
@@ -1996,25 +2113,33 @@ mod replay_and_adoption_tests {
     #[test]
     fn decode_state_fails_closed_on_malformed_security_fields() {
         let base = r#"{"id":"k1","generation":"g1","revoked":false,"enabled":true}"#;
-        assert!(decode_state(format!(r#"{{"keys":[{base}]}}"#).as_bytes()).is_ok());
+        assert!(decode_state(
+            format!(r#"{{"keys":[{base}],"revoked":[],"issued":[]}}"#).as_bytes()
+        )
+        .is_ok());
         for bad in [
-            r#"{"keys":[{"id":"k1","generation":"g1","revoked":"true","enabled":true}]}"#,
-            r#"{"keys":[{"id":"k1","generation":"g1","revoked":null,"enabled":true}]}"#,
-            r#"{"keys":[{"id":"k1","generation":"g1","enabled":true}]}"#,
-            r#"{"keys":[{"id":"k1","generation":"g1","revoked":false,"enabled":"yes"}]}"#,
-            r#"{"keys":[{"id":"k1","generation":"g1","revoked":false,"enabled":true,"admin_verbs":"get_info"}]}"#,
-            r#"{"keys":[{"id":"k1","generation":"g1","revoked":false,"enabled":true,"admin_verbs":["get_info",123]}]}"#,
-            r#"{"keys":[{"id":"k1","generation":"g1","revoked":false,"enabled":true,"grants":[["allowed_pools"]]}]}"#,
-            r#"{"keys":[{"id":"k1","generation":"g1","revoked":false,"enabled":true,"labels":{"a":1}}]}"#,
-            r#"{"keys":[{"id":"k1","generation":"g1","revoked":false,"enabled":true,"idp":["only-one"]}]}"#,
-            r#"{"keys":[{"id":"k1","revoked":false,"enabled":true}]}"#,
-            r#"{"keys":[123]}"#,
-            r#"{"keys":[],"revoked":"bad"}"#,
-            r#"{"keys":[],"revoked":[["dt_1"]]}"#,
-            r#"{"keys":[],"revoked":[["dt_1","not-a-num"]]}"#,
-            r#"{"keys":[],"issued":"bad"}"#,
-            r#"{"keys":[],"issued":[["k1","sigv4","AKIA","zz"]]}"#,
-            r#"{"keys":[],"issued":[["k1","sigv4","AKIA"]]}"#,
+            format!(r#"{{"keys":[{base}]}}"#),
+            format!(r#"{{"keys":[{base}],"revoked":null,"issued":[]}}"#),
+            format!(r#"{{"keys":[{base}],"revoked":[],"issued":null}}"#),
+            format!(r#"{{"keys":[{base}],"revoked":[]}}"#),
+            format!(r#"{{"keys":[{base}],"issued":[]}}"#),
+            r#"{"keys":[{"id":"k1","generation":"g1","revoked":"true","enabled":true}],"revoked":[],"issued":[]}"#.into(),
+            r#"{"keys":[{"id":"k1","generation":"g1","revoked":null,"enabled":true}],"revoked":[],"issued":[]}"#.into(),
+            r#"{"keys":[{"id":"k1","generation":"g1","enabled":true}],"revoked":[],"issued":[]}"#.into(),
+            r#"{"keys":[{"id":"k1","generation":"g1","revoked":false,"enabled":"yes"}],"revoked":[],"issued":[]}"#.into(),
+            r#"{"keys":[{"id":"k1","generation":"g1","revoked":false,"enabled":true,"admin_verbs":"get_info"}],"revoked":[],"issued":[]}"#.into(),
+            r#"{"keys":[{"id":"k1","generation":"g1","revoked":false,"enabled":true,"admin_verbs":["get_info",123]}],"revoked":[],"issued":[]}"#.into(),
+            r#"{"keys":[{"id":"k1","generation":"g1","revoked":false,"enabled":true,"grants":[["allowed_pools"]]}],"revoked":[],"issued":[]}"#.into(),
+            r#"{"keys":[{"id":"k1","generation":"g1","revoked":false,"enabled":true,"labels":{"a":1}}],"revoked":[],"issued":[]}"#.into(),
+            r#"{"keys":[{"id":"k1","generation":"g1","revoked":false,"enabled":true,"idp":["only-one"]}],"revoked":[],"issued":[]}"#.into(),
+            r#"{"keys":[{"id":"k1","revoked":false,"enabled":true}],"revoked":[],"issued":[]}"#.into(),
+            r#"{"keys":[123],"revoked":[],"issued":[]}"#.into(),
+            r#"{"keys":[],"revoked":"bad","issued":[]}"#.into(),
+            r#"{"keys":[],"revoked":[["dt_1"]],"issued":[]}"#.into(),
+            r#"{"keys":[],"revoked":[["dt_1","not-a-num"]],"issued":[]}"#.into(),
+            r#"{"keys":[],"revoked":[],"issued":"bad"}"#.into(),
+            r#"{"keys":[],"revoked":[],"issued":[["k1","sigv4","AKIA","zz"]]}"#.into(),
+            r#"{"keys":[],"revoked":[],"issued":[["k1","sigv4","AKIA"]]}"#.into(),
         ] {
             assert!(
                 decode_state(bad.as_bytes()).is_err(),

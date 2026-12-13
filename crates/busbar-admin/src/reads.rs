@@ -25,23 +25,18 @@ pub const METADATA: [&str; 13] = [
     "fe80::/10",
 ];
 
-fn document(text: &str) -> Option<Value> {
-    yaml::from_str::<Value>(text).ok()
-}
-
-/// The operator's `security.blocked_metadata_hosts`, in config order; `None` when the text does not parse.
 pub fn blocked_hosts(text: &str) -> Option<Vec<String>> {
-    let doc = document(text)?;
-    let hosts = doc
+    let hosts = yaml::from_str::<Value>(text)
+        .ok()?
         .get("security")
-        .and_then(|security| security.get("blocked_metadata_hosts"))
-        .and_then(Value::as_sequence);
+        .and_then(|s| s.get("blocked_metadata_hosts"))
+        .and_then(Value::as_sequence)
+        .cloned();
     Some(
         hosts
             .into_iter()
             .flatten()
-            .filter_map(Value::as_str)
-            .map(str::to_owned)
+            .filter_map(|v| v.as_str().map(str::to_owned))
             .collect(),
     )
 }

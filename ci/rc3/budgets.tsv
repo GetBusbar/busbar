@@ -25,9 +25,13 @@
 # outer permission/budget key-mutation audit, atomic mint group provisioning, atomic root overlay delete, bounded stdio inflight semaphore,
 # control-char argv validation, unambiguous lifted-password filename, 409 on re-enabling revoked key) + boilerplate compaction:
 # reallocated budget rows (+41 busbar-admin, -117 busbar-config, +76 busbar-engine); sum remains 59,291 (actual 59,275).
+# rc3 Codex R3 zero-high/zero-medium/zero-low closure (strict object revoked/issued arrays, replay hash+prev_hash verification,
+# create-only CAS audit writes, atomic key+audit store commits, pinned in-flight mint groups, serialized admin_auth overlay lock,
+# 1 MiB inspector output + bounded pipe timeouts + reaping test, rate-limited 403/429 key refusal audits, EOF-first stdio loop):
+# reallocated budget rows (-8 busbar-core, +52 busbar-admin, -96 busbar-config, -20 busbar-host, +72 busbar-engine); sum remains 59,291 (actual 59,268).
 busbar-errors	48
-busbar-core	1735
-busbar-admin	8263
-busbar-config	7435
-busbar-host	8952
-busbar-engine	32858
+busbar-core	1727
+busbar-admin	8315
+busbar-config	7339
+busbar-host	8932
+busbar-engine	32930

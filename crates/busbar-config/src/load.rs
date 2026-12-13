@@ -25,16 +25,8 @@ pub const PROBE_INTERVAL_SECS: u64 = 30;
 /// The words core lifts off a plane's block before the plane sees it (rc1's `PLANE_SECTION_CORE_WORDS` and
 /// `PLANE_CORE_KEYS`: its hooks, credentials, usage policy and work, its rate card and fees, its transport exception
 /// and its per-route keys, all core's).
-pub(crate) const CORE_WORDS: [&str; 8] = [
-    "hooks",
-    "upstream_credentials",
-    "usage_observations",
-    "work",
-    "rate_card",
-    "fees",
-    "insecure_transport",
-    "routes",
-];
+pub(crate) const CORE_WORDS: &str =
+    "hooks upstream_credentials usage_observations work rate_card fees insecure_transport routes";
 
 /// Where an upstream credential comes from.
 #[derive(Clone, PartialEq, Eq)]
@@ -246,7 +238,7 @@ impl Settled {
             .unwrap_or_default();
         block.retain(|(k, _)| {
             k.as_str()
-                .is_none_or(|k| k == "work" || !CORE_WORDS.contains(&k))
+                .is_none_or(|k| k == "work" || !CORE_WORDS.split(' ').any(|w| w == k))
         });
         let mut out = String::new();
         json(&Value::Map(block), &mut out);

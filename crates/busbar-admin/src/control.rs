@@ -8,7 +8,6 @@
 //! opened and compiled as boot does (the core's [`crate::Rebuild`]) and its plane servings swapped in whole, or
 //! refused with nothing changed.
 
-use std::fmt::Write as _;
 use std::sync::Arc;
 
 use busbar_engine::{Chain, Link};
@@ -182,6 +181,7 @@ impl Admin {
                 "cannot persist admin_auth overlay: no store is configured",
             );
         };
+        let _serial = self.admin_auth_lock.lock().await;
         if let Err(err) = write_admin_auth_overlay(store, Some(serialized.as_bytes())).await {
             return err;
         }
@@ -311,12 +311,16 @@ impl Admin {
         let staged = Box::pin(self.node.stage_trust(&servings))
             .await
             .map_err(invalid)?;
-        // Delete persisted admin_auth overlay before committing live state so failure never leaves live/persisted diverged.
-        if clear_admin_auth {
+        // Serialize admin_auth overlay deletion + live chain swap against concurrent PUT /admin-auth.
+        let _admin_auth_guard = if clear_admin_auth {
+            let guard = self.admin_auth_lock.lock().await;
             if let Some(store) = self.node.store() {
                 write_admin_auth_overlay(store, None).await?;
             }
-        }
+            Some(guard)
+        } else {
+            None
+        };
         // Update process-wide metadata blocklist atomically at commit point (after all fallible steps succeed).
         busbar_host::needs::set_blocked_metadata_hosts(candidate_blocked);
         self.node.publish(servings, &staged);
@@ -341,7 +345,9 @@ impl Admin {
         if clear_admin_auth {
             *wlock(&self.chain) = Arc::clone(&self.boot_chain);
         }
-        Ok(self.groups.publish())
+        let version = self.groups.publish();
+        drop(_admin_auth_guard);
+        Ok(version)
     }
 
     /// Re-syncs the cached settings and hooks views from the newly applied live config text.
@@ -356,10 +362,12 @@ impl Admin {
     async fn apply_doc(&self, candidate: &Value, clear_admin_auth: bool) -> Result<u64, Answer> {
         if yaml::same_tree(candidate, &self.live_doc()) {
             if clear_admin_auth {
+                let _serial = self.admin_auth_lock.lock().await;
                 if let Some(store) = self.node.store() {
                     write_admin_auth_overlay(store, None).await?;
                 }
                 *wlock(&self.chain) = Arc::clone(&self.boot_chain);
+                return Ok(self.groups.publish());
             }
             return Ok(self.groups.publish());
         }
@@ -468,25 +476,19 @@ pub(crate) fn kinds(
     if !matches!(method, "GET" | "HEAD") {
         return None;
     }
-    let routing_view = busbar_engine::snapshot::LEGACY_TERM;
+    let rv = busbar_engine::snapshot::LEGACY_TERM;
     if route == "/kinds/core/instances/routing" {
         return Some(Answer::new(
             200,
             format!(
                 r#"{{"id":"routing","name":"routing","kind":"core","state":{{"status":"ok","since":{},"reason":null}},"views":[{}]}}"#,
                 started_at_ms / 1000,
-                quote(routing_view)
+                quote(rv)
             ),
         ));
     }
-    if route
-        .strip_prefix("/kinds/core/instances/routing/views/")
-        .is_some_and(|v| v == routing_view)
-    {
-        return Some(Answer::new(
-            200,
-            r#"{"items":[],"next_cursor":null}"#.to_owned(),
-        ));
+    if route.strip_prefix("/kinds/core/instances/routing/views/") == Some(rv) {
+        return Some(Answer::new(200, r#"{"items":[],"next_cursor":null}"#));
     }
     let kind = route.strip_prefix("/kinds/")?.strip_suffix("/instances")?;
     if !matches!(kind, "transport" | "store") {
@@ -497,25 +499,22 @@ pub(crate) fn kinds(
         ));
     }
     let mut rows = Vec::new();
-    for instance in instances.iter().filter(|instance| instance.kind == kind) {
-        let revision = hex(&busbar_crypto::sha256(
-            format!("{kind}\n{kind}\n{}\n{}", instance.id, instance.version).as_bytes(),
+    for inst in instances.iter().filter(|i| i.kind == kind) {
+        let rev = hex(&busbar_crypto::sha256(
+            format!("{kind}\n{kind}\n{}\n{}", inst.id, inst.version).as_bytes(),
         ));
-        let mut row = String::with_capacity(256);
-        let _ = write!(
-            row,
-            r#"{{"id":{id},"name":{id},"plugin":{{"name":{},"version":{},"publisher":null,"key_fingerprint":null}},"state":{{"status":"ok","since":{},"reason":null}},"labels":{{}},"etag":{}}}"#,
-            quote(&instance.plugin),
-            if instance.version.is_empty() {
-                "null".to_owned()
-            } else {
-                quote(&instance.version)
-            },
+        let ver = if inst.version.is_empty() {
+            "null".to_owned()
+        } else {
+            quote(&inst.version)
+        };
+        let id = quote(&inst.id);
+        let etag = quote(&format!("\"{}\"", rev.get(..32).unwrap_or_default()));
+        rows.push(format!(
+            r#"{{"id":{id},"name":{id},"plugin":{{"name":{},"version":{ver},"publisher":null,"key_fingerprint":null}},"state":{{"status":"ok","since":{},"reason":null}},"labels":{{}},"etag":{etag}}}"#,
+            quote(&inst.plugin),
             started_at_ms / 1000,
-            quote(&format!("\"{}\"", revision.get(..32).unwrap_or_default())),
-            id = quote(&instance.id),
-        );
-        rows.push(row);
+        ));
     }
     Some(Answer::new(
         200,
@@ -534,22 +533,20 @@ pub(crate) fn locked_refusal() -> Answer {
 
 /// Deep-merges mapping `patch` into `target`.
 fn merge_value(target: &mut Value, patch: &Value) {
-    if let (Some(dst), Some(src)) = (target.as_mapping_mut(), patch.as_mapping()) {
-        for (k, v) in src {
-            if let Some(name) = k.as_str() {
-                if let Some(existing) = dst.get_key_mut(name) {
-                    if existing.is_mapping() && v.is_mapping() {
-                        merge_value(existing, v);
-                    } else {
-                        *existing = v.clone();
-                    }
-                } else {
+    let (Some(dst), Some(src)) = (target.as_mapping_mut(), patch.as_mapping()) else {
+        *target = patch.clone();
+        return;
+    };
+    for (k, v) in src {
+        if let Some(name) = k.as_str() {
+            match dst.get_key_mut(name) {
+                Some(ex) if ex.is_mapping() && v.is_mapping() => merge_value(ex, v),
+                Some(ex) => *ex = v.clone(),
+                None => {
                     dst.insert_key(k.clone(), v.clone());
                 }
             }
         }
-    } else {
-        *target = patch.clone();
     }
 }
 
@@ -587,15 +584,14 @@ impl Admin {
         let Some(config) = doc.get("config").filter(|v| v.is_mapping()) else {
             return Answer::refuse(400, "malformed_body", "missing field `config`");
         };
-        let text = to_json(config);
         let disk = std::fs::read_to_string(&self.providers_path).unwrap_or_default();
-        match busbar_config::load::read_with(&text, &disk, self.providers_path.clone()) {
-            Ok(settled) if !settled.unset.is_empty() => invalid(format!(
+        match busbar_config::load::read_with(&to_json(config), &disk, self.providers_path.clone()) {
+            Ok(s) if !s.unset.is_empty() => invalid(format!(
                 "config.yaml: unset environment variable: {}",
-                settled.unset.first().map_or("", String::as_str)
+                s.unset.first().map_or("", String::as_str)
             )),
-            Ok(settled) if settled.refusals.is_empty() => Answer::new(200, r#"{"valid":true}"#),
-            Ok(settled) => invalid(listed(&settled.refusals)),
+            Ok(s) if s.refusals.is_empty() => Answer::new(200, r#"{"valid":true}"#),
+            Ok(s) => invalid(listed(&s.refusals)),
             Err(refusal) => invalid(refusal.to_string()),
         }
     }
@@ -701,6 +697,13 @@ impl Admin {
         {
             return Some(Self::base_defined_hook(name));
         }
+        let bad_obj = |k: &str| {
+            Answer::refuse(
+                400,
+                "malformed_body",
+                format!("`{k}` must be a JSON object"),
+            )
+        };
         match (method, sub) {
             ("PUT", None) => {
                 let Some(raw) = object(body) else {
@@ -708,13 +711,7 @@ impl Admin {
                 };
                 let cfg = match raw.get("config") {
                     Some(v) if v.is_mapping() => v.clone(),
-                    Some(_) => {
-                        return Some(Answer::refuse(
-                            400,
-                            "malformed_body",
-                            "`config` must be a JSON object",
-                        ));
-                    }
+                    Some(_) => return Some(bad_obj("config")),
                     None => raw,
                 };
                 let mut candidate = self.live_doc();
@@ -734,13 +731,7 @@ impl Admin {
                 };
                 let (replace, inner) = match patch.get("settings") {
                     Some(v) if v.is_mapping() => (true, v),
-                    Some(_) => {
-                        return Some(Answer::refuse(
-                            400,
-                            "malformed_body",
-                            "`settings` must be a JSON object",
-                        ));
-                    }
+                    Some(_) => return Some(bad_obj("settings")),
                     None => (false, &patch),
                 };
                 let mut candidate = self.live_doc();
