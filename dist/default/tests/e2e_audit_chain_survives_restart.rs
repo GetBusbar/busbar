@@ -162,8 +162,8 @@ fn text_of(row: &json::Value, field: &str) -> String {
     row[field].as_str().unwrap_or_default().to_owned()
 }
 
-/// The node's chain, oldest first: `(seq, prev_hash, hash, action)` per row.
-fn chain(admin_port: u16) -> Vec<(u64, String, String, String)> {
+/// The node's chain, oldest first: `(seq, prev_hash, hash, full_row)` per row.
+fn chain(admin_port: u16) -> Vec<(u64, String, String, json::Value)> {
     let (status, body) = admin(
         reqwest::Method::GET,
         admin_port,
@@ -186,7 +186,7 @@ fn chain(admin_port: u16) -> Vec<(u64, String, String, String)> {
                 seq(row),
                 text_of(row, "prev_hash"),
                 text_of(row, "hash"),
-                text_of(row, "action"),
+                row.clone(),
             )
         })
         .collect();
@@ -196,7 +196,11 @@ fn chain(admin_port: u16) -> Vec<(u64, String, String, String)> {
 
 /// An audited admin act (a reload: its attempt is an audit row, whatever it answers), then the
 /// chain once it holds more than `after` rows.
-fn audited_act(node: &Node, admin_port: u16, after: usize) -> Vec<(u64, String, String, String)> {
+fn audited_act(
+    node: &Node,
+    admin_port: u16,
+    after: usize,
+) -> Vec<(u64, String, String, json::Value)> {
     let _ = admin(reqwest::Method::POST, admin_port, "/config/reload");
     let deadline = Instant::now() + BOOT;
     loop {
