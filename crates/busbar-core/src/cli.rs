@@ -303,6 +303,7 @@ fn prepare_transition(
             &settled.plugins,
             start,
             &images,
+            &busbar_host::image::dir::LoadFloors::default(),
         )?);
         busbar_engine::transition::verify_release_pins(&images)?;
     }

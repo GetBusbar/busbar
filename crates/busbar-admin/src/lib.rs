@@ -1042,7 +1042,7 @@ impl Admin {
                 };
             }
         }
-        let mut families = busbar_engine::metrics::registry().families(("pool", "model"));
+        let mut families = busbar_engine::metrics::registry().default_families();
         if path == "/metrics/hooks" {
             families.retain(|f| f.name.starts_with("busbar_hook_"));
         }
@@ -1067,7 +1067,7 @@ impl Admin {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MetricsRepr {
-    Prometheus,
+    PlainText,
     OpenMetrics,
     Json,
 }
@@ -1083,17 +1083,14 @@ fn negotiate_metrics(accept: Option<&str>) -> MetricsRepr {
         }) {
             continue;
         }
-        if media.eq_ignore_ascii_case("application/json") {
-            return MetricsRepr::Json;
-        }
-        if media.eq_ignore_ascii_case("application/openmetrics-text") {
-            return MetricsRepr::OpenMetrics;
-        }
-        if media.eq_ignore_ascii_case("text/plain") {
-            return MetricsRepr::Prometheus;
+        match media.to_ascii_lowercase().as_str() {
+            "application/json" => return MetricsRepr::Json,
+            "application/openmetrics-text" => return MetricsRepr::OpenMetrics,
+            "text/plain" => return MetricsRepr::PlainText,
+            _ => {}
         }
     }
-    MetricsRepr::Prometheus
+    MetricsRepr::PlainText
 }
 
 fn render_builtin_metrics(
@@ -1111,35 +1108,32 @@ fn render_builtin_metrics(
     };
     let mut out = String::new();
     if repr == MetricsRepr::Json {
-        out.push_str(r#"{"families":["#);
-        for (i, f) in families.iter().enumerate() {
-            if i > 0 {
-                out.push(',');
-            }
-            let _ = write!(
-                out,
-                r#"{{"name":{},"type":{},"help":{},"samples":["#,
-                quote(&f.name),
-                quote(kind(f.kind)),
-                quote(&f.help)
-            );
-            for (j, s) in f.samples.iter().enumerate() {
-                if j > 0 {
-                    out.push(',');
-                }
-                out.push_str(r#"{"labels":{"#);
-                for (k, (lk, lv)) in s.labels.iter().enumerate() {
-                    if k > 0 {
-                        out.push(',');
-                    }
-                    let _ = write!(out, "{}:{}", quote(lk), quote(lv));
-                }
-                let _ = write!(out, r#"}},"value":{}}}"#, s.value);
-            }
-            out.push_str("]}");
-        }
-        out.push_str("]}");
-        return (JSON, out);
+        let fams: Vec<String> = families
+            .iter()
+            .map(|f| {
+                let samples: Vec<String> = f
+                    .samples
+                    .iter()
+                    .map(|s| {
+                        let lbls = s
+                            .labels
+                            .iter()
+                            .map(|(k, v)| format!("{}:{}", quote(k), quote(v)))
+                            .collect::<Vec<_>>()
+                            .join(",");
+                        format!(r#"{{"labels":{{{lbls}}},"value":{}}}"#, s.value)
+                    })
+                    .collect();
+                format!(
+                    r#"{{"name":{},"type":{},"help":{},"samples":[{}]}}"#,
+                    quote(&f.name),
+                    quote(kind(f.kind)),
+                    quote(&f.help),
+                    samples.join(",")
+                )
+            })
+            .collect();
+        return (JSON, format!(r#"{{"families":[{}]}}"#, fams.join(",")));
     }
     for f in families {
         let help = f.help.replace('\\', "\\\\").replace('\n', "\\n");
@@ -1156,29 +1150,26 @@ fn render_builtin_metrics(
                 SAMPLE_COUNT => "_count",
                 _ => "",
             };
-            let _ = write!(out, "{}{suf}", f.name);
-            let q = s.role == SAMPLE_QUANTILE;
-            if !s.labels.is_empty() || q {
-                out.push('{');
-                for (i, (k, v)) in s.labels.iter().enumerate() {
-                    if i > 0 {
-                        out.push(',');
-                    }
-                    let esc = v
-                        .replace('\\', "\\\\")
-                        .replace('"', "\\\"")
-                        .replace('\n', "\\n");
-                    let _ = write!(out, "{k}=\"{esc}\"");
-                }
-                if q {
-                    if !s.labels.is_empty() {
-                        out.push(',');
-                    }
-                    let _ = write!(out, "quantile=\"{}\"", s.bound);
-                }
-                out.push('}');
+            let mut lbls: Vec<String> = s
+                .labels
+                .iter()
+                .map(|(k, v)| {
+                    format!(
+                        "{k}=\"{}\"",
+                        v.replace('\\', "\\\\")
+                            .replace('"', "\\\"")
+                            .replace('\n', "\\n")
+                    )
+                })
+                .collect();
+            if s.role == SAMPLE_QUANTILE {
+                lbls.push(format!("quantile=\"{}\"", s.bound));
             }
-            let _ = writeln!(out, " {}", s.value);
+            if lbls.is_empty() {
+                let _ = writeln!(out, "{}{suf} {}", f.name, s.value);
+            } else {
+                let _ = writeln!(out, "{}{suf}{{{}}} {}", f.name, lbls.join(","), s.value);
+            }
         }
     }
     if repr == MetricsRepr::OpenMetrics {

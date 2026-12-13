@@ -533,7 +533,12 @@ pub(crate) fn validate(built_in: &[Linked], argv: &Argv) -> u8 {
     let preflight = busbar_host::image::dir::preflight(&settled.plugins, &images);
     if settled.plugins.enabled {
         let count = u32::try_from(images.len()).unwrap_or(0);
-        if let Ok(extra) = busbar_host::image::dir::load_ready(&settled.plugins, count, &images) {
+        if let Ok(extra) = busbar_host::image::dir::load_ready(
+            &settled.plugins,
+            count,
+            &images,
+            &busbar_host::image::dir::LoadFloors::default(),
+        ) {
             images.extend(extra);
         }
         if let Err(why) = &preflight {
@@ -938,7 +943,7 @@ fn boot(
         // Bootstrap store plugin (if dropped-in and not linked) loads first with mandatory archive pin.
         if busbar_host::image::dir::needs_store_image(&settled.plugins, &images) {
             let start = u32::try_from(images.len()).unwrap_or(0);
-            images.extend(busbar_host::image::dir::load_ready_with(
+            images.extend(busbar_host::image::dir::load_ready(
                 &settled.plugins,
                 start,
                 &images,
@@ -956,7 +961,7 @@ fn boot(
             None => busbar_host::image::dir::LoadFloors::default(),
         };
         let start = u32::try_from(images.len()).unwrap_or(0);
-        images.extend(busbar_host::image::dir::load_ready_with(
+        images.extend(busbar_host::image::dir::load_ready(
             &settled.plugins,
             start,
             &images,

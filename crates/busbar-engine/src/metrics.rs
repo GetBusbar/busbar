@@ -315,6 +315,14 @@ impl Registry {
         });
     }
 
+    /// Every family rendered with the engine's frozen customer label words.
+    pub fn default_families(&self) -> Vec<Family> {
+        self.families((
+            crate::frozen_customer_text::METRIC_LABEL_GROUP,
+            crate::frozen_customer_text::METRIC_LABEL_MEMBER,
+        ))
+    }
+
     /// Every family, in rc1's order, its help in the words `(set, member)`. A gauge idle for a day is dropped.
     pub fn families(&self, words: (&str, &str)) -> Vec<Family> {
         let (now, width) = (Instant::now(), self.width());
