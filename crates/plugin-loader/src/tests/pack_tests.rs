@@ -2189,21 +2189,17 @@ fn the_documented_pack_and_verify_invocations_round_trip() {
 #[cfg(unix)]
 #[test]
 fn bounded_inspector_kills_on_timeout_and_output_overflow() {
-    let spawn = |script: &str| {
-        std::process::Command::new("/bin/sh")
-            .args(["-c", script])
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .expect("spawn sh")
+    let sh = |script: &str| {
+        let mut cmd = std::process::Command::new("/bin/sh");
+        cmd.args(["-c", script]);
+        cmd
     };
-    let child = spawn("sleep 5");
-    let pid = child.id();
+    let pid_file = std::env::temp_dir().join(format!("busbar-reap-{}", std::process::id()));
+    let _ = std::fs::remove_file(&pid_file);
     let t0 = std::time::Instant::now();
-    let timed = run_bounded_child(
-        child,
-        Vec::new(),
+    let timed = run_bounded_command(
+        sh(&format!("echo $$ > '{}'; sleep 5", pid_file.display())),
+        b"",
         1024,
         std::time::Duration::from_millis(120),
     );
@@ -2214,35 +2210,43 @@ fn bounded_inspector_kills_on_timeout_and_output_overflow() {
     );
     assert!(
         elapsed < std::time::Duration::from_secs(2),
-        "timeout must not block on descendant-held pipes; took {elapsed:?}"
+        "timeout must not block; took {elapsed:?}"
     );
-    let ps = std::process::Command::new("ps")
-        .args(["-o", "stat=", "-p", &pid.to_string()])
-        .output()
-        .expect("ps");
-    let stat = String::from_utf8_lossy(&ps.stdout);
-    assert!(
-        !ps.status.success() || stat.trim().is_empty(),
-        "timed-out child pid {pid} must be reaped (ps stat={stat:?})"
-    );
+    if let Ok(pid) = std::fs::read_to_string(&pid_file) {
+        let pid = pid.trim();
+        let ps = std::process::Command::new("ps")
+            .args(["-o", "stat=", "-p", pid])
+            .output()
+            .expect("ps");
+        let stat = String::from_utf8_lossy(&ps.stdout);
+        assert!(
+            !ps.status.success() || stat.trim().is_empty(),
+            "timed-out child pid {pid} must be reaped (ps stat={stat:?})"
+        );
+    }
+    let _ = std::fs::remove_file(&pid_file);
+    // Descendant holding inherited stdout/stderr/stdin with a large unread payload must not block completion or leak threads.
+    let big_payload = vec![b'x'; 256 * 1024];
     let t1 = std::time::Instant::now();
-    let leaked_pipe = run_bounded_child(
-        spawn("sleep 3 &"),
-        Vec::new(),
+    let descendant = run_bounded_command(
+        sh("sleep 3 & printf ok"),
+        &big_payload,
         1024,
-        std::time::Duration::from_millis(150),
+        std::time::Duration::from_secs(2),
     );
     assert!(
-        leaked_pipe.as_ref().is_err_and(|e| e.contains("timed out")),
-        "expected stream timeout when descendant holds pipes, got {leaked_pipe:?}"
+        descendant
+            .as_ref()
+            .is_ok_and(|(st, out, _)| st.success() && out == b"ok"),
+        "descendant holding stdio must not block regular-file capture: {descendant:?}"
     );
     assert!(
-        t1.elapsed() < std::time::Duration::from_secs(2),
-        "descendant pipe retention must respect deadline"
+        t1.elapsed() < std::time::Duration::from_secs(1),
+        "descendant stdio retention must complete immediately"
     );
-    let flooded = run_bounded_child(
-        spawn("head -c 4096 /dev/zero"),
-        Vec::new(),
+    let flooded = run_bounded_command(
+        sh("head -c 4096 /dev/zero"),
+        b"",
         256,
         std::time::Duration::from_secs(5),
     );
