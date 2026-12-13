@@ -2129,4 +2129,24 @@ mod tests {
             "{page}"
         );
     }
+
+    #[test]
+    fn zero_micros_ledger_row_is_omitted_from_classes() {
+        let mut u = unit(true);
+        u.ledger("cache_read", 0);
+        u.ledger("cache_write", 0);
+        assert!(
+            u.classes
+                .iter()
+                .all(|(c, _)| c != "cache_read" && c != "cache_write"),
+            "zero-micros classes must not be recorded: {:?}",
+            u.classes
+        );
+        u.ledger("output", 0);
+        assert!(
+            u.classes.iter().all(|(c, _)| c != "output"),
+            "updating an existing class to zero must clear it: {:?}",
+            u.classes
+        );
+    }
 }
