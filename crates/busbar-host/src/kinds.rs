@@ -53,13 +53,14 @@ fn make_caller<'a>(
     deadline: std::time::Instant,
     stack: CallStack,
 ) -> Caller<'a> {
+    static NEXT_CHAIN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     Caller {
         plugin: &inst.identity,
         kind,
         name: &inst.name,
         instance: inst.id,
         slot: inst.slot,
-        chain: 0,
+        chain: NEXT_CHAIN.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         deadline,
         stack,
         out_of_process: false,
@@ -1392,6 +1393,7 @@ pub struct ExportMeta {
     pub streams: u32,
     pub scopes: Vec<(u32, Box<str>)>,
     pub confirm: bool,
+    pub span_records: bool,
     pub pending_capacity: Option<u64>,
     pub audit: Option<xcodec::AuditBounds>,
     pub first_party: bool,
@@ -1448,7 +1450,7 @@ impl Export {
         let items = image
             .describe()
             .map_err(|s| fail(&format!("status {}", s.0)))?;
-        let (methods, _) = image.masks();
+        let (methods, features) = image.masks();
         let recs = Records::new(&items);
         let desc = xcodec::decode_describe_items(recs, methods)
             .map_err(|e| fail(&format!("invalid describe items: {e:?}")))?;
@@ -1473,6 +1475,7 @@ impl Export {
             streams: desc.streams.unwrap_or(0),
             scopes: desc.scopes,
             confirm: methods & x::M_CONFIRM != 0,
+            span_records: features & x::FB_SPAN_RECORDS != 0,
             pending_capacity,
             audit,
             first_party: image.first_party,

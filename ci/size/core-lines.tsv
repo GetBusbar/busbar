@@ -262,24 +262,28 @@
 # rc3 Wave 4A root parity (mr/rc3-root-parity-wave4): server/client upgrade adoption (CONN_UPGRADED, Upgrade/Leftover),
 # open-body STYLE_FRAME HMAC streaming (Auth::frame, UpOpen/UpMsg/UpEnd/UpCut), P_ENDING live budget/revoke/drain goodbye,
 # graceful worker SIGTERM drain (1012), and Limit.on_exhaustion: finish; exact count 153569 -> 154613 (+1044; 6-crate rc3 total 54054 / 59291 C-43 ceiling).
+# rc3 Wave 4B root parity + export P0 hardening (mr/rc3-root-parity-wave4b): all 9 export.rs P0 fixes, D_DEST_PATH 1-based
+# binding, STREAM_TRACES/FB_SPAN_RECORDS + D_HEAD_SPAN/D_ROUTE_SPAN, non-zero NEED_FETCH chain + egress.dial_refused audit,
+# Keys & audit journal CoreStore persistence, plane request counter/histogram, hook expose_message/private_reach/tap-response,
+# auth.chain/admin_auth refusal order, principal transition requirements, plugins.fetch pin wording; exact count 154613 -> 155641 (+1028; 6-crate rc3 total 55082 / 59291 C-43 ceiling).
 # crate	lines
 
 busbar	13
-busbar-admin	8019
+busbar-admin	8040
 busbar-artifact-metadata	788
 busbar-artifact-verifier	3974
-busbar-config	7186
+busbar-config	7207
 busbar-contract	20428
-busbar-core	1477
+busbar-core	1519
 busbar-crypto	3452
 busbar-crypto-backend	1797
-busbar-engine	28967
+busbar-engine	29828
 busbar-errors	48
 busbar-ffi	5104
-busbar-host	8357
+busbar-host	8440
 busbar-kernel-breaker	1736
 busbar-plugin-sdk	39189
 busbar-ports	2734
 busbar-seal	41
 plugin-loader	21303
-total	154613
+total	155641

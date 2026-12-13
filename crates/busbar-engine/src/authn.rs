@@ -586,6 +586,10 @@ pub struct Keys {
     tickets: Mutex<Vec<Ticket>>,
     /// Bumped on every change to a row: each live answer admitted on a key wakes and judges its standing anew.
     changed: tokio::sync::watch::Sender<u64>,
+    /// Optional durable store holding persisted key rows across restarts.
+    store: Mutex<Option<Arc<crate::store::CoreStore>>>,
+    /// Serializes snapshot writes so an earlier mutation can never overwrite a newer revoke/rotation.
+    persist_lock: Mutex<()>,
 }
 
 impl Default for Keys {
@@ -619,6 +623,42 @@ impl Keys {
             issued: Mutex::default(),
             tickets: Mutex::default(),
             changed: tokio::sync::watch::channel(0).0,
+            store: Mutex::default(),
+            persist_lock: Mutex::default(),
+        }
+    }
+
+    /// Hydrates persisted keys from `store` and persists future key mutations into `store`.
+    pub fn attach_store(&self, store: Arc<crate::store::CoreStore>) {
+        if let Ok(Some(raw)) =
+            crate::store::host_get_sync(&store, "busbar.keys", "keys.v1", b"table")
+        {
+            let loaded = decode_keys(&raw);
+            if !loaded.is_empty() {
+                let mut rows = locked(&self.rows);
+                for key in loaded {
+                    if !rows.iter().any(|existing| existing.id == key.id) {
+                        rows.push(key);
+                    }
+                }
+            }
+        }
+        *locked(&self.store) = Some(store);
+    }
+
+    fn persist(&self) {
+        let Some(store) = locked(&self.store).clone() else {
+            return;
+        };
+        let _serial = locked(&self.persist_lock);
+        let bytes = {
+            let rows = locked(&self.rows);
+            encode_keys(&rows)
+        };
+        if let Err(why) =
+            crate::store::host_put_sync(&store, "busbar.keys", "keys.v1", b"table", &bytes)
+        {
+            eprintln!("busbar: key table persist failed: {why}");
         }
     }
 
@@ -703,6 +743,7 @@ impl Keys {
         };
         let token = signer.mint_for(&key.id, exp, &key.generation, key.audience.as_deref());
         locked(&self.rows).push(key.clone());
+        self.persist();
         Ok((key, token))
     }
 
@@ -1094,6 +1135,7 @@ impl Keys {
 
     /// Tells every live answer a row changed.
     fn publish(&self) {
+        self.persist();
         self.changed.send_modify(|n| *n = n.wrapping_add(1));
     }
 
@@ -1252,6 +1294,136 @@ fn generation() -> Result<String, String> {
     busbar_crypto::random::<16>()
         .map(|bytes| hex_lower(&bytes))
         .map_err(|e| format!("CSPRNG unavailable: {e:?}"))
+}
+
+fn encode_keys(rows: &[Key]) -> Vec<u8> {
+    use busbar_plugin_sdk::json;
+    let items: Vec<json::Value> = rows
+        .iter()
+        .map(|k| {
+            let grants: Vec<json::Value> =
+                k.grants.iter().map(|(a, b)| json::json!([a, b])).collect();
+            let idp = k.idp.as_ref().map(|(p, s)| json::json!([p, s]));
+            json::json!({
+                "id": k.id,
+                "name": k.name,
+                "admin": k.admin,
+                "admin_verbs": k.admin_verbs,
+                "group": k.group,
+                "audience": k.audience,
+                "grants": grants,
+                "labels": k.labels,
+                "created_at": k.created_at,
+                "revoked": k.revoked,
+                "enabled": k.enabled,
+                "expires_at": k.expires_at,
+                "deleted_at": k.deleted_at,
+                "idp": idp,
+                "generation": k.generation,
+            })
+        })
+        .collect();
+    json::to_vec(&json::Value::from(items)).unwrap_or_default()
+}
+
+fn decode_keys(raw: &[u8]) -> Vec<Key> {
+    use busbar_plugin_sdk::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
+    let Ok(val) = json::parse_value(raw) else {
+        return Vec::new();
+    };
+    let Some(arr) = val.as_array() else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let Some(id) = item.get("id").and_then(json::Value::as_str) else {
+            continue;
+        };
+        let Some(generation) = item.get("generation").and_then(json::Value::as_str) else {
+            continue;
+        };
+        let grants = item
+            .get("grants")
+            .and_then(json::Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(|p| {
+                        let pair = p.as_array()?;
+                        Some((
+                            pair.first()?.as_str()?.to_owned(),
+                            pair.get(1)?.as_str()?.to_owned(),
+                        ))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let labels = item
+            .get("labels")
+            .and_then(json::Value::as_object)
+            .map(|o| {
+                o.iter()
+                    .filter_map(|(k, v)| Some((k.to_owned(), v.as_str()?.to_owned())))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let admin_verbs = item
+            .get("admin_verbs")
+            .and_then(json::Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect()
+            });
+        let idp = item
+            .get("idp")
+            .and_then(json::Value::as_array)
+            .and_then(|a| {
+                Some((
+                    a.first()?.as_str()?.to_owned(),
+                    a.get(1)?.as_str()?.to_owned(),
+                ))
+            });
+        out.push(Key {
+            id: id.to_owned(),
+            name: item
+                .get("name")
+                .and_then(json::Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            admin: item
+                .get("admin")
+                .and_then(json::Value::as_str)
+                .map(str::to_owned),
+            admin_verbs,
+            group: item
+                .get("group")
+                .and_then(json::Value::as_str)
+                .map(str::to_owned),
+            audience: item
+                .get("audience")
+                .and_then(json::Value::as_str)
+                .map(str::to_owned),
+            grants,
+            labels,
+            created_at: item
+                .get("created_at")
+                .and_then(json::Value::as_u64)
+                .unwrap_or(0),
+            revoked: item
+                .get("revoked")
+                .and_then(json::Value::as_bool)
+                .unwrap_or(false),
+            enabled: item
+                .get("enabled")
+                .and_then(json::Value::as_bool)
+                .unwrap_or(true),
+            expires_at: item.get("expires_at").and_then(json::Value::as_u64),
+            deleted_at: item.get("deleted_at").and_then(json::Value::as_u64),
+            idp,
+            generation: generation.to_owned(),
+        });
+    }
+    out
 }
 
 #[cfg(test)]

@@ -1166,6 +1166,113 @@ pub fn read_principal_head(store: &Arc<CoreStore>) -> Result<Option<String>, Str
     .map_err(|_| "store worker panicked".to_owned())?
 }
 
+/// Reads one host-private record synchronously on a fresh runtime thread.
+pub fn host_get_sync(
+    store: &Arc<CoreStore>,
+    instance: &str,
+    schema: &str,
+    key: &[u8],
+) -> Result<Option<Vec<u8>>, String> {
+    let (store, instance, schema, key) = (
+        Arc::clone(store),
+        instance.to_owned(),
+        schema.to_owned(),
+        key.to_vec(),
+    );
+    std::thread::spawn(move || {
+        let rt =
+            busbar_host::rt::current_thread().map_err(|e| format!("store runtime failed: {e}"))?;
+        rt.block_on(async move {
+            let scope = Scope::host_private(&instance).map_err(|e| format!("scope: {e:?}"))?;
+            store
+                .get(&scope, &schema, &key)
+                .await
+                .map(|v| v.map(|b| b.as_slice().to_vec()))
+                .map_err(|e| format!("store read failed: {e:?}"))
+        })
+    })
+    .join()
+    .map_err(|_| "store worker panicked".to_owned())?
+}
+
+/// Writes one host-private record synchronously on a fresh runtime thread.
+pub fn host_put_sync(
+    store: &Arc<CoreStore>,
+    instance: &str,
+    schema: &str,
+    key: &[u8],
+    value: &[u8],
+) -> Result<(), String> {
+    let (store, instance, schema, key, value) = (
+        Arc::clone(store),
+        instance.to_owned(),
+        schema.to_owned(),
+        key.to_vec(),
+        value.to_vec(),
+    );
+    std::thread::spawn(move || {
+        let rt =
+            busbar_host::rt::current_thread().map_err(|e| format!("store runtime failed: {e}"))?;
+        rt.block_on(async move {
+            let scope = Scope::host_private(&instance).map_err(|e| format!("scope: {e:?}"))?;
+            let attempt = store
+                .commit_attempt(&[Op::Put {
+                    scope: &scope,
+                    schema: &schema,
+                    key: &key,
+                    value: &value,
+                }])
+                .map_err(|e| format!("store commit build failed: {e:?}"))?;
+            store
+                .redrive(&attempt)
+                .await
+                .map(|_| ())
+                .map_err(|e| format!("store write failed: {e:?}"))
+        })
+    })
+    .join()
+    .map_err(|_| "store worker panicked".to_owned())?
+}
+
+/// Key/value rows returned by [`host_scan_sync`].
+pub type ScannedRows = Vec<(Vec<u8>, Vec<u8>)>;
+
+/// Scans all host-private records under `(instance, schema)` synchronously on a fresh runtime thread.
+pub fn host_scan_sync(
+    store: &Arc<CoreStore>,
+    instance: &str,
+    schema: &str,
+) -> Result<ScannedRows, String> {
+    let (store, instance, schema) = (Arc::clone(store), instance.to_owned(), schema.to_owned());
+    std::thread::spawn(move || {
+        let rt =
+            busbar_host::rt::current_thread().map_err(|e| format!("store runtime failed: {e}"))?;
+        rt.block_on(async move {
+            let scope = Scope::host_private(&instance).map_err(|e| format!("scope: {e:?}"))?;
+            let mut out = Vec::new();
+            let mut after: Option<Vec<u8>> = None;
+            loop {
+                let page = store
+                    .scan(&scope, &schema, b"", after.as_deref())
+                    .await
+                    .map_err(|e| format!("store scan failed: {e:?}"))?;
+                out.extend(
+                    page.rows
+                        .into_iter()
+                        .map(|(k, v)| (k, v.as_slice().to_vec())),
+                );
+                match page.next {
+                    Some(next) => after = Some(next),
+                    None => break,
+                }
+            }
+            Ok(out)
+        })
+    })
+    .join()
+    .map_err(|_| "store worker panicked".to_owned())?
+}
+
 /// How [`commit_principal_cas`] predicates and mutates the `("receipt", b"pending")` fence row.
 pub enum PendingMode {
     /// Require the pending fence row to be absent (never clears an active pending transition).
