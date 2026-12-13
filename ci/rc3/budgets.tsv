@@ -2,9 +2,11 @@
 # busbar-ci-checks corev3-arch (cv3-guards) fails the build when a crate is over its row, the crates total over
 # 59,291 (owner ruling C-43, 7 Dec), or these rows sum over 59,291. Rows only go down, except a MAIN-signed move that lowers one row by what it
 # raises another; only the owner raises the total. Counted as core-lines counts, plus build.rs.
+# Wave 4A (WebSocket upgrade, open-body HMAC framing, SIGTERM drain): reallocated 1,500 unused lines from busbar-admin
+# (+700 busbar-host, +800 busbar-engine); sum remains 59,291 (C-43 ceiling unchanged).
 busbar-errors	48
 busbar-core	1483
-busbar-admin	11929
+busbar-admin	10429
 busbar-config	9463
-busbar-host	7807
-busbar-engine	28561
+busbar-host	8507
+busbar-engine	29361

@@ -704,6 +704,9 @@ impl Ledger {
         let unit_total = costs.map_or(0, |(_, total)| total);
         for g in &chain {
             for limit in &g.limits {
+                if limit.finish_on_exhaustion {
+                    continue;
+                }
                 if limit.metric == Metric::Budget && limit.unit.is_none() {
                     let start = bounds(limit.per.as_deref(), now).map_or(0, |(start, _)| start);
                     let bucket = bucket_of(g, limit);
@@ -2029,6 +2032,7 @@ mod tests {
             amount: 2,
             per: Some("day".into()),
             per_s: Some(DAY_S),
+            finish_on_exhaustion: false,
         });
         assert!(ledger.admit(Some("g"), true).is_ok());
         ledger.seal(unit(true));
@@ -2045,6 +2049,7 @@ mod tests {
             amount: 1,
             per: Some("day".into()),
             per_s: Some(DAY_S),
+            finish_on_exhaustion: false,
         });
         assert!(ledger.admit(Some("g"), false).is_ok());
         assert_eq!(
@@ -2060,6 +2065,7 @@ mod tests {
             amount: 1,
             per: None,
             per_s: None,
+            finish_on_exhaustion: false,
         });
         let held = ledger.admit(Some("g"), true).expect("the one place");
         assert!(ledger.admit(Some("g"), true).is_err());
