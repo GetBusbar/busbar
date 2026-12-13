@@ -23,7 +23,9 @@ use busbar_crypto::{approve_signer, DelegatedSigner, LocalSigner, Signer};
 use busbar_errors::Refusal;
 use busbar_host::carriers::{self, Running};
 
-use super::{decimal, delivery, lock, now_ms, quote, target, End, Ledger, Sealed, ADMIN, MICROS};
+#[cfg(test)]
+use super::target;
+use super::{decimal, delivery, lock, now_ms, quote, End, Ledger, Sealed, ADMIN, MICROS};
 use crate::journal::{Class, Journal, Tail, HEADER};
 use crate::pipeline::{warn, Node};
 
@@ -126,6 +128,10 @@ pub(super) struct Chain {
     journal_base: u64,
     /// The retained audit heads' current tip (`busbar.audit.heads.v1`), once the bind read it.
     heads: Option<super::heads::Current>,
+    /// Reused per-unit framing buffers (`link_unit` writes and hashes in one pass, no per-unit `Vec` allocs).
+    scratch: Writer,
+    frame: Writer,
+    text_buf: String,
 }
 
 /// The certificate line, kept outside the chain's retention: every stamp it certifies names it.
@@ -394,27 +400,146 @@ impl Chain {
         self.spans.partition_point(|(_, _, to)| *to < seq)
     }
 
-    /// Links the line of the sealed unit `sealed` of node `node`, at `linked_ms`: its content is written as rc1
-    /// journals it (`audit.link_line.v1`), and the published line and its fingerprint are read from that content, so
-    /// the journal and the reads cannot disagree. The frame waits in [`Chain::pending`] for the group commit.
+    /// Links the line of the sealed unit `sealed` of node `node`, at `linked_ms`: encodes the journaled content
+    /// (`audit.link_line.v1`) and frames the fingerprint in one pass with reused buffers, matching `publish` byte
+    /// for byte. The frame waits in [`Chain::pending`] for the group commit.
     pub(super) fn link_unit(&mut self, sealed: &Sealed, node: u64, linked_ms: u64) {
-        let content = unit_content(sealed, node);
-        let Some((f, wall)) = publish(&content, false) else {
-            warn("an audit line did not encode and is not linked");
-            return;
+        struct Both<'a>(&'a mut Writer, Framer);
+        impl Both<'_> {
+            fn text(&mut self, s: &str) {
+                self.0.text(s);
+                self.1.frame(s.as_bytes());
+            }
+            fn num(&mut self, n: u64) {
+                self.0.num(n);
+                self.1.frame(&n.to_be_bytes());
+            }
+        }
+        let unit = &sealed.unit;
+        let (outcome, step, finish) = ended(unit.end);
+        let (tag, val) = unit
+            .key
+            .as_deref()
+            .map_or(("arrival", ""), |k| ("principal", k));
+        let op_class = if unit.instance == ADMIN {
+            "admin"
+        } else {
+            "data"
         };
+        let wall = unit.arrived_ms / 1000;
+        let step_lower = match step {
+            Some("Approve") => "approve",
+            Some("Route") => "route",
+            Some("Admit") => "admit",
+            _ => "",
+        };
+        self.scratch.clear();
+        let mut b = Both(&mut self.scratch, Framer::new(false));
+        let zero = 0u64.to_be_bytes();
+        b.text(tag);
+        b.text(val);
+        b.num(unit.request_id);
+        b.num(0);
+        b.text(op_class);
+        self.text_buf.clear();
+        let has_dest = if let Some(member) = &unit.member {
+            let _ = write!(self.text_buf, "{}\u{1f}{member}", unit.instance);
+            true
+        } else if !unit.instance.is_empty() && unit.attempts == 0 && unit.end == End::Completed {
+            let _ = write!(self.text_buf, "{}\u{1f}", unit.instance);
+            true
+        } else {
+            false
+        };
+        b.0.opt_text(has_dest.then_some(self.text_buf.as_str()));
+        b.1.frame(self.text_buf.as_bytes());
+        for _ in 0..3 {
+            b.0.num(0);
+        }
+        for raw in [&zero[..], b"", b""] {
+            b.1.frame(raw);
+        }
+        for n in [wall, 0, node] {
+            b.num(n);
+        }
+        b.text("request");
+        b.text(outcome);
+        b.0.opt_text(step);
+        b.1.frame(step_lower.as_bytes());
+        b.text(finish);
+        b.num(0);
+        b.text("0");
+        b.num(0);
+        b.num(u64::try_from(unit.classes.len()).unwrap_or(u64::MAX));
+        for (class, micros) in &unit.classes {
+            let qty = decimal(u128::from(*micros), MICROS);
+            b.text(class);
+            b.text(&qty);
+            b.0.num(0);
+            b.1.frame(b"Count");
+            b.num(0);
+        }
+        for n in [0, u64::from(sealed.fee_count), 0] {
+            b.num(n);
+        }
+        b.1.frame(b"");
+        b.text("");
+        for _ in 0..10 {
+            b.0.num(0);
+        }
+        for raw in [
+            b"" as &[u8],
+            b"",
+            b"",
+            b"",
+            &zero,
+            &zero,
+            &zero,
+            &zero,
+            &zero,
+            b"",
+        ] {
+            b.1.frame(raw);
+        }
+        b.num(unit.arrived_ms);
+        self.text_buf.clear();
+        let _ = write!(
+            self.text_buf,
+            "{}\u{1f}{}\u{1f}{}",
+            unit.group.as_deref().unwrap_or_default(),
+            unit.named.as_deref().unwrap_or_default(),
+            unit.provider.as_deref().unwrap_or_default(),
+        );
+        b.text(&self.text_buf);
+        b.0.bytes(&[0; 16]);
+        b.1.frame(b"00000000000000000000000000000000");
+        for n in [
+            u64::from(unit.status),
+            0,
+            unit.total_us,
+            0,
+            u64::from(unit.attempts),
+        ] {
+            b.num(n);
+        }
+        b.0.opt_text(None);
+        b.0.num(0);
+        let (state, reason) = delivery(unit);
+        b.text(state);
+        b.text(reason.unwrap_or_default());
+        b.num(unit.body_bytes);
         let (seq, prev) = (self.seq + 1, self.head);
-        let mut line = f.link(linked_ms, seq, &prev, wall);
-        let mut w = Writer::default();
-        w.text(body::LINK_TAG);
-        w.text(LINK_V1);
-        w.num(seq);
-        w.bytes(&prev);
-        w.bytes(&line.hash);
-        w.num(linked_ms);
-        let mut frame = w.finish();
-        frame.extend_from_slice(&content);
-        let body: Arc<[u8]> = Arc::from(frame);
+        let mut line = b.1.link(linked_ms, seq, &prev, wall);
+        self.frame.clear();
+        self.frame
+            .text(body::LINK_TAG)
+            .text(LINK_V1)
+            .num(seq)
+            .bytes(&prev)
+            .bytes(&line.hash)
+            .num(linked_ms);
+        self.frame.extend(self.scratch.as_slice());
+        let body: Arc<[u8]> = Arc::from(self.frame.as_slice());
         line.body = Arc::clone(&body);
         line.at = self.journal(body, linked_ms);
         self.push(line);
@@ -1482,7 +1607,8 @@ fn ended(end: End) -> (&'static str, Option<&'static str>, &'static str) {
 }
 
 /// A unit's line content as rc1 journals it after the line's fixed header (`journal_body` from the subject on, the
-/// unit facts and the delivery tail).
+/// unit facts and the delivery tail). Kept in tests as the golden reference for one-pass [`Chain::link_unit`].
+#[cfg(test)]
 fn unit_content(sealed: &Sealed, node: u64) -> Vec<u8> {
     let unit = &sealed.unit;
     let (outcome, step, finish) = ended(unit.end);

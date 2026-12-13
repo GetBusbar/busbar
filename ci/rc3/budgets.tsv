@@ -17,9 +17,11 @@
 # xdialect A2A streaming parity, hook child-call routing + hook refusal + twilio budget cut + open-body HMAC head timeout +
 # session drain): reallocated 2,100 unused lines (-1,250 busbar-admin, -850 busbar-config -> +200 busbar-host,
 # +1,900 busbar-engine); sum remains 59,291 (C-43 ceiling unchanged).
+# Engine hot-path perf + validate D_TRUST_PATH parity (Fixes #1, #4, #6, #10, #11, #12): reallocated 270 unused lines
+# (-40 busbar-core, -95 busbar-admin, -115 busbar-config, -20 busbar-host -> +270 busbar-engine); sum remains 59,291 (C-43 ceiling unchanged).
 busbar-errors	48
-busbar-core	1783
-busbar-admin	8279
-busbar-config	7613
-busbar-host	8907
-busbar-engine	32661
+busbar-core	1743
+busbar-admin	8184
+busbar-config	7498
+busbar-host	8887
+busbar-engine	32931

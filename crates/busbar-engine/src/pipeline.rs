@@ -95,6 +95,9 @@ pub struct Serving {
     plaintext_audited: Vec<AtomicBool>,
     /// Attached `KindCode::Hook` runtime (word hooks, route/send/output gates & taps).
     pub(crate) hooks: Option<Arc<crate::hooks::HookRuntime>>,
+    /// Precomputed per-serving hook work flags (avoids rebuilding hook lists per request).
+    pub(crate) has_output_hooks: bool,
+    pub(crate) has_project_hooks: bool,
     /// Held push targets and outbound webhook delivery hub (`PUSH_TARGET` / `I_PUSH` / `P_PUSH`).
     pub(crate) push: Option<Arc<crate::push::PushHub>>,
     /// Shared long-lived upstream channels (`CHANNEL` / `CH_READY` / `DEMUX` / `EX_MSG`).
@@ -253,6 +256,8 @@ impl Serving {
             route_chains: Vec::new(),
             plaintext_audited,
             hooks: None,
+            has_output_hooks: false,
+            has_project_hooks: false,
             push: None,
             channels: Arc::new(crate::channel::ChannelHub::new()),
             signals: Arc::new(crate::channel::SignalHub::new()),
@@ -305,6 +310,16 @@ impl Serving {
 
     /// Attaches a [`crate::hooks::HookRuntime`] to this serving.
     pub fn with_hooks(mut self, hooks: Arc<crate::hooks::HookRuntime>) -> Self {
+        let names: Vec<&str> = self
+            .snapshot
+            .section_hooks
+            .iter()
+            .chain(self.snapshot.sets.iter().flat_map(|s| &s.hooks))
+            .chain(self.snapshot.members.iter().flat_map(|m| &m.hooks))
+            .map(String::as_str)
+            .collect();
+        self.has_output_hooks = hooks.has_output_work(&names);
+        self.has_project_hooks = hooks.has_project_work(&names);
         self.hooks = Some(hooks);
         self
     }
@@ -1315,16 +1330,15 @@ impl Node {
         let Some(kind) = serving.snapshot.kind(route.id) else {
             return Grants::default();
         };
-        let root = self
-            .keys
-            .get(id)
-            .map(|key| key.data_grants())
-            .unwrap_or_default();
+        let root = self.keys.entry(id);
         let names: Vec<String> = scopes
             .iter()
             .filter(|(scoped, _)| scoped == kind)
             .flat_map(|(_, names)| names.iter())
-            .filter(|name| root.permits(term, name))
+            .filter(|name| {
+                root.as_deref()
+                    .is_some_and(|e| e.grants.permits(term, name))
+            })
             .cloned()
             .collect();
         let field = format!("allowed_{term}");
@@ -1527,9 +1541,10 @@ impl Node {
             Principal::Key {
                 id, admin: None, ..
             } => {
-                let key = self.keys.get(id);
                 return Cow::Owned(
-                    key.map(|key| Grants::of_key(&key.grants))
+                    self.keys
+                        .entry(id)
+                        .map(|e| e.grants.clone())
                         .unwrap_or_default(),
                 );
             }
@@ -1969,9 +1984,10 @@ impl Node {
             if method == "GET" && path == crate::connections::CONNECT_PATH {
                 let conns = self.connections.load_full();
                 if let Principal::Key { id, .. } | Principal::Delegate { id, .. } = &principal {
-                    let key_aud = self.keys.get(id).and_then(|key| key.audience);
+                    let entry = self.keys.entry(id);
+                    let key_aud = entry.as_deref().and_then(|e| e.key.audience.as_deref());
                     let admitted = match conns.as_deref() {
-                        Some(conns) => conns.admits_audience(key_aud.as_deref()),
+                        Some(conns) => conns.admits_audience(key_aud),
                         None => key_aud.is_none(),
                     };
                     if !admitted {
@@ -2005,10 +2021,19 @@ impl Node {
                 return flush(out).await;
             }
             if let Some((mut serving, mut route)) = matched {
+                let key_entry = match &principal {
+                    Principal::Key { id, .. } | Principal::Delegate { id, .. } => {
+                        self.keys.entry(id)
+                    }
+                    _ => None,
+                };
                 // RFC 8707 audience binding: a core-signed key's audience must match the route's audience exactly.
-                if let Principal::Key { id, .. } | Principal::Delegate { id, .. } = &principal {
-                    let key_aud = self.keys.get(id).and_then(|key| key.audience);
-                    if key_aud.as_deref() != route.audience.as_deref() {
+                if matches!(
+                    principal,
+                    Principal::Key { .. } | Principal::Delegate { .. }
+                ) {
+                    let key_aud = key_entry.as_deref().and_then(|e| e.key.audience.as_deref());
+                    if key_aud != route.audience.as_deref() {
                         let challenge = challenge_for(Some((serving, route)), true);
                         crate::envelope::refuse(
                             Some((serving, route)),
@@ -2030,6 +2055,10 @@ impl Node {
                     Cow::Borrowed(&anon.grants)
                 } else {
                     match &principal {
+                        Principal::Key { admin: None, .. } => key_entry.as_deref().map_or_else(
+                            || Cow::Owned(Grants::default()),
+                            |e| Cow::Borrowed(&e.grants),
+                        ),
                         Principal::Delegate { id, scopes, .. } => {
                             Cow::Owned(self.delegated(id, scopes, serving, route))
                         }
@@ -2122,8 +2151,8 @@ impl Node {
                         match &principal {
                             Principal::Key { id, .. } | Principal::Delegate { id, .. } => (
                                 Some(id.as_str()),
-                                self.keys.get(id).and_then(|key| key.group),
                                 None,
+                                key_entry.as_deref().and_then(|e| e.key.group.as_deref()),
                             ),
                             Principal::Identity {
                                 provider,
@@ -2400,6 +2429,10 @@ impl<R: Respond> Respond for Timed<'_, R> {
         all.push(&stamped);
         all.extend_from_slice(rest);
         self.out.emit(pieces, arg, &all)
+    }
+
+    fn has_pending(&self) -> bool {
+        self.out.has_pending()
     }
 
     async fn flush(&mut self) -> Result<(), String> {

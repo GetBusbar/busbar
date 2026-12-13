@@ -278,6 +278,21 @@ struct State {
     past: BTreeMap<money::Cell, u128>,
     /// Every node's committed usage of the budget windows current at boot (rc1's hydrated budget cells).
     budgets: BTreeMap<money::Use, u128>,
+    /// Cached metric series handles for `seal_batch` (bounded to avoid unbounded cardinality growth).
+    metric_counters: Vec<(
+        String,
+        String,
+        String,
+        &'static str,
+        crate::metrics::SeriesHandle,
+    )>,
+    metric_durations: Vec<(
+        String,
+        String,
+        String,
+        crate::metrics::SeriesHandle,
+        Vec<f64>,
+    )>,
 }
 
 /// The group tree Admit judges against: config.yaml's `groups:` and every group the admin API created, the frozen
@@ -1318,6 +1333,8 @@ impl Ledger {
             }
         }
         let store = self.latch.live();
+        let reg = crate::metrics::registry();
+        let record_metrics = !reg.is_off();
         let mut state = self.state();
         for (unit, linked_ms, fee_count, costs, era, buckets) in prepared {
             state.seq += 1;
@@ -1353,36 +1370,70 @@ impl Ledger {
                     self.latch.stamp(linked_ms);
                 }
             }
-            if sealed.unit.instance != ADMIN {
+            if record_metrics && sealed.unit.instance != ADMIN {
                 let outcome = match sealed.unit.end {
                     End::Completed => "ok",
                     End::Refused(_) => "refused",
                     End::Failed | End::CallerGone => "error",
                 };
-                let ingress = sealed.unit.ingress_protocol.as_deref().unwrap_or("http");
-                let set_label = crate::frozen_customer_text::METRIC_LABEL_GROUP;
-                let set_name = sealed.unit.named.as_deref().unwrap_or("none");
-                crate::metrics::count(
-                    "busbar_plane_requests_total",
-                    &[
-                        ("plane", sealed.unit.instance.as_str()),
-                        ("ingress_protocol", ingress),
-                        (set_label, set_name),
-                        ("outcome", outcome),
-                    ],
-                    1,
+                let (plane, ingress, set_name) = (
+                    sealed.unit.instance.as_str(),
+                    sealed.unit.ingress_protocol.as_deref().unwrap_or("http"),
+                    sealed.unit.named.as_deref().unwrap_or("none"),
                 );
+                let labels = [
+                    ("plane", plane),
+                    ("ingress_protocol", ingress),
+                    (crate::frozen_customer_text::METRIC_LABEL_GROUP, set_name),
+                    ("outcome", outcome),
+                ];
+                if let Some(e) = state
+                    .metric_counters
+                    .iter()
+                    .find(|e| e.0 == plane && e.1 == ingress && e.2 == set_name && e.3 == outcome)
+                {
+                    e.4.count_add(1);
+                } else if let Some(h) = reg.handle(
+                    busbar_plugin_sdk::export::FAMILY_COUNTER,
+                    "busbar_plane_requests_total",
+                    &labels,
+                ) {
+                    h.count_add(1);
+                    if state.metric_counters.len() < 256 {
+                        state.metric_counters.push((
+                            plane.into(),
+                            ingress.into(),
+                            set_name.into(),
+                            outcome,
+                            h,
+                        ));
+                    }
+                }
                 let dur_s = f64::from(u32::try_from(sealed.unit.total_us).unwrap_or(u32::MAX))
                     / 1_000_000.0;
-                crate::metrics::observe(
+                if let Some(e) = state
+                    .metric_durations
+                    .iter_mut()
+                    .find(|e| e.0 == plane && e.1 == ingress && e.2 == set_name)
+                {
+                    e.4.push(dur_s);
+                } else if let Some(h) = reg.handle(
+                    busbar_plugin_sdk::export::FAMILY_SUMMARY,
                     "busbar_plane_request_duration_seconds",
-                    &[
-                        ("plane", sealed.unit.instance.as_str()),
-                        ("ingress_protocol", ingress),
-                        (set_label, set_name),
-                    ],
-                    dur_s,
-                );
+                    &labels[..3],
+                ) {
+                    if state.metric_durations.len() < 256 {
+                        state.metric_durations.push((
+                            plane.into(),
+                            ingress.into(),
+                            set_name.into(),
+                            h,
+                            vec![dur_s],
+                        ));
+                    } else {
+                        h.observe_batch(&[dur_s], std::time::Instant::now(), reg.width());
+                    }
+                }
             }
             if let Some(hub) = self.exports.load().as_deref() {
                 if sealed.unit.instance != ADMIN {
@@ -1407,6 +1458,16 @@ impl Ledger {
                 state.sealed.pop_front();
             }
             state.sealed.push_back(sealed);
+        }
+        if record_metrics {
+            let now = std::time::Instant::now();
+            let width = reg.width();
+            for (_, _, _, h, durs) in &mut state.metric_durations {
+                if !durs.is_empty() {
+                    h.observe_batch(durs, now, width);
+                    durs.clear();
+                }
+            }
         }
         drop(state);
         self.records_notify.notify_waiters();
