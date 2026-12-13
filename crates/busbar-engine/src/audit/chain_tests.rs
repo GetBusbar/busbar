@@ -259,3 +259,175 @@ fn a_confirm_dropped_at_its_deadline_loses_nothing() {
     let bare = Ledger::new(Vec::new(), Vec::new());
     assert!(crate::journal::fixture::run(bare.confirm(1)).is_err());
 }
+
+#[test]
+fn fused_link_unit_matches_unit_content_and_publish_byte_for_byte() {
+    let cases = [
+        (
+            End::Completed,
+            None,
+            None,
+            None,
+            None,
+            None,
+            200u16,
+            0u32,
+            0u64,
+        ),
+        (
+            End::Completed,
+            Some("bbk_1"),
+            Some("team-a"),
+            Some("pool-1"),
+            Some("gpt-4o"),
+            Some("openai"),
+            200,
+            1,
+            300,
+        ),
+        (
+            End::Refused("denied"),
+            Some("bbk_2"),
+            None,
+            None,
+            None,
+            None,
+            403,
+            0,
+            0,
+        ),
+        (
+            End::Refused("not_found"),
+            None,
+            None,
+            Some("p"),
+            None,
+            None,
+            404,
+            0,
+            0,
+        ),
+        (
+            End::Refused("rate_limited"),
+            Some("bbk_3"),
+            Some("g"),
+            None,
+            None,
+            None,
+            429,
+            0,
+            0,
+        ),
+        (
+            End::Refused("budget"),
+            Some("bbk_3"),
+            Some("g"),
+            None,
+            None,
+            None,
+            402,
+            0,
+            0,
+        ),
+        (
+            End::Refused("other"),
+            None,
+            None,
+            None,
+            None,
+            None,
+            502,
+            1,
+            0,
+        ),
+        (
+            End::Failed,
+            None,
+            None,
+            Some("p"),
+            Some("m"),
+            Some("prov"),
+            0,
+            2,
+            0,
+        ),
+        (
+            End::CallerGone,
+            Some("bbk_4"),
+            None,
+            None,
+            Some("m"),
+            None,
+            200,
+            1,
+            128,
+        ),
+        (End::CallerGone, None, None, None, None, None, 0, 1, 0),
+    ];
+    let mut chain = Chain::default();
+    let node = 0x1122_3344_5566_7788u64;
+    for (idx, (end, key, group, named, member, provider, status, attempts, body_bytes)) in
+        cases.into_iter().enumerate()
+    {
+        let seq = (idx as u64) + 1;
+        let prev = chain.head;
+        let linked_ms = 1_700_000_000_000 + seq * 1_000;
+        let mut unit = Unit {
+            request_id: 100 + seq,
+            arrived_ms: linked_ms - 15,
+            instance: if idx == 0 {
+                ADMIN.to_owned()
+            } else {
+                "llm".to_owned()
+            },
+            key: key.map(str::to_owned),
+            group: group.map(str::to_owned),
+            named: named.map(str::to_owned),
+            member: member.map(str::to_owned),
+            provider: provider.map(str::to_owned),
+            status,
+            attempts,
+            total_us: 420 + seq,
+            body_bytes,
+            end,
+            ..Unit::default()
+        };
+        if idx % 2 == 1 {
+            unit.classes.push(("input_tokens".to_owned(), 12_500_000));
+            unit.classes.push(("output_tokens".to_owned(), 3_000_000));
+        }
+        let sealed = Sealed {
+            seq,
+            unit,
+            fee_count: u32::try_from(idx % 3).unwrap_or(0),
+            costs: None,
+        };
+        // Golden reference: old unit_content + publish(&content, false) + header.
+        let ref_content = unit_content(&sealed, node);
+        let (ref_f, ref_wall) = publish(&ref_content, false).expect("reference publish");
+        let ref_line = ref_f.link(linked_ms, seq, &prev, ref_wall);
+        let mut ref_w = Writer::default();
+        ref_w.text(body::LINK_TAG);
+        ref_w.text(LINK_V1);
+        ref_w.num(seq);
+        ref_w.bytes(&prev);
+        ref_w.bytes(&ref_line.hash);
+        ref_w.num(linked_ms);
+        let mut ref_frame = ref_w.finish();
+        ref_frame.extend_from_slice(&ref_content);
+
+        chain.link_unit(&sealed, node, linked_ms);
+        let got = chain.lines.back().expect("linked line");
+        assert_eq!(got.hash, ref_line.hash, "case {idx}: hash mismatch");
+        assert_eq!(got.wall, ref_line.wall, "case {idx}: wall mismatch");
+        assert_eq!(
+            got.body.as_ref(),
+            ref_frame.as_slice(),
+            "case {idx}: body mismatch"
+        );
+        assert!(
+            recomputes(&got.body, got.at),
+            "case {idx}: recomputes failed"
+        );
+    }
+}
