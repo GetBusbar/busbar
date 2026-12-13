@@ -404,7 +404,7 @@ impl Chain {
                         ));
                     }
                     let acceptance = busbar_host::egress::Accept(accept(name));
-                    let (bound, secrets) = match custody {
+                    let (bound, secrets, trust) = match custody {
                         Some(c) => c.bind_config(image, settings).map_err(|refusal| {
                             Refusal::new(
                                 BOOT_FATAL,
@@ -414,9 +414,9 @@ impl Chain {
                                 ),
                             )
                         })?,
-                        None => (settings.to_owned(), Vec::new()),
+                        None => (settings.to_owned(), Vec::new(), std::collections::HashMap::new()),
                     };
-                    let held = opening.map(|o| o.clone().holding_all(secrets));
+                    let held = opening.map(|o| o.clone().holding_all(secrets).trusting(trust));
                     let opened = Auth::open_granted(
                         image,
                         name,
