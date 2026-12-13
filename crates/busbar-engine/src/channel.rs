@@ -675,6 +675,7 @@ impl ChannelHub {
         let Some(program) = spec.argv.first() else {
             return Err(format!("member `{}` has empty command argv", member.name));
         };
+        validate_stdio_command(&member.name, program, spec)?;
         let mut cmd = Command::new(program);
         if spec.argv.len() > 1 {
             cmd.args(&spec.argv[1..]);
@@ -1275,6 +1276,34 @@ impl SseFramer {
     }
 }
 
+/// Defense-in-depth validation for operator-configured stdio child commands (`config.yaml` origin only):
+/// rejects empty program names, NUL/control characters in executable/cwd/argv, and invalid environment keys.
+fn validate_stdio_command(
+    member: &str,
+    program: &str,
+    spec: &busbar_config::StdioCommand,
+) -> Result<(), String> {
+    if program.trim().is_empty() || program.chars().any(char::is_control) {
+        return Err(format!(
+            "member `{member}` has invalid stdio command program"
+        ));
+    }
+    if spec.argv.iter().any(|a| a.contains('\0')) {
+        return Err(format!("member `{member}` command argv contains NUL"));
+    }
+    if let Some(cwd) = &spec.cwd {
+        if cwd.is_empty() || cwd.chars().any(char::is_control) {
+            return Err(format!("member `{member}` command cwd is invalid"));
+        }
+    }
+    for (k, v) in &spec.env {
+        if k.is_empty() || k.contains('=') || k.chars().any(char::is_control) || v.contains('\0') {
+            return Err(format!("member `{member}` command env entry is invalid"));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1290,5 +1319,28 @@ mod tests {
         let empty_flood = "data:\n".repeat(70_000);
         assert!(framer2.push(empty_flood.as_bytes(), &mut out).is_err());
         assert!(out.is_empty());
+    }
+
+    #[test]
+    fn stdio_command_validation_rejects_control_chars_and_nul() {
+        let ok = busbar_config::StdioCommand {
+            argv: vec!["/usr/bin/env".into(), "foo".into()],
+            cwd: Some("/tmp".into()),
+            env: vec![("KEY".into(), "val".into())],
+        };
+        assert!(validate_stdio_command("m", &ok.argv[0], &ok).is_ok());
+        assert!(validate_stdio_command("m", "bad\nprog", &ok).is_err());
+        let bad_arg = busbar_config::StdioCommand {
+            argv: vec!["/bin/true".into(), "a\0b".into()],
+            cwd: None,
+            env: Vec::new(),
+        };
+        assert!(validate_stdio_command("m", &bad_arg.argv[0], &bad_arg).is_err());
+        let bad_env = busbar_config::StdioCommand {
+            argv: vec!["/bin/true".into()],
+            cwd: None,
+            env: vec![("A=B".into(), "1".into())],
+        };
+        assert!(validate_stdio_command("m", &bad_env.argv[0], &bad_env).is_err());
     }
 }

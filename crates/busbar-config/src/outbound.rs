@@ -6,7 +6,10 @@
 //! `telemetry.response_headers.server_timing` (1.5.x's `advanced.response_headers`), the one response header core
 //! adds on request.
 
+use std::sync::Arc;
+
 use busbar_errors::Refusal;
+use busbar_host::carriers::SecurityHeaders;
 use busbar_host::tls::{Destination, Outbound, Trust};
 use busbar_plugin_sdk::yaml::prelude::*;
 
@@ -175,6 +178,74 @@ pub(crate) fn route_policy(doc: &Value) -> bool {
     response_header(doc, "route_policy")
 }
 
+/// `telemetry.response_headers.strict_transport_security` and `content_type_options` (with 1.5.x fallback
+/// under `advanced.response_headers`). Defaults match rc1: HSTS `max-age=31536000` over TLS, `nosniff` on.
+pub(crate) fn security_headers(doc: &Value) -> Result<SecurityHeaders, Refusal> {
+    let Some(rh) = ["telemetry", "advanced"]
+        .iter()
+        .find_map(|root| doc.get(root).and_then(|r| r.get("response_headers")))
+        .filter(|v| !v.is_null())
+    else {
+        return Ok(SecurityHeaders::default());
+    };
+    let nosniff = match rh.get("content_type_options").filter(|v| !v.is_null()) {
+        None => true,
+        Some(v) => v.as_bool().ok_or_else(|| {
+            refuse("response_headers.content_type_options: must be a boolean".into())
+        })?,
+    };
+    let hsts = match rh.get("strict_transport_security").filter(|v| !v.is_null()) {
+        None => SecurityHeaders::default().hsts,
+        Some(v) => parse_hsts(v)?,
+    };
+    Ok(SecurityHeaders { hsts, nosniff })
+}
+
+fn parse_hsts(v: &Value) -> Result<Option<Arc<str>>, Refusal> {
+    let Some(map) = v.as_mapping() else {
+        return Err(refuse(
+            "response_headers.strict_transport_security: must be a mapping".into(),
+        ));
+    };
+    let bool_field = |name, val: &Value| {
+        val.as_bool().ok_or_else(|| {
+            refuse(format!(
+                "response_headers.strict_transport_security.{name}: must be a boolean"
+            ))
+        })
+    };
+    let (mut enabled, mut max_age, mut include_subdomains, mut preload) =
+        (true, 31_536_000u64, false, false);
+    for (k, val) in map {
+        match k.as_str().unwrap_or_default() {
+            "enabled" => enabled = bool_field("enabled", val)?,
+            "max_age" => {
+                max_age = val.as_u64().ok_or_else(|| {
+                    refuse("response_headers.strict_transport_security.max_age: must be a non-negative integer".into())
+                })?;
+            }
+            "include_subdomains" => include_subdomains = bool_field("include_subdomains", val)?,
+            "preload" => preload = bool_field("preload", val)?,
+            other => {
+                return Err(refuse(format!(
+                    "response_headers.strict_transport_security: unknown field `{other}`"
+                )));
+            }
+        }
+    }
+    if !enabled {
+        return Ok(None);
+    }
+    let mut header = format!("max-age={max_age}");
+    if include_subdomains {
+        header.push_str("; includeSubDomains");
+    }
+    if preload {
+        header.push_str("; preload");
+    }
+    Ok(Some(Arc::from(header)))
+}
+
 fn response_header(doc: &Value, name: &str) -> bool {
     ["telemetry", "advanced"].iter().any(|root| {
         doc.get(root)
@@ -255,6 +326,32 @@ mod tests {
         .is_err());
         assert!(read(&doc(
             "outbound:\n  tls:\n    destinations:\n      - match: \"   \"\n"
+        ))
+        .is_err());
+    }
+
+    #[test]
+    fn security_headers_parse_defaults_overrides_and_refuse_unknown_fields() {
+        let def = security_headers(&doc("listen: a\n")).expect("defaults");
+        assert_eq!(def.hsts.as_deref(), Some("max-age=31536000"));
+        assert!(def.nosniff);
+        let custom = security_headers(&doc(
+            "telemetry:\n  response_headers:\n    content_type_options: false\n    strict_transport_security:\n      max_age: 600\n      include_subdomains: true\n      preload: true\n",
+        ))
+        .expect("custom");
+        assert_eq!(
+            custom.hsts.as_deref(),
+            Some("max-age=600; includeSubDomains; preload")
+        );
+        assert!(!custom.nosniff);
+        let off = security_headers(&doc(
+            "telemetry:\n  response_headers:\n    strict_transport_security:\n      enabled: false\n",
+        ))
+        .expect("off");
+        assert_eq!(off.hsts, None);
+        assert!(off.nosniff);
+        assert!(security_headers(&doc(
+            "telemetry:\n  response_headers:\n    strict_transport_security:\n      typo: true\n",
         ))
         .is_err());
     }

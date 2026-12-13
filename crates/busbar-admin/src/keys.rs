@@ -49,24 +49,21 @@ pub(crate) fn route_query(
                 .map_or_else(not_found, |key| Answer::new(200, view(&key, None))),
         ),
         ("PATCH", None) => Some(patch(keys, groups, rest, body)),
-        ("DELETE", None) => Some(
-            keys.delete(rest)
-                .map_or_else(not_found, |_| Answer::new(204, "")),
-        ),
+        ("DELETE", None) => Some(match keys.delete(rest) {
+            Ok(Some(_)) => Answer::new(204, ""),
+            Ok(None) => not_found(),
+            Err(why) => store_err("delete_key", &why),
+        }),
         ("POST", Some((id, "rotate"))) => Some(match keys.rotate(id) {
             Ok(Some((key, token))) => Answer::new(200, view(&key, Some(&token))),
             Ok(None) => Answer::refuse(404, "unknown_resource", format!("key `{id}` not found")),
-            Err(why) => {
-                eprintln!(
-                    "ERROR busbar: admin store operation failed operation=rotate_key error={why}"
-                );
-                Answer::new(500, "")
-            }
+            Err(why) => store_err("rotate_key", &why),
         }),
-        ("POST", Some((id, "revoke"))) => Some(keys.revoke(id).map_or_else(
-            || Answer::refuse(404, "unknown_resource", format!("key `{id}` not found")),
-            |key| Answer::new(200, format!(r#"{{"revoked":{}}}"#, quote(&key.id))),
-        )),
+        ("POST", Some((id, "revoke"))) => Some(match keys.revoke(id) {
+            Ok(Some(key)) => Answer::new(200, format!(r#"{{"revoked":{}}}"#, quote(&key.id))),
+            Ok(None) => Answer::refuse(404, "unknown_resource", format!("key `{id}` not found")),
+            Err(why) => store_err("revoke_key", &why),
+        }),
         _ => None,
     }
 }
@@ -99,17 +96,24 @@ pub(crate) fn mint_issuing(
     let Some(doc) = crate::object(body) else {
         return Answer::new(400, "");
     };
-    let text = |value: Option<&Value>| value.and_then(Value::as_str).map(str::to_owned);
+    let opt_str = |value: Option<&Value>| -> Result<Option<String>, ()> {
+        match value {
+            None => Ok(None),
+            Some(v) if v.is_null() => Ok(None),
+            Some(v) => v.as_str().map(|s| Some(s.to_owned())).ok_or(()),
+        }
+    };
     let admin = doc.get("admin").filter(|admin| !admin.is_null());
     let scope = match admin {
         None => None,
-        Some(admin) => match text(admin.get("scope")) {
-            Some(scope) if SCOPES.contains(&scope.as_str()) => Some(scope),
+        Some(admin) => match admin.get("scope").and_then(Value::as_str) {
+            Some(scope) if SCOPES.contains(&scope) => Some(scope.to_owned()),
             _ => return Answer::new(400, ""),
         },
     };
     let admin_verbs: Option<Vec<String>> = match admin.and_then(|a| a.get("verbs")) {
         None => None,
+        Some(v) if v.is_null() => None,
         Some(list) => match list.as_sequence().and_then(|items| {
             items
                 .iter()
@@ -165,10 +169,21 @@ pub(crate) fn mint_issuing(
     let Ok(labels) = parse_labels(doc.get("labels")) else {
         return Answer::new(400, "");
     };
+    let bad_opt = |k, ok: fn(&Value) -> bool| doc.get(k).is_some_and(|v| !v.is_null() && !ok(v));
+    if bad_opt("enabled", |v| v.as_bool().is_some())
+        || bad_opt("notes", |v| v.as_str().is_some())
+        || bad_opt("metadata", Value::is_mapping)
+    {
+        return Answer::new(400, "");
+    }
     let issue = match doc.get("issue") {
         None => Vec::new(),
-        Some(list) => match list.as_sequence() {
-            Some(kinds) => kinds.iter().filter_map(Value::as_str).collect::<Vec<_>>(),
+        Some(v) if v.is_null() => Vec::new(),
+        Some(list) => match list
+            .as_sequence()
+            .and_then(|kinds| kinds.iter().map(Value::as_str).collect::<Option<Vec<_>>>())
+        {
+            Some(kinds) => kinds,
             None => return Answer::new(400, ""),
         },
     };
@@ -180,7 +195,15 @@ pub(crate) fn mint_issuing(
         },
         _ => return Answer::bad("malformed_body", "`issue` names more than one kind; a mint issues at most one"),
     };
-    let (group, parent) = (text(doc.get("group")), text(doc.get("parent")));
+    let (Ok(name), Ok(group), Ok(parent), Ok(audience), Ok(expires_in)) = (
+        opt_str(doc.get("name")),
+        opt_str(doc.get("group")),
+        opt_str(doc.get("parent")),
+        opt_str(doc.get("audience")),
+        opt_str(doc.get("expires_in")),
+    ) else {
+        return Answer::new(400, "");
+    };
     let provision = match (group.as_deref(), parent.as_deref()) {
         (None, Some(_)) => return Answer::bad("parent_without_group", "`parent` was given without `group`; `parent` names the group to auto-provision `group` under, so `group` is required with it"),
         (None, None) => false,
@@ -190,7 +213,7 @@ pub(crate) fn mint_issuing(
         },
     };
     // The token's expiry: `expires_at` (Unix seconds) or `expires_in` (`<n>s`, `m`, `h` or `d`), never both.
-    let exp = match (doc.get("expires_at"), text(doc.get("expires_in"))) {
+    let exp = match (doc.get("expires_at").filter(|v| !v.is_null()), expires_in) {
         (None, None) => None,
         (Some(at), None) => match at.as_u64() {
             Some(at) if at <= busbar_engine::authn::now_s() => return past(),
@@ -204,11 +227,11 @@ pub(crate) fn mint_issuing(
         (Some(_), Some(_)) => return Answer::new(400, ""),
     };
     let asked = Mint {
-        name: text(doc.get("name")).unwrap_or_default(),
+        name: name.unwrap_or_default(),
         admin: scope,
         admin_verbs,
         group: group.clone(),
-        audience: text(doc.get("audience")),
+        audience,
         grants,
         labels,
         exp,
@@ -238,13 +261,13 @@ pub(crate) fn mint_issuing(
             let _ = write!(body, r#","group_provisioned":{provision}}}"#);
             Answer::new(201, body)
         }
-        Err(why) => {
-            eprintln!(
-                "ERROR busbar: admin store operation failed operation=create_key error={why}"
-            );
-            Answer::new(500, "")
-        }
+        Err(why) => store_err("create_key", &why),
     }
+}
+
+fn store_err(op: &str, why: &str) -> Answer {
+    eprintln!("ERROR busbar: admin store operation failed operation={op} error={why}");
+    Answer::new(500, "")
 }
 
 /// `PATCH /keys/{id}`: the body changes what it states of `enabled`, `group` (an existing group, or `null`),
@@ -292,26 +315,27 @@ fn patch(keys: &Keys, groups: &Groups, id: &str, body: &[u8]) -> Answer {
         if let Some(enabled) = enabled {
             key.enabled = enabled;
         }
-        if let Some(group) = group {
-            key.group = group;
+        if let Some(ref group) = group {
+            key.group.clone_from(group);
         }
         if let Some(expires_at) = expires_at {
             key.expires_at = expires_at;
         }
-        if let Some(labels) = labels {
-            key.labels = labels;
+        if let Some(ref labels) = labels {
+            key.labels.clone_from(labels);
         }
-        for (field, json) in grants {
-            match key.grants.iter_mut().find(|(held, _)| *held == field) {
-                Some((_, list)) => *list = json,
-                None => key.grants.push((field, json)),
+        for (field, json) in &grants {
+            match key.grants.iter_mut().find(|(held, _)| held == field) {
+                Some((_, list)) => list.clone_from(json),
+                None => key.grants.push((field.clone(), json.clone())),
             }
         }
     });
-    changed.map_or_else(
-        || Answer::refuse(404, "unknown_resource", format!("key `{id}` not found")),
-        |key| Answer::new(200, view(&key, None)),
-    )
+    match changed {
+        Ok(Some(key)) => Answer::new(200, view(&key, None)),
+        Ok(None) => Answer::refuse(404, "unknown_resource", format!("key `{id}` not found")),
+        Err(why) => store_err("patch_key", &why),
+    }
 }
 
 /// rc1's refusal of a key expiry that has already passed.
@@ -722,5 +746,34 @@ mod issue_tests {
             ("full", Some(&held)),
         );
         assert_eq!(equal.status, 201, "{}", equal.body);
+    }
+
+    #[test]
+    fn mint_refuses_wrong_typed_fields_with_400() {
+        let (keys, groups) = (
+            Keys::signed_by(busbar_engine::tokens::Signer::of_secret(&[7; 32]).ok()),
+            Groups::default(),
+        );
+        for bad in [
+            br#"{"name":"k","group":123}"#.as_slice(),
+            br#"{"name":"k","audience":true}"#.as_slice(),
+            br#"{"name":"k","parent":42}"#.as_slice(),
+            br#"{"name":"k","expires_in":60}"#.as_slice(),
+            br#"{"name":999}"#.as_slice(),
+            br#"{"name":"k","issue":[123]}"#.as_slice(),
+            br#"{"name":"k","enabled":"yes"}"#.as_slice(),
+        ] {
+            let ans = mint_issuing(&keys, &groups, bad, &[], ("full", None));
+            assert_eq!(
+                ans.status,
+                400,
+                "expected 400 for {:?}",
+                String::from_utf8_lossy(bad)
+            );
+        }
+        assert!(
+            keys.list().is_empty(),
+            "wrong-typed mints must mint nothing"
+        );
     }
 }

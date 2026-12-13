@@ -27,32 +27,17 @@ const SIGHT_EVERY: Duration = Duration::from_secs(30);
 /// rc1's `UNVERIFIED_SWEEP`: how often the held-back Verify refusal counts are written.
 const SWEEP_EVERY: Duration = Duration::from_secs(60);
 
-/// Starts the probers of `node`'s probed members; `None` when no member is probed.
+/// Starts the active-probe, trust-sighting and unverified-sweep loops across live generations.
 pub fn start(node: &Arc<Node>) -> Result<Option<Running>, Refusal> {
-    let probed = node
-        .servings()
-        .iter()
-        .any(|serving| serving.snapshot.members.iter().any(|m| m.probe.is_some()));
-    // A node whose planes hold trust counterparties sweeps its held-back destination_unverified counts.
-    let trusted = node
-        .servings()
-        .iter()
-        .any(|s| !s.snapshot.parties.is_empty());
-    if !probed && !trusted {
-        return Ok(None);
-    }
     let node = Arc::clone(node);
     carriers::background("busbar-probes", move || {
-        let mut tasks: Vec<Pin<Box<dyn Future<Output = ()>>>> = Vec::new();
-        if probed {
-            let active = Arc::clone(&node);
-            tasks.push(Box::pin(async move { prober_loop(&active).await }));
-        }
-        if trusted {
-            let sighted = Arc::clone(&node);
-            tasks.push(Box::pin(async move { sighter(&sighted).await }));
-            tasks.push(Box::pin(async move { sweeper(&node).await }));
-        }
+        let active = Arc::clone(&node);
+        let sighted = Arc::clone(&node);
+        let tasks: Vec<Pin<Box<dyn Future<Output = ()>>>> = vec![
+            Box::pin(async move { prober_loop(&active).await }),
+            Box::pin(async move { sighter(&sighted).await }),
+            Box::pin(async move { sweeper(&node).await }),
+        ];
         tasks
     })
     .map(Some)
