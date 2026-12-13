@@ -368,8 +368,6 @@ mysql = "MySQL store uses native client authentication and TLS that cannot use a
 
 [dev-dependencies]
 busbar-config = { path = "../../crates/busbar-config" }
-busbar-store-sqlite = { workspace = true }
-busbar-store-postgres = { workspace = true }
 busbar-hook-ranking = { workspace = true }
 busbar-plugin-loader = { path = "../../crates/plugin-loader", features = ["test-support"] }
 busbar-ports = { path = "../../crates/busbar-ports" }
@@ -379,7 +377,6 @@ tokio-tungstenite = { workspace = true }
 h2 = { workspace = true }
 busbar-plugin-test = { path = "../../crates/busbar-plugin-test" }
 url = { workspace = true }
-flate2 = { workspace = true }
 rustls = { workspace = true }
 rustls-pki-types = { workspace = true }
 tokio-rustls = { workspace = true }
@@ -387,22 +384,18 @@ hyper = { workspace = true }
 hyper-util = { workspace = true }
 http = { workspace = true }
 http-body = { workspace = true }
-async-trait = { workspace = true }
 busbar-plane-models = { workspace = true }
 busbar-plane-tools = { workspace = true }
 busbar-plane-agents = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal", "io-util", "test-util"] }
 reqwest = { workspace = true, features = ["json"] }
-axum = { workspace = true, features = ["http1"] }
 http-body-util = { workspace = true }
 futures = { workspace = true }
 base64 = { workspace = true }
 bytes = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-tower = { workspace = true, features = ["util"] }
 tracing = { workspace = true }
-tracing-subscriber = { workspace = true }
 opentelemetry-proto = { workspace = true }
 prost = { workspace = true }
 hex = { workspace = true }
@@ -413,11 +406,6 @@ str0m = { version = "=0.24.1", default-features = false }
 str0m-proto = { version = "=0.7.0", default-features = false }
 sctp-proto = { version = "=0.11.0", default-features = false }
 dimpl = { version = "=0.9.0", default-features = false }
-
-# The root tests' counting allocator (UNSAFE-MIN §4.4, 4793e7b460). Not tikv-jemalloc-ctl: the distribution
-# graph carries no `paste` (f47845ac8b); the root tests read allocations through this allocator.
-[target.'cfg(not(target_env = "msvc"))'.dev-dependencies]
-stats_alloc = { workspace = true }
 
 # THE ROOT TESTS (CI-SLO, autotests = false above): every tests/*.rs is a module of one of four test binaries
 # (tests/root_N/main.rs), so the suite links four times instead of once per file (~190 links of the whole test
@@ -543,7 +531,8 @@ busbar-secret-file = { git = "https://github.com/GetBusbar/busbar-secret-file", 
 # sends RST_STREAM CANCEL also after a finished answer, and a sized HTTP/2 body's one DATA carries END_STREAM.
 # 029438ab2d (rc1 hotfix on 85c2ce29, busbar-transport-http!128): an HTTP/2 dial refuses a sealed query value
 # (R_UNSUPPORTED) before hyper sees it; hyper's HTTP/2 client loses the target's sealed places (W-FORK-LABELS).
-busbar-transport-http = { git = "https://github.com/GetBusbar/busbar-transport-http", rev = "029438ab2d2e3f17782f70eb8f20b3d1810cb3e4" }
+# 76e7cb5614 (dev): carries 4cdbcc7 (dial scratch removal + END waker reuse) and bd39242 (O(N) HTTP/1.1 header grouping).
+busbar-transport-http = { git = "https://github.com/GetBusbar/busbar-transport-http", rev = "4440c38c9950a75517bc7901ed94c421aaba359c" }
 # THE OUTBOUND HEADER STYLES (kind: auth): the logic crate the root links on its `auths` axis
 # (row `auth-header`), pulled at a pinned rev (P5; OWNER Q99 keep the split). The pin ranks
 # 1.5.5's `bearer` and `api-key` first (arch-audit u29 F1, busbar-auth-header #35).

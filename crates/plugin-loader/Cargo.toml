@@ -91,7 +91,6 @@ tracing-core = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "io-util"] }
 h2 = { workspace = true }
 log = { workspace = true }
-tungstenite = { workspace = true }
 busbar-contract = { path = "../busbar-contract", features = ["test-seal", "stage-probe"] }
 # The LEASE-HANDED surface rule (tests/lease_surface.rs) reads the loader's own source; the native inspection targets check prints the syn node it cannot evaluate.
 syn = { workspace = true, features = ["extra-traits"] }

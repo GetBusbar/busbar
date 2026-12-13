@@ -180,23 +180,66 @@ allow = [
 ]
 
 # ── cargo-deny [bans] ─────────────────────────────────────────────────────────────────────────────
-# ONE protocol = ONE library, ONE crypto backend = ring (BUSBAR-1.6.0.md §Libraries). Rendered into
-# every plugin's deny.toml; `cargo deny check` runs on it in the harness. These apply to the whole
-# graph, dev-dependencies included.
+# ONE protocol = ONE library, ONE crypto backend = AWS-LC through busbar-crypto (engine-only; plugins
+# route all crypto & TLS exclusively through busbar-plugin-sdk Host). Rendered into every plugin's
+# deny.toml; `cargo deny check` runs on it in the harness.
 [bans]
 multiple-versions = "deny"
 deny = [
-    { crate = "openssl", reason = "TLS is rustls (core-only); no OpenSSL anywhere in the fleet" },
-    { crate = "openssl-sys", reason = "TLS is rustls (core-only); no OpenSSL anywhere in the fleet" },
-    { crate = "native-tls", reason = "TLS is rustls (core-only); no platform TLS anywhere in the fleet" },
     { crate = "hyper:<1", reason = "HTTP is hyper 1; no hyper 0.14 stack" },
-    { crate = "rustls:<0.23", reason = "one rustls major (0.23) fleet-wide" },
-    { crate = "ring:<0.17", reason = "one ring major (0.17) fleet-wide" },
     { crate = "serde_yaml", reason = "unmaintained; YAML is serde-saphyr through busbar_contract::yaml" },
     { crate = "unsafe-libyaml", reason = "unmaintained C translation (RUSTSEC-2024-0449); YAML is serde-saphyr through busbar_contract::yaml" },
     { crate = "yaml_serde", reason = "rests on libyaml-rs, a c2rust translation; YAML is serde-saphyr through busbar_contract::yaml" },
     { crate = "libyaml-rs", reason = "c2rust translation of libyaml (renamed unsafe-libyaml); YAML is serde-saphyr through busbar_contract::yaml" },
     { crate = "paste", reason = "unmaintained (RUSTSEC-2024-0436)" },
+    # ZERO-SHADOW-CRYPTO (plugins route crypto & TLS exclusively through busbar-plugin-sdk Host)
+    { crate = "rustls", reason = "ZERO-SHADOW-CRYPTO: TLS lives only in busbar-crypto / engine connector" },
+    { crate = "rustls-webpki", reason = "ZERO-SHADOW-CRYPTO: TLS/X.509 lives only in busbar-crypto" },
+    { crate = "tokio-rustls", reason = "ZERO-SHADOW-CRYPTO: TLS lives only in engine connector" },
+    { crate = "hyper-rustls", reason = "ZERO-SHADOW-CRYPTO: TLS lives only in engine connector" },
+    { crate = "ring", reason = "ZERO-SHADOW-CRYPTO: plugins use Host crypto; no ring" },
+    { crate = "aws-lc-rs", reason = "ZERO-SHADOW-CRYPTO: plugins use Host crypto; AWS-LC lives only in busbar-crypto-backend" },
+    { crate = "aws-lc-sys", reason = "ZERO-SHADOW-CRYPTO: AWS-LC lives only in busbar-crypto-backend" },
+    { crate = "aws-lc-fips-sys", reason = "ZERO-SHADOW-CRYPTO: AWS-LC FIPS lives only in busbar-crypto-fips" },
+    { crate = "openssl", reason = "ZERO-SHADOW-CRYPTO: no OpenSSL" },
+    { crate = "openssl-sys", reason = "ZERO-SHADOW-CRYPTO: no OpenSSL (C)" },
+    { crate = "native-tls", reason = "ZERO-SHADOW-CRYPTO: no platform TLS" },
+    { crate = "boring", reason = "ZERO-SHADOW-CRYPTO: no BoringSSL" },
+    { crate = "boring-sys", reason = "ZERO-SHADOW-CRYPTO: no BoringSSL" },
+    { crate = "libsodium-sys", reason = "ZERO-SHADOW-CRYPTO: no libsodium" },
+    { crate = "sodiumoxide", reason = "ZERO-SHADOW-CRYPTO: no libsodium" },
+    { crate = "sha1", reason = "ZERO-SHADOW-CRYPTO: use Host::digest" },
+    { crate = "sha2", reason = "ZERO-SHADOW-CRYPTO: use Host::digest" },
+    { crate = "sha3", reason = "ZERO-SHADOW-CRYPTO: use Host::digest" },
+    { crate = "md-5", reason = "ZERO-SHADOW-CRYPTO: use Host::digest" },
+    { crate = "md5", reason = "ZERO-SHADOW-CRYPTO: use Host::digest" },
+    { crate = "hmac", reason = "ZERO-SHADOW-CRYPTO: use Host::hmac" },
+    { crate = "aes", reason = "ZERO-SHADOW-CRYPTO: use Host cipher" },
+    { crate = "aes-gcm", reason = "ZERO-SHADOW-CRYPTO: use Host AEAD" },
+    { crate = "chacha20", reason = "ZERO-SHADOW-CRYPTO: use Host crypto" },
+    { crate = "chacha20poly1305", reason = "ZERO-SHADOW-CRYPTO: use Host AEAD" },
+    { crate = "cipher", reason = "ZERO-SHADOW-CRYPTO: use Host cipher" },
+    { crate = "digest", reason = "ZERO-SHADOW-CRYPTO: use Host::digest" },
+    { crate = "hkdf", reason = "ZERO-SHADOW-CRYPTO: use Host KDF" },
+    { crate = "pbkdf2", reason = "ZERO-SHADOW-CRYPTO: use Host KDF" },
+    { crate = "p256", reason = "ZERO-SHADOW-CRYPTO: use Host sign/verify" },
+    { crate = "p384", reason = "ZERO-SHADOW-CRYPTO: use Host sign/verify" },
+    { crate = "p521", reason = "ZERO-SHADOW-CRYPTO: use Host sign/verify" },
+    { crate = "rsa", reason = "ZERO-SHADOW-CRYPTO: use Host sign/verify" },
+    { crate = "ed25519", reason = "ZERO-SHADOW-CRYPTO: use Host sign/verify" },
+    { crate = "ed25519-dalek", reason = "ZERO-SHADOW-CRYPTO: use Host sign/verify" },
+    { crate = "curve25519-dalek", reason = "ZERO-SHADOW-CRYPTO: use Host crypto" },
+    { crate = "x25519-dalek", reason = "ZERO-SHADOW-CRYPTO: use Host crypto" },
+    { crate = "blake2", reason = "ZERO-SHADOW-CRYPTO: use Host::digest" },
+    { crate = "blake3", reason = "ZERO-SHADOW-CRYPTO: use Host::digest" },
+    { crate = "aead", reason = "ZERO-SHADOW-CRYPTO: use Host AEAD" },
+    { crate = "rcgen", reason = "ZERO-SHADOW-CRYPTO / RCGEN-OUT: no cert minting in plugins" },
+    { crate = "x509-parser", reason = "ZERO-SHADOW-CRYPTO: no X.509 parser in plugins" },
+    { crate = "str0m-aws-lc-rs", reason = "ZERO-SHADOW-CRYPTO: use Host crypto" },
+    { crate = "str0m-rust-crypto", reason = "ZERO-SHADOW-CRYPTO: use Host crypto" },
+    { crate = "str0m-openssl", reason = "ZERO-SHADOW-CRYPTO: use Host crypto" },
+    { crate = "str0m-apple-crypto", reason = "ZERO-SHADOW-CRYPTO: use Host crypto" },
+    { crate = "str0m-wincrypto", reason = "ZERO-SHADOW-CRYPTO: use Host crypto" },
 ]
 # Duplicate versions the fleet accepts beyond busbar's own. multiple-versions is "deny" (OWNER
 # 2026-10-02: no plugin may drag in a second version of anything busbar already uses); the fleet tool's
@@ -238,7 +281,6 @@ carriers = []
 # never a system library). Anything else with `links` is RED.
 [c-deps]
 allow = [
-    { crate = "ring", version = "0.17", features = [], reason = "the one crypto backend (accepted, §Libraries)" },
     { crate = "libsqlite3-sys", version = "=0.40.0", features = ["bundled"], reason = "SQLite compiled in for the sqlite store (rusqlite 0.42's line, bundling SQLite 3.54.1, which fixes RUSTSEC-2026-0459; bundled + pinned)" },
     { crate = "libz-sys", version = "=1.1.29", features = ["static"], reason = "zlib compiled in for the mysql store's compression (ARCHITECT 2026-10-01, bundled + pinned)" },
 ]
