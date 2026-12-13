@@ -1288,8 +1288,10 @@ fn validate_stdio_command(
             "member `{member}` has invalid stdio command program"
         ));
     }
-    if spec.argv.iter().any(|a| a.contains('\0')) {
-        return Err(format!("member `{member}` command argv contains NUL"));
+    if spec.argv.iter().any(|a| a.chars().any(char::is_control)) {
+        return Err(format!(
+            "member `{member}` command argv contains control character"
+        ));
     }
     if let Some(cwd) = &spec.cwd {
         if cwd.is_empty() || cwd.chars().any(char::is_control) {
@@ -1336,6 +1338,12 @@ mod tests {
             env: Vec::new(),
         };
         assert!(validate_stdio_command("m", &bad_arg.argv[0], &bad_arg).is_err());
+        let bad_nl = busbar_config::StdioCommand {
+            argv: vec!["/bin/true".into(), "a\nb".into()],
+            cwd: None,
+            env: Vec::new(),
+        };
+        assert!(validate_stdio_command("m", &bad_nl.argv[0], &bad_nl).is_err());
         let bad_env = busbar_config::StdioCommand {
             argv: vec!["/bin/true".into()],
             cwd: None,

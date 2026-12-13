@@ -380,21 +380,11 @@ fn limit_groups(text: &str) -> Vec<Group> {
                     group.limits.push(entry.clone());
                 }
             } else if let Some(map) = limit.as_mapping() {
-                const META: [&str; 10] = [
-                    "per",
-                    "action",
-                    "on_exceeded",
-                    "on_exhaustion",
-                    "reserve",
-                    "of",
-                    "amount",
-                    "hard",
-                    "soft",
-                    "burst",
-                ];
+                const META: &str =
+                    "per action on_exceeded on_exhaustion reserve of amount hard soft burst";
                 if let Some((unit, amount)) = map.iter().find_map(|(k, v)| {
                     let k = k.as_str()?;
-                    (!META.contains(&k)).then_some((k, v.as_u64()?))
+                    (!META.split(' ').any(|w| w == k)).then_some((k, v.as_u64()?))
                 }) {
                     let mut entry = Limit::on_unit(unit, amount, per);
                     entry.finish_on_exhaustion = finish;

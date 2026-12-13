@@ -483,37 +483,11 @@ fn overlay(
     let Some(pairs) = doc.as_mapping_mut() else {
         return Ok(());
     };
-    const ROOT_PATCH_ALLOWED: [&str; 20] = [
-        "limits",
-        "security",
-        "auth",
-        "logging",
-        "log",
-        "server_timing",
-        "outbound",
-        "telemetry",
-        "cors",
-        "timeouts",
-        "cache",
-        "routing",
-        "reliability",
-        "pools",
-        "plugins",
-        "admin",
-        "metrics",
-        "tracing",
-        "audit",
-        "governance",
-    ];
-    const NAMED_MAPS_ALLOWED: [&str; 7] = [
-        "identity-providers",
-        "export",
-        "secrets",
-        "providers",
-        "models",
-        "hooks",
-        "groups",
-    ];
+    const ROOT_PATCH_ALLOWED: &str = "limits security auth logging log server_timing outbound \
+        telemetry cors timeouts cache routing reliability pools plugins admin metrics tracing \
+        audit governance";
+    const NAMED_MAPS_ALLOWED: &str =
+        "identity-providers export secrets providers models hooks groups";
     if let Some(root) = parsed.get("root").filter(|r| !r.is_null()) {
         let root = root
             .as_mapping()
@@ -530,7 +504,7 @@ fn overlay(
                 ));
                 continue;
             }
-            if !ROOT_PATCH_ALLOWED.contains(&key) {
+            if !ROOT_PATCH_ALLOWED.split(' ').any(|k| k == key) {
                 return Err(unreadable(&format!(
                     "`root.{key}` is not an allowed 1.5.5 overlay section"
                 )));
@@ -562,7 +536,7 @@ fn overlay(
             if value.is_null() {
                 continue;
             }
-            if !NAMED_MAPS_ALLOWED.contains(&key) {
+            if !NAMED_MAPS_ALLOWED.split(' ').any(|k| k == key) {
                 return Err(unreadable(&format!(
                     "`named_maps.{key}` is not an allowed 1.5.5 overlay section"
                 )));

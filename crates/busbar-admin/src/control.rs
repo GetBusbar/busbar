@@ -29,31 +29,21 @@ pub(crate) fn load_persisted_admin_auth(
     node: &busbar_engine::Node,
     verifiers: &[crate::Verifier],
 ) -> Option<Chain> {
-    let store = Arc::clone(node.store()?);
-    let loaded = std::thread::spawn(move || {
-        let rt = busbar_host::rt::current_thread()
-            .map_err(|e| format!("admin-auth boot runtime: {e}"))?;
-        rt.block_on(async move {
-            let scope = busbar_engine::store::Scope::host_private("admin-overlay")
-                .map_err(|e| format!("admin-auth boot scope: {e:?}"))?;
-            store
-                .get(&scope, "overlay", b"admin_auth")
-                .await
-                .map_err(|e| format!("admin-auth boot read: {e:?}"))
-        })
-    })
-    .join();
     let warn = |why: &str| {
         eprintln!("busbar: warning: persisted admin-auth {why}; using config.yaml admin chain");
         None
     };
-    let raw = match loaded {
-        Ok(Ok(Some(raw))) => raw,
-        Ok(Ok(None)) => return None,
-        Ok(Err(why)) => return warn(&format!("overlay load failed ({why})")),
-        Err(_) => return warn("boot loader panicked"),
+    let raw = match busbar_engine::store::host_get_sync(
+        node.store()?,
+        "admin-overlay",
+        "overlay",
+        b"admin_auth",
+    ) {
+        Ok(Some(raw)) => raw,
+        Ok(None) => return None,
+        Err(why) => return warn(&format!("overlay load failed ({why})")),
     };
-    let seq = std::str::from_utf8(raw.as_slice())
+    let seq = std::str::from_utf8(&raw)
         .ok()
         .and_then(|t| yaml::from_str::<Value>(t).ok())
         .and_then(|v| v.as_sequence().cloned())
@@ -244,7 +234,7 @@ impl Admin {
         } else {
             let (text, catalog) = (to_json(config), providers.map_or(disk, to_json));
             match busbar_config::load::read_with(&text, &catalog, self.providers_path.clone()) {
-                Ok(settled) => match Box::pin(self.next(settled)).await {
+                Ok(settled) => match Box::pin(self.next(settled, false)).await {
                     Ok(version) => version,
                     Err(refused) => return refused,
                 },
@@ -280,7 +270,7 @@ impl Admin {
         let version = if same && read.unset.is_empty() && read.refusals.is_empty() {
             self.groups.publish()
         } else {
-            match Box::pin(self.next(read)).await {
+            match Box::pin(self.next(read, false)).await {
                 Ok(version) => version,
                 Err(refused) => return refused,
             }
@@ -292,7 +282,11 @@ impl Admin {
     /// Publishes `settled` as the generation in force: the plane servings it compiles are swapped in whole and it
     /// becomes the configuration `GET /config` reads. Refused with nothing changed when it does not settle, the
     /// rebuild refuses it, or this node cannot rebuild.
-    async fn next(&self, settled: busbar_config::Settled) -> Result<u64, Answer> {
+    async fn next(
+        &self,
+        settled: busbar_config::Settled,
+        clear_admin_auth: bool,
+    ) -> Result<u64, Answer> {
         if let Some(name) = settled.unset.first() {
             return Err(invalid(format!(
                 "config.yaml: unset environment variable: {name}"
@@ -317,7 +311,13 @@ impl Admin {
         let staged = Box::pin(self.node.stage_trust(&servings))
             .await
             .map_err(invalid)?;
-        // Update process-wide metadata blocklist atomically at commit point (after async stage_trust succeeds).
+        // Delete persisted admin_auth overlay before committing live state so failure never leaves live/persisted diverged.
+        if clear_admin_auth {
+            if let Some(store) = self.node.store() {
+                write_admin_auth_overlay(store, None).await?;
+            }
+        }
+        // Update process-wide metadata blocklist atomically at commit point (after all fallible steps succeed).
         busbar_host::needs::set_blocked_metadata_hosts(candidate_blocked);
         self.node.publish(servings, &staged);
         self.node.rechain(chain);
@@ -338,6 +338,9 @@ impl Admin {
             source: settled.source,
             providers: settled.providers,
         };
+        if clear_admin_auth {
+            *wlock(&self.chain) = Arc::clone(&self.boot_chain);
+        }
         Ok(self.groups.publish())
     }
 
@@ -350,8 +353,14 @@ impl Admin {
     }
 
     /// Compiles and applies a mutated live config `Value` through `self.next`, or refuses without changing state.
-    async fn apply_doc(&self, candidate: &Value) -> Result<u64, Answer> {
+    async fn apply_doc(&self, candidate: &Value, clear_admin_auth: bool) -> Result<u64, Answer> {
         if yaml::same_tree(candidate, &self.live_doc()) {
+            if clear_admin_auth {
+                if let Some(store) = self.node.store() {
+                    write_admin_auth_overlay(store, None).await?;
+                }
+                *wlock(&self.chain) = Arc::clone(&self.boot_chain);
+            }
             return Ok(self.groups.publish());
         }
         let (text, disk) = (
@@ -359,7 +368,7 @@ impl Admin {
             std::fs::read_to_string(&self.providers_path).unwrap_or_default(),
         );
         match busbar_config::load::read_with(&text, &disk, self.providers_path.clone()) {
-            Ok(settled) => Box::pin(self.next(settled)).await,
+            Ok(settled) => Box::pin(self.next(settled, clear_admin_auth)).await,
             Err(refusal) => Err(invalid(refusal.to_string())),
         }
     }
@@ -558,7 +567,7 @@ impl Admin {
         let mut candidate = self.live_doc();
         ensure_map(&mut candidate);
         merge_value(&mut candidate, &patch);
-        let version = match Box::pin(self.apply_doc(&candidate)).await {
+        let version = match Box::pin(self.apply_doc(&candidate, false)).await {
             Ok(v) => v,
             Err(refused) => return refused,
         };
@@ -602,7 +611,7 @@ impl Admin {
         deleted: bool,
         doc: &Value,
     ) -> Answer {
-        let version = match Box::pin(self.apply_doc(doc)).await {
+        let version = match Box::pin(self.apply_doc(doc, false)).await {
             Ok(v) => v,
             Err(refused) => {
                 if refused.status == 400 {
@@ -764,18 +773,10 @@ impl Admin {
                         }
                     }
                 }
-                let version = match Box::pin(self.apply_doc(&candidate)).await {
+                let version = match Box::pin(self.apply_doc(&candidate, section == "root")).await {
                     Ok(v) => v,
                     Err(refused) => return refused,
                 };
-                if section == "root" {
-                    if let Some(store) = self.node.store() {
-                        if let Err(err) = write_admin_auth_overlay(store, None).await {
-                            return err;
-                        }
-                    }
-                    *wlock(&self.chain) = Arc::clone(&self.boot_chain);
-                }
                 self.cleared_answer(section, version)
             }
             "groups" => {
