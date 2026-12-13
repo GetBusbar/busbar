@@ -79,6 +79,8 @@ pub struct Limit {
     pub per: Option<String>,
     /// The window's length in seconds; `None` for `total` and `concurrent` (never rolls).
     pub per_s: Option<u64>,
+    /// `on_exhaustion: finish`: let an already-admitted live session finish instead of cutting mid-stream.
+    pub finish_on_exhaustion: bool,
 }
 
 impl Limit {
@@ -91,6 +93,7 @@ impl Limit {
             amount: u128::from(amount),
             per: per.map(str::to_owned),
             per_s: per.and_then(window),
+            finish_on_exhaustion: false,
         }
     }
 
@@ -102,6 +105,7 @@ impl Limit {
             amount: u128::from(amount),
             per: per.map(str::to_owned),
             per_s: per.and_then(window),
+            finish_on_exhaustion: false,
         }
     }
 
@@ -337,6 +341,7 @@ fn limit_groups(text: &str) -> Vec<Group> {
         let limits = entry.get("limits").and_then(Value::as_sequence);
         for limit in limits.into_iter().flatten() {
             let per = limit.get("per").and_then(Value::as_str);
+            let finish = limit.get("on_exhaustion").and_then(Value::as_str) == Some("finish");
             if let (Some(of), Some(amount)) = (
                 limit.get("of").and_then(Value::as_str),
                 limit.get("budget").and_then(Value::as_u64),
@@ -344,6 +349,7 @@ fn limit_groups(text: &str) -> Vec<Group> {
                 if !of.is_empty() {
                     let mut entry = Limit::new(Metric::Budget, amount, per);
                     entry.unit = Some(of.to_owned());
+                    entry.finish_on_exhaustion = finish;
                     group.limits.push(entry);
                     continue;
                 }
@@ -357,21 +363,28 @@ fn limit_groups(text: &str) -> Vec<Group> {
             .into_iter()
             .find_map(|metric| Some((metric, limit.get(metric.word())?.as_u64()?)));
             if let Some((metric, amount)) = stated {
-                group.limits.push(Limit::new(metric, amount, per));
+                let mut entry = Limit::new(metric, amount, per);
+                entry.finish_on_exhaustion = finish;
+                group.limits.push(entry);
             } else if let (Some(of), Some(amount)) = (
                 limit.get("of").and_then(Value::as_str),
                 limit.get("amount").and_then(Value::as_u64),
             ) {
-                match Metric::of(of) {
-                    Some(metric) => group.limits.push(Limit::new(metric, amount, per)),
-                    None if !of.is_empty() => group.limits.push(Limit::on_unit(of, amount, per)),
-                    None => {}
+                let mut made = match Metric::of(of) {
+                    Some(metric) => Some(Limit::new(metric, amount, per)),
+                    None if !of.is_empty() => Some(Limit::on_unit(of, amount, per)),
+                    None => None,
+                };
+                if let Some(entry) = made.as_mut() {
+                    entry.finish_on_exhaustion = finish;
+                    group.limits.push(entry.clone());
                 }
             } else if let Some(map) = limit.as_mapping() {
-                const META: [&str; 9] = [
+                const META: [&str; 10] = [
                     "per",
                     "action",
                     "on_exceeded",
+                    "on_exhaustion",
                     "reserve",
                     "of",
                     "amount",
@@ -383,7 +396,9 @@ fn limit_groups(text: &str) -> Vec<Group> {
                     let k = k.as_str()?;
                     (!META.contains(&k)).then_some((k, v.as_u64()?))
                 }) {
-                    group.limits.push(Limit::on_unit(unit, amount, per));
+                    let mut entry = Limit::on_unit(unit, amount, per);
+                    entry.finish_on_exhaustion = finish;
+                    group.limits.push(entry);
                 }
             }
         }

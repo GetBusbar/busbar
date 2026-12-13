@@ -259,24 +259,27 @@
 # rc1 RCGEN-OUT (owner directive): remove rcgen and yasna from the workspace and dist/default; add ecdsa_p384 signing/ASN.1 verify and rsa::generate_pkcs8_2048 to busbar-crypto-backend API 7 and implement test certificate generation on x509-cert in busbar-crypto testing::cert: busbar-crypto 2834 -> 3452 (+618), busbar-crypto-backend 1720 -> 1797 (+77); total 441423 -> 442118 (+695), counted by the core_lines rule. Recorded in CORE-SIZE-PLAN Admissions.
 # rc3 cutover to dev (mr/rc3-cutover-dev): replaced 12 superseded rc1 core crates with the 6 rc3 core crates
 # (busbar-errors, busbar-core, busbar-admin, busbar-config, busbar-host, busbar-engine) + thin unbundled busbar bin wrapper; total lowered 442118 -> 153569 (-288549).
+# rc3 Wave 4A root parity (mr/rc3-root-parity-wave4): server/client upgrade adoption (CONN_UPGRADED, Upgrade/Leftover),
+# open-body STYLE_FRAME HMAC streaming (Auth::frame, UpOpen/UpMsg/UpEnd/UpCut), P_ENDING live budget/revoke/drain goodbye,
+# graceful worker SIGTERM drain (1012), and Limit.on_exhaustion: finish; exact count 153569 -> 154613 (+1044; 6-crate rc3 total 54054 / 59291 C-43 ceiling).
 # crate	lines
 
 busbar	13
-busbar-admin	8378
+busbar-admin	8019
 busbar-artifact-metadata	788
 busbar-artifact-verifier	3974
-busbar-config	7128
+busbar-config	7186
 busbar-contract	20428
-busbar-core	1410
+busbar-core	1477
 busbar-crypto	3452
 busbar-crypto-backend	1797
-busbar-engine	28243
+busbar-engine	28967
 busbar-errors	48
 busbar-ffi	5104
-busbar-host	7804
-busbar-kernel-breaker	1735
+busbar-host	8357
+busbar-kernel-breaker	1736
 busbar-plugin-sdk	39189
 busbar-ports	2734
 busbar-seal	41
 plugin-loader	21303
-total	153569
+total	154613

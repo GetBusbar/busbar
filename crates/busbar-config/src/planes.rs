@@ -1156,7 +1156,7 @@ impl Settled {
             }
         }
         if !all_units.is_empty() {
-            const LIMIT_KEYS: [&str; 17] = [
+            const LIMIT_KEYS: [&str; 18] = [
                 "per",
                 "budget",
                 "of",
@@ -1174,6 +1174,7 @@ impl Settled {
                 "usd",
                 "spend",
                 "usd_micros",
+                "on_exhaustion",
             ];
             for (gk, group) in doc
                 .get("groups")
