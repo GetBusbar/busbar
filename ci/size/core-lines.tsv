@@ -266,24 +266,29 @@
 # binding, STREAM_TRACES/FB_SPAN_RECORDS + D_HEAD_SPAN/D_ROUTE_SPAN, non-zero NEED_FETCH chain + egress.dial_refused audit,
 # Keys & audit journal CoreStore persistence, plane request counter/histogram, hook expose_message/private_reach/tap-response,
 # auth.chain/admin_auth refusal order, principal transition requirements, plugins.fetch pin wording; exact count 154613 -> 155641 (+1028; 6-crate rc3 total 55082 / 59291 C-43 ceiling).
+# rc3 Wave 4C root parity (mr/rc3-root-parity-wave4c): durable WorkBook (WORK_OPEN/WORK_FIND/WORK_SETTLE -> P_WORK + RUN_USAGE),
+# POINT_REWRITE + Plane::rewrite + RQ_PROJECT, scoped section/set/entry hooks, reject_hook Plane::render, transient 3xx/408/429/5xx
+# failover + Retry-After, Event::Reset mid-stream P_ERROR, open-body plaintext h2c, WS Msg::Gone CallerGone, budget-cut billing,
+# groups on_exhaustion qualifier, shutdown.deregister_delay, C24 first-party high-water check, Member.params -> Target.params;
+# exact count 155641 -> 156416 (+775; 6-crate rc3 total 55857 / 59291 C-43 ceiling).
 # crate	lines
 
 busbar	13
-busbar-admin	8040
+busbar-admin	8041
 busbar-artifact-metadata	788
 busbar-artifact-verifier	3974
-busbar-config	7207
+busbar-config	7297
 busbar-contract	20428
-busbar-core	1519
+busbar-core	1589
 busbar-crypto	3452
 busbar-crypto-backend	1797
-busbar-engine	29828
+busbar-engine	30432
 busbar-errors	48
 busbar-ffi	5104
-busbar-host	8440
+busbar-host	8449
 busbar-kernel-breaker	1736
 busbar-plugin-sdk	39189
 busbar-ports	2734
 busbar-seal	41
 plugin-loader	21303
-total	155641
+total	156415

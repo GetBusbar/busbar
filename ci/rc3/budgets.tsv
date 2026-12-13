@@ -6,9 +6,12 @@
 # (+700 busbar-host, +800 busbar-engine); sum remains 59,291 (C-43 ceiling unchanged).
 # Wave 4B (export P0 hardening, OTLP traces, D_DEST_PATH, Keys/Journal persistence, hooks/metrics/transition parity):
 # reallocated 1,000 unused lines from busbar-config (+300 busbar-core, +100 busbar-host, +600 busbar-engine); sum remains 59,291.
+# Wave 4C (durable work/RUN_USAGE, POINT_REWRITE, scoped hooks, transient 3xx/408/429/5xx failover+Retry-After,
+# open-body h2c, WS CallerGone, budget-cut billing, deregister_delay, C24 high-water, Target.params):
+# reallocated 600 unused lines from busbar-admin (+600 busbar-engine); sum remains 59,291.
 busbar-errors	48
 busbar-core	1783
-busbar-admin	10429
+busbar-admin	9829
 busbar-config	8463
 busbar-host	8607
-busbar-engine	29961
+busbar-engine	30561

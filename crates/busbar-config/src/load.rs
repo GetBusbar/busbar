@@ -293,6 +293,26 @@ impl Settled {
             .map(|s| s.trim_end_matches('/').to_owned())
     }
 
+    /// `shutdown.deregister_delay`: how long listeners keep serving after SIGTERM while probes report draining.
+    #[must_use]
+    pub fn deregister_delay(&self) -> Option<std::time::Duration> {
+        let doc = document(&self.source.0).ok()?;
+        let val = doc.get("shutdown")?.get("deregister_delay")?;
+        let dur = if let Some(secs) = val.as_u64() {
+            std::time::Duration::from_secs(secs)
+        } else {
+            let s = val.as_str()?.trim();
+            if let Some(ms) = s.strip_suffix("ms") {
+                std::time::Duration::from_millis(ms.trim().parse().ok()?)
+            } else if let Some(secs) = s.strip_suffix('s') {
+                std::time::Duration::from_secs(secs.trim().parse().ok()?)
+            } else {
+                std::time::Duration::from_secs(s.parse().ok()?)
+            }
+        };
+        (!dur.is_zero()).then(|| dur.min(std::time::Duration::from_secs(600)))
+    }
+
     /// The transport acceptance (`insecure_transport.accept`) the block at `path` states, as the transport judge
     /// reads it (1 plaintext, 2 unverified TLS); 0 when it states none.
     pub fn accept(&self, path: &[&str]) -> u8 {
