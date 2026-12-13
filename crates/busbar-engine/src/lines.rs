@@ -451,12 +451,26 @@ async fn serve_stdio_async(node: Arc<Node>, max_line: usize) -> u8 {
         out_tx: out_tx.clone(),
     });
 
+    const MAX_INFLIGHT: usize = 64;
     let sig = busbar_host::carriers::wait_signal();
     tokio::pin!(sig);
     let mut units = JoinSet::new();
+    let inflight = Arc::new(tokio::sync::Semaphore::new(MAX_INFLIGHT));
     let (mut input_err, mut output_err) = (None, None);
 
     loop {
+        while units.try_join_next().is_some() {}
+        let permit = tokio::select! {
+            _ = &mut sig => break,
+            err = &mut failed_rx => {
+                output_err = err.ok();
+                break;
+            }
+            p = Arc::clone(&inflight).acquire_owned() => match p {
+                Ok(p) => p,
+                Err(_) => break,
+            },
+        };
         tokio::select! {
             _ = &mut sig => break,
             err = &mut failed_rx => {
@@ -467,6 +481,7 @@ async fn serve_stdio_async(node: Arc<Node>, max_line: usize) -> u8 {
                 Some(Ok(line)) => {
                     let s = Arc::clone(&session);
                     units.spawn_local(async move {
+                        let _permit = permit;
                         s.answer(line).await;
                     });
                 }

@@ -12,44 +12,11 @@ use crate::load::{coded, Key, Provider};
 
 /// config.yaml's core-owned top-level keys (`DeployCfg` fields, in order). Plane-owned root sections
 /// (`D_ROOT_TERM` and `D_ADOPTS_ROOT`) are admitted dynamically from the loaded plane plugins.
-const CORE_ROOT_KEYS: [&str; 36] = [
-    "config_version",
-    "listen",
-    "public_url",
-    "tls",
-    "listen_insecure_transport",
-    "admin_listen",
-    "config",
-    "providers_file",
-    "log",
-    "issuer",
-    "admin_tls",
-    "admin_listen_insecure_transport",
-    "admin_require_mtls",
-    "auth",
-    "identity-providers",
-    "providers",
-    "hooks",
-    "groups",
-    "pricing",
-    "store",
-    "secrets",
-    "advanced",
-    "shutdown",
-    "node",
-    "client_address",
-    "outbound",
-    "export",
-    "plugins",
-    "security",
-    "limits",
-    "health",
-    "routing",
-    "telemetry",
-    "records",
-    "audit",
-    "trust",
-];
+const CORE_ROOT_KEYS: &str = "config_version listen public_url tls listen_insecure_transport \
+    admin_listen config providers_file log issuer admin_tls admin_listen_insecure_transport \
+    admin_require_mtls auth identity-providers providers hooks groups pricing store secrets \
+    advanced shutdown node client_address outbound export plugins security limits health routing \
+    telemetry records audit trust";
 
 /// rc1's `config_validate::OPEN_RELAY_REMEDY`.
 const OPEN_RELAY_REMEDY: &str = "add `auth: { chain: [anonymous] }` explicitly to serve callers that present no \
@@ -305,28 +272,16 @@ fn admin_mtls(doc: &Value, out: &mut Vec<String>) {
 
 /// rc1's `AuthDeployCfg` fields (`deny_unknown_fields`): an `auth:` key it does not know, in serde's words (the
 /// issuer's settings are the top-level `issuer:` block; `auth.issuance` is no key).
-const AUTH_KEYS: [&str; 13] = [
-    "unknown_key_refresh_s",
-    "require_if_match",
-    "signing_key",
-    "signing_keys_verify_only",
-    "chain",
-    "admin_auth",
-    "role_bindings",
-    "key_ttl",
-    "policy",
-    "login_limits",
-    "verdict_cache",
-    "outbound",
-    "one_time_tokens",
-];
+const AUTH_KEYS: &str = "unknown_key_refresh_s require_if_match signing_key \
+    signing_keys_verify_only chain admin_auth role_bindings key_ttl policy login_limits \
+    verdict_cache outbound one_time_tokens";
 
 fn auth_keys(doc: &Value, out: &mut Vec<String>) {
     let pairs = doc.get("auth").and_then(Value::as_mapping);
     for (key, _) in pairs.into_iter().flatten() {
         let name = key.as_str().unwrap_or_default();
-        if !AUTH_KEYS.contains(&name) {
-            let expected: Vec<String> = AUTH_KEYS.iter().map(|k| format!("`{k}`")).collect();
+        if !AUTH_KEYS.split(' ').any(|k| k == name) {
+            let expected: Vec<String> = AUTH_KEYS.split(' ').map(|k| format!("`{k}`")).collect();
             out.push(format!(
                 "auth: unknown field `{name}`, expected one of {}",
                 expected.join(", ")
@@ -342,8 +297,11 @@ pub(crate) fn judge_roots(doc: &Value, planes: &[crate::Plane], out: &mut Vec<St
         let known_plane = planes
             .iter()
             .any(|p| p.term == name || p.adopts.iter().any(|k| k == name));
-        if !CORE_ROOT_KEYS.contains(&name) && !known_plane {
-            let expected: Vec<String> = CORE_ROOT_KEYS.iter().map(|k| format!("`{k}`")).collect();
+        if !CORE_ROOT_KEYS.split(' ').any(|k| k == name) && !known_plane {
+            let expected: Vec<String> = CORE_ROOT_KEYS
+                .split(' ')
+                .map(|k| format!("`{k}`"))
+                .collect();
             out.push(format!(
                 "unknown field `{name}`, expected one of {}",
                 expected.join(", ")
@@ -866,18 +824,11 @@ fn budgets(doc: &Value, stamped: bool, out: &mut Vec<String>) {
 const MAX_DURATION_SECS: u64 = 30 * 365 * 86_400;
 /// The duration keys rc1 caps (`validate_limit_ceilings`), in its order: at [`MAX_DURATION_SECS`], a `_ms` key at as
 /// many milliseconds.
-const CEILED: [&str; 10] = [
-    "limits.upstream_request_timeout_secs",
-    "limits.idle_conn_timeout_secs",
-    "limits.hard_down_cooldown_secs",
-    "limits.tls_handshake_timeout_secs",
-    "limits.request_body_read_timeout_secs",
-    "limits.max_honored_retry_after_secs",
-    "health.default_probe_interval_secs",
-    "health.default_probe_timeout_secs",
-    "advanced.usage_flush_interval_ms",
-    "routing.default_policy_timeout_ms",
-];
+const CEILED: &str = "limits.upstream_request_timeout_secs limits.idle_conn_timeout_secs \
+    limits.hard_down_cooldown_secs limits.tls_handshake_timeout_secs \
+    limits.request_body_read_timeout_secs limits.max_honored_retry_after_secs \
+    health.default_probe_interval_secs health.default_probe_timeout_secs \
+    advanced.usage_flush_interval_ms routing.default_policy_timeout_ms";
 /// The settings rc1 refuses at 0 (`validate_limits_with`), in its order, by their refusals, each beginning with its
 /// key: [`BOUNDED`] is judged after the first four.
 const AT_LEAST_ONE: [&str; 8] = [
@@ -930,7 +881,7 @@ fn ranges(doc: &Value, out: &mut Vec<String>) {
             .try_fold(doc, |node, key| node.get(key))?
             .as_u64()
     };
-    for name in CEILED {
+    for name in CEILED.split(' ') {
         let (max, unit) = if name.ends_with("_ms") {
             (MAX_DURATION_SECS * 1_000, "ms")
         } else {

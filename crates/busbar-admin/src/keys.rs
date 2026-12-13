@@ -136,33 +136,21 @@ pub(crate) fn mint_issuing(
             );
         }
     }
-    const KNOWN_FIELDS: [&str; 12] = [
-        "name",
-        "admin",
-        "group",
-        "parent",
-        "audience",
-        "expires_at",
-        "expires_in",
-        "issue",
-        "labels",
-        "enabled",
-        "metadata",
-        "notes",
-    ];
+    const KNOWN_FIELDS: &str =
+        "name admin group parent audience expires_at expires_in issue labels enabled metadata notes";
     let mut grants = Vec::new();
     for (field, list) in doc.as_mapping().into_iter().flatten() {
         let Some(field) = field.as_str() else {
             return Answer::new(400, "");
         };
         if field.starts_with("allowed_") {
-            if !list.is_sequence() {
+            if !is_str_list(list) {
                 return Answer::new(400, "");
             }
             let mut json = String::new();
             busbar_config::load::json(list, &mut json);
             grants.push((field.to_owned(), json));
-        } else if !KNOWN_FIELDS.contains(&field) {
+        } else if !KNOWN_FIELDS.split(' ').any(|k| k == field) {
             return Answer::new(400, "");
         }
     }
@@ -204,14 +192,6 @@ pub(crate) fn mint_issuing(
     ) else {
         return Answer::new(400, "");
     };
-    let provision = match (group.as_deref(), parent.as_deref()) {
-        (None, Some(_)) => return Answer::bad("parent_without_group", "`parent` was given without `group`; `parent` names the group to auto-provision `group` under, so `group` is required with it"),
-        (None, None) => false,
-        (Some(group), parent) => match groups.plan_mint(group, parent) {
-            Ok(provision) => provision,
-            Err(refused) => return refused,
-        },
-    };
     // The token's expiry: `expires_at` (Unix seconds) or `expires_in` (`<n>s`, `m`, `h` or `d`), never both.
     let exp = match (doc.get("expires_at").filter(|v| !v.is_null()), expires_in) {
         (None, None) => None,
@@ -225,6 +205,18 @@ pub(crate) fn mint_issuing(
             None => return Answer::new(400, ""),
         },
         (Some(_), Some(_)) => return Answer::new(400, ""),
+    };
+    let provision = match (group.as_deref(), parent.as_deref()) {
+        (None, Some(_)) => return Answer::bad("parent_without_group", "`parent` was given without `group`; `parent` names the group to auto-provision `group` under, so `group` is required with it"),
+        (None, None) => false,
+        (Some(g), Some(p)) => match groups.provision(g, p) {
+            Ok(created) => created,
+            Err(refused) => return refused,
+        },
+        (Some(g), None) => match groups.plan_mint(g, None) {
+            Ok(provision) => provision,
+            Err(refused) => return refused,
+        },
     };
     let asked = Mint {
         name: name.unwrap_or_default(),
@@ -244,9 +236,6 @@ pub(crate) fn mint_issuing(
     };
     match minted {
         Ok((key, token, credential)) => {
-            if let (true, Some(group), Some(parent)) = (provision, &group, &parent) {
-                groups.provision(group, parent);
-            }
             let mut body = view(&key, Some(&token));
             body.pop();
             if let Some((kind, (public_id, secret))) = credential {
@@ -261,8 +250,18 @@ pub(crate) fn mint_issuing(
             let _ = write!(body, r#","group_provisioned":{provision}}}"#);
             Answer::new(201, body)
         }
-        Err(why) => store_err("create_key", &why),
+        Err(why) => {
+            if let (true, Some(g)) = (provision, group.as_deref()) {
+                groups.rollback_provision(g, keys);
+            }
+            store_err("create_key", &why)
+        }
     }
+}
+
+fn is_str_list(v: &Value) -> bool {
+    v.as_sequence()
+        .is_some_and(|items| items.iter().all(|item| item.as_str().is_some()))
 }
 
 fn store_err(op: &str, why: &str) -> Answer {
@@ -303,7 +302,7 @@ fn patch(keys: &Keys, groups: &Groups, id: &str, body: &[u8]) -> Answer {
                 Ok(parsed) => labels = Some(parsed),
                 Err(()) => return Answer::new(400, ""),
             },
-            (field, list) if field.starts_with("allowed_") && list.is_sequence() => {
+            (field, list) if field.starts_with("allowed_") && is_str_list(list) => {
                 let mut json = String::new();
                 busbar_config::load::json(list, &mut json);
                 grants.push((field.to_owned(), json));
@@ -311,7 +310,10 @@ fn patch(keys: &Keys, groups: &Groups, id: &str, body: &[u8]) -> Answer {
             _ => return Answer::new(400, ""),
         }
     }
-    let changed = keys.change(id, |key| {
+    let changed = keys.try_change(id, |key| {
+        if enabled == Some(true) && key.revoked {
+            return Err("BUSBAR-4044: a revoked key is never re-enabled");
+        }
         if let Some(enabled) = enabled {
             key.enabled = enabled;
         }
@@ -330,9 +332,11 @@ fn patch(keys: &Keys, groups: &Groups, id: &str, body: &[u8]) -> Answer {
                 None => key.grants.push((field.clone(), json.clone())),
             }
         }
+        Ok(())
     });
     match changed {
-        Ok(Some(key)) => Answer::new(200, view(&key, None)),
+        Ok(Some(Ok(key))) => Answer::new(200, view(&key, None)),
+        Ok(Some(Err(why))) => Answer::conflict("state_conflict", why),
         Ok(None) => Answer::refuse(404, "unknown_resource", format!("key `{id}` not found")),
         Err(why) => store_err("patch_key", &why),
     }
@@ -762,6 +766,9 @@ mod issue_tests {
             br#"{"name":999}"#.as_slice(),
             br#"{"name":"k","issue":[123]}"#.as_slice(),
             br#"{"name":"k","enabled":"yes"}"#.as_slice(),
+            br#"{"name":"k","allowed_pools":["*",123]}"#.as_slice(),
+            br#"{"name":"k","allowed_pools":[null]}"#.as_slice(),
+            br#"{"name":"k","allowed_pools":"*"}"#.as_slice(),
         ] {
             let ans = mint_issuing(&keys, &groups, bad, &[], ("full", None));
             assert_eq!(
@@ -775,5 +782,72 @@ mod issue_tests {
             keys.list().is_empty(),
             "wrong-typed mints must mint nothing"
         );
+    }
+
+    #[test]
+    fn patch_rejects_non_string_allowed_grants_and_enabling_revoked_key() {
+        let (keys, groups) = (
+            Keys::signed_by(busbar_engine::tokens::Signer::of_secret(&[7; 32]).ok()),
+            Groups::from_config("groups:\n  team-a: {}\n  team-b: {}\n"),
+        );
+        let minted = mint(&keys, &groups, br#"{"name":"k","group":"team-a"}"#);
+        assert_eq!(minted.status, 201);
+        let id = keys.list()[0].id.clone();
+        for bad in [
+            br#"{"allowed_pools":["*",123]}"#.as_slice(),
+            br#"{"allowed_pools":[true]}"#.as_slice(),
+            br#"{"allowed_pools":"*"}"#.as_slice(),
+        ] {
+            let res = route(&keys, &groups, "PATCH", &format!("/keys/{id}"), bad).expect("route");
+            assert_eq!(res.status, 400);
+        }
+        assert_eq!(
+            route(
+                &keys,
+                &groups,
+                "PATCH",
+                &format!("/keys/{id}"),
+                br#"{"enabled":false}"#
+            )
+            .expect("route")
+            .status,
+            200
+        );
+        assert_eq!(
+            route(&keys, &groups, "POST", &format!("/keys/{id}/revoke"), b"")
+                .expect("route")
+                .status,
+            200
+        );
+        let enable_revoked = route(
+            &keys,
+            &groups,
+            "PATCH",
+            &format!("/keys/{id}"),
+            br#"{"enabled":true,"group":"team-b"}"#,
+        )
+        .expect("route");
+        assert_eq!(enable_revoked.status, 409);
+        let held = keys.get(&id).expect("still present");
+        assert!(held.revoked);
+        assert!(!held.enabled, "revoked key must not be re-enabled");
+        assert_eq!(held.group.as_deref(), Some("team-a"));
+
+        // Minting a leaf under team-a, then another mint naming the same leaf under team-b, must 409.
+        assert_eq!(
+            mint(
+                &keys,
+                &groups,
+                br#"{"name":"a","group":"leaf","parent":"team-a"}"#
+            )
+            .status,
+            201
+        );
+        let conflict = mint(
+            &keys,
+            &groups,
+            br#"{"name":"b","group":"leaf","parent":"team-b"}"#,
+        );
+        assert_eq!(conflict.status, 409);
     }
 }

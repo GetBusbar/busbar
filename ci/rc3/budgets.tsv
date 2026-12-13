@@ -21,9 +21,13 @@
 # (-40 busbar-core, -95 busbar-admin, -115 busbar-config, -20 busbar-host -> +270 busbar-engine); sum remains 59,291 (C-43 ceiling unchanged).
 # Codex P0/P1 security & correctness fixes + Aikido stdio validation + HSTS/nosniff response headers + rc3 boilerplate compaction:
 # reallocated budget rows (-8 busbar-core, +38 busbar-admin, +54 busbar-config, +65 busbar-host, -149 busbar-engine); sum remains 59,291.
+# rc3 Codex R2 zero-high/zero-medium closure (fail-closed key decoder, fail-closed/bounded/durable audit journal, strict allowed_* validation,
+# outer permission/budget key-mutation audit, atomic mint group provisioning, atomic root overlay delete, bounded stdio inflight semaphore,
+# control-char argv validation, unambiguous lifted-password filename, 409 on re-enabling revoked key) + boilerplate compaction:
+# reallocated budget rows (+41 busbar-admin, -117 busbar-config, +76 busbar-engine); sum remains 59,291 (actual 59,275).
 busbar-errors	48
 busbar-core	1735
-busbar-admin	8222
-busbar-config	7552
+busbar-admin	8263
+busbar-config	7435
 busbar-host	8952
-busbar-engine	32782
+busbar-engine	32858
