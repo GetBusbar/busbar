@@ -577,13 +577,13 @@ impl ExportHub {
             let with_dest =
                 bind_dest_paths(&cfg.settings_json, &pre_meta.dest_paths, &cfg.destinations)
                     .map_err(|why| export_err(&cfg.name, &why))?;
-            let (bound, secrets) = match custody {
+            let (bound, secrets, trust) = match custody {
                 Some(c) => c.bind_config(img, &with_dest).map_err(|r| {
                     Refusal::new(EXPORT_INVALID, format!("export.{}: {}", cfg.name, r.text))
                 })?,
-                None => (with_dest, Vec::new()),
+                None => (with_dest, Vec::new(), std::collections::HashMap::new()),
             };
-            let held = opening.clone().holding_all(secrets);
+            let held = opening.clone().holding_all(secrets).trusting(trust);
             let opened = Arc::new(Export::open(
                 img,
                 &cfg.name,

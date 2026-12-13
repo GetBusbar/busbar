@@ -54,6 +54,7 @@ pub struct RouteView<'a> {
     pub project_facts: &'a [(u32, ProjectFact)],
     pub project_fields: &'a [(String, String)],
     pub child: Option<ChildContext<'a>>,
+    pub skip_gates: Option<&'a [&'a str]>,
 }
 
 /// Owned projection fact emitted by a plane under `RQ_PROJECT`.
@@ -286,13 +287,13 @@ impl HookRuntime {
                 ),
             ));
         };
-        let (bound_json, secrets) = match custody {
+        let (bound_json, secrets, trust) = match custody {
             Some(c) => c
                 .bind_config(img, &def.settings_json)
                 .map_err(|r| Refusal::new(BOOT_FATAL, format!("hooks.{}: {}", def.name, r.text)))?,
-            None => (def.settings_json.clone(), Vec::new()),
+            None => (def.settings_json.clone(), Vec::new(), HashMap::new()),
         };
-        let held = opening.clone().holding_all(secrets);
+        let held = opening.clone().holding_all(secrets).trusting(trust);
         let hook = Arc::new(Hook::open(
             img,
             &def.name,
@@ -379,11 +380,11 @@ impl HookRuntime {
     ) -> Result<(), HookReject> {
         let hv = hook_view(rv.signals, rv.candidates, None, None);
         let Some(base_view) = encode_view_bytes(&hv, None) else {
-            return if let Some(b) = self
-                .route_gates
-                .iter()
-                .find(|b| is_active(b, attached) && b.on_error == HookOnError::FailClosed)
-            {
+            return if let Some(b) = self.route_gates.iter().find(|b| {
+                is_active(b, attached)
+                    && !rv.skip_gates.is_some_and(|ran| is_active(b, ran))
+                    && b.on_error == HookOnError::FailClosed
+            }) {
                 Err(reject(
                     Some(&b.name),
                     503,
@@ -416,7 +417,9 @@ impl HookRuntime {
                 }
             }
         }
-        for bound in self.route_gates.iter().filter(|b| is_active(b, attached)) {
+        for bound in self.route_gates.iter().filter(|b| {
+            is_active(b, attached) && !rv.skip_gates.is_some_and(|ran| is_active(b, ran))
+        }) {
             let content_slice = (bound.grant != HookGrant::None)
                 .then_some(rv.content)
                 .flatten()
