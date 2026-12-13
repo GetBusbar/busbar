@@ -143,12 +143,9 @@ pub struct Walks {
 const MEMBER_WORDS: &str = "provider protocol base_url api_key url command tls auth \
     upstream_credentials allow_private";
 
-fn hook_names_of(value: Option<&Value>) -> Vec<String> {
+pub(crate) fn hook_names_of(value: Option<&Value>) -> Vec<String> {
     let mut out = Vec::new();
-    let Some(val) = value else {
-        return out;
-    };
-    if let Some(seq) = val.as_sequence() {
+    let push_seq = |seq: &[Value], out: &mut Vec<String>| {
         for item in seq {
             if let Some(name) = item
                 .as_str()
@@ -157,17 +154,14 @@ fn hook_names_of(value: Option<&Value>) -> Vec<String> {
                 out.push(name.to_owned());
             }
         }
+    };
+    let Some(val) = value else { return out };
+    if let Some(seq) = val.as_sequence() {
+        push_seq(seq, &mut out);
     } else if let Some(map) = val.as_mapping() {
         for (_, v) in map {
             if let Some(seq) = v.as_sequence() {
-                for item in seq {
-                    if let Some(name) = item
-                        .as_str()
-                        .or_else(|| item.get("name").and_then(Value::as_str))
-                    {
-                        out.push(name.to_owned());
-                    }
-                }
+                push_seq(seq, &mut out);
             } else if let Some(name) = v.as_str() {
                 out.push(name.to_owned());
             }
@@ -720,11 +714,12 @@ impl Settled {
             .unwrap_or(Value::Map(Vec::new()));
         if let Value::Map(pairs) = &mut block {
             pairs.retain(|(k, _)| {
-                k.as_str()
-                    .is_none_or(|k| (plane.legacy && k == "work") || !CORE_WORDS.contains(&k))
+                k.as_str().is_none_or(|k| {
+                    (plane.legacy && k == "work") || !CORE_WORDS.split(' ').any(|w| w == k)
+                })
             });
             for key in &plane.adopts {
-                if key == "per_request_fee" || CORE_WORDS.contains(&key.as_str()) {
+                if key == "per_request_fee" || CORE_WORDS.split(' ').any(|w| w == key) {
                     continue;
                 }
                 if let Some(adopted) = doc.get(key.as_str()) {
@@ -1021,28 +1016,20 @@ impl Settled {
     /// The member sets the planes' blocks write (an entry whose `members` is a list).
     pub fn member_sets(&self, planes: &[Plane]) -> usize {
         let doc = self.document();
+        let member_sets_of = |block: &Value, plane: &Plane| -> usize {
+            let ptrs: Vec<&str> = if plane.groups.is_empty() {
+                vec!["/*"]
+            } else {
+                plane.groups.iter().map(String::as_str).collect()
+            };
+            ptrs.into_iter()
+                .flat_map(|p| parent(block, p).into_iter().flatten())
+                .filter(|(_, set)| set.get("members").and_then(Value::as_sequence).is_some())
+                .count()
+        };
         planes
             .iter()
-            .map(|plane| {
-                let block = self.written(&doc, plane);
-                let pointers: Vec<&str> = if plane.groups.is_empty() {
-                    vec!["/*"]
-                } else {
-                    plane.groups.iter().map(String::as_str).collect()
-                };
-                pointers
-                    .into_iter()
-                    .map(|pointer| {
-                        parent(&block, pointer)
-                            .into_iter()
-                            .flatten()
-                            .filter(|(_, set)| {
-                                set.get("members").and_then(Value::as_sequence).is_some()
-                            })
-                            .count()
-                    })
-                    .sum::<usize>()
-            })
+            .map(|p| member_sets_of(&self.written(&doc, p), p))
             .sum()
     }
 
@@ -1400,18 +1387,17 @@ impl Settled {
                                     .and_then(|t| t.get("subject_token")),
                             ),
                         ] {
-                            let Some(val) = val else {
+                            let Some(key) = val.and_then(|v| {
+                                v.get("env")
+                                    .and_then(Value::as_str)
+                                    .map(|e| crate::Key::Env(e.to_owned()))
+                                    .or_else(|| {
+                                        v.get("file")
+                                            .and_then(Value::as_str)
+                                            .map(|f| crate::Key::File(std::path::PathBuf::from(f)))
+                                    })
+                            }) else {
                                 continue;
-                            };
-                            let key = match (
-                                val.get("env").and_then(Value::as_str),
-                                val.get("file").and_then(Value::as_str),
-                            ) {
-                                (Some(var), _) => crate::Key::Env(var.to_owned()),
-                                (None, Some(file)) => {
-                                    crate::Key::File(std::path::PathBuf::from(file))
-                                }
-                                (None, None) => continue,
                             };
                             if key.value().is_none() {
                                 let desc = match &key {
@@ -1423,9 +1409,7 @@ impl Settled {
                                 };
                                 lines.push(coded(
                                     SECTION_INVALID,
-                                    format!(
-                                        "`{at}.{field}`: {desc} did not resolve (unset, unreadable or empty)"
-                                    ),
+                                    format!("`{at}.{field}`: {desc} did not resolve (unset, unreadable or empty)"),
                                 ));
                             }
                         }

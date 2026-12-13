@@ -8,7 +8,7 @@
 
 use std::fmt::Write as _;
 
-use busbar_engine::authn::{Key, Mint};
+use busbar_engine::authn::{Key, KeyAudit, Mint};
 use busbar_engine::Keys;
 use busbar_plugin_sdk::host_side::codec::auth::IssuedShape;
 use busbar_plugin_sdk::yaml::prelude::*;
@@ -22,7 +22,7 @@ const SCOPES: [&str; 2] = ["full", "read-only"];
 /// The answer to `method` on `route` (below the mount) when it is a key route.
 #[cfg(test)]
 fn route(keys: &Keys, groups: &Groups, method: &str, route: &str, body: &[u8]) -> Option<Answer> {
-    route_query(keys, groups, method, route, "", body)
+    route_query(keys, groups, method, route, "", body, None)
 }
 
 /// The answer to `method` on `route` (below the mount) with raw URL `query` when it is a key route.
@@ -33,11 +33,19 @@ pub(crate) fn route_query(
     route: &str,
     query: &str,
     body: &[u8],
+    audit: Option<KeyAudit<'_>>,
 ) -> Option<Answer> {
     if route == "/keys" {
         return match method {
             "GET" | "HEAD" => Some(Answer::new(200, list(keys, query))),
-            "POST" => Some(mint(keys, groups, body)),
+            "POST" => Some(mint_issuing_audited(
+                keys,
+                groups,
+                body,
+                &[],
+                ("full", None),
+                audit,
+            )),
             _ => None,
         };
     }
@@ -48,18 +56,18 @@ pub(crate) fn route_query(
             keys.get(rest)
                 .map_or_else(not_found, |key| Answer::new(200, view(&key, None))),
         ),
-        ("PATCH", None) => Some(patch(keys, groups, rest, body)),
-        ("DELETE", None) => Some(match keys.delete(rest) {
+        ("PATCH", None) => Some(patch(keys, groups, rest, body, audit)),
+        ("DELETE", None) => Some(match keys.delete_with(rest, audit) {
             Ok(Some(_)) => Answer::new(204, ""),
             Ok(None) => not_found(),
             Err(why) => store_err("delete_key", &why),
         }),
-        ("POST", Some((id, "rotate"))) => Some(match keys.rotate(id) {
+        ("POST", Some((id, "rotate"))) => Some(match keys.rotate_with(id, audit) {
             Ok(Some((key, token))) => Answer::new(200, view(&key, Some(&token))),
             Ok(None) => Answer::refuse(404, "unknown_resource", format!("key `{id}` not found")),
             Err(why) => store_err("rotate_key", &why),
         }),
-        ("POST", Some((id, "revoke"))) => Some(match keys.revoke(id) {
+        ("POST", Some((id, "revoke"))) => Some(match keys.revoke_with(id, audit) {
             Ok(Some(key)) => Answer::new(200, format!(r#"{{"revoked":{}}}"#, quote(&key.id))),
             Ok(None) => Answer::refuse(404, "unknown_resource", format!("key `{id}` not found")),
             Err(why) => store_err("revoke_key", &why),
@@ -71,19 +79,32 @@ pub(crate) fn route_query(
 /// `POST /keys`: the body names the key (`name`) and states its grants (`admin: {scope}`, `group`, each
 /// `allowed_<term>` list); `parent` names the group a new `group` is provisioned under. 201 with the key's view, its
 /// token and whether the mint provisioned its group; 400 for a body that is not a JSON object or names an admin scope
-/// there is none of; the group refusals of [`Groups::plan_mint`].
+/// there is none of; the group refusals of [`Groups::acquire_for_mint`].
+#[cfg(test)]
 fn mint(keys: &Keys, groups: &Groups, body: &[u8]) -> Answer {
     mint_issuing(keys, groups, body, &[], ("full", None))
 }
 
-/// [`mint`], an `issue: [<kind>]` judged against the issued kinds the linked auth plugins declare (`shapes`): at most
-/// one, a declared one, its credential drawn in the declared shape and shown once beside the token.
-pub(crate) fn mint_issuing(
+#[cfg(test)]
+fn mint_issuing(
     keys: &Keys,
     groups: &Groups,
     body: &[u8],
     shapes: &[(String, IssuedShape)],
     caller: (&str, Option<&[String]>),
+) -> Answer {
+    mint_issuing_audited(keys, groups, body, shapes, caller, None)
+}
+
+/// [`mint`], an `issue: [<kind>]` judged against the issued kinds the linked auth plugins declare (`shapes`): at most
+/// one, a declared one, its credential drawn in the declared shape and shown once beside the token.
+pub(crate) fn mint_issuing_audited(
+    keys: &Keys,
+    groups: &Groups,
+    body: &[u8],
+    shapes: &[(String, IssuedShape)],
+    caller: (&str, Option<&[String]>),
+    audit: Option<KeyAudit<'_>>,
 ) -> Answer {
     let (caller_scope, caller_verbs) = caller;
     if caller_scope != "full" {
@@ -206,18 +227,15 @@ pub(crate) fn mint_issuing(
         },
         (Some(_), Some(_)) => return Answer::new(400, ""),
     };
-    let provision = match (group.as_deref(), parent.as_deref()) {
+    let pin = match (group.as_deref(), parent.as_deref()) {
         (None, Some(_)) => return Answer::bad("parent_without_group", "`parent` was given without `group`; `parent` names the group to auto-provision `group` under, so `group` is required with it"),
-        (None, None) => false,
-        (Some(g), Some(p)) => match groups.provision(g, p) {
-            Ok(created) => created,
-            Err(refused) => return refused,
-        },
-        (Some(g), None) => match groups.plan_mint(g, None) {
-            Ok(provision) => provision,
+        (None, None) => None,
+        (Some(g), p) => match groups.acquire_for_mint(g, p) {
+            Ok(pin) => Some(pin),
             Err(refused) => return refused,
         },
     };
+    let provision = pin.as_ref().is_some_and(|p| p.provisioned);
     let asked = Mint {
         name: name.unwrap_or_default(),
         admin: scope,
@@ -228,17 +246,13 @@ pub(crate) fn mint_issuing(
         labels,
         exp,
     };
-    let minted = match issued {
-        None => keys.mint(asked).map(|(key, token)| (key, token, None)),
-        Some((kind, shape)) => keys
-            .mint_issuing(asked, kind, shape)
-            .map(|(key, token, credential)| (key, token, Some((kind, credential)))),
-    };
+    let minted = keys.mint_audited(asked, issued, audit);
     match minted {
         Ok((key, token, credential)) => {
+            drop(pin);
             let mut body = view(&key, Some(&token));
             body.pop();
-            if let Some((kind, (public_id, secret))) = credential {
+            if let (Some((kind, _)), Some((public_id, secret))) = (issued, credential) {
                 let _ = write!(
                     body,
                     r#","issued":[{{"kind":{},"public_id":{},"secret":{}}}]"#,
@@ -251,8 +265,8 @@ pub(crate) fn mint_issuing(
             Answer::new(201, body)
         }
         Err(why) => {
-            if let (true, Some(g)) = (provision, group.as_deref()) {
-                groups.rollback_provision(g, keys);
+            if let Some(pin) = pin {
+                pin.rollback(keys);
             }
             store_err("create_key", &why)
         }
@@ -273,19 +287,35 @@ fn store_err(op: &str, why: &str) -> Answer {
 /// `expires_at` (Unix seconds, or `null`) and each `allowed_<term>` list (`labels` is accepted and kept by no
 /// member). 200 with the key's view; 400 for a body that is no JSON object, a member of the wrong type, an unknown
 /// group or any other member, and nothing changes; 404 for no such key.
-fn patch(keys: &Keys, groups: &Groups, id: &str, body: &[u8]) -> Answer {
+fn patch(
+    keys: &Keys,
+    groups: &Groups,
+    id: &str,
+    body: &[u8],
+    audit: Option<KeyAudit<'_>>,
+) -> Answer {
     let Some(doc) = crate::object(body) else {
         return Answer::new(400, "");
     };
     let pairs = doc.as_mapping().map_or(&[][..], Vec::as_slice);
     let (mut enabled, mut group, mut expires_at, mut labels, mut grants) =
         (None, None, None, None, Vec::new());
+    let mut group_pin = None;
     for (field, value) in pairs {
         match (field.as_str().unwrap_or_default(), value) {
             ("enabled", value) if value.as_bool().is_some() => enabled = value.as_bool(),
-            ("group", value) if value.is_null() => group = Some(None),
-            ("group", value) => match value.as_str().filter(|name| groups.exists(name)) {
-                Some(name) => group = Some(Some(name.to_owned())),
+            ("group", value) if value.is_null() => {
+                group = Some(None);
+                group_pin = None;
+            }
+            ("group", value) => match value
+                .as_str()
+                .and_then(|name| groups.acquire_for_mint(name, None).ok().map(|p| (name, p)))
+            {
+                Some((name, pin)) => {
+                    group = Some(Some(name.to_owned()));
+                    group_pin = Some(pin);
+                }
                 None => return Answer::new(400, ""),
             },
             ("expires_at", value) if value.is_null() => expires_at = Some(None),
@@ -310,7 +340,7 @@ fn patch(keys: &Keys, groups: &Groups, id: &str, body: &[u8]) -> Answer {
             _ => return Answer::new(400, ""),
         }
     }
-    let changed = keys.try_change(id, |key| {
+    let changed = keys.try_change_with(id, audit, |key| {
         if enabled == Some(true) && key.revoked {
             return Err("BUSBAR-4044: a revoked key is never re-enabled");
         }
@@ -334,6 +364,7 @@ fn patch(keys: &Keys, groups: &Groups, id: &str, body: &[u8]) -> Answer {
         }
         Ok(())
     });
+    drop(group_pin);
     match changed {
         Ok(Some(Ok(key))) => Answer::new(200, view(&key, None)),
         Ok(Some(Err(why))) => Answer::conflict("state_conflict", why),

@@ -2198,15 +2198,47 @@ fn bounded_inspector_kills_on_timeout_and_output_overflow() {
             .spawn()
             .expect("spawn sh")
     };
+    let child = spawn("sleep 5");
+    let pid = child.id();
+    let t0 = std::time::Instant::now();
     let timed = run_bounded_child(
-        spawn("sleep 5"),
+        child,
         Vec::new(),
         1024,
         std::time::Duration::from_millis(120),
     );
+    let elapsed = t0.elapsed();
     assert!(
         timed.as_ref().is_err_and(|e| e.contains("timed out")),
         "expected timeout error, got {timed:?}"
+    );
+    assert!(
+        elapsed < std::time::Duration::from_secs(2),
+        "timeout must not block on descendant-held pipes; took {elapsed:?}"
+    );
+    let ps = std::process::Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .expect("ps");
+    let stat = String::from_utf8_lossy(&ps.stdout);
+    assert!(
+        !ps.status.success() || stat.trim().is_empty(),
+        "timed-out child pid {pid} must be reaped (ps stat={stat:?})"
+    );
+    let t1 = std::time::Instant::now();
+    let leaked_pipe = run_bounded_child(
+        spawn("sleep 3 &"),
+        Vec::new(),
+        1024,
+        std::time::Duration::from_millis(150),
+    );
+    assert!(
+        leaked_pipe.as_ref().is_err_and(|e| e.contains("timed out")),
+        "expected stream timeout when descendant holds pipes, got {leaked_pipe:?}"
+    );
+    assert!(
+        t1.elapsed() < std::time::Duration::from_secs(2),
+        "descendant pipe retention must respect deadline"
     );
     let flooded = run_bounded_child(
         spawn("head -c 4096 /dev/zero"),

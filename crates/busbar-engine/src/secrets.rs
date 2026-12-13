@@ -61,24 +61,7 @@ impl std::fmt::Debug for SecretCustody {
 }
 
 fn json_string(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len() + 2);
-    out.push('"');
-    for ch in raw.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
-                use std::fmt::Write as _;
-                let _ = write!(out, "\\u{:04x}", c as u32);
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
+    busbar_errors::quote(raw)
 }
 
 fn find_secret_image<'a>(images: &'a [Image], module: &str) -> Option<&'a Image> {
@@ -100,27 +83,22 @@ fn find_secret_image<'a>(images: &'a [Image], module: &str) -> Option<&'a Image>
 /// Validates `D_SUGAR` role uniqueness (`SUGAR_ROLE_FILL` and `SUGAR_ROLE_PATH` at most once each)
 /// and `D_RESOLVES_OFFLINE` linked-only invariant across all admitted `KindCode::Secret` images.
 fn validate_secret_images(images: &[Image]) -> Result<(), String> {
-    let mut fill_owner: Option<Box<str>> = None;
-    let mut path_owner: Option<Box<str>> = None;
+    let (mut fill_owner, mut path_owner): (Option<Box<str>>, Option<Box<str>>) = (None, None);
+    let claim = |slot: &mut Option<Box<str>>, label: &str, word: &str| {
+        if let Some(prev) = slot.as_ref() {
+            return Err(format!(
+                "two secret plugins declare {label}: '{prev}' and '{word}'"
+            ));
+        }
+        *slot = Some(Box::from(word));
+        Ok(())
+    };
     for img in images.iter().filter(|i| i.kind == KindCode::Secret) {
-        let meta = Secret::describe_meta(img).map_err(|r| r.text)?;
-        for sugar in &meta.sugars {
-            if sugar.role == s::SUGAR_ROLE_FILL {
-                if let Some(prev) = &fill_owner {
-                    return Err(format!(
-                        "two secret plugins declare SUGAR_ROLE_FILL: '{}' and '{}'",
-                        prev, sugar.word
-                    ));
-                }
-                fill_owner = Some(sugar.word.clone());
-            } else if sugar.role == s::SUGAR_ROLE_PATH {
-                if let Some(prev) = &path_owner {
-                    return Err(format!(
-                        "two secret plugins declare SUGAR_ROLE_PATH: '{}' and '{}'",
-                        prev, sugar.word
-                    ));
-                }
-                path_owner = Some(sugar.word.clone());
+        for sugar in &Secret::describe_meta(img).map_err(|r| r.text)?.sugars {
+            match sugar.role {
+                s::SUGAR_ROLE_FILL => claim(&mut fill_owner, "SUGAR_ROLE_FILL", &sugar.word)?,
+                s::SUGAR_ROLE_PATH => claim(&mut path_owner, "SUGAR_ROLE_PATH", &sugar.word)?,
+                _ => {}
             }
         }
     }
@@ -339,13 +317,15 @@ impl SecretCustody {
         match key {
             Key::None => Ok(None),
             Key::Text(text) => Ok(Some(SecureVec::from(text.as_bytes()))),
-            Key::Env(var) => {
-                let settings = format!(r#"{{"key":{}}}"#, json_string(var));
-                self.resolve("env", settings.as_bytes(), CallStack::default())
-                    .await
-                    .map(Some)
-                    .map_err(|r| (r.code, r.text))
-            }
+            Key::Env(var) => self
+                .resolve(
+                    "env",
+                    format!(r#"{{"key":{}}}"#, json_string(var)).as_bytes(),
+                    CallStack::default(),
+                )
+                .await
+                .map(Some)
+                .map_err(|r| (r.code, r.text)),
             Key::File(path) => {
                 let path_str = path.to_string_lossy();
                 let settings = format!(r#"{{"path":{}}}"#, json_string(&path_str));
@@ -357,26 +337,21 @@ impl SecretCustody {
                     .as_slice()
                     .strip_prefix(busbar_config::stamp::LIFTED.marker)
                 {
-                    let envelope = std::str::from_utf8(rest)
-                        .map_err(|_| (0u16, "lifted secret failed authentication".to_owned()))?;
+                    let bad = || (0u16, "lifted secret failed authentication".to_owned());
+                    let env = std::str::from_utf8(rest).map_err(|_| bad())?;
                     let key_path = std::env::var_os(busbar_config::stamp::RECOVERY_KEY_ENV)
                         .ok_or_else(|| {
                             (0u16, "missing recovery key for lifted secret".to_owned())
                         })?;
                     let sealer = crate::atrest::Sealer::load(path, std::path::Path::new(&key_path))
                         .map_err(|r| (r.code, r.text))?;
-                    let opened = sealer
-                        .open_credential(
-                            [
-                                "config-migration",
-                                busbar_config::stamp::LIFTED.key_id,
-                                busbar_config::stamp::LIFTED.kind,
-                                &path_str,
-                            ],
-                            envelope,
-                        )
-                        .ok_or_else(|| (0u16, "lifted secret failed authentication".to_owned()))?;
-                    return Ok(Some(opened));
+                    let ctx = [
+                        "config-migration",
+                        busbar_config::stamp::LIFTED.key_id,
+                        busbar_config::stamp::LIFTED.kind,
+                        &path_str,
+                    ];
+                    return Ok(Some(sealer.open_credential(ctx, env).ok_or_else(bad)?));
                 }
                 Ok(Some(raw))
             }
@@ -541,35 +516,28 @@ fn bind_config_with(
             Ok(())
         })?;
     }
+    let resolve_or_str = |node: &Value, is_secret: bool| -> Result<Option<SecureVec>, Refusal> {
+        match parse_inline_key(node) {
+            Some(key) => resolve(&key, is_secret),
+            None => Ok(node
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(|r| SecureVec::from(r.as_bytes()))),
+        }
+    };
     for pointer in &secret_paths {
-        let segs = parse_pointer(pointer);
-        visit_pointer(&mut doc, &segs, &mut |node| {
-            let bytes = match parse_inline_key(node) {
-                Some(key) => resolve(&key, true)?,
-                None => node
-                    .as_str()
-                    .filter(|s| !s.is_empty())
-                    .map(|raw| SecureVec::from(raw.as_bytes())),
-            };
-            if let Some(bytes) = bytes {
+        visit_pointer(&mut doc, &parse_pointer(pointer), &mut |node| {
+            if let Some(bytes) = resolve_or_str(node, true)? {
                 secrets.push(bytes);
-                let handle = i64::try_from(secrets.len()).unwrap_or(1);
-                *node = Value::Map(vec![(Value::Text("$secret".into()), Value::from(handle))]);
+                let h = i64::try_from(secrets.len()).unwrap_or(1);
+                *node = Value::Map(vec![(Value::Text("$secret".into()), Value::from(h))]);
             }
             Ok(())
         })?;
     }
     for pointer in &trust_paths {
-        let segs = parse_pointer(pointer);
-        visit_pointer(&mut doc, &segs, &mut |node| {
-            let bytes = match parse_inline_key(node) {
-                Some(key) => resolve(&key, false)?,
-                None => node
-                    .as_str()
-                    .filter(|s| !s.is_empty())
-                    .map(|raw| SecureVec::from(raw.as_bytes())),
-            };
-            if let Some(bytes) = bytes {
+        visit_pointer(&mut doc, &parse_pointer(pointer), &mut |node| {
+            if let Some(bytes) = resolve_or_str(node, false)? {
                 let pem = String::from_utf8(bytes.as_slice().to_vec()).map_err(|_| {
                     fatal(format!(
                         "D_TRUST_PATH `{pointer}` resolved to non-UTF-8 bytes"
@@ -586,12 +554,12 @@ fn bind_config_with(
                         "D_TRUST_PATH `{pointer}`: invalid trust anchor: {why}"
                     ))
                 })?;
-                let handle = u32::try_from(trust_handles.len() + 1)
+                let h = u32::try_from(trust_handles.len() + 1)
                     .map_err(|_| fatal("too many trust handles"))?;
-                trust_handles.insert(handle, trust);
+                trust_handles.insert(h, trust);
                 *node = Value::Map(vec![(
                     Value::Text("$trust".into()),
-                    Value::from(i64::from(handle)),
+                    Value::from(i64::from(h)),
                 )]);
             }
             Ok(())

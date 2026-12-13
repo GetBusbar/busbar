@@ -32,16 +32,8 @@ fn selector(n: usize) -> &'static str {
 /// rc1's CLI_VALIDATE_CONFIG_INVALID, the code a refused upgrade carries.
 const CONFIG_INVALID: u16 = 3015;
 /// `root` sections 1.5.5 replaced whole; every other section it patched field by field.
-const ROOT_WHOLE: [&str; 8] = [
-    "listen",
-    "tls",
-    "admin_listen",
-    "admin_tls",
-    "admin_require_mtls",
-    "rate_card",
-    "per_request_fee",
-    "store",
-];
+const ROOT_WHOLE: &str =
+    "listen tls admin_listen admin_tls admin_require_mtls rate_card per_request_fee store";
 /// The reason the upgrade writes in each listener acceptance it carries from 1.5.5.
 const CARRIED_REASON: &str = "served without TLS by 1.5.5, carried by the 1.6.0 upgrade";
 /// The root listeners: `(setting, tls, acceptance, default address)`.
@@ -497,7 +489,7 @@ fn overlay(
             if value.is_null() {
                 continue;
             }
-            if ROOT_WHOLE.contains(&key) {
+            if ROOT_WHOLE.split(' ').any(|w| w == key) {
                 pairs.insert_key(Value::Text(key.to_owned()), value.clone());
                 report.push(format!(
                     "overlay `{o}`: `{key}` is the overlay's `root.{key}` (1.5.5 applied it before opening anything)"

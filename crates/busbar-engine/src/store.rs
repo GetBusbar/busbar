@@ -1243,17 +1243,45 @@ pub fn host_cas_sync(
     expected: Option<&[u8]>,
     value: &[u8],
 ) -> Result<bool, String> {
-    let (instance, schema) = (instance.to_owned(), schema.to_owned());
-    let (key, expected, value) = (key.to_vec(), expected.map(<[u8]>::to_vec), value.to_vec());
+    host_cas_batch_sync(store, &[(instance, schema, key, expected, value)])
+}
+
+/// One host-private CAS write: `(instance, schema, key, expected, value)`.
+pub type HostCasWrite<'a> = (&'a str, &'a str, &'a [u8], Option<&'a [u8]>, &'a [u8]);
+
+/// Atomically CAS-writes one or more host-private records synchronously (`expected: None` requires absent).
+/// Returns `Ok(true)` when all conditions held and all writes applied, `Ok(false)` on CAS conflict, or `Err`.
+pub fn host_cas_batch_sync(
+    store: &Arc<CoreStore>,
+    writes: &[HostCasWrite<'_>],
+) -> Result<bool, String> {
+    let owned: Vec<_> = writes
+        .iter()
+        .map(|(i, s, k, e, v)| {
+            (
+                (*i).to_owned(),
+                (*s).to_owned(),
+                k.to_vec(),
+                e.map(<[u8]>::to_vec),
+                v.to_vec(),
+            )
+        })
+        .collect();
     run_sync(store, move |store| async move {
-        let scope = Scope::host_private(&instance).map_err(|e| format!("scope: {e:?}"))?;
-        let cond = op_cond(&scope, &schema, &key, expected.as_deref());
-        let put = op_put(&scope, &schema, &key, &value);
-        let out = store
-            .commit(&[cond, put])
+        let scopes: Vec<_> = owned
+            .iter()
+            .map(|(i, ..)| Scope::host_private(i).map_err(|e| format!("scope: {e:?}")))
+            .collect::<Result<_, _>>()?;
+        let mut ops = Vec::with_capacity(owned.len() * 2);
+        for (sc, (_, schema, key, exp, val)) in scopes.iter().zip(&owned) {
+            ops.push(op_cond(sc, schema, key, exp.as_deref()));
+            ops.push(op_put(sc, schema, key, val));
+        }
+        Ok(store
+            .commit(&ops)
             .await
-            .map_err(|e| format!("store write: {e:?}"))?;
-        Ok(out == Outcome::Applied)
+            .map_err(|e| format!("store write: {e:?}"))?
+            == Outcome::Applied)
     })
 }
 

@@ -26,16 +26,8 @@ const TRANSITION: [&str; 4] = [
     "--transition-attestation",
     "--fresh-record-bootstrap",
 ];
-const ACTIONS: [&str; 8] = [
-    "inspect",
-    "prepare",
-    "check",
-    "apply",
-    "verify",
-    "initialize-fresh",
-    "initialize-fresh-and-serve",
-    "reauthorize",
-];
+const ACTIONS: &str =
+    "inspect prepare check apply verify initialize-fresh initialize-fresh-and-serve reauthorize";
 /// Flags 1.6 removed in favour of `--config-only`, refused wherever they stand.
 const REMOVED: [&str; 2] = ["--safe-mode", "--ignore-overlay"];
 /// `--help` between its `busbar <release>` line and the source repository.
@@ -170,7 +162,7 @@ impl Argv {
         let input = input
             .as_deref()
             .ok_or("--transition-action requires --principal-transition")?;
-        let action = action.as_deref().filter(|a| ACTIONS.contains(a)).ok_or(
+        let action = action.as_deref().filter(|a| ACTIONS.split(' ').any(|w| w == *a)).ok_or(
             "--transition-action must be inspect, prepare, check, apply, verify, initialize-fresh, initialize-fresh-and-serve or reauthorize",
         )?;
         if action == "inspect" && input != "-" {

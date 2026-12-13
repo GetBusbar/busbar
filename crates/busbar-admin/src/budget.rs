@@ -159,7 +159,7 @@ impl crate::Admin {
         method: &str,
         route: &str,
         path: &str,
-    ) -> Option<crate::Answer> {
+    ) -> Option<(crate::Answer, bool)> {
         // rc1's `admin_request_spends_budget`: every mutation, and a GET a seated plane's admin route answers (it may
         // forward upstream under the operator's own egress, so an uncharged GET would drive unlimited unbilled egress).
         let mutating = matches!(method, "POST" | "PUT" | "PATCH" | "DELETE");
@@ -201,6 +201,6 @@ impl crate::Admin {
             "mutation_budget",
             "admin mutation rate limit exceeded; retry next minute",
         );
-        Some(refused.with("retry-after", WINDOW_SECS.to_string()))
+        Some((refused.with("retry-after", WINDOW_SECS.to_string()), first))
     }
 }
