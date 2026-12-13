@@ -9,20 +9,32 @@ use busbar_host::image::dir::{Plugins, DEFAULT_DIR};
 use busbar_host::image::fetch::FetchSpec;
 use busbar_plugin_sdk::yaml::prelude::*;
 
+const RELEASE_HOST: &str = "https://github.com";
+
 fn text(value: &Value, key: &str) -> Option<String> {
     value.get(key).and_then(Value::as_str).map(str::to_owned)
 }
 
 fn flag(value: Option<&Value>, key: &str) -> bool {
+    value.and_then(|v| v.get(key)).and_then(Value::as_bool) == Some(true)
+}
+
+fn seq(value: Option<&Value>) -> &[Value] {
     value
-        .and_then(|v| v.get(key))
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
+        .and_then(Value::as_sequence)
+        .map_or(&[], Vec::as_slice)
+}
+
+fn map(value: Option<&Value>) -> &[(Value, Value)] {
+    value.and_then(Value::as_mapping).map_or(&[], Vec::as_slice)
 }
 
 fn words(value: Option<&Value>) -> Vec<String> {
-    let items = value.and_then(Value::as_sequence).into_iter().flatten();
-    items.filter_map(Value::as_str).map(str::to_owned).collect()
+    seq(value)
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect()
 }
 
 /// The document's plugin facts. 1.5.5's `allow_unsigned` and `allow_third_party`, both on, read as the
@@ -34,82 +46,70 @@ pub(crate) fn read(doc: &Value) -> Plugins {
         Some(value) => value.as_bool().unwrap_or(false),
         None => flag(trust, "allow_unsigned") && flag(trust, "allow_third_party"),
     };
-    let publishers = trust.and_then(|t| t.get("publishers"));
-    let publishers = publishers
-        .and_then(Value::as_sequence)
-        .into_iter()
-        .flatten();
-    let publishers = publishers
+    let publishers = seq(trust.and_then(|t| t.get("publishers")))
+        .iter()
         .map(|p| {
-            let keys = p.get("keys").and_then(Value::as_sequence).into_iter();
-            let keys = keys.flatten().map(|k| {
-                let key = text(k, "public_key").unwrap_or_default();
-                (key, flag(Some(k), "revoked"))
+            let keys = seq(p.get("keys")).iter().map(|k| {
+                let r = k.get("revoked");
+                let revoked = !matches!(r, None | Some(Value::Null | Value::Bool(false)))
+                    && !matches!(r, Some(Value::Text(s)) if s.eq_ignore_ascii_case("false"));
+                (text(k, "public_key").unwrap_or_default(), revoked)
             });
             let name = text(p, "name").unwrap_or_default();
             (name, words(p.get("plugins")), keys.collect())
         })
         .collect();
-    let floors = block.and_then(|b| b.get("min_versions"));
-    let min_versions = floors.and_then(Value::as_mapping).into_iter().flatten();
-    let min_versions = min_versions
-        .filter_map(|(k, v)| Some((k.as_str()?.to_owned(), v.as_str()?.to_owned())))
+    let min_versions = map(block.and_then(|b| b.get("min_versions")))
+        .iter()
+        .filter_map(|(k, v)| {
+            let f = match v {
+                Value::Text(s) => Some(s.clone()),
+                Value::Integer(n) => Some(i128::from(*n).to_string()),
+                _ => v.as_f64().map(|n| n.to_string()),
+            }?;
+            Some((k.as_str()?.to_owned(), f))
+        })
         .collect();
-    let providers = doc.get("identity-providers").and_then(Value::as_mapping);
-    let identity: Vec<(String, String)> = providers
-        .into_iter()
-        .flatten()
-        .filter_map(|(name, def)| {
-            let module = text(def, "module").unwrap_or_default();
-            Some((name.as_str()?.to_owned(), module.trim().to_owned()))
+    let identity: Vec<(String, String)> = map(doc.get("identity-providers"))
+        .iter()
+        .filter_map(|(n, d)| {
+            let m = text(d, "module").unwrap_or_default();
+            Some((n.as_str()?.to_owned(), m.trim().to_owned()))
         })
         .collect();
     // A chain member names an identity provider (its module answers) or a module itself.
-    let chain = doc.get("auth").and_then(|a| a.get("chain"));
-    let chain = chain.and_then(Value::as_sequence).into_iter().flatten();
-    let chain = chain
+    let chain = seq(doc.get("auth").and_then(|a| a.get("chain")))
+        .iter()
         .filter_map(|e| e.as_str().map(str::to_owned).or_else(|| text(e, "module")))
-        .map(|word| {
-            let defined = identity.iter().find(|(n, m)| *n == word && !m.is_empty());
-            defined.map_or(word, |(_, module)| module.clone())
+        .map(|w| {
+            identity
+                .iter()
+                .find(|(n, m)| *n == w && !m.is_empty())
+                .map_or(w, |(_, m)| m.clone())
         })
         .collect();
-    let hooks = doc.get("hooks").and_then(Value::as_mapping);
-    let hooks = hooks
-        .into_iter()
-        .flatten()
+    let hooks = map(doc.get("hooks"))
+        .iter()
         .filter_map(|(_, h)| text(h, "module").or_else(|| text(h, "plugin")))
         .collect();
-    let fetch = block
-        .and_then(|b| b.get("fetch"))
-        .and_then(Value::as_sequence)
-        .into_iter()
-        .flatten()
+    let fetch = seq(block.and_then(|b| b.get("fetch")))
+        .iter()
         .filter_map(|entry| {
-            let filename_opt = text(entry, "filename").or_else(|| text(entry, "file"));
+            let fname_opt = text(entry, "filename").or_else(|| text(entry, "file"));
             let url = if let Some(u) = text(entry, "url") {
                 u
             } else if let (Some(repo), Some(ver)) = (text(entry, "repo"), text(entry, "version")) {
-                let fname = filename_opt.clone().unwrap_or_else(|| {
+                let f = fname_opt.clone().unwrap_or_else(|| {
                     format!("{}.tar.gz", repo.rsplit('/').next().unwrap_or(&repo))
                 });
-                let tag = if ver.starts_with('v') {
-                    ver
-                } else {
-                    format!("v{ver}")
-                };
-                const RELEASE_HOST: &str = "https://github.com";
-                format!("{RELEASE_HOST}/{repo}/releases/download/{tag}/{fname}")
+                let pre = if ver.starts_with('v') { "" } else { "v" };
+                format!("{RELEASE_HOST}/{repo}/releases/download/{pre}{ver}/{f}")
             } else {
                 return None;
             };
-            let filename = filename_opt.unwrap_or_else(|| {
-                let clean = url.split(['?', '#']).next().unwrap_or(&url);
-                clean
-                    .rsplit('/')
-                    .next()
-                    .unwrap_or("plugin.tar.gz")
-                    .to_owned()
+            let filename = fname_opt.unwrap_or_else(|| {
+                let c = url.split(['?', '#']).next().unwrap_or(&url);
+                c.rsplit('/').next().unwrap_or("plugin.tar.gz").to_owned()
             });
             let sha256 = text(entry, "sha256").map(|s| s.trim().to_ascii_lowercase());
             Some(FetchSpec {
@@ -119,11 +119,12 @@ pub(crate) fn read(doc: &Value) -> Plugins {
             })
         })
         .collect();
+    let dir = block
+        .and_then(|b| text(b, "dir"))
+        .unwrap_or_else(|| DEFAULT_DIR.to_owned());
     Plugins {
         enabled: flag(block, "enabled"),
-        dir: block
-            .and_then(|b| text(b, "dir"))
-            .unwrap_or_else(|| DEFAULT_DIR.to_owned()),
+        dir,
         allow_untrusted,
         publishers,
         min_versions,
@@ -180,5 +181,14 @@ mod tests {
                 vec![("ab".to_owned(), true)]
             )]
         );
+    }
+
+    #[test]
+    fn non_boolean_revoked_fails_closed_and_numeric_min_version_is_preserved() {
+        let p = plugins(
+            "plugins:\n  min_versions:\n    foo: 1.6\n  trust:\n    publishers:\n      - {name: acme, plugins: [a], keys: [{public_key: ab, revoked: \"true\"}]}\n",
+        );
+        assert_eq!(p.publishers[0].2, vec![("ab".to_owned(), true)]);
+        assert_eq!(p.min_versions.get("foo").map(String::as_str), Some("1.6"));
     }
 }
