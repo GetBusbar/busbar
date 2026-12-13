@@ -208,7 +208,7 @@ pub(crate) async fn run<R: Respond>(
         }
     }
     let mut unit = std::mem::take(&mut client.unit);
-    let mut claimed_run = false;
+    let mut run_to_meter: Option<(Unit, Vec<(String, u64)>)> = None;
     if let Some(run_ref) = client.run_usage.take() {
         let mut run_classes = Vec::new();
         unit.classes.retain(|(class, micros)| {
@@ -221,26 +221,25 @@ pub(crate) async fn run<R: Respond>(
         });
         if let Some(entry) = serving.works.claim_run_usage(&run_ref, subject) {
             if !run_classes.is_empty() {
-                if !unit.money {
-                    unit.request_fees = Some(0);
-                    unit.money = true;
-                }
+                let mut run_unit = unit.clone();
+                run_unit.request_fees = Some(0);
+                run_unit.money = true;
                 if entry.key.is_some() {
-                    unit.key = entry.key;
+                    run_unit.key = entry.key;
                 }
                 if entry.group.is_some() {
-                    unit.group = entry.group;
+                    run_unit.group = entry.group;
                 }
-                unit.classes.extend(run_classes);
-                claimed_run = true;
+                run_to_meter = Some((run_unit, run_classes));
             }
         }
     }
-    if !claimed_run {
-        if let Some(allowed) = &route.charges {
-            unit.classes
-                .retain(|(class, _)| allowed.iter().any(|name| name == class));
-        }
+    if let Some(allowed) = &route.charges {
+        unit.classes
+            .retain(|(class, _)| allowed.iter().any(|name| name == class));
+    }
+    if let Some((run_unit, run_classes)) = run_to_meter {
+        meter.ledger.meter_run(&run_unit, &run_classes);
     }
     unit.total_us = u64::try_from(since.elapsed().as_micros()).unwrap_or(u64::MAX);
     if let Some(hooks) = &serving.hooks {
@@ -507,6 +506,38 @@ async fn exchange<'m, R: Respond>(
     let Some(mut session) = session else {
         return Ok(());
     };
+    // Unbilled routes (e.g. ephemeral-secret mints) evaluate section route gates before ENTITLE/ISSUE
+    // so a gate's refusal answers and audits before any entitlement denial or ticket mint.
+    if !route.money && !asks.forward && (!asks.entitles.is_empty() || !asks.issues.is_empty()) {
+        let section_hooks = section_and_entry_hooks(serving, None, None);
+        if let Some(hooks) = serving
+            .hooks
+            .as_ref()
+            .filter(|h| h.has_route_work(None, &section_hooks))
+        {
+            let mut eligible = Vec::new();
+            let route_content = asks
+                .content
+                .as_ref()
+                .map(|(b, ct)| (b.as_slice(), ct.as_deref()))
+                .or_else(|| (!request.body.is_empty()).then_some((request.body.as_slice(), None)));
+            if let Err(reject) = hooks
+                .rank_route(
+                    (None, &section_hooks),
+                    &serving.snapshot.members,
+                    &[],
+                    &[],
+                    route_content,
+                    &mut eligible,
+                )
+                .await
+            {
+                reject_hook(Some((plane, &req, &request.body)), client, &reject);
+                drop(session);
+                return Ok(());
+            }
+        }
+    }
     // What the plane asked of core, answered in rc1's order (a STORE or DELETE not applied, the LOOKUP hits, the
     // ENTITLE answers by the one grant judgement), each answer's asks in turn, until it asks no more.
     // The STOREs and DELETEs already stated are applied first: one not applied is an ask of its own.
@@ -1097,7 +1128,9 @@ async fn run_forward<'m, R: Respond>(
             return Ok(true);
         }
         Some((name, walk)) => {
-            client.unit.named = matches!(walk, Walk::Set(_)).then(|| name.to_owned());
+            if let Walk::Set(_) = walk {
+                client.unit.named = Some(name.to_owned());
+            }
             let mut refused_key = false;
             if let Walk::Set(Set {
                 caller: Some(caller),
@@ -1723,6 +1756,12 @@ fn absorb<R: Respond>(
             // An operator verb pins its forward to one configured upstream (W_UPSTREAM), as a sighting fetch (W_SIGHT).
             PlaneOut::Want(p::W_UPSTREAM, FactRef::Text(name)) => {
                 asks.upstream = Some(name.to_owned())
+            }
+            PlaneOut::Fact(key, FactRef::Text(val)) => {
+                record_label_fact(plane, &mut client.unit, key, val);
+            }
+            PlaneOut::Fact(key, FactRef::U(n)) => {
+                record_label_fact(plane, &mut client.unit, key, &n.to_string());
             }
             PlaneOut::Want(p::W_SIGHT, FactRef::U(1)) => asks.sight = true,
             PlaneOut::Channel {
@@ -2389,7 +2428,7 @@ async fn exchanges<R: Respond>(
             if let (Some(why), Some(st)) = (cut, standing.as_ref()) {
                 return Ok(revoked(st, why, client, status));
             }
-            let mut relay = Relay::new(att_ex, None, (serving.trust.as_ref(), &member.upstream));
+            let mut relay = Relay::new(att_ex, None, (serving, &member.upstream));
             match msg_opt {
                 Some(crate::channel::ChannelMsg::Message { bytes, .. }) => {
                     relay.feed_from(
@@ -2533,12 +2572,8 @@ async fn exchanges<R: Respond>(
             }
         }
         let head = head_of(serving, member, &ex, &lines)?;
-        let mut relay = Relay::new(
-            ex.id,
-            first.then_some(since),
-            (serving.trust.as_ref(), &member.upstream),
-        )
-        .repeatable(repeatable);
+        let mut relay = Relay::new(ex.id, first.then_some(since), (serving, &member.upstream))
+            .repeatable(repeatable);
         // A sighting fetch is plain HTTP request and reply (rc1's `sighting_fetch`): a later exchange the plane frames or
         // carries messages on is refused, never dialled.
         if flags & p::TGT_SIGHT != 0 && !first && ex.framed {
@@ -2587,7 +2622,7 @@ async fn exchanges<R: Respond>(
             None => serving.transport_for_scheme(&member.scheme),
         };
         let is_msg = up_transport.messages();
-        if ex.open_body && !is_msg && tls.is_none() && up_alpn.is_none() {
+        if ex.open_body && !is_msg && up_alpn.is_none() {
             up_alpn = Some("h2");
         }
         let open_stream = is_msg || ex.open_body;
@@ -2977,12 +3012,8 @@ async fn exchanges<R: Respond>(
             }
             if reused && !relay.headed {
                 fresh_only = true;
-                relay = Relay::new(
-                    ex.id,
-                    first.then_some(since),
-                    (serving.trust.as_ref(), &member.upstream),
-                )
-                .repeatable(repeatable);
+                relay = Relay::new(ex.id, first.then_some(since), (serving, &member.upstream))
+                    .repeatable(repeatable);
                 continue;
             }
             break Some(up);
@@ -3170,7 +3201,7 @@ async fn apply_ups<R: Respond>(
             pieces.push((p::P_TIMER, Vec::new()));
         }
         for (pflags, pbytes) in pieces {
-            let mut relay = Relay::new(0, None, (serving.trust.as_ref(), &member.upstream));
+            let mut relay = Relay::new(0, None, (serving, &member.upstream));
             relay.feed_from(plane, session, buf, client, (p::FROM_CORE, pflags), &pbytes)?;
             serving.trust.flush().await;
             ups.extend(relay.ups);
@@ -3210,11 +3241,7 @@ async fn drain_channels<R: Respond>(
                 &ch,
             )
             .await;
-        let mut relay = Relay::new(
-            ch.exchange,
-            None,
-            (serving.trust.as_ref(), &member.upstream),
-        );
+        let mut relay = Relay::new(ch.exchange, None, (serving, &member.upstream));
         match attached {
             Ok(att) => {
                 let attach_bytes = att.attach_bytes()?;
@@ -3658,8 +3685,7 @@ pub(crate) async fn probe(serving: &Serving, member: &Member) -> Result<bool, St
                     .await
             {
                 if up.send(head.as_bytes(), &ex.body).await.is_ok() {
-                    let mut relay =
-                        Relay::new(ex.id, None, (serving.trust.as_ref(), &member.upstream));
+                    let mut relay = Relay::new(ex.id, None, (serving, &member.upstream));
                     loop {
                         let more = up
                             .read(&mut |event: Event<'_>| {
@@ -3710,7 +3736,7 @@ pub(crate) async fn probe(serving: &Serving, member: &Member) -> Result<bool, St
             .await
             .ok()
             .flatten();
-        let mut relay = Relay::new(att_ex, None, (serving.trust.as_ref(), &member.upstream));
+        let mut relay = Relay::new(att_ex, None, (serving, &member.upstream));
         match msg_opt {
             Some(crate::channel::ChannelMsg::Message { bytes, .. }) => {
                 read = true;
@@ -3798,9 +3824,9 @@ struct Relay<'a> {
     exchange: u32,
     /// The exchanges the plane's answers to its pieces opened, dialled after it.
     ups: Ups,
-    /// The trust intents of those answers, and the book that answers them.
+    /// The trust intents of those answers, and the serving that answers them.
     asked: crate::trust::Asked,
-    trust: &'a crate::trust::TrustBook,
+    serving: &'a Serving,
     /// The configured upstream the exchange was dialled to: the one party its sightings may name.
     upstream: &'a str,
     headed: bool,
@@ -3833,13 +3859,13 @@ impl<'a> Relay<'a> {
     fn new(
         exchange: u32,
         since: Option<std::time::Instant>,
-        (trust, upstream): (&'a crate::trust::TrustBook, &'a str),
+        (serving, upstream): (&'a Serving, &'a str),
     ) -> Self {
         Self {
             exchange,
             ups: Ups::default(),
             asked: crate::trust::Asked::default(),
-            trust,
+            serving,
             upstream,
             headed: false,
             ended: false,
@@ -4002,9 +4028,10 @@ impl<'a> Relay<'a> {
         let mut retry = false;
         let mut unpenalized = false;
         let mut raised = Vec::new();
-        // Each answer's trust, ticket-issue and push intents are answered at once (P_TRUST / P_ISSUED / P_PUSH), and that answer's in turn.
+        // Each answer's trust, ticket-issue, push and durable-work intents are answered at once.
         let mut issues: Vec<IssueAsk> = Vec::new();
         let mut pushes: Vec<crate::push::PushAsk> = Vec::new();
+        let mut works: Vec<WorkAsk> = Vec::new();
         for _ in 0..ASK_ROUNDS {
             let answer = Plane::piece_on(session, buf, from, ex, flags, &bytes)?;
             let (ups, asked) = (&mut self.ups, &mut self.asked);
@@ -4042,6 +4069,12 @@ impl<'a> Relay<'a> {
                             }
                         }
                     }
+                    PlaneOut::Fact(key, FactRef::Text(val)) => {
+                        record_label_fact(plane, &mut client.unit, key, val);
+                    }
+                    PlaneOut::Fact(key, FactRef::U(n)) => {
+                        record_label_fact(plane, &mut client.unit, key, &n.to_string());
+                    }
                     PlaneOut::IssueForResource {
                         check,
                         flags,
@@ -4055,6 +4088,18 @@ impl<'a> Relay<'a> {
                         resource: resource.to_owned(),
                         record: record.map_or_else(Vec::new, <[u8]>::to_vec),
                     }),
+                    PlaneOut::Work {
+                        check,
+                        op,
+                        target,
+                        reference,
+                        ..
+                    } => works.push(WorkAsk {
+                        check,
+                        op,
+                        target: target.map(str::to_owned),
+                        reference: reference.map(str::to_owned),
+                    }),
                     other => {
                         if let Some(other) = asked.take(other) {
                             client.take(other);
@@ -4063,6 +4108,10 @@ impl<'a> Relay<'a> {
                 }
             })?;
             ex = 0;
+            if let Some(worked) = answer_works(self.serving, client, &mut works)? {
+                (from, flags, bytes) = (p::FROM_CORE, p::P_WORK, Cow::Owned(worked));
+                continue;
+            }
             if let Some(issued) = issue_tickets(client, &mut issues)? {
                 (from, flags, bytes) = (p::FROM_CORE, p::P_ISSUED, Cow::Owned(issued));
                 continue;
@@ -4071,7 +4120,10 @@ impl<'a> Relay<'a> {
                 (from, flags, bytes) = (p::FROM_CORE, p::P_PUSH, Cow::Owned(pushed));
                 continue;
             }
-            match self.asked.answer(self.trust, Some(self.upstream))? {
+            match self
+                .asked
+                .answer(self.serving.trust.as_ref(), Some(self.upstream))?
+            {
                 Some(answers) => {
                     (from, flags, bytes) = (p::FROM_CORE, p::P_TRUST, Cow::Owned(answers));
                 }
@@ -4170,6 +4222,19 @@ pub(crate) fn has_field(head: &[u8], name: &str) -> bool {
         .any(|rec| rec.pair().is_ok_and(|(n, _)| n.eq_ignore_ascii_case(name)))
 }
 
+/// Records one plane-declared `FK_LABEL` fact onto `unit.labels` (first value stands per declared name).
+fn record_label_fact(plane: &Plane, unit: &mut Unit, key: u32, val: &str) {
+    if val.is_empty() {
+        return;
+    }
+    let Some((_, name)) = plane.label_facts().iter().find(|(k, _)| *k == key) else {
+        return;
+    };
+    if !unit.labels.iter().any(|(k, _)| k == name.as_ref()) {
+        unit.labels.push((name.to_string(), val.to_owned()));
+    }
+}
+
 /// One plane answer, judged whole by the SDK's walk under the image's declaration, item by item into `sink`.
 pub(crate) fn walk(
     plane: &Plane,
@@ -4182,7 +4247,9 @@ pub(crate) fn walk(
     }
     let declaration = Declaration::legacy()
         .with_additions(plane.additions())
-        .with_wants(plane.want_keys());
+        .with_wants(plane.want_keys())
+        .with_projection(plane.project_keys(), plane.content_type())
+        .with_output(plane.output_content_type());
     decode_answer(
         call,
         plane.methods() & p::M_DEMUX != 0,

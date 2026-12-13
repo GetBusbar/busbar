@@ -164,7 +164,7 @@ impl Admin {
         .tagged(self.etag())
     }
 
-    /// `GET /hooks`: lists every configured or runtime-registered hook.
+    /// `GET /hooks`: lists every configured or runtime-registered hook (redacting settings values, exposing `settings_keys`).
     pub(crate) fn hooks(&self) -> Answer {
         let store = self
             .hooks_store
@@ -172,9 +172,7 @@ impl Admin {
             .unwrap_or_else(PoisonError::into_inner);
         let mut items = Vec::with_capacity(store.len());
         for (name, cfg) in store.iter() {
-            let mut cfg_json = String::new();
-            busbar_config::load::json(cfg, &mut cfg_json);
-            items.push(format!(r#"{{"name":{},"config":{cfg_json}}}"#, quote(name)));
+            items.push(crate::control::hook_item_json(name, cfg));
         }
         Answer::new(
             200,

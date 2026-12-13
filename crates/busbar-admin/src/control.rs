@@ -604,15 +604,43 @@ impl Admin {
     ) -> Answer {
         let version = match Box::pin(self.apply_doc(doc)).await {
             Ok(v) => v,
-            Err(refused) => return refused,
+            Err(refused) => {
+                if refused.status == 400 {
+                    if let Some((_, text)) = refused.refusal {
+                        let q = quote(&text);
+                        return Answer::refuse_details(
+                            400,
+                            "hook_no_ack",
+                            text,
+                            format!(r#"{{"text":{q}}}"#),
+                        );
+                    }
+                }
+                return refused;
+            }
         };
+        if deleted {
+            return Answer::new(204, "").tagged(self.etag());
+        }
         let q = quote(name);
-        let body = if deleted {
-            format!(r#"{{"deleted":true,"name":{q},"config_version":{version}}}"#)
-        } else {
-            format!(r#"{{"name":{q},"applied":true,"config_version":{version}}}"#)
-        };
+        let body = format!(r#"{{"name":{q},"applied":true,"config_version":{version}}}"#);
         Answer::new(status, body).tagged(self.etag())
+    }
+
+    fn is_base_file_hook(&self, name: &str) -> bool {
+        let disk = self
+            .files
+            .as_ref()
+            .and_then(|(path, _)| std::fs::read_to_string(path).ok());
+        let base = disk.as_deref().unwrap_or(&self.boot_source);
+        yaml::from_str::<Value>(base)
+            .ok()
+            .and_then(|doc| {
+                doc.get("hooks")?
+                    .as_mapping()
+                    .map(|m| m.iter().any(|(k, _)| k.as_str() == Some(name)))
+            })
+            .unwrap_or(false)
     }
 
     fn cleared_answer(&self, section: &str, version: u64) -> Answer {
@@ -636,6 +664,12 @@ impl Admin {
         else {
             return Answer::refuse(400, "malformed_body", "missing field `name`");
         };
+        if self.is_base_file_hook(name) {
+            return Answer::conflict(
+                "base_defined",
+                format!("hook `{name}` is defined in the base config file"),
+            );
+        }
         let Some(cfg) = doc.get("config").filter(|v| v.is_mapping()) else {
             return Answer::refuse(400, "malformed_body", "missing field `config`");
         };
@@ -647,10 +681,31 @@ impl Admin {
     /// Async mutating hook routes (`PUT /hooks/{name}`, `DELETE /hooks/{name}`, `PATCH /hooks/{name}/settings`).
     async fn mutate_hook(&self, method: &str, route: &str, body: &[u8]) -> Option<Answer> {
         let (name, sub) = split_hook_route(route)?;
+        if matches!(
+            (method, sub),
+            ("PUT" | "DELETE", None) | ("PATCH", Some("settings"))
+        ) && self.is_base_file_hook(name)
+        {
+            return Some(Answer::conflict(
+                "base_defined",
+                format!("hook `{name}` is defined in the base config file"),
+            ));
+        }
         match (method, sub) {
             ("PUT", None) => {
-                let Some(cfg) = object(body) else {
+                let Some(raw) = object(body) else {
                     return Some(malformed_body());
+                };
+                let cfg = match raw.get("config") {
+                    Some(v) if v.is_mapping() => v.clone(),
+                    Some(_) => {
+                        return Some(Answer::refuse(
+                            400,
+                            "malformed_body",
+                            "`config` must be a JSON object",
+                        ));
+                    }
+                    None => raw,
                 };
                 let mut candidate = self.live_doc();
                 set_hook_in_doc(&mut candidate, name, cfg);
@@ -661,14 +716,25 @@ impl Admin {
                 if !remove_hook_in_doc(&mut candidate, name) {
                     return Some(missing_hook(name));
                 }
-                Some(self.apply_hook_change(200, name, true, &candidate).await)
+                Some(self.apply_hook_change(204, name, true, &candidate).await)
             }
             ("PATCH", Some("settings")) => {
                 let Some(patch) = object(body) else {
                     return Some(malformed_body());
                 };
+                let (replace, inner) = match patch.get("settings") {
+                    Some(v) if v.is_mapping() => (true, v),
+                    Some(_) => {
+                        return Some(Answer::refuse(
+                            400,
+                            "malformed_body",
+                            "`settings` must be a JSON object",
+                        ));
+                    }
+                    None => (false, &patch),
+                };
                 let mut candidate = self.live_doc();
-                if !patch_hook_settings_in_doc(&mut candidate, name, &patch) {
+                if !patch_hook_settings_in_doc(&mut candidate, name, inner, replace) {
                     return Some(missing_hook(name));
                 }
                 Some(self.apply_hook_change(200, name, false, &candidate).await)
@@ -736,12 +802,7 @@ impl Admin {
         match sub {
             None => Some(found.map_or_else(
                 || missing_hook(name),
-                |(_, cfg)| {
-                    Answer::new(
-                        200,
-                        format!(r#"{{"name":{},"config":{}}}"#, quote(name), to_json(cfg)),
-                    )
-                },
+                |(_, cfg)| Answer::new(200, hook_item_json(name, cfg)),
             )),
             Some("health" | "schema" | "status") => Some(found.map_or_else(
                 || missing_hook(name),
@@ -906,7 +967,7 @@ fn remove_hook_in_doc(doc: &mut Value, name: &str) -> bool {
     map.len() != before
 }
 
-fn patch_hook_settings_in_doc(doc: &mut Value, name: &str, patch: &Value) -> bool {
+fn patch_hook_settings_in_doc(doc: &mut Value, name: &str, patch: &Value, replace: bool) -> bool {
     let Some(map) = hooks_map_mut(doc)
         .and_then(|m| m.get_key_mut(name))
         .and_then(Value::as_mapping_mut)
@@ -914,8 +975,33 @@ fn patch_hook_settings_in_doc(doc: &mut Value, name: &str, patch: &Value) -> boo
         return false;
     };
     let settings = map.entry_or_insert_with("settings", || Value::Map(Vec::new()));
-    merge_value(settings, patch);
+    if replace {
+        *settings = patch.clone();
+    } else {
+        merge_value(settings, patch);
+    }
     true
+}
+
+/// Renders one hook admin read item, redacting `config.settings` values and listing sorted `settings_keys`.
+pub(crate) fn hook_item_json(name: &str, cfg: &Value) -> String {
+    let mut keys: Vec<&str> = cfg
+        .get("settings")
+        .and_then(Value::as_mapping)
+        .map(|m| m.iter().filter_map(|(k, _)| k.as_str()).collect())
+        .unwrap_or_default();
+    keys.sort_unstable();
+    let mut redacted = cfg.clone();
+    if let Some(map) = redacted.as_mapping_mut() {
+        map.retain(|(k, _)| k.as_str() != Some("settings"));
+    }
+    let keys_json: Vec<String> = keys.into_iter().map(quote).collect();
+    format!(
+        r#"{{"name":{},"settings_keys":[{}],"config":{}}}"#,
+        quote(name),
+        keys_json.join(","),
+        to_json(&redacted)
+    )
 }
 
 #[cfg(test)]

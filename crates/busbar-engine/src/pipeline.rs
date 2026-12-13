@@ -117,6 +117,7 @@ pub(crate) struct WorkEntry {
     pub(crate) group: Option<String>,
     pub(crate) target: String,
     pub(crate) settled: bool,
+    pub(crate) usage_claimed: bool,
 }
 
 /// Instance-local durable run custody (`WORK_OPEN`, `WORK_FIND`, `WORK_SETTLE`, `RUN_USAGE`).
@@ -151,6 +152,7 @@ impl WorkBook {
                     group: group.map(str::to_owned),
                     target: target.to_owned(),
                     settled: false,
+                    usage_claimed: false,
                 },
             );
         }
@@ -192,10 +194,10 @@ impl WorkBook {
     ) -> Option<WorkEntry> {
         let mut runs = self.runs.lock().ok()?;
         let entry = runs.get_mut(reference)?;
-        if entry.subject.as_deref() != subject || entry.settled {
+        if entry.subject.as_deref() != subject || entry.usage_claimed {
             return None;
         }
-        entry.settled = true;
+        entry.usage_claimed = true;
         Some(entry.clone())
     }
 }
