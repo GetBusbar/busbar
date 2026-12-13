@@ -8,8 +8,8 @@ use busbar_plugin_sdk::net::IpAddr;
 use busbar_plugin_sdk::records::{endpoint_purpose, tag, Reply, Writer as _};
 
 use crate::egress::{
-    admitted, authority_of, host_of, judged, operator_reach, transported, Accept, Check, Endpoint,
-    Host, Reach,
+    admitted, admitted_with_consent, authority_of, host_of, judged, operator_reach, transported,
+    Accept, Check, Endpoint, Host, Reach,
 };
 
 fn fetch(class: u32, dest: &str) -> Endpoint {
@@ -35,11 +35,26 @@ fn a_private_reach_class_reaches_only_a_frozen_endpoint() {
         "https://idp.internal:8443",
     )];
     let oi = egress::OPERATOR_INFRASTRUCTURE;
+    // Without explicit instance `private_reach` consent, OPERATOR_INFRASTRUCTURE stays public-only.
     assert_eq!(
         admitted(&frozen, "https://idp.internal:8443/token", oi),
+        Some(Reach::Public)
+    );
+    let lifts = vec!["https://idp.internal:8443".to_owned()];
+    assert_eq!(
+        admitted_with_consent(
+            &frozen,
+            "https://idp.internal:8443/token",
+            oi,
+            false,
+            &lifts
+        ),
         Some(Reach::Private)
     );
-    assert_eq!(admitted(&frozen, "https://other.internal:8443/", oi), None);
+    assert_eq!(
+        admitted_with_consent(&frozen, "https://other.internal:8443/", oi, false, &lifts),
+        None
+    );
     assert_eq!(
         admitted(
             &frozen,

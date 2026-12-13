@@ -751,10 +751,11 @@ fn write_1_5_5(dir: &Path, data: u16, extra: &str) {
         include_str!("fixtures/mock_provider.yaml"),
     )
     .expect("write providers.yaml");
+    let admin = common::boot::free_port();
     std::fs::write(
         dir.join("config.yaml"),
         format!(
-            "listen: \"127.0.0.1:{data}\"\nstore: {{module: memory}}\nplugins: {}\n\
+            "listen: \"127.0.0.1:{data}\"\nadmin_listen: \"127.0.0.1:{admin}\"\nstore: {{module: memory}}\nplugins: {}\n\
              providers:\n  mock:\n    api_key: {{ env: MOCK_KEY }}\nmodels:\n  test-model:\n    \
              provider: mock\nauth:\n  chain: [anonymous]\n  role_bindings:\n    anonymous:\n      \"*\": {{ allowed_pools: [\"*\"] }}\n{extra}",
             common::plugins::trusted_config_document(&dir.join("plugins"))
