@@ -750,6 +750,30 @@ impl Plane {
     pub fn end(session: p::SessionHandle, buf: &mut HostOut) -> Result<Answer<'_>, String> {
         session.end(buf).map_err(|e| format!("end: {e:?}"))
     }
+
+    /// `admin`: cold administrative call (`ADMIN_TICK`, `ADMIN_CARRIER_END`).
+    pub async fn admin(
+        &self,
+        op: u32,
+        arg: &[u8],
+    ) -> Result<busbar_plugin_sdk::host_side::answer::OwnedAnswer, String> {
+        let req = BufQueues::global()
+            .acquire_with(OUT_MAX, arg)
+            .map_err(|_| format!("admin({op}): arg exceeds buffer limit"))?;
+        let dl = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let caller = make_caller(
+            self.proxy.instance(),
+            KindCode::Plane,
+            dl,
+            CallStack::default(),
+        );
+        let needs = crate::needs::Host;
+        let mut driver = Driver::new(&needs, caller);
+        self.proxy
+            .admin(&mut driver, req, op)
+            .await
+            .map_err(|e| format!("admin({op}): {e:?}"))
+    }
 }
 
 /// What one auth instance's `verify` said of a request.
@@ -794,6 +818,8 @@ pub struct Auth {
     /// The most body bytes its credential covers, when it states D_BODY_MAX: it is
     /// lent a body of at most that size (or any bounded body when absent), and an empty one otherwise.
     body_max: Option<u64>,
+    /// Declared fact bits (`FB_*`) from the image's manifest/describe.
+    facts: u64,
     /// The endpoints its CHECK froze (what an outbound binding's FETCHes may reach).
     frozen: Box<[Endpoint]>,
 }
@@ -901,8 +927,15 @@ impl Auth {
             granted,
             needs_body,
             body_max,
+            facts: image.masks().1,
             frozen,
         }))
+    }
+
+    /// The image's declared fact bits (`FB_*`).
+    #[must_use]
+    pub fn facts(&self) -> u64 {
+        self.facts
     }
 
     /// The issued kind its image declares and the shape core mints it in.
@@ -1118,6 +1151,75 @@ impl Auth {
     pub fn masking(&self, handle: u32, value: &[u8]) {
         self.proxy.instance().scrub.register(handle, &[value]);
     }
+
+    /// `outbound` presenting a caller connection's stored grant (`O_CALLER_GRANT`).
+    pub async fn outbound_grant<N: busbar_plugin_sdk::host_side::needs::Needs>(
+        &self,
+        needs: &N,
+        target: (&str, &str),
+        grant: &[u8],
+        min_valid_s: u32,
+        deadline: std::time::Instant,
+    ) -> Result<busbar_plugin_sdk::host_side::codec::auth::OutboundAnswer, u32> {
+        use busbar_plugin_sdk::fail::refused::R_DENIED;
+        use busbar_plugin_sdk::host_side::codec::auth::{
+            decode_outbound, encode_outbound, UpstreamIn,
+        };
+        let inst = self.proxy.instance();
+        let caller = make_caller(inst, KindCode::Auth, deadline, CallStack::default());
+        let mut req = BufQueues::global().acquire(OUT_MAX);
+        let asked = UpstreamIn {
+            method: target.0,
+            url: target.1,
+            headers: busbar_plugin_sdk::host_side::codec::auth::Head::Pairs(&[]),
+            body_sha256: None,
+            caller_cred: &[],
+            scope: None,
+            caller_grant: Some(grant),
+            min_valid_s,
+            framed: false,
+        };
+        encode_outbound(&mut req, &asked).map_err(|_| R_DENIED)?;
+        let mut driver = busbar_plugin_sdk::host_side::Driver::new(needs, caller);
+        let owned = self
+            .proxy
+            .outbound(&mut driver, req)
+            .await
+            .map_err(|_| R_DENIED)?;
+        let answer = owned.answer();
+        if answer.status != Status::OK {
+            return Err(answer.fail().map_or(R_DENIED, |(code, _)| code));
+        }
+        decode_outbound(answer.records(), false).map_err(|_| R_DENIED)
+    }
+
+    /// `login` (`LOGIN_BEGIN` / `LOGIN_COMPLETE`), returning the decoded `LoginRead` or the refusal code.
+    pub async fn login<N: busbar_plugin_sdk::host_side::needs::Needs>(
+        &self,
+        needs: &N,
+        step: u32,
+        connect: bool,
+        input: &busbar_plugin_sdk::host_side::codec::auth::LoginIn<'_>,
+        deadline: std::time::Instant,
+    ) -> Result<busbar_plugin_sdk::host_side::codec::auth::LoginRead, u32> {
+        use busbar_plugin_sdk::fail::refused::R_DENIED;
+        use busbar_plugin_sdk::host_side::codec::auth::{decode_login, encode_login};
+        let inst = self.proxy.instance();
+        let caller = make_caller(inst, KindCode::Auth, deadline, CallStack::default());
+        let mut req = BufQueues::global().acquire(OUT_MAX);
+        encode_login(&mut req, input).map_err(|_| R_DENIED)?;
+        let mut driver = busbar_plugin_sdk::host_side::Driver::new(needs, caller);
+        let owned = self
+            .proxy
+            .login(&mut driver, req, step)
+            .await
+            .map_err(|_| R_DENIED)?;
+        let answer = owned.answer();
+        if answer.status != Status::OK {
+            return Err(answer.fail().map_or(R_DENIED, |(code, _)| code));
+        }
+        decode_login(step, connect, answer.records()).map_err(|_| R_DENIED)
+    }
 }
 
 /// Decoded describe metadata for a `KindCode::Secret` image.
@@ -1308,7 +1410,7 @@ pub struct HookMeta {
 pub struct Hook {
     proxy: HookProxy,
     meta: HookMeta,
-    bound: crate::needs::Bound,
+    bound: Arc<crate::needs::Bound>,
 }
 
 impl std::fmt::Debug for Hook {
@@ -1378,7 +1480,7 @@ impl Hook {
         Ok(Self {
             proxy,
             meta,
-            bound: opening.bound(name, frozen).accepting(accept),
+            bound: Arc::new(opening.bound(name, frozen).accepting(accept)),
         })
     }
 
@@ -1444,6 +1546,17 @@ impl Hook {
         view_bytes: &[u8],
         timeout: std::time::Duration,
     ) -> Result<HookOutcome, String> {
+        self.call_with_child(point, view_bytes, timeout, None).await
+    }
+
+    /// Calls `M_ON` or `M_ON_IO` with an optional per-call `op::CHILD` handler.
+    pub async fn call_with_child(
+        &self,
+        point: u32,
+        view_bytes: &[u8],
+        timeout: std::time::Duration,
+        child: Option<Arc<dyn crate::needs::ChildDispatch>>,
+    ) -> Result<HookOutcome, String> {
         if !self.meta.is_io {
             return self.call_sync(point, view_bytes);
         }
@@ -1457,7 +1570,11 @@ impl Hook {
         let mut req = BufQueues::global().acquire(OUT_MAX);
         req.put_bytes(view_bytes)
             .map_err(|_| format!("hook '{}' view exceeds buffer limit", inst.name))?;
-        let mut driver = Driver::new(&self.bound, caller);
+        let needs = crate::needs::WithChild {
+            inner: Arc::clone(&self.bound),
+            child,
+        };
+        let mut driver = Driver::new(&needs, caller);
         let owned = tokio::time::timeout(timeout, self.proxy.on_io(&mut driver, req, point))
             .await
             .map_err(|_| format!("hook '{}' timed out", inst.name))?

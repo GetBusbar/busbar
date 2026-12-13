@@ -72,6 +72,8 @@ pub struct Minter {
     per_request: bool,
     framed: bool,
     body_hash: bool,
+    /// The style presents a per-caller connection grant (`STYLE_CALLER`).
+    caller: bool,
 }
 
 impl std::fmt::Debug for Minter {
@@ -154,6 +156,7 @@ impl Minter {
         });
         let per_request = style_flags & busbar_plugin_sdk::auth::STYLE_PER_REQUEST != 0;
         let framed = style_flags & busbar_plugin_sdk::auth::STYLE_FRAME != 0;
+        let caller = style_flags & busbar_plugin_sdk::auth::STYLE_CALLER != 0;
         let body_hash = image.masks().1 & busbar_plugin_sdk::auth::FB_NEEDS_BODY_HASH != 0;
         Ok(Self {
             auth,
@@ -164,6 +167,7 @@ impl Minter {
             per_request,
             framed,
             body_hash,
+            caller,
         })
     }
 
@@ -177,8 +181,8 @@ impl Minter {
         member: &str,
         upstream: &str,
     ) -> Result<Vec<(Box<str>, SecureVec)>, u32> {
-        // A request-signing style holds nothing: each request is signed as it is sent.
-        if self.per_request {
+        // A request-signing or caller-connection style holds no shared cached credential.
+        if self.per_request || self.caller {
             return Ok(Vec::new());
         }
         let mut held = self.held.lock().await;
@@ -229,6 +233,53 @@ impl Minter {
     #[must_use]
     pub fn framed(&self) -> bool {
         self.framed
+    }
+
+    /// Whether the style presents each caller's own connection grant (`STYLE_CALLER`).
+    #[must_use]
+    pub fn caller(&self) -> bool {
+        self.caller
+    }
+
+    /// The underlying auth image's declared fact bits (`FB_*`).
+    #[must_use]
+    pub fn facts(&self) -> u64 {
+        self.auth.facts()
+    }
+
+    /// Presents a caller's stored connection grant (`O_CALLER_GRANT`) for one upstream request.
+    pub async fn present_grant(
+        &self,
+        target: (&str, &str),
+        grant: &[u8],
+    ) -> Result<busbar_plugin_sdk::host_side::codec::auth::OutboundAnswer, u32> {
+        let ahead = u32::try_from(REFRESH_AHEAD.as_secs()).unwrap_or(u32::MAX);
+        self.auth
+            .outbound_grant(
+                &self.bound,
+                target,
+                grant,
+                ahead,
+                Instant::now() + MINT_DEADLINE,
+            )
+            .await
+    }
+
+    /// Runs a caller-connection login step (`LOGIN_BEGIN` or `LOGIN_COMPLETE`).
+    pub async fn login(
+        &self,
+        step: u32,
+        input: &busbar_plugin_sdk::host_side::codec::auth::LoginIn<'_>,
+    ) -> Result<busbar_plugin_sdk::host_side::codec::auth::LoginRead, u32> {
+        self.auth
+            .login(
+                &self.bound,
+                step,
+                true,
+                input,
+                Instant::now() + MINT_DEADLINE,
+            )
+            .await
     }
 
     /// Signs one request; for `STYLE_FRAME` returns `(headers, chain_seed)`.
