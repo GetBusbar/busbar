@@ -271,24 +271,30 @@
 # failover + Retry-After, Event::Reset mid-stream P_ERROR, open-body plaintext h2c, WS Msg::Gone CallerGone, budget-cut billing,
 # groups on_exhaustion qualifier, shutdown.deregister_delay, C24 first-party high-water check, Member.params -> Target.params;
 # exact count 155641 -> 156416 (+775; 6-crate rc3 total 55857 / 59291 C-43 ceiling).
+# rc3 Wave 4D root parity (mr/rc3-parity-wave4d): Declaration projection/output (fixes 8 BadRecords(Size) hook/delivery tests),
+# RunUsage single-bill payer metering + Relay WORK drain (fixes 6 gemini interactions), TLS open-body ALPN h2 (fixes 5 HMAC tests),
+# decisions_hooks CRUD/settings_keys/base_defined/hook_no_ack (fixes 4), publish_deployment_id + OPEN_WEB allow_private (fixes 2),
+# store settled tag::CONFIG write-back + reload trial (fixes 2), OBS-ENTRY-SPANS + FK_LABEL, GENESIS="", cells_of/uses_of parity,
+# 2-phase listener close before WS drain, unbilled section gate, command.pin mapping, direct-member declared attribute;
+# exact count 156415 -> 157061 (+646; 6-crate rc3 total 56502 / 59291 C-43 ceiling).
 # crate	lines
 
 busbar	13
-busbar-admin	8041
+busbar-admin	8151
 busbar-artifact-metadata	788
 busbar-artifact-verifier	3974
-busbar-config	7297
+busbar-config	7395
 busbar-contract	20428
-busbar-core	1589
+busbar-core	1669
 busbar-crypto	3452
 busbar-crypto-backend	1797
-busbar-engine	30432
+busbar-engine	30648
 busbar-errors	48
 busbar-ffi	5104
-busbar-host	8449
+busbar-host	8591
 busbar-kernel-breaker	1736
 busbar-plugin-sdk	39189
 busbar-ports	2734
 busbar-seal	41
 plugin-loader	21303
-total	156415
+total	157061

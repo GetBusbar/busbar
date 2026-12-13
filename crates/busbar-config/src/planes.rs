@@ -425,14 +425,34 @@ fn trust(doc: &Value, planes: &[Plane], out: &mut Vec<String>) {
                 .and_then(|p| doc.get("providers").and_then(|ps| ps.get(p)))
                 .and_then(|p| p.get("tls"));
             let program = m.and_then(|m| m.get("command")).and_then(|c| c.get("pin"));
+            let has_program_pin = program.is_some_and(|p| {
+                if let Some(s) = p.as_str() {
+                    let s = s.trim();
+                    !s.is_empty() && s != "unpinned"
+                } else if let Some(map) = p.as_mapping() {
+                    let has_mech = map
+                        .iter()
+                        .find(|(k, _)| k.as_str() == Some("mechanism"))
+                        .and_then(|(_, v)| v.as_str())
+                        .is_some_and(|m| {
+                            let m = m.trim();
+                            !m.is_empty() && m != "unpinned"
+                        });
+                    let has_key = map.iter().any(|(k, v)| {
+                        matches!(k.as_str(), Some("key" | "sha256" | "digest"))
+                            && v.as_str().is_some_and(|s| !s.trim().is_empty())
+                    });
+                    has_mech && has_key
+                } else {
+                    false
+                }
+            });
             items.is_some_and(|items| !items.is_empty())
                 && approval.get("root").is_none_or(Value::is_null)
                 && !has_tls_root(m.and_then(|m| m.get("tls")))
                 && !has_tls_root(provider_tls)
                 && !outbound_rooted
-                && program
-                    .and_then(Value::as_str)
-                    .is_none_or(|p| p.trim().is_empty() || p == "unpinned")
+                && !has_program_pin
         });
         if let Some((name, _)) = unrooted {
             out.push(format!(

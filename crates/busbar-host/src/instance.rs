@@ -37,6 +37,9 @@ const OPEN_DEADLINE: Duration = Duration::from_secs(30);
 /// The epoch of every instance's slot cell (each instance has a cell of its own).
 const EPOCH: u32 = 1;
 
+/// Result of opening an instance together with its frozen endpoints and optional settled `tag::CONFIG` bag.
+pub type Opened = (Arc<Instance>, Box<[Endpoint]>, Option<Vec<u8>>);
+
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 impl Image {
@@ -76,6 +79,22 @@ impl Image {
         opening: Option<&Opening>,
         accept: Accept,
     ) -> Result<(Arc<Instance>, Box<[Endpoint]>), Refusal> {
+        let (instance, frozen, _) = self.open_settled::<K>(name, config, opening, accept)?;
+        Ok((instance, frozen))
+    }
+
+    /// Like [`Image::open`], also returning any migrated/settled JSON settings bag (`tag::CONFIG`)
+    /// the plugin emitted in its `OPEN` answer.
+    ///
+    /// # Errors
+    /// Returns a [`Refusal`] when the plugin refuses `OPEN` or violates the ABI opening contract.
+    pub fn open_settled<K: Kind>(
+        &self,
+        name: &str,
+        config: &[u8],
+        opening: Option<&Opening>,
+        accept: Accept,
+    ) -> Result<Opened, Refusal> {
         off_runtime(|| self.opened::<K>(name, config, opening, accept))
             .unwrap_or_else(|| Err(self.refused(name, "its open did not finish".into())))
     }
@@ -284,7 +303,7 @@ impl Image {
         config: &[u8],
         opening: Option<&Opening>,
         accept: Accept,
-    ) -> Result<(Arc<Instance>, Box<[Endpoint]>), Refusal> {
+    ) -> Result<Opened, Refusal> {
         if self.kind != K::CODE {
             return Err(self.refused(name, "it is another kind of plugin".into()));
         }
@@ -317,6 +336,12 @@ impl Image {
             let Some(live) = instance else {
                 return Err(self.refused(name, mask(said(&answer))));
             };
+            let settled_cfg = answer
+                .answer()
+                .records()
+                .flatten()
+                .find(|r| r.tag == tag::CONFIG)
+                .map(|r| r.body.to_vec());
             let (methods, facts) = self.masks();
             let parts = InstanceParts {
                 image: Arc::new(Mapped::Linked),
@@ -333,7 +358,7 @@ impl Image {
                 scrub,
                 tether: Box::new(()),
             };
-            Ok((Instance::new::<K>(parts, live), frozen))
+            Ok((Instance::new::<K>(parts, live), frozen, settled_cfg))
         })
     }
 
