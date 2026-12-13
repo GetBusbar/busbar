@@ -177,7 +177,17 @@ fn an_absent_item_is_absent_rather_than_the_whole_file() {
 
 #[test]
 fn the_classifier_reads_this_crate_s_own_root() {
-    let main = Path::new(env!("BUSBAR_CORE_DIR")).join("src/boot.rs");
+    let compiled = Path::new(env!("BUSBAR_CORE_DIR")).join("src/boot.rs");
+    let main = if compiled.exists() {
+        compiled
+    } else {
+        let rel = Path::new("crates/busbar-core/src/boot.rs");
+        if rel.exists() {
+            rel.to_path_buf()
+        } else {
+            Path::new("../../crates/busbar-core/src/boot.rs").to_path_buf()
+        }
+    };
     let lines = production_lines(&main);
     assert!(
         lines.len() > 50,
