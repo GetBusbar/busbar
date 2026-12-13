@@ -27,11 +27,12 @@ fn fixture_dir(tag: &str) -> PathBuf {
 }
 
 fn write_config(dir: &Path, data: u16, chain: &str) {
+    let admin = common::boot::free_port();
     std::fs::write(dir.join("providers.yaml"), "").unwrap();
     std::fs::write(
         dir.join("config.yaml"),
         format!(
-            "config_version: 1\nlisten: \"127.0.0.1:{data}\"\nproviders: {{}}\nauth:\n  chain: [{chain}]\n"
+            "config_version: 1\nlisten: \"127.0.0.1:{data}\"\nadmin_listen: \"127.0.0.1:{admin}\"\nproviders: {{}}\nauth:\n  chain: [{chain}]\n"
         ),
     )
     .unwrap();
