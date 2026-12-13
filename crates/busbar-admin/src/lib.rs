@@ -110,6 +110,19 @@ impl Answer {
         }
     }
 
+    /// A refusal carrying a JSON object `details` payload inside `error.details`.
+    pub(crate) fn refuse_details(
+        status: u16,
+        reason: &'static str,
+        message: impl Into<String>,
+        details: String,
+    ) -> Self {
+        Self {
+            refusal: Some((reason, message.into())),
+            ..Self::new(status, details)
+        }
+    }
+
     pub(crate) fn bad(reason: &'static str, message: impl Into<String>) -> Self {
         Self::refuse(400, reason, message)
     }
@@ -967,19 +980,28 @@ fn refusal(answer: &Answer, id: &str) -> String {
         .refusal
         .as_ref()
         .map_or((reason, message), |(r, m)| (*r, m.as_str()));
-    envelope(catalog, code, reason, message, id)
+    let details = (!answer.body.is_empty()).then_some(answer.body.as_ref());
+    envelope(catalog, code, reason, message, id, details)
 }
 
 /// rc1's admin error envelope: the catalog code beside the error object.
-fn envelope(catalog: &str, code: &str, reason: &str, message: &str, id: &str) -> String {
+fn envelope(
+    catalog: &str,
+    code: &str,
+    reason: &str,
+    message: &str,
+    id: &str,
+    details: Option<&str>,
+) -> String {
     let retryable = matches!(code, "unavailable" | "rate_limited");
     let reason = if reason.is_empty() {
         "null".to_owned()
     } else {
         quote(reason)
     };
+    let details = details.unwrap_or("{}");
     format!(
-        r#"{{"code":"{catalog}","error":{{"code":"{code}","reason":{reason},"message":{},"request_id":"{id}","retryable":{retryable},"details":{{}}}}}}"#,
+        r#"{{"code":"{catalog}","error":{{"code":"{code}","reason":{reason},"message":{},"request_id":"{id}","retryable":{retryable},"details":{details}}}}}"#,
         quote(message)
     )
 }

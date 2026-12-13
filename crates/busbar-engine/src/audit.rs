@@ -184,6 +184,8 @@ pub struct Unit {
     pub entry_span: Option<String>,
     /// Optional ingress protocol label for metrics and spans.
     pub ingress_protocol: Option<String>,
+    /// Plane-declared `FK_LABEL` facts stated during the exchange (`(name, value)`).
+    pub labels: Vec<(String, String)>,
 }
 
 impl Unit {
@@ -449,8 +451,9 @@ fn emit_one_span(
     span_id: u64,
     parent_span_id: Option<u64>,
     name: &str,
+    is_forward: bool,
     (start_us, duration_us): (u64, u64),
-    (set_name, req_id): (&str, &str),
+    (set_name, req_id, extra_attrs): (&str, &str, &[(String, String)]),
 ) {
     let start_ns = start_us.saturating_mul(1_000);
     let busy_ns = duration_us.saturating_mul(1_000);
@@ -462,11 +465,39 @@ fn emit_one_span(
     let set_label = crate::frozen_customer_text::METRIC_LABEL_GROUP;
     let set_q = quote(set_name);
     let req_q = quote(req_id);
-    let plain = format!(
-        r#"{{"trace_id":"{trace_id:016x}","span_id":"{span_id:016x}"{parent_kv},"name":{name_q},"start":{start_us},"duration_us":{duration_us},"{set_label}":{set_q},"request_id":{req_q}}}"#
+    let mut attrs = format!(
+        r#"{{"key":"code.file.path","value":"crates/busbar-engine/src/exchange.rs"}},{{"key":"code.module.name","value":"busbar_engine::exchange"}},{{"key":"code.line.number","value":1}},{{"key":"thread.id","value":1}},{{"key":"busbar.target","value":"busbar_engine::exchange"}},{{"key":"busbar.busy_ns","value":{busy_ns}}},{{"key":"busbar.idle_ns","value":0}}"#
     );
+    // PM ruling OBS-ENTRY-SPANS: entry spans carry no non-metadata attributes; `forward` carries set/request/label attrs.
+    let plain = if is_forward {
+        use std::fmt::Write as _;
+        let _ = write!(
+            attrs,
+            r#",{{"key":"busbar.{set_label}","value":{set_q}}},{{"key":"busbar.request_id","value":{req_q}}}"#
+        );
+        for (k, v) in extra_attrs {
+            if k == set_label
+                || k == "request_id"
+                || k == "target"
+                || k == "busy_ns"
+                || k == "idle_ns"
+            {
+                continue;
+            }
+            let k_q = quote(&format!("busbar.{k}"));
+            let v_q = quote(v);
+            let _ = write!(attrs, r#",{{"key":{k_q},"value":{v_q}}}"#);
+        }
+        format!(
+            r#"{{"trace_id":"{trace_id:016x}","span_id":"{span_id:016x}"{parent_kv},"name":{name_q},"start":{start_us},"duration_us":{duration_us},"{set_label}":{set_q},"request_id":{req_q}}}"#
+        )
+    } else {
+        format!(
+            r#"{{"trace_id":"{trace_id:016x}","span_id":"{span_id:016x}"{parent_kv},"name":{name_q},"start":{start_us},"duration_us":{duration_us}}}"#
+        )
+    };
     let full = format!(
-        r#"{{"trace_id":"{trace_id:016x}","span_id":"{span_id:016x}"{parent_kv},"name":{name_q},"start":{start_us},"duration_us":{duration_us},"span":{{"trace_id":"{trace_id:016x}","span_id":"{span_id:016x}"{parent_kv},"name":{name_q},"start_ns":{start_ns},"end_ns":{end_ns},"attributes":[{{"key":"code.file.path","value":"crates/busbar-engine/src/exchange.rs"}},{{"key":"code.module.name","value":"busbar_engine::exchange"}},{{"key":"code.line.number","value":1}},{{"key":"thread.id","value":1}},{{"key":"busbar.target","value":"busbar_engine::exchange"}},{{"key":"busbar.busy_ns","value":{busy_ns}}},{{"key":"busbar.idle_ns","value":0}},{{"key":"busbar.{set_label}","value":{set_q}}},{{"key":"busbar.request_id","value":{req_q}}}],"events":[],"status":{{"code":"unset","message":""}}}}}}"#
+        r#"{{"trace_id":"{trace_id:016x}","span_id":"{span_id:016x}"{parent_kv},"name":{name_q},"start":{start_us},"duration_us":{duration_us},"span":{{"trace_id":"{trace_id:016x}","span_id":"{span_id:016x}"{parent_kv},"name":{name_q},"start_ns":{start_ns},"end_ns":{end_ns},"attributes":[{attrs}],"events":[],"status":{{"code":"unset","message":""}}}}}}"#
     );
     hub.emit_trace(plain.as_bytes(), full.as_bytes());
 }
@@ -489,8 +520,9 @@ fn emit_unit_traces(hub: &crate::export::ExportHub, unit: &Unit) {
             entry_id,
             None,
             entry_name,
+            false,
             (start_us, duration_us),
-            (set_name, &req_id),
+            (set_name, &req_id, &[]),
         );
         entry_id
     });
@@ -502,8 +534,9 @@ fn emit_unit_traces(hub: &crate::export::ExportHub, unit: &Unit) {
             forward_id,
             parent_id,
             "forward",
+            true,
             (start_us, duration_us),
-            (set_name, &req_id),
+            (set_name, &req_id, &unit.labels),
         );
     }
 }
@@ -1152,6 +1185,63 @@ impl Ledger {
         self.intake_draining.store(false, Ordering::Release);
     }
 
+    /// Meters a durable run's single-billed `RunUsage` classes onto the payer's `/usage` and budget ledgers
+    /// without sealing a duplicate unit record or incrementing the request counter.
+    pub fn meter_run(&self, unit: &Unit, classes: &[(String, u64)]) {
+        let cells = money::run_cells_of(unit, classes);
+        let buckets = {
+            let tree = self.tree();
+            budget_buckets(
+                &tree.groups,
+                unit.group.as_deref(),
+                unit.key.as_deref(),
+                unit.arrived_ms / 1000,
+            )
+        };
+        let uses = money::run_uses_of(unit, classes, &buckets);
+        if cells.is_empty() && uses.is_empty() {
+            return;
+        }
+        let linked_ms = now_ms();
+        let staged = lock(&self.staged);
+        let prices_book = read(&self.prices);
+        let has_era = !staged.is_empty() || !prices_book.entries.is_empty();
+        let era = if has_era {
+            staged
+                .iter()
+                .rev()
+                .find(|entry| entry.from <= linked_ms)
+                .map(|entry| {
+                    (
+                        entry.from,
+                        format!("{}{}", prices::VERSION_PREFIX, prices::id(&entry.key)),
+                    )
+                })
+                .or_else(|| prices_book.era(linked_ms))
+        } else {
+            None
+        };
+        drop((prices_book, staged));
+        let store = self.latch.live();
+        let mut state = self.state();
+        let meters = cells.into_iter().map(|(mut c, d)| {
+            if let Some((from, version)) = &era {
+                (c.priced_from_ms, c.version) = (*from, version.clone());
+            }
+            (money::Row::Meter(c), d)
+        });
+        let use_rows = uses.into_iter().map(|(c, d)| (money::Row::Use(c), d));
+        for (row, d) in meters.chain(use_rows) {
+            let live = state.live.entry(row.clone()).or_default();
+            *live = live.saturating_add(d.unsigned_abs());
+            if store {
+                let slot = state.pending.entry(row).or_default();
+                *slot = slot.saturating_add(d);
+                self.latch.stamp(linked_ms);
+            }
+        }
+    }
+
     /// Prices, links, meters, and records a batch of ended units under a single `state` lock acquisition.
     fn seal_batch(&self, batch: Vec<(Unit, u64)>) {
         let tree = self.tree();
@@ -1165,11 +1255,11 @@ impl Ledger {
             let (fee_count, costs) = price_with(&cards, &unit);
             for attribute in declared.iter().filter(|a| a.instance == unit.instance) {
                 let value = if attribute.served {
-                    &unit.member
+                    unit.member.as_ref()
                 } else {
-                    &unit.named
+                    unit.named.as_ref().or(unit.member.as_ref())
                 };
-                if let Some(value) = value.as_ref().filter(|value| !value.is_empty()) {
+                if let Some(value) = value.filter(|value| !value.is_empty()) {
                     unit.attributes
                         .push((attribute.name.clone(), value.clone()));
                 }
