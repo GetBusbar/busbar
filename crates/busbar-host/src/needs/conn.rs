@@ -270,9 +270,13 @@ fn map_io_err(e: &std::io::Error) -> NeedErr {
     }
 }
 
+fn lock_m<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 impl ConnCache {
     fn insert_active(&self, instance: u64, chain: u64, held: HeldConn) -> Result<ConnId, NeedErr> {
-        let mut active = self.active.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut active = lock_m(&self.active);
         let list = active.entry((instance, chain)).or_default();
         if list.len() >= MAX_CONNS_PER_CHAIN {
             return Err(NeedErr::Limit);
@@ -283,7 +287,7 @@ impl ConnCache {
     }
 
     fn take_active(&self, instance: u64, chain: u64, id: ConnId) -> Result<HeldConn, NeedErr> {
-        let mut active = self.active.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut active = lock_m(&self.active);
         let list = active.get_mut(&(instance, chain)).ok_or(NeedErr::Invalid)?;
         let pos = list
             .iter()
@@ -297,15 +301,14 @@ impl ConnCache {
     }
 
     fn restore_active(&self, instance: u64, chain: u64, id: ConnId, held: HeldConn) {
-        let mut active = self.active.lock().unwrap_or_else(PoisonError::into_inner);
-        active
+        lock_m(&self.active)
             .entry((instance, chain))
             .or_default()
             .push((id.0, held));
     }
 
     fn pop_idle(&self, key: &CacheKey) -> Option<IdleConn> {
-        let mut idle = self.idle.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut idle = lock_m(&self.idle);
         let bucket = idle.get_mut(key)?;
         while let Some(mut conn) = bucket.pop() {
             if conn.parked_at.elapsed() < IDLE_TTL && conn.stream.is_healthy() {
@@ -323,7 +326,7 @@ impl ConnCache {
         if held.inband_pending || !held.stream.is_healthy() {
             return;
         }
-        let mut idle = self.idle.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut idle = lock_m(&self.idle);
         let total: usize = idle.values().map(Vec::len).sum();
         if total >= MAX_IDLE_TOTAL {
             return;
@@ -705,15 +708,11 @@ impl ConnCache {
     }
 
     pub(crate) fn release(&self, cx: &Caller<'_>) {
-        let mut active = self.active.lock().unwrap_or_else(PoisonError::into_inner);
-        active.remove(&(cx.instance, cx.chain));
+        lock_m(&self.active).remove(&(cx.instance, cx.chain));
     }
 
     pub(crate) fn retire(&self, instance: u64) {
-        let mut active = self.active.lock().unwrap_or_else(PoisonError::into_inner);
-        active.retain(|(inst, _), _| *inst != instance);
-        drop(active);
-        let mut idle = self.idle.lock().unwrap_or_else(PoisonError::into_inner);
-        idle.retain(|key, _| key.instance != instance);
+        lock_m(&self.active).retain(|(inst, _), _| *inst != instance);
+        lock_m(&self.idle).retain(|key, _| key.instance != instance);
     }
 }

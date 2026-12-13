@@ -34,7 +34,7 @@ serde = { version = "1", features = ["derive"] }
 # rc1's registration policy: a client name is judged by its NFKD skeleton (TR39 confusables).
 unicode-normalization = "0.1.25"
 # The registration budget is lent to the library's synchronous limiter for the one registration being answered.
-tokio = { version = "1", default-features = false, features = ["rt", "time", "net"] }
+tokio = { version = "1", default-features = false, features = ["rt", "sync", "time", "net"] }
 
 [lints]
 workspace = true

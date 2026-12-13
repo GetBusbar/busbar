@@ -894,7 +894,7 @@ fn complete_manifest(
     let payload = busbar_contract::json::to_vec(&manifest)
         .map_err(|e| format!("cannot encode manifest for inspection: {e}"))?;
     const INSPECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-    const INSPECT_MAX_OUTPUT: usize = 256 * 1024;
+    const INSPECT_MAX_OUTPUT: usize = 1024 * 1024;
     let child = cmd
         .spawn()
         .map_err(|e| format!("cannot spawn isolated native inspector: {e}"))?;
@@ -942,6 +942,25 @@ fn read_capped(
     Ok(buf)
 }
 
+fn spawn_pipe<R: std::io::Read + Send + 'static>(
+    pipe: Option<R>,
+    limit: usize,
+    ov: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> std::sync::mpsc::Receiver<Result<Vec<u8>, String>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    match pipe {
+        Some(r) => {
+            std::thread::spawn(move || {
+                let _ = tx.send(read_capped(r, limit, &ov));
+            });
+        }
+        None => {
+            let _ = tx.send(Ok(Vec::new()));
+        }
+    }
+    rx
+}
+
 fn run_bounded_child(
     mut child: std::process::Child,
     payload: Vec<u8>,
@@ -950,22 +969,15 @@ fn run_bounded_child(
 ) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>), String> {
     use std::io::Write as _;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Arc;
-    let stdin_tx = child.stdin.take().map(|mut s| {
+    use std::sync::{mpsc, Arc};
+    if let Some(mut s) = child.stdin.take() {
         std::thread::spawn(move || {
             let _ = s.write_all(&payload);
-        })
-    });
+        });
+    }
     let overflow = Arc::new(AtomicBool::new(false));
-    let (ov_out, ov_err) = (Arc::clone(&overflow), Arc::clone(&overflow));
-    let out_rx = child
-        .stdout
-        .take()
-        .map(|r| std::thread::spawn(move || read_capped(r, max_bytes, &ov_out)));
-    let err_rx = child
-        .stderr
-        .take()
-        .map(|r| std::thread::spawn(move || read_capped(r, max_bytes, &ov_err)));
+    let out_rx = spawn_pipe(child.stdout.take(), max_bytes, Arc::clone(&overflow));
+    let err_rx = spawn_pipe(child.stderr.take(), max_bytes, Arc::clone(&overflow));
     let deadline = std::time::Instant::now() + timeout;
     let mut abort = None;
     let status = loop {
@@ -994,22 +1006,25 @@ fn run_bounded_child(
     if let Some(err) = abort {
         let _ = child.kill();
         let _ = child.wait();
-        let _ = stdin_tx.map(std::thread::JoinHandle::join);
-        let _ = out_rx.map(std::thread::JoinHandle::join);
-        let _ = err_rx.map(std::thread::JoinHandle::join);
         return Err(err);
     }
-    let _ = stdin_tx.map(std::thread::JoinHandle::join);
-    let join_buf = |rx: Option<std::thread::JoinHandle<Result<Vec<u8>, String>>>| match rx {
-        Some(h) => h
-            .join()
-            .map_err(|_| "isolated inspector stream thread panicked".to_owned())?,
-        None => Ok(Vec::new()),
+    let recv_buf = |rx: mpsc::Receiver<Result<Vec<u8>, String>>| {
+        let rem = deadline.saturating_duration_since(std::time::Instant::now());
+        match rx.recv_timeout(rem) {
+            Ok(res) => res,
+            Err(mpsc::RecvTimeoutError::Timeout) => Err(format!(
+                "isolated native inspector streams timed out after {}s",
+                timeout.as_secs()
+            )),
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                Err("isolated inspector stream thread panicked".to_owned())
+            }
+        }
     };
     Ok((
         status.ok_or_else(|| "isolated native inspector exited without status".to_owned())?,
-        join_buf(out_rx)?,
-        join_buf(err_rx)?,
+        recv_buf(out_rx)?,
+        recv_buf(err_rx)?,
     ))
 }
 

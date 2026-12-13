@@ -57,14 +57,13 @@ impl Metric {
 
     /// The metric a limit's word names.
     pub fn of(word: &str) -> Option<Metric> {
-        [
-            Metric::Requests,
-            Metric::Tokens,
-            Metric::Budget,
-            Metric::Concurrent,
-        ]
-        .into_iter()
-        .find(|metric| metric.word() == word)
+        match word {
+            "requests" => Some(Metric::Requests),
+            "tokens" => Some(Metric::Tokens),
+            "budget" => Some(Metric::Budget),
+            "concurrent" => Some(Metric::Concurrent),
+            _ => None,
+        }
     }
 }
 
@@ -100,12 +99,8 @@ impl Limit {
     /// A limit of `amount` on a plane-declared ledger unit or sum `name` per the window `per`.
     pub fn on_unit(name: &str, amount: u64, per: Option<&str>) -> Self {
         Self {
-            metric: Metric::Unit,
             unit: Some(name.to_owned()),
-            amount: u128::from(amount),
-            per: per.map(str::to_owned),
-            per_s: per.and_then(window),
-            finish_on_exhaustion: false,
+            ..Self::new(Metric::Unit, amount, per)
         }
     }
 

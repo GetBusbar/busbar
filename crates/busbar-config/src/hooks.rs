@@ -5,7 +5,7 @@
 
 use busbar_plugin_sdk::yaml::prelude::*;
 
-use crate::load::{document, json, Settled};
+use crate::load::{document, settings_of, Settled};
 
 /// Failure policy when a hook faults or times out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -159,11 +159,7 @@ impl Settled {
                 .and_then(Value::as_str)
                 .unwrap_or(name)
                 .to_owned();
-            let mut settings_json = String::new();
-            match def.get("settings").filter(|v| !v.is_null()) {
-                Some(v) => json(v, &mut settings_json),
-                None => settings_json.push_str("{}"),
-            }
+            let settings_json = settings_of(def);
             let on_error = match def.get("on_error").and_then(Value::as_str) {
                 Some("fail_open" | "open" | "allow" | "weighted") => HookOnError::FailOpen,
                 _ => HookOnError::FailClosed,
@@ -250,36 +246,7 @@ impl Settled {
         let Ok(doc) = document(&self.source.0) else {
             return Vec::new();
         };
-        let Some(hooks) = doc.get(term).and_then(|b| b.get("hooks")) else {
-            return Vec::new();
-        };
-        let mut out = Vec::new();
-        if let Some(seq) = hooks.as_sequence() {
-            for item in seq {
-                if let Some(name) = item
-                    .as_str()
-                    .or_else(|| item.get("name").and_then(Value::as_str))
-                {
-                    out.push(name.to_owned());
-                }
-            }
-        } else if let Some(map) = hooks.as_mapping() {
-            for (_, v) in map {
-                if let Some(seq) = v.as_sequence() {
-                    for item in seq {
-                        if let Some(name) = item
-                            .as_str()
-                            .or_else(|| item.get("name").and_then(Value::as_str))
-                        {
-                            out.push(name.to_owned());
-                        }
-                    }
-                } else if let Some(name) = v.as_str() {
-                    out.push(name.to_owned());
-                }
-            }
-        }
-        out
+        crate::planes::hook_names_of(doc.get(term).and_then(|b| b.get("hooks")))
     }
 }
 
