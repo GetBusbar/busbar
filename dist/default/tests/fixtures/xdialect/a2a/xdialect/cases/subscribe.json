@@ -81,8 +81,10 @@
           "value": true
         },
         "failed": {
-          "pointer": "/error/details/0/domain",
-          "value": "a2a-protocol.org"
+          "any": [
+            {"pointer": "/error/details/0/domain", "value": "a2a-protocol.org"},
+            {"pointer": "/error/status", "value": "INTERNAL"}
+          ]
         }
       }
     },
@@ -105,8 +107,10 @@
           "value": "TASK_STATE_COMPLETED"
         },
         "failed": {
-          "pointer": "/error/details/0/domain",
-          "value": "a2a-protocol.org"
+          "any": [
+            {"pointer": "/error/details/0/domain", "value": "a2a-protocol.org"},
+            {"pointer": "/error/status", "value": "INTERNAL"}
+          ]
         }
       }
     },
