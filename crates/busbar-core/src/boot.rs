@@ -356,6 +356,7 @@ fn rebuild(
     settled: &busbar_config::Settled,
     transport: &Arc<Transport>,
     store: Option<&Arc<busbar_engine::store::CoreStore>>,
+    live_store: &(String, String),
     opening: &busbar_host::needs::Opening,
 ) -> Result<(Vec<busbar_engine::Serving>, busbar_engine::Chain), Vec<String>> {
     let (planes, words) = declared(images);
@@ -363,6 +364,15 @@ fn rebuild(
     let mut refusals = judge_config(images, settled, &specs, &words);
     if let Err(refusal) = busbar_engine::store::check(images, settled) {
         refusals.push(refusal.to_string());
+    } else if settled.store() != *live_store {
+        match busbar_engine::store::open_with(images, settled, Some(opening)) {
+            Ok(Some(_)) => {}
+            Ok(None) => refusals.push(format!(
+                "store: module `{}` is not a linked store",
+                settled.store().0
+            )),
+            Err(refusal) => refusals.push(refusal.to_string()),
+        }
     }
     let custody = busbar_engine::secrets::SecretCustody::open(images, settled, opening)
         .map_err(|refusal| vec![refusal.to_string()])?;
@@ -875,6 +885,7 @@ fn boot(
     // The client transport and the store open first (rc1): every later open answers its NEEDs over them.
     let (client, store, opening, holds) =
         busbar_engine::store::opening_with(&images, &settled, preopened)?;
+    publish_deployment_id(store.as_ref())?;
     if let Some(ref core_store) = store {
         busbar_engine::transition::check_boot_fence(core_store)
             .map_err(|why| Refusal::new(BOOT_FATAL, why))?;
@@ -1112,6 +1123,11 @@ fn boot(
         }
         busbar_config::stamp::Wrote::Nothing => {}
     }
+    if !argv.config_only {
+        if let Some(settled_bag) = store.as_ref().and_then(|s| s.store().settled_config()) {
+            busbar_config::stamp::write_back_store_settings(&config_path, settled_bag)?;
+        }
+    }
     // A listener served in the clear under its written acceptance: one ERROR banner and one audit row each.
     for (banner, resource) in settled.plaintext_accepted() {
         log("ERROR", &banner);
@@ -1165,9 +1181,17 @@ fn boot(
                 let transport = Arc::clone(transport);
                 let images = Arc::clone(&images);
                 let (store, opening) = (store.clone(), opening.clone());
+                let live_store = settled.store();
                 let reload_node = Arc::clone(&node);
                 admin.rebuilding(move |settled| {
-                    let built = rebuild(&images, settled, &transport, store.as_ref(), &opening)?;
+                    let built = rebuild(
+                        &images,
+                        settled,
+                        &transport,
+                        store.as_ref(),
+                        &live_store,
+                        &opening,
+                    )?;
                     audit_hook_private_reach(&reload_node, settled);
                     Ok(built)
                 })
@@ -1227,6 +1251,12 @@ fn boot(
     if let Some(delay) = settled.deregister_delay() {
         std::thread::sleep(delay);
     }
+    if let Some(ref mut running) = running {
+        running.stop_accepting();
+    }
+    if let Some(ref mut running) = admin_running {
+        running.stop_accepting();
+    }
     if let Some(running) = running {
         running.stop();
     }
@@ -1248,6 +1278,58 @@ fn boot(
     log("INFO", "shutdown drain: phase=retire");
     log("INFO", "busbar stopped");
     Ok(())
+}
+
+/// Publishes the process-wide 16-byte deployment identity into the plugin host vtable once at boot.
+fn publish_deployment_id(
+    store: Option<&Arc<busbar_engine::store::CoreStore>>,
+) -> Result<(), Refusal> {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    let mut err: Option<Refusal> = None;
+    ONCE.call_once(|| {
+        let mut id = store
+            .and_then(|s| {
+                busbar_engine::store::host_get_sync(s, "busbar.deployment.v1", "id", b"id")
+                    .ok()
+                    .flatten()
+            })
+            .and_then(|raw| <[u8; 16]>::try_from(raw.as_slice()).ok())
+            .filter(|b| *b != [0u8; 16]);
+        if id.is_none() {
+            let mut gen = match busbar_crypto::random::<16>() {
+                Ok(bytes) => bytes,
+                Err(why) => {
+                    err = Some(Refusal::new(
+                        BOOT_FATAL,
+                        format!("deployment id: random generator failed: {why}"),
+                    ));
+                    return;
+                }
+            };
+            if gen == [0u8; 16] {
+                gen[0] = 1;
+            }
+            if let Some(s) = store {
+                if let Err(why) = busbar_engine::store::host_put_sync(
+                    s,
+                    "busbar.deployment.v1",
+                    "id",
+                    b"id",
+                    &gen,
+                ) {
+                    log("WARN", &format!("deployment id persistence skipped: {why}"));
+                }
+            }
+            id = Some(gen);
+        }
+        if let Some(bytes) = id {
+            busbar_host::set_deployment(bytes);
+        }
+    });
+    match err {
+        Some(refusal) => Err(refusal),
+        None => Ok(()),
+    }
 }
 
 /// Persists and enforces the first-party anti-downgrade high-water mark (C24) for dropped-in plugins.
