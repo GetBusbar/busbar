@@ -16,8 +16,10 @@ use busbar_host::needs::Opening;
 use busbar_host::Image;
 use busbar_plugin_sdk::ffi::KindCode;
 use busbar_plugin_sdk::host_side::CallStack;
+use busbar_plugin_sdk::records::{tag as g, Records};
 use busbar_plugin_sdk::secret as s;
 use busbar_plugin_sdk::secure::SecureVec;
+use busbar_plugin_sdk::yaml::{self, prelude::*};
 
 const BOOT_FATAL: u16 = 9007;
 const DEFAULT_TTL_SECS: u64 = 300;
@@ -58,10 +60,6 @@ impl std::fmt::Debug for SecretCustody {
             .field("sources", &self.sources.len())
             .finish()
     }
-}
-
-fn json_string(raw: &str) -> String {
-    busbar_errors::quote(raw)
 }
 
 fn find_secret_image<'a>(images: &'a [Image], module: &str) -> Option<&'a Image> {
@@ -108,10 +106,10 @@ fn validate_secret_images(images: &[Image]) -> Result<(), String> {
 impl SecretCustody {
     /// `--validate` check over `KindCode::Secret` images, `secrets:` instances, and `Key::Module` references.
     pub fn check(images: &[Image], settled: &Settled) -> Vec<String> {
-        let mut refusals = Vec::new();
-        if let Err(why) = validate_secret_images(images) {
-            refusals.push(why);
-        }
+        let mut refusals = validate_secret_images(images)
+            .err()
+            .into_iter()
+            .collect::<Vec<_>>();
         let mut configured = Vec::new();
         for spec in settled.secrets() {
             let Some(img) = find_secret_image(images, &spec.module) else {
@@ -121,33 +119,32 @@ impl SecretCustody {
                 ));
                 continue;
             };
-            if let Err(refusal) = Secret::check(
+            if let Err(r) = Secret::check(
                 img,
                 &spec.name,
                 spec.settings_json.as_bytes(),
                 Accept(spec.accept),
             ) {
-                refusals.push(format!("secrets.{}: {}", spec.name, refusal.text));
+                refusals.push(format!("secrets.{}: {}", spec.name, r.text));
             }
             configured.push(spec.name);
         }
-        let known = |module: &str| {
-            configured.iter().any(|n| n == module) || find_secret_image(images, module).is_some()
-        };
-        for provider in &settled.providers {
-            if let Some(Key::Module { module, .. }) = &provider.api_key {
+        let known =
+            |m: &str| configured.iter().any(|n| n == m) || find_secret_image(images, m).is_some();
+        for p in &settled.providers {
+            if let Some(Key::Module { module, .. }) = &p.api_key {
                 if !known(module) {
                     refusals.push(format!(
                         "providers.{}.api_key: secret module '{module}' is not admitted",
-                        provider.name
+                        p.name
                     ));
                 }
             }
         }
-        for (at, module, _) in settled.module_auth_secrets() {
-            if !known(&module) {
+        for (at, m, _) in settled.module_auth_secrets() {
+            if !known(&m) {
                 refusals.push(format!(
-                    "BUSBAR-3129: `{at}`: secret module '{module}' is not admitted"
+                    "BUSBAR-3129: `{at}`: secret module '{m}' is not admitted"
                 ));
             }
         }
@@ -157,28 +154,24 @@ impl SecretCustody {
                     "auth.signing_key: secret module '{module}' is not admitted"
                 ));
             }
-            Some(Key::File(path)) => {
-                let readable = std::fs::read_to_string(&path)
+            Some(Key::File(path))
+                if !std::fs::read_to_string(&path)
                     .ok()
-                    .is_some_and(|s| !s.trim().is_empty());
-                if !readable {
-                    refusals.push(format!(
-                        "auth.signing_key: cannot read signing key file '{}'",
-                        path.display()
-                    ));
-                }
+                    .is_some_and(|s| !s.trim().is_empty()) =>
+            {
+                refusals.push(format!(
+                    "auth.signing_key: cannot read signing key file '{}'",
+                    path.display()
+                ));
             }
             _ => {}
         }
         refusals
     }
 
-    /// Opens every linked `D_RESOLVES_OFFLINE` secret plugin (`secret-env`, `secret-file`) followed by
-    /// operator-configured `secrets.<name>` instances.
     pub fn open(images: &[Image], settled: &Settled, opening: &Opening) -> Result<Self, Refusal> {
         validate_secret_images(images).map_err(fatal)?;
-        let mut sources: HashMap<Box<str>, Arc<Secret>> = HashMap::new();
-        let mut ttls: HashMap<Box<str>, Duration> = HashMap::new();
+        let (mut sources, mut ttls) = (HashMap::new(), HashMap::new());
         for img in images
             .iter()
             .filter(|i| i.kind == KindCode::Secret && i.bundled)
@@ -222,12 +215,12 @@ impl SecretCustody {
                 sources.insert(spec.module.as_str().into(), opened);
             }
         }
-        for provider in &settled.providers {
-            if let Some(Key::Module { module, .. }) = &provider.api_key {
+        for p in &settled.providers {
+            if let Some(Key::Module { module, .. }) = &p.api_key {
                 if !sources.contains_key(module.as_str()) {
                     return Err(fatal(format!(
                         "providers.{}.api_key: secret module '{module}' is not admitted",
-                        provider.name
+                        p.name
                     )));
                 }
             }
@@ -245,22 +238,21 @@ impl SecretCustody {
                 )));
             };
             if secret.meta().resolves_offline {
-                let key = Key::Module {
+                match custody.resolve_key_coded_sync(&Key::Module {
                     module: module.clone(),
                     settings_json,
-                };
-                match custody.resolve_key_coded_sync(&key) {
-                    Ok(Some(bytes)) if !bytes.as_slice().iter().all(u8::is_ascii_whitespace) => {}
+                }) {
+                    Ok(Some(b)) if !b.as_slice().iter().all(u8::is_ascii_whitespace) => {}
                     Ok(_) => {
                         return Err(cfg_err(format!(
-                            "`{at}`: secret module '{module}' did not resolve: empty or blank value"
-                        )));
+                        "`{at}`: secret module '{module}' did not resolve: empty or blank value"
+                    )))
                     }
                     Err((code, _)) => {
-                        let class = Self::class_text(code);
                         return Err(cfg_err(format!(
-                            "`{at}`: secret module '{module}' did not resolve: {class}"
-                        )));
+                            "`{at}`: secret module '{module}' did not resolve: {}",
+                            Self::class_text(code)
+                        )))
                     }
                 }
             }
@@ -320,7 +312,7 @@ impl SecretCustody {
             Key::Env(var) => self
                 .resolve(
                     "env",
-                    format!(r#"{{"key":{}}}"#, json_string(var)).as_bytes(),
+                    format!(r#"{{"key":{}}}"#, busbar_errors::quote(var)).as_bytes(),
                     CallStack::default(),
                 )
                 .await
@@ -328,7 +320,7 @@ impl SecretCustody {
                 .map_err(|r| (r.code, r.text)),
             Key::File(path) => {
                 let path_str = path.to_string_lossy();
-                let settings = format!(r#"{{"path":{}}}"#, json_string(&path_str));
+                let settings = format!(r#"{{"path":{}}}"#, busbar_errors::quote(&path_str));
                 let raw = self
                     .resolve("file", settings.as_bytes(), CallStack::default())
                     .await
@@ -477,21 +469,17 @@ fn bind_config_with(
     config_json: &str,
     resolve: impl Fn(&Key, bool) -> Result<Option<SecureVec>, Refusal>,
 ) -> Result<BoundConfig, Refusal> {
-    use busbar_plugin_sdk::records::{tag as g, Records};
-    use busbar_plugin_sdk::yaml::{self, prelude::*};
-
     let Ok(items) = image.describe() else {
         return Ok((config_json.to_owned(), Vec::new(), HashMap::new()));
     };
     let (mut secret_paths, mut ref_paths, mut trust_paths) = (Vec::new(), Vec::new(), Vec::new());
     for rec in Records::new(&items).flatten() {
         if let Ok(p) = rec.text() {
-            if rec.tag == g::D_SECRET_PATH {
-                secret_paths.push(p.to_owned());
-            } else if rec.tag == g::D_REF_PATH {
-                ref_paths.push(p.to_owned());
-            } else if rec.tag == g::D_TRUST_PATH {
-                trust_paths.push(p.to_owned());
+            match rec.tag {
+                g::D_SECRET_PATH => secret_paths.push(p.to_owned()),
+                g::D_REF_PATH => ref_paths.push(p.to_owned()),
+                g::D_TRUST_PATH => trust_paths.push(p.to_owned()),
+                _ => {}
             }
         }
     }
@@ -499,10 +487,9 @@ fn bind_config_with(
         return Ok((config_json.to_owned(), Vec::new(), HashMap::new()));
     };
     reject_reserved_handles(&doc)?;
-    let mut secrets: Vec<SecureVec> = Vec::new();
-    let mut trust_handles: HashMap<u32, busbar_host::tls::Trust> = HashMap::new();
+    let (mut secrets, mut trust_handles) = (Vec::new(), HashMap::new());
     let ref_segs: Vec<Vec<String>> = ref_paths.iter().map(|p| parse_pointer(p)).collect();
-    for (pointer, segs) in ref_paths.iter().zip(ref_segs.iter()) {
+    for (pointer, segs) in ref_paths.iter().zip(&ref_segs) {
         visit_pointer(&mut doc, segs, &mut |node| {
             if let Some(bytes) = parse_inline_key(node).and_then(|k| resolve(&k, false).transpose())
             {
@@ -549,9 +536,9 @@ fn bind_config_with(
                     pins: Vec::new(),
                     pin_only: false,
                 };
-                busbar_host::tls::Client::new(&trust).map_err(|why| {
+                busbar_host::tls::Client::new(&trust).map_err(|w| {
                     fatal(format!(
-                        "D_TRUST_PATH `{pointer}`: invalid trust anchor: {why}"
+                        "D_TRUST_PATH `{pointer}`: invalid trust anchor: {w}"
                     ))
                 })?;
                 let h = u32::try_from(trust_handles.len() + 1)
@@ -585,16 +572,14 @@ fn parse_pointer(pointer: &str) -> Vec<String> {
         .collect()
 }
 
-fn reject_reserved_handles(node: &busbar_plugin_sdk::yaml::prelude::Value) -> Result<(), Refusal> {
-    use busbar_plugin_sdk::yaml::prelude::*;
+fn reject_reserved_handles(node: &Value) -> Result<(), Refusal> {
     match node {
         Value::Map(pairs) => {
             if pairs
                 .iter()
                 .any(|(k, _)| matches!(k.as_str(), Some("$secret" | "$trust")))
             {
-                return Err(Refusal::new(
-                    3129,
+                return Err(cfg_err(
                     "reserved `$secret`/`$trust` handle is not allowed in config",
                 ));
             }
@@ -608,65 +593,44 @@ fn reject_reserved_handles(node: &busbar_plugin_sdk::yaml::prelude::Value) -> Re
 }
 
 fn is_ref_path(path: &[&str], ref_segs: &[Vec<String>]) -> bool {
-    ref_segs.iter().any(|pattern| {
-        pattern.len() == path.len()
-            && pattern
-                .iter()
-                .zip(path.iter())
-                .all(|(p, s)| p == "*" || p.as_str() == *s)
-    })
+    ref_segs
+        .iter()
+        .any(|p| p.len() == path.len() && p.iter().zip(path).all(|(a, b)| a == "*" || a == b))
 }
 
-fn is_exact_secret_ref(
-    pairs: &[(
-        busbar_plugin_sdk::yaml::prelude::Value,
-        busbar_plugin_sdk::yaml::prelude::Value,
-    )],
-) -> bool {
-    use busbar_plugin_sdk::yaml::prelude::*;
-    if pairs.len() == 1 {
-        return pairs.first().is_some_and(|(k, v)| {
-            matches!(k.as_str(), Some("env" | "file" | "module")) && v.as_str().is_some()
-        });
+fn is_exact_secret_ref(pairs: &[(Value, Value)]) -> bool {
+    match pairs {
+        [(k, v)] => matches!(k.as_str(), Some("env" | "file" | "module")) && v.as_str().is_some(),
+        [_, _] => {
+            pairs
+                .iter()
+                .any(|(k, v)| k.as_str() == Some("module") && v.as_str().is_some())
+                && pairs.iter().any(|(k, _)| k.as_str() == Some("settings"))
+        }
+        _ => false,
     }
-    if pairs.len() == 2 {
-        let has_module = pairs
-            .iter()
-            .any(|(k, v)| k.as_str() == Some("module") && v.as_str().is_some());
-        let has_settings = pairs.iter().any(|(k, _)| k.as_str() == Some("settings"));
-        return has_module && has_settings;
-    }
-    false
 }
 
 fn check_undeclared<'a>(
-    node: &'a busbar_plugin_sdk::yaml::prelude::Value,
+    node: &'a Value,
     path: &mut Vec<&'a str>,
     ref_segs: &[Vec<String>],
     secrets: &[SecureVec],
 ) -> Result<(), Refusal> {
-    use busbar_plugin_sdk::yaml::prelude::*;
     if is_ref_path(path, ref_segs) {
         return Ok(());
     }
     match node {
         Value::Map(pairs) => {
-            if pairs.len() == 1
-                && matches!(
-                    pairs.first().and_then(|(k, _)| k.as_str()),
-                    Some("$secret" | "$trust" | "literal")
-                )
+            if matches!(pairs.as_slice(), [(k, _)] if matches!(k.as_str(), Some("$secret" | "$trust" | "literal")))
             {
                 return Ok(());
             }
             if is_exact_secret_ref(pairs) {
-                return Err(Refusal::new(
-                    3129,
-                    format!(
-                        "undeclared secret reference at `/{}`: plugin did not declare it as a secret",
-                        path.join("/")
-                    ),
-                ));
+                return Err(cfg_err(format!(
+                    "undeclared secret reference at `/{}`: plugin did not declare it as a secret",
+                    path.join("/")
+                )));
             }
             for (k, v) in pairs {
                 if let Some(key) = k.as_str() {
@@ -683,67 +647,56 @@ fn check_undeclared<'a>(
                 path.pop();
             }
         }
-        Value::Text(text) if !text.is_empty() => {
-            let leaked = secrets.iter().any(|secret| {
-                secret.len() >= 8
-                    && std::str::from_utf8(secret.as_slice()).is_ok_and(|raw| text.contains(raw))
-            });
-            if leaked {
-                return Err(Refusal::new(
-                    3129,
-                    format!(
-                        "undeclared interpolated credential at `/{}`",
-                        path.join("/")
-                    ),
-                ));
-            }
+        Value::Text(text)
+            if !text.is_empty()
+                && secrets.iter().any(|s| {
+                    s.len() >= 8
+                        && std::str::from_utf8(s.as_slice()).is_ok_and(|r| text.contains(r))
+                }) =>
+        {
+            return Err(cfg_err(format!(
+                "undeclared interpolated credential at `/{}`",
+                path.join("/")
+            )));
         }
         _ => {}
     }
     Ok(())
 }
 
-fn parse_inline_key(node: &busbar_plugin_sdk::yaml::prelude::Value) -> Option<Key> {
-    use busbar_plugin_sdk::yaml::prelude::*;
+fn parse_inline_key(node: &Value) -> Option<Key> {
     let map = node.as_mapping()?;
     if let Some(var) = map.get_key("env").and_then(Value::as_str) {
         return Some(Key::Env(var.to_owned()));
     }
-    if let Some(path) = map.get_key("file").and_then(Value::as_str) {
-        return Some(Key::File(std::path::PathBuf::from(path)));
+    if let Some(p) = map.get_key("file").and_then(Value::as_str) {
+        return Some(Key::File(std::path::PathBuf::from(p)));
     }
     busbar_config::load::parse_module_key(node)
 }
 
 fn visit_pointer(
-    node: &mut busbar_plugin_sdk::yaml::prelude::Value,
+    node: &mut Value,
     segs: &[String],
-    f: &mut impl FnMut(&mut busbar_plugin_sdk::yaml::prelude::Value) -> Result<(), Refusal>,
+    f: &mut impl FnMut(&mut Value) -> Result<(), Refusal>,
 ) -> Result<(), Refusal> {
-    use busbar_plugin_sdk::yaml::prelude::*;
     let Some((head, tail)) = segs.split_first() else {
         return f(node);
     };
     if head == "*" {
         match node {
-            Value::Map(pairs) => {
-                for (_, child) in pairs.iter_mut() {
-                    visit_pointer(child, tail, f)?;
-                }
-            }
-            Value::Array(items) => {
-                for child in items.iter_mut() {
-                    visit_pointer(child, tail, f)?;
-                }
-            }
-            _ => {}
+            Value::Map(pairs) => pairs
+                .iter_mut()
+                .try_for_each(|(_, c)| visit_pointer(c, tail, f)),
+            Value::Array(items) => items.iter_mut().try_for_each(|c| visit_pointer(c, tail, f)),
+            _ => Ok(()),
         }
-        return Ok(());
+    } else if let Some(child) = node
+        .as_mapping_mut()
+        .and_then(|m| m.get_key_mut(head.as_str()))
+    {
+        visit_pointer(child, tail, f)
+    } else {
+        Ok(())
     }
-    if let Some(map) = node.as_mapping_mut() {
-        if let Some(child) = map.get_key_mut(head.as_str()) {
-            return visit_pointer(child, tail, f);
-        }
-    }
-    Ok(())
 }

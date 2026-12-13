@@ -68,33 +68,30 @@ impl Versions {
         kept.iter().find(|v| v.version == version).cloned()
     }
 
-    /// `GET /config/versions`: every retained version, newest first.
     pub(crate) fn list(&self) -> Answer {
         let kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let items: Vec<String> = kept.iter().rev().map(|version| version.json("")).collect();
+        let items: Vec<_> = kept.iter().rev().map(|v| v.json("")).collect();
         Answer::new(
             200,
             format!(r#"{{"items":[{}],"next_cursor":null}}"#, items.join(",")),
         )
     }
 
-    /// `GET /config/versions/{v}`: one retained version and its (empty) hook surface.
     pub(crate) fn one(&self, v: &str) -> Answer {
-        let Ok(number) = v.parse::<u64>() else {
+        let Ok(n) = v.parse::<u64>() else {
             return Answer::refuse(
                 400,
                 "non_numeric_path",
                 format!("config version must be a non-negative integer; got `{v}`"),
             );
         };
-        let Some(version) = self.get(number) else {
-            return unknown(number);
-        };
-        Answer::new(200, version.json(r#","hooks":{},"global_hooks":[]"#))
+        self.get(n).map_or_else(
+            || unknown(n),
+            |ver| Answer::new(200, ver.json(r#","hooks":{},"global_hooks":[]"#)),
+        )
     }
 }
 
-/// A version this process never recorded, or pruned.
 fn unknown(version: u64) -> Answer {
     Answer::refuse(
         404,
@@ -104,7 +101,6 @@ fn unknown(version: u64) -> Answer {
 }
 
 impl Admin {
-    /// The answer of a configuration mutation, its new generation recorded as `summary` by `who` when it committed.
     pub(crate) fn recorded(&self, who: &Who, answer: Answer, summary: &str) -> Answer {
         if answer.status < 300 {
             self.versions
@@ -113,7 +109,6 @@ impl Admin {
         answer
     }
 
-    /// `POST /config/rollback`: `{"version": N}`; a retained version is restored as the next generation.
     pub(crate) fn rollback(&self, who: &Who, body: &[u8]) -> Answer {
         let invalid = |why: &str| Answer::bad("malformed_body", format!("invalid body: {why}"));
         let Some(doc) = object(body) else {
@@ -138,10 +133,10 @@ impl Admin {
             None => return invalid("missing field `version`"),
         };
         let resource = format!("config:v{version}");
-        let audit = |outcome: &str| {
+        let audit = |out| {
             self.node
                 .ledger()
-                .admin("config.rollback", &resource, outcome, &who.principal)
+                .admin("config.rollback", &resource, out, &who.principal)
         };
         if self.versions.get(version).is_none() {
             audit("rejected");
@@ -161,11 +156,10 @@ impl Admin {
         .tagged(self.etag())
     }
 
-    /// `GET /hooks`: lists every configured or runtime-registered hook (redacting settings values, exposing `settings_keys`).
     pub(crate) fn hooks(&self) -> Answer {
-        let items: Vec<String> = crate::rlock(&self.hooks_store)
+        let items: Vec<_> = crate::rlock(&self.hooks_store)
             .iter()
-            .map(|(n, cfg)| crate::control::hook_item_json(n, cfg))
+            .map(|(n, c)| crate::control::hook_item_json(n, c))
             .collect();
         Answer::new(
             200,
