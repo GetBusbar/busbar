@@ -284,6 +284,11 @@
 # rc3 Wave 6 final 13 macos-root parity (mr/wave6-final-13-macos-root): D_TRUST_PATH handle binding & FetchNeed trust_override
 # (9 mcp_stdio_serve tests), pre-entitle section route-gate deduplication & UnitRecord op_class parity (3 hook tests);
 # exact count 159373 -> 159474 (+101; 6-crate rc3 total 58915 / 59291 C-43 ceiling).
+# Engine hot-path perf + validate D_TRUST_PATH parity (Fixes #1, #4, #6, #10, #11, #12: one-pass audit link + cached metric
+# handles, stack-formatted head fields + bitset defaults + reused upstream head buffer, precomputed serving hooks,
+# P_BODY|P_END coalescing + reusable connection Sleep + empty-flush skip, lock-free ArcSwap Keys index + precomputed Grants,
+# write cursor + growing upstream read buffer, and --validate D_TRUST_PATH PEM verification):
+# exact count 159474 -> 159778 (+304; 6-crate rc3 total 59219 / 59291 C-43 ceiling).
 # crate	lines
 
 busbar	13
@@ -295,13 +300,13 @@ busbar-contract	20428
 busbar-core	1729
 busbar-crypto	3452
 busbar-crypto-backend	1797
-busbar-engine	32644
+busbar-engine	32913
 busbar-errors	48
 busbar-ffi	5104
-busbar-host	8829
+busbar-host	8864
 busbar-kernel-breaker	1736
 busbar-plugin-sdk	39189
 busbar-ports	2734
 busbar-seal	41
 plugin-loader	21303
-total	159474
+total	159778
