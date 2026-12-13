@@ -13,6 +13,7 @@ mod byok;
 #[path = "byok_tests.rs"]
 mod byok_tests;
 mod channel;
+pub mod connections;
 pub mod directory;
 mod envelope;
 mod exchange;
@@ -21,6 +22,7 @@ mod frozen_customer_text;
 pub mod grants;
 pub mod hooks;
 pub mod journal;
+pub mod lines;
 pub mod metrics;
 #[cfg(test)]
 mod metrics_tests;

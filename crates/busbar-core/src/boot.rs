@@ -334,7 +334,10 @@ fn servings(
             Arc::clone(transport),
             Arc::new(settled.outbound.clone()),
         ));
-        let serving = busbar_engine::Serving::new(snapshot, plane, Arc::clone(transport));
+        let mut serving = busbar_engine::Serving::new(snapshot, plane, Arc::clone(transport));
+        if let Some((image, spec)) = planes.get(n) {
+            serving = serving.named(&image.name, instance(spec));
+        }
         out.push(
             serving
                 .minting(minters)
@@ -345,6 +348,57 @@ fn servings(
                 .with_datagram(datagram.clone())
                 .with_protocol_transports(protocol_transports.clone()),
         );
+    }
+    let mut seats = Vec::new();
+    let mut audiences = std::collections::BTreeSet::new();
+    for serving in &out {
+        let mut has_caller = false;
+        for (member, minter) in serving
+            .snapshot
+            .members
+            .iter()
+            .zip(serving.minters().iter())
+        {
+            let Some(minter) = minter.as_ref().filter(|m| m.caller()) else {
+                continue;
+            };
+            let Some(callback) = member.connect_callback.as_deref() else {
+                continue;
+            };
+            has_caller = true;
+            seats.push(busbar_engine::connections::Seat {
+                plugin: serving.plugin_name().into(),
+                instance: serving.instance_name().into(),
+                upstream: member.name.clone().into(),
+                callback: callback.into(),
+                minter: Arc::clone(minter),
+            });
+        }
+        if has_caller {
+            for route in &serving.snapshot.routes {
+                if let Some(aud) = route.audience.as_deref() {
+                    audiences.insert(aud.into());
+                }
+            }
+        }
+    }
+    if !seats.is_empty() {
+        let key = busbar_engine::store::at_rest_key(settled);
+        let public_url = settled.public_url();
+        if let (Some(records), Some(key), Some(public_url)) = (plugin_records, key, public_url) {
+            if let Some(connections) = busbar_engine::connections::Connections::new(
+                records,
+                &key,
+                &public_url,
+                seats,
+                audiences,
+            ) {
+                let connections = Arc::new(connections);
+                for serving in &mut out {
+                    serving.set_connections(Some(Arc::clone(&connections)));
+                }
+            }
+        }
     }
     Ok(out)
 }
@@ -577,7 +631,7 @@ pub(crate) fn serve_with_store(
     preopened: Option<Arc<busbar_engine::store::CoreStore>>,
 ) -> u8 {
     match boot(built_in, build, argv, preopened) {
-        Ok(()) => 0,
+        Ok(code) => code,
         Err(Refused::One(refusal)) => {
             eprintln!("[error] {refusal}");
             1
@@ -589,17 +643,9 @@ pub(crate) fn serve_with_store(
     }
 }
 
-/// `--stdio` pre-flight refusal checks (empty `auth.chain`, unclaimed line carrier).
-pub(crate) fn stdio(built_in: &[Linked], _build: crate::Build, argv: &Argv) -> u8 {
-    let r = settle(argv).map_or_else(
-        |r| r,
-        |(_, s)| {
-            let imgs = crate::admit_all(built_in).unwrap_or_default();
-            busbar_engine::snapshot::stdio_refusal(&imgs, &s)
-        },
-    );
-    eprintln!("[error] {r}");
-    1
+/// `--stdio`: serves the one configured plane declaring `ROUTE_LINE` over stdin/stdout without binding listeners.
+pub(crate) fn stdio(built_in: &[Linked], build: crate::Build, argv: &Argv) -> u8 {
+    serve_with_store(built_in, build, argv, None)
 }
 
 /// Why boot stopped: one refusal, or the config rules' list.
@@ -778,7 +824,7 @@ fn boot(
     build: crate::Build,
     argv: &Argv,
     preopened: Option<Arc<busbar_engine::store::CoreStore>>,
-) -> Result<(), Refused> {
+) -> Result<u8, Refused> {
     retired_notices();
     let release = busbar_artifact_metadata::release::RELEASE;
     if argv.config_only {
@@ -866,6 +912,11 @@ fn boot(
             &images,
         )?);
         busbar_engine::transition::verify_release_pins(&images)?;
+    }
+    if argv.stdio {
+        if let Some(refusal) = busbar_engine::snapshot::stdio_refusal(&images, &settled) {
+            return Err(refusal.into());
+        }
     }
     let (planes, words) = declared(&images);
     let specs: Vec<busbar_config::Plane> = planes.iter().map(|(_, plane)| plane.clone()).collect();
@@ -955,28 +1006,30 @@ fn boot(
     // One instance per supplying image, shared by every listener it serves and by the upstream dials.
     let mut opened: Vec<(std::borrow::Cow<'static, str>, Arc<Transport>)> = vec![client];
     let (mut listeners, mut admin_listeners) = (Vec::new(), Vec::new());
-    for (slot, addr) in settled.listeners() {
-        let image = carriers::supplier(&images, slot)?;
-        let tls = secured(&settled, &custody, slot, addr)?;
-        let transport = match opened
-            .iter()
-            .find(|(alias, _)| alias.as_ref() == image.alias.as_ref())
-        {
-            Some((_, transport)) => Arc::clone(transport),
-            None => {
-                let transport = Arc::new(Transport::open(image, slot)?);
-                opened.push((image.alias.clone(), Arc::clone(&transport)));
-                transport
+    if !argv.stdio {
+        for (slot, addr) in settled.listeners() {
+            let image = carriers::supplier(&images, slot)?;
+            let tls = secured(&settled, &custody, slot, addr)?;
+            let transport = match opened
+                .iter()
+                .find(|(alias, _)| alias.as_ref() == image.alias.as_ref())
+            {
+                Some((_, transport)) => Arc::clone(transport),
+                None => {
+                    let transport = Arc::new(Transport::open(image, slot)?);
+                    opened.push((image.alias.clone(), Arc::clone(&transport)));
+                    transport
+                }
+            };
+            // The admin listener is the operator's, off the data path: one socket, one worker.
+            if slot == ADMIN_SLOT {
+                admin_listeners.push(carriers::bind(addr, transport, 1, tls)?);
+            } else {
+                listeners.push(
+                    carriers::bind(addr, transport, workers, tls)?
+                        .with_upgrades(upgrade_transports.clone()),
+                );
             }
-        };
-        // The admin listener is the operator's, off the data path: one socket, one worker.
-        if slot == ADMIN_SLOT {
-            admin_listeners.push(carriers::bind(addr, transport, 1, tls)?);
-        } else {
-            listeners.push(
-                carriers::bind(addr, transport, workers, tls)?
-                    .with_upgrades(upgrade_transports.clone()),
-            );
         }
     }
     let servings = match (first, opened.first()) {
@@ -1030,6 +1083,7 @@ fn boot(
         .granting(&settled.bindings())
         .capping(settled.max_inbound())
         .body_capping(settled.max_request_body())
+        .upstream_timeout(settled.upstream_request_timeout())
         .metering(&settled)
         .storing(store.clone())
         .holding(holds);
@@ -1203,48 +1257,54 @@ fn boot(
         Some(admin)
     };
     let (mut running, mut admin_running) = (None, None);
-    carriers::until_signal(|| {
-        if debug {
-            log(
-                "DEBUG",
-                &format!(
-                    "thread-per-core data plane: one SO_REUSEPORT listener per worker (admin + background \
-                     tasks stay on the control runtime) runtimes={workers}"
-                ),
-            );
-        }
-        if debug {
-            for listener in &listeners {
-                for _ in 0..workers {
+    let exit_code = if argv.stdio {
+        let max_line = settled.max_request_body().unwrap_or(32 * 1024 * 1024);
+        busbar_engine::lines::serve_stdio(Arc::clone(&node), max_line)?
+    } else {
+        carriers::until_signal(|| {
+            if debug {
+                log(
+                    "DEBUG",
+                    &format!(
+                        "thread-per-core data plane: one SO_REUSEPORT listener per worker (admin + background \
+                         tasks stay on the control runtime) runtimes={workers}"
+                    ),
+                );
+            }
+            if debug {
+                for listener in &listeners {
+                    for _ in 0..workers {
+                        let line = format!(
+                            "data door listening through the connector listen={}",
+                            listener.addr()
+                        );
+                        log("DEBUG", &line);
+                    }
+                }
+                for listener in &admin_listeners {
                     let line = format!(
-                        "data door listening through the connector listen={}",
+                        "admin listening through the connector listen={}",
                         listener.addr()
                     );
                     log("DEBUG", &line);
                 }
             }
-            for listener in &admin_listeners {
-                let line = format!(
-                    "admin listening through the connector listen={}",
-                    listener.addr()
-                );
-                log("DEBUG", &line);
+            let addrs: Vec<_> = listeners
+                .iter()
+                .chain(&admin_listeners)
+                .map(Listener::addr)
+                .collect();
+            if let Some(admin) = admin {
+                admin_running = Some(carriers::serve(admin_listeners, admin)?);
             }
-        }
-        let addrs: Vec<_> = listeners
-            .iter()
-            .chain(&admin_listeners)
-            .map(Listener::addr)
-            .collect();
-        if let Some(admin) = admin {
-            admin_running = Some(carriers::serve(admin_listeners, admin)?);
-        }
-        running = Some(carriers::serve(listeners, Arc::clone(&node))?);
-        for addr in addrs {
-            log("INFO", &format!("busbar listening listen={addr}"));
-        }
-        Ok(())
-    })?;
+            running = Some(carriers::serve(listeners, Arc::clone(&node))?);
+            for addr in addrs {
+                log("INFO", &format!("busbar listening listen={addr}"));
+            }
+            Ok(())
+        })?;
+        0
+    };
     log("INFO", "shutdown signal received");
     log("INFO", "shutdown drain: phase=requests");
     node.stop();
@@ -1277,7 +1337,7 @@ fn boot(
     notary.stop();
     log("INFO", "shutdown drain: phase=retire");
     log("INFO", "busbar stopped");
-    Ok(())
+    Ok(exit_code)
 }
 
 /// Publishes the process-wide 16-byte deployment identity into the plugin host vtable once at boot.

@@ -37,7 +37,7 @@
         "framing": "sse",
         "content": "/artifact/parts/0/text",
         "end": {"pointer": "/final", "value": true},
-        "failed": {"pointer": "/error/details/0/domain", "value": "a2a-protocol.org"}
+        "failed": {"any": [{"pointer": "/error/details/0/domain", "value": "a2a-protocol.org"}, {"pointer": "/error/status", "value": "INTERNAL"}]}
       }
     },
     "http_json-v10": {
@@ -50,7 +50,7 @@
         "framing": "sse",
         "content": "/artifactUpdate/artifact/parts/0/text",
         "end": {"pointer": "/statusUpdate/status/state", "value": "TASK_STATE_COMPLETED"},
-        "failed": {"pointer": "/error/details/0/domain", "value": "a2a-protocol.org"}
+        "failed": {"any": [{"pointer": "/error/details/0/domain", "value": "a2a-protocol.org"}, {"pointer": "/error/status", "value": "INTERNAL"}]}
       }
     },
     "grpc-v10": {

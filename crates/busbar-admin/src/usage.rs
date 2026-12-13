@@ -20,6 +20,14 @@ pub(crate) async fn range(node: &Node, query: &str) -> Answer {
     }
 }
 
+/// `GET /records?wait=N` (its `query`): long-polls up to `wait_secs` for matching sealed records.
+pub(crate) async fn records_wait(node: &Node, query: &str, wait_secs: u64) -> Answer {
+    match node.ledger().records_wait(query, wait_secs).await {
+        Ok(page) => Answer::new(200, page),
+        Err((reason, message)) => Answer::refuse(400, reason, message),
+    }
+}
+
 pub(crate) fn route(node: &Node, route: &str, request: &Request) -> Option<Answer> {
     let ledger = node.ledger();
     match route {
@@ -64,6 +72,28 @@ pub(crate) fn route(node: &Node, route: &str, request: &Request) -> Option<Answe
         });
     }
     if route == "/records" {
+        if let Some(wait_val) = query
+            .split('&')
+            .filter_map(|p| p.split_once('='))
+            .find_map(|(k, v)| (k == "wait").then_some(v))
+        {
+            match wait_val.parse::<u64>() {
+                Ok(n) if (1..=30).contains(&n) => {
+                    return Some(Answer::streamed(crate::streams::Feed::RecordsWait {
+                        query: query.to_owned(),
+                        wait_secs: n,
+                    }));
+                }
+                Ok(0) => {}
+                _ => {
+                    return Some(Answer::refuse(
+                        400,
+                        "invalid_query_value",
+                        "wait: expected 0..30 seconds",
+                    ));
+                }
+            }
+        }
         return Some(match ledger.records(query) {
             Ok(page) => Answer::new(200, page),
             Err((reason, message)) => Answer::refuse(400, reason, message),

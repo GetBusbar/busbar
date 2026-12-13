@@ -213,11 +213,10 @@ pub(crate) fn sibling_catalog(config: Option<&Path>) -> Option<Value> {
 }
 
 /// Carries a 1.5.5 provider's loopback plaintext `token_url` with an explicit plaintext acceptance (UD-60, UPG-FIX-5)
-/// and preserves loopback reach (`outbound.block_private_addresses: false`) when any 1.5.5 provider targets loopback
-/// so the stamped document keeps serving after the first-boot rewrite without altering `providers:` entries.
+/// and preserves private/loopback reach per provider (`providers.<name>.allow_private: true`) without relaxing
+/// global `outbound.block_private_addresses` for other sinks or plugins.
 fn provider_token_urls(doc: &mut Value, config: Option<&Path>) {
     let catalog = sibling_catalog(config);
-    let mut loopback_provider = false;
     if let Some(Value::Map(providers)) = doc
         .as_mapping_mut()
         .and_then(|d| d.get_key_mut("providers"))
@@ -253,29 +252,20 @@ fn provider_token_urls(doc: &mut Value, config: Option<&Path>) {
                     }
                 }
             }
-            if token_url.is_none() {
+            if !fields.contains_key("allow_private") {
                 let base_url = fields
                     .get_key("base_url")
                     .and_then(Value::as_str)
                     .or_else(|| cat.and_then(|c| c.get("base_url")).and_then(Value::as_str));
-                if let Some(url) = base_url {
+                let is_private_url = |url: &str| {
                     let host = net::url_host(url).unwrap_or_default();
-                    if net::host_is_loopback(&host) {
-                        loopback_provider = true;
-                    }
-                }
-            }
-        }
-    }
-    if loopback_provider {
-        if let Some(root) = doc.as_mapping_mut() {
-            let outbound = root.entry_or_insert_with("outbound", || Value::Map(Vec::new()));
-            if let Some(map) = outbound.as_mapping_mut() {
-                if !map.contains_key("block_private_addresses") {
-                    map.insert_key(
-                        Value::Text("block_private_addresses".into()),
-                        Value::Bool(false),
-                    );
+                    net::host_is_loopback(&host)
+                        || net::host_ip(&host).is_some_and(|ip| net::ip_is_internal(&ip))
+                };
+                if base_url.is_some_and(is_private_url)
+                    || token_url.as_deref().is_some_and(is_private_url)
+                {
+                    fields.insert_key(Value::Text("allow_private".into()), Value::Bool(true));
                 }
             }
         }
