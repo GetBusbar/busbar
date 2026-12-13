@@ -487,20 +487,13 @@ impl Chain {
         for _ in 0..10 {
             b.0.num(0);
         }
-        for raw in [
-            b"" as &[u8],
-            b"",
-            b"",
-            b"",
-            &zero,
-            &zero,
-            &zero,
-            &zero,
-            &zero,
-            b"",
-        ] {
-            b.1.frame(raw);
+        for _ in 0..4 {
+            b.1.frame(b"");
         }
+        for _ in 0..5 {
+            b.1.frame(&zero);
+        }
+        b.1.frame(b"");
         b.num(unit.arrived_ms);
         self.text_buf.clear();
         let _ = write!(

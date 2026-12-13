@@ -600,8 +600,8 @@ impl Ledger {
     }
 
     /// Hydrates and persists the admin/node audit journal in `store`.
-    pub fn attach_journal_store(&self, store: Arc<crate::store::CoreStore>) {
-        self.journal.attach_store(store);
+    pub fn attach_journal_store(&self, store: Arc<crate::store::CoreStore>) -> Result<(), String> {
+        self.journal.attach_store(store)
     }
 
     fn state(&self) -> MutexGuard<'_, State> {

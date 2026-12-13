@@ -1064,6 +1064,31 @@ impl Auth {
             .await
     }
 
+    async fn outbound_raw<N: busbar_plugin_sdk::host_side::needs::Needs>(
+        &self,
+        needs: &N,
+        asked: &busbar_plugin_sdk::host_side::codec::auth::UpstreamIn<'_>,
+        deadline: std::time::Instant,
+    ) -> Result<busbar_plugin_sdk::host_side::codec::auth::OutboundAnswer, u32> {
+        use busbar_plugin_sdk::fail::refused::R_DENIED;
+        use busbar_plugin_sdk::host_side::codec::auth::{decode_outbound, encode_outbound};
+        let inst = self.proxy.instance();
+        let caller = make_caller(inst, KindCode::Auth, deadline, CallStack::default());
+        let mut req = BufQueues::global().acquire(OUT_MAX);
+        encode_outbound(&mut req, asked).map_err(|_| R_DENIED)?;
+        let mut driver = busbar_plugin_sdk::host_side::Driver::new(needs, caller);
+        let owned = self
+            .proxy
+            .outbound(&mut driver, req)
+            .await
+            .map_err(|_| R_DENIED)?;
+        let answer = owned.answer();
+        if answer.status != Status::OK {
+            return Err(answer.fail().map_or(R_DENIED, |(code, _)| code));
+        }
+        decode_outbound(answer.records(), asked.framed).map_err(|_| R_DENIED)
+    }
+
     /// [`Self::outbound`] for one request: its head's lines and, for a style that signs the body, the body's
     /// SHA-256 (a request-signing scheme signs over them).
     pub async fn outbound_for<N: busbar_plugin_sdk::host_side::needs::Needs>(
@@ -1075,14 +1100,7 @@ impl Auth {
         framed: bool,
         deadline: std::time::Instant,
     ) -> Result<busbar_plugin_sdk::host_side::codec::auth::OutboundAnswer, u32> {
-        use busbar_plugin_sdk::fail::refused::R_DENIED;
-        use busbar_plugin_sdk::host_side::codec::auth::{
-            decode_outbound, encode_outbound, UpstreamIn,
-        };
-        let inst = self.proxy.instance();
-        let caller = make_caller(inst, KindCode::Auth, deadline, CallStack::default());
-        let mut req = BufQueues::global().acquire(OUT_MAX);
-        let asked = UpstreamIn {
+        let asked = busbar_plugin_sdk::host_side::codec::auth::UpstreamIn {
             method: target.0,
             url: target.1,
             headers: busbar_plugin_sdk::host_side::codec::auth::Head::Pairs(lines),
@@ -1093,18 +1111,7 @@ impl Auth {
             min_valid_s,
             framed,
         };
-        encode_outbound(&mut req, &asked).map_err(|_| R_DENIED)?;
-        let mut driver = busbar_plugin_sdk::host_side::Driver::new(needs, caller);
-        let owned = self
-            .proxy
-            .outbound(&mut driver, req)
-            .await
-            .map_err(|_| R_DENIED)?;
-        let answer = owned.answer();
-        if answer.status != Status::OK {
-            return Err(answer.fail().map_or(R_DENIED, |(code, _)| code));
-        }
-        decode_outbound(answer.records(), framed).map_err(|_| R_DENIED)
+        self.outbound_raw(needs, &asked, deadline).await
     }
 
     /// `frame` (auth `M_FRAME`): wrap one message of a held open-body stream under `chain`.
@@ -1161,14 +1168,7 @@ impl Auth {
         min_valid_s: u32,
         deadline: std::time::Instant,
     ) -> Result<busbar_plugin_sdk::host_side::codec::auth::OutboundAnswer, u32> {
-        use busbar_plugin_sdk::fail::refused::R_DENIED;
-        use busbar_plugin_sdk::host_side::codec::auth::{
-            decode_outbound, encode_outbound, UpstreamIn,
-        };
-        let inst = self.proxy.instance();
-        let caller = make_caller(inst, KindCode::Auth, deadline, CallStack::default());
-        let mut req = BufQueues::global().acquire(OUT_MAX);
-        let asked = UpstreamIn {
+        let asked = busbar_plugin_sdk::host_side::codec::auth::UpstreamIn {
             method: target.0,
             url: target.1,
             headers: busbar_plugin_sdk::host_side::codec::auth::Head::Pairs(&[]),
@@ -1179,18 +1179,7 @@ impl Auth {
             min_valid_s,
             framed: false,
         };
-        encode_outbound(&mut req, &asked).map_err(|_| R_DENIED)?;
-        let mut driver = busbar_plugin_sdk::host_side::Driver::new(needs, caller);
-        let owned = self
-            .proxy
-            .outbound(&mut driver, req)
-            .await
-            .map_err(|_| R_DENIED)?;
-        let answer = owned.answer();
-        if answer.status != Status::OK {
-            return Err(answer.fail().map_or(R_DENIED, |(code, _)| code));
-        }
-        decode_outbound(answer.records(), false).map_err(|_| R_DENIED)
+        self.outbound_raw(needs, &asked, deadline).await
     }
 
     /// `login` (`LOGIN_BEGIN` / `LOGIN_COMPLETE`), returning the decoded `LoginRead` or the refusal code.

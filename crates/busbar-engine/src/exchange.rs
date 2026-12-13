@@ -197,10 +197,11 @@ pub(crate) async fn run<R: Respond>(
     if handed_off {
         return;
     }
-    // The STOREs and DELETEs the plane stated after its last FROM_CORE answer are applied too.
-    if let Err(why) = client.flush_pending() {
-        client.error.get_or_insert(why);
+    if served.is_ok() {
+        let _ = drain_output_gate(serving, serving.snapshot.term.as_str(), &mut client).await;
     }
+    // The STOREs and DELETEs the plane stated after its last FROM_CORE answer are applied too.
+    client.record_flush();
     client.settle().await;
     let failed = served.err().or(client.error.take());
     let core_failed = |client: &mut ToClient<'_, R>| {
@@ -480,7 +481,10 @@ async fn exchange<'m, R: Respond>(
     if !is_line
         && (catalog || walked || route.scope & p::SCOPE_SELECTED != 0)
         && ((!grants.holds(term) && !grants.holds(route_kind) && !byok)
-            || (walked && !catalog && !grants.reaches_any(term, |n| snapshot.walk(n).is_some())))
+            || (walked
+                && !catalog
+                && !byok
+                && !grants.reaches_any(term, |n| snapshot.walk(n).is_some())))
     {
         return deny(serving, &req, &request.body, client);
     }
@@ -645,9 +649,7 @@ async fn exchange<'m, R: Respond>(
         {
             return Ok(());
         }
-        if let Err(why) = client.flush_pending() {
-            client.error.get_or_insert(why);
-        }
+        client.record_flush();
         client.settle().await;
         let _ = client.out.flush().await;
         if let Some(node) = meter.node {
@@ -714,9 +716,7 @@ async fn exchange<'m, R: Respond>(
         {
             return Ok(());
         }
-        if let Err(why) = client.flush_pending() {
-            client.error.get_or_insert(why);
-        }
+        client.record_flush();
         let _ = client.out.flush().await;
         let mut sig_guard = serving.signals.register(key, client.subject);
         let deadline =
@@ -1527,8 +1527,11 @@ fn answer_credentials(
             },
             credential::REVOKE => {
                 let status = match std::str::from_utf8(&ask.argument) {
-                    Ok(id) if node.keys().revoke_delegate(principal, id) => need_status::OK,
-                    Ok(_) => need_status::ABSENT,
+                    Ok(id) => match node.keys().revoke_delegate(principal, id) {
+                        Ok(true) => need_status::OK,
+                        Ok(false) => need_status::ABSENT,
+                        Err(_) => need_status::UNAVAILABLE,
+                    },
                     Err(_) => need_status::INVALID,
                 };
                 credential_answer(&mut arg, ask.check, status, 0, None)
@@ -2539,37 +2542,27 @@ async fn exchanges<R: Respond>(
     }
     let since = std::time::Instant::now();
     let tls = member.tls.as_ref();
-    let mut extra = std::collections::VecDeque::from(ups.out);
-    let mut pending_chans = std::collections::VecDeque::from(ups.channels);
-    let mut attachments: Vec<crate::channel::Attachment> = Vec::new();
-    let mut finished = ups.finish;
+    let mut ch_ctx = ChanLoop::from_ups(ups);
     let stop_on_client_end = !client.ended;
     let (mut status, mut dialled) = (0, 0);
     let mut cut = None;
     loop {
-        if !pending_chans.is_empty() {
-            let mut ch_ctx = ChanLoop {
-                extra: &mut extra,
-                pending_chans: &mut pending_chans,
-                attachments: &mut attachments,
-                finished: &mut finished,
-            };
+        if !ch_ctx.pending_chans.is_empty() {
             drain_channels(
                 (serving, member, &minted),
                 (session, buf, client),
                 &mut ch_ctx,
             )
             .await?;
-            if let Err(why) = client.flush_pending() {
-                client.error.get_or_insert(why);
-            }
+            client.record_flush();
             client.out.flush().await?;
         }
-        if finished || (stop_on_client_end && client.ended) {
+        if ch_ctx.finished || (stop_on_client_end && client.ended) {
             break;
         }
-        let Some(mut ex) = extra.pop_front() else {
-            let Some((att_idx, att)) = attachments
+        let Some(mut ex) = ch_ctx.extra.pop_front() else {
+            let Some((att_idx, att)) = ch_ctx
+                .attachments
                 .iter_mut()
                 .enumerate()
                 .find(|(_, a)| !a.is_watch())
@@ -2601,11 +2594,11 @@ async fn exchanges<R: Respond>(
                     )?;
                 }
                 Some(crate::channel::ChannelMsg::Died(why)) => {
-                    attachments.remove(att_idx);
+                    ch_ctx.attachments.remove(att_idx);
                     relay.fail(plane, session, buf, client, &why)?;
                 }
                 None => {
-                    attachments.remove(att_idx);
+                    ch_ctx.attachments.remove(att_idx);
                     relay.fail(
                         plane,
                         session,
@@ -2616,12 +2609,6 @@ async fn exchanges<R: Respond>(
                 }
             }
             serving.trust.flush().await;
-            let mut ch_ctx = ChanLoop {
-                extra: &mut extra,
-                pending_chans: &mut pending_chans,
-                attachments: &mut attachments,
-                finished: &mut finished,
-            };
             apply_ups(
                 serving,
                 (session, buf, member),
@@ -2630,9 +2617,7 @@ async fn exchanges<R: Respond>(
                 &mut ch_ctx,
             )
             .await?;
-            if let Err(why) = client.flush_pending() {
-                client.error.get_or_insert(why);
-            }
+            client.record_flush();
             client.out.flush().await?;
             continue;
         };
@@ -2648,8 +2633,37 @@ async fn exchanges<R: Respond>(
         {
             return Ok(revoked(standing, why, client, status));
         }
-        // A request-signing style signs each exchange as it is sent (rc1's native binding, STYLE_PER_REQUEST); with no
-        // signature nothing reaches the upstream.
+        if let Some(hooks) = serving.hooks.as_ref() {
+            let active_set = client
+                .unit
+                .named
+                .as_deref()
+                .and_then(|n| serving.snapshot.sets.iter().find(|s| s.name == n));
+            let send_attached =
+                section_and_entry_hooks(serving, active_set.map(Walk::Set), Some(member));
+            if hooks.has_send_work(&send_attached) {
+                let method = ex.method.as_deref().unwrap_or("POST");
+                let path = ex.path.as_deref().unwrap_or("/");
+                if let Err(reject) = hooks
+                    .gate_send(
+                        &send_attached,
+                        method,
+                        path,
+                        &member.protocol,
+                        &mut ex.body,
+                        attempt_no > 1,
+                    )
+                    .await
+                {
+                    reject_hook(Some((plane, req, req_body)), client, &reject);
+                    return Ok(Tried::Served {
+                        status: u32::from(reject.status),
+                    });
+                }
+            }
+        }
+        // A request-signing style signs each exchange after send gates so any body rewrite is covered;
+        // with no signature nothing reaches the upstream.
         let (signed, mut chain_state, frame_minter) = match signed(serving, member, &ex).await {
             Ok(out) => out,
             Err(code) if first => {
@@ -2692,12 +2706,6 @@ async fn exchanges<R: Respond>(
                         .repeatable(repeatable);
                 relay.fail_connect(plane, session, buf, client, url.as_deref())?;
                 serving.trust.flush().await;
-                let mut ch_ctx = ChanLoop {
-                    extra: &mut extra,
-                    pending_chans: &mut pending_chans,
-                    attachments: &mut attachments,
-                    finished: &mut finished,
-                };
                 apply_ups(
                     serving,
                     (session, buf, member),
@@ -2706,11 +2714,9 @@ async fn exchanges<R: Respond>(
                     &mut ch_ctx,
                 )
                 .await?;
-                if let Err(why) = client.flush_pending() {
-                    client.error.get_or_insert(why);
-                }
+                client.record_flush();
                 client.out.flush().await?;
-                if finished || (stop_on_client_end && client.ended) {
+                if ch_ctx.finished || (stop_on_client_end && client.ended) {
                     break;
                 }
                 continue;
@@ -2748,35 +2754,6 @@ async fn exchanges<R: Respond>(
                 .chain(caller)
                 .collect()
         };
-        if let Some(hooks) = serving.hooks.as_ref() {
-            let active_set = client
-                .unit
-                .named
-                .as_deref()
-                .and_then(|n| serving.snapshot.sets.iter().find(|s| s.name == n));
-            let send_attached =
-                section_and_entry_hooks(serving, active_set.map(Walk::Set), Some(member));
-            if hooks.has_send_work(&send_attached) {
-                let method = ex.method.as_deref().unwrap_or("POST");
-                let path = ex.path.as_deref().unwrap_or("/");
-                if let Err(reject) = hooks
-                    .gate_send(
-                        &send_attached,
-                        method,
-                        path,
-                        &member.protocol,
-                        &mut ex.body,
-                        attempt_no > 1,
-                    )
-                    .await
-                {
-                    reject_hook(Some((plane, req, req_body)), client, &reject);
-                    return Ok(Tried::Served {
-                        status: u32::from(reject.status),
-                    });
-                }
-            }
-        }
         let head = head_of(serving, member, &ex, &lines)?;
         let mut relay = Relay::new(ex.id, first.then_some(since), (serving, &member.upstream))
             .repeatable(repeatable);
@@ -2790,7 +2767,7 @@ async fn exchanges<R: Respond>(
                 client,
                 "a sighting fetch is one plain HTTP request and reply",
             )?;
-            extra.extend(relay.ups.out.drain(..));
+            ch_ctx.extra.extend(relay.ups.out.drain(..));
             continue;
         }
         // Plaintext egress with a credential in the clear is permitted ONLY on loopback with explicit acceptance
@@ -2834,6 +2811,7 @@ async fn exchanges<R: Respond>(
         let open_stream = is_msg || ex.open_body;
         let mut fresh_only = ex.protocol.is_some() || open_stream;
         let mut init_chunks = std::mem::take(&mut ex.chunks);
+        let mut sent_any = false;
         let up_conn = loop {
             let reached = if fresh_only {
                 match Upstream::dial_judged(
@@ -2853,6 +2831,7 @@ async fn exchanges<R: Respond>(
                                     .to_owned(),
                             )
                         } else {
+                            sent_any = true;
                             let opened = up.open(head.as_bytes()).await;
                             let sent = if opened.is_ok() && ex.open_body {
                                 let mut r = Ok(());
@@ -2875,10 +2854,12 @@ async fn exchanges<R: Respond>(
                             sent.map(|()| (up, false))
                         }
                     }
-                    Ok(mut up) => up
-                        .send(head.as_bytes(), &ex.body)
-                        .await
-                        .map(|()| (up, false)),
+                    Ok(mut up) => {
+                        sent_any = true;
+                        up.send(head.as_bytes(), &ex.body)
+                            .await
+                            .map(|()| (up, false))
+                    }
                     Err(DialError::Untrusted(why)) if first => {
                         // rc1's Verify refusal: the far end is not the one the operator configured, and no request byte went.
                         warn(&format!("member {} was not trusted: {why}", member.name));
@@ -2898,12 +2879,18 @@ async fn exchanges<R: Respond>(
                 .await
                 {
                     Ok((mut up, reused)) => match up.send(head.as_bytes(), &ex.body).await {
-                        Ok(()) => Ok((up, reused)),
-                        Err(_) if reused => {
+                        Ok(()) => {
+                            sent_any = true;
+                            Ok((up, reused))
+                        }
+                        Err(_) if reused && repeatable => {
                             fresh_only = true;
                             continue;
                         }
-                        Err(why) => Err(why),
+                        Err(why) => {
+                            sent_any = true;
+                            Err(why)
+                        }
                     },
                     Err(DialError::Untrusted(why)) if first => {
                         // rc1's Verify refusal: the far end is not the one the operator configured, and no request byte went.
@@ -2925,10 +2912,18 @@ async fn exchanges<R: Respond>(
                         (502, "the upstream could not be reached")
                     };
                     if first {
-                        return Ok(Tried::fail(fail_status, refused::R_NO_ROUTE, text));
+                        return Ok(Tried::Failed {
+                            status: fail_status,
+                            code: refused::R_NO_ROUTE,
+                            text,
+                            unpenalized: false,
+                            dispatched: sent_any,
+                            needs: Vec::new(),
+                            retry_after_s: None,
+                        });
                     }
                     relay.fail(plane, session, buf, client, text)?;
-                    extra.extend(relay.ups.out.drain(..));
+                    ch_ctx.extra.extend(relay.ups.out.drain(..));
                     break None;
                 }
             };
@@ -3072,12 +3067,6 @@ async fn exchanges<R: Respond>(
                             });
                         }
                         Step::Up(Ok((more, events))) => {
-                            let mut ch_ctx = ChanLoop {
-                                extra: &mut extra,
-                                pending_chans: &mut pending_chans,
-                                attachments: &mut attachments,
-                                finished: &mut finished,
-                            };
                             feed_up_events(
                                 serving,
                                 (session, buf, member),
@@ -3107,9 +3096,7 @@ async fn exchanges<R: Respond>(
                             }
                         }
                     }
-                    if let Err(why) = client.flush_pending() {
-                        client.error.get_or_insert(why);
-                    }
+                    client.record_flush();
                     let _ = client.out.flush().await;
                     if let Some(why) = relay.error.take() {
                         return Err(why);
@@ -3163,12 +3150,6 @@ async fn exchanges<R: Respond>(
                 }
                 let more = match read {
                     Ok((more, events)) => {
-                        let mut ch_ctx = ChanLoop {
-                            extra: &mut extra,
-                            pending_chans: &mut pending_chans,
-                            attachments: &mut attachments,
-                            finished: &mut finished,
-                        };
                         feed_up_events(
                             serving,
                             (session, buf, member),
@@ -3185,9 +3166,7 @@ async fn exchanges<R: Respond>(
                 if let Some(status) = drain_output_gate(serving, &member.protocol, client).await {
                     return Ok(Tried::Served { status });
                 }
-                if let Err(why) = client.flush_pending() {
-                    client.error.get_or_insert(why);
-                }
+                client.record_flush();
                 if client.out.has_pending() {
                     let flushed = if standing.is_some() {
                         tokio::select! {
@@ -3230,7 +3209,7 @@ async fn exchanges<R: Respond>(
                     }
                 }
             }
-            if reused && !relay.headed && !head_timed_out {
+            if reused && repeatable && !relay.headed && !head_timed_out {
                 fresh_only = true;
                 relay = Relay::new(ex.id, first.then_some(since), (serving, &member.upstream))
                     .repeatable(repeatable);
@@ -3246,22 +3225,14 @@ async fn exchanges<R: Respond>(
         }
         // What the exchange's sightings quarantined or demoted is kept in the store before the walk goes on.
         serving.trust.flush().await;
-        {
-            let mut ch_ctx = ChanLoop {
-                extra: &mut extra,
-                pending_chans: &mut pending_chans,
-                attachments: &mut attachments,
-                finished: &mut finished,
-            };
-            apply_ups(
-                serving,
-                (session, buf, member),
-                client,
-                &mut relay.ups,
-                &mut ch_ctx,
-            )
-            .await?;
-        }
+        apply_ups(
+            serving,
+            (session, buf, member),
+            client,
+            &mut relay.ups,
+            &mut ch_ctx,
+        )
+        .await?;
         if (first && !relay.headed) || (relay.retry && !client.began) {
             let (fail_status, fail_text, retry_after_s) = if relay.transient {
                 (503, NO_UPSTREAM, Some(relay.retry_after_s.unwrap_or(1)))
@@ -3273,7 +3244,7 @@ async fn exchanges<R: Respond>(
                 code: refused::R_NO_ROUTE,
                 text: fail_text,
                 unpenalized: relay.unpenalized,
-                dispatched: relay.headed,
+                dispatched: sent_any || relay.headed,
                 needs: relay.needs,
                 retry_after_s,
             });
@@ -3289,12 +3260,6 @@ async fn exchanges<R: Respond>(
                 client,
                 "the upstream failed before its reply ended",
             )?;
-            let mut ch_ctx = ChanLoop {
-                extra: &mut extra,
-                pending_chans: &mut pending_chans,
-                attachments: &mut attachments,
-                finished: &mut finished,
-            };
             apply_ups(
                 serving,
                 (session, buf, member),
@@ -3316,11 +3281,22 @@ async fn exchanges<R: Respond>(
 }
 
 /// Mutable state shared across one attempt's (or probe's) channel and HTTP exchange loop.
-struct ChanLoop<'a> {
-    extra: &'a mut std::collections::VecDeque<UpEx>,
-    pending_chans: &'a mut std::collections::VecDeque<crate::channel::ChannelAsk>,
-    attachments: &'a mut Vec<crate::channel::Attachment>,
-    finished: &'a mut bool,
+struct ChanLoop {
+    extra: std::collections::VecDeque<UpEx>,
+    pending_chans: std::collections::VecDeque<crate::channel::ChannelAsk>,
+    attachments: Vec<crate::channel::Attachment>,
+    finished: bool,
+}
+
+impl ChanLoop {
+    fn from_ups(ups: Ups) -> Self {
+        Self {
+            extra: ups.out.into(),
+            pending_chans: ups.channels.into(),
+            attachments: Vec::new(),
+            finished: ups.finish,
+        }
+    }
 }
 
 /// Settles pending plane store/commit/lookup/entitle asks raised mid-stream before the next upstream piece arrives.
@@ -3329,7 +3305,7 @@ async fn settle_midstream<R: Respond>(
     state: (&mut SessionHandle, &mut HostOut, &Member),
     client: &mut ToClient<'_, R>,
     relay: &mut Relay<'_>,
-    ctx: &mut ChanLoop<'_>,
+    ctx: &mut ChanLoop,
 ) -> Result<(), String> {
     if relay.error.is_some()
         || relay.retry
@@ -3350,7 +3326,7 @@ async fn feed_up_events<R: Respond>(
     client: &mut ToClient<'_, R>,
     relay: &mut Relay<'_>,
     events: Vec<busbar_host::carriers::UpEvent>,
-    ctx: &mut ChanLoop<'_>,
+    ctx: &mut ChanLoop,
 ) -> Result<(), String> {
     let (session, buf, member) = state;
     let plane = &serving.plane;
@@ -3439,7 +3415,7 @@ async fn apply_ups<R: Respond>(
     state: (&mut SessionHandle, &mut HostOut, &Member),
     client: &mut ToClient<'_, R>,
     ups: &mut Ups,
-    ctx: &mut ChanLoop<'_>,
+    ctx: &mut ChanLoop,
 ) -> Result<(), String> {
     let (session, buf, member) = state;
     let plane = &serving.plane;
@@ -3466,7 +3442,7 @@ async fn apply_ups<R: Respond>(
         if !ups.channels.is_empty() {
             ctx.pending_chans.extend(ups.channels.drain(..));
         }
-        *ctx.finished |= ups.finish;
+        ctx.finished |= ups.finish;
         let wake_now = ups
             .wake_at
             .is_some_and(|at| at <= busbar_plugin_sdk::host_side::host_vt::vt::mono());
@@ -3544,7 +3520,7 @@ async fn apply_ups<R: Respond>(
 async fn drain_channels<R: Respond>(
     target: (&Serving, &Member, &[(Box<str>, SecureVec)]),
     state: (&mut SessionHandle, &mut HostOut, &mut ToClient<'_, R>),
-    ctx: &mut ChanLoop<'_>,
+    ctx: &mut ChanLoop,
 ) -> Result<(), String> {
     let (serving, member, minted) = target;
     let (session, buf, client) = state;
@@ -3983,21 +3959,11 @@ pub(crate) async fn probe(serving: &Serving, member: &Member) -> Result<bool, St
     };
     let mut read = false;
     let mut up_status = 0u32;
-    let mut extra: std::collections::VecDeque<UpEx> = ups.out.into_iter().collect();
-    let mut pending_chans: std::collections::VecDeque<crate::channel::ChannelAsk> =
-        ups.channels.into_iter().collect();
-    let mut attachments: Vec<crate::channel::Attachment> = Vec::new();
-    let mut finished = ups.finish;
+    let mut ch_ctx = ChanLoop::from_ups(ups);
     let mut steps = 0usize;
-    while !finished && !client.ended && steps < MAX_EXCHANGES {
+    while !ch_ctx.finished && !client.ended && steps < MAX_EXCHANGES {
         steps += 1;
-        if !pending_chans.is_empty() {
-            let mut ch_ctx = ChanLoop {
-                extra: &mut extra,
-                pending_chans: &mut pending_chans,
-                attachments: &mut attachments,
-                finished: &mut finished,
-            };
+        if !ch_ctx.pending_chans.is_empty() {
             let _ = drain_channels(
                 (serving, member, &minted),
                 (&mut session, &mut buf, &mut client),
@@ -4006,7 +3972,7 @@ pub(crate) async fn probe(serving: &Serving, member: &Member) -> Result<bool, St
             .await;
             continue;
         }
-        if let Some(ex) = extra.pop_front() {
+        if let Some(ex) = ch_ctx.extra.pop_front() {
             let in_clear = member.credential.is_some() || !minted.is_empty();
             if (matches!(member.scheme.as_str(), "http" | "ws") || member.tls.is_none()) && in_clear
             {
@@ -4051,12 +4017,6 @@ pub(crate) async fn probe(serving: &Serving, member: &Member) -> Result<bool, St
                             break;
                         }
                     }
-                    let mut ch_ctx = ChanLoop {
-                        extra: &mut extra,
-                        pending_chans: &mut pending_chans,
-                        attachments: &mut attachments,
-                        finished: &mut finished,
-                    };
                     let _ = apply_ups(
                         serving,
                         (&mut session, &mut buf, member),
@@ -4069,7 +4029,8 @@ pub(crate) async fn probe(serving: &Serving, member: &Member) -> Result<bool, St
             }
             continue;
         }
-        let Some((att_idx, att)) = attachments
+        let Some((att_idx, att)) = ch_ctx
+            .attachments
             .iter_mut()
             .enumerate()
             .find(|(_, a)| !a.is_watch())
@@ -4103,21 +4064,15 @@ pub(crate) async fn probe(serving: &Serving, member: &Member) -> Result<bool, St
                 }
             }
             Some(crate::channel::ChannelMsg::Died(why)) => {
-                attachments.remove(att_idx);
+                ch_ctx.attachments.remove(att_idx);
                 let _ = relay.fail(plane, &mut session, &mut buf, &mut client, &why);
                 break;
             }
             None => {
-                attachments.remove(att_idx);
+                ch_ctx.attachments.remove(att_idx);
                 break;
             }
         }
-        let mut ch_ctx = ChanLoop {
-            extra: &mut extra,
-            pending_chans: &mut pending_chans,
-            attachments: &mut attachments,
-            finished: &mut finished,
-        };
         if apply_ups(
             serving,
             (&mut session, &mut buf, member),
@@ -4131,7 +4086,7 @@ pub(crate) async fn probe(serving: &Serving, member: &Member) -> Result<bool, St
             break;
         }
     }
-    drop(attachments);
+    drop(ch_ctx);
     let answer = Plane::end(session, &mut buf)?;
     // A sighting is stated at the `end` (rc1's `sight_member`), and kept in the store before the probe is done.
     let mut asked = crate::trust::Asked::default();
@@ -5015,6 +4970,12 @@ impl<R: Respond> ToClient<'_, R> {
             (Some(head), None) => self.emit(t::E_HEAD, &[head.as_bytes()]),
             (None, Some(body)) => self.emit(t::E_BODY, &[&body]),
             (None, None) => Ok(()),
+        }
+    }
+
+    fn record_flush(&mut self) {
+        if let Err(why) = self.flush_pending() {
+            self.error.get_or_insert(why);
         }
     }
 
