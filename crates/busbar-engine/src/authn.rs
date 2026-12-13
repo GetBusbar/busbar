@@ -1190,12 +1190,12 @@ impl Keys {
         })
     }
 
-    /// Applies `change` to the key `id` (not deleted). The key as changed, when it exists.
-    pub fn change(
+    /// Applies `change` to the key `id` (not deleted). Returning `Err` aborts with no state change.
+    pub fn try_change<E>(
         &self,
         id: &str,
-        mut change: impl FnMut(&mut Key),
-    ) -> Result<Option<Key>, String> {
+        mut change: impl FnMut(&mut Key) -> Result<(), E>,
+    ) -> Result<Option<Result<Key, E>>, String> {
         self.mutate(|rows, _, _| {
             let Some(key) = rows
                 .iter_mut()
@@ -1203,9 +1203,24 @@ impl Keys {
             else {
                 return Ok((None, false));
             };
-            change(key);
-            Ok((Some(key.clone()), true))
+            match change(key) {
+                Ok(()) => Ok((Some(Ok(key.clone())), true)),
+                Err(e) => Ok((Some(Err(e)), false)),
+            }
         })
+    }
+
+    /// Applies `change` to the key `id` (not deleted). The key as changed, when it exists.
+    pub fn change(
+        &self,
+        id: &str,
+        mut change: impl FnMut(&mut Key),
+    ) -> Result<Option<Key>, String> {
+        self.try_change(id, |key| {
+            change(key);
+            Ok::<(), std::convert::Infallible>(())
+        })
+        .map(|opt| opt.map(|res| res.unwrap_or_else(|e| match e {})))
     }
 
     /// Deletes the key `id`: its token is refused from now on. The key as deleted, when it existed.
@@ -1466,6 +1481,15 @@ type DecodedState = (Vec<Key>, Vec<(String, u64)>, Vec<Issued>);
 fn decode_state(raw: &[u8]) -> Result<DecodedState, String> {
     use busbar_plugin_sdk::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
     let val = json::parse_value(raw).map_err(|e| format!("corrupt key table JSON: {e}"))?;
+    let opt_arr = |k: &str| {
+        val.get(k)
+            .filter(|v| !v.is_null())
+            .map(|v| {
+                v.as_array()
+                    .ok_or_else(|| format!("corrupt key table: {k}"))
+            })
+            .transpose()
+    };
     let (arr, rev_arr, iss_arr) = if let Some(arr) = val.as_array() {
         (arr, None, None)
     } else if val.as_object().is_some() {
@@ -1473,105 +1497,135 @@ fn decode_state(raw: &[u8]) -> Result<DecodedState, String> {
             .get("keys")
             .and_then(json::Value::as_array)
             .ok_or_else(|| "corrupt key table: missing keys array".to_owned())?;
-        (
-            keys,
-            val.get("revoked").and_then(json::Value::as_array),
-            val.get("issued").and_then(json::Value::as_array),
-        )
+        (keys, opt_arr("revoked")?, opt_arr("issued")?)
     } else {
         return Err("corrupt key table: expected JSON array or object".to_owned());
     };
+    let req_str = |v: Option<&json::Value>, f: &str| {
+        v.and_then(json::Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| format!("corrupt key row: {f}"))
+    };
+    let opt_str = |item: &json::Value, f: &str| {
+        item.get(f)
+            .filter(|v| !v.is_null())
+            .map(|v| req_str(Some(v), f))
+            .transpose()
+    };
+    let opt_u64 = |item: &json::Value, f: &str| {
+        item.get(f)
+            .filter(|v| !v.is_null())
+            .map(|v| v.as_u64().ok_or_else(|| format!("corrupt key row: {f}")))
+            .transpose()
+    };
+    let pair_str = |v: &json::Value, f: &str| -> Result<(String, String), String> {
+        let a = v
+            .as_array()
+            .filter(|a| a.len() == 2)
+            .ok_or_else(|| format!("corrupt key row: {f}"))?;
+        Ok((req_str(a.first(), f)?, req_str(a.get(1), f)?))
+    };
     let mut out = Vec::with_capacity(arr.len());
     for item in arr {
-        let Some(id) = item.get("id").and_then(json::Value::as_str) else {
-            continue;
-        };
-        let Some(generation) = item.get("generation").and_then(json::Value::as_str) else {
-            continue;
-        };
+        if item.as_object().is_none() {
+            return Err("corrupt key row: expected object".to_owned());
+        }
         let grants = item
             .get("grants")
-            .and_then(json::Value::as_array)
-            .map(|a| {
-                a.iter()
-                    .filter_map(|p| {
-                        let pair = p.as_array()?;
-                        Some((
-                            pair.first()?.as_str()?.to_owned(),
-                            pair.get(1)?.as_str()?.to_owned(),
-                        ))
-                    })
-                    .collect()
+            .filter(|v| !v.is_null())
+            .map(|v| {
+                v.as_array()
+                    .ok_or_else(|| "corrupt key row: grants".to_owned())?
+                    .iter()
+                    .map(|p| pair_str(p, "grant"))
+                    .collect::<Result<Vec<_>, _>>()
             })
+            .transpose()?
             .unwrap_or_default();
         let labels = item
             .get("labels")
-            .and_then(json::Value::as_object)
-            .map(|o| {
-                o.iter()
-                    .filter_map(|(k, v)| Some((k.to_owned(), v.as_str()?.to_owned())))
-                    .collect()
+            .filter(|v| !v.is_null())
+            .map(|v| {
+                v.as_object()
+                    .ok_or_else(|| "corrupt key row: labels".to_owned())?
+                    .iter()
+                    .map(|(k, v)| Ok((k.to_owned(), req_str(Some(v), "label")?)))
+                    .collect::<Result<_, String>>()
             })
+            .transpose()?
             .unwrap_or_default();
         let admin_verbs = item
             .get("admin_verbs")
-            .and_then(json::Value::as_array)
-            .map(|a| {
-                a.iter()
-                    .filter_map(|v| v.as_str().map(str::to_owned))
-                    .collect()
-            });
+            .filter(|v| !v.is_null())
+            .map(|v| {
+                v.as_array()
+                    .ok_or_else(|| "corrupt key row: admin_verbs".to_owned())?
+                    .iter()
+                    .map(|e| req_str(Some(e), "admin_verbs"))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .transpose()?;
         let idp = item
             .get("idp")
-            .and_then(json::Value::as_array)
-            .and_then(|a| {
-                Some((
-                    a.first()?.as_str()?.to_owned(),
-                    a.get(1)?.as_str()?.to_owned(),
-                ))
-            });
-        let str_of = |k| item.get(k).and_then(json::Value::as_str).map(str::to_owned);
-        let bool_of = |k, def| item.get(k).and_then(json::Value::as_bool).unwrap_or(def);
-        let u64_of = |k| item.get(k).and_then(json::Value::as_u64);
+            .filter(|v| !v.is_null())
+            .map(|v| pair_str(v, "idp"))
+            .transpose()?;
+        let req_bool = |f: &str| {
+            item.get(f)
+                .and_then(json::Value::as_bool)
+                .ok_or_else(|| format!("corrupt key row: {f}"))
+        };
         out.push(Key {
-            id: id.to_owned(),
-            name: str_of("name").unwrap_or_default(),
-            admin: str_of("admin"),
+            id: req_str(item.get("id"), "id")?,
+            name: opt_str(item, "name")?.unwrap_or_default(),
+            admin: opt_str(item, "admin")?,
             admin_verbs,
-            group: str_of("group"),
-            audience: str_of("audience"),
+            group: opt_str(item, "group")?,
+            audience: opt_str(item, "audience")?,
             grants,
             labels,
-            created_at: u64_of("created_at").unwrap_or(0),
-            revoked: bool_of("revoked", false),
-            enabled: bool_of("enabled", true),
-            expires_at: u64_of("expires_at"),
-            deleted_at: u64_of("deleted_at"),
+            created_at: opt_u64(item, "created_at")?.unwrap_or(0),
+            revoked: req_bool("revoked")?,
+            enabled: req_bool("enabled")?,
+            expires_at: opt_u64(item, "expires_at")?,
+            deleted_at: opt_u64(item, "deleted_at")?,
             idp,
-            generation: generation.to_owned(),
+            generation: req_str(item.get("generation"), "generation")?,
         });
     }
     let revoked = rev_arr
         .into_iter()
         .flatten()
-        .filter_map(|p| {
-            let pair = p.as_array()?;
-            Some((pair.first()?.as_str()?.to_owned(), pair.get(1)?.as_u64()?))
+        .map(|p| {
+            let a = p
+                .as_array()
+                .filter(|a| a.len() == 2)
+                .ok_or_else(|| "corrupt delegate revocation".to_owned())?;
+            let exp = a
+                .get(1)
+                .and_then(json::Value::as_u64)
+                .ok_or_else(|| "corrupt delegate revocation expiry".to_owned())?;
+            Ok((req_str(a.first(), "revoked id")?, exp))
         })
-        .collect();
+        .collect::<Result<Vec<_>, String>>()?;
     let issued = iss_arr
         .into_iter()
         .flatten()
-        .filter_map(|item| {
-            let a = item.as_array()?;
-            Some(Issued {
-                key: a.first()?.as_str()?.to_owned(),
-                kind: a.get(1)?.as_str()?.to_owned(),
-                public_id: a.get(2)?.as_str()?.to_owned(),
-                secret: SecureVec(decode_hex(a.get(3)?.as_str()?)?),
+        .map(|item| {
+            let a = item
+                .as_array()
+                .filter(|a| a.len() == 4)
+                .ok_or_else(|| "corrupt issued credential".to_owned())?;
+            let bytes = decode_hex(&req_str(a.get(3), "issued secret")?)
+                .ok_or_else(|| "corrupt issued hex".to_owned())?;
+            Ok(Issued {
+                key: req_str(a.first(), "issued key")?,
+                kind: req_str(a.get(1), "issued kind")?,
+                public_id: req_str(a.get(2), "issued public_id")?,
+                secret: SecureVec(bytes),
             })
         })
-        .collect();
+        .collect::<Result<Vec<_>, String>>()?;
     Ok((out, revoked, issued))
 }
 
@@ -1937,5 +1991,35 @@ mod replay_and_adoption_tests {
         assert_eq!(dec_iss[0].public_id, pub_id);
         assert_eq!(dec_iss[0].secret.0, sec.as_bytes());
         assert!(decode_state(b"{not-json").is_err());
+    }
+
+    #[test]
+    fn decode_state_fails_closed_on_malformed_security_fields() {
+        let base = r#"{"id":"k1","generation":"g1","revoked":false,"enabled":true}"#;
+        assert!(decode_state(format!(r#"{{"keys":[{base}]}}"#).as_bytes()).is_ok());
+        for bad in [
+            r#"{"keys":[{"id":"k1","generation":"g1","revoked":"true","enabled":true}]}"#,
+            r#"{"keys":[{"id":"k1","generation":"g1","revoked":null,"enabled":true}]}"#,
+            r#"{"keys":[{"id":"k1","generation":"g1","enabled":true}]}"#,
+            r#"{"keys":[{"id":"k1","generation":"g1","revoked":false,"enabled":"yes"}]}"#,
+            r#"{"keys":[{"id":"k1","generation":"g1","revoked":false,"enabled":true,"admin_verbs":"get_info"}]}"#,
+            r#"{"keys":[{"id":"k1","generation":"g1","revoked":false,"enabled":true,"admin_verbs":["get_info",123]}]}"#,
+            r#"{"keys":[{"id":"k1","generation":"g1","revoked":false,"enabled":true,"grants":[["allowed_pools"]]}]}"#,
+            r#"{"keys":[{"id":"k1","generation":"g1","revoked":false,"enabled":true,"labels":{"a":1}}]}"#,
+            r#"{"keys":[{"id":"k1","generation":"g1","revoked":false,"enabled":true,"idp":["only-one"]}]}"#,
+            r#"{"keys":[{"id":"k1","revoked":false,"enabled":true}]}"#,
+            r#"{"keys":[123]}"#,
+            r#"{"keys":[],"revoked":"bad"}"#,
+            r#"{"keys":[],"revoked":[["dt_1"]]}"#,
+            r#"{"keys":[],"revoked":[["dt_1","not-a-num"]]}"#,
+            r#"{"keys":[],"issued":"bad"}"#,
+            r#"{"keys":[],"issued":[["k1","sigv4","AKIA","zz"]]}"#,
+            r#"{"keys":[],"issued":[["k1","sigv4","AKIA"]]}"#,
+        ] {
+            assert!(
+                decode_state(bad.as_bytes()).is_err(),
+                "expected fail-closed error for {bad}"
+            );
+        }
     }
 }

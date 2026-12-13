@@ -2185,3 +2185,37 @@ fn the_documented_pack_and_verify_invocations_round_trip() {
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[cfg(unix)]
+#[test]
+fn bounded_inspector_kills_on_timeout_and_output_overflow() {
+    let spawn = |script: &str| {
+        std::process::Command::new("/bin/sh")
+            .args(["-c", script])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn sh")
+    };
+    let timed = run_bounded_child(
+        spawn("sleep 5"),
+        Vec::new(),
+        1024,
+        std::time::Duration::from_millis(120),
+    );
+    assert!(
+        timed.as_ref().is_err_and(|e| e.contains("timed out")),
+        "expected timeout error, got {timed:?}"
+    );
+    let flooded = run_bounded_child(
+        spawn("head -c 4096 /dev/zero"),
+        Vec::new(),
+        256,
+        std::time::Duration::from_secs(5),
+    );
+    assert!(
+        flooded.as_ref().is_err_and(|e| e.contains("exceeded")),
+        "expected overflow error, got {flooded:?}"
+    );
+}
