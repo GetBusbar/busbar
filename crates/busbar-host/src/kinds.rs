@@ -75,6 +75,8 @@ pub struct Transport {
     defaults: Vec<(Box<str>, Box<[u8]>)>,
     /// First ALPN protocol id offered on `ROLE_CLIENT`, if any.
     alpn: Option<Box<str>>,
+    /// Whether this transport declared `D_MESSAGES` (framed message stream rather than HTTP body).
+    messages: bool,
 }
 
 impl std::fmt::Debug for Transport {
@@ -107,17 +109,65 @@ impl Transport {
                 }
             }
         }
+        let messages = image.describe().is_ok_and(|items| {
+            Records::new(&items)
+                .flatten()
+                .any(|r| r.tag == t::tag::D_MESSAGES)
+        });
         Ok(Self {
             proxy,
             defaults,
             alpn,
+            messages,
         })
+    }
+
+    /// Whether this transport declared `D_MESSAGES` (framed message stream).
+    #[must_use]
+    pub fn messages(&self) -> bool {
+        self.messages
+    }
+
+    /// The `D_SCHEME` scheme names declared by a transport `image`.
+    #[must_use]
+    pub fn schemes(image: &Image) -> Vec<String> {
+        if image.kind != KindCode::Transport {
+            return Vec::new();
+        }
+        image.describe().map_or_else(
+            |_| Vec::new(),
+            |items| {
+                let pairs = Records::new(&items).flatten().map(|r| (r.tag, r.body));
+                busbar_plugin_sdk::host_side::codec::transport::decode_declares(pairs).map_or_else(
+                    |_| Vec::new(),
+                    |d| d.schemes.iter().map(|s| s.scheme.to_string()).collect(),
+                )
+            },
+        )
     }
 
     /// The first ALPN id this transport offered on `ROLE_CLIENT`, if any.
     #[must_use]
     pub fn alpn(&self) -> Option<&str> {
         self.alpn.as_deref()
+    }
+
+    /// The `D_UPGRADE_WORD` words declared by a transport `image`.
+    #[must_use]
+    pub fn upgrade_words(image: &Image) -> Vec<String> {
+        if image.kind != KindCode::Transport {
+            return Vec::new();
+        }
+        image.describe().map_or_else(
+            |_| Vec::new(),
+            |items| {
+                Records::new(&items)
+                    .flatten()
+                    .filter(|r| r.tag == t::tag::D_UPGRADE_WORD)
+                    .filter_map(|r| r.text().ok().map(str::to_owned))
+                    .collect()
+            },
+        )
     }
 
     /// The `D_PROTOCOL` word declared by a transport `image`, if any.
@@ -154,6 +204,7 @@ pub enum Event<'a> {
     },
     Body {
         stream: u64,
+        flags: u32,
         bytes: &'a [u8],
     },
     Trailers {
@@ -164,6 +215,10 @@ pub enum Event<'a> {
     Reset(u64),
     /// The stream a dial (`emit` of E_HEAD on stream 0) opened.
     Opened(u64),
+    /// UPGRADE: hand this connection to the transport declaring `protocol` (101 committed).
+    Upgrade(&'a str),
+    /// LEFTOVER: bytes read past the upgraded request's head, for the adopting transport's `begin`.
+    Leftover(&'a [u8]),
 }
 
 /// What one session call means for the connection, beside the bytes it wrote and the events it gave.
@@ -232,9 +287,13 @@ impl Session {
         out: &mut Vec<u8>,
         on: &mut dyn FnMut(Event<'_>),
     ) -> Result<(Self, Flow), String> {
+        let conn_flags = conn.flags;
         let conn = conn.info();
         let mut buf = BufQueues::global().acquire(OUT_MAX);
         let mut wire = Wire::new();
+        if conn_flags & t::CONN_UPGRADED != 0 {
+            wire.adopt(1);
+        }
         let (handle, answer) = transport
             .proxy
             .begin(&mut buf, &conn)
@@ -253,6 +312,12 @@ impl Session {
             },
             flow,
         ))
+    }
+
+    /// Whether the session declared `S_MULTIPLEX` (carries multiplexed byte streams).
+    #[must_use]
+    pub fn multiplex(&self) -> bool {
+        self.multiplex
     }
 
     /// Hands the session the bytes read so far that it has not taken (empty = the peer closed).
@@ -386,11 +451,21 @@ fn absorb(
             end_stream: end,
             head,
         } => on(Event::Head { stream, end, head }),
-        TransportOut::StreamBody { stream, bytes, .. } => on(Event::Body { stream, bytes }),
+        TransportOut::StreamBody {
+            stream,
+            flags,
+            bytes,
+        } => on(Event::Body {
+            stream,
+            flags,
+            bytes,
+        }),
         TransportOut::StreamTrailers { stream, pairs } => on(Event::Trailers { stream, pairs }),
         TransportOut::StreamEnd(stream) => on(Event::End(stream)),
         TransportOut::StreamReset { stream, .. } => on(Event::Reset(stream)),
         TransportOut::StreamOpened(stream) => on(Event::Opened(stream)),
+        TransportOut::Upgrade { protocol } => on(Event::Upgrade(protocol)),
+        TransportOut::Leftover(bytes) => on(Event::Leftover(bytes)),
         _ => {}
     })
     .map_err(|bad| format!("the transport's answer is refused: {bad:?}"))?;
@@ -872,7 +947,7 @@ impl Auth {
         min_valid_s: u32,
         deadline: std::time::Instant,
     ) -> Result<busbar_plugin_sdk::host_side::codec::auth::OutboundAnswer, u32> {
-        self.outbound_for(needs, target, (&[], None), min_valid_s, deadline)
+        self.outbound_for(needs, target, (&[], None), min_valid_s, false, deadline)
             .await
     }
 
@@ -884,6 +959,7 @@ impl Auth {
         target: (&str, &str),
         (lines, body_sha256): (&[busbar_plugin_sdk::types::Pair<'_>], Option<[u8; 32]>),
         min_valid_s: u32,
+        framed: bool,
         deadline: std::time::Instant,
     ) -> Result<busbar_plugin_sdk::host_side::codec::auth::OutboundAnswer, u32> {
         use busbar_plugin_sdk::fail::refused::R_DENIED;
@@ -902,7 +978,7 @@ impl Auth {
             scope: None,
             caller_grant: None,
             min_valid_s,
-            framed: false,
+            framed,
         };
         encode_outbound(&mut req, &asked).map_err(|_| R_DENIED)?;
         let mut driver = busbar_plugin_sdk::host_side::Driver::new(needs, caller);
@@ -915,7 +991,47 @@ impl Auth {
         if answer.status != Status::OK {
             return Err(answer.fail().map_or(R_DENIED, |(code, _)| code));
         }
-        decode_outbound(answer.records(), false).map_err(|_| R_DENIED)
+        decode_outbound(answer.records(), framed).map_err(|_| R_DENIED)
+    }
+
+    /// `frame` (auth `M_FRAME`): wrap one message of a held open-body stream under `chain`.
+    pub async fn frame<N: busbar_plugin_sdk::host_side::needs::Needs>(
+        &self,
+        needs: &N,
+        chain: &[u8],
+        payload: &[u8],
+        last: bool,
+        deadline: std::time::Instant,
+    ) -> Result<busbar_plugin_sdk::host_side::codec::auth::FrameOut, u32> {
+        use busbar_plugin_sdk::fail::refused::R_DENIED;
+        use busbar_plugin_sdk::host_side::codec::auth::{decode_frame, encode_frame, FrameIn};
+        let inst = self.proxy.instance();
+        let caller = make_caller(inst, KindCode::Auth, deadline, CallStack::default());
+        let mut req = BufQueues::global().acquire(OUT_MAX);
+        let now_s = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        encode_frame(
+            &mut req,
+            &FrameIn {
+                chain,
+                payload,
+                last,
+                now_s,
+            },
+        )
+        .map_err(|_| R_DENIED)?;
+        let mut driver = busbar_plugin_sdk::host_side::Driver::new(needs, caller);
+        let owned = self
+            .proxy
+            .frame(&mut driver, req)
+            .await
+            .map_err(|_| R_DENIED)?;
+        let answer = owned.answer();
+        if answer.status != Status::OK {
+            return Err(answer.fail().map_or(R_DENIED, |(code, _)| code));
+        }
+        decode_frame(answer.records(), payload.len()).map_err(|_| R_DENIED)
     }
 
     /// Masks `value` (bound to secret handle `handle`) in everything the instance logs or fails with.
