@@ -893,27 +893,22 @@ fn complete_manifest(
     }
     let payload = busbar_contract::json::to_vec(&manifest)
         .map_err(|e| format!("cannot encode manifest for inspection: {e}"))?;
-    let mut child = cmd
+    const INSPECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+    const INSPECT_MAX_OUTPUT: usize = 256 * 1024;
+    let child = cmd
         .spawn()
         .map_err(|e| format!("cannot spawn isolated native inspector: {e}"))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        use std::io::Write as _;
-        stdin
-            .write_all(&payload)
-            .map_err(|e| format!("cannot write manifest to isolated inspector: {e}"))?;
-    }
-    let output = child
-        .wait_with_output()
-        .map_err(|e| format!("isolated native inspector failed: {e}"))?;
-    if !output.status.success() {
-        let msg = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+    let (status, stdout, stderr) =
+        run_bounded_child(child, payload, INSPECT_MAX_OUTPUT, INSPECT_TIMEOUT)?;
+    if !status.success() {
+        let msg = String::from_utf8_lossy(&stderr).trim().to_owned();
         return Err(if msg.is_empty() {
             "isolated native inspection failed".into()
         } else {
             msg
         });
     }
-    let val = busbar_contract::json::parse_value(&output.stdout)
+    let val = busbar_contract::json::parse_value(&stdout)
         .map_err(|e| format!("isolated inspector returned invalid JSON: {e}"))?;
     let completed: Manifest = busbar_contract::json::from_value(&val)
         .map_err(|e| format!("isolated inspector returned invalid manifest: {e}"))?;
@@ -926,6 +921,96 @@ fn complete_manifest(
         return Err("isolated inspector returned mismatched manifest identity".into());
     }
     Ok(completed)
+}
+
+fn read_capped(
+    r: impl std::io::Read,
+    limit: usize,
+    overflow: &std::sync::atomic::AtomicBool,
+) -> Result<Vec<u8>, String> {
+    use std::io::Read as _;
+    let mut buf = Vec::new();
+    r.take(limit as u64 + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("isolated native inspector read failed: {e}"))?;
+    if buf.len() > limit {
+        overflow.store(true, std::sync::atomic::Ordering::Release);
+        return Err(format!(
+            "isolated native inspector output exceeded {limit} bytes"
+        ));
+    }
+    Ok(buf)
+}
+
+fn run_bounded_child(
+    mut child: std::process::Child,
+    payload: Vec<u8>,
+    max_bytes: usize,
+    timeout: std::time::Duration,
+) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>), String> {
+    use std::io::Write as _;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    let stdin_tx = child.stdin.take().map(|mut s| {
+        std::thread::spawn(move || {
+            let _ = s.write_all(&payload);
+        })
+    });
+    let overflow = Arc::new(AtomicBool::new(false));
+    let (ov_out, ov_err) = (Arc::clone(&overflow), Arc::clone(&overflow));
+    let out_rx = child
+        .stdout
+        .take()
+        .map(|r| std::thread::spawn(move || read_capped(r, max_bytes, &ov_out)));
+    let err_rx = child
+        .stderr
+        .take()
+        .map(|r| std::thread::spawn(move || read_capped(r, max_bytes, &ov_err)));
+    let deadline = std::time::Instant::now() + timeout;
+    let mut abort = None;
+    let status = loop {
+        if overflow.load(Ordering::Acquire) {
+            abort = Some(format!(
+                "isolated native inspector output exceeded {max_bytes} bytes"
+            ));
+            break None;
+        }
+        match child.try_wait() {
+            Ok(Some(st)) => break Some(st),
+            Ok(None) if std::time::Instant::now() >= deadline => {
+                abort = Some(format!(
+                    "isolated native inspector timed out after {}s",
+                    timeout.as_secs()
+                ));
+                break None;
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(20)),
+            Err(e) => {
+                abort = Some(format!("isolated native inspector wait failed: {e}"));
+                break None;
+            }
+        }
+    };
+    if let Some(err) = abort {
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = stdin_tx.map(std::thread::JoinHandle::join);
+        let _ = out_rx.map(std::thread::JoinHandle::join);
+        let _ = err_rx.map(std::thread::JoinHandle::join);
+        return Err(err);
+    }
+    let _ = stdin_tx.map(std::thread::JoinHandle::join);
+    let join_buf = |rx: Option<std::thread::JoinHandle<Result<Vec<u8>, String>>>| match rx {
+        Some(h) => h
+            .join()
+            .map_err(|_| "isolated inspector stream thread panicked".to_owned())?,
+        None => Ok(Vec::new()),
+    };
+    Ok((
+        status.ok_or_else(|| "isolated native inspector exited without status".to_owned())?,
+        join_buf(out_rx)?,
+        join_buf(err_rx)?,
+    ))
 }
 
 fn inspect_native_cli(args: &[String]) -> ExitCode {

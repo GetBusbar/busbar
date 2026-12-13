@@ -519,45 +519,18 @@ impl Groups {
     /// A mint's group: `Ok(true)` when `group` is to be auto-provisioned as a leaf under `parent`, `Ok(false)` when it
     /// exists (and `parent`, if named, is its parent); else rc1's refusal.
     pub(crate) fn plan_mint(&self, group: &str, parent: Option<&str>) -> Result<bool, Answer> {
-        let rows = self.rows();
-        if let Some(existing) = rows.get(group) {
-            if let Some(want) = parent {
-                if existing.parent.as_deref() != Some(want) {
-                    let actual = existing
-                        .parent
-                        .as_deref()
-                        .map_or_else(|| "(none: a root group)".to_owned(), |p| format!("`{p}`"));
-                    return Err(Answer::conflict("state_conflict", format!("group `{group}` already exists with parent {actual}; the mint named parent `{want}` — a mint cannot re-home an existing group (PATCH the group to re-parent it, or drop `parent` to bind as-is)")));
-                }
-            }
-            return Ok(false);
-        }
-        let Some(parent) = parent else {
-            return Err(Answer::bad("malformed_body", format!("group '{group}' does not exist in the top-level groups block; either configure it first, or pass `parent: <existing-group>` to auto-provision it as a leaf (e.g. `parent: team-payments` creates {group} under team-payments and binds the key)")));
-        };
-        if parent.len() > MAX_NAME {
-            return Err(Answer::bad(
-                "malformed_body",
-                format!(
-                    "parent name is {} chars; must be <= {MAX_NAME}",
-                    parent.len()
-                ),
-            ));
-        }
-        if !rows.contains_key(parent) {
-            return Err(Answer::bad("invalid_tree", format!("cannot auto-provision `{group}`: its `parent: {parent}` does not exist in the top-level groups block; name an existing team/org group")));
-        }
-        Ok(true)
+        plan_in(&self.rows(), group, parent)
     }
 
     /// Creates `group` as a leaf under `parent`, its limits the nearest ancestor's `child_default`.
-    pub(crate) fn provision(&self, group: &str, parent: &str) {
+    /// Atomic under the group lock: returns `Ok(true)` if newly created, `Ok(false)` if it already
+    /// exists under the same `parent`, or `Err(409/400)` if it exists under a different parent or `parent` is invalid.
+    pub(crate) fn provision(&self, group: &str, parent: &str) -> Result<bool, Answer> {
         let mut rows = self.rows();
-        if rows.contains_key(group) {
-            return;
+        if !plan_in(&rows, group, Some(parent))? {
+            return Ok(false);
         }
-        let mut template = None;
-        let mut at = Some(parent);
+        let (mut template, mut at) = (None, Some(parent));
         for _ in 0..=rows.len() {
             let Some(ancestor) = at.take().and_then(|name| rows.get(name)) else {
                 break;
@@ -568,14 +541,63 @@ impl Groups {
             }
             at = ancestor.parent.as_deref();
         }
-        let leaf = Group {
-            parent: Some(parent.to_owned()),
-            limits: template.unwrap_or_default(),
-            ..Group::default()
-        };
-        rows.insert(group.to_owned(), leaf);
+        rows.insert(
+            group.to_owned(),
+            Group {
+                parent: Some(parent.to_owned()),
+                limits: template.unwrap_or_default(),
+                ..Group::default()
+            },
+        );
         self.publish();
+        Ok(true)
     }
+
+    /// Reverts an auto-provisioned `group` when the subsequent key mint fails, if nothing references it.
+    pub(crate) fn rollback_provision(&self, group: &str, keys: &Keys) {
+        let mut rows = self.rows();
+        let in_use = rows.values().any(|g| g.parent.as_deref() == Some(group))
+            || keys
+                .list()
+                .iter()
+                .any(|k| k.deleted_at.is_none() && k.group.as_deref() == Some(group));
+        if !in_use && rows.remove(group).is_some() {
+            self.publish();
+        }
+    }
+}
+
+fn plan_in(
+    rows: &BTreeMap<String, Group>,
+    group: &str,
+    parent: Option<&str>,
+) -> Result<bool, Answer> {
+    if let Some(existing) = rows.get(group) {
+        if let Some(want) = parent.filter(|want| existing.parent.as_deref() != Some(*want)) {
+            let actual = existing
+                .parent
+                .as_deref()
+                .map_or_else(|| "(none: a root group)".to_owned(), |p| format!("`{p}`"));
+            return Err(Answer::conflict("state_conflict", format!("group `{group}` already exists with parent {actual}; the mint named parent `{want}` — a mint cannot re-home an existing group (PATCH the group to re-parent it, or drop `parent` to bind as-is)")));
+        }
+        return Ok(false);
+    }
+    let Some(parent) = parent else {
+        return Err(Answer::bad("malformed_body", format!("group '{group}' does not exist in the top-level groups block; either configure it first, or pass `parent: <existing-group>` to auto-provision it as a leaf (e.g. `parent: team-payments` creates {group} under team-payments and binds the key)")));
+    };
+    if parent.len() > MAX_NAME {
+        return Err(Answer::bad(
+            "malformed_body",
+            format!(
+                "parent name is {} chars; must be <= {MAX_NAME}",
+                parent.len()
+            ),
+        ));
+    }
+    if !rows.contains_key(parent) {
+        return Err(Answer::bad("invalid_tree", format!("cannot auto-provision `{group}`: its `parent: {parent}` does not exist in the top-level groups block; name an existing team/org group")));
+    }
+    Ok(true)
 }
 
 /// Why installing `group` as `name` would break the tree: a parent no group answers, or a cycle.
@@ -709,9 +731,15 @@ mod tests {
                 .and_then(|a| a.refusal.map(|r| r.0)),
             Some("invalid_tree")
         );
-        groups.provision("leaf", "team-a");
+        assert_eq!(groups.provision("leaf", "team-a").ok(), Some(true));
         assert!(groups.exists("leaf"));
         assert!(groups.rows()["leaf"].limits[0].contains(r#""metric":"requests""#));
+        assert_eq!(groups.provision("leaf", "team-a").ok(), Some(false));
+        let conflict = groups
+            .provision("leaf", "other")
+            .expect_err("parent mismatch");
+        assert_eq!(conflict.status, 409);
+        assert_eq!(conflict.refusal.map(|r| r.0), Some("state_conflict"));
     }
 
     #[test]

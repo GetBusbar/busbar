@@ -903,7 +903,11 @@ fn seal_lifted_credentials(
         else {
             continue;
         };
-        let candidate = dir.join(format!("{cfg_name}-{id}-password.busbar-sealed"));
+        let candidate = dir.join(format!(
+            "{}.{cfg_name}-{}.{id}-password.busbar-sealed",
+            cfg_name.len(),
+            id.len()
+        ));
         let path_str = locator(&candidate)?;
         let path = PathBuf::from(&path_str);
         absent_or_equal(sealer, &LIFTED, &path, password.as_bytes())?;
@@ -1173,7 +1177,7 @@ mod tests {
         fs::create_dir_all(&dir).expect("create temp dir");
         let cfg = dir.join("config.yaml");
         let victim = dir.join("victim.txt");
-        let link = dir.join("config.yaml-ldap-password.busbar-sealed");
+        let link = dir.join("11.config.yaml-4.ldap-password.busbar-sealed");
         fs::write(&cfg, "config_version: 1\n").expect("write cfg");
         fs::write(&victim, "untouched").expect("write victim");
         std::os::unix::fs::symlink(&victim, &link).expect("create symlink");
@@ -1228,11 +1232,11 @@ mod tests {
         seal_lifted_credentials(&mut doc_a, &cfg_a, &ExactSeal).expect("lift a");
         seal_lifted_credentials(&mut doc_b, &cfg_b, &ExactSeal).expect("lift b");
         assert_eq!(
-            fs::read(dir.join("a.yaml-ldap-password.busbar-sealed")).expect("read a"),
+            fs::read(dir.join("6.a.yaml-4.ldap-password.busbar-sealed")).expect("read a"),
             b"secret-a"
         );
         assert_eq!(
-            fs::read(dir.join("b.yaml-ldap-password.busbar-sealed")).expect("read b"),
+            fs::read(dir.join("6.b.yaml-4.ldap-password.busbar-sealed")).expect("read b"),
             b"secret-b"
         );
 
@@ -1245,8 +1249,30 @@ mod tests {
             "must refuse overwriting existing lifted secret with different content"
         );
         assert_eq!(
-            fs::read(dir.join("a.yaml-ldap-password.busbar-sealed")).expect("still a"),
+            fs::read(dir.join("6.a.yaml-4.ldap-password.busbar-sealed")).expect("still a"),
             b"secret-a"
+        );
+
+        // Hyphenated config basenames and provider IDs must never collide.
+        let cfg_ab = dir.join("a-b");
+        let cfg_a_only = dir.join("a");
+        fs::write(&cfg_ab, "config_version: 1\n").expect("write a-b");
+        fs::write(&cfg_a_only, "config_version: 1\n").expect("write a");
+        let mut doc_1: Value =
+            yaml::from_str("identity-providers:\n  c:\n    settings:\n      credential: pw-1\n")
+                .expect("parse 1");
+        let mut doc_2: Value =
+            yaml::from_str("identity-providers:\n  b-c:\n    settings:\n      credential: pw-2\n")
+                .expect("parse 2");
+        seal_lifted_credentials(&mut doc_1, &cfg_ab, &ExactSeal).expect("lift a-b + c");
+        seal_lifted_credentials(&mut doc_2, &cfg_a_only, &ExactSeal).expect("lift a + b-c");
+        assert_eq!(
+            fs::read(dir.join("3.a-b-1.c-password.busbar-sealed")).expect("read 1"),
+            b"pw-1"
+        );
+        assert_eq!(
+            fs::read(dir.join("1.a-3.b-c-password.busbar-sealed")).expect("read 2"),
+            b"pw-2"
         );
         let _ = fs::remove_dir_all(&dir);
     }
