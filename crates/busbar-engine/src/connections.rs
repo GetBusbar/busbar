@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Per-caller upstream OAuth connections (IF §12.12, CONNECT-EMIT).
+//! Per-caller upstream consent connections (IF §12.12, CONNECT-EMIT).
 //!
 //! - Grants live in the node's `PluginRecords` store under core's namespace, in the caller's subject scope, sealed
 //!   under `RowSeal` derived from core's at-rest key (`auth.signing_key`), bound to `(plugin, instance, subject,
@@ -75,7 +75,6 @@ pub struct Seat {
 }
 
 /// Node-level caller-connection registry and store custody.
-#[derive(Debug)]
 pub struct Connections {
     records: Arc<PluginRecords>,
     seal: RowSeal,
@@ -83,6 +82,15 @@ pub struct Connections {
     seats: Vec<Seat>,
     callbacks: BTreeSet<Box<str>>,
     audiences: BTreeSet<Box<str>>,
+}
+
+impl std::fmt::Debug for Connections {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Connections")
+            .field("seats", &self.seats.len())
+            .field("callbacks", &self.callbacks.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl Connections {
@@ -322,7 +330,7 @@ impl Connections {
         BrowserAnswer::redirect(url.into_string())
     }
 
-    /// Handles the public OAuth callback `GET <callback_path>?state=...&code=...`.
+    /// Handles the public consent callback `GET <callback_path>?state=...&code=...`.
     pub async fn callback(&self, path: &str, query: &str) -> BrowserAnswer {
         let Some(state_key) = query_field(query, "state").filter(|s| !s.is_empty()) else {
             return BrowserAnswer::security_check();
