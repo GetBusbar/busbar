@@ -73,6 +73,10 @@ pub struct Entry {
     pub upstream_name: Option<String>,
     /// Optional inline protocol word (`protocol`), when stated on a registration (e.g. `ag-ui`).
     pub protocol: Option<String>,
+    /// Scalar plane-owned member parameters forwarded via `Target.params` (e.g. `reasoning`, `prompt_caching`, `default_max_tokens`, `context_max`, `path`).
+    pub params: Vec<(String, String)>,
+    /// Hook names attached directly to this member entry (`hooks: [...]`).
+    pub hooks: Vec<String>,
 }
 
 impl std::fmt::Debug for Entry {
@@ -125,6 +129,8 @@ pub struct Walks {
     pub set_explicit_weights: Vec<bool>,
     /// Per set (parallel to `sets`): optional `(consecutive_n, base_cooldown_secs)` circuit breaker config.
     pub set_breaker: Vec<Option<(u64, u64)>>,
+    /// Per set (parallel to `sets`): hook names attached to this member set (`hooks: [...]`).
+    pub set_hooks: Vec<Vec<String>>,
 }
 
 /// Core's section-level words (stripped from a plane block before the plane opens).
@@ -142,6 +148,39 @@ const MEMBER_WORDS: [&str; 10] = [
     "upstream_credentials",
     "allow_private",
 ];
+
+fn hook_names_of(value: Option<&Value>) -> Vec<String> {
+    let mut out = Vec::new();
+    let Some(val) = value else {
+        return out;
+    };
+    if let Some(seq) = val.as_sequence() {
+        for item in seq {
+            if let Some(name) = item
+                .as_str()
+                .or_else(|| item.get("name").and_then(Value::as_str))
+            {
+                out.push(name.to_owned());
+            }
+        }
+    } else if let Some(map) = val.as_mapping() {
+        for (_, v) in map {
+            if let Some(seq) = v.as_sequence() {
+                for item in seq {
+                    if let Some(name) = item
+                        .as_str()
+                        .or_else(|| item.get("name").and_then(Value::as_str))
+                    {
+                        out.push(name.to_owned());
+                    }
+                }
+            } else if let Some(name) = v.as_str() {
+                out.push(name.to_owned());
+            }
+        }
+    }
+    out
+}
 /// The ordering a member set may name with no hook (smooth weighted round robin, the default).
 const WEIGHTED: &str = "weighted";
 /// rc1's CONFIG_MEMBER_SET_HOOKS_INVALID, CONFIG_HOOK_INVALID, CONFIG_PROVIDER_PROTOCOL_UNKNOWN and
@@ -797,6 +836,39 @@ impl Settled {
                         .unwrap_or_default();
                     Some(StdioCommand { argv, cwd, env })
                 });
+                let mut params = Vec::new();
+                if let Some(map) = entry.as_mapping() {
+                    for (k, v) in map {
+                        let Some(k) = k.as_str() else {
+                            continue;
+                        };
+                        if MEMBER_WORDS.contains(&k)
+                            || matches!(
+                                k,
+                                "insecure_transport"
+                                    | "hooks"
+                                    | "max_requests"
+                                    | "max_concurrent"
+                                    | "attempt_timeout_ms"
+                            )
+                        {
+                            continue;
+                        }
+                        let rendered = if let Some(b) = v.as_bool() {
+                            Some(if b { "true" } else { "false" }.to_owned())
+                        } else if let Some(n) = v.as_u64() {
+                            Some(n.to_string())
+                        } else if let Some(n) = v.as_i64() {
+                            Some(n.to_string())
+                        } else {
+                            v.as_str().map(str::to_owned)
+                        };
+                        if let Some(val) = rendered {
+                            params.push((k.to_owned(), val));
+                        }
+                    }
+                }
+                let hooks = hook_names_of(entry.get("hooks"));
                 out.members.push(Entry {
                     name: name.to_owned(),
                     provider: text("provider"),
@@ -810,6 +882,8 @@ impl Settled {
                     accepts_plaintext,
                     upstream_name: plane.upstream_name_key.as_deref().and_then(text),
                     protocol: text("protocol"),
+                    params,
+                    hooks,
                 });
             }
         }
@@ -896,6 +970,7 @@ impl Settled {
                         .max(1);
                     (consecutive, cooldown)
                 });
+                let set_hooks = hook_names_of(entry.get("hooks"));
                 out.sets.push((set.to_owned(), names));
                 out.set_params.push(params);
                 out.set_strategies.push(strategy);
@@ -903,6 +978,7 @@ impl Settled {
                 out.set_fallback.push(fallback);
                 out.set_explicit_weights.push(explicit_weights);
                 out.set_breaker.push(breaker);
+                out.set_hooks.push(set_hooks);
             }
         }
         out

@@ -21,11 +21,12 @@ const MAX_NAME: usize = 256;
 /// The fields of a group definition (rc1's `GroupCfg`, `deny_unknown_fields`).
 const FIELDS: &str = "`parent`, `enabled`, `limits`, `child_default`";
 /// The words of a limit that qualify its metric rather than name it.
-const QUALIFIERS: [&str; 6] = [
+const QUALIFIERS: [&str; 7] = [
     "per",
     "of",
     "member_set",
     "on_exhaust",
+    "on_exhaustion",
     "downgrade_to",
     "on_session_exhaust",
 ];
