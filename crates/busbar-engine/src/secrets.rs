@@ -36,6 +36,14 @@ struct CachedSecret {
     expires_at: Instant,
 }
 
+fn fatal(msg: impl Into<String>) -> Refusal {
+    Refusal::new(BOOT_FATAL, msg.into())
+}
+
+fn cfg_err(msg: impl Into<String>) -> Refusal {
+    Refusal::new(3129, msg.into())
+}
+
 /// Core's secret custody layer: owns opened `KindCode::Secret` instances and a zeroizing TTL cache.
 pub struct SecretCustody {
     sources: HashMap<Box<str>, Arc<Secret>>,
@@ -190,7 +198,7 @@ impl SecretCustody {
     /// Opens every linked `D_RESOLVES_OFFLINE` secret plugin (`secret-env`, `secret-file`) followed by
     /// operator-configured `secrets.<name>` instances.
     pub fn open(images: &[Image], settled: &Settled, opening: &Opening) -> Result<Self, Refusal> {
-        validate_secret_images(images).map_err(|why| Refusal::new(BOOT_FATAL, why))?;
+        validate_secret_images(images).map_err(fatal)?;
         let mut sources: HashMap<Box<str>, Arc<Secret>> = HashMap::new();
         let mut ttls: HashMap<Box<str>, Duration> = HashMap::new();
         for img in images
@@ -216,13 +224,10 @@ impl SecretCustody {
         }
         for spec in settled.secrets() {
             let Some(img) = find_secret_image(images, &spec.module) else {
-                return Err(Refusal::new(
-                    BOOT_FATAL,
-                    format!(
-                        "secrets.{}: secret module '{}' is not admitted",
-                        spec.name, spec.module
-                    ),
-                ));
+                return Err(fatal(format!(
+                    "secrets.{}: secret module '{}' is not admitted",
+                    spec.name, spec.module
+                )));
             };
             let opened = Arc::new(Secret::open(
                 img,
@@ -242,13 +247,10 @@ impl SecretCustody {
         for provider in &settled.providers {
             if let Some(Key::Module { module, .. }) = &provider.api_key {
                 if !sources.contains_key(module.as_str()) {
-                    return Err(Refusal::new(
-                        BOOT_FATAL,
-                        format!(
-                            "providers.{}.api_key: secret module '{module}' is not admitted",
-                            provider.name
-                        ),
-                    ));
+                    return Err(fatal(format!(
+                        "providers.{}.api_key: secret module '{module}' is not admitted",
+                        provider.name
+                    )));
                 }
             }
         }
@@ -260,10 +262,9 @@ impl SecretCustody {
         };
         for (at, module, settings_json) in settled.module_auth_secrets() {
             let Some(secret) = custody.sources.get(module.as_str()) else {
-                return Err(Refusal::new(
-                    3129,
-                    format!("`{at}`: secret module '{module}' is not admitted"),
-                ));
+                return Err(cfg_err(format!(
+                    "`{at}`: secret module '{module}' is not admitted"
+                )));
             };
             if secret.meta().resolves_offline {
                 let key = Key::Module {
@@ -273,19 +274,15 @@ impl SecretCustody {
                 match custody.resolve_key_coded_sync(&key) {
                     Ok(Some(bytes)) if !bytes.as_slice().iter().all(u8::is_ascii_whitespace) => {}
                     Ok(_) => {
-                        return Err(Refusal::new(
-                            3129,
-                            format!(
-                                "`{at}`: secret module '{module}' did not resolve: empty or blank value"
-                            ),
-                        ));
+                        return Err(cfg_err(format!(
+                            "`{at}`: secret module '{module}' did not resolve: empty or blank value"
+                        )));
                     }
                     Err((code, _)) => {
                         let class = Self::class_text(code);
-                        return Err(Refusal::new(
-                            3129,
-                            format!("`{at}`: secret module '{module}' did not resolve: {class}"),
-                        ));
+                        return Err(cfg_err(format!(
+                            "`{at}`: secret module '{module}' did not resolve: {class}"
+                        )));
                     }
                 }
             }
@@ -301,10 +298,7 @@ impl SecretCustody {
         stack: CallStack,
     ) -> Result<SecureVec, Refusal> {
         let Some(secret) = self.sources.get(source).cloned() else {
-            return Err(Refusal::new(
-                BOOT_FATAL,
-                format!("secret module '{source}' is not admitted"),
-            ));
+            return Err(fatal(format!("secret module '{source}' is not admitted")));
         };
         let cache_key = (
             Box::<str>::from(source),
@@ -394,6 +388,16 @@ impl SecretCustody {
                 .await
                 .map(Some)
                 .map_err(|r| (r.code, r.text)),
+        }
+    }
+
+    /// Shares the opened secret sources with caching disabled, for lease-managed renewal (`BearerLease`).
+    pub(crate) fn for_lease(&self) -> Self {
+        Self {
+            sources: self.sources.clone(),
+            ttls: HashMap::new(),
+            cache: Mutex::default(),
+            default_ttl: Duration::ZERO,
         }
     }
 
@@ -528,10 +532,9 @@ fn bind_config_with(
             if let Some(bytes) = parse_inline_key(node).and_then(|k| resolve(&k, false).transpose())
             {
                 let text = String::from_utf8(bytes?.as_slice().to_vec()).map_err(|_| {
-                    Refusal::new(
-                        BOOT_FATAL,
-                        format!("D_REF_PATH `{pointer}` resolved to non-UTF-8 bytes"),
-                    )
+                    fatal(format!(
+                        "D_REF_PATH `{pointer}` resolved to non-UTF-8 bytes"
+                    ))
                 })?;
                 *node = Value::Text(text);
             }
@@ -568,10 +571,9 @@ fn bind_config_with(
             };
             if let Some(bytes) = bytes {
                 let pem = String::from_utf8(bytes.as_slice().to_vec()).map_err(|_| {
-                    Refusal::new(
-                        BOOT_FATAL,
-                        format!("D_TRUST_PATH `{pointer}` resolved to non-UTF-8 bytes"),
-                    )
+                    fatal(format!(
+                        "D_TRUST_PATH `{pointer}` resolved to non-UTF-8 bytes"
+                    ))
                 })?;
                 let trust = busbar_host::tls::Trust {
                     roots: false,
@@ -580,13 +582,12 @@ fn bind_config_with(
                     pin_only: false,
                 };
                 busbar_host::tls::Client::new(&trust).map_err(|why| {
-                    Refusal::new(
-                        BOOT_FATAL,
-                        format!("D_TRUST_PATH `{pointer}`: invalid trust anchor: {why}"),
-                    )
+                    fatal(format!(
+                        "D_TRUST_PATH `{pointer}`: invalid trust anchor: {why}"
+                    ))
                 })?;
                 let handle = u32::try_from(trust_handles.len() + 1)
-                    .map_err(|_| Refusal::new(BOOT_FATAL, "too many trust handles"))?;
+                    .map_err(|_| fatal("too many trust handles"))?;
                 trust_handles.insert(handle, trust);
                 *node = Value::Map(vec![(
                     Value::Text("$trust".into()),

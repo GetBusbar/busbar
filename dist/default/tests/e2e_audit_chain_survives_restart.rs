@@ -235,6 +235,11 @@ fn a_restart_continues_the_nodes_one_audit_chain() {
         held.len() >= before.len(),
         "the restart restores the first boot's rows: {held:?}\nfirst boot:\n{log}"
     );
+    assert_eq!(
+        held[..before.len()],
+        before[..],
+        "the first boot's rows are unchanged across restart: {held:?}\nfirst boot:\n{log}"
+    );
     let after = audited_act(&second, admin_port, held.len());
     let text = second.stop();
 

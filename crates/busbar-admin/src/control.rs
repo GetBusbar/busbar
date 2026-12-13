@@ -652,6 +652,13 @@ impl Admin {
         .tagged(self.etag())
     }
 
+    fn base_defined_hook(name: &str) -> Answer {
+        Answer::conflict(
+            "base_defined",
+            format!("hook `{name}` is defined in the base config file"),
+        )
+    }
+
     /// `POST /hooks`: registers one runtime hook `{ name, config }` and applies it live.
     pub(crate) async fn post_hook(&self, body: &[u8]) -> Answer {
         let Some(doc) = object(body) else {
@@ -665,10 +672,7 @@ impl Admin {
             return Answer::refuse(400, "malformed_body", "missing field `name`");
         };
         if self.is_base_file_hook(name) {
-            return Answer::conflict(
-                "base_defined",
-                format!("hook `{name}` is defined in the base config file"),
-            );
+            return Self::base_defined_hook(name);
         }
         let Some(cfg) = doc.get("config").filter(|v| v.is_mapping()) else {
             return Answer::refuse(400, "malformed_body", "missing field `config`");
@@ -686,10 +690,7 @@ impl Admin {
             ("PUT" | "DELETE", None) | ("PATCH", Some("settings"))
         ) && self.is_base_file_hook(name)
         {
-            return Some(Answer::conflict(
-                "base_defined",
-                format!("hook `{name}` is defined in the base config file"),
-            ));
+            return Some(Self::base_defined_hook(name));
         }
         match (method, sub) {
             ("PUT", None) => {
@@ -747,13 +748,6 @@ impl Admin {
     async fn delete_overlay(&self, section: &str) -> Answer {
         match section {
             "root" | "hooks" => {
-                if section == "root" {
-                    if let Some(store) = self.node.store() {
-                        if let Err(err) = write_admin_auth_overlay(store, None).await {
-                            return err;
-                        }
-                    }
-                }
                 let boot = yaml::from_str::<Value>(&self.boot_source).unwrap_or(Value::Null);
                 let mut candidate = self.live_doc();
                 let keys: &[&str] = if section == "root" {
@@ -775,12 +769,17 @@ impl Admin {
                     Err(refused) => return refused,
                 };
                 if section == "root" {
+                    if let Some(store) = self.node.store() {
+                        if let Err(err) = write_admin_auth_overlay(store, None).await {
+                            return err;
+                        }
+                    }
                     *wlock(&self.chain) = Arc::clone(&self.boot_chain);
                 }
                 self.cleared_answer(section, version)
             }
             "groups" => {
-                self.groups.rebase(&self.live().source.0);
+                self.groups.clear_overlay(&self.live().source.0);
                 self.cleared_answer(section, self.groups.publish())
             }
             _ => Answer::refuse(

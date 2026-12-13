@@ -1952,11 +1952,18 @@ impl Node {
             {
                 match &principal {
                     Principal::Key { .. } | Principal::Delegate { .. } => {
-                        let revoked = rest
+                        let status = match rest
                             .strip_prefix('/')
                             .filter(|id| !id.is_empty() && !id.contains('/'))
-                            .is_some_and(|id| self.keys.revoke_delegate(&principal, id));
-                        bare(out, if revoked { 204 } else { 404 });
+                        {
+                            Some(id) => match self.keys.revoke_delegate(&principal, id) {
+                                Ok(true) => 204,
+                                Ok(false) => 404,
+                                Err(_) => 503,
+                            },
+                            None => 404,
+                        };
+                        bare(out, status);
                     }
                     Principal::Anonymous | Principal::Identity { .. } => answer_core(
                         out,

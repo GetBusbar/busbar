@@ -809,6 +809,104 @@ impl Settled {
         out
     }
 
+    fn parse_member(name: &str, entry: &Value, upstream_name_key: Option<&str>) -> Entry {
+        let text = |key: &str| entry.get(key).and_then(Value::as_str).map(str::to_owned);
+        let auth = entry.get("auth");
+        let bearer = auth.and_then(|a| a.get("bearer")).and_then(secret_ref);
+        let bearer_cache_max_s = auth
+            .and_then(|a| a.get("cache_max_s"))
+            .and_then(Value::as_u64);
+        let (connection, connect_callback) = match auth.and_then(|a| a.get("connection")) {
+            Some(conn) if conn.is_mapping() => {
+                let mut json = String::new();
+                json_sorted(conn, &mut json);
+                let cb = conn
+                    .get("redirect_uri")
+                    .and_then(Value::as_str)
+                    .and_then(|u| {
+                        let rest = u
+                            .strip_prefix("https://")
+                            .or_else(|| u.strip_prefix("http://"))?;
+                        let tail = &rest[rest.find('/')?..];
+                        let path = &tail[..tail.find(['?', '#']).unwrap_or(tail.len())];
+                        (!path.is_empty()).then(|| path.to_owned())
+                    });
+                (Some(json), cb)
+            }
+            _ => (None, None),
+        };
+        let style = auth
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .or_else(|| connection.is_some().then(|| "caller-connection".to_owned()));
+        let accepts_plaintext = entry
+            .get("insecure_transport")
+            .and_then(|v| crate::rules::acceptance_at("", v).ok())
+            .is_some_and(|bits| bits & 1 != 0);
+        let command = entry.get("command").and_then(|c| {
+            let argv: Vec<String> = c
+                .get("argv")
+                .and_then(Value::as_sequence)?
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect();
+            (!argv.is_empty()).then(|| StdioCommand {
+                argv,
+                cwd: c.get("cwd").and_then(Value::as_str).map(str::to_owned),
+                env: c
+                    .get("env")
+                    .and_then(Value::as_mapping)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|(k, v)| Some((k.as_str()?.to_owned(), v.as_str()?.to_owned())))
+                    .collect(),
+            })
+        });
+        let mut params = Vec::new();
+        for (k, v) in entry.as_mapping().into_iter().flatten() {
+            let Some(k) = k.as_str() else { continue };
+            if MEMBER_WORDS.contains(&k)
+                || matches!(
+                    k,
+                    "insecure_transport"
+                        | "hooks"
+                        | "max_requests"
+                        | "max_concurrent"
+                        | "attempt_timeout_ms"
+                )
+            {
+                continue;
+            }
+            let rendered = v
+                .as_bool()
+                .map(|b| if b { "true" } else { "false" }.to_owned())
+                .or_else(|| v.as_u64().map(|n| n.to_string()))
+                .or_else(|| v.as_i64().map(|n| n.to_string()))
+                .or_else(|| v.as_str().map(str::to_owned));
+            if let Some(val) = rendered {
+                params.push((k.to_owned(), val));
+            }
+        }
+        Entry {
+            name: name.to_owned(),
+            provider: text("provider"),
+            url: text("url").or_else(|| text("base_url")),
+            command,
+            max_requests: entry.get("max_requests").and_then(Value::as_i64),
+            tls: crate::outbound::provider(name, entry).ok().flatten(),
+            bearer,
+            bearer_cache_max_s,
+            style,
+            connection,
+            connect_callback,
+            accepts_plaintext,
+            upstream_name: upstream_name_key.and_then(text),
+            protocol: text("protocol"),
+            params,
+            hooks: hook_names_of(entry.get("hooks")),
+        }
+    }
+
     /// What the request walk reads of `plane`'s block: each member at its member paths (its provider reference, its
     /// own `url`, its lifetime `max_requests`), and each member set (an entry whose `members` is a list) with the
     /// member names it lists, in config order.
@@ -822,119 +920,13 @@ impl Settled {
                 words.push(word.strip_suffix('s').unwrap_or(word).to_owned());
             }
             for (name, entry) in parent(&block, pointer).into_iter().flatten() {
-                let Some(name) = name.as_str() else {
-                    continue;
-                };
-                let text = |key: &str| entry.get(key).and_then(Value::as_str).map(str::to_owned);
-                let auth = entry.get("auth");
-                let bearer = auth.and_then(|a| a.get("bearer")).and_then(secret_ref);
-                let bearer_cache_max_s = auth
-                    .and_then(|a| a.get("cache_max_s"))
-                    .and_then(Value::as_u64);
-                let (connection, connect_callback) = match auth.and_then(|a| a.get("connection")) {
-                    Some(conn) if conn.is_mapping() => {
-                        let mut json = String::new();
-                        json_sorted(conn, &mut json);
-                        let cb = conn
-                            .get("redirect_uri")
-                            .and_then(Value::as_str)
-                            .and_then(|u| {
-                                let rest = u
-                                    .strip_prefix("https://")
-                                    .or_else(|| u.strip_prefix("http://"))?;
-                                let slash = rest.find('/')?;
-                                let tail = &rest[slash..];
-                                let end = tail.find(['?', '#']).unwrap_or(tail.len());
-                                let path = &tail[..end];
-                                (!path.is_empty()).then(|| path.to_owned())
-                            });
-                        (Some(json), cb)
-                    }
-                    _ => (None, None),
-                };
-                let style = auth
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-                    .or_else(|| connection.is_some().then(|| "caller-connection".to_owned()));
-                let accepts_plaintext = entry
-                    .get("insecure_transport")
-                    .and_then(|v| crate::rules::acceptance_at("", v).ok())
-                    .is_some_and(|bits| bits & 1 != 0);
-                let command = entry.get("command").and_then(|c| {
-                    let argv: Vec<String> = c
-                        .get("argv")
-                        .and_then(Value::as_sequence)?
-                        .iter()
-                        .filter_map(|v| v.as_str().map(str::to_owned))
-                        .collect();
-                    if argv.is_empty() {
-                        return None;
-                    }
-                    let cwd = c.get("cwd").and_then(Value::as_str).map(str::to_owned);
-                    let env = c
-                        .get("env")
-                        .and_then(Value::as_mapping)
-                        .map(|m| {
-                            m.iter()
-                                .filter_map(|(k, v)| {
-                                    Some((k.as_str()?.to_owned(), v.as_str()?.to_owned()))
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    Some(StdioCommand { argv, cwd, env })
-                });
-                let mut params = Vec::new();
-                if let Some(map) = entry.as_mapping() {
-                    for (k, v) in map {
-                        let Some(k) = k.as_str() else {
-                            continue;
-                        };
-                        if MEMBER_WORDS.contains(&k)
-                            || matches!(
-                                k,
-                                "insecure_transport"
-                                    | "hooks"
-                                    | "max_requests"
-                                    | "max_concurrent"
-                                    | "attempt_timeout_ms"
-                            )
-                        {
-                            continue;
-                        }
-                        let rendered = if let Some(b) = v.as_bool() {
-                            Some(if b { "true" } else { "false" }.to_owned())
-                        } else if let Some(n) = v.as_u64() {
-                            Some(n.to_string())
-                        } else if let Some(n) = v.as_i64() {
-                            Some(n.to_string())
-                        } else {
-                            v.as_str().map(str::to_owned)
-                        };
-                        if let Some(val) = rendered {
-                            params.push((k.to_owned(), val));
-                        }
-                    }
+                if let Some(name) = name.as_str() {
+                    out.members.push(Self::parse_member(
+                        name,
+                        entry,
+                        plane.upstream_name_key.as_deref(),
+                    ));
                 }
-                let hooks = hook_names_of(entry.get("hooks"));
-                out.members.push(Entry {
-                    name: name.to_owned(),
-                    provider: text("provider"),
-                    url: text("url").or_else(|| text("base_url")),
-                    command,
-                    max_requests: entry.get("max_requests").and_then(Value::as_i64),
-                    tls: crate::outbound::provider(name, entry).ok().flatten(),
-                    bearer,
-                    bearer_cache_max_s,
-                    style,
-                    connection,
-                    connect_callback,
-                    accepts_plaintext,
-                    upstream_name: plane.upstream_name_key.as_deref().and_then(text),
-                    protocol: text("protocol"),
-                    params,
-                    hooks,
-                });
             }
         }
         let pointers: Vec<&str> = if plane.groups.is_empty() {

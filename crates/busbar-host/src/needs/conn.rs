@@ -62,7 +62,11 @@ impl ConnStream {
     async fn write_chunk(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         match self {
             Self::Plain(tcp) => tcp.write(bytes).await,
-            Self::Tls(tls) => tls.write(bytes).await,
+            Self::Tls(tls) => {
+                let n = tls.write(bytes).await?;
+                tls.flush().await?;
+                Ok(n)
+            }
             #[cfg(unix)]
             Self::Unix(unix) => unix.write(bytes).await,
         }

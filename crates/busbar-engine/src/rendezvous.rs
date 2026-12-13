@@ -1834,6 +1834,49 @@ async fn drain_turn(
     Ok(())
 }
 
+fn emit_up_piece(
+    plane: &Plane,
+    session: &mut PlaneSession,
+    up_id: u32,
+    piece: u32,
+    payload: &[u8],
+    turn: &mut HeldTurn,
+    unit: &mut Unit,
+) -> Result<(), String> {
+    let mut buf = Plane::buffer();
+    if let Ok(ans) = Plane::piece_on(session, &mut buf, p::FROM_UPSTREAM, up_id, piece, payload) {
+        turn.absorb(plane, PlaneCall::Piece(p::FROM_UPSTREAM), &ans, unit)?;
+    }
+    Ok(())
+}
+
+fn emit_up_err(
+    plane: &Plane,
+    session: &mut PlaneSession,
+    up_id: u32,
+    status: u16,
+    msg: &str,
+    turn: &mut HeldTurn,
+    unit: &mut Unit,
+) -> Result<(), String> {
+    let mut ref_buf = Reply::new();
+    let _ = encode_refusal(
+        &mut ref_buf,
+        status,
+        busbar_plugin_sdk::fail::refused::R_NO_ROUTE,
+        msg,
+    );
+    emit_up_piece(
+        plane,
+        session,
+        up_id,
+        p::P_ERROR,
+        ref_buf.as_bytes(),
+        turn,
+        unit,
+    )
+}
+
 /// Dials a plain HTTP `UP_NEW` exchange emitted inside a held call (e.g. outbound session creation).
 async fn dial_http_up(
     serving: &HeldServing,
@@ -1886,25 +1929,15 @@ async fn dial_http_up(
         let loopback = busbar_plugin_sdk::net::host_is_loopback(&member.host);
         if !member.accepts_plaintext || !loopback {
             let status = if loopback { 502 } else { 503 };
-            let mut ref_buf = Reply::new();
-            let _ = encode_refusal(
-                &mut ref_buf,
-                status,
-                busbar_plugin_sdk::fail::refused::R_NO_ROUTE,
-                "plaintext upstream with credential refused",
-            );
-            let mut buf = Plane::buffer();
-            if let Ok(ans) = Plane::piece_on(
+            return emit_up_err(
+                plane,
                 session,
-                &mut buf,
-                p::FROM_UPSTREAM,
                 up.id,
-                p::P_ERROR,
-                ref_buf.as_bytes(),
-            ) {
-                turn.absorb(plane, PlaneCall::Piece(p::FROM_UPSTREAM), &ans, unit)?;
-            }
-            return Ok(());
+                status,
+                "plaintext upstream with credential refused",
+                turn,
+                unit,
+            );
         }
     }
     if attaches_cred {
@@ -1936,47 +1969,19 @@ async fn dial_http_up(
     let mut up_conn = match dial_res {
         Ok(c) => c,
         Err(why) => {
-            let mut ref_buf = Reply::new();
-            let _ = encode_refusal(
-                &mut ref_buf,
-                502,
-                busbar_plugin_sdk::fail::refused::R_NO_ROUTE,
-                &format!("upstream dial failed: {why}"),
-            );
-            let mut buf = Plane::buffer();
-            if let Ok(ans) = Plane::piece_on(
+            return emit_up_err(
+                plane,
                 session,
-                &mut buf,
-                p::FROM_UPSTREAM,
                 up.id,
-                p::P_ERROR,
-                ref_buf.as_bytes(),
-            ) {
-                turn.absorb(plane, PlaneCall::Piece(p::FROM_UPSTREAM), &ans, unit)?;
-            }
-            return Ok(());
+                502,
+                &format!("upstream dial failed: {why}"),
+                turn,
+                unit,
+            )
         }
     };
     if let Err(why) = up_conn.send(head.as_bytes(), &up.body).await {
-        let mut ref_buf = Reply::new();
-        let _ = encode_refusal(
-            &mut ref_buf,
-            502,
-            busbar_plugin_sdk::fail::refused::R_NO_ROUTE,
-            &why,
-        );
-        let mut buf = Plane::buffer();
-        if let Ok(ans) = Plane::piece_on(
-            session,
-            &mut buf,
-            p::FROM_UPSTREAM,
-            up.id,
-            p::P_ERROR,
-            ref_buf.as_bytes(),
-        ) {
-            turn.absorb(plane, PlaneCall::Piece(p::FROM_UPSTREAM), &ans, unit)?;
-        }
-        return Ok(());
+        return emit_up_err(plane, session, up.id, 502, &why, turn, unit);
     }
     const MAX_RESP_HEADERS: usize = 128;
     const MAX_RESP_HEADER_BYTES: usize = 64 * 1024;
@@ -1987,6 +1992,7 @@ async fn dial_http_up(
     let mut resp_body: Vec<u8> = Vec::new();
     let mut ended = false;
     let mut overflowed = false;
+    let mut failed_err: Option<&str> = None;
     let read_res = tokio::time::timeout(HELD_DIAL_READ_TIMEOUT, async {
         while !ended && !overflowed {
             let mut on = |ev: Event<'_>| match ev {
@@ -2023,41 +2029,39 @@ async fn dial_http_up(
                         resp_body.extend_from_slice(bytes);
                     }
                 }
-                Event::End(_) | Event::Reset(_) => ended = true,
+                Event::End(_) => ended = true,
+                Event::Reset(_) => {
+                    failed_err = Some("held media upstream reset the stream");
+                    ended = true;
+                }
                 _ => {}
             };
-            match up_conn.read(&mut on).await {
+            let step = up_conn.read(&mut on).await;
+            match step {
                 Ok(true) => {}
-                Ok(false) | Err(_) => break,
+                Ok(false) => {
+                    if !ended {
+                        failed_err = Some("held media upstream closed before response ended");
+                    }
+                    break;
+                }
+                Err(_) => {
+                    failed_err = Some("held media upstream read failed");
+                    break;
+                }
             }
         }
     })
     .await;
-    if read_res.is_err() || overflowed {
+    if read_res.is_err() || overflowed || failed_err.is_some() {
         let (code, msg) = if read_res.is_err() {
             (504u16, "held media upstream response timed out")
-        } else {
+        } else if overflowed {
             (502u16, "held media upstream response exceeded size limit")
+        } else {
+            (502u16, failed_err.unwrap_or("held media upstream failed"))
         };
-        let mut ref_buf = Reply::new();
-        let _ = encode_refusal(
-            &mut ref_buf,
-            code,
-            busbar_plugin_sdk::fail::refused::R_NO_ROUTE,
-            msg,
-        );
-        let mut buf = Plane::buffer();
-        if let Ok(ans) = Plane::piece_on(
-            session,
-            &mut buf,
-            p::FROM_UPSTREAM,
-            up.id,
-            p::P_ERROR,
-            ref_buf.as_bytes(),
-        ) {
-            turn.absorb(plane, PlaneCall::Piece(p::FROM_UPSTREAM), &ans, unit)?;
-        }
-        return Ok(());
+        return emit_up_err(plane, session, up.id, code, msg, turn, unit);
     }
     let status = status_code.unwrap_or(502);
     let pairs: Vec<Pair<'_>> = resp_headers
@@ -2069,35 +2073,19 @@ async fn dial_http_up(
         .collect();
     let mut head_enc = Reply::new();
     let _ = encode_upstream_head(&mut head_enc, status, &pairs, None, None);
-    let mut buf = Plane::buffer();
-    if let Ok(ans) = Plane::piece_on(
+    emit_up_piece(
+        plane,
         session,
-        &mut buf,
-        p::FROM_UPSTREAM,
         up.id,
         p::P_HEAD,
         head_enc.as_bytes(),
-    ) {
-        turn.absorb(plane, PlaneCall::Piece(p::FROM_UPSTREAM), &ans, unit)?;
-    }
+        turn,
+        unit,
+    )?;
     if !resp_body.is_empty() {
-        let mut buf = Plane::buffer();
-        if let Ok(ans) = Plane::piece_on(
-            session,
-            &mut buf,
-            p::FROM_UPSTREAM,
-            up.id,
-            p::P_BODY,
-            &resp_body,
-        ) {
-            turn.absorb(plane, PlaneCall::Piece(p::FROM_UPSTREAM), &ans, unit)?;
-        }
+        emit_up_piece(plane, session, up.id, p::P_BODY, &resp_body, turn, unit)?;
     }
-    let mut buf = Plane::buffer();
-    if let Ok(ans) = Plane::piece_on(session, &mut buf, p::FROM_UPSTREAM, up.id, p::P_END, &[]) {
-        turn.absorb(plane, PlaneCall::Piece(p::FROM_UPSTREAM), &ans, unit)?;
-    }
-    Ok(())
+    emit_up_piece(plane, session, up.id, p::P_END, &[], turn, unit)
 }
 
 #[cfg(test)]
