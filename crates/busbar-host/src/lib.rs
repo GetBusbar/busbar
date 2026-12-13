@@ -22,3 +22,8 @@ pub mod store;
 pub mod tls;
 
 pub use image::{admit, Declared, Image, Linked, HOST};
+
+/// Publishes the process-wide 16-byte deployment identity into the plugin host vtable once at boot.
+pub fn set_deployment(id: [u8; 16]) {
+    busbar_plugin_sdk::host_side::host_vt::set_deployment(id);
+}

@@ -49,6 +49,8 @@ pub struct Store {
     max_out: usize,
     /// Bound NEED answers for network stores; `None` falls back to `Host`.
     bound: Option<Bound>,
+    /// Migrated/settled settings JSON emitted by `OPEN` (`tag::CONFIG`), if any.
+    settled_config: Option<Vec<u8>>,
 }
 
 impl std::fmt::Debug for Store {
@@ -87,7 +89,8 @@ impl Store {
                 image.name
             )));
         }
-        let (instance, frozen) = image.open::<s::Marker>("store", settings, opening, accept)?;
+        let (instance, frozen, settled_config) =
+            image.open_settled::<s::Marker>("store", settings, opening, accept)?;
         let bound = opening.map(|op| op.bound("store", frozen).accepting(accept));
         let proxy = s::Proxy::bind(instance)
             .ok_or_else(|| refuse(format!("plugin `{}` is not a store plugin", image.alias)))?;
@@ -114,12 +117,19 @@ impl Store {
             info,
             max_out,
             bound,
+            settled_config,
         }))
     }
 
     /// The facts `info` answered at open.
     pub fn info(&self) -> &Info {
         &self.info
+    }
+
+    /// Migrated/settled settings JSON emitted by the store plugin during `open`, if any.
+    #[must_use]
+    pub fn settled_config(&self) -> Option<&[u8]> {
+        self.settled_config.as_deref()
     }
 
     /// The largest request the store accepts.

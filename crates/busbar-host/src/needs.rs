@@ -718,6 +718,7 @@ impl Bound {
                 n.egress,
                 busbar_plugin_sdk::need::egress::DEFAULT
                     | busbar_plugin_sdk::need::egress::PROVIDER
+                    | busbar_plugin_sdk::need::egress::OPEN_WEB
             )
         {
             reach = Reach::Private;
