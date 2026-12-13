@@ -15,14 +15,16 @@ use busbar_errors::Refusal;
 use busbar_plugin_sdk::{
     auth as a,
     export::{self as x, Proxy as ExportProxy},
+    fail::refused::R_DENIED,
     ffi::{KindCode, Status},
     hook::{self as h, Proxy as HookProxy},
     host_side::{
         codec::{
-            auth::{auth_req, decode_verify_ok, VerifyRead},
+            auth::{self as acodec, auth_req, decode_verify_ok, VerifyRead},
             export as xcodec, hook as hcodec, secret as scodec,
             transport::{decode, Call, TransportOut},
         },
+        needs::Needs,
         BufQueues, CallStack, Caller, Driver, HostOut,
     },
     plane::{self as p, PlaneReq, Target},
@@ -533,33 +535,21 @@ impl Plane {
         let mut label_facts: Vec<(u32, Box<str>)> = Vec::new();
         for rec in Records::new(&describe).flatten() {
             match rec.tag {
-                p::tag::D_WANT_KEY => {
-                    if let Ok(text) = rec.text() {
-                        want_keys.push(Box::from(text));
-                    }
-                }
-                p::tag::D_PROJECT_KEY => {
-                    if let Ok(text) = rec.text() {
-                        project_keys.push(Box::from(text));
-                    }
-                }
+                p::tag::D_WANT_KEY => want_keys.extend(rec.text().ok().map(Box::from)),
+                p::tag::D_PROJECT_KEY => project_keys.extend(rec.text().ok().map(Box::from)),
                 p::tag::D_CONTENT_TYPE => {
-                    if let Ok(text) = rec.text() {
-                        content_type = Some(Box::from(text));
-                    }
+                    content_type = rec.text().ok().map(Box::from).or(content_type)
                 }
                 p::tag::D_OUTPUT_CONTENT_TYPE => {
-                    if let Ok(text) = rec.text() {
-                        output_content_type = Some(Box::from(text));
-                    }
+                    output_content_type = rec.text().ok().map(Box::from).or(output_content_type)
                 }
                 p::tag::D_FACT_KEY => {
                     if let Ok((decl, tail)) = rec.pod_tail::<p::KeyDeclRec>() {
                         if decl.flags & p::FK_LABEL != 0 {
-                            if let Ok(text) = std::str::from_utf8(tail) {
-                                if !text.is_empty() {
-                                    label_facts.push((decl.key, Box::from(text)));
-                                }
+                            if let Some(text) =
+                                std::str::from_utf8(tail).ok().filter(|t| !t.is_empty())
+                            {
+                                label_facts.push((decl.key, Box::from(text)));
                             }
                         }
                     }
@@ -806,10 +796,7 @@ pub struct Auth {
     proxy: a::Proxy,
     /// The core-issued credential kind its image declares (D_ISSUED_KIND) and the shape core mints it in
     /// (D_ISSUED_SHAPE), when it declares one.
-    issued: Option<(
-        Box<str>,
-        busbar_plugin_sdk::host_side::codec::auth::IssuedShape,
-    )>,
+    issued: Option<(Box<str>, acodec::IssuedShape)>,
     /// The operator grants the instance its issued kind (`identity-providers.<name>.issued_kinds`): only then does
     /// core look a credential up for it, and an identity it verifies names a credential core issued.
     granted: bool,
@@ -893,21 +880,18 @@ impl Auth {
         opening: Option<&Opening>,
         accept: Accept,
     ) -> Result<Arc<Self>, Refusal> {
-        let refused = |why: String| Refusal::new(PLUGIN_REFUSED, why);
-        let describe = image.describe().map_err(|status| {
+        let describe = image.describe().map_err(|s| {
             refused(format!(
                 "plugin `{}` did not describe itself: {}",
-                image.alias, status.0
+                image.alias, s.0
             ))
         })?;
-        let issued =
-            busbar_plugin_sdk::host_side::codec::auth::decode_issued_shape(Records::new(&describe))
-                .map_err(|bad| {
-                    refused(format!(
-                        "plugin `{}` declares an issued credential it cannot shape: {bad:?}",
-                        image.alias
-                    ))
-                })?;
+        let issued = acodec::decode_issued_shape(Records::new(&describe)).map_err(|bad| {
+            refused(format!(
+                "plugin `{}` declares an issued credential it cannot shape: {bad:?}",
+                image.alias
+            ))
+        })?;
         let needs_body = image.masks().1 & a::FB_NEEDS_BODY != 0;
         let body_max = Records::new(&describe)
             .flatten()
@@ -917,7 +901,7 @@ impl Auth {
             .filter(|_| needs_body);
         let granted = issued
             .as_ref()
-            .is_some_and(|(kind, _)| kinds.iter().any(|granted| **granted == **kind));
+            .is_some_and(|(kind, _)| kinds.iter().any(|g| **g == **kind));
         let (instance, frozen) = image.open::<a::Marker>(name, settings, opening, accept)?;
         let proxy = a::Proxy::bind(instance)
             .ok_or_else(|| refused(format!("plugin `{}` is not an auth plugin", image.alias)))?;
@@ -939,12 +923,7 @@ impl Auth {
     }
 
     /// The issued kind its image declares and the shape core mints it in.
-    pub fn issued(
-        &self,
-    ) -> Option<(
-        &str,
-        &busbar_plugin_sdk::host_side::codec::auth::IssuedShape,
-    )> {
+    pub fn issued(&self) -> Option<(&str, &acodec::IssuedShape)> {
         self.issued.as_ref().map(|(kind, shape)| (&**kind, shape))
     }
 
@@ -1050,33 +1029,45 @@ impl Auth {
         })
     }
 
+    fn auth_driver<'a, N: Needs>(
+        &'a self,
+        needs: &'a N,
+        deadline: std::time::Instant,
+    ) -> Driver<'a, N> {
+        Driver::new(
+            needs,
+            make_caller(
+                self.proxy.instance(),
+                KindCode::Auth,
+                deadline,
+                CallStack::default(),
+            ),
+        )
+    }
+
     /// The credential lines of one upstream request (`outbound`, an async chain through the SDK's `Driver`, every NEED
     /// answered by `needs`, until `deadline`): the plugin's SET_HEADER lines and how long they hold (F_CACHE_S), or the
     /// refusal's code (its FAIL code; R_DENIED when it names none). `min_valid_s` is core's refresh-ahead margin.
-    pub async fn outbound<N: busbar_plugin_sdk::host_side::needs::Needs>(
+    pub async fn outbound<N: Needs>(
         &self,
         needs: &N,
         target: (&str, &str),
         min_valid_s: u32,
         deadline: std::time::Instant,
-    ) -> Result<busbar_plugin_sdk::host_side::codec::auth::OutboundAnswer, u32> {
+    ) -> Result<acodec::OutboundAnswer, u32> {
         self.outbound_for(needs, target, (&[], None), min_valid_s, false, deadline)
             .await
     }
 
-    async fn outbound_raw<N: busbar_plugin_sdk::host_side::needs::Needs>(
+    async fn outbound_raw<N: Needs>(
         &self,
         needs: &N,
-        asked: &busbar_plugin_sdk::host_side::codec::auth::UpstreamIn<'_>,
+        asked: &acodec::UpstreamIn<'_>,
         deadline: std::time::Instant,
-    ) -> Result<busbar_plugin_sdk::host_side::codec::auth::OutboundAnswer, u32> {
-        use busbar_plugin_sdk::fail::refused::R_DENIED;
-        use busbar_plugin_sdk::host_side::codec::auth::{decode_outbound, encode_outbound};
-        let inst = self.proxy.instance();
-        let caller = make_caller(inst, KindCode::Auth, deadline, CallStack::default());
+    ) -> Result<acodec::OutboundAnswer, u32> {
         let mut req = BufQueues::global().acquire(OUT_MAX);
-        encode_outbound(&mut req, asked).map_err(|_| R_DENIED)?;
-        let mut driver = busbar_plugin_sdk::host_side::Driver::new(needs, caller);
+        acodec::encode_outbound(&mut req, asked).map_err(|_| R_DENIED)?;
+        let mut driver = self.auth_driver(needs, deadline);
         let owned = self
             .proxy
             .outbound(&mut driver, req)
@@ -1086,12 +1077,12 @@ impl Auth {
         if answer.status != Status::OK {
             return Err(answer.fail().map_or(R_DENIED, |(code, _)| code));
         }
-        decode_outbound(answer.records(), asked.framed).map_err(|_| R_DENIED)
+        acodec::decode_outbound(answer.records(), asked.framed).map_err(|_| R_DENIED)
     }
 
     /// [`Self::outbound`] for one request: its head's lines and, for a style that signs the body, the body's
     /// SHA-256 (a request-signing scheme signs over them).
-    pub async fn outbound_for<N: busbar_plugin_sdk::host_side::needs::Needs>(
+    pub async fn outbound_for<N: Needs>(
         &self,
         needs: &N,
         target: (&str, &str),
@@ -1099,11 +1090,11 @@ impl Auth {
         min_valid_s: u32,
         framed: bool,
         deadline: std::time::Instant,
-    ) -> Result<busbar_plugin_sdk::host_side::codec::auth::OutboundAnswer, u32> {
-        let asked = busbar_plugin_sdk::host_side::codec::auth::UpstreamIn {
+    ) -> Result<acodec::OutboundAnswer, u32> {
+        let asked = acodec::UpstreamIn {
             method: target.0,
             url: target.1,
-            headers: busbar_plugin_sdk::host_side::codec::auth::Head::Pairs(lines),
+            headers: acodec::Head::Pairs(lines),
             body_sha256,
             caller_cred: &[],
             scope: None,
@@ -1115,25 +1106,21 @@ impl Auth {
     }
 
     /// `frame` (auth `M_FRAME`): wrap one message of a held open-body stream under `chain`.
-    pub async fn frame<N: busbar_plugin_sdk::host_side::needs::Needs>(
+    pub async fn frame<N: Needs>(
         &self,
         needs: &N,
         chain: &[u8],
         payload: &[u8],
         last: bool,
         deadline: std::time::Instant,
-    ) -> Result<busbar_plugin_sdk::host_side::codec::auth::FrameOut, u32> {
-        use busbar_plugin_sdk::fail::refused::R_DENIED;
-        use busbar_plugin_sdk::host_side::codec::auth::{decode_frame, encode_frame, FrameIn};
-        let inst = self.proxy.instance();
-        let caller = make_caller(inst, KindCode::Auth, deadline, CallStack::default());
+    ) -> Result<acodec::FrameOut, u32> {
         let mut req = BufQueues::global().acquire(OUT_MAX);
         let now_s = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
-        encode_frame(
+        acodec::encode_frame(
             &mut req,
-            &FrameIn {
+            &acodec::FrameIn {
                 chain,
                 payload,
                 last,
@@ -1141,7 +1128,7 @@ impl Auth {
             },
         )
         .map_err(|_| R_DENIED)?;
-        let mut driver = busbar_plugin_sdk::host_side::Driver::new(needs, caller);
+        let mut driver = self.auth_driver(needs, deadline);
         let owned = self
             .proxy
             .frame(&mut driver, req)
@@ -1151,7 +1138,7 @@ impl Auth {
         if answer.status != Status::OK {
             return Err(answer.fail().map_or(R_DENIED, |(code, _)| code));
         }
-        decode_frame(answer.records(), payload.len()).map_err(|_| R_DENIED)
+        acodec::decode_frame(answer.records(), payload.len()).map_err(|_| R_DENIED)
     }
 
     /// Masks `value` (bound to secret handle `handle`) in everything the instance logs or fails with.
@@ -1160,18 +1147,18 @@ impl Auth {
     }
 
     /// `outbound` presenting a caller connection's stored grant (`O_CALLER_GRANT`).
-    pub async fn outbound_grant<N: busbar_plugin_sdk::host_side::needs::Needs>(
+    pub async fn outbound_grant<N: Needs>(
         &self,
         needs: &N,
         target: (&str, &str),
         grant: &[u8],
         min_valid_s: u32,
         deadline: std::time::Instant,
-    ) -> Result<busbar_plugin_sdk::host_side::codec::auth::OutboundAnswer, u32> {
-        let asked = busbar_plugin_sdk::host_side::codec::auth::UpstreamIn {
+    ) -> Result<acodec::OutboundAnswer, u32> {
+        let asked = acodec::UpstreamIn {
             method: target.0,
             url: target.1,
-            headers: busbar_plugin_sdk::host_side::codec::auth::Head::Pairs(&[]),
+            headers: acodec::Head::Pairs(&[]),
             body_sha256: None,
             caller_cred: &[],
             scope: None,
@@ -1183,21 +1170,17 @@ impl Auth {
     }
 
     /// `login` (`LOGIN_BEGIN` / `LOGIN_COMPLETE`), returning the decoded `LoginRead` or the refusal code.
-    pub async fn login<N: busbar_plugin_sdk::host_side::needs::Needs>(
+    pub async fn login<N: Needs>(
         &self,
         needs: &N,
         step: u32,
         connect: bool,
-        input: &busbar_plugin_sdk::host_side::codec::auth::LoginIn<'_>,
+        input: &acodec::LoginIn<'_>,
         deadline: std::time::Instant,
-    ) -> Result<busbar_plugin_sdk::host_side::codec::auth::LoginRead, u32> {
-        use busbar_plugin_sdk::fail::refused::R_DENIED;
-        use busbar_plugin_sdk::host_side::codec::auth::{decode_login, encode_login};
-        let inst = self.proxy.instance();
-        let caller = make_caller(inst, KindCode::Auth, deadline, CallStack::default());
+    ) -> Result<acodec::LoginRead, u32> {
         let mut req = BufQueues::global().acquire(OUT_MAX);
-        encode_login(&mut req, input).map_err(|_| R_DENIED)?;
-        let mut driver = busbar_plugin_sdk::host_side::Driver::new(needs, caller);
+        acodec::encode_login(&mut req, input).map_err(|_| R_DENIED)?;
+        let mut driver = self.auth_driver(needs, deadline);
         let owned = self
             .proxy
             .login(&mut driver, req, step)
@@ -1207,7 +1190,7 @@ impl Auth {
         if answer.status != Status::OK {
             return Err(answer.fail().map_or(R_DENIED, |(code, _)| code));
         }
-        decode_login(step, connect, answer.records()).map_err(|_| R_DENIED)
+        acodec::decode_login(step, connect, answer.records()).map_err(|_| R_DENIED)
     }
 }
 

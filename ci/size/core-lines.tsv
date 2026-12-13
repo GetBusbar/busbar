@@ -301,24 +301,28 @@
 # bounded inspect-native subprocess timeout/output cap, bounded stdio inflight semaphore, unambiguous lifted-password filename,
 # argv control-char rejection, 409 on re-enabling revoked key) + boilerplate compaction; exact count 159957 -> 160034
 # (+77, all in plugin-loader bounded inspector; 6-crate rc3 total 59275 / 59291 C-43 ceiling, -6 vs dev).
+# rc3 Codex R3 zero-high/zero-medium/zero-low closure (strict object revoked/issued arrays, replay hash+prev_hash verification,
+# create-only CAS audit writes, atomic key+audit store commits, pinned in-flight mint groups, serialized admin_auth overlay lock,
+# 1 MiB inspector cap + bounded pipe timeouts + reaping test, rate-limited 403/429 key refusal audits, EOF-first stdio loop)
+# + boilerplate compaction; exact count 160034 -> 160041 (+7; 6-crate rc3 total 59268 / 59291 C-43 ceiling, -7 vs dev).
 # crate	lines
 
 busbar	13
-busbar-admin	8263
+busbar-admin	8309
 busbar-artifact-metadata	788
 busbar-artifact-verifier	3974
-busbar-config	7435
+busbar-config	7325
 busbar-contract	20428
-busbar-core	1735
+busbar-core	1727
 busbar-crypto	3452
 busbar-crypto-backend	1797
-busbar-engine	32842
+busbar-engine	32927
 busbar-errors	48
 busbar-ffi	5104
-busbar-host	8952
+busbar-host	8932
 busbar-kernel-breaker	1736
 busbar-plugin-sdk	39189
 busbar-ports	2734
 busbar-seal	41
-plugin-loader	21503
-total	160034
+plugin-loader	21517
+total	160041

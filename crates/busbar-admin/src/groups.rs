@@ -21,15 +21,8 @@ const MAX_NAME: usize = 256;
 /// The fields of a group definition (rc1's `GroupCfg`, `deny_unknown_fields`).
 const FIELDS: &str = "`parent`, `enabled`, `limits`, `child_default`";
 /// The words of a limit that qualify its metric rather than name it.
-const QUALIFIERS: [&str; 7] = [
-    "per",
-    "of",
-    "member_set",
-    "on_exhaust",
-    "on_exhaustion",
-    "downgrade_to",
-    "on_session_exhaust",
-];
+const QUALIFIERS: &str =
+    "per of member_set on_exhaust on_exhaustion downgrade_to on_session_exhaust";
 
 /// One group definition.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -138,7 +131,7 @@ fn limits(value: &Value) -> Result<Vec<String>, String> {
             .ok_or("invalid type for a limit: expected a mapping")?;
         let mut metrics = pairs.iter().filter_map(|(k, v)| {
             k.as_str()
-                .filter(|k| !QUALIFIERS.contains(k))
+                .filter(|k| !QUALIFIERS.split(' ').any(|q| q == *k))
                 .map(|k| (k, v))
         });
         let Some((metric, amount)) = metrics.next().and_then(|(k, v)| Some((k, v.as_u64()?)))
@@ -159,7 +152,7 @@ fn limits(value: &Value) -> Result<Vec<String>, String> {
             let _ = write!(view, r#","of":{}"#, quote(of));
         }
         let _ = write!(view, r#","amount":{amount}"#);
-        for word in QUALIFIERS.into_iter().filter(|w| *w != "of") {
+        for word in QUALIFIERS.split(' ').filter(|w| *w != "of") {
             if let Some(text) = qualifier(word) {
                 let _ = write!(view, r#",{}:{}"#, quote(word), quote(text));
             }
@@ -177,6 +170,46 @@ pub(crate) struct Groups {
     rows: Mutex<BTreeMap<String, Group>>,
     /// The names config.yaml's `groups:` defines.
     base: Mutex<Vec<String>>,
+    /// In-flight mint/patch references per group name (always updated while holding `rows`).
+    pins: Mutex<BTreeMap<String, usize>>,
+}
+
+/// Active reference pinning a group across an in-flight key mutation so concurrent rollbacks or deletes cannot remove it.
+pub(crate) struct GroupPin<'a> {
+    groups: &'a Groups,
+    name: String,
+    pub(crate) provisioned: bool,
+    released: bool,
+}
+
+impl GroupPin<'_> {
+    /// Releases this pin and deletes the group only if this mint provisioned it and no pin, key, or child references it.
+    pub(crate) fn rollback(mut self, keys: &Keys) {
+        let mut rows = self.groups.rows();
+        let remaining = self.groups.unpin_locked(&self.name);
+        self.released = true;
+        if self.provisioned {
+            let in_use = remaining > 0
+                || rows
+                    .values()
+                    .any(|g| g.parent.as_deref() == Some(self.name.as_str()))
+                || keys.list().iter().any(|k| {
+                    k.deleted_at.is_none() && k.group.as_deref() == Some(self.name.as_str())
+                });
+            if !in_use && rows.remove(&self.name).is_some() {
+                self.groups.publish();
+            }
+        }
+    }
+}
+
+impl Drop for GroupPin<'_> {
+    fn drop(&mut self) {
+        if !self.released {
+            let _rows = self.groups.rows();
+            let _ = self.groups.unpin_locked(&self.name);
+        }
+    }
 }
 
 /// A body that is no JSON object of this resource.
@@ -222,6 +255,7 @@ impl Groups {
             generation: AtomicU64::new(0),
             base: Mutex::new(rows.keys().cloned().collect()),
             rows: Mutex::new(rows),
+            pins: Mutex::default(),
         }
     }
 
@@ -279,6 +313,7 @@ impl Groups {
     }
 
     /// Whether `group` exists.
+    #[cfg(test)]
     pub(crate) fn exists(&self, group: &str) -> bool {
         self.rows().contains_key(group)
     }
@@ -460,7 +495,8 @@ impl Groups {
             .filter(|key| {
                 !key.revoked && key.deleted_at.is_none() && key.group.as_deref() == Some(name)
             })
-            .count();
+            .count()
+            + self.pins_locked().get(name).copied().unwrap_or(0);
         if bound > 0 {
             return Answer::conflict("bound_keys", format!("cannot delete group `{name}`: {bound} key(s) are still bound to it; rebind those keys to another group (PATCH /api/v1/admin/keys/{{id}} with `group`) or delete them first"));
         }
@@ -516,54 +552,72 @@ impl Groups {
         (groups, frozen)
     }
 
+    fn pins_locked(&self) -> MutexGuard<'_, BTreeMap<String, usize>> {
+        self.pins.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn unpin_locked(&self, name: &str) -> usize {
+        let mut pins = self.pins_locked();
+        let next = pins.get(name).copied().unwrap_or(0).saturating_sub(1);
+        if next == 0 {
+            pins.remove(name);
+        } else {
+            pins.insert(name.to_owned(), next);
+        }
+        next
+    }
+
     /// A mint's group: `Ok(true)` when `group` is to be auto-provisioned as a leaf under `parent`, `Ok(false)` when it
     /// exists (and `parent`, if named, is its parent); else rc1's refusal.
+    #[cfg(test)]
     pub(crate) fn plan_mint(&self, group: &str, parent: Option<&str>) -> Result<bool, Answer> {
         plan_in(&self.rows(), group, parent)
     }
 
-    /// Creates `group` as a leaf under `parent`, its limits the nearest ancestor's `child_default`.
-    /// Atomic under the group lock: returns `Ok(true)` if newly created, `Ok(false)` if it already
-    /// exists under the same `parent`, or `Err(409/400)` if it exists under a different parent or `parent` is invalid.
-    pub(crate) fn provision(&self, group: &str, parent: &str) -> Result<bool, Answer> {
+    /// Validates `group` (and auto-provisions it under `parent` if needed) and holds an in-flight pin under the group lock.
+    pub(crate) fn acquire_for_mint(
+        &self,
+        group: &str,
+        parent: Option<&str>,
+    ) -> Result<GroupPin<'_>, Answer> {
         let mut rows = self.rows();
-        if !plan_in(&rows, group, Some(parent))? {
-            return Ok(false);
-        }
-        let (mut template, mut at) = (None, Some(parent));
-        for _ in 0..=rows.len() {
-            let Some(ancestor) = at.take().and_then(|name| rows.get(name)) else {
-                break;
-            };
-            if let Some(limits) = &ancestor.child_default {
-                template = Some(limits.clone());
-                break;
+        let created = plan_in(&rows, group, parent)?;
+        if created {
+            let parent = parent.unwrap_or_default();
+            let (mut template, mut at) = (None, Some(parent));
+            for _ in 0..=rows.len() {
+                let Some(ancestor) = at.take().and_then(|name| rows.get(name)) else {
+                    break;
+                };
+                if let Some(limits) = &ancestor.child_default {
+                    template = Some(limits.clone());
+                    break;
+                }
+                at = ancestor.parent.as_deref();
             }
-            at = ancestor.parent.as_deref();
-        }
-        rows.insert(
-            group.to_owned(),
-            Group {
-                parent: Some(parent.to_owned()),
-                limits: template.unwrap_or_default(),
-                ..Group::default()
-            },
-        );
-        self.publish();
-        Ok(true)
-    }
-
-    /// Reverts an auto-provisioned `group` when the subsequent key mint fails, if nothing references it.
-    pub(crate) fn rollback_provision(&self, group: &str, keys: &Keys) {
-        let mut rows = self.rows();
-        let in_use = rows.values().any(|g| g.parent.as_deref() == Some(group))
-            || keys
-                .list()
-                .iter()
-                .any(|k| k.deleted_at.is_none() && k.group.as_deref() == Some(group));
-        if !in_use && rows.remove(group).is_some() {
+            rows.insert(
+                group.to_owned(),
+                Group {
+                    parent: Some(parent.to_owned()),
+                    limits: template.unwrap_or_default(),
+                    ..Group::default()
+                },
+            );
             self.publish();
         }
+        *self.pins_locked().entry(group.to_owned()).or_insert(0) += 1;
+        Ok(GroupPin {
+            groups: self,
+            name: group.to_owned(),
+            provisioned: created,
+            released: false,
+        })
+    }
+
+    /// Creates `group` as a leaf under `parent`, its limits the nearest ancestor's `child_default`.
+    pub(crate) fn provision(&self, group: &str, parent: &str) -> Result<bool, Answer> {
+        self.acquire_for_mint(group, Some(parent))
+            .map(|pin| pin.provisioned)
     }
 }
 
@@ -869,6 +923,36 @@ mod tests {
         assert!(
             !groups.exists("api-team"),
             "API-created group must be cleared"
+        );
+    }
+
+    #[test]
+    fn concurrent_mint_pin_prevents_rollback_from_deleting_provisioned_leaf() {
+        let groups = Groups::from_config("groups:\n  team-a: {}\n");
+        let keys = Keys::signed_by(busbar_engine::tokens::Signer::of_secret(&[7; 32]).ok());
+        let pin_a = groups
+            .acquire_for_mint("leaf", Some("team-a"))
+            .expect("mint A provisions leaf");
+        assert!(pin_a.provisioned);
+        let pin_b = groups
+            .acquire_for_mint("leaf", None)
+            .expect("mint B validates and pins leaf");
+        assert!(!pin_b.provisioned);
+        // Mint A fails and rolls back while Mint B is still in flight -> leaf MUST remain.
+        pin_a.rollback(&keys);
+        assert!(
+            groups.exists("leaf"),
+            "leaf must not be deleted while Mint B holds an in-flight pin"
+        );
+        drop(pin_b);
+        // Standalone rollback with no remaining pin/key/child removes the leaf.
+        let pin_c = groups
+            .acquire_for_mint("leaf-2", Some("team-a"))
+            .expect("mint C provisions leaf-2");
+        pin_c.rollback(&keys);
+        assert!(
+            !groups.exists("leaf-2"),
+            "unreferenced provisioned leaf rolls back cleanly"
         );
     }
 }

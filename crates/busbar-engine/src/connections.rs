@@ -248,39 +248,34 @@ impl Connections {
 
     /// Handles a verified caller visiting `GET /auth/connect?id=...`.
     pub async fn visit(&self, query: &str, visitor: &str) -> BrowserAnswer {
-        let Some(id) = query_field(query, "id").filter(|id| !id.is_empty()) else {
-            return BrowserAnswer::security_check();
-        };
-        let Some(binding) = url_binding(&id) else {
-            return BrowserAnswer::security_check();
-        };
+        self.visit_inner(query, visitor).await.unwrap_or_else(|e| e)
+    }
+
+    async fn visit_inner(
+        &self,
+        query: &str,
+        visitor: &str,
+    ) -> Result<BrowserAnswer, BrowserAnswer> {
+        let sc = BrowserAnswer::security_check;
+        let fail = BrowserAnswer::failed;
+        let id = query_field(query, "id")
+            .filter(|s| !s.is_empty())
+            .ok_or_else(sc)?;
+        let binding = url_binding(&id).ok_or_else(sc)?;
         // Spend the row BEFORE comparing the visitor so another caller's visit invalidates the URL.
-        let Some(plain) = self.take_sealed(URL_NS, &id, &binding).await else {
-            return BrowserAnswer::security_check();
-        };
-        let Some([plugin, instance, subject, upstream]) = unframed::<4>(&plain) else {
-            return BrowserAnswer::security_check();
-        };
-        let (Ok(plugin), Ok(instance), Ok(subject), Ok(upstream)) = (
-            String::from_utf8(plugin),
-            String::from_utf8(instance),
-            String::from_utf8(subject),
-            String::from_utf8(upstream),
-        ) else {
-            return BrowserAnswer::security_check();
-        };
+        let plain = self
+            .take_sealed(URL_NS, &id, &binding)
+            .await
+            .ok_or_else(sc)?;
+        let [plugin, instance, subject, upstream] = unframed_utf8::<4>(&plain).ok_or_else(sc)?;
         if visitor.is_empty() || visitor != subject {
-            return BrowserAnswer::security_check();
+            return Err(sc());
         }
-        let Some(seat) = self.seat(&plugin, &instance, &upstream) else {
-            return BrowserAnswer::failed();
-        };
-        let Some(state_key) = random_token::<32>() else {
-            return BrowserAnswer::failed();
-        };
-        let Some(nonce) = random_token::<24>() else {
-            return BrowserAnswer::failed();
-        };
+        let seat = self.seat(&plugin, &instance, &upstream).ok_or_else(fail)?;
+        let (state_key, nonce) = (
+            random_token::<32>().ok_or_else(fail)?,
+            random_token::<24>().ok_or_else(fail)?,
+        );
         let redirect_uri = format!("{}{}", self.public_url, seat.callback);
         let input = LoginIn::Begin {
             return_to: "/",
@@ -294,10 +289,10 @@ impl Connections {
         };
         let (url, state) = match seat.minter.login(LOGIN_BEGIN, &input).await {
             Ok(LoginRead::Redirect { url, state }) => (url, state),
-            Err(code) if code == SECURITY_CHECK => return BrowserAnswer::security_check(),
-            _ => return BrowserAnswer::failed(),
+            Err(code) if code == SECURITY_CHECK => return Err(sc()),
+            _ => return Err(fail()),
         };
-        let Some(row) = framed_fields(&[
+        let row = framed_fields(&[
             plugin.as_bytes(),
             instance.as_bytes(),
             subject.as_bytes(),
@@ -305,17 +300,13 @@ impl Connections {
             b"/",
             nonce.as_bytes(),
             state.as_slice(),
-        ]) else {
-            return BrowserAnswer::failed();
-        };
-        let Some(login_bind) = login_binding(&state_key) else {
-            return BrowserAnswer::failed();
-        };
-        let Some(sealed) = self.seal.seal(&login_bind, &row) else {
-            return BrowserAnswer::failed();
-        };
-        if self
-            .records
+        ])
+        .ok_or_else(fail)?;
+        let sealed = self
+            .seal
+            .seal(&login_binding(&state_key).ok_or_else(fail)?, &row)
+            .ok_or_else(fail)?;
+        self.records
             .write(
                 (CORE_STAMP, LOGIN_NS),
                 None,
@@ -323,44 +314,36 @@ impl Connections {
                 Some((&sealed, LOGIN_TTL_S, false)),
             )
             .await
-            .is_err()
-        {
-            return BrowserAnswer::failed();
-        }
-        BrowserAnswer::redirect(url.into_string())
+            .map_err(|_| fail())?;
+        Ok(BrowserAnswer::redirect(url.into_string()))
     }
 
     /// Handles the public consent callback `GET <callback_path>?state=...&code=...`.
     pub async fn callback(&self, path: &str, query: &str) -> BrowserAnswer {
-        let Some(state_key) = query_field(query, "state").filter(|s| !s.is_empty()) else {
-            return BrowserAnswer::security_check();
-        };
-        let Some(binding) = login_binding(&state_key) else {
-            return BrowserAnswer::security_check();
-        };
-        let Some(plain) = self.take_sealed(LOGIN_NS, &state_key, &binding).await else {
-            return BrowserAnswer::security_check();
-        };
-        let Some([plugin, instance, subject, upstream, return_to, nonce, state]) =
-            unframed::<7>(&plain)
-        else {
-            return BrowserAnswer::security_check();
-        };
-        let (Ok(plugin), Ok(instance), Ok(subject), Ok(upstream), Ok(return_to), Ok(nonce)) = (
-            String::from_utf8(plugin),
-            String::from_utf8(instance),
-            String::from_utf8(subject),
-            String::from_utf8(upstream),
-            String::from_utf8(return_to),
-            String::from_utf8(nonce),
-        ) else {
-            return BrowserAnswer::security_check();
-        };
-        let Some(seat) = self.seat(&plugin, &instance, &upstream) else {
-            return BrowserAnswer::failed();
-        };
+        self.callback_inner(path, query).await.unwrap_or_else(|e| e)
+    }
+
+    async fn callback_inner(
+        &self,
+        path: &str,
+        query: &str,
+    ) -> Result<BrowserAnswer, BrowserAnswer> {
+        let sc = BrowserAnswer::security_check;
+        let fail = BrowserAnswer::failed;
+        let state_key = query_field(query, "state")
+            .filter(|s| !s.is_empty())
+            .ok_or_else(sc)?;
+        let binding = login_binding(&state_key).ok_or_else(sc)?;
+        let plain = self
+            .take_sealed(LOGIN_NS, &state_key, &binding)
+            .await
+            .ok_or_else(sc)?;
+        let [p, i, s, u, r, n, state] = unframed::<7>(&plain).ok_or_else(sc)?;
+        let [plugin, instance, subject, upstream, return_to, nonce] =
+            arr_utf8([p, i, s, u, r, n]).ok_or_else(sc)?;
+        let seat = self.seat(&plugin, &instance, &upstream).ok_or_else(fail)?;
         if &*seat.callback != path {
-            return BrowserAnswer::security_check();
+            return Err(sc());
         }
         let redirect_uri = format!("{}{path}", self.public_url);
         let input = LoginIn::Complete {
@@ -372,16 +355,16 @@ impl Connections {
         };
         let grant = match seat.minter.login(LOGIN_COMPLETE, &input).await {
             Ok(LoginRead::Grant(grant)) => grant,
-            Err(code) if code == SECURITY_CHECK => return BrowserAnswer::security_check(),
-            _ => return BrowserAnswer::failed(),
+            Err(code) if code == SECURITY_CHECK => return Err(sc()),
+            _ => return Err(fail()),
         };
         if !self
             .put_grant(&plugin, &instance, &subject, &upstream, &grant)
             .await
         {
-            return BrowserAnswer::failed();
+            return Err(fail());
         }
-        BrowserAnswer::redirect(return_to)
+        Ok(BrowserAnswer::redirect(return_to))
     }
 
     /// Atomically reads and deletes `key` in core namespace `ns`, opening it with `binding`.
@@ -434,6 +417,20 @@ fn login_binding(state_key: &str) -> Option<Vec<u8>> {
     framed_fields(&[b"login", state_key.as_bytes()])
 }
 
+fn arr_utf8<const N: usize>(parts: [Vec<u8>; N]) -> Option<[String; N]> {
+    parts
+        .into_iter()
+        .map(String::from_utf8)
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?
+        .try_into()
+        .ok()
+}
+
+fn unframed_utf8<const N: usize>(bytes: &[u8]) -> Option<[String; N]> {
+    arr_utf8(unframed::<N>(bytes)?)
+}
+
 fn unframed<const N: usize>(mut bytes: &[u8]) -> Option<[Vec<u8>; N]> {
     let mut out: Vec<Vec<u8>> = Vec::with_capacity(N);
     for _ in 0..N {
@@ -464,35 +461,15 @@ fn query_field(query: &str, name: &str) -> Option<String> {
 }
 
 fn percent_decode(input: &str) -> Option<String> {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
+    let (bytes, mut out, mut i) = (input.as_bytes(), Vec::with_capacity(input.len()), 0);
     while let Some(&b) = bytes.get(i) {
-        match b {
-            b'+' => {
-                out.push(b' ');
-                i += 1;
-            }
-            b'%' => {
-                let hi = hex_nibble(*bytes.get(i + 1)?)?;
-                let lo = hex_nibble(*bytes.get(i + 2)?)?;
-                out.push((hi << 4) | lo);
-                i += 3;
-            }
-            b => {
-                out.push(b);
-                i += 1;
-            }
+        if b == b'%' {
+            out.push(u8::from_str_radix(input.get(i + 1..i + 3)?, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(if b == b'+' { b' ' } else { b });
+            i += 1;
         }
     }
     String::from_utf8(out).ok()
-}
-
-fn hex_nibble(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
 }

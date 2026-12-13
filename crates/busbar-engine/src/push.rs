@@ -8,7 +8,7 @@
 //! `I_PUSH` intents in `P_PUSH`, and delivers asynchronously through `busbar_host::needs::fetch` (honoring
 //! `HTTPS_PROXY`, `NO_PROXY`, and `outbound.tls` per-destination trust).
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -104,22 +104,54 @@ fn is_obfuscated_ipv4(host: &str) -> bool {
         return false;
     }
     let labels: Vec<&str> = host.split('.').collect();
-    let numeric = |s: &str| {
-        if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
-            !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit())
-        } else {
-            !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
+    let numeric = |s: &str| match s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        Some(hex) => !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit()),
+        None => !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()),
+    };
+    labels.iter().all(|l| numeric(l))
+        && (labels.len() != 4
+            || labels.iter().any(|l| {
+                l.starts_with("0x") || l.starts_with("0X") || (l.len() > 1 && l.starts_with('0'))
+            }))
+}
+
+fn split_authority(rest: &str) -> Option<(&str, Option<&str>)> {
+    let authority = rest.get(..rest.find(['/', '?', '#']).unwrap_or(rest.len()))?;
+    if authority.is_empty() || authority.contains(['@', '\\']) {
+        return None;
+    }
+    let (host, port) = if let Some(v6) = authority.strip_prefix('[') {
+        let (h, after) = v6.split_once(']')?;
+        let port = match after.strip_prefix(':') {
+            Some(p) => Some(p),
+            None if after.is_empty() => None,
+            None => return None,
+        };
+        (h, port)
+    } else {
+        match authority.rsplit_once(':') {
+            Some((h, p)) if !h.contains(':') => (h, Some(p)),
+            _ => (authority, None),
         }
     };
-    if !labels.iter().all(|l| numeric(l)) {
-        return false;
+    (!host.is_empty()).then_some((host, port))
+}
+
+fn is_local_name(lower: &str) -> bool {
+    lower == "localhost"
+        || lower.ends_with(".localhost")
+        || lower.ends_with(".local")
+        || lower.ends_with(".internal")
+}
+
+fn judge_ip(ip: IpAddr, refuse_private: bool) -> u32 {
+    if is_metadata_ip(ip) {
+        p::DEST_METADATA
+    } else if refuse_private && !is_public_ip(ip) {
+        p::DEST_INTERNAL
+    } else {
+        p::DEST_ALLOWED
     }
-    if labels.len() != 4 {
-        return true;
-    }
-    labels
-        .iter()
-        .any(|l| l.starts_with("0x") || l.starts_with("0X") || (l.len() > 1 && l.starts_with('0')))
 }
 
 async fn judge_destination(dest: &str, flags: u32) -> u32 {
@@ -134,34 +166,13 @@ async fn judge_destination(dest: &str, flags: u32) -> u32 {
     } else {
         dest
     };
-    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let authority = rest.get(..end).unwrap_or_default();
-    if authority.is_empty() || authority.contains(['@', '\\']) {
+    let Some((host, port_str)) = split_authority(rest) else {
         return p::DEST_NO_HOST;
-    }
-    let (host, port_str) = if let Some(v6) = authority.strip_prefix('[') {
-        let Some((h, after)) = v6.split_once(']') else {
-            return p::DEST_NO_HOST;
-        };
-        let port = match after.strip_prefix(':') {
-            Some(p) => Some(p),
-            None if after.is_empty() => None,
-            None => return p::DEST_NO_HOST,
-        };
-        (h, port)
-    } else {
-        match authority.rsplit_once(':') {
-            Some((h, p)) if !h.contains(':') => (h, Some(p)),
-            _ => (authority, None),
-        }
     };
-    if host.is_empty() {
-        return p::DEST_NO_HOST;
-    }
     let port = match port_str {
-        Some(raw) => match raw.parse::<u16>() {
-            Ok(n) if n > 0 => n,
-            _ => return p::DEST_NO_HOST,
+        Some(raw) => match raw.parse::<u16>().ok().filter(|&n| n > 0) {
+            Some(n) => n,
+            None => return p::DEST_NO_HOST,
         },
         None => 443,
     };
@@ -181,20 +192,9 @@ async fn judge_destination(dest: &str, flags: u32) -> u32 {
     }
     let refuse_private = flags & p::JUDGE_REFUSE_PRIVATE != 0;
     if let Ok(ip) = host.parse::<IpAddr>() {
-        if is_metadata_ip(ip) {
-            return p::DEST_METADATA;
-        }
-        if refuse_private && !is_public_ip(ip) {
-            return p::DEST_INTERNAL;
-        }
-        return p::DEST_ALLOWED;
+        return judge_ip(ip, refuse_private);
     }
-    if refuse_private
-        && (lower == "localhost"
-            || lower.ends_with(".localhost")
-            || lower.ends_with(".local")
-            || lower.ends_with(".internal"))
-    {
+    if refuse_private && is_local_name(&lower) {
         return p::DEST_INTERNAL;
     }
     if flags & p::JUDGE_RESOLVE != 0 {
@@ -204,12 +204,9 @@ async fn judge_destination(dest: &str, flags: u32) -> u32 {
         let mut any = false;
         for addr in addrs {
             any = true;
-            let ip = addr.ip();
-            if is_metadata_ip(ip) {
-                return p::DEST_METADATA;
-            }
-            if refuse_private && !is_public_ip(ip) {
-                return p::DEST_INTERNAL;
+            let v = judge_ip(addr.ip(), refuse_private);
+            if v != p::DEST_ALLOWED {
+                return v;
             }
         }
         if !any {
@@ -322,12 +319,9 @@ impl PushHub {
         let parsed = push::read_set(stripped.as_bytes(), HEADERS_MAX, HEADER_BYTES_MAX, TASK_MAX)
             .map_err(|_| refused::R_INVALID)?;
         judge_public_https(parsed.url)?;
-        let random = busbar_crypto::random::<16>().map_err(|_| refused::R_INVALID)?;
-        let mut reference = String::with_capacity(32);
-        for b in random {
-            use std::fmt::Write as _;
-            let _ = write!(reference, "{b:02x}");
-        }
+        let reference = busbar_plugin_sdk::codec::hex_lower(
+            &busbar_crypto::random::<16>().map_err(|_| refused::R_INVALID)?,
+        );
         let now = crate::authn::now_s();
         let expires_at_s = now.saturating_add(ttl_s.clamp(1, MAX_TARGET_TTL_S));
         let entry = HeldTarget {
@@ -365,6 +359,31 @@ impl PushHub {
         0
     }
 
+    fn spawn_push(
+        &self,
+        method: String,
+        url: String,
+        headers_raw: Vec<u8>,
+        body: Vec<u8>,
+        ttl_s: u64,
+    ) {
+        let (transport, outbound) = (Arc::clone(&self.transport), Arc::clone(&self.outbound));
+        let ttl = Duration::from_secs(if ttl_s == 0 {
+            60
+        } else {
+            ttl_s.clamp(1, MAX_PUSH_TTL_S)
+        });
+        tokio::spawn(deliver_push(
+            transport,
+            outbound,
+            method,
+            url,
+            headers_raw,
+            body,
+            ttl,
+        ));
+    }
+
     fn queue_held(&self, instance: &str, ttl_s: u64, raw: &[u8]) -> u32 {
         let Some((named, body)) = push::held_take(raw) else {
             return refused::R_INVALID;
@@ -393,26 +412,13 @@ impl PushHub {
         if judge_public_https(&target.url).is_err() {
             return refused::R_DENIED;
         }
-        let transport = Arc::clone(&self.transport);
-        let outbound = Arc::clone(&self.outbound);
-        let body = body.to_vec();
-        let ttl = if ttl_s == 0 {
-            60
-        } else {
-            ttl_s.clamp(1, MAX_PUSH_TTL_S)
-        };
-        tokio::spawn(async move {
-            deliver_push(
-                transport,
-                outbound,
-                target.method,
-                target.url,
-                target.headers_raw,
-                body,
-                Duration::from_secs(ttl),
-            )
-            .await;
-        });
+        self.spawn_push(
+            target.method,
+            target.url,
+            target.headers_raw,
+            body.to_vec(),
+            ttl_s,
+        );
         0
     }
 
@@ -426,29 +432,13 @@ impl PushHub {
         if parsed.body.len() > BODY_MAX || judge_public_https(parsed.url).is_err() {
             return;
         }
-        let transport = Arc::clone(&self.transport);
-        let outbound = Arc::clone(&self.outbound);
-        let method = parsed.method.to_owned();
-        let url = parsed.url.to_owned();
-        let headers_raw = parsed.headers.as_bytes().to_vec();
-        let body = parsed.body.to_vec();
-        let ttl = if ttl_s == 0 {
-            60
-        } else {
-            ttl_s.clamp(1, MAX_PUSH_TTL_S)
-        };
-        tokio::spawn(async move {
-            deliver_push(
-                transport,
-                outbound,
-                method,
-                url,
-                headers_raw,
-                body,
-                Duration::from_secs(ttl),
-            )
-            .await;
-        });
+        self.spawn_push(
+            parsed.method.to_owned(),
+            parsed.url.to_owned(),
+            parsed.headers.as_bytes().to_vec(),
+            parsed.body.to_vec(),
+            ttl_s,
+        );
     }
 }
 
@@ -469,46 +459,15 @@ fn judge_public_https(url: &str) -> Result<(), u32> {
         .filter(|s| s.eq_ignore_ascii_case("https://"))
         .and_then(|_| url.get(8..))
         .ok_or(refused::R_INVALID)?;
-    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let authority = rest.get(..end).unwrap_or_default();
-    if authority.is_empty() || authority.contains(['@', '\\']) {
-        return Err(refused::R_INVALID);
-    }
-    let (host, port) = if let Some(v6) = authority.strip_prefix('[') {
-        let (h, after) = v6.split_once(']').ok_or(refused::R_INVALID)?;
-        let port = match after.strip_prefix(':') {
-            Some(p) => Some(p),
-            None if after.is_empty() => None,
-            None => return Err(refused::R_INVALID),
-        };
-        (h, port)
-    } else {
-        match authority.rsplit_once(':') {
-            Some((h, p)) => (h, Some(p)),
-            None => (authority, None),
-        }
-    };
-    if host.is_empty() {
-        return Err(refused::R_INVALID);
-    }
+    let (host, port) = split_authority(rest).ok_or(refused::R_INVALID)?;
     if let Some(p) = port {
-        let parsed: u16 = p.parse().map_err(|_| refused::R_INVALID)?;
-        if parsed == 0 {
+        if p.parse::<u16>().map_err(|_| refused::R_INVALID)? == 0 {
             return Err(refused::R_INVALID);
         }
     }
     let lower = host.trim_end_matches('.').to_ascii_lowercase();
-    if lower == "localhost"
-        || lower.ends_with(".localhost")
-        || lower.ends_with(".local")
-        || lower.ends_with(".internal")
-    {
+    if is_local_name(&lower) || host.parse::<IpAddr>().is_ok_and(|ip| !is_public_ip(ip)) {
         return Err(refused::R_DENIED);
-    }
-    if let Ok(ip) = host.parse::<IpAddr>() {
-        if !is_public_ip(ip) {
-            return Err(refused::R_DENIED);
-        }
     }
     Ok(())
 }
@@ -516,7 +475,17 @@ fn judge_public_https(url: &str) -> Result<(), u32> {
 fn is_public_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => is_public_v4(v4),
-        IpAddr::V6(v6) => is_public_v6(v6),
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or_else(
+            || {
+                let first = v6.segments()[0];
+                !(v6.is_loopback()
+                    || v6.is_unspecified()
+                    || v6.is_multicast()
+                    || (first & 0xfe00) == 0xfc00
+                    || (first & 0xffc0) == 0xfe80)
+            },
+            is_public_v4,
+        ),
     }
 }
 
@@ -534,18 +503,6 @@ fn is_public_v4(ip: Ipv4Addr) -> bool {
         || a >= 240)
 }
 
-fn is_public_v6(ip: Ipv6Addr) -> bool {
-    if let Some(v4) = ip.to_ipv4_mapped() {
-        return is_public_v4(v4);
-    }
-    let [first, ..] = ip.segments();
-    !(ip.is_loopback()
-        || ip.is_unspecified()
-        || ip.is_multicast()
-        || (first & 0xfe00) == 0xfc00
-        || (first & 0xffc0) == 0xfe80)
-}
-
 /// Delivers one webhook push with at most 3 attempts (0ms, 250ms, 500ms); 2xx succeeds, 4xx and
 /// egress denials never retry.
 async fn deliver_push(
@@ -559,36 +516,32 @@ async fn deliver_push(
 ) {
     let deadline = Instant::now() + ttl;
     for delay_ms in RETRY_DELAYS_MS {
+        let now = Instant::now();
+        if now >= deadline {
+            return;
+        }
         if delay_ms > 0 {
-            let now = Instant::now();
-            if now >= deadline {
-                return;
-            }
             let sleep =
                 Duration::from_millis(delay_ms).min(deadline.saturating_duration_since(now));
             tokio::time::sleep(sleep).await;
+            if Instant::now() >= deadline {
+                return;
+            }
         }
-        if Instant::now() >= deadline {
-            return;
-        }
-        let outcome = fetch(
-            &transport,
-            &outbound,
-            Fetch {
-                method: &method,
-                url: &url,
-                headers: Records::new(&headers_raw),
-                body: &body,
-                max_body: 4096,
-                status_only: true,
-                reach: Reach::Public,
-                plaintext: false,
-            },
-        )
-        .await;
-        match outcome {
-            Ok(ans) if (200..300).contains(&ans.status) => return,
-            Ok(ans) if (400..500).contains(&ans.status) => return,
+        let req = Fetch {
+            method: &method,
+            url: &url,
+            headers: Records::new(&headers_raw),
+            body: &body,
+            max_body: 4096,
+            status_only: true,
+            reach: Reach::Public,
+            plaintext: false,
+        };
+        match fetch(&transport, &outbound, req).await {
+            Ok(ans) if (200..300).contains(&ans.status) || (400..500).contains(&ans.status) => {
+                return
+            }
             Err(NeedErr::Denied | NeedErr::Invalid) => return,
             Ok(_) | Err(_) => {}
         }

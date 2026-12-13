@@ -460,6 +460,21 @@ async fn serve_stdio_async(node: Arc<Node>, max_line: usize) -> u8 {
 
     loop {
         while units.try_join_next().is_some() {}
+        let line = tokio::select! {
+            _ = &mut sig => break,
+            err = &mut failed_rx => {
+                output_err = err.ok();
+                break;
+            }
+            msg = in_rx.recv() => match msg {
+                Some(Ok(line)) => line,
+                Some(Err(err)) => {
+                    input_err = Some(err);
+                    break;
+                }
+                None => break,
+            },
+        };
         let permit = tokio::select! {
             _ = &mut sig => break,
             err = &mut failed_rx => {
@@ -471,27 +486,11 @@ async fn serve_stdio_async(node: Arc<Node>, max_line: usize) -> u8 {
                 Err(_) => break,
             },
         };
-        tokio::select! {
-            _ = &mut sig => break,
-            err = &mut failed_rx => {
-                output_err = err.ok();
-                break;
-            }
-            msg = in_rx.recv() => match msg {
-                Some(Ok(line)) => {
-                    let s = Arc::clone(&session);
-                    units.spawn_local(async move {
-                        let _permit = permit;
-                        s.answer(line).await;
-                    });
-                }
-                Some(Err(err)) => {
-                    input_err = Some(err);
-                    break;
-                }
-                None => break,
-            },
-        }
+        let s = Arc::clone(&session);
+        units.spawn_local(async move {
+            let _permit = permit;
+            s.answer(line).await;
+        });
     }
 
     let _ = stop_tx.send(true);

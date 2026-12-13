@@ -265,43 +265,52 @@ const R_RATE: Refusal = Refusal(429, 4056, "rate limited");
 const R_TOO_LARGE: Refusal = Refusal(413, 4057, "delegated token too large");
 const R_SIGNER: Refusal = Refusal(503, 4058, "delegate signer unavailable");
 
-/// `POST /auth/delegate`'s answer for the verified `principal` asking `body`.
-pub(crate) fn delegate<R: Respond>(node: &Node, principal: &Principal, body: &[u8], out: &mut R) {
-    let (root, held, own) = match principal {
-        Principal::Key { id, held, .. } => (id.as_str(), held, None),
+fn delegate_caller(principal: &Principal) -> Option<(&str, &crate::authn::Held, Option<Own<'_>>)> {
+    match principal {
+        Principal::Key { id, held, .. } => Some((id.as_str(), held, None)),
         Principal::Delegate {
             id,
             held,
             scopes,
             ids,
             ..
-        } => (id.as_str(), held, Some((scopes, ids))),
-        Principal::Anonymous | Principal::Identity { .. } => {
-            return answer_core(
-                out,
-                401,
-                UNVERIFIED,
-                &[("www-authenticate", CHALLENGE_REJECTED)],
-            );
-        }
+        } => Some((id.as_str(), held, Some((scopes, ids)))),
+        Principal::Anonymous | Principal::Identity { .. } => None,
+    }
+}
+
+/// `POST /auth/delegate`'s answer for the verified `principal` asking `body`.
+pub(crate) fn delegate<R: Respond>(node: &Node, principal: &Principal, body: &[u8], out: &mut R) {
+    let Some((root, held, own)) = delegate_caller(principal) else {
+        return answer_core(
+            out,
+            401,
+            UNVERIFIED,
+            &[("www-authenticate", CHALLENGE_REJECTED)],
+        );
     };
     let Some(asked) = Asked::read(body) else {
         return crate::pipeline::bare(out, 400);
     };
-    let minted = mint(node, (root, held), own, &asked, None);
-    match minted {
-        Ok((id, token, exp)) => {
-            let body = format!(
-                "{{\"id\":{},\"token\":{},\"exp\":{exp}}}",
+    match mint(node, (root, held), own, &asked, None) {
+        Ok((id, token, exp)) => whole(
+            out,
+            200,
+            JSON,
+            &format!(
+                r#"{{"id":{},"token":{},"exp":{exp}}}"#,
                 quote(&id),
                 quote(&token)
-            );
-            whole(out, 200, JSON, &body, &[]);
-        }
-        Err(Refusal(status, code, reason)) => {
-            let body = format!(r#"{{"code":"BUSBAR-{code}","error":"{reason}"}}"#);
-            whole(out, status, JSON, &body, &[]);
-        }
+            ),
+            &[],
+        ),
+        Err(Refusal(status, code, reason)) => whole(
+            out,
+            status,
+            JSON,
+            &format!(r#"{{"code":"BUSBAR-{code}","error":"{reason}"}}"#),
+            &[],
+        ),
     }
 }
 
@@ -368,20 +377,8 @@ pub(crate) fn delegate_for_plane(
     allowed_kinds: &[&str],
     body: &[u8],
 ) -> Option<(String, String, u64)> {
-    let (root, held, own) = match principal {
-        Principal::Key { id, held, .. } => (id.as_str(), held, None),
-        Principal::Delegate {
-            id,
-            held,
-            scopes,
-            ids,
-            ..
-        } => (id.as_str(), held, Some((scopes, ids))),
-        Principal::Anonymous | Principal::Identity { .. } => return None,
-    };
-    let minting = node.minting();
-    let delegated = minting.delegated.as_ref()?;
-    if !delegated.instances.iter().any(|i| i == instance) {
+    let (root, held, own) = delegate_caller(principal)?;
+    if !plane_delegation_allowed(node, instance) {
         return None;
     }
     let asked = Asked::read(body)?;
@@ -392,8 +389,14 @@ pub(crate) fn delegate_for_plane(
     {
         return None;
     }
-    let via = format!("plugin:{instance}");
-    mint(node, (root, held), own, &asked, Some(&via)).ok()
+    mint(
+        node,
+        (root, held),
+        own,
+        &asked,
+        Some(&format!("plugin:{instance}")),
+    )
+    .ok()
 }
 
 /// Checks whether `instance` is authorized by `auth.policy.delegated_mint.instances`.

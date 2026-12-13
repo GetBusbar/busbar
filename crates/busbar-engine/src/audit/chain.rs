@@ -209,27 +209,21 @@ fn host_identity() -> String {
         let s = s.trim().to_owned();
         (!s.is_empty()).then_some(s)
     };
-    let identity = std::env::var("HOSTNAME")
-        .ok()
-        .and_then(clean)
-        .or_else(|| std::env::var("COMPUTERNAME").ok().and_then(clean))
+    let identity = ["HOSTNAME", "COMPUTERNAME"]
+        .into_iter()
+        .find_map(|k| std::env::var(k).ok().and_then(clean))
         .or_else(|| {
-            std::fs::read_to_string("/proc/sys/kernel/hostname")
-                .ok()
-                .and_then(clean)
-        })
-        .or_else(|| {
-            std::fs::read_to_string("/etc/hostname")
-                .ok()
-                .and_then(clean)
+            ["/proc/sys/kernel/hostname", "/etc/hostname"]
+                .into_iter()
+                .find_map(|p| std::fs::read_to_string(p).ok().and_then(clean))
         });
     #[cfg(target_os = "macos")]
     let identity = identity.or_else(|| {
-        let output = std::process::Command::new("/bin/hostname").output().ok()?;
-        if !output.status.success() {
-            return None;
-        }
-        String::from_utf8(output.stdout).ok().and_then(clean)
+        let out = std::process::Command::new("/bin/hostname").output().ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8(out.stdout).ok().and_then(clean))
+            .flatten()
     });
     identity.unwrap_or_default()
 }

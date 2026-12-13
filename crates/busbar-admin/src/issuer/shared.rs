@@ -43,16 +43,6 @@ const MAX_CELL_BYTES: usize = 16 * 1024 * 1024;
 /// A dynamically registered client holding nothing this long is deleted (rc1's `REGISTERED_CLIENT_IDLE`).
 pub(super) const REGISTERED_CLIENT_IDLE: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// The indexes a client's records are found by, and their stored names.
-const INDEXES: [(&str, &str); 7] = [
-    ("tok", "ix.tok"),
-    ("rt", "ix.rt"),
-    ("code", "ix.code"),
-    ("par", "ix.par"),
-    ("dev", "ix.dev"),
-    ("cons", "ix.cons"),
-    ("fam", "ix.fam"),
-];
 const SUBJECTS: &str = "ix.subj";
 
 pub(super) fn kind(name: &str) -> String {
@@ -64,10 +54,16 @@ pub(super) fn atomic(name: &str) -> String {
 }
 
 fn ix_name(ix: &str) -> &'static str {
-    INDEXES
-        .iter()
-        .find(|(short, _)| *short == ix)
-        .map_or("ix.", |(_, name)| name)
+    match ix {
+        "tok" => "ix.tok",
+        "rt" => "ix.rt",
+        "code" => "ix.code",
+        "par" => "ix.par",
+        "dev" => "ix.dev",
+        "cons" => "ix.cons",
+        "fam" => "ix.fam",
+        _ => "ix.",
+    }
 }
 
 fn fail(what: &str, f: impl std::fmt::Debug) -> StorageError {
@@ -949,9 +945,10 @@ impl Kept {
             }
         }
         let tables = [
-            "bucket", "family", "replay", "session", "stake", "uc", SUBJECTS,
+            "bucket", "family", "replay", "session", "stake", "uc", SUBJECTS, "ix.tok", "ix.rt",
+            "ix.code", "ix.par", "ix.dev", "ix.cons", "ix.fam",
         ];
-        for name in tables.into_iter().chain(INDEXES.map(|(_, name)| name)) {
+        for name in tables {
             let schema = if matches!(name, "replay" | "session" | "stake") {
                 kind(name)
             } else {
@@ -1086,10 +1083,7 @@ impl Kept {
                     .map(|()| 0)
             }
             _ => {
-                let ix = INDEXES
-                    .iter()
-                    .find(|(_, n)| *n == name)
-                    .map_or("", |(ix, _)| ix);
+                let ix = name.strip_prefix("ix.").unwrap_or("");
                 let row = decode::<IndexRow>(name, live)?;
                 if row.key.is_empty() || now_s.saturating_sub(row.at) <= INDEX_GRACE_SECS {
                     return Ok(0);
