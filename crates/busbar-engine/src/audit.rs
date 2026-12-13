@@ -1564,13 +1564,18 @@ impl Ledger {
         };
         let _ = write!(
             body,
-            r#"{{"schema":"{SCHEMA}","seq":"{}","unit":"node_{:016x}.{:032x}.{}","unit_key":"{}","arrived_at_ms":{},"arrived_at_precision":"ms","op_class":"request","category":"{}","kind":{},"instance":{},"target":{},"provider":{},"group":{},"key":{},"minted_via":{minted},"delegate":null,"user":null,"labels":{{}},"attributes":{},"outcome":"{}","finish":"{}","reason":"#,
+            r#"{{"schema":"{SCHEMA}","seq":"{}","unit":"node_{:016x}.{:032x}.{}","unit_key":"{}","arrived_at_ms":{},"arrived_at_precision":"ms","op_class":"{}","category":"{}","kind":{},"instance":{},"target":{},"provider":{},"group":{},"key":{},"minted_via":{minted},"delegate":null,"user":null,"labels":{{}},"attributes":{},"outcome":"{}","finish":"{}","reason":"#,
             sealed.seq,
             self.node,
             self.boot_nonce,
             unit.request_id,
             unit.request_id,
             unit.arrived_ms,
+            if unit.instance == ADMIN {
+                "admin"
+            } else {
+                "data"
+            },
             if unit.instance == ADMIN {
                 "admin"
             } else {

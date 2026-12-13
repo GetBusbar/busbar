@@ -669,13 +669,26 @@ pub async fn fetch(
     outbound: &Outbound,
     f: Fetch<'_>,
 ) -> Result<Fetched, NeedErr> {
+    fetch_with(transport, outbound, None, f).await
+}
+
+async fn fetch_with(
+    transport: &Transport,
+    outbound: &Outbound,
+    trust_override: Option<&Trust>,
+    f: Fetch<'_>,
+) -> Result<Fetched, NeedErr> {
     let (is_https, host, port, authority, target) =
         parse_fetch_url(f.url, f.plaintext).ok_or(NeedErr::Denied)?;
     if refused_name(host, f.reach).is_some() {
         return Err(NeedErr::Denied);
     }
     let dialled = if is_https {
-        let client = crate::tls::Client::new(&outbound.trust(host)).map_err(|_| NeedErr::Tls)?;
+        let trust = match trust_override {
+            Some(t) => t.clone(),
+            None => outbound.trust(host),
+        };
+        let client = crate::tls::Client::new(&trust).map_err(|_| NeedErr::Tls)?;
         let proxy = proxy_for(host).map_err(|()| NeedErr::Unavailable)?;
         match &proxy {
             // Through the operator's proxy: the destination is judged here as a direct dial judges it (name, then
@@ -770,9 +783,14 @@ pub async fn fetch(
 
 impl Bound {
     async fn fetched(&self, n: FetchNeed<'_>, res: &mut NeedOut<'_>) -> Result<(), NeedErr> {
-        if n.trust != 0 || n.cert.is_some_and(|c| c != 0) {
+        if n.cert.is_some_and(|c| c != 0) {
             return Err(NeedErr::Denied);
         }
+        let trust_override = if n.trust != 0 {
+            Some(self.trust_handles.get(&n.trust).ok_or(NeedErr::Denied)?)
+        } else {
+            None
+        };
         let plaintext = self.accept.0 & Accept::PLAINTEXT != 0;
         let (_, host, _, _, _) = parse_fetch_url(n.url, plaintext).ok_or(NeedErr::Denied)?;
         // rc1's admission: the class the plugin states, a private-reach one to a frozen endpoint only;
@@ -799,7 +817,8 @@ impl Bound {
             reach,
             plaintext,
         };
-        let fetched = match fetch(&self.transport, &self.outbound, asked).await {
+        let fetched = match fetch_with(&self.transport, &self.outbound, trust_override, asked).await
+        {
             Ok(f) => f,
             Err(NeedErr::Denied) => {
                 let reason = if refused_name(host, reach).is_some_and(|r| r == METADATA) {
@@ -1049,6 +1068,7 @@ pub struct Opening {
     directory: Option<Arc<dyn Directory>>,
     conns: Arc<conn::ConnCache>,
     pub(crate) secrets: Vec<SecureVec>,
+    pub(crate) trust_handles: HashMap<u32, Trust>,
     /// Where a refused private-reach check (BUSBAR-3164) is audited, once the node holds a ledger, and when each
     /// instance last was (rc1's per-instance window).
     audit: Arc<std::sync::OnceLock<ReachAudit>>,
@@ -1082,6 +1102,7 @@ impl Opening {
             directory: None,
             conns: Arc::new(conn::ConnCache::default()),
             secrets: Vec::new(),
+            trust_handles: HashMap::new(),
             audit: Arc::default(),
             audited: Arc::default(),
             dial_audit: Arc::default(),
@@ -1162,6 +1183,13 @@ impl Opening {
         self
     }
 
+    /// These answers, operator trust-anchor handles (`{"$trust": n}`) bound for this instance.
+    #[must_use]
+    pub fn trusting(mut self, trust_handles: HashMap<u32, Trust>) -> Self {
+        self.trust_handles = trust_handles;
+        self
+    }
+
     /// The NEED answers of the instance `name`, whose CHECK froze `frozen`.
     pub(crate) fn bound(&self, name: &str, frozen: Box<[Endpoint]>) -> Bound {
         Bound {
@@ -1174,7 +1202,7 @@ impl Opening {
             directory: self.directory.clone(),
             accept: Accept::default(),
             conns: Arc::clone(&self.conns),
-            trust_handles: Arc::default(),
+            trust_handles: Arc::new(self.trust_handles.clone()),
             cert_handles: Arc::default(),
             unix_paths: Arc::from([]),
             dial_audit: Arc::clone(&self.dial_audit),

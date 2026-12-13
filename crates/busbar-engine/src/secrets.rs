@@ -22,6 +22,13 @@ use busbar_plugin_sdk::secure::SecureVec;
 const BOOT_FATAL: u16 = 9007;
 const DEFAULT_TTL_SECS: u64 = 300;
 
+/// Rewritten config JSON, held secret slots, and bound trust-anchor handles for one plugin instance.
+pub type BoundConfig = (
+    String,
+    Vec<SecureVec>,
+    HashMap<u32, busbar_host::tls::Trust>,
+);
+
 type CacheKey = (Box<str>, [u8; 32]);
 
 struct CachedSecret {
@@ -431,30 +438,27 @@ impl SecretCustody {
         self.resolve_key_coded_sync(key).map_err(|(_, msg)| msg)
     }
 
-    /// Resolves every `D_REF_PATH` (plain JSON string) and `D_SECRET_PATH` (opaque `{"$secret": n}` handle,
-    /// 1-based) declared by `image` in `config_json`, returning the rewritten JSON and the held secret slots.
+    /// Resolves every `D_REF_PATH` (plain JSON string), `D_SECRET_PATH` (opaque `{"$secret": n}` handle,
+    /// 1-based), and `D_TRUST_PATH` (opaque `{"$trust": n}` handle, 1-based) declared by `image` in
+    /// `config_json`, returning the rewritten JSON, held secret slots, and bound trust-anchor handles.
     ///
     /// # Errors
-    /// Returns a [`Refusal`] when a secret reference fails resolution, is undeclared, or uses a reserved handle.
-    pub fn bind_config(
-        &self,
-        image: &Image,
-        config_json: &str,
-    ) -> Result<(String, Vec<SecureVec>), Refusal> {
-        bind_config_with(image, config_json, |key, _| {
+    /// Returns a [`Refusal`] when a secret or trust reference fails resolution, is undeclared, or uses a reserved handle.
+    pub fn bind_config(&self, image: &Image, config_json: &str) -> Result<BoundConfig, Refusal> {
+        bind_config_with(image, config_json, true, |key, _| {
             self.resolve_key_sync(key)
                 .map_err(|why| Refusal::new(BOOT_FATAL, why))
         })
     }
 
-    /// `--validate` dry-run equivalent of [`Self::bind_config`]: rewrites `D_SECRET_PATH` references to
-    /// opaque `{"$secret": n}` handles and resolves offline `env`/`file` `D_REF_PATH` references so
-    /// plugin `CHECK` validates the same JSON shape `OPEN` receives.
+    /// `--validate` dry-run equivalent of [`Self::bind_config`]: rewrites `D_SECRET_PATH` and `D_TRUST_PATH`
+    /// references to opaque handles and resolves offline `env`/`file` `D_REF_PATH` references so plugin
+    /// `CHECK` validates the same JSON shape `OPEN` receives.
     ///
     /// # Errors
     /// Returns a [`Refusal`] on undeclared secret references, reserved handles, or non-UTF-8 `D_REF_PATH` values.
     pub fn bind_check(image: &Image, config_json: &str) -> Result<String, Refusal> {
-        let (out, _) = bind_config_with(image, config_json, |key, is_secret| {
+        let (out, _, _) = bind_config_with(image, config_json, false, |key, is_secret| {
             if is_secret {
                 return Ok(Some(SecureVec::default()));
             }
@@ -470,10 +474,11 @@ impl SecretCustody {
         Ok(out)
     }
 
-    /// Binds `D_REF_PATH` and `D_SECRET_PATH` entries in a plane's config bag and attaches held secrets to `opening`.
+    /// Binds `D_REF_PATH`, `D_SECRET_PATH`, and `D_TRUST_PATH` entries in a plane's config bag and attaches
+    /// held secrets and trust anchors to `opening`.
     ///
     /// # Errors
-    /// Returns an error string when config secret binding refuses the plane's bag.
+    /// Returns an error string when config binding refuses the plane's bag.
     pub fn bind_plane(
         &self,
         image: &Image,
@@ -481,39 +486,43 @@ impl SecretCustody {
         bag: &str,
         opening: &busbar_host::needs::Opening,
     ) -> Result<(String, busbar_host::needs::Opening), String> {
-        let (bag, secrets) = self.bind_config(image, bag).map_err(|refusal| {
+        let (bag, secrets, trust) = self.bind_config(image, bag).map_err(|refusal| {
             Refusal::new(3129, format!("`{term}:` {}", refusal.text)).to_string()
         })?;
-        Ok((bag, opening.clone().holding_all(secrets)))
+        Ok((bag, opening.clone().holding_all(secrets).trusting(trust)))
     }
 }
 
 fn bind_config_with(
     image: &Image,
     config_json: &str,
+    validate_trust: bool,
     resolve: impl Fn(&Key, bool) -> Result<Option<SecureVec>, Refusal>,
-) -> Result<(String, Vec<SecureVec>), Refusal> {
+) -> Result<BoundConfig, Refusal> {
     use busbar_plugin_sdk::records::{tag as g, Records};
     use busbar_plugin_sdk::yaml::{self, prelude::*};
 
     let Ok(items) = image.describe() else {
-        return Ok((config_json.to_owned(), Vec::new()));
+        return Ok((config_json.to_owned(), Vec::new(), HashMap::new()));
     };
-    let (mut secret_paths, mut ref_paths) = (Vec::new(), Vec::new());
+    let (mut secret_paths, mut ref_paths, mut trust_paths) = (Vec::new(), Vec::new(), Vec::new());
     for rec in Records::new(&items).flatten() {
         if let Ok(p) = rec.text() {
             if rec.tag == g::D_SECRET_PATH {
                 secret_paths.push(p.to_owned());
             } else if rec.tag == g::D_REF_PATH {
                 ref_paths.push(p.to_owned());
+            } else if rec.tag == g::D_TRUST_PATH {
+                trust_paths.push(p.to_owned());
             }
         }
     }
     let Ok(mut doc) = yaml::from_str::<Value>(config_json) else {
-        return Ok((config_json.to_owned(), Vec::new()));
+        return Ok((config_json.to_owned(), Vec::new(), HashMap::new()));
     };
     reject_reserved_handles(&doc)?;
     let mut secrets: Vec<SecureVec> = Vec::new();
+    let mut trust_handles: HashMap<u32, busbar_host::tls::Trust> = HashMap::new();
     let ref_segs: Vec<Vec<String>> = ref_paths.iter().map(|p| parse_pointer(p)).collect();
     for (pointer, segs) in ref_paths.iter().zip(ref_segs.iter()) {
         visit_pointer(&mut doc, segs, &mut |node| {
@@ -548,13 +557,55 @@ fn bind_config_with(
             Ok(())
         })?;
     }
+    for pointer in &trust_paths {
+        let segs = parse_pointer(pointer);
+        visit_pointer(&mut doc, &segs, &mut |node| {
+            let bytes = match parse_inline_key(node) {
+                Some(key) => resolve(&key, false)?,
+                None => node
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(|raw| SecureVec::from(raw.as_bytes())),
+            };
+            if let Some(bytes) = bytes {
+                let pem = String::from_utf8(bytes.as_slice().to_vec()).map_err(|_| {
+                    Refusal::new(
+                        BOOT_FATAL,
+                        format!("D_TRUST_PATH `{pointer}` resolved to non-UTF-8 bytes"),
+                    )
+                })?;
+                let trust = busbar_host::tls::Trust {
+                    roots: false,
+                    anchors: vec![pem],
+                    pins: Vec::new(),
+                    pin_only: false,
+                };
+                if validate_trust {
+                    busbar_host::tls::Client::new(&trust).map_err(|why| {
+                        Refusal::new(
+                            BOOT_FATAL,
+                            format!("D_TRUST_PATH `{pointer}`: invalid trust anchor: {why}"),
+                        )
+                    })?;
+                }
+                let handle = u32::try_from(trust_handles.len() + 1)
+                    .map_err(|_| Refusal::new(BOOT_FATAL, "too many trust handles"))?;
+                trust_handles.insert(handle, trust);
+                *node = Value::Map(vec![(
+                    Value::Text("$trust".into()),
+                    Value::from(i64::from(handle)),
+                )]);
+            }
+            Ok(())
+        })?;
+    }
     check_undeclared(&doc, &mut Vec::new(), &ref_segs, &secrets)?;
-    if secret_paths.is_empty() && ref_paths.is_empty() {
-        return Ok((config_json.to_owned(), Vec::new()));
+    if secret_paths.is_empty() && ref_paths.is_empty() && trust_paths.is_empty() {
+        return Ok((config_json.to_owned(), Vec::new(), HashMap::new()));
     }
     let mut out = String::new();
     busbar_config::load::json(&doc, &mut out);
-    Ok((out, secrets))
+    Ok((out, secrets, trust_handles))
 }
 
 fn parse_pointer(pointer: &str) -> Vec<String> {
@@ -572,10 +623,13 @@ fn reject_reserved_handles(node: &busbar_plugin_sdk::yaml::prelude::Value) -> Re
     use busbar_plugin_sdk::yaml::prelude::*;
     match node {
         Value::Map(pairs) => {
-            if pairs.iter().any(|(k, _)| k.as_str() == Some("$secret")) {
+            if pairs
+                .iter()
+                .any(|(k, _)| matches!(k.as_str(), Some("$secret" | "$trust")))
+            {
                 return Err(Refusal::new(
                     3129,
-                    "reserved `$secret` handle is not allowed in config",
+                    "reserved `$secret`/`$trust` handle is not allowed in config",
                 ));
             }
             pairs
@@ -634,7 +688,7 @@ fn check_undeclared<'a>(
             if pairs.len() == 1
                 && matches!(
                     pairs.first().and_then(|(k, _)| k.as_str()),
-                    Some("$secret" | "literal")
+                    Some("$secret" | "$trust" | "literal")
                 )
             {
                 return Ok(());
