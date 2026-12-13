@@ -108,6 +108,10 @@ pub struct Member {
     pub provider_json: String,
     /// Child process command (`command: { argv, cwd, env }`) for a stdio registration.
     pub command: Option<busbar_config::StdioCommand>,
+    /// Scalar member parameters forwarded to the plane via `Target.params`.
+    pub params: Vec<(String, String)>,
+    /// Hook names attached directly to this member entry (`hooks: [...]`).
+    pub hooks: Vec<String>,
 }
 
 impl Member {
@@ -143,6 +147,8 @@ pub struct Set {
     /// The carrier its callers present their own upstream key on, for a set whose members are
     /// `upstream_credentials: passthrough` (fixed at assembly; `None` for every other set).
     pub caller: Option<Caller>,
+    /// Hook names attached directly to this member set (`hooks: [...]`).
+    pub hooks: Vec<String>,
 }
 
 /// The one head field a passthrough set reads the caller's own upstream key from (rc1's `CallerCarrier`), and
@@ -257,6 +263,8 @@ pub struct Snapshot {
     pub routes: Vec<Route>,
     pub members: Vec<Member>,
     pub sets: Vec<Set>,
+    /// Hook names attached at the plane section level (`<term>.hooks`).
+    pub section_hooks: Vec<String>,
     /// The walk routes not mounted (their path patterns): the plane states wire formats and its block configures
     /// no member, so they have nothing to reach (rc1's empty-walk mount rule; D_ROUTE_EMPTY_WALK keeps one).
     pub unmounted: Vec<String>,
@@ -693,6 +701,8 @@ impl Snapshot {
                     private_reach: true,
                     provider_json: "{}".to_owned(),
                     command: None,
+                    params: entry.params.clone(),
+                    hooks: entry.hooks.clone(),
                 });
                 continue;
             }
@@ -722,6 +732,8 @@ impl Snapshot {
                     private_reach: true,
                     provider_json: "{}".to_owned(),
                     command: Some(command.clone()),
+                    params: entry.params.clone(),
+                    hooks: entry.hooks.clone(),
                 });
                 continue;
             }
@@ -836,6 +848,8 @@ impl Snapshot {
                     || settled.outbound.allow_private,
                 provider_json: project_provider(&provider.extra, &schema_keys),
                 command: None,
+                params: entry.params.clone(),
+                hooks: entry.hooks.clone(),
             });
         }
         let sets = walks
@@ -878,6 +892,7 @@ impl Snapshot {
                         .unwrap_or(false),
                     breaker: walks.set_breaker.get(set_idx).copied().flatten(),
                     caller: None,
+                    hooks: walks.set_hooks.get(set_idx).cloned().unwrap_or_default(),
                 }
             })
             .collect::<Vec<Set>>();
@@ -978,6 +993,7 @@ impl Snapshot {
             routes,
             members,
             sets,
+            section_hooks: settled.plane_hooks(term),
             unmounted,
             enveloped,
             said,
@@ -2617,6 +2633,8 @@ mod binding_tests {
             private_reach,
             provider_json: "{}".into(),
             command: None,
+            params: Vec::new(),
+            hooks: Vec::new(),
         };
         use busbar_host::egress::Reach;
         assert_eq!(member("http", true, false).egress_reach(), Reach::Loopback);

@@ -50,6 +50,11 @@ struct BoundHook {
     grant: HookGrant,
     output_overlap_bytes: usize,
     expose_message: bool,
+    global: bool,
+}
+
+fn is_active(bound: &BoundHook, attached: &[&str]) -> bool {
+    bound.global || attached.iter().any(|&name| name == bound.name)
 }
 
 struct TapJob {
@@ -187,13 +192,11 @@ impl HookRuntime {
             if meta.words.is_empty() {
                 continue;
             }
-            let opened = Arc::new(Hook::open(
-                img,
-                img.alias.as_ref(),
-                b"{}",
-                opening,
-                Accept::default(),
-            )?);
+            let Ok(opened) = Hook::open(img, img.alias.as_ref(), b"{}", opening, Accept::default())
+            else {
+                continue;
+            };
+            let opened = Arc::new(opened);
             for w in &meta.words {
                 rt.word_hooks.insert(w.clone(), Arc::clone(&opened));
             }
@@ -284,28 +287,47 @@ impl HookRuntime {
             grant: def.grant,
             output_overlap_bytes: def.output_overlap_bytes,
             expose_message: def.expose_message,
+            global: def.global,
         })
     }
 
-    pub fn has_route_work(&self, strategy: Option<&str>) -> bool {
-        !self.route_gates.is_empty() || strategy.is_some_and(|w| self.word_hooks.contains_key(w))
+    #[must_use]
+    pub fn has_route_work(&self, strategy: Option<&str>, attached: &[&str]) -> bool {
+        self.route_gates.iter().any(|b| is_active(b, attached))
+            || strategy.is_some_and(|w| self.word_hooks.contains_key(w))
+            || attached.iter().any(|&w| self.word_hooks.contains_key(w))
     }
 
-    pub fn has_send_work(&self) -> bool {
-        !self.send_gates.is_empty() || !self.send_taps.is_empty()
+    /// Whether any route gate (global, section, or any entry/set) requests request-body projection (`RQ_PROJECT`).
+    #[must_use]
+    pub fn has_project_work(&self, attached: &[&str]) -> bool {
+        self.route_gates
+            .iter()
+            .any(|b| is_active(b, attached) && b.grant != HookGrant::None)
     }
 
-    pub fn has_output_work(&self) -> bool {
-        !self.output_gates.is_empty() || !self.output_taps.is_empty()
+    #[must_use]
+    pub fn has_send_work(&self, attached: &[&str]) -> bool {
+        self.send_gates.iter().any(|b| is_active(b, attached))
+            || self.send_taps.iter().any(|b| is_active(b, attached))
     }
 
-    pub fn has_notify_work(&self) -> bool {
-        !self.notify_taps.is_empty()
+    #[must_use]
+    pub fn has_output_work(&self, attached: &[&str]) -> bool {
+        self.output_gates.iter().any(|b| is_active(b, attached))
+            || self.output_taps.iter().any(|b| is_active(b, attached))
     }
 
-    pub fn max_output_overlap(&self) -> usize {
+    #[must_use]
+    pub fn has_notify_work(&self, attached: &[&str]) -> bool {
+        self.notify_taps.iter().any(|b| is_active(b, attached))
+    }
+
+    #[must_use]
+    pub fn max_output_overlap(&self, attached: &[&str]) -> usize {
         self.output_gates
             .iter()
+            .filter(|b| is_active(b, attached))
             .map(|h| h.output_overlap_bytes)
             .max()
             .unwrap_or(0)
@@ -317,11 +339,11 @@ impl HookRuntime {
     /// Returns [`HookReject`] if a route gate vetoes the request or fails closed.
     pub async fn rank_route(
         &self,
-        strategy: Option<&str>,
+        (strategy, attached): (Option<&str>, &[&str]),
         members: &[crate::snapshot::Member],
         candidates: &[hcodec::CandidateIn<'_>],
         signals: &[(u32, hcodec::ViewFact<'_>)],
-        body: Option<&[u8]>,
+        content: Option<(&[u8], Option<&str>)>,
         eligible: &mut Vec<usize>,
     ) -> Result<(), HookReject> {
         let hv = hook_view(signals, candidates, None, None);
@@ -329,7 +351,7 @@ impl HookRuntime {
             return if let Some(b) = self
                 .route_gates
                 .iter()
-                .find(|b| b.on_error == HookOnError::FailClosed)
+                .find(|b| is_active(b, attached) && b.on_error == HookOnError::FailClosed)
             {
                 Err(reject(
                     Some(&b.name),
@@ -340,7 +362,13 @@ impl HookRuntime {
                 Ok(())
             };
         };
-        if let Some(word) = strategy {
+        let word = strategy.or_else(|| {
+            attached
+                .iter()
+                .copied()
+                .find(|&w| self.word_hooks.contains_key(w))
+        });
+        if let Some(word) = word {
             if let Some(hook) = self.word_hooks.get(word) {
                 let mut sigs = signals.to_vec();
                 sigs.push((h::S_ROUTING_POLICY, hcodec::ViewFact::Text(word)));
@@ -358,14 +386,14 @@ impl HookRuntime {
                 }
             }
         }
-        for bound in &self.route_gates {
+        for bound in self.route_gates.iter().filter(|b| is_active(b, attached)) {
             let granted = match (bound.grant != HookGrant::None)
-                .then_some(body)
+                .then_some(content)
                 .flatten()
-                .filter(|b| !b.is_empty())
+                .filter(|(b, _)| !b.is_empty())
             {
-                Some(b) => {
-                    match encode_view_bytes(&hook_view(signals, candidates, Some(b), None), None) {
+                Some((b, ct)) => {
+                    match encode_view_bytes(&hook_view(signals, candidates, Some(b), ct), None) {
                         Some(v) => Some(v),
                         None if bound.on_error == HookOnError::FailClosed => {
                             return Err(reject(
@@ -395,6 +423,69 @@ impl HookRuntime {
             }
         }
         Ok(())
+    }
+
+    /// Point 2 (`POINT_REWRITE`): runs attached `rw` hooks that declare `POINT_REWRITE` over the plane's
+    /// projected content/conversation document and returns the rewritten bytes when any hook rewrote it.
+    ///
+    /// # Errors
+    /// Returns [`HookReject`] if a rewrite gate vetoes the request or fails closed.
+    pub async fn rewrite_request(
+        &self,
+        attached: &[&str],
+        signals: &[(u32, Vf<'_>)],
+        doc: &[u8],
+        content_type: Option<&str>,
+    ) -> Result<Option<Vec<u8>>, HookReject> {
+        let mut current = doc.to_vec();
+        let mut changed = false;
+        for bound in self.route_gates.iter().filter(|b| {
+            is_active(b, attached)
+                && b.grant == HookGrant::Rw
+                && (b.hook.meta().points & (1 << h::POINT_REWRITE) != 0)
+        }) {
+            let hv = hook_view(signals, &[], Some(&current), content_type);
+            let Some(view) = encode_view_bytes(&hv, None) else {
+                if bound.on_error == HookOnError::FailClosed {
+                    return Err(reject(
+                        Some(&bound.name),
+                        503,
+                        "rewrite gate view encoding failed",
+                    ));
+                }
+                continue;
+            };
+            match bound
+                .hook
+                .call(h::POINT_REWRITE, &view, bound.timeout)
+                .await
+            {
+                Ok(out) if out.verb == h::VERB_REJECT => {
+                    let msg = if bound.expose_message {
+                        out.message.unwrap_or_else(|| POLICY_REFUSED_MSG.into())
+                    } else {
+                        POLICY_REFUSED_MSG.into()
+                    };
+                    return Err(reject(
+                        Some(&bound.name),
+                        out.reject_status.unwrap_or(403),
+                        msg,
+                    ));
+                }
+                Ok(out) if out.verb == h::VERB_REWRITE => {
+                    if let Some(next) = out.rewrite {
+                        current = next;
+                        changed = true;
+                    }
+                }
+                Ok(_) => {}
+                Err(why) if bound.on_error == HookOnError::FailClosed => {
+                    return Err(reject(Some(&bound.name), 503, why));
+                }
+                Err(_) => {}
+            }
+        }
+        Ok(changed.then_some(current))
     }
 
     fn apply_route_outcome(
@@ -488,6 +579,7 @@ impl HookRuntime {
     /// Returns [`HookReject`] if a send gate vetoes the request, attempts an unauthorized rewrite, or fails closed.
     pub async fn gate_send(
         &self,
+        attached: &[&str],
         method: &str,
         path: &str,
         wire_format: &str,
@@ -495,7 +587,7 @@ impl HookRuntime {
         resend: bool,
     ) -> Result<bool, HookReject> {
         let mut rewritten = false;
-        for bound in &self.send_gates {
+        for bound in self.send_gates.iter().filter(|b| is_active(b, attached)) {
             let ms = u64::try_from(bound.timeout.as_millis()).unwrap_or(5000);
             let mut sigs = vec![
                 (h::S_STAGE, Vf::U(h::STAGE_SEND)),
@@ -521,7 +613,7 @@ impl HookRuntime {
                 (h::S_PATH, Vf::Text(path)),
                 (h::S_FINAL, Vf::U(1)),
             ];
-            emit_taps(tx, &self.send_taps, &sigs, body, wire_format);
+            emit_taps(tx, &self.send_taps, attached, &sigs, body, wire_format);
         }
         Ok(rewritten)
     }
@@ -532,12 +624,13 @@ impl HookRuntime {
     /// Returns [`HookReject`] if an output gate vetoes the response, attempts an unauthorized rewrite, or fails closed.
     pub async fn gate_output(
         &self,
+        attached: &[&str],
         wire_format: &str,
         prior_tail: &[u8],
         body: &mut Vec<u8>,
         final_window: bool,
     ) -> Result<(), HookReject> {
-        for bound in &self.output_gates {
+        for bound in self.output_gates.iter().filter(|b| is_active(b, attached)) {
             let mut sigs = vec![
                 (h::S_STAGE, Vf::U(h::STAGE_OUTPUT)),
                 (h::S_GRANT, Vf::U(grant_u64(bound.grant))),
@@ -562,17 +655,23 @@ impl HookRuntime {
             if final_window {
                 sigs.push((h::S_FINAL, Vf::U(1)));
             }
-            emit_taps(tx, &self.output_taps, &sigs, body, wire_format);
+            emit_taps(tx, &self.output_taps, attached, &sigs, body, wire_format);
         }
         Ok(())
     }
 
     /// Point 4 (`POINT_NOTIFY`): fire-and-forget post-exchange summary tap.
-    pub fn notify_exchange(&self, status: u16, member: Option<&str>, outcome: &str) {
+    pub fn notify_exchange(
+        &self,
+        attached: &[&str],
+        status: u16,
+        member: Option<&str>,
+        outcome: &str,
+    ) {
         let Some(tx) = &self.tap_tx else {
             return;
         };
-        for bound in &self.notify_taps {
+        for bound in self.notify_taps.iter().filter(|b| is_active(b, attached)) {
             let mut sigs = vec![
                 (h::S_STAGE, Vf::U(h::STAGE_RESPONSE)),
                 (h::S_STATUS, Vf::U(u64::from(status))),
@@ -589,11 +688,12 @@ impl HookRuntime {
 fn emit_taps(
     tx: &tokio::sync::mpsc::Sender<TapJob>,
     taps: &[BoundHook],
+    attached: &[&str],
     sigs: &[(u32, hcodec::ViewFact<'_>)],
     body: &[u8],
     wire_format: &str,
 ) {
-    for bound in taps {
+    for bound in taps.iter().filter(|b| is_active(b, attached)) {
         let conv = (bound.grant != HookGrant::None).then_some(body);
         send_tap(tx, bound, &hook_view(sigs, &[], conv, Some(wire_format)));
     }
