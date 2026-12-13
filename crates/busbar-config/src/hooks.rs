@@ -160,15 +160,6 @@ impl Settled {
                 .unwrap_or(name)
                 .to_owned();
             let settings_json = settings_of(def);
-            let on_error = match def.get("on_error").and_then(Value::as_str) {
-                Some("fail_open" | "open" | "allow" | "weighted") => HookOnError::FailOpen,
-                _ => HookOnError::FailClosed,
-            };
-            let timeout_ms = def
-                .get("timeout_ms")
-                .and_then(Value::as_u64)
-                .filter(|&ms| ms > 0)
-                .unwrap_or(5_000);
             let grant = match def
                 .get("grant")
                 .or_else(|| def.get("prompt"))
@@ -179,6 +170,21 @@ impl Settled {
                 Some("ro" | "read_only") => HookGrant::Ro,
                 _ => HookGrant::None,
             };
+            let on_error = match def.get("on_error").and_then(Value::as_str) {
+                Some("fail_open" | "open" | "allow" | "weighted" | "nothing") => {
+                    HookOnError::FailOpen
+                }
+                Some(_) => HookOnError::FailClosed,
+                None => match grant {
+                    HookGrant::Rw => HookOnError::FailClosed,
+                    HookGrant::None | HookGrant::Ro => HookOnError::FailOpen,
+                },
+            };
+            let timeout_ms = def
+                .get("timeout_ms")
+                .and_then(Value::as_u64)
+                .filter(|&ms| ms > 0)
+                .unwrap_or(5_000);
             let output_overlap_bytes = def
                 .get("output_overlap_bytes")
                 .and_then(Value::as_u64)
@@ -261,5 +267,26 @@ mod tests {
         let hooks = settled.hooks();
         assert_eq!(hooks.len(), 1);
         assert!(hooks[0].tap, "kind: tap must set tap=true");
+    }
+
+    #[test]
+    fn hooks_on_error_defaults_match_grant_matrix() {
+        use super::HookOnError;
+        let settled = crate::load::read(
+            "config_version: 1\nauth: {chain: [anonymous]}\nhooks:\n\
+             \x20 none_def: { module: webrequest }\n\
+             \x20 ro_def: { module: webrequest, prompt: ro }\n\
+             \x20 rw_def: { module: webrequest, prompt: rw }\n\
+             \x20 explicit_nothing: { module: webrequest, prompt: rw, on_error: nothing }\n\
+             \x20 explicit_reject: { module: webrequest, prompt: ro, on_error: reject }\n",
+        )
+        .expect("settles");
+        let hooks = settled.hooks();
+        let by = |n: &str| hooks.iter().find(|h| h.name == n).expect("hook").on_error;
+        assert_eq!(by("none_def"), HookOnError::FailOpen);
+        assert_eq!(by("ro_def"), HookOnError::FailOpen);
+        assert_eq!(by("rw_def"), HookOnError::FailClosed);
+        assert_eq!(by("explicit_nothing"), HookOnError::FailOpen);
+        assert_eq!(by("explicit_reject"), HookOnError::FailClosed);
     }
 }

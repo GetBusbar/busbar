@@ -305,24 +305,33 @@
 # create-only CAS audit writes, atomic key+audit store commits, pinned in-flight mint groups, serialized admin_auth overlay lock,
 # 1 MiB inspector cap + bounded pipe timeouts + reaping test, rate-limited 403/429 key refusal audits, EOF-first stdio loop)
 # + boilerplate compaction; exact count 160034 -> 160041 (+7; 6-crate rc3 total 59268 / 59291 C-43 ceiling, -7 vs dev).
+# rc3 Wave A+B P0 security, defaults & correctness fixes (DE-E01..DE-E10: AES-256-GCM issued secrets + at-rest fence,
+# plugins.trust.fips_strict, pre-write fetch seal+expiry, keys-rollback floor, pre-dlopen Store floors + bootstrap pin,
+# 0400 read-only staging + cross-platform digest checks, inline allow_private & OPERATOR_INFRASTRUCTURE private_reach,
+# credential-free plaintext guard, outbound TLS destination union + mTLS client_identity + CA/expiry/wildcard validation;
+# SB-01..SB-12, SB-15: admin_listen/admin_auth defaults, max_inbound_concurrent: 0, >32 MiB request body, built-in
+# /metrics & /metrics/hooks, enterprise IdP admin_scope/max_admin_scope, roots: system, plugins.fetch release/env,
+# --providers CWD + env interpolation, /device_authorization + /oauth/device + /par, require_if_match, hooks on_error,
+# CACHE_MAX=8192/300s; fail-at-boot validation). Owner ruling 13 Dec: C-43 ceiling adjusted to 60,500 (actual 60,499;
+# 1.5.5 migrator extraction -2,166 LOC follows in MR 2); exact count 160034 -> 161269 (+1235).
 # crate	lines
 
 busbar	13
-busbar-admin	8304
+busbar-admin	8615
 busbar-artifact-metadata	788
 busbar-artifact-verifier	3974
-busbar-config	7325
+busbar-config	7557
 busbar-contract	20428
-busbar-core	1727
+busbar-core	1833
 busbar-crypto	3452
 busbar-crypto-backend	1797
-busbar-engine	32925
+busbar-engine	33058
 busbar-errors	48
 busbar-ffi	5104
-busbar-host	8932
+busbar-host	9389
 busbar-kernel-breaker	1736
 busbar-plugin-sdk	39189
 busbar-ports	2734
 busbar-seal	41
 plugin-loader	21514
-total	160031
+total	161270
