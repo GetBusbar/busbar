@@ -208,15 +208,7 @@ impl Chain {
                             ids: delegate.ids,
                         });
                     }
-                    return match keys.verified(token) {
-                        Some((id, _, _)) if keys.entry(&id).is_some_and(|e| !e.key.enabled) => {
-                            Outcome::Disabled
-                        }
-                        Some((id, admin, held)) => {
-                            Outcome::Verified(Principal::Key { id, admin, held })
-                        }
-                        None => Outcome::Unverified { presented: true },
-                    };
+                    return key_outcome(keys, keys.verified(token));
                 }
                 Link::Plugin { .. } if core_key.is_some() => {}
                 Link::Plugin {
@@ -238,15 +230,7 @@ impl Chain {
                                 None => return Outcome::Unavailable,
                             }
                         }
-                        return match keys.issued_owner(kind, &subject) {
-                            Some((id, _, _)) if keys.entry(&id).is_some_and(|e| !e.key.enabled) => {
-                                Outcome::Disabled
-                            }
-                            Some((id, admin, held)) => {
-                                Outcome::Verified(Principal::Key { id, admin, held })
-                            }
-                            None => Outcome::Unverified { presented: true },
-                        };
+                        return key_outcome(keys, keys.issued_owner(kind, &subject));
                     }
                     Verdict::Identity {
                         subject,
@@ -445,12 +429,30 @@ impl Chain {
     }
 }
 
+fn key_outcome(keys: &Keys, found: Option<(String, Option<String>, Held)>) -> Outcome {
+    match found {
+        Some((id, _, _)) if keys.entry(&id).is_some_and(|e| !e.key.enabled) => Outcome::Disabled,
+        Some((id, admin, held)) => Outcome::Verified(Principal::Key { id, admin, held }),
+        None => Outcome::Unverified { presented: true },
+    }
+}
+
 /// The linked auth image a member's module word names: the image's name, `busbar-auth-<module>`, or its
 /// `auth-<module>` row.
 fn auth_image<'i>(images: &'i [Image], module: &str) -> Option<&'i Image> {
     images
         .iter()
         .find(|image| image.kind == KindCode::Auth && image.answers_to(module))
+}
+
+fn head_key_token(head: Records<'_>) -> Option<&str> {
+    head.flatten()
+        .find_map(|rec| {
+            let (name, value) = (rec.tag == g::PAIR).then(|| rec.pair().ok())??;
+            name.eq_ignore_ascii_case("authorization")
+                .then(|| bearer_token(value))?
+        })
+        .filter(|t| t.starts_with(TOKEN_PREFIX))
 }
 
 /// The token of one `authorization` value: the `Bearer` scheme (any case), one or more spaces, then the token.
@@ -598,6 +600,8 @@ pub struct Keys {
     changed: tokio::sync::watch::Sender<u64>,
     /// Optional durable store holding persisted key rows across restarts.
     store: Mutex<Option<Arc<crate::store::CoreStore>>>,
+    /// Exact persisted bytes last read from or committed to `store`, used as the CAS precondition.
+    last_raw: Mutex<Option<Vec<u8>>>,
     /// Serializes snapshot writes so an earlier mutation can never overwrite a newer revoke/rotation.
     persist_lock: Mutex<()>,
 }
@@ -635,6 +639,7 @@ impl Keys {
             tickets: Mutex::default(),
             changed: tokio::sync::watch::channel(0).0,
             store: Mutex::default(),
+            last_raw: Mutex::default(),
             persist_lock: Mutex::default(),
         }
     }
@@ -657,39 +662,106 @@ impl Keys {
         self.index.load().get(id).cloned()
     }
 
-    /// Hydrates persisted keys from `store` and persists future key mutations into `store`.
-    pub fn attach_store(&self, store: Arc<crate::store::CoreStore>) {
-        if let Ok(Some(raw)) =
-            crate::store::host_get_sync(&store, "busbar.keys", "keys.v1", b"table")
-        {
-            let loaded = decode_keys(&raw);
-            if !loaded.is_empty() {
-                let mut rows = locked(&self.rows);
-                for key in loaded {
-                    if !rows.iter().any(|existing| existing.id == key.id) {
-                        rows.push(key);
-                    }
+    /// Hydrates persisted keys, delegate revocations and issued credentials from `store` and persists
+    /// future mutations into `store` with CAS version checks. Fails closed if reading or decoding fails.
+    pub fn attach_store(&self, store: Arc<crate::store::CoreStore>) -> Result<(), String> {
+        let _serial = locked(&self.persist_lock);
+        let raw = crate::store::host_get_sync(&store, "busbar.keys", "keys.v1", b"table")?;
+        if let Some(ref bytes) = raw {
+            let (loaded_keys, loaded_revoked, loaded_issued) = decode_state(bytes)?;
+            let mut rows = locked(&self.rows);
+            for k in loaded_keys {
+                if !rows.iter().any(|e| e.id == k.id) {
+                    rows.push(k);
                 }
-                self.sync_index(&rows);
+            }
+            self.sync_index(&rows);
+            let now = now_s();
+            let mut revoked = locked(&self.revoked);
+            for (id, exp) in loaded_revoked {
+                if exp > now && !revoked.iter().any(|(k, _)| k == &id) {
+                    revoked.push((id, exp));
+                }
+            }
+            let mut issued = locked(&self.issued);
+            for c in loaded_issued {
+                if !issued
+                    .iter()
+                    .any(|e| e.kind == c.kind && e.public_id == c.public_id)
+                {
+                    issued.push(c);
+                }
             }
         }
+        *locked(&self.last_raw) = raw;
         *locked(&self.store) = Some(store);
+        Ok(())
     }
 
-    fn persist(&self) {
-        let Some(store) = locked(&self.store).clone() else {
-            return;
-        };
+    fn mutate<R>(
+        &self,
+        mut apply: impl FnMut(
+            &mut Vec<Key>,
+            &mut Vec<(String, u64)>,
+            &mut Vec<Issued>,
+        ) -> Result<(R, bool), String>,
+    ) -> Result<R, String> {
         let _serial = locked(&self.persist_lock);
-        let bytes = {
-            let rows = locked(&self.rows);
-            encode_keys(&rows)
+        let Some(store) = locked(&self.store).clone() else {
+            let (mut rows, mut rev, mut iss) = (
+                locked(&self.rows),
+                locked(&self.revoked),
+                locked(&self.issued),
+            );
+            let (out, changed) = apply(&mut rows, &mut rev, &mut iss)?;
+            if changed {
+                self.sync_index(&rows);
+            }
+            drop((rows, rev, iss));
+            if changed {
+                self.notify();
+            }
+            return Ok(out);
         };
-        if let Err(why) =
-            crate::store::host_put_sync(&store, "busbar.keys", "keys.v1", b"table", &bytes)
-        {
-            eprintln!("busbar: key table persist failed: {why}");
+        for attempt in 0..8 {
+            let (mut rows, mut rev, mut iss, expected) = if attempt == 0 {
+                (
+                    locked(&self.rows).clone(),
+                    locked(&self.revoked).clone(),
+                    locked(&self.issued).clone(),
+                    locked(&self.last_raw).clone(),
+                )
+            } else {
+                let raw = crate::store::host_get_sync(&store, "busbar.keys", "keys.v1", b"table")?;
+                let (r, v, i) = match raw.as_deref() {
+                    Some(b) => decode_state(b)?,
+                    None => (Vec::new(), Vec::new(), Vec::new()),
+                };
+                (r, v, i, raw)
+            };
+            let (out, changed) = apply(&mut rows, &mut rev, &mut iss)?;
+            if !changed {
+                return Ok(out);
+            }
+            let next = encode_state(&rows, &rev, &iss)?;
+            if crate::store::host_cas_sync(
+                &store,
+                "busbar.keys",
+                "keys.v1",
+                b"table",
+                expected.as_deref(),
+                &next,
+            )? {
+                *locked(&self.issued) = iss;
+                *locked(&self.revoked) = rev;
+                self.sync_index(&rows);
+                *locked(&self.rows) = rows;
+                *locked(&self.last_raw) = Some(next);
+                self.notify();
+                return Ok(out);
+            }
         }
+        Err("key table write conflict after retries".to_owned())
     }
 
     /// Mints a short-lived ticket for `spec.resource` carrying `spec.record`, clamped to 1..=3600 seconds.
@@ -746,8 +818,7 @@ impl Keys {
             .ok_or_else(|| format!("{why}: no signing key is configured"))
     }
 
-    /// Mints a key: its row and its token, shown once. A stated expiry is the token's and the row's.
-    pub fn mint(&self, mint: Mint) -> Result<(Key, String), String> {
+    fn build_key(&self, mint: Mint) -> Result<(Key, String), String> {
         let signer = self.signer("signed-token minting is unavailable")?;
         let id = busbar_crypto::random::<16>().map_err(|e| format!("CSPRNG unavailable: {e:?}"))?;
         let exp = mint
@@ -772,12 +843,16 @@ impl Keys {
             generation: generation()?,
         };
         let token = signer.mint_for(&key.id, exp, &key.generation, key.audience.as_deref());
-        {
-            let mut rows = locked(&self.rows);
+        Ok((key, token))
+    }
+
+    /// Mints a key: its row and its token, shown once. A stated expiry is the token's and the row's.
+    pub fn mint(&self, mint: Mint) -> Result<(Key, String), String> {
+        let (key, token) = self.build_key(mint)?;
+        self.mutate(|rows, _, _| {
             rows.push(key.clone());
-            self.sync_index(&rows);
-        }
-        self.persist();
+            Ok(((), true))
+        })?;
         Ok((key, token))
     }
 
@@ -808,18 +883,7 @@ impl Keys {
     /// The admin-door refusal reason for a stored-key token (`bbk_`) signed by this node and holding an admin grant
     /// that is revoked or expired. Data-only keys and forged tokens return `None` (generic `credential_invalid`).
     pub fn admin_cred_reason(&self, head: Records<'_>) -> Option<&'static str> {
-        let token = head.flatten().find_map(|rec| {
-            if rec.tag != g::PAIR {
-                return None;
-            }
-            let (name, value) = rec.pair().ok()?;
-            name.eq_ignore_ascii_case("authorization")
-                .then(|| bearer_token(value))
-                .flatten()
-        })?;
-        if !token.starts_with(TOKEN_PREFIX) {
-            return None;
-        }
+        let token = head_key_token(head)?;
         let now = now_s();
         let (claims, token_expired) = self.signer.load_full()?.signed_key_claims(token, now)?;
         let index = self.index.load();
@@ -836,16 +900,7 @@ impl Keys {
 
     /// Whether `head` presents a stored-key token (`bbk_`) signed by this node whose token or key row is expired.
     pub fn is_expired_token(&self, head: Records<'_>) -> bool {
-        let token = head.flatten().find_map(|rec| {
-            if rec.tag != g::PAIR {
-                return None;
-            }
-            let (name, value) = rec.pair().ok()?;
-            name.eq_ignore_ascii_case("authorization")
-                .then(|| bearer_token(value))
-                .flatten()
-        });
-        let Some(token) = token.filter(|t| t.starts_with(TOKEN_PREFIX)) else {
+        let Some(token) = head_key_token(head) else {
             return false;
         };
         let now = now_s();
@@ -888,13 +943,13 @@ impl Keys {
     /// or one it minted (never its parent's or a sibling's). An id past its expiry, forged, or not the caller's to
     /// revoke is no such id (`false`, one answer for all). The revoked token, and every descendant, is refused from
     /// now on and every live answer on it is cut.
-    pub fn revoke_delegate(&self, caller: &Principal, id: &str) -> bool {
+    pub fn revoke_delegate(&self, caller: &Principal, id: &str) -> Result<bool, String> {
         let Some(signer) = self.signer.load_full() else {
-            return false;
+            return Ok(false);
         };
         let now = now_s();
         let Some(exp) = crate::tokens::id_exp(id).filter(|exp| *exp > now) else {
-            return false;
+            return Ok(false);
         };
         let allowed = match caller {
             Principal::Key { id: root, .. } => signer.id_belongs_to(id, root),
@@ -904,16 +959,17 @@ impl Keys {
             }
             Principal::Anonymous | Principal::Identity { .. } => false,
         };
-        if allowed {
-            let mut revoked = locked(&self.revoked);
+        if !allowed {
+            return Ok(false);
+        }
+        self.mutate(|_, revoked, _| {
             revoked.retain(|(_, until)| *until > now);
-            if !revoked.iter().any(|(known, _)| known == id) {
+            let added = !revoked.iter().any(|(known, _)| known == id);
+            if added {
                 revoked.push((id.to_owned(), exp));
             }
-            drop(revoked);
-            self.publish();
-        }
-        allowed
+            Ok((true, added))
+        })
     }
 
     /// rc1's self-serve mint (`issue_self_scoped`): the ONE key of `subject` as `provider` verified it, its grant
@@ -933,71 +989,74 @@ impl Keys {
         let fresh = generation().map_err(SelfMint::Failed)?;
         let id = busbar_crypto::random::<16>()
             .map_err(|e| SelfMint::Failed(format!("CSPRNG unavailable: {e:?}")))?;
-        let issued = {
-            let mut rows = locked(&self.rows);
-            let mine = |key: &&mut Key| {
-                key.deleted_at.is_none() && key.idp.as_ref().is_some_and(|(_, sub)| sub == subject)
-            };
-            match rows.iter_mut().find(mine) {
-                Some(key) => {
-                    // A 1.5.5 key of the subject names no provider (an unnamed binding): the token exchange adopts it,
-                    // as 1.5.5 found the key by its subject alone; one another provider minted is held.
-                    let hold = if key
-                        .idp
-                        .as_ref()
-                        .is_some_and(|(p, _)| !p.is_empty() && p != provider)
-                    {
-                        Some(SELF_OTHER_PROVIDER)
-                    } else if key.revoked {
-                        Some(SELF_REVOKED)
-                    } else if !key.enabled {
-                        Some(SELF_DISABLED)
-                    } else {
-                        None
-                    };
-                    if let Some(hold) = hold {
-                        return Err(SelfMint::Held(hold));
+        let new_id = format!("{KEY_ID_PREFIX}{}", hex_lower(&id));
+        let mut held: Option<&'static str> = None;
+        let issued = self
+            .mutate(|rows, _, _| {
+                held = None;
+                let mine = |key: &&mut Key| {
+                    key.deleted_at.is_none()
+                        && key.idp.as_ref().is_some_and(|(_, sub)| sub == subject)
+                };
+                match rows.iter_mut().find(mine) {
+                    Some(key) => {
+                        let hold = if key
+                            .idp
+                            .as_ref()
+                            .is_some_and(|(p, _)| !p.is_empty() && p != provider)
+                        {
+                            Some(SELF_OTHER_PROVIDER)
+                        } else if key.revoked {
+                            Some(SELF_REVOKED)
+                        } else if !key.enabled {
+                            Some(SELF_DISABLED)
+                        } else {
+                            None
+                        };
+                        if let Some(hold) = hold {
+                            held = Some(hold);
+                            return Ok((None, false));
+                        }
+                        if key.idp.as_ref().is_some_and(|(p, _)| p.is_empty()) {
+                            key.idp = Some((provider.to_owned(), subject.to_owned()));
+                            crate::pipeline::warn(&format!(
+                                "self-serve key {} adopted by identity provider `{provider}` (its 1.5.5 binding named none)",
+                                key.id
+                            ));
+                        }
+                        key.grants.clone_from(&grants);
+                        let token = signer.mint(&key.id, exp, &key.generation);
+                        Ok((Some((key.clone(), token)), true))
                     }
-                    if key.idp.as_ref().is_some_and(|(p, _)| p.is_empty()) {
-                        key.idp = Some((provider.to_owned(), subject.to_owned()));
-                        crate::pipeline::warn(&format!(
-                            "self-serve key {} adopted by identity provider `{provider}` (its 1.5.5 binding named none)",
-                            key.id
-                        ));
+                    None => {
+                        let key = Key {
+                            id: new_id.clone(),
+                            name: subject.to_owned(),
+                            admin: None,
+                            admin_verbs: None,
+                            group: Some(group.clone()),
+                            audience: None,
+                            grants: grants.clone(),
+                            labels: std::collections::BTreeMap::new(),
+                            created_at: now_s(),
+                            revoked: false,
+                            enabled: true,
+                            expires_at: None,
+                            deleted_at: None,
+                            idp: Some((provider.to_owned(), subject.to_owned())),
+                            generation: fresh.clone(),
+                        };
+                        let token = signer.mint(&key.id, exp, &key.generation);
+                        rows.push(key.clone());
+                        Ok((Some((key, token)), true))
                     }
-                    key.grants = grants;
-                    let token = signer.mint(&key.id, exp, &key.generation);
-                    let out = (key.clone(), token);
-                    self.sync_index(&rows);
-                    out
                 }
-                None => {
-                    let key = Key {
-                        id: format!("{KEY_ID_PREFIX}{}", hex_lower(&id)),
-                        name: subject.to_owned(),
-                        admin: None,
-                        admin_verbs: None,
-                        group: Some(group),
-                        audience: None,
-                        grants,
-                        labels: std::collections::BTreeMap::new(),
-                        created_at: now_s(),
-                        revoked: false,
-                        enabled: true,
-                        expires_at: None,
-                        deleted_at: None,
-                        idp: Some((provider.to_owned(), subject.to_owned())),
-                        generation: fresh,
-                    };
-                    let token = signer.mint(&key.id, exp, &key.generation);
-                    rows.push(key.clone());
-                    self.sync_index(&rows);
-                    (key, token)
-                }
-            }
-        };
-        self.publish();
-        Ok(issued)
+            })
+            .map_err(SelfMint::Failed)?;
+        if let Some(hold) = held {
+            return Err(SelfMint::Held(hold));
+        }
+        issued.ok_or_else(|| SelfMint::Failed("self-serve key mint did not complete".to_owned()))
     }
 
     /// A delegated token minted by this table's current signer ([`crate::tokens::Signer::mint_delegate`]): its id and
@@ -1028,13 +1087,18 @@ impl Keys {
             shape.id_len.saturating_sub(public_id.len()),
         )?);
         let secret = draw(&shape.secret_alphabet, shape.secret_len)?;
-        let (key, token) = self.mint(mint)?;
-        locked(&self.issued).push(Issued {
+        let (key, token) = self.build_key(mint)?;
+        let cred = Issued {
             key: key.id.clone(),
             kind: kind.to_owned(),
             public_id: public_id.clone(),
             secret: SecureVec(secret.clone().into_bytes()),
-        });
+        };
+        self.mutate(|rows, _, issued| {
+            rows.push(key.clone());
+            issued.push(cred.clone());
+            Ok(((), true))
+        })?;
         Ok((key, token, (public_id, secret)))
     }
 
@@ -1116,74 +1180,72 @@ impl Keys {
     }
 
     /// Revokes the key `id`: its token is refused from now on. The key as revoked, when it exists.
-    pub fn revoke(&self, id: &str) -> Option<Key> {
-        let mut rows = locked(&self.rows);
-        let key = rows.iter_mut().find(|key| key.id == id)?;
-        key.revoked = true;
-        let out = key.clone();
-        self.sync_index(&rows);
-        drop(rows);
-        self.publish();
-        Some(out)
+    pub fn revoke(&self, id: &str) -> Result<Option<Key>, String> {
+        self.mutate(|rows, _, _| {
+            let Some(key) = rows.iter_mut().find(|key| key.id == id) else {
+                return Ok((None, false));
+            };
+            key.revoked = true;
+            Ok((Some(key.clone()), true))
+        })
     }
 
     /// Applies `change` to the key `id` (not deleted). The key as changed, when it exists.
-    pub fn change(&self, id: &str, change: impl FnOnce(&mut Key)) -> Option<Key> {
-        let mut rows = locked(&self.rows);
-        let key = rows
-            .iter_mut()
-            .find(|key| key.id == id && key.deleted_at.is_none())?;
-        change(key);
-        let out = key.clone();
-        self.sync_index(&rows);
-        drop(rows);
-        self.publish();
-        Some(out)
+    pub fn change(
+        &self,
+        id: &str,
+        mut change: impl FnMut(&mut Key),
+    ) -> Result<Option<Key>, String> {
+        self.mutate(|rows, _, _| {
+            let Some(key) = rows
+                .iter_mut()
+                .find(|key| key.id == id && key.deleted_at.is_none())
+            else {
+                return Ok((None, false));
+            };
+            change(key);
+            Ok((Some(key.clone()), true))
+        })
     }
 
     /// Deletes the key `id`: its token is refused from now on. The key as deleted, when it existed.
-    pub fn delete(&self, id: &str) -> Option<Key> {
+    pub fn delete(&self, id: &str) -> Result<Option<Key>, String> {
         self.change(id, |key| key.deleted_at = Some(now_s()))
     }
 
     /// Rotates the key `id` (not revoked): a new generation and its token, every earlier token (and every delegate of
     /// one) refused from now on. The key and its new token, shown once; `Ok(None)` when there is no such key.
     pub fn rotate(&self, id: &str) -> Result<Option<(Key, String)>, String> {
-        let rotated = {
-            let mut rows = locked(&self.rows);
+        let fresh_gen = generation()?;
+        self.mutate(|rows, _, _| {
             // rc1 judges the key first (an unknown one is 404), then the signing key.
             let Some(key) = rows
                 .iter_mut()
                 .find(|key| key.id == id && key.deleted_at.is_none() && !key.revoked)
             else {
-                return Ok(None);
+                return Ok((None, false));
             };
             let signer = self.signer("cannot rotate a signed-token key")?;
-            key.generation = generation()?;
+            key.generation.clone_from(&fresh_gen);
             let token = signer.mint_for(
                 &key.id,
                 now_s().saturating_add(KEY_TTL_S),
                 &key.generation,
                 key.audience.as_deref(),
             );
-            let out = (key.clone(), token);
-            self.sync_index(&rows);
-            out
-        };
-        self.publish();
-        Ok(Some(rotated))
+            Ok((Some((key.clone(), token)), true))
+        })
     }
 
     /// Installs the signing key a reloaded or applied configuration names (`None`: it names none), as rc1 installs
     /// it: tokens the previous key signed verify no more.
     pub fn resign(&self, signer: Option<crate::tokens::Signer>) {
         self.signer.store(signer.map(Arc::new));
-        self.publish();
+        self.notify();
     }
 
     /// Tells every live answer a row changed.
-    fn publish(&self) {
-        self.persist();
+    fn notify(&self) {
         self.changed.send_modify(|n| *n = n.wrapping_add(1));
     }
 
@@ -1278,6 +1340,7 @@ const SELF_OTHER_PROVIDER: &str = "BUSBAR-4043: your self-serve key is on hold: 
      https://getbusbar.com/docs/1.6/errors/BUSBAR-4043";
 
 /// Wiped-on-drop byte buffer for issued credential secrets.
+#[derive(Clone)]
 struct SecureVec(Vec<u8>);
 
 impl Drop for SecureVec {
@@ -1287,6 +1350,7 @@ impl Drop for SecureVec {
 }
 
 /// One credential core issued for a key. Its secret is never printed.
+#[derive(Clone)]
 struct Issued {
     key: String,
     kind: String,
@@ -1342,9 +1406,24 @@ fn generation() -> Result<String, String> {
         .map_err(|e| format!("CSPRNG unavailable: {e:?}"))
 }
 
-fn encode_keys(rows: &[Key]) -> Vec<u8> {
+fn decode_hex(s: &str) -> Option<Vec<u8>> {
+    if s.len() & 1 != 0 {
+        return None;
+    }
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok())
+        .collect()
+}
+
+fn encode_state(
+    rows: &[Key],
+    revoked: &[(String, u64)],
+    issued: &[Issued],
+) -> Result<Vec<u8>, String> {
     use busbar_plugin_sdk::json;
-    let items: Vec<json::Value> = rows
+    let now = now_s();
+    let keys: Vec<json::Value> = rows
         .iter()
         .map(|k| {
             let grants: Vec<json::Value> =
@@ -1369,16 +1448,38 @@ fn encode_keys(rows: &[Key]) -> Vec<u8> {
             })
         })
         .collect();
-    json::to_vec(&json::Value::from(items)).unwrap_or_default()
+    let rev: Vec<json::Value> = revoked
+        .iter()
+        .filter(|(_, exp)| *exp > now)
+        .map(|(id, exp)| json::json!([id, exp]))
+        .collect();
+    let iss: Vec<json::Value> = issued
+        .iter()
+        .map(|c| json::json!([c.key, c.kind, c.public_id, hex_lower(&c.secret.0)]))
+        .collect();
+    json::to_vec(&json::json!({"keys": keys, "revoked": rev, "issued": iss}))
+        .map_err(|e| format!("key table encode failed: {e}"))
 }
 
-fn decode_keys(raw: &[u8]) -> Vec<Key> {
+type DecodedState = (Vec<Key>, Vec<(String, u64)>, Vec<Issued>);
+
+fn decode_state(raw: &[u8]) -> Result<DecodedState, String> {
     use busbar_plugin_sdk::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
-    let Ok(val) = json::parse_value(raw) else {
-        return Vec::new();
-    };
-    let Some(arr) = val.as_array() else {
-        return Vec::new();
+    let val = json::parse_value(raw).map_err(|e| format!("corrupt key table JSON: {e}"))?;
+    let (arr, rev_arr, iss_arr) = if let Some(arr) = val.as_array() {
+        (arr, None, None)
+    } else if val.as_object().is_some() {
+        let keys = val
+            .get("keys")
+            .and_then(json::Value::as_array)
+            .ok_or_else(|| "corrupt key table: missing keys array".to_owned())?;
+        (
+            keys,
+            val.get("revoked").and_then(json::Value::as_array),
+            val.get("issued").and_then(json::Value::as_array),
+        )
+    } else {
+        return Err("corrupt key table: expected JSON array or object".to_owned());
     };
     let mut out = Vec::with_capacity(arr.len());
     for item in arr {
@@ -1429,47 +1530,49 @@ fn decode_keys(raw: &[u8]) -> Vec<Key> {
                     a.get(1)?.as_str()?.to_owned(),
                 ))
             });
+        let str_of = |k| item.get(k).and_then(json::Value::as_str).map(str::to_owned);
+        let bool_of = |k, def| item.get(k).and_then(json::Value::as_bool).unwrap_or(def);
+        let u64_of = |k| item.get(k).and_then(json::Value::as_u64);
         out.push(Key {
             id: id.to_owned(),
-            name: item
-                .get("name")
-                .and_then(json::Value::as_str)
-                .unwrap_or_default()
-                .to_owned(),
-            admin: item
-                .get("admin")
-                .and_then(json::Value::as_str)
-                .map(str::to_owned),
+            name: str_of("name").unwrap_or_default(),
+            admin: str_of("admin"),
             admin_verbs,
-            group: item
-                .get("group")
-                .and_then(json::Value::as_str)
-                .map(str::to_owned),
-            audience: item
-                .get("audience")
-                .and_then(json::Value::as_str)
-                .map(str::to_owned),
+            group: str_of("group"),
+            audience: str_of("audience"),
             grants,
             labels,
-            created_at: item
-                .get("created_at")
-                .and_then(json::Value::as_u64)
-                .unwrap_or(0),
-            revoked: item
-                .get("revoked")
-                .and_then(json::Value::as_bool)
-                .unwrap_or(false),
-            enabled: item
-                .get("enabled")
-                .and_then(json::Value::as_bool)
-                .unwrap_or(true),
-            expires_at: item.get("expires_at").and_then(json::Value::as_u64),
-            deleted_at: item.get("deleted_at").and_then(json::Value::as_u64),
+            created_at: u64_of("created_at").unwrap_or(0),
+            revoked: bool_of("revoked", false),
+            enabled: bool_of("enabled", true),
+            expires_at: u64_of("expires_at"),
+            deleted_at: u64_of("deleted_at"),
             idp,
             generation: generation.to_owned(),
         });
     }
-    out
+    let revoked = rev_arr
+        .into_iter()
+        .flatten()
+        .filter_map(|p| {
+            let pair = p.as_array()?;
+            Some((pair.first()?.as_str()?.to_owned(), pair.get(1)?.as_u64()?))
+        })
+        .collect();
+    let issued = iss_arr
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            let a = item.as_array()?;
+            Some(Issued {
+                key: a.first()?.as_str()?.to_owned(),
+                kind: a.get(1)?.as_str()?.to_owned(),
+                public_id: a.get(2)?.as_str()?.to_owned(),
+                secret: SecureVec(decode_hex(a.get(3)?.as_str()?)?),
+            })
+        })
+        .collect();
+    Ok((out, revoked, issued))
 }
 
 #[cfg(test)]
@@ -1506,7 +1609,10 @@ mod tests {
         );
         assert_eq!(keys.verify(&format!("{token}x")), None);
         assert_eq!(keys.verify("bbk_not.a.signed.key"), None);
-        assert!(keys.revoke(&key.id).is_some_and(|k| k.revoked));
+        assert!(keys
+            .revoke(&key.id)
+            .expect("revokes")
+            .is_some_and(|k| k.revoked));
         assert_eq!(keys.verify(&token), None);
     }
 
@@ -1650,9 +1756,9 @@ mod review_tests {
             admin: None,
             held: held.clone(),
         };
-        assert!(!keys.revoke_delegate(&Principal::Anonymous, &j));
-        assert!(!keys.revoke_delegate(&caller, "dt_forged"));
-        assert!(keys.revoke_delegate(&caller, &j));
+        assert!(!keys.revoke_delegate(&Principal::Anonymous, &j).expect("ok"));
+        assert!(!keys.revoke_delegate(&caller, "dt_forged").expect("ok"));
+        assert!(keys.revoke_delegate(&caller, &j).expect("ok"));
         assert!(keys.verify_delegate(&bbd).is_none());
         assert_eq!(keys.lost(&admitted, None, now), Some("revoked"));
     }
@@ -1713,7 +1819,8 @@ mod self_serve_tests {
             keys.issue_self(("google", "alice"), grants(), "user:alice".into(), exp),
             Err(SelfMint::Held(words)) if words.contains("different sign-in provider")
         ));
-        keys.change(&first.id, |key| key.enabled = false);
+        keys.change(&first.id, |key| key.enabled = false)
+            .expect("changes");
         assert!(matches!(
             keys.issue_self(("okta", "alice"), grants(), "user:alice".into(), exp),
             Err(SelfMint::Held(words)) if words.contains("disabled it")
@@ -1752,7 +1859,7 @@ mod self_serve_tests {
             keys.issued_owner("sigv4", &public_id).map(|(id, _, _)| id),
             Some(key.id.clone())
         );
-        keys.revoke(&key.id);
+        keys.revoke(&key.id).expect("revokes");
         assert!(keys.issued_secret("sigv4", &public_id).is_empty());
         assert_eq!(keys.issued_owner("sigv4", &public_id), None);
     }
@@ -1791,7 +1898,8 @@ mod replay_and_adoption_tests {
             .expect("issues");
         keys.change(&key.id, |key| {
             key.idp = Some((String::new(), "alice".into()))
-        });
+        })
+        .expect("changes");
         let (adopted, _) = keys
             .issue_self(("google", "alice"), Vec::new(), "user:alice".into(), exp)
             .expect("an unnamed binding is adopted");
@@ -1801,5 +1909,33 @@ mod replay_and_adoption_tests {
             keys.issue_self(("okta", "alice"), Vec::new(), "user:alice".into(), exp),
             Err(SelfMint::Held(_))
         ));
+    }
+
+    #[test]
+    fn key_state_roundtrips_keys_delegate_revocations_and_issued_credentials() {
+        let now = now_s();
+        let keys = Keys::signed_by(crate::tokens::Signer::of_secret(&[7; 32]).ok());
+        let shape = busbar_plugin_sdk::host_side::codec::auth::IssuedShape {
+            id_prefix: "AKIA".into(),
+            id_len: 20,
+            id_alphabet: "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".into(),
+            secret_len: 40,
+            secret_alphabet: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+                .into(),
+        };
+        let (key, _, (pub_id, sec)) = keys
+            .mint_issuing(Mint::default(), "sigv4", &shape)
+            .expect("mints");
+        let revoked = vec![("dt_abc".to_owned(), now + 600)];
+        let raw =
+            encode_state(&locked(&keys.rows), &revoked, &locked(&keys.issued)).expect("encodes");
+        let (dec_keys, dec_rev, dec_iss) = decode_state(&raw).expect("decodes");
+        assert_eq!(dec_keys.len(), 1);
+        assert_eq!(dec_keys[0].id, key.id);
+        assert_eq!(dec_rev, revoked);
+        assert_eq!(dec_iss.len(), 1);
+        assert_eq!(dec_iss[0].public_id, pub_id);
+        assert_eq!(dec_iss[0].secret.0, sec.as_bytes());
+        assert!(decode_state(b"{not-json").is_err());
     }
 }

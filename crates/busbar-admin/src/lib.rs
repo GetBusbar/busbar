@@ -524,25 +524,31 @@ impl Admin {
         Who::of(outcome, self.node.keys())
     }
 
-    /// rc1's `key.create` audit row of a mint: `applied` on the key it minted, else `rejected`, and its sealed admin unit.
-    fn audit_mint(&self, who: &Who, answer: &Answer) {
-        let doc = if answer.status < 300 {
-            object(answer.body.as_bytes())
+    /// Audits every non-read key route attempt (`key.create`, `key.update`, `key.delete`, `key.rotate`, `key.revoke`).
+    fn audit_key_mutation(&self, who: &Who, method: &str, route: &str, answer: &Answer) {
+        let applied = answer.status < 300;
+        let (action, resource) = if (method, route) == ("POST", "/keys") {
+            let id = applied
+                .then(|| object(answer.body.as_bytes()))
+                .flatten()
+                .and_then(|doc| doc.get("id").and_then(Value::as_str).map(str::to_owned));
+            let res = id.map_or_else(|| "key".to_owned(), |id| format!("key:{id}"));
+            ("key.create", res)
+        } else if let Some(rest) = route.strip_prefix("/keys/") {
+            match (method, rest.split_once('/')) {
+                ("PATCH", None) => ("key.update", format!("key:{rest}")),
+                ("DELETE", None) => ("key.delete", format!("key:{rest}")),
+                ("POST", Some((id, "rotate"))) => ("key.rotate", format!("key:{id}")),
+                ("POST", Some((id, "revoke"))) => ("key.revoke", format!("key:{id}")),
+                _ => ("key.mutate", format!("key:{rest}")),
+            }
         } else {
-            None
+            ("key.mutate", "key".to_owned())
         };
-        let id = doc
-            .as_ref()
-            .and_then(|doc| doc.get("id"))
-            .and_then(Value::as_str);
-        let (resource, outcome) = match id {
-            Some(id) => (format!("key:{id}"), "applied"),
-            None => ("key".to_owned(), "rejected"),
-        };
+        let outcome = if applied { "applied" } else { "rejected" };
         let ledger = self.node.ledger();
-        ledger.admin("key.create", &resource, outcome, &who.principal);
-        // rc1 seals one admin unit per admin write that changed state.
-        if id.is_some() {
+        ledger.admin(action, &resource, outcome, &who.principal);
+        if applied {
             ledger.seal_admin(answer.status);
         }
     }
@@ -738,8 +744,8 @@ impl Admin {
                     keys::route_query(self.node.keys(), &self.groups, method, route, query, body)
                         .unwrap_or_else(|| Answer::new(404, ""))
                 };
-                if (method, route) == ("POST", "/keys") {
-                    self.audit_mint(who, &answer);
+                if !read && (route == "/keys" || route.starts_with("/keys/")) {
+                    self.audit_key_mutation(who, method, route, &answer);
                 }
                 answer
             }
@@ -1289,6 +1295,75 @@ mod tests {
     #[test]
     fn text_is_quoted_as_json() {
         assert_eq!(quote("a\"b\\c\n"), r#""a\"b\\c\n""#);
+    }
+
+    #[test]
+    fn all_key_mutations_are_audited() {
+        let admin = admin(Chain(vec![Link::Keys]), false);
+        let (key, token) = mint(&admin, Some("full"));
+        let line = bearer(&token);
+        let who = admin
+            .who(Records::new(head(&[("Authorization", &line)]).as_bytes()))
+            .expect("admitted");
+        let created = admin.route(&who, "POST", "/keys", &request(&[], br#"{"name":"t"}"#));
+        assert_eq!(created.status, 201);
+        let id = object(created.body.as_bytes())
+            .and_then(|d| d.get("id").and_then(Value::as_str).map(str::to_owned))
+            .expect("id");
+        assert_eq!(
+            admin
+                .route(
+                    &who,
+                    "PATCH",
+                    &format!("/keys/{id}"),
+                    &request(&[], br#"{"enabled":false}"#)
+                )
+                .status,
+            200
+        );
+        assert_eq!(
+            admin
+                .route(
+                    &who,
+                    "POST",
+                    &format!("/keys/{id}/rotate"),
+                    &request(&[], b"")
+                )
+                .status,
+            200
+        );
+        assert_eq!(
+            admin
+                .route(
+                    &who,
+                    "POST",
+                    &format!("/keys/{id}/revoke"),
+                    &request(&[], b"")
+                )
+                .status,
+            200
+        );
+        assert_eq!(
+            admin
+                .route(&who, "DELETE", &format!("/keys/{id}"), &request(&[], b""))
+                .status,
+            204
+        );
+        let audit = admin.route(&who, "GET", "/audit", &request(&[], b""));
+        for action in [
+            r#""action":"key.create""#,
+            r#""action":"key.update""#,
+            r#""action":"key.rotate""#,
+            r#""action":"key.revoke""#,
+            r#""action":"key.delete""#,
+        ] {
+            assert!(
+                audit.body.contains(action),
+                "expected {action} in audit log: {}",
+                audit.body
+            );
+        }
+        let _ = key;
     }
 }
 #[cfg(test)]

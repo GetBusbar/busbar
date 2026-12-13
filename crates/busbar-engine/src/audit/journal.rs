@@ -88,11 +88,10 @@ impl Journal {
         guard.push_str(name);
     }
 
-    pub(super) fn attach_store(&self, store: Arc<crate::store::CoreStore>) {
+    pub(super) fn attach_store(&self, store: Arc<crate::store::CoreStore>) -> Result<(), String> {
         use busbar_plugin_sdk::json::{self, JsonValueTrait as _};
         let chain_schema = format!("{AUDIT_STORE_SCHEMA}.{}", self.chain_name());
-        if let Ok(scanned) =
-            crate::store::host_scan_sync(&store, AUDIT_STORE_INSTANCE, &chain_schema)
+        let scanned = crate::store::host_scan_sync(&store, AUDIT_STORE_INSTANCE, &chain_schema)?;
         {
             let mut rows = self.rows();
             let (held, last, head) = &mut *rows;
@@ -101,6 +100,7 @@ impl Journal {
                     continue;
                 };
                 let seq = u64::from_be_bytes(arr);
+                *last = (*last).max(seq);
                 let Ok(doc) = json::parse_value(&val_bytes) else {
                     continue;
                 };
@@ -115,7 +115,6 @@ impl Journal {
                 if let Some((_, h)) = body.rsplit_once(r#","hash":""#) {
                     h.trim_end_matches('"').clone_into(head);
                 }
-                *last = (*last).max(seq);
                 if held.len() >= ROWS_MAX {
                     held.pop_front();
                 }
@@ -129,6 +128,7 @@ impl Journal {
             }
         }
         *lock(&self.store) = Some(store);
+        Ok(())
     }
 
     fn persist_row(&self, row: &Row) {

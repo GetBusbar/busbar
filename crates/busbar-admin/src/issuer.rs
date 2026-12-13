@@ -535,11 +535,16 @@ impl Issuer {
         request: &Request,
         browser: Option<(&str, Option<&str>)>,
     ) -> Opened {
-        if !self.seeded.swap(true, Ordering::AcqRel) {
+        if !self.seeded.load(Ordering::Acquire) {
+            let mut all_ok = true;
             for client in &self.provisioned {
                 if let Err(e) = self.server.register_client(client.clone()).await {
+                    all_ok = false;
                     say("WARN", &format!("a provisioned client was not kept: {e}"));
                 }
+            }
+            if all_ok {
+                self.seeded.store(true, Ordering::Release);
             }
         }
         // A client named by its metadata document is fetched and judged before the library looks it up.

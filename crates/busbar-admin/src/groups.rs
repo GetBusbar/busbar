@@ -265,6 +265,19 @@ impl Groups {
         *base = next_base;
     }
 
+    /// `DELETE /overlay/groups`: resets groups to config.yaml's `groups:` alone, removing API-created groups.
+    pub(crate) fn clear_overlay(&self, source: &str) {
+        let next = Self::from_config(source);
+        *self.rows() = next
+            .rows
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner);
+        *self.base.lock().unwrap_or_else(PoisonError::into_inner) = next
+            .base
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner);
+    }
+
     /// Whether `group` exists.
     pub(crate) fn exists(&self, group: &str) -> bool {
         self.rows().contains_key(group)
@@ -805,6 +818,29 @@ mod tests {
             res.body.contains(r#""on_exhaustion":"finish""#),
             "{}",
             res.body
+        );
+    }
+
+    #[test]
+    fn clear_overlay_removes_api_created_groups_and_keeps_base_groups() {
+        let base_cfg = "groups:\n  base-team: {}\n";
+        let groups = Groups::from_config(base_cfg);
+        let keys = Keys::signed_by(busbar_engine::tokens::Signer::of_secret(&[7; 32]).ok());
+        let created = groups
+            .route(
+                &keys,
+                "POST",
+                "/groups",
+                br#"{"name":"api-team","config":{}}"#,
+            )
+            .expect("group route");
+        assert_eq!(created.status, 201);
+        assert!(groups.exists("api-team"));
+        groups.clear_overlay(base_cfg);
+        assert!(groups.exists("base-team"));
+        assert!(
+            !groups.exists("api-team"),
+            "API-created group must be cleared"
         );
     }
 }

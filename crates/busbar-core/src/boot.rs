@@ -92,6 +92,10 @@ const PLUGIN_PREFLIGHT: u16 = 6009;
 /// rc1's CONFIG_SECTION_INVALID: a plane refused its block.
 const SECTION_INVALID: u16 = 3129;
 
+fn boot_fatal(why: impl Into<String>) -> Refusal {
+    Refusal::new(BOOT_FATAL, why.into())
+}
+
 /// rc1's refusal list: the coded head line, then one `  - ` line per refusal.
 fn listed(code: u16, items: &[String]) -> String {
     let mut out = format!("[error] {}", Refusal::new(code, "config validation failed"));
@@ -863,8 +867,7 @@ fn boot(
     );
     // Boot reads strictly (rc1's EnvSubst::Strict): an unset interpolated variable refuses it.
     if let Some(name) = settled.unset.first() {
-        let why = format!("config.yaml: unset environment variable: {name}");
-        return Err(Refusal::new(BOOT_FATAL, why).into());
+        return Err(boot_fatal(format!("config.yaml: unset environment variable: {name}")).into());
     }
     if !settled.refusals.is_empty() {
         return Err(Refused::Config(settled.refusals));
@@ -878,9 +881,9 @@ fn boot(
         let op_refs: Vec<&str> = ops.iter().map(String::as_str).collect();
         let mut refusals = settled.judge_mint_path(&op_refs);
         if refusals.is_empty() {
-            return Err(Refusal::new(BOOT_FATAL, busbar_engine::authn::EMPTY_CHAIN).into());
+            return Err(boot_fatal(busbar_engine::authn::EMPTY_CHAIN).into());
         }
-        refusals.push(Refusal::new(BOOT_FATAL, busbar_engine::authn::EMPTY_CHAIN).to_string());
+        refusals.push(boot_fatal(busbar_engine::authn::EMPTY_CHAIN).to_string());
         return Err(Refused::Config(refusals));
     }
     if chains.data.contains(&busbar_config::Member::Anonymous) {
@@ -902,8 +905,7 @@ fn boot(
     }
     // The plugin pre-flight `--validate` runs: a module only a dropped-in plugin supplies, the trust block, the
     // directory's tarballs (rc1 runs it before any image is opened).
-    busbar_host::image::dir::preflight(&settled.plugins, &images)
-        .map_err(|why| Refusal::new(BOOT_FATAL, why))?;
+    busbar_host::image::dir::preflight(&settled.plugins, &images).map_err(boot_fatal)?;
     if settled.plugins.enabled {
         let start = u32::try_from(images.len()).unwrap_or(0);
         images.extend(busbar_host::image::dir::load_ready(
@@ -938,10 +940,8 @@ fn boot(
         busbar_engine::store::opening_with(&images, &settled, preopened)?;
     publish_deployment_id(store.as_ref())?;
     if let Some(ref core_store) = store {
-        busbar_engine::transition::check_boot_fence(core_store)
-            .map_err(|why| Refusal::new(BOOT_FATAL, why))?;
-        check_first_party_high_water(core_store, &images)
-            .map_err(|why| Refusal::new(BOOT_FATAL, why))?;
+        busbar_engine::transition::check_boot_fence(core_store).map_err(boot_fatal)?;
+        check_first_party_high_water(core_store, &images).map_err(boot_fatal)?;
     }
     // Open `KindCode::Secret` custody (`secret-env`, `secret-file`, and operator `secrets:` instances).
     let custody = busbar_engine::secrets::SecretCustody::open(&images, &settled, &opening)?;
@@ -966,8 +966,7 @@ fn boot(
     }
     // The key-token signing secret (`auth.signing_key`), read before any listener is bound: one that does not
     // resolve, or is no 32-byte secret, refuses boot.
-    let signer = busbar_engine::tokens::Signer::configured(&settled)
-        .map_err(|why| Refusal::new(BOOT_FATAL, why))?;
+    let signer = busbar_engine::tokens::Signer::configured(&settled).map_err(boot_fatal)?;
     // Authenticate (step 4): the data and admin chains, opened over the linked auth images before any listener is
     // bound; an instance that does not open refuses the boot.
     let (data_chain, said) = busbar_engine::Chain::open_granting(
@@ -1023,10 +1022,14 @@ fn boot(
             };
             // The admin listener is the operator's, off the data path: one socket, one worker.
             if slot == ADMIN_SLOT {
-                admin_listeners.push(carriers::bind(addr, transport, 1, tls)?);
+                admin_listeners.push(
+                    carriers::bind(addr, transport, 1, tls)?
+                        .with_security_headers(settled.security_headers.clone()),
+                );
             } else {
                 listeners.push(
                     carriers::bind(addr, transport, workers, tls)?
+                        .with_security_headers(settled.security_headers.clone())
                         .with_upgrades(upgrade_transports.clone()),
                 );
             }
@@ -1098,8 +1101,12 @@ fn boot(
         node.ledger().set_chain_name(&node_id);
     }
     if let Some(ref core_store) = store {
-        node.keys().attach_store(Arc::clone(core_store));
-        node.ledger().attach_journal_store(Arc::clone(core_store));
+        node.keys()
+            .attach_store(Arc::clone(core_store))
+            .map_err(boot_fatal)?;
+        node.ledger()
+            .attach_journal_store(Arc::clone(core_store))
+            .map_err(boot_fatal)?;
     }
     node.remint(settled.minting());
     node.ledger().set_audit_sink(exports.audit_sender());

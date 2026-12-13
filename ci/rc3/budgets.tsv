@@ -19,9 +19,11 @@
 # +1,900 busbar-engine); sum remains 59,291 (C-43 ceiling unchanged).
 # Engine hot-path perf + validate D_TRUST_PATH parity (Fixes #1, #4, #6, #10, #11, #12): reallocated 270 unused lines
 # (-40 busbar-core, -95 busbar-admin, -115 busbar-config, -20 busbar-host -> +270 busbar-engine); sum remains 59,291 (C-43 ceiling unchanged).
+# Codex P0/P1 security & correctness fixes + Aikido stdio validation + HSTS/nosniff response headers + rc3 boilerplate compaction:
+# reallocated budget rows (-8 busbar-core, +38 busbar-admin, +54 busbar-config, +65 busbar-host, -149 busbar-engine); sum remains 59,291.
 busbar-errors	48
-busbar-core	1743
-busbar-admin	8184
-busbar-config	7498
-busbar-host	8887
-busbar-engine	32931
+busbar-core	1735
+busbar-admin	8222
+busbar-config	7552
+busbar-host	8952
+busbar-engine	32782

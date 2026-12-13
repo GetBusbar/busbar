@@ -289,24 +289,31 @@
 # P_BODY|P_END coalescing + reusable connection Sleep + empty-flush skip, lock-free ArcSwap Keys index + precomputed Grants,
 # write cursor + growing upstream read buffer, and --validate D_TRUST_PATH PEM verification):
 # exact count 159474 -> 159778 (+304; 6-crate rc3 total 59219 / 59291 C-43 ceiling).
+# rc3 Codex P0/P1 security & correctness fixes (CAS/fail-closed key table + delegate/issued persistence, TLS flush,
+# wrong-typed mint 400, repeatable-only retry + dispatched-after-send, audit journal fail-closed scan, all key mutations
+# audited, mass-deprovision guard, lifted password isolation, pack.rs signing-key subprocess isolation, REPLACE_MEMBERS
+# pagination, BearerLease custody renewal, output gate drain, byok walked clause, sign after gate_send, rendezvous
+# P_ERROR on reset/EOF, route gate original-index mapping, issuer seeded-after-success, delete_overlay after apply,
+# clear_overlay API groups, always-on probe/trust loops), Aikido stdio command validation, HSTS/nosniff security headers,
+# and rc3 boilerplate deduplication; exact count 159778 -> 159957 (+179; 6-crate rc3 total 59281 / 59291 C-43 ceiling).
 # crate	lines
 
 busbar	13
-busbar-admin	8178
+busbar-admin	8222
 busbar-artifact-metadata	788
 busbar-artifact-verifier	3974
-busbar-config	7487
+busbar-config	7552
 busbar-contract	20428
-busbar-core	1729
+busbar-core	1735
 busbar-crypto	3452
 busbar-crypto-backend	1797
-busbar-engine	32913
+busbar-engine	32772
 busbar-errors	48
 busbar-ffi	5104
-busbar-host	8864
+busbar-host	8952
 busbar-kernel-breaker	1736
 busbar-plugin-sdk	39189
 busbar-ports	2734
 busbar-seal	41
-plugin-loader	21303
-total	159778
+plugin-loader	21420
+total	159957

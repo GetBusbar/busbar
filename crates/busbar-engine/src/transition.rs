@@ -235,24 +235,32 @@ fn json_escape(raw: &str) -> String {
     out
 }
 
-fn fail(msg: String) -> TransitionResult {
+fn ok_out(stdout: String) -> TransitionResult {
     TransitionResult {
-        stdout: String::new(),
-        stderr: format!("[error] {msg}\n"),
-        code: FAILURE,
+        stdout,
+        stderr: String::new(),
+        code: 0,
         should_serve: false,
         store: None,
     }
 }
 
-fn usage(msg: String) -> TransitionResult {
+fn err_res(code: u8, msg: String) -> TransitionResult {
     TransitionResult {
         stdout: String::new(),
         stderr: format!("[error] {msg}\n"),
-        code: USAGE,
+        code,
         should_serve: false,
         store: None,
     }
+}
+
+fn fail(msg: String) -> TransitionResult {
+    err_res(FAILURE, msg)
+}
+
+fn usage(msg: String) -> TransitionResult {
+    err_res(USAGE, msg)
 }
 
 fn read_json_object(path: &str, what: &str) -> Result<(String, Value), String> {
@@ -363,29 +371,42 @@ pub fn run(
     attestation: Option<&str>,
     bootstrap: Option<&str>,
 ) -> TransitionResult {
+    match run_inner(images, settled, input, action, attestation, bootstrap) {
+        Ok(res) | Err(res) => res,
+    }
+}
+
+fn run_inner(
+    images: &[busbar_host::Image],
+    settled: &busbar_config::Settled,
+    input: &str,
+    action: &str,
+    attestation: Option<&str>,
+    bootstrap: Option<&str>,
+) -> Result<TransitionResult, TransitionResult> {
     let (module, settings) = settled.store();
     let ephemeral = busbar_host::image::dir::is_ephemeral_store(images, &module);
     let sha = hex_sha256(format!("{module}:{settings}").as_bytes());
     let store = match crate::store::opening(images, settled) {
         Ok((_, Some(store), _, _)) => store,
         Ok((_, None, _, _)) => {
-            return fail(format!(
+            return Err(fail(format!(
                 "principal transition requires an admitted store plugin for '{module}'"
-            ));
+            )));
         }
-        Err(refusal) => return fail(refusal.to_string()),
+        Err(refusal) => return Err(fail(refusal.to_string())),
     };
+    let read_state =
+        |store: &Arc<CoreStore>| -> Result<(Option<String>, Option<Vec<u8>>), TransitionResult> {
+            let head = crate::store::read_principal_head(store).map_err(fail)?;
+            let pending = crate::store::check_principal_pending(store).map_err(fail)?;
+            Ok((head, pending))
+        };
 
     match action {
         "inspect" => {
-            let head = match crate::store::read_principal_head(&store) {
-                Ok(h) => h,
-                Err(why) => return fail(why),
-            };
-            let pending = match crate::store::check_principal_pending(&store) {
-                Ok(p) => p.is_some(),
-                Err(why) => return fail(why),
-            };
+            let (head, pending_raw) = read_state(&store)?;
+            let pending = pending_raw.is_some();
             let ready = !pending && (ephemeral || head.is_some());
             let head_json = head
                 .as_deref()
@@ -417,33 +438,24 @@ pub fn run(
             reqs.sort();
             let required = !reqs.is_empty();
             let reqs_json = format!("[{}]", reqs.join(","));
-            let body = format!(
+            Ok(ok_out(format!(
                 "{{\"store_ephemeral\":{ephemeral},\"store_config_sha256\":{sha_json},\"principal_receipt_head_sha256\":{head_json},\"pending\":{pending},\"requirements\":{reqs_json},\"principal_format_required\":{required},\"principal_format_ready\":{ready}}}\n"
-            );
-            TransitionResult {
-                stdout: body,
-                stderr: String::new(),
-                code: 0,
-                should_serve: false,
-                store: None,
-            }
+            )))
         }
         "initialize-fresh" | "initialize-fresh-and-serve" => {
             if action == "initialize-fresh-and-serve" && !ephemeral {
-                return fail(
+                return Err(fail(
                     "initialize-fresh-and-serve is only permitted for ephemeral stores; use initialize-fresh for durable stores"
                         .into(),
-                );
+                ));
             }
             if bootstrap.is_some() && action != "initialize-fresh-and-serve" {
-                return usage(
+                return Err(usage(
                     "--fresh-record-bootstrap requires initialize-fresh-and-serve".into(),
-                );
+                ));
             }
-            let (text, doc) = match read_json_object(input, "principal transition receipt") {
-                Ok(v) => v,
-                Err(why) => return fail(why),
-            };
+            let (text, doc) =
+                read_json_object(input, "principal transition receipt").map_err(fail)?;
             let str_eq = |k: &str, want: &str| doc.get(k).and_then(Value::as_str) == Some(want);
             let is_true = |k: &str| doc.get(k).and_then(Value::as_bool) == Some(true);
             let valid = str_eq("store_config_sha256", &sha)
@@ -452,16 +464,14 @@ pub fn run(
                 && is_true("backend_quiesced")
                 && (!ephemeral || (is_true("ephemeral_instance") && is_true("exclusive_instance")));
             if !valid {
-                return fail(
+                return Err(fail(
                     "principal transition receipt does not match this store configuration".into(),
-                );
+                ));
             }
             let mut extra = Vec::new();
             if let Some(boot_path) = bootstrap {
-                let (boot_text, _) = match read_json_object(boot_path, "fresh-record-bootstrap") {
-                    Ok(v) => v,
-                    Err(why) => return fail(why),
-                };
+                let (boot_text, _) =
+                    read_json_object(boot_path, "fresh-record-bootstrap").map_err(fail)?;
                 extra.push((
                     "bootstrap",
                     b"fresh_records".as_slice(),
@@ -470,185 +480,143 @@ pub fn run(
             }
             let head = hex_sha256(text.as_bytes());
             // Absent-head + absent-pending CAS: a namespace cannot be initialized twice or clear an active fence.
-            if let Err(why) = crate::store::commit_principal_cas(
+            crate::store::commit_principal_cas(
                 &store,
                 None,
                 &head,
                 extra,
                 PendingMode::RequireAbsent,
-            ) {
-                return fail(format!(
+            )
+            .map_err(|why| {
+                fail(format!(
                     "failed to initialize fresh principal namespace: {why}"
-                ));
-            }
+                ))
+            })?;
             if action == "initialize-fresh-and-serve" {
-                TransitionResult {
-                    stdout: String::new(),
-                    stderr: String::new(),
-                    code: 0,
+                Ok(TransitionResult {
                     should_serve: true,
                     store: Some(store),
-                }
+                    ..ok_out(String::new())
+                })
             } else {
-                TransitionResult {
-                    stdout: format!(
-                        "{{\"ok\":true,\"action\":\"initialize-fresh\",\"principal_receipt_head_sha256\":{}}}\n",
-                        json_escape(&head)
-                    ),
-                    stderr: String::new(),
-                    code: 0,
-                    should_serve: false,
-                    store: None,
-                }
+                Ok(ok_out(format!(
+                    "{{\"ok\":true,\"action\":\"initialize-fresh\",\"principal_receipt_head_sha256\":{}}}\n",
+                    json_escape(&head)
+                )))
             }
         }
         "prepare" | "check" | "verify" => {
-            let (text, doc) = match read_json_object(input, "principal transition document") {
-                Ok(v) => v,
-                Err(why) => return fail(why),
-            };
+            let (text, doc) =
+                read_json_object(input, "principal transition document").map_err(fail)?;
             if doc_store_sha(&doc) != Some(sha.as_str()) {
-                return fail(
+                return Err(fail(
                     "principal transition document does not match store_config_sha256".into(),
-                );
+                ));
             }
-            let head = match crate::store::read_principal_head(&store) {
-                Ok(h) => h,
-                Err(why) => return fail(why),
-            };
-            let pending = match crate::store::check_principal_pending(&store) {
-                Ok(p) => p.is_some(),
-                Err(why) => return fail(why),
-            };
+            let (head, pending_raw) = read_state(&store)?;
             let digest = hex_sha256(text.as_bytes());
             if action == "check" {
-                if let Err(why) = check_previous_head(&doc, head.as_deref(), false) {
-                    return fail(why);
-                }
-                if doc.get("sender_quiesced").and_then(Value::as_bool) == Some(false)
-                    || doc.get("backend_quiesced").and_then(Value::as_bool) == Some(false)
-                    || doc
-                        .get("recovery_and_corrections_settled")
-                        .and_then(Value::as_bool)
-                        == Some(false)
+                check_previous_head(&doc, head.as_deref(), false).map_err(fail)?;
+                if [
+                    "sender_quiesced",
+                    "backend_quiesced",
+                    "recovery_and_corrections_settled",
+                ]
+                .iter()
+                .any(|k| doc.get(*k).and_then(Value::as_bool) == Some(false))
                 {
-                    return fail(
+                    return Err(fail(
                         "transition document does not attest quiescence and settled recovery"
                             .into(),
-                    );
+                    ));
                 }
-            } else if action == "verify" && (pending || head.as_deref() != Some(digest.as_str())) {
-                return fail(
+            } else if action == "verify"
+                && (pending_raw.is_some() || head.as_deref() != Some(digest.as_str()))
+            {
+                return Err(fail(
                     "stored principal receipt head does not match the completed transition document"
                         .into(),
-                );
+                ));
             }
-            TransitionResult {
-                stdout: format!(
-                    "{{\"ok\":true,\"action\":{},\"store_config_sha256\":{},\"plan_sha256\":{},\"document_sha256\":{}}}\n",
-                    json_escape(action),
-                    json_escape(&sha),
-                    json_escape(&digest),
-                    json_escape(&digest)
-                ),
-                stderr: String::new(),
-                code: 0,
-                should_serve: false,
-                store: None,
-            }
+            Ok(ok_out(format!(
+                "{{\"ok\":true,\"action\":{},\"store_config_sha256\":{},\"plan_sha256\":{},\"document_sha256\":{}}}\n",
+                json_escape(action),
+                json_escape(&sha),
+                json_escape(&digest),
+                json_escape(&digest)
+            )))
         }
         "apply" | "reauthorize" => {
-            let (text, doc) = match read_json_object(input, "principal transition document") {
-                Ok(v) => v,
-                Err(why) => return fail(why),
-            };
+            let (text, doc) =
+                read_json_object(input, "principal transition document").map_err(fail)?;
             if action == "apply" {
                 if doc_store_sha(&doc) != Some(sha.as_str()) {
-                    return fail(
+                    return Err(fail(
                         "principal transition document does not match store_config_sha256".into(),
-                    );
+                    ));
                 }
             } else if doc_store_sha(&doc).is_some_and(|s| s != sha.as_str()) {
-                return fail(
+                return Err(fail(
                     "reauthorize document store_config_sha256 does not match this store".into(),
-                );
+                ));
             }
-            let head = match crate::store::read_principal_head(&store) {
-                Ok(h) => h,
-                Err(why) => return fail(why),
-            };
-            let pending = match crate::store::check_principal_pending(&store) {
-                Ok(p) => p,
-                Err(why) => return fail(why),
-            };
-            if let Err(why) = check_previous_head(&doc, head.as_deref(), true) {
-                return fail(why);
-            }
+            let (head, pending) = read_state(&store)?;
+            check_previous_head(&doc, head.as_deref(), true).map_err(fail)?;
             let doc_sha = hex_sha256(text.as_bytes());
             let pending_mode = if action == "apply" {
-                let Some(att_path) = attestation else {
-                    return usage("--transition-attestation is required for apply".into());
-                };
-                let (_, att) = match read_json_object(att_path, "transition attestation") {
-                    Ok(v) => v,
-                    Err(why) => return fail(why),
-                };
-                if let Err(why) = validate_attestation(&att, &doc_sha, &sha) {
-                    return fail(why);
-                }
+                let att_path = attestation.ok_or_else(|| {
+                    usage("--transition-attestation is required for apply".into())
+                })?;
+                let (_, att) =
+                    read_json_object(att_path, "transition attestation").map_err(fail)?;
+                validate_attestation(&att, &doc_sha, &sha).map_err(fail)?;
                 PendingMode::ClearIfPresent(pending)
             } else {
-                let Some(baseline) = doc.get("baseline_sha256").and_then(Value::as_str) else {
-                    return fail("reauthorize document requires baseline_sha256".into());
-                };
+                let baseline = doc
+                    .get("baseline_sha256")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| fail("reauthorize document requires baseline_sha256".into()))?;
                 if head.as_deref() != Some(baseline) {
-                    return fail(
+                    return Err(fail(
                         "reauthorize baseline_sha256 does not match stored principal receipt head"
                             .into(),
-                    );
+                    ));
                 }
                 if doc
                     .get("identity_outputs_unchanged")
                     .and_then(Value::as_bool)
                     != Some(true)
                 {
-                    return fail(
+                    return Err(fail(
                         "reauthorize document requires identity_outputs_unchanged: true".into(),
-                    );
+                    ));
                 }
-                let Some(att) = doc.get("attestation") else {
-                    return fail("reauthorize document requires attestation".into());
-                };
-                if let Err(why) = validate_attestation(att, baseline, &sha) {
-                    return fail(why);
-                }
+                let att = doc
+                    .get("attestation")
+                    .ok_or_else(|| fail("reauthorize document requires attestation".into()))?;
+                validate_attestation(att, baseline, &sha).map_err(fail)?;
                 PendingMode::RequireAbsent
             };
-            if let Err(why) = crate::store::commit_principal_cas(
+            crate::store::commit_principal_cas(
                 &store,
                 head.as_deref(),
                 &doc_sha,
                 Vec::new(),
                 pending_mode,
-            ) {
-                return fail(format!(
+            )
+            .map_err(|why| {
+                fail(format!(
                     "failed to persist principal transition head: {why}"
-                ));
-            }
-            TransitionResult {
-                stdout: format!(
-                    "{{\"ok\":true,\"action\":{},\"principal_receipt_head_sha256\":{}}}\n",
-                    json_escape(action),
-                    json_escape(&doc_sha)
-                ),
-                stderr: String::new(),
-                code: 0,
-                should_serve: false,
-                store: None,
-            }
+                ))
+            })?;
+            Ok(ok_out(format!(
+                "{{\"ok\":true,\"action\":{},\"principal_receipt_head_sha256\":{}}}\n",
+                json_escape(action),
+                json_escape(&doc_sha)
+            )))
         }
-        _ => usage(format!(
+        _ => Err(usage(format!(
             "unrecognized principal transition action '{action}'"
-        )),
+        ))),
     }
 }

@@ -171,6 +171,7 @@ pub struct Secret(pub String);
 /// (logging BUSBAR-8027 without naming any path or secret) once two consecutive renewals fail to resolve.
 pub struct BearerLease {
     key: busbar_config::Key,
+    custody: Option<crate::secrets::SecretCustody>,
     ttl: std::time::Duration,
     state: std::sync::Mutex<(Option<Secret>, std::time::Instant, u8)>,
 }
@@ -183,9 +184,15 @@ pub enum Lease {
 }
 
 impl BearerLease {
-    fn new(key: busbar_config::Key, ttl: std::time::Duration, initial: Option<Secret>) -> Self {
+    fn new(
+        key: busbar_config::Key,
+        custody: Option<&crate::secrets::SecretCustody>,
+        ttl: std::time::Duration,
+        initial: Option<Secret>,
+    ) -> Self {
         Self {
             key,
+            custody: custody.map(crate::secrets::SecretCustody::for_lease),
             ttl,
             state: std::sync::Mutex::new((initial, std::time::Instant::now(), 0)),
         }
@@ -203,7 +210,7 @@ impl BearerLease {
                 .as_ref()
                 .map_or(Lease::Absent, |s| Lease::Value(s.0.clone()));
         }
-        match self.key.value() {
+        match resolve_text(&self.key, self.custody.as_ref()) {
             Some(val) => {
                 let header = format!("Bearer {val}");
                 *cached = Some(Secret(header.clone()));
@@ -672,6 +679,7 @@ impl Snapshot {
                 let bearer_lease = match (entry.bearer.as_ref(), entry.bearer_cache_max_s) {
                     (Some(key), Some(secs)) => Some(std::sync::Arc::new(BearerLease::new(
                         key.clone(),
+                        custody,
                         std::time::Duration::from_secs(secs.max(1)),
                         initial_bearer.clone(),
                     ))),
@@ -1499,6 +1507,16 @@ pub fn minters_with(
     let outbound = std::sync::Arc::new(settled.outbound.clone());
     let mut opened: Vec<(&str, std::sync::Arc<busbar_host::mint::Minter>)> = Vec::new();
     let mut out = Vec::with_capacity(snapshot.members.len());
+    let open_minter = |spec: busbar_host::mint::Spec<'_>| {
+        busbar_host::mint::Minter::open(
+            images,
+            spec,
+            std::sync::Arc::clone(transport),
+            std::sync::Arc::clone(&outbound),
+            audit,
+        )
+        .map(std::sync::Arc::new)
+    };
     for member in &snapshot.members {
         let Some(style) = &member.mints else {
             out.push(None);
@@ -1546,14 +1564,7 @@ pub fn minters_with(
                         settled.accept(&["identity-providers", name.as_str()]),
                     ),
                 };
-                let minter = busbar_host::mint::Minter::open(
-                    images,
-                    spec,
-                    std::sync::Arc::clone(transport),
-                    std::sync::Arc::clone(&outbound),
-                    audit,
-                )?;
-                let minter = std::sync::Arc::new(minter);
+                let minter = open_minter(spec)?;
                 opened.push((name.as_str(), std::sync::Arc::clone(&minter)));
                 out.push(Some(minter));
             } else if let Some(connection) = member.connection.as_deref() {
@@ -1571,14 +1582,7 @@ pub fn minters_with(
                     config: None,
                     accept: busbar_host::egress::Accept(u8::from(member.accepts_plaintext)),
                 };
-                let minter = busbar_host::mint::Minter::open(
-                    images,
-                    spec,
-                    std::sync::Arc::clone(transport),
-                    std::sync::Arc::clone(&outbound),
-                    audit,
-                )?;
-                out.push(Some(std::sync::Arc::new(minter)));
+                out.push(Some(open_minter(spec)?));
             } else {
                 out.push(None);
             }
@@ -1702,14 +1706,7 @@ pub fn minters_with(
                 None => provider.accept,
             }),
         };
-        let minter = busbar_host::mint::Minter::open(
-            images,
-            spec,
-            std::sync::Arc::clone(transport),
-            std::sync::Arc::clone(&outbound),
-            audit,
-        )?;
-        let minter = std::sync::Arc::new(minter);
+        let minter = open_minter(spec)?;
         opened.push((provider.name.as_str(), std::sync::Arc::clone(&minter)));
         out.push(Some(minter));
     }
