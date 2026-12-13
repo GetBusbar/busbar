@@ -460,6 +460,9 @@ fn judge_public_https(url: &str) -> Result<(), u32> {
         .and_then(|_| url.get(8..))
         .ok_or(refused::R_INVALID)?;
     let (host, port) = split_authority(rest).ok_or(refused::R_INVALID)?;
+    if host.contains(':') && !rest.starts_with('[') {
+        return Err(refused::R_INVALID);
+    }
     if let Some(p) = port {
         if p.parse::<u16>().map_err(|_| refused::R_INVALID)? == 0 {
             return Err(refused::R_INVALID);

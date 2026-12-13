@@ -177,8 +177,8 @@ fn route_row(route: &Route, out: &mut String) {
     };
     let methods: Vec<String> = METHODS
         .iter()
-        .filter(|(bit, _)| route.methods & bit != 0)
-        .map(|(_, name)| quote(name))
+        .filter(|(b, _)| route.methods & b != 0)
+        .map(|(_, n)| quote(n))
         .collect();
     let auth = match route.caller {
         CALLER_ANYONE => "optional",
@@ -191,7 +191,7 @@ fn route_row(route: &Route, out: &mut String) {
         r#"{{"route":{},"surface":"{surface}","methods":[{}],"path":{},"auth":["{auth}"]}}"#,
         route.id,
         methods.join(","),
-        quote(&route.pattern),
+        quote(&route.pattern)
     );
 }
 
@@ -233,23 +233,25 @@ pub(crate) fn instances(
             ),
         ));
     };
-    let mut body = String::from("{");
+    let (mut body, bag) = (
+        String::from("{"),
+        if serving.snapshot.plane_bag.is_empty() {
+            "{}"
+        } else {
+            &serving.snapshot.plane_bag
+        },
+    );
     instance_row(plane, &mut body);
     let classes: Vec<String> = plane
         .things
         .iter()
-        .map(|class| format!(r#"{{"class":{},"family":"count"}}"#, quote(class)))
+        .map(|c| format!(r#"{{"class":{},"family":"count"}}"#, quote(c)))
         .collect();
     let fees: Vec<String> = ["per_request", "per_session"]
         .into_iter()
-        .filter(|unit| plane.things.iter().any(|class| class == unit))
+        .filter(|u| plane.things.iter().any(|c| c == u))
         .map(quote)
         .collect();
-    let bag = if serving.snapshot.plane_bag.is_empty() {
-        "{}"
-    } else {
-        serving.snapshot.plane_bag.as_str()
-    };
     let _ = write!(
         body,
         r#","kind":{},"config":{{{term}:{bag}}},"runtime":{{"plane":{{"facts":{{"plane":{},"config_section":{term},"root_term":{term},"billable_classes":[{}],"fee_units":[{}]}},"routes":[],"data_routes":["#,

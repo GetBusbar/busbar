@@ -530,31 +530,33 @@ impl Admin {
     /// Audits a rejected non-read key route attempt (`key.create`, `key.update`, `key.delete`, `key.rotate`, `key.revoke`).
     /// Applied mutations commit their audit row atomically inside `Keys` in the same store transaction.
     fn audit_key_rejected(&self, who: &Who, method: &str, route: &str) {
-        let (action, resource) = if (method, route) == ("POST", "/keys") {
-            ("key.create", "key".to_owned())
-        } else if let Some(rest) = route.strip_prefix("/keys/") {
-            match (method, rest.split_once('/')) {
-                ("PATCH", None) => ("key.update", format!("key:{rest}")),
-                ("DELETE", None) => ("key.delete", format!("key:{rest}")),
-                ("POST", Some((id, "rotate"))) => ("key.rotate", format!("key:{id}")),
-                ("POST", Some((id, "revoke"))) => ("key.revoke", format!("key:{id}")),
-                _ => ("key.mutate", format!("key:{rest}")),
-            }
-        } else {
-            ("key.mutate", "key".to_owned())
+        let (action, resource) = match (
+            method,
+            route.strip_prefix("/keys/").map(|r| (r, r.split_once('/'))),
+        ) {
+            ("POST", None) if route == "/keys" => ("key.create", "key".to_owned()),
+            ("PATCH", Some((r, None))) => ("key.update", format!("key:{r}")),
+            ("DELETE", Some((r, None))) => ("key.delete", format!("key:{r}")),
+            ("POST", Some((_, Some((id, "rotate"))))) => ("key.rotate", format!("key:{id}")),
+            ("POST", Some((_, Some((id, "revoke"))))) => ("key.revoke", format!("key:{id}")),
+            (_, Some((r, _))) => ("key.mutate", format!("key:{r}")),
+            _ => ("key.mutate", "key".to_owned()),
         };
         if let Err(why) =
             self.node
                 .ledger()
                 .try_admin(action, &resource, "rejected", &who.principal)
         {
-            eprintln!(
-                "ERROR busbar: audit persist failed action={action} resource={resource} error={why}"
-            );
+            eprintln!("ERROR busbar: audit persist failed action={action} resource={resource} error={why}");
         }
     }
 
-    fn audit_forbidden_key(&self, who: &Who, method: &str, route: &str) {
+    fn denied(&self, who: &Who, method: &str, route: &str) -> Option<Answer> {
+        let forbidden = (!matches!(method, "GET" | "HEAD") && who.scope != "full")
+            || !who.permits(method, route);
+        if !forbidden {
+            return None;
+        }
         if is_key_mutation(method, route)
             && self
                 .budget
@@ -563,6 +565,11 @@ impl Admin {
         {
             self.audit_key_rejected(who, method, route);
         }
+        Some(Answer::refuse(
+            403,
+            "forbidden",
+            "admin credential does not hold the required permission",
+        ))
     }
 
     /// The engine's ledger judges the group tree in force: taken again after a write published a generation.
@@ -649,13 +656,8 @@ impl Admin {
     /// refused every method but a read (403); a config write is held to its `If-Match` first.
     fn route(&self, who: &Who, method: &str, route: &str, request: &Request) -> Answer {
         let read = matches!(method, "GET" | "HEAD");
-        if (!read && who.scope != "full") || !who.permits(method, route) {
-            self.audit_forbidden_key(who, method, route);
-            return Answer::refuse(
-                403,
-                "forbidden",
-                "admin credential does not hold the required permission",
-            );
+        if let Some(refused) = self.denied(who, method, route) {
+            return refused;
         }
         let config_write = !read
             && (route.starts_with("/groups")
@@ -741,36 +743,53 @@ impl Admin {
                     return answer;
                 }
                 let audit = Some((self.node.ledger(), who.principal.as_str()));
-                let answer = if ((method, route) == ("POST", "/keys")
-                    || (method == "PATCH" && route.starts_with("/keys/")))
-                    && keys::misnamed_grant(&self.grants, body)
-                {
-                    Answer::new(400, "")
-                } else if (method, route) == ("POST", "/keys") {
-                    keys::mint_issuing_audited(
-                        self.node.keys(),
-                        &self.groups,
-                        body,
-                        &self.shapes,
-                        (who.scope.as_str(), who.verbs.as_deref()),
-                        audit,
-                    )
-                } else {
-                    keys::route_query(
-                        self.node.keys(),
-                        &self.groups,
+                let is_mint = (method, route) == ("POST", "/keys");
+                let is_rotate =
+                    method == "POST" && route.starts_with("/keys/") && route.ends_with("/rotate");
+                let run_keys = || {
+                    if (is_mint || (method == "PATCH" && route.starts_with("/keys/")))
+                        && keys::misnamed_grant(&self.grants, body)
+                    {
+                        Answer::new(400, "")
+                    } else if is_mint {
+                        keys::mint_issuing_audited(
+                            self.node.keys(),
+                            &self.groups,
+                            body,
+                            &self.shapes,
+                            (who.scope.as_str(), who.verbs.as_deref()),
+                            audit,
+                        )
+                    } else {
+                        keys::route_query(
+                            self.node.keys(),
+                            &self.groups,
+                            method,
+                            route,
+                            query,
+                            body,
+                            audit,
+                        )
+                        .unwrap_or_else(|| Answer::new(404, ""))
+                    }
+                };
+                let (answer, replayed) = if is_mint || is_rotate {
+                    keys::with_idempotency(
+                        self.node.store(),
+                        &who.principal,
                         method,
                         route,
-                        query,
+                        raw_header(Records::new(&request.head), "idempotency-key"),
                         body,
-                        audit,
+                        run_keys,
                     )
-                    .unwrap_or_else(|| Answer::new(404, ""))
+                } else {
+                    (run_keys(), false)
                 };
-                if is_key_mutation(method, route) {
+                if !replayed && is_key_mutation(method, route) {
                     if answer.status < 300 {
                         self.node.ledger().seal_admin(answer.status);
-                    } else {
+                    } else if answer.status < 500 {
                         self.audit_key_rejected(who, method, route);
                     }
                 }
@@ -813,52 +832,35 @@ impl Exchange for Admin {
             let who = self.who(head);
             let id = format!("r_{:016x}", self.next_id.fetch_add(1, Ordering::Relaxed));
             let mut answer = match &who {
-                Some(who)
-                    if (!matches!(method, "GET" | "HEAD") && who.scope != "full")
-                        || !who.permits(method, route) =>
-                {
-                    self.audit_forbidden_key(who, method, route);
-                    Answer::refuse(
-                        403,
-                        "forbidden",
-                        "admin credential does not hold the required permission",
-                    )
-                }
-                // rc1's admin gate: a mutation spends its principal's budget before any route sees it.
-                Some(who) => match self.spend(who, method, route, path) {
-                    Some((refused, first)) => {
+                Some(who) => {
+                    if let Some(refused) = self.denied(who, method, route) {
+                        refused
+                    } else if let Some((refused, first)) = self.spend(who, method, route, path) {
                         if first && is_key_mutation(method, route) {
                             self.audit_key_rejected(who, method, route);
                         }
                         refused
-                    }
-                    None => {
+                    } else {
                         let p = (who.principal.as_str(), who.scope == "full");
-                        let answer =
-                            match Box::pin(trust::route(&self.node, p, method, route, request))
-                                .await
-                            {
-                                Some(a) => a,
-                                None => match Box::pin(rates::route(
-                                    &self.node, p, method, route, request,
-                                ))
-                                .await
-                                {
-                                    Some(a) => a,
-                                    None => match Box::pin(
-                                        self.config_write(who, method, route, request),
-                                    )
-                                    .await
-                                    {
-                                        Some(a) => a,
-                                        None => self.route(who, method, route, request),
-                                    },
-                                },
-                            };
+                        let answer = if let Some(a) =
+                            Box::pin(trust::route(&self.node, p, method, route, request)).await
+                        {
+                            a
+                        } else if let Some(a) =
+                            Box::pin(rates::route(&self.node, p, method, route, request)).await
+                        {
+                            a
+                        } else if let Some(a) =
+                            Box::pin(self.config_write(who, method, route, request)).await
+                        {
+                            a
+                        } else {
+                            self.route(who, method, route, request)
+                        };
                         self.meter_groups();
                         answer
                     }
-                },
+                }
                 None => {
                     let retired_reject = self.retired_header.and_then(|retired| {
                         let has = header(head, retired).is_some();
@@ -1052,18 +1054,21 @@ fn envelope(
     )
 }
 
-/// The value of the first `name` header (any case) of `head`.
-fn header<'h>(head: Records<'h>, name: &str) -> Option<&'h str> {
+/// The raw bytes of the first `name` header (any case) of `head`.
+fn raw_header<'h>(head: Records<'h>, name: &str) -> Option<&'h [u8]> {
     head.flatten()
         .filter(|rec| rec.tag == g::PAIR)
         .find_map(|rec| {
-            let (key, value) = rec.pair().ok()?;
-            if key.eq_ignore_ascii_case(name) {
-                std::str::from_utf8(value).ok()
-            } else {
-                None
-            }
+            rec.pair()
+                .ok()
+                .filter(|(k, _)| k.eq_ignore_ascii_case(name))
+                .map(|(_, v)| v)
         })
+}
+
+/// The value of the first `name` header (any case) of `head`.
+fn header<'h>(head: Records<'h>, name: &str) -> Option<&'h str> {
+    raw_header(head, name).and_then(|value| std::str::from_utf8(value).ok())
 }
 
 /// A request body as one JSON object.
@@ -1123,8 +1128,17 @@ fn now_ms() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
+#[cfg(test)]
+std::thread_local! {
+    static TEST_NOW_SECS: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
 /// [`now_ms`] in whole seconds.
 fn now_secs() -> u64 {
+    #[cfg(test)]
+    if let Some(fixed) = TEST_NOW_SECS.with(std::cell::Cell::get) {
+        return fixed;
+    }
     now_ms() / 1000
 }
 
@@ -1400,6 +1414,13 @@ mod tests {
         let _ = key;
     }
 
+    struct ClockPin;
+    impl Drop for ClockPin {
+        fn drop(&mut self) {
+            TEST_NOW_SECS.with(|c| c.set(None));
+        }
+    }
+
     #[test]
     fn outer_permission_and_budget_refusals_audit_key_mutations() {
         #[derive(Default)]
@@ -1453,6 +1474,9 @@ mod tests {
             cap
         };
 
+        TEST_NOW_SECS.with(|c| c.set(Some(1_700_000_000)));
+        let _clock_pin = ClockPin;
+
         // 1) Read-only caller rejected by outer permission gate -> 403 and audited once per window as rejected key.create.
         let r403 = call("POST", "/api/v1/admin/keys", &ro_token, br#"{"name":"x"}"#);
         assert_eq!(r403.status, 403);
@@ -1495,6 +1519,91 @@ mod tests {
         assert!(
             !audit_after_429_dup.contains(r#""outcome":"rejected""#),
             "repeated 429 key refusals in the same window must be rate-limited: {audit_after_429_dup}"
+        );
+    }
+
+    #[test]
+    fn mint_honors_idempotency_key_and_root_clear_guards_lockout() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("rt");
+        let admin = admin(Chain(vec![Link::Keys]), false);
+        let (full_key, full_tok) = mint(&admin, Some("full"));
+        let who = Who {
+            principal: format!("key:{full_key}"),
+            kind: "key",
+            id: full_key.clone(),
+            scope: "full".into(),
+            verbs: None,
+        };
+        let req1 = request(&[("Idempotency-Key", "mint-idem-r4-1")], br#"{"name":"a"}"#);
+        let r1 = admin.route(&who, "POST", "/keys", &req1);
+        assert_eq!(r1.status, 201);
+        let r2 = admin.route(&who, "POST", "/keys", &req1);
+        assert_eq!(r2.status, 201);
+        assert_eq!(
+            r2.body, r1.body,
+            "replayed mint must return identical credential"
+        );
+        assert!(
+            r2.fields
+                .iter()
+                .any(|(k, v)| *k == "idempotent-replayed" && v == "true"),
+            "replay must set idempotent-replayed header: {:?}",
+            r2.fields
+        );
+        assert_eq!(
+            admin.node.keys().list().len(),
+            2,
+            "replay must not mint a second key"
+        );
+
+        let req_diff = request(&[("Idempotency-Key", "mint-idem-r4-1")], br#"{"name":"b"}"#);
+        let r_diff = admin.route(&who, "POST", "/keys", &req_diff);
+        assert_eq!(
+            r_diff.status, 409,
+            "different body with same key must conflict"
+        );
+        assert_eq!(admin.node.keys().list().len(), 2);
+
+        let req_bad = request(&[("Idempotency-Key", "bad key!")], br#"{"name":"c"}"#);
+        let r_bad = admin.route(&who, "POST", "/keys", &req_bad);
+        assert_eq!(
+            r_bad.status, 400,
+            "malformed Idempotency-Key must be rejected"
+        );
+
+        // R3-02: DELETE /overlay/root must refuse with 409 lockout_self if restoring boot_chain would drop caller's full scope.
+        let mut locked_admin = admin;
+        locked_admin.boot_chain = Arc::new(Chain(vec![]));
+        let mut h = Reply::new();
+        h.put_text(g::H_METHOD, "DELETE").expect("m");
+        h.put_text(g::H_PATH, "/api/v1/admin/overlay/root")
+            .expect("p");
+        h.put_pair(g::PAIR, "Authorization", bearer(&full_tok).as_bytes())
+            .expect("a");
+        let clear_req = Request {
+            stream: 0,
+            head: h.as_bytes().to_vec(),
+            body: Vec::new(),
+            ..Request::default()
+        };
+        let cleared = rt
+            .block_on(locked_admin.config_write(&who, "DELETE", "/overlay/root", &clear_req))
+            .expect("config_write");
+        assert_eq!(
+            cleared.status, 409,
+            "root overlay clear must refuse self-lockout: {cleared:?}"
+        );
+        assert_eq!(
+            cleared.refusal.as_ref().map(|(r, _)| *r),
+            Some("lockout_self")
+        );
+        assert_eq!(
+            locked_admin.chain().0.len(),
+            1,
+            "live chain must stay intact on lockout refusal"
         );
     }
 }

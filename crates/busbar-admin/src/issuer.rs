@@ -88,6 +88,7 @@ const NO_CUSTODY: &str = "no issuer.signing_key is configured and core holds no 
      auth.signing_key, or set issuer.signing_key (a secret reference).";
 
 /// The settings an `issuer:` block states (rc1's `OauthAsCfg`), judged.
+#[derive(Default)]
 struct Settings {
     /// The 1.6-dev spelling of the identity: it must name `public_url`.
     issuer: Option<String>,
@@ -126,14 +127,10 @@ fn ttl(block: &Value, field: &str, default: u64, max: u64) -> Result<Duration, S
 /// The settings `block` states: every default when there is none.
 fn settings(block: Option<&Value>) -> Result<Settings, String> {
     let mut out = Settings {
-        issuer: None,
-        signing_key: None,
         key_id: "busbar-as-1".to_owned(),
-        default_grant: Vec::new(),
         access_ttl: Duration::from_secs(DEFAULT_ACCESS_TTL),
         refresh_ttl: Duration::from_secs(DEFAULT_REFRESH_TTL),
-        fapi2: false,
-        clients: Vec::new(),
+        ..Settings::default()
     };
     let Some(block) = block.filter(|b| !b.is_null()) else {
         return Ok(out);
@@ -144,10 +141,13 @@ fn settings(block: Option<&Value>) -> Result<Settings, String> {
     for (key, _) in pairs {
         let name = key.as_str().unwrap_or_default();
         if !FIELDS.contains(&name) {
-            let expected: Vec<String> = FIELDS.iter().map(|f| format!("`{f}`")).collect();
+            let expected = FIELDS
+                .iter()
+                .map(|f| format!("`{f}`"))
+                .collect::<Vec<_>>()
+                .join(", ");
             return Err(format!(
-                "issuer: unknown field `{name}`, expected one of {}",
-                expected.join(", ")
+                "issuer: unknown field `{name}`, expected one of {expected}"
             ));
         }
     }
@@ -157,34 +157,24 @@ fn settings(block: Option<&Value>) -> Result<Settings, String> {
         kid.clone_into(&mut out.key_id);
     }
     if let Some(v) = block.get("signing_key").filter(|v| !v.is_null()) {
-        let env = v.get("env").and_then(Value::as_str);
-        let file = v.get("file").and_then(Value::as_str);
-        out.signing_key = Some(match (env, file, v.as_str()) {
+        out.signing_key = Some(match (v.get("env").and_then(Value::as_str), v.get("file").and_then(Value::as_str), v.as_str()) {
             (Some(env), _, _) => Key::Env(env.to_owned()),
             (None, Some(file), _) => Key::File(file.into()),
             (None, None, Some(text)) => Key::Text(text.to_owned()),
-            (None, None, None) => {
-                return Err(
-                    "issuer.signing_key: a secret reference is inline text, {env: NAME} or \
-                     {file: PATH}"
-                        .to_owned(),
-                )
-            }
+            (None, None, None) => return Err("issuer.signing_key: a secret reference is inline text, {env: NAME} or {file: PATH}".to_owned()),
         });
     }
-    let grant = block.get("default_grant").filter(|v| !v.is_null());
-    if grant.is_some_and(|v| !v.is_sequence()) {
-        return Err("issuer.default_grant: invalid type, expected a sequence".to_owned());
-    }
-    for scope in grant.and_then(Value::as_sequence).into_iter().flatten() {
-        let scope = scope.as_str().unwrap_or_default();
-        if !is_scope_token(scope) {
-            return Err(format!(
-                "issuer.default_grant entry `{scope}` is not a scope token. RFC 6749 section 3.3 allows printable \
-                 ASCII except space, double quote and backslash."
-            ));
+    if let Some(grant) = block.get("default_grant").filter(|v| !v.is_null()) {
+        let Some(items) = grant.as_sequence() else {
+            return Err("issuer.default_grant: invalid type, expected a sequence".to_owned());
+        };
+        for scope in items {
+            let scope = scope.as_str().unwrap_or_default();
+            if !is_scope_token(scope) {
+                return Err(format!("issuer.default_grant entry `{scope}` is not a scope token. RFC 6749 section 3.3 allows printable ASCII except space, double quote and backslash."));
+            }
+            out.default_grant.push(scope.to_owned());
         }
-        out.default_grant.push(scope.to_owned());
     }
     out.access_ttl = ttl(
         block,
@@ -199,12 +189,15 @@ fn settings(block: Option<&Value>) -> Result<Settings, String> {
         MAX_REFRESH_TTL,
     )?;
     out.clients = policy::clients(block.get("clients"))?;
-    out.fapi2 = match block.get("fapi2").filter(|v| !v.is_null()) {
-        None => false,
-        Some(v) => v
-            .as_bool()
-            .ok_or_else(|| "issuer.fapi2: invalid type, expected a boolean".to_owned())?,
-    };
+    out.fapi2 = block
+        .get("fapi2")
+        .filter(|v| !v.is_null())
+        .map(|v| {
+            v.as_bool()
+                .ok_or_else(|| "issuer.fapi2: invalid type, expected a boolean".to_owned())
+        })
+        .transpose()?
+        .unwrap_or(false);
     Ok(out)
 }
 
@@ -667,12 +660,9 @@ impl Door for Issuer {
         }
         if let (METADATA_PATH, "GET", Some(document)) = (path, method, &self.metadata) {
             return Some(Box::pin(async move {
-                Opened {
-                    status: 200,
-                    kind: METADATA_KIND.to_vec(),
-                    fields: Vec::new(),
-                    body: document.clone(),
-                }
+                let mut o = json_opened(200, document);
+                o.kind = METADATA_KIND.to_vec();
+                o
             }));
         }
         if path == "/authorize" {
@@ -687,25 +677,16 @@ impl Door for Issuer {
     ) -> Pin<Box<dyn Future<Output = Option<busbar_engine::pipeline::VerifiedToken>> + 'a>> {
         Box::pin(async move {
             let issued = self.server.introspect(token).await.ok().flatten()?;
-            let subject = issued
-                .subject
-                .clone()
-                .unwrap_or_else(|| issued.client_id.as_str().to_owned());
-            let scopes = issued
-                .scope
-                .iter()
-                .map(|scope| scope.as_str().to_owned())
-                .collect();
-            let audience = issued.resource.first().cloned().or_else(|| {
-                oauth_as::jwt::CompactJws::parse(token)
-                    .ok()
-                    .and_then(|jws| jws.claim_str("aud").map(str::to_owned))
-            });
+            let cid = issued.client_id.as_str().to_owned();
             Some(busbar_engine::pipeline::VerifiedToken {
-                subject,
-                client_id: issued.client_id.as_str().to_owned(),
-                scopes,
-                audience,
+                subject: issued.subject.clone().unwrap_or_else(|| cid.clone()),
+                client_id: cid,
+                scopes: issued.scope.iter().map(|s| s.as_str().to_owned()).collect(),
+                audience: issued.resource.first().cloned().or_else(|| {
+                    oauth_as::jwt::CompactJws::parse(token)
+                        .ok()
+                        .and_then(|jws| jws.claim_str("aud").map(str::to_owned))
+                }),
                 issuer: self.origin.clone(),
             })
         })

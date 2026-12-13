@@ -62,26 +62,27 @@ fn prototype(c: char) -> Option<&'static str> {
 
 /// A character that draws nothing (default-ignorable): skipped in a skeleton.
 fn draws_nothing(c: char) -> bool {
-    matches!(
-        u32::from(c),
-        0x00AD
-            | 0x034F
-            | 0x061C
-            | 0x115F..=0x1160
-            | 0x17B4..=0x17B5
-            | 0x180B..=0x180F
-            | 0x200B..=0x200F
-            | 0x202A..=0x202E
-            | 0x2060..=0x206F
-            | 0x3164
-            | 0xFE00..=0xFE0F
-            | 0xFEFF
-            | 0xFFA0
-            | 0xFFF0..=0xFFF8
-            | 0x1BCA0..=0x1BCA3
-            | 0x1D173..=0x1D17A
-            | 0xE0000..=0xE0FFF
-    )
+    const RANGES: [(u32, u32); 17] = [
+        (0x00AD, 0x00AD),
+        (0x034F, 0x034F),
+        (0x061C, 0x061C),
+        (0x115F, 0x1160),
+        (0x17B4, 0x17B5),
+        (0x180B, 0x180F),
+        (0x200B, 0x200F),
+        (0x202A, 0x202E),
+        (0x2060, 0x206F),
+        (0x3164, 0x3164),
+        (0xFE00, 0xFE0F),
+        (0xFEFF, 0xFEFF),
+        (0xFFA0, 0xFFA0),
+        (0xFFF0, 0xFFF8),
+        (0x1BCA0, 0x1BCA3),
+        (0x1D173, 0x1D17A),
+        (0xE0000, 0xE0FFF),
+    ];
+    let cp = u32::from(c);
+    RANGES.iter().any(|&(lo, hi)| (lo..=hi).contains(&cp))
 }
 
 /// rc1's safe redirect: https anywhere, http only to a loopback IP (RFC 8252), never with userinfo; or a private-use
@@ -187,44 +188,41 @@ pub(super) fn clients(value: Option<&Value>) -> Result<Vec<Provisioned>, String>
                 "every redirect_uri must be an absolute http(s) URL with no fragment",
             ));
         }
-        let jwks = entry
+        let jwks: Vec<&Value> = entry
             .get("jwks")
             .and_then(|j| j.get("keys"))
-            .and_then(Value::as_sequence);
-        let jwks: Vec<&Value> = jwks.into_iter().flatten().collect();
-        let Some(first) = jwks.first().copied() else {
+            .and_then(Value::as_sequence)
+            .into_iter()
+            .flatten()
+            .collect();
+        let Some(&first) = jwks.first() else {
             return Err(refuse(
                 "jwks.keys is empty; a private_key_jwt client needs a key",
             ));
         };
-        let field =
-            |key: &Value, name: &str| key.get(name).and_then(Value::as_str).map(str::to_owned);
+        let field = |k: &Value, n: &str| k.get(n).and_then(Value::as_str).map(str::to_owned);
         let kty = field(first, "kty").unwrap_or_default();
         let mut keys = Vec::new();
-        for key in jwks.iter().copied() {
+        for key in jwks {
             if field(key, "kty").as_deref() != Some(kty.as_str()) {
                 return Err(refuse(
                     "a client's keys must share one algorithm: all EC (ES256) or all RSA (PS256)",
                 ));
             }
             if key.get("d").is_some() {
-                return Err(refuse(
-                    "a jwks key carries `d`, a PRIVATE key. Configure the public half only; the private key stays \
-                     with the client",
-                ));
+                return Err(refuse("a jwks key carries `d`, a PRIVATE key. Configure the public half only; the private key stays with the client"));
             }
             keys.push(public_jwk(&kty, &|name| field(key, name)).map_err(refuse)?);
         }
-        let alg = if kty == "RSA" {
-            JwsAlg::Ps256
-        } else {
-            JwsAlg::Es256
-        };
         out.push(Provisioned {
             client_id: client_id.to_owned(),
             redirect_uris,
             device,
-            alg,
+            alg: if kty == "RSA" {
+                JwsAlg::Ps256
+            } else {
+                JwsAlg::Es256
+            },
             keys,
         });
     }

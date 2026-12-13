@@ -139,15 +139,45 @@ fn encode_stored_row(row: &Row) -> Result<Vec<u8>, String> {
         .map_err(|e| format!("audit journal encode failed: {e}"))
 }
 
+fn row_hash(scheme: u64, prev: &str, seq: u64, ts: u64, f: [&str; 4]) -> Result<String, String> {
+    match scheme {
+        1 if f[..3].iter().any(|s| s.contains('|')) => Err("scheme 1 pipe in field".into()),
+        1 => Ok(sha256_hex(
+            format!("{prev}|{seq}|{ts}|{}|{}|{}|{}", f[0], f[1], f[2], f[3]).as_bytes(),
+        )),
+        2 => {
+            let mut b = format!("{prev}|{seq}").into_bytes();
+            b.push(0);
+            b.extend_from_slice(&8u64.to_be_bytes());
+            b.extend_from_slice(&ts.to_be_bytes());
+            for s in f {
+                b.extend_from_slice(&(s.len() as u64).to_be_bytes());
+                b.extend_from_slice(s.as_bytes());
+            }
+            Ok(sha256_hex(&b))
+        }
+        _ => Err(format!("unsupported scheme {scheme}")),
+    }
+}
+
 fn build_row(chain: String, seq: u64, prev: &str, row: &AdminRow<'_>, at_ms: u64) -> (Row, String) {
     let opt = |v: Option<&str>| v.map_or_else(|| "null".to_owned(), quote);
     let data = if row.data.is_empty() { "{}" } else { row.data };
+    let (ts, f) = (
+        at_ms / 1000,
+        [row.action, row.resource, row.outcome, row.actor],
+    );
+    let scheme = if f[..3].iter().any(|s| s.contains('|')) {
+        2
+    } else {
+        1
+    };
+    let hash = row_hash(scheme, prev, seq, ts, f).unwrap_or_default();
     let mut text = String::with_capacity(512);
     let _ = write!(
         text,
-        r#"{{"chain":{},"seq":{seq},"ts":{},"at_ms":{at_ms},"action":{},"resource":{},"outcome":{},"principal":{},"prev_hash":"{prev}","scheme":1,"config_generation":null,"sections_changed":[],"request_id":{},"client_request_id":null,"idempotency_key":{},"operation_id":null,"trace_id":null,"kind":{},"instance":{},"severity":{},"message":{},"unconditional":null,"data":{data}"#,
+        r#"{{"chain":{},"seq":{seq},"ts":{ts},"at_ms":{at_ms},"action":{},"resource":{},"outcome":{},"principal":{},"prev_hash":"{prev}","scheme":{scheme},"config_generation":null,"sections_changed":[],"request_id":{},"client_request_id":null,"idempotency_key":{},"operation_id":null,"trace_id":null,"kind":{},"instance":{},"severity":{},"message":{},"unconditional":null,"data":{data},"hash":"{hash}""#,
         quote(&chain),
-        at_ms / 1000,
         quote(row.action),
         quote(row.resource),
         quote(row.outcome),
@@ -159,8 +189,6 @@ fn build_row(chain: String, seq: u64, prev: &str, row: &AdminRow<'_>, at_ms: u64
         quote(row.severity.unwrap_or("info")),
         quote(row.message),
     );
-    let hash = sha256_hex(text.as_bytes());
-    let _ = write!(text, r#","hash":"{hash}""#);
     (
         Row {
             seq,
@@ -173,46 +201,68 @@ fn build_row(chain: String, seq: u64, prev: &str, row: &AdminRow<'_>, at_ms: u64
     )
 }
 
+fn json_str<'a>(d: &'a busbar_plugin_sdk::json::Value, k: &str) -> Option<&'a str> {
+    use busbar_plugin_sdk::json::JsonValueTrait as _;
+    d.get(k).and_then(busbar_plugin_sdk::json::Value::as_str)
+}
+
+fn verify_row_body(
+    body: &str,
+    expected_seq: u64,
+    expected_prev: Option<&str>,
+    expected_meta: Option<(&str, &str, &str)>,
+) -> Result<String, String> {
+    use busbar_plugin_sdk::json::{self, JsonValueTrait as _};
+    let d = json::parse_value(format!("{body}}}").as_bytes()).map_err(|e| format!("body: {e}"))?;
+    let u64_of = |k| {
+        d.get(k)
+            .and_then(json::Value::as_u64)
+            .ok_or_else(|| format!("missing {k}"))
+    };
+    let req_s = |k| json_str(&d, k).ok_or_else(|| format!("missing {k}"));
+    let (seq, ts, scheme) = (u64_of("seq")?, u64_of("ts")?, u64_of("scheme")?);
+    let (ch, prev, act, res, out, actor, hash) = (
+        req_s("chain")?,
+        req_s("prev_hash")?,
+        req_s("action")?,
+        req_s("resource")?,
+        req_s("outcome")?,
+        req_s("principal")?,
+        req_s("hash")?,
+    );
+    if seq != expected_seq
+        || expected_prev.is_some_and(|p| prev != p)
+        || expected_meta.is_some_and(|m| (ch, act, res) != m)
+        || hash.len() != 64
+        || !hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        || row_hash(scheme, prev, seq, ts, [act, res, out, actor])? != hash
+    {
+        return Err("integrity check failed".into());
+    }
+    Ok(hash.to_owned())
+}
+
 fn parse_stored_row(
     key_bytes: &[u8],
     val_bytes: &[u8],
     expected_prev: &str,
 ) -> Result<(Row, String), String> {
-    use busbar_plugin_sdk::json::{self, JsonValueTrait as _};
-    fn str_of<'a>(d: &'a json::Value, k: &str) -> Option<&'a str> {
-        d.get(k).and_then(json::Value::as_str)
-    }
     let arr = <[u8; 8]>::try_from(key_bytes)
         .map_err(|_| format!("corrupt audit journal key length {}", key_bytes.len()))?;
     let seq = u64::from_be_bytes(arr);
     let err = |why: &str| format!("corrupt audit journal row {seq}: {why}");
-    let doc = json::parse_value(val_bytes).map_err(|e| err(&format!("JSON: {e}")))?;
+    let doc =
+        busbar_plugin_sdk::json::parse_value(val_bytes).map_err(|e| err(&format!("JSON: {e}")))?;
     let (Some(ch), Some(act), Some(res), Some(body)) = (
-        str_of(&doc, "chain"),
-        str_of(&doc, "action"),
-        str_of(&doc, "resource"),
-        str_of(&doc, "text"),
+        json_str(&doc, "chain"),
+        json_str(&doc, "action"),
+        json_str(&doc, "resource"),
+        json_str(&doc, "text"),
     ) else {
         return Err(err("missing fields"));
     };
-    let (prefix, hash) = body
-        .rsplit_once(r#","hash":""#)
-        .and_then(|(p, h)| Some((p, h.strip_suffix('"')?)))
-        .ok_or_else(|| err("missing hash"))?;
-    if hash.len() != 64 || !hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
-        return Err(err("invalid hash"));
-    }
-    if sha256_hex(prefix.as_bytes()) != hash {
-        return Err(err("hash mismatch"));
-    }
-    let row_doc = json::parse_value(format!("{body}}}").as_bytes())
-        .map_err(|e| err(&format!("body: {e}")))?;
-    if row_doc.get("seq").and_then(json::Value::as_u64) != Some(seq) {
-        return Err(err("seq mismatch"));
-    }
-    if str_of(&row_doc, "prev_hash") != Some(expected_prev) {
-        return Err(err("broken prev_hash"));
-    }
+    let hash = verify_row_body(body, seq, Some(expected_prev), Some((ch, act, res)))
+        .map_err(|why| err(&why))?;
     Ok((
         Row {
             seq,
@@ -221,7 +271,7 @@ fn parse_stored_row(
             resource: res.to_owned(),
             text: body.to_owned(),
         },
-        hash.to_owned(),
+        hash,
     ))
 }
 
@@ -287,9 +337,13 @@ impl Ledger {
     /// Appends one admin audit row: `action` (`key.create`, `config.rollback`), on `resource` (`key:<id>`,
     /// `config:v3`), its `outcome` (`applied`, `rejected`), by `actor` (the admin principal).
     pub fn admin(&self, action: &str, resource: &str, outcome: &str, actor: &str) {
-        if let Err(why) = self.try_admin(action, resource, outcome, actor) {
-            eprintln!("busbar: audit journal persist failed for action '{action}': {why}");
-        }
+        self.admin_typed(&AdminRow {
+            action,
+            resource,
+            outcome,
+            actor,
+            ..AdminRow::default()
+        });
     }
 
     /// Durable-checked [`Ledger::admin`]: returns `Err` without advancing in-memory state if store append fails.
@@ -402,37 +456,28 @@ impl Ledger {
             findings.push(format!("amendment chain: {broken}"));
         }
         let rows = self.journal.rows();
-        let mut prev: Option<&str> = None;
+        let mut prev = rows.0.front().is_some_and(|r| r.seq == 1).then(String::new);
         for row in &rows.0 {
-            let (body, hash) = match row.text.rsplit_once(r#","hash":""#) {
-                Some((body, hash)) => (body, hash.trim_end_matches('"')),
-                None => (row.text.as_str(), ""),
-            };
-            if sha256_hex(body.as_bytes()) != hash {
-                findings.push(format!(
-                    "audit row {} does not re-hash to its stated hash",
-                    row.seq
-                ));
-            }
-            if let Some(prev) = prev {
-                if !body.contains(&format!(r#""prev_hash":"{prev}""#)) {
-                    findings.push(format!(
-                        "audit row {} does not link to the row before it",
-                        row.seq
-                    ));
+            match verify_row_body(
+                &row.text,
+                row.seq,
+                prev.as_deref(),
+                Some((&row.chain, &row.action, &row.resource)),
+            ) {
+                Ok(hash) => prev = Some(hash),
+                Err(why) => {
+                    findings.push(format!("audit row {} failed verification: {why}", row.seq));
+                    prev = None;
                 }
             }
-            prev = Some(hash);
         }
         drop(rows);
         self.verify_chain(&mut findings);
-        let mut listed = String::new();
-        for (n, finding) in findings.iter().enumerate() {
-            if n > 0 {
-                listed.push(',');
-            }
-            listed.push_str(&quote(finding));
-        }
+        let listed = findings
+            .iter()
+            .map(|f| quote(f))
+            .collect::<Vec<_>>()
+            .join(",");
         format!(
             r#"{{"checkpoints":0,"since":null,"book_verified":true,"findings":[{listed}],"identity_holds":true,"discrepancies":0,"ok":{}}}"#,
             findings.is_empty()
@@ -452,19 +497,18 @@ impl Ledger {
             }
         }
         let rows = self.journal.rows();
-        let admitted = rows
-            .0
+        rows.0
             .iter()
-            .filter(|row| row.seq > after && row.admitted(action, resource, chain));
-        let mut out = Vec::new();
-        for row in admitted.take(max) {
-            out.push((
-                row.seq,
-                format!("a1.{}", row.seq),
-                format!("{}}}", row.text),
-            ));
-        }
-        out
+            .filter(|row| row.seq > after && row.admitted(action, resource, chain))
+            .take(max)
+            .map(|row| {
+                (
+                    row.seq,
+                    format!("a1.{}", row.seq),
+                    format!("{}}}", row.text),
+                )
+            })
+            .collect()
     }
 
     /// `GET /audit`: one page of the admin chain's rows the query admits (`action`: the action or its family,
@@ -538,17 +582,9 @@ impl Ledger {
             true
         };
         if descending {
-            for row in held.iter().rev() {
-                if !take(row) {
-                    break;
-                }
-            }
+            held.iter().rev().all(&mut take);
         } else {
-            for row in held {
-                if !take(row) {
-                    break;
-                }
-            }
+            held.iter().all(&mut take);
         }
         let retained = (
             held.front().map(|row| row.seq),
@@ -633,6 +669,34 @@ mod tests {
             parse_stored_row(&k1, &tv, GENESIS).is_err(),
             "tampered body hash mismatch"
         );
+        let mv = encode_stored_row(&Row {
+            seq: 2,
+            chain: "admin".into(),
+            action: "group.delete".into(),
+            resource: "key:1".into(),
+            text: r2.text,
+        })
+        .expect("enc meta");
+        assert!(
+            parse_stored_row(&k2, &mv, &ph1).is_err(),
+            "outer metadata mismatch must fail closed"
+        );
         assert!(parse_stored_row(&k2, &v1, GENESIS).is_err(), "seq mismatch");
+        // Verify documented Scheme 1 recipe: sha256(prev_hash|seq|ts|action|resource|outcome|principal).
+        assert_eq!(
+            h1,
+            sha256_hex(b"|1|1|key.create|key:1|applied|admin"),
+            "scheme 1 hash must match documented recipe"
+        );
+        // Verify Scheme 2 auto-selection when resource contains '|'.
+        let piped = AdminRow {
+            resource: "key:a|b",
+            ..spec
+        };
+        let (rp, hp) = build_row("admin".into(), 3, &h2, &piped, 3_000);
+        assert!(rp.text.contains(r#""scheme":2"#));
+        let vp = encode_stored_row(&rp).expect("enc piped");
+        let (_, php) = parse_stored_row(&3u64.to_be_bytes(), &vp, &ph2).expect("valid scheme 2");
+        assert_eq!(php, hp);
     }
 }
