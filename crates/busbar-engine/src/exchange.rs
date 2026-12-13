@@ -180,6 +180,7 @@ pub(crate) async fn run<R: Respond>(
         route_headers: meter.route_headers.then_some(route.id),
         byok: None,
         line_emit: meter.line.map(|l| l.emit.as_ref()),
+        section_route_screened: false,
         head_timeout: meter.head_timeout,
         standing: meter.keys.zip(meter.key).zip(meter.held).and_then(
             |((keys, id), (held, ids))| crate::standing::Standing::admit(keys, id, held, ids),
@@ -571,6 +572,7 @@ async fn exchange<'m, R: Respond>(
                     group: meter.group,
                     subject,
                 }),
+                skip_gates: None,
             };
             if let Err(reject) = hooks
                 .rank_route(
@@ -585,6 +587,7 @@ async fn exchange<'m, R: Respond>(
                 drop(session);
                 return Ok(());
             }
+            client.section_route_screened = true;
         }
     }
     // What the plane asked of core, answered in rc1's order (a STORE or DELETE not applied, the LOOKUP hits, the
@@ -2200,6 +2203,16 @@ async fn walk_members<R: Respond>(
             }
             let route_content =
                 projected.or_else(|| (!req_body.is_empty()).then_some((req_body, None)));
+            let skip_section: Vec<&str> = if client.section_route_screened {
+                serving
+                    .snapshot
+                    .section_hooks
+                    .iter()
+                    .map(String::as_str)
+                    .collect()
+            } else {
+                Vec::new()
+            };
             let rv = crate::hooks::RouteView {
                 candidates: &candidates,
                 signals: &sigs,
@@ -2207,6 +2220,9 @@ async fn walk_members<R: Respond>(
                 project_facts,
                 project_fields,
                 child: child_ctx.copied(),
+                skip_gates: client
+                    .section_route_screened
+                    .then_some(skip_section.as_slice()),
             };
             if let Err(reject) = hooks
                 .rank_route(
@@ -3946,6 +3962,7 @@ pub(crate) async fn probe(serving: &Serving, member: &Member) -> Result<bool, St
         route_headers: None,
         byok: None,
         line_emit: None,
+        section_route_screened: false,
         head_timeout: std::time::Duration::from_secs(300),
         standing: None,
     };
@@ -4653,6 +4670,8 @@ struct ToClient<'o, R: Respond> {
     route_headers: Option<u32>,
     /// Out-of-band line emitter for `--stdio` sessions (`PlaneOut::Emit`).
     line_emit: Option<&'o LineEmitFn>,
+    /// Whether global and section route gates already ran pre-entitle on this request.
+    section_route_screened: bool,
     /// What the answer stands on, when it was admitted on a key: it is cut once that no longer stands.
     standing: Option<crate::standing::Standing<'o>>,
     /// A passthrough walk's upstream credential: `Bearer ` and the caller's own key, read once from its carrier,
