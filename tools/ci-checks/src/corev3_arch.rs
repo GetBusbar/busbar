@@ -5,9 +5,9 @@
 //! and `corev3-filter`, the root-suite rows `core-default-corev3` runs against the rc3 binary.
 //!
 //! `corev3-arch` fails on any of:
-//! - **budget**: a crate in `ci/rc3/budgets.tsv` over its row, the crates' total over 59,291 (owner ruling C-43), or the rows
-//!   themselves summing over 59,291. Counted as `core-lines` counts (`count_lines`), but stricter: `build.rs`
-//!   counts, so no code hides in a generator;
+//! - **budget**: a crate in `ci/rc3/budgets.tsv` over its row, the crates' total over 60,500 (owner ruling C-43,
+//!   adjusted 13 Dec 2026), or the rows themselves summing over 60,500. Counted as `core-lines` counts (`count_lines`),
+//!   but stricter: `build.rs` counts, so no code hides in a generator;
 //! - **abi-untouched**: the change since the merge request's diff base touches the ABI or a crate above it
 //!   (`ABI_PATHS`); rc3 reuses them byte-identical;
 //! - **unsafe / allow**: an rc3 crate root without `#![forbid(unsafe_code)]`, or any `#[allow(`/`#![allow(`;
@@ -23,8 +23,9 @@ use super::{sorted_entries, Outcome};
 
 const BUDGETS: &str = "ci/rc3/budgets.tsv";
 const SCOREBOARD: &str = "ci/rc3/scoreboard.tsv";
-/// The owner's ceiling for the whole core.
-pub(crate) const CEILING: usize = 59_291;
+/// The owner's ceiling for the whole core (Owner ruling 13 Dec: C-43 adjusted to 60,500 strictly for verified P0
+/// security/defaults/correctness fixes; 1.5.5 migrator cut follows in MR 2).
+pub(crate) const CEILING: usize = 60_500;
 
 /// The ABI and everything above it that rc3 links unchanged.
 const ABI_PATHS: &[&str] = &[

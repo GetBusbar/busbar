@@ -9,8 +9,7 @@
 //! - Connect addresses (`<public_url>/auth/connect?id=<opaque>`) and pending login state rows are single-use sealed
 //!   rows in core's namespace, taken atomically (get + commit(Equals + Del)) before checking caller identity.
 
-use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
 use busbar_host::mint::Minter;
 use busbar_plugin_sdk::auth::{FB_LOGIN_REDIRECT, LOGIN_BEGIN, LOGIN_COMPLETE, SECURITY_CHECK};

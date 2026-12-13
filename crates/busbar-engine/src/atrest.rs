@@ -7,16 +7,33 @@
 //! `v1:aead:<kid>:<nonce>:<ciphertext and tag>` (URL-safe base64, no padding), its associated data rc1's frozen
 //! rollback context. busbar-config's write-back holds no key: it calls this through [`busbar_config::stamp::Seal`].
 
-use std::fs::File;
-use std::io::{ErrorKind, Read};
-use std::path::Path;
+use std::{
+    fs::File,
+    io::{ErrorKind, Read},
+    path::Path,
+};
 
 use busbar_config::stamp::{directory, fatal, io_refusal, Archive};
 use busbar_errors::Refusal;
 use busbar_plugin_sdk::codec::{base64url_decode, base64url_encode, hex_lower};
 use busbar_plugin_sdk::secure::SecureVec;
 
-const AEAD: &str = "v1:aead:";
+pub const AEAD: &str = "v1:aead:";
+pub const AT_REST_INSTANCE: &str = "busbar.boot";
+pub const AT_REST_KID_SCHEMA: &str = "busbar.at_rest_kid.v1";
+pub const AT_REST_KIDS_KEY: &[u8] = b"kids";
+pub const SIGNING_KEY_IN_USE: &str =
+    "BUSBAR-8040 signing-key-in-use: the store has an at-rest sealing fence, \
+     so auth.signing_key cannot be removed or downgraded to plaintext";
+
+pub fn decode_marker(bytes: &[u8]) -> Result<Vec<String>, String> {
+    let text = std::str::from_utf8(bytes).map_err(|_| "the at-rest key marker is malformed")?;
+    Ok(text
+        .split(',')
+        .filter(|kid| !kid.is_empty())
+        .map(str::to_owned)
+        .collect())
+}
 /// rc1's at-rest key derivation labels.
 const LABEL: &[u8] = b"busbar credential-at-rest v1";
 const KID_LABEL: &[u8] = b"busbar credential-at-rest kid v1";
@@ -79,6 +96,10 @@ impl Sealer {
             aad.extend_from_slice(part.as_bytes());
         }
         aad
+    }
+
+    pub fn kid(&self) -> &str {
+        &self.kid
     }
 
     /// rc1's `KeyCustody::seal`: `v1:aead:<kid>:<nonce>:<ciphertext and tag>` of `plain` under `meta`.

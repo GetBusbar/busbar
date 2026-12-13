@@ -9,22 +9,28 @@
 
 use std::borrow::Cow;
 use std::fmt::Write as _;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{
+    atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+    Arc,
+};
 use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
 use busbar_host::carriers::{Exchange, Request, Respond};
 use busbar_host::kinds::{method_and_target, Plane, Transport};
-use busbar_plugin_sdk::records::{tag as g, Records, Reply, U32Rec, Writer as _};
-use busbar_plugin_sdk::transport as t;
+use busbar_plugin_sdk::{
+    records::{tag as g, Records, Reply, U32Rec, Writer as _},
+    transport as t,
+};
 
 use crate::authn::{
     Chain, Keys, Outcome, Principal, CHALLENGE, CHALLENGE_REJECTED, UNVERIFIED,
     VERIFIER_UNAVAILABLE,
 };
-use crate::grants::Grants;
-use crate::snapshot::{Route, Snapshot, Walk};
+use crate::{
+    grants::Grants,
+    snapshot::{Route, Snapshot, Walk},
+};
 
 /// rc1's inbound concurrency cap (`limits.max_inbound_concurrent` default).
 pub const INBOUND_MAX: usize = 8192;
@@ -1696,7 +1702,7 @@ impl<'n> Admitted<'n> {
     fn enter(inflight: &'n AtomicUsize, cap: usize) -> Option<Self> {
         let held = inflight.fetch_add(1, Ordering::AcqRel);
         let admitted = Self(inflight);
-        (held < cap).then_some(admitted)
+        (cap == 0 || held < cap).then_some(admitted)
     }
 }
 
@@ -2750,5 +2756,23 @@ mod role_binding_tests {
             "a member binding only `*` grants it to every role"
         );
         assert!(granted(&bindings, "nobody", &[]).is_none());
+    }
+
+    #[test]
+    fn max_inbound_concurrent_zero_disables_cap() {
+        let node = Node::default().capping(Some(0));
+        assert_eq!(node.cap(), 0);
+        let inflight = AtomicUsize::new(10_000);
+        let permit = Admitted::enter(&inflight, node.cap());
+        assert!(
+            permit.is_some(),
+            "0 must disable inbound cap, not shed 100%"
+        );
+        drop(permit);
+        assert_eq!(inflight.load(Ordering::Acquire), 10_000);
+        let capped = Node::default().capping(Some(2));
+        assert_eq!(capped.cap(), 2);
+        let small = AtomicUsize::new(2);
+        assert!(Admitted::enter(&small, capped.cap()).is_none());
     }
 }

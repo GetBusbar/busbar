@@ -4,9 +4,11 @@
 //! Secret custody (Stage-2 Subsystem 2c): manages opened `KindCode::Secret` plugin instances,
 //! zeroizing TTL-bounded secret cache, `D_SUGAR` role uniqueness, and cycle-guarded resolution.
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, PoisonError},
+    time::{Duration, Instant},
+};
 
 use busbar_config::{Key, Settled};
 use busbar_errors::Refusal;
@@ -531,10 +533,11 @@ fn bind_config_with(
                     ))
                 })?;
                 let trust = busbar_host::tls::Trust {
-                    roots: false,
+                    roots: busbar_host::tls::Roots::None,
                     anchors: vec![pem],
                     pins: Vec::new(),
                     pin_only: false,
+                    client_identity: None,
                 };
                 busbar_host::tls::Client::new(&trust).map_err(|w| {
                     fatal(format!(

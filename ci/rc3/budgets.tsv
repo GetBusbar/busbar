@@ -29,9 +29,12 @@
 # create-only CAS audit writes, atomic key+audit store commits, pinned in-flight mint groups, serialized admin_auth overlay lock,
 # 1 MiB inspector output + bounded pipe timeouts + reaping test, rate-limited 403/429 key refusal audits, EOF-first stdio loop):
 # reallocated budget rows (-8 busbar-core, +52 busbar-admin, -96 busbar-config, -20 busbar-host, +72 busbar-engine); sum remains 59,291 (actual 59,268).
+# Owner ruling 13 Dec: C-43 adjusted to 60,500 strictly for verified P0 security/defaults/correctness fixes
+# (Wave A+B: DE-E01..DE-E10, SB-01..SB-12, SB-15, fail-at-boot checks; 1.5.5 migrator cut -2,166 LOC follows in MR 2;
+# P1 bloat deferred; genuine dedupe of exchange.rs/rendezvous.rs/issuer/shared.rs next pass); sum 60,500 (actual 60,499).
 busbar-errors	48
-busbar-core	1727
-busbar-admin	8315
-busbar-config	7339
-busbar-host	8932
-busbar-engine	32930
+busbar-core	1833
+busbar-admin	8615
+busbar-config	7557
+busbar-host	9389
+busbar-engine	33058
