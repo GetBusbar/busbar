@@ -1523,7 +1523,7 @@ pub fn minters_with(
                         Some(module.as_str()),
                     ) {
                         Ok(image) => {
-                            let (rewritten, secrets) = c.bind_config(image, config)?;
+                            let (rewritten, secrets, _) = c.bind_config(image, config)?;
                             (Some(rewritten), secrets.into_iter().next())
                         }
                         Err(_) => (None, None),
@@ -1673,7 +1673,7 @@ pub fn minters_with(
                 if let Ok(image) =
                     busbar_host::mint::owner(images, &bound.name, &bound.style, bound.module)
                 {
-                    let (rewritten, secrets) = c.bind_config(image, cfg)?;
+                    let (rewritten, secrets, _) = c.bind_config(image, cfg)?;
                     bound.config = Some(rewritten);
                     authored_secret = secrets.into_iter().next();
                 }
