@@ -449,17 +449,37 @@ pub(crate) fn instances(images: &[Image], source: &str) -> Vec<Instance> {
     out
 }
 
-/// `GET /kinds/{kind}/instances`: the instances of `kind`, as one page of rc1's list rows.
+/// `GET /kinds/{kind}/instances` and `GET /kinds/core/instances/routing[/views/<term>]`.
 pub(crate) fn kinds(
     instances: &[Instance],
     started_at_ms: u64,
     method: &str,
     route: &str,
 ) -> Option<Answer> {
-    let kind = route.strip_prefix("/kinds/")?.strip_suffix("/instances")?;
     if !matches!(method, "GET" | "HEAD") {
         return None;
     }
+    let routing_view = busbar_engine::snapshot::LEGACY_TERM;
+    if route == "/kinds/core/instances/routing" {
+        return Some(Answer::new(
+            200,
+            format!(
+                r#"{{"id":"routing","name":"routing","kind":"core","state":{{"status":"ok","since":{},"reason":null}},"views":[{}]}}"#,
+                started_at_ms / 1000,
+                quote(routing_view)
+            ),
+        ));
+    }
+    if route
+        .strip_prefix("/kinds/core/instances/routing/views/")
+        .is_some_and(|v| v == routing_view)
+    {
+        return Some(Answer::new(
+            200,
+            r#"{"items":[],"next_cursor":null}"#.to_owned(),
+        ));
+    }
+    let kind = route.strip_prefix("/kinds/")?.strip_suffix("/instances")?;
     if !matches!(kind, "transport" | "store") {
         return Some(Answer::refuse(
             404,

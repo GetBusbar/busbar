@@ -12,8 +12,8 @@ use busbar_errors::Refusal;
 use busbar_host::mint::declares;
 use busbar_plugin_sdk::auth::tag::D_OUTBOUND_STYLE as OUTBOUND_STYLE;
 use busbar_plugin_sdk::plane::{
-    tag as pt, RouteAdmissionRec, RouteCallerRec, RouteHeaderRec, RouteMediaRec, RouteRec,
-    CALLER_SIGNED, MONEY_UNIT, ROUTE_ADMIN, ROUTE_LINE, ROUTE_RECOVERY, SCOPE_WALK,
+    tag as pt, HeadRouteRec, RouteAdmissionRec, RouteCallerRec, RouteHeaderRec, RouteMediaRec,
+    RouteRec, CALLER_SIGNED, MONEY_UNIT, ROUTE_ADMIN, ROUTE_LINE, ROUTE_RECOVERY, SCOPE_WALK,
 };
 use busbar_plugin_sdk::records::{Records, U32Rec};
 use busbar_plugin_sdk::yaml::{self, prelude::*};
@@ -48,7 +48,18 @@ pub struct Route {
     pub media_listen: Option<std::net::IpAddr>,
     /// `D_ROUTE_MEDIA` flags (`MS_REMOTE | MS_MIRROR_ONLY`), plus bit 31 when `accepts > 0`.
     pub media_flags: u32,
+    /// Declared entry span name (`D_ROUTE_SPAN`), when present.
+    pub span: Option<String>,
     pub pattern: String,
+}
+
+/// One head-field entry-span rule (`D_HEAD_SPAN`): checked in describe order before `Route.span`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeadSpan {
+    pub field: String,
+    pub prefix: Option<String>,
+    pub span: Option<String>,
+    pub routes: Vec<(u32, bool)>,
 }
 
 /// One member: what one attempt on it needs.
@@ -268,6 +279,8 @@ pub struct Snapshot {
     pub admin_config: Vec<(u32, u32)>,
     /// The trust book's counterparties and their configured approvals ([`crate::trust`]).
     pub parties: Vec<(String, busbar_config::Approval)>,
+    /// Declared head-field entry-span rules (`D_HEAD_SPAN`), in describe order.
+    pub head_spans: Vec<HeadSpan>,
 }
 
 impl std::fmt::Debug for Snapshot {
@@ -324,6 +337,8 @@ impl Snapshot {
         let mut empty_walk = Vec::new();
         let mut issuing = Vec::new();
         let mut media_routes: Vec<RouteMediaRec> = Vec::new();
+        let mut route_spans: Vec<(u32, String)> = Vec::new();
+        let mut head_spans: Vec<HeadSpan> = Vec::new();
         let mut enveloped = Vec::new();
         let mut kinds = Vec::new();
         let mut carriers: Vec<(String, String, Option<String>)> = Vec::new();
@@ -360,6 +375,7 @@ impl Snapshot {
                             auth_instances: Vec::new(),
                             media_listen: None,
                             media_flags: 0,
+                            span: None,
                             pattern: String::from_utf8_lossy(pattern).into_owned(),
                         });
                     }
@@ -368,6 +384,41 @@ impl Snapshot {
                 pt::D_ROUTE_EMPTY_WALK => empty_walk.extend(rec.pod::<U32Rec>().map(|r| r.value)),
                 pt::D_ROUTE_ISSUES => issuing.extend(rec.pod::<U32Rec>().map(|r| r.value)),
                 pt::D_ROUTE_MEDIA => media_routes.extend(rec.pod::<RouteMediaRec>()),
+                pt::D_ROUTE_SPAN => {
+                    if let Ok((hdr, tail)) = rec.pod_tail::<RouteHeaderRec>() {
+                        if let Ok(name) = std::str::from_utf8(tail) {
+                            if !name.is_empty() {
+                                route_spans.push((hdr.route, name.to_owned()));
+                            }
+                        }
+                    }
+                }
+                pt::D_HEAD_SPAN => {
+                    let (mut field, mut prefix, mut span, mut rts) = (None, None, None, Vec::new());
+                    for item in Records::new(rec.body).flatten() {
+                        match item.tag {
+                            pt::HS_FIELD => field = item.text().ok().map(str::to_ascii_lowercase),
+                            pt::HS_PREFIX => prefix = item.text().ok().map(str::to_owned),
+                            pt::HS_SPAN => span = item.text().ok().map(str::to_owned),
+                            pt::HS_ROUTE => {
+                                if let Ok(hr) = item.pod::<HeadRouteRec>() {
+                                    rts.push((hr.route, hr.own != 0));
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    if let Some(field) = field {
+                        if !rts.is_empty() {
+                            head_spans.push(HeadSpan {
+                                field,
+                                prefix,
+                                span,
+                                routes: rts,
+                            });
+                        }
+                    }
+                }
                 pt::D_REFUSAL_ENVELOPE => {
                     enveloped.extend(rec.pod::<RouteHeaderRec>().map(|r| r.route))
                 }
@@ -484,6 +535,9 @@ impl Snapshot {
                 .and_then(|s| s.parse::<std::net::IpAddr>().ok());
             if let Some(mr) = media_routes.iter().find(|m| m.route == route.id) {
                 route.media_flags = mr.flags | if mr.accepts > 0 { 1 << 31 } else { 0 };
+            }
+            if let Some((_, name)) = route_spans.iter().find(|(id, _)| *id == route.id) {
+                route.span = Some(name.clone());
             }
         }
         // The admin verbs (ROUTE_ADMIN) are served on the admin listener, below its mount, never on the data listener.
@@ -933,7 +987,41 @@ impl Snapshot {
             admin_config,
             admin,
             parties,
+            head_spans,
         })
+    }
+
+    /// Resolves the entry span name for `route` and incoming request head records (`D_HEAD_SPAN` first,
+    /// then `D_ROUTE_SPAN`).
+    #[must_use]
+    pub fn entry_span<'a>(&'a self, route: &'a Route, head: Records<'_>) -> Option<&'a str> {
+        for rule in &self.head_spans {
+            let Some(&(_, own)) = rule.routes.iter().find(|(id, _)| *id == route.id) else {
+                continue;
+            };
+            let matched = head.flatten().any(|rec| {
+                if rec.tag != busbar_plugin_sdk::records::tag::PAIR {
+                    return false;
+                }
+                let Ok((name, val)) = rec.pair() else {
+                    return false;
+                };
+                if !name.eq_ignore_ascii_case(&rule.field) {
+                    return false;
+                }
+                rule.prefix
+                    .as_deref()
+                    .is_none_or(|p| val.starts_with(p.as_bytes()))
+            });
+            if matched {
+                return if own {
+                    route.span.as_deref()
+                } else {
+                    rule.span.as_deref()
+                };
+            }
+        }
+        route.span.as_deref()
     }
 
     /// Resolves every member of `settled` (its provider entry and origin) with no plane: `--validate`'s check.
@@ -2230,6 +2318,7 @@ mod tests {
             auth_instances: Vec::new(),
             media_listen: None,
             media_flags: 0,
+            span: None,
             pattern: pattern.into(),
         };
         let snapshot = Snapshot {

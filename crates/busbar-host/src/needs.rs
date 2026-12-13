@@ -275,6 +275,9 @@ pub struct Bound {
     cert_handles: Arc<HashMap<u32, SecureVec>>,
     /// Operator-approved Unix socket paths bound for this instance.
     unix_paths: Arc<[Box<str>]>,
+    /// Where a refused private-address dial (`egress.dial_refused`) is audited.
+    dial_audit: Arc<std::sync::OnceLock<DialAudit>>,
+    dial_audited: Audited,
 }
 
 impl Bound {
@@ -705,7 +708,7 @@ impl Bound {
             return Err(NeedErr::Denied);
         }
         let plaintext = self.accept.0 & Accept::PLAINTEXT != 0;
-        parse_fetch_url(n.url, plaintext).ok_or(NeedErr::Denied)?;
+        let (_, host, _, _, _) = parse_fetch_url(n.url, plaintext).ok_or(NeedErr::Denied)?;
         // rc1's admission: the class the plugin states, a private-reach one to a frozen endpoint only;
         // `outbound.block_private_addresses: false` admits private/loopback destinations for provider egress.
         let mut reach = admitted_with_plaintext(&self.frozen, n.url, n.egress, plaintext)
@@ -729,13 +732,55 @@ impl Bound {
             reach,
             plaintext,
         };
-        let fetched = fetch(&self.transport, &self.outbound, asked).await?;
+        let fetched = match fetch(&self.transport, &self.outbound, asked).await {
+            Ok(f) => f,
+            Err(NeedErr::Denied) => {
+                let reason = if refused_name(host, reach).is_some_and(|r| r == METADATA) {
+                    "metadata"
+                } else {
+                    "internal"
+                };
+                self.audit_dial_refusal(host, reason);
+                return Err(NeedErr::Denied);
+            }
+            Err(e) => return Err(e),
+        };
         res.set(u64::from(fetched.status), 0);
         res.put0(&fetched.body)?;
         for (name, value) in &fetched.fields {
             res.pair1(name, value)?;
         }
         Ok(())
+    }
+
+    fn audit_dial_refusal(&self, host: &str, reason: &str) {
+        let Some(audit) = self.dial_audit.get() else {
+            return;
+        };
+        let due = {
+            let mut audited = self
+                .dial_audited
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let now = Instant::now();
+            match audited.iter_mut().find(|(h, _)| &**h == host) {
+                Some((_, at)) if now.saturating_duration_since(*at) < AUDIT_WINDOW => false,
+                Some((_, at)) => {
+                    *at = now;
+                    true
+                }
+                None => {
+                    if audited.len() == AUDIT_REMEMBERED {
+                        audited.remove(0);
+                    }
+                    audited.push((host.into(), now));
+                    true
+                }
+            }
+        };
+        if due {
+            audit(host, reason);
+        }
     }
 }
 
@@ -941,10 +986,16 @@ pub struct Opening {
     /// instance last was (rc1's per-instance window).
     audit: Arc<std::sync::OnceLock<ReachAudit>>,
     audited: Audited,
+    /// Where a refused private-address dial (`egress.dial_refused`) is audited.
+    dial_audit: Arc<std::sync::OnceLock<DialAudit>>,
+    dial_audited: Audited,
 }
 
 /// The audit of a refused private-reach check: (instance, module), both as configured.
 pub type ReachAudit = Box<dyn Fn(&str, &str) + Send + Sync>;
+
+/// The audit of a refused egress dial (`egress.dial_refused`): (host, reason).
+pub type DialAudit = Box<dyn Fn(&str, &str) + Send + Sync>;
 
 /// How often one instance's private-reach refusal reaches the audit (rc1's `AUDIT_WINDOW`).
 const AUDIT_WINDOW: Duration = Duration::from_secs(60);
@@ -966,6 +1017,8 @@ impl Opening {
             secrets: Vec::new(),
             audit: Arc::default(),
             audited: Arc::default(),
+            dial_audit: Arc::default(),
+            dial_audited: Arc::default(),
         }
     }
 
@@ -982,11 +1035,18 @@ impl Opening {
         let _ = self.audit.set(audit);
     }
 
+    /// A refused outbound dial (`egress.dial_refused`) is audited through `audit` from now on.
+    pub fn auditing_dial(&self, audit: DialAudit) {
+        let _ = self.dial_audit.set(audit);
+    }
+
     /// These answers, auditing through `from`'s sink and window (an outbound binding's own answers, boot's audit).
     #[must_use]
     pub fn auditing_as(mut self, from: &Opening) -> Self {
         self.audit = Arc::clone(&from.audit);
         self.audited = Arc::clone(&from.audited);
+        self.dial_audit = Arc::clone(&from.dial_audit);
+        self.dial_audited = Arc::clone(&from.dial_audited);
         self
     }
 
@@ -1050,6 +1110,8 @@ impl Opening {
             trust_handles: Arc::default(),
             cert_handles: Arc::default(),
             unix_paths: Arc::from([]),
+            dial_audit: Arc::clone(&self.dial_audit),
+            dial_audited: Arc::clone(&self.dial_audited),
         }
     }
 }
