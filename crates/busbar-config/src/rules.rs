@@ -74,13 +74,20 @@ pub(crate) struct Judged {
 pub(crate) fn judge(doc: &Value, providers: &[Provider]) -> Judged {
     let stamped = doc.get("config_version").is_some();
     let mut refusals = Vec::new();
+    // Explicit empty admin chain: refused naming `auth.admin_auth` even beside an empty data chain.
+    if doc
+        .get("auth")
+        .and_then(|a| a.get("admin_auth"))
+        .and_then(Value::as_sequence)
+        .is_some_and(Vec::is_empty)
+    {
+        refusals.push(coded(3115, "auth.admin_auth is empty: no verifier".into()));
+    }
     // rc1's `open_relay_by_omission`: a stamped document with an empty/omitted `auth.chain` is refused, never run open.
     if let Some(found) = open_relay(doc).filter(|_| stamped) {
-        let listen = doc.get("listen").and_then(Value::as_str);
         refusals.push(format!(
-            "{found} (`auth.chain` is empty) (BUSBAR-8014): busbar refuses to boot as an open relay that anyone who can reach {} \
-             may use to spend the configured provider credentials; {OPEN_RELAY_REMEDY}",
-            listen.unwrap_or(crate::load::DEFAULT_LISTEN)
+            "{found}: auth.chain is empty: no verifier (BUSBAR-8014): busbar refuses to boot as an open relay \
+             that anyone who can reach the listener may use to spend the configured provider credentials; {OPEN_RELAY_REMEDY}"
         ));
     }
     if stamped {

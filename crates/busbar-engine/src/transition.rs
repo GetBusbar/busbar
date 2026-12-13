@@ -391,8 +391,34 @@ pub fn run(
                 .as_deref()
                 .map_or_else(|| "null".to_owned(), json_escape);
             let sha_json = json_escape(&sha);
+            let mut reqs: Vec<String> = Vec::new();
+            let mut seen: Vec<String> = Vec::new();
+            for img in images
+                .iter()
+                .filter(|i| i.kind == busbar_plugin_sdk::ffi::KindCode::Auth)
+            {
+                let name = img.alias.as_ref().to_owned();
+                if seen.contains(&name) {
+                    continue;
+                }
+                seen.push(name.clone());
+                reqs.push(format!(
+                    "{{\"provider\":{},\"module\":{},\"format\":\"canonical_v2\"}}",
+                    json_escape(&name),
+                    json_escape(&img.name)
+                ));
+            }
+            if reqs.is_empty() {
+                reqs.push(
+                    "{\"provider\":\"keys\",\"module\":\"keys\",\"format\":\"canonical_v2\"}"
+                        .to_owned(),
+                );
+            }
+            reqs.sort();
+            let required = !reqs.is_empty();
+            let reqs_json = format!("[{}]", reqs.join(","));
             let body = format!(
-                "{{\"store_ephemeral\":{ephemeral},\"store_config_sha256\":{sha_json},\"principal_receipt_head_sha256\":{head_json},\"pending\":{pending},\"requirements\":[],\"principal_format_required\":false,\"principal_format_ready\":{ready}}}\n"
+                "{{\"store_ephemeral\":{ephemeral},\"store_config_sha256\":{sha_json},\"principal_receipt_head_sha256\":{head_json},\"pending\":{pending},\"requirements\":{reqs_json},\"principal_format_required\":{required},\"principal_format_ready\":{ready}}}\n"
             );
             TransitionResult {
                 stdout: body,

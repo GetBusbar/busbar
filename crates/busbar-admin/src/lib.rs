@@ -170,6 +170,7 @@ impl Who {
             "/keys" if method == "POST" => Some("post_keys"),
             "/groups" if read => Some("get_groups"),
             "/kinds" if read => Some("get_kinds"),
+            r if read && r.starts_with("/kinds/") => Some("get_kinds"),
             "/hooks" if read => Some("get_hooks"),
             "/metrics" | "/metrics/hooks" if read => Some("get_metrics"),
             "/admin-auth" | "/auth" if read => Some("get_admin_auth"),

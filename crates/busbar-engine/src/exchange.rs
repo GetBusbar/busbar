@@ -120,6 +120,10 @@ pub(crate) async fn run<R: Respond>(
             .map(|(issuer, client)| (issuer.to_owned(), client.to_owned())),
         money: route.money,
         counted: route.charges.as_ref().is_some_and(Vec::is_empty),
+        entry_span: serving
+            .snapshot
+            .entry_span(route, Records::new(&request.head))
+            .map(str::to_owned),
         ..Unit::default()
     };
     let mut client = ToClient {
