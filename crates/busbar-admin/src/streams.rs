@@ -33,6 +33,8 @@ pub(crate) enum Feed {
     /// Not a stream: one `GET /audit/range` page, read asynchronously (it may scan the journal) and answered whole
     /// (`crate::usage::range`).
     Range { query: String },
+    /// Not a stream: one `GET /records?wait=N` long-poll page (`crate::usage::records_wait`).
+    RecordsWait { query: String, wait_secs: u64 },
 }
 
 /// The answer to opening the stream at `route` (below the mount), when it is one: the stream, or the refusal of a
@@ -98,8 +100,8 @@ pub(crate) async fn serve<R: Respond>(node: &Node, feed: Feed, id: &str, out: &m
                 }
                 ("record", rows)
             }
-            // Answered whole before any stream opens (`crate::usage::range`).
-            Feed::Range { .. } => return,
+            // Answered whole before any stream opens (`crate::usage::range`, `crate::usage::records_wait`).
+            Feed::Range { .. } | Feed::RecordsWait { .. } => return,
         };
         let mut text = String::new();
         for (_, event, data) in &rows {

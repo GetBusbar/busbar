@@ -338,6 +338,69 @@ pub trait Directory: Send + Sync {
     ) -> Answer<'a, ()>;
 }
 
+type NeedRes = Result<(), NeedErr>;
+
+/// Core's hook child-dispatch handler (`op::CHILD`, DESIGN-REFINE §23); implemented by `busbar-engine::hooks`.
+pub trait ChildDispatch: Send + Sync {
+    fn dispatch<'a>(&'a self, cx: &'a Caller<'_>, payload: &'a [u8]) -> Answer<'a, (u16, Vec<u8>)>;
+}
+
+/// Delegates all NEEDs to [`Bound`] while answering `op::CHILD` through a per-call [`ChildDispatch`].
+pub struct WithChild {
+    pub inner: Arc<Bound>,
+    pub child: Option<Arc<dyn ChildDispatch>>,
+}
+
+impl Needs for WithChild {
+    fn retire(&self, instance: u64) {
+        self.inner.retire(instance);
+    }
+    async fn open(&self, x: &Caller<'_>, n: OpenNeed<'_>, r: &mut NeedOut<'_>) -> NeedRes {
+        self.inner.open(x, n, r).await
+    }
+    async fn starttls(
+        &self,
+        x: &Caller<'_>,
+        c: ConnId,
+        t: TlsMode<'_>,
+        r: &mut NeedOut<'_>,
+    ) -> NeedRes {
+        self.inner.starttls(x, c, t, r).await
+    }
+    async fn write(&self, x: &Caller<'_>, c: ConnId, b: &[u8], r: &mut NeedOut<'_>) -> NeedRes {
+        self.inner.write(x, c, b, r).await
+    }
+    async fn read(&self, x: &Caller<'_>, c: ConnId, m: u32, r: &mut NeedOut<'_>) -> NeedRes {
+        self.inner.read(x, c, m, r).await
+    }
+    async fn close(&self, x: &Caller<'_>, c: ConnId, reusable: bool) {
+        self.inner.close(x, c, reusable).await;
+    }
+    async fn directory(&self, x: &Caller<'_>, n: DirNeed<'_>, r: &mut NeedOut<'_>) -> NeedRes {
+        self.inner.directory(x, n, r).await
+    }
+    fn release(&self, x: &Caller<'_>) {
+        self.inner.release(x);
+    }
+    async fn fetch(&self, x: &Caller<'_>, n: FetchNeed<'_>, r: &mut NeedOut<'_>) -> NeedRes {
+        self.inner.fetch(x, n, r).await
+    }
+    async fn secret(&self, x: &Caller<'_>, h: u32, r: &mut NeedOut<'_>) -> NeedRes {
+        self.inner.secret(x, h, r).await
+    }
+    async fn record(&self, x: &Caller<'_>, n: RecordNeed<'_>, r: &mut NeedOut<'_>) -> NeedRes {
+        self.inner.record(x, n, r).await
+    }
+    async fn child(&self, x: &Caller<'_>, p: &[u8], r: &mut NeedOut<'_>) -> NeedRes {
+        let (Some(child), true) = (self.child.as_deref(), *x.name == *self.inner.name) else {
+            return Err(NeedErr::Denied);
+        };
+        let (status, body) = child.dispatch(x, p).await?;
+        r.set(u64::from(status), 0);
+        r.put0(&body)
+    }
+}
+
 /// A boxed answer of [`Records`].
 pub type Answer<'a, T> =
     std::pin::Pin<Box<dyn std::future::Future<Output = Result<T, NeedErr>> + Send + 'a>>;
@@ -608,6 +671,9 @@ pub async fn fetch(
 ) -> Result<Fetched, NeedErr> {
     let (is_https, host, port, authority, target) =
         parse_fetch_url(f.url, f.plaintext).ok_or(NeedErr::Denied)?;
+    if refused_name(host, f.reach).is_some() {
+        return Err(NeedErr::Denied);
+    }
     let dialled = if is_https {
         let client = crate::tls::Client::new(&outbound.trust(host)).map_err(|_| NeedErr::Tls)?;
         let proxy = proxy_for(host).map_err(|()| NeedErr::Unavailable)?;

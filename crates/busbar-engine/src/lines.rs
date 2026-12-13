@@ -1,0 +1,513 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! `--stdio` line-carrier session and I/O loop: serves the one configured plane declaring
+//! `ROUTE_LINE` over process stdin/stdout, admitted once by the data auth chain and role bindings.
+
+use std::io::Write as _;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use busbar_errors::Refusal;
+use busbar_host::carriers::{Request, Respond};
+use busbar_plugin_sdk::codec::base64url_decode;
+use busbar_plugin_sdk::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
+use busbar_plugin_sdk::plane as p;
+use busbar_plugin_sdk::records::{tag as g, Reply, Writer as _};
+use busbar_plugin_sdk::transport as t;
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::task::JoinSet;
+
+use crate::authn::Principal;
+use crate::exchange::{LineContext, Meter};
+use crate::grants::Grants;
+use crate::pipeline::{Node, Serving};
+use crate::snapshot::Route;
+
+/// The carrier word of the process's own stdin/stdout.
+pub const CARRIER: &str = "stdio";
+const BOOT_FATAL: u16 = 9007;
+const OUTPUT_QUEUE: usize = 16;
+const INPUT_QUEUE: usize = 16;
+const DRAIN_GRACE: Duration = Duration::from_secs(20);
+
+static NEXT_CARRIER: AtomicU64 = AtomicU64::new(1);
+
+/// Resolved session identity, grants, and metering group for one admitted `--stdio` session.
+pub(crate) struct LineAdmission {
+    pub(crate) principal: Principal,
+    pub(crate) grants: Grants,
+    pub(crate) subject: Option<String>,
+    pub(crate) key: Option<String>,
+    pub(crate) group: Option<String>,
+    pub(crate) minted_via: Option<(String, String)>,
+    pub(crate) ticket_record: Vec<u8>,
+}
+
+/// The environment variable a line session's credential is read from.
+#[must_use]
+pub fn env_credential(plane: &str) -> String {
+    let word = |w: &str| -> String {
+        w.chars()
+            .map(|c| c.to_ascii_uppercase())
+            .map(|c| {
+                if c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect()
+    };
+    format!("BUSBAR_{}_{}_CREDENTIAL", word(plane), word(CARRIER))
+}
+
+/// Refusal wording when a verified identity or anonymous caller earns no `role_bindings` entry.
+pub(crate) fn no_grant(env: &str, presented: bool) -> String {
+    if presented {
+        format!(
+            "the credential in {env} authenticated, but its roles earned no enforcement key under `role_bindings`, and an ungoverned admission would widen its access. The same request over HTTP answers `insufficient_scope`."
+        )
+    } else {
+        "the session presented no credential and the chain admits `anonymous`, but `role_bindings.anonymous` earns no enforcement key, and an ungoverned admission would widen its access. The same request over HTTP is refused as unauthenticated.".to_owned()
+    }
+}
+
+/// Whether `bytes` (one trailing `\n` / `\r\n` stripped) stays one NDJSON line on the wire.
+#[must_use]
+pub fn one_line(bytes: &[u8]) -> bool {
+    let body = bytes.strip_suffix(b"\n").unwrap_or(bytes);
+    let body = body.strip_suffix(b"\r").unwrap_or(body);
+    let one = !body.iter().any(|&b| b == b'\n' || b == b'\r');
+    if !one {
+        crate::metrics::count("busbar_line_break_refused_total", &[], 1);
+    }
+    one
+}
+
+enum Binding {
+    Deferred,
+    Bound,
+    Mismatch,
+    Opaque,
+}
+
+fn binding(token: &str, resource: &str) -> Binding {
+    if token.starts_with(crate::tokens::KEY_PREFIX)
+        || token.starts_with(crate::tokens::DELEGATE_PREFIX)
+        || token.contains("bbt1.")
+    {
+        return Binding::Deferred;
+    }
+    let mut parts = token.split('.');
+    let (Some(_), Some(payload), Some(_), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return Binding::Opaque;
+    };
+    let Some(decoded) = base64url_decode(payload.as_bytes()) else {
+        return Binding::Opaque;
+    };
+    let Ok(claims) = json::parse_value(&decoded) else {
+        return Binding::Opaque;
+    };
+    let bound = match claims.get("aud") {
+        Some(aud) if aud.as_str() == Some(resource) => true,
+        Some(aud) => aud
+            .as_array()
+            .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some(resource))),
+        None => false,
+    };
+    if bound {
+        Binding::Bound
+    } else {
+        Binding::Mismatch
+    }
+}
+
+fn next_line_sync<R: std::io::BufRead>(
+    reader: &mut R,
+    max: usize,
+) -> std::io::Result<Option<Vec<u8>>> {
+    loop {
+        let mut line = Vec::new();
+        loop {
+            let chunk = reader.fill_buf()?;
+            if chunk.is_empty() {
+                break;
+            }
+            let end = chunk.iter().position(|b| *b == b'\n');
+            let take = end.map_or(chunk.len(), |i| i + 1);
+            line.extend_from_slice(&chunk[..take]);
+            reader.consume(take);
+            if line.trim_ascii_end().len() > max {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "a line is longer than the request body limit",
+                ));
+            }
+            if end.is_some() {
+                break;
+            }
+        }
+        if line.is_empty() {
+            return Ok(None);
+        }
+        let body = line.trim_ascii();
+        if !body.is_empty() {
+            return Ok(Some(body.to_vec()));
+        }
+    }
+}
+
+struct LineRespond {
+    body: Vec<u8>,
+    ended: bool,
+    flushed: bool,
+    tx: mpsc::Sender<Vec<u8>>,
+}
+
+impl LineRespond {
+    fn new(tx: mpsc::Sender<Vec<u8>>) -> Self {
+        Self {
+            body: Vec::new(),
+            ended: false,
+            flushed: false,
+            tx,
+        }
+    }
+
+    async fn finish(&mut self) {
+        if !self.flushed {
+            self.flushed = true;
+            let body = std::mem::take(&mut self.body);
+            if !body.is_empty() && one_line(&body) {
+                let _ = self.tx.send(body).await;
+            }
+        }
+    }
+}
+
+impl Respond for LineRespond {
+    fn emit(&mut self, pieces: u32, _arg: u32, parts: &[&[u8]]) -> Result<(), String> {
+        let mut idx = 0;
+        if pieces & t::E_HEAD != 0 {
+            idx += 1;
+        }
+        if pieces & t::E_BODY != 0 {
+            if let Some(body) = parts.get(idx) {
+                self.body.extend_from_slice(body);
+            }
+        }
+        if pieces & t::E_END != 0 {
+            self.ended = true;
+        }
+        Ok(())
+    }
+
+    async fn flush(&mut self) -> Result<(), String> {
+        if self.ended && !self.flushed {
+            self.finish().await;
+        }
+        Ok(())
+    }
+
+    fn cut(&mut self) {}
+}
+
+struct LineSession {
+    node: Arc<Node>,
+    servings: Arc<crate::pipeline::ServingSet>,
+    serving_idx: usize,
+    route: Route,
+    admission: LineAdmission,
+    ctx: LineContext,
+    out_tx: mpsc::Sender<Vec<u8>>,
+}
+
+impl LineSession {
+    async fn answer(&self, line: Vec<u8>) {
+        let Some(serving) = self.servings.get(self.serving_idx) else {
+            return;
+        };
+        let id = self.node.next_line_request_id();
+        let mut head = Reply::new();
+        let _ = head.put_text(g::H_METHOD, "POST");
+        let _ = head.put_text(g::H_PATH, "/");
+        let request = Request {
+            stream: id,
+            head: head.as_bytes().to_vec(),
+            body: line,
+            over: false,
+            peer: None,
+        };
+        let held = match &self.admission.principal {
+            Principal::Key { held, .. } => Some((held, &[][..])),
+            Principal::Delegate { held, ids, .. } => Some((held, ids.as_slice())),
+            _ => None,
+        };
+        let meter = Meter {
+            ledger: self.node.ledger(),
+            key: self.admission.key.as_deref(),
+            group: self.admission.group.as_deref(),
+            keys: Some(self.node.keys()),
+            held,
+            operator: false,
+            route_headers: self.node.route_headers_enabled(),
+            minted_via: self
+                .admission
+                .minted_via
+                .as_ref()
+                .map(|(i, c)| (i.as_str(), c.as_str())),
+            ticket_record: self.admission.ticket_record.as_slice(),
+            node: Some(&self.node),
+            principal: Some(&self.admission.principal),
+            line: Some(&self.ctx),
+            head_timeout: self.node.upstream_timeout_duration(),
+        };
+        let caller = (
+            &self.admission.grants,
+            self.admission.subject.as_deref(),
+            &[][..],
+        );
+        let mut respond = LineRespond::new(self.out_tx.clone());
+        Box::pin(crate::exchange::run(
+            serving,
+            &self.route,
+            &request,
+            id,
+            caller,
+            meter,
+            &mut respond,
+        ))
+        .await;
+        respond.finish().await;
+    }
+
+    async fn close(&self) {
+        let Some(serving) = self.servings.get(self.serving_idx) else {
+            return;
+        };
+        if serving.plane.methods() & p::M_ADMIN != 0 {
+            let _ = Box::pin(
+                serving
+                    .plane
+                    .admin(p::ADMIN_CARRIER_END, &self.ctx.carrier.to_le_bytes()),
+            )
+            .await;
+        }
+    }
+}
+
+fn pick_line_serving(servings: &[Serving]) -> Result<Option<(usize, Route)>, String> {
+    let mut found = servings
+        .iter()
+        .enumerate()
+        .filter_map(|(i, s)| s.snapshot.line_route.clone().map(|r| (i, r)));
+    let Some(first) = found.next() else {
+        return Ok(None);
+    };
+    if let Some((other_idx, _)) = found.next() {
+        let one = servings
+            .get(first.0)
+            .map_or("", |s| crate::audit::instance_of(&s.snapshot.term));
+        let other = servings
+            .get(other_idx)
+            .map_or("", |s| crate::audit::instance_of(&s.snapshot.term));
+        return Err(format!(
+            "the plane instances `{one}` and `{other}` both open a session on their first line, and the process's own stdin/stdout carries one"
+        ));
+    }
+    Ok(Some(first))
+}
+
+/// Runs a `--stdio` line session on `node` until stdin EOF, an I/O failure, or a stop signal.
+/// Returns process exit code `0` on clean EOF/signal shutdown, `1` on admission refusal or I/O failure.
+pub fn serve_stdio(node: Arc<Node>, max_line: usize) -> Result<u8, Refusal> {
+    let rt = busbar_host::rt::current_thread()
+        .map_err(|e| Refusal::new(BOOT_FATAL, format!("cannot start stdio runtime: {e}")))?;
+    let local = tokio::task::LocalSet::new();
+    Ok(rt.block_on(local.run_until(serve_stdio_async(node, max_line))))
+}
+
+async fn serve_stdio_async(node: Arc<Node>, max_line: usize) -> u8 {
+    let servings = node.servings();
+    let (serving_idx, route) = match pick_line_serving(&servings) {
+        Ok(Some(pair)) => pair,
+        Ok(None) => {
+            eprintln!("busbar: `--stdio`: no configured plane serves a line route");
+            return 1;
+        }
+        Err(why) => {
+            eprintln!("busbar: stdio serve refused to start: {why}");
+            return 1;
+        }
+    };
+    let Some(serving) = servings.get(serving_idx) else {
+        eprintln!("busbar: `--stdio`: no configured plane serves a line route");
+        return 1;
+    };
+    let plane = crate::audit::instance_of(&serving.snapshot.term).to_owned();
+    let env = env_credential(&plane);
+    let credential = std::env::var(&env).ok().filter(|c| !c.is_empty());
+    if let Some(token) = credential.as_deref() {
+        let Some(resource) = route.audience.as_deref() else {
+            eprintln!(
+                "busbar: {plane} stdio serve refused to start: the credential in {env} cannot be bound to this deployment: its `{plane}:` block states no canonical resource for a {CARRIER} session to be bound to."
+            );
+            return 1;
+        };
+        match binding(token, resource) {
+            Binding::Deferred | Binding::Bound => {}
+            Binding::Mismatch => {
+                eprintln!(
+                    "busbar: {plane} stdio serve refused to start: the credential in {env} carries an audience that does not identify this resource. Request a token whose `resource` (RFC 8707) is this deployment's `{plane}.canonical_uri`."
+                );
+                return 1;
+            }
+            Binding::Opaque => {
+                eprintln!(
+                    "busbar: {plane} stdio serve refused to start: the credential in {env} carries no readable audience, so it cannot be shown to have been issued for this resource. A busbar-signed key or a JWT access token bound to `{plane}.canonical_uri` is required."
+                );
+                return 1;
+            }
+        }
+    }
+    let admission = match node
+        .authenticate_line(serving, &route, credential.as_deref(), &env, &plane)
+        .await
+    {
+        Ok(adm) => adm,
+        Err(sentence) => {
+            eprintln!("busbar: {plane} stdio serve refused to start: {sentence}");
+            return 1;
+        }
+    };
+
+    let carrier = NEXT_CARRIER.fetch_add(1, Ordering::Relaxed);
+    let (out_tx, mut out_rx) = mpsc::channel::<Vec<u8>>(OUTPUT_QUEUE);
+    let (failed_tx, mut failed_rx) = oneshot::channel::<String>();
+    let (stop_tx, stop_rx) = watch::channel(false);
+
+    let emit_tx = out_tx.clone();
+    let emit_fn: Arc<crate::exchange::LineEmitFn> = Arc::new(move |c, bytes| {
+        c == carrier && one_line(bytes) && emit_tx.try_send(bytes.to_vec()).is_ok()
+    });
+
+    let writer_handle = std::thread::Builder::new()
+        .name("busbar-stdio-out".into())
+        .spawn(move || {
+            let stdout = std::io::stdout();
+            let mut writer = stdout.lock();
+            while let Some(mut line) = out_rx.blocking_recv() {
+                if !line.ends_with(b"\n") {
+                    line.push(b'\n');
+                }
+                if let Err(e) = writer.write_all(&line) {
+                    let _ = failed_tx.send(e.to_string());
+                    return;
+                }
+                if let Err(e) = writer.flush() {
+                    let _ = failed_tx.send(e.to_string());
+                    return;
+                }
+            }
+        });
+
+    let (in_tx, mut in_rx) = mpsc::channel::<Result<Vec<u8>, String>>(INPUT_QUEUE);
+    let _reader_handle = std::thread::Builder::new()
+        .name("busbar-stdio-in".into())
+        .spawn(move || {
+            let stdin = std::io::stdin();
+            let mut reader = std::io::BufReader::new(stdin.lock());
+            loop {
+                match next_line_sync(&mut reader, max_line) {
+                    Ok(Some(line)) => {
+                        if in_tx.blocking_send(Ok(line)).is_err() {
+                            break;
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(e) => {
+                        let _ = in_tx.blocking_send(Err(e.to_string()));
+                        break;
+                    }
+                }
+            }
+        });
+
+    let session = Arc::new(LineSession {
+        node,
+        servings,
+        serving_idx,
+        route,
+        admission,
+        ctx: LineContext {
+            carrier,
+            emit: emit_fn,
+            stop: stop_rx,
+        },
+        out_tx: out_tx.clone(),
+    });
+
+    let sig = busbar_host::carriers::wait_signal();
+    tokio::pin!(sig);
+    let mut units = JoinSet::new();
+    let (mut input_err, mut output_err) = (None, None);
+
+    loop {
+        tokio::select! {
+            _ = &mut sig => break,
+            err = &mut failed_rx => {
+                output_err = err.ok();
+                break;
+            }
+            msg = in_rx.recv() => match msg {
+                Some(Ok(line)) => {
+                    let s = Arc::clone(&session);
+                    units.spawn_local(async move {
+                        s.answer(line).await;
+                    });
+                }
+                Some(Err(err)) => {
+                    input_err = Some(err);
+                    break;
+                }
+                None => break,
+            },
+        }
+    }
+
+    let _ = stop_tx.send(true);
+    if output_err.is_some() {
+        units.abort_all();
+    } else {
+        let drained = tokio::time::timeout(DRAIN_GRACE, async {
+            while units.join_next().await.is_some() {}
+        })
+        .await;
+        if drained.is_err() {
+            units.abort_all();
+        }
+    }
+
+    session.close().await;
+    drop(session);
+    drop(out_tx);
+    if let Ok(handle) = writer_handle {
+        let _ = handle.join();
+    }
+
+    match (input_err, output_err) {
+        (Some(error), _) => {
+            eprintln!("busbar: line input failed: {error}");
+            1
+        }
+        (None, Some(error)) => {
+            eprintln!("busbar: line output failed: {error}");
+            1
+        }
+        (None, None) => 0,
+    }
+}

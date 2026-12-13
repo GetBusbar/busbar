@@ -13,9 +13,13 @@
 # decisions_hooks CRUD/redaction/hook_no_ack, deployment id + OPEN_WEB private reach, store write-back & reload trial,
 # OBS-ENTRY-SPANS + FK_LABEL, GENESIS, 2-phase shutdown drain, unbilled section gate, command.pin mapping):
 # reallocated 300 unused lines from busbar-admin (+100 busbar-host, +200 busbar-engine); sum remains 59,291.
+# Wave 5 (23 macos-root parity fixes: --stdio line carrier + bind refusal audit, per-caller upstream OAuth connections +
+# xdialect A2A streaming parity, hook child-call routing + hook refusal + twilio budget cut + open-body HMAC head timeout +
+# session drain): reallocated 2,100 unused lines (-1,250 busbar-admin, -850 busbar-config -> +200 busbar-host,
+# +1,900 busbar-engine); sum remains 59,291 (C-43 ceiling unchanged).
 busbar-errors	48
 busbar-core	1783
-busbar-admin	9529
-busbar-config	8463
-busbar-host	8707
-busbar-engine	30761
+busbar-admin	8279
+busbar-config	7613
+busbar-host	8907
+busbar-engine	32661

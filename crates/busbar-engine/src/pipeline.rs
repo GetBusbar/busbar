@@ -107,6 +107,11 @@ pub struct Serving {
     pub(crate) protocol_transports: Vec<(String, Arc<Transport>)>,
     /// Instance-local durable work custody (`WORK_OPEN`, `WORK_FIND`, `WORK_SETTLE`, `RUN_USAGE`).
     pub(crate) works: Arc<WorkBook>,
+    /// Plugin image name and instance name (used for caller-connection grant bindings).
+    pub(crate) plugin_name: String,
+    pub(crate) instance_name: String,
+    /// Node-level caller-connection custody, when any mounted member uses a `STYLE_CALLER` binding.
+    pub(crate) connections: Option<Arc<crate::connections::Connections>>,
 }
 
 /// One durable paid run opened via `WORK_OPEN`.
@@ -254,7 +259,48 @@ impl Serving {
             datagram: None,
             protocol_transports: Vec::new(),
             works: Arc::new(WorkBook::default()),
+            plugin_name: String::new(),
+            instance_name: String::new(),
+            connections: None,
         }
+    }
+
+    /// Sets the plugin image name and instance name for this serving.
+    #[must_use]
+    pub fn named(mut self, plugin: &str, instance: &str) -> Self {
+        plugin.clone_into(&mut self.plugin_name);
+        instance.clone_into(&mut self.instance_name);
+        self
+    }
+
+    /// Attaches the node-level caller-connection custody to this serving.
+    #[must_use]
+    pub fn with_connections(
+        mut self,
+        connections: Option<Arc<crate::connections::Connections>>,
+    ) -> Self {
+        self.connections = connections;
+        self
+    }
+
+    /// Replaces the node-level caller-connection custody on this serving.
+    pub fn set_connections(&mut self, connections: Option<Arc<crate::connections::Connections>>) {
+        self.connections = connections;
+    }
+
+    /// The serving's plugin image name.
+    pub fn plugin_name(&self) -> &str {
+        &self.plugin_name
+    }
+
+    /// The serving's instance name.
+    pub fn instance_name(&self) -> &str {
+        &self.instance_name
+    }
+
+    /// Each member's minting binding, aligned with `snapshot.members`.
+    pub fn minters(&self) -> &[Option<Arc<busbar_host::mint::Minter>>] {
+        &self.minters
     }
 
     /// Attaches a [`crate::hooks::HookRuntime`] to this serving.
@@ -585,6 +631,17 @@ struct AnonState {
     group: Option<String>,
 }
 
+/// Snapshot slice of active plane servings stored inside [`ArcSwap`].
+#[derive(Debug, Default)]
+pub struct ServingSet(Vec<Serving>);
+
+impl std::ops::Deref for ServingSet {
+    type Target = [Serving];
+    fn deref(&self) -> &[Serving] {
+        &self.0
+    }
+}
+
 /// The serving node's state the pipeline reads.
 #[derive(Debug, Default)]
 pub struct Node {
@@ -597,7 +654,7 @@ pub struct Node {
     next_id: AtomicU64,
     /// Every opened plane's routes, in table order: one snapshot, swapped whole when
     /// an apply or reload publishes the next (built off the request path; a request loads it once).
-    servings: ArcSwap<Vec<Serving>>,
+    servings: ArcSwap<ServingSet>,
     /// The data chain (`auth.chain`) every request but a probe is authenticated by.
     chain: ArcSwap<Chain>,
     /// The key table the `keys` members of both chains judge against, and the admin API mints into.
@@ -612,6 +669,8 @@ pub struct Node {
     cap: AtomicUsize,
     /// `limits.request_body_max_bytes`, when stated (0: transport default).
     max_body: AtomicUsize,
+    /// `limits.upstream_request_timeout_secs`, when stated (0: 300 s default).
+    upstream_timeout_secs: AtomicU64,
     /// `telemetry.response_headers.server_timing`: every answer states busbar's own time (`Server-Timing`).
     timing: AtomicBool,
     /// `telemetry.response_headers.route_policy`: served answers state `x-busbar-route-policy` and `x-busbar-route-target`.
@@ -628,13 +687,15 @@ pub struct Node {
     node_id: Option<String>,
     /// Directory provisioning deprovision/disable hold set (`CA-5`).
     holds: Option<Arc<crate::directory::HoldSet>>,
+    /// Node-level caller-connection custody (`/auth/connect` and public OAuth callback routes).
+    connections: ArcSwap<Option<Arc<crate::connections::Connections>>>,
     /// Per-node unique epoch (>= 1) isolating thread-local request-id batches across nodes.
     id_epoch: std::sync::OnceLock<u64>,
 }
 
 impl Node {
     /// Allocates a globally unique request id using per-thread stride-256 batching.
-    fn next_request_id(&self) -> u64 {
+    pub(crate) fn next_request_id(&self) -> u64 {
         static NEXT_EPOCH: AtomicU64 = AtomicU64::new(1);
         thread_local! {
             static LOCAL: std::cell::Cell<(u64, u64, u64)> = const { std::cell::Cell::new((0, 0, 0)) };
@@ -656,8 +717,10 @@ impl Node {
 
     /// A node serving the plane routes of `servings`.
     pub fn new(servings: Vec<Serving>) -> Self {
+        let connections = servings.iter().find_map(|s| s.connections.clone());
         Self {
-            servings: ArcSwap::from_pointee(servings),
+            servings: ArcSwap::from_pointee(ServingSet(servings)),
+            connections: ArcSwap::from_pointee(connections),
             ..Self::default()
         }
     }
@@ -759,6 +822,20 @@ impl Node {
     /// The node's store, when one is open.
     pub fn store(&self) -> Option<&Arc<crate::store::CoreStore>> {
         self.store.as_ref()
+    }
+
+    /// Sets `limits.upstream_request_timeout_secs`.
+    #[must_use]
+    pub fn upstream_timeout(self, timeout: std::time::Duration) -> Self {
+        self.upstream_timeout_secs
+            .store(timeout.as_secs().max(1), Ordering::Release);
+        self
+    }
+
+    /// Configured upstream head/request timeout (default 300 s).
+    pub(crate) fn upstream_timeout_duration(&self) -> std::time::Duration {
+        let secs = self.upstream_timeout_secs.load(Ordering::Acquire);
+        std::time::Duration::from_secs(if secs == 0 { 300 } else { secs })
     }
 
     /// This node answering `door`'s paths before Authenticate.
@@ -1075,7 +1152,7 @@ impl Node {
     }
 
     /// What every opened plane's routes are served with, in the generation in force.
-    pub fn servings(&self) -> Arc<Vec<Serving>> {
+    pub fn servings(&self) -> Arc<ServingSet> {
         self.servings.load_full()
     }
 
@@ -1127,10 +1204,21 @@ impl Node {
             ticket_record: &[],
             node: None,
             principal: None,
+            line: None,
+            head_timeout: self.upstream_timeout_duration(),
         };
         let caller = (&grants, Some("admin"), &[][..]);
         let mut captured = AdminCapture::default();
-        crate::exchange::run(serving, route, request, id, caller, meter, &mut captured).await;
+        Box::pin(crate::exchange::run(
+            serving,
+            route,
+            request,
+            id,
+            caller,
+            meter,
+            &mut captured,
+        ))
+        .await;
         if captured.status >= 500 && captured.status != 503 {
             let text = String::from_utf8_lossy(&captured.body);
             let escaped = busbar_plugin_sdk::json::to_string(text.as_ref())
@@ -1209,7 +1297,9 @@ impl Node {
                 legacy.snapshot.term,
             );
         }
-        self.servings.store(Arc::new(next));
+        let connections = next.iter().find_map(|s| s.connections.clone());
+        self.connections.store(Arc::new(connections));
+        self.servings.store(Arc::new(ServingSet(next)));
     }
 
     /// A delegated token's grant on `route`: the names its scope of the route's walk kind lists that its root key's
@@ -1239,6 +1329,187 @@ impl Node {
             .collect();
         let field = format!("allowed_{term}");
         Grants::stated([(field.as_str(), names)])
+    }
+
+    /// Allocates a globally unique request id for a line-carrier session request.
+    pub(crate) fn next_line_request_id(&self) -> u64 {
+        self.next_request_id()
+    }
+
+    /// Whether `telemetry.response_headers.route_policy` is enabled on this node.
+    pub(crate) fn route_headers_enabled(&self) -> bool {
+        self.route_headers.load(Ordering::Acquire)
+    }
+
+    /// Authenticates and resolves grants/group for a `--stdio` line session on `serving`/`route`.
+    pub(crate) async fn authenticate_line(
+        &self,
+        serving: &Serving,
+        route: &Route,
+        credential: Option<&str>,
+        env: &str,
+        plane: &str,
+    ) -> Result<crate::lines::LineAdmission, String> {
+        let presented = credential.is_some();
+        let mut head = Reply::new();
+        let _ = head.put_text(g::H_METHOD, "POST");
+        let _ = head.put_text(g::H_PATH, "/");
+        if let Some(token) = credential {
+            let bearer = format!("Bearer {token}");
+            let _ = head.put_pair(g::PAIR, "authorization", bearer.as_bytes());
+        }
+        let mut minted_via: Option<(String, String)> = None;
+        let mut ticket_auth: Option<crate::authn::Ticket> = None;
+        let auth_outcome =
+            self.chain
+                .load()
+                .authenticate_body(Records::new(head.as_bytes()), &[], &self.keys);
+        let principal = match auth_outcome {
+            Outcome::Verified(principal) => principal,
+            Outcome::Unverified { presented: true } => {
+                let mut recovered: Option<Principal> = None;
+                if let Some(token) = credential {
+                    if token.contains("bbt1.") {
+                        if let Some(ticket) = self.keys.take_ticket(token) {
+                            let sub = ticket.subject.clone();
+                            ticket_auth = Some(ticket);
+                            recovered = Some(Principal::Identity {
+                                provider: "ticket".to_owned(),
+                                subject: sub,
+                                operator: false,
+                                roles: Vec::new(),
+                                replay: None,
+                            });
+                        }
+                    } else if let Some(verified) = match self.door.as_deref() {
+                        Some(door) => door.verify(token).await,
+                        None => None,
+                    } {
+                        if verified.audience.as_deref() == route.audience.as_deref() {
+                            minted_via = Some((verified.issuer, verified.client_id));
+                            recovered = Some(Principal::Identity {
+                                provider: "issuer".to_owned(),
+                                subject: verified.subject,
+                                operator: false,
+                                roles: verified.scopes,
+                                replay: None,
+                            });
+                        } else {
+                            return Err(format!(
+                                "the credential in {env} carries an audience that does not identify this resource. Request a token whose `resource` (RFC 8707) is this deployment's `{plane}.canonical_uri`."
+                            ));
+                        }
+                    }
+                }
+                match recovered {
+                    Some(p) => p,
+                    None => {
+                        return Err(format!(
+                            "the credential in {env} was refused by the auth chain."
+                        ));
+                    }
+                }
+            }
+            Outcome::Unverified { presented: false } => {
+                return Err(format!(
+                    "this deployment's `auth.chain` is configured, so an unauthenticated stdio session is refused exactly as an unauthenticated POST is. Set {env} to a credential the chain admits (audience-bound to `{plane}.canonical_uri`)."
+                ));
+            }
+            Outcome::Disabled => {
+                return Err(format!("the credential in {env} is disabled."));
+            }
+            Outcome::Unavailable => {
+                return Err("the auth chain is temporarily unavailable.".to_owned());
+            }
+        };
+        if let (
+            Some(holds),
+            Principal::Identity {
+                provider, subject, ..
+            },
+        ) = (&self.holds, &principal)
+        {
+            if holds.holds(provider, subject) {
+                return Err(format!("the credential in {env} is disabled."));
+            }
+        }
+        if let Principal::Identity {
+            provider,
+            replay: Some((key, ttl)),
+            ..
+        } = &principal
+        {
+            if self.keys.claim_replay(provider, key, *ttl) != Some(true) {
+                return Err(format!(
+                    "the credential in {env} was refused by the auth chain."
+                ));
+            }
+        }
+        if let Principal::Key { id, .. } | Principal::Delegate { id, .. } = &principal {
+            let key_aud = self.keys.get(id).and_then(|key| key.audience);
+            if key_aud.as_deref() != route.audience.as_deref() {
+                return Err(format!(
+                    "the credential in {env} carries an audience that does not identify this resource. Request a token whose `resource` (RFC 8707) is this deployment's `{plane}.canonical_uri`."
+                ));
+            }
+        }
+        let bindings = self.bindings.load();
+        let binding_groups = self.binding_groups.load();
+        let (grants, key, group) = if let Some(ticket) = ticket_auth.as_ref() {
+            (
+                ticket.grants.clone(),
+                ticket.key.clone(),
+                ticket.group.clone(),
+            )
+        } else {
+            match &principal {
+                Principal::Key {
+                    id, admin: None, ..
+                } => {
+                    let row = self.keys.get(id);
+                    let g = row
+                        .as_ref()
+                        .map(|k| Grants::of_key(&k.grants))
+                        .unwrap_or_default();
+                    let grp = row.and_then(|k| k.group);
+                    (g, Some(id.clone()), grp)
+                }
+                Principal::Key { .. } => {
+                    return Err(crate::lines::no_grant(env, presented));
+                }
+                Principal::Delegate { id, scopes, .. } => {
+                    let g = self.delegated(id, scopes, serving, route);
+                    let grp = self.keys.get(id).and_then(|k| k.group);
+                    (g, Some(id.clone()), grp)
+                }
+                Principal::Identity {
+                    provider, roles, ..
+                } => {
+                    let Some(g) = granted(&bindings, provider, roles) else {
+                        return Err(crate::lines::no_grant(env, presented));
+                    };
+                    let grp = bound_group(&binding_groups, provider, roles).map(str::to_owned);
+                    (g, None, grp)
+                }
+                Principal::Anonymous => {
+                    let Some(g) = granted(&bindings, "anonymous", &[]) else {
+                        return Err(crate::lines::no_grant(env, presented));
+                    };
+                    let grp = bound_group(&binding_groups, "anonymous", &[]).map(str::to_owned);
+                    (g, None, grp)
+                }
+            }
+        };
+        let subject = subject(&principal);
+        Ok(crate::lines::LineAdmission {
+            principal,
+            grants,
+            subject,
+            key,
+            group,
+            minted_via,
+            ticket_record: ticket_auth.map_or_else(Vec::new, |t| t.record),
+        })
     }
 
     /// The grant of a verified principal: the anonymous caller's and an identity's are their role bindings'; a key's
@@ -1461,6 +1732,20 @@ impl Node {
                 }
                 return flush(out).await;
             }
+            // Public caller-connection OAuth callback routes (`GET <redirect_uri path>`), before Authenticate.
+            if method == "GET" {
+                let conns = self.connections.load_full();
+                if let Some(conns) = conns.as_deref().filter(|c| c.has_callback(path)) {
+                    let query = target.split_once('?').map_or("", |(_, q)| q);
+                    let ans = conns.callback(path, query).await;
+                    let mut fields: Vec<(&str, &[u8])> = vec![("cache-control", b"no-store")];
+                    if let Some(loc) = ans.location.as_deref() {
+                        fields.push(("location", loc.as_bytes()));
+                    }
+                    whole(out, ans.status, TEXT, ans.body, &fields);
+                    return flush(out).await;
+                }
+            }
             // Public sign-in page (`GET /auth/token`, inbound table R05 / V71).
             if method == "GET" && path == crate::token_exchange::PATH {
                 whole(
@@ -1680,6 +1965,39 @@ impl Node {
                 }
                 return flush(out).await;
             }
+            // `GET /auth/connect?id=<opaque>`: verified caller consent entry for caller-connection seats.
+            if method == "GET" && path == crate::connections::CONNECT_PATH {
+                let conns = self.connections.load_full();
+                if let Principal::Key { id, .. } | Principal::Delegate { id, .. } = &principal {
+                    let key_aud = self.keys.get(id).and_then(|key| key.audience);
+                    let admitted = match conns.as_deref() {
+                        Some(conns) => conns.admits_audience(key_aud.as_deref()),
+                        None => key_aud.is_none(),
+                    };
+                    if !admitted {
+                        answer_core(
+                            out,
+                            401,
+                            UNVERIFIED,
+                            &[("www-authenticate", CHALLENGE_REJECTED)],
+                        );
+                        return flush(out).await;
+                    }
+                }
+                let Some(conns) = conns.as_deref() else {
+                    bare(out, 404);
+                    return flush(out).await;
+                };
+                let query = target.split_once('?').map_or("", |(_, q)| q);
+                let visitor = subject(&principal).unwrap_or_default();
+                let ans = conns.visit(query, &visitor).await;
+                let mut fields: Vec<(&str, &[u8])> = vec![("cache-control", b"no-store")];
+                if let Some(loc) = ans.location.as_deref() {
+                    fields.push(("location", loc.as_bytes()));
+                }
+                whole(out, ans.status, TEXT, ans.body, &fields);
+                return flush(out).await;
+            }
             // `GET /stats`: per-lane health snapshot and group membership behind the data auth chain.
             if (method == "GET" || method == "HEAD") && path == "/stats" {
                 let body = self.stats_json(&principal);
@@ -1808,11 +2126,19 @@ impl Node {
                                 None,
                             ),
                             Principal::Identity {
-                                provider, roles, ..
+                                provider,
+                                subject,
+                                roles,
+                                ..
                             } => {
                                 let binding_groups = self.binding_groups.load();
+                                let id = if subject.is_empty() {
+                                    provider.as_str()
+                                } else {
+                                    subject.as_str()
+                                };
                                 (
-                                    None,
+                                    Some(id),
                                     bound_group(&binding_groups, provider, roles)
                                         .map(str::to_owned),
                                     None,
@@ -1841,6 +2167,8 @@ impl Node {
                         .map_or(&[][..], |t| t.record.as_slice()),
                     node: Some(self),
                     principal: Some(&principal),
+                    line: None,
+                    head_timeout: self.upstream_timeout_duration(),
                 };
                 crate::exchange::run(serving, route, request, id, caller, meter, out).await;
             } else {
