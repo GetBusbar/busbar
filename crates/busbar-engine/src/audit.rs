@@ -349,6 +349,8 @@ pub struct Ledger {
     exports: arc_swap::ArcSwapOption<crate::export::ExportHub>,
     /// This boot's entry-key random and counter.
     entries: ([u8; 8], std::sync::atomic::AtomicU32),
+    /// Wakes `GET /records?wait=...` long-pollers when a unit is sealed.
+    records_notify: tokio::sync::Notify,
 }
 
 /// A unit's place under its groups' `concurrent` limits, given back when dropped.
@@ -1406,6 +1408,8 @@ impl Ledger {
             }
             state.sealed.push_back(sealed);
         }
+        drop(state);
+        self.records_notify.notify_waiters();
     }
 
     /// Audit (step 10): the unit is priced and sealed.
@@ -1428,6 +1432,35 @@ impl Ledger {
         };
         if overflow {
             self.flush_intake();
+        } else {
+            self.records_notify.notify_waiters();
+        }
+    }
+
+    /// `GET /records?wait=<1..=30>`: waits up to `wait_secs` for a matching sealed record to appear.
+    pub async fn records_wait(
+        &self,
+        query: &str,
+        wait_secs: u64,
+    ) -> Result<String, (&'static str, &'static str)> {
+        let deadline =
+            tokio::time::Instant::now() + std::time::Duration::from_secs(wait_secs.min(30));
+        loop {
+            let notified = self.records_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            let page = self.records(query)?;
+            if !page.contains(r#""items":[]"#) {
+                return Ok(page);
+            }
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                return Ok(page);
+            }
+            let slice = deadline
+                .saturating_duration_since(now)
+                .min(std::time::Duration::from_millis(200));
+            let _ = tokio::time::timeout(slice, notified).await;
         }
     }
 

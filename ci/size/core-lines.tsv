@@ -277,24 +277,28 @@
 # store settled tag::CONFIG write-back + reload trial (fixes 2), OBS-ENTRY-SPANS + FK_LABEL, GENESIS="", cells_of/uses_of parity,
 # 2-phase listener close before WS drain, unbilled section gate, command.pin mapping, direct-member declared attribute;
 # exact count 156415 -> 157061 (+646; 6-crate rc3 total 56502 / 59291 C-43 ceiling).
+# rc3 Wave 5 macos-root parity (mr/wave5-macos-root-23-fixes): --stdio line carrier + bind_refusal_audited (10 tests),
+# per-caller upstream OAuth connections + xdialect A2A streaming parity (7 tests), hook child-call routing + hook_refusal +
+# twilio_budget_cut + open_body_hmac head timeout + session_drain (6 tests);
+# exact count 157061 -> 159373 (+2312; 6-crate rc3 total 58814 / 59291 C-43 ceiling).
 # crate	lines
 
 busbar	13
-busbar-admin	8151
+busbar-admin	8178
 busbar-artifact-metadata	788
 busbar-artifact-verifier	3974
-busbar-config	7395
+busbar-config	7487
 busbar-contract	20428
-busbar-core	1669
+busbar-core	1729
 busbar-crypto	3452
 busbar-crypto-backend	1797
-busbar-engine	30648
+busbar-engine	32568
 busbar-errors	48
 busbar-ffi	5104
-busbar-host	8591
+busbar-host	8804
 busbar-kernel-breaker	1736
 busbar-plugin-sdk	39189
 busbar-ports	2734
 busbar-seal	41
 plugin-loader	21303
-total	157061
+total	159373
