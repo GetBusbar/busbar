@@ -33,8 +33,8 @@
 # (Wave A+B: DE-E01..DE-E10, SB-01..SB-12, SB-15, fail-at-boot checks; 1.5.5 migrator cut -2,166 LOC follows in MR 2;
 # P1 bloat deferred; genuine dedupe of exchange.rs/rendezvous.rs/issuer/shared.rs next pass); sum 60,500 (actual 60,499).
 busbar-errors	48
-busbar-core	1833
-busbar-admin	8615
-busbar-config	7560
-busbar-host	9389
-busbar-engine	33055
+busbar-core	1839
+busbar-admin	8607
+busbar-config	7564
+busbar-host	9382
+busbar-engine	33060

@@ -625,7 +625,11 @@ fn library(
         let name = name
             .as_str()
             .ok_or_else(|| refuse("a provider name is not text".into()))?;
-        if from_config && has_catalog && entry.get("url").is_none() {
+        if from_config
+            && has_catalog
+            && entry.get("url").is_none()
+            && entry.get("base_url").is_none()
+        {
             if entry.get("api_key").is_none() && entry.get("auth").is_none() {
                 return Err(Refusal::new(
                     3015,

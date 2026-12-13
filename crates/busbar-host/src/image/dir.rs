@@ -143,7 +143,7 @@ impl Found {
     }
 }
 
-/// Persisted anti-downgrade floors and bootstrap filter passed into [`load_ready_with`].
+/// Persisted anti-downgrade floors and bootstrap filter passed into [`load_ready`].
 #[derive(Clone, Debug, Default)]
 pub struct LoadFloors {
     pub high_water: BTreeMap<String, String>,
@@ -693,19 +693,11 @@ fn skip_line(file: &str, kind: &str, reject: RejectKind) -> String {
     format!("\"{cut}\" (kind {kind}) was not admitted: {why}")
 }
 
-/// Scans `p.dir` under `p`'s trust policy, checks for conflicts against other dropped-in plugins and `admitted`,
-/// and stages + `dlopen`-admits every ready tarball starting at host slot `start_slot`.
+/// Scans `p.dir` under `p`'s trust policy, enforces Store-persisted anti-downgrade floors (`high_water`,
+/// `release_keys_floor`), optional kind filtering, and bootstrap `plugins.fetch[].sha256` pins BEFORE `dlopen`,
+/// checks for conflicts against other dropped-in plugins and `admitted`, and stages + `dlopen`-admits every
+/// ready tarball starting at host slot `start_slot`.
 pub fn load_ready(
-    p: &Plugins,
-    start_slot: u32,
-    admitted: &[Image],
-) -> Result<Vec<Image>, busbar_errors::Refusal> {
-    load_ready_with(p, start_slot, admitted, &LoadFloors::default())
-}
-
-/// Like [`load_ready`], enforcing Store-persisted anti-downgrade floors (`high_water`, `release_keys_floor`),
-/// optional kind filtering, and bootstrap `plugins.fetch[].sha256` pins BEFORE `dlopen`.
-pub fn load_ready_with(
     p: &Plugins,
     start_slot: u32,
     admitted: &[Image],
