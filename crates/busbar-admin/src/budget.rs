@@ -22,27 +22,13 @@ pub(crate) enum Class {
 }
 
 impl Class {
-    fn limit(self) -> u32 {
+    fn info(self) -> (u32, &'static str) {
         match self {
-            Class::Config => 10,
-            Class::Crud => 60,
-            Class::PluginInspect => 30,
-            Class::Forbidden => 0,
+            Class::Config => (10, "config"),
+            Class::Crud => (60, "crud"),
+            Class::PluginInspect => (30, "plugin-inspect"),
+            Class::Forbidden => (0, "forbidden"),
         }
-    }
-
-    /// The class as the denial's audit row names it.
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Class::Config => "config",
-            Class::Crud => "crud",
-            Class::PluginInspect => "plugin-inspect",
-            Class::Forbidden => "forbidden",
-        }
-    }
-
-    fn slot(self) -> usize {
-        self as usize
     }
 }
 
@@ -75,13 +61,10 @@ pub(crate) fn classify(method: &str, rel: &str) -> Class {
             .and_then(|rest| rest.strip_prefix(key))
             .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
     });
-    let config = CONFIG_PATHS.iter().any(|(path, exact)| {
-        if *exact {
-            rel == *path
-        } else {
-            rel.starts_with(path)
-        }
-    }) || (rel.starts_with("/hooks/") && rel.contains("/attachments/"));
+    let config = CONFIG_PATHS
+        .iter()
+        .any(|&(p, exact)| if exact { rel == p } else { rel.starts_with(p) })
+        || (rel.starts_with("/hooks/") && rel.contains("/attachments/"));
     if named || config {
         Class::Config
     } else {
@@ -131,14 +114,14 @@ impl Budget {
         if window != entries {
             state.windows.iter_mut().for_each(BTreeMap::clear);
         }
-        let entry = state
+        let Some(entry) = state
             .windows
-            .get_mut(class.slot())
-            .map(|map| map.entry(principal.to_owned()).or_default());
-        let Some(entry) = entry else {
+            .get_mut(class as usize)
+            .map(|map| map.entry(principal.to_owned()).or_default())
+        else {
             return Check::Admitted;
         };
-        if entry.0 >= class.limit() {
+        if entry.0 >= class.info().0 {
             entry.1 += 1;
             return Check::Denied {
                 first: entry.1 == 1,
@@ -191,7 +174,7 @@ impl crate::Admin {
         if first {
             ledger.admin(
                 "admin.rate_limited",
-                &format!("{}:{path}", class.label()),
+                &format!("{}:{path}", class.info().1),
                 "rejected",
                 principal,
             );

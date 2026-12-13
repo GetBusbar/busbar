@@ -7,6 +7,7 @@
 //! 30 seconds the stream writes a `:` comment line. The stream ends when the caller goes away, or with a `close`
 //! event when the node drains.
 
+use std::fmt::Write as _;
 use std::time::Duration;
 
 use busbar_engine::Node;
@@ -105,13 +106,7 @@ pub(crate) async fn serve<R: Respond>(node: &Node, feed: Feed, id: &str, out: &m
         };
         let mut text = String::new();
         for (_, event, data) in &rows {
-            text.push_str("id: ");
-            text.push_str(event);
-            text.push_str("\nevent: ");
-            text.push_str(name);
-            text.push_str("\ndata: ");
-            text.push_str(data);
-            text.push_str("\n\n");
+            let _ = write!(text, "id: {event}\nevent: {name}\ndata: {data}\n\n");
         }
         if text.is_empty() {
             idle += 1;

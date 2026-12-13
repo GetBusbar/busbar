@@ -1257,16 +1257,42 @@ pub fn host_cas_batch_sync(
 ) -> Result<bool, String> {
     let owned: Vec<_> = writes
         .iter()
-        .map(|(i, s, k, e, v)| {
+        .map(|&(i, s, k, e, v)| {
             (
-                (*i).to_owned(),
-                (*s).to_owned(),
+                i.to_owned(),
+                s.to_owned(),
                 k.to_vec(),
                 e.map(<[u8]>::to_vec),
-                v.to_vec(),
+                Some(v.to_vec()),
             )
         })
         .collect();
+    host_cas_ops_sync(store, owned)
+}
+
+/// Atomically deletes a host-private record if its current bytes equal `expected`.
+pub fn host_del_if_sync(
+    store: &Arc<CoreStore>,
+    instance: &str,
+    schema: &str,
+    key: &[u8],
+    expected: &[u8],
+) -> Result<bool, String> {
+    host_cas_ops_sync(
+        store,
+        vec![(
+            instance.to_owned(),
+            schema.to_owned(),
+            key.to_vec(),
+            Some(expected.to_vec()),
+            None,
+        )],
+    )
+}
+
+type OwnedCasOp = (String, String, Vec<u8>, Option<Vec<u8>>, Option<Vec<u8>>);
+
+fn host_cas_ops_sync(store: &Arc<CoreStore>, owned: Vec<OwnedCasOp>) -> Result<bool, String> {
     run_sync(store, move |store| async move {
         let scopes: Vec<_> = owned
             .iter()
@@ -1275,7 +1301,14 @@ pub fn host_cas_batch_sync(
         let mut ops = Vec::with_capacity(owned.len() * 2);
         for (sc, (_, schema, key, exp, val)) in scopes.iter().zip(&owned) {
             ops.push(op_cond(sc, schema, key, exp.as_deref()));
-            ops.push(op_put(sc, schema, key, val));
+            ops.push(match val {
+                Some(v) => op_put(sc, schema, key, v),
+                None => Op::Delete {
+                    scope: sc,
+                    schema,
+                    key,
+                },
+            });
         }
         Ok(store
             .commit(&ops)

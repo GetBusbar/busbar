@@ -6,9 +6,12 @@
 //! core holds; the members it does not hold yet are `null`. A mint naming a `group` binds the key to it; naming a
 //! `parent` too auto-provisions the group as a leaf under that parent ([`Groups::plan_mint`]).
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use busbar_engine::authn::{Key, KeyAudit, Mint};
+use busbar_engine::store::CoreStore;
 use busbar_engine::Keys;
 use busbar_plugin_sdk::host_side::codec::auth::IssuedShape;
 use busbar_plugin_sdk::yaml::prelude::*;
@@ -23,6 +26,123 @@ const SCOPES: [&str; 2] = ["full", "read-only"];
 #[cfg(test)]
 fn route(keys: &Keys, groups: &Groups, method: &str, route: &str, body: &[u8]) -> Option<Answer> {
     route_query(keys, groups, method, route, "", body, None)
+}
+
+const KEY_REPLAY_SECS: u64 = 600;
+const IDEMP_INST: &str = "busbar.idemp";
+const IDEMP_SCHEMA: &str = "key.v1";
+
+static KEY_REPLAYS: LazyLock<Mutex<BTreeMap<(String, String), crate::trust::Held>>> =
+    LazyLock::new(Mutex::default);
+
+/// Honors `Idempotency-Key` on `POST /keys` and `POST /keys/{id}/rotate` (docs/admin-api.md).
+pub(crate) fn with_idempotency(
+    store: Option<&Arc<CoreStore>>,
+    actor: &str,
+    method: &str,
+    route: &str,
+    key_raw: Option<&[u8]>,
+    body: &[u8],
+    run: impl FnOnce() -> Answer,
+) -> (Answer, bool) {
+    use crate::trust::Held;
+    use busbar_engine::store as st;
+    let nope = |a: Answer| (a.with("x-busbar-effect", "not_applied"), false);
+    let conflict = |r, m| nope(Answer::conflict(r, m));
+    let Some(raw) = key_raw else {
+        return (run(), false);
+    };
+    let ok = |b: &u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-');
+    if raw.is_empty() || raw.len() > 128 || !raw.iter().all(ok) {
+        return nope(Answer::bad(
+            "malformed_idempotency_key",
+            "Idempotency-Key must be 1 to 128 of A-Z a-z 0-9 . _ : -",
+        ));
+    }
+    let key = std::str::from_utf8(raw).unwrap_or_default();
+    let digest =
+        busbar_crypto::sha256(&[method.as_bytes(), b"\0", route.as_bytes(), b"\0", body].concat());
+    let (dh, now) = (hex(&digest), crate::now_secs());
+    let slot = (actor.to_owned(), format!("{method}:{route}:{key}"));
+    let skey = busbar_crypto::sha256(format!("{actor}\0{method}\0{route}\0{key}").as_bytes());
+    let (in_val, done_val) = (
+        format!("in_flight|{dh}").into_bytes(),
+        format!("applied|{dh}").into_bytes(),
+    );
+    let (mismatch_m, flight_m) = (
+        "this Idempotency-Key was already used with a different request body",
+        "a request with this Idempotency-Key is already in flight",
+    );
+    {
+        let mut held = KEY_REPLAYS.lock().unwrap_or_else(PoisonError::into_inner);
+        held.retain(|_, h| h.status == 0 || now.saturating_sub(h.at) < KEY_REPLAY_SECS);
+        if let Some(first) = held.get(&slot) {
+            return if first.digest != digest {
+                conflict("idempotency_mismatch", mismatch_m)
+            } else if first.status == 0 {
+                conflict("idempotency_in_flight", flight_m)
+            } else {
+                (first.replay(), true)
+            };
+        }
+        if let Some(s) = store {
+            match st::host_get_sync(s, IDEMP_INST, IDEMP_SCHEMA, &skey) {
+                Ok(Some(prev)) => {
+                    let txt = String::from_utf8_lossy(&prev);
+                    let (state, hx) = txt.split_once('|').unwrap_or(("", ""));
+                    if hx != dh {
+                        return conflict("idempotency_mismatch", mismatch_m);
+                    }
+                    return if state == "applied" {
+                        (Answer::conflict("idempotency_replayed", "this Idempotency-Key was already applied; secret cannot be replayed after restart"), false)
+                    } else {
+                        conflict("idempotency_in_flight", flight_m)
+                    };
+                }
+                Ok(None) => {
+                    match st::host_cas_sync(s, IDEMP_INST, IDEMP_SCHEMA, &skey, None, &in_val) {
+                        Ok(true) => {}
+                        Ok(false) => return conflict("idempotency_in_flight", flight_m),
+                        Err(_) => {
+                            return (
+                                Answer::refuse(
+                                    503,
+                                    "store_unavailable",
+                                    "cannot claim Idempotency-Key in store",
+                                ),
+                                false,
+                            )
+                        }
+                    }
+                }
+                Err(_) => {
+                    return (
+                        Answer::refuse(
+                            503,
+                            "store_unavailable",
+                            "cannot check Idempotency-Key in store",
+                        ),
+                        false,
+                    )
+                }
+            }
+        }
+        held.insert(slot.clone(), Held::pending(now, digest));
+    }
+    let answer = run();
+    let mut held = KEY_REPLAYS.lock().unwrap_or_else(PoisonError::into_inner);
+    if answer.status < 300 {
+        held.insert(slot, Held::from_answer(crate::now_secs(), digest, &answer));
+        if let Some(s) = store {
+            let _ = st::host_cas_sync(s, IDEMP_INST, IDEMP_SCHEMA, &skey, Some(&in_val), &done_val);
+        }
+    } else if answer.status < 500 {
+        held.remove(&slot);
+        if let Some(s) = store {
+            let _ = st::host_del_if_sync(s, IDEMP_INST, IDEMP_SCHEMA, &skey, &in_val);
+        }
+    }
+    (answer, false)
 }
 
 /// The answer to `method` on `route` (below the mount) with raw URL `query` when it is a key route.
@@ -132,18 +252,17 @@ pub(crate) fn mint_issuing_audited(
             _ => return Answer::new(400, ""),
         },
     };
-    let admin_verbs: Option<Vec<String>> = match admin.and_then(|a| a.get("verbs")) {
-        None => None,
-        Some(v) if v.is_null() => None,
-        Some(list) => match list.as_sequence().and_then(|items| {
-            items
-                .iter()
-                .map(|v| v.as_str().map(str::to_owned))
-                .collect()
-        }) {
-            Some(verbs) => Some(verbs),
-            None => return Answer::new(400, ""),
-        },
+    let opt_str_list = |v: Option<&Value>| -> Result<Option<Vec<String>>, ()> {
+        v.filter(|v| !v.is_null())
+            .map(|l| {
+                l.as_sequence()
+                    .and_then(|s| s.iter().map(|i| i.as_str().map(str::to_owned)).collect())
+                    .ok_or(())
+            })
+            .transpose()
+    };
+    let Ok(admin_verbs) = opt_str_list(admin.and_then(|a| a.get("verbs"))) else {
+        return Answer::new(400, "");
     };
     if let (Some(allowed), Some(_)) = (caller_verbs, &scope) {
         let widens = admin_verbs
@@ -185,18 +304,10 @@ pub(crate) fn mint_issuing_audited(
     {
         return Answer::new(400, "");
     }
-    let issue = match doc.get("issue") {
-        None => Vec::new(),
-        Some(v) if v.is_null() => Vec::new(),
-        Some(list) => match list
-            .as_sequence()
-            .and_then(|kinds| kinds.iter().map(Value::as_str).collect::<Option<Vec<_>>>())
-        {
-            Some(kinds) => kinds,
-            None => return Answer::new(400, ""),
-        },
+    let Ok(issue) = opt_str_list(doc.get("issue")) else {
+        return Answer::new(400, "");
     };
-    let issued = match issue.as_slice() {
+    let issued = match issue.as_deref().unwrap_or(&[]) {
         [] => None,
         [want] => match shapes.iter().find(|(kind, _)| kind == want) {
             Some((kind, shape)) => Some((kind.as_str(), shape)),
@@ -249,7 +360,9 @@ pub(crate) fn mint_issuing_audited(
     let minted = keys.mint_audited(asked, issued, audit);
     match minted {
         Ok((key, token, credential)) => {
-            drop(pin);
+            if let Some(pin) = pin {
+                pin.commit();
+            }
             let mut body = view(&key, Some(&token));
             body.pop();
             if let (Some((kind, _)), Some((public_id, secret))) = (issued, credential) {
@@ -364,9 +477,13 @@ fn patch(
         }
         Ok(())
     });
-    drop(group_pin);
     match changed {
-        Ok(Some(Ok(key))) => Answer::new(200, view(&key, None)),
+        Ok(Some(Ok(key))) => {
+            if let Some(pin) = group_pin {
+                pin.commit();
+            }
+            Answer::new(200, view(&key, None))
+        }
         Ok(Some(Err(why))) => Answer::conflict("state_conflict", why),
         Ok(None) => Answer::refuse(404, "unknown_resource", format!("key `{id}` not found")),
         Err(why) => store_err("patch_key", &why),
@@ -404,44 +521,23 @@ pub(crate) fn misnamed_grant(grants: &[String], body: &[u8]) -> bool {
 }
 
 /// Parses a `labels` object (or absent/`null` -> empty map). Refuses non-string keys or values.
-fn parse_labels(value: Option<&Value>) -> Result<std::collections::BTreeMap<String, String>, ()> {
-    let mut out = std::collections::BTreeMap::new();
+fn parse_labels(value: Option<&Value>) -> Result<BTreeMap<String, String>, ()> {
     let Some(value) = value.filter(|v| !v.is_null()) else {
-        return Ok(out);
+        return Ok(BTreeMap::new());
     };
-    let Some(pairs) = value.as_mapping() else {
-        return Err(());
-    };
-    for (k, v) in pairs {
-        let (Some(k), Some(v)) = (k.as_str(), v.as_str()) else {
-            return Err(());
-        };
-        out.insert(k.to_owned(), v.to_owned());
-    }
-    Ok(out)
+    value
+        .as_mapping()
+        .ok_or(())?
+        .iter()
+        .map(|(k, v)| Some((k.as_str()?.to_owned(), v.as_str()?.to_owned())))
+        .collect::<Option<_>>()
+        .ok_or(())
 }
 
 /// Decodes percent-escapes in a query parameter value (`%3A` -> `:`, `+` -> ` `).
 fn decode_query(raw: &str) -> String {
-    let bytes = raw.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes.get(i) == Some(&b'%') && i + 2 < bytes.len() {
-            if let Some(hex_str) = raw.get(i + 1..i + 3) {
-                if let Ok(byte) = u8::from_str_radix(hex_str, 16) {
-                    out.push(byte);
-                    i += 3;
-                    continue;
-                }
-            }
-        }
-        if let Some(&b) = bytes.get(i) {
-            out.push(if b == b'+' { b' ' } else { b });
-        }
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
+    let bytes = busbar_plugin_sdk::codec::percent_decode_lossy(raw.as_bytes(), true);
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 /// `GET /keys`: every matching key, oldest first, as one page (filtered by `?label=k:v` when stated).
@@ -502,19 +598,20 @@ fn view(key: &Key, token: Option<&str>) -> String {
     }
     let admin = key.admin.as_deref().map_or_else(
         || "null".to_owned(),
-        |scope| match &key.admin_verbs {
-            Some(verbs) => {
-                let list: Vec<String> = verbs.iter().map(|v| quote(v)).collect();
-                format!(
-                    r#"{{"scope":{},"verbs":[{}],"verbs_all":false}}"#,
-                    quote(scope),
-                    list.join(","),
-                )
-            }
-            None => format!(
-                r#"{{"scope":{},"verbs":[],"verbs_all":true}}"#,
+        |scope| {
+            let (verbs, all) = key
+                .admin_verbs
+                .as_deref()
+                .map_or((String::new(), true), |v| {
+                    (
+                        v.iter().map(|s| quote(s)).collect::<Vec<_>>().join(","),
+                        false,
+                    )
+                });
+            format!(
+                r#"{{"scope":{},"verbs":[{verbs}],"verbs_all":{all}}}"#,
                 quote(scope)
-            ),
+            )
         },
     );
     let etag = hex(&busbar_crypto::sha256(

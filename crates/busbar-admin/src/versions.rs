@@ -115,36 +115,33 @@ impl Admin {
 
     /// `POST /config/rollback`: `{"version": N}`; a retained version is restored as the next generation.
     pub(crate) fn rollback(&self, who: &Who, body: &[u8]) -> Answer {
-        let invalid =
-            |why: &str| Answer::refuse(400, "malformed_body", format!("invalid body: {why}"));
+        let invalid = |why: &str| Answer::bad("malformed_body", format!("invalid body: {why}"));
         let Some(doc) = object(body) else {
             return invalid("expected a JSON object");
         };
-        let mut asked = None;
-        for (key, value) in doc.as_mapping().into_iter().flatten() {
-            match key.as_str().unwrap_or_default() {
-                "version" => match value.as_u64() {
-                    Some(version) => asked = Some(version),
-                    None => {
-                        return invalid(
-                            "invalid type for `version`: expected a non-negative integer",
-                        )
-                    }
-                },
-                other => {
-                    return invalid(format!("unknown field `{other}`, expected `version`").as_str())
+        let version = match doc.as_mapping().map(Vec::as_slice) {
+            Some([(k, v)]) if k.as_str() == Some("version") => match v.as_u64() {
+                Some(v) => v,
+                None => {
+                    return invalid("invalid type for `version`: expected a non-negative integer")
                 }
+            },
+            Some(m) => {
+                if let Some((k, _)) = m.iter().find(|(k, _)| k.as_str() != Some("version")) {
+                    return invalid(&format!(
+                        "unknown field `{}`, expected `version`",
+                        k.as_str().unwrap_or_default()
+                    ));
+                }
+                return invalid("missing field `version`");
             }
-        }
-        let Some(version) = asked else {
-            return invalid("missing field `version`");
+            None => return invalid("missing field `version`"),
         };
-        // rc1 audits the rollback on its target version: applied, or rejected when it is not retained.
         let resource = format!("config:v{version}");
         let audit = |outcome: &str| {
             self.node
                 .ledger()
-                .admin("config.rollback", &resource, outcome, &who.principal);
+                .admin("config.rollback", &resource, outcome, &who.principal)
         };
         if self.versions.get(version).is_none() {
             audit("rejected");
@@ -166,14 +163,10 @@ impl Admin {
 
     /// `GET /hooks`: lists every configured or runtime-registered hook (redacting settings values, exposing `settings_keys`).
     pub(crate) fn hooks(&self) -> Answer {
-        let store = self
-            .hooks_store
-            .read()
-            .unwrap_or_else(PoisonError::into_inner);
-        let mut items = Vec::with_capacity(store.len());
-        for (name, cfg) in store.iter() {
-            items.push(crate::control::hook_item_json(name, cfg));
-        }
+        let items: Vec<String> = crate::rlock(&self.hooks_store)
+            .iter()
+            .map(|(n, cfg)| crate::control::hook_item_json(n, cfg))
+            .collect();
         Answer::new(
             200,
             format!(r#"{{"items":[{}],"next_cursor":null}}"#, items.join(",")),

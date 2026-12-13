@@ -53,17 +53,8 @@ pub(super) fn atomic(name: &str) -> String {
     format!("{LABEL}{name}.atomic.v1")
 }
 
-fn ix_name(ix: &str) -> &'static str {
-    match ix {
-        "tok" => "ix.tok",
-        "rt" => "ix.rt",
-        "code" => "ix.code",
-        "par" => "ix.par",
-        "dev" => "ix.dev",
-        "cons" => "ix.cons",
-        "fam" => "ix.fam",
-        _ => "ix.",
-    }
+fn ix_atomic(ix: &str) -> String {
+    format!("{LABEL}ix.{ix}.atomic.v1")
 }
 
 fn fail(what: &str, f: impl std::fmt::Debug) -> StorageError {
@@ -357,31 +348,30 @@ impl Kept {
                 "oauth_as store: logical cell exceeds byte budget",
             ));
         }
-        let scope = &self.scope;
         let ops: Vec<Op<'_>> = rows
             .iter()
             .map(|row| match row {
-                Row::Guard(schema, key, None) => Op::Absent {
-                    scope,
+                Row::Guard(schema, k, None) => Op::Absent {
+                    scope: &self.scope,
                     schema,
-                    key: key.as_bytes(),
+                    key: k.as_bytes(),
                 },
-                Row::Guard(schema, key, Some(value)) => Op::Exact {
-                    scope,
+                Row::Guard(schema, k, Some(value)) => Op::Exact {
+                    scope: &self.scope,
                     schema,
-                    key: key.as_bytes(),
+                    key: k.as_bytes(),
                     value,
                 },
-                Row::Put(schema, key, value) => Op::Put {
-                    scope,
+                Row::Put(schema, k, value) => Op::Put {
+                    scope: &self.scope,
                     schema,
-                    key: key.as_bytes(),
+                    key: k.as_bytes(),
                     value,
                 },
-                Row::Delete(schema, key) => Op::Delete {
-                    scope,
+                Row::Delete(schema, k) => Op::Delete {
+                    scope: &self.scope,
                     schema,
-                    key: key.as_bytes(),
+                    key: k.as_bytes(),
                 },
             })
             .collect();
@@ -530,7 +520,7 @@ impl Kept {
                 key: id.clone(),
                 at: now,
             };
-            rows.push(Row::Put(atomic(ix_name(ix)), id, encode("index", &row)?));
+            rows.push(Row::Put(ix_atomic(ix), id, encode("index", &row)?));
         }
         let subjects: BTreeMap<String, ()> = bucket
             .consents
@@ -539,10 +529,7 @@ impl Kept {
             .collect();
         for (id, ()) in subjects {
             let (raw, cell) = self.cell::<SubjectIndex>(SUBJECTS, &id).await?;
-            let mut cell = match cell {
-                Some(cell) => cell,
-                None => Cell::fresh(SubjectIndex::default())?,
-            };
+            let mut cell = cell.map_or_else(|| Cell::fresh(SubjectIndex::default()), Ok)?;
             cell.next("subject index", &id, now)?;
             if cell
                 .b
@@ -644,7 +631,6 @@ impl Kept {
             .ok_or_else(|| StorageError::new("oauth_as store: unexpected family guard"))
     }
 
-    /// One credential's index row, written before its bucket (rc1's `index`).
     async fn index(&self, ix: &str, key: &str, client: &str, now: u64) -> Result<(), StorageError> {
         let id = digest(key);
         let row = IndexRow {
@@ -652,12 +638,10 @@ impl Kept {
             key: id.clone(),
             at: now,
         };
-        let schema = atomic(ix_name(ix));
+        let schema = ix_atomic(ix);
         for _ in 0..SWAP_ATTEMPTS {
             let raw = self.read(&schema, &id).await?;
-            if let Some(raw) = &raw {
-                body(raw)?;
-            }
+            raw.as_deref().map(body).transpose()?;
             let rows = [
                 Row::Guard(schema.clone(), id.clone(), raw),
                 Row::Put(schema.clone(), id.clone(), encode("index", &row)?),
@@ -672,13 +656,12 @@ impl Kept {
     }
 
     async fn client_of(&self, ix: &str, key: &str) -> Result<Option<String>, StorageError> {
-        let Some(raw) = self.read(&atomic(ix_name(ix)), &digest(key)).await? else {
+        let Some(raw) = self.read(&ix_atomic(ix), &digest(key)).await? else {
             return Ok(None);
         };
-        match body(&raw)? {
-            Some(live) => decode::<IndexRow>(ix, live).map(|row| Some(row.client)),
-            None => Ok(None),
-        }
+        body(&raw)?
+            .map(|live| decode::<IndexRow>(ix, live).map(|r| r.client))
+            .transpose()
     }
 
     async fn lookup<R>(
@@ -687,10 +670,10 @@ impl Kept {
         key: &str,
         pick: impl FnOnce(Bucket) -> Option<R>,
     ) -> Result<Option<R>, StorageError> {
-        let Some(client) = self.client_of(ix, key).await? else {
-            return Ok(None);
-        };
-        Ok(pick(self.bucket(&client).await?))
+        match self.client_of(ix, key).await? {
+            Some(client) => Ok(pick(self.bucket(&client).await?)),
+            None => Ok(None),
+        }
     }
 
     async fn take<R: Send>(
@@ -703,8 +686,8 @@ impl Kept {
             return Ok(None);
         };
         self.update_now(&client, |b, _| {
-            let taken = pick(b);
-            Ok(Swap::when(taken.is_some(), taken))
+            let t = pick(b);
+            Ok(Swap::when(t.is_some(), t))
         })
         .await
     }
@@ -731,13 +714,14 @@ impl Kept {
     }
 
     async fn family_barred(&self, family: Option<&str>) -> Result<bool, StorageError> {
-        let Some(family) = family else {
-            return Ok(false);
-        };
-        let bar = self
-            .read_cell::<FamilyBar>("family", &digest(family))
-            .await?;
-        Ok(bar.times.is_some())
+        match family {
+            Some(f) => Ok(self
+                .read_cell::<FamilyBar>("family", &digest(f))
+                .await?
+                .times
+                .is_some()),
+            None => Ok(false),
+        }
     }
 
     /// rc1's `revoke_family`: the barrier recorded and the family's credentials removed from its client, at once.
@@ -914,7 +898,7 @@ impl Kept {
         let Some(row) = self
             .get::<StakeRow>("stake", &row_id)
             .await?
-            .filter(|row| row.until > now)
+            .filter(|r| r.until > now)
         else {
             return Ok(None);
         };
@@ -956,18 +940,21 @@ impl Kept {
             };
             let mut after: Option<Vec<u8>> = None;
             loop {
-                let scanned =
-                    Box::pin(self.store.scan(&self.scope, &schema, b"", after.as_deref())).await;
-                let page = match scanned {
-                    Ok(page) => page,
-                    Err(e) => {
-                        super::say(
-                            "WARN",
-                            &format!("oauth_as: the {name} rows were not swept this tick: {e:?}"),
-                        );
-                        break;
-                    }
-                };
+                let page =
+                    match Box::pin(self.store.scan(&self.scope, &schema, b"", after.as_deref()))
+                        .await
+                    {
+                        Ok(page) => page,
+                        Err(e) => {
+                            super::say(
+                                "WARN",
+                                &format!(
+                                    "oauth_as: the {name} rows were not swept this tick: {e:?}"
+                                ),
+                            );
+                            break;
+                        }
+                    };
                 for (_, value) in page.rows {
                     match self
                         .sweep_row(name, &schema, value.as_slice().to_vec(), now)
@@ -1017,7 +1004,7 @@ impl Kept {
                 return Ok(0);
             }
             let rows = [
-                Row::Guard(schema.to_owned(), id.to_owned(), Some(raw.clone())),
+                Row::Guard(schema.to_owned(), id.to_owned(), Some(raw)),
                 Row::Delete(schema.to_owned(), id.to_owned()),
             ];
             return Ok(u64::from(self.commit(&rows).await? && name == "replay"));
@@ -1038,63 +1025,66 @@ impl Kept {
                 if cell.b.id.is_empty() || !acts {
                     return Ok(0);
                 }
-                let swept = self.update(&cell.b.id, None, now_s, |b, at| Ok(lapse(b, at, now)));
-                Ok(swept.await?.unwrap_or(0))
+                Ok(self
+                    .update(&cell.b.id, None, now_s, |b, at| Ok(lapse(b, at, now)))
+                    .await?
+                    .unwrap_or(0))
             }
             "family" => {
                 let cell = decode::<Cell<FamilyBar>>(name, live)?;
                 if cell.b.id.is_empty() || cell.b.times.is_some_and(|t| now < t.until) {
                     return Ok(0);
                 }
-                let swept = self.cas::<FamilyBar, u64>(name, &cell.b.id, None, now_s, |bar, _| {
-                    Ok(match bar.times {
-                        Some(t) if now >= t.until => {
-                            bar.times = None;
-                            Swap::Retire(1, true)
-                        }
-                        Some(_) => Swap::Keep(0),
-                        None => Swap::Retire(0, false),
+                Ok(self
+                    .cas::<FamilyBar, u64>(name, &cell.b.id, None, now_s, |bar, _| {
+                        Ok(match bar.times {
+                            Some(t) if now >= t.until => {
+                                bar.times = None;
+                                Swap::Retire(1, true)
+                            }
+                            Some(_) => Swap::Keep(0),
+                            None => Swap::Retire(0, false),
+                        })
                     })
-                });
-                Ok(swept.await?.unwrap_or(0))
+                    .await?
+                    .unwrap_or(0))
             }
             "uc" => {
                 let cell = decode::<Cell<Option<String>>>(name, live)?;
                 if cell.id.is_empty() || cell.b.is_some() {
                     return Ok(0);
                 }
-                let retired =
-                    self.cas::<Option<String>, ()>(name, &cell.id, None, now_s, |held, _| {
-                        Ok(if held.is_none() {
-                            Swap::Retire((), false)
-                        } else {
-                            Swap::Keep(())
-                        })
-                    });
-                retired.await.map(|_| 0)
+                self.cas::<Option<String>, ()>(name, &cell.id, None, now_s, |held, _| {
+                    Ok(if held.is_none() {
+                        Swap::Retire((), false)
+                    } else {
+                        Swap::Keep(())
+                    })
+                })
+                .await
+                .map(|_| 0)
             }
             SUBJECTS => {
                 let cell = decode::<Cell<SubjectIndex>>(name, live)?;
                 if cell.id.is_empty() {
                     return Ok(0);
                 }
-                self.sweep_subject(&cell, raw.clone(), now_s)
-                    .await
-                    .map(|()| 0)
+                self.sweep_subject(&cell, raw, now_s).await.map(|()| 0)
             }
             _ => {
-                let ix = name.strip_prefix("ix.").unwrap_or("");
                 let row = decode::<IndexRow>(name, live)?;
                 if row.key.is_empty() || now_s.saturating_sub(row.at) <= INDEX_GRACE_SECS {
                     return Ok(0);
                 }
                 let bucket_id = digest(&row.client);
                 let (bucket_raw, bucket) = self.cell::<Bucket>("bucket", &bucket_id).await?;
-                if bucket.is_some_and(|c| c.b.holds(ix, &row.key)) {
+                if bucket
+                    .is_some_and(|c| c.b.holds(name.strip_prefix("ix.").unwrap_or(""), &row.key))
+                {
                     return Ok(0);
                 }
                 let rows = [
-                    Row::Guard(schema.to_owned(), row.key.clone(), Some(raw.clone())),
+                    Row::Guard(schema.to_owned(), row.key.clone(), Some(raw)),
                     Row::Guard(atomic("bucket"), bucket_id, bucket_raw),
                     Row::Put(schema.to_owned(), row.key, tombstone()?),
                 ];
@@ -1167,22 +1157,33 @@ impl Kept {
         Ok(out)
     }
 
+    async fn put_indexed<R: Send>(
+        &self,
+        ix: &str,
+        key: &str,
+        client: &str,
+        f: impl FnMut(&mut Bucket, u64) -> Result<Swap<R>, StorageError> + Send,
+    ) -> Result<R, StorageError> {
+        let now = self.now().await?;
+        self.index(ix, key, client, now).await?;
+        self.update_now(client, f).await
+    }
+
     /// A credential written with its index rows, refused when its client, consent or family is barred (rc1's
     /// `put_guarded`).
     async fn guarded(
         &self,
-        g: Guarded<'_>,
+        (client, ix, key, family, subject, established): (
+            &str,
+            &str,
+            &str,
+            Option<&str>,
+            Option<&str>,
+            SystemTime,
+        ),
         insert: impl Fn(&mut Bucket) + Send + Sync,
         remove: impl Fn(&mut Bucket) -> bool + Send + Sync,
     ) -> Result<WriteOutcome, StorageError> {
-        let Guarded {
-            client,
-            ix,
-            key,
-            family,
-            subject,
-            established,
-        } = g;
         let now = self.now().await?;
         if let Some(f) = family {
             self.index("fam", f, client, now).await?;
@@ -1208,16 +1209,6 @@ impl Kept {
         }
         Ok(WriteOutcome::Applied)
     }
-}
-
-/// A credential guarded by its client's, consent's and family's barriers (rc1's `Guarded`).
-struct Guarded<'a> {
-    client: &'a str,
-    ix: &'a str,
-    key: &'a str,
-    family: Option<&'a str>,
-    subject: Option<&'a str>,
-    established: SystemTime,
 }
 
 /// A bucket's lapsed records removed (rc1's `sweep_bucket`), and its registered client once it has held nothing for
@@ -1320,57 +1311,52 @@ impl Storage for Kept {
 
     async fn put_device_grant(&self, grant: DeviceGrant) -> Result<(), StorageError> {
         let now = self.now().await?;
-        let normalized = normalize_user_code(&grant.user_code);
         let device = grant.device_code.clone();
-        self.cas::<Option<String>, ()>("uc", &digest(&normalized), None, now, |held, _| match held
-            .as_deref()
-        {
-            Some(owner) if owner != device => Err(StorageError::new(
-                "user code is already indexed for a different device_code",
-            )),
-            Some(_) => Ok(Swap::Keep(())),
-            None => {
-                *held = Some(device.clone());
-                Ok(Swap::Write(()))
-            }
-        })
+        self.cas::<Option<String>, ()>(
+            "uc",
+            &digest(&normalize_user_code(&grant.user_code)),
+            None,
+            now,
+            |held, _| match held.as_deref() {
+                Some(owner) if owner != device => Err(StorageError::new(
+                    "user code is already indexed for a different device_code",
+                )),
+                Some(_) => Ok(Swap::Keep(())),
+                None => {
+                    *held = Some(device.clone());
+                    Ok(Swap::Write(()))
+                }
+            },
+        )
         .await?;
         let client = grant.client_id.as_str().to_owned();
-        self.index("dev", &grant.device_code, &client, now).await?;
-        self.update_now(&client, |b, _| {
+        self.put_indexed("dev", &grant.device_code, &client, |b, _| {
             b.devices.insert(grant.device_code.clone(), grant.clone());
             Ok(Swap::Write(()))
         })
         .await
     }
 
-    async fn get_device_grant(
-        &self,
-        device_code: &str,
-    ) -> Result<Option<DeviceGrant>, StorageError> {
-        self.lookup("dev", device_code, |mut b| b.devices.remove(device_code))
+    async fn get_device_grant(&self, code: &str) -> Result<Option<DeviceGrant>, StorageError> {
+        self.lookup("dev", code, |mut b| b.devices.remove(code))
             .await
     }
 
     async fn find_device_grant_by_user_code(
         &self,
-        normalized_user_code: &str,
+        code: &str,
     ) -> Result<Option<DeviceGrant>, StorageError> {
-        let owner = self
-            .read_cell::<Option<String>>("uc", &digest(normalized_user_code))
-            .await?;
-        match owner {
-            Some(device_code) => self.get_device_grant(&device_code).await,
+        match self
+            .read_cell::<Option<String>>("uc", &digest(code))
+            .await?
+        {
+            Some(dc) => self.get_device_grant(&dc).await,
             None => Ok(None),
         }
     }
 
-    async fn take_device_grant(
-        &self,
-        device_code: &str,
-    ) -> Result<Option<DeviceGrant>, StorageError> {
-        self.take("dev", device_code, |b| b.devices.remove(device_code))
-            .await
+    async fn take_device_grant(&self, code: &str) -> Result<Option<DeviceGrant>, StorageError> {
+        self.take("dev", code, |b| b.devices.remove(code)).await
     }
 
     async fn compare_and_swap_device_grant(
@@ -1389,11 +1375,11 @@ impl Storage for Kept {
         if !is_expected(&self.bucket(&client).await?) {
             return Ok(false);
         }
-        let normalized = normalize_user_code(&updated.user_code);
-        let owner = self
-            .read_cell::<Option<String>>("uc", &digest(&normalized))
-            .await?;
-        if owner.is_some_and(|owner| owner != updated.device_code) {
+        if self
+            .read_cell::<Option<String>>("uc", &digest(&normalize_user_code(&updated.user_code)))
+            .await?
+            .is_some_and(|owner| owner != updated.device_code)
+        {
             return Err(StorageError::new(
                 "user code is already indexed for a different device_code",
             ));
@@ -1413,10 +1399,8 @@ impl Storage for Kept {
         &self,
         record: AuthorizationCodeRecord,
     ) -> Result<(), StorageError> {
-        let now = self.now().await?;
         let client = record.client_id.as_str().to_owned();
-        self.index("code", &record.code, &client, now).await?;
-        self.update_now(&client, |b, _| {
+        self.put_indexed("code", &record.code, &client, |b, _| {
             b.codes.insert(record.code.clone(), record.clone());
             Ok(Swap::Write(()))
         })
@@ -1451,16 +1435,14 @@ impl Storage for Kept {
 
     async fn put_pushed_authorization_request(
         &self,
-        record: PushedAuthorizationRequest,
+        r: PushedAuthorizationRequest,
     ) -> Result<WriteOutcome, StorageError> {
-        let now = self.now().await?;
-        let client = record.client_id.as_str().to_owned();
-        self.index("par", &record.request_uri, &client, now).await?;
-        self.update_now(&client, |b, _| {
-            if b.barred(None, record.pushed_at) {
+        let client = r.client_id.as_str().to_owned();
+        self.put_indexed("par", &r.request_uri, &client, |b, _| {
+            if b.barred(None, r.pushed_at) {
                 return Ok(Swap::Keep(WriteOutcome::RefusedRevoked));
             }
-            b.pushed.insert(record.request_uri.clone(), record.clone());
+            b.pushed.insert(r.request_uri.clone(), r.clone());
             Ok(Swap::Write(WriteOutcome::Applied))
         })
         .await
@@ -1468,24 +1450,22 @@ impl Storage for Kept {
 
     async fn take_pushed_authorization_request(
         &self,
-        request_uri: &str,
+        uri: &str,
     ) -> Result<Option<PushedAuthorizationRequest>, StorageError> {
-        self.take("par", request_uri, |b| b.pushed.remove(request_uri))
-            .await
+        self.take("par", uri, |b| b.pushed.remove(uri)).await
     }
 
     async fn put_token(&self, token: IssuedToken) -> Result<WriteOutcome, StorageError> {
         let access = token.access_token.clone();
-        let g = Guarded {
-            client: token.client_id.as_str(),
-            ix: "tok",
-            key: &access,
-            family: token.family_id.as_deref(),
-            subject: token.subject.as_deref(),
-            established: token.grant_established_at,
-        };
         self.guarded(
-            g,
+            (
+                token.client_id.as_str(),
+                "tok",
+                &access,
+                token.family_id.as_deref(),
+                token.subject.as_deref(),
+                token.grant_established_at,
+            ),
             |b| {
                 b.tokens.insert(access.clone(), token.clone());
             },
@@ -1494,39 +1474,30 @@ impl Storage for Kept {
         .await
     }
 
-    async fn get_token(
-        &self,
-        access_token: &str,
-    ) -> Result<Option<Arc<IssuedToken>>, StorageError> {
-        self.lookup("tok", access_token, |mut b| {
-            b.tokens.remove(access_token).map(Arc::new)
-        })
-        .await
+    async fn get_token(&self, tok: &str) -> Result<Option<Arc<IssuedToken>>, StorageError> {
+        self.lookup("tok", tok, |mut b| b.tokens.remove(tok).map(Arc::new))
+            .await
     }
 
-    async fn delete_token(&self, access_token: &str) -> Result<(), StorageError> {
-        self.take("tok", access_token, |b| b.tokens.remove(access_token))
+    async fn delete_token(&self, tok: &str) -> Result<(), StorageError> {
+        self.take("tok", tok, |b| b.tokens.remove(tok))
             .await
             .map(drop)
     }
 
-    async fn put_refresh_token(
-        &self,
-        record: RefreshTokenRecord,
-    ) -> Result<WriteOutcome, StorageError> {
-        let rt = record.refresh_token.clone();
-        let g = Guarded {
-            client: record.client_id.as_str(),
-            ix: "rt",
-            key: &rt,
-            family: Some(&record.family_id),
-            subject: record.subject.as_deref(),
-            established: record.grant_established_at,
-        };
+    async fn put_refresh_token(&self, r: RefreshTokenRecord) -> Result<WriteOutcome, StorageError> {
+        let rt = r.refresh_token.clone();
         self.guarded(
-            g,
+            (
+                r.client_id.as_str(),
+                "rt",
+                &rt,
+                Some(&r.family_id),
+                r.subject.as_deref(),
+                r.grant_established_at,
+            ),
             |b| {
-                b.refresh.insert(rt.clone(), record.clone());
+                b.refresh.insert(rt.clone(), r.clone());
             },
             |b| b.refresh.remove(&rt).is_some(),
         )
@@ -1535,12 +1506,10 @@ impl Storage for Kept {
 
     async fn get_refresh_token(
         &self,
-        refresh_token: &str,
+        rt: &str,
     ) -> Result<Option<Arc<RefreshTokenRecord>>, StorageError> {
-        self.lookup("rt", refresh_token, |mut b| {
-            b.refresh.remove(refresh_token).map(Arc::new)
-        })
-        .await
+        self.lookup("rt", rt, |mut b| b.refresh.remove(rt).map(Arc::new))
+            .await
     }
 
     async fn rotate_refresh_token(
@@ -1595,10 +1564,9 @@ impl Storage for Kept {
 
     async fn take_refresh_token(
         &self,
-        refresh_token: &str,
+        rt: &str,
     ) -> Result<Option<RefreshTokenRecord>, StorageError> {
-        self.take("rt", refresh_token, |b| b.refresh.remove(refresh_token))
-            .await
+        self.take("rt", rt, |b| b.refresh.remove(rt)).await
     }
 
     async fn revoke_token_family(
@@ -1612,14 +1580,11 @@ impl Storage for Kept {
         self.revoke_family(family_id, window).await
     }
 
-    async fn put_consent(&self, record: ConsentRecord) -> Result<(), StorageError> {
-        let now = self.now().await?;
-        let client = record.client_id.as_str().to_owned();
-        self.index("cons", &record.consent_id, &client, now).await?;
-        self.index_subject(&record.subject, &client, now).await?;
-        self.update_now(&client, |b, _| {
-            b.consents
-                .insert(record.consent_id.to_string(), record.clone());
+    async fn put_consent(&self, r: ConsentRecord) -> Result<(), StorageError> {
+        let (now, client) = (self.now().await?, r.client_id.as_str().to_owned());
+        self.index_subject(&r.subject, &client, now).await?;
+        self.put_indexed("cons", &r.consent_id, &client, |b, _| {
+            b.consents.insert(r.consent_id.to_string(), r.clone());
             Ok(Swap::Write(()))
         })
         .await
@@ -1630,20 +1595,15 @@ impl Storage for Kept {
         expected: Option<&ConsentRecord>,
         updated: ConsentRecord,
     ) -> Result<bool, StorageError> {
-        let now = self.now().await?;
-        let client = updated.client_id.as_str().to_owned();
-        self.index("cons", &updated.consent_id, &client, now)
-            .await?;
+        let (now, client) = (self.now().await?, updated.client_id.as_str().to_owned());
         self.index_subject(&updated.subject, &client, now).await?;
-        self.update_now(&client, |b, _| {
-            let current = b
+        self.put_indexed("cons", &updated.consent_id, &client, |b, _| {
+            let cur = b
                 .consents
                 .values()
                 .find(|c| c.client_id == updated.client_id && c.subject == updated.subject);
-            match (current, expected) {
-                (Some(live), Some(expected)) if live == expected => {}
-                (None, None) => {}
-                _ => return Ok(Swap::Keep(false)),
+            if cur != expected {
+                return Ok(Swap::Keep(false));
             }
             b.consents
                 .insert(updated.consent_id.to_string(), updated.clone());
@@ -1652,27 +1612,22 @@ impl Storage for Kept {
         .await
     }
 
-    async fn get_consent(
-        &self,
-        consent_id: &str,
-    ) -> Result<Option<Arc<ConsentRecord>>, StorageError> {
-        self.lookup("cons", consent_id, |mut b| {
-            b.consents.remove(consent_id).map(Arc::new)
-        })
-        .await
+    async fn get_consent(&self, id: &str) -> Result<Option<Arc<ConsentRecord>>, StorageError> {
+        self.lookup("cons", id, |mut b| b.consents.remove(id).map(Arc::new))
+            .await
     }
 
     async fn find_consent(
         &self,
-        client_id: &ClientId,
-        subject: &str,
+        cid: &ClientId,
+        sub: &str,
     ) -> Result<Option<Arc<ConsentRecord>>, StorageError> {
         Ok(self
-            .bucket(client_id.as_str())
+            .bucket(cid.as_str())
             .await?
             .consents
             .into_values()
-            .find(|c| &c.client_id == client_id && c.subject.as_ref() == subject)
+            .find(|c| &c.client_id == cid && c.subject.as_ref() == sub)
             .map(Arc::new))
     }
 

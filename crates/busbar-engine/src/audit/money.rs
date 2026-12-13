@@ -236,81 +236,81 @@ fn refused_unbilled(unit: &super::Unit) -> bool {
     matches!(unit.end, End::Refused(_)) && unit.attempts == 0
 }
 
-/// The cells a sealed unit moves (rc1's metering tail): one request, its fees, and each class's micro-units, on the
-/// key's row of the unit's day, lane and provider. A unit that moves no money, a refused unit, an admin unit and a unit
-/// of no key move none.
-pub(super) fn cells_of(sealed: &Sealed) -> Vec<(Cell, i128)> {
-    let unit = &sealed.unit;
-    let Some(key_id) = unit.key.clone().filter(|_| {
-        (unit.money || unit.counted) && unit.instance != ADMIN && !refused_unbilled(unit)
-    }) else {
-        return Vec::new();
-    };
+fn unit_lane_provider(unit: &super::Unit) -> (String, String) {
     let member = unit.member.clone().unwrap_or_default();
-    // rc1's metering columns: a served provider keeps the plane lane; none meters the member under the plane.
-    let (lane, provider) = match unit.provider.clone().filter(|p| !p.is_empty()) {
+    match unit.provider.clone().filter(|p| !p.is_empty()) {
         Some(provider) => (format!("{}{LANE_SEP}{member}", unit.instance), provider),
         None => (member, unit.instance.clone()),
-    };
+    }
+}
+
+fn make_cell(
+    unit: &super::Unit,
+    key_id: &str,
+    lane: &str,
+    provider: &str,
+    counter: Counter,
+) -> Cell {
     let seconds = unit.arrived_ms / 1000;
-    let cell = |lane: &str, provider: &str, counter| Cell {
+    Cell {
         day: seconds - seconds % DAY_S,
-        key_id: key_id.clone(),
+        key_id: key_id.to_owned(),
         lane: lane.to_owned(),
         provider: provider.to_owned(),
         priced_from_ms: 0,
         group: unit.group.clone().unwrap_or_default(),
         version: String::new(),
         counter,
-    };
-    if unit.attempts == 0 && matches!(unit.end, super::End::Refused("hook_veto")) {
-        return Vec::new();
     }
-    let mut cells = vec![(cell(&lane, &provider, Counter::Requests), 1)];
+}
+
+/// The cells a sealed unit moves (rc1's metering tail): one request, its fees, and each class's micro-units, on the
+/// key's row of the unit's day, lane and provider. A unit that moves no money, a refused unit, an admin unit and a unit
+/// of no key move none.
+pub(super) fn cells_of(sealed: &Sealed) -> Vec<(Cell, i128)> {
+    let unit = &sealed.unit;
+    let Some(key_id) = unit.key.as_deref().filter(|_| {
+        (unit.money || unit.counted) && unit.instance != ADMIN && !refused_unbilled(unit)
+    }) else {
+        return Vec::new();
+    };
+    let (lane, provider) = unit_lane_provider(unit);
+    let mut cells = vec![(
+        make_cell(unit, key_id, &lane, &provider, Counter::Requests),
+        1,
+    )];
     if !unit.money {
         return cells;
     }
-    // The plane's fee, one `per_request` unit a fee on its fee lane `<instance>\u{1f}` (metered as rc1's columns put it).
     if sealed.fee_count > 0 {
         let fee = Counter::Unit(FEE_UNIT.to_owned());
-        cells.push((cell("", &unit.instance, fee), fees(sealed.fee_count)));
+        cells.push((
+            make_cell(unit, key_id, "", &unit.instance, fee),
+            fees(sealed.fee_count),
+        ));
     }
-    for (class, micros) in unit.classes.iter().filter(|(_, micros)| *micros > 0) {
-        let class = Counter::Unit(class.clone());
-        cells.push((cell(&lane, &provider, class), i128::from(*micros)));
+    for (class, micros) in unit.classes.iter().filter(|(_, m)| *m > 0) {
+        cells.push((
+            make_cell(unit, key_id, &lane, &provider, Counter::Unit(class.clone())),
+            i128::from(*micros),
+        ));
     }
     cells
 }
 
 /// Metering cells for a single-billed durable run's `RunUsage` classes (no extra `Requests` count or fee).
 pub(super) fn run_cells_of(unit: &super::Unit, classes: &[(String, u64)]) -> Vec<(Cell, i128)> {
-    let Some(key_id) = unit.key.clone().filter(|_| unit.instance != ADMIN) else {
+    let Some(key_id) = unit.key.as_deref().filter(|_| unit.instance != ADMIN) else {
         return Vec::new();
     };
-    let member = unit.member.clone().unwrap_or_default();
-    let (lane, provider) = match unit.provider.clone().filter(|p| !p.is_empty()) {
-        Some(provider) => (format!("{}{LANE_SEP}{member}", unit.instance), provider),
-        None => (member, unit.instance.clone()),
-    };
-    let seconds = unit.arrived_ms / 1000;
-    let day = seconds - seconds % DAY_S;
-    let group = unit.group.clone().unwrap_or_default();
+    let (lane, provider) = unit_lane_provider(unit);
     classes
         .iter()
-        .filter(|(_, micros)| *micros > 0)
-        .map(|(class, micros)| {
+        .filter(|(_, m)| *m > 0)
+        .map(|(c, m)| {
             (
-                Cell {
-                    day,
-                    key_id: key_id.clone(),
-                    lane: lane.clone(),
-                    provider: provider.clone(),
-                    priced_from_ms: 0,
-                    group: group.clone(),
-                    version: String::new(),
-                    counter: Counter::Unit(class.clone()),
-                },
-                i128::from(*micros),
+                make_cell(unit, key_id, &lane, &provider, Counter::Unit(c.clone())),
+                i128::from(*m),
             )
         })
         .collect()
@@ -421,53 +421,18 @@ impl Row {
     }
 }
 
-/// Budget usage cells for a single-billed durable run's `RunUsage` classes (no extra `Requests` count or fee).
-pub(super) fn run_uses_of(
+fn push_class_uses(
+    cells: &mut Vec<(Use, i128)>,
     unit: &super::Unit,
     classes: &[(String, u64)],
     buckets: &[(String, u64)],
-) -> Vec<(Use, i128)> {
-    if unit.instance == ADMIN || !unit.money {
-        return Vec::new();
-    }
+    fee_count: Option<u32>,
+) {
     let lane = format!(
         "{}{LANE_SEP}{}",
         unit.instance,
         unit.member.as_deref().unwrap_or_default()
     );
-    let mut cells = Vec::new();
-    for (bucket, window) in buckets {
-        for (class, micros) in classes.iter().filter(|(_, micros)| *micros > 0) {
-            cells.push((
-                Use {
-                    bucket: bucket.clone(),
-                    window: *window,
-                    lane: lane.clone(),
-                    counter: Counter::Unit(class.clone()),
-                    era: String::new(),
-                },
-                i128::from(*micros),
-            ));
-        }
-    }
-    cells
-}
-
-/// The usage cells a sealed unit moves in each budget bucket of `buckets` (its groups and their window starts; rc1's
-/// money tail): one request and its fees at the bucket, each class's micro-units on its plane lane. A route that moves no
-/// money counts its request alone. A refused unit
-/// moves none.
-pub(super) fn uses_of(sealed: &Sealed, buckets: &[(String, u64)]) -> Vec<(Use, i128)> {
-    let unit = &sealed.unit;
-    if refused_unbilled(unit) || unit.instance == ADMIN {
-        return Vec::new();
-    }
-    let lane = format!(
-        "{}{LANE_SEP}{}",
-        unit.instance,
-        unit.member.as_deref().unwrap_or_default()
-    );
-    let mut cells = Vec::new();
     for (bucket, window) in buckets {
         let cell = |lane: &str, counter| Use {
             bucket: bucket.clone(),
@@ -476,23 +441,49 @@ pub(super) fn uses_of(sealed: &Sealed, buckets: &[(String, u64)]) -> Vec<(Use, i
             counter,
             era: String::new(),
         };
-        cells.push((cell("", Counter::Requests), 1));
-        if sealed.fee_count > 0 {
-            let fee_lane = format!("{}{LANE_SEP}", unit.instance);
-            let fee = Counter::Unit(FEE_UNIT.to_owned());
-            cells.push((cell(&fee_lane, fee), fees(sealed.fee_count)));
+        if let Some(fc) = fee_count {
+            cells.push((cell("", Counter::Requests), 1));
+            if fc > 0 {
+                let fee_lane = format!("{}{LANE_SEP}", unit.instance);
+                cells.push((
+                    cell(&fee_lane, Counter::Unit(FEE_UNIT.to_owned())),
+                    fees(fc),
+                ));
+            }
         }
-        // Only money moves units (a route that moves none counts its requests alone).
-        let classes = unit
-            .classes
-            .iter()
-            .filter(|(_, micros)| unit.money && *micros > 0);
-        for (class, micros) in classes {
+        for (class, micros) in classes.iter().filter(|(_, m)| unit.money && *m > 0) {
             cells.push((
                 cell(&lane, Counter::Unit(class.clone())),
                 i128::from(*micros),
             ));
         }
+    }
+}
+
+/// Budget usage cells for a single-billed durable run's `RunUsage` classes (no extra `Requests` count or fee).
+pub(super) fn run_uses_of(
+    unit: &super::Unit,
+    classes: &[(String, u64)],
+    buckets: &[(String, u64)],
+) -> Vec<(Use, i128)> {
+    let mut cells = Vec::new();
+    if unit.instance != ADMIN && unit.money {
+        push_class_uses(&mut cells, unit, classes, buckets, None);
+    }
+    cells
+}
+
+/// The usage cells a sealed unit moves in each budget bucket of `buckets`.
+pub(super) fn uses_of(sealed: &Sealed, buckets: &[(String, u64)]) -> Vec<(Use, i128)> {
+    let mut cells = Vec::new();
+    if !refused_unbilled(&sealed.unit) && sealed.unit.instance != ADMIN {
+        push_class_uses(
+            &mut cells,
+            &sealed.unit,
+            &sealed.unit.classes,
+            buckets,
+            Some(sealed.fee_count),
+        );
     }
     cells
 }
