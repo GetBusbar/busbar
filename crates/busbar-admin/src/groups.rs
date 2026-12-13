@@ -784,4 +784,26 @@ mod tests {
             res.body
         );
     }
+
+    #[test]
+    fn limit_preserves_on_exhaustion_qualifier() {
+        let (groups, keys) = (
+            Groups::default(),
+            Keys::signed_by(busbar_engine::tokens::Signer::of_secret(&[7; 32]).ok()),
+        );
+        let res = groups
+            .route(
+                &keys,
+                "POST",
+                "/groups",
+                br#"{"name":"finishing","config":{"limits":[{"budget":1,"per":"hour","on_exhaustion":"finish"}]}}"#,
+            )
+            .expect("a group route");
+        assert_eq!(res.status, 201);
+        assert!(
+            res.body.contains(r#""on_exhaustion":"finish""#),
+            "{}",
+            res.body
+        );
+    }
 }
