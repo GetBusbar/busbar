@@ -687,7 +687,7 @@ pub struct Node {
     node_id: Option<String>,
     /// Directory provisioning deprovision/disable hold set (`CA-5`).
     holds: Option<Arc<crate::directory::HoldSet>>,
-    /// Node-level caller-connection custody (`/auth/connect` and public OAuth callback routes).
+    /// Node-level caller-connection custody (`/auth/connect` and public consent callback routes).
     connections: ArcSwap<Option<Arc<crate::connections::Connections>>>,
     /// Per-node unique epoch (>= 1) isolating thread-local request-id batches across nodes.
     id_epoch: std::sync::OnceLock<u64>,
@@ -1732,7 +1732,7 @@ impl Node {
                 }
                 return flush(out).await;
             }
-            // Public caller-connection OAuth callback routes (`GET <redirect_uri path>`), before Authenticate.
+            // Public caller-connection consent callback routes (`GET <redirect_uri path>`), before Authenticate.
             if method == "GET" {
                 let conns = self.connections.load_full();
                 if let Some(conns) = conns.as_deref().filter(|c| c.has_callback(path)) {
