@@ -5,9 +5,11 @@
 //! `POINT_ROUTE` (ordering/scoring/gates), `STAGE_SEND` (pre-send gates & taps),
 //! `STAGE_OUTPUT` (response gates & taps), and `POINT_NOTIFY` (post-exchange taps).
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
 
 use busbar_config::{HookChildDispatch, HookDef, HookGrant, HookOnError, HookStage, Settled};
 use busbar_errors::Refusal;
@@ -291,7 +293,11 @@ impl HookRuntime {
                 .map_err(|r| Refusal::new(BOOT_FATAL, format!("hooks.{}: {}", def.name, r.text)))?,
             None => (def.settings_json.clone(), Vec::new(), HashMap::new()),
         };
-        let held = opening.clone().holding_all(secrets).trusting(trust);
+        let held = opening
+            .clone()
+            .holding_all(secrets)
+            .trusting(trust)
+            .reaching(def.private_reach.clone());
         let hook = Arc::new(Hook::open(
             img,
             &def.name,

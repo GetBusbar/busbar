@@ -16,6 +16,8 @@ pub const ENV: &str = "BUSBAR_CONFIG";
 pub const DEFAULT_PATH: &str = "/etc/busbar/config.yaml";
 /// The data listener when `listen` is not stated.
 pub const DEFAULT_LISTEN: &str = "0.0.0.0:8080";
+/// The admin listener when `admin_listen` is not stated (rc1 default).
+pub const DEFAULT_ADMIN_LISTEN: &str = "127.0.0.1:8081";
 /// The provider catalog beside the config file when `providers_file:` names none.
 pub const PROVIDERS_FILE: &str = "providers.yaml";
 /// rc1's BOOT_FATAL_ERROR.
@@ -432,7 +434,7 @@ pub fn load_as(
     let env_providers = crate::retired::providers_path();
     let named = doc.get("providers_file").and_then(Value::as_str);
     let catalog_path = providers
-        .map(|file| dir.join(file))
+        .map(PathBuf::from)
         .or_else(|| env_providers.as_deref().map(PathBuf::from))
         .unwrap_or_else(|| dir.join(named.unwrap_or(PROVIDERS_FILE)));
     let explicit = providers.is_some() || env_providers.is_some() || named.is_some();
@@ -441,8 +443,14 @@ pub fn load_as(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && !explicit => String::new(),
         Err(_) => read_file(&catalog_path)?,
     };
+    let (catalog, catalog_unset) = interpolate(&catalog)?;
     let mut settled = settle(&doc, &catalog, catalog_path)?;
     settled.unset = unset;
+    for name in catalog_unset {
+        if !settled.unset.iter().any(|u| u == &name) {
+            settled.unset.push(name);
+        }
+    }
     settled.migration.append(&mut report);
     settled.source = if upgraded {
         let mut upgraded_src = String::new();
@@ -470,8 +478,14 @@ pub fn read_with(text: &str, catalog: &str, providers_path: PathBuf) -> Result<S
     if upgraded {
         report = crate::upgrade::plan(&mut doc, None, false)?;
     }
-    let mut settled = settle(&doc, catalog, providers_path)?;
+    let (catalog, catalog_unset) = interpolate(catalog)?;
+    let mut settled = settle(&doc, &catalog, providers_path)?;
     settled.unset = unset;
+    for name in catalog_unset {
+        if !settled.unset.iter().any(|u| u == &name) {
+            settled.unset.push(name);
+        }
+    }
     settled.migration.append(&mut report);
     settled.source = if upgraded {
         let mut upgraded_src = String::new();
@@ -556,16 +570,27 @@ fn settle(doc: &Value, catalog: &str, providers_path: PathBuf) -> Result<Settled
     let (providers, provider_refusals) = library(doc.get("providers"), &catalog)?;
     let mut judged = crate::rules::judge(doc, &providers);
     judged.refusals.extend(provider_refusals);
+    let admin_listen = match doc.get("admin_listen") {
+        None => Some(DEFAULT_ADMIN_LISTEN.to_owned()),
+        Some(Value::Null) => None,
+        Some(value) => {
+            let s = value.as_str().ok_or_else(|| {
+                refuse("`admin_listen` is an address such as \"127.0.0.1:8080\"".into())
+            })?;
+            let t = s.trim();
+            (!t.is_empty() && !t.eq_ignore_ascii_case("none")).then(|| t.to_owned())
+        }
+    };
     Ok(Settled {
         listen: address("listen")?.unwrap_or_else(|| DEFAULT_LISTEN.to_owned()),
-        admin_listen: address("admin_listen")?,
+        admin_listen,
         providers_path,
         providers,
         unset: Vec::new(),
         refusals: judged.refusals,
         migration: judged.migration,
         upgraded: !crate::upgrade::stamped(doc),
-        plugins: crate::plugins::read(doc),
+        plugins: crate::plugins::read(doc)?,
         outbound: crate::outbound::read(doc)?,
         server_timing: crate::outbound::server_timing(doc),
         route_headers: crate::outbound::route_policy(doc),
@@ -645,11 +670,9 @@ fn library(
             provider.protocol = protocol;
         }
         // A registration's library entry states its connection as `url`.
+        // Explicit `allow_private: true` is required for private reach (inline `base_url` is never implicit consent).
         if let Some(base_url) = text("base_url").or_else(|| text("url")) {
             provider.base_url = base_url;
-            if from_config {
-                provider.private_reach = true;
-            }
         }
         if from_config && entry.get("allow_private").and_then(Value::as_bool) == Some(true) {
             provider.private_reach = true;
@@ -820,10 +843,13 @@ mod tests {
     fn the_benchmark_config_settles_its_listener_library_and_members() {
         let settled = bench();
         assert_eq!(settled.listen, "127.0.0.1:18080");
-        assert_eq!(settled.admin_listen, None);
+        assert_eq!(settled.admin_listen.as_deref(), Some(DEFAULT_ADMIN_LISTEN));
         assert_eq!(
             settled.listeners().collect::<Vec<_>>(),
-            [("listen", "127.0.0.1:18080")]
+            [
+                ("listen", "127.0.0.1:18080"),
+                ("admin_listen", DEFAULT_ADMIN_LISTEN)
+            ]
         );
         assert_eq!(settled.providers.len(), 6);
         let openai = settled.provider("mock-openai").expect("an entry");
@@ -922,5 +948,63 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let err = res.expect_err("missing explicit providers_file must fail");
         assert!(err.text.contains("does-not-exist.yaml"), "{}", err.text);
+    }
+
+    #[test]
+    fn defaults_match_rc1_contract() {
+        let minimal = "config_version: 1\nlisten_insecure_transport: { accept: [plaintext], reason: \"test\" }\n\
+                       auth:\n  chain: [anonymous]\nstore:\n  module: memory\n";
+        let settled = read(minimal).expect("minimal config settles");
+        assert_eq!(settled.listen, "0.0.0.0:8080");
+        assert_eq!(settled.admin_listen.as_deref(), Some("127.0.0.1:8081"));
+        assert_eq!(
+            settled.chains_with_operators(&["admin-tokens"]).admin,
+            [
+                crate::Member::Provider {
+                    name: "admin-tokens".into(),
+                    module: "admin-tokens".into(),
+                    settings: None,
+                },
+                crate::Member::Keys,
+            ]
+        );
+        assert_eq!(settled.chains().admin, [crate::Member::Keys]);
+        assert!(settled.telemetry_enabled());
+        assert!(settled.security_headers.nosniff);
+        assert_eq!(
+            settled.security_headers.hsts.as_deref(),
+            Some("max-age=31536000")
+        );
+        assert!(!settled.outbound.allow_private);
+        assert_eq!(
+            settled.outbound.base.roots,
+            busbar_host::tls::Roots::Bundled
+        );
+        assert!(!settled.require_if_match());
+        let disabled = read("config_version: 1\nadmin_listen: none\nauth: {chain: [anonymous]}\n")
+            .expect("admin_listen none settles");
+        assert_eq!(disabled.admin_listen, None);
+    }
+
+    #[test]
+    fn providers_catalog_interpolates_env_and_inline_url_requires_allow_private() {
+        std::env::set_var("BUSBAR_TEST_SB09_HOST", "api.interp.example");
+        let settled = read_with(
+            "config_version: 1\nauth: {chain: [anonymous]}\nproviders:\n  cat: { api_key: none }\n  inline: { protocol: openai, base_url: \"http://127.0.0.1:9999\", api_key: none }\n  consented: { protocol: openai, base_url: \"http://127.0.0.1:9998\", api_key: none, allow_private: true }\n",
+            "cat:\n  protocol: openai\n  base_url: \"https://${BUSBAR_TEST_SB09_HOST}/v1\"\n",
+            PathBuf::from("providers.yaml"),
+        )
+        .expect("settles");
+        assert_eq!(
+            settled.provider("cat").expect("cat").base_url,
+            "https://api.interp.example/v1"
+        );
+        assert!(!settled.provider("inline").expect("inline").private_reach);
+        assert!(
+            settled
+                .provider("consented")
+                .expect("consented")
+                .private_reach
+        );
     }
 }

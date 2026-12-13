@@ -169,7 +169,7 @@ impl Admin {
             }
         };
         let outcome = candidate.authenticate(Records::new(&request.head), self.node.keys());
-        if Who::of(outcome, self.node.keys()).is_none_or(|who| who.scope != "full") {
+        if Who::of(outcome, self.node.keys(), &self.live()).is_none_or(|who| who.scope != "full") {
             return Answer::conflict("lockout_self", "the new admin_auth chain would not grant THIS caller full scope — refusing to lock you out. Authenticate with a credential the new chain accepts (at full scope) and retry, or change the chain in config.yaml and restart");
         }
         let serialized = strings(&asked);
@@ -314,12 +314,7 @@ impl Admin {
         self.node.remeter(&settled);
         self.groups.rebase(&settled.source.0);
         self.sync_overlay_caches(&settled.source.0);
-        *wlock(&self.live) = Live {
-            configured: configured(&settled),
-            telemetry_disabled: !settled.telemetry_enabled(),
-            source: settled.source,
-            providers: settled.providers,
-        };
+        *wlock(&self.live) = Live::from_settled(&settled);
         if clear_admin_auth {
             *wlock(&self.chain) = Arc::clone(&self.boot_chain);
         }
@@ -728,8 +723,13 @@ impl Admin {
                     let out = self
                         .boot_chain
                         .authenticate(Records::new(&request.head), self.node.keys());
-                    if Who::of(out, self.node.keys()).is_none_or(|who| who.scope != "full") {
-                        return Answer::conflict("lockout_self", "restoring config.yaml's admin_auth chain would not grant THIS caller full scope — refusing to lock you out");
+                    if Who::of(out, self.node.keys(), &self.live())
+                        .is_none_or(|who| who.scope != "full")
+                    {
+                        return Answer::conflict(
+                            "lockout_self",
+                            "restoring config.yaml's admin_auth chain would not grant THIS caller full scope — refusing to lock you out",
+                        );
                     }
                 }
                 let store_has_auth = match (section, self.node.store()) {

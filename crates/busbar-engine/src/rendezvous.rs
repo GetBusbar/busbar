@@ -8,14 +8,18 @@
 //! fingerprints before exporting SRTP keying material (`EV_KEYING`), and runs held calls on a detached
 //! task so the caller's HTTP connection stays free for sibling requests.
 
-use std::collections::VecDeque;
-use std::net::{IpAddr, SocketAddr};
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::{
+    collections::VecDeque,
+    net::{IpAddr, SocketAddr},
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use busbar_crypto::dtls::{dtls_provider, dtls_self_signed, DtlsCert};
-use busbar_host::kinds::{Answer, Event, Plane, Transport};
-use busbar_host::Image;
+use busbar_host::{
+    kinds::{Answer, Event, Plane, Transport},
+    Image,
+};
 use busbar_plugin_sdk::ffi::{KindCode, Status};
 use busbar_plugin_sdk::host_side::codec::plane::answer::Call as PlaneCall;
 use busbar_plugin_sdk::host_side::codec::plane::out::{FactRef, PlaneOut};
@@ -27,8 +31,7 @@ use busbar_plugin_sdk::host_side::codec::transport::{
     decode as decode_transport, encode_keying, encode_path, encode_rendezvous,
     Call as TransportCall, TransportOut,
 };
-use busbar_plugin_sdk::host_side::host_vt::vt;
-use busbar_plugin_sdk::host_side::BufQueues;
+use busbar_plugin_sdk::host_side::{host_vt::vt, BufQueues};
 use busbar_plugin_sdk::plane::{self as p, SessionHandle as PlaneSession};
 use busbar_plugin_sdk::records::{tag as g, Records, Reply, Writer as _};
 use busbar_plugin_sdk::transport::{self as t, ConnInfo, SessionHandle as TransportSession};
@@ -1923,21 +1926,17 @@ async fn dial_http_up(
     // never add or overwrite with the deployment's own key.
     // Enforce BUSBAR-3146: never send a credential in cleartext over http://, ws://, or non-TLS without acceptance.
     let attaches_cred = up.outbound != p::OUTBOUND_NONE && !has_auth && member.credential.is_some();
-    if (matches!(member.scheme.as_str(), "http" | "ws") || member.tls.is_none())
-        && (attaches_cred || has_auth)
-    {
+    let in_clear = attaches_cred || has_auth;
+    if matches!(member.scheme.as_str(), "http" | "ws") || member.tls.is_none() {
         let loopback = busbar_plugin_sdk::net::host_is_loopback(&member.host);
-        if !member.accepts_plaintext || !loopback {
+        if !member.accepts_plaintext || (in_clear && !loopback) {
             let status = if loopback { 502 } else { 503 };
-            return emit_up_err(
-                plane,
-                session,
-                up.id,
-                status,
-                "plaintext upstream with credential refused",
-                turn,
-                unit,
-            );
+            let text = if in_clear {
+                "plaintext upstream with credential refused"
+            } else {
+                "plaintext upstream refused without insecure_transport acceptance"
+            };
+            return emit_up_err(plane, session, up.id, status, text, turn, unit);
         }
     }
     if attaches_cred {

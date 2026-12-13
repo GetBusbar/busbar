@@ -693,13 +693,30 @@ impl Keys {
         self.index.load().get(id).cloned()
     }
 
+    fn is_fenced(store: &Arc<crate::store::CoreStore>) -> Result<bool, String> {
+        crate::store::host_get_sync(
+            store,
+            crate::atrest::AT_REST_INSTANCE,
+            crate::atrest::AT_REST_KID_SCHEMA,
+            crate::atrest::AT_REST_KIDS_KEY,
+        )?
+        .as_deref()
+        .map(crate::atrest::decode_marker)
+        .transpose()
+        .map(|m| m.is_some_and(|kids| !kids.is_empty()))
+    }
+
     /// Hydrates persisted keys, delegate revocations and issued credentials from `store` and persists
     /// future mutations into `store` with CAS version checks. Fails closed if reading or decoding fails.
     pub fn attach_store(&self, store: Arc<crate::store::CoreStore>) -> Result<(), String> {
         let _serial = locked(&self.persist_lock);
+        let fenced = Self::is_fenced(&store)?;
+        let signer = self.signer.load();
+        let sealers = signer.as_deref().map_or(&[][..], |s| s.sealers());
         let raw = crate::store::host_get_sync(&store, "busbar.keys", "keys.v1", b"table")?;
         if let Some(ref bytes) = raw {
-            let (loaded_keys, loaded_revoked, loaded_issued) = decode_state(bytes)?;
+            let (loaded_keys, loaded_revoked, loaded_issued) =
+                decode_state(bytes, sealers, fenced)?;
             let mut rows = locked(&self.rows);
             for k in loaded_keys {
                 if !rows.iter().any(|e| e.id == k.id) {
@@ -786,7 +803,11 @@ impl Keys {
             return Ok(out);
         };
         let dirty = self.dirty.load(std::sync::atomic::Ordering::Acquire);
+        let signer = self.signer.load();
+        let sealers = signer.as_deref().map_or(&[][..], |s| s.sealers());
+        let durable = store.store().info().durability != busbar_host::store::Durability::Ephemeral;
         for attempt in 0..8 {
+            let fenced = Self::is_fenced(&store)?;
             let (mut rows, mut rev, mut iss, expected) = if attempt == 0 && !dirty {
                 let (r, v, i) = snap();
                 (r, v, i, locked(&self.last_raw).clone())
@@ -794,7 +815,7 @@ impl Keys {
                 let raw = crate::store::host_get_sync(&store, "busbar.keys", "keys.v1", b"table")?;
                 let (r, v, i) = raw
                     .as_deref()
-                    .map(decode_state)
+                    .map(|b| decode_state(b, sealers, fenced))
                     .transpose()?
                     .unwrap_or_default();
                 self.dirty
@@ -805,33 +826,38 @@ impl Keys {
             if !changed {
                 return Ok(out);
             }
-            let next = encode_state(&rows, &rev, &iss)?;
+            let next = encode_state(&rows, &rev, &iss, sealers.first())?;
             let mut staged = audit
                 .map(|(l, a, r, p)| l.prepare_audit(a, r, p))
                 .transpose()?;
-            let key_w = (
+            let mut batch = vec![(
                 "busbar.keys",
                 "keys.v1",
                 b"table".as_slice(),
                 expected.as_deref(),
                 next.as_slice(),
-            );
-            let write_res = match staged.as_ref().filter(|s| s.has_store) {
-                Some(s) => crate::store::host_cas_batch_sync(
-                    &store,
-                    &[
-                        key_w,
-                        (
-                            crate::audit::AUDIT_STORE_INSTANCE,
-                            &s.schema,
-                            &s.key,
-                            None,
-                            &s.bytes,
-                        ),
-                    ],
-                ),
-                None => crate::store::host_cas_batch_sync(&store, &[key_w]),
-            };
+            )];
+            if !fenced && durable && !iss.is_empty() {
+                if let Some(sealer) = sealers.first() {
+                    batch.push((
+                        crate::atrest::AT_REST_INSTANCE,
+                        crate::atrest::AT_REST_KID_SCHEMA,
+                        crate::atrest::AT_REST_KIDS_KEY,
+                        None,
+                        sealer.kid().as_bytes(),
+                    ));
+                }
+            }
+            if let Some(s) = staged.as_ref().filter(|s| s.has_store) {
+                batch.push((
+                    crate::audit::AUDIT_STORE_INSTANCE,
+                    s.schema.as_str(),
+                    s.key.as_slice(),
+                    None,
+                    s.bytes.as_slice(),
+                ));
+            }
+            let write_res = crate::store::host_cas_batch_sync(&store, &batch);
             let applied = match write_res {
                 Ok(applied) => applied,
                 Err(why) => {
@@ -857,11 +883,9 @@ impl Keys {
                             .flatten()
                             .is_some_and(|raw| raw == s.bytes)
                         }) {
-                            match cur
-                                .ok()
-                                .flatten()
-                                .and_then(|raw| decode_state(&raw).ok().map(|s| (s, raw)))
-                            {
+                            match cur.ok().flatten().and_then(|raw| {
+                                decode_state(&raw, sealers, fenced).ok().map(|s| (s, raw))
+                            }) {
                                 Some(((r, v, i), raw)) => self.commit_mem(r, v, i, Some(raw)),
                                 None => {
                                     self.commit_mem(rows, rev, iss, None);
@@ -1655,6 +1679,7 @@ fn encode_state(
     rows: &[Key],
     revoked: &[(String, u64)],
     issued: &[Issued],
+    sealer: Option<&crate::atrest::Sealer>,
 ) -> Result<Vec<u8>, String> {
     use busbar_plugin_sdk::json;
     let now = now_s();
@@ -1688,17 +1713,25 @@ fn encode_state(
         .filter(|(_, exp)| *exp > now)
         .map(|(id, exp)| json::json!([id, exp]))
         .collect();
-    let iss: Vec<json::Value> = issued
-        .iter()
-        .map(|c| json::json!([c.key, c.kind, c.public_id, hex_lower(&c.secret.0)]))
-        .collect();
+    let mut iss = Vec::with_capacity(issued.len());
+    for c in issued {
+        let sealer = sealer.ok_or_else(|| {
+            "issued credential cannot be persisted without auth.signing_key".to_owned()
+        })?;
+        let env = sealer.seal_credential([&c.key, "", &c.kind, &c.public_id], &c.secret.0)?;
+        iss.push(json::json!([c.key, c.kind, c.public_id, env]));
+    }
     json::to_vec(&json::json!({"keys": keys, "revoked": rev, "issued": iss}))
         .map_err(|e| format!("key table encode failed: {e}"))
 }
 
 type DecodedState = (Vec<Key>, Vec<(String, u64)>, Vec<Issued>);
 
-fn decode_state(raw: &[u8]) -> Result<DecodedState, String> {
+fn decode_state(
+    raw: &[u8],
+    sealers: &[crate::atrest::Sealer],
+    fenced: bool,
+) -> Result<DecodedState, String> {
     use busbar_plugin_sdk::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
     fn opt_v<'a>(item: &'a json::Value, f: &str) -> Option<&'a json::Value> {
         item.get(f).filter(|v| !v.is_null())
@@ -1822,16 +1855,36 @@ fn decode_state(raw: &[u8]) -> Result<DecodedState, String> {
             else {
                 return Err("corrupt issued credential".to_owned());
             };
-            let raw = req_str(Some(sec), "issued secret")?;
-            let bytes = busbar_plugin_sdk::codec::hex_decode(raw.as_bytes())
-                .ok_or_else(|| "corrupt issued hex".to_owned())?
-                .as_slice()
-                .to_vec();
+            let key = req_str(Some(k), "issued key")?;
+            let kind = req_str(Some(kind), "issued kind")?;
+            let public_id = req_str(Some(pub_id), "issued public_id")?;
+            let raw_secret = req_str(Some(sec), "issued secret")?;
+            let secret = if raw_secret.starts_with(crate::atrest::AEAD) {
+                let meta = [key.as_str(), "", kind.as_str(), public_id.as_str()];
+                let opened = sealers
+                    .iter()
+                    .find_map(|s| s.open_credential(meta, &raw_secret))
+                    .ok_or_else(|| {
+                        "issued credential cannot be opened under configured auth.signing_key"
+                            .to_owned()
+                    })?;
+                SecureVec(opened.as_slice().to_vec())
+            } else if fenced {
+                return Err(
+                    "plaintext issued credential refused after at-rest sealing fence".to_owned(),
+                );
+            } else {
+                let bytes = busbar_plugin_sdk::codec::hex_decode(raw_secret.as_bytes())
+                    .ok_or_else(|| "corrupt issued hex".to_owned())?
+                    .as_slice()
+                    .to_vec();
+                SecureVec(bytes)
+            };
             Ok(Issued {
-                key: req_str(Some(k), "issued key")?,
-                kind: req_str(Some(kind), "issued kind")?,
-                public_id: req_str(Some(pub_id), "issued public_id")?,
-                secret: SecureVec(bytes),
+                key,
+                kind,
+                public_id,
+                secret,
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
@@ -2190,23 +2243,47 @@ mod replay_and_adoption_tests {
             .mint_issuing(Mint::default(), "sigv4", &shape)
             .expect("mints");
         let revoked = vec![("dt_abc".to_owned(), now + 600)];
-        let raw =
-            encode_state(&locked(&keys.rows), &revoked, &locked(&keys.issued)).expect("encodes");
-        let (dec_keys, dec_rev, dec_iss) = decode_state(&raw).expect("decodes");
+        let sealer = crate::atrest::Sealer::of_material(&[7; 32]).expect("sealer");
+        let raw = encode_state(
+            &locked(&keys.rows),
+            &revoked,
+            &locked(&keys.issued),
+            Some(&sealer),
+        )
+        .expect("encodes");
+        let raw_text = std::str::from_utf8(&raw).expect("utf8");
+        assert!(
+            raw_text.contains("v1:aead:"),
+            "issued secret must be sealed"
+        );
+        assert!(!raw_text.contains(&hex_lower(sec.as_bytes())));
+        let (dec_keys, dec_rev, dec_iss) =
+            decode_state(&raw, std::slice::from_ref(&sealer), true).expect("decodes");
         assert_eq!(dec_keys.len(), 1);
         assert_eq!(dec_keys[0].id, key.id);
         assert_eq!(dec_rev, revoked);
         assert_eq!(dec_iss.len(), 1);
         assert_eq!(dec_iss[0].public_id, pub_id);
         assert_eq!(dec_iss[0].secret.0, sec.as_bytes());
-        assert!(decode_state(b"{not-json").is_err());
+        assert!(decode_state(b"{not-json", &[], false).is_err());
+        assert!(
+            decode_state(
+                br#"{"keys":[],"revoked":[],"issued":[["k1","sigv4","AKIA","deadbeef"]]}"#,
+                std::slice::from_ref(&sealer),
+                true,
+            )
+            .is_err(),
+            "fenced store refuses plaintext hex issued credential"
+        );
     }
 
     #[test]
     fn decode_state_fails_closed_on_malformed_security_fields() {
         let base = r#"{"id":"k1","generation":"g1","revoked":false,"enabled":true}"#;
         assert!(decode_state(
-            format!(r#"{{"keys":[{base}],"revoked":[],"issued":[]}}"#).as_bytes()
+            format!(r#"{{"keys":[{base}],"revoked":[],"issued":[]}}"#).as_bytes(),
+            &[],
+            false,
         )
         .is_ok());
         for bad in [
@@ -2234,7 +2311,7 @@ mod replay_and_adoption_tests {
             r#"{"keys":[],"revoked":[],"issued":[["k1","sigv4","AKIA"]]}"#.into(),
         ] {
             assert!(
-                decode_state(bad.as_bytes()).is_err(),
+                decode_state(bad.as_bytes(), &[], false).is_err(),
                 "expected fail-closed error for {bad}"
             );
         }

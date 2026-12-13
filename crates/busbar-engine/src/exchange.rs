@@ -17,15 +17,17 @@ use busbar_host::carriers::{DialError, Request, Respond, Upstream};
 use busbar_host::kinds::{method_and_target, Event, Plane};
 use busbar_plugin_sdk::fail::refused;
 use busbar_plugin_sdk::ffi::Status;
-use busbar_plugin_sdk::host_side::answer::Answer;
-use busbar_plugin_sdk::host_side::codec::plane::answer::{decode_answer, Call, Silent};
-use busbar_plugin_sdk::host_side::codec::plane::out::{FactRef, PlaneOut};
-use busbar_plugin_sdk::host_side::codec::plane::usage::Declaration;
 use busbar_plugin_sdk::host_side::codec::plane::{
     core_carrier, encode_catalog, encode_committed, encode_entitle_answers, encode_lookup_hits,
     encode_refusal, encode_set_answers, encode_work_answers, MemberSetAnswer, WorkAnswer,
 };
 use busbar_plugin_sdk::host_side::HostOut;
+use busbar_plugin_sdk::host_side::{
+    answer::Answer,
+    codec::plane::answer::{decode_answer, Call, Silent},
+    codec::plane::out::{FactRef, PlaneOut},
+    codec::plane::usage::Declaration,
+};
 use busbar_plugin_sdk::plane::{self as p, PlaneReq, SessionHandle, Target};
 use busbar_plugin_sdk::records::{tag as g, Fixed, Records, Reply, U32Rec, U64Rec, Writer as _};
 use busbar_plugin_sdk::secure::SecureVec;
@@ -583,19 +585,7 @@ async fn exchange<'m, R: Respond>(
             match meter.ledger.admit(meter.group, route.money) {
                 Ok(hold) => *hold_slot = Some(hold),
                 Err(over) => {
-                    let (status, code, reason) = match over.metric {
-                        _ if over.stalled => (
-                            503,
-                            busbar_plugin_sdk::fail::failed::F_UNAVAILABLE,
-                            "durability_unavailable",
-                        ),
-                        _ if over.disabled => (403, refused::R_DENIED, "denied"),
-                        busbar_config::Metric::Budget if over.unit_budget => {
-                            (402, refused::R_BUDGET, "budget")
-                        }
-                        busbar_config::Metric::Budget => (429, refused::R_BUDGET, "budget"),
-                        _ => (429, refused::R_RATE_LIMITED, "rate_limited"),
-                    };
+                    let (status, code, reason) = over_refusal(&over);
                     client.unit.end = End::Refused(reason);
                     let _ = exhausted(
                         plane,
@@ -1234,19 +1224,7 @@ async fn run_forward<'m, R: Respond>(
                     .await?;
                 }
                 Some(Err(over)) => {
-                    let (status, code, reason) = match over.metric {
-                        _ if over.stalled => (
-                            503,
-                            busbar_plugin_sdk::fail::failed::F_UNAVAILABLE,
-                            "durability_unavailable",
-                        ),
-                        _ if over.disabled => (403, refused::R_DENIED, "denied"),
-                        busbar_config::Metric::Budget if over.unit_budget => {
-                            (402, refused::R_BUDGET, "budget")
-                        }
-                        busbar_config::Metric::Budget => (429, refused::R_BUDGET, "budget"),
-                        _ => (429, refused::R_RATE_LIMITED, "rate_limited"),
-                    };
+                    let (status, code, reason) = over_refusal(&over);
                     client.unit.end = End::Refused(reason);
                     if let Some(secs) = over.retry_s {
                         let secs = secs.to_string().into_bytes();
@@ -1931,16 +1909,8 @@ fn deny<R: Respond>(
     Ok(())
 }
 
-/// Renders a pre-dispatch group/budget/rate-limit refusal in the plane's own wire envelope (`render(RENDER_REFUSAL)`
-/// with the request body lent so JSON-RPC errors echo the caller's request id).
-fn refuse_limit<R: Respond>(
-    serving: &Serving,
-    req: &PlaneReq<'_>,
-    body: &[u8],
-    client: &mut ToClient<'_, R>,
-    over: &crate::audit::Refused,
-) -> Result<(), String> {
-    let (status, code, reason) = match over.metric {
+fn over_refusal(over: &crate::audit::Refused) -> (u16, u32, &'static str) {
+    match over.metric {
         _ if over.stalled => (
             503,
             busbar_plugin_sdk::fail::failed::F_UNAVAILABLE,
@@ -1950,7 +1920,19 @@ fn refuse_limit<R: Respond>(
         busbar_config::Metric::Budget if over.unit_budget => (402, refused::R_BUDGET, "budget"),
         busbar_config::Metric::Budget => (429, refused::R_BUDGET, "budget"),
         _ => (429, refused::R_RATE_LIMITED, "rate_limited"),
-    };
+    }
+}
+
+/// Renders a pre-dispatch group/budget/rate-limit refusal in the plane's own wire envelope (`render(RENDER_REFUSAL)`
+/// with the request body lent so JSON-RPC errors echo the caller's request id).
+fn refuse_limit<R: Respond>(
+    serving: &Serving,
+    req: &PlaneReq<'_>,
+    body: &[u8],
+    client: &mut ToClient<'_, R>,
+    over: &crate::audit::Refused,
+) -> Result<(), String> {
+    let (status, code, reason) = over_refusal(over);
     client.unit.end = End::Refused(reason);
     if let Some(secs) = over.retry_s {
         client.stamp = Some(("retry-after", Cow::Owned(secs.to_string().into_bytes())));
@@ -2774,12 +2756,12 @@ async fn exchanges<R: Respond>(
             ch_ctx.extra.extend(relay.ups.out.drain(..));
             continue;
         }
-        // Plaintext egress with a credential in the clear is permitted ONLY on loopback with explicit acceptance
-        // (BUSBAR-3146: never sent in clear over http:// or ws:// to a non-loopback host, whatever the acceptance says).
+        // Plaintext egress requires explicit acceptance for every host (loopback included); with a credential
+        // in the clear it is permitted ONLY on loopback (BUSBAR-3146).
         let in_clear = member.credential.is_some() || !lines.is_empty();
-        if (matches!(member.scheme.as_str(), "http" | "ws") || member.tls.is_none()) && in_clear {
+        if matches!(member.scheme.as_str(), "http" | "ws") || member.tls.is_none() {
             let loopback = busbar_plugin_sdk::net::host_is_loopback(&member.host);
-            if !member.accepts_plaintext || !loopback {
+            if !member.accepts_plaintext || (in_clear && !loopback) {
                 let resource = format!("provider:{}", member.provider);
                 ledger.admin_typed(&crate::audit::AdminRow {
                     action: "egress.insecure_transport_refused",
@@ -2789,10 +2771,14 @@ async fn exchanges<R: Respond>(
                     ..crate::audit::AdminRow::default()
                 });
                 let status = if loopback { 502 } else { 503 };
-                let text = "plaintext upstream with credential refused";
+                let text = if in_clear {
+                    "plaintext upstream with credential refused"
+                } else {
+                    "plaintext upstream refused without insecure_transport acceptance"
+                };
                 return Ok(Tried::fail(status, refused::R_NO_ROUTE, text));
             }
-            if !serving.mark_plaintext_audited(member) {
+            if in_clear && !serving.mark_plaintext_audited(member) {
                 let resource = format!("provider:{}", member.provider);
                 ledger.admin_typed(&crate::audit::AdminRow {
                     action: "egress.credential_in_clear_admitted",
@@ -3978,10 +3964,9 @@ pub(crate) async fn probe(serving: &Serving, member: &Member) -> Result<bool, St
         }
         if let Some(ex) = ch_ctx.extra.pop_front() {
             let in_clear = member.credential.is_some() || !minted.is_empty();
-            if (matches!(member.scheme.as_str(), "http" | "ws") || member.tls.is_none()) && in_clear
-            {
+            if matches!(member.scheme.as_str(), "http" | "ws") || member.tls.is_none() {
                 let loopback = busbar_plugin_sdk::net::host_is_loopback(&member.host);
-                if !member.accepts_plaintext || !loopback {
+                if !member.accepts_plaintext || (in_clear && !loopback) {
                     break;
                 }
             }

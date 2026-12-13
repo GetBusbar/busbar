@@ -9,8 +9,10 @@
 use busbar_errors::Refusal;
 use busbar_plugin_sdk::yaml::prelude::*;
 
-use crate::load::{document, json, Settled};
-use crate::Plane;
+use crate::{
+    load::{document, json, Settled},
+    Plane,
+};
 
 /// rc1's CONFIG_ROLE_BINDING_INVALID.
 const ROLE_BINDING_INVALID: u16 = 3114;
@@ -97,6 +99,7 @@ pub struct Binding {
     pub role: String,
     pub grants: Vec<(String, Vec<String>)>,
     pub group: Option<String>,
+    pub admin_scope: Option<String>,
 }
 
 /// Per-identity-provider IAM provisioning directory configuration (`identity-providers.<name>.provisioning`).
@@ -148,6 +151,12 @@ impl Settled {
 
     /// The data and admin chains the document configures.
     pub fn chains(&self) -> Chains {
+        self.chains_with_operators(&[])
+    }
+
+    /// The data and admin chains, defaulting an omitted `auth.admin_auth` to `[<operator>, "keys"]`
+    /// (or `["keys"]` when no operator module is admitted).
+    pub fn chains_with_operators(&self, operator_modules: &[&str]) -> Chains {
         let doc = document(&self.source.0).unwrap_or(Value::Null);
         let auth = doc.get("auth");
         let providers = doc.get("identity-providers");
@@ -168,10 +177,33 @@ impl Settled {
         if data.is_empty() && !chain_written {
             data.push(Member::Anonymous);
         }
-        Chains {
-            data,
-            admin: chain("admin_auth"),
-        }
+        let admin_written = auth
+            .and_then(|a| a.get("admin_auth"))
+            .is_some_and(|v| !v.is_null());
+        let admin = if admin_written {
+            chain("admin_auth")
+        } else {
+            let mut default_admin = Vec::new();
+            let configured_op = providers
+                .and_then(Value::as_mapping)
+                .into_iter()
+                .flatten()
+                .find_map(|(name, entry)| {
+                    let name = name.as_str()?;
+                    let module = entry
+                        .get("module")
+                        .and_then(Value::as_str)
+                        .unwrap_or(name)
+                        .trim();
+                    operator_modules.contains(&module).then_some(name)
+                });
+            if let Some(op) = configured_op.or_else(|| operator_modules.first().copied()) {
+                default_admin.push(member(op, providers));
+            }
+            default_admin.push(Member::Keys);
+            default_admin
+        };
+        Chains { data, admin }
     }
 
     /// Every `identity-providers.<name>.provisioning` block configured in the document.
@@ -276,6 +308,33 @@ impl Settled {
         vec![Refusal::new(CHAIN_INVALID, text).to_string()]
     }
 
+    /// Whether `auth.require_if_match: true` requires `If-Match` on admin config writes.
+    pub fn require_if_match(&self) -> bool {
+        let doc = document(&self.source.0).unwrap_or(Value::Null);
+        doc.get("auth")
+            .and_then(|a| a.get("require_if_match"))
+            .and_then(Value::as_bool)
+            == Some(true)
+    }
+
+    /// Per-identity-provider `max_admin_scope` ceilings (`"full"` or `"read-only"`, default `"read-only"`).
+    pub fn admin_idp_max_scopes(&self) -> Vec<(String, String)> {
+        let doc = document(&self.source.0).unwrap_or(Value::Null);
+        doc.get("identity-providers")
+            .and_then(Value::as_mapping)
+            .into_iter()
+            .flatten()
+            .filter_map(|(name, entry)| {
+                let name = name.as_str()?;
+                let scope = match entry.get("max_admin_scope").and_then(Value::as_str) {
+                    Some("full") => "full",
+                    _ => "read-only",
+                };
+                Some((name.to_owned(), scope.to_owned()))
+            })
+            .collect()
+    }
+
     /// `auth.role_bindings`: one entry per role of each chain member, with the plane grants it states (each
     /// `allowed_<term>` field and the names its list holds; a field that is not a list holds none), in config order.
     pub fn bindings(&self) -> Vec<Binding> {
@@ -314,11 +373,18 @@ impl Settled {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(str::to_owned);
+                let admin_scope = binding
+                    .get("admin_scope")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| matches!(*s, "read-only" | "full"))
+                    .map(str::to_owned);
                 out.push(Binding {
                     member: member.to_owned(),
                     role: role.as_str().unwrap_or_default().to_owned(),
                     grants,
                     group,
+                    admin_scope,
                 });
             }
         }
@@ -740,7 +806,20 @@ mod tests {
         );
         let open = settled("config_version: 1\nlisten: x\n").chains();
         assert_eq!(open.data, [Member::Anonymous]);
-        assert!(open.admin.is_empty());
+        assert_eq!(open.admin, [Member::Keys]);
+        let with_op =
+            settled("config_version: 1\nlisten: x\n").chains_with_operators(&["admin-tokens"]);
+        assert_eq!(
+            with_op.admin,
+            [
+                Member::Provider {
+                    name: "admin-tokens".into(),
+                    module: "admin-tokens".into(),
+                    settings: None,
+                },
+                Member::Keys,
+            ]
+        );
     }
 
     #[test]

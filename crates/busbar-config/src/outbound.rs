@@ -9,8 +9,10 @@
 use std::sync::Arc;
 
 use busbar_errors::Refusal;
-use busbar_host::carriers::SecurityHeaders;
-use busbar_host::tls::{Destination, Outbound, Trust};
+use busbar_host::{
+    carriers::SecurityHeaders,
+    tls::{Destination, Outbound, Roots, Trust, Wiped},
+};
 use busbar_plugin_sdk::yaml::prelude::*;
 
 /// rc1's BOOT_FATAL_ERROR.
@@ -73,6 +75,18 @@ fn pins(at: &str, value: Option<&Value>) -> Result<Vec<[u8; 32]>, Refusal> {
     Ok(out)
 }
 
+fn client_identity(at: &str, value: Option<&Value>) -> Result<Option<Wiped>, Refusal> {
+    let Some(v) = value.filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    if let (Some(cert), Some(key)) = (v.get("cert"), v.get("key")) {
+        let cert = source(&format!("{at}.cert"), cert)?;
+        let key = source(&format!("{at}.key"), key)?;
+        return Ok(Some(Wiped::new(format!("{cert}\n{key}"))));
+    }
+    Ok(Some(Wiped::new(source(at, v)?)))
+}
+
 /// `outbound.tls`: rc1's defaults when absent (the bundled roots, no destination).
 pub(crate) fn read(doc: &Value) -> Result<Outbound, Refusal> {
     let mut out = Outbound::default();
@@ -88,8 +102,9 @@ pub(crate) fn read(doc: &Value) -> Result<Outbound, Refusal> {
     };
     match tls.get("roots").filter(|v| !v.is_null()) {
         None => {}
-        Some(v) if matches!(v.as_str(), Some("bundled" | "system")) => {}
-        Some(v) if v.as_str() == Some("none") => out.base.roots = false,
+        Some(v) if v.as_str() == Some("bundled") => out.base.roots = Roots::Bundled,
+        Some(v) if v.as_str() == Some("system") => out.base.roots = Roots::System,
+        Some(v) if v.as_str() == Some("none") => out.base.roots = Roots::None,
         Some(_) => {
             return Err(refuse(
                 "outbound.tls.roots: must be `bundled`, `system` or `none`".into(),
@@ -97,6 +112,8 @@ pub(crate) fn read(doc: &Value) -> Result<Outbound, Refusal> {
         }
     }
     out.base.anchors = sources("outbound.tls.trust_anchors", tls.get("trust_anchors"))?;
+    out.base.client_identity =
+        client_identity("outbound.tls.client_identity", tls.get("client_identity"))?;
     let entries = match tls.get("destinations").filter(|v| !v.is_null()) {
         None => None,
         Some(v) => Some(
@@ -115,6 +132,14 @@ pub(crate) fn read(doc: &Value) -> Result<Outbound, Refusal> {
                 "{at}: `match` names a host, a *.domain, an IP or a CIDR"
             )));
         };
+        if let Some(domain) = matches.trim().strip_prefix("*.") {
+            let domain = domain.trim_end_matches('.');
+            if !domain.contains('.') || domain.starts_with('.') || domain.contains('*') {
+                return Err(refuse(format!(
+                    "{at}.match `{matches}`: single-label or nested wildcards are refused; name at least two labels (e.g. `*.example.com`)"
+                )));
+            }
+        }
         if entry.get("plaintext").and_then(Value::as_bool) == Some(true) {
             return Err(refuse(
                 "`plaintext` on an `outbound.tls.destinations` entry is refused: set `insecure_transport: \
@@ -140,10 +165,14 @@ pub(crate) fn read(doc: &Value) -> Result<Outbound, Refusal> {
         out.destinations.push(Destination {
             matches: matches.to_owned(),
             trust: Trust {
-                roots: false,
+                roots: Roots::None,
                 anchors: sources(&format!("{at}.trust_anchors"), entry.get("trust_anchors"))?,
                 pins,
                 pin_only,
+                client_identity: client_identity(
+                    &format!("{at}.client_identity"),
+                    entry.get("client_identity"),
+                )?,
             },
             include_roots: entry.get("include_roots").and_then(Value::as_bool) == Some(true),
         });
@@ -159,10 +188,14 @@ pub(crate) fn provider(name: &str, entry: &Value) -> Result<Option<Trust>, Refus
     };
     let at = format!("providers.{name}.tls");
     Ok(Some(Trust {
-        roots: true,
+        roots: Roots::Bundled,
         anchors: sources(&format!("{at}.trust"), tls.get("trust"))?,
         pins: pins(&format!("{at}.pin_spki"), tls.get("pin_spki"))?,
         pin_only: false,
+        client_identity: client_identity(
+            &format!("{at}.client_identity"),
+            tls.get("client_identity"),
+        )?,
     }))
 }
 
@@ -272,7 +305,7 @@ mod tests {
             "outbound:\n  tls:\n    roots: none\n    trust_anchors: [\"BASE\"]\n    destinations:\n      - match: \"127.0.0.1\"\n        trust_anchors: [\"CA\"]\n        pin_spki_sha256: \"sha256:{hex}\"\n"
         )))
         .expect("reads");
-        assert!(!store.base.roots);
+        assert_eq!(store.base.roots, Roots::None);
         assert_eq!(store.base.anchors, ["BASE"]);
         let entry = store.destinations.first().expect("one entry");
         assert_eq!(entry.matches, "127.0.0.1");
@@ -352,6 +385,28 @@ mod tests {
         assert!(off.nosniff);
         assert!(security_headers(&doc(
             "telemetry:\n  response_headers:\n    strict_transport_security:\n      typo: true\n",
+        ))
+        .is_err());
+    }
+
+    #[test]
+    fn roots_system_client_identity_and_single_label_wildcard_refusal() {
+        let sys = read(&doc(
+            "outbound:\n  tls:\n    roots: system\n    destinations:\n      - match: \"*.corp.example\"\n        client_identity:\n          cert: \"CERT\"\n          key: \"KEY\"\n",
+        ))
+        .expect("system roots and client_identity parse");
+        assert_eq!(sys.base.roots, Roots::System);
+        assert_ne!(sys.base.roots, Roots::Bundled);
+        assert_eq!(
+            sys.destinations[0]
+                .trust
+                .client_identity
+                .as_deref()
+                .map(String::as_str),
+            Some("CERT\nKEY")
+        );
+        assert!(read(&doc(
+            "outbound:\n  tls:\n    destinations:\n      - match: \"*.internal\"\n"
         ))
         .is_err());
     }

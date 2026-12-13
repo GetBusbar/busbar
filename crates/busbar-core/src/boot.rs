@@ -176,6 +176,30 @@ fn judge_config(
     let op_refs: Vec<&str> = ops.iter().map(String::as_str).collect();
     refusals.extend(settled.judge_mint_path(&op_refs));
     refusals.extend(busbar_engine::snapshot::judge_providers(images, settled));
+    let base = &settled.outbound.base;
+    if !base.anchors.is_empty()
+        || base.client_identity.is_some()
+        || !base.pins.is_empty()
+        || base.pin_only
+        || base.roots == busbar_host::tls::Roots::System
+    {
+        if let Err(why) = busbar_host::tls::Client::new(base) {
+            refusals.push(format!("outbound.tls: {why}"));
+        }
+    }
+    for d in &settled.outbound.destinations {
+        let probe = d
+            .matches
+            .strip_prefix("*.")
+            .map(|r| format!("probe.{r}"))
+            .unwrap_or_else(|| d.matches.split('/').next().unwrap_or(&d.matches).to_owned());
+        if let Err(why) = busbar_host::tls::Client::new(&settled.outbound.trust(&probe)) {
+            refusals.push(format!(
+                "outbound.tls.destinations (`{}`): {why}",
+                d.matches
+            ));
+        }
+    }
     refusals
 }
 
@@ -444,7 +468,9 @@ fn rebuild(
     if !refusals.is_empty() {
         return Err(refusals);
     }
-    let chains = settled.chains();
+    let ops = busbar_host::image::dir::operator_modules(images);
+    let op_refs: Vec<&str> = ops.iter().map(String::as_str).collect();
+    let chains = settled.chains_with_operators(&op_refs);
     if chains.data.is_empty() {
         return Err(vec![busbar_engine::authn::EMPTY_CHAIN.to_owned()]);
     }
@@ -552,7 +578,9 @@ pub(crate) fn validate(built_in: &[Linked], argv: &Argv) -> u8 {
         }
     }
     checked(busbar_engine::store::check(&images, &settled));
-    let chains = settled.chains();
+    let ops = busbar_host::image::dir::operator_modules(&images);
+    let op_refs: Vec<&str> = ops.iter().map(String::as_str).collect();
+    let chains = settled.chains_with_operators(&op_refs);
     for members in [&chains.data, &chains.admin] {
         checked(busbar_engine::Chain::check(
             &images,
@@ -875,10 +903,10 @@ fn boot(
     let mut images = crate::admit_all(built_in)?;
     said_at_start(&settled, &images);
     // An explicitly empty data chain names no verifier: refused at load, as rc1 refuses it.
-    let chains = settled.chains();
+    let ops = busbar_host::image::dir::operator_modules(&images);
+    let op_refs: Vec<&str> = ops.iter().map(String::as_str).collect();
+    let chains = settled.chains_with_operators(&op_refs);
     if chains.data.is_empty() {
-        let ops = busbar_host::image::dir::operator_modules(&images);
-        let op_refs: Vec<&str> = ops.iter().map(String::as_str).collect();
         let mut refusals = settled.judge_mint_path(&op_refs);
         if refusals.is_empty() {
             return Err(boot_fatal(busbar_engine::authn::EMPTY_CHAIN).into());
@@ -896,7 +924,7 @@ fn boot(
         let transport = Transport::open(http, "fetch")?;
         busbar_host::image::fetch::fetch_plugins_sync(
             std::path::Path::new(&settled.plugins.dir),
-            &settled.plugins.fetch,
+            &settled.plugins,
             true,
             &transport,
             &settled.outbound,
@@ -906,15 +934,39 @@ fn boot(
     // The plugin pre-flight `--validate` runs: a module only a dropped-in plugin supplies, the trust block, the
     // directory's tarballs (rc1 runs it before any image is opened).
     busbar_host::image::dir::preflight(&settled.plugins, &images).map_err(boot_fatal)?;
-    if settled.plugins.enabled {
+    let opened_early = if settled.plugins.enabled {
+        // Bootstrap store plugin (if dropped-in and not linked) loads first with mandatory archive pin.
+        if busbar_host::image::dir::needs_store_image(&settled.plugins, &images) {
+            let start = u32::try_from(images.len()).unwrap_or(0);
+            images.extend(busbar_host::image::dir::load_ready_with(
+                &settled.plugins,
+                start,
+                &images,
+                &busbar_host::image::dir::LoadFloors {
+                    kind_only: Some("store"),
+                    require_fetch_pin: true,
+                    ..Default::default()
+                },
+            )?);
+        }
+        // Open Store BEFORE loading remaining dropped-in plugins so downgrade and keys-rollback floors gate dlopen.
+        let opened = busbar_engine::store::opening_with(&images, &settled, preopened)?;
+        let floors = match opened.1.as_ref() {
+            Some(core_store) => read_plugin_floors(core_store).map_err(boot_fatal)?,
+            None => busbar_host::image::dir::LoadFloors::default(),
+        };
         let start = u32::try_from(images.len()).unwrap_or(0);
-        images.extend(busbar_host::image::dir::load_ready(
+        images.extend(busbar_host::image::dir::load_ready_with(
             &settled.plugins,
             start,
             &images,
+            &floors,
         )?);
         busbar_engine::transition::verify_release_pins(&images)?;
-    }
+        Some(opened)
+    } else {
+        None
+    };
     if argv.stdio {
         if let Some(refusal) = busbar_engine::snapshot::stdio_refusal(&images, &settled) {
             return Err(refusal.into());
@@ -936,8 +988,10 @@ fn boot(
         return Err(Refused::Config(refusals));
     }
     // The client transport and the store open first (rc1): every later open answers its NEEDs over them.
-    let (client, store, opening, holds) =
-        busbar_engine::store::opening_with(&images, &settled, preopened)?;
+    let (client, store, opening, holds) = match opened_early {
+        Some(opened) => opened,
+        None => busbar_engine::store::opening_with(&images, &settled, preopened)?,
+    };
     publish_deployment_id(store.as_ref())?;
     if let Some(ref core_store) = store {
         busbar_engine::transition::check_boot_fence(core_store).map_err(boot_fatal)?;
@@ -967,6 +1021,10 @@ fn boot(
     // The key-token signing secret (`auth.signing_key`), read before any listener is bound: one that does not
     // resolve, or is no 32-byte secret, refuses boot.
     let signer = busbar_engine::tokens::Signer::configured(&settled).map_err(boot_fatal)?;
+    // Recompute chains after dynamic plugins loaded so a dropped-in operator module joins default admin_auth.
+    let ops = busbar_host::image::dir::operator_modules(&images);
+    let op_refs: Vec<&str> = ops.iter().map(String::as_str).collect();
+    let chains = settled.chains_with_operators(&op_refs);
     // Authenticate (step 4): the data and admin chains, opened over the linked auth images before any listener is
     // bound; an instance that does not open refuses the boot.
     let (data_chain, said) = busbar_engine::Chain::open_granting(
@@ -1030,6 +1088,7 @@ fn boot(
                 listeners.push(
                     carriers::bind(addr, transport, workers, tls)?
                         .with_security_headers(settled.security_headers.clone())
+                        .with_max_body(settled.max_request_body().unwrap_or(carriers::BODY_MAX))
                         .with_upgrades(upgrade_transports.clone()),
                 );
             }
@@ -1399,37 +1458,92 @@ fn publish_deployment_id(
     }
 }
 
-/// Persists and enforces the first-party anti-downgrade high-water mark (C24) for dropped-in plugins.
+/// Reads persisted plugin high-water marks and the release-keys rollback floor from `store`.
+fn read_plugin_floors(
+    store: &Arc<busbar_engine::store::CoreStore>,
+) -> Result<busbar_host::image::dir::LoadFloors, String> {
+    use busbar_engine::store as es;
+    let high_water = es::host_scan_fold_sync(
+        store,
+        "plugins",
+        "high_water",
+        Default::default(),
+        |m, k, v| {
+            let n =
+                String::from_utf8(k.to_vec()).map_err(|_| "corrupt high-water name".to_owned())?;
+            let ver = String::from_utf8(v.to_vec())
+                .map_err(|_| format!("corrupt high-water version for `{n}`"))?;
+            m.insert(n, ver);
+            Ok(())
+        },
+    )?;
+    let release_keys_floor = es::host_get_sync(store, "plugins", "keys_floor", b"release")?
+        .map(|b| {
+            std::str::from_utf8(&b)
+                .ok()
+                .and_then(|s| s.trim().parse::<u64>().ok())
+                .ok_or_else(|| "corrupt release-keys floor record".to_owned())
+        })
+        .transpose()?
+        .unwrap_or(0);
+    Ok(busbar_host::image::dir::LoadFloors {
+        high_water,
+        release_keys_floor,
+        ..Default::default()
+    })
+}
+
+/// Persists and enforces anti-downgrade high-water marks (first- and third-party trusted plugins)
+/// and the release-keys rollback floor.
 fn check_first_party_high_water(
     store: &Arc<busbar_engine::store::CoreStore>,
     images: &[Image],
 ) -> Result<(), String> {
+    use busbar_engine::store as es;
     for img in images
         .iter()
-        .filter(|i| !i.bundled && i.first_party && !i.version.is_empty())
+        .filter(|i| !i.bundled && i.trusted && !i.version.is_empty())
     {
         let key = img.name.as_bytes();
-        let stored = busbar_engine::store::host_get_sync(store, "plugins", "high_water", key)?
-            .map(|bytes| {
-                String::from_utf8(bytes)
+        let stored = es::host_get_sync(store, "plugins", "high_water", key)?
+            .map(|b| {
+                String::from_utf8(b)
                     .map_err(|_| format!("corrupt high-water version record for `{}`", img.name))
             })
             .transpose()?;
         if let Some(ref high) = stored {
             if semver_less(&img.version, high) {
                 return Err(format!(
-                    "the first-party plugin `{}` {} is below {high}; use POST /api/v1/admin/plugins/rollback for an explicit downgrade",
+                    "trusted plugin `{}` {} is below {high}; use POST /api/v1/admin/plugins/rollback for an explicit downgrade",
                     img.name, img.version
                 ));
             }
         }
         if stored.as_deref() != Some(img.version.as_str()) && parse_semver(&img.version).is_some() {
-            busbar_engine::store::host_put_sync(
+            es::host_put_sync(store, "plugins", "high_water", key, img.version.as_bytes())?;
+        }
+    }
+    if let Some(min_seen) = images
+        .iter()
+        .filter(|i| !i.bundled && i.first_party)
+        .filter_map(|i| i.keys_version)
+        .min()
+    {
+        let stored = es::host_get_sync(store, "plugins", "keys_floor", b"release")?
+            .and_then(|b| std::str::from_utf8(&b).ok()?.trim().parse::<u64>().ok())
+            .unwrap_or(0);
+        if min_seen < stored {
+            return Err(format!(
+                "first-party plugin release-keys version {min_seen} is below persisted floor {stored} (keys-rollback)"
+            ));
+        }
+        if min_seen > stored {
+            es::host_put_sync(
                 store,
                 "plugins",
-                "high_water",
-                key,
-                img.version.as_bytes(),
+                "keys_floor",
+                b"release",
+                min_seen.to_string().as_bytes(),
             )?;
         }
     }
