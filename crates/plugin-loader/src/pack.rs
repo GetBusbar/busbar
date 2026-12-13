@@ -132,6 +132,7 @@ fn main() -> ExitCode {
     match args.first().map(String::as_str) {
         Some("keygen") => keygen(),
         Some("pack") => pack(&args[1..]),
+        Some("inspect-native") => inspect_native_cli(&args[1..]),
         Some("canonical") => report(canonical_cli(&args[1..])),
         Some("release-manifest") => report(release_manifest_cli(&args[1..])),
         Some("keys-doc") => report(keys_doc_cli(&args[1..])),
@@ -783,8 +784,7 @@ fn pack(args: &[String]) -> ExitCode {
 
             former_names,
         };
-        let manifest =
-            busbar_plugin_loader::pack_native::complete(&lib_bytes, manifest, abi_assertion)?;
+        let manifest = complete_manifest(&lib_path, &lib_bytes, manifest, abi_assertion)?;
 
         let manifest = match std::env::var(SIGN_KEY_ENV) {
             Ok(hex_seed) => {
@@ -861,6 +861,128 @@ fn pack(args: &[String]) -> ExitCode {
         }
         Err(e) => {
             eprintln!("error: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Runs native inspection in a child process with `BUSBAR_SIGN_KEY` removed whenever the signing
+/// key is present in the environment, so candidate library initializers and `describe` never run
+/// with the signing secret in their environment or address space.
+fn complete_manifest(
+    lib_path: &str,
+    lib_bytes: &[u8],
+    manifest: Manifest,
+    abi_assertion: Option<u32>,
+) -> Result<Manifest, String> {
+    if std::env::var_os(SIGN_KEY_ENV).is_none() {
+        return busbar_plugin_loader::pack_native::complete(lib_bytes, manifest, abi_assertion);
+    }
+    let exe = std::env::current_exe()
+        .map_err(|e| format!("cannot locate busbar-plugin-pack for isolated inspection: {e}"))?;
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg("inspect-native")
+        .arg("--lib")
+        .arg(lib_path)
+        .env_remove(SIGN_KEY_ENV)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    if let Some(abi) = abi_assertion {
+        cmd.arg("--abi-version").arg(abi.to_string());
+    }
+    let payload = busbar_contract::json::to_vec(&manifest)
+        .map_err(|e| format!("cannot encode manifest for inspection: {e}"))?;
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("cannot spawn isolated native inspector: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        use std::io::Write as _;
+        stdin
+            .write_all(&payload)
+            .map_err(|e| format!("cannot write manifest to isolated inspector: {e}"))?;
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(|e| format!("isolated native inspector failed: {e}"))?;
+    if !output.status.success() {
+        let msg = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        return Err(if msg.is_empty() {
+            "isolated native inspection failed".into()
+        } else {
+            msg
+        });
+    }
+    let val = busbar_contract::json::parse_value(&output.stdout)
+        .map_err(|e| format!("isolated inspector returned invalid JSON: {e}"))?;
+    let completed: Manifest = busbar_contract::json::from_value(&val)
+        .map_err(|e| format!("isolated inspector returned invalid manifest: {e}"))?;
+    if completed.name != manifest.name
+        || completed.alias != manifest.alias
+        || completed.kind != manifest.kind
+        || completed.publisher != manifest.publisher
+        || completed.sha256 != sha256_hex(lib_bytes)
+    {
+        return Err("isolated inspector returned mismatched manifest identity".into());
+    }
+    Ok(completed)
+}
+
+fn inspect_native_cli(args: &[String]) -> ExitCode {
+    if std::env::var_os(SIGN_KEY_ENV).is_some() {
+        eprintln!(
+            "inspect-native refused: {SIGN_KEY_ENV} must not be set in inspector environment"
+        );
+        return ExitCode::FAILURE;
+    }
+    let run = || -> Result<Vec<u8>, String> {
+        let mut lib_path = None;
+        let mut abi_assertion = None;
+        let mut it = args.iter();
+        while let Some(arg) = it.next() {
+            match arg.as_str() {
+                "--lib" => lib_path = it.next().cloned(),
+                "--abi-version" => {
+                    let raw = it
+                        .next()
+                        .ok_or_else(|| "--abi-version requires a value".to_owned())?;
+                    abi_assertion = Some(
+                        raw.parse::<u32>()
+                            .map_err(|e| format!("--abi-version: {e}"))?,
+                    );
+                }
+                other => return Err(format!("unknown inspect-native argument '{other}'")),
+            }
+        }
+        let lib_path = lib_path.ok_or_else(|| "missing --lib".to_owned())?;
+        let mut stdin_bytes = Vec::new();
+        {
+            use std::io::Read as _;
+            std::io::stdin()
+                .read_to_end(&mut stdin_bytes)
+                .map_err(|e| format!("cannot read manifest from stdin: {e}"))?;
+        }
+        let val = busbar_contract::json::parse_value(&stdin_bytes)
+            .map_err(|e| format!("invalid manifest JSON: {e}"))?;
+        let manifest: Manifest = busbar_contract::json::from_value(&val)
+            .map_err(|e| format!("invalid manifest: {e}"))?;
+        let lib_bytes =
+            busbar_plugin_loader::pack_native::read_image(std::path::Path::new(&lib_path))?;
+        let completed =
+            busbar_plugin_loader::pack_native::complete(&lib_bytes, manifest, abi_assertion)?;
+        busbar_contract::json::to_vec(&completed)
+            .map_err(|e| format!("cannot serialize completed manifest: {e}"))
+    };
+    match run() {
+        Ok(bytes) => {
+            use std::io::Write as _;
+            if std::io::stdout().write_all(&bytes).is_err() {
+                return ExitCode::FAILURE;
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("{e}");
             ExitCode::FAILURE
         }
     }

@@ -1141,29 +1141,30 @@ pub fn open_with(
     Ok(Some(Arc::new(core)))
 }
 
-/// Reads the persisted principal-namespace receipt head SHA-256 from `store` on a fresh runtime thread.
-pub fn read_principal_head(store: &Arc<CoreStore>) -> Result<Option<String>, String> {
+fn run_sync<T, F, Fut>(store: &Arc<CoreStore>, f: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce(Arc<CoreStore>) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = Result<T, String>>,
+{
     let store = Arc::clone(store);
     std::thread::spawn(move || {
         let rt =
             busbar_host::rt::current_thread().map_err(|e| format!("store runtime failed: {e}"))?;
-        rt.block_on(async move {
-            let scope = Scope::host_private("busbar.principal-namespace")
-                .map_err(|e| format!("principal scope: {e:?}"))?;
-            let raw = store
-                .get(&scope, "receipt", b"head")
-                .await
-                .map_err(|e| format!("store read failed: {e:?}"))?;
-            match raw {
-                Some(bytes) => std::str::from_utf8(bytes.as_slice())
-                    .map(|s| Some(s.to_owned()))
-                    .map_err(|_| "stored principal receipt head is not valid UTF-8".to_owned()),
-                None => Ok(None),
-            }
-        })
+        rt.block_on(f(store))
     })
     .join()
     .map_err(|_| "store worker panicked".to_owned())?
+}
+
+/// Reads the persisted principal-namespace receipt head SHA-256 from `store` on a fresh runtime thread.
+pub fn read_principal_head(store: &Arc<CoreStore>) -> Result<Option<String>, String> {
+    match host_get_sync(store, "busbar.principal-namespace", "receipt", b"head")? {
+        Some(bytes) => String::from_utf8(bytes)
+            .map(Some)
+            .map_err(|_| "stored principal receipt head is not valid UTF-8".to_owned()),
+        None => Ok(None),
+    }
 }
 
 /// Reads one host-private record synchronously on a fresh runtime thread.
@@ -1173,26 +1174,15 @@ pub fn host_get_sync(
     schema: &str,
     key: &[u8],
 ) -> Result<Option<Vec<u8>>, String> {
-    let (store, instance, schema, key) = (
-        Arc::clone(store),
-        instance.to_owned(),
-        schema.to_owned(),
-        key.to_vec(),
-    );
-    std::thread::spawn(move || {
-        let rt =
-            busbar_host::rt::current_thread().map_err(|e| format!("store runtime failed: {e}"))?;
-        rt.block_on(async move {
-            let scope = Scope::host_private(&instance).map_err(|e| format!("scope: {e:?}"))?;
-            store
-                .get(&scope, &schema, &key)
-                .await
-                .map(|v| v.map(|b| b.as_slice().to_vec()))
-                .map_err(|e| format!("store read failed: {e:?}"))
-        })
+    let (instance, schema, key) = (instance.to_owned(), schema.to_owned(), key.to_vec());
+    run_sync(store, move |store| async move {
+        let scope = Scope::host_private(&instance).map_err(|e| format!("scope: {e:?}"))?;
+        store
+            .get(&scope, &schema, &key)
+            .await
+            .map(|v| v.map(|b| b.as_slice().to_vec()))
+            .map_err(|e| format!("store read failed: {e:?}"))
     })
-    .join()
-    .map_err(|_| "store worker panicked".to_owned())?
 }
 
 /// Writes one host-private record synchronously on a fresh runtime thread.
@@ -1203,35 +1193,70 @@ pub fn host_put_sync(
     key: &[u8],
     value: &[u8],
 ) -> Result<(), String> {
-    let (store, instance, schema, key, value) = (
-        Arc::clone(store),
+    let (instance, schema, key, value) = (
         instance.to_owned(),
         schema.to_owned(),
         key.to_vec(),
         value.to_vec(),
     );
-    std::thread::spawn(move || {
-        let rt =
-            busbar_host::rt::current_thread().map_err(|e| format!("store runtime failed: {e}"))?;
-        rt.block_on(async move {
-            let scope = Scope::host_private(&instance).map_err(|e| format!("scope: {e:?}"))?;
-            let attempt = store
-                .commit_attempt(&[Op::Put {
-                    scope: &scope,
-                    schema: &schema,
-                    key: &key,
-                    value: &value,
-                }])
-                .map_err(|e| format!("store commit build failed: {e:?}"))?;
-            store
-                .redrive(&attempt)
-                .await
-                .map(|_| ())
-                .map_err(|e| format!("store write failed: {e:?}"))
-        })
+    run_sync(store, move |store| async move {
+        let scope = Scope::host_private(&instance).map_err(|e| format!("scope: {e:?}"))?;
+        let attempt = store
+            .commit_attempt(&[Op::Put {
+                scope: &scope,
+                schema: &schema,
+                key: &key,
+                value: &value,
+            }])
+            .map_err(|e| format!("store commit build failed: {e:?}"))?;
+        store
+            .redrive(&attempt)
+            .await
+            .map(|_| ())
+            .map_err(|e| format!("store write failed: {e:?}"))
     })
-    .join()
-    .map_err(|_| "store worker panicked".to_owned())?
+}
+
+/// Conditionally writes one host-private record synchronously (`expected: None` requires absent).
+/// Returns `Ok(true)` when applied, `Ok(false)` on CAS conflict, or `Err` on store error.
+pub fn host_cas_sync(
+    store: &Arc<CoreStore>,
+    instance: &str,
+    schema: &str,
+    key: &[u8],
+    expected: Option<&[u8]>,
+    value: &[u8],
+) -> Result<bool, String> {
+    let (instance, schema) = (instance.to_owned(), schema.to_owned());
+    let (key, expected, value) = (key.to_vec(), expected.map(<[u8]>::to_vec), value.to_vec());
+    run_sync(store, move |store| async move {
+        let scope = Scope::host_private(&instance).map_err(|e| format!("scope: {e:?}"))?;
+        let (s, k) = (&scope, key.as_slice());
+        let cond = match expected.as_deref() {
+            Some(v) => Op::Exact {
+                scope: s,
+                schema: &schema,
+                key: k,
+                value: v,
+            },
+            None => Op::Absent {
+                scope: s,
+                schema: &schema,
+                key: k,
+            },
+        };
+        let put = Op::Put {
+            scope: s,
+            schema: &schema,
+            key: k,
+            value: &value,
+        };
+        let out = store
+            .commit(&[cond, put])
+            .await
+            .map_err(|e| format!("store write: {e:?}"))?;
+        Ok(out == Outcome::Applied)
+    })
 }
 
 /// Key/value rows returned by [`host_scan_sync`].
@@ -1243,34 +1268,26 @@ pub fn host_scan_sync(
     instance: &str,
     schema: &str,
 ) -> Result<ScannedRows, String> {
-    let (store, instance, schema) = (Arc::clone(store), instance.to_owned(), schema.to_owned());
-    std::thread::spawn(move || {
-        let rt =
-            busbar_host::rt::current_thread().map_err(|e| format!("store runtime failed: {e}"))?;
-        rt.block_on(async move {
-            let scope = Scope::host_private(&instance).map_err(|e| format!("scope: {e:?}"))?;
-            let mut out = Vec::new();
-            let mut after: Option<Vec<u8>> = None;
-            loop {
-                let page = store
-                    .scan(&scope, &schema, b"", after.as_deref())
-                    .await
-                    .map_err(|e| format!("store scan failed: {e:?}"))?;
-                out.extend(
-                    page.rows
-                        .into_iter()
-                        .map(|(k, v)| (k, v.as_slice().to_vec())),
-                );
-                match page.next {
-                    Some(next) => after = Some(next),
-                    None => break,
-                }
-            }
-            Ok(out)
-        })
+    let (instance, schema) = (instance.to_owned(), schema.to_owned());
+    run_sync(store, move |store| async move {
+        let scope = Scope::host_private(&instance).map_err(|e| format!("scope: {e:?}"))?;
+        let mut out = Vec::new();
+        let mut after: Option<Vec<u8>> = None;
+        loop {
+            let page = store
+                .scan(&scope, &schema, b"", after.as_deref())
+                .await
+                .map_err(|e| format!("store scan failed: {e:?}"))?;
+            out.extend(
+                page.rows
+                    .into_iter()
+                    .map(|(k, v)| (k, v.as_slice().to_vec())),
+            );
+            let Some(next) = page.next else { break };
+            after = Some(next);
+        }
+        Ok(out)
     })
-    .join()
-    .map_err(|_| "store worker panicked".to_owned())?
 }
 
 /// How [`commit_principal_cas`] predicates and mutates the `("receipt", b"pending")` fence row.
@@ -1283,22 +1300,7 @@ pub enum PendingMode {
 
 /// Checks whether a principal transition pending fence marker exists in `store`, returning its bytes.
 pub fn check_principal_pending(store: &Arc<CoreStore>) -> Result<Option<Vec<u8>>, String> {
-    let store = Arc::clone(store);
-    std::thread::spawn(move || {
-        let rt =
-            busbar_host::rt::current_thread().map_err(|e| format!("store runtime failed: {e}"))?;
-        rt.block_on(async move {
-            let scope = Scope::host_private("busbar.principal-namespace")
-                .map_err(|e| format!("principal scope: {e:?}"))?;
-            store
-                .get(&scope, "receipt", b"pending")
-                .await
-                .map(|v| v.map(|b| b.as_slice().to_vec()))
-                .map_err(|e| format!("store read failed: {e:?}"))
-        })
-    })
-    .join()
-    .map_err(|_| "store worker panicked".to_owned())?
+    host_get_sync(store, "busbar.principal-namespace", "receipt", b"pending")
 }
 
 /// Atomically updates the principal-namespace receipt head with compare-and-swap against `expected_head`
@@ -1310,76 +1312,69 @@ pub fn commit_principal_cas(
     extra: Vec<(&'static str, &'static [u8], Vec<u8>)>,
     pending_mode: PendingMode,
 ) -> Result<(), String> {
-    let store = Arc::clone(store);
     let expected = expected_head.map(|s| s.as_bytes().to_vec());
     let head_bytes = new_head.as_bytes().to_vec();
-    std::thread::spawn(move || {
-        let rt =
-            busbar_host::rt::current_thread().map_err(|e| format!("store runtime failed: {e}"))?;
-        rt.block_on(async move {
-            let scope = Scope::host_private("busbar.principal-namespace")
-                .map_err(|e| format!("principal scope: {e:?}"))?;
-            let mut ops = Vec::with_capacity(4 + extra.len());
-            ops.push(match expected.as_deref() {
-                Some(prev) => Op::Exact {
-                    scope: &scope,
-                    schema: "receipt",
-                    key: b"head",
-                    value: prev,
-                },
-                None => Op::Absent {
-                    scope: &scope,
-                    schema: "receipt",
-                    key: b"head",
-                },
-            });
-            match &pending_mode {
-                PendingMode::RequireAbsent | PendingMode::ClearIfPresent(None) => {
-                    ops.push(Op::Absent {
-                        scope: &scope,
-                        schema: "receipt",
-                        key: b"pending",
-                    });
-                }
-                PendingMode::ClearIfPresent(Some(prev_pending)) => {
-                    ops.push(Op::Exact {
-                        scope: &scope,
-                        schema: "receipt",
-                        key: b"pending",
-                        value: prev_pending,
-                    });
-                    ops.push(Op::Delete {
-                        scope: &scope,
-                        schema: "receipt",
-                        key: b"pending",
-                    });
-                }
-            }
-            ops.push(Op::Put {
+    run_sync(store, move |store| async move {
+        let scope = Scope::host_private("busbar.principal-namespace")
+            .map_err(|e| format!("principal scope: {e:?}"))?;
+        let mut ops = Vec::with_capacity(4 + extra.len());
+        ops.push(match expected.as_deref() {
+            Some(prev) => Op::Exact {
                 scope: &scope,
                 schema: "receipt",
                 key: b"head",
-                value: &head_bytes,
-            });
-            for (schema, key, value) in &extra {
-                ops.push(Op::Put {
+                value: prev,
+            },
+            None => Op::Absent {
+                scope: &scope,
+                schema: "receipt",
+                key: b"head",
+            },
+        });
+        match &pending_mode {
+            PendingMode::RequireAbsent | PendingMode::ClearIfPresent(None) => {
+                ops.push(Op::Absent {
                     scope: &scope,
-                    schema,
-                    key,
-                    value,
+                    schema: "receipt",
+                    key: b"pending",
                 });
             }
-            match store.commit(&ops).await {
-                Ok(Outcome::Applied) => Ok(()),
-                Ok(Outcome::Conflict) => {
-                    Err("principal transition store conflict: predecessor state changed".to_owned())
-                }
-                Err(e) => Err(format!("store commit failed: {e:?}")),
+            PendingMode::ClearIfPresent(Some(prev_pending)) => {
+                ops.push(Op::Exact {
+                    scope: &scope,
+                    schema: "receipt",
+                    key: b"pending",
+                    value: prev_pending,
+                });
+                ops.push(Op::Delete {
+                    scope: &scope,
+                    schema: "receipt",
+                    key: b"pending",
+                });
             }
-        })
+        }
+        ops.push(Op::Put {
+            scope: &scope,
+            schema: "receipt",
+            key: b"head",
+            value: &head_bytes,
+        });
+        for (schema, key, value) in &extra {
+            ops.push(Op::Put {
+                scope: &scope,
+                schema,
+                key,
+                value,
+            });
+        }
+        match store.commit(&ops).await {
+            Ok(Outcome::Applied) => Ok(()),
+            Ok(Outcome::Conflict) => {
+                Err("principal transition store conflict: predecessor state changed".to_owned())
+            }
+            Err(e) => Err(format!("store commit failed: {e:?}")),
+        }
     })
-    .join()
-    .map_err(|_| "store worker panicked".to_owned())?
 }
 
 /// The most bytes of a plugin record's key and value (rc1 `MAX_KEY`, `MAX_VALUE`), and the most ops of one commit.

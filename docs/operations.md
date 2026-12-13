@@ -52,19 +52,12 @@ What stays per node:
   store plugin genuinely shares keys and the token ledger across N nodes (but
   NOT the durable audit log - see below), and each node's write-behind flush ships
   ADDITIVE per-(model, tier) token deltas so the store converges on the true fleet
-  totals. Hard caps (`requests`, `budget`, and every unit a plane declares, by its name) hold across the **fleet** on any
-  store that is not `memory`: each node admits only against credit it has reserved from
-  the shared store, and the store hands out credit by an atomic conditional write that
-  never lets the fleet's reserved total pass the cap. So N nodes together admit no more
-  than one node would. A node reserves credit only when its own runs out, asking for what the next request
-  needs plus as much again as it has already spent in the window (never more than is
-  left), so a busy node touches the store less and less often. Once the fleet's credit
-  is spent, every node answers 429 until the window rolls; if a node cannot reach the
-  store to reserve, it answers 429 without a `Retry-After`. Tokens are still counted when the response lands,
-  so a `tokens` or `budget` cap can be overshot by the tokens of requests already in
-  flight, exactly as on one node. Credit a node reserved but did not spend is returned
-  at graceful shutdown. A node that crashes keeps its unspent credit until the window
-  rolls, so the fleet may admit slightly less than the cap, never more.
+  totals. Hard caps (`requests`, `budget`, and every unit a plane declares, by its name) evaluate against
+  this node's live admissions plus every peer's committed usage read from the shared store. Because
+  usage deltas flush write-behind on a short interval (and tokens are metered when a response completes),
+  N concurrent nodes sharing a cap can temporarily overshoot by up to the write-behind flush window and
+  in-flight work before converging once committed totals land. Once a window's observed total reaches the
+  cap, every node answers 429 until the window rolls.
 - **Every node writes the durable admin audit log, each to its own chain.** A node
   appends its audit rows to a hash chain of its own in the shared store, named by
   the node's stable identity (`node.id`, or the identity its data directory keeps:
