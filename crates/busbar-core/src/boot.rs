@@ -361,6 +361,9 @@ fn rebuild(
     let (planes, words) = declared(images);
     let specs: Vec<busbar_config::Plane> = planes.iter().map(|(_, plane)| plane.clone()).collect();
     let mut refusals = judge_config(images, settled, &specs, &words);
+    if let Err(refusal) = busbar_engine::store::check(images, settled) {
+        refusals.push(refusal.to_string());
+    }
     let custody = busbar_engine::secrets::SecretCustody::open(images, settled, opening)
         .map_err(|refusal| vec![refusal.to_string()])?;
     let mut opened = Vec::new();
@@ -739,6 +742,27 @@ fn secured(
     Ok(Some(carriers::Tls::new(config, settled.handshake())))
 }
 
+fn audit_hook_private_reach(node: &busbar_engine::Node, settled: &busbar_config::Settled) {
+    for hook in settled.hooks() {
+        for reach in &hook.private_reach {
+            log(
+                "WARN",
+                &format!(
+                    "BUSBAR-3165: hooks.{}: private_reach granted for {reach}",
+                    hook.name
+                ),
+            );
+            let resource = format!("hook:{}:reach={reach}", hook.name);
+            node.ledger().admin(
+                "config.private_reach_granted",
+                &resource,
+                "applied",
+                "system",
+            );
+        }
+    }
+}
+
 fn boot(
     built_in: &[Linked],
     build: crate::Build,
@@ -1003,6 +1027,13 @@ fn boot(
     let issuer = door.clone();
     let node =
         Arc::new(node.opening(door.map(|door| door as Arc<dyn busbar_engine::pipeline::Door>)));
+    if let Some(node_id) = settled.node_id() {
+        node.ledger().set_chain_name(&node_id);
+    }
+    if let Some(ref core_store) = store {
+        node.keys().attach_store(Arc::clone(core_store));
+        node.ledger().attach_journal_store(Arc::clone(core_store));
+    }
     node.remint(settled.minting());
     node.ledger().set_audit_sink(exports.audit_sender());
     node.ledger().set_exports(Some(Arc::clone(&exports)));
@@ -1027,6 +1058,14 @@ fn boot(
                 message: &message,
                 ..busbar_engine::audit::AdminRow::default()
             });
+        }
+    }));
+    let dial_ledger = Arc::downgrade(&node);
+    opening.auditing_dial(Box::new(move |host, reason| {
+        if let Some(node) = dial_ledger.upgrade() {
+            let resource = format!("dest:{host}:{reason}:suppressed=0");
+            node.ledger()
+                .admin("egress.dial_refused", &resource, "rejected", "system");
         }
     }));
     // Every instance opened: a 1.5.5 document is written upgraded now, its original kept sealed (rc1's first boot),
@@ -1091,6 +1130,7 @@ fn boot(
             "system",
         );
     }
+    audit_hook_private_reach(&node, &settled);
     // The images outlive boot: an apply or reload opens the next generation's planes from them.
     let images = Arc::new(images);
     // The health probers: one per member whose provider entry asks for active probing, off the data path.
@@ -1123,8 +1163,11 @@ fn boot(
                 let transport = Arc::clone(transport);
                 let images = Arc::clone(&images);
                 let (store, opening) = (store.clone(), opening.clone());
+                let reload_node = Arc::clone(&node);
                 admin.rebuilding(move |settled| {
-                    rebuild(&images, settled, &transport, store.as_ref(), &opening)
+                    let built = rebuild(&images, settled, &transport, store.as_ref(), &opening)?;
+                    audit_hook_private_reach(&reload_node, settled);
+                    Ok(built)
                 })
             }
             None => admin,

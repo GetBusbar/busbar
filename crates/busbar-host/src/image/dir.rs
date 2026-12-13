@@ -323,12 +323,18 @@ fn require(
         };
     }
     let skipped = found.iter().find_map(|f| match (&f.verdict, &f.manifest) {
-        (Err(Refused::Skipped(_, reason)), Some(m)) if m.answers_to(word) => Some((f, m, reason)),
+        (Err(Refused::Tampered(reason)), Some(m)) if m.answers_to(word) => {
+            Some((f, m, reason, true))
+        }
+        (Err(Refused::Skipped(_, reason)), Some(m)) if m.answers_to(word) => {
+            Some((f, m, reason, reason.contains("signature")))
+        }
         _ => None,
     });
-    if let Some((f, m, reason)) = skipped {
+    if let Some((f, m, reason, tampered)) = skipped {
+        let tag = if tampered { " (tampered)" } else { "" };
         return Err(format!(
-            "{subject} matches plugin '{}' ({}) but it was not loaded: {reason}",
+            "{subject} matches plugin '{}' (\"{}\") but it was not loaded{tag}: {reason}",
             m.name, f.file
         ));
     }

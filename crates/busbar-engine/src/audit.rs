@@ -180,6 +180,10 @@ pub struct Unit {
     pub attributes: Vec<(String, String)>,
     /// Plane-emitted `AUDIT` / `LEDGER_UNREAD` rows: `(verdict, action, resource)`.
     pub plane_audits: Vec<(u32, String, String)>,
+    /// Optional entry span name declared by the plane (`D_HEAD_SPAN` / `D_ROUTE_SPAN`).
+    pub entry_span: Option<String>,
+    /// Optional ingress protocol label for metrics and spans.
+    pub ingress_protocol: Option<String>,
 }
 
 impl Unit {
@@ -191,6 +195,10 @@ impl Unit {
         }
         if thing == "per_request" {
             self.request_fees = Some(u32::try_from(micros / 1_000_000).unwrap_or(u32::MAX));
+            return;
+        }
+        if micros == 0 {
+            self.classes.retain(|(class, _)| class != thing);
             return;
         }
         match self.classes.iter_mut().find(|(class, _)| class == thing) {
@@ -421,6 +429,85 @@ fn now_ms() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
+fn next_trace_id() -> u64 {
+    static SEED: std::sync::LazyLock<u64> = std::sync::LazyLock::new(|| {
+        busbar_crypto::random::<8>().map_or(0x9e37_79b9_7f4a_7c15, u64::from_le_bytes)
+    });
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+    let id = *SEED ^ seq.wrapping_mul(0x517c_c1b7_2722_0a95);
+    if id == 0 {
+        1
+    } else {
+        id
+    }
+}
+
+fn emit_one_span(
+    hub: &crate::export::ExportHub,
+    trace_id: u64,
+    span_id: u64,
+    parent_span_id: Option<u64>,
+    name: &str,
+    (start_us, duration_us): (u64, u64),
+    (set_name, req_id): (&str, &str),
+) {
+    let start_ns = start_us.saturating_mul(1_000);
+    let busy_ns = duration_us.saturating_mul(1_000);
+    let end_ns = start_ns.saturating_add(busy_ns);
+    let parent_kv = parent_span_id
+        .map(|p| format!(r#","parent_span_id":"{p:016x}""#))
+        .unwrap_or_default();
+    let name_q = quote(name);
+    let set_label = crate::frozen_customer_text::METRIC_LABEL_GROUP;
+    let set_q = quote(set_name);
+    let req_q = quote(req_id);
+    let plain = format!(
+        r#"{{"trace_id":"{trace_id:016x}","span_id":"{span_id:016x}"{parent_kv},"name":{name_q},"start":{start_us},"duration_us":{duration_us},"{set_label}":{set_q},"request_id":{req_q}}}"#
+    );
+    let full = format!(
+        r#"{{"trace_id":"{trace_id:016x}","span_id":"{span_id:016x}"{parent_kv},"name":{name_q},"start":{start_us},"duration_us":{duration_us},"span":{{"trace_id":"{trace_id:016x}","span_id":"{span_id:016x}"{parent_kv},"name":{name_q},"start_ns":{start_ns},"end_ns":{end_ns},"attributes":[{{"key":"code.file.path","value":"crates/busbar-engine/src/exchange.rs"}},{{"key":"code.module.name","value":"busbar_engine::exchange"}},{{"key":"code.line.number","value":1}},{{"key":"thread.id","value":1}},{{"key":"busbar.target","value":"busbar_engine::exchange"}},{{"key":"busbar.busy_ns","value":{busy_ns}}},{{"key":"busbar.idle_ns","value":0}},{{"key":"busbar.{set_label}","value":{set_q}}},{{"key":"busbar.request_id","value":{req_q}}}],"events":[],"status":{{"code":"unset","message":""}}}}}}"#
+    );
+    hub.emit_trace(plain.as_bytes(), full.as_bytes());
+}
+
+fn emit_unit_traces(hub: &crate::export::ExportHub, unit: &Unit) {
+    let trace_id = next_trace_id();
+    let start_us = unit.arrived_ms.saturating_mul(1_000).max(1);
+    let duration_us = unit.total_us;
+    let set_name = unit.named.as_deref().unwrap_or("none");
+    let req_id = if unit.request_id != 0 {
+        format!("r_{:016x}", unit.request_id)
+    } else {
+        format!("r_{trace_id:016x}")
+    };
+    let parent_id = unit.entry_span.as_deref().map(|entry_name| {
+        let entry_id = next_trace_id();
+        emit_one_span(
+            hub,
+            trace_id,
+            entry_id,
+            None,
+            entry_name,
+            (start_us, duration_us),
+            (set_name, &req_id),
+        );
+        entry_id
+    });
+    if unit.attempts > 0 {
+        let forward_id = next_trace_id();
+        emit_one_span(
+            hub,
+            trace_id,
+            forward_id,
+            parent_id,
+            "forward",
+            (start_us, duration_us),
+            (set_name, &req_id),
+        );
+    }
+}
+
 impl Ledger {
     /// The ledger of a node whose planes price by `cards` (instance, sheet) and whose groups are `groups`.
     pub fn new(cards: Vec<(String, RateCard)>, groups: Vec<Group>) -> Self {
@@ -455,6 +542,16 @@ impl Ledger {
     /// Attaches or clears the telemetry [`crate::export::ExportHub`] (`STREAM_LOGS` / `STREAM_TRACES`).
     pub fn set_exports(&self, hub: Option<Arc<crate::export::ExportHub>>) {
         self.exports.store(hub);
+    }
+
+    /// Sets the node's audit chain name (configured `node.id`, default `"admin"`).
+    pub fn set_chain_name(&self, name: &str) {
+        self.journal.set_chain_name(name);
+    }
+
+    /// Hydrates and persists the admin/node audit journal in `store`.
+    pub fn attach_journal_store(&self, store: Arc<crate::store::CoreStore>) {
+        self.journal.attach_store(store);
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -1164,6 +1261,37 @@ impl Ledger {
                     self.latch.stamp(linked_ms);
                 }
             }
+            if sealed.unit.instance != ADMIN {
+                let outcome = match sealed.unit.end {
+                    End::Completed => "ok",
+                    End::Refused(_) => "refused",
+                    End::Failed | End::CallerGone => "error",
+                };
+                let ingress = sealed.unit.ingress_protocol.as_deref().unwrap_or("http");
+                let set_label = crate::frozen_customer_text::METRIC_LABEL_GROUP;
+                let set_name = sealed.unit.named.as_deref().unwrap_or("none");
+                crate::metrics::count(
+                    "busbar_plane_requests_total",
+                    &[
+                        ("plane", sealed.unit.instance.as_str()),
+                        ("ingress_protocol", ingress),
+                        (set_label, set_name),
+                        ("outcome", outcome),
+                    ],
+                    1,
+                );
+                let dur_s = f64::from(u32::try_from(sealed.unit.total_us).unwrap_or(u32::MAX))
+                    / 1_000_000.0;
+                crate::metrics::observe(
+                    "busbar_plane_request_duration_seconds",
+                    &[
+                        ("plane", sealed.unit.instance.as_str()),
+                        ("ingress_protocol", ingress),
+                        (set_label, set_name),
+                    ],
+                    dur_s,
+                );
+            }
             if let Some(hub) = self.exports.load().as_deref() {
                 if sealed.unit.instance != ADMIN {
                     let mut line = String::with_capacity(800);
@@ -1177,6 +1305,9 @@ impl Ledger {
                             busbar_plugin_sdk::export::STREAM_LOGS,
                             tagged.into_bytes(),
                         );
+                    }
+                    if hub.has_traces() {
+                        emit_unit_traces(hub, &sealed.unit);
                     }
                 }
             }
