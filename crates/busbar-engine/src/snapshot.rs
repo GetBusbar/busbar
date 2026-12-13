@@ -2056,7 +2056,7 @@ fn client_for(
         trust.anchors.extend(own.anchors.iter().cloned());
         trust.pins.extend(own.pins.iter().copied());
         if own.client_identity.is_some() {
-            trust.client_identity = own.client_identity.clone();
+            trust.client_identity.clone_from(&own.client_identity);
         }
     }
     busbar_host::tls::Client::new(&trust)

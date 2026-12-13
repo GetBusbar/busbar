@@ -175,7 +175,7 @@ pub(crate) fn policy_with(
         binary_version: env!("CARGO_PKG_VERSION"),
     })?;
     pol.fips_strict = p.fips_strict;
-    pol.first_party_high_water = high_water.clone();
+    pol.first_party_high_water.clone_from(high_water);
     pol.release_keys_floor = release_keys_floor;
     pol.release_enforce_expiry = enforce_expiry;
     #[cfg(feature = "test-harness")]
