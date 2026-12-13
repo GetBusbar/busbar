@@ -39,6 +39,8 @@ fn reject(hook: Option<&str>, status: u16, message: impl Into<String>) -> HookRe
     }
 }
 
+const POLICY_REFUSED_MSG: &str = "the request was refused by policy";
+
 #[derive(Clone, Debug)]
 struct BoundHook {
     name: String,
@@ -47,6 +49,7 @@ struct BoundHook {
     timeout: Duration,
     grant: HookGrant,
     output_overlap_bytes: usize,
+    expose_message: bool,
 }
 
 struct TapJob {
@@ -77,7 +80,7 @@ fn find_hook_image<'a>(images: &'a [Image], module: &str) -> Option<&'a Image> {
 
 fn spawn_tap_worker() -> tokio::sync::mpsc::Sender<TapJob> {
     let (tx, mut rx) = tokio::sync::mpsc::channel::<TapJob>(TAP_QUEUE_CAP);
-    crate::export::spawn_rt("busbar-hook-taps".into(), async move {
+    let _ = crate::export::spawn_rt("busbar-hook-taps".into(), async move {
         while let Some(job) = rx.recv().await {
             let _ = job.hook.call(job.point, &job.view, job.timeout).await;
         }
@@ -280,6 +283,7 @@ impl HookRuntime {
             timeout: Duration::from_millis(def.timeout_ms),
             grant: def.grant,
             output_overlap_bytes: def.output_overlap_bytes,
+            expose_message: def.expose_message,
         })
     }
 
@@ -349,7 +353,7 @@ impl HookRuntime {
                         .call(h::POINT_ROUTE, &wview, Duration::from_secs(2))
                         .await
                     {
-                        Self::apply_route_outcome(Some(word), &outcome, members, eligible)?;
+                        Self::apply_route_outcome(Some(word), false, &outcome, members, eligible)?;
                     }
                 }
             }
@@ -377,7 +381,13 @@ impl HookRuntime {
             };
             let view = granted.as_deref().unwrap_or(&base_view);
             match bound.hook.call(h::POINT_ROUTE, view, bound.timeout).await {
-                Ok(out) => Self::apply_route_outcome(Some(&bound.name), &out, members, eligible)?,
+                Ok(out) => Self::apply_route_outcome(
+                    Some(&bound.name),
+                    bound.expose_message,
+                    &out,
+                    members,
+                    eligible,
+                )?,
                 Err(why) if bound.on_error == HookOnError::FailClosed => {
                     return Err(reject(Some(&bound.name), 503, why));
                 }
@@ -389,6 +399,7 @@ impl HookRuntime {
 
     fn apply_route_outcome(
         hook: Option<&str>,
+        expose_message: bool,
         outcome: &busbar_host::kinds::HookOutcome,
         members: &[crate::snapshot::Member],
         eligible: &mut Vec<usize>,
@@ -401,10 +412,14 @@ impl HookRuntime {
                     .is_some_and(|m| outcome.restrict.iter().any(|r| r.as_ref() == m.name))
             }),
             h::VERB_REJECT => {
-                let msg = outcome
-                    .message
-                    .clone()
-                    .unwrap_or_else(|| "request rejected by hook".into());
+                let msg = if expose_message {
+                    outcome
+                        .message
+                        .clone()
+                        .unwrap_or_else(|| POLICY_REFUSED_MSG.into())
+                } else {
+                    POLICY_REFUSED_MSG.into()
+                };
                 return Err(reject(hook, outcome.reject_status.unwrap_or(403), msg));
             }
             _ => {}
@@ -442,8 +457,11 @@ impl HookRuntime {
             Ok(out) if out.verb == h::VERB_REJECT => Err(reject(
                 Some(&bound.name),
                 out.reject_status.unwrap_or(403),
-                out.message
-                    .unwrap_or_else(|| format!("rejected by {stage} hook")),
+                if bound.expose_message {
+                    out.message.unwrap_or_else(|| POLICY_REFUSED_MSG.into())
+                } else {
+                    POLICY_REFUSED_MSG.into()
+                },
             )),
             Ok(out) if out.verb == h::VERB_REWRITE => {
                 if bound.grant != HookGrant::Rw {

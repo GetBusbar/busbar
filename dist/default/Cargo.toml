@@ -38,6 +38,7 @@ busbar-plane-agents = { workspace = true }
 busbar-plane-streams = { workspace = true }
 busbar-plane-decisions = { workspace = true }
 busbar-hook-ranking = { workspace = true }
+busbar-hook-complexity = { workspace = true }
 busbar-auth-admin-tokens = { workspace = true }
 busbar-auth-header = { workspace = true }
 busbar-auth-sigv4 = { workspace = true }
@@ -65,7 +66,7 @@ crossing-witness = []
 
 # THE RC3 LINKED TABLE (crates/busbar-core/build.rs): `<alias>=<crate>` rows, each crate's `PLUGIN` header.
 [package.metadata.busbar.rc3]
-linked = ["store-memory=busbar-store-memory", "secret-env=busbar-secret-env", "secret-file=busbar-secret-file", "transport-http=busbar-transport-http", "transport-webrtc=busbar-transport-webrtc", "plane-models-door=busbar-plane-models", "plane-decisions=busbar-plane-decisions", "plane-tools-door=busbar-plane-tools", "plane-streams=busbar-plane-streams", "plane-agents-door=busbar-plane-agents", "hooks-ranking=busbar-hook-ranking", "auth-admin-tokens=busbar-auth-admin-tokens", "auth-header=busbar-auth-header", "auth-sigv4=busbar-auth-sigv4", "auth-oauth=busbar-auth-oauth"]
+linked = ["store-memory=busbar-store-memory", "secret-env=busbar-secret-env", "secret-file=busbar-secret-file", "transport-http=busbar-transport-http", "transport-webrtc=busbar-transport-webrtc", "plane-models-door=busbar-plane-models", "plane-decisions=busbar-plane-decisions", "plane-tools-door=busbar-plane-tools", "plane-streams=busbar-plane-streams", "plane-agents-door=busbar-plane-agents", "hooks-ranking=busbar-hook-ranking", "hooks-complexity=busbar-hook-complexity", "auth-admin-tokens=busbar-auth-admin-tokens", "auth-header=busbar-auth-header", "auth-sigv4=busbar-auth-sigv4", "auth-oauth=busbar-auth-oauth"]
 
 # THE ADMIN API DOCUMENT this distribution publishes: the OpenAPI document its admin listener serves at
 # `GET /api/v1/admin/openapi.json`, describing the planes linked here. The build script gzips it into the

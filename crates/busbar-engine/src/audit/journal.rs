@@ -7,7 +7,7 @@
 
 use std::collections::VecDeque;
 use std::fmt::Write as _;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
 use super::{lock, now_ms, quote, Ledger};
 
@@ -23,6 +23,7 @@ const GENESIS: &str = "000000000000000000000000000000000000000000000000000000000
 #[derive(Debug)]
 struct Row {
     seq: u64,
+    chain: String,
     action: String,
     resource: String,
     text: String,
@@ -30,8 +31,8 @@ struct Row {
 
 impl Row {
     /// Whether the filters admit the row: `action` names its action or its family (`key` admits `key.create`),
-    /// `resource` names its resource.
-    fn admitted(&self, action: Option<&str>, resource: Option<&str>) -> bool {
+    /// `resource` names its resource, `chain` names its chain.
+    fn admitted(&self, action: Option<&str>, resource: Option<&str>, chain: Option<&str>) -> bool {
         let family = action.is_none_or(|want| {
             self.action == want
                 || self
@@ -39,7 +40,9 @@ impl Row {
                     .strip_prefix(want)
                     .is_some_and(|rest| rest.starts_with('.'))
         });
-        family && resource.is_none_or(|want| self.resource == want)
+        family
+            && resource.is_none_or(|want| self.resource == want)
+            && chain.is_none_or(|want| self.chain == want)
     }
 }
 
@@ -48,15 +51,112 @@ pub fn audit_position(id: &str) -> Option<u64> {
     id.strip_prefix("a1.")?.parse().ok()
 }
 
+const AUDIT_STORE_INSTANCE: &str = "busbar.audit-journal";
+const AUDIT_STORE_SCHEMA: &str = "journal.v1";
+
 /// The rows, and the hash of the newest.
 #[derive(Debug, Default)]
 pub(super) struct Journal {
     rows: Mutex<(VecDeque<Row>, u64, String)>,
+    chain: RwLock<String>,
+    store: Mutex<Option<Arc<crate::store::CoreStore>>>,
 }
 
 impl Journal {
     fn rows(&self) -> MutexGuard<'_, (VecDeque<Row>, u64, String)> {
         lock(&self.rows)
+    }
+
+    fn chain_name(&self) -> String {
+        let guard = self
+            .chain
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.is_empty() {
+            "admin".to_owned()
+        } else {
+            guard.clone()
+        }
+    }
+
+    pub(super) fn set_chain_name(&self, name: &str) {
+        let mut guard = self
+            .chain
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.clear();
+        guard.push_str(name);
+    }
+
+    pub(super) fn attach_store(&self, store: Arc<crate::store::CoreStore>) {
+        use busbar_plugin_sdk::json::{self, JsonValueTrait as _};
+        let chain_schema = format!("{AUDIT_STORE_SCHEMA}.{}", self.chain_name());
+        if let Ok(scanned) =
+            crate::store::host_scan_sync(&store, AUDIT_STORE_INSTANCE, &chain_schema)
+        {
+            let mut rows = self.rows();
+            let (held, last, head) = &mut *rows;
+            for (key_bytes, val_bytes) in scanned {
+                let Ok(arr) = <[u8; 8]>::try_from(key_bytes.as_slice()) else {
+                    continue;
+                };
+                let seq = u64::from_be_bytes(arr);
+                let Ok(doc) = json::parse_value(&val_bytes) else {
+                    continue;
+                };
+                let (Some(ch), Some(act), Some(res), Some(body)) = (
+                    doc.get("chain").and_then(json::Value::as_str),
+                    doc.get("action").and_then(json::Value::as_str),
+                    doc.get("resource").and_then(json::Value::as_str),
+                    doc.get("text").and_then(json::Value::as_str),
+                ) else {
+                    continue;
+                };
+                if let Some((_, h)) = body.rsplit_once(r#","hash":""#) {
+                    h.trim_end_matches('"').clone_into(head);
+                }
+                *last = (*last).max(seq);
+                if held.len() >= ROWS_MAX {
+                    held.pop_front();
+                }
+                held.push_back(Row {
+                    seq,
+                    chain: ch.to_owned(),
+                    action: act.to_owned(),
+                    resource: res.to_owned(),
+                    text: body.to_owned(),
+                });
+            }
+        }
+        *lock(&self.store) = Some(store);
+    }
+
+    fn persist_row(&self, row: &Row) {
+        let Some(store) = lock(&self.store).clone() else {
+            return;
+        };
+        let chain_schema = format!("{AUDIT_STORE_SCHEMA}.{}", row.chain);
+        let key = row.seq.to_be_bytes();
+        let payload = busbar_plugin_sdk::json::json!({
+            "chain": row.chain,
+            "action": row.action,
+            "resource": row.resource,
+            "text": row.text,
+        });
+        if let Ok(bytes) = busbar_plugin_sdk::json::to_vec(&payload) {
+            if let Err(why) = crate::store::host_put_sync(
+                &store,
+                AUDIT_STORE_INSTANCE,
+                &chain_schema,
+                &key,
+                &bytes,
+            ) {
+                eprintln!(
+                    "busbar: audit journal persist failed for chain '{}' seq {}: {why}",
+                    row.chain, row.seq
+                );
+            }
+        }
     }
 }
 
@@ -118,10 +218,12 @@ impl Ledger {
         } else {
             head.as_str()
         };
+        let chain = self.journal.chain_name();
         let mut text = String::with_capacity(512);
         let _ = write!(
             text,
-            r#"{{"chain":"admin","seq":{last},"ts":{},"at_ms":{at_ms},"action":{},"resource":{},"outcome":{},"principal":{},"prev_hash":"{prev}","scheme":1,"config_generation":null,"sections_changed":[],"request_id":{},"client_request_id":null,"idempotency_key":{},"operation_id":null,"trace_id":null,"kind":{},"instance":{},"severity":{},"message":{},"unconditional":null,"data":{data}"#,
+            r#"{{"chain":{},"seq":{last},"ts":{},"at_ms":{at_ms},"action":{},"resource":{},"outcome":{},"principal":{},"prev_hash":"{prev}","scheme":1,"config_generation":null,"sections_changed":[],"request_id":{},"client_request_id":null,"idempotency_key":{},"operation_id":null,"trace_id":null,"kind":{},"instance":{},"severity":{},"message":{},"unconditional":null,"data":{data}"#,
+            quote(&chain),
             at_ms / 1000,
             quote(action),
             quote(resource),
@@ -142,12 +244,15 @@ impl Ledger {
         if held.len() >= ROWS_MAX {
             held.pop_front();
         }
-        held.push_back(Row {
+        let row = Row {
             seq: *last,
+            chain,
             action: action.to_owned(),
             resource: resource.to_owned(),
             text,
-        });
+        };
+        self.journal.persist_row(&row);
+        held.push_back(row);
         *head = hash;
     }
 
@@ -204,11 +309,12 @@ impl Ledger {
     /// The live audit stream: the admin chain's rows past position `after` that `query`'s `action` and `resource`
     /// admit, oldest first, at most `max`, each with its position, its event id and its text.
     pub fn audit_from(&self, query: &str, after: u64, max: usize) -> Vec<(u64, String, String)> {
-        let (mut action, mut resource) = (None, None);
+        let (mut action, mut resource, mut chain) = (None, None, None);
         for pair in query.split('&') {
             match pair.split_once('=') {
                 Some(("action", value)) => action = Some(value),
                 Some(("resource", value)) => resource = Some(value),
+                Some(("chain", value)) => chain = Some(value),
                 _ => {}
             }
         }
@@ -216,7 +322,7 @@ impl Ledger {
         let admitted = rows
             .0
             .iter()
-            .filter(|row| row.seq > after && row.admitted(action, resource));
+            .filter(|row| row.seq > after && row.admitted(action, resource, chain));
         let mut out = Vec::new();
         for row in admitted.take(max) {
             out.push((
@@ -229,16 +335,17 @@ impl Ledger {
     }
 
     /// `GET /audit`: one page of the admin chain's rows the query admits (`action`: the action or its family,
-    /// `key` admits `key.create`; `resource`), in `order` (`desc` by default), from its `cursor`, at most its
+    /// `key` admits `key.create`; `resource`; `chain`), in `order` (`desc` by default), from its `cursor`, at most its
     /// `limit`. `Err`: the query is refused (rc1's reason, its message).
     pub fn audit(&self, query: &str) -> Result<String, (&'static str, &'static str)> {
-        let (mut action, mut resource) = (None, None);
+        let (mut action, mut resource, mut chain) = (None, None, None);
         let (mut limit, mut after, mut descending) = (LIMIT_DEFAULT, None, true);
         for pair in query.split('&').filter(|p| !p.is_empty()) {
             let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
             match name {
                 "action" => action = Some(value),
                 "resource" => resource = Some(value),
+                "chain" => chain = Some(value),
                 "order" => {
                     descending = match value {
                         "desc" => true,
@@ -265,7 +372,7 @@ impl Ledger {
                 _ => {}
             }
         }
-        let admits = |row: &Row| row.admitted(action, resource);
+        let admits = |row: &Row| row.admitted(action, resource, chain);
         let rows = self.journal.rows();
         let held = &rows.0;
         let past = |row: &Row| {

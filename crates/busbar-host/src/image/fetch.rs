@@ -109,11 +109,13 @@ async fn fetch_one(
         return Err(format!("plugins.fetch: invalid filename '{f}'"));
     }
     let safe = printable_url(&spec.url);
+    let mut existing_pin_mismatch = false;
     if let Some(pin) = spec.sha256.as_deref() {
-        let ok = std::fs::read(dir.join(f))
-            .is_ok_and(|b| hex_lower(&busbar_crypto::sha256(&b)).eq_ignore_ascii_case(pin));
-        if ok {
-            return Ok(FetchOutcome::Cached { filename: f.into() });
+        if let Ok(bytes) = std::fs::read(dir.join(f)) {
+            if hex_lower(&busbar_crypto::sha256(&bytes)).eq_ignore_ascii_case(pin) {
+                return Ok(FetchOutcome::Cached { filename: f.into() });
+            }
+            existing_pin_mismatch = true;
         }
     }
     let reach = if outbound.allow_private {
@@ -131,21 +133,38 @@ async fn fetch_one(
         reach,
         plaintext: false,
     };
-    let fetched = fetch(transport, outbound, req)
-        .await
-        .map_err(|e| format!("plugins.fetch '{safe}': download failed ({e:?})"))?;
+    let fetched = fetch(transport, outbound, req).await.map_err(|e| {
+        if existing_pin_mismatch {
+            format!(
+                "plugins.fetch failed before plugins.dir was scanned: \"{f}\" does not match the pin \
+                 (refused before its signature is checked); refetch failed ({safe}: {e:?})"
+            )
+        } else {
+            format!(
+                "plugins.fetch failed before plugins.dir was scanned: '{safe}' (\"{f}\"): download failed ({e:?})"
+            )
+        }
+    })?;
     let st = fetched.status;
     if st != 200 {
-        return Err(format!(
-            "plugins.fetch '{safe}': unexpected HTTP status {st}"
-        ));
+        return Err(if existing_pin_mismatch {
+            format!(
+                "plugins.fetch failed before plugins.dir was scanned: \"{f}\" does not match the pin \
+                 (refused before its signature is checked); refetch failed ({safe}: HTTP {st})"
+            )
+        } else {
+            format!(
+                "plugins.fetch failed before plugins.dir was scanned: '{safe}' (\"{f}\"): unexpected HTTP status {st}"
+            )
+        });
     }
     let bytes = fetched.body.as_slice();
     if let Some(pin) = spec.sha256.as_deref() {
         let got = hex_lower(&busbar_crypto::sha256(bytes));
         if !got.eq_ignore_ascii_case(pin) {
             return Err(format!(
-                "plugins.fetch '{safe}': sha256 mismatch: expected {pin}, got {got} (not written)"
+                "plugins.fetch failed before plugins.dir was scanned: \"{f}\" does not match the pin \
+                 (refused before its signature is checked): expected {pin}, got {got} (not written)"
             ));
         }
     }
