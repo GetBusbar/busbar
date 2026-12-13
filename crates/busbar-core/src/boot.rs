@@ -855,7 +855,7 @@ fn boot(
     built_in: &[Linked],
     build: crate::Build,
     argv: &Argv,
-    preopened: Option<Arc<busbar_engine::store::CoreStore>>,
+    mut preopened: Option<Arc<busbar_engine::store::CoreStore>>,
 ) -> Result<u8, Refused> {
     retired_notices();
     let release = busbar_artifact_metadata::release::RELEASE;
@@ -950,7 +950,7 @@ fn boot(
             )?);
         }
         // Open Store BEFORE loading remaining dropped-in plugins so downgrade and keys-rollback floors gate dlopen.
-        let opened = busbar_engine::store::opening_with(&images, &settled, preopened)?;
+        let opened = busbar_engine::store::opening_with(&images, &settled, preopened.take())?;
         let floors = match opened.1.as_ref() {
             Some(core_store) => read_plugin_floors(core_store).map_err(boot_fatal)?,
             None => busbar_host::image::dir::LoadFloors::default(),
@@ -1467,7 +1467,7 @@ fn read_plugin_floors(
         store,
         "plugins",
         "high_water",
-        Default::default(),
+        std::collections::BTreeMap::new(),
         |m, k, v| {
             let n =
                 String::from_utf8(k.to_vec()).map_err(|_| "corrupt high-water name".to_owned())?;

@@ -17,7 +17,7 @@ use busbar_plugin_sdk::ffi::KindCode;
 use busbar_plugin_sdk::records::Records;
 use busbar_plugin_sdk::yaml::{self, prelude::*};
 
-use crate::{configured, hex, object, quote, rlock, wlock, Admin, Answer, Instance, Live, Who};
+use crate::{hex, object, quote, rlock, wlock, Admin, Answer, Instance, Live, Who};
 
 /// The built-in key verifier's chain name.
 const KEYS: &str = "keys";
