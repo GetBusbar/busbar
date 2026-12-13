@@ -296,19 +296,36 @@ fn restore_config(argv: &Argv) -> (String, String, u8) {
     }
 }
 
-/// `--principal-transition`: dispatches to `busbar_engine::transition::run`.
-fn principal_transition(
-    linked: &[Linked],
-    build: Build,
+fn prepare_transition(
+    rows: &[Linked],
     argv: &Argv,
-) -> (String, String, u8, bool) {
-    let [input, action, attestation, bootstrap] = &argv.transition;
-    let path = busbar_config::locate(argv.config.as_deref());
-    let settled = match busbar_config::load(&path, argv.providers.as_deref()) {
-        Ok(s) => s,
+) -> Result<(busbar_config::Settled, Vec<busbar_host::Image>), Refusal> {
+    let settled = busbar_config::load(
+        &busbar_config::locate(argv.config.as_deref()),
+        argv.providers.as_deref(),
+    )?;
+    let mut images = crate::admit_all(rows)?;
+    if settled.plugins.enabled {
+        busbar_host::image::dir::preflight(&settled.plugins, &images)
+            .map_err(|w| Refusal::new(9007, w))?;
+        let start = u32::try_from(images.len()).unwrap_or(0);
+        images.extend(busbar_host::image::dir::load_ready(
+            &settled.plugins,
+            start,
+            &images,
+        )?);
+        busbar_engine::transition::verify_release_pins(&images)?;
+    }
+    Ok((settled, images))
+}
+
+/// `--principal-transition`: dispatches to `busbar_engine::transition::run`.
+fn principal_transition(rows: &[Linked], build: Build, argv: &Argv) -> (String, String, u8, bool) {
+    let (settled, images) = match prepare_transition(rows, argv) {
+        Ok(pair) => pair,
         Err(r) => return (String::new(), format!("[error] {r}\n"), FAILURE, false),
     };
-    let images = crate::admit_all(linked).unwrap_or_default();
+    let [input, action, attestation, bootstrap] = &argv.transition;
     let res = busbar_engine::transition::run(
         &images,
         &settled,
@@ -321,7 +338,7 @@ fn principal_transition(
         (
             String::new(),
             String::new(),
-            crate::boot::serve_with_store(linked, build, argv, res.store),
+            crate::boot::serve_with_store(rows, build, argv, res.store),
             true,
         )
     } else {

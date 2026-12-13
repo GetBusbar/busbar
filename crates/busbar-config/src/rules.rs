@@ -74,11 +74,11 @@ pub(crate) struct Judged {
 pub(crate) fn judge(doc: &Value, providers: &[Provider]) -> Judged {
     let stamped = doc.get("config_version").is_some();
     let mut refusals = Vec::new();
-    // rc1's `open_relay_by_omission`: a stamped document with no `auth:` block is refused, never run open.
-    if stamped && doc.get("auth").is_none_or(Value::is_null) {
+    // rc1's `open_relay_by_omission`: a stamped document with an empty/omitted `auth.chain` is refused, never run open.
+    if let Some(found) = open_relay(doc).filter(|_| stamped) {
         let listen = doc.get("listen").and_then(Value::as_str);
         refusals.push(format!(
-            "no `auth:` block (BUSBAR-8014): busbar refuses to boot as an open relay that anyone who can reach {} \
+            "{found} (`auth.chain` is empty) (BUSBAR-8014): busbar refuses to boot as an open relay that anyone who can reach {} \
              may use to spend the configured provider credentials; {OPEN_RELAY_REMEDY}",
             listen.unwrap_or(crate::load::DEFAULT_LISTEN)
         ));
