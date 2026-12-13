@@ -274,6 +274,15 @@ impl<const LE: bool> Framed<LE> {
         }
     }
 
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+    pub fn as_slice(&self) -> &[u8] {
+        &self.0
+    }
+    pub fn extend(&mut self, raw: &[u8]) {
+        self.0.extend_from_slice(raw);
+    }
     pub fn finish(self) -> Vec<u8> {
         self.0
     }

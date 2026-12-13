@@ -8,6 +8,7 @@
 //! presented and rejected credential is never handed on). A core key (`bbk_`) is judged by `keys` alone and never
 //! shown to a plugin. A walk that ends with no identity is the one unverified answer ([`UNVERIFIED`]).
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use busbar_config::Member;
@@ -193,7 +194,7 @@ impl Chain {
                         continue;
                     };
                     if let Some((id, delegate)) = keys.verify_delegate(token) {
-                        if keys.get(&id).is_some_and(|key| !key.enabled) {
+                        if keys.entry(&id).is_some_and(|e| !e.key.enabled) {
                             return Outcome::Disabled;
                         }
                         let held = Held {
@@ -208,7 +209,7 @@ impl Chain {
                         });
                     }
                     return match keys.verified(token) {
-                        Some((id, _, _)) if keys.get(&id).is_some_and(|key| !key.enabled) => {
+                        Some((id, _, _)) if keys.entry(&id).is_some_and(|e| !e.key.enabled) => {
                             Outcome::Disabled
                         }
                         Some((id, admin, held)) => {
@@ -238,7 +239,7 @@ impl Chain {
                             }
                         }
                         return match keys.issued_owner(kind, &subject) {
-                            Some((id, _, _)) if keys.get(&id).is_some_and(|key| !key.enabled) => {
+                            Some((id, _, _)) if keys.entry(&id).is_some_and(|e| !e.key.enabled) => {
                                 Outcome::Disabled
                             }
                             Some((id, admin, held)) => {
@@ -569,11 +570,20 @@ impl std::fmt::Debug for Ticket {
     }
 }
 
+/// One key row paired with its precomputed data-plane grants, published lock-free via `ArcSwap`.
+#[derive(Debug)]
+pub(crate) struct KeyEntry {
+    pub(crate) key: Key,
+    pub(crate) grants: crate::grants::Grants,
+}
+
 /// The key table, held in memory (the memory store's lifetime: a restart forgets it), the signer of its tokens, and
 /// the delegated tokens revoked by id.
 #[derive(Debug)]
 pub struct Keys {
     rows: Mutex<Vec<Key>>,
+    /// Lock-free O(1) snapshot of `rows` by key id with precomputed `Grants`.
+    index: arc_swap::ArcSwap<HashMap<String, Arc<KeyEntry>>>,
     /// `None`: no secret could be had; no key is minted and no token verifies.
     signer: arc_swap::ArcSwapOption<crate::tokens::Signer>,
     /// rc1's revoked delegate ids, each until the expiry its id states.
@@ -617,6 +627,7 @@ impl Keys {
     pub fn signed_by(signer: Option<crate::tokens::Signer>) -> Self {
         Self {
             rows: Mutex::default(),
+            index: arc_swap::ArcSwap::from_pointee(HashMap::new()),
             signer: arc_swap::ArcSwapOption::new(signer.map(Arc::new)),
             revoked: Mutex::default(),
             replays: Mutex::default(),
@@ -626,6 +637,24 @@ impl Keys {
             store: Mutex::default(),
             persist_lock: Mutex::default(),
         }
+    }
+
+    fn sync_index(&self, rows: &[Key]) {
+        let mut map = HashMap::with_capacity(rows.len());
+        for key in rows {
+            map.insert(
+                key.id.clone(),
+                Arc::new(KeyEntry {
+                    grants: key.data_grants(),
+                    key: key.clone(),
+                }),
+            );
+        }
+        self.index.store(Arc::new(map));
+    }
+
+    pub(crate) fn entry(&self, id: &str) -> Option<Arc<KeyEntry>> {
+        self.index.load().get(id).cloned()
     }
 
     /// Hydrates persisted keys from `store` and persists future key mutations into `store`.
@@ -641,6 +670,7 @@ impl Keys {
                         rows.push(key);
                     }
                 }
+                self.sync_index(&rows);
             }
         }
         *locked(&self.store) = Some(store);
@@ -742,7 +772,11 @@ impl Keys {
             generation: generation()?,
         };
         let token = signer.mint_for(&key.id, exp, &key.generation, key.audience.as_deref());
-        locked(&self.rows).push(key.clone());
+        {
+            let mut rows = locked(&self.rows);
+            rows.push(key.clone());
+            self.sync_index(&rows);
+        }
         self.persist();
         Ok((key, token))
     }
@@ -757,8 +791,8 @@ impl Keys {
     pub fn verified(&self, token: &str) -> Option<(String, Option<String>, Held)> {
         let now = now_s();
         let claims = self.signer.load_full()?.key_claims_any(token, now)?;
-        let rows = locked(&self.rows);
-        let key = rows.iter().find(|key| key.id == claims.sub)?;
+        let index = self.index.load();
+        let key = &index.get(&claims.sub)?.key;
         (key.stands(now)
             && claims.g.as_deref() == Some(key.generation.as_str())
             && claims.audience == key.audience)
@@ -788,8 +822,8 @@ impl Keys {
         }
         let now = now_s();
         let (claims, token_expired) = self.signer.load_full()?.signed_key_claims(token, now)?;
-        let rows = locked(&self.rows);
-        let key = rows.iter().find(|key| key.id == claims.sub)?;
+        let index = self.index.load();
+        let key = &index.get(&claims.sub)?.key;
         key.admin.as_ref()?;
         if key.revoked || claims.g.as_deref() != Some(key.generation.as_str()) {
             return Some("credential_revoked");
@@ -824,10 +858,10 @@ impl Keys {
         let Some(claims) = signer.key_claims_any(token, now) else {
             return false;
         };
-        let rows = locked(&self.rows);
-        rows.iter()
-            .find(|key| key.id == claims.sub)
-            .is_some_and(|key| key.expires_at.is_some_and(|at| at <= now))
+        self.index
+            .load()
+            .get(&claims.sub)
+            .is_some_and(|e| e.key.expires_at.is_some_and(|at| at <= now))
     }
 
     /// The root key of a delegated token (`bbd_`) this table's signer signed and the token's claims, while its root
@@ -838,8 +872,8 @@ impl Keys {
         if self.any_revoked(&delegate.ids) {
             return None;
         }
-        let rows = locked(&self.rows);
-        let key = rows.iter().find(|key| key.id == delegate.sub)?;
+        let index = self.index.load();
+        let key = &index.get(&delegate.sub)?.key;
         (key.stands(now) && delegate.g.as_deref() == Some(key.generation.as_str()))
             .then(|| (key.id.clone(), delegate))
     }
@@ -933,7 +967,9 @@ impl Keys {
                     }
                     key.grants = grants;
                     let token = signer.mint(&key.id, exp, &key.generation);
-                    (key.clone(), token)
+                    let out = (key.clone(), token);
+                    self.sync_index(&rows);
+                    out
                 }
                 None => {
                     let key = Key {
@@ -955,6 +991,7 @@ impl Keys {
                     };
                     let token = signer.mint(&key.id, exp, &key.generation);
                     rows.push(key.clone());
+                    self.sync_index(&rows);
                     (key, token)
                 }
             }
@@ -1010,7 +1047,15 @@ impl Keys {
             .map(|issued| (issued.key.clone(), issued.secret.0.clone()));
         let now = now_s();
         match owner {
-            Some((key, secret)) if self.get(&key).is_some_and(|key| key.stands(now)) => secret,
+            Some((key, secret))
+                if self
+                    .index
+                    .load()
+                    .get(&key)
+                    .is_some_and(|e| e.key.stands(now)) =>
+            {
+                secret
+            }
             Some((_, mut secret)) => {
                 secret.fill(0);
                 Vec::new()
@@ -1027,14 +1072,15 @@ impl Keys {
             .find(|issued| issued.kind == kind && issued.public_id == id)
             .map(|issued| issued.key.clone())?;
         let now = now_s();
-        let key = self.get(&owner).filter(|key| key.stands(now))?;
+        let index = self.index.load();
+        let key = &index.get(&owner).filter(|e| e.key.stands(now))?.key;
         let held = Held {
             g: key.generation.clone(),
             exp: key
                 .expires_at
                 .unwrap_or_else(|| now.saturating_add(KEY_TTL_S)),
         };
-        Some((key.id, key.admin, held))
+        Some((key.id.clone(), key.admin.clone(), held))
     }
 
     /// Claims `key` for the verifier `scope` for `ttl` seconds (clamped to 1..=86,400, rc1's ReplayRec rule): `true`
@@ -1061,7 +1107,7 @@ impl Keys {
 
     /// The key `id`.
     pub fn get(&self, id: &str) -> Option<Key> {
-        locked(&self.rows).iter().find(|key| key.id == id).cloned()
+        self.index.load().get(id).map(|e| e.key.clone())
     }
 
     /// Every key, oldest first.
@@ -1071,28 +1117,28 @@ impl Keys {
 
     /// Revokes the key `id`: its token is refused from now on. The key as revoked, when it exists.
     pub fn revoke(&self, id: &str) -> Option<Key> {
-        let revoked = {
-            let mut rows = locked(&self.rows);
-            let key = rows.iter_mut().find(|key| key.id == id)?;
-            key.revoked = true;
-            key.clone()
-        };
+        let mut rows = locked(&self.rows);
+        let key = rows.iter_mut().find(|key| key.id == id)?;
+        key.revoked = true;
+        let out = key.clone();
+        self.sync_index(&rows);
+        drop(rows);
         self.publish();
-        Some(revoked)
+        Some(out)
     }
 
     /// Applies `change` to the key `id` (not deleted). The key as changed, when it exists.
     pub fn change(&self, id: &str, change: impl FnOnce(&mut Key)) -> Option<Key> {
-        let changed = {
-            let mut rows = locked(&self.rows);
-            let key = rows
-                .iter_mut()
-                .find(|key| key.id == id && key.deleted_at.is_none())?;
-            change(key);
-            key.clone()
-        };
+        let mut rows = locked(&self.rows);
+        let key = rows
+            .iter_mut()
+            .find(|key| key.id == id && key.deleted_at.is_none())?;
+        change(key);
+        let out = key.clone();
+        self.sync_index(&rows);
+        drop(rows);
         self.publish();
-        Some(changed)
+        Some(out)
     }
 
     /// Deletes the key `id`: its token is refused from now on. The key as deleted, when it existed.
@@ -1120,7 +1166,9 @@ impl Keys {
                 &key.generation,
                 key.audience.as_deref(),
             );
-            (key.clone(), token)
+            let out = (key.clone(), token);
+            self.sync_index(&rows);
+            out
         };
         self.publish();
         Ok(Some(rotated))
@@ -1147,8 +1195,8 @@ impl Keys {
     /// What an answer admitted on the key `id` stands on: the generation its credential was verified at (`held`), the
     /// key's group and admin standing, and the delegated token ids it came through (none for a key's own token).
     pub(crate) fn admission(&self, id: &str, held: &Held, ids: &[String]) -> Option<Admission> {
-        let rows = locked(&self.rows);
-        let key = rows.iter().find(|key| key.id == id)?;
+        let index = self.index.load();
+        let key = &index.get(id)?.key;
         Some(Admission {
             id: key.id.clone(),
             generation: held.g.clone(),
@@ -1168,11 +1216,12 @@ impl Keys {
         if self.any_revoked(&admitted.ids) {
             return Some("revoked");
         }
-        let rows = locked(&self.rows);
-        let Some(key) = rows.iter().find(|key| key.id == admitted.id) else {
+        let index = self.index.load();
+        let Some(entry) = index.get(&admitted.id) else {
             return Some("deleted");
         };
-        let narrowed = walked.is_some_and(|(term, name)| !key.data_grants().permits(term, name));
+        let key = &entry.key;
+        let narrowed = walked.is_some_and(|(term, name)| !entry.grants.permits(term, name));
         let why = if key.revoked {
             "revoked"
         } else if key.deleted_at.is_some() {
@@ -1196,10 +1245,7 @@ impl Keys {
     /// When the key `id`'s row stops standing by time alone (its `expires_at`); a credential's own expiry is the
     /// answer's to hold.
     pub(crate) fn deadline(&self, id: &str) -> Option<u64> {
-        locked(&self.rows)
-            .iter()
-            .find(|key| key.id == id)
-            .and_then(|key| key.expires_at)
+        self.index.load().get(id).and_then(|e| e.key.expires_at)
     }
 }
 

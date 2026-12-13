@@ -11,6 +11,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::future::Future;
 use std::net::{SocketAddr, ToSocketAddrs as _};
+use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -55,6 +56,10 @@ pub struct Request {
 pub trait Respond {
     /// Frames `pieces` of the answer (see [`Session::emit`]); the bytes go out at the next [`Respond::flush`].
     fn emit(&mut self, pieces: u32, arg: u32, parts: &[&[u8]]) -> Result<(), String>;
+    /// Whether framed wire bytes are waiting for [`Respond::flush`].
+    fn has_pending(&self) -> bool {
+        true
+    }
     /// Writes what was framed.
     fn flush(&mut self) -> impl Future<Output = Result<(), String>>;
     /// The answer cannot be finished: the connection ends once what was framed is written.
@@ -649,6 +654,7 @@ struct Answer<'c, S> {
     local: &'c str,
     alpn: &'c str,
     stopped: &'c mut watch::Receiver<bool>,
+    sleep: &'c mut Timer,
     upgraded: bool,
     msg_queue: VecDeque<Msg>,
     msg_input: Vec<u8>,
@@ -704,7 +710,11 @@ impl<S> Answer<'_, S> {
             if self.msg_input.is_empty() {
                 off += taken;
             } else {
-                self.msg_input.drain(..taken);
+                if taken == self.msg_input.len() {
+                    self.msg_input.clear();
+                } else {
+                    self.msg_input.drain(..taken);
+                }
             }
             if taken == 0 {
                 if self.msg_input.is_empty() && off < n {
@@ -776,6 +786,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Respond for Answer<'_, S> {
         Ok(())
     }
 
+    fn has_pending(&self) -> bool {
+        !self.out.is_empty()
+    }
+
     async fn flush(&mut self) -> Result<(), String> {
         write(&mut *self.tcp, &mut *self.out).await
     }
@@ -814,7 +828,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Respond for Answer<'_, S> {
                     }
                     continue;
                 }
-                res = read_or_wake(&mut *self.tcp, &mut self.msg_chunk, self.wake) => res,
+                res = read_or_wake(&mut *self.tcp, &mut self.msg_chunk, self.wake, self.sleep) => res,
             };
             let Some(read) = read else {
                 self.wake = None;
@@ -880,13 +894,19 @@ async fn write<S: AsyncWrite + Unpin + ?Sized>(
     tcp: &mut S,
     out: &mut Vec<u8>,
 ) -> Result<(), String> {
-    while !out.is_empty() {
-        let n = tcp.write(out).await.map_err(|e| format!("write: {e}"))?;
+    let mut written = 0;
+    while written < out.len() {
+        let n = tcp
+            .write(&out[written..])
+            .await
+            .map_err(|e| format!("write: {e}"))?;
         if n == 0 {
+            out.drain(..written);
             return Err("write: zero bytes".into());
         }
-        out.drain(..n);
+        written += n;
     }
+    out.clear();
     Ok(())
 }
 
@@ -965,10 +985,11 @@ async fn serve_conn<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
             Ok(begun) => begun,
             Err(e) => return warn("session", &e),
         };
+    let mut sleep = new_timer();
     let meta = (&*upgrades, peer_text.as_str(), local, alpn);
     let Some(mut wake) = settle(
         (&mut tcp, &mut session, &mut out),
-        (&mut inbox, &*exchange, &mut stopped),
+        (&mut inbox, &*exchange, &mut stopped, &mut sleep),
         meta,
         flow,
     )
@@ -984,7 +1005,7 @@ async fn serve_conn<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
         let read = tokio::select! {
             biased;
             _ = stopped.wait_for(|s| *s) => return,
-            res = read_or_wake(&mut tcp, &mut chunk, wake) => res,
+            res = read_or_wake(&mut tcp, &mut chunk, wake, &mut sleep) => res,
         };
         let Some(read) = read else {
             let flow = match session.timer(&mut out, &mut |e| inbox.take(e)) {
@@ -993,7 +1014,7 @@ async fn serve_conn<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
             };
             let Some(next) = settle(
                 (&mut tcp, &mut session, &mut out),
-                (&mut inbox, &*exchange, &mut stopped),
+                (&mut inbox, &*exchange, &mut stopped, &mut sleep),
                 meta,
                 flow,
             )
@@ -1033,12 +1054,14 @@ async fn serve_conn<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
             let taken = flow.taken.min(slice.len());
             if input.is_empty() {
                 off += taken;
+            } else if taken == input.len() {
+                input.clear();
             } else {
                 input.drain(..taken);
             }
             let Some(next) = settle(
                 (&mut tcp, &mut session, &mut out),
-                (&mut inbox, &*exchange, &mut stopped),
+                (&mut inbox, &*exchange, &mut stopped, &mut sleep),
                 meta,
                 flow,
             )
@@ -1059,11 +1082,17 @@ async fn serve_conn<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
 
 type ConnMeta<'a> = (&'a [(String, Arc<Transport>)], &'a str, &'a str, &'a str);
 
+type Timer = Pin<Box<tokio::time::Sleep>>;
+
+fn new_timer() -> Timer {
+    Box::pin(tokio::time::sleep(Duration::ZERO))
+}
+
 /// After one session call: its bytes are written and the requests it completed answered in order. `None`: the
 /// connection is over (closed here). `Some(wake)`: it waits for its next read or for its WAKE_AT time.
 async fn settle<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
     (tcp, session, out): (&mut S, &mut Session, &mut Vec<u8>),
-    (inbox, exchange, stopped): (&mut Inbox, &E, &mut watch::Receiver<bool>),
+    (inbox, exchange, stopped, sleep): (&mut Inbox, &E, &mut watch::Receiver<bool>, &mut Timer),
     (upgrades, peer, local, alpn): ConnMeta<'_>,
     flow: Flow,
 ) -> Option<Option<u64>> {
@@ -1088,6 +1117,7 @@ async fn settle<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
             local,
             alpn,
             stopped: &mut *stopped,
+            sleep: &mut *sleep,
             upgraded: false,
             msg_queue: VecDeque::new(),
             msg_input: Vec::new(),
@@ -1117,14 +1147,16 @@ async fn read_or_wake<S: AsyncRead + Unpin + ?Sized>(
     tcp: &mut S,
     chunk: &mut [u8],
     wake: Option<u64>,
+    sleep: &mut Timer,
 ) -> Option<std::io::Result<usize>> {
     let Some(at) = wake else {
         return Some(tcp.read(chunk).await);
     };
     let due = Duration::from_nanos(at.saturating_sub(vt::mono()));
+    sleep.as_mut().reset(tokio::time::Instant::now() + due);
     tokio::select! {
         biased;
-        () = tokio::time::sleep(due) => None,
+        () = sleep.as_mut() => None,
         read = tcp.read(chunk) => Some(read),
     }
 }
@@ -1178,6 +1210,7 @@ pub struct Upstream {
     closed: bool,
     /// The session's WAKE_AT: its `timer` is due then (the SDK host clock).
     wake: Option<u64>,
+    sleep: Timer,
 }
 
 /// Idle keep-alive limits per `(transport, host, port, tls, reach)` key on one worker.
@@ -1395,6 +1428,7 @@ impl Upstream {
             ended: false,
             closed: flow.close || flow.no_new,
             wake: flow.wake,
+            sleep: new_timer(),
         })
     }
 
@@ -1528,7 +1562,7 @@ impl Upstream {
     /// Reads once (or runs the session's `timer` once its WAKE_AT passes first) and hands the session's events to
     /// `on`. False once the answer ended or the far end closed.
     pub async fn read<F: FnMut(Event<'_>) + ?Sized>(&mut self, on: &mut F) -> Result<bool, String> {
-        let read = read_or_wake(&mut self.tcp, &mut self.chunk, self.wake).await;
+        let read = read_or_wake(&mut self.tcp, &mut self.chunk, self.wake, &mut self.sleep).await;
         let stream = self.stream;
         let (mut ended, mut reset) = (self.ended, false);
         let mut credits = 0u64;
@@ -1593,8 +1627,13 @@ impl Upstream {
                 self.input
                     .extend_from_slice(self.chunk.get(offset..n).unwrap_or_default());
             }
+        } else if offset == self.input.len() {
+            self.input.clear();
         } else {
             self.input.drain(..offset);
+        }
+        if n == self.chunk.len() && self.chunk.len() < 64 * 1024 {
+            self.chunk.resize((self.chunk.len() * 2).min(64 * 1024), 0);
         }
         if credits > 0 {
             self.session.consumed(stream, credits, &mut self.out);

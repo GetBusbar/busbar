@@ -445,20 +445,20 @@ impl SecretCustody {
     /// # Errors
     /// Returns a [`Refusal`] when a secret or trust reference fails resolution, is undeclared, or uses a reserved handle.
     pub fn bind_config(&self, image: &Image, config_json: &str) -> Result<BoundConfig, Refusal> {
-        bind_config_with(image, config_json, true, |key, _| {
+        bind_config_with(image, config_json, |key, _| {
             self.resolve_key_sync(key)
                 .map_err(|why| Refusal::new(BOOT_FATAL, why))
         })
     }
 
     /// `--validate` dry-run equivalent of [`Self::bind_config`]: rewrites `D_SECRET_PATH` and `D_TRUST_PATH`
-    /// references to opaque handles and resolves offline `env`/`file` `D_REF_PATH` references so plugin
-    /// `CHECK` validates the same JSON shape `OPEN` receives.
+    /// references to opaque handles, validates resolved `D_TRUST_PATH` PEM anchors, and resolves offline
+    /// `env`/`file` `D_REF_PATH` references so plugin `CHECK` validates the same JSON shape `OPEN` receives.
     ///
     /// # Errors
-    /// Returns a [`Refusal`] on undeclared secret references, reserved handles, or non-UTF-8 `D_REF_PATH` values.
+    /// Returns a [`Refusal`] on undeclared secret references, reserved handles, invalid trust anchors, or non-UTF-8 `D_REF_PATH` values.
     pub fn bind_check(image: &Image, config_json: &str) -> Result<String, Refusal> {
-        let (out, _, _) = bind_config_with(image, config_json, false, |key, is_secret| {
+        let (out, _, _) = bind_config_with(image, config_json, |key, is_secret| {
             if is_secret {
                 return Ok(Some(SecureVec::default()));
             }
@@ -496,7 +496,6 @@ impl SecretCustody {
 fn bind_config_with(
     image: &Image,
     config_json: &str,
-    validate_trust: bool,
     resolve: impl Fn(&Key, bool) -> Result<Option<SecureVec>, Refusal>,
 ) -> Result<BoundConfig, Refusal> {
     use busbar_plugin_sdk::records::{tag as g, Records};
@@ -580,14 +579,12 @@ fn bind_config_with(
                     pins: Vec::new(),
                     pin_only: false,
                 };
-                if validate_trust {
-                    busbar_host::tls::Client::new(&trust).map_err(|why| {
-                        Refusal::new(
-                            BOOT_FATAL,
-                            format!("D_TRUST_PATH `{pointer}`: invalid trust anchor: {why}"),
-                        )
-                    })?;
-                }
+                busbar_host::tls::Client::new(&trust).map_err(|why| {
+                    Refusal::new(
+                        BOOT_FATAL,
+                        format!("D_TRUST_PATH `{pointer}`: invalid trust anchor: {why}"),
+                    )
+                })?;
                 let handle = u32::try_from(trust_handles.len() + 1)
                     .map_err(|_| Refusal::new(BOOT_FATAL, "too many trust handles"))?;
                 trust_handles.insert(handle, trust);

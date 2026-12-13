@@ -161,6 +161,30 @@ impl Series {
     }
 }
 
+/// Cached handle to a metric series (avoids per-unit label hashing and registry lock on the notary path).
+#[derive(Clone)]
+pub struct SeriesHandle(Arc<Series>);
+
+impl std::fmt::Debug for SeriesHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0.name)
+    }
+}
+
+impl SeriesHandle {
+    pub fn count_add(&self, by: u64) {
+        self.0.value.fetch_add(by, Ordering::AcqRel);
+    }
+    pub fn observe_batch(&self, values: &[f64], at: Instant, width: Duration) {
+        let mut rolling = self
+            .0
+            .rolling
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        values.iter().for_each(|&v| rolling.add(v, at, width));
+    }
+}
+
 /// Every series, by the hash of its kind, name and labels.
 type Table = HashMap<u64, Vec<Arc<Series>>>;
 
@@ -196,19 +220,16 @@ impl Registry {
         }
     }
 
-    fn width(&self) -> Duration {
+    pub fn is_off(&self) -> bool {
+        self.off.load(Ordering::Acquire)
+    }
+
+    pub fn width(&self) -> Duration {
         Duration::from_millis(self.width_ms.load(Ordering::Acquire))
     }
 
-    /// `act` on the series `kind`, `name` and `labels` name, made when it is new; `None` while nothing is recorded.
-    fn on<T>(
-        &self,
-        kind: u32,
-        name: &'static str,
-        labels: Labels<'_>,
-        act: impl FnOnce(&Series) -> T,
-    ) -> Option<T> {
-        if self.off.load(Ordering::Acquire) {
+    fn series(&self, kind: u32, name: &'static str, labels: Labels<'_>) -> Option<Arc<Series>> {
+        if self.is_off() {
             return None;
         }
         let mut hasher = self.hasher.build_hasher();
@@ -220,7 +241,7 @@ impl Registry {
             held.iter().find(|s| s.is(kind, name, labels)).cloned()
         };
         let held = find(&self.table.read().unwrap_or_else(PoisonError::into_inner));
-        let series = held.unwrap_or_else(|| {
+        Some(held.unwrap_or_else(|| {
             let mut table = self.table.write().unwrap_or_else(PoisonError::into_inner);
             find(&table).unwrap_or_else(|| {
                 let made = Arc::new(Series {
@@ -236,8 +257,27 @@ impl Registry {
                 table.entry(hash).or_default().push(Arc::clone(&made));
                 made
             })
-        });
-        Some(act(&series))
+        }))
+    }
+
+    pub fn handle(
+        &self,
+        kind: u32,
+        name: &'static str,
+        labels: Labels<'_>,
+    ) -> Option<SeriesHandle> {
+        self.series(kind, name, labels).map(SeriesHandle)
+    }
+
+    /// `act` on the series `kind`, `name` and `labels` name, made when it is new; `None` while nothing is recorded.
+    fn on<T>(
+        &self,
+        kind: u32,
+        name: &'static str,
+        labels: Labels<'_>,
+        act: impl FnOnce(&Series) -> T,
+    ) -> Option<T> {
+        self.series(kind, name, labels).map(|series| act(&series))
     }
 
     /// Adds `by` to a counter (0 only makes its series); what it held before.
