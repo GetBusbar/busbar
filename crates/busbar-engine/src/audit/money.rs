@@ -259,6 +259,9 @@ pub(super) fn cells_of(sealed: &Sealed) -> Vec<(Cell, i128)> {
         version: String::new(),
         counter,
     };
+    if unit.attempts == 0 && matches!(unit.end, super::End::Refused("hook_veto")) {
+        return Vec::new();
+    }
     let mut cells = vec![(cell(&lane, &provider, Counter::Requests), 1)];
     if !unit.money {
         return cells;
@@ -386,7 +389,7 @@ impl Row {
 /// moves none.
 pub(super) fn uses_of(sealed: &Sealed, buckets: &[(String, u64)]) -> Vec<(Use, i128)> {
     let unit = &sealed.unit;
-    if matches!(unit.end, End::Refused(_)) || unit.instance == ADMIN {
+    if (unit.attempts == 0 && matches!(unit.end, End::Refused(_))) || unit.instance == ADMIN {
         return Vec::new();
     }
     let lane = format!(

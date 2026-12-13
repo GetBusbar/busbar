@@ -53,12 +53,12 @@ pub(crate) fn load_persisted_admin_auth(
         Ok(Err(why)) => return warn(&format!("overlay load failed ({why})")),
         Err(_) => return warn("boot loader panicked"),
     };
-    let Some(seq) = std::str::from_utf8(raw.as_slice())
+    let seq = std::str::from_utf8(raw.as_slice())
         .ok()
         .and_then(|t| yaml::from_str::<Value>(t).ok())
         .and_then(|v| v.as_sequence().cloned())
-        .filter(|s| !s.is_empty())
-    else {
+        .filter(|s| !s.is_empty());
+    let Some(seq) = seq else {
         return warn("overlay is malformed");
     };
     let Some(asked) = seq.iter().map(Value::as_str).collect::<Option<Vec<_>>>() else {
@@ -69,21 +69,21 @@ pub(crate) fn load_persisted_admin_auth(
 }
 
 fn build_chain(asked: &[&str], verifiers: &[crate::Verifier]) -> Result<Chain, String> {
+    let to_link = |&name: &&str| match name {
+        KEYS => Ok(Link::Keys),
+        _ => verifiers
+            .iter()
+            .find(|v| v.name == name)
+            .map(|v| Link::Plugin {
+                name: v.name.clone(),
+                auth: Arc::clone(&v.auth),
+                operator: v.operator,
+            })
+            .ok_or_else(|| name.to_owned()),
+    };
     asked
         .iter()
-        .map(|&name| {
-            if name == KEYS {
-                Ok(Link::Keys)
-            } else if let Some(v) = verifiers.iter().find(|v| v.name == name) {
-                Ok(Link::Plugin {
-                    name: v.name.clone(),
-                    auth: Arc::clone(&v.auth),
-                    operator: v.operator,
-                })
-            } else {
-                Err(name.to_owned())
-            }
-        })
+        .map(to_link)
         .collect::<Result<Vec<_>, _>>()
         .map(Chain)
 }
@@ -334,6 +334,7 @@ impl Admin {
         self.sync_overlay_caches(&settled.source.0);
         *wlock(&self.live) = Live {
             configured: configured(&settled),
+            telemetry_disabled: !settled.telemetry_enabled(),
             source: settled.source,
             providers: settled.providers,
         };
@@ -722,11 +723,10 @@ impl Admin {
                     )
                 },
             )),
-            Some("health" | "schema" | "status") => Some(if found.is_some() {
-                Answer::new(200, format!(r#"{{"name":{},"status":"ok"}}"#, quote(name)))
-            } else {
-                missing_hook(name)
-            }),
+            Some("health" | "schema" | "status") => Some(found.map_or_else(
+                || missing_hook(name),
+                |_| Answer::new(200, format!(r#"{{"name":{},"status":"ok"}}"#, quote(name))),
+            )),
             _ => None,
         }
     }
@@ -750,12 +750,10 @@ impl Admin {
             }
             _ => {
                 let rest = route.strip_prefix("/plugins/")?;
-                let file = if method == "DELETE" {
-                    Some(rest)
-                } else if matches!(method, "GET" | "HEAD") {
-                    rest.strip_suffix("/schema")
-                } else {
-                    None
+                let file = match method {
+                    "DELETE" => Some(rest),
+                    "GET" | "HEAD" => rest.strip_suffix("/schema"),
+                    _ => None,
                 }
                 .filter(|f| !f.is_empty() && !f.contains('/'))?;
                 Some(Answer::refuse(

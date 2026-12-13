@@ -43,6 +43,7 @@ pub struct HookDef {
     pub output_overlap_bytes: usize,
     pub stages: Vec<HookStage>,
     pub tap: bool,
+    pub global: bool,
     pub accept: u8,
 }
 
@@ -129,9 +130,11 @@ impl Settled {
                 .unwrap_or(0);
             let tap = def.get("tap").and_then(Value::as_bool).unwrap_or_else(|| {
                 def.get("mode")
+                    .or_else(|| def.get("kind"))
                     .and_then(Value::as_str)
                     .is_some_and(|m| m == "tap" || m == "notify")
             });
+            let global = def.get("global").and_then(Value::as_bool).unwrap_or(false);
             let stages = parse_stages(def);
             let accept = self.accept(&["hooks", name]);
             out.push(HookDef {
@@ -144,10 +147,24 @@ impl Settled {
                 output_overlap_bytes,
                 stages,
                 tap,
+                global,
                 accept,
             });
         }
         out
+    }
+
+    /// Whether `telemetry.enabled` is true (default true unless explicitly `false`).
+    #[must_use]
+    pub fn telemetry_enabled(&self) -> bool {
+        document(&self.source.0)
+            .ok()
+            .and_then(|d| {
+                d.get("telemetry")
+                    .and_then(|t| t.get("enabled"))
+                    .and_then(Value::as_bool)
+            })
+            .unwrap_or(true)
     }
 
     /// Hook names explicitly attached under `<term>.hooks`.
@@ -185,5 +202,19 @@ impl Settled {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn hook_kind_tap_marks_tap_true() {
+        let settled = crate::load::read(
+            "config_version: 1\nauth: {chain: [anonymous]}\nhooks:\n  t:\n    module: webrequest\n    kind: tap\n",
+        )
+        .expect("settles");
+        let hooks = settled.hooks();
+        assert_eq!(hooks.len(), 1);
+        assert!(hooks[0].tap, "kind: tap must set tap=true");
     }
 }

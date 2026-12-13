@@ -171,6 +171,7 @@ impl Who {
             "/groups" if read => Some("get_groups"),
             "/kinds" if read => Some("get_kinds"),
             "/hooks" if read => Some("get_hooks"),
+            "/metrics" | "/metrics/hooks" if read => Some("get_metrics"),
             "/admin-auth" | "/auth" if read => Some("get_admin_auth"),
             _ => Some(""),
         };
@@ -273,6 +274,7 @@ struct Live {
     source: busbar_config::Source,
     providers: Vec<busbar_config::Provider>,
     configured: String,
+    telemetry_disabled: bool,
 }
 
 /// The admin listener's side of a request.
@@ -383,6 +385,7 @@ impl Admin {
                 source: settled.source.clone(),
                 providers: settled.providers.clone(),
                 configured: configured(settled),
+                telemetry_disabled: !settled.telemetry_enabled(),
             }),
             providers_path: settled.providers_path.clone(),
             rebuild: None,
@@ -871,24 +874,8 @@ impl Exchange for Admin {
             }
             whole(out, answer.status, JSON, &body, &extra);
         } else if method == "GET" {
-            if let Some(rendered) = self
-                .exports
-                .as_deref()
-                .and_then(|hub| hub.render_scope(path))
-            {
-                match rendered {
-                    Ok((ct, body)) => {
-                        let text = String::from_utf8_lossy(&body);
-                        whole(out, 200, ct.as_bytes(), &text, &[]);
-                    }
-                    Err(why) => {
-                        let body = format!(
-                            r#"{{"error":{{"code":"export_failed","message":{}}}}}"#,
-                            quote(&why)
-                        );
-                        whole(out, 500, JSON, &body, &[]);
-                    }
-                }
+            if self.exports.as_deref().is_some_and(|h| h.has_scope(path)) {
+                self.serve_metrics(head, path, out);
             } else if path == "/metrics"
                 || path.starts_with("/metrics/")
                 || issuer::owns_path(path)
@@ -910,14 +897,48 @@ impl Exchange for Admin {
 }
 
 impl Admin {
-    fn write_refusal<R: Respond>(&self, out: &mut R, status: u16) {
+    fn serve_metrics<R: Respond>(&self, head: Records<'_>, path: &str, out: &mut R) {
+        let Some(who) = self.who(head) else {
+            return self.write_refusal(out, 401);
+        };
+        if !who.permits("GET", path) {
+            return self.write_refusal(out, 403);
+        }
+        if rlock(&self.live).telemetry_disabled {
+            return self.write_answer(
+                out,
+                &Answer::refuse(503, "telemetry_disabled", "telemetry is disabled"),
+            );
+        }
+        if let Some(res) = self.exports.as_deref().and_then(|h| h.render_scope(path)) {
+            match res {
+                Ok((ct, b)) => whole(out, 200, ct.as_bytes(), &String::from_utf8_lossy(&b), &[]),
+                Err(why) => whole(
+                    out,
+                    500,
+                    JSON,
+                    &format!(
+                        r#"{{"error":{{"code":"export_failed","message":{}}}}}"#,
+                        quote(&why)
+                    ),
+                    &[],
+                ),
+            }
+        }
+    }
+
+    fn write_answer<R: Respond>(&self, out: &mut R, answer: &Answer) {
         let id = format!("r_{:016x}", self.next_id.fetch_add(1, Ordering::Relaxed));
-        let body = refusal(&Answer::new(status, ""), &id);
+        let body = refusal(answer, &id);
         let mut extra = vec![("x-request-id", id.as_bytes())];
-        if status == 401 {
+        if answer.status == 401 {
             extra.push(("www-authenticate", CHALLENGE));
         }
-        whole(out, status, JSON, &body, &extra);
+        whole(out, answer.status, JSON, &body, &extra);
+    }
+
+    fn write_refusal<R: Respond>(&self, out: &mut R, status: u16) {
+        self.write_answer(out, &Answer::new(status, ""));
     }
 }
 
@@ -925,64 +946,22 @@ impl Admin {
 /// status with its reason and message (each status's own when it named none).
 fn refusal(answer: &Answer, id: &str) -> String {
     let stale = matches!(answer.refusal, Some(("stale_if_match", _)));
-    let (catalog, code, reason, message) = match answer.status {
-        400 => (
-            "BUSBAR-8105",
-            "invalid_request",
-            "malformed_body",
-            "the request body is not a valid JSON object for this resource",
-        ),
-        401 => (
-            "BUSBAR-8102",
-            "unauthorized",
-            "credential_invalid",
-            "missing or invalid admin credential (Bearer)",
-        ),
-        403 => (
-            "BUSBAR-8104",
-            "forbidden",
-            "insufficient_scope",
-            "the credential's admin scope does not allow this request",
-        ),
-        404 => (
-            "BUSBAR-8101",
-            "not_found",
-            "unknown_resource",
-            "resource not found",
-        ),
-        428 => (
-            "BUSBAR-8105",
-            "invalid_request",
-            "reviewed_digest_required",
-            "a precondition the request must state is missing",
-        ),
-        409 if stale => (
-            "BUSBAR-8106",
-            "version_conflict",
-            "stale_if_match",
-            "the resource changed",
-        ),
-        409 => (
-            "BUSBAR-8107",
-            "conflict",
-            "state_conflict",
-            "the request conflicts with the current state",
-        ),
-        429 => (
-            "BUSBAR-8108",
-            "rate_limited",
-            "mutation_budget",
-            "rate_limited",
-        ),
-        500 => ("BUSBAR-8109", "internal", "", "internal error"),
-        503 => (
-            "BUSBAR-8110",
-            "unavailable",
-            "unavailable",
-            "the request could not be served now; retry",
-        ),
+    let row = match answer.status {
+        400 => "BUSBAR-8105|invalid_request|malformed_body|the request body is not a valid JSON object for this resource",
+        401 => "BUSBAR-8102|unauthorized|credential_invalid|missing or invalid admin credential (Bearer)",
+        403 => "BUSBAR-8104|forbidden|insufficient_scope|the credential's admin scope does not allow this request",
+        404 => "BUSBAR-8101|not_found|unknown_resource|resource not found",
+        428 => "BUSBAR-8105|invalid_request|reviewed_digest_required|a precondition the request must state is missing",
+        409 if stale => "BUSBAR-8106|version_conflict|stale_if_match|the resource changed",
+        409 => "BUSBAR-8107|conflict|state_conflict|the request conflicts with the current state",
+        429 => "BUSBAR-8108|rate_limited|mutation_budget|rate_limited",
+        500 => "BUSBAR-8109|internal||internal error",
+        503 => "BUSBAR-8110|unavailable|unavailable|the request could not be served now; retry",
         _ => return answer.body.clone().into_owned(),
     };
+    let mut parts = row.splitn(4, '|');
+    let (catalog, code) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+    let (reason, message) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
     let (reason, message) = answer
         .refusal
         .as_ref()
@@ -1047,7 +1026,19 @@ fn configured(settled: &Settled) -> String {
             quote(&provider.base_url),
         );
     }
-    out.push_str(r#"],"library":[],"hooks":[],"global_hooks":[],"reload_to_apply":[]"#);
+    let hooks = settled.hooks();
+    let hook_names: Vec<String> = hooks.iter().map(|h| quote(&h.name)).collect();
+    let global_names: Vec<String> = hooks
+        .iter()
+        .filter(|h| h.global)
+        .map(|h| quote(&h.name))
+        .collect();
+    let _ = write!(
+        out,
+        r#"],"library":[],"hooks":[{}],"global_hooks":[{}],"reload_to_apply":[]"#,
+        hook_names.join(","),
+        global_names.join(","),
+    );
     out
 }
 

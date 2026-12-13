@@ -217,6 +217,11 @@ pub(crate) async fn run<R: Respond>(
             hooks.notify_exchange(unit.status, unit.member.as_deref(), outcome);
         }
     }
+    if unit.attempts == 0 && matches!(unit.end, End::Refused("hook_veto")) {
+        if let Some(h) = hold.as_mut() {
+            h.refund();
+        }
+    }
     meter.ledger.seal(unit);
     drop(hold);
 }
@@ -697,10 +702,15 @@ async fn drain_output_gate<R: Respond>(
         }
         Err(reject) => {
             if !client.began {
-                reject_hook(client, &reject);
+                reject_hook(None, client, &reject);
             } else {
                 client.out.cut();
-                client.unit.end = End::Refused("hook_rejected");
+                client.unit.end = if client.unit.attempts > 0 {
+                    End::Failed
+                } else {
+                    End::Refused("hook_veto")
+                };
+                client.unit.hook.clone_from(&reject.hook);
                 client.ended = true;
             }
             Some(u32::from(reject.status))
@@ -886,7 +896,7 @@ async fn run_forward<'m, R: Respond>(
     let (req, req_head, req_body) = incoming;
     let (session, buf) = state;
     let (asks, client, hold_slot) = out;
-    let _ = (req, req_body);
+    let _ = req;
     let (plane, snapshot) = (&serving.plane, &serving.snapshot);
     let term = snapshot.term.as_str();
     let pinned = asks
@@ -1003,7 +1013,7 @@ async fn run_forward<'m, R: Respond>(
                         session,
                         (walk, asks.sight, meter.ledger),
                         initial_needs,
-                        asks.sticky.as_deref(),
+                        (asks.sticky.as_deref(), req_body),
                         buf,
                         client,
                     )
@@ -1571,20 +1581,49 @@ fn deny<R: Respond>(
     Ok(())
 }
 
-fn reject_hook<R: Respond>(client: &mut ToClient<'_, R>, reject: &crate::hooks::HookReject) {
+fn reject_hook<R: Respond>(
+    render: Option<(&Plane, &mut SessionHandle, &mut HostOut)>,
+    client: &mut ToClient<'_, R>,
+    reject: &crate::hooks::HookReject,
+) {
     client.head = None;
     client.pending_body = None;
     client.output_gate_buf = None;
-    let body = format!(
-        r#"{{"error":{{"code":"hook_rejected","message":{:?}}}}}"#,
-        reject.message
-    );
-    answer_core(client.out, reject.status, &body, &[]);
-    client.unit.status = reject.status;
-    client.unit.body_bytes = body.len() as u64;
-    client.unit.end = End::Refused("hook_rejected");
-    client.began = true;
-    client.ended = true;
+    client.unit.end = if client.unit.attempts > 0 {
+        End::Failed
+    } else {
+        End::Refused("hook_veto")
+    };
+    client.unit.hook.clone_from(&reject.hook);
+    if let Some((plane, session, buf)) = render {
+        let _ = exhausted(
+            plane,
+            session,
+            buf,
+            client,
+            reject.status,
+            refused::R_POLICY,
+            &reject.message,
+        );
+        let _ = client.flush_pending();
+    }
+    if !client.began {
+        let body = format!(
+            r#"{{"error":{{"code":"hook_rejected","message":{:?}}}}}"#,
+            reject.message
+        );
+        let rid =
+            (client.unit.request_id != 0).then(|| format!("r_{:016x}", client.unit.request_id));
+        let hdrs: Vec<(&str, &[u8])> = rid
+            .as_deref()
+            .map(|r| vec![("x-request-id", r.as_bytes())])
+            .unwrap_or_default();
+        answer_core(client.out, reject.status, &body, &hdrs);
+        client.unit.status = reject.status;
+        client.unit.body_bytes = body.len() as u64;
+        client.began = true;
+        client.ended = true;
+    }
 }
 
 /// The members of `walk` in turn (a set's from its next turn), each within its lifetime budget, until one serves;
@@ -1594,7 +1633,7 @@ async fn walk_members<R: Respond>(
     session: &mut SessionHandle,
     (walk, sight, ledger): (Walk<'_>, bool, &Ledger),
     initial_needs: Vec<(String, u64)>,
-    sticky: Option<&str>,
+    (sticky, req_body): (Option<&str>, &[u8]),
     buf: &mut HostOut,
     client: &mut ToClient<'_, R>,
 ) -> Result<(), String> {
@@ -1620,7 +1659,7 @@ async fn walk_members<R: Respond>(
         let order = if let Some(hooks) = serving
             .hooks
             .as_ref()
-            .filter(|h| h.has_route_work(strategy))
+            .filter(|h| !sight && h.has_route_work(strategy))
         {
             use busbar_plugin_sdk::hook as h;
             use busbar_plugin_sdk::host_side::codec::hook as hcodec;
@@ -1695,11 +1734,12 @@ async fn walk_members<R: Respond>(
                     &serving.snapshot.members,
                     &candidates,
                     &sigs,
+                    (!req_body.is_empty()).then_some(req_body),
                     &mut eligible,
                 )
                 .await
             {
-                reject_hook(client, &reject);
+                reject_hook(Some((plane, session, buf)), client, &reject);
                 return Ok(());
             }
             crate::pipeline::Ordered::Many(eligible.into_iter())
@@ -2145,7 +2185,7 @@ async fn exchanges<R: Respond>(
                 .gate_send(method, path, &member.protocol, &mut ex.body, attempt_no > 1)
                 .await
             {
-                reject_hook(client, &reject);
+                reject_hook(Some((plane, session, buf)), client, &reject);
                 return Ok(Tried::Served {
                     status: u32::from(reject.status),
                 });
@@ -3543,6 +3583,11 @@ impl<R: Respond> ToClient<'_, R> {
                     _r: 0,
                 };
                 head.put_pod(g::H_STATUS, &status).map_err(|_| full())?;
+                if self.unit.request_id != 0 {
+                    let rid = format!("r_{:016x}", self.unit.request_id);
+                    head.put_pair(g::PAIR, "x-request-id", rid.as_bytes())
+                        .map_err(|_| full())?;
+                }
                 if let Some((name, value)) = &self.stamp {
                     head.put_pair(g::PAIR, name, value).map_err(|_| full())?;
                 }
@@ -3561,10 +3606,12 @@ impl<R: Respond> ToClient<'_, R> {
             // A field core stamps on the head replaces the plane's own.
             PlaneOut::Header(name, _)
                 if self.trailers.is_none()
-                    && self
-                        .stamp
-                        .as_ref()
-                        .is_some_and(|(stamped, _)| stamped.eq_ignore_ascii_case(name)) =>
+                    && ((self.unit.request_id != 0
+                        && name.eq_ignore_ascii_case("x-request-id"))
+                        || self
+                            .stamp
+                            .as_ref()
+                            .is_some_and(|(stamped, _)| stamped.eq_ignore_ascii_case(name))) =>
             {
                 Ok(())
             }
