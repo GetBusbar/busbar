@@ -359,15 +359,14 @@ fn trust(doc: &Value, planes: &[Plane], out: &mut Vec<String>) {
             ));
             continue;
         }
-        let has_tls_root = |tls: Option<&Value>| {
-            let pinned = tls
-                .and_then(|t| t.get("pin_spki"))
-                .and_then(Value::as_sequence);
-            pinned.is_some_and(|pins| !pins.is_empty())
-                || tls
-                    .and_then(|t| t.get("trust"))
-                    .is_some_and(|t| !t.is_null())
+        let ne = |v: Option<&Value>| match v {
+            Some(Value::Array(a)) => !a.is_empty(),
+            Some(Value::Text(s)) => !s.trim().is_empty(),
+            Some(Value::Map(m)) => !m.is_empty(),
+            _ => false,
         };
+        let has_tls_root =
+            |tls: Option<&Value>| tls.is_some_and(|t| ne(t.get("pin_spki")) || ne(t.get("trust")));
         let outbound_tls = doc.get("outbound").and_then(|o| o.get("tls"));
         let outbound_rooted = outbound_tls
             .and_then(|t| t.get("trust_anchors"))
@@ -392,7 +391,9 @@ fn trust(doc: &Value, planes: &[Plane], out: &mut Vec<String>) {
                 && !has_tls_root(m.and_then(|m| m.get("tls")))
                 && !has_tls_root(provider_tls)
                 && !outbound_rooted
-                && program.is_none_or(|pin| pin.as_str() == Some("unpinned") || pin.is_null())
+                && program
+                    .and_then(Value::as_str)
+                    .is_none_or(|p| p.trim().is_empty() || p == "unpinned")
         });
         if let Some((name, _)) = unrooted {
             out.push(format!(
@@ -1286,6 +1287,9 @@ impl Settled {
                         continue;
                     };
                     let at = format!("{term}.{path}.{name}");
+                    if let Err(why) = crate::outbound::provider(&at, member) {
+                        lines.push(coded(SECTION_INVALID, why.text));
+                    }
                     // Judge upstream registration secret references (`auth.bearer`, `auth.api_key.secret`,
                     // `auth.token_exchange.subject_token`, `command.env`, `tls.client_identity`) at validate & boot.
                     if let Some(auth) = member.get("auth") {
@@ -1669,6 +1673,44 @@ mod tests {
         assert!(
             !bag.contains("per_request_fee") && !bag.contains("rate_card"),
             "core-owned money keys must not enter plane bag: {bag}"
+        );
+    }
+
+    #[test]
+    fn trust_authenticity_root_rejects_empty_trust_and_non_string_program_pin_and_accepts_scalar_pin(
+    ) {
+        let h = "ab".repeat(32);
+        let check = |member_yaml: &str| {
+            let text = format!(
+                "decisions:\n  models:\n    v: {member_yaml}\ntrust:\n  decisions:\n    v:\n      items:\n        tool: \"sha256:{h}\"\n"
+            );
+            let doc = document(&text).expect("doc");
+            let mut out = Vec::new();
+            trust(&doc, &[decisions()], &mut out);
+            out
+        };
+        assert!(
+            !check("{tls: {trust: []}}").is_empty(),
+            "empty trust: [] must not count as an authenticity root"
+        );
+        assert!(
+            !check("{command: {pin: false}}").is_empty(),
+            "non-string command.pin must not count as an authenticity root"
+        );
+        assert!(
+            check(&format!("{{tls: {{pin_spki: \"sha256:{h}\"}}}}")).is_empty(),
+            "scalar pin_spki must count as an authenticity root"
+        );
+    }
+
+    #[test]
+    fn invalid_member_tls_is_refused_by_judge_planes() {
+        let refused = judged(
+            "decisions:\n  models:\n    v: {url: \"https://a.example\", tls: {pin_spki: [\"sha256:zz\"]}}\n",
+        );
+        assert!(
+            !refused.is_empty(),
+            "invalid member tls.pin_spki must be refused"
         );
     }
 }
