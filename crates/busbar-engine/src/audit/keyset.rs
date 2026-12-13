@@ -118,10 +118,10 @@ pub(super) async fn deployment(
         if fenced && at_rest_key.is_none() {
             return Err(atrest::SIGNING_KEY_IN_USE.to_owned());
         }
-        let mark = |ops: &mut Vec<_>, s: &atrest::Sealer| {
-            ops.push(absent(&scope, KS, KK));
-            ops.push(put(&scope, KS, KK, s.kid().as_bytes()));
-        };
+        fn mark<'a>(sc: &'a Scope, s: &'a crate::atrest::Sealer) -> [crate::store::Op<'a>; 2] {
+            use crate::atrest::{AT_REST_KIDS_KEY as K, AT_REST_KID_SCHEMA as S};
+            [absent(sc, S, K), put(sc, S, K, s.kid().as_bytes())]
+        }
         if let Some(row) = store
             .get(&scope, KEYSET_SCHEMA, KEYSET_KEY)
             .await
@@ -129,30 +129,24 @@ pub(super) async fn deployment(
         {
             let signer = opened(&row, at_rest_key, fenced)?;
             if let Some(ref s) = sealer {
-                if !row.as_slice().starts_with(SEALED) {
-                    let sealed = seal(row.clone(), at_rest_key, durability)?;
-                    let mut ops = vec![
-                        exact(&scope, KEYSET_SCHEMA, KEYSET_KEY, row.as_slice()),
-                        put(&scope, KEYSET_SCHEMA, KEYSET_KEY, sealed.as_slice()),
-                    ];
-                    if !fenced {
-                        mark(&mut ops, s);
-                    }
-                    if matches!(
+                let sealed = (!row.as_slice().starts_with(SEALED))
+                    .then(|| seal(row.clone(), at_rest_key, durability))
+                    .transpose()?;
+                let mut ops = Vec::new();
+                if let Some(ref sb) = sealed {
+                    ops.push(exact(&scope, KEYSET_SCHEMA, KEYSET_KEY, row.as_slice()));
+                    ops.push(put(&scope, KEYSET_SCHEMA, KEYSET_KEY, sb.as_slice()));
+                }
+                if !fenced {
+                    ops.extend(mark(&scope, s));
+                }
+                if !ops.is_empty()
+                    && matches!(
                         store.commit(&ops).await.map_err(store_error)?,
                         Outcome::Conflict
-                    ) {
-                        continue;
-                    }
-                } else if !fenced {
-                    let mut ops = Vec::with_capacity(2);
-                    mark(&mut ops, s);
-                    if matches!(
-                        store.commit(&ops).await.map_err(store_error)?,
-                        Outcome::Conflict
-                    ) {
-                        continue;
-                    }
+                    )
+                {
+                    continue;
                 }
             }
             return Ok(signer);
@@ -167,7 +161,7 @@ pub(super) async fn deployment(
             put(&scope, KEYSET_SCHEMA, KEYSET_KEY, value.as_slice()),
         ];
         if let (false, Some(s)) = (fenced, sealer.as_ref()) {
-            mark(&mut ops, s);
+            ops.extend(mark(&scope, s));
         }
         if matches!(
             store.commit(&ops).await.map_err(store_error)?,
