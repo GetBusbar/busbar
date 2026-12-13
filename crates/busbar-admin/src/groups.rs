@@ -21,11 +21,12 @@ const MAX_NAME: usize = 256;
 /// The fields of a group definition (rc1's `GroupCfg`, `deny_unknown_fields`).
 const FIELDS: &str = "`parent`, `enabled`, `limits`, `child_default`";
 /// The words of a limit that qualify its metric rather than name it.
-const QUALIFIERS: [&str; 6] = [
+const QUALIFIERS: [&str; 7] = [
     "per",
     "of",
     "member_set",
     "on_exhaust",
+    "on_exhaustion",
     "downgrade_to",
     "on_session_exhaust",
 ];
@@ -780,6 +781,28 @@ mod tests {
         assert_eq!(res.status, 201);
         assert!(
             res.body.contains(r#""on_session_exhaust":"close""#),
+            "{}",
+            res.body
+        );
+    }
+
+    #[test]
+    fn limit_preserves_on_exhaustion_qualifier() {
+        let (groups, keys) = (
+            Groups::default(),
+            Keys::signed_by(busbar_engine::tokens::Signer::of_secret(&[7; 32]).ok()),
+        );
+        let res = groups
+            .route(
+                &keys,
+                "POST",
+                "/groups",
+                br#"{"name":"finishing","config":{"limits":[{"budget":1,"per":"hour","on_exhaustion":"finish"}]}}"#,
+            )
+            .expect("a group route");
+        assert_eq!(res.status, 201);
+        assert!(
+            res.body.contains(r#""on_exhaustion":"finish""#),
             "{}",
             res.body
         );

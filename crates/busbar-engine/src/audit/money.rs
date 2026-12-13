@@ -238,7 +238,9 @@ pub(super) fn cells_of(sealed: &Sealed) -> Vec<(Cell, i128)> {
     let Some(key_id) = unit.key.clone().filter(|_| {
         (unit.money || unit.counted)
             && unit.instance != ADMIN
-            && !matches!(unit.end, End::Refused(_))
+            && (!matches!(unit.end, End::Refused(_))
+                || (unit.attempts > 0
+                    && (unit.status < 400 || !unit.classes.is_empty() || sealed.fee_count > 0)))
     }) else {
         return Vec::new();
     };

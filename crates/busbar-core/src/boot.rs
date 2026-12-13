@@ -878,6 +878,8 @@ fn boot(
     if let Some(ref core_store) = store {
         busbar_engine::transition::check_boot_fence(core_store)
             .map_err(|why| Refusal::new(BOOT_FATAL, why))?;
+        check_first_party_high_water(core_store, &images)
+            .map_err(|why| Refusal::new(BOOT_FATAL, why))?;
     }
     // Open `KindCode::Secret` custody (`secret-env`, `secret-file`, and operator `secrets:` instances).
     let custody = busbar_engine::secrets::SecretCustody::open(&images, &settled, &opening)?;
@@ -1222,6 +1224,9 @@ fn boot(
     log("INFO", "shutdown signal received");
     log("INFO", "shutdown drain: phase=requests");
     node.stop();
+    if let Some(delay) = settled.deregister_delay() {
+        std::thread::sleep(delay);
+    }
     if let Some(running) = running {
         running.stop();
     }
@@ -1243,6 +1248,76 @@ fn boot(
     log("INFO", "shutdown drain: phase=retire");
     log("INFO", "busbar stopped");
     Ok(())
+}
+
+/// Persists and enforces the first-party anti-downgrade high-water mark (C24) for dropped-in plugins.
+fn check_first_party_high_water(
+    store: &Arc<busbar_engine::store::CoreStore>,
+    images: &[Image],
+) -> Result<(), String> {
+    for img in images
+        .iter()
+        .filter(|i| !i.bundled && i.first_party && !i.version.is_empty())
+    {
+        let key = img.name.as_bytes();
+        let stored = busbar_engine::store::host_get_sync(store, "plugins", "high_water", key)?
+            .map(|bytes| {
+                String::from_utf8(bytes)
+                    .map_err(|_| format!("corrupt high-water version record for `{}`", img.name))
+            })
+            .transpose()?;
+        if let Some(ref high) = stored {
+            if semver_less(&img.version, high) {
+                return Err(format!(
+                    "the first-party plugin `{}` {} is below {high}; use POST /api/v1/admin/plugins/rollback for an explicit downgrade",
+                    img.name, img.version
+                ));
+            }
+        }
+        if stored.as_deref() != Some(img.version.as_str()) && parse_semver(&img.version).is_some() {
+            busbar_engine::store::host_put_sync(
+                store,
+                "plugins",
+                "high_water",
+                key,
+                img.version.as_bytes(),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+type ParsedSemver<'a> = (u64, u64, u64, bool, Vec<(bool, u64, &'a str)>);
+
+fn parse_semver(s: &str) -> Option<ParsedSemver<'_>> {
+    let base = s.split('+').next()?;
+    let (nums, pre_str) = match base.split_once('-') {
+        Some((n, p)) => (n, Some(p)),
+        None => (base, None),
+    };
+    let mut parts = nums.split('.');
+    let maj = parts.next()?.parse().ok()?;
+    let min = parts.next()?.parse().ok()?;
+    let pat = parts.next()?.parse().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    let pre = pre_str.map_or_else(Vec::new, |p| {
+        p.split('.')
+            .map(|id| match id.parse::<u64>() {
+                Ok(n) => (false, n, ""),
+                Err(_) => (true, 0, id),
+            })
+            .collect()
+    });
+    Some((maj, min, pat, pre_str.is_none(), pre))
+}
+
+fn semver_less(a: &str, b: &str) -> bool {
+    match (parse_semver(a), parse_semver(b)) {
+        (Some(va), Some(vb)) => va < vb,
+        _ => false,
+    }
 }
 
 #[cfg(test)]
