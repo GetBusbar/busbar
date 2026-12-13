@@ -280,7 +280,7 @@
 # rc3 Wave 5 macos-root parity (mr/wave5-macos-root-23-fixes): --stdio line carrier + bind_refusal_audited (10 tests),
 # per-caller upstream OAuth connections + xdialect A2A streaming parity (7 tests), hook child-call routing + hook_refusal +
 # twilio_budget_cut + open_body_hmac head timeout + session_drain (6 tests);
-# exact count 157061 -> 159366 (+2305; 6-crate rc3 total 58807 / 59291 C-43 ceiling).
+# exact count 157061 -> 159373 (+2312; 6-crate rc3 total 58814 / 59291 C-43 ceiling).
 # crate	lines
 
 busbar	13
@@ -292,7 +292,7 @@ busbar-contract	20428
 busbar-core	1729
 busbar-crypto	3452
 busbar-crypto-backend	1797
-busbar-engine	32561
+busbar-engine	32568
 busbar-errors	48
 busbar-ffi	5104
 busbar-host	8804
@@ -301,4 +301,4 @@ busbar-plugin-sdk	39189
 busbar-ports	2734
 busbar-seal	41
 plugin-loader	21303
-total	159366
+total	159373
