@@ -146,6 +146,7 @@ pub(crate) async fn run<R: Respond>(
         committed: Vec::new(),
         began: false,
         ended: false,
+        defer_end: false,
         error: None,
         unit,
         route_headers: meter.route_headers.then_some(route.id),
@@ -554,43 +555,17 @@ async fn exchange<'m, R: Respond>(
                 break;
             }
             let ttl_rem = deadline.saturating_duration_since(now);
-            let wake_rem = asks.wake_at.map(|at| {
-                let mono = busbar_plugin_sdk::host_side::host_vt::vt::mono();
-                std::time::Duration::from_nanos(at.saturating_sub(mono))
-            });
-            let step = match (wake_rem, standing.as_mut()) {
-                (Some(w), Some(st)) => tokio::select! {
-                    sig = sig_guard.recv() => sig,
-                    () = tokio::time::sleep(w) => {
-                        asks.wake_at = None;
-                        Some((p::P_TIMER, Vec::new()))
-                    }
-                    () = tokio::time::sleep(ttl_rem) => None,
-                    _ = st.lost() => {
-                        client.out.cut();
-                        None
-                    }
-                },
-                (Some(w), None) => tokio::select! {
-                    sig = sig_guard.recv() => sig,
-                    () = tokio::time::sleep(w) => {
-                        asks.wake_at = None;
-                        Some((p::P_TIMER, Vec::new()))
-                    }
-                    () = tokio::time::sleep(ttl_rem) => None,
-                },
-                (None, Some(st)) => tokio::select! {
-                    sig = sig_guard.recv() => sig,
-                    () = tokio::time::sleep(ttl_rem) => None,
-                    _ = st.lost() => {
-                        client.out.cut();
-                        None
-                    }
-                },
-                (None, None) => tokio::select! {
-                    sig = sig_guard.recv() => sig,
-                    () = tokio::time::sleep(ttl_rem) => None,
-                },
+            let step = tokio::select! {
+                sig = sig_guard.recv() => sig,
+                () = wait_wake(asks.wake_at) => {
+                    asks.wake_at = None;
+                    Some((p::P_TIMER, Vec::new()))
+                }
+                () = tokio::time::sleep(ttl_rem) => None,
+                _ = wait_lost(&mut standing) => {
+                    client.out.cut();
+                    None
+                }
             };
             let Some((pflags, pbytes)) = step else {
                 break;
@@ -2050,18 +2025,12 @@ async fn exchanges<R: Respond>(
             };
             let att_ex = att.exchange();
             let timeout = std::time::Duration::from_secs(30);
-            let msg_opt = match standing.as_mut() {
-                None => tokio::time::timeout(timeout, att.recv())
-                    .await
-                    .ok()
-                    .flatten(),
-                Some(st) => tokio::select! {
-                    res = tokio::time::timeout(timeout, att.recv()) => res.ok().flatten(),
-                    why = st.lost() => {
-                        cut = Some(why);
-                        None
-                    }
-                },
+            let msg_opt = tokio::select! {
+                res = tokio::time::timeout(timeout, att.recv()) => res.ok().flatten(),
+                why = wait_lost(standing) => {
+                    cut = Some(why);
+                    None
+                }
             };
             if let (Some(why), Some(st)) = (cut, standing.as_ref()) {
                 return Ok(revoked(st, why, client, status));
@@ -2128,8 +2097,8 @@ async fn exchanges<R: Respond>(
         }
         // A request-signing style signs each exchange as it is sent (rc1's native binding, STYLE_PER_REQUEST); with no
         // signature nothing reaches the upstream.
-        let signed = match signed(serving, member, &ex).await {
-            Ok(lines) => lines,
+        let (signed, mut chain_state, frame_minter) = match signed(serving, member, &ex).await {
+            Ok(out) => out,
             Err(code) if first => {
                 return Ok(Tried::fail(
                     503,
@@ -2240,10 +2209,16 @@ async fn exchanges<R: Respond>(
             }
         }
         let reach = member.egress_reach();
-        let mut fresh_only = ex.protocol.is_some();
+        let (up_transport, up_alpn) = match ex.protocol.as_deref() {
+            Some(word) => serving.transport_for(Some(word)),
+            None => serving.transport_for_scheme(&member.scheme),
+        };
+        let is_msg = up_transport.messages();
+        let open_stream = is_msg || ex.open_body;
+        let mut fresh_only = ex.protocol.is_some() || open_stream;
+        let mut init_chunks = std::mem::take(&mut ex.chunks);
         let up_conn = loop {
             let reached = if fresh_only {
-                let (up_transport, up_alpn) = serving.transport_for(ex.protocol.as_deref());
                 match Upstream::dial_judged(
                     up_transport,
                     &member.host,
@@ -2254,6 +2229,35 @@ async fn exchanges<R: Respond>(
                 )
                 .await
                 {
+                    Ok(mut up) if open_stream => {
+                        if ex.open_body && (is_msg || !up.is_multiplex()) {
+                            Err(
+                                "open-body stream requires a multiplexed byte-stream transport"
+                                    .to_owned(),
+                            )
+                        } else {
+                            let opened = up.open(head.as_bytes()).await;
+                            let sent = if opened.is_ok() && ex.open_body {
+                                let mut r = Ok(());
+                                for (mf, mb) in init_chunks.drain(..) {
+                                    if r.is_ok() {
+                                        r = send_up_chunk(
+                                            &mut up,
+                                            frame_minter.as_deref(),
+                                            &mut chain_state,
+                                            false,
+                                            (mf.unwrap_or(0), &mb),
+                                        )
+                                        .await;
+                                    }
+                                }
+                                r
+                            } else {
+                                opened
+                            };
+                            sent.map(|()| (up, false))
+                        }
+                    }
                     Ok(mut up) => up
                         .send(head.as_bytes(), &ex.body)
                         .await
@@ -2311,18 +2315,242 @@ async fn exchanges<R: Respond>(
                     break None;
                 }
             };
+            if is_msg {
+                relay.up_chunks.append(&mut init_chunks);
+            }
+            let (mut client_upgraded, mut client_closed) = (false, false);
+            let poll_budget = client.unit.money && client.unit.group.is_some();
             loop {
-                let mut on = |event: Event<'_>| relay.on(plane, session, buf, client, event);
-                let read = up.read(&mut on);
-                let more = match standing.as_mut() {
-                    None => read.await,
-                    Some(standing) => tokio::select! {
-                        more = read => more,
-                        why = standing.lost() => {
+                if (!is_msg || relay.headed)
+                    && drain_upstream(
+                        &mut relay,
+                        &mut up,
+                        frame_minter.as_deref(),
+                        &mut chain_state,
+                        is_msg,
+                    )
+                    .await
+                {
+                    break;
+                }
+                if client_upgraded {
+                    if client.ended {
+                        up.close(t::CR_NORMAL).await;
+                        break;
+                    }
+                    if ledger.budget_dried(client.unit.group.as_deref(), &client.unit) {
+                        end_upgraded(
+                            (plane, session, buf),
+                            (client, &mut up),
+                            (p::END_BUDGET_EXHAUSTED, t::CR_REVOKED),
+                            End::Refused("budget"),
+                        )
+                        .await;
+                        return Ok(Tried::Served {
+                            status: if relay.headed { relay.status } else { status },
+                        });
+                    }
+                    let wake_at = relay.wake_at.or(relay.ups.wake_at);
+                    enum Step {
+                        Up(Result<(bool, Vec<busbar_host::carriers::UpEvent>), String>),
+                        Client(busbar_host::carriers::Msg),
+                        Lost(&'static str),
+                        Timer,
+                        BudgetTick,
+                    }
+                    let step = tokio::select! {
+                        biased;
+                        why = wait_lost(standing) => Step::Lost(why),
+                        () = wait_wake(wake_at) => Step::Timer,
+                        () = tokio::time::sleep(std::time::Duration::from_millis(200)), if poll_budget => Step::BudgetTick,
+                        msg = client.out.message(), if !client_closed => Step::Client(msg),
+                        more = up.read_events(), if !relay.ended => Step::Up(more),
+                    };
+                    match step {
+                        Step::BudgetTick => continue,
+                        Step::Lost(why) => {
+                            end_upgraded(
+                                (plane, session, buf),
+                                (client, &mut up),
+                                (p::END_REVOKED, t::CR_REVOKED),
+                                End::Failed,
+                            )
+                            .await;
+                            if let Some(st) = standing.as_ref() {
+                                let status = if relay.headed { relay.status } else { status };
+                                return Ok(revoked(st, why, client, status));
+                            }
+                            return Ok(Tried::Served {
+                                status: if relay.headed { relay.status } else { status },
+                            });
+                        }
+                        Step::Timer => {
+                            relay.wake_at = None;
+                            relay.ups.wake_at = None;
+                            let _ = relay.feed_from(
+                                plane,
+                                session,
+                                buf,
+                                client,
+                                (p::FROM_CORE, p::P_TIMER),
+                                &[],
+                            )?;
+                        }
+                        Step::Client(busbar_host::carriers::Msg::Message { flags, bytes }) => {
+                            let _ = relay.feed_from(
+                                plane,
+                                session,
+                                buf,
+                                client,
+                                (p::FROM_CLIENT, msg_to_piece(flags)),
+                                &bytes,
+                            )?;
+                        }
+                        Step::Client(busbar_host::carriers::Msg::Closed) => {
+                            client_closed = true;
+                            let _ = relay.feed_from(
+                                plane,
+                                session,
+                                buf,
+                                client,
+                                (p::FROM_CLIENT, p::P_END),
+                                &[],
+                            )?;
+                        }
+                        Step::Client(busbar_host::carriers::Msg::Gone) => {
+                            let _ = relay.feed_from(
+                                plane,
+                                session,
+                                buf,
+                                client,
+                                (p::FROM_CLIENT, p::P_CLIENT_GONE),
+                                &[],
+                            )?;
+                            let _ = drain_upstream(
+                                &mut relay,
+                                &mut up,
+                                frame_minter.as_deref(),
+                                &mut chain_state,
+                                is_msg,
+                            )
+                            .await;
+                            up.close(t::CR_NORMAL).await;
+                            break;
+                        }
+                        Step::Client(busbar_host::carriers::Msg::Draining) => {
+                            end_upgraded(
+                                (plane, session, buf),
+                                (client, &mut up),
+                                (p::END_DRAINING, t::CR_DRAIN),
+                                End::Failed,
+                            )
+                            .await;
+                            return Ok(Tried::Served {
+                                status: if relay.headed { relay.status } else { status },
+                            });
+                        }
+                        Step::Up(Ok((more, events))) => {
+                            for ev in events {
+                                match ev {
+                                    busbar_host::carriers::UpEvent::Head { end, head } => {
+                                        relay.on(
+                                            plane,
+                                            session,
+                                            buf,
+                                            client,
+                                            Event::Head {
+                                                stream: 0,
+                                                end,
+                                                head: Records::new(&head),
+                                            },
+                                        );
+                                    }
+                                    busbar_host::carriers::UpEvent::Body { flags, bytes } => {
+                                        relay.on(
+                                            plane,
+                                            session,
+                                            buf,
+                                            client,
+                                            Event::Body {
+                                                stream: 0,
+                                                flags,
+                                                bytes: &bytes,
+                                            },
+                                        );
+                                    }
+                                    busbar_host::carriers::UpEvent::Trailers(pairs) => {
+                                        relay.on(
+                                            plane,
+                                            session,
+                                            buf,
+                                            client,
+                                            Event::Trailers {
+                                                stream: 0,
+                                                pairs: Records::new(&pairs),
+                                            },
+                                        );
+                                    }
+                                    busbar_host::carriers::UpEvent::End => {
+                                        relay.on(plane, session, buf, client, Event::End(0));
+                                    }
+                                    busbar_host::carriers::UpEvent::Reset => {
+                                        relay.on(plane, session, buf, client, Event::Reset(0));
+                                    }
+                                }
+                            }
+                            if !more && !relay.ended {
+                                relay.ended = true;
+                                let _ = relay.feed(plane, session, buf, client, p::P_END, &[]);
+                            }
+                        }
+                        Step::Up(Err(_)) => {
+                            if !relay.ended {
+                                relay.ended = true;
+                                let _ = relay.feed(plane, session, buf, client, p::P_END, &[]);
+                            }
+                        }
+                    }
+                    if let Err(why) = client.flush_pending() {
+                        client.error.get_or_insert(why);
+                    }
+                    let _ = client.out.flush().await;
+                    if let Some(why) = relay.error.take() {
+                        return Err(why);
+                    }
+                    if (!is_msg || relay.headed)
+                        && drain_upstream(
+                            &mut relay,
+                            &mut up,
+                            frame_minter.as_deref(),
+                            &mut chain_state,
+                            is_msg,
+                        )
+                        .await
+                    {
+                        break;
+                    }
+                    if client.ended {
+                        up.close(t::CR_NORMAL).await;
+                        break;
+                    }
+                    if relay.ended && (client_closed || is_msg) {
+                        if !client.ended && !client_closed {
+                            client.out.close(t::CR_NORMAL);
+                            let _ = client.out.flush().await;
+                        }
+                        break;
+                    }
+                    continue;
+                }
+                let more = {
+                    let mut on = |event: Event<'_>| relay.on(plane, session, buf, client, event);
+                    tokio::select! {
+                        more = up.read(&mut on) => more,
+                        why = wait_lost(standing) => {
                             cut = Some(why);
                             Ok(false)
                         }
-                    },
+                    }
                 };
                 if let (Some(why), Some(standing)) = (cut, standing.as_ref()) {
                     let status = if relay.headed { relay.status } else { status };
@@ -2334,23 +2562,28 @@ async fn exchanges<R: Respond>(
                 if let Err(why) = client.flush_pending() {
                     client.error.get_or_insert(why);
                 }
-                let flushed = match standing.as_mut() {
-                    None => client.out.flush().await,
-                    Some(standing) => tokio::select! {
-                        flushed = client.out.flush() => flushed,
-                        why = standing.lost() => {
-                            cut = Some(why);
-                            Ok(())
-                        }
-                    },
+                let flushed = tokio::select! {
+                    flushed = client.out.flush() => flushed,
+                    why = wait_lost(standing) => {
+                        cut = Some(why);
+                        Ok(())
+                    }
                 };
                 if let (Some(why), Some(standing)) = (cut, standing.as_ref()) {
                     let status = if relay.headed { relay.status } else { status };
                     return Ok(revoked(standing, why, client, status));
                 }
                 flushed?;
+                client_upgraded |= client.out.upgrade();
                 if let Some(why) = relay.error.take() {
                     return Err(why);
+                }
+                if client_upgraded {
+                    if client.ended {
+                        up.close(t::CR_NORMAL).await;
+                        break;
+                    }
+                    continue;
                 }
                 match more {
                     Ok(true) if !relay.ended && !relay.retry => continue,
@@ -2377,7 +2610,7 @@ async fn exchanges<R: Respond>(
         let Some(up) = up_conn else {
             continue;
         };
-        if relay.ended && up.reusable() && ex.protocol.is_none() {
+        if relay.ended && up.reusable() && ex.protocol.is_none() && !open_stream {
             up.release_judged(&serving.transport, &member.host, member.port, tls, reach);
         }
         // What the exchange's sightings quarantined or demoted is kept in the store before the walk goes on.
@@ -2649,6 +2882,10 @@ struct UpEx {
     body: Vec<u8>,
     /// The exchange is not one plain HTTP request and reply: another carrier or protocol, or messages.
     framed: bool,
+    /// UP_OPEN: exchange 0's request body stays open until UP_END / UP_CUT.
+    open_body: bool,
+    /// Ordered initial UP_BODY / UP_MSG chunks queued before the dial completes.
+    chunks: Vec<(Option<u32>, Vec<u8>)>,
     /// Explicit wire protocol stated by the plane (`UP_PROTOCOL`, e.g. `h2c` / `h2`).
     protocol: Option<String>,
     /// Outbound credential mode (`OUTBOUND_DEFAULT` / `OUTBOUND_NONE`).
@@ -2781,7 +3018,13 @@ impl Ups {
             PlaneOut::UpPath(path) => ex.path = Some((*path).to_owned()),
             PlaneOut::UpOriginPath => ex.origin = true,
             PlaneOut::Header(name, value) => ex.headers.push(((*name).to_owned(), value.to_vec())),
-            PlaneOut::UpBody(bytes) => ex.body.extend_from_slice(bytes),
+            PlaneOut::UpBody(bytes) => {
+                if ex.open_body {
+                    ex.chunks.push((None, bytes.to_vec()));
+                } else {
+                    ex.body.extend_from_slice(bytes);
+                }
+            }
             PlaneOut::UpEnd | PlaneOut::UpScope(_) => {}
             PlaneOut::UpCarrier { carrier, outbound } => {
                 ex.framed |= !plain(*carrier);
@@ -2791,7 +3034,18 @@ impl Ups {
                 ex.framed = true;
                 ex.protocol = Some((*proto).to_owned());
             }
-            PlaneOut::UpMsg { .. } | PlaneOut::UpOpen => ex.framed = true,
+            PlaneOut::UpMsg { flags, bytes } => {
+                ex.framed = true;
+                ex.chunks.push((Some(*flags), bytes.to_vec()));
+            }
+            PlaneOut::UpOpen => {
+                ex.framed = true;
+                ex.open_body = true;
+                if !ex.body.is_empty() {
+                    let prev = std::mem::take(&mut ex.body);
+                    ex.chunks.push((None, prev));
+                }
+            }
             _ => {
                 self.open = false;
                 return false;
@@ -2906,7 +3160,7 @@ fn head_of(
             full |= head.put_pair(g::PAIR, name, value).is_err();
         }
     }
-    if !ex.body.is_empty() {
+    if !ex.body.is_empty() && !ex.open_body {
         let value = u64::try_from(ex.body.len()).unwrap_or(u64::MAX);
         full |= head.put_pod(g::H_BODY_LEN, &U64Rec { value }).is_err();
     }
@@ -2961,6 +3215,7 @@ pub(crate) async fn probe(serving: &Serving, member: &Member) -> Result<bool, St
         committed: Vec::new(),
         began: false,
         ended: false,
+        defer_end: false,
         error: None,
         unit: Unit::default(),
         route_headers: None,
@@ -3173,6 +3428,11 @@ struct Relay<'a> {
     error: Option<String>,
     /// When the dial began, until the upstream's head arrives: the round trip `Server-Timing` leaves out.
     since: Option<std::time::Instant>,
+    /// Live upstream outputs from mid-session `piece` calls on exchange 0, in exact order.
+    up_chunks: Vec<(Option<u32>, Vec<u8>)>,
+    up_end: bool,
+    up_cut: bool,
+    wake_at: Option<u64>,
 }
 
 impl<'a> Relay<'a> {
@@ -3195,6 +3455,10 @@ impl<'a> Relay<'a> {
             status: 0,
             error: None,
             since,
+            up_chunks: Vec::new(),
+            up_end: false,
+            up_cut: false,
+            wake_at: None,
         }
     }
 
@@ -3238,6 +3502,9 @@ impl<'a> Relay<'a> {
                     fed
                 }
             }
+            Event::Body { flags, bytes, .. } if flags != 0 => {
+                self.feed(plane, session, buf, client, msg_to_piece(flags), bytes)
+            }
             Event::Body { bytes, .. } if !bytes.is_empty() => {
                 self.feed(plane, session, buf, client, p::P_BODY, bytes)
             }
@@ -3248,8 +3515,13 @@ impl<'a> Relay<'a> {
                 self.ended = true;
                 self.feed(plane, session, buf, client, p::P_END, &[])
             }
-            Event::Reset(_) => Ok(false),
-            Event::Body { .. } | Event::Opened(_) => Ok(false),
+            Event::Reset(_) => {
+                self.ended = true;
+                Ok(false)
+            }
+            Event::Body { .. } | Event::Opened(_) | Event::Upgrade(_) | Event::Leftover(_) => {
+                Ok(false)
+            }
         };
         match fed {
             Ok(retry) => self.retry |= retry,
@@ -3303,11 +3575,24 @@ impl<'a> Relay<'a> {
         for _ in 0..ASK_ROUNDS {
             let answer = Plane::piece_on(session, buf, from, ex, flags, &bytes)?;
             let (ups, asked) = (&mut self.ups, &mut self.asked);
+            let (up_chunks, up_end, up_cut, wake_at) = (
+                &mut self.up_chunks,
+                &mut self.up_end,
+                &mut self.up_cut,
+                &mut self.wake_at,
+            );
             walk(plane, Call::Piece(from), &answer, &mut |item| {
                 if ups.take(&item) || take_push(&item, &mut pushes) {
                     return;
                 }
                 match item {
+                    PlaneOut::UpBody(b) => up_chunks.push((None, b.to_vec())),
+                    PlaneOut::UpMsg { flags, bytes } => {
+                        up_chunks.push((Some(flags), bytes.to_vec()));
+                    }
+                    PlaneOut::UpEnd => *up_end = true,
+                    PlaneOut::UpCut => *up_cut = true,
+                    PlaneOut::WakeAt(at) => *wake_at = Some(at),
                     PlaneOut::Attempt { verdict, class, .. }
                         if verdict == p::ATT_RETRY || verdict == p::ATT_HARD =>
                     {
@@ -3516,6 +3801,7 @@ struct ToClient<'o, R: Respond> {
     committed: Vec<(u32, u32, u32, u32)>,
     began: bool,
     ended: bool,
+    defer_end: bool,
     error: Option<String>,
     /// The unit as it goes: its status, the body bytes made for the caller, the usage the plane's LEDGER rows state.
     unit: Unit,
@@ -3641,12 +3927,23 @@ impl<R: Respond> ToClient<'_, R> {
                         .and_then(|()| self.emit(t::E_BODY, &[bytes]))
                 }
             }
+            PlaneOut::Msg { flags, bytes } => self.flush_pending().and_then(|()| {
+                self.began = true;
+                self.out.emit(
+                    t::E_BODY,
+                    flags & (t::MSG_TEXT | t::MSG_BINARY | t::MSG_FIN),
+                    &[bytes],
+                )
+            }),
             PlaneOut::Trailers => self
                 .flush_pending()
                 .map(|()| self.trailers = Some(Reply::new())),
             PlaneOut::End => {
                 if self.output_gate_buf.is_some() {
                     self.output_gate_ended = true;
+                    Ok(())
+                } else if self.defer_end {
+                    self.ended = true;
                     Ok(())
                 } else {
                     let sent = match (
@@ -3801,11 +4098,13 @@ fn full() -> String {
 /// `Err` with the refusal's code when it issues none, R_DENIED for a minting member with no binding (fail closed).
 /// The credential lines a request-signing style signs `ex` with (none for any other member): the plugin is lent the
 /// exchange's method, its full URL, its head's lines and the transport's defaults, and its body.
-async fn signed(
-    serving: &Serving,
-    member: &Member,
-    ex: &UpEx,
-) -> Result<Vec<(Box<str>, SecureVec)>, u32> {
+type SignedOut = (
+    Vec<(Box<str>, SecureVec)>,
+    Option<SecureVec>,
+    Option<std::sync::Arc<busbar_host::mint::Minter>>,
+);
+
+async fn signed(serving: &Serving, member: &Member, ex: &UpEx) -> Result<SignedOut, u32> {
     let minter = serving
         .snapshot
         .members
@@ -3815,7 +4114,7 @@ async fn signed(
         .and_then(Option::as_ref)
         .filter(|minter| minter.per_request());
     let Some(minter) = minter else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), None, None));
     };
     let path = ex.path.as_deref().unwrap_or("/");
     let joined = join_prefix(&member.prefix, path, ex.origin);
@@ -3839,7 +4138,150 @@ async fn signed(
         member.name.as_str(),
         member.upstream.as_str(),
     );
-    minter.sign((method, &url), &lines, &ex.body, source).await
+    let framed = ex.open_body && minter.framed();
+    let (headers, seed) = minter
+        .sign_for((method, &url), &lines, &ex.body, framed, source)
+        .await?;
+    Ok((headers, seed, framed.then(|| std::sync::Arc::clone(minter))))
+}
+
+async fn wait_lost(standing: &mut Option<crate::standing::Standing<'_>>) -> &'static str {
+    match standing.as_mut() {
+        Some(st) => st.lost().await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn wait_wake(wake_at: Option<u64>) {
+    match wake_at {
+        Some(at) => {
+            let mono = busbar_plugin_sdk::host_side::host_vt::vt::mono();
+            tokio::time::sleep(std::time::Duration::from_nanos(at.saturating_sub(mono))).await;
+        }
+        None => std::future::pending().await,
+    }
+}
+
+const fn msg_to_piece(flags: u32) -> u32 {
+    let mut out = 0;
+    if flags & t::MSG_TEXT != 0 {
+        out |= p::P_TEXT;
+    }
+    if flags & t::MSG_BINARY != 0 {
+        out |= p::P_BINARY;
+    }
+    if flags & t::MSG_FIN != 0 {
+        out |= p::P_FIN;
+    }
+    out
+}
+
+async fn send_up_chunk(
+    up: &mut Upstream,
+    minter: Option<&busbar_host::mint::Minter>,
+    chain: &mut Option<SecureVec>,
+    is_ws: bool,
+    (flags, bytes): (u32, &[u8]),
+) -> Result<(), String> {
+    if let (Some(m), Some(ch)) = (minter, chain.as_mut()) {
+        let fr = m
+            .frame(ch.as_slice(), bytes, false)
+            .await
+            .map_err(|c| format!("frame refused ({c})"))?;
+        *ch = fr.chain_next;
+        return up.send_body(0, &fr.out).await;
+    }
+    let arg = if is_ws {
+        flags & (t::MSG_TEXT | t::MSG_BINARY | t::MSG_FIN)
+    } else {
+        0
+    };
+    up.send_body(arg, bytes).await
+}
+
+async fn drain_upstream(
+    relay: &mut Relay<'_>,
+    up: &mut Upstream,
+    minter: Option<&busbar_host::mint::Minter>,
+    chain: &mut Option<SecureVec>,
+    is_msg: bool,
+) -> bool {
+    let mut failed = false;
+    for (mf, mb) in relay.up_chunks.drain(..) {
+        if send_up_chunk(up, minter, chain, is_msg, (mf.unwrap_or(0), &mb))
+            .await
+            .is_err()
+        {
+            failed = true;
+            break;
+        }
+    }
+    if failed {
+        relay.up_end = false;
+        relay.up_cut = false;
+        up.cut().await;
+        relay.ended = true;
+        return true;
+    }
+    if relay.up_cut {
+        relay.up_cut = false;
+        relay.up_end = false;
+        up.cut().await;
+        return true;
+    }
+    if relay.up_end {
+        relay.up_end = false;
+        if let (Some(m), Some(ch)) = (minter, chain.as_mut()) {
+            let Ok(fr) = m.frame(ch.as_slice(), &[], true).await else {
+                up.cut().await;
+                relay.ended = true;
+                return true;
+            };
+            *ch = fr.chain_next;
+            if up.send_body(0, &fr.out).await.is_err() {
+                up.cut().await;
+                relay.ended = true;
+                return true;
+            }
+        }
+        if up.end_stream().await.is_err() {
+            up.cut().await;
+            relay.ended = true;
+            return true;
+        }
+    }
+    false
+}
+
+async fn end_upgraded<R: Respond>(
+    (plane, session, buf): (&Plane, &mut SessionHandle, &mut HostOut),
+    (client, up): (&mut ToClient<'_, R>, &mut Upstream),
+    (end_reason, close_reason): (u32, u32),
+    unit_end: End,
+) {
+    let has_ending = plane
+        .describe()
+        .flatten()
+        .any(|r| r.tag == p::tag::D_ENDING);
+    if has_ending {
+        let mut raw = [0u8; 16];
+        raw[..4].copy_from_slice(&end_reason.to_le_bytes());
+        if end_reason == p::END_DRAINING {
+            raw[8..16].copy_from_slice(&5_000u64.to_le_bytes());
+        }
+        client.defer_end = true;
+        if let Ok(ans) = Plane::piece(session, buf, p::FROM_CORE, p::P_ENDING, &raw) {
+            let _ = walk(plane, Call::Piece(p::FROM_CORE), &ans, &mut |item| {
+                client.take(item);
+            });
+        }
+        let _ = client.flush_pending();
+        let _ = client.out.flush().await;
+    }
+    client.unit.end = unit_end;
+    client.out.close(close_reason);
+    let _ = client.out.flush().await;
+    up.close(close_reason).await;
 }
 
 async fn minted(serving: &Serving, member: &Member) -> Result<Vec<(Box<str>, SecureVec)>, u32> {

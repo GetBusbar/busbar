@@ -204,6 +204,21 @@ impl Serving {
         (self.transport.as_ref(), None)
     }
 
+    /// Selects a declared scheme transport (e.g. a message-framing transport's schemes), else the default HTTP transport.
+    pub(crate) fn transport_for_scheme<'a>(
+        &'a self,
+        scheme: &str,
+    ) -> (&'a Transport, Option<&'a str>) {
+        if let Some((_, tr)) = self
+            .protocol_transports
+            .iter()
+            .find(|(p, _)| p.eq_ignore_ascii_case(scheme))
+        {
+            return (tr.as_ref(), tr.alpn());
+        }
+        (self.transport.as_ref(), None)
+    }
+
     /// Marks `member` as having emitted its plaintext-credential admission audit row for this serving;
     /// returns `true` if it was already marked.
     pub(crate) fn mark_plaintext_audited(&self, member: &crate::snapshot::Member) -> bool {

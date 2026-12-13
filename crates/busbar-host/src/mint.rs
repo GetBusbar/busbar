@@ -70,6 +70,7 @@ pub struct Minter {
     /// held, each request is signed ([`Minter::sign`]); and whether it signs over the body's SHA-256
     /// (FB_NEEDS_BODY_HASH).
     per_request: bool,
+    framed: bool,
     body_hash: bool,
 }
 
@@ -139,17 +140,20 @@ impl Minter {
         let bound = opening
             .bound(&name, auth.frozen().into())
             .accepting(spec.accept);
-        let per_request = image.describe().is_ok_and(|items| {
-            Records::new(&items).flatten().any(|rec| {
-                rec.tag == busbar_plugin_sdk::auth::tag::D_STYLE_FLAGS
-                    && rec
-                        .pod_tail::<busbar_plugin_sdk::records::MaskRec>()
-                        .is_ok_and(|(flags, word)| {
-                            word == spec.style.as_bytes()
-                                && flags.mask & busbar_plugin_sdk::auth::STYLE_PER_REQUEST != 0
-                        })
-            })
+        let style_flags = image.describe().map_or(0, |items| {
+            Records::new(&items)
+                .flatten()
+                .find_map(|rec| {
+                    (rec.tag == busbar_plugin_sdk::auth::tag::D_STYLE_FLAGS)
+                        .then(|| rec.pod_tail::<busbar_plugin_sdk::records::MaskRec>().ok())
+                        .flatten()
+                        .filter(|(_, word)| *word == spec.style.as_bytes())
+                        .map(|(flags, _)| flags.mask)
+                })
+                .unwrap_or(0)
         });
+        let per_request = style_flags & busbar_plugin_sdk::auth::STYLE_PER_REQUEST != 0;
+        let framed = style_flags & busbar_plugin_sdk::auth::STYLE_FRAME != 0;
         let body_hash = image.masks().1 & busbar_plugin_sdk::auth::FB_NEEDS_BODY_HASH != 0;
         Ok(Self {
             auth,
@@ -158,6 +162,7 @@ impl Minter {
             held: tokio::sync::Mutex::new(Held::default()),
             report: Mutex::new((None, 0)),
             per_request,
+            framed,
             body_hash,
         })
     }
@@ -220,16 +225,21 @@ impl Minter {
         self.per_request
     }
 
-    /// The credential lines of one request of a request-signing style (rc1's native binding for STYLE_PER_REQUEST):
-    /// the plugin signs `target` (method, URL) over the head's `lines` and, when it signs the body, the body's
-    /// SHA-256. Nothing is held. `Err` with the refusal's code, said as BUSBAR-8026 at most once a minute.
-    pub async fn sign(
+    /// Whether the style frames each message of an open request body (`STYLE_FRAME`).
+    #[must_use]
+    pub fn framed(&self) -> bool {
+        self.framed
+    }
+
+    /// Signs one request; for `STYLE_FRAME` returns `(headers, chain_seed)`.
+    pub async fn sign_for(
         &self,
         target: (&str, &str),
         lines: &[(&str, &[u8])],
         body: &[u8],
+        framed: bool,
         (plane, member, upstream): (&str, &str, &str),
-    ) -> Result<Vec<(Box<str>, SecureVec)>, u32> {
+    ) -> Result<(Vec<(Box<str>, SecureVec)>, Option<SecureVec>), u32> {
         let pairs: Vec<busbar_plugin_sdk::types::Pair<'_>> = lines
             .iter()
             .map(|(name, value)| busbar_plugin_sdk::types::Pair {
@@ -237,7 +247,7 @@ impl Minter {
                 value: busbar_plugin_sdk::types::Bytes::new(value),
             })
             .collect();
-        let hash = self.body_hash.then(|| busbar_crypto::sha256(body));
+        let hash = (!framed && self.body_hash).then(|| busbar_crypto::sha256(body));
         let signed = self
             .auth
             .outbound_for(
@@ -245,16 +255,48 @@ impl Minter {
                 target,
                 (&pairs, hash),
                 0,
+                framed && self.framed,
                 Instant::now() + MINT_DEADLINE,
             )
             .await;
         match signed {
-            Ok(answer) => Ok(answer.headers),
+            Ok(answer) => Ok((answer.headers, answer.chain_seed)),
             Err(code) => {
                 self.refused(code, 1, (plane, member, upstream));
                 Err(code)
             }
         }
+    }
+
+    /// Wraps one message of a held open-body stream under `chain`.
+    pub async fn frame(
+        &self,
+        chain: &[u8],
+        payload: &[u8],
+        last: bool,
+    ) -> Result<busbar_plugin_sdk::host_side::codec::auth::FrameOut, u32> {
+        self.auth
+            .frame(
+                &self.bound,
+                chain,
+                payload,
+                last,
+                Instant::now() + MINT_DEADLINE,
+            )
+            .await
+    }
+
+    /// The credential lines of one request of a request-signing style.
+    pub async fn sign(
+        &self,
+        target: (&str, &str),
+        lines: &[(&str, &[u8])],
+        body: &[u8],
+        who: (&str, &str, &str),
+    ) -> Result<Vec<(Box<str>, SecureVec)>, u32> {
+        self.sign_for(target, lines, body, false, who)
+            .await
+            .map(|(h, _)| h)
     }
 
     /// rc1's BUSBAR-8026 for a failed mint: said once per [`REPORT_WINDOW`] for this source, the rest counted into

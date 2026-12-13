@@ -7,10 +7,11 @@
 //! inline on it: no thread hop around a plugin entry. The engine answers each request through [`Exchange`]; an
 //! upstream exchange rides an [`Upstream`] (one client session of the same transport). The transport frames.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::future::Future;
 use std::net::{SocketAddr, ToSocketAddrs as _};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -125,12 +126,20 @@ impl std::fmt::Debug for Tls {
 pub struct Listener {
     addr: SocketAddr,
     transport: Arc<Transport>,
+    upgrades: Arc<[(String, Arc<Transport>)]>,
     sockets: Vec<std::net::TcpListener>,
     tls: Option<Tls>,
     gate: Arc<Gate>,
 }
 
 impl Listener {
+    /// Registers transports that can adopt upgraded connections by `D_UPGRADE_WORD`.
+    #[must_use]
+    pub fn with_upgrades(mut self, upgrades: Vec<(String, Arc<Transport>)>) -> Self {
+        self.upgrades = upgrades.into();
+        self
+    }
+
     /// The address it is bound to.
     pub fn addr(&self) -> SocketAddr {
         self.addr
@@ -196,6 +205,7 @@ pub fn bind(
     Ok(Listener {
         addr,
         transport,
+        upgrades: Arc::from([]),
         sockets,
         tls,
         gate: Arc::new(Gate::default()),
@@ -230,9 +240,11 @@ impl Running {
     }
 }
 
+type Upgrades = Arc<[(String, Arc<Transport>)]>;
 type Share = Vec<(
     std::net::TcpListener,
     Arc<Transport>,
+    Upgrades,
     Option<Tls>,
     Arc<Gate>,
 )>;
@@ -246,6 +258,7 @@ pub fn serve<E: Exchange>(listeners: Vec<Listener>, exchange: Arc<E>) -> Result<
             share.push((
                 socket,
                 Arc::clone(&listener.transport),
+                Arc::clone(&listener.upgrades),
                 listener.tls.clone(),
                 Arc::clone(&listener.gate),
             ));
@@ -309,35 +322,79 @@ pub async fn within<T>(due: Duration, task: impl Future<Output = T>) -> Option<T
     tokio::time::timeout(due, task).await.ok()
 }
 
-/// One worker: its runtime, its sockets, until the stop.
+struct ConnGuard {
+    active: Rc<Cell<usize>>,
+    drained: Rc<tokio::sync::Notify>,
+}
+
+impl Drop for ConnGuard {
+    fn drop(&mut self) {
+        let next = self.active.get().saturating_sub(1);
+        self.active.set(next);
+        if next == 0 {
+            self.drained.notify_waiters();
+        }
+    }
+}
+
+/// One worker: its runtime, its sockets, until the stop, draining open connections cleanly.
 fn worker<E: Exchange>(share: Share, exchange: Arc<E>, mut stopped: watch::Receiver<bool>) {
     let Ok(runtime) = crate::rt::current_thread() else {
         return;
     };
     let local = tokio::task::LocalSet::new();
     local.block_on(&runtime, async move {
-        for (socket, transport, tls, gate) in share {
+        let active = Rc::new(Cell::new(0usize));
+        let drained = Rc::new(tokio::sync::Notify::new());
+        for (socket, transport, upgrades, tls, gate) in share {
             if let Ok(listener) = TcpListener::from_std(socket) {
                 let door = Door {
                     transport,
+                    upgrades,
                     tls,
                     gate,
                 };
-                tokio::task::spawn_local(accept(listener, door, Arc::clone(&exchange)));
+                tokio::task::spawn_local(accept(
+                    listener,
+                    door,
+                    Arc::clone(&exchange),
+                    stopped.clone(),
+                    Rc::clone(&active),
+                    Rc::clone(&drained),
+                ));
             }
         }
         let _ = stopped.wait_for(|stop| *stop).await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while active.get() > 0 {
+            if tokio::time::timeout_at(deadline, drained.notified())
+                .await
+                .is_err()
+            {
+                break;
+            }
+        }
     });
 }
 
-async fn accept<E: Exchange>(listener: TcpListener, door: Door, exchange: Arc<E>) {
+async fn accept<E: Exchange>(
+    listener: TcpListener,
+    door: Door,
+    exchange: Arc<E>,
+    mut stopped: watch::Receiver<bool>,
+    active: Rc<Cell<usize>>,
+    drained: Rc<tokio::sync::Notify>,
+) {
     let mut backoff = Duration::ZERO;
     loop {
-        match listener.accept().await {
+        let accepted = tokio::select! {
+            biased;
+            _ = stopped.wait_for(|s| *s) => return,
+            res = listener.accept() => res,
+        };
+        match accepted {
             Ok((stream, peer)) => {
                 let Some(slot) = Slot::take(&door.gate) else {
-                    // Past the listener's cap: closed unanswered, and the listener backs off so what arrives
-                    // meanwhile waits in the backlog for a freed slot (rc1's AcceptBackoff).
                     drop(stream);
                     door.gate
                         .refused
@@ -356,14 +413,22 @@ async fn accept<E: Exchange>(listener: TcpListener, door: Door, exchange: Arc<E>
                     continue;
                 };
                 backoff = Duration::ZERO;
-                let (transport, tls) = (Arc::clone(&door.transport), door.tls.clone());
+                active.set(active.get() + 1);
+                let guard = ConnGuard {
+                    active: Rc::clone(&active),
+                    drained: Rc::clone(&drained),
+                };
                 tokio::task::spawn_local(conn(
                     stream,
                     peer,
-                    transport,
-                    tls,
-                    slot,
+                    (
+                        Arc::clone(&door.transport),
+                        Arc::clone(&door.upgrades),
+                        door.tls.clone(),
+                    ),
+                    (slot, guard),
                     Arc::clone(&exchange),
+                    stopped.clone(),
                 ));
             }
             Err(e) if e.kind() == std::io::ErrorKind::ConnectionAborted => {}
@@ -375,9 +440,10 @@ async fn accept<E: Exchange>(listener: TcpListener, door: Door, exchange: Arc<E>
     }
 }
 
-/// What one accept loop serves: the transport its sessions begin on, its TLS and its listener's connection gate.
+/// What one accept loop serves: the transport its sessions begin on, its upgrades, TLS, and connection gate.
 struct Door {
     transport: Arc<Transport>,
+    upgrades: Upgrades,
     tls: Option<Tls>,
     gate: Arc<Gate>,
 }
@@ -474,7 +540,7 @@ impl Inbox {
                     self.open.push(request);
                 }
             }
-            Event::Body { stream, bytes } => {
+            Event::Body { stream, bytes, .. } => {
                 if !bytes.is_empty() {
                     self.credits.push((stream, bytes.len() as u64));
                 }
@@ -499,8 +565,25 @@ impl Inbox {
             Event::Reset(stream) => {
                 self.open.retain(|r| r.stream != stream);
             }
-            Event::Trailers { .. } | Event::Opened(_) => {}
+            Event::Trailers { .. } | Event::Opened(_) | Event::Upgrade(_) | Event::Leftover(_) => {}
         }
+    }
+}
+
+fn take_ws_event(
+    event: Event<'_>,
+    queue: &mut VecDeque<Msg>,
+    ws_closed: &mut bool,
+    ws_gone: &mut bool,
+) {
+    match event {
+        Event::Body { flags, bytes, .. } => queue.push_back(Msg::Message {
+            flags,
+            bytes: bytes.to_vec(),
+        }),
+        Event::End(_) => *ws_closed = true,
+        Event::Reset(_) => *ws_gone = true,
+        _ => {}
     }
 }
 
@@ -512,15 +595,136 @@ struct Answer<'c, S> {
     out: &'c mut Vec<u8>,
     close: bool,
     wake: Option<u64>,
+    upgrades: &'c [(String, Arc<Transport>)],
+    req_head: &'c [u8],
+    peer: &'c str,
+    local: &'c str,
+    alpn: &'c str,
+    stopped: &'c mut watch::Receiver<bool>,
+    upgraded: bool,
+    msg_queue: VecDeque<Msg>,
+    msg_input: Vec<u8>,
+    msg_chunk: Vec<u8>,
+    ws_closed: bool,
+    ws_gone: bool,
 }
 
-impl<S: AsyncWrite + Unpin> Respond for Answer<'_, S> {
+impl<S> Answer<'_, S> {
+    fn next_msg(&mut self) -> Option<Msg> {
+        if let Some(m) = self.msg_queue.pop_front() {
+            return Some(m);
+        }
+        if self.ws_closed {
+            return Some(Msg::Closed);
+        }
+        if self.ws_gone {
+            return Some(Msg::Gone);
+        }
+        None
+    }
+
+    fn ingest_ws_chunk(&mut self, n: usize) {
+        let mut off = 0usize;
+        if !self.msg_input.is_empty() {
+            self.msg_input
+                .extend_from_slice(self.msg_chunk.get(..n).unwrap_or_default());
+            off = n;
+        }
+        loop {
+            let slice = if self.msg_input.is_empty() {
+                self.msg_chunk.get(off..n).unwrap_or_default()
+            } else {
+                &self.msg_input
+            };
+            if slice.is_empty() {
+                break;
+            }
+            let Ok(flow) = self.session.ingest(slice, self.out, &mut |ev| {
+                take_ws_event(
+                    ev,
+                    &mut self.msg_queue,
+                    &mut self.ws_closed,
+                    &mut self.ws_gone,
+                );
+            }) else {
+                self.ws_gone = true;
+                break;
+            };
+            self.wake = sooner(self.wake, flow.wake);
+            self.ws_gone |= flow.close;
+            let taken = flow.taken.min(slice.len());
+            if self.msg_input.is_empty() {
+                off += taken;
+            } else {
+                self.msg_input.drain(..taken);
+            }
+            if taken == 0 {
+                if self.msg_input.is_empty() && off < n {
+                    self.msg_input
+                        .extend_from_slice(self.msg_chunk.get(off..n).unwrap_or_default());
+                }
+                break;
+            }
+        }
+    }
+}
+
+impl<S: AsyncRead + AsyncWrite + Unpin> Respond for Answer<'_, S> {
     fn emit(&mut self, pieces: u32, arg: u32, parts: &[&[u8]]) -> Result<(), String> {
-        let flow = self
-            .session
-            .emit(self.stream, pieces, arg, parts, self.out, &mut |_| {})?;
+        let (mut up_proto, mut leftover) = (None::<String>, Vec::new());
+        let flow = self.session.emit(
+            self.stream,
+            pieces,
+            arg,
+            parts,
+            self.out,
+            &mut |ev| match ev {
+                Event::Upgrade(proto) => up_proto = Some(proto.to_owned()),
+                Event::Leftover(bytes) => leftover.extend_from_slice(bytes),
+                _ => {}
+            },
+        )?;
         self.close |= flow.close;
         self.wake = sooner(self.wake, flow.wake);
+        if let Some(proto) = up_proto {
+            let Some((_, tr)) = self
+                .upgrades
+                .iter()
+                .find(|(w, _)| w.eq_ignore_ascii_case(&proto))
+            else {
+                return Err(format!("no transport serves upgrade protocol `{proto}`"));
+            };
+            let resp_head = if pieces & t::E_HEAD != 0 {
+                parts.first().copied().unwrap_or_default()
+            } else {
+                &[]
+            };
+            let mut adopted_head = Vec::with_capacity(self.req_head.len() + resp_head.len());
+            adopted_head.extend_from_slice(self.req_head);
+            adopted_head.extend_from_slice(resp_head);
+            let conn = Conn {
+                role: ROLE_SERVER,
+                flags: t::CONN_UPGRADED,
+                peer: self.peer,
+                local: self.local,
+                alpn: self.alpn,
+                head: &adopted_head,
+                leftover: &leftover,
+                ..Conn::default()
+            };
+            let (mut q, mut closed, mut gone) = (VecDeque::new(), false, false);
+            let (ws_session, ws_flow) = Session::begin(tr, &conn, self.out, &mut |ev| {
+                take_ws_event(ev, &mut q, &mut closed, &mut gone);
+            })?;
+            *self.session = ws_session;
+            self.stream = 1;
+            self.upgraded = true;
+            self.close = true;
+            self.wake = sooner(self.wake, ws_flow.wake);
+            self.msg_queue.extend(q);
+            self.ws_closed |= closed;
+            self.ws_gone |= gone;
+        }
         Ok(())
     }
 
@@ -531,18 +735,111 @@ impl<S: AsyncWrite + Unpin> Respond for Answer<'_, S> {
     fn cut(&mut self) {
         self.close = true;
     }
+
+    fn upgrade(&mut self) -> bool {
+        self.upgraded
+    }
+
+    async fn message(&mut self) -> Msg {
+        if !self.upgraded {
+            return Msg::Gone;
+        }
+        if let Some(m) = self.next_msg() {
+            return m;
+        }
+        if write(&mut *self.tcp, &mut *self.out).await.is_err() {
+            self.ws_gone = true;
+            return Msg::Gone;
+        }
+        if self.msg_chunk.is_empty() {
+            self.msg_chunk.resize(READ, 0);
+        }
+        loop {
+            if *self.stopped.borrow() {
+                return Msg::Draining;
+            }
+            let read = tokio::select! {
+                biased;
+                _ = self.stopped.changed() => {
+                    if *self.stopped.borrow() {
+                        return Msg::Draining;
+                    }
+                    continue;
+                }
+                res = read_or_wake(&mut *self.tcp, &mut self.msg_chunk, self.wake) => res,
+            };
+            let Some(read) = read else {
+                self.wake = None;
+                let flow = self.session.timer(self.out, &mut |ev| {
+                    take_ws_event(
+                        ev,
+                        &mut self.msg_queue,
+                        &mut self.ws_closed,
+                        &mut self.ws_gone,
+                    );
+                });
+                let _ = write(&mut *self.tcp, &mut *self.out).await;
+                match flow {
+                    Ok(f) => {
+                        self.wake = f.wake;
+                        self.ws_gone |= f.close;
+                    }
+                    Err(_) => self.ws_gone = true,
+                }
+                if let Some(m) = self.next_msg() {
+                    return m;
+                }
+                continue;
+            };
+            let Ok(n) = read else {
+                self.ws_gone = true;
+                return Msg::Gone;
+            };
+            if n == 0 {
+                let _ = self.session.ingest(&[], self.out, &mut |ev| {
+                    take_ws_event(
+                        ev,
+                        &mut self.msg_queue,
+                        &mut self.ws_closed,
+                        &mut self.ws_gone,
+                    );
+                });
+                let _ = write(&mut *self.tcp, &mut *self.out).await;
+                return self.next_msg().unwrap_or(Msg::Gone);
+            }
+            self.ingest_ws_chunk(n);
+            if write(&mut *self.tcp, &mut *self.out).await.is_err() {
+                self.ws_gone = true;
+                return Msg::Gone;
+            }
+            if let Some(m) = self.next_msg() {
+                return m;
+            }
+        }
+    }
+
+    fn close(&mut self, reason: u32) {
+        if self.upgraded {
+            let _ = self
+                .session
+                .emit(0, t::E_CLOSE, reason, &[], self.out, &mut |_| {});
+        }
+        self.close = true;
+    }
 }
 
 async fn write<S: AsyncWrite + Unpin + ?Sized>(
     tcp: &mut S,
     out: &mut Vec<u8>,
 ) -> Result<(), String> {
-    if out.is_empty() {
-        return Ok(());
+    while !out.is_empty() {
+        let n = tcp.write(out).await.map_err(|e| format!("write: {e}"))?;
+        if n == 0 {
+            return Err("write: zero bytes".into());
+        }
+        out.drain(..n);
     }
-    let wrote = tcp.write_all(out).await;
-    out.clear();
-    wrote.map_err(|e| format!("write: {e}"))
+    Ok(())
 }
 
 fn alpn_str(raw: Option<&[u8]>, fallback: &str) -> String {
@@ -556,21 +853,37 @@ fn alpn_str(raw: Option<&[u8]>, fallback: &str) -> String {
 async fn conn<E: Exchange>(
     tcp: TcpStream,
     peer: SocketAddr,
-    transport: Arc<Transport>,
-    tls: Option<Tls>,
-    _slot: Slot,
+    (transport, upgrades, tls): (Arc<Transport>, Upgrades, Option<Tls>),
+    (_slot, _guard): (Slot, ConnGuard),
     exchange: Arc<E>,
+    stopped: watch::Receiver<bool>,
 ) {
     let _ = tcp.set_nodelay(true);
     let local = tcp.local_addr().map(|a| a.to_string()).unwrap_or_default();
     match tls {
-        None => serve_conn(tcp, peer, &local, "", transport, exchange).await,
+        None => {
+            serve_conn(
+                tcp,
+                (peer, &local, ""),
+                (transport, upgrades),
+                exchange,
+                stopped,
+            )
+            .await
+        }
         Some(tls) => {
             if let Ok(Ok(secured)) =
                 tokio::time::timeout(tls.handshake, tls.acceptor.accept(tcp)).await
             {
                 let alpn = alpn_str(secured.get_ref().1.alpn_protocol(), "");
-                serve_conn(secured, peer, &local, &alpn, transport, exchange).await;
+                serve_conn(
+                    secured,
+                    (peer, &local, &alpn),
+                    (transport, upgrades),
+                    exchange,
+                    stopped,
+                )
+                .await;
             }
         }
     }
@@ -579,11 +892,10 @@ async fn conn<E: Exchange>(
 /// One connection's bytes: its session begins, then every read is ingested and every request it frames answered.
 async fn serve_conn<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
     mut tcp: S,
-    peer: SocketAddr,
-    local: &str,
-    alpn: &str,
-    transport: Arc<Transport>,
+    (peer, local, alpn): (SocketAddr, &str, &str),
+    (transport, upgrades): (Arc<Transport>, Upgrades),
     exchange: Arc<E>,
+    mut stopped: watch::Receiver<bool>,
 ) {
     let (mut out, mut inbox) = (
         Vec::with_capacity(2048),
@@ -605,12 +917,11 @@ async fn serve_conn<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
             Ok(begun) => begun,
             Err(e) => return warn("session", &e),
         };
+    let meta = (&*upgrades, peer_text.as_str(), local, alpn);
     let Some(mut wake) = settle(
-        &mut tcp,
-        &mut session,
-        &mut out,
-        &mut inbox,
-        &*exchange,
+        (&mut tcp, &mut session, &mut out),
+        (&mut inbox, &*exchange, &mut stopped),
+        meta,
         flow,
     )
     .await
@@ -619,17 +930,23 @@ async fn serve_conn<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
     };
     let (mut input, mut chunk) = (Vec::new(), vec![0u8; READ]);
     loop {
-        let Some(read) = read_or_wake(&mut tcp, &mut chunk, wake).await else {
+        if *stopped.borrow() {
+            return;
+        }
+        let read = tokio::select! {
+            biased;
+            _ = stopped.wait_for(|s| *s) => return,
+            res = read_or_wake(&mut tcp, &mut chunk, wake) => res,
+        };
+        let Some(read) = read else {
             let flow = match session.timer(&mut out, &mut |e| inbox.take(e)) {
                 Ok(flow) => flow,
                 Err(e) => return warn("timer", &e),
             };
             let Some(next) = settle(
-                &mut tcp,
-                &mut session,
-                &mut out,
-                &mut inbox,
-                &*exchange,
+                (&mut tcp, &mut session, &mut out),
+                (&mut inbox, &*exchange, &mut stopped),
+                meta,
                 flow,
             )
             .await
@@ -672,11 +989,9 @@ async fn serve_conn<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
                 input.drain(..taken);
             }
             let Some(next) = settle(
-                &mut tcp,
-                &mut session,
-                &mut out,
-                &mut inbox,
-                &*exchange,
+                (&mut tcp, &mut session, &mut out),
+                (&mut inbox, &*exchange, &mut stopped),
+                meta,
                 flow,
             )
             .await
@@ -694,14 +1009,14 @@ async fn serve_conn<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
     }
 }
 
+type ConnMeta<'a> = (&'a [(String, Arc<Transport>)], &'a str, &'a str, &'a str);
+
 /// After one session call: its bytes are written and the requests it completed answered in order. `None`: the
 /// connection is over (closed here). `Some(wake)`: it waits for its next read or for its WAKE_AT time.
 async fn settle<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
-    tcp: &mut S,
-    session: &mut Session,
-    out: &mut Vec<u8>,
-    inbox: &mut Inbox,
-    exchange: &E,
+    (tcp, session, out): (&mut S, &mut Session, &mut Vec<u8>),
+    (inbox, exchange, stopped): (&mut Inbox, &E, &mut watch::Receiver<bool>),
+    (upgrades, peer, local, alpn): ConnMeta<'_>,
     flow: Flow,
 ) -> Option<Option<u64>> {
     for (stream, credit) in inbox.credits.drain(..) {
@@ -719,12 +1034,25 @@ async fn settle<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
             out: &mut *out,
             close: false,
             wake: None,
+            upgrades,
+            req_head: &request.head,
+            peer,
+            local,
+            alpn,
+            stopped: &mut *stopped,
+            upgraded: false,
+            msg_queue: VecDeque::new(),
+            msg_input: Vec::new(),
+            msg_chunk: Vec::new(),
+            ws_closed: false,
+            ws_gone: false,
         };
         exchange.serve(&request, &mut answer).await;
         close |= answer.close;
         wake = sooner(wake, answer.wake);
+        let flushed = answer.flush().await;
         inbox.recycle(request);
-        if answer.flush().await.is_err() {
+        if flushed.is_err() {
             return None;
         }
     }
@@ -905,6 +1233,16 @@ fn cache_ref<'a>(
     )
 }
 
+/// Owned upstream session event for borrow-free `select!` in duplex relay loops.
+#[derive(Debug)]
+pub enum UpEvent {
+    Head { end: bool, head: Vec<u8> },
+    Body { flags: u32, bytes: Vec<u8> },
+    Trailers(Vec<u8>),
+    End,
+    Reset,
+}
+
 impl Upstream {
     /// Checks out a cached keep-alive connection on this worker, or dials a fresh one judged under `reach`.
     pub async fn checkout_judged(
@@ -967,9 +1305,7 @@ impl Upstream {
             .peer_addr()
             .map(|a| a.to_string())
             .unwrap_or_default();
-        let p = proto
-            .filter(|p| matches!(*p, "h2" | "h2c" | "http/1.1"))
-            .unwrap_or_default();
+        let p = proto.unwrap_or_default();
         let (alpn, mut tcp): (String, Box<dyn Wire>) = match tls {
             Some(client) => {
                 let offered = (!p.is_empty() && p != "h2c").then(|| client.with_alpn(p));
@@ -1006,6 +1342,80 @@ impl Upstream {
         })
     }
 
+    /// Opens a stream with `E_HEAD` alone (leaving request body / message stream open).
+    pub async fn open(&mut self, head: &[u8]) -> Result<(), String> {
+        self.ended = false;
+        self.stream = 0;
+        let mut opened = None;
+        let flow = self.session.emit(
+            0,
+            t::E_HEAD,
+            0,
+            &[head],
+            &mut self.out,
+            &mut |event: Event<'_>| {
+                if let Event::Opened(stream) = event {
+                    opened = Some(stream);
+                }
+            },
+        )?;
+        self.wake = sooner(self.wake, flow.wake);
+        self.closed |= flow.close || flow.no_new;
+        self.stream = opened.ok_or("the upstream dial opened no stream")?;
+        self.flush_out().await
+    }
+
+    /// Sends one body chunk or framed message (`flags` = MSG_* for message transports, 0 for streams).
+    pub async fn send_body(&mut self, flags: u32, bytes: &[u8]) -> Result<(), String> {
+        let flow = self.session.emit(
+            self.stream,
+            t::E_BODY,
+            flags,
+            &[bytes],
+            &mut self.out,
+            &mut |_| {},
+        )?;
+        self.wake = sooner(self.wake, flow.wake);
+        self.closed |= flow.close || flow.no_new;
+        self.flush_out().await
+    }
+
+    /// Ends the open request body cleanly (`E_END`).
+    pub async fn end_stream(&mut self) -> Result<(), String> {
+        let flow =
+            self.session
+                .emit(self.stream, t::E_END, 0, &[&[]], &mut self.out, &mut |_| {})?;
+        self.wake = sooner(self.wake, flow.wake);
+        self.closed |= flow.close || flow.no_new;
+        self.flush_out().await
+    }
+
+    /// Whether the upstream transport session declared `S_MULTIPLEX`.
+    #[must_use]
+    pub fn is_multiplex(&self) -> bool {
+        self.session.multiplex()
+    }
+
+    /// Sends `E_CLOSE` with `reason` (CR_*) on stream 0 and closes the connection.
+    pub async fn close(&mut self, reason: u32) {
+        let _ = self
+            .session
+            .emit(0, t::E_CLOSE, reason, &[], &mut self.out, &mut |_| {});
+        self.closed = true;
+        let _ = self.flush_out().await;
+    }
+
+    /// Resets the open upstream stream (`E_RESET`) without `E_END` (for `UP_CUT`).
+    pub async fn cut(&mut self) {
+        if self.stream != 0 {
+            let _ = self
+                .session
+                .emit(self.stream, t::E_RESET, 0, &[], &mut self.out, &mut |_| {});
+        }
+        self.closed = true;
+        let _ = self.flush_out().await;
+    }
+
     /// Sends one request in a single coalesced `emit` (`HEAD | [BODY |] END`).
     pub async fn send(&mut self, head: &[u8], body: &[u8]) -> Result<(), String> {
         self.ended = false;
@@ -1035,13 +1445,46 @@ impl Upstream {
             .inspect_err(|_| self.closed = true)
     }
 
+    /// Reads one chunk and returns owned [`UpEvent`]s without borrowing caller/relay state during the await.
+    pub async fn read_events(&mut self) -> Result<(bool, Vec<UpEvent>), String> {
+        let mut events = Vec::new();
+        let more = self
+            .read(&mut |ev: Event<'_>| match ev {
+                Event::Head { end, head, .. } => events.push(UpEvent::Head {
+                    end,
+                    head: head.rest().to_vec(),
+                }),
+                Event::Body { flags, bytes, .. } => events.push(UpEvent::Body {
+                    flags,
+                    bytes: bytes.to_vec(),
+                }),
+                Event::Trailers { pairs, .. } => {
+                    events.push(UpEvent::Trailers(pairs.rest().to_vec()));
+                }
+                Event::End(_) => events.push(UpEvent::End),
+                Event::Reset(_) => events.push(UpEvent::Reset),
+                Event::Opened(_) | Event::Upgrade(_) | Event::Leftover(_) => {}
+            })
+            .await?;
+        Ok((more, events))
+    }
+
     /// Reads once (or runs the session's `timer` once its WAKE_AT passes first) and hands the session's events to
     /// `on`. False once the answer ended or the far end closed.
     pub async fn read<F: FnMut(Event<'_>) + ?Sized>(&mut self, on: &mut F) -> Result<bool, String> {
-        let read = read_or_wake(&mut self.tcp, &mut self.chunk, self.wake.take()).await;
+        let read = read_or_wake(&mut self.tcp, &mut self.chunk, self.wake).await;
         let stream = self.stream;
         let (mut ended, mut reset) = (self.ended, false);
+        let mut credits = 0u64;
         let mut seen = |event: Event<'_>| {
+            if let Event::Body {
+                stream: s, bytes, ..
+            } = &event
+            {
+                if *s == stream {
+                    credits = credits.saturating_add(bytes.len() as u64);
+                }
+            }
             if matches!(event, Event::End(s) | Event::Reset(s) if s == stream)
                 || matches!(event, Event::Head { stream: s, end: true, .. } if s == stream)
             {
@@ -1051,6 +1494,7 @@ impl Upstream {
             on(event);
         };
         let Some(read) = read else {
+            self.wake = None;
             let flow = self.session.timer(&mut self.out, &mut seen)?;
             self.ended = ended;
             self.closed |= flow.close || flow.no_new || reset;
@@ -1095,6 +1539,9 @@ impl Upstream {
             }
         } else {
             self.input.drain(..offset);
+        }
+        if credits > 0 {
+            self.session.consumed(stream, credits, &mut self.out);
         }
         self.ended = ended;
         self.closed |= closed || reset;

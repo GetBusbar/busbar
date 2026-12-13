@@ -242,14 +242,22 @@ fn servings(
             .map_err(|refusal| refusal.to_string())?,
     );
     let datagram = busbar_engine::rendezvous::open_datagram(images);
-    let protocol_transports: Vec<(String, Arc<Transport>)> = images
-        .iter()
-        .filter_map(|img| {
-            let proto = Transport::protocol(img)?;
-            let tr = Arc::new(Transport::open(img, &proto).ok()?);
-            Some((proto, tr))
-        })
-        .collect();
+    let mut protocol_transports: Vec<(String, Arc<Transport>)> = Vec::new();
+    for img in images {
+        let Some(proto) = Transport::protocol(img) else {
+            continue;
+        };
+        let Ok(tr) = Transport::open(img, &proto) else {
+            continue;
+        };
+        let tr = Arc::new(tr);
+        protocol_transports.push((proto, Arc::clone(&tr)));
+        if tr.messages() {
+            for scheme in Transport::schemes(img) {
+                protocol_transports.push((scheme, Arc::clone(&tr)));
+            }
+        }
+    }
     for (n, plane) in opened {
         let spec = planes.get(n).map(|(_, spec)| spec);
         let snapshot =
@@ -892,6 +900,21 @@ fn boot(
     for line in said.iter().chain(&more) {
         log("WARN", line);
     }
+    let upgrade_transports: Vec<(String, Arc<Transport>)> = images
+        .iter()
+        .flat_map(|img| {
+            let words = Transport::upgrade_words(img);
+            let first = words.first()?;
+            let tr = Arc::new(Transport::open(img, first).ok()?);
+            Some(
+                words
+                    .into_iter()
+                    .map(move |w| (w, Arc::clone(&tr)))
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .flatten()
+        .collect();
     // One instance per supplying image, shared by every listener it serves and by the upstream dials.
     let mut opened: Vec<(std::borrow::Cow<'static, str>, Arc<Transport>)> = vec![client];
     let (mut listeners, mut admin_listeners) = (Vec::new(), Vec::new());
@@ -913,7 +936,10 @@ fn boot(
         if slot == ADMIN_SLOT {
             admin_listeners.push(carriers::bind(addr, transport, 1, tls)?);
         } else {
-            listeners.push(carriers::bind(addr, transport, workers, tls)?);
+            listeners.push(
+                carriers::bind(addr, transport, workers, tls)?
+                    .with_upgrades(upgrade_transports.clone()),
+            );
         }
     }
     let servings = match (first, opened.first()) {
