@@ -17,7 +17,7 @@ use busbar_host::needs::Opening;
 use busbar_host::Image;
 use busbar_plugin_sdk::ffi::KindCode;
 use busbar_plugin_sdk::hook as h;
-use busbar_plugin_sdk::host_side::codec::hook as hcodec;
+use busbar_plugin_sdk::host_side::codec::hook::{self as hcodec, ViewFact as Vf};
 use busbar_plugin_sdk::records::Reply;
 
 const BOOT_FATAL: u16 = 9007;
@@ -28,10 +28,20 @@ const TAP_QUEUE_CAP: usize = 4096;
 pub struct HookReject {
     pub status: u16,
     pub message: String,
+    pub hook: Option<String>,
+}
+
+fn reject(hook: Option<&str>, status: u16, message: impl Into<String>) -> HookReject {
+    HookReject {
+        status,
+        message: message.into(),
+        hook: hook.map(str::to_owned),
+    }
 }
 
 #[derive(Clone, Debug)]
 struct BoundHook {
+    name: String,
     hook: Arc<Hook>,
     on_error: HookOnError,
     timeout: Duration,
@@ -47,7 +57,7 @@ struct TapJob {
 }
 
 /// Process-level hook runtime attached to each `Serving`.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct HookRuntime {
     word_hooks: HashMap<Box<str>, Arc<Hook>>,
     route_gates: Vec<BoundHook>,
@@ -67,19 +77,11 @@ fn find_hook_image<'a>(images: &'a [Image], module: &str) -> Option<&'a Image> {
 
 fn spawn_tap_worker() -> tokio::sync::mpsc::Sender<TapJob> {
     let (tx, mut rx) = tokio::sync::mpsc::channel::<TapJob>(TAP_QUEUE_CAP);
-    std::thread::Builder::new()
-        .name("busbar-hook-taps".into())
-        .spawn(move || {
-            let Ok(rt) = busbar_host::rt::current_thread() else {
-                return;
-            };
-            rt.block_on(async move {
-                while let Some(job) = rx.recv().await {
-                    let _ = job.hook.call(job.point, &job.view, job.timeout).await;
-                }
-            });
-        })
-        .ok();
+    crate::export::spawn_rt("busbar-hook-taps".into(), async move {
+        while let Some(job) = rx.recv().await {
+            let _ = job.hook.call(job.point, &job.view, job.timeout).await;
+        }
+    });
     tx
 }
 
@@ -138,30 +140,24 @@ impl HookRuntime {
                 ));
                 continue;
             };
-            let meta = match Hook::describe_meta(img) {
-                Ok(m) => m,
-                Err(r) => {
-                    refusals.push(format!("hooks.{}: {}", def.name, r.text));
-                    continue;
-                }
-            };
-            if def.stages.contains(&HookStage::Send) || def.stages.contains(&HookStage::Output) {
-                if let Err(err) = hcodec::bind_send_output(meta.points, meta.revision, def.tap) {
-                    refusals.push(format!(
-                        "hooks.{}: cannot bind at send/output stage: {err:?}",
-                        def.name
-                    ));
-                }
-            }
-            let bound = match crate::secrets::SecretCustody::bind_check(img, &def.settings_json) {
-                Ok(b) => b,
-                Err(r) => {
-                    refusals.push(format!("hooks.{}: {}", def.name, r.text));
-                    continue;
-                }
-            };
-            if let Err(r) = Hook::check(img, &def.name, bound.as_bytes(), Accept(def.accept)) {
-                refusals.push(format!("hooks.{}: {}", def.name, r.text));
+            let check = Hook::describe_meta(img)
+                .map_err(|r| r.text)
+                .and_then(|meta| {
+                    if def.stages.contains(&HookStage::Send)
+                        || def.stages.contains(&HookStage::Output)
+                    {
+                        hcodec::bind_send_output(meta.points, meta.revision, def.tap)
+                            .map_err(|err| format!("cannot bind at send/output stage: {err:?}"))?;
+                    }
+                    crate::secrets::SecretCustody::bind_check(img, &def.settings_json)
+                        .map_err(|r| r.text)
+                })
+                .and_then(|bound| {
+                    Hook::check(img, &def.name, bound.as_bytes(), Accept(def.accept))
+                        .map_err(|r| r.text)
+                });
+            if let Err(why) = check {
+                refusals.push(format!("hooks.{}: {why}", def.name));
             }
         }
         refusals
@@ -177,14 +173,7 @@ impl HookRuntime {
         opening: &Opening,
         custody: Option<&crate::secrets::SecretCustody>,
     ) -> Result<Self, Refusal> {
-        let mut word_hooks: HashMap<Box<str>, Arc<Hook>> = HashMap::new();
-        let mut route_gates = Vec::new();
-        let mut send_gates = Vec::new();
-        let mut send_taps = Vec::new();
-        let mut output_gates = Vec::new();
-        let mut output_taps = Vec::new();
-        let mut notify_taps = Vec::new();
-
+        let mut rt = Self::default();
         for img in images
             .iter()
             .filter(|i| i.kind == KindCode::Hook && i.bundled)
@@ -203,18 +192,22 @@ impl HookRuntime {
                 Accept::default(),
             )?);
             for w in &meta.words {
-                word_hooks.insert(w.clone(), Arc::clone(&opened));
+                rt.word_hooks.insert(w.clone(), Arc::clone(&opened));
             }
         }
 
         for def in settled.hooks() {
             let bound = Self::open_def(images, &def, opening, custody)?;
             for w in &bound.hook.meta().words {
-                word_hooks.insert(w.clone(), Arc::clone(&bound.hook));
+                rt.word_hooks.insert(w.clone(), Arc::clone(&bound.hook));
             }
             let stages = if def.stages.is_empty() {
                 if def.tap {
                     vec![HookStage::Notify]
+                } else if def.grant == HookGrant::Rw
+                    && bound.hook.validate_send_output(false).is_ok()
+                {
+                    vec![HookStage::Route, HookStage::Send]
                 } else {
                     vec![HookStage::Route]
                 }
@@ -222,31 +215,22 @@ impl HookRuntime {
                 def.stages.clone()
             };
             for stage in stages {
-                match (stage, def.tap) {
-                    (HookStage::Route, false) => route_gates.push(bound.clone()),
-                    (HookStage::Send, false) => send_gates.push(bound.clone()),
-                    (HookStage::Send, true) => send_taps.push(bound.clone()),
-                    (HookStage::Output, false) => output_gates.push(bound.clone()),
-                    (HookStage::Output, true) => output_taps.push(bound.clone()),
-                    (HookStage::Notify, _) | (HookStage::Route, true) => {
-                        notify_taps.push(bound.clone());
-                    }
-                }
+                let dst = match (stage, def.tap) {
+                    (HookStage::Route, false) => &mut rt.route_gates,
+                    (HookStage::Send, false) => &mut rt.send_gates,
+                    (HookStage::Send, true) => &mut rt.send_taps,
+                    (HookStage::Output, false) => &mut rt.output_gates,
+                    (HookStage::Output, true) => &mut rt.output_taps,
+                    (HookStage::Notify, _) | (HookStage::Route, true) => &mut rt.notify_taps,
+                };
+                dst.push(bound.clone());
             }
         }
 
-        let has_taps = !send_taps.is_empty() || !output_taps.is_empty() || !notify_taps.is_empty();
-        let tap_tx = has_taps.then(spawn_tap_worker);
-        Ok(Self {
-            word_hooks,
-            route_gates,
-            send_gates,
-            send_taps,
-            output_gates,
-            output_taps,
-            notify_taps,
-            tap_tx,
-        })
+        let has_taps =
+            !rt.send_taps.is_empty() || !rt.output_taps.is_empty() || !rt.notify_taps.is_empty();
+        rt.tap_tx = has_taps.then(spawn_tap_worker);
+        Ok(rt)
     }
 
     fn open_def(
@@ -290,6 +274,7 @@ impl HookRuntime {
             })?;
         }
         Ok(BoundHook {
+            name: def.name.clone(),
             hook,
             on_error: def.on_error,
             timeout: Duration::from_millis(def.timeout_ms),
@@ -323,25 +308,30 @@ impl HookRuntime {
     }
 
     /// Point 1 (`POINT_ROUTE`): invokes matching `D_WORD` strategy hook and any attached route gates.
+    ///
+    /// # Errors
+    /// Returns [`HookReject`] if a route gate vetoes the request or fails closed.
     pub async fn rank_route(
         &self,
         strategy: Option<&str>,
         members: &[crate::snapshot::Member],
         candidates: &[hcodec::CandidateIn<'_>],
         signals: &[(u32, hcodec::ViewFact<'_>)],
+        body: Option<&[u8]>,
         eligible: &mut Vec<usize>,
     ) -> Result<(), HookReject> {
         let hv = hook_view(signals, candidates, None, None);
         let Some(base_view) = encode_view_bytes(&hv, None) else {
-            return if self
+            return if let Some(b) = self
                 .route_gates
                 .iter()
-                .any(|b| b.on_error == HookOnError::FailClosed)
+                .find(|b| b.on_error == HookOnError::FailClosed)
             {
-                Err(HookReject {
-                    status: 503,
-                    message: "route gate view encoding failed".into(),
-                })
+                Err(reject(
+                    Some(&b.name),
+                    503,
+                    "route gate view encoding failed",
+                ))
             } else {
                 Ok(())
             };
@@ -359,61 +349,125 @@ impl HookRuntime {
                         .call(h::POINT_ROUTE, &wview, Duration::from_secs(2))
                         .await
                     {
-                        Self::apply_route_outcome(&outcome, members, eligible)?;
+                        Self::apply_route_outcome(Some(word), &outcome, members, eligible)?;
                     }
                 }
             }
         }
         for bound in &self.route_gates {
-            match bound
-                .hook
-                .call(h::POINT_ROUTE, &base_view, bound.timeout)
-                .await
+            let granted = match (bound.grant != HookGrant::None)
+                .then_some(body)
+                .flatten()
+                .filter(|b| !b.is_empty())
             {
-                Ok(outcome) => Self::apply_route_outcome(&outcome, members, eligible)?,
-                Err(why) => {
-                    if bound.on_error == HookOnError::FailClosed {
-                        return Err(HookReject {
-                            status: 503,
-                            message: why,
-                        });
+                Some(b) => {
+                    match encode_view_bytes(&hook_view(signals, candidates, Some(b), None), None) {
+                        Some(v) => Some(v),
+                        None if bound.on_error == HookOnError::FailClosed => {
+                            return Err(reject(
+                                Some(&bound.name),
+                                503,
+                                "route gate view encoding failed",
+                            ));
+                        }
+                        None => continue,
                     }
                 }
+                None => None,
+            };
+            let view = granted.as_deref().unwrap_or(&base_view);
+            match bound.hook.call(h::POINT_ROUTE, view, bound.timeout).await {
+                Ok(out) => Self::apply_route_outcome(Some(&bound.name), &out, members, eligible)?,
+                Err(why) if bound.on_error == HookOnError::FailClosed => {
+                    return Err(reject(Some(&bound.name), 503, why));
+                }
+                Err(_) => {}
             }
         }
         Ok(())
     }
 
     fn apply_route_outcome(
+        hook: Option<&str>,
         outcome: &busbar_host::kinds::HookOutcome,
         members: &[crate::snapshot::Member],
         eligible: &mut Vec<usize>,
     ) -> Result<(), HookReject> {
         match outcome.verb {
             h::VERB_PREFER | h::VERB_PRIORITIZE => apply_order(eligible, &outcome.order),
-            h::VERB_RESTRICT => {
-                eligible.retain(|&at| {
-                    members
-                        .get(at)
-                        .is_some_and(|m| outcome.restrict.iter().any(|r| r.as_ref() == m.name))
-                });
-            }
+            h::VERB_RESTRICT => eligible.retain(|&at| {
+                members
+                    .get(at)
+                    .is_some_and(|m| outcome.restrict.iter().any(|r| r.as_ref() == m.name))
+            }),
             h::VERB_REJECT => {
-                return Err(HookReject {
-                    status: outcome.reject_status.unwrap_or(403),
-                    message: outcome
-                        .message
-                        .clone()
-                        .unwrap_or_else(|| "request rejected by hook".to_owned()),
-                });
+                let msg = outcome
+                    .message
+                    .clone()
+                    .unwrap_or_else(|| "request rejected by hook".into());
+                return Err(reject(hook, outcome.reject_status.unwrap_or(403), msg));
             }
             _ => {}
         }
         Ok(())
     }
 
+    async fn run_content_gate(
+        bound: &BoundHook,
+        sigs: &[(u32, Vf<'_>)],
+        wire_format: &str,
+        body: &mut Vec<u8>,
+        prior_tail: Option<&[u8]>,
+        stage: &str,
+    ) -> Result<bool, HookReject> {
+        let granted = bound.grant != HookGrant::None;
+        let hv = hook_view(
+            sigs,
+            &[],
+            granted.then_some(body.as_slice()),
+            Some(wire_format),
+        );
+        let Some(view) = encode_view_bytes(&hv, granted.then_some(prior_tail).flatten()) else {
+            return if bound.on_error == HookOnError::FailClosed {
+                Err(reject(
+                    Some(&bound.name),
+                    503,
+                    format!("{stage} gate view exceeded limit"),
+                ))
+            } else {
+                Ok(false)
+            };
+        };
+        match bound.hook.call(h::POINT_ROUTE, &view, bound.timeout).await {
+            Ok(out) if out.verb == h::VERB_REJECT => Err(reject(
+                Some(&bound.name),
+                out.reject_status.unwrap_or(403),
+                out.message
+                    .unwrap_or_else(|| format!("rejected by {stage} hook")),
+            )),
+            Ok(out) if out.verb == h::VERB_REWRITE => {
+                if bound.grant != HookGrant::Rw {
+                    return Err(reject(
+                        Some(&bound.name),
+                        500,
+                        format!("{stage} hook rewrite under RO grant"),
+                    ));
+                }
+                Ok(out.rewrite.map(|next| *body = next).is_some())
+            }
+            Ok(_) => Ok(false),
+            Err(why) if bound.on_error == HookOnError::FailClosed => {
+                Err(reject(Some(&bound.name), 503, why))
+            }
+            Err(_) => Ok(false),
+        }
+    }
+
     /// Point 2 (`STAGE_SEND`): inline send gates (fail-closed by default, `GRANT_RO` rewrite refusal)
     /// and fire-and-forget send taps. Returns `true` if `body` was rewritten.
+    ///
+    /// # Errors
+    /// Returns [`HookReject`] if a send gate vetoes the request, attempts an unauthorized rewrite, or fails closed.
     pub async fn gate_send(
         &self,
         method: &str,
@@ -424,98 +478,40 @@ impl HookRuntime {
     ) -> Result<bool, HookReject> {
         let mut rewritten = false;
         for bound in &self.send_gates {
+            let ms = u64::try_from(bound.timeout.as_millis()).unwrap_or(5000);
             let mut sigs = vec![
-                (h::S_STAGE, hcodec::ViewFact::U(h::STAGE_SEND)),
-                (h::S_GRANT, hcodec::ViewFact::U(grant_u64(bound.grant))),
-                (h::S_WIRE_FORMAT, hcodec::ViewFact::Text(wire_format)),
-                (h::S_METHOD, hcodec::ViewFact::Text(method)),
-                (h::S_PATH, hcodec::ViewFact::Text(path)),
-                (
-                    h::S_DEADLINE_MS,
-                    hcodec::ViewFact::U(u64::try_from(bound.timeout.as_millis()).unwrap_or(5000)),
-                ),
-                (h::S_FINAL, hcodec::ViewFact::U(1)),
+                (h::S_STAGE, Vf::U(h::STAGE_SEND)),
+                (h::S_GRANT, Vf::U(grant_u64(bound.grant))),
+                (h::S_WIRE_FORMAT, Vf::Text(wire_format)),
+                (h::S_METHOD, Vf::Text(method)),
+                (h::S_PATH, Vf::Text(path)),
+                (h::S_DEADLINE_MS, Vf::U(ms)),
+                (h::S_FINAL, Vf::U(1)),
             ];
             if resend {
-                sigs.push((h::S_RESEND, hcodec::ViewFact::U(1)));
+                sigs.push((h::S_RESEND, Vf::U(1)));
             }
-            let hv = hook_view(
-                &sigs,
-                &[],
-                (bound.grant != HookGrant::None).then_some(body.as_slice()),
-                Some(wire_format),
-            );
-            let Some(view_bytes) = encode_view_bytes(&hv, None) else {
-                if bound.on_error == HookOnError::FailClosed {
-                    return Err(HookReject {
-                        status: 503,
-                        message: "send gate view exceeded buffer limit".to_owned(),
-                    });
-                }
-                continue;
-            };
-            match bound
-                .hook
-                .call(h::POINT_ROUTE, &view_bytes, bound.timeout)
-                .await
-            {
-                Ok(outcome) => match outcome.verb {
-                    h::VERB_REJECT => {
-                        return Err(HookReject {
-                            status: outcome.reject_status.unwrap_or(403),
-                            message: outcome
-                                .message
-                                .unwrap_or_else(|| "request rejected by send hook".to_owned()),
-                        });
-                    }
-                    h::VERB_REWRITE => {
-                        if bound.grant != HookGrant::Rw {
-                            return Err(HookReject {
-                                status: 500,
-                                message: "send hook attempted rewrite under read-only grant"
-                                    .to_owned(),
-                            });
-                        }
-                        if let Some(next) = outcome.rewrite {
-                            *body = next;
-                            rewritten = true;
-                        }
-                    }
-                    _ => {}
-                },
-                Err(why) => {
-                    if bound.on_error == HookOnError::FailClosed {
-                        return Err(HookReject {
-                            status: 503,
-                            message: why,
-                        });
-                    }
-                }
-            }
+            rewritten |=
+                Self::run_content_gate(bound, &sigs, wire_format, body, None, "send").await?;
         }
         if let Some(tx) = &self.tap_tx {
-            for bound in &self.send_taps {
-                let sigs = [
-                    (h::S_STAGE, hcodec::ViewFact::U(h::STAGE_SEND)),
-                    (h::S_GRANT, hcodec::ViewFact::U(h::GRANT_RO)),
-                    (h::S_WIRE_FORMAT, hcodec::ViewFact::Text(wire_format)),
-                    (h::S_METHOD, hcodec::ViewFact::Text(method)),
-                    (h::S_PATH, hcodec::ViewFact::Text(path)),
-                    (h::S_FINAL, hcodec::ViewFact::U(1)),
-                ];
-                let hv = hook_view(
-                    &sigs,
-                    &[],
-                    (bound.grant != HookGrant::None).then_some(body.as_slice()),
-                    Some(wire_format),
-                );
-                send_tap(tx, bound, &hv);
-            }
+            let sigs = [
+                (h::S_STAGE, Vf::U(h::STAGE_SEND)),
+                (h::S_GRANT, Vf::U(h::GRANT_RO)),
+                (h::S_WIRE_FORMAT, Vf::Text(wire_format)),
+                (h::S_METHOD, Vf::Text(method)),
+                (h::S_PATH, Vf::Text(path)),
+                (h::S_FINAL, Vf::U(1)),
+            ];
+            emit_taps(tx, &self.send_taps, &sigs, body, wire_format);
         }
         Ok(rewritten)
     }
 
     /// Point 3 (`STAGE_OUTPUT`): screens response chunk/window with optional `PRIOR_TAIL`.
+    ///
+    /// # Errors
+    /// Returns [`HookReject`] if an output gate vetoes the response, attempts an unauthorized rewrite, or fails closed.
     pub async fn gate_output(
         &self,
         wire_format: &str,
@@ -525,89 +521,30 @@ impl HookRuntime {
     ) -> Result<(), HookReject> {
         for bound in &self.output_gates {
             let mut sigs = vec![
-                (h::S_STAGE, hcodec::ViewFact::U(h::STAGE_OUTPUT)),
-                (h::S_GRANT, hcodec::ViewFact::U(grant_u64(bound.grant))),
-                (h::S_WIRE_FORMAT, hcodec::ViewFact::Text(wire_format)),
+                (h::S_STAGE, Vf::U(h::STAGE_OUTPUT)),
+                (h::S_GRANT, Vf::U(grant_u64(bound.grant))),
+                (h::S_WIRE_FORMAT, Vf::Text(wire_format)),
                 (
                     h::S_RELEASE_LEN,
-                    hcodec::ViewFact::U(u64::try_from(body.len()).unwrap_or(0)),
+                    Vf::U(u64::try_from(body.len()).unwrap_or(0)),
                 ),
             ];
             if final_window {
-                sigs.push((h::S_FINAL, hcodec::ViewFact::U(1)));
+                sigs.push((h::S_FINAL, Vf::U(1)));
             }
-            let hv = hook_view(
-                &sigs,
-                &[],
-                (bound.grant != HookGrant::None).then_some(body.as_slice()),
-                Some(wire_format),
-            );
-            let tail = (bound.grant != HookGrant::None).then_some(prior_tail);
-            let Some(view_bytes) = encode_view_bytes(&hv, tail) else {
-                if bound.on_error == HookOnError::FailClosed {
-                    return Err(HookReject {
-                        status: 503,
-                        message: "output gate view exceeded buffer limit".to_owned(),
-                    });
-                }
-                continue;
-            };
-            match bound
-                .hook
-                .call(h::POINT_ROUTE, &view_bytes, bound.timeout)
-                .await
-            {
-                Ok(outcome) => match outcome.verb {
-                    h::VERB_REJECT => {
-                        return Err(HookReject {
-                            status: outcome.reject_status.unwrap_or(403),
-                            message: outcome
-                                .message
-                                .unwrap_or_else(|| "response rejected by output hook".to_owned()),
-                        });
-                    }
-                    h::VERB_REWRITE => {
-                        if bound.grant != HookGrant::Rw {
-                            return Err(HookReject {
-                                status: 500,
-                                message: "output hook attempted rewrite under read-only grant"
-                                    .to_owned(),
-                            });
-                        }
-                        if let Some(next) = outcome.rewrite {
-                            *body = next;
-                        }
-                    }
-                    _ => {}
-                },
-                Err(why) => {
-                    if bound.on_error == HookOnError::FailClosed {
-                        return Err(HookReject {
-                            status: 503,
-                            message: why,
-                        });
-                    }
-                }
-            }
+            Self::run_content_gate(bound, &sigs, wire_format, body, Some(prior_tail), "output")
+                .await?;
         }
         if let Some(tx) = &self.tap_tx {
-            for bound in &self.output_taps {
-                let mut sigs = vec![
-                    (h::S_STAGE, hcodec::ViewFact::U(h::STAGE_OUTPUT)),
-                    (h::S_GRANT, hcodec::ViewFact::U(h::GRANT_RO)),
-                    (h::S_WIRE_FORMAT, hcodec::ViewFact::Text(wire_format)),
-                ];
-                if final_window {
-                    sigs.push((h::S_FINAL, hcodec::ViewFact::U(1)));
-                }
-                let hv = hook_view(
-                    &sigs,
-                    &[],
-                    (bound.grant != HookGrant::None).then_some(body.as_slice()),
-                    Some(wire_format),
-                );
-                send_tap(tx, bound, &hv);
+            let mut sigs = vec![
+                (h::S_STAGE, Vf::U(h::STAGE_OUTPUT)),
+                (h::S_GRANT, Vf::U(h::GRANT_RO)),
+                (h::S_WIRE_FORMAT, Vf::Text(wire_format)),
+            ];
+            if final_window {
+                sigs.push((h::S_FINAL, Vf::U(1)));
             }
+            emit_taps(tx, &self.output_taps, &sigs, body, wire_format);
         }
         Ok(())
     }
@@ -619,15 +556,28 @@ impl HookRuntime {
         };
         for bound in &self.notify_taps {
             let mut sigs = vec![
-                (h::S_STAGE, hcodec::ViewFact::U(h::STAGE_RESPONSE)),
-                (h::S_STATUS, hcodec::ViewFact::U(u64::from(status))),
-                (h::S_OUTCOME, hcodec::ViewFact::Text(outcome)),
+                (h::S_STAGE, Vf::U(h::STAGE_RESPONSE)),
+                (h::S_STATUS, Vf::U(u64::from(status))),
+                (h::S_OUTCOME, Vf::Text(outcome)),
             ];
             if let Some(m) = member {
-                sigs.push((h::S_STAGE_MEMBER, hcodec::ViewFact::Text(m)));
+                sigs.push((h::S_STAGE_MEMBER, Vf::Text(m)));
             }
             send_tap(tx, bound, &hook_view(&sigs, &[], None, None));
         }
+    }
+}
+
+fn emit_taps(
+    tx: &tokio::sync::mpsc::Sender<TapJob>,
+    taps: &[BoundHook],
+    sigs: &[(u32, hcodec::ViewFact<'_>)],
+    body: &[u8],
+    wire_format: &str,
+) {
+    for bound in taps {
+        let conv = (bound.grant != HookGrant::None).then_some(body);
+        send_tap(tx, bound, &hook_view(sigs, &[], conv, Some(wire_format)));
     }
 }
 

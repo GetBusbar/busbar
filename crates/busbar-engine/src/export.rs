@@ -133,6 +133,20 @@ fn join_ndjson(lines: &[Vec<u8>]) -> Vec<u8> {
     out
 }
 
+pub(crate) fn spawn_rt<F: std::future::Future<Output = ()> + Send + 'static>(
+    name: String,
+    fut: F,
+) -> Option<std::thread::JoinHandle<()>> {
+    std::thread::Builder::new()
+        .name(name)
+        .spawn(move || {
+            if let Ok(rt) = busbar_host::rt::current_thread() {
+                rt.block_on(fut);
+            }
+        })
+        .ok()
+}
+
 fn spawn_stream_worker(
     export: Arc<Export>,
     stream: u32,
@@ -140,72 +154,37 @@ fn spawn_stream_worker(
     mut rx: tokio::sync::mpsc::Receiver<Vec<u8>>,
 ) -> Option<std::thread::JoinHandle<()>> {
     static NEXT_DELIVERY: AtomicU64 = AtomicU64::new(1);
-    std::thread::Builder::new()
-        .name(format!("busbar-export-{stream}"))
-        .spawn(move || {
-            let Ok(rt) = busbar_host::rt::current_thread() else {
-                return;
+    spawn_rt(format!("busbar-export-{stream}"), async move {
+        let mut batch = Vec::with_capacity(BATCH_MAX_LINES);
+        let tick = Duration::from_millis(500);
+        loop {
+            let item = if batch.is_empty() {
+                rx.recv().await
+            } else if let Ok(v) = tokio::time::timeout(tick, rx.recv()).await {
+                v
+            } else {
+                flush_stream_batch(&export, stream, &destinations, &NEXT_DELIVERY, &mut batch)
+                    .await;
+                continue;
             };
-            rt.block_on(async move {
-                let mut batch: Vec<Vec<u8>> = Vec::with_capacity(BATCH_MAX_LINES);
-                let tick = Duration::from_millis(500);
-                loop {
-                    let item = if batch.is_empty() {
-                        rx.recv().await
-                    } else {
-                        match tokio::time::timeout(tick, rx.recv()).await {
-                            Ok(v) => v,
-                            Err(_) => {
-                                flush_stream_batch(
-                                    &export,
-                                    stream,
-                                    &destinations,
-                                    &NEXT_DELIVERY,
-                                    &mut batch,
-                                )
-                                .await;
-                                continue;
-                            }
-                        }
-                    };
-                    match item {
-                        Some(line) => {
-                            batch.push(line);
-                            while batch.len() < BATCH_MAX_LINES {
-                                match rx.try_recv() {
-                                    Ok(more) => batch.push(more),
-                                    Err(_) => break,
-                                }
-                            }
-                            if batch.len() >= BATCH_MAX_LINES {
-                                flush_stream_batch(
-                                    &export,
-                                    stream,
-                                    &destinations,
-                                    &NEXT_DELIVERY,
-                                    &mut batch,
-                                )
-                                .await;
-                            }
-                        }
-                        None => {
-                            if !batch.is_empty() {
-                                flush_stream_batch(
-                                    &export,
-                                    stream,
-                                    &destinations,
-                                    &NEXT_DELIVERY,
-                                    &mut batch,
-                                )
-                                .await;
-                            }
-                            break;
-                        }
-                    }
+            let Some(line) = item else {
+                if !batch.is_empty() {
+                    flush_stream_batch(&export, stream, &destinations, &NEXT_DELIVERY, &mut batch)
+                        .await;
                 }
-            });
-        })
-        .ok()
+                break;
+            };
+            batch.push(line);
+            while batch.len() < BATCH_MAX_LINES {
+                let Ok(more) = rx.try_recv() else { break };
+                batch.push(more);
+            }
+            if batch.len() >= BATCH_MAX_LINES {
+                flush_stream_batch(&export, stream, &destinations, &NEXT_DELIVERY, &mut batch)
+                    .await;
+            }
+        }
+    })
 }
 
 async fn flush_stream_batch(
@@ -220,10 +199,7 @@ async fn flush_stream_batch(
     if let Ok(DeliverOut::Append { dest, payload, .. }) =
         export.deliver(stream, delivery, 1, &refs).await
     {
-        if let Some(target) = usize::try_from(dest)
-            .ok()
-            .and_then(|idx| destinations.get(idx))
-        {
+        if let Some(target) = usize::try_from(dest).ok().and_then(|i| destinations.get(i)) {
             let bytes = payload.unwrap_or_else(|| join_ndjson(batch));
             let _ = append_to_dest(target, &bytes, false);
         }
@@ -237,56 +213,40 @@ fn spawn_audit_worker(
     destinations: Vec<ExportDest>,
     mut rx: tokio::sync::mpsc::Receiver<AuditEvent>,
 ) -> Option<std::thread::JoinHandle<()>> {
-    std::thread::Builder::new()
-        .name("busbar-export-audit".into())
-        .spawn(move || {
-            let Ok(rt) = busbar_host::rt::current_thread() else {
-                return;
+    spawn_rt("busbar-export-audit".into(), async move {
+        let max_lines = usize::try_from(bounds.max_lines).unwrap_or(64).max(2);
+        let max_bytes = usize::try_from(bounds.max_bytes).unwrap_or(64 * 1024);
+        let mut buf: Vec<AuditEvent> = Vec::with_capacity(max_lines.min(256));
+        let tick = Duration::from_millis(250);
+        loop {
+            let next = if buf.is_empty() {
+                rx.recv().await
+            } else if let Ok(v) = tokio::time::timeout(tick, rx.recv()).await {
+                v
+            } else {
+                ship_audit_batch(&export, &destinations, &mut buf).await;
+                continue;
             };
-            rt.block_on(async move {
-                let max_lines = usize::try_from(bounds.max_lines).unwrap_or(64).max(2);
-                let max_bytes = usize::try_from(bounds.max_bytes).unwrap_or(64 * 1024);
-                let mut buf: Vec<AuditEvent> = Vec::with_capacity(max_lines.min(256));
-                let tick = Duration::from_millis(250);
-                loop {
-                    let next = if buf.is_empty() {
-                        rx.recv().await
-                    } else {
-                        match tokio::time::timeout(tick, rx.recv()).await {
-                            Ok(v) => v,
-                            Err(_) => {
-                                ship_audit_batch(&export, &destinations, &mut buf).await;
-                                continue;
-                            }
-                        }
-                    };
-                    match next {
-                        Some(ev) => {
-                            let mut bytes: usize = buf.iter().map(|e| e.line.len()).sum();
-                            if !buf.is_empty()
-                                && (buf.len() >= max_lines
-                                    || bytes.saturating_add(ev.line.len()) > max_bytes)
-                            {
-                                ship_audit_batch(&export, &destinations, &mut buf).await;
-                                bytes = 0;
-                            }
-                            bytes = bytes.saturating_add(ev.line.len());
-                            buf.push(ev);
-                            if buf.len() >= max_lines || bytes >= max_bytes {
-                                ship_audit_batch(&export, &destinations, &mut buf).await;
-                            }
-                        }
-                        None => {
-                            if !buf.is_empty() {
-                                ship_audit_batch(&export, &destinations, &mut buf).await;
-                            }
-                            break;
-                        }
-                    }
+            let Some(ev) = next else {
+                if !buf.is_empty() {
+                    ship_audit_batch(&export, &destinations, &mut buf).await;
                 }
-            });
-        })
-        .ok()
+                break;
+            };
+            let mut bytes: usize = buf.iter().map(|e| e.line.len()).sum();
+            if !buf.is_empty()
+                && (buf.len() >= max_lines || bytes.saturating_add(ev.line.len()) > max_bytes)
+            {
+                ship_audit_batch(&export, &destinations, &mut buf).await;
+                bytes = 0;
+            }
+            bytes = bytes.saturating_add(ev.line.len());
+            buf.push(ev);
+            if buf.len() >= max_lines || bytes >= max_bytes {
+                ship_audit_batch(&export, &destinations, &mut buf).await;
+            }
+        }
+    })
 }
 
 async fn ship_audit_batch(export: &Export, destinations: &[ExportDest], buf: &mut Vec<AuditEvent>) {
@@ -338,16 +298,22 @@ fn unknown_exporter(name: &str, module: &str, installed: &str) -> Refusal {
     )
 }
 
+fn export_err(name: &str, text: &str) -> Refusal {
+    Refusal::new(EXPORT_INVALID, format!("export.{name}: {text}"))
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 fn check_metrics_gate(
     name: &str,
     module: &str,
     meta: &busbar_host::kinds::ExportMeta,
 ) -> Result<(), Refusal> {
     if !meta.first_party && meta.scopes.iter().any(|(_, p)| p.as_ref() == "/metrics") {
-        return Err(Refusal::new(
-            EXPORT_INVALID,
-            format!("export.{name}: third-party exporter `{module}` may not mount `/metrics`"),
-        ));
+        let msg = format!("third-party exporter `{module}` may not mount `/metrics`");
+        return Err(export_err(name, &msg));
     }
     Ok(())
 }
@@ -356,8 +322,7 @@ impl ExportHub {
     /// `--validate` check over configured `export.<name>` instances against admitted images.
     #[must_use]
     pub fn check(images: &[Image], settled: &Settled) -> Vec<String> {
-        let mut refusals = Vec::new();
-        let installed = installed_list(images);
+        let (mut refusals, installed) = (Vec::new(), installed_list(images));
         for cfg in settled.exports() {
             let Some(img) = find_export_image(images, &cfg.module) else {
                 if cfg.skip_reason.is_none() {
@@ -365,32 +330,19 @@ impl ExportHub {
                 }
                 continue;
             };
-            match Export::describe_meta(img) {
-                Ok(meta) => {
-                    if let Err(r) = check_metrics_gate(&cfg.name, &cfg.module, &meta) {
-                        refusals.push(r.to_string());
-                    }
-                }
-                Err(r) => {
-                    refusals.push(Refusal::new(EXPORT_INVALID, r.text).to_string());
-                    continue;
-                }
-            }
-            let bound = match crate::secrets::SecretCustody::bind_check(img, &cfg.settings_json) {
-                Ok(b) => b,
-                Err(r) => {
-                    refusals.push(
-                        Refusal::new(EXPORT_INVALID, format!("export.{}: {}", cfg.name, r.text))
-                            .to_string(),
-                    );
-                    continue;
-                }
-            };
-            if let Err(r) = Export::check(img, &cfg.name, bound.as_bytes(), Accept(cfg.accept)) {
-                refusals.push(
-                    Refusal::new(EXPORT_INVALID, format!("export.{}: {}", cfg.name, r.text))
-                        .to_string(),
-                );
+            let res = Export::describe_meta(img)
+                .map_err(|r| Refusal::new(EXPORT_INVALID, r.text))
+                .and_then(|meta| check_metrics_gate(&cfg.name, &cfg.module, &meta))
+                .and_then(|()| {
+                    crate::secrets::SecretCustody::bind_check(img, &cfg.settings_json)
+                        .map_err(|r| export_err(&cfg.name, &r.text))
+                })
+                .and_then(|bound| {
+                    Export::check(img, &cfg.name, bound.as_bytes(), Accept(cfg.accept))
+                        .map_err(|r| export_err(&cfg.name, &r.text))
+                });
+            if let Err(r) = res {
+                refusals.push(r.to_string());
             }
         }
         refusals
@@ -450,10 +402,18 @@ impl ExportHub {
                     }
                 }
             }
-            for &stream in &cfg.streams {
-                if meta.streams & (1u32 << stream) == 0 {
-                    continue;
-                }
+            let streams: Vec<u32> = if cfg.streams.is_empty() {
+                (0..busbar_plugin_sdk::export::STREAM_COUNT)
+                    .filter(|s| meta.streams & (1u32 << s) != 0)
+                    .collect()
+            } else {
+                cfg.streams
+                    .iter()
+                    .copied()
+                    .filter(|s| meta.streams & (1u32 << s) != 0)
+                    .collect()
+            };
+            for stream in streams {
                 let (tx, rx) = tokio::sync::mpsc::channel::<Vec<u8>>(STREAM_QUEUE_CAP);
                 if let Some(handle) =
                     spawn_stream_worker(Arc::clone(&opened), stream, cfg.destinations.clone(), rx)
@@ -474,23 +434,22 @@ impl ExportHub {
 
     /// Returns a cloned sender for `STREAM_AUDIT` if an audit exporter is active.
     pub fn audit_sender(&self) -> Option<tokio::sync::mpsc::Sender<AuditEvent>> {
-        self.audit_tx
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        lock(&self.audit_tx).clone()
     }
 
     /// Non-blocking enqueue onto all telemetry exporters subscribed to `stream`.
     pub fn emit_stream(&self, stream: u32, line: Vec<u8>) {
-        let guard = self
-            .stream_txs
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        for (s, tx) in guard.iter() {
+        for (s, tx) in lock(&self.stream_txs).iter() {
             if *s == stream {
                 let _ = tx.try_send(line.clone());
             }
         }
+    }
+
+    /// Whether `path` is a mounted pull scrape scope (e.g. `/metrics` or `/metrics/hooks`).
+    #[must_use]
+    pub fn has_scope(&self, path: &str) -> bool {
+        self.pull_scopes.contains_key(path)
     }
 
     /// Renders a mounted pull scope (e.g. `/metrics` or `/metrics/hooks`) via its `KindCode::Export` plugin.
@@ -546,17 +505,9 @@ impl ExportHub {
 
     /// Closes exporter queues and joins background flushers cleanly during shutdown.
     pub fn drain(&self) {
-        self.audit_tx
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        self.stream_txs
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clear();
-        let workers =
-            std::mem::take(&mut *self.workers.lock().unwrap_or_else(PoisonError::into_inner));
-        for handle in workers {
+        lock(&self.audit_tx).take();
+        lock(&self.stream_txs).clear();
+        for handle in std::mem::take(&mut *lock(&self.workers)) {
             let _ = handle.join();
         }
     }
