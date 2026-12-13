@@ -126,10 +126,7 @@ fn handled_key(client_id: &str, target: &str, handle: &str) -> [u8; 32] {
 
 /// 32 fresh random bytes as 64 lowercase hex digits; `None` when the system has no entropy.
 fn new_handle() -> Option<String> {
-    let bytes = busbar_crypto::random::<32>().ok()?;
-    let mut out = String::with_capacity(64);
-    codec::push_hex_lower(&mut out, &bytes);
-    Some(out)
+    Some(codec::hex_lower(&busbar_crypto::random::<32>().ok()?))
 }
 
 fn is_handle(value: &str) -> bool {
@@ -141,9 +138,7 @@ fn is_handle(value: &str) -> bool {
 
 /// The consent session a start cookie names: `hex(SHA-256(S))`.
 fn session_of(start: &str) -> String {
-    let mut out = String::with_capacity(64);
-    codec::push_hex_lower(&mut out, &busbar_crypto::sha256(start.as_bytes()));
-    out
+    codec::hex_lower(&busbar_crypto::sha256(start.as_bytes()))
 }
 
 /// The first `name=` value among the head's `Cookie` fields.
@@ -252,26 +247,25 @@ fn found(location: &str) -> Opened {
 /// rc1's authorization error page over the library's JSON refusal.
 fn error_page(status: u16, body: &[u8]) -> Opened {
     use busbar_plugin_sdk::json::{self, JsonValueTrait as _};
-    let error = json::parse_value(body).ok();
-    let code = error
-        .as_ref()
-        .and_then(|doc| doc.get("error"))
-        .and_then(json::Value::as_str)
-        .map_or_else(|| format!("HTTP {status}"), str::to_owned);
-    let description = error
-        .as_ref()
-        .and_then(|doc| doc.get("error_description"))
-        .and_then(json::Value::as_str)
-        .unwrap_or_default();
+    let err = json::parse_value(body).ok();
+    let get = |k| {
+        err.as_ref()
+            .and_then(|d| d.get(k))
+            .and_then(json::Value::as_str)
+    };
+    let code = get("error").map_or_else(|| format!("HTTP {status}"), str::to_owned);
     let html = format!(
         "<!doctype html><meta charset=utf-8><title>busbar — authorization error</title>\
          <h1>Authorization error</h1><p>error: <code>{}</code></p><p>{}</p>",
         Escaped(&code),
-        Escaped(description)
+        Escaped(get("error_description").unwrap_or_default())
     );
     let mut opened = page(status, html);
-    opened.fields.retain(|(name, _)| {
-        name == "x-frame-options" || name == "content-security-policy" || name == "cache-control"
+    opened.fields.retain(|(n, _)| {
+        matches!(
+            n.as_str(),
+            "x-frame-options" | "content-security-policy" | "cache-control"
+        )
     });
     opened
 }
@@ -379,18 +373,12 @@ impl Issuer {
             opened = error_page(opened.status, opened.body.as_bytes());
         }
         if minted {
-            let secure = if self.origin.starts_with("https://") {
-                "; Secure"
-            } else {
-                ""
-            };
-            let cookie = format!(
-                "{START_COOKIE}={start}; Path=/authorize; HttpOnly{secure}; SameSite=Lax; Max-Age={}",
-                SESSION_TTL.as_secs()
-            );
-            opened
-                .fields
-                .push(("set-cookie".to_owned(), cookie.into_bytes()));
+            opened.fields.push(session_cookie(
+                START_COOKIE,
+                &start,
+                "/authorize",
+                &self.origin,
+            ));
         }
         opened
     }
@@ -497,19 +485,13 @@ impl Issuer {
             reference = Escaped(&reference),
             csrf = Escaped(&csrf),
         );
-        let secure = if admin_origin.starts_with("https://") {
-            "; Secure"
-        } else {
-            ""
-        };
-        let cookie = format!(
-            "{CONSENT_FORM_COOKIE}={form}; Path={CONSENT_PATH}; HttpOnly{secure}; SameSite=Lax; Max-Age={}",
-            SESSION_TTL.as_secs()
-        );
         let mut opened = page(200, html);
-        opened
-            .fields
-            .push(("set-cookie".to_owned(), cookie.into_bytes()));
+        opened.fields.push(session_cookie(
+            CONSENT_FORM_COOKIE,
+            &form,
+            CONSENT_PATH,
+            admin_origin,
+        ));
         opened
     }
 
@@ -549,7 +531,7 @@ impl Issuer {
         if !consumed {
             return page(403, PAGE_FORBIDDEN.to_owned());
         }
-        let Some(handle) = new_handle() else {
+        let (Some(handle), store) = (new_handle(), self.server.store()) else {
             return page(503, PAGE_NO_SESSION.to_owned());
         };
         // The answer is kept in the store before it is cached here (rc1's `open_session` and `stake`): any node takes
@@ -562,8 +544,8 @@ impl Issuer {
             return page(503, PAGE_NO_SESSION.to_owned());
         }
         self.sessions.open(&reference);
-        if let Some(client_id) = query_value(&back, "client_id") {
-            let key = handled_key(&client_id, &back, &handle);
+        if let Some(cid) = query_value(&back, "client_id") {
+            let key = handled_key(&cid, &back, &handle);
             if store
                 .stake(&reference, &key, approve, SESSION_TTL)
                 .await
@@ -572,12 +554,25 @@ impl Issuer {
                 return page(503, PAGE_NO_SESSION.to_owned());
             }
         }
-        let separator = if back.contains('?') { '&' } else { '?' };
+        let sep = if back.contains('?') { '&' } else { '?' };
         found(&format!(
-            "{}{back}{separator}{HANDLE_PARAM}={handle}",
+            "{}{back}{sep}{HANDLE_PARAM}={handle}",
             self.origin
         ))
     }
+}
+
+fn session_cookie(name: &str, value: &str, path: &str, origin: &str) -> (String, Vec<u8>) {
+    let secure = if origin.starts_with("https://") {
+        "; Secure"
+    } else {
+        ""
+    };
+    let v = format!(
+        "{name}={value}; Path={path}; HttpOnly{secure}; SameSite=Lax; Max-Age={}",
+        SESSION_TTL.as_secs()
+    );
+    ("set-cookie".to_owned(), v.into_bytes())
 }
 
 fn form_key(csrf: &str, reference: &str, target: &str) -> String {

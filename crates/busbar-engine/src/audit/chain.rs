@@ -466,9 +466,8 @@ impl Chain {
         b.num(0);
         b.num(u64::try_from(unit.classes.len()).unwrap_or(u64::MAX));
         for (class, micros) in &unit.classes {
-            let qty = decimal(u128::from(*micros), MICROS);
             b.text(class);
-            b.text(&qty);
+            b.text(&decimal(u128::from(*micros), MICROS));
             b.0.num(0);
             b.1.frame(b"Count");
             b.num(0);
@@ -481,13 +480,20 @@ impl Chain {
         for _ in 0..10 {
             b.0.num(0);
         }
-        for _ in 0..4 {
-            b.1.frame(b"");
+        for raw in [
+            &b""[..],
+            b"",
+            b"",
+            b"",
+            &zero,
+            &zero,
+            &zero,
+            &zero,
+            &zero,
+            b"",
+        ] {
+            b.1.frame(raw);
         }
-        for _ in 0..5 {
-            b.1.frame(&zero);
-        }
-        b.1.frame(b"");
         b.num(unit.arrived_ms);
         self.text_buf.clear();
         let _ = write!(
@@ -612,18 +618,18 @@ impl Chain {
         );
         // rc1's `notary_key_body`: the certificate row, journaled at its chain and journal positions.
         let mut w = Writer::default();
-        w.text(body::CERT_TAG);
-        w.text(LINK_V1);
-        w.num(seq);
-        w.bytes(&prev);
-        w.bytes(&hash);
-        w.num(linked_ms);
-        w.num(node);
-        w.text(key_id);
-        w.text(ED25519);
-        w.bytes(&public.bytes);
-        w.text(signed_by);
-        w.bytes(&signature);
+        w.text(body::CERT_TAG)
+            .text(LINK_V1)
+            .num(seq)
+            .bytes(&prev)
+            .bytes(&hash)
+            .num(linked_ms)
+            .num(node)
+            .text(key_id)
+            .text(ED25519)
+            .bytes(&public.bytes)
+            .text(signed_by)
+            .bytes(&signature);
         let body: Arc<[u8]> = Arc::from(w.finish());
         self.pending
             .push_back((Class::Transaction, linked_ms / 1000, Arc::clone(&body)));
@@ -680,22 +686,12 @@ struct Plan {
 
 /// One range read's copy of the chain, taken under the ledger's lock and formatted outside it.
 struct Page {
-    snapshot_to: u64,
-    ring: Option<(u64, u64)>,
-    base: u64,
-    records: Vec<(u64, Arc<str>)>,
+    plan: Plan,
     cover: Vec<Arc<str>>,
     stamps: Vec<Stamp>,
     anchor: Option<Stamp>,
     anchor_at: Option<u64>,
     missing: Vec<u64>,
-    next_audit: u64,
-    journal_end: u64,
-    next_journal: u64,
-    exhausted: bool,
-    scanned: u64,
-    gaps: Vec<(u64, u64)>,
-    incomplete: bool,
 }
 
 impl Ledger {
@@ -742,7 +738,7 @@ impl Ledger {
                     node.ledger().cut().await;
                     if renewed.elapsed() >= RENEW_EVERY {
                         renewed = std::time::Instant::now();
-                        node.ledger().renew().await;
+                        node.ledger().registry_step(false).await;
                     }
                 }
                 // The data plane drained: every line it linked is vouched for by the final page, committed before boot
@@ -750,7 +746,7 @@ impl Ledger {
                 node.ledger().flush_intake();
                 node.ledger().stamp_final();
                 node.ledger().flush().await;
-                node.ledger().stopped().await;
+                node.ledger().registry_step(true).await;
                 node.ledger().notary_live.store(false, Ordering::Release);
                 let _ = drained.send(());
             };
@@ -929,19 +925,15 @@ impl Ledger {
         }
     }
 
-    /// Renews this node's writer lease; a lease another writer took is logged.
-    async fn renew(&self) {
-        if let Some(registry) = self.notary.get().and_then(|keys| keys.registry.as_ref()) {
-            if let Err(why) = registry.renew().await {
-                warn(&why);
-            }
-        }
-    }
-
-    /// A clean stop: the node's stop row, so no successor seals it as crashed.
-    async fn stopped(&self) {
-        if let Some(registry) = self.notary.get().and_then(|keys| keys.registry.as_ref()) {
-            if let Err(why) = registry.stop().await {
+    /// Renews this node's writer lease or writes its clean-stop row (`stop == true`).
+    async fn registry_step(&self, stop: bool) {
+        if let Some(reg) = self.notary.get().and_then(|keys| keys.registry.as_ref()) {
+            let res = if stop {
+                reg.stop().await
+            } else {
+                reg.renew().await
+            };
+            if let Err(why) = res {
                 warn(&why);
             }
         }
@@ -1013,8 +1005,12 @@ impl Ledger {
             if chain.sealed || chain.seq <= chain.stamped {
                 return;
             }
-            let to_at = chain.line(chain.seq).map_or(chain.rows, |line| line.at);
-            (chain.stamped + 1, chain.seq, chain.head, to_at)
+            (
+                chain.stamped + 1,
+                chain.seq,
+                chain.head,
+                chain.line(chain.seq).map_or(chain.rows, |l| l.at),
+            )
         };
         let mut stamp = Stamp {
             at: 0,
@@ -1027,27 +1023,26 @@ impl Ledger {
             text: Arc::from(""),
         };
         let preimage = keys.preimage(self.node, &stamp);
-        let mut signature = Vec::with_capacity(64);
-        if let Err(why) = keys.notary.sign(&preimage, &mut signature) {
+        if let Err(why) = keys.notary.sign(&preimage, &mut stamp.signature) {
             warn(&format!(
                 "the audit notary could not sign the {kind} page over lines {from} to {to}: {why}"
             ));
             return;
         }
-        stamp.signature = signature;
         let journaled = keys.stamp_body(self.node, &stamp).encode();
         let mut state = self.state();
-        // rc1 journals the stamp (`audit.stamp.v1`) at its signing date's seconds; it takes the next position.
-        stamp.at = state.chain.journal(Arc::from(journaled), stamp.stamped_ms);
-        stamp.text = Arc::from(keys.stamp_json(self.node, &stamp));
         let chain = &mut state.chain;
+        // rc1 journals the stamp (`audit.stamp.v1`) at its signing date's seconds; it takes the next position.
+        stamp.at = chain.journal(Arc::from(journaled), stamp.stamped_ms);
+        stamp.text = Arc::from(keys.stamp_json(self.node, &stamp));
         // With a journal only the newest stamps are held; the rest are read back by their position.
-        let held = if chain.durable {
-            RING as usize
-        } else {
-            LINES_MAX
-        };
-        if chain.stamps.len() >= held {
+        if chain.stamps.len()
+            >= if chain.durable {
+                RING as usize
+            } else {
+                LINES_MAX
+            }
+        {
             chain.stamps.pop_front();
         }
         if chain.spans.len() >= LINES_MAX {
@@ -1055,9 +1050,7 @@ impl Ledger {
         }
         chain.spans.push_back((stamp.at, stamp.from, stamp.to));
         chain.stamps.push_back(stamp);
-        state.chain.stamped = to;
-        state.chain.stamped_at = to_at;
-        state.chain.sealed = kind == "final";
+        (chain.stamped, chain.stamped_at, chain.sealed) = (to, to_at, kind == "final");
     }
 
     /// `GET /audit/keys` (rc1's `expose::keys_body`): the deployment key a third party verifies the chain under.
@@ -1171,11 +1164,11 @@ impl Ledger {
                         text: Arc::from(body.json(at)),
                         signature: body.signature,
                     }),
-                    None => page.incomplete = true,
+                    None => page.plan.incomplete = true,
                 }
             }
         } else if !missing.is_empty() {
-            page.incomplete = true;
+            page.plan.incomplete = true;
         }
         page.stamps.sort_by_key(|stamp| stamp.at);
         page.anchor = page
@@ -1365,48 +1358,40 @@ impl Ledger {
                 Err(_) => missing.push(at),
             }
         }
+        plan.next_audit = next_audit;
         Some(Page {
-            snapshot_to: plan.snapshot_to,
-            ring: plan.ring,
-            base: plan.base,
-            records: plan.records,
+            plan,
             cover,
             stamps,
             anchor: None,
             anchor_at,
             missing,
-            next_audit,
-            journal_end: plan.journal_end,
-            next_journal: plan.next_journal,
-            exhausted: plan.exhausted,
-            scanned: plan.scanned,
-            gaps: plan.gaps,
-            incomplete: plan.incomplete,
         })
     }
 
     /// A range page as rc1's range read prints it, member for member.
     fn range_json(&self, from: u64, to: u64, page: &Page) -> String {
+        let p = &page.plan;
         let keys = self.notary.get();
         let text =
             |seq: Option<u64>| seq.map_or_else(|| "null".to_owned(), |seq| format!(r#""{seq}""#));
         let mut out = format!(
             r#"{{"recipe":"{LINK_V1}","signature_domain":"{STAMP_SIGNED}","algorithm":"{ED25519}","from":{from},"to":{to},"snapshot_to":"{}","semantics":"bounded_live_range","retention":{{"ring_from":{},"ring_to":{},"#,
-            page.snapshot_to,
-            text(page.ring.map(|ring| ring.0)),
-            text(page.ring.map(|ring| ring.1)),
+            p.snapshot_to,
+            text(p.ring.map(|ring| ring.0)),
+            text(p.ring.map(|ring| ring.1)),
         );
-        if page.base > 0 {
+        if p.base > 0 {
             let _ = write!(
                 out,
                 r#""durable_from":"{}","durable_from_known":true}},"truncated_below_base":{{"base_seq":"{}"}}"#,
-                page.base.saturating_add(1),
-                page.base
+                p.base.saturating_add(1),
+                p.base
             );
         } else {
             out.push_str(r#""durable_from":null,"durable_from_known":false}"#);
         }
-        let records = join(page.records.iter().map(|(_, text)| &**text));
+        let records = join(p.records.iter().map(|(_, text)| &**text));
         let stamps = join(page.stamps.iter().map(|stamp| &*stamp.text));
         let cover = join(page.cover.iter().map(|text| &**text));
         let certs = keys
@@ -1420,34 +1405,37 @@ impl Ledger {
             out,
             r#","records":[{records}],"seal_row":null,"stamps":[{stamps}],"cover":[{cover}],"certs":[{certs}],"anchor":{anchor}"#
         );
-        let returned = (page.records.first(), page.records.last());
-        let incomplete = page.incomplete || !page.gaps.is_empty();
-        let next = if page.exhausted {
+        let returned = (p.records.first(), p.records.last());
+        let incomplete = p.incomplete || !p.gaps.is_empty();
+        let next = if p.exhausted {
             "null".to_owned()
         } else {
             format!(
                 r#""ar1.{}.0.{from}.{to}.{}.{}.{}.{}.{}""#,
                 self.node,
-                page.snapshot_to,
-                page.journal_end,
-                page.next_journal,
-                page.next_audit,
+                p.snapshot_to,
+                p.journal_end,
+                p.next_journal,
+                p.next_audit,
                 u8::from(incomplete)
             )
         };
         let mut gaps = String::new();
-        for (n, (gap_from, gap_to)) in page.gaps.iter().enumerate() {
-            let comma = if n == 0 { "" } else { "," };
-            let _ = write!(gaps, r#"{comma}{{"from":"{gap_from}","to":"{gap_to}"}}"#);
+        for (n, (gap_from, gap_to)) in p.gaps.iter().enumerate() {
+            let _ = write!(
+                gaps,
+                r#"{}{{"from":"{gap_from}","to":"{gap_to}"}}"#,
+                if n == 0 { "" } else { "," }
+            );
         }
         let _ = write!(
             out,
             r#","returned_from":{},"returned_to":{},"next_cursor":{next},"truncated":{},"complete":{},"incomplete":{incomplete},"gaps":[{gaps}],"scanned_positions":"{}","scan_limit":"{SCAN_POSITIONS}"}}"#,
             text(returned.0.map(|(seq, _)| *seq)),
             text(returned.1.map(|(seq, _)| *seq)),
-            !page.exhausted,
-            page.exhausted && !incomplete,
-            page.scanned,
+            !p.exhausted,
+            p.exhausted && !incomplete,
+            p.scanned,
         );
         out
     }
@@ -1462,15 +1450,13 @@ impl Ledger {
         // Each line and stamp is copied out under the lock one at a time and judged outside it: a verification never
         // holds the request path's lock across the walk.
         let (first, last, base, stamped, count) = {
-            let state = self.state();
-            let chain = &state.chain;
-            let first = chain.lines.front().map_or(1, |line| line.seq);
+            let c = &self.state().chain;
             (
-                first,
-                chain.seq,
-                chain.base,
-                chain.stamped,
-                chain.stamps.len(),
+                c.lines.front().map_or(1, |l| l.seq),
+                c.seq,
+                c.base,
+                c.stamped,
+                c.stamps.len(),
             )
         };
         if base > 0 {
@@ -1479,14 +1465,13 @@ impl Ledger {
                 base.saturating_add(1)
             ));
         }
-        let mut prev: Option<(u64, [u8; 32])> = None;
+        let (mut prev, mut before) = (None::<(u64, [u8; 32])>, None::<u64>);
         for seq in first..=last {
-            let held = self.state().chain.line(seq).map(|line| Line {
+            let Some(line) = self.state().chain.line(seq).map(|line| Line {
                 text: line.text.as_ref().map(Arc::clone),
                 body: Arc::clone(&line.body),
                 ..*line
-            });
-            let Some(line) = held else {
+            }) else {
                 prev = None;
                 continue;
             };
@@ -1505,8 +1490,7 @@ impl Ledger {
         let Some(keys) = self.notary.get() else {
             return;
         };
-        let cert = &keys.cert;
-        let notary = keys.notary.public_key();
+        let (cert, notary) = (&keys.cert, keys.notary.public_key());
         let certified = cert_preimage(
             self.node,
             cert.seq,
@@ -1520,29 +1504,26 @@ impl Ledger {
                 "the notary key's certificate does not verify under the deployment key".to_owned(),
             );
         }
-        let mut before: Option<u64> = None;
         for at in 0..count {
-            let held = {
+            let Some((stamp, end)) = ({
                 let state = self.state();
-                state.chain.stamps.get(at).cloned().map(|stamp| {
-                    let end = state.chain.line(stamp.to).map(|line| line.hash);
-                    (stamp, end)
+                state.chain.stamps.get(at).cloned().map(|s| {
+                    let end = state.chain.line(s.to).map(|l| l.hash);
+                    (s, end)
                 })
-            };
-            let Some((stamp, end)) = held else {
+            }) else {
                 break;
             };
             let (from, to) = (stamp.from, stamp.to);
-            let preimage = keys.preimage(self.node, &stamp);
-            if busbar_crypto::verify(notary, &preimage, &stamp.signature).is_err() {
+            if busbar_crypto::verify(notary, &keys.preimage(self.node, &stamp), &stamp.signature)
+                .is_err()
+            {
                 findings.push(format!(
                     "the page stamp over lines {from} to {to} does not verify"
                 ));
             }
             if end.is_some_and(|hash| hash != stamp.fingerprint) {
-                findings.push(format!(
-                    "the page stamp over lines {from} to {to} names another fingerprint than line {to}'s"
-                ));
+                findings.push(format!("the page stamp over lines {from} to {to} names another fingerprint than line {to}'s"));
             }
             if before.is_some_and(|before| before.checked_add(1) != Some(from)) {
                 findings.push(format!(
@@ -1556,14 +1537,7 @@ impl Ledger {
 
 /// The published texts, comma-joined (a JSON array's body).
 fn join<'a>(items: impl Iterator<Item = &'a str>) -> String {
-    let mut joined = String::new();
-    for (n, item) in items.enumerate() {
-        if n > 0 {
-            joined.push(',');
-        }
-        joined.push_str(item);
-    }
-    joined
+    items.collect::<Vec<_>>().join(",")
 }
 
 /// How a unit ended, in rc1's frozen spellings: its outcome, the step that ended it (rc1's `step_tag`) and its
