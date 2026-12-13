@@ -48,17 +48,7 @@ const WITHHELD: [&str; 6] = [
     crate::frozen_customer_text::HEADER_RETIRED_ADMIN,
 ];
 /// The hop-by-hop fields core drops from an upstream head before the plane reads it (rc1's `HOP_BY_HOP`).
-const HOP_BY_HOP: [&str; 9] = [
-    "connection",
-    "keep-alive",
-    "proxy-connection",
-    "te",
-    "trailer",
-    "transfer-encoding",
-    "upgrade",
-    "proxy-authenticate",
-    "proxy-authorization",
-];
+const HOP_BY_HOP: &str = "connection keep-alive proxy-connection te trailer transfer-encoding upgrade proxy-authenticate proxy-authorization";
 /// rc1's refusal of a walk the caller is not granted (admission row 10), its challenge (RFC 6750 §3.1, owner
 /// rule 42), and core's own answer when the plane cannot render it.
 const DENIED: &str = "Your API key does not have permission to access this resource.";
@@ -4542,7 +4532,7 @@ fn upstream_head_into(head: Records<'_>, status: u32, buf: &mut Vec<u8>) -> usiz
         let hop = (matches!(
             name.as_bytes().first().map(u8::to_ascii_lowercase),
             Some(b'c' | b'k' | b'p' | b't' | b'u')
-        ) && HOP_BY_HOP.iter().any(|h| h.eq_ignore_ascii_case(name)))
+        ) && HOP_BY_HOP.split(' ').any(|h| h.eq_ignore_ascii_case(name)))
             || (!connection.is_empty()
                 && connection
                     .split(|b| *b == b',')

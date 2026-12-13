@@ -844,29 +844,11 @@ const AT_LEAST_ONE: [&str; 8] = [
 ];
 /// The settings rc1 bounds otherwise: the least value, the greatest, and the refusal (`{v}`: the value).
 const BOUNDED: [(u64, u64, &str); 5] = [
-    (
-        1,
-        u64::MAX,
-        "limits.caller_watch_reauth_s must be a positive representable duration",
-    ),
+    (1, u64::MAX, "limits.caller_watch_reauth_s must be a positive representable duration"),
     (0, 4096, "limits.plane_watch_lines must be at most 4096"),
-    (
-        0,
-        u64::MAX >> 1,
-        "limits.watch_memory_bytes exceeds addressable storage",
-    ),
-    (
-        65_536,
-        u64::MAX,
-        "limits.request_body_max_bytes ({v}) is below the 65536-byte floor \u{2014} too small to admit a minimal \
-         request",
-    ),
-    (
-        0,
-        1_073_741_824,
-        "limits.request_body_max_bytes ({v}) exceeds the 1073741824-byte ceiling \u{2014} the body is buffered per \
-         request, so this risks memory exhaustion",
-    ),
+    (0, u64::MAX >> 1, "limits.watch_memory_bytes exceeds addressable storage"),
+    (65_536, u64::MAX, "limits.request_body_max_bytes ({v}) is below the 65536-byte floor \u{2014} too small to admit a minimal request"),
+    (0, 1_073_741_824, "limits.request_body_max_bytes ({v}) exceeds the 1073741824-byte ceiling \u{2014} the body is buffered per request, so this risks memory exhaustion"),
 ];
 /// The inbound cap above tokio's `Semaphore::MAX_PERMITS` (`usize::MAX >> 3`), judged last.
 const INBOUND: &str = "limits.max_inbound_concurrent must be <= 2305843009213693951 (tokio::sync::Semaphore's hard \
@@ -916,17 +898,8 @@ fn ranges(doc: &Value, out: &mut Vec<String>) {
 }
 
 /// rc1's core instances (`instance_ids::CORE_INSTANCES`): their ids are reserved.
-const CORE_INSTANCES: [&str; 9] = [
-    "process",
-    "routing",
-    "units",
-    "limits",
-    "ledger",
-    "credentials",
-    "durability",
-    "connector",
-    "trust",
-];
+const CORE_INSTANCES: &str =
+    "process routing units limits ledger credentials durability connector trust";
 
 /// rc1's `instance_id_collisions`: instance ids are unique across the deployment and core's are reserved, in
 /// section order (hooks and providers by name, as rc1's hash maps are read).
@@ -952,7 +925,7 @@ fn instance_ids(doc: &Value, out: &mut Vec<String>) {
         }
         for id in names {
             let position = format!("{section}.{id}");
-            if CORE_INSTANCES.contains(&id) {
+            if CORE_INSTANCES.split(' ').any(|c| c == id) {
                 out.push(format!(
                     "instance id \"{id}\" is reserved for the core instance core/{id}; rename {position}"
                 ));

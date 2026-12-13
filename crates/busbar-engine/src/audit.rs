@@ -29,6 +29,7 @@ mod prices;
 mod restart;
 
 pub use amend::{hook_fields, Unconfirmed};
+pub(crate) use journal::AUDIT_STORE_INSTANCE;
 pub use journal::{audit_position, AdminRow};
 pub(crate) use money::bucket_id;
 pub use prices::{Amended, Correction};

@@ -297,6 +297,8 @@ pub struct Admin {
     node: Arc<Node>,
     /// The admin chain in force (`auth.admin_auth`, opened; `PUT /admin-auth` replaces it).
     chain: RwLock<Arc<Chain>>,
+    /// Serializes `admin_auth` overlay persistence + live chain swap across `PUT /admin-auth` and root clear.
+    admin_auth_lock: tokio::sync::Mutex<()>,
     /// The admin chain booted from config.yaml (restored by `DELETE /overlay/root`).
     boot_chain: Arc<Chain>,
     /// The initial config.yaml source text (restored by `DELETE /overlay/{root,hooks}`).
@@ -391,6 +393,7 @@ impl Admin {
         Self {
             node,
             chain: RwLock::new(active_chain),
+            admin_auth_lock: tokio::sync::Mutex::new(()),
             boot_chain: initial_chain,
             boot_source: settled.source.0.clone(),
             verifiers,
@@ -524,16 +527,11 @@ impl Admin {
         Who::of(outcome, self.node.keys())
     }
 
-    /// Audits every non-read key route attempt (`key.create`, `key.update`, `key.delete`, `key.rotate`, `key.revoke`).
-    fn audit_key_mutation(&self, who: &Who, method: &str, route: &str, answer: &mut Answer) {
-        let applied = answer.status < 300;
+    /// Audits a rejected non-read key route attempt (`key.create`, `key.update`, `key.delete`, `key.rotate`, `key.revoke`).
+    /// Applied mutations commit their audit row atomically inside `Keys` in the same store transaction.
+    fn audit_key_rejected(&self, who: &Who, method: &str, route: &str) {
         let (action, resource) = if (method, route) == ("POST", "/keys") {
-            let id = applied
-                .then(|| object(answer.body.as_bytes()))
-                .flatten()
-                .and_then(|doc| doc.get("id").and_then(Value::as_str).map(str::to_owned));
-            let res = id.map_or_else(|| "key".to_owned(), |id| format!("key:{id}"));
-            ("key.create", res)
+            ("key.create", "key".to_owned())
         } else if let Some(rest) = route.strip_prefix("/keys/") {
             match (method, rest.split_once('/')) {
                 ("PATCH", None) => ("key.update", format!("key:{rest}")),
@@ -545,20 +543,25 @@ impl Admin {
         } else {
             ("key.mutate", "key".to_owned())
         };
-        let outcome = if applied { "applied" } else { "rejected" };
-        let ledger = self.node.ledger();
-        if let Err(why) = ledger.try_admin(action, &resource, outcome, &who.principal) {
+        if let Err(why) =
+            self.node
+                .ledger()
+                .try_admin(action, &resource, "rejected", &who.principal)
+        {
             eprintln!(
                 "ERROR busbar: audit persist failed action={action} resource={resource} error={why}"
             );
-            if applied {
-                *answer =
-                    Answer::refuse(500, "store_unavailable", "audit journal persistence failed");
-            }
-            return;
         }
-        if applied {
-            ledger.seal_admin(answer.status);
+    }
+
+    fn audit_forbidden_key(&self, who: &Who, method: &str, route: &str) {
+        if is_key_mutation(method, route)
+            && self
+                .budget
+                .check(&who.principal, budget::Class::Forbidden, now_secs())
+                == (budget::Check::Denied { first: true })
+        {
+            self.audit_key_rejected(who, method, route);
         }
     }
 
@@ -647,15 +650,12 @@ impl Admin {
     fn route(&self, who: &Who, method: &str, route: &str, request: &Request) -> Answer {
         let read = matches!(method, "GET" | "HEAD");
         if (!read && who.scope != "full") || !who.permits(method, route) {
-            let mut ans = Answer::refuse(
+            self.audit_forbidden_key(who, method, route);
+            return Answer::refuse(
                 403,
                 "forbidden",
                 "admin credential does not hold the required permission",
             );
-            if is_key_mutation(method, route) {
-                self.audit_key_mutation(who, method, route, &mut ans);
-            }
-            return ans;
         }
         let config_write = !read
             && (route.starts_with("/groups")
@@ -740,25 +740,39 @@ impl Admin {
                 {
                     return answer;
                 }
-                let mut answer = if ((method, route) == ("POST", "/keys")
+                let audit = Some((self.node.ledger(), who.principal.as_str()));
+                let answer = if ((method, route) == ("POST", "/keys")
                     || (method == "PATCH" && route.starts_with("/keys/")))
                     && keys::misnamed_grant(&self.grants, body)
                 {
                     Answer::new(400, "")
                 } else if (method, route) == ("POST", "/keys") {
-                    keys::mint_issuing(
+                    keys::mint_issuing_audited(
                         self.node.keys(),
                         &self.groups,
                         body,
                         &self.shapes,
                         (who.scope.as_str(), who.verbs.as_deref()),
+                        audit,
                     )
                 } else {
-                    keys::route_query(self.node.keys(), &self.groups, method, route, query, body)
-                        .unwrap_or_else(|| Answer::new(404, ""))
+                    keys::route_query(
+                        self.node.keys(),
+                        &self.groups,
+                        method,
+                        route,
+                        query,
+                        body,
+                        audit,
+                    )
+                    .unwrap_or_else(|| Answer::new(404, ""))
                 };
                 if is_key_mutation(method, route) {
-                    self.audit_key_mutation(who, method, route, &mut answer);
+                    if answer.status < 300 {
+                        self.node.ledger().seal_admin(answer.status);
+                    } else {
+                        self.audit_key_rejected(who, method, route);
+                    }
                 }
                 answer
             }
@@ -803,21 +817,18 @@ impl Exchange for Admin {
                     if (!matches!(method, "GET" | "HEAD") && who.scope != "full")
                         || !who.permits(method, route) =>
                 {
-                    let mut ans = Answer::refuse(
+                    self.audit_forbidden_key(who, method, route);
+                    Answer::refuse(
                         403,
                         "forbidden",
                         "admin credential does not hold the required permission",
-                    );
-                    if is_key_mutation(method, route) {
-                        self.audit_key_mutation(who, method, route, &mut ans);
-                    }
-                    ans
+                    )
                 }
                 // rc1's admin gate: a mutation spends its principal's budget before any route sees it.
                 Some(who) => match self.spend(who, method, route, path) {
-                    Some(mut refused) => {
-                        if is_key_mutation(method, route) {
-                            self.audit_key_mutation(who, method, route, &mut refused);
+                    Some((refused, first)) => {
+                        if first && is_key_mutation(method, route) {
+                            self.audit_key_rejected(who, method, route);
                         }
                         refused
                     }
@@ -1150,6 +1161,7 @@ mod tests {
                     .signing(busbar_engine::tokens::Signer::of_secret(&[7; 32]).expect("a signer")),
             ),
             chain: RwLock::new(Arc::clone(&initial_chain)),
+            admin_auth_lock: tokio::sync::Mutex::new(()),
             boot_chain: initial_chain,
             boot_source: String::new(),
             verifiers: Vec::new(),
@@ -1441,26 +1453,31 @@ mod tests {
             cap
         };
 
-        // 1) Read-only caller rejected by outer permission gate -> 403 and audited as rejected key.create.
+        // 1) Read-only caller rejected by outer permission gate -> 403 and audited once per window as rejected key.create.
         let r403 = call("POST", "/api/v1/admin/keys", &ro_token, br#"{"name":"x"}"#);
         assert_eq!(r403.status, 403);
+        let r403_dup = call("POST", "/api/v1/admin/keys", &ro_token, br#"{"name":"y"}"#);
+        assert_eq!(r403_dup.status, 403);
         let audit_after_403 = admin
             .node
             .ledger()
             .audit("action=key.create")
             .expect("audit");
-        assert!(
-            audit_after_403.contains(r#""outcome":"rejected""#),
-            "{audit_after_403}"
+        assert_eq!(
+            audit_after_403.matches(r#""outcome":"rejected""#).count(),
+            1,
+            "repeated 403 key refusals in the same window must be rate-limited: {audit_after_403}"
         );
 
-        // 2) Full caller exhausts Crud mutation budget (60/min) -> 429 and audited as rejected key.delete.
+        // 2) Full caller exhausts Crud mutation budget (60/min) -> 429 and audited once per window as rejected key.delete.
         for _ in 0..60 {
             let r = call("DELETE", "/api/v1/admin/keys/missing", &full_token, b"");
             assert_eq!(r.status, 404);
         }
         let r429 = call("DELETE", "/api/v1/admin/keys/k_over", &full_token, b"");
         assert_eq!(r429.status, 429);
+        let r429_dup = call("DELETE", "/api/v1/admin/keys/k_over2", &full_token, b"");
+        assert_eq!(r429_dup.status, 429);
         let audit_after_429 = admin
             .node
             .ledger()
@@ -1469,6 +1486,15 @@ mod tests {
         assert!(
             audit_after_429.contains(r#""outcome":"rejected""#),
             "{audit_after_429}"
+        );
+        let audit_after_429_dup = admin
+            .node
+            .ledger()
+            .audit("action=key.delete&resource=key:k_over2")
+            .expect("audit");
+        assert!(
+            !audit_after_429_dup.contains(r#""outcome":"rejected""#),
+            "repeated 429 key refusals in the same window must be rate-limited: {audit_after_429_dup}"
         );
     }
 }

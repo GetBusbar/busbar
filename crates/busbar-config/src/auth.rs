@@ -195,29 +195,18 @@ impl Settled {
             if !enabled {
                 continue;
             }
-            let max_subjects = prov
-                .get("max_subjects")
-                .and_then(Value::as_u64)
-                .unwrap_or(100_000);
-            let max_groups = prov
-                .get("max_groups")
-                .and_then(Value::as_u64)
-                .unwrap_or(10_000);
+            let u = |v: Option<&Value>, k: &str, d| {
+                v.and_then(|m| m.get(k))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(d)
+            };
             let guard = prov.get("mass_deprovision_guard");
-            let guard_max_deprovisions = guard
-                .and_then(|g| g.get("max_deprovisions"))
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
-            let guard_window_s = guard
-                .and_then(|g| g.get("window_secs"))
-                .and_then(Value::as_u64)
-                .unwrap_or(3600);
             out.push(Provisioning {
                 instance: name.to_owned(),
-                max_subjects,
-                max_groups,
-                guard_max_deprovisions,
-                guard_window_s,
+                max_subjects: u(Some(prov), "max_subjects", 100_000),
+                max_groups: u(Some(prov), "max_groups", 10_000),
+                guard_max_deprovisions: u(guard, "max_deprovisions", 0),
+                guard_window_s: u(guard, "window_secs", 3600),
             });
         }
         out
@@ -696,6 +685,10 @@ fn delegated(block: &Value) -> Option<Delegated> {
         .filter_map(|(name, _)| name.as_str().map(str::to_owned))
         .collect();
     let rate = block.get("rate");
+    let u32_of = |v: Option<&Value>, d| {
+        v.and_then(Value::as_u64)
+            .map_or(Some(d), |n| u32::try_from(n).ok())
+    };
     Some(Delegated {
         ids: texts("ids"),
         groups: texts("groups"),
@@ -705,18 +698,12 @@ fn delegated(block: &Value) -> Option<Delegated> {
             .get("max_ttl")
             .and_then(Value::as_str)
             .and_then(secs)?,
-        max_depth: block
-            .get("max_depth")
-            .and_then(Value::as_u64)
-            .map_or(Some(1), |depth| u32::try_from(depth).ok())?,
+        max_depth: u32_of(block.get("max_depth"), 1)?,
         require_ceiling: block
             .get("require_ceiling")
             .and_then(Value::as_bool)
             .unwrap_or(false),
-        rate_max: rate
-            .and_then(|r| r.get("max"))
-            .and_then(Value::as_u64)
-            .map_or(Some(10), |max| u32::try_from(max).ok())?,
+        rate_max: u32_of(rate.and_then(|r| r.get("max")), 10)?,
         rate_window_secs: rate
             .and_then(|r| r.get("window"))
             .and_then(Value::as_str)
