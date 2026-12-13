@@ -979,6 +979,7 @@ fn boot(
         Arc::new(node.opening(door.map(|door| door as Arc<dyn busbar_engine::pipeline::Door>)));
     node.remint(settled.minting());
     node.ledger().set_audit_sink(exports.audit_sender());
+    node.ledger().set_exports(Some(Arc::clone(&exports)));
     // A refused private-reach check of a later open (BUSBAR-3164): one rejected row per instance per minute (rc1).
     let ledger = Arc::downgrade(&node);
     opening.auditing(Box::new(move |instance, module| {
@@ -1167,6 +1168,7 @@ fn boot(
     // The data plane drained: every line it linked is vouched for by the final page before the notary stops.
     node.ledger().drain_journal();
     node.ledger().set_audit_sink(None);
+    node.ledger().set_exports(None);
     exports.drain();
     notary.stop();
     log("INFO", "shutdown drain: phase=retire");

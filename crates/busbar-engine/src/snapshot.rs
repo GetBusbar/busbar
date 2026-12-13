@@ -1187,6 +1187,9 @@ pub fn judge_providers(images: &[busbar_host::Image], settled: &Settled) -> Vec<
         }
     }
     let mut refusals = Vec::new();
+    if settled.upgraded {
+        return refusals;
+    }
     for p in &settled.providers {
         if p.extra.is_empty() || p.protocol.is_empty() {
             continue;

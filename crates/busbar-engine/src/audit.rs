@@ -169,6 +169,10 @@ pub struct Unit {
     pub classes: Vec<(String, u64)>,
     /// Session fee units reported via `per_session` (`fees.per_session`), never stored in `classes`.
     pub session_fees: u32,
+    /// Per-request fee units reported via `per_request`, never stored in `classes`.
+    pub request_fees: Option<u32>,
+    /// Hook name when refused by a hook gate (`reason.hook`).
+    pub hook: Option<String>,
     pub attempts: u32,
     /// The member set the request named, as admitted (rc1's named walk member), when it named one.
     pub named: Option<String>,
@@ -183,6 +187,10 @@ impl Unit {
     pub fn ledger(&mut self, thing: &str, micros: u64) {
         if thing == "per_session" {
             self.session_fees = u32::try_from(micros / 1_000_000).unwrap_or(u32::MAX);
+            return;
+        }
+        if thing == "per_request" {
+            self.request_fees = Some(u32::try_from(micros / 1_000_000).unwrap_or(u32::MAX));
             return;
         }
         match self.classes.iter_mut().find(|(class, _)| class == thing) {
@@ -327,6 +335,8 @@ pub struct Ledger {
     staged: Mutex<Vec<prices::Entry>>,
     /// Optional non-blocking `STREAM_AUDIT` sink (`ExportHub`), lock-free on hot path.
     audit_sink: arc_swap::ArcSwapOption<tokio::sync::mpsc::Sender<crate::export::AuditEvent>>,
+    /// Optional telemetry export hub (`STREAM_LOGS` / `STREAM_TRACES`), lock-free on hot path.
+    exports: arc_swap::ArcSwapOption<crate::export::ExportHub>,
     /// This boot's entry-key random and counter.
     entries: ([u8; 8], std::sync::atomic::AtomicU32),
 }
@@ -337,9 +347,25 @@ pub struct Hold<'l> {
     ledger: &'l Ledger,
     held: Vec<String>,
     reserved: Vec<(String, usize, u64, u128)>,
+    admitted: Vec<(String, usize, u64)>,
 }
 
 impl Hold<'_> {
+    /// Refunds request-count admissions when a hook gate vetoes the unit before money moves.
+    pub fn refund(&mut self) {
+        if self.admitted.is_empty() {
+            return;
+        }
+        let mut state = self.ledger.state();
+        for (group, at, start) in self.admitted.drain(..) {
+            if let Some((since, count)) = state.admitted.get_mut(&(group, at)) {
+                if *since == start {
+                    *count = count.saturating_sub(1);
+                }
+            }
+        }
+    }
+
     /// Converts a borrowed hold into an owned hold for a spawned long-lived session.
     pub fn into_owned(mut self, ledger: Arc<Ledger>) -> OwnedHold {
         OwnedHold {
@@ -404,38 +430,17 @@ impl Ledger {
         Self {
             cards: RwLock::new(cards),
             has_cards: AtomicBool::new(has_cards),
-            sums: RwLock::default(),
-            attributes: RwLock::default(),
-            things: RwLock::default(),
-            expected: RwLock::default(),
             tree: RwLock::new(Tree {
                 groups,
                 ..Tree::default()
             }),
             node,
             boot_nonce,
-            state: Mutex::default(),
-            journal: journal::Journal::default(),
-            notary: OnceLock::new(),
-            stamping: Mutex::default(),
-            wal: OnceLock::new(),
-            finishing: AtomicBool::new(false),
-            drained: Mutex::default(),
-            intake: Mutex::default(),
-            intake_len: AtomicUsize::new(0),
-            intake_draining: AtomicBool::new(false),
-            intake_drain: Mutex::default(),
-            notary_live: AtomicBool::new(false),
-            rates_dirty: AtomicBool::new(false),
-            latch: money::Latch::default(),
-            prices: RwLock::default(),
-            rated: Mutex::default(),
-            staged: Mutex::default(),
-            audit_sink: arc_swap::ArcSwapOption::empty(),
             entries: (
                 busbar_crypto::random::<8>().unwrap_or_default(),
                 std::sync::atomic::AtomicU32::new(0),
             ),
+            ..Self::default()
         }
     }
 
@@ -445,6 +450,11 @@ impl Ledger {
         sink: Option<tokio::sync::mpsc::Sender<crate::export::AuditEvent>>,
     ) {
         self.audit_sink.store(sink.map(Arc::new));
+    }
+
+    /// Attaches or clears the telemetry [`crate::export::ExportHub`] (`STREAM_LOGS` / `STREAM_TRACES`).
+    pub fn set_exports(&self, hub: Option<Arc<crate::export::ExportHub>>) {
+        self.exports.store(hub);
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -717,19 +727,27 @@ impl Ledger {
             ledger: self,
             held: Vec::new(),
             reserved: Vec::new(),
+            admitted: Vec::new(),
         };
-        // rc1's money gate: no unit that moves money opens while money cannot be committed.
+        let fail = |metric, text, disabled, stalled| {
+            Err(Refused {
+                metric,
+                text,
+                retry_s: None,
+                disabled,
+                stalled,
+                unit_budget: false,
+            })
+        };
         if money {
             let unsaved = self.latch.unsaved();
             if unsaved != 0 && self.latch.stalled(unsaved, now_ms()) {
-                return Err(Refused {
-                    metric: Metric::Budget,
-                    text: "money has not been committed within the stall limit".to_owned(),
-                    retry_s: None,
-                    disabled: false,
-                    stalled: true,
-                    unit_budget: false,
-                });
+                return fail(
+                    Metric::Budget,
+                    "money has not been committed within the stall limit".into(),
+                    false,
+                    true,
+                );
             }
         }
         if group.is_none() {
@@ -739,30 +757,20 @@ impl Ledger {
         let (tree, sums) = (self.tree(), self.sums());
         let chain = chain(&tree.groups, group);
         if let Some(missing) = group.filter(|_| chain.is_empty()) {
-            return Err(Refused {
-                metric: Metric::Budget,
-                text: format!(
-                    "Your quota configuration is incomplete (group '{missing}' is not configured). Please contact \
-                     your administrator."
-                ),
-                retry_s: None,
-                disabled: false,
-                stalled: false,
-                unit_budget: false,
-            });
+            return fail(
+                Metric::Budget,
+                format!("Your quota configuration is incomplete (group '{missing}' is not configured). Please contact your administrator."),
+                false,
+                false,
+            );
         }
         if let Some(g) = chain.iter().find(|g| tree.frozen.contains(&g.name)) {
-            return Err(Refused {
-                metric: Metric::Requests,
-                text: format!(
-                    "Your API key does not currently have access to this resource (group '{}' is disabled).",
-                    g.name
-                ),
-                retry_s: None,
-                disabled: true,
-                stalled: false,
-                unit_budget: false,
-            });
+            return fail(
+                Metric::Requests,
+                format!("Your API key does not currently have access to this resource (group '{}' is disabled).", g.name),
+                true,
+                false,
+            );
         }
         if chain.iter().all(|g| g.limits.is_empty()) {
             return Ok(hold);
@@ -783,6 +791,13 @@ impl Ledger {
         };
         let mut state = self.state();
         let cards = money.then(|| read(&self.cards));
+        let fee_est = cards.as_deref().map_or(0u128, |k| {
+            k.iter()
+                .map(|(_, c)| c.fee_minor)
+                .max()
+                .unwrap_or(0)
+                .saturating_mul(NANOS_PER_MINOR)
+        });
         for g in &chain {
             for (at, limit) in g.limits.iter().enumerate() {
                 let start = bounds(limit.per.as_deref(), now).map_or(0, |(start, _)| start);
@@ -823,7 +838,17 @@ impl Ledger {
                         let spent = use_sum(&state, &bucket, start, true, &|c, n| {
                             cards.as_deref().map_or(0, |k| priced_use(k, c, n))
                         });
-                        spent >= limit.amount * NANOS_PER_MINOR
+                        let held = state
+                            .reserved
+                            .get(&(g.name.clone(), at))
+                            .filter(|(since, _)| *since == start)
+                            .map_or(0, |(_, v)| *v);
+                        let cap = limit.amount * NANOS_PER_MINOR;
+                        if fee_est > 0 {
+                            spent.saturating_add(held).saturating_add(fee_est) > cap
+                        } else {
+                            spent.saturating_add(held) >= cap
+                        }
                     }
                     // rc1: admitted work may pass the cap; a unit is refused once the window's count reached it.
                     Metric::Tokens | Metric::Unit => {
@@ -852,22 +877,24 @@ impl Ledger {
                         *counted = (start, 0);
                     }
                     counted.1 += 1;
+                    hold.admitted.push((g.name.clone(), at, start));
                 } else if limit.metric == Metric::Budget {
-                    if let Some(word) = limit.unit.as_deref() {
-                        let est = estimate_of(word);
-                        if est > 0 {
-                            let start =
-                                bounds(limit.per.as_deref(), now).map_or(0, |(start, _)| start);
-                            let slot = state
-                                .reserved
-                                .entry((g.name.clone(), at))
-                                .or_insert((start, 0));
-                            if slot.0 != start {
-                                *slot = (start, 0);
-                            }
-                            slot.1 = slot.1.saturating_add(est);
-                            hold.reserved.push((g.name.clone(), at, start, est));
+                    let est = match limit.unit.as_deref() {
+                        Some(word) => estimate_of(word),
+                        None if money => fee_est,
+                        None => 0,
+                    };
+                    if est > 0 {
+                        let start = bounds(limit.per.as_deref(), now).map_or(0, |(start, _)| start);
+                        let slot = state
+                            .reserved
+                            .entry((g.name.clone(), at))
+                            .or_insert((start, 0));
+                        if slot.0 != start {
+                            *slot = (start, 0);
                         }
+                        slot.1 = slot.1.saturating_add(est);
+                        hold.reserved.push((g.name.clone(), at, start, est));
                     }
                 }
             }
@@ -1134,6 +1161,22 @@ impl Ledger {
                     self.latch.stamp(linked_ms);
                 }
             }
+            if let Some(hub) = self.exports.load().as_deref() {
+                if sealed.unit.instance != ADMIN {
+                    let mut line = String::with_capacity(800);
+                    self.record(&mut line, &sealed);
+                    if let Some(rest) = line.strip_prefix('{') {
+                        let tagged = format!(
+                            r#"{{"correlation_id":"r_{:016x}",{rest}"#,
+                            sealed.unit.request_id
+                        );
+                        hub.emit_stream(
+                            busbar_plugin_sdk::export::STREAM_LOGS,
+                            tagged.into_bytes(),
+                        );
+                    }
+                }
+            }
             if state.sealed.len() >= RECORDS_MAX {
                 state.sealed.pop_front();
             }
@@ -1290,9 +1333,13 @@ impl Ledger {
         match unit.end {
             End::Completed => body.push_str("null"),
             End::Refused(code) => {
+                let hook = unit
+                    .hook
+                    .as_deref()
+                    .map_or_else(String::new, |h| format!(r#","hook":{}"#, quote(h)));
                 let _ = write!(
                     body,
-                    r#"{{"stage":"admit","code":"{code}","class":"policy"}}"#
+                    r#"{{"stage":"admit","code":"{code}","class":"policy"{hook}}}"#
                 );
             }
             End::Failed => {
@@ -1472,14 +1519,14 @@ fn price_with(cards: &[(String, RateCard)], unit: &Unit) -> (u32, Option<(Vec<u1
         .iter()
         .find(|(instance, _)| *instance == unit.instance)
         .map(|(_, sheet)| sheet);
-    let req_fee = u32::from(
-        matches!(unit.end, End::Completed | End::CallerGone)
-            && unit.status < 400
-            && sheet.is_some_and(|sheet| sheet.fee_minor > 0),
-    );
-    let sess_fee = sheet
-        .filter(|s| s.session_fee_minor > 0)
-        .map_or(0, |_| unit.session_fees);
+    let req_fee = unit.request_fees.unwrap_or_else(|| {
+        u32::from(
+            matches!(unit.end, End::Completed | End::CallerGone)
+                && unit.status < 400
+                && sheet.is_some_and(|sheet| sheet.fee_minor > 0),
+        )
+    });
+    let sess_fee = unit.session_fees;
     let fee_count = req_fee.saturating_add(sess_fee);
     let fee = |n: u32, minor: u128| {
         u128::from(n)
