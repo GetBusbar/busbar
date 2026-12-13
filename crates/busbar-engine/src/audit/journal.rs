@@ -7,9 +7,13 @@
 
 use std::collections::VecDeque;
 use std::fmt::Write as _;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
+use busbar_plugin_sdk::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
+
 use super::{lock, now_ms, quote, Ledger};
+use crate::store::{self as st, CoreStore};
 
 /// The most rows held; the oldest goes first.
 const ROWS_MAX: usize = 100_000;
@@ -64,12 +68,61 @@ fn sha256_hex(bytes: &[u8]) -> String {
 pub(super) struct Journal {
     rows: Mutex<(VecDeque<Row>, u64, String)>,
     chain: RwLock<String>,
-    store: Mutex<Option<Arc<crate::store::CoreStore>>>,
+    store: Mutex<Option<Arc<CoreStore>>>,
+    dirty: AtomicBool,
 }
 
 impl Journal {
     fn rows(&self) -> MutexGuard<'_, (VecDeque<Row>, u64, String)> {
         lock(&self.rows)
+    }
+
+    pub(super) fn mark_dirty(&self) {
+        self.dirty.store(true, Ordering::Release);
+    }
+
+    fn resync_if_dirty(&self) -> Result<(), String> {
+        if !self.dirty.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let Some(store) = lock(&self.store).clone() else {
+            self.dirty.store(false, Ordering::Release);
+            return Ok(());
+        };
+        let schema = format!("{AUDIT_STORE_SCHEMA}.{}", self.chain_name());
+        let mut guard = self.rows();
+        let (last_known, head_known) = (guard.1, guard.2.clone());
+        let (added, _, _) = st::host_scan_fold_sync(
+            &store,
+            AUDIT_STORE_INSTANCE,
+            &schema,
+            (VecDeque::new(), last_known, head_known),
+            move |state, kb, vb| {
+                let seq = <[u8; 8]>::try_from(kb)
+                    .map(u64::from_be_bytes)
+                    .map_err(|_| format!("corrupt audit journal key length {}", kb.len()))?;
+                if seq <= last_known {
+                    return Ok(());
+                }
+                let (row, hash) = parse_stored_row(kb, vb, &state.2)?;
+                if row.seq <= state.1 {
+                    return Err(format!("corrupt audit journal: seq {}", row.seq));
+                }
+                push_row(state, row, hash);
+                Ok(())
+            },
+        )?;
+        for row in added {
+            let h = verify_row_body(
+                &row.text,
+                row.seq,
+                Some(&guard.2),
+                Some((&row.chain, &row.action, &row.resource)),
+            )?;
+            push_row(&mut guard, row, h);
+        }
+        self.dirty.store(false, Ordering::Release);
+        Ok(())
     }
 
     fn chain_name(&self) -> String {
@@ -93,15 +146,15 @@ impl Journal {
         guard.push_str(name);
     }
 
-    pub(super) fn attach_store(&self, store: Arc<crate::store::CoreStore>) -> Result<(), String> {
-        let chain_schema = format!("{AUDIT_STORE_SCHEMA}.{}", self.chain_name());
-        let (scanned, scanned_last, scanned_head) = crate::store::host_scan_fold_sync(
+    pub(super) fn attach_store(&self, store: Arc<CoreStore>) -> Result<(), String> {
+        let schema = format!("{AUDIT_STORE_SCHEMA}.{}", self.chain_name());
+        let (scanned, scanned_last, scanned_head) = st::host_scan_fold_sync(
             &store,
             AUDIT_STORE_INSTANCE,
-            &chain_schema,
+            &schema,
             (VecDeque::new(), 0u64, String::new()),
-            |state, key_bytes, val_bytes| {
-                let (row, hash) = parse_stored_row(key_bytes, val_bytes, &state.2)?;
+            |state, kb, vb| {
+                let (row, hash) = parse_stored_row(kb, vb, &state.2)?;
                 if row.seq <= state.1 {
                     return Err(format!("corrupt audit journal: seq {}", row.seq));
                 }
@@ -129,30 +182,126 @@ impl Journal {
 }
 
 fn encode_stored_row(row: &Row) -> Result<Vec<u8>, String> {
-    let payload = busbar_plugin_sdk::json::json!({
+    let payload = json::json!({
         "chain": row.chain,
         "action": row.action,
         "resource": row.resource,
         "text": row.text,
     });
-    busbar_plugin_sdk::json::to_vec(&payload)
-        .map_err(|e| format!("audit journal encode failed: {e}"))
+    json::to_vec(&payload).map_err(|e| format!("audit journal encode failed: {e}"))
 }
 
-fn row_hash(scheme: u64, prev: &str, seq: u64, ts: u64, f: [&str; 4]) -> Result<String, String> {
+fn push_len(b: &mut Vec<u8>, bytes: &[u8]) {
+    b.extend_from_slice(&(bytes.len() as u64).to_be_bytes());
+    b.extend_from_slice(bytes);
+}
+
+fn push_opt(b: &mut Vec<u8>, opt: Option<&[u8]>) {
+    match opt {
+        Some(bytes) => {
+            b.push(1);
+            push_len(b, bytes);
+        }
+        None => b.push(0),
+    }
+}
+
+fn canonical_val(v: &json::Value, out: &mut String) -> Result<(), String> {
+    if let Some(obj) = v.as_object() {
+        let mut pairs: Vec<_> = obj.iter().collect();
+        pairs.sort_by_key(|(k, _)| *k);
+        out.push('{');
+        for (i, (k, val)) in pairs.into_iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str(&json::to_string(k).map_err(|e| format!("audit key: {e}"))?);
+            out.push(':');
+            canonical_val(val, out)?;
+        }
+        out.push('}');
+    } else if let Some(arr) = v.as_array() {
+        out.push('[');
+        for (i, val) in arr.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            canonical_val(val, out)?;
+        }
+        out.push(']');
+    } else {
+        out.push_str(&json::to_string(v).map_err(|e| format!("audit data: {e}"))?);
+    }
+    Ok(())
+}
+
+fn canonical_json(raw: &str) -> Result<String, String> {
+    let val = json::parse_value(raw.as_bytes()).map_err(|e| format!("audit data: {e}"))?;
+    let mut out = String::new();
+    canonical_val(&val, &mut out)?;
+    Ok(out)
+}
+
+struct SealFields<'a> {
+    prev: &'a str,
+    seq: u64,
+    ts: u64,
+    at_ms: u64,
+    core: [&'a str; 4],
+    config_generation: Option<u64>,
+    opts: [Option<&'a str>; 4],
+    sections: &'a [&'a str],
+    severity: &'a str,
+    message: &'a str,
+    data_canon: &'a str,
+    s4_opts: [Option<&'a str>; 6],
+    unconditional: bool,
+}
+
+fn seal_hash(scheme: u64, s: &SealFields<'_>) -> Result<String, String> {
     match scheme {
-        1 if f[..3].iter().any(|s| s.contains('|')) => Err("scheme 1 pipe in field".into()),
+        1 if s.core[..3].iter().any(|x| x.contains('|')) => Err("scheme 1 pipe in field".into()),
         1 => Ok(sha256_hex(
-            format!("{prev}|{seq}|{ts}|{}|{}|{}|{}", f[0], f[1], f[2], f[3]).as_bytes(),
+            format!(
+                "{}|{}|{}|{}|{}|{}|{}",
+                s.prev, s.seq, s.ts, s.core[0], s.core[1], s.core[2], s.core[3]
+            )
+            .as_bytes(),
         )),
-        2 => {
-            let mut b = format!("{prev}|{seq}").into_bytes();
-            b.push(0);
-            b.extend_from_slice(&8u64.to_be_bytes());
-            b.extend_from_slice(&ts.to_be_bytes());
-            for s in f {
-                b.extend_from_slice(&(s.len() as u64).to_be_bytes());
-                b.extend_from_slice(s.as_bytes());
+        2..=4 => {
+            let mut b = format!("{}|{}", s.prev, s.seq).into_bytes();
+            b.push(match scheme {
+                2 => 0,
+                3 => 3,
+                _ => 4,
+            });
+            push_len(&mut b, &s.ts.to_be_bytes());
+            for f in s.core {
+                push_len(&mut b, f.as_bytes());
+            }
+            if scheme >= 3 {
+                let gen_b = s.config_generation.map(u64::to_be_bytes);
+                push_opt(&mut b, gen_b.as_ref().map(|g| &g[..]));
+                for opt in s.opts {
+                    push_opt(&mut b, opt.map(str::as_bytes));
+                }
+                b.extend_from_slice(&(s.sections.len() as u64).to_be_bytes());
+                for sec in s.sections {
+                    push_len(&mut b, sec.as_bytes());
+                }
+                push_len(&mut b, s.severity.as_bytes());
+                push_len(&mut b, s.message.as_bytes());
+                push_len(&mut b, s.data_canon.as_bytes());
+            }
+            if scheme == 4 {
+                b.extend_from_slice(&s.at_ms.to_be_bytes());
+                for opt in &s.s4_opts[..4] {
+                    push_opt(&mut b, opt.map(str::as_bytes));
+                }
+                b.push(u8::from(s.unconditional));
+                for opt in &s.s4_opts[4..] {
+                    push_opt(&mut b, opt.map(str::as_bytes));
+                }
             }
             Ok(sha256_hex(&b))
         }
@@ -162,21 +311,32 @@ fn row_hash(scheme: u64, prev: &str, seq: u64, ts: u64, f: [&str; 4]) -> Result<
 
 fn build_row(chain: String, seq: u64, prev: &str, row: &AdminRow<'_>, at_ms: u64) -> (Row, String) {
     let opt = |v: Option<&str>| v.map_or_else(|| "null".to_owned(), quote);
-    let data = if row.data.is_empty() { "{}" } else { row.data };
-    let (ts, f) = (
-        at_ms / 1000,
-        [row.action, row.resource, row.outcome, row.actor],
-    );
-    let scheme = if f[..3].iter().any(|s| s.contains('|')) {
-        2
-    } else {
-        1
-    };
-    let hash = row_hash(scheme, prev, seq, ts, f).unwrap_or_default();
+    let raw_data = if row.data.is_empty() { "{}" } else { row.data };
+    let data = canonical_json(raw_data).unwrap_or_else(|_| "{}".to_owned());
+    let (ts, severity) = (at_ms / 1000, row.severity.unwrap_or("info"));
+    let hash = seal_hash(
+        4,
+        &SealFields {
+            prev,
+            seq,
+            ts,
+            at_ms,
+            core: [row.action, row.resource, row.outcome, row.actor],
+            config_generation: None,
+            opts: [row.request_id, row.idempotency_key, row.kind, row.instance],
+            sections: &[],
+            severity,
+            message: row.message,
+            data_canon: &data,
+            s4_opts: [None; 6],
+            unconditional: false,
+        },
+    )
+    .unwrap_or_default();
     let mut text = String::with_capacity(512);
     let _ = write!(
         text,
-        r#"{{"chain":{},"seq":{seq},"ts":{ts},"at_ms":{at_ms},"action":{},"resource":{},"outcome":{},"principal":{},"prev_hash":"{prev}","scheme":{scheme},"config_generation":null,"sections_changed":[],"request_id":{},"client_request_id":null,"idempotency_key":{},"operation_id":null,"trace_id":null,"kind":{},"instance":{},"severity":{},"message":{},"unconditional":null,"data":{data},"hash":"{hash}""#,
+        r#"{{"chain":{},"seq":{seq},"ts":{ts},"at_ms":{at_ms},"action":{},"resource":{},"outcome":{},"principal":{},"prev_hash":"{prev}","scheme":4,"config_generation":null,"sections_changed":[],"request_id":{},"client_request_id":null,"idempotency_key":{},"operation_id":null,"trace_id":null,"kind":{},"instance":{},"severity":{},"message":{},"unconditional":null,"data":{data},"hash":"{hash}""#,
         quote(&chain),
         quote(row.action),
         quote(row.resource),
@@ -186,7 +346,7 @@ fn build_row(chain: String, seq: u64, prev: &str, row: &AdminRow<'_>, at_ms: u64
         opt(row.idempotency_key),
         opt(row.kind),
         opt(row.instance),
-        quote(row.severity.unwrap_or("info")),
+        quote(severity),
         quote(row.message),
     );
     (
@@ -201,9 +361,8 @@ fn build_row(chain: String, seq: u64, prev: &str, row: &AdminRow<'_>, at_ms: u64
     )
 }
 
-fn json_str<'a>(d: &'a busbar_plugin_sdk::json::Value, k: &str) -> Option<&'a str> {
-    use busbar_plugin_sdk::json::JsonValueTrait as _;
-    d.get(k).and_then(busbar_plugin_sdk::json::Value::as_str)
+fn json_str<'a>(d: &'a json::Value, k: &str) -> Option<&'a str> {
+    d.get(k).and_then(json::Value::as_str)
 }
 
 fn verify_row_body(
@@ -212,7 +371,6 @@ fn verify_row_body(
     expected_prev: Option<&str>,
     expected_meta: Option<(&str, &str, &str)>,
 ) -> Result<String, String> {
-    use busbar_plugin_sdk::json::{self, JsonValueTrait as _};
     let d = json::parse_value(format!("{body}}}").as_bytes()).map_err(|e| format!("body: {e}"))?;
     let u64_of = |k| {
         d.get(k)
@@ -220,7 +378,7 @@ fn verify_row_body(
             .ok_or_else(|| format!("missing {k}"))
     };
     let req_s = |k| json_str(&d, k).ok_or_else(|| format!("missing {k}"));
-    let (seq, ts, scheme) = (u64_of("seq")?, u64_of("ts")?, u64_of("scheme")?);
+    let (seq, ts, scheme) = (u64_of("seq")?, u64_of("ts")?, u64_of("scheme").unwrap_or(1));
     let (ch, prev, act, res, out, actor, hash) = (
         req_s("chain")?,
         req_s("prev_hash")?,
@@ -235,9 +393,55 @@ fn verify_row_body(
         || expected_meta.is_some_and(|m| (ch, act, res) != m)
         || hash.len() != 64
         || !hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-        || row_hash(scheme, prev, seq, ts, [act, res, out, actor])? != hash
     {
         return Err("integrity check failed".into());
+    }
+    let sections: Vec<&str> = d
+        .get("sections_changed")
+        .and_then(json::Value::as_array)
+        .map(|a| a.iter().filter_map(json::Value::as_str).collect())
+        .unwrap_or_default();
+    let mut data_canon = String::new();
+    match d.get("data") {
+        Some(val) => canonical_val(val, &mut data_canon)?,
+        None => data_canon.push_str("{}"),
+    }
+    let seal = SealFields {
+        prev,
+        seq,
+        ts,
+        at_ms: u64_of("at_ms").unwrap_or_else(|_| ts.saturating_mul(1000)),
+        core: [act, res, out, actor],
+        config_generation: u64_of("config_generation").ok(),
+        opts: [
+            json_str(&d, "request_id"),
+            json_str(&d, "idempotency_key"),
+            json_str(&d, "kind"),
+            json_str(&d, "instance"),
+        ],
+        sections: &sections,
+        severity: json_str(&d, "severity").unwrap_or("info"),
+        message: json_str(&d, "message").unwrap_or_default(),
+        data_canon: &data_canon,
+        s4_opts: [
+            json_str(&d, "client_request_id"),
+            json_str(&d, "trace_id"),
+            json_str(&d, "operation_id"),
+            json_str(&d, "on_behalf_of"),
+            json_str(&d, "before_digest"),
+            json_str(&d, "after_digest"),
+        ],
+        unconditional: d
+            .get("unconditional")
+            .and_then(json::Value::as_bool)
+            .unwrap_or(false),
+    };
+    let legacy_ok = scheme == 1
+        && body
+            .strip_suffix(&format!(r#","hash":"{hash}""#))
+            .is_some_and(|prefix| sha256_hex(prefix.as_bytes()) == hash);
+    if !legacy_ok && seal_hash(scheme, &seal)? != hash {
+        return Err("hash mismatch".into());
     }
     Ok(hash.to_owned())
 }
@@ -286,6 +490,7 @@ fn push_row(state: &mut (VecDeque<Row>, u64, String), row: Row, hash: String) {
 
 /// One staged audit row held under the journal lock for atomic multi-record commit with a key mutation.
 pub(crate) struct PreparedAudit<'a> {
+    journal: &'a Journal,
     guard: MutexGuard<'a, (VecDeque<Row>, u64, String)>,
     pub(crate) schema: String,
     pub(crate) key: [u8; 8],
@@ -300,12 +505,13 @@ impl PreparedAudit<'_> {
         push_row(&mut self.guard, self.row, self.hash);
     }
 
-    pub(crate) fn resync_if_present(
-        mut self,
-        store: &Arc<crate::store::CoreStore>,
-    ) -> Result<bool, String> {
+    pub(crate) fn mark_dirty(self) {
+        self.journal.mark_dirty();
+    }
+
+    pub(crate) fn resync_if_present(mut self, store: &Arc<CoreStore>) -> Result<bool, String> {
         let Some(existing) =
-            crate::store::host_get_sync(store, AUDIT_STORE_INSTANCE, &self.schema, &self.key)?
+            st::host_get_sync(store, AUDIT_STORE_INSTANCE, &self.schema, &self.key)?
         else {
             return Ok(false);
         };
@@ -334,8 +540,6 @@ pub struct AdminRow<'a> {
 }
 
 impl Ledger {
-    /// Appends one admin audit row: `action` (`key.create`, `config.rollback`), on `resource` (`key:<id>`,
-    /// `config:v3`), its `outcome` (`applied`, `rejected`), by `actor` (the admin principal).
     pub fn admin(&self, action: &str, resource: &str, outcome: &str, actor: &str) {
         self.admin_typed(&AdminRow {
             action,
@@ -346,7 +550,6 @@ impl Ledger {
         });
     }
 
-    /// Durable-checked [`Ledger::admin`]: returns `Err` without advancing in-memory state if store append fails.
     pub fn try_admin(
         &self,
         action: &str,
@@ -363,8 +566,6 @@ impl Ledger {
         })
     }
 
-    /// [`Ledger::admin`] with a typed row's request context and members: its `idempotency_key`, its `kind` and
-    /// `instance` (`core`, `trust`), and its `data` (one JSON object's text; empty: `{}`).
     pub fn admin_typed(&self, row: &AdminRow<'_>) {
         if let Err(why) = self.try_admin_typed(row) {
             eprintln!(
@@ -374,7 +575,6 @@ impl Ledger {
         }
     }
 
-    /// Prepares an `"applied"` admin audit row under the journal lock for atomic store commit with another mutation.
     pub(crate) fn prepare_audit(
         &self,
         action: &str,
@@ -398,6 +598,7 @@ impl Ledger {
         spec: &AdminRow<'_>,
         at_ms: u64,
     ) -> Result<PreparedAudit<'_>, String> {
+        self.journal.resync_if_dirty()?;
         let guard = self.journal.rows();
         let (row, hash) = build_row(
             self.journal.chain_name(),
@@ -407,9 +608,13 @@ impl Ledger {
             at_ms,
         );
         let schema = format!("{AUDIT_STORE_SCHEMA}.{}", row.chain);
-        let (key, bytes) = (row.seq.to_be_bytes(), encode_stored_row(&row)?);
-        let has_store = lock(&self.journal.store).is_some();
+        let (key, bytes, has_store) = (
+            row.seq.to_be_bytes(),
+            encode_stored_row(&row)?,
+            lock(&self.journal.store).is_some(),
+        );
         Ok(PreparedAudit {
+            journal: &self.journal,
             guard,
             schema,
             key,
@@ -426,7 +631,7 @@ impl Ledger {
         for _ in 0..8 {
             let staged = self.prepare_audit_row(row, at_ms)?;
             if let Some(ref store) = store {
-                if !crate::store::host_cas_sync(
+                if !st::host_cas_sync(
                     store,
                     AUDIT_STORE_INSTANCE,
                     &staged.schema,
@@ -447,26 +652,26 @@ impl Ledger {
         Err("audit journal write conflict after retries".to_owned())
     }
 
-    /// `GET /verify` (rc1's `VerifyView`): every held admin audit row re-hashes to the hash it states and names the
-    /// hash of the row before it, every audit line links and every page stamp verifies; one finding per fault. This node seals no ledger checkpoint (the
-    /// memory store), so none is counted and nothing is measured against one.
     pub fn verify(&self) -> String {
         let mut findings: Vec<String> = Vec::new();
         if let Some(broken) = self.state().amendments.verify() {
             findings.push(format!("amendment chain: {broken}"));
         }
+        if let Err(why) = self.journal.resync_if_dirty() {
+            findings.push(format!("audit journal resync failed: {why}"));
+        }
         let rows = self.journal.rows();
         let mut prev = rows.0.front().is_some_and(|r| r.seq == 1).then(String::new);
-        for row in &rows.0 {
+        for r in &rows.0 {
             match verify_row_body(
-                &row.text,
-                row.seq,
+                &r.text,
+                r.seq,
                 prev.as_deref(),
-                Some((&row.chain, &row.action, &row.resource)),
+                Some((&r.chain, &r.action, &r.resource)),
             ) {
                 Ok(hash) => prev = Some(hash),
                 Err(why) => {
-                    findings.push(format!("audit row {} failed verification: {why}", row.seq));
+                    findings.push(format!("audit row {} failed verification: {why}", r.seq));
                     prev = None;
                 }
             }
@@ -484,30 +689,24 @@ impl Ledger {
         )
     }
 
-    /// The live audit stream: the admin chain's rows past position `after` that `query`'s `action` and `resource`
-    /// admit, oldest first, at most `max`, each with its position, its event id and its text.
     pub fn audit_from(&self, query: &str, after: u64, max: usize) -> Vec<(u64, String, String)> {
         let (mut action, mut resource, mut chain) = (None, None, None);
         for pair in query.split('&') {
             match pair.split_once('=') {
-                Some(("action", value)) => action = Some(value),
-                Some(("resource", value)) => resource = Some(value),
-                Some(("chain", value)) => chain = Some(value),
+                Some(("action", v)) => action = Some(v),
+                Some(("resource", v)) => resource = Some(v),
+                Some(("chain", v)) => chain = Some(v),
                 _ => {}
             }
         }
-        let rows = self.journal.rows();
-        rows.0
+        let _ = self.journal.resync_if_dirty();
+        self.journal
+            .rows()
+            .0
             .iter()
-            .filter(|row| row.seq > after && row.admitted(action, resource, chain))
+            .filter(|r| r.seq > after && r.admitted(action, resource, chain))
             .take(max)
-            .map(|row| {
-                (
-                    row.seq,
-                    format!("a1.{}", row.seq),
-                    format!("{}}}", row.text),
-                )
-            })
+            .map(|r| (r.seq, format!("a1.{}", r.seq), format!("{}}}", r.text)))
             .collect()
     }
 
@@ -543,28 +742,25 @@ impl Ledger {
                         .ok_or(("invalid_query_value", "invalid `limit`"))?;
                 }
                 "cursor" => {
-                    let at = audit_position(value);
-                    after = Some(at.ok_or(("malformed_cursor", "invalid pagination cursor"))?);
+                    after = Some(
+                        audit_position(value)
+                            .ok_or(("malformed_cursor", "invalid pagination cursor"))?,
+                    )
                 }
                 _ => {}
             }
         }
-        let admits = |row: &Row| row.admitted(action, resource, chain);
+        if self.journal.resync_if_dirty().is_err() {
+            return Err(("store_unavailable", "audit journal resync failed"));
+        }
         let rows = self.journal.rows();
         let held = &rows.0;
-        let past = |row: &Row| {
-            after.is_none_or(|at| {
-                if descending {
-                    row.seq < at
-                } else {
-                    row.seq > at
-                }
-            })
-        };
-        let mut items = String::new();
-        let (mut count, mut first, mut last, mut more) = (0usize, None, None, false);
+        let past =
+            |r: &Row| after.is_none_or(|at| if descending { r.seq < at } else { r.seq > at });
+        let (mut items, mut count, mut first, mut last, mut more) =
+            (String::new(), 0usize, None, None, false);
         let mut take = |row: &Row| {
-            if !past(row) || !admits(row) {
+            if !past(row) || !row.admitted(action, resource, chain) {
                 return true;
             }
             if count == limit {
@@ -586,15 +782,12 @@ impl Ledger {
         } else {
             held.iter().all(&mut take);
         }
-        let retained = (
-            held.front().map(|row| row.seq),
-            held.back().map(|row| row.seq),
-        );
+        let retained = (held.front().map(|r| r.seq), held.back().map(|r| r.seq));
         drop(rows);
         let text =
-            |seq: Option<u64>| seq.map_or_else(|| "null".to_owned(), |seq| format!(r#""{seq}""#));
+            |seq: Option<u64>| seq.map_or_else(|| "null".to_owned(), |s| format!(r#""{s}""#));
         let next = match (more, last) {
-            (true, Some(seq)) => format!(r#""a1.{seq}""#),
+            (true, Some(s)) => format!(r#""a1.{s}""#),
             _ => "null".to_owned(),
         };
         Ok(format!(
@@ -682,21 +875,80 @@ mod tests {
             "outer metadata mismatch must fail closed"
         );
         assert!(parse_stored_row(&k2, &v1, GENESIS).is_err(), "seq mismatch");
-        // Verify documented Scheme 1 recipe: sha256(prev_hash|seq|ts|action|resource|outcome|principal).
-        assert_eq!(
-            h1,
-            sha256_hex(b"|1|1|key.create|key:1|applied|admin"),
-            "scheme 1 hash must match documented recipe"
-        );
-        // Verify Scheme 2 auto-selection when resource contains '|'.
-        let piped = AdminRow {
-            resource: "key:a|b",
+        let typed = AdminRow {
+            data: r#"{"b":2,"a":1}"#,
+            message: "minted",
             ..spec
         };
-        let (rp, hp) = build_row("admin".into(), 3, &h2, &piped, 3_000);
-        assert!(rp.text.contains(r#""scheme":2"#));
-        let vp = encode_stored_row(&rp).expect("enc piped");
-        let (_, php) = parse_stored_row(&3u64.to_be_bytes(), &vp, &ph2).expect("valid scheme 2");
-        assert_eq!(php, hp);
+        let (rt, ht) = build_row("admin".into(), 3, &h2, &typed, 3_000);
+        assert!(rt.text.contains(r#""scheme":4"#) && rt.text.contains(r#""data":{"a":1,"b":2}"#));
+        let vt = encode_stored_row(&rt).expect("enc typed");
+        assert_eq!(
+            parse_stored_row(&3u64.to_be_bytes(), &vt, &ph2)
+                .expect("valid scheme 4")
+                .1,
+            ht
+        );
+        // R4-02: tampering data or message on a Scheme 4 row must fail verification.
+        for bad_text in [
+            rt.text.replace(r#""a":1"#, r#""a":9"#),
+            rt.text
+                .replace(r#""message":"minted""#, r#""message":"forged""#),
+        ] {
+            let bv = encode_stored_row(&Row {
+                text: bad_text,
+                ..Row {
+                    seq: rt.seq,
+                    chain: rt.chain.clone(),
+                    action: rt.action.clone(),
+                    resource: rt.resource.clone(),
+                    text: String::new(),
+                }
+            })
+            .expect("enc bad");
+            assert!(
+                parse_stored_row(&3u64.to_be_bytes(), &bv, &ph2).is_err(),
+                "tampered data/message must fail closed"
+            );
+        }
+        // R4-01: legacy Round-3 scheme-1 JSON-prefix row must replay cleanly, and fail closed if tampered.
+        let legacy_pre = r#"{"chain":"admin","seq":1,"ts":1,"at_ms":1000,"action":"key.create","resource":"key:1","outcome":"applied","principal":"admin","prev_hash":"","scheme":1,"config_generation":null,"sections_changed":[],"request_id":null,"client_request_id":null,"idempotency_key":null,"operation_id":null,"trace_id":null,"kind":null,"instance":null,"severity":"info","message":"","unconditional":null,"data":{}"#;
+        let legacy_hash = sha256_hex(legacy_pre.as_bytes());
+        let legacy_row = Row {
+            seq: 1,
+            chain: "admin".into(),
+            action: "key.create".into(),
+            resource: "key:1".into(),
+            text: format!(r#"{legacy_pre},"hash":"{legacy_hash}""#),
+        };
+        let lv = encode_stored_row(&legacy_row).expect("enc legacy");
+        assert_eq!(
+            parse_stored_row(&k1, &lv, GENESIS)
+                .expect("legacy r3 row")
+                .1,
+            legacy_hash
+        );
+        let bad_lv = encode_stored_row(&Row {
+            text: legacy_row.text.replace(r#""data":{}"#, r#""data":{"x":1}"#),
+            ..legacy_row
+        })
+        .expect("enc bad legacy");
+        assert!(parse_stored_row(&k1, &bad_lv, GENESIS).is_err());
+        // Documented Scheme 1 pipe-delimited row also verifies.
+        let s1_hash = sha256_hex(b"|1|1|key.create|key:1|applied|admin");
+        let s1_v = encode_stored_row(&Row {
+            seq: 1,
+            chain: "admin".into(),
+            action: "key.create".into(),
+            resource: "key:1".into(),
+            text: format!(r#"{legacy_pre},"hash":"{s1_hash}""#),
+        })
+        .expect("enc s1");
+        assert_eq!(
+            parse_stored_row(&k1, &s1_v, GENESIS)
+                .expect("scheme 1 row")
+                .1,
+            s1_hash
+        );
     }
 }

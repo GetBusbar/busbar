@@ -35,6 +35,13 @@ const IDEMP_SCHEMA: &str = "key.v1";
 static KEY_REPLAYS: LazyLock<Mutex<BTreeMap<(String, String), crate::trust::Held>>> =
     LazyLock::new(Mutex::default);
 
+pub(crate) fn is_indeterminate(answer: &Answer) -> bool {
+    answer
+        .refusal
+        .as_ref()
+        .is_some_and(|(r, _)| *r == "store_indeterminate")
+}
+
 /// Honors `Idempotency-Key` on `POST /keys` and `POST /keys/{id}/rotate` (docs/admin-api.md).
 pub(crate) fn with_idempotency(
     store: Option<&Arc<CoreStore>>,
@@ -86,6 +93,7 @@ pub(crate) fn with_idempotency(
             };
         }
         if let Some(s) = store {
+            let unavail = |m| (Answer::refuse(503, "store_unavailable", m), false);
             match st::host_get_sync(s, IDEMP_INST, IDEMP_SCHEMA, &skey) {
                 Ok(Some(prev)) => {
                     let txt = String::from_utf8_lossy(&prev);
@@ -103,28 +111,10 @@ pub(crate) fn with_idempotency(
                     match st::host_cas_sync(s, IDEMP_INST, IDEMP_SCHEMA, &skey, None, &in_val) {
                         Ok(true) => {}
                         Ok(false) => return conflict("idempotency_in_flight", flight_m),
-                        Err(_) => {
-                            return (
-                                Answer::refuse(
-                                    503,
-                                    "store_unavailable",
-                                    "cannot claim Idempotency-Key in store",
-                                ),
-                                false,
-                            )
-                        }
+                        Err(_) => return unavail("cannot claim Idempotency-Key in store"),
                     }
                 }
-                Err(_) => {
-                    return (
-                        Answer::refuse(
-                            503,
-                            "store_unavailable",
-                            "cannot check Idempotency-Key in store",
-                        ),
-                        false,
-                    )
-                }
+                Err(_) => return unavail("cannot check Idempotency-Key in store"),
             }
         }
         held.insert(slot.clone(), Held::pending(now, digest));
@@ -136,7 +126,7 @@ pub(crate) fn with_idempotency(
         if let Some(s) = store {
             let _ = st::host_cas_sync(s, IDEMP_INST, IDEMP_SCHEMA, &skey, Some(&in_val), &done_val);
         }
-    } else if answer.status < 500 {
+    } else if !is_indeterminate(&answer) {
         held.remove(&slot);
         if let Some(s) = store {
             let _ = st::host_del_if_sync(s, IDEMP_INST, IDEMP_SCHEMA, &skey, &in_val);
@@ -237,19 +227,20 @@ pub(crate) fn mint_issuing_audited(
     let Some(doc) = crate::object(body) else {
         return Answer::new(400, "");
     };
-    let opt_str = |value: Option<&Value>| -> Result<Option<String>, ()> {
-        match value {
-            None => Ok(None),
-            Some(v) if v.is_null() => Ok(None),
-            Some(v) => v.as_str().map(|s| Some(s.to_owned())).ok_or(()),
-        }
+    let opt_str = |v: Option<&Value>| match v.filter(|v| !v.is_null()) {
+        None => Ok(None),
+        Some(v) => v.as_str().map(|s| Some(s.to_owned())).ok_or(()),
     };
     let admin = doc.get("admin").filter(|admin| !admin.is_null());
     let scope = match admin {
         None => None,
-        Some(admin) => match admin.get("scope").and_then(Value::as_str) {
-            Some(scope) if SCOPES.contains(&scope) => Some(scope.to_owned()),
-            _ => return Answer::new(400, ""),
+        Some(a) => match a
+            .get("scope")
+            .and_then(Value::as_str)
+            .filter(|s| SCOPES.contains(s))
+        {
+            Some(scope) => Some(scope.to_owned()),
+            None => return Answer::new(400, ""),
         },
     };
     let opt_str_list = |v: Option<&Value>| -> Result<Option<Vec<String>>, ()> {
@@ -265,10 +256,10 @@ pub(crate) fn mint_issuing_audited(
         return Answer::new(400, "");
     };
     if let (Some(allowed), Some(_)) = (caller_verbs, &scope) {
-        let widens = admin_verbs
+        if admin_verbs
             .as_ref()
-            .is_none_or(|req| req.iter().any(|v| !allowed.iter().any(|held| held == v)));
-        if widens {
+            .is_none_or(|req| req.iter().any(|v| !allowed.iter().any(|h| h == v)))
+        {
             return Answer::refuse(
                 403,
                 "forbidden",
@@ -379,7 +370,11 @@ pub(crate) fn mint_issuing_audited(
         }
         Err(why) => {
             if let Some(pin) = pin {
-                pin.rollback(keys);
+                if why.starts_with("indeterminate:") {
+                    pin.commit();
+                } else {
+                    pin.rollback(keys);
+                }
             }
             store_err("create_key", &why)
         }
@@ -393,7 +388,15 @@ fn is_str_list(v: &Value) -> bool {
 
 fn store_err(op: &str, why: &str) -> Answer {
     eprintln!("ERROR busbar: admin store operation failed operation={op} error={why}");
-    Answer::new(500, "")
+    if why.starts_with("indeterminate:") {
+        Answer::refuse(
+            503,
+            "store_indeterminate",
+            "store commit outcome indeterminate; check resource state before retrying",
+        )
+    } else {
+        Answer::new(500, "")
+    }
 }
 
 /// `PATCH /keys/{id}`: the body changes what it states of `enabled`, `group` (an existing group, or `null`),
@@ -413,22 +416,12 @@ fn patch(
     let pairs = doc.as_mapping().map_or(&[][..], Vec::as_slice);
     let (mut enabled, mut group, mut expires_at, mut labels, mut grants) =
         (None, None, None, None, Vec::new());
-    let mut group_pin = None;
     for (field, value) in pairs {
         match (field.as_str().unwrap_or_default(), value) {
             ("enabled", value) if value.as_bool().is_some() => enabled = value.as_bool(),
-            ("group", value) if value.is_null() => {
-                group = Some(None);
-                group_pin = None;
-            }
-            ("group", value) => match value
-                .as_str()
-                .and_then(|name| groups.acquire_for_mint(name, None).ok().map(|p| (name, p)))
-            {
-                Some((name, pin)) => {
-                    group = Some(Some(name.to_owned()));
-                    group_pin = Some(pin);
-                }
+            ("group", value) if value.is_null() => group = Some(None),
+            ("group", value) => match value.as_str() {
+                Some(name) => group = Some(Some(name.to_owned())),
                 None => return Answer::new(400, ""),
             },
             ("expires_at", value) if value.is_null() => expires_at = Some(None),
@@ -453,6 +446,13 @@ fn patch(
             _ => return Answer::new(400, ""),
         }
     }
+    let group_pin = match group.as_ref().and_then(|g| g.as_deref()) {
+        Some(name) => match groups.acquire_for_mint(name, None) {
+            Ok(pin) => Some(pin),
+            Err(_) => return Answer::new(400, ""),
+        },
+        None => None,
+    };
     let changed = keys.try_change_with(id, audit, |key| {
         if enabled == Some(true) && key.revoked {
             return Err("BUSBAR-4044: a revoked key is never re-enabled");
@@ -477,16 +477,32 @@ fn patch(
         }
         Ok(())
     });
+    let finish_pin = |pin: Option<crate::groups::GroupPin<'_>>, commit: bool| {
+        if let Some(p) = pin {
+            if commit {
+                p.commit();
+            } else {
+                p.rollback(keys);
+            }
+        }
+    };
     match changed {
         Ok(Some(Ok(key))) => {
-            if let Some(pin) = group_pin {
-                pin.commit();
-            }
+            finish_pin(group_pin, true);
             Answer::new(200, view(&key, None))
         }
-        Ok(Some(Err(why))) => Answer::conflict("state_conflict", why),
-        Ok(None) => Answer::refuse(404, "unknown_resource", format!("key `{id}` not found")),
-        Err(why) => store_err("patch_key", &why),
+        Ok(Some(Err(why))) => {
+            finish_pin(group_pin, false);
+            Answer::conflict("state_conflict", why)
+        }
+        Ok(None) => {
+            finish_pin(group_pin, false);
+            Answer::refuse(404, "unknown_resource", format!("key `{id}` not found"))
+        }
+        Err(why) => {
+            finish_pin(group_pin, why.starts_with("indeterminate:"));
+            store_err("patch_key", &why)
+        }
     }
 }
 

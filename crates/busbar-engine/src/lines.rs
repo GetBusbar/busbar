@@ -222,14 +222,24 @@ struct LineSession {
     serving_idx: usize,
     route: Route,
     admission: LineAdmission,
-    ctx: LineContext,
+    carrier: u64,
+    emit: Arc<crate::exchange::LineEmitFn>,
+    stop: watch::Receiver<bool>,
+    detached: Arc<tokio::sync::Semaphore>,
     out_tx: mpsc::Sender<Vec<u8>>,
 }
 
 impl LineSession {
-    async fn answer(&self, line: Vec<u8>) {
+    async fn answer(&self, line: Vec<u8>, permit: tokio::sync::OwnedSemaphorePermit) {
         let Some(serving) = self.servings.get(self.serving_idx) else {
             return;
+        };
+        let ctx = LineContext {
+            carrier: self.carrier,
+            emit: Arc::clone(&self.emit),
+            stop: self.stop.clone(),
+            detached: Arc::clone(&self.detached),
+            permit: std::sync::Mutex::new(Some(permit)),
         };
         let id = self.node.next_line_request_id();
         let mut head = Reply::new();
@@ -263,7 +273,7 @@ impl LineSession {
             ticket_record: self.admission.ticket_record.as_slice(),
             node: Some(&self.node),
             principal: Some(&self.admission.principal),
-            line: Some(&self.ctx),
+            line: Some(&ctx),
             head_timeout: self.node.upstream_timeout_duration(),
         };
         let caller = (
@@ -293,7 +303,7 @@ impl LineSession {
             let _ = Box::pin(
                 serving
                     .plane
-                    .admin(p::ADMIN_CARRIER_END, &self.ctx.carrier.to_le_bytes()),
+                    .admin(p::ADMIN_CARRIER_END, &self.carrier.to_le_bytes()),
             )
             .await;
         }
@@ -332,6 +342,7 @@ pub fn serve_stdio(node: Arc<Node>, max_line: usize) -> Result<u8, Refusal> {
 }
 
 async fn serve_stdio_async(node: Arc<Node>, max_line: usize) -> u8 {
+    const MAX_INFLIGHT: usize = 64;
     let servings = node.servings();
     let (serving_idx, route) = match pick_line_serving(&servings) {
         Ok(Some(pair)) => pair,
@@ -447,15 +458,12 @@ async fn serve_stdio_async(node: Arc<Node>, max_line: usize) -> u8 {
         serving_idx,
         route,
         admission,
-        ctx: LineContext {
-            carrier,
-            emit: emit_fn,
-            stop: stop_rx,
-        },
+        carrier,
+        emit: emit_fn,
+        stop: stop_rx,
+        detached: Arc::new(tokio::sync::Semaphore::new(MAX_INFLIGHT)),
         out_tx: out_tx.clone(),
     });
-
-    const MAX_INFLIGHT: usize = 64;
     let sig = busbar_host::carriers::wait_signal();
     tokio::pin!(sig);
     let mut units = JoinSet::new();
@@ -513,8 +521,7 @@ async fn serve_stdio_async(node: Arc<Node>, max_line: usize) -> u8 {
         let Some(permit) = permit else { break };
         let s = Arc::clone(&session);
         units.spawn_local(async move {
-            let _permit = permit;
-            s.answer(line).await;
+            s.answer(line, permit).await;
         });
     }
 
