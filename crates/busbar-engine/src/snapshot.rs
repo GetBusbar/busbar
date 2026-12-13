@@ -90,6 +90,10 @@ pub struct Member {
     /// The provider entry's `auth:` style, when it mints its credential at a token endpoint (client-credentials,
     /// `jwt-bearer`): no static credential is sent for it.
     pub mints: Option<String>,
+    /// Canonical JSON of `auth.connection` settings for a caller-connection registration (`STYLE_CALLER`).
+    pub connection: Option<String>,
+    /// Path component of `auth.connection.redirect_uri` for a caller-connection registration.
+    pub connect_callback: Option<String>,
     /// The active health probe's interval, when the provider entry states `health: {mode: active}` and is not
     /// keyless (`api_key: none` is never probed, docs/configuration.md "Health probing").
     pub probe: Option<std::time::Duration>,
@@ -282,6 +286,8 @@ pub struct Snapshot {
     pub kinds: Vec<(u32, String)>,
     /// The admin verbs (ROUTE_ADMIN), served below the admin listener's mount.
     pub admin: Vec<Route>,
+    /// The line-carrier route (`ROUTE_LINE`), served by `--stdio` and never mounted on HTTP listeners.
+    pub line_route: Option<Route>,
     /// The admin operations the plane holds to the config budget (`x-busbar-rate-class: config` in its D_ADMIN_OPENAPI
     /// fragment): `(route id, METHOD_* bits)`.
     pub admin_config: Vec<(u32, u32)>,
@@ -365,9 +371,9 @@ impl Snapshot {
                 }
                 pt::D_ROUTE => {
                     if let Ok((route, pattern)) = rec.pod_tail::<RouteRec>() {
-                        // A line or recovery route is never mounted on the data listener; an admin route is kept apart
-                        // for the admin listener.
-                        if route.flags & (ROUTE_LINE | ROUTE_RECOVERY) != 0 {
+                        // A recovery route is never mounted on the data listener; admin and line routes are
+                        // split out after their route metadata (caller, admission, audience) is attached.
+                        if route.flags & ROUTE_RECOVERY != 0 {
                             continue;
                         }
                         routes.push(Route {
@@ -548,13 +554,15 @@ impl Snapshot {
                 route.span = Some(name.clone());
             }
         }
-        // The admin verbs (ROUTE_ADMIN) are served on the admin listener, below its mount, never on the data listener.
+        // The admin verbs (ROUTE_ADMIN) are served on the admin listener, below its mount; a line route
+        // (ROUTE_LINE) is served on `--stdio`; neither is mounted on the HTTP data listener.
         let admin: Vec<Route> = routes
             .iter()
             .filter(|r| r.flags & ROUTE_ADMIN != 0)
             .cloned()
             .collect();
-        routes.retain(|r| r.flags & ROUTE_ADMIN == 0);
+        let line_route: Option<Route> = routes.iter().find(|r| r.flags & ROUTE_LINE != 0).cloned();
+        routes.retain(|r| r.flags & (ROUTE_ADMIN | ROUTE_LINE) == 0);
         // Core reserves its issuer and delegated-credential paths on the data listener: any plane route claiming one
         // refuses boot, naming the plane and the path (`issuer_path_reserved`).
         let plane = crate::audit::instance_of(term);
@@ -691,6 +699,8 @@ impl Snapshot {
                     credential,
                     bearer_lease,
                     mints: entry.style.clone().filter(|s| s != "bearer"),
+                    connection: entry.connection.clone(),
+                    connect_callback: entry.connect_callback.clone(),
                     probe: None,
                     max_requests,
                     tls,
@@ -724,6 +734,8 @@ impl Snapshot {
                     credential: None,
                     bearer_lease: None,
                     mints: None,
+                    connection: None,
+                    connect_callback: None,
                     probe: None,
                     max_requests,
                     tls: None,
@@ -833,6 +845,8 @@ impl Snapshot {
                     .map(|key| Secret(format!("Bearer {key}"))),
                 bearer_lease: None,
                 mints,
+                connection: entry.connection.clone(),
+                connect_callback: entry.connect_callback.clone(),
                 probe: provider
                     .probe_secs
                     .filter(|_| provider.api_key != Some(busbar_config::Key::None))
@@ -1002,6 +1016,7 @@ impl Snapshot {
             kinds,
             admin_config,
             admin,
+            line_route,
             parties,
             head_spans,
         })
@@ -1416,12 +1431,9 @@ fn resolve_text(
     key.value()
 }
 
-/// `--stdio` pre-flight refusal: empty `auth.chain`, unclaimed line carrier, or unsupported `--stdio`.
-pub fn stdio_refusal(images: &[busbar_host::Image], settled: &Settled) -> Refusal {
-    if settled.chains().data.is_empty() {
-        return Refusal::new(BOOT_FATAL, crate::authn::EMPTY_CHAIN);
-    }
-    let has_line = images.iter().any(|img| {
+/// Whether at least one configured plane declares a `ROUTE_LINE` route (`--stdio`).
+pub fn has_line_plane(images: &[busbar_host::Image], settled: &Settled) -> bool {
+    images.iter().any(|img| {
         if !img.is_plane() {
             return false;
         }
@@ -1439,17 +1451,21 @@ pub fn stdio_refusal(images: &[busbar_host::Image], settled: &Settled) -> Refusa
                         .is_ok_and(|(r, _)| r.flags & ROUTE_LINE != 0)
             })
         })
-    });
-    if !has_line {
-        return Refusal::new(
+    })
+}
+
+/// `--stdio` pre-flight refusal: empty `auth.chain` or unclaimed line carrier (`None` when ready to serve).
+pub fn stdio_refusal(images: &[busbar_host::Image], settled: &Settled) -> Option<Refusal> {
+    if settled.chains().data.is_empty() {
+        return Some(Refusal::new(BOOT_FATAL, crate::authn::EMPTY_CHAIN));
+    }
+    if !has_line_plane(images, settled) {
+        return Some(Refusal::new(
             BOOT_FATAL,
             "`--stdio`: no configured plane serves a line route",
-        );
+        ));
     }
-    Refusal::new(
-        BOOT_FATAL,
-        "rc3 does not run --stdio yet: milestone M2a answers the command line only",
-    )
+    None
 }
 
 /// Each member's minting binding (by member index; `None` for a member that mints nothing), opened over `images` on
@@ -1540,6 +1556,29 @@ pub fn minters_with(
                 let minter = std::sync::Arc::new(minter);
                 opened.push((name.as_str(), std::sync::Arc::clone(&minter)));
                 out.push(Some(minter));
+            } else if let Some(connection) = member.connection.as_deref() {
+                let inst_name = format!("{}-{}-connection", snapshot.term, member.name);
+                let spec = busbar_host::mint::Spec {
+                    provider: &member.name,
+                    style,
+                    credential: None,
+                    token_url: None,
+                    scope: None,
+                    records: records.cloned(),
+                    settings: Some(connection),
+                    name: Some(&inst_name),
+                    module: None,
+                    config: None,
+                    accept: busbar_host::egress::Accept(u8::from(member.accepts_plaintext)),
+                };
+                let minter = busbar_host::mint::Minter::open(
+                    images,
+                    spec,
+                    std::sync::Arc::clone(transport),
+                    std::sync::Arc::clone(&outbound),
+                    audit,
+                )?;
+                out.push(Some(std::sync::Arc::new(minter)));
             } else {
                 out.push(None);
             }
@@ -2625,6 +2664,8 @@ mod binding_tests {
             credential: None,
             bearer_lease: None,
             mints: None,
+            connection: None,
+            connect_callback: None,
             probe: None,
             max_requests: None,
             tls: None,

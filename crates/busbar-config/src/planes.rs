@@ -67,6 +67,10 @@ pub struct Entry {
     pub bearer_cache_max_s: Option<u64>,
     /// A registration's inline `auth: <instance_or_style>` word, when stated.
     pub style: Option<String>,
+    /// A registration's inline `auth: { connection: { ... } }` settings as JSON, when stated.
+    pub connection: Option<String>,
+    /// The callback path from `auth.connection.redirect_uri`, when stated.
+    pub connect_callback: Option<String>,
     /// A registration's own `insecure_transport` plaintext acceptance.
     pub accepts_plaintext: bool,
     /// Optional wire identifier for this member, when it differs from the configured member name.
@@ -827,7 +831,31 @@ impl Settled {
                 let bearer_cache_max_s = auth
                     .and_then(|a| a.get("cache_max_s"))
                     .and_then(Value::as_u64);
-                let style = auth.and_then(Value::as_str).map(str::to_owned);
+                let (connection, connect_callback) = match auth.and_then(|a| a.get("connection")) {
+                    Some(conn) if conn.is_mapping() => {
+                        let mut json = String::new();
+                        json_sorted(conn, &mut json);
+                        let cb = conn
+                            .get("redirect_uri")
+                            .and_then(Value::as_str)
+                            .and_then(|u| {
+                                let rest = u
+                                    .strip_prefix("https://")
+                                    .or_else(|| u.strip_prefix("http://"))?;
+                                let slash = rest.find('/')?;
+                                let tail = &rest[slash..];
+                                let end = tail.find(['?', '#']).unwrap_or(tail.len());
+                                let path = &tail[..end];
+                                (!path.is_empty()).then(|| path.to_owned())
+                            });
+                        (Some(json), cb)
+                    }
+                    _ => (None, None),
+                };
+                let style = auth
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .or_else(|| connection.is_some().then(|| "caller-connection".to_owned()));
                 let accepts_plaintext = entry
                     .get("insecure_transport")
                     .and_then(|v| crate::rules::acceptance_at("", v).ok())
@@ -899,6 +927,8 @@ impl Settled {
                     bearer,
                     bearer_cache_max_s,
                     style,
+                    connection,
+                    connect_callback,
                     accepts_plaintext,
                     upstream_name: plane.upstream_name_key.as_deref().and_then(text),
                     protocol: text("protocol"),

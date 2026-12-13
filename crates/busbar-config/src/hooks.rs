@@ -31,6 +31,21 @@ pub enum HookStage {
     Notify,
 }
 
+/// Host-only grant for a hook's `need::op::CHILD` dispatch (`hooks.<name>.child_dispatch`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HookChildDispatch {
+    pub revision: u64,
+    pub plane: String,
+    pub operation: String,
+    pub target: String,
+    pub target_binding: String,
+    pub max_input_bytes: usize,
+    pub max_output_bytes: usize,
+    pub max_children: u32,
+    pub timeout_ms: u64,
+    pub max_budget_micros: u64,
+}
+
 /// One top-level `hooks.<name>` definition.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HookDef {
@@ -47,6 +62,49 @@ pub struct HookDef {
     pub expose_message: bool,
     pub private_reach: Vec<String>,
     pub accept: u8,
+    pub child_dispatch: Option<HookChildDispatch>,
+}
+
+fn parse_child_dispatch(v: &Value) -> Option<HookChildDispatch> {
+    let revision = v.get("revision")?.as_u64().filter(|&r| r >= 1)?;
+    let plane = v.get("plane")?.as_str()?.trim().to_owned();
+    let operation = v.get("operation")?.as_str()?.trim().to_owned();
+    let target = v.get("target")?.as_str()?.trim().to_owned();
+    let target_binding = v.get("target_binding")?.as_str()?.trim().to_owned();
+    let max_input_bytes = usize::try_from(v.get("max_input_bytes")?.as_u64()?).ok()?;
+    let max_output_bytes = usize::try_from(v.get("max_output_bytes")?.as_u64()?).ok()?;
+    let max_children = u32::try_from(v.get("max_children")?.as_u64()?).ok()?;
+    let timeout_ms = v.get("timeout_ms")?.as_u64()?;
+    let max_budget_micros = v.get("max_budget_micros")?.as_u64()?;
+    if plane.is_empty()
+        || operation.is_empty()
+        || operation.contains(char::is_whitespace)
+        || target_binding.is_empty()
+        || !target.starts_with('/')
+        || target.contains(['\r', '\n', '#'])
+        || max_input_bytes == 0
+        || max_input_bytes > 1024 * 1024
+        || max_output_bytes == 0
+        || max_output_bytes > 1024 * 1024
+        || max_children != 1
+        || timeout_ms == 0
+        || timeout_ms > 60_000
+        || max_budget_micros == 0
+    {
+        return None;
+    }
+    Some(HookChildDispatch {
+        revision,
+        plane,
+        operation,
+        target,
+        target_binding,
+        max_input_bytes,
+        max_output_bytes,
+        max_children,
+        timeout_ms,
+        max_budget_micros,
+    })
 }
 
 fn parse_stages(def: &Value) -> Vec<HookStage> {
@@ -107,7 +165,7 @@ impl Settled {
                 None => settings_json.push_str("{}"),
             }
             let on_error = match def.get("on_error").and_then(Value::as_str) {
-                Some("fail_open" | "open" | "allow") => HookOnError::FailOpen,
+                Some("fail_open" | "open" | "allow" | "weighted") => HookOnError::FailOpen,
                 _ => HookOnError::FailClosed,
             };
             let timeout_ms = def
@@ -150,6 +208,10 @@ impl Settled {
                 .collect();
             let stages = parse_stages(def);
             let accept = self.accept(&["hooks", name]);
+            let child_dispatch = def
+                .get("child_dispatch")
+                .filter(|v| !v.is_null())
+                .and_then(parse_child_dispatch);
             out.push(HookDef {
                 name: name.to_owned(),
                 module,
@@ -164,6 +226,7 @@ impl Settled {
                 expose_message,
                 private_reach,
                 accept,
+                child_dispatch,
             });
         }
         out

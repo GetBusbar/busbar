@@ -424,31 +424,19 @@ fn carry_acceptances(resolved: &Value, new: &mut Value) {
             root.insert_key(Value::Text(key.to_owned()), accepted.clone());
         }
     }
-    if let Some(block_private) = resolved
-        .get("outbound")
-        .and_then(|o| o.get("block_private_addresses"))
-    {
-        let outbound = root.entry_or_insert_with("outbound", || Value::Map(Pairs::new()));
-        if let Some(map) = outbound.as_mapping_mut() {
-            if !map.contains_key("block_private_addresses") {
-                map.insert_key(
-                    Value::Text("block_private_addresses".into()),
-                    block_private.clone(),
-                );
-            }
-        }
-    }
     if let Some(Value::Map(providers)) = root.get_key_mut("providers") {
         for (name, entry) in providers.iter_mut() {
             let (Some(name), Value::Map(fields)) = (name.as_str(), entry) else {
                 continue;
             };
-            let carried = resolved
-                .get("providers")
-                .and_then(|p| p.get(name))
-                .and_then(|p| p.get("insecure_transport"));
-            if let (Some(val), false) = (carried, fields.contains_key("insecure_transport")) {
-                fields.insert_key(Value::Text("insecure_transport".into()), val.clone());
+            for key in ["insecure_transport", "allow_private"] {
+                let carried = resolved
+                    .get("providers")
+                    .and_then(|p| p.get(name))
+                    .and_then(|p| p.get(key));
+                if let (Some(val), false) = (carried, fields.contains_key(key)) {
+                    fields.insert_key(Value::Text(key.into()), val.clone());
+                }
             }
         }
     }

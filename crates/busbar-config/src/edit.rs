@@ -181,14 +181,25 @@ fn at<'v>(pairs: &'v [(Value, Value)], key: &str) -> Option<&'v Value> {
 }
 
 /// A changed section: its block-style entries patched one by one, else the whole section written again.
-fn patch_section(lines: &[&str], span: &Span, old: &Value, new: &Value, out: &mut String) {
+fn patch_section(
+    lines: &[&str],
+    span: &Span,
+    at_indent: usize,
+    old: &Value,
+    new: &Value,
+    out: &mut String,
+) {
     let end = own_end(lines, span);
     let head = lines.get(span.start).copied().unwrap_or_default();
     let block = head.trim_end().ends_with(':');
     let child =
         (span.start + 1..end).find_map(|n| indent(lines.get(n).copied().unwrap_or_default()));
     let (Some(child), true, true) = (child, block, new.is_map() && old.is_map()) else {
-        section(&span.key, new, out);
+        if at_indent == 0 {
+            section(&span.key, new, out);
+        } else {
+            entry(&span.key, new, at_indent, out);
+        }
         keep(lines, end, span.end, out);
         return;
     };
@@ -205,6 +216,9 @@ fn patch_section(lines: &[&str], span: &Span, old: &Value, new: &Value, out: &mu
             (_, None) => keep(lines, own_end(lines, item), item.end, out),
             (Some(before), Some(after)) if yaml::same_tree(before, after) => {
                 keep(lines, item.start, item.end, out);
+            }
+            (Some(before), Some(after)) if before.is_map() && after.is_map() => {
+                patch_section(lines, item, child, before, after, out);
             }
             (_, Some(after)) => {
                 entry(&item.key, after, child, out);
@@ -247,6 +261,7 @@ pub fn patch(text: &str, old: &Value, new: &Value, stamp: Option<u64>) -> Result
                 patch_section(
                     &lines,
                     span,
+                    0,
                     before.unwrap_or(&Value::Null),
                     after,
                     &mut out,

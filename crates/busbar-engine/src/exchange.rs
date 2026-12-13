@@ -70,6 +70,24 @@ const RETRY_AFTER: &[u8] = b"1";
 /// The most rounds of asks one request's answers may chain before core stops answering them.
 const ASK_ROUNDS: usize = 16;
 
+/// Out-of-band line emitter callback for `--stdio` sessions (`carrier_id, line_bytes -> emitted`).
+pub(crate) type LineEmitFn = dyn Fn(u64, &[u8]) -> bool + Send + Sync;
+
+/// Line-carrier context for `--stdio` sessions: carrier id, out-of-band EMIT sink, and stop signal.
+pub(crate) struct LineContext {
+    pub(crate) carrier: u64,
+    pub(crate) emit: std::sync::Arc<LineEmitFn>,
+    pub(crate) stop: tokio::sync::watch::Receiver<bool>,
+}
+
+impl std::fmt::Debug for LineContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LineContext")
+            .field("carrier", &self.carrier)
+            .finish()
+    }
+}
+
 /// Who a unit is metered under: the node's ledger, and the caller's key and its group when a key was presented.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Meter<'m> {
@@ -92,6 +110,10 @@ pub(crate) struct Meter<'m> {
     /// Owning node and verified caller principal (for plane-scoped `CREDENTIAL` delegation intents).
     pub(crate) node: Option<&'m crate::pipeline::Node>,
     pub(crate) principal: Option<&'m crate::authn::Principal>,
+    /// Line-carrier session state (`--stdio`), `None` for HTTP/network exchanges.
+    pub(crate) line: Option<&'m LineContext>,
+    /// Upstream response head budget (`limits.upstream_request_timeout_secs`, default 300 s).
+    pub(crate) head_timeout: std::time::Duration,
 }
 
 /// Serves `request` on the plane route `route` matched, for a caller holding `grants`; `id` is its request id. The
@@ -157,6 +179,8 @@ pub(crate) async fn run<R: Respond>(
         run_usage: None,
         route_headers: meter.route_headers.then_some(route.id),
         byok: None,
+        line_emit: meter.line.map(|l| l.emit.as_ref()),
+        head_timeout: meter.head_timeout,
         standing: meter.keys.zip(meter.key).zip(meter.held).and_then(
             |((keys, id), (held, ids))| crate::standing::Standing::admit(keys, id, held, ids),
         ),
@@ -359,6 +383,10 @@ struct Asks {
     works: Vec<WorkAsk>,
     /// Projected content/conversation document emitted under `RQ_PROJECT`: `(bytes, content_type)`.
     content: Option<(Vec<u8>, Option<String>)>,
+    /// Projected facts emitted under `RQ_PROJECT` (`PJ_MEMBER..=PJ_TEXT_COMPLETE`).
+    project_facts: Vec<(u32, crate::hooks::ProjectFact)>,
+    /// Projected named fields emitted under `RQ_PROJECT` (`PROJECT_FIELD`).
+    project_fields: Vec<(String, String)>,
     pushes: Vec<crate::push::PushAsk>,
     judges: Vec<crate::push::JudgeAsk>,
     /// `MEMBER_SET_HEALTH` asks `(check, set_name)` answered via `P_SET`.
@@ -457,22 +485,25 @@ async fn exchange<'m, R: Respond>(
         headers: Slice::new(&headers),
         identity: Bytes::new(identity_bytes),
         request_id: id,
-        carrier: 0,
+        carrier: meter.line.map_or(0, |l| l.carrier),
         work: Str::EMPTY,
         ticket_record: Bytes::new(meter.ticket_record),
     };
     let (plane, snapshot) = (&serving.plane, &serving.snapshot);
     let term = snapshot.term.as_str();
+    let is_line = route.flags & p::ROUTE_LINE != 0;
     let catalog = route.flags & p::ROUTE_CATALOG != 0;
     let walked = route.scope & p::SCOPE_WALK != 0;
     // Approve's kind half, before the plane is asked anything (rc1's `holds_scope`, one rule for every route,
     // listings included): a caller holding no grant of the plane is refused; on a walked route, so is one whose
-    // list names nothing the plane's walks hold.
+    // list names nothing the plane's walks hold. On a line route, session admission already verified the caller's
+    // binding and each call is judged per-call through ENTITLE so discovery/listing and JSON-RPC error envelopes work.
     // A caller holding only the caller-credential grant reaches the plane's passthrough sets alone (rc1's own kind).
     let route_kind = snapshot.kind(route.id).unwrap_or(term);
     let byok =
         grants.holds(crate::grants::CALLER) && snapshot.sets.iter().any(|set| set.caller.is_some());
-    if (catalog || walked || route.scope & p::SCOPE_SELECTED != 0)
+    if !is_line
+        && (catalog || walked || route.scope & p::SCOPE_SELECTED != 0)
         && ((!grants.holds(term) && !grants.holds(route_kind) && !byok)
             || (walked && !catalog && !grants.reaches_any(term, |n| snapshot.walk(n).is_some())))
     {
@@ -482,6 +513,12 @@ async fn exchange<'m, R: Respond>(
     // issues no credential to a caller with no identity of its own).
     if route.issues && subject.is_none() {
         return deny(serving, &req, &request.body, client);
+    }
+    if is_line && hold_slot.is_none() && meter.group.is_some() {
+        match meter.ledger.admit(meter.group, route.money) {
+            Ok(hold) => *hold_slot = Some(hold),
+            Err(over) => return refuse_limit(serving, &req, &request.body, client, &over),
+        }
     }
     let mut buf = Plane::buffer();
     if catalog {
@@ -506,9 +543,10 @@ async fn exchange<'m, R: Respond>(
     let Some(mut session) = session else {
         return Ok(());
     };
-    // Unbilled routes (e.g. ephemeral-secret mints) evaluate section route gates before ENTITLE/ISSUE
-    // so a gate's refusal answers and audits before any entitlement denial or ticket mint.
-    if !route.money && !asks.forward && (!asks.entitles.is_empty() || !asks.issues.is_empty()) {
+    // Routes that check ENTITLE/ISSUE before forwarding (e.g. ephemeral-secret mints) evaluate
+    // section route gates first so a gate's refusal answers and audits before any entitlement
+    // denial, provider dial, or ticket mint.
+    if !asks.forward && (!asks.entitles.is_empty() || !asks.issues.is_empty()) {
         let section_hooks = section_and_entry_hooks(serving, None, None);
         if let Some(hooks) = serving
             .hooks
@@ -521,13 +559,24 @@ async fn exchange<'m, R: Respond>(
                 .as_ref()
                 .map(|(b, ct)| (b.as_slice(), ct.as_deref()))
                 .or_else(|| (!request.body.is_empty()).then_some((request.body.as_slice(), None)));
+            let rv = crate::hooks::RouteView {
+                candidates: &[],
+                signals: &[],
+                content: route_content,
+                project_facts: &asks.project_facts,
+                project_fields: &asks.project_fields,
+                child: meter.node.map(|node| crate::hooks::ChildContext {
+                    node,
+                    key: meter.key,
+                    group: meter.group,
+                    subject,
+                }),
+            };
             if let Err(reject) = hooks
                 .rank_route(
                     (None, &section_hooks),
                     &serving.snapshot.members,
-                    &[],
-                    &[],
-                    route_content,
+                    &rv,
                     &mut eligible,
                 )
                 .await
@@ -557,34 +606,36 @@ async fn exchange<'m, R: Respond>(
                 return deny(serving, &req, &request.body, client);
             }
         }
-        match meter.ledger.admit(meter.group, route.money) {
-            Ok(hold) => *hold_slot = Some(hold),
-            Err(over) => {
-                let (status, code, reason) = match over.metric {
-                    _ if over.stalled => (
-                        503,
-                        busbar_plugin_sdk::fail::failed::F_UNAVAILABLE,
-                        "durability_unavailable",
-                    ),
-                    _ if over.disabled => (403, refused::R_DENIED, "denied"),
-                    busbar_config::Metric::Budget if over.unit_budget => {
-                        (402, refused::R_BUDGET, "budget")
-                    }
-                    busbar_config::Metric::Budget => (429, refused::R_BUDGET, "budget"),
-                    _ => (429, refused::R_RATE_LIMITED, "rate_limited"),
-                };
-                client.unit.end = End::Refused(reason);
-                let _ = exhausted(
-                    plane,
-                    &mut session,
-                    &mut buf,
-                    client,
-                    status,
-                    code,
-                    &over.text,
-                );
-                drop(session);
-                return Ok(());
+        if hold_slot.is_none() {
+            match meter.ledger.admit(meter.group, route.money) {
+                Ok(hold) => *hold_slot = Some(hold),
+                Err(over) => {
+                    let (status, code, reason) = match over.metric {
+                        _ if over.stalled => (
+                            503,
+                            busbar_plugin_sdk::fail::failed::F_UNAVAILABLE,
+                            "durability_unavailable",
+                        ),
+                        _ if over.disabled => (403, refused::R_DENIED, "denied"),
+                        busbar_config::Metric::Budget if over.unit_budget => {
+                            (402, refused::R_BUDGET, "budget")
+                        }
+                        busbar_config::Metric::Budget => (429, refused::R_BUDGET, "budget"),
+                        _ => (429, refused::R_RATE_LIMITED, "rate_limited"),
+                    };
+                    client.unit.end = End::Refused(reason);
+                    let _ = exhausted(
+                        plane,
+                        &mut session,
+                        &mut buf,
+                        client,
+                        status,
+                        code,
+                        &over.text,
+                    );
+                    drop(session);
+                    return Ok(());
+                }
             }
         }
         let listen = route
@@ -694,6 +745,7 @@ async fn exchange<'m, R: Respond>(
         let deadline =
             std::time::Instant::now() + std::time::Duration::from_secs(ttl_s.clamp(1, 3600));
         let mut standing = client.standing.take();
+        let mut line_stop = meter.line.map(|l| l.stop.clone());
         loop {
             if asks.finish || (response_open && client.ended) {
                 break;
@@ -710,6 +762,7 @@ async fn exchange<'m, R: Respond>(
                     Some((p::P_TIMER, Vec::new()))
                 }
                 () = tokio::time::sleep(ttl_rem) => None,
+                () = wait_line_stop(&mut line_stop) => None,
                 _ = wait_lost(&mut standing) => {
                     client.out.cut();
                     None
@@ -1155,21 +1208,38 @@ async fn run_forward<'m, R: Respond>(
                     }
                 }
             }
-            let admitted = (!refused_key).then(|| meter.ledger.admit(meter.group, route.money));
+            let admitted = if refused_key {
+                None
+            } else if hold_slot.is_some() {
+                Some(Ok(None))
+            } else {
+                Some(meter.ledger.admit(meter.group, route.money).map(Some))
+            };
             match admitted {
                 None => {}
                 Some(Ok(hold)) => {
-                    *hold_slot = Some(hold);
+                    if let Some(hold) = hold {
+                        *hold_slot = Some(hold);
+                    }
                     let initial_needs = std::mem::take(&mut asks.needs);
                     let projected = asks
                         .content
                         .as_ref()
                         .map(|(b, ct)| (b.as_slice(), ct.as_deref()));
+                    let child_ctx = meter.node.map(|node| crate::hooks::ChildContext {
+                        node,
+                        key: meter.key,
+                        group: meter.group,
+                        subject: client.subject,
+                    });
                     let walk_in = WalkInput {
                         sticky: asks.sticky.as_deref(),
                         req,
                         req_body,
                         projected,
+                        project_facts: &asks.project_facts,
+                        project_fields: &asks.project_fields,
+                        child_ctx: child_ctx.as_ref(),
                     };
                     walk_members(
                         serving,
@@ -1757,10 +1827,27 @@ fn absorb<R: Respond>(
             PlaneOut::Want(p::W_UPSTREAM, FactRef::Text(name)) => {
                 asks.upstream = Some(name.to_owned())
             }
+            PlaneOut::ProjectField(name, val) => {
+                asks.project_fields.push((name.to_owned(), val.to_owned()));
+            }
             PlaneOut::Fact(key, FactRef::Text(val)) => {
+                if (busbar_plugin_sdk::fail::fact::PJ_MEMBER
+                    ..=busbar_plugin_sdk::fail::fact::PJ_TEXT_COMPLETE)
+                    .contains(&key)
+                {
+                    asks.project_facts
+                        .push((key, crate::hooks::ProjectFact::Text(val.to_owned())));
+                }
                 record_label_fact(plane, &mut client.unit, key, val);
             }
             PlaneOut::Fact(key, FactRef::U(n)) => {
+                if (busbar_plugin_sdk::fail::fact::PJ_MEMBER
+                    ..=busbar_plugin_sdk::fail::fact::PJ_TEXT_COMPLETE)
+                    .contains(&key)
+                {
+                    asks.project_facts
+                        .push((key, crate::hooks::ProjectFact::U(n)));
+                }
                 record_label_fact(plane, &mut client.unit, key, &n.to_string());
             }
             PlaneOut::Want(p::W_SIGHT, FactRef::U(1)) => asks.sight = true,
@@ -1860,6 +1947,70 @@ fn deny<R: Respond>(
     Ok(())
 }
 
+/// Renders a pre-dispatch group/budget/rate-limit refusal in the plane's own wire envelope (`render(RENDER_REFUSAL)`
+/// with the request body lent so JSON-RPC errors echo the caller's request id).
+fn refuse_limit<R: Respond>(
+    serving: &Serving,
+    req: &PlaneReq<'_>,
+    body: &[u8],
+    client: &mut ToClient<'_, R>,
+    over: &crate::audit::Refused,
+) -> Result<(), String> {
+    let (status, code, reason) = match over.metric {
+        _ if over.stalled => (
+            503,
+            busbar_plugin_sdk::fail::failed::F_UNAVAILABLE,
+            "durability_unavailable",
+        ),
+        _ if over.disabled => (403, refused::R_DENIED, "denied"),
+        busbar_config::Metric::Budget if over.unit_budget => (402, refused::R_BUDGET, "budget"),
+        busbar_config::Metric::Budget => (429, refused::R_BUDGET, "budget"),
+        _ => (429, refused::R_RATE_LIMITED, "rate_limited"),
+    };
+    client.unit.end = End::Refused(reason);
+    if let Some(secs) = over.retry_s {
+        client.stamp = Some(("retry-after", Cow::Owned(secs.to_string().into_bytes())));
+    }
+    let mut arg = Reply::new();
+    encode_refusal(&mut arg, status, code, &over.text)
+        .map_err(|_| "the refusal does not fit".to_owned())?;
+    if !body.is_empty() {
+        let _ = arg.put(p::tag::BODY, body);
+    }
+    let mut buf = Plane::buffer();
+    let rendered = serving
+        .plane
+        .render(&mut buf, req, p::RENDER_REFUSAL, arg.as_bytes())
+        .and_then(|answer| {
+            walk(&serving.plane, Call::Render, &answer, &mut |item| {
+                client.take(item)
+            })
+        });
+    if let Err(why) = rendered {
+        warn(&format!(
+            "a plane could not render a limit refusal; core's answer is used: {why}"
+        ));
+    }
+    if !client.began && client.error.is_none() {
+        client.head = None;
+        let text = format!(
+            r#"{{"error":{{"code":"{reason}","message":{}}}}}"#,
+            busbar_errors::quote(&over.text)
+        );
+        let retry_bytes = over.retry_s.map(|s| s.to_string().into_bytes());
+        let mut extra: Vec<(&str, &[u8])> = Vec::new();
+        if let Some(bytes) = retry_bytes.as_deref() {
+            extra.push(("retry-after", bytes));
+        }
+        answer_core(client.out, status, &text, &extra);
+        client.unit.status = status;
+        client.unit.body_bytes = text.len() as u64;
+        client.began = true;
+        client.ended = true;
+    }
+    Ok(())
+}
+
 fn reject_hook<R: Respond>(
     render: Option<(&Plane, &PlaneReq<'_>, &[u8])>,
     client: &mut ToClient<'_, R>,
@@ -1915,6 +2066,9 @@ struct WalkInput<'a> {
     req: &'a PlaneReq<'a>,
     req_body: &'a [u8],
     projected: Option<(&'a [u8], Option<&'a str>)>,
+    project_facts: &'a [(u32, crate::hooks::ProjectFact)],
+    project_fields: &'a [(String, String)],
+    child_ctx: Option<&'a crate::hooks::ChildContext<'a>>,
 }
 
 /// Attempt metadata carried into `attempt` / `exchanges`.
@@ -1942,6 +2096,9 @@ async fn walk_members<R: Respond>(
         req,
         req_body,
         projected,
+        project_facts,
+        project_fields,
+        child_ctx,
     } = input;
     let plane = &serving.plane;
     let mut last = (
@@ -2043,13 +2200,19 @@ async fn walk_members<R: Respond>(
             }
             let route_content =
                 projected.or_else(|| (!req_body.is_empty()).then_some((req_body, None)));
+            let rv = crate::hooks::RouteView {
+                candidates: &candidates,
+                signals: &sigs,
+                content: route_content,
+                project_facts,
+                project_fields,
+                child: child_ctx.copied(),
+            };
             if let Err(reject) = hooks
                 .rank_route(
                     (strategy, &walk_attached),
                     &serving.snapshot.members,
-                    &candidates,
-                    &sigs,
-                    route_content,
+                    &rv,
                     &mut eligible,
                 )
                 .await
@@ -2522,24 +2685,72 @@ async fn exchanges<R: Respond>(
         } else {
             None
         };
+        // A caller-connection binding (`STYLE_CALLER`) presents the verified caller's stored grant, or fails the
+        // exchange with `R_CONNECT_REQUIRED` + `RF_CONNECT_URL` without dialling the upstream.
+        let caller_grant = match resolve_caller_grant(serving, member, &ex, client.subject).await {
+            CallerGrant::Lines(lines) => lines,
+            CallerGrant::Connect(url) => {
+                let mut relay =
+                    Relay::new(ex.id, first.then_some(since), (serving, &member.upstream))
+                        .repeatable(repeatable);
+                relay.fail_connect(plane, session, buf, client, url.as_deref())?;
+                serving.trust.flush().await;
+                let mut ch_ctx = ChanLoop {
+                    extra: &mut extra,
+                    pending_chans: &mut pending_chans,
+                    attachments: &mut attachments,
+                    finished: &mut finished,
+                };
+                apply_ups(
+                    serving,
+                    (session, buf, member),
+                    client,
+                    &mut relay.ups,
+                    &mut ch_ctx,
+                )
+                .await?;
+                if let Err(why) = client.flush_pending() {
+                    client.error.get_or_insert(why);
+                }
+                client.out.flush().await?;
+                if finished || (stop_on_client_end && client.ended) {
+                    break;
+                }
+                continue;
+            }
+            CallerGrant::Failed(code) if first => {
+                return Ok(Tried::fail(
+                    503,
+                    code,
+                    "native outbound credential unavailable",
+                ));
+            }
+            CallerGrant::Failed(_) => {
+                return Err("a later upstream exchange could not present caller grant".into());
+            }
+        };
         // A passthrough walk sends the caller's own key, in place of the provider entry's (rc1's Caller source).
         let caller = client
             .byok
             .as_ref()
             .map(|key| (Box::<str>::from("authorization"), key.clone()));
-        let lines: Vec<(Box<str>, SecureVec)> =
-            if minted.is_empty() && signed.is_empty() && lease_header.is_none() && caller.is_none()
-            {
-                Vec::new()
-            } else {
-                minted
-                    .iter()
-                    .cloned()
-                    .chain(signed)
-                    .chain(lease_header)
-                    .chain(caller)
-                    .collect()
-            };
+        let lines: Vec<(Box<str>, SecureVec)> = if minted.is_empty()
+            && signed.is_empty()
+            && lease_header.is_none()
+            && caller_grant.is_empty()
+            && caller.is_none()
+        {
+            Vec::new()
+        } else {
+            minted
+                .iter()
+                .cloned()
+                .chain(signed)
+                .chain(lease_header)
+                .chain(caller_grant)
+                .chain(caller)
+                .collect()
+        };
         let active_set = client
             .unit
             .named
@@ -2731,6 +2942,8 @@ async fn exchanges<R: Respond>(
             }
             let (mut client_upgraded, mut client_closed) = (false, false);
             let poll_budget = client.unit.money && client.unit.group.is_some();
+            let head_deadline = tokio::time::Instant::now() + client.head_timeout;
+            let mut head_timed_out = false;
             loop {
                 if (!is_msg || relay.headed)
                     && drain_upstream(
@@ -2864,57 +3077,32 @@ async fn exchanges<R: Respond>(
                             });
                         }
                         Step::Up(Ok((more, events))) => {
-                            for ev in events {
-                                match ev {
-                                    busbar_host::carriers::UpEvent::Head { end, head } => {
-                                        relay.on(
-                                            plane,
-                                            session,
-                                            buf,
-                                            client,
-                                            Event::Head {
-                                                stream: 0,
-                                                end,
-                                                head: Records::new(&head),
-                                            },
-                                        );
-                                    }
-                                    busbar_host::carriers::UpEvent::Body { flags, bytes } => {
-                                        relay.on(
-                                            plane,
-                                            session,
-                                            buf,
-                                            client,
-                                            Event::Body {
-                                                stream: 0,
-                                                flags,
-                                                bytes: &bytes,
-                                            },
-                                        );
-                                    }
-                                    busbar_host::carriers::UpEvent::Trailers(pairs) => {
-                                        relay.on(
-                                            plane,
-                                            session,
-                                            buf,
-                                            client,
-                                            Event::Trailers {
-                                                stream: 0,
-                                                pairs: Records::new(&pairs),
-                                            },
-                                        );
-                                    }
-                                    busbar_host::carriers::UpEvent::End => {
-                                        relay.on(plane, session, buf, client, Event::End(0));
-                                    }
-                                    busbar_host::carriers::UpEvent::Reset => {
-                                        relay.on(plane, session, buf, client, Event::Reset(0));
-                                    }
-                                }
-                            }
-                            if !more && !relay.ended {
+                            let mut ch_ctx = ChanLoop {
+                                extra: &mut extra,
+                                pending_chans: &mut pending_chans,
+                                attachments: &mut attachments,
+                                finished: &mut finished,
+                            };
+                            feed_up_events(
+                                serving,
+                                (session, buf, member),
+                                client,
+                                &mut relay,
+                                events,
+                                &mut ch_ctx,
+                            )
+                            .await?;
+                            if !more && !relay.ended && relay.error.is_none() && !relay.retry {
                                 relay.ended = true;
                                 let _ = relay.feed(plane, session, buf, client, p::P_END, &[]);
+                                settle_midstream(
+                                    serving,
+                                    (session, buf, member),
+                                    client,
+                                    &mut relay,
+                                    &mut ch_ctx,
+                                )
+                                .await?;
                             }
                         }
                         Step::Up(Err(_)) => {
@@ -2956,20 +3144,49 @@ async fn exchanges<R: Respond>(
                     }
                     continue;
                 }
-                let more = {
-                    let mut on = |event: Event<'_>| relay.on(plane, session, buf, client, event);
-                    tokio::select! {
-                        more = up.read(&mut on) => more,
-                        why = wait_lost(standing) => {
-                            cut = Some(why);
-                            Ok(false)
-                        }
+                let read = tokio::select! {
+                    read = up.read_events() => read,
+                    () = tokio::time::sleep_until(head_deadline), if !relay.headed => {
+                        head_timed_out = true;
+                        Ok((false, Vec::new()))
+                    }
+                    why = wait_lost(standing) => {
+                        cut = Some(why);
+                        Ok((false, Vec::new()))
                     }
                 };
+                if head_timed_out {
+                    warn(&format!(
+                        "member {}: response head timed out after {:?}",
+                        member.name, client.head_timeout
+                    ));
+                    break;
+                }
                 if let (Some(why), Some(standing)) = (cut, standing.as_ref()) {
                     let status = if relay.headed { relay.status } else { status };
                     return Ok(revoked(standing, why, client, status));
                 }
+                let more = match read {
+                    Ok((more, events)) => {
+                        let mut ch_ctx = ChanLoop {
+                            extra: &mut extra,
+                            pending_chans: &mut pending_chans,
+                            attachments: &mut attachments,
+                            finished: &mut finished,
+                        };
+                        feed_up_events(
+                            serving,
+                            (session, buf, member),
+                            client,
+                            &mut relay,
+                            events,
+                            &mut ch_ctx,
+                        )
+                        .await?;
+                        Ok(more)
+                    }
+                    Err(why) => Err(why),
+                };
                 if let Some(status) = drain_output_gate(serving, &member.protocol, client).await {
                     return Ok(Tried::Served { status });
                 }
@@ -3010,7 +3227,7 @@ async fn exchanges<R: Respond>(
                     }
                 }
             }
-            if reused && !relay.headed {
+            if reused && !relay.headed && !head_timed_out {
                 fresh_only = true;
                 relay = Relay::new(ex.id, first.then_some(since), (serving, &member.upstream))
                     .repeatable(repeatable);
@@ -3101,6 +3318,100 @@ struct ChanLoop<'a> {
     pending_chans: &'a mut std::collections::VecDeque<crate::channel::ChannelAsk>,
     attachments: &'a mut Vec<crate::channel::Attachment>,
     finished: &'a mut bool,
+}
+
+/// Settles pending plane store/commit/lookup/entitle asks raised mid-stream before the next upstream piece arrives.
+async fn settle_midstream<R: Respond>(
+    serving: &Serving,
+    state: (&mut SessionHandle, &mut HostOut, &Member),
+    client: &mut ToClient<'_, R>,
+    relay: &mut Relay<'_>,
+    ctx: &mut ChanLoop<'_>,
+) -> Result<(), String> {
+    if relay.error.is_some()
+        || relay.retry
+        || (client.writes.is_empty()
+            && relay.ups.lookups.is_empty()
+            && relay.ups.entitles.is_empty())
+    {
+        return Ok(());
+    }
+    apply_ups(serving, state, client, &mut relay.ups, ctx).await
+}
+
+/// Feeds owned upstream transport events to the plane in order, settling mid-stream core asks between events so
+/// multi-step store publications (e.g. LOOKUP -> COMMIT) complete before the next `FROM_UPSTREAM` piece arrives.
+async fn feed_up_events<R: Respond>(
+    serving: &Serving,
+    state: (&mut SessionHandle, &mut HostOut, &Member),
+    client: &mut ToClient<'_, R>,
+    relay: &mut Relay<'_>,
+    events: Vec<busbar_host::carriers::UpEvent>,
+    ctx: &mut ChanLoop<'_>,
+) -> Result<(), String> {
+    let (session, buf, member) = state;
+    let plane = &serving.plane;
+    for ev in events {
+        if relay.error.is_some() || relay.retry {
+            break;
+        }
+        match ev {
+            busbar_host::carriers::UpEvent::Head { end, head } => {
+                relay.on(
+                    plane,
+                    session,
+                    buf,
+                    client,
+                    Event::Head {
+                        stream: 0,
+                        end: false,
+                        head: Records::new(&head),
+                    },
+                );
+                settle_midstream(serving, (session, buf, member), client, relay, ctx).await?;
+                if end && relay.error.is_none() && !relay.retry {
+                    relay.on(plane, session, buf, client, Event::End(0));
+                    settle_midstream(serving, (session, buf, member), client, relay, ctx).await?;
+                }
+            }
+            busbar_host::carriers::UpEvent::Body { flags, bytes } => {
+                relay.on(
+                    plane,
+                    session,
+                    buf,
+                    client,
+                    Event::Body {
+                        stream: 0,
+                        flags,
+                        bytes: &bytes,
+                    },
+                );
+                settle_midstream(serving, (session, buf, member), client, relay, ctx).await?;
+            }
+            busbar_host::carriers::UpEvent::Trailers(pairs) => {
+                relay.on(
+                    plane,
+                    session,
+                    buf,
+                    client,
+                    Event::Trailers {
+                        stream: 0,
+                        pairs: Records::new(&pairs),
+                    },
+                );
+                settle_midstream(serving, (session, buf, member), client, relay, ctx).await?;
+            }
+            busbar_host::carriers::UpEvent::End => {
+                relay.on(plane, session, buf, client, Event::End(0));
+                settle_midstream(serving, (session, buf, member), client, relay, ctx).await?;
+            }
+            busbar_host::carriers::UpEvent::Reset => {
+                relay.on(plane, session, buf, client, Event::Reset(0));
+                settle_midstream(serving, (session, buf, member), client, relay, ctx).await?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Applies channel/signal/HTTP outputs produced by one plane piece answer in strict contract order:
@@ -3634,6 +3945,8 @@ pub(crate) async fn probe(serving: &Serving, member: &Member) -> Result<bool, St
         run_usage: None,
         route_headers: None,
         byok: None,
+        line_emit: None,
+        head_timeout: std::time::Duration::from_secs(300),
         standing: None,
     };
     let mut read = false;
@@ -4150,6 +4463,35 @@ impl<'a> Relay<'a> {
         self.feed(plane, session, buf, client, p::P_ERROR, refusal.as_bytes())
             .map(|_| ())
     }
+
+    /// The exchange requires a caller-level upstream connection: the plane is told (`P_ERROR`,
+    /// `REFUSAL R_CONNECT_REQUIRED`, plus optional `RF_CONNECT_URL`) on its exchange.
+    fn fail_connect<R: Respond>(
+        &mut self,
+        plane: &Plane,
+        session: &mut SessionHandle,
+        buf: &mut HostOut,
+        client: &mut ToClient<'_, R>,
+        url: Option<&str>,
+    ) -> Result<(), String> {
+        let mut refusal = Reply::new();
+        encode_refusal(
+            &mut refusal,
+            403,
+            refused::R_CONNECT_REQUIRED,
+            "upstream connection required",
+        )
+        .map_err(|_| "the refusal does not fit".to_owned())?;
+        if let Some(url) =
+            url.filter(|u| !u.is_empty() && u.len() <= crate::connections::CONNECT_URL_MAX)
+        {
+            refusal
+                .put_text(p::tag::RF_CONNECT_URL, url)
+                .map_err(|_| "the connect URL does not fit".to_owned())?;
+        }
+        self.feed(plane, session, buf, client, p::P_ERROR, refusal.as_bytes())
+            .map(|_| ())
+    }
 }
 
 /// The walk is over with no member served: `piece(FROM_CORE, 0, P_EXHAUSTED, REFUSAL)`, which the plane renders
@@ -4309,11 +4651,15 @@ struct ToClient<'o, R: Respond> {
     run_usage: Option<String>,
     /// Route id to emit as `x-busbar-route-policy` beside `x-busbar-route-target` when opted in and routed.
     route_headers: Option<u32>,
+    /// Out-of-band line emitter for `--stdio` sessions (`PlaneOut::Emit`).
+    line_emit: Option<&'o LineEmitFn>,
     /// What the answer stands on, when it was admitted on a key: it is cut once that no longer stands.
     standing: Option<crate::standing::Standing<'o>>,
     /// A passthrough walk's upstream credential: `Bearer ` and the caller's own key, read once from its carrier,
     /// wiped when the exchange ends; never handed to the plane, logged or audited.
     byok: Option<SecureVec>,
+    /// Upstream response head budget (`limits.upstream_request_timeout_secs`).
+    head_timeout: std::time::Duration,
 }
 
 impl<R: Respond> ToClient<'_, R> {
@@ -4547,6 +4893,12 @@ impl<R: Respond> ToClient<'_, R> {
                     .push((verdict, action.to_owned(), resource.to_owned()));
                 Ok(())
             }
+            PlaneOut::Emit { carrier, bytes } => {
+                if let Some(emit) = self.line_emit {
+                    let _ = emit(carrier, bytes);
+                }
+                Ok(())
+            }
             _ => Ok(()),
         };
         if let Err(why) = done {
@@ -4654,6 +5006,22 @@ async fn signed(serving: &Serving, member: &Member, ex: &UpEx) -> Result<SignedO
 async fn wait_lost(standing: &mut Option<crate::standing::Standing<'_>>) -> &'static str {
     match standing.as_mut() {
         Some(st) => st.lost().await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn wait_line_stop(stop: &mut Option<tokio::sync::watch::Receiver<bool>>) {
+    match stop.as_mut() {
+        Some(rx) => {
+            if *rx.borrow() {
+                return;
+            }
+            while rx.changed().await.is_ok() {
+                if *rx.borrow() {
+                    return;
+                }
+            }
+        }
         None => std::future::pending().await,
     }
 }
@@ -4788,6 +5156,64 @@ async fn end_upgraded<R: Respond>(
     client.out.close(close_reason);
     let _ = client.out.flush().await;
     up.close(close_reason).await;
+}
+
+enum CallerGrant {
+    Lines(Vec<(Box<str>, SecureVec)>),
+    Connect(Option<String>),
+    Failed(u32),
+}
+
+async fn resolve_caller_grant(
+    serving: &Serving,
+    member: &Member,
+    ex: &UpEx,
+    subject: Option<&str>,
+) -> CallerGrant {
+    if ex.outbound == p::OUTBOUND_NONE {
+        return CallerGrant::Lines(Vec::new());
+    }
+    let minter = serving
+        .snapshot
+        .members
+        .iter()
+        .position(|m| std::ptr::eq(m, member))
+        .and_then(|at| serving.minters.get(at))
+        .and_then(Option::as_ref)
+        .filter(|m| m.caller());
+    let Some(minter) = minter else {
+        return CallerGrant::Lines(Vec::new());
+    };
+    let (plugin, inst) = (serving.plugin_name(), serving.instance_name());
+    let conns = serving.connections.as_ref();
+    let grant = match (conns, subject) {
+        (Some(c), Some(sub)) => c.read_grant(plugin, inst, sub, &member.name).await,
+        _ => None,
+    };
+    if let Some(grant) = grant {
+        let joined = join_prefix(&member.prefix, ex.path.as_deref().unwrap_or("/"), ex.origin);
+        let url = format!("{}://{}{joined}", member.scheme, member.authority);
+        let method = ex.method.as_deref().unwrap_or("POST");
+        match minter.present_grant((method, &url), &grant).await {
+            Ok(ans) => {
+                if let (Some(updated), Some(c), Some(sub)) = (ans.grant_update, conns, subject) {
+                    let _ = c.put_grant(plugin, inst, sub, &member.name, &updated).await;
+                }
+                return CallerGrant::Lines(ans.headers);
+            }
+            Err(code) if code == refused::R_CONNECT_REQUIRED => {
+                if let (Some(c), Some(sub)) = (conns, subject) {
+                    let _ = c.delete_grant(plugin, inst, sub, &member.name).await;
+                }
+            }
+            Err(code) => return CallerGrant::Failed(code),
+        }
+    }
+    let url = match (conns, subject) {
+        (Some(c), Some(sub)) => c.mint_connect_url(plugin, inst, sub, &member.name).await,
+        _ => None,
+    };
+    CallerGrant::Connect(url)
 }
 
 async fn minted(serving: &Serving, member: &Member) -> Result<Vec<(Box<str>, SecureVec)>, u32> {
