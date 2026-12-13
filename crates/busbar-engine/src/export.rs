@@ -110,11 +110,11 @@ fn append_to_dest(dest: &ExportDest, bytes: &[u8], durable: bool) -> std::io::Re
                     // The batch is already written and fsynced; report rotation fault without re-appending duplicates.
                     crate::metrics::count(
                         "busbar_export_disk_faults_total",
-                        &[("instance", "file"), ("fault", "rename")],
+                        &[("instance", "disk"), ("fault", "rename")],
                         1,
                     );
                     eprintln!(
-                        "busbar: export file rotation failed for '{}': {e}",
+                        "busbar: export disk rotation failed for '{}': {e}",
                         dest.path.display()
                     );
                 }
@@ -302,7 +302,7 @@ async fn flush_stream_batch(
             {
                 let bytes = payload.unwrap_or_else(|| join_ndjson(batch));
                 if let Err(e) = append_to_dest(target, &bytes, false) {
-                    eprintln!("busbar: export '{}' file append failed: {e}", export.name());
+                    eprintln!("busbar: export '{}' disk append failed: {e}", export.name());
                 }
             }
         }
