@@ -21,6 +21,7 @@ fn admin(id: u32, methods: u32, pattern: &str) -> Route {
         auth_instances: Vec::new(),
         media_listen: None,
         media_flags: 0,
+        span: None,
         pattern: pattern.into(),
     }
 }
