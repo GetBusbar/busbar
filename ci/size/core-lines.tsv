@@ -296,18 +296,23 @@
 # P_ERROR on reset/EOF, route gate original-index mapping, issuer seeded-after-success, delete_overlay after apply,
 # clear_overlay API groups, always-on probe/trust loops), Aikido stdio command validation, HSTS/nosniff security headers,
 # and rc3 boilerplate deduplication; exact count 159778 -> 159957 (+179; 6-crate rc3 total 59281 / 59291 C-43 ceiling).
+# rc3 Codex R2 zero-high/zero-medium closure (fail-closed key decoder, fail-closed/bounded/durable audit journal, strict allowed_*
+# string-array validation, outer permission/budget key-mutation audit, atomic mint group provisioning, atomic root overlay delete,
+# bounded inspect-native subprocess timeout/output cap, bounded stdio inflight semaphore, unambiguous lifted-password filename,
+# argv control-char rejection, 409 on re-enabling revoked key) + boilerplate compaction; exact count 159957 -> 160034
+# (+77, all in plugin-loader bounded inspector; 6-crate rc3 total 59275 / 59291 C-43 ceiling, -6 vs dev).
 # crate	lines
 
 busbar	13
-busbar-admin	8222
+busbar-admin	8263
 busbar-artifact-metadata	788
 busbar-artifact-verifier	3974
-busbar-config	7552
+busbar-config	7435
 busbar-contract	20428
 busbar-core	1735
 busbar-crypto	3452
 busbar-crypto-backend	1797
-busbar-engine	32772
+busbar-engine	32842
 busbar-errors	48
 busbar-ffi	5104
 busbar-host	8952
@@ -315,5 +320,5 @@ busbar-kernel-breaker	1736
 busbar-plugin-sdk	39189
 busbar-ports	2734
 busbar-seal	41
-plugin-loader	21420
-total	159957
+plugin-loader	21503
+total	160034

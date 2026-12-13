@@ -525,7 +525,7 @@ impl Admin {
     }
 
     /// Audits every non-read key route attempt (`key.create`, `key.update`, `key.delete`, `key.rotate`, `key.revoke`).
-    fn audit_key_mutation(&self, who: &Who, method: &str, route: &str, answer: &Answer) {
+    fn audit_key_mutation(&self, who: &Who, method: &str, route: &str, answer: &mut Answer) {
         let applied = answer.status < 300;
         let (action, resource) = if (method, route) == ("POST", "/keys") {
             let id = applied
@@ -547,7 +547,16 @@ impl Admin {
         };
         let outcome = if applied { "applied" } else { "rejected" };
         let ledger = self.node.ledger();
-        ledger.admin(action, &resource, outcome, &who.principal);
+        if let Err(why) = ledger.try_admin(action, &resource, outcome, &who.principal) {
+            eprintln!(
+                "ERROR busbar: audit persist failed action={action} resource={resource} error={why}"
+            );
+            if applied {
+                *answer =
+                    Answer::refuse(500, "store_unavailable", "audit journal persistence failed");
+            }
+            return;
+        }
         if applied {
             ledger.seal_admin(answer.status);
         }
@@ -638,11 +647,15 @@ impl Admin {
     fn route(&self, who: &Who, method: &str, route: &str, request: &Request) -> Answer {
         let read = matches!(method, "GET" | "HEAD");
         if (!read && who.scope != "full") || !who.permits(method, route) {
-            return Answer::refuse(
+            let mut ans = Answer::refuse(
                 403,
                 "forbidden",
                 "admin credential does not hold the required permission",
             );
+            if is_key_mutation(method, route) {
+                self.audit_key_mutation(who, method, route, &mut ans);
+            }
+            return ans;
         }
         let config_write = !read
             && (route.starts_with("/groups")
@@ -727,7 +740,7 @@ impl Admin {
                 {
                     return answer;
                 }
-                let answer = if ((method, route) == ("POST", "/keys")
+                let mut answer = if ((method, route) == ("POST", "/keys")
                     || (method == "PATCH" && route.starts_with("/keys/")))
                     && keys::misnamed_grant(&self.grants, body)
                 {
@@ -744,8 +757,8 @@ impl Admin {
                     keys::route_query(self.node.keys(), &self.groups, method, route, query, body)
                         .unwrap_or_else(|| Answer::new(404, ""))
                 };
-                if !read && (route == "/keys" || route.starts_with("/keys/")) {
-                    self.audit_key_mutation(who, method, route, &answer);
+                if is_key_mutation(method, route) {
+                    self.audit_key_mutation(who, method, route, &mut answer);
                 }
                 answer
             }
@@ -790,15 +803,24 @@ impl Exchange for Admin {
                     if (!matches!(method, "GET" | "HEAD") && who.scope != "full")
                         || !who.permits(method, route) =>
                 {
-                    Answer::refuse(
+                    let mut ans = Answer::refuse(
                         403,
                         "forbidden",
                         "admin credential does not hold the required permission",
-                    )
+                    );
+                    if is_key_mutation(method, route) {
+                        self.audit_key_mutation(who, method, route, &mut ans);
+                    }
+                    ans
                 }
                 // rc1's admin gate: a mutation spends its principal's budget before any route sees it.
                 Some(who) => match self.spend(who, method, route, path) {
-                    Some(refused) => refused,
+                    Some(mut refused) => {
+                        if is_key_mutation(method, route) {
+                            self.audit_key_mutation(who, method, route, &mut refused);
+                        }
+                        refused
+                    }
                     None => {
                         let p = (who.principal.as_str(), who.scope == "full");
                         let answer =
@@ -1095,20 +1117,20 @@ fn now_secs() -> u64 {
     now_ms() / 1000
 }
 
+fn is_key_mutation(method: &str, route: &str) -> bool {
+    !matches!(method, "GET" | "HEAD") && (route == "/keys" || route.starts_with("/keys/"))
+}
+
 impl busbar_engine::pipeline::GroupTree for Admin {
     /// A self-serve mint's personal group, provisioned as an admin mint provisions one (rc1's `plan_mint_group`):
     /// kept when it is there already under `parent`, refused when it is under another; the ledger judges it at once.
     fn ensure_leaf(&self, leaf: &str, parent: &str) -> Result<(), String> {
-        match self.groups.plan_mint(leaf, Some(parent)) {
-            Ok(true) => self.groups.provision(leaf, parent),
-            Ok(false) => {}
-            Err(refused) => {
-                return Err(refused.refusal.map_or_else(
-                    || "the group cannot be provisioned".to_owned(),
-                    |(_, why)| why,
-                ))
-            }
-        }
+        self.groups.provision(leaf, parent).map_err(|refused| {
+            refused.refusal.map_or_else(
+                || "the group cannot be provisioned".to_owned(),
+                |(_, why)| why,
+            )
+        })?;
         self.meter_groups();
         Ok(())
     }
@@ -1364,6 +1386,90 @@ mod tests {
             );
         }
         let _ = key;
+    }
+
+    #[test]
+    fn outer_permission_and_budget_refusals_audit_key_mutations() {
+        #[derive(Default)]
+        struct Capture {
+            status: u32,
+            body: Vec<u8>,
+        }
+        impl Respond for Capture {
+            fn emit(&mut self, _: u32, _: u32, parts: &[&[u8]]) -> Result<(), String> {
+                if let Some(first) = parts.first() {
+                    for rec in Records::new(first).flatten() {
+                        if rec.tag == g::H_STATUS {
+                            if let Ok(s) = rec.pod::<busbar_plugin_sdk::records::U32Rec>() {
+                                self.status = s.value;
+                            }
+                        }
+                    }
+                }
+                if let Some(body) = parts.get(1) {
+                    self.body.extend_from_slice(body);
+                }
+                Ok(())
+            }
+            async fn flush(&mut self) -> Result<(), String> {
+                Ok(())
+            }
+            fn cut(&mut self) {}
+        }
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("rt");
+        let admin = admin(Chain(vec![Link::Keys]), false);
+        let (_, ro_token) = mint(&admin, Some("read-only"));
+        let (_, full_token) = mint(&admin, Some("full"));
+        let call = |method: &str, path: &str, tok: &str, body: &[u8]| -> Capture {
+            let mut h = Reply::new();
+            h.put_text(g::H_METHOD, method).expect("m");
+            h.put_text(g::H_PATH, path).expect("p");
+            h.put_pair(g::PAIR, "Authorization", bearer(tok).as_bytes())
+                .expect("a");
+            let req = Request {
+                stream: 0,
+                head: h.as_bytes().to_vec(),
+                body: body.to_vec(),
+                ..Request::default()
+            };
+            let mut cap = Capture::default();
+            rt.block_on(admin.serve(&req, &mut cap));
+            cap
+        };
+
+        // 1) Read-only caller rejected by outer permission gate -> 403 and audited as rejected key.create.
+        let r403 = call("POST", "/api/v1/admin/keys", &ro_token, br#"{"name":"x"}"#);
+        assert_eq!(r403.status, 403);
+        let audit_after_403 = admin
+            .node
+            .ledger()
+            .audit("action=key.create")
+            .expect("audit");
+        assert!(
+            audit_after_403.contains(r#""outcome":"rejected""#),
+            "{audit_after_403}"
+        );
+
+        // 2) Full caller exhausts Crud mutation budget (60/min) -> 429 and audited as rejected key.delete.
+        for _ in 0..60 {
+            let r = call("DELETE", "/api/v1/admin/keys/missing", &full_token, b"");
+            assert_eq!(r.status, 404);
+        }
+        let r429 = call("DELETE", "/api/v1/admin/keys/k_over", &full_token, b"");
+        assert_eq!(r429.status, 429);
+        let audit_after_429 = admin
+            .node
+            .ledger()
+            .audit("action=key.delete&resource=key:k_over")
+            .expect("audit");
+        assert!(
+            audit_after_429.contains(r#""outcome":"rejected""#),
+            "{audit_after_429}"
+        );
     }
 }
 #[cfg(test)]

@@ -689,23 +689,11 @@ fn library(
             let secs = health.get("interval_secs").and_then(Value::as_u64);
             provider.probe_secs = active.then_some(secs.unwrap_or(PROBE_INTERVAL_SECS).max(1));
         }
-        const CORE_PROVIDER_KEYS: [&str; 12] = [
-            "protocol",
-            "base_url",
-            "url",
-            "api_key",
-            "auth",
-            "token_url",
-            "scope",
-            "insecure_transport",
-            "tls",
-            "health",
-            "allow_private",
-            "upstream_credentials",
-        ];
+        const CORE_PROVIDER_KEYS: &str = "protocol base_url url api_key auth token_url scope \
+            insecure_transport tls health allow_private upstream_credentials";
         for (k, v) in entry.as_mapping().into_iter().flatten() {
             if let Some(k) = k.as_str() {
-                if !CORE_PROVIDER_KEYS.contains(&k) {
+                if !CORE_PROVIDER_KEYS.split(' ').any(|w| w == k) {
                     let mut encoded = String::new();
                     json(v, &mut encoded);
                     provider.extra.insert(k.to_owned(), encoded);

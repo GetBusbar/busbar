@@ -1202,12 +1202,7 @@ pub fn host_put_sync(
     run_sync(store, move |store| async move {
         let scope = Scope::host_private(&instance).map_err(|e| format!("scope: {e:?}"))?;
         let attempt = store
-            .commit_attempt(&[Op::Put {
-                scope: &scope,
-                schema: &schema,
-                key: &key,
-                value: &value,
-            }])
+            .commit_attempt(&[op_put(&scope, &schema, &key, &value)])
             .map_err(|e| format!("store commit build failed: {e:?}"))?;
         store
             .redrive(&attempt)
@@ -1215,6 +1210,27 @@ pub fn host_put_sync(
             .map(|_| ())
             .map_err(|e| format!("store write failed: {e:?}"))
     })
+}
+
+fn op_cond<'a>(scope: &'a Scope, schema: &'a str, key: &'a [u8], val: Option<&'a [u8]>) -> Op<'a> {
+    match val {
+        Some(value) => Op::Exact {
+            scope,
+            schema,
+            key,
+            value,
+        },
+        None => Op::Absent { scope, schema, key },
+    }
+}
+
+fn op_put<'a>(scope: &'a Scope, schema: &'a str, key: &'a [u8], value: &'a [u8]) -> Op<'a> {
+    Op::Put {
+        scope,
+        schema,
+        key,
+        value,
+    }
 }
 
 /// Conditionally writes one host-private record synchronously (`expected: None` requires absent).
@@ -1231,26 +1247,8 @@ pub fn host_cas_sync(
     let (key, expected, value) = (key.to_vec(), expected.map(<[u8]>::to_vec), value.to_vec());
     run_sync(store, move |store| async move {
         let scope = Scope::host_private(&instance).map_err(|e| format!("scope: {e:?}"))?;
-        let (s, k) = (&scope, key.as_slice());
-        let cond = match expected.as_deref() {
-            Some(v) => Op::Exact {
-                scope: s,
-                schema: &schema,
-                key: k,
-                value: v,
-            },
-            None => Op::Absent {
-                scope: s,
-                schema: &schema,
-                key: k,
-            },
-        };
-        let put = Op::Put {
-            scope: s,
-            schema: &schema,
-            key: k,
-            value: &value,
-        };
+        let cond = op_cond(&scope, &schema, &key, expected.as_deref());
+        let put = op_put(&scope, &schema, &key, &value);
         let out = store
             .commit(&[cond, put])
             .await
@@ -1259,34 +1257,30 @@ pub fn host_cas_sync(
     })
 }
 
-/// Key/value rows returned by [`host_scan_sync`].
-pub type ScannedRows = Vec<(Vec<u8>, Vec<u8>)>;
-
-/// Scans all host-private records under `(instance, schema)` synchronously on a fresh runtime thread.
-pub fn host_scan_sync(
+/// Streams all host-private records under `(instance, schema)` synchronously, folding each row into `state`.
+pub fn host_scan_fold_sync<T: Send + 'static>(
     store: &Arc<CoreStore>,
     instance: &str,
     schema: &str,
-) -> Result<ScannedRows, String> {
+    mut state: T,
+    mut visit: impl FnMut(&mut T, &[u8], &[u8]) -> Result<(), String> + Send + 'static,
+) -> Result<T, String> {
     let (instance, schema) = (instance.to_owned(), schema.to_owned());
     run_sync(store, move |store| async move {
         let scope = Scope::host_private(&instance).map_err(|e| format!("scope: {e:?}"))?;
-        let mut out = Vec::new();
         let mut after: Option<Vec<u8>> = None;
         loop {
             let page = store
                 .scan(&scope, &schema, b"", after.as_deref())
                 .await
                 .map_err(|e| format!("store scan failed: {e:?}"))?;
-            out.extend(
-                page.rows
-                    .into_iter()
-                    .map(|(k, v)| (k, v.as_slice().to_vec())),
-            );
+            for (k, v) in page.rows {
+                visit(&mut state, &k, v.as_slice())?;
+            }
             let Some(next) = page.next else { break };
             after = Some(next);
         }
-        Ok(out)
+        Ok(state)
     })
 }
 
@@ -1318,34 +1312,13 @@ pub fn commit_principal_cas(
         let scope = Scope::host_private("busbar.principal-namespace")
             .map_err(|e| format!("principal scope: {e:?}"))?;
         let mut ops = Vec::with_capacity(4 + extra.len());
-        ops.push(match expected.as_deref() {
-            Some(prev) => Op::Exact {
-                scope: &scope,
-                schema: "receipt",
-                key: b"head",
-                value: prev,
-            },
-            None => Op::Absent {
-                scope: &scope,
-                schema: "receipt",
-                key: b"head",
-            },
-        });
+        ops.push(op_cond(&scope, "receipt", b"head", expected.as_deref()));
         match &pending_mode {
             PendingMode::RequireAbsent | PendingMode::ClearIfPresent(None) => {
-                ops.push(Op::Absent {
-                    scope: &scope,
-                    schema: "receipt",
-                    key: b"pending",
-                });
+                ops.push(op_cond(&scope, "receipt", b"pending", None));
             }
-            PendingMode::ClearIfPresent(Some(prev_pending)) => {
-                ops.push(Op::Exact {
-                    scope: &scope,
-                    schema: "receipt",
-                    key: b"pending",
-                    value: prev_pending,
-                });
+            PendingMode::ClearIfPresent(Some(prev)) => {
+                ops.push(op_cond(&scope, "receipt", b"pending", Some(prev)));
                 ops.push(Op::Delete {
                     scope: &scope,
                     schema: "receipt",
@@ -1353,19 +1326,9 @@ pub fn commit_principal_cas(
                 });
             }
         }
-        ops.push(Op::Put {
-            scope: &scope,
-            schema: "receipt",
-            key: b"head",
-            value: &head_bytes,
-        });
+        ops.push(op_put(&scope, "receipt", b"head", &head_bytes));
         for (schema, key, value) in &extra {
-            ops.push(Op::Put {
-                scope: &scope,
-                schema,
-                key,
-                value,
-            });
+            ops.push(op_put(&scope, schema, key, value));
         }
         match store.commit(&ops).await {
             Ok(Outcome::Applied) => Ok(()),

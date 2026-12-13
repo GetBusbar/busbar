@@ -140,18 +140,8 @@ pub struct Walks {
 /// Core's section-level words (stripped from a plane block before the plane opens).
 /// The member keys core consumes before a plane reads its block (D_UPSTREAM_PATH): the provider reference and the
 /// connection words.
-const MEMBER_WORDS: [&str; 10] = [
-    "provider",
-    "protocol",
-    "base_url",
-    "api_key",
-    "url",
-    "command",
-    "tls",
-    "auth",
-    "upstream_credentials",
-    "allow_private",
-];
+const MEMBER_WORDS: &str = "provider protocol base_url api_key url command tls auth \
+    upstream_credentials allow_private";
 
 fn hook_names_of(value: Option<&Value>) -> Vec<String> {
     let mut out = Vec::new();
@@ -787,8 +777,10 @@ impl Settled {
                                     .filter(|p| !p.is_empty())
                             })
                             .flatten();
-                        words
-                            .retain(|(k, _)| k.as_str().is_none_or(|k| !MEMBER_WORDS.contains(&k)));
+                        words.retain(|(k, _)| {
+                            k.as_str()
+                                .is_none_or(|k| !MEMBER_WORDS.split(' ').any(|w| w == k))
+                        });
                         if let Some(proto) = resolved_proto {
                             words.insert_key(Value::Text("protocol".into()), Value::Text(proto));
                         }
@@ -865,7 +857,7 @@ impl Settled {
         let mut params = Vec::new();
         for (k, v) in entry.as_mapping().into_iter().flatten() {
             let Some(k) = k.as_str() else { continue };
-            if MEMBER_WORDS.contains(&k)
+            if MEMBER_WORDS.split(' ').any(|w| w == k)
                 || matches!(
                     k,
                     "insecure_transport"
@@ -1274,26 +1266,8 @@ impl Settled {
             }
         }
         if !all_units.is_empty() {
-            const LIMIT_KEYS: [&str; 18] = [
-                "per",
-                "budget",
-                "of",
-                "mode",
-                "action",
-                "burst",
-                "window",
-                "currency",
-                "soft",
-                "hard",
-                "requests",
-                "concurrent",
-                "in_flight",
-                "cost",
-                "usd",
-                "spend",
-                "usd_micros",
-                "on_exhaustion",
-            ];
+            const LIMIT_KEYS: &str = "per budget of mode action burst window currency soft hard \
+                requests concurrent in_flight cost usd spend usd_micros on_exhaustion";
             for (gk, group) in doc
                 .get("groups")
                 .and_then(Value::as_mapping)
@@ -1321,7 +1295,9 @@ impl Settled {
                     }
                     for (k, _) in entry.as_mapping().into_iter().flatten() {
                         if let Some(k) = k.as_str() {
-                            if !LIMIT_KEYS.contains(&k) && !all_units.iter().any(|u| u == k) {
+                            if !LIMIT_KEYS.split(' ').any(|w| w == k)
+                                && !all_units.iter().any(|u| u == k)
+                            {
                                 out.push(coded(
                                     RATE_CARD_INVALID,
                                     format!(
