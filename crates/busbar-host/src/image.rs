@@ -164,6 +164,18 @@ pub(crate) fn kind_prefixes(kind: &str) -> &'static [&'static str] {
     }
 }
 
+pub(crate) fn kind_str(kind: KindCode) -> &'static str {
+    match kind {
+        KindCode::Secret => "secret",
+        KindCode::Hook => "hook",
+        KindCode::Export => "export",
+        KindCode::Store => "store",
+        KindCode::Auth => "auth",
+        KindCode::Transport => "transport",
+        KindCode::Plane => "plane",
+    }
+}
+
 impl Image {
     /// Whether this image answers to operator module word `word` (exact alias/name, kind-stripped short name, or former name).
     pub fn answers_to(&self, word: &str) -> bool {
@@ -173,16 +185,7 @@ impl Image {
         {
             return true;
         }
-        let kind = match self.kind {
-            KindCode::Secret => "secret",
-            KindCode::Hook => "hook",
-            KindCode::Export => "export",
-            KindCode::Store => "store",
-            KindCode::Auth => "auth",
-            KindCode::Transport => "transport",
-            KindCode::Plane => "plane",
-        };
-        let prefixes = kind_prefixes(kind);
+        let prefixes = kind_prefixes(kind_str(self.kind));
         let check = |cand: &str| {
             cand == word
                 || cand.strip_prefix("busbar-") == Some(word)

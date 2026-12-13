@@ -208,18 +208,18 @@ fn examine(path: &Path, policy: &TrustPolicy) -> Found {
         .and_then(|f| f.to_str())
         .unwrap_or("plugin")
         .to_owned();
-    let unpacked = match read_capped(path).and_then(|bytes| tarball::unpack(&bytes)) {
-        Ok(unpacked) => unpacked,
+    let unpacked = match read_capped(path).and_then(|b| tarball::unpack(&b)) {
+        Ok(u) => u,
         Err(reason) => return Found::invalid(file, reason),
     };
     let (manifest, lib) = (unpacked.manifest, unpacked.lib_bytes);
-    let structure = sign::validate_structure(&manifest, &lib, &supported_abi, sign::HOST_IDENTITY);
-    let verdict = match structure {
-        Err(reason) if digest_mismatch(&manifest, &lib) => Err(Refused::Tampered(reason)),
-        Err(reason) => Err(Refused::Invalid(reason)),
-        Ok(()) => sign::evaluate(&lib, &manifest, policy)
-            .map_err(|rejected| Refused::Skipped(rejected.kind, rejected.reason)),
-    };
+    let verdict =
+        match sign::validate_structure(&manifest, &lib, &supported_abi, sign::HOST_IDENTITY) {
+            Err(r) if digest_mismatch(&manifest, &lib) => Err(Refused::Tampered(r)),
+            Err(r) => Err(Refused::Invalid(r)),
+            Ok(()) => sign::evaluate(&lib, &manifest, policy)
+                .map_err(|rej| Refused::Skipped(rej.kind, rej.reason)),
+        };
     Found {
         file,
         manifest: Some(manifest),
@@ -275,8 +275,10 @@ fn conflicts(found: &[Found]) -> Vec<(String, [String; 2])> {
                 Some(format!("plugin alias conflict: '{ma}' is claimed by both {a} ({qn}) and {f} ({mn}) - remove one"))
             } else if qn == ma || mn == &q.alias {
                 Some(format!("plugin alias/name conflict: alias '{ma}' of {f} ({mn}) collides with the canonical name of {a} ({qn}) - remove one"))
-            } else {
+            } else if m.kind == q.kind {
                 mw.iter().find(|w| qw.contains(w)).map(|w| format!("plugin name conflict: '{w}' is claimed by both {a} ({qn}) and {f} ({mn}) - remove one"))
+            } else {
+                None
             };
             if let Some(text) = msg {
                 out.push((text, [(*a).to_owned(), (*f).to_owned()]));
@@ -296,7 +298,11 @@ fn require(
 ) -> Result<(), String> {
     let (kind, subject, must_be, label, remedy) = want;
     let ready = || found.iter().filter(|f| f.ready().is_some());
-    let by_name = ready().find(|f| f.ready().is_some_and(|m| m.name == word));
+    let of_kind = || ready().filter(|f| f.ready().is_some_and(|m| m.kind == kind));
+    let by_name = of_kind()
+        .find(|f| f.ready().is_some_and(|m| m.name == word))
+        .or_else(|| of_kind().find(|f| f.ready().is_some_and(|m| m.answers_to(word))))
+        .or_else(|| ready().find(|f| f.ready().is_some_and(|m| m.name == word)));
     let named = by_name.or_else(|| ready().find(|f| f.ready().is_some_and(|m| m.answers_to(word))));
     if let Some((f, m)) = named.and_then(|f| f.ready().map(|m| (f, m))) {
         if m.kind != kind {
@@ -441,37 +447,30 @@ pub fn preflight(p: &Plugins, linked: &[Image]) -> Result<Vec<String>, String> {
     }
     for a in &chain {
         let subj = format!("auth.chain module '{a}'");
-        require(
-            &found,
-            dir,
-            a,
-            (
-                "auth",
-                &subj,
-                "an `auth` plugin",
-                "`kind: auth` ",
-                "remove it from auth.chain",
-            ),
-        )?;
+        let spec = (
+            "auth",
+            subj.as_str(),
+            "an `auth` plugin",
+            "`kind: auth` ",
+            "remove it from auth.chain",
+        );
+        require(&found, dir, a, spec)?;
     }
     for (name, module) in &p.identity {
-        if !module.is_empty()
-            && !is_auth(module)
-            && !found.iter().any(|f| {
-                f.ready()
-                    .is_some_and(|m| m.kind == "auth" && m.answers_to(module))
-            })
-        {
+        let ready = found.iter().any(|f| {
+            f.ready()
+                .is_some_and(|m| m.kind == "auth" && m.answers_to(module))
+        });
+        if !module.is_empty() && !is_auth(module) && !ready {
             return Err(not_admitted(p, linked, name, module));
         }
     }
     let skipped: Vec<String> = found
         .iter()
         .filter_map(|f| match (&f.verdict, &f.manifest) {
-            (Err(Refused::Skipped(_, reason)), Some(m)) => Some(format!(
-                "    skipped: {} ({}) \u{2014} {reason}",
-                m.name, f.file
-            )),
+            (Err(Refused::Skipped(_, r)), Some(m)) => {
+                Some(format!("    skipped: {} ({}) \u{2014} {r}", m.name, f.file))
+            }
             _ => None,
         })
         .collect();
@@ -667,10 +666,11 @@ pub fn load_ready(
         let (Ok(verdict), Some(manifest)) = (&f.verdict, &f.manifest) else {
             continue;
         };
-        if claimed_words(manifest)
-            .iter()
-            .any(|w| admitted.iter().any(|img| img.answers_to(w)))
-        {
+        if claimed_words(manifest).iter().any(|w| {
+            admitted
+                .iter()
+                .any(|img| crate::image::kind_str(img.kind) == manifest.kind && img.answers_to(w))
+        }) {
             return Err(fail(format!(
                 "dropped-in plugin '{}' ({}) collides with a linked built-in plugin - remove it from '{}'",
                 manifest.name, f.file, p.dir
