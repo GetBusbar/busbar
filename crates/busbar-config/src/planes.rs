@@ -1156,7 +1156,7 @@ impl Settled {
             }
         }
         if !all_units.is_empty() {
-            const LIMIT_KEYS: [&str; 17] = [
+            const LIMIT_KEYS: [&str; 18] = [
                 "per",
                 "budget",
                 "of",
@@ -1174,6 +1174,7 @@ impl Settled {
                 "usd",
                 "spend",
                 "usd_micros",
+                "on_exhaustion",
             ];
             for (gk, group) in doc
                 .get("groups")
@@ -1711,6 +1712,24 @@ mod tests {
         assert!(
             !refused.is_empty(),
             "invalid member tls.pin_spki must be refused"
+        );
+    }
+
+    #[test]
+    fn limit_on_exhaustion_is_accepted_as_a_limit_key() {
+        let settled = crate::load::read(
+            "groups:\n  finishing:\n    limits:\n      - { budget: 10, per: day, on_exhaustion: finish }\n",
+        )
+        .expect("settles");
+        let priced = [crate::Priced {
+            term: "streams".into(),
+            things: vec!["per_session".into()],
+            ..crate::Priced::default()
+        }];
+        let refused = settled.judge_rate_cards(&[], &priced);
+        assert!(
+            refused.is_empty(),
+            "on_exhaustion must be accepted as a limit key: {refused:?}"
         );
     }
 }
