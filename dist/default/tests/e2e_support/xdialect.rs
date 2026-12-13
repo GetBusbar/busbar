@@ -592,6 +592,9 @@ pub enum Rule {
     Close,
     /// The stream is cut (only a `failed` rule).
     Cut,
+    /// Any one of these rules matches (e.g., an AIP-193 error with ErrorInfo for an A2A-specific
+    /// error or with status INTERNAL for a non-A2A internal error per RULING XD-A2A-GRPC-REST).
+    Any(Vec<Rule>),
 }
 
 /// Read a rule.
@@ -609,6 +612,11 @@ pub fn rule(value: &Value) -> Result<Rule, String> {
         Ok(Rule::Close)
     } else if value["cut"].as_bool() == Some(true) {
         Ok(Rule::Cut)
+    } else if let Some(list) = value["any"].as_array().filter(|list| !list.is_empty()) {
+        list.iter()
+            .map(rule)
+            .collect::<Result<Vec<_>, _>>()
+            .map(Rule::Any)
     } else {
         Err(format!("`{value}` is not a stream rule"))
     }
@@ -621,6 +629,7 @@ fn frame_matches(rule: &Rule, frame: &StreamEvent) -> bool {
         Rule::At { pointer, value } => frame
             .json()
             .is_some_and(|tree| json::pointer(&tree, pointer).is_some_and(|v| same(v, value))),
+        Rule::Any(rules) => rules.iter().any(|r| frame_matches(r, frame)),
         Rule::Close | Rule::Cut => false,
     }
 }
@@ -632,6 +641,7 @@ pub fn ends_whole(end: &Rule, complete: bool, decoded: &Decoded) -> bool {
         && match end {
             Rule::Close => true,
             Rule::Cut => false,
+            Rule::Any(rules) => rules.iter().any(|r| ends_whole(r, complete, decoded)),
             other => decoded
                 .frames
                 .last()
@@ -644,6 +654,7 @@ pub fn ends_failed(failed: &Rule, complete: bool, decoded: &Decoded) -> bool {
     match failed {
         Rule::Cut => !complete || decoded.cut.is_some(),
         Rule::Close => complete && decoded.cut.is_none(),
+        Rule::Any(rules) => rules.iter().any(|r| ends_failed(r, complete, decoded)),
         other => decoded
             .frames
             .last()
