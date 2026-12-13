@@ -37,15 +37,10 @@ const PENDING: &str = "\u{0}pending";
 pub(super) const SESSION_FIELD: &str = "x-busbar-consent-session";
 pub(super) const HANDLE_FIELD: &str = "x-busbar-consent-handle";
 
-const PAGE_NO_REQUEST: &str = "<!doctype html><meta charset=utf-8><title>busbar</title>\
-    <p>There is no authorization request waiting. Start the login from your client.</p>";
-const PAGE_NO_SESSION: &str = "<!doctype html><meta charset=utf-8><title>busbar</title>\
-    <p>This server could not start a session. Try again, and tell your operator if it persists.</p>";
-const PAGE_UNRESOLVED_GRANT: &str = "<!doctype html><meta charset=utf-8><title>busbar</title>\
-    <p>This server could not resolve the requested permissions. Try again, and tell your operator \
-    if it persists.</p>";
-const PAGE_FORBIDDEN: &str = "<!doctype html><meta charset=utf-8><title>busbar</title>\
-    <p>This form has expired or did not come from this page. Go back, reload it and try again.</p>";
+const PAGE_NO_REQUEST: &str = "<!doctype html><meta charset=utf-8><title>busbar</title><p>There is no authorization request waiting. Start the login from your client.</p>";
+const PAGE_NO_SESSION: &str = "<!doctype html><meta charset=utf-8><title>busbar</title><p>This server could not start a session. Try again, and tell your operator if it persists.</p>";
+const PAGE_UNRESOLVED_GRANT: &str = "<!doctype html><meta charset=utf-8><title>busbar</title><p>This server could not resolve the requested permissions. Try again, and tell your operator if it persists.</p>";
+const PAGE_FORBIDDEN: &str = "<!doctype html><meta charset=utf-8><title>busbar</title><p>This form has expired or did not come from this page. Go back, reload it and try again.</p>";
 const NO_APPROVAL_PAGE: &[u8] = br#"{"error":"access_denied","error_description":"this server has no operator approval page a browser can reach (admin_listen is not a loopback address)"}"#;
 
 /// The consent sessions (session id: the operator, until when) and the answers staked for them, as the library's
@@ -399,40 +394,41 @@ impl Issuer {
     }
 
     async fn consent_screen(&self, target: &str, admin_origin: &str) -> Opened {
-        let reference = query_value(target, "ref").filter(|r| is_handle(r));
-        let back = query_value(target, "return").filter(|t| is_local_path(t));
-        let (Some(back), Some(reference)) = (back, reference) else {
+        let (Some(back), Some(reference)) = (
+            query_value(target, "return").filter(|t| is_local_path(t)),
+            query_value(target, "ref").filter(|r| is_handle(r)),
+        ) else {
             return page(400, PAGE_NO_REQUEST.to_owned());
         };
         let client_id = query_value(&back, "client_id").unwrap_or_else(|| "(unnamed)".to_owned());
         let id = oauth_as::client::ClientId::new(client_id.as_str());
-        let client = oauth_as::store::Storage::get_client(self.server.store(), &id).await;
-        let Ok(client) = client else {
+        let Ok(client) = oauth_as::store::Storage::get_client(self.server.store(), &id).await
+        else {
             return page(503, PAGE_UNRESOLVED_GRANT.to_owned());
         };
         let scope = match (query_value(&back, "scope"), client.as_deref()) {
-            (Some(raw), _) => {
-                let parsed = oauth_as::scope::ScopeSet::parse(&raw).ok();
-                parsed.map_or(raw, |set| set.to_string())
-            }
-            (None, Some(client)) => {
-                let granted = client
+            (Some(raw), _) => oauth_as::scope::ScopeSet::parse(&raw)
+                .ok()
+                .map_or(raw, |s| s.to_string()),
+            (None, Some(c)) => {
+                let g = c
                     .default_scopes
                     .iter()
                     .map(|s| s.as_str())
-                    .filter(|s| client.allowed_scopes.contains(s));
-                oauth_as::scope::ScopeSet::from_tokens(granted)
+                    .filter(|s| c.allowed_scopes.contains(s));
+                oauth_as::scope::ScopeSet::from_tokens(g)
                     .unwrap_or_default()
                     .to_string()
             }
             (None, None) => return page(503, PAGE_UNRESOLVED_GRANT.to_owned()),
         };
-        let redirect = query_value(&back, "redirect_uri").or_else(|| match client.as_deref() {
-            Some(client) => match client.redirect_uris.as_slice() {
-                [only] => Some(only.clone()),
-                _ => None,
-            },
-            None => None,
+        let redirect = query_value(&back, "redirect_uri").or_else(|| {
+            client
+                .as_deref()
+                .and_then(|c| match c.redirect_uris.as_slice() {
+                    [only] => Some(only.clone()),
+                    _ => None,
+                })
         });
         let host = redirect.map(|uri| {
             uri.parse::<http::Uri>()
@@ -441,13 +437,12 @@ impl Issuer {
                     u.authority()
                         .map(|a| a.as_str().rsplit('@').next().unwrap_or_default().to_owned())
                 })
-                .filter(|host| !host.is_empty())
+                .filter(|h| !h.is_empty())
                 .unwrap_or(uri)
         });
         let (Some(form), Some(csrf)) = (new_handle(), new_handle()) else {
             return page(503, PAGE_NO_SESSION.to_owned());
         };
-        // The form's CSRF token is kept in the store (rc1's `issue_form`): a session for the form and its answer staked.
         let key = busbar_crypto::sha256(form_key(&csrf, &reference, &back).as_bytes());
         let store = self.server.store();
         if store
@@ -460,26 +455,10 @@ impl Issuer {
         }
         let name = client.as_deref().and_then(|c| c.name.clone());
         let html = format!(
-            "<!doctype html><meta charset=utf-8><title>busbar — authorize</title>\
-             <h1>Authorize this client?</h1>\
-             <p>Client: <code>{client}</code></p>\
-             <p>Name (self-asserted by the client, not verified): <code>{name}</code></p>\
-             <p>Requesting: <code>{scope}</code></p>\
-             <p>Sends the credential to: <code>{host}</code></p>\
-             <form method=post action=\"{CONSENT_PATH}\">\
-             <input type=hidden name=return value=\"{back}\">\
-             <input type=hidden name=ref value=\"{reference}\">\
-             <input type=hidden name=\"csrf_token\" value=\"{csrf}\">\
-             <button type=submit id=approve name=answer value=approve>Approve</button>\
-             <button type=submit id=deny name=answer value=deny>Deny</button>\
-             </form>",
+            "<!doctype html><meta charset=utf-8><title>busbar — authorize</title><h1>Authorize this client?</h1><p>Client: <code>{client}</code></p><p>Name (self-asserted by the client, not verified): <code>{name}</code></p><p>Requesting: <code>{scope}</code></p><p>Sends the credential to: <code>{host}</code></p><form method=post action=\"{CONSENT_PATH}\"><input type=hidden name=return value=\"{back}\"><input type=hidden name=ref value=\"{reference}\"><input type=hidden name=\"csrf_token\" value=\"{csrf}\"><button type=submit id=approve name=answer value=approve>Approve</button><button type=submit id=deny name=answer value=deny>Deny</button></form>",
             client = Escaped(&client_id),
             name = Escaped(name.as_deref().unwrap_or("(none given)")),
-            scope = Escaped(if scope.is_empty() {
-                "no scopes"
-            } else {
-                &scope
-            }),
+            scope = Escaped(if scope.is_empty() { "no scopes" } else { &scope }),
             host = Escaped(host.as_deref().unwrap_or("(unnamed)")),
             back = Escaped(&back),
             reference = Escaped(&reference),
@@ -507,9 +486,10 @@ impl Issuer {
         }
         let body = String::from_utf8_lossy(&request.body);
         let value = |name: &str| pairs(&body).find(|(k, _)| k == name).map(|(_, v)| v);
-        let back = value("return").filter(|t| is_local_path(t));
-        let reference = value("ref").filter(|r| is_handle(r));
-        let (Some(back), Some(reference)) = (back, reference) else {
+        let (Some(back), Some(reference)) = (
+            value("return").filter(|t| is_local_path(t)),
+            value("ref").filter(|r| is_handle(r)),
+        ) else {
             return page(400, PAGE_NO_REQUEST.to_owned());
         };
         let approve = match value("answer").as_deref() {
@@ -517,10 +497,11 @@ impl Issuer {
             Some("deny") => false,
             _ => return page(400, PAGE_NO_REQUEST.to_owned()),
         };
-        let csrf = value("csrf_token").filter(|t| !t.is_empty());
         let store = self.server.store();
-        // rc1's `consume_form`: the form's session names the operator, and its staked answer is spent once.
-        let consumed = match (cookie(head, CONSENT_FORM_COOKIE), csrf) {
+        let consumed = match (
+            cookie(head, CONSENT_FORM_COOKIE),
+            value("csrf_token").filter(|t| !t.is_empty()),
+        ) {
             (Some(id), Some(csrf)) => {
                 let key = busbar_crypto::sha256(form_key(&csrf, &reference, &back).as_bytes());
                 matches!(store.session_subject(id).await, Ok(Some(s)) if s == SUBJECT)
@@ -531,11 +512,9 @@ impl Issuer {
         if !consumed {
             return page(403, PAGE_FORBIDDEN.to_owned());
         }
-        let (Some(handle), store) = (new_handle(), self.server.store()) else {
+        let Some(handle) = new_handle() else {
             return page(503, PAGE_NO_SESSION.to_owned());
         };
-        // The answer is kept in the store before it is cached here (rc1's `open_session` and `stake`): any node takes
-        // it back, and one the store did not keep is never a silent success.
         if store
             .open_session(&reference, SUBJECT, SESSION_TTL)
             .await

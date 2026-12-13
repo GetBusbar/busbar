@@ -14,6 +14,7 @@ use crate::Answer;
 fn page_answer(res: Result<String, (&'static str, &'static str)>) -> Answer {
     match res {
         Ok(page) => Answer::new(200, page),
+        Err(("store_unavailable", m)) => Answer::refuse(503, "store_unavailable", m),
         Err((reason, message)) => Answer::refuse(400, reason, message),
     }
 }
@@ -44,7 +45,7 @@ pub(crate) fn route(node: &Node, route: &str, request: &Request) -> Option<Answe
         "/audit/range" => {
             return Some(Answer::streamed(crate::streams::Feed::Range {
                 query: query.to_owned(),
-            }));
+            }))
         }
         "/audit" => {
             let cur = crate::header(Records::new(&request.head), "x-busbar-cursor")
@@ -57,17 +58,17 @@ pub(crate) fn route(node: &Node, route: &str, request: &Request) -> Option<Answe
             return Some(page_answer(ledger.audit(&eff)));
         }
         "/records" => {
-            let wait = query
+            if let Some(raw) = query
                 .split('&')
                 .filter_map(|p| p.split_once('='))
-                .find_map(|(k, v)| (k == "wait").then_some(v));
-            if let Some(raw) = wait {
+                .find_map(|(k, v)| (k == "wait").then_some(v))
+            {
                 match raw.parse::<u64>() {
-                    Ok(n) if (1..=30).contains(&n) => {
+                    Ok(n @ 1..=30) => {
                         return Some(Answer::streamed(crate::streams::Feed::RecordsWait {
                             query: query.to_owned(),
                             wait_secs: n,
-                        }));
+                        }))
                     }
                     Ok(0) => {}
                     _ => {
@@ -83,19 +84,13 @@ pub(crate) fn route(node: &Node, route: &str, request: &Request) -> Option<Answe
         }
         _ => {}
     }
-    if let Some(group) = route
+    if let Some(g) = route
         .strip_prefix("/groups/")
         .and_then(|r| r.strip_suffix("/usage"))
     {
-        return Some(ledger.group_usage(group).map_or_else(
-            || {
-                Answer::refuse(
-                    404,
-                    "unknown_resource",
-                    format!("group `{group}` not found"),
-                )
-            },
-            |usage| Answer::new(200, usage),
+        return Some(ledger.group_usage(g).map_or_else(
+            || Answer::refuse(404, "unknown_resource", format!("group `{g}` not found")),
+            |u| Answer::new(200, u),
         ));
     }
     let id = route.strip_prefix("/keys/")?.strip_suffix("/usage")?;

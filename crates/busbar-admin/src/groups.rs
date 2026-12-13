@@ -60,15 +60,17 @@ impl Group {
             match key.as_str().unwrap_or_default() {
                 "parent" if value.is_null() => group.parent = None,
                 "parent" => {
-                    let parent = value
-                        .as_str()
-                        .ok_or("invalid type for `parent`: expected a string")?;
-                    group.parent = Some(parent.to_owned());
+                    group.parent = Some(
+                        value
+                            .as_str()
+                            .ok_or("invalid type for `parent`: expected a string")?
+                            .to_owned(),
+                    )
                 }
                 "enabled" => {
                     group.enabled = value
                         .as_bool()
-                        .ok_or("invalid type for `enabled`: expected a boolean")?;
+                        .ok_or("invalid type for `enabled`: expected a boolean")?
                 }
                 "limits" => group.limits = limits(value)?,
                 "child_default" if value.is_null() => group.child_default = None,
@@ -79,9 +81,9 @@ impl Group {
                         );
                     };
                     let mut template = Vec::new();
-                    for (key, value) in pairs {
-                        match key.as_str().unwrap_or_default() {
-                            "limits" => template = limits(value)?,
+                    for (k, v) in pairs {
+                        match k.as_str().unwrap_or_default() {
+                            "limits" => template = limits(v)?,
                             other => {
                                 return Err(format!("unknown field `{other}`, expected `limits`"))
                             }
@@ -95,11 +97,10 @@ impl Group {
         Ok(group)
     }
 
-    /// rc1's `GroupView`.
     fn view(&self, name: &str) -> String {
         let mut out = format!(r#"{{"name":{}"#, quote(name));
-        if let Some(parent) = &self.parent {
-            let _ = write!(out, r#","parent":{}"#, quote(parent));
+        if let Some(p) = &self.parent {
+            let _ = write!(out, r#","parent":{}"#, quote(p));
         }
         let _ = write!(
             out,
@@ -107,16 +108,14 @@ impl Group {
             self.enabled,
             self.limits.join(",")
         );
-        if let Some(template) = &self.child_default {
-            let _ = write!(out, r#","child_default":[{}]"#, template.join(","));
+        if let Some(t) = &self.child_default {
+            let _ = write!(out, r#","child_default":[{}]"#, t.join(","));
         }
         out.push('}');
         out
     }
 }
 
-/// A `limits` list: each limit's explicit view (rc1's `LimitView`: the metric the compact form keys, its amount, then
-/// its qualifiers).
 fn limits(value: &Value) -> Result<Vec<String>, String> {
     if value.is_null() {
         return Ok(Vec::new());
@@ -145,8 +144,8 @@ fn limits(value: &Value) -> Result<Vec<String>, String> {
         let qualifier = |word: &str| {
             pairs
                 .iter()
-                .find(|(key, _)| key.as_str() == Some(word))
-                .and_then(|(_, value)| value.as_str())
+                .find(|(k, _)| k.as_str() == Some(word))
+                .and_then(|(_, v)| v.as_str())
         };
         if let Some(of) = qualifier("of") {
             let _ = write!(view, r#","of":{}"#, quote(of));
@@ -218,7 +217,6 @@ impl Drop for GroupPin<'_> {
     }
 }
 
-/// A body that is no JSON object of this resource.
 fn malformed(what: &str, why: &str) -> Answer {
     Answer::refuse(
         400,
@@ -232,14 +230,7 @@ fn not_found(name: &str) -> Answer {
 }
 
 fn base_owned(name: &str) -> Answer {
-    Answer::refuse(
-        409,
-        "base_defined",
-        format!(
-            "group `{name}` is defined in the base config file; edit config.yaml (the API cannot silently shadow \
-             operator file config)"
-        ),
-    )
+    Answer::refuse(409, "base_defined", format!("group `{name}` is defined in the base config file; edit config.yaml (the API cannot silently shadow operator file config)"))
 }
 
 impl Groups {
@@ -279,9 +270,12 @@ impl Groups {
         self.generation.fetch_add(1, Ordering::AcqRel) + 1
     }
 
+    fn base_locked(&self) -> MutexGuard<'_, Vec<String>> {
+        self.base.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn base(&self, name: &str) -> bool {
-        let base = self.base.lock().unwrap_or_else(PoisonError::into_inner);
-        base.iter().any(|base| base == name)
+        self.base_locked().iter().any(|b| b == name)
     }
 
     fn into_parts(self) -> (BTreeMap<String, Group>, Vec<String>) {
@@ -299,10 +293,7 @@ impl Groups {
     /// API group of its name); the groups the API created are kept.
     pub(crate) fn rebase(&self, source: &str) {
         let (next_rows, next_base) = Self::from_config(source).into_parts();
-        let (mut rows, mut base) = (
-            self.rows(),
-            self.base.lock().unwrap_or_else(PoisonError::into_inner),
-        );
+        let (mut rows, mut base) = (self.rows(), self.base_locked());
         for name in base.iter() {
             rows.remove(name);
         }
@@ -311,10 +302,16 @@ impl Groups {
     }
 
     /// `DELETE /overlay/groups`: resets groups to config.yaml's `groups:` alone, removing API-created groups.
-    pub(crate) fn clear_overlay(&self, source: &str) {
+    /// Returns `true` if any group state changed.
+    pub(crate) fn clear_overlay(&self, source: &str) -> bool {
         let (next_rows, next_base) = Self::from_config(source).into_parts();
-        *self.rows() = next_rows;
-        *self.base.lock().unwrap_or_else(PoisonError::into_inner) = next_base;
+        let (mut rows, mut base) = (self.rows(), self.base_locked());
+        let changed = *rows != next_rows || *base != next_base;
+        if changed {
+            *rows = next_rows;
+            *base = next_base;
+        }
+        changed
     }
 
     /// Whether `group` exists.
@@ -370,14 +367,17 @@ impl Groups {
         let Some(doc) = object(body) else {
             return malformed("group", "expected a JSON object");
         };
-        for (key, _) in doc.as_mapping().into_iter().flatten() {
-            let key = key.as_str().unwrap_or_default();
-            if key != "name" && key != "config" {
-                return malformed(
-                    "group",
-                    &format!("unknown field `{key}`, expected `name` or `config`"),
-                );
-            }
+        if let Some(k) = doc
+            .as_mapping()
+            .into_iter()
+            .flatten()
+            .map(|(k, _)| k.as_str().unwrap_or_default())
+            .find(|&k| k != "name" && k != "config")
+        {
+            return malformed(
+                "group",
+                &format!("unknown field `{k}`, expected `name` or `config`"),
+            );
         }
         let Some(name) = doc.get("name").and_then(Value::as_str) else {
             return malformed("group", "missing field `name`");
@@ -396,8 +396,8 @@ impl Groups {
         if self.base(name) {
             return base_owned(name);
         }
-        let existed = rows.contains_key(name);
-        self.install(&mut rows, name, group, if existed { 200 } else { 201 })
+        let status = if rows.contains_key(name) { 200 } else { 201 };
+        self.install(&mut rows, name, group, status)
     }
 
     fn writable(&self, rows: &BTreeMap<String, Group>, name: &str) -> Result<(), Answer> {
@@ -459,12 +459,11 @@ impl Groups {
                     };
                     for word in words {
                         match word.as_str() {
-                            Some(word @ ("parent" | "child_default")) => clear.push(word),
+                            Some(w @ ("parent" | "child_default")) => clear.push(w),
                             _ => return refused("`clear` names `parent` or `child_default`"),
                         }
                     }
                 }
-                // A legacy null is a no-op.
                 _ if value.is_null() => {}
                 _ => fields.push((key.clone(), value.clone())),
             }
@@ -566,16 +565,12 @@ impl Groups {
 
     fn unpin_locked(&self, name: &str, commit: bool) -> (usize, bool) {
         let mut pins = self.pins_locked();
-        let (count, auto) = pins.get(name).copied().unwrap_or((0, false));
-        let auto = if commit { false } else { auto };
-        let next = count.saturating_sub(1);
-        if next == 0 {
-            pins.remove(name);
-            (0, auto)
-        } else {
+        let (count, auto) = pins.remove(name).unwrap_or((0, false));
+        let (auto, next) = (auto && !commit, count.saturating_sub(1));
+        if next > 0 {
             pins.insert(name.to_owned(), (next, auto));
-            (next, false)
         }
+        (next, next == 0 && auto)
     }
 
     /// A mint's group: `Ok(true)` when `group` is to be auto-provisioned as a leaf under `parent`, `Ok(false)` when it
@@ -631,9 +626,9 @@ impl Groups {
     /// Creates `group` as a leaf under `parent`, its limits the nearest ancestor's `child_default`.
     pub(crate) fn provision(&self, group: &str, parent: &str) -> Result<bool, Answer> {
         let pin = self.acquire_for_mint(group, Some(parent))?;
-        let provisioned = pin.provisioned;
+        let ok = pin.provisioned;
         pin.commit();
-        Ok(provisioned)
+        Ok(ok)
     }
 }
 
@@ -681,13 +676,13 @@ fn tree_error(rows: &BTreeMap<String, Group>, name: &str, group: &Group) -> Opti
     }
     let mut at = Some(parent);
     for _ in 0..=rows.len() {
-        let current = at?;
-        if current == name {
+        let cur = at?;
+        if cur == name {
             return Some(format!(
                 "group `{name}`: its parent chain loops back to itself"
             ));
         }
-        at = rows.get(current).and_then(|g| g.parent.as_deref());
+        at = rows.get(cur).and_then(|g| g.parent.as_deref());
     }
     Some(format!("group `{name}`: its parent chain does not end"))
 }

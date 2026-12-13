@@ -1234,7 +1234,6 @@ fn op_put<'a>(scope: &'a Scope, schema: &'a str, key: &'a [u8], value: &'a [u8])
 }
 
 /// Conditionally writes one host-private record synchronously (`expected: None` requires absent).
-/// Returns `Ok(true)` when applied, `Ok(false)` on CAS conflict, or `Err` on store error.
 pub fn host_cas_sync(
     store: &Arc<CoreStore>,
     instance: &str,
@@ -1250,24 +1249,25 @@ pub fn host_cas_sync(
 pub type HostCasWrite<'a> = (&'a str, &'a str, &'a [u8], Option<&'a [u8]>, &'a [u8]);
 
 /// Atomically CAS-writes one or more host-private records synchronously (`expected: None` requires absent).
-/// Returns `Ok(true)` when all conditions held and all writes applied, `Ok(false)` on CAS conflict, or `Err`.
 pub fn host_cas_batch_sync(
     store: &Arc<CoreStore>,
     writes: &[HostCasWrite<'_>],
 ) -> Result<bool, String> {
-    let owned: Vec<_> = writes
-        .iter()
-        .map(|&(i, s, k, e, v)| {
-            (
-                i.to_owned(),
-                s.to_owned(),
-                k.to_vec(),
-                e.map(<[u8]>::to_vec),
-                Some(v.to_vec()),
-            )
-        })
-        .collect();
-    host_cas_ops_sync(store, owned)
+    host_cas_ops_sync(
+        store,
+        writes
+            .iter()
+            .map(|&(i, s, k, e, v)| {
+                (
+                    i.to_owned(),
+                    s.to_owned(),
+                    k.to_vec(),
+                    e.map(<[u8]>::to_vec),
+                    Some(v.to_vec()),
+                )
+            })
+            .collect(),
+    )
 }
 
 /// Atomically deletes a host-private record if its current bytes equal `expected`.

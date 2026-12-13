@@ -17,8 +17,7 @@ use crate::trust::{replayable, By, Held};
 use crate::{header, object, quote, Answer};
 
 /// rc1's malformed-body answer of this verb (`AMEND_RATE_HISTORY_SHAPE`).
-const SHAPE: &str = "amend-rate-history: body must carry effective_from, reason, and rates and/or per_request_fee; \
-                     rate_card/window is the pre-1.6.0 shape";
+const SHAPE: &str = "amend-rate-history: body must carry effective_from, reason, and rates and/or per_request_fee; rate_card/window is the pre-1.6.0 shape";
 /// The most `rates` rows one correction names (rc1's `MAX_AMEND_RATES`).
 const MAX_AMEND_RATES: usize = 1024;
 /// rc1's list page sizes.
@@ -90,8 +89,10 @@ fn number(value: &Value) -> Option<String> {
 pub(crate) fn correction(body: &[u8], now_ms: u64) -> Result<Correction, ()> {
     let doc = object(body).ok_or(())?;
     let field = |name: &str| doc.get(name).filter(|v| !v.is_null());
-    let from_ms = field("effective_from").and_then(Value::as_u64).ok_or(())?;
-    let until_ms = field("effective_until").and_then(Value::as_u64).ok_or(())?;
+    let (from_ms, until_ms) = (
+        field("effective_from").and_then(Value::as_u64).ok_or(())?,
+        field("effective_until").and_then(Value::as_u64).ok_or(())?,
+    );
     if until_ms <= from_ms || from_ms > now_ms || until_ms > now_ms || doc.get("currency").is_some()
     {
         return Err(());
@@ -118,16 +119,12 @@ pub(crate) fn correction(body: &[u8], now_ms: u64) -> Result<Correction, ()> {
     }
     let mut cells: Vec<(String, String, u64)> = Vec::new();
     if let Some(rates) = doc.get("rates") {
-        let rows = rates
+        for row in rates
             .as_sequence()
             .filter(|r| r.len() <= MAX_AMEND_RATES)
-            .ok_or(())?;
-        for row in rows {
-            let text = |name: &str| {
-                row.get(name)
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-            };
+            .ok_or(())?
+        {
+            let text = |k| row.get(k).and_then(Value::as_str).filter(|s| !s.is_empty());
             let (lane, class) = (text("lane").ok_or(())?, text("class").ok_or(())?);
             let rate = row
                 .get("micro_per_unit")

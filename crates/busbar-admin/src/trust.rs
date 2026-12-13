@@ -427,28 +427,11 @@ fn undecided(key: &str, why: Undecided) -> Answer {
 fn refusal_of(why: Undecided) -> (u16, &'static str, &'static str) {
     match why {
         Undecided::Unknown => (404, "unknown_resource", "trust key `{key}` not found"),
-        Undecided::Ambiguous => (
-            409,
-            "state_conflict",
-            "trust key `{key}` names more than one trust row; a registration name containing `/` makes it \
-             ambiguous, so rename the registration",
-        ),
+        Undecided::Ambiguous => (409, "state_conflict", "trust key `{key}` names more than one trust row; a registration name containing `/` makes it ambiguous, so rename the registration"),
         Undecided::NothingSighted => (409, "state_conflict", "trust key `{key}` was never sighted"),
-        Undecided::Stale => (
-            409,
-            "reviewed_digest_stale",
-            "trust key `{key}` changed since it was reviewed; read it again and review its current digest",
-        ),
-        Undecided::Unavailable => (
-            503,
-            "service_unavailable",
-            "native trust custody cannot keep a trust ruling on this node; nothing was decided",
-        ),
-        Undecided::Unkept => (
-            503,
-            "service_unavailable",
-            "the store did not keep the decision; nothing was decided",
-        ),
+        Undecided::Stale => (409, "reviewed_digest_stale", "trust key `{key}` changed since it was reviewed; read it again and review its current digest"),
+        Undecided::Unavailable => (503, "service_unavailable", "native trust custody cannot keep a trust ruling on this node; nothing was decided"),
+        Undecided::Unkept => (503, "service_unavailable", "the store did not keep the decision; nothing was decided"),
     }
 }
 
@@ -464,47 +447,40 @@ async fn decide(by: &By<'_>, servings: &[Serving], ruling: Ruling, body: &[u8]) 
     let Some(key) = doc
         .get("key")
         .and_then(Value::as_str)
-        .filter(|key| !key.trim().is_empty())
+        .filter(|k| !k.trim().is_empty())
     else {
         return malformed("key is required".to_owned());
     };
     let reviewed: Reviewed<'_> = match doc.get("expected_digest") {
-        None => {
-            return refused(Answer::refuse(
-                428,
-                "reviewed_digest_required",
-                "expected_digest is required: send the digest reviewed from GET /trust, or null for a key never \
-                 sighted",
-            ))
-        }
-        Some(digest) if digest.is_null() => None,
-        Some(digest) => match digest.as_str().filter(|d| !d.trim().is_empty()) {
-            Some(digest) => Some(digest),
-            None => {
-                return malformed("expected_digest must be a non-empty string or null".to_owned())
-            }
+        None => return refused(Answer::refuse(428, "reviewed_digest_required", "expected_digest is required: send the digest reviewed from GET /trust, or null for a key never sighted")),
+        Some(d) if d.is_null() => None,
+        Some(d) => match d.as_str().filter(|s| !s.trim().is_empty()) {
+            Some(s) => Some(s),
+            None => return malformed("expected_digest must be a non-empty string or null".to_owned()),
         },
     };
     let (instance, rest) = key.split_once('/').unwrap_or((key, ""));
-    let serving = servings
+    let resolved = servings
         .iter()
-        .find(|s| instance_of(&s.snapshot.term) == instance);
-    let resolved = serving
+        .find(|s| instance_of(&s.snapshot.term) == instance)
         .ok_or(Undecided::Unknown)
-        .and_then(|serving| Ok((serving, serving.trust.key(rest)?)));
+        .and_then(|s| Ok((s, s.trust.key(rest)?)));
     let ruled = match &resolved {
-        Ok((serving, (party, item))) => {
-            let key = (party.as_str(), item.as_deref());
-            serving
-                .trust
-                .decide(key, ruling, reviewed, (by.actor, by.operation))
+        Ok((s, (p, i))) => {
+            s.trust
+                .decide(
+                    (p, i.as_deref()),
+                    ruling,
+                    reviewed,
+                    (by.actor, by.operation),
+                )
                 .await
         }
         Err(why) => Err(*why),
     };
-    let (counterparty, item) = resolved.as_ref().map_or(("", None), |(_, (party, item))| {
-        (party.as_str(), item.as_deref())
-    });
+    let (counterparty, item) = resolved
+        .as_ref()
+        .map_or(("", None), |(_, (p, i))| (p.as_str(), i.as_deref()));
     let asked = Asked {
         key,
         instance: if resolved.is_ok() { instance } else { "" },
@@ -516,8 +492,13 @@ async fn decide(by: &By<'_>, servings: &[Serving], ruling: Ruling, body: &[u8]) 
         Ok(row) => {
             let mut out = String::new();
             row_json(&mut out, instance, &row);
-            let approved = row.approved.as_deref();
-            decided(by, ruling, &asked, Ok(approved), Answer::new(200, out))
+            decided(
+                by,
+                ruling,
+                &asked,
+                Ok(row.approved.as_deref()),
+                Answer::new(200, out),
+            )
         }
         Err(why) => decided(by, ruling, &asked, Err(why), undecided(key, why)),
     }
@@ -541,20 +522,17 @@ async fn approve(by: &By<'_>, servings: &[Serving], route: &str, body: &[u8]) ->
         ));
     };
     let fingerprint = match fingerprint_of(body) {
-        Ok(fingerprint) => fingerprint,
+        Ok(fp) => fp,
         Err(why) => return refused(Answer::bad("malformed_body", why)),
     };
     let item = match serving.trust.sighted_item(member) {
         Ok(item) => item,
-        Err(Undecided::Ambiguous) => return refused(Answer::conflict(
-            "state_conflict",
-            format!("`{term}` member `{member}` names more than one sighted item key: approve the one you reviewed through POST /api/v1/admin/trust/approve"),
-        )),
+        Err(Undecided::Ambiguous) => return refused(Answer::conflict("state_conflict", format!("`{term}` member `{member}` names more than one sighted item key: approve the one you reviewed through POST /api/v1/admin/trust/approve"))),
         Err(_) => return refused(Answer::refuse(404, "unknown_resource", format!("no item of `{term}` member `{member}` has been sighted"))),
     };
-    let (instance, key, reviewed) = (
-        instance_of(term),
-        format!("{}/{member}/{item}", instance_of(term)),
+    let instance = instance_of(term);
+    let (key, reviewed) = (
+        format!("{instance}/{member}/{item}"),
         format!("sha256:{fingerprint}"),
     );
     let asked = Asked {
