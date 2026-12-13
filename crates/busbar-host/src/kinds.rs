@@ -614,6 +614,17 @@ impl Plane {
             .map_err(|e| format!("upstream: {e:?}"))
     }
 
+    /// `rewrite`: hands a hook's rewritten conversation/content document back to the plane.
+    pub fn rewrite<'o>(
+        session: &mut p::SessionHandle,
+        buf: &'o mut HostOut,
+        conversation: &[u8],
+    ) -> Result<Answer<'o>, String> {
+        session
+            .rewrite(buf, conversation)
+            .map_err(|e| format!("rewrite: {e:?}"))
+    }
+
     /// `piece`: bytes or core events for exchange 0.
     pub fn piece<'o>(
         session: &mut p::SessionHandle,

@@ -105,6 +105,99 @@ pub struct Serving {
     pub(crate) datagram: Option<Arc<Transport>>,
     /// Opened client transport instances keyed by their declared `D_PROTOCOL` word.
     pub(crate) protocol_transports: Vec<(String, Arc<Transport>)>,
+    /// Instance-local durable work custody (`WORK_OPEN`, `WORK_FIND`, `WORK_SETTLE`, `RUN_USAGE`).
+    pub(crate) works: Arc<WorkBook>,
+}
+
+/// One durable paid run opened via `WORK_OPEN`.
+#[derive(Clone, Debug)]
+pub(crate) struct WorkEntry {
+    pub(crate) subject: Option<String>,
+    pub(crate) key: Option<String>,
+    pub(crate) group: Option<String>,
+    pub(crate) target: String,
+    pub(crate) settled: bool,
+}
+
+/// Instance-local durable run custody (`WORK_OPEN`, `WORK_FIND`, `WORK_SETTLE`, `RUN_USAGE`).
+#[derive(Debug, Default)]
+pub(crate) struct WorkBook {
+    seq: AtomicU64,
+    runs: std::sync::Mutex<std::collections::HashMap<String, WorkEntry>>,
+}
+
+impl WorkBook {
+    pub(crate) fn open(
+        &self,
+        subject: Option<&str>,
+        key: Option<&str>,
+        group: Option<&str>,
+        target: &str,
+    ) -> String {
+        let seq = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
+        let nanos = u64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos()),
+        )
+        .unwrap_or(seq);
+        let reference = format!("{nanos:016x}{seq:016x}");
+        if let Ok(mut runs) = self.runs.lock() {
+            runs.insert(
+                reference.clone(),
+                WorkEntry {
+                    subject: subject.map(str::to_owned),
+                    key: key.map(str::to_owned),
+                    group: group.map(str::to_owned),
+                    target: target.to_owned(),
+                    settled: false,
+                },
+            );
+        }
+        reference
+    }
+
+    pub(crate) fn find(&self, reference: &str, subject: Option<&str>) -> Option<(u32, String)> {
+        let runs = self.runs.lock().ok()?;
+        let entry = runs.get(reference)?;
+        if entry.subject.as_deref() != subject {
+            return None;
+        }
+        let state = if entry.settled {
+            busbar_plugin_sdk::plane::WORK_SETTLED
+        } else {
+            busbar_plugin_sdk::plane::WORK_LIVE
+        };
+        Some((state, entry.target.clone()))
+    }
+
+    pub(crate) fn settle(&self, reference: &str, subject: Option<&str>) -> bool {
+        let Ok(mut runs) = self.runs.lock() else {
+            return false;
+        };
+        let Some(entry) = runs.get_mut(reference) else {
+            return false;
+        };
+        if entry.subject.as_deref() != subject {
+            return false;
+        }
+        entry.settled = true;
+        true
+    }
+
+    pub(crate) fn claim_run_usage(
+        &self,
+        reference: &str,
+        subject: Option<&str>,
+    ) -> Option<WorkEntry> {
+        let mut runs = self.runs.lock().ok()?;
+        let entry = runs.get_mut(reference)?;
+        if entry.subject.as_deref() != subject || entry.settled {
+            return None;
+        }
+        entry.settled = true;
+        Some(entry.clone())
+    }
 }
 
 /// Zero-allocation iterator over a walk's ordered member indices for single-member walks and 1-member sets.
@@ -158,6 +251,7 @@ impl Serving {
             signals: Arc::new(crate::channel::SignalHub::new()),
             datagram: None,
             protocol_transports: Vec::new(),
+            works: Arc::new(WorkBook::default()),
         }
     }
 
