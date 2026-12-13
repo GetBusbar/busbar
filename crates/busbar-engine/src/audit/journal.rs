@@ -89,51 +89,44 @@ impl Journal {
     }
 
     pub(super) fn attach_store(&self, store: Arc<crate::store::CoreStore>) -> Result<(), String> {
-        use busbar_plugin_sdk::json::{self, JsonValueTrait as _};
         let chain_schema = format!("{AUDIT_STORE_SCHEMA}.{}", self.chain_name());
-        let scanned = crate::store::host_scan_sync(&store, AUDIT_STORE_INSTANCE, &chain_schema)?;
-        {
-            let mut rows = self.rows();
-            let (held, last, head) = &mut *rows;
-            for (key_bytes, val_bytes) in scanned {
-                let Ok(arr) = <[u8; 8]>::try_from(key_bytes.as_slice()) else {
-                    continue;
-                };
-                let seq = u64::from_be_bytes(arr);
-                *last = (*last).max(seq);
-                let Ok(doc) = json::parse_value(&val_bytes) else {
-                    continue;
-                };
-                let (Some(ch), Some(act), Some(res), Some(body)) = (
-                    doc.get("chain").and_then(json::Value::as_str),
-                    doc.get("action").and_then(json::Value::as_str),
-                    doc.get("resource").and_then(json::Value::as_str),
-                    doc.get("text").and_then(json::Value::as_str),
-                ) else {
-                    continue;
-                };
-                if let Some((_, h)) = body.rsplit_once(r#","hash":""#) {
-                    h.trim_end_matches('"').clone_into(head);
-                }
+        let (scanned, scanned_last, scanned_head) = crate::store::host_scan_fold_sync(
+            &store,
+            AUDIT_STORE_INSTANCE,
+            &chain_schema,
+            (VecDeque::new(), 0u64, String::new()),
+            |(held, last, head), key_bytes, val_bytes| {
+                let (row, hash) = parse_stored_row(key_bytes, val_bytes)?;
+                *last = (*last).max(row.seq);
+                *head = hash;
                 if held.len() >= ROWS_MAX {
                     held.pop_front();
                 }
-                held.push_back(Row {
-                    seq,
-                    chain: ch.to_owned(),
-                    action: act.to_owned(),
-                    resource: res.to_owned(),
-                    text: body.to_owned(),
-                });
+                held.push_back(row);
+                Ok(())
+            },
+        )?;
+        {
+            let mut rows = self.rows();
+            let (held, last, head) = &mut *rows;
+            for row in scanned {
+                if held.len() >= ROWS_MAX {
+                    held.pop_front();
+                }
+                held.push_back(row);
+            }
+            *last = (*last).max(scanned_last);
+            if !scanned_head.is_empty() {
+                *head = scanned_head;
             }
         }
         *lock(&self.store) = Some(store);
         Ok(())
     }
 
-    fn persist_row(&self, row: &Row) {
+    fn persist_row(&self, row: &Row) -> Result<(), String> {
         let Some(store) = lock(&self.store).clone() else {
-            return;
+            return Ok(());
         };
         let chain_schema = format!("{AUDIT_STORE_SCHEMA}.{}", row.chain);
         let key = row.seq.to_be_bytes();
@@ -143,21 +136,42 @@ impl Journal {
             "resource": row.resource,
             "text": row.text,
         });
-        if let Ok(bytes) = busbar_plugin_sdk::json::to_vec(&payload) {
-            if let Err(why) = crate::store::host_put_sync(
-                &store,
-                AUDIT_STORE_INSTANCE,
-                &chain_schema,
-                &key,
-                &bytes,
-            ) {
-                eprintln!(
-                    "busbar: audit journal persist failed for chain '{}' seq {}: {why}",
-                    row.chain, row.seq
-                );
-            }
-        }
+        let bytes = busbar_plugin_sdk::json::to_vec(&payload)
+            .map_err(|e| format!("audit journal encode failed: {e}"))?;
+        crate::store::host_put_sync(&store, AUDIT_STORE_INSTANCE, &chain_schema, &key, &bytes)
     }
+}
+
+fn parse_stored_row(key_bytes: &[u8], val_bytes: &[u8]) -> Result<(Row, String), String> {
+    use busbar_plugin_sdk::json::{self, JsonValueTrait as _};
+    let arr = <[u8; 8]>::try_from(key_bytes)
+        .map_err(|_| format!("corrupt audit journal key length {}", key_bytes.len()))?;
+    let seq = u64::from_be_bytes(arr);
+    let doc = json::parse_value(val_bytes)
+        .map_err(|e| format!("corrupt audit journal row {seq} JSON: {e}"))?;
+    let (Some(ch), Some(act), Some(res), Some(body)) = (
+        doc.get("chain").and_then(json::Value::as_str),
+        doc.get("action").and_then(json::Value::as_str),
+        doc.get("resource").and_then(json::Value::as_str),
+        doc.get("text").and_then(json::Value::as_str),
+    ) else {
+        return Err(format!("corrupt audit journal row {seq}: missing fields"));
+    };
+    let hash = body
+        .rsplit_once(r#","hash":""#)
+        .and_then(|(_, h)| h.strip_suffix('"'))
+        .filter(|h| !h.is_empty())
+        .ok_or_else(|| format!("corrupt audit journal row {seq}: missing hash"))?;
+    Ok((
+        Row {
+            seq,
+            chain: ch.to_owned(),
+            action: act.to_owned(),
+            resource: res.to_owned(),
+            text: body.to_owned(),
+        },
+        hash.to_owned(),
+    ))
 }
 
 /// One typed admin audit row ([`Ledger::admin_typed`]).
@@ -191,9 +205,36 @@ impl Ledger {
         });
     }
 
+    /// Durable-checked [`Ledger::admin`]: returns `Err` without advancing in-memory state if store append fails.
+    pub fn try_admin(
+        &self,
+        action: &str,
+        resource: &str,
+        outcome: &str,
+        actor: &str,
+    ) -> Result<(), String> {
+        self.try_admin_typed(&AdminRow {
+            action,
+            resource,
+            outcome,
+            actor,
+            ..AdminRow::default()
+        })
+    }
+
     /// [`Ledger::admin`] with a typed row's request context and members: its `idempotency_key`, its `kind` and
     /// `instance` (`core`, `trust`), and its `data` (one JSON object's text; empty: `{}`).
     pub fn admin_typed(&self, row: &AdminRow<'_>) {
+        if let Err(why) = self.try_admin_typed(row) {
+            eprintln!(
+                "busbar: audit journal persist failed for action '{}': {why}",
+                row.action
+            );
+        }
+    }
+
+    /// Durable-checked [`Ledger::admin_typed`]: only advances in-memory `seq` and `head` after durable append succeeds.
+    pub fn try_admin_typed(&self, row: &AdminRow<'_>) -> Result<(), String> {
         let AdminRow {
             action,
             resource,
@@ -212,7 +253,7 @@ impl Ledger {
         let at_ms = now_ms();
         let mut rows = self.journal.rows();
         let (held, last, head) = &mut *rows;
-        *last += 1;
+        let seq = *last + 1;
         let prev = if head.is_empty() {
             GENESIS
         } else {
@@ -222,7 +263,7 @@ impl Ledger {
         let mut text = String::with_capacity(512);
         let _ = write!(
             text,
-            r#"{{"chain":{},"seq":{last},"ts":{},"at_ms":{at_ms},"action":{},"resource":{},"outcome":{},"principal":{},"prev_hash":"{prev}","scheme":1,"config_generation":null,"sections_changed":[],"request_id":{},"client_request_id":null,"idempotency_key":{},"operation_id":null,"trace_id":null,"kind":{},"instance":{},"severity":{},"message":{},"unconditional":null,"data":{data}"#,
+            r#"{{"chain":{},"seq":{seq},"ts":{},"at_ms":{at_ms},"action":{},"resource":{},"outcome":{},"principal":{},"prev_hash":"{prev}","scheme":1,"config_generation":null,"sections_changed":[],"request_id":{},"client_request_id":null,"idempotency_key":{},"operation_id":null,"trace_id":null,"kind":{},"instance":{},"severity":{},"message":{},"unconditional":null,"data":{data}"#,
             quote(&chain),
             at_ms / 1000,
             quote(action),
@@ -241,19 +282,21 @@ impl Ledger {
             let _ = write!(hash, "{byte:02x}");
         }
         let _ = write!(text, r#","hash":"{hash}""#);
-        if held.len() >= ROWS_MAX {
-            held.pop_front();
-        }
         let row = Row {
-            seq: *last,
+            seq,
             chain,
             action: action.to_owned(),
             resource: resource.to_owned(),
             text,
         };
-        self.journal.persist_row(&row);
+        self.journal.persist_row(&row)?;
+        if held.len() >= ROWS_MAX {
+            held.pop_front();
+        }
         held.push_back(row);
+        *last = seq;
         *head = hash;
+        Ok(())
     }
 
     /// `GET /verify` (rc1's `VerifyView`): every held admin audit row re-hashes to the hash it states and names the
@@ -436,5 +479,42 @@ impl Ledger {
             text(retained.1),
             !more,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_stored_row_fails_closed_on_corrupt_key_json_or_hash() {
+        let key = 7u64.to_be_bytes();
+        let ok = br#"{"chain":"admin","action":"key.create","resource":"key:1","text":"{\"seq\":7,\"hash\":\"abcd\""}"#;
+        let (row, hash) = parse_stored_row(&key, ok).expect("valid row");
+        assert_eq!(row.seq, 7);
+        assert_eq!(hash, "abcd");
+
+        assert!(parse_stored_row(&[1, 2, 3], ok).is_err(), "short key");
+        assert!(parse_stored_row(&key, b"{bad-json").is_err(), "bad json");
+        assert!(
+            parse_stored_row(&key, br#"{"chain":"admin","action":"a","resource":"r"}"#).is_err(),
+            "missing text"
+        );
+        assert!(
+            parse_stored_row(
+                &key,
+                br#"{"chain":"admin","action":"a","resource":"r","text":"{\"seq\":7}"}"#
+            )
+            .is_err(),
+            "missing hash"
+        );
+        assert!(
+            parse_stored_row(
+                &key,
+                br#"{"chain":"admin","action":"a","resource":"r","text":"{\"seq\":7,\"hash\":\"\""}"#
+            )
+            .is_err(),
+            "empty hash"
+        );
     }
 }
