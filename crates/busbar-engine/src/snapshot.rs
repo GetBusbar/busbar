@@ -7,15 +7,22 @@
 //! outbound binding per protocol word (D_PROTOCOL_AUTH), its members (each with its provider entry's protocol,
 //! origin and credential, or its own registration URL) and its member sets.
 
-use busbar_config::Settled;
+use std::sync::Arc;
+use std::time::Duration;
+
+use busbar_config::{Key as CfgKey, Settled};
 use busbar_errors::Refusal;
-use busbar_host::mint::declares;
+use busbar_host::egress::Accept;
+use busbar_host::mint::{self, declares, Minter};
+use busbar_host::Image;
 use busbar_plugin_sdk::auth::tag::D_OUTBOUND_STYLE as OUTBOUND_STYLE;
+use busbar_plugin_sdk::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
 use busbar_plugin_sdk::plane::{
     tag as pt, HeadRouteRec, RouteAdmissionRec, RouteCallerRec, RouteHeaderRec, RouteMediaRec,
     RouteRec, CALLER_SIGNED, MONEY_UNIT, ROUTE_ADMIN, ROUTE_LINE, ROUTE_RECOVERY, SCOPE_WALK,
 };
-use busbar_plugin_sdk::records::{Records, U32Rec};
+use busbar_plugin_sdk::records::{tag as g, Records, U32Rec};
+use busbar_plugin_sdk::secure::SecureVec;
 use busbar_plugin_sdk::yaml::{self, prelude::*};
 
 /// rc1's BOOT_FATAL_ERROR.
@@ -25,7 +32,7 @@ pub const LEGACY_TERM: &str = crate::frozen_customer_text::LEGACY_TERM;
 
 /// One of the plane's routes: its id, method bits (METHOD_*), class (ROUTE_*), caller class, admission scope
 /// (SCOPE_*; 0 when the describe states none) and path pattern.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Route {
     pub id: u32,
     pub methods: u32,
@@ -63,7 +70,7 @@ pub struct HeadSpan {
 }
 
 /// One member: what one attempt on it needs.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Member {
     /// The member's wire name (the name the request addresses).
     pub name: String,
@@ -387,17 +394,8 @@ impl Snapshot {
                             id: route.route,
                             methods: route.methods,
                             flags: route.flags,
-                            caller: 0,
-                            scope: 0,
-                            issues: false,
-                            money: false,
-                            charges: None,
-                            audience: None,
-                            auth_instances: Vec::new(),
-                            media_listen: None,
-                            media_flags: 0,
-                            span: None,
                             pattern: String::from_utf8_lossy(pattern).into_owned(),
+                            ..Route::default()
                         });
                     }
                 }
@@ -486,24 +484,20 @@ impl Snapshot {
                     has_public_url = true;
                 }
                 pt::D_PROTOCOL_CALLER_CARRIER => {
-                    if let Ok((head, tail)) = rec.pod_tail::<busbar_plugin_sdk::auth::CarrierRec>()
-                    {
-                        let mut word = None;
-                        let mut field = None;
-                        let mut scheme = None;
+                    use busbar_plugin_sdk::auth::{tag as at, CarrierRec, CF_HEADER};
+                    if let Ok((head, tail)) = rec.pod_tail::<CarrierRec>() {
+                        let (mut word, mut field, mut scheme) = (None, None, None);
                         for item in Records::new(tail).flatten() {
                             let text = item.text().ok().map(str::to_owned);
                             match item.tag {
-                                busbar_plugin_sdk::records::tag::TEXT => word = text,
-                                busbar_plugin_sdk::auth::tag::DC_FIELD => field = text,
-                                busbar_plugin_sdk::auth::tag::DC_SCHEME => scheme = text,
+                                g::TEXT => word = text,
+                                at::DC_FIELD => field = text,
+                                at::DC_SCHEME => scheme = text,
                                 _ => {}
                             }
                         }
-                        if let (busbar_plugin_sdk::auth::CF_HEADER, Some(word), Some(field)) =
-                            (head.place, word, field)
-                        {
-                            carriers.push((word, field.to_ascii_lowercase(), scheme));
+                        if let (CF_HEADER, Some(w), Some(f)) = (head.place, word, field) {
+                            carriers.push((w, f.to_ascii_lowercase(), scheme));
                         }
                     }
                 }
@@ -677,39 +671,38 @@ impl Snapshot {
                     .and_then(|key| resolve_text(key, custody))
                     .map(|key| Secret(format!("Bearer {key}")));
                 let bearer_lease = match (entry.bearer.as_ref(), entry.bearer_cache_max_s) {
-                    (Some(key), Some(secs)) => Some(std::sync::Arc::new(BearerLease::new(
+                    (Some(key), Some(secs)) => Some(Arc::new(BearerLease::new(
                         key.clone(),
                         custody,
-                        std::time::Duration::from_secs(secs.max(1)),
+                        Duration::from_secs(secs.max(1)),
                         initial_bearer.clone(),
                     ))),
                     _ => None,
                 };
-                let credential = if bearer_lease.is_some() {
-                    None
-                } else {
-                    initial_bearer
-                };
+                let protocol = entry
+                    .protocol
+                    .clone()
+                    .or_else(|| spec.and_then(|s| s.protocols.first()).cloned())
+                    .unwrap_or_default();
                 members.push(Member {
                     name: entry.name.clone(),
                     provider: entry.name.clone(),
-                    protocol: entry
-                        .protocol
-                        .clone()
-                        .or_else(|| spec.and_then(|spec| spec.protocols.first()).cloned())
-                        .unwrap_or_default(),
+                    protocol,
                     upstream: entry.name.clone(),
                     scheme: origin.scheme,
                     host: origin.host,
                     port: origin.port,
                     authority: origin.authority,
                     prefix: origin.prefix,
-                    credential,
+                    credential: if bearer_lease.is_some() {
+                        None
+                    } else {
+                        initial_bearer
+                    },
                     bearer_lease,
                     mints: entry.style.clone().filter(|s| s != "bearer"),
                     connection: entry.connection.clone(),
                     connect_callback: entry.connect_callback.clone(),
-                    probe: None,
                     max_requests,
                     tls,
                     accepts_plaintext: entry.accepts_plaintext
@@ -718,35 +711,24 @@ impl Snapshot {
                     upstream_name: entry.upstream_name.clone(),
                     private_reach: true,
                     provider_json: "{}".to_owned(),
-                    command: None,
                     params: entry.params.clone(),
                     hooks: entry.hooks.clone(),
+                    ..Member::default()
                 });
                 continue;
             }
             if let (None, None, Some(command)) = (provider, url, entry.command.as_ref()) {
+                let protocol = entry
+                    .protocol
+                    .clone()
+                    .or_else(|| spec.and_then(|s| s.protocols.first()).cloned())
+                    .unwrap_or_default();
                 members.push(Member {
                     name: entry.name.clone(),
                     provider: entry.name.clone(),
-                    protocol: entry
-                        .protocol
-                        .clone()
-                        .or_else(|| spec.and_then(|spec| spec.protocols.first()).cloned())
-                        .unwrap_or_default(),
+                    protocol,
                     upstream: entry.name.clone(),
-                    scheme: String::new(),
-                    host: String::new(),
-                    port: 0,
-                    authority: String::new(),
-                    prefix: String::new(),
-                    credential: None,
-                    bearer_lease: None,
-                    mints: None,
-                    connection: None,
-                    connect_callback: None,
-                    probe: None,
                     max_requests,
-                    tls: None,
                     accepts_plaintext: true,
                     upstream_name: entry.upstream_name.clone(),
                     private_reach: true,
@@ -754,6 +736,7 @@ impl Snapshot {
                     command: Some(command.clone()),
                     params: entry.params.clone(),
                     hooks: entry.hooks.clone(),
+                    ..Member::default()
                 });
                 continue;
             }
@@ -1133,49 +1116,48 @@ impl Snapshot {
 
 /// Extracts plane-owned member keys, whether unknown section member keys are refused, and the upstream name key.
 pub fn plane_member_keys(
-    image: &busbar_host::Image,
+    image: &Image,
     is_section: bool,
     members: &[String],
 ) -> (Vec<String>, bool, Option<String>) {
-    use busbar_plugin_sdk::json::{JsonContainerTrait as _, JsonValueTrait as _};
-    use busbar_plugin_sdk::plane::tag as pt;
-    use busbar_plugin_sdk::records::tag as g;
     let Ok(items) = image.describe() else {
         return (Vec::new(), false, None);
     };
-    let mut keys = Vec::new();
-    let mut strict = false;
-    let mut upstream_name = None;
+    let (mut keys, mut strict, mut upstream_name) = (Vec::new(), false, None);
     for rec in Records::new(&items).flatten() {
         match rec.tag {
             pt::D_WANT_KEY => {
-                if let Ok(k) = rec.text() {
-                    if !k.is_empty() && !keys.iter().any(|e| e == k) {
+                if let Some(k) = rec.text().ok().filter(|k| !k.is_empty()) {
+                    if !keys.iter().any(|e| e == k) {
                         keys.push(k.to_owned());
                     }
                 }
             }
             pt::D_PROVIDER_SCHEMA => {
-                if let Ok(text) = rec.text() {
-                    if let Ok(doc) = busbar_plugin_sdk::json::parse_value(text.as_bytes()) {
-                        if is_section
-                            && doc.get("additionalProperties").and_then(|v| v.as_bool())
-                                == Some(false)
-                        {
-                            strict = true;
-                        }
-                        if let Some(props) = doc.get("properties").and_then(|v| v.as_object()) {
-                            for (k, _) in props.iter() {
-                                if !keys.iter().any(|e| e == k) {
-                                    keys.push(k.to_owned());
-                                }
-                            }
+                if let Some(doc) = rec
+                    .text()
+                    .ok()
+                    .and_then(|t| json::parse_value(t.as_bytes()).ok())
+                {
+                    if is_section
+                        && doc.get("additionalProperties").and_then(|v| v.as_bool()) == Some(false)
+                    {
+                        strict = true;
+                    }
+                    for (k, _) in doc
+                        .get("properties")
+                        .and_then(|v| v.as_object())
+                        .into_iter()
+                        .flat_map(|o| o.iter())
+                    {
+                        if !keys.iter().any(|e| e == k) {
+                            keys.push(k.to_owned());
                         }
                     }
                 }
             }
             g::D_SCHEMA if upstream_name.is_none() => {
-                if let Ok(doc) = busbar_plugin_sdk::json::parse_value(rec.body) {
+                if let Ok(doc) = json::parse_value(rec.body) {
                     upstream_name = members.iter().find_map(|path| {
                         let parts: Vec<&str> = path.strip_prefix('/')?.split('/').collect();
                         find_upstream_name(&doc, &doc, &parts, 0)
@@ -1189,12 +1171,11 @@ pub fn plane_member_keys(
 }
 
 fn find_upstream_name(
-    root: &busbar_plugin_sdk::json::Value,
-    node: &busbar_plugin_sdk::json::Value,
+    root: &json::Value,
+    node: &json::Value,
     parts: &[&str],
     depth: u8,
 ) -> Option<String> {
-    use busbar_plugin_sdk::json::{JsonContainerTrait as _, JsonValueTrait as _};
     if depth > 8 {
         return None;
     }
@@ -1254,12 +1235,11 @@ fn decode_pattern_key(pat: &str) -> Option<(String, bool)> {
 }
 
 fn provider_schema_keys(text: &str) -> (Vec<(String, bool)>, bool) {
-    use busbar_plugin_sdk::json::{JsonContainerTrait as _, JsonValueTrait as _};
-    let Ok(doc) = busbar_plugin_sdk::json::parse_value(text.as_bytes()) else {
+    let Ok(doc) = json::parse_value(text.as_bytes()) else {
         return (Vec::new(), false);
     };
     let deny = doc.get("additionalProperties").and_then(|v| v.as_bool()) == Some(false);
-    let mut keys: Vec<(String, bool)> = doc
+    let mut keys: Vec<_> = doc
         .get("properties")
         .and_then(|v| v.as_object())
         .into_iter()
@@ -1283,32 +1263,32 @@ fn key_matches(allowed: &[(String, bool)], key: &str) -> bool {
 
 /// Validates non-core provider keys (`providers.<name>`) against the owning plane's `D_PROVIDER_SCHEMA`.
 #[must_use]
-pub fn judge_providers(images: &[busbar_host::Image], settled: &Settled) -> Vec<String> {
-    use busbar_plugin_sdk::json::{JsonContainerTrait as _, JsonValueTrait as _};
-    use busbar_plugin_sdk::records::tag as g;
+pub fn judge_providers(images: &[Image], settled: &Settled) -> Vec<String> {
     let mut style_keys: Vec<String> = vec!["command".into(), "resource".into()];
     for img in images
         .iter()
         .filter(|i| i.kind == busbar_plugin_sdk::ffi::KindCode::Auth)
     {
-        if let Ok(items) = img.describe() {
-            for rec in Records::new(&items)
+        for rec in img.describe().into_iter().flat_map(|b| {
+            Records::new(&b)
                 .flatten()
                 .filter(|r| r.tag == g::D_SCHEMA)
+                .map(|r| r.body.to_vec())
+                .collect::<Vec<_>>()
+        }) {
+            if let Some(props) = json::parse_value(&rec)
+                .ok()
+                .and_then(|d| d.get("properties").cloned())
             {
-                if let Ok(doc) = busbar_plugin_sdk::json::parse_value(rec.body) {
-                    if let Some(props) = doc.get("properties") {
-                        if let Some(obj) = props.as_object() {
-                            style_keys.extend(obj.iter().map(|(k, _)| k.to_owned()));
-                        }
-                        if let Some(sp) = props
-                            .get("settings")
-                            .and_then(|s| s.get("properties"))
-                            .and_then(|v| v.as_object())
-                        {
-                            style_keys.extend(sp.iter().map(|(k, _)| k.to_owned()));
-                        }
-                    }
+                if let Some(o) = props.as_object() {
+                    style_keys.extend(o.iter().map(|(k, _)| k.to_owned()));
+                }
+                if let Some(sp) = props
+                    .get("settings")
+                    .and_then(|s| s.get("properties"))
+                    .and_then(|v| v.as_object())
+                {
+                    style_keys.extend(sp.iter().map(|(k, _)| k.to_owned()));
                 }
             }
         }
@@ -1317,10 +1297,11 @@ pub fn judge_providers(images: &[busbar_host::Image], settled: &Settled) -> Vec<
     if settled.upgraded {
         return refusals;
     }
-    for p in &settled.providers {
-        if p.extra.is_empty() || p.protocol.is_empty() {
-            continue;
-        }
+    for p in settled
+        .providers
+        .iter()
+        .filter(|p| !p.extra.is_empty() && !p.protocol.is_empty())
+    {
         let Some(img) = images
             .iter()
             .find(|i| i.is_plane() && i.declared().protocols.iter().any(|w| w == &p.protocol))
@@ -1344,10 +1325,15 @@ pub fn judge_providers(images: &[busbar_host::Image], settled: &Settled) -> Vec<
             .map(|(k, _)| format!("`{k}`"))
             .collect::<Vec<_>>()
             .join(", ");
-        for k in p.extra.keys() {
-            if !style_keys.iter().any(|s| s == k) && !key_matches(&allowed, k) {
-                refusals.push(format!("providers.{}: unknown field `{k}`, expected one of {expected} for protocol `{}`", p.name, p.protocol));
-            }
+        for k in p
+            .extra
+            .keys()
+            .filter(|k| !style_keys.iter().any(|s| s == *k) && !key_matches(&allowed, k))
+        {
+            refusals.push(format!(
+                "providers.{}: unknown field `{k}`, expected one of {expected} for protocol `{}`",
+                p.name, p.protocol
+            ));
         }
     }
     refusals
@@ -1383,14 +1369,7 @@ fn project_provider(
 /// A minting credential's value, read straight into a buffer wiped on drop (its variable's or file's bytes adopted,
 /// never copied into a plain `String`), a file's trailing whitespace dropped; `None` when it is unset, unreadable, empty or
 /// `none`.
-fn secret_of(key: &busbar_config::Key) -> Option<busbar_plugin_sdk::secure::SecureVec> {
-    use busbar_plugin_sdk::secure::SecureVec;
-    let mut value = match key {
-        busbar_config::Key::Env(name) => SecureVec::from(std::env::var(name).ok()?.into_bytes()),
-        busbar_config::Key::File(path) => SecureVec::from(std::fs::read(path).ok()?),
-        busbar_config::Key::Text(text) => SecureVec::from(text.as_bytes()),
-        busbar_config::Key::Module { .. } | busbar_config::Key::None => return None,
-    };
+fn trim_secret(key: &CfgKey, mut value: SecureVec) -> Option<SecureVec> {
     let kept = value
         .as_slice()
         .iter()
@@ -1399,32 +1378,28 @@ fn secret_of(key: &busbar_config::Key) -> Option<busbar_plugin_sdk::secure::Secu
     if kept == 0 {
         return None;
     }
-    // A file's trailing newline is not part of its key (rc1's `Key::value`).
-    if matches!(key, busbar_config::Key::File(_)) {
+    if matches!(key, CfgKey::File(_)) {
         value.truncate(kept);
     }
     Some(value)
 }
 
+fn secret_of(key: &CfgKey) -> Option<SecureVec> {
+    let value = match key {
+        CfgKey::Env(name) => SecureVec::from(std::env::var(name).ok()?.into_bytes()),
+        CfgKey::File(path) => SecureVec::from(std::fs::read(path).ok()?),
+        CfgKey::Text(text) => SecureVec::from(text.as_bytes()),
+        CfgKey::Module { .. } | CfgKey::None => return None,
+    };
+    trim_secret(key, value)
+}
+
 fn resolve_secret(
-    key: &busbar_config::Key,
+    key: &CfgKey,
     custody: Option<&crate::secrets::SecretCustody>,
-) -> Option<busbar_plugin_sdk::secure::SecureVec> {
-    if let Some(custody) = custody {
-        if let Ok(Some(mut value)) = custody.resolve_key_sync(key) {
-            let kept = value
-                .as_slice()
-                .iter()
-                .rposition(|b| !b.is_ascii_whitespace())
-                .map_or(0, |at| at + 1);
-            if kept == 0 {
-                return None;
-            }
-            if matches!(key, busbar_config::Key::File(_)) {
-                value.truncate(kept);
-            }
-            return Some(value);
-        }
+) -> Option<SecureVec> {
+    if let Some(Ok(Some(value))) = custody.map(|c| c.resolve_key_sync(key)) {
+        return trim_secret(key, value);
     }
     secret_of(key)
 }
@@ -1479,43 +1454,42 @@ pub fn stdio_refusal(images: &[busbar_host::Image], settled: &Settled) -> Option
 /// Each member's minting binding (by member index; `None` for a member that mints nothing), opened over `images` on
 /// `transport` with the outbound store's trust: a binding that does not open refuses the generation.
 pub fn minters(
-    images: &[busbar_host::Image],
+    images: &[Image],
     settled: &Settled,
     snapshot: &Snapshot,
-    transport: &std::sync::Arc<busbar_host::kinds::Transport>,
-    records: Option<&std::sync::Arc<dyn busbar_host::needs::Records>>,
+    transport: &Arc<busbar_host::kinds::Transport>,
+    records: Option<&Arc<dyn busbar_host::needs::Records>>,
     audit: Option<&busbar_host::needs::Opening>,
-) -> Result<Vec<Option<std::sync::Arc<busbar_host::mint::Minter>>>, Refusal> {
+) -> Result<Vec<Option<Arc<Minter>>>, Refusal> {
     minters_with(images, settled, snapshot, transport, records, audit, None)
 }
 
 /// [`minters`] with an optional [`crate::secrets::SecretCustody`] for resolving `Key::Module` credentials.
 pub fn minters_with(
-    images: &[busbar_host::Image],
+    images: &[Image],
     settled: &Settled,
     snapshot: &Snapshot,
-    transport: &std::sync::Arc<busbar_host::kinds::Transport>,
-    records: Option<&std::sync::Arc<dyn busbar_host::needs::Records>>,
+    transport: &Arc<busbar_host::kinds::Transport>,
+    records: Option<&Arc<dyn busbar_host::needs::Records>>,
     audit: Option<&busbar_host::needs::Opening>,
     custody: Option<&crate::secrets::SecretCustody>,
-) -> Result<Vec<Option<std::sync::Arc<busbar_host::mint::Minter>>>, Refusal> {
-    // rc1's `bind_providers` before anything opens: every refusal, joined as rc1's boot joins them.
+) -> Result<Vec<Option<Arc<Minter>>>, Refusal> {
     let refused = judge_bindings(images, settled, snapshot);
     if !refused.is_empty() {
         return Err(Refusal::new(BOOT_FATAL, refused.join("; ")));
     }
-    let outbound = std::sync::Arc::new(settled.outbound.clone());
-    let mut opened: Vec<(&str, std::sync::Arc<busbar_host::mint::Minter>)> = Vec::new();
+    let outbound = Arc::new(settled.outbound.clone());
+    let mut opened: Vec<(&str, Arc<Minter>)> = Vec::new();
     let mut out = Vec::with_capacity(snapshot.members.len());
-    let open_minter = |spec: busbar_host::mint::Spec<'_>| {
-        busbar_host::mint::Minter::open(
+    let open_minter = |spec: mint::Spec<'_>| {
+        Minter::open(
             images,
             spec,
-            std::sync::Arc::clone(transport),
-            std::sync::Arc::clone(&outbound),
+            Arc::clone(transport),
+            Arc::clone(&outbound),
             audit,
         )
-        .map(std::sync::Arc::new)
+        .map(Arc::new)
     };
     for member in &snapshot.members {
         let Some(style) = &member.mints else {
@@ -1523,33 +1497,30 @@ pub fn minters_with(
             continue;
         };
         let Some(provider) = settled.provider(&member.provider) else {
-            // Inline registration referencing an operator-authored identity-providers instance.
-            if let Some((name, module, config, word)) = snapshot
-                .authored
-                .iter()
-                .find(|(name, _, _, _)| name == style)
+            if let Some((name, module, config, word)) =
+                snapshot.authored.iter().find(|(n, _, _, _)| n == style)
             {
                 if let Some((_, minter)) = opened.iter().find(|(p, _)| *p == name.as_str()) {
-                    out.push(Some(std::sync::Arc::clone(minter)));
+                    out.push(Some(Arc::clone(minter)));
                     continue;
                 }
-                let (bound_cfg, bound_secret) = if let Some(c) = custody {
-                    match busbar_host::mint::owner(
+                let (bound_cfg, bound_secret) = match custody.and_then(|c| {
+                    mint::owner(
                         images,
-                        name.as_str(),
+                        name,
                         word.as_deref().unwrap_or_default(),
-                        Some(module.as_str()),
-                    ) {
-                        Ok(image) => {
-                            let (rewritten, secrets, _) = c.bind_config(image, config)?;
-                            (Some(rewritten), secrets.into_iter().next())
-                        }
-                        Err(_) => (None, None),
+                        Some(module),
+                    )
+                    .ok()
+                    .map(|img| (c, img))
+                }) {
+                    Some((c, img)) => {
+                        let (rewritten, secrets, _) = c.bind_config(img, config)?;
+                        (Some(rewritten), secrets.into_iter().next())
                     }
-                } else {
-                    (None, None)
+                    None => (None, None),
                 };
-                let spec = busbar_host::mint::Spec {
+                let spec = mint::Spec {
                     provider: &member.name,
                     style: word.as_deref().unwrap_or_default(),
                     credential: bound_secret,
@@ -1557,19 +1528,17 @@ pub fn minters_with(
                     scope: None,
                     records: records.cloned(),
                     settings: None,
-                    name: Some(name.as_str()),
-                    module: Some(module.as_str()),
-                    config: Some(bound_cfg.as_deref().unwrap_or(config.as_str())),
-                    accept: busbar_host::egress::Accept(
-                        settled.accept(&["identity-providers", name.as_str()]),
-                    ),
+                    name: Some(name),
+                    module: Some(module),
+                    config: Some(bound_cfg.as_deref().unwrap_or(config)),
+                    accept: Accept(settled.accept(&["identity-providers", name])),
                 };
                 let minter = open_minter(spec)?;
-                opened.push((name.as_str(), std::sync::Arc::clone(&minter)));
+                opened.push((name, Arc::clone(&minter)));
                 out.push(Some(minter));
             } else if let Some(connection) = member.connection.as_deref() {
                 let inst_name = format!("{}-{}-connection", snapshot.term, member.name);
-                let spec = busbar_host::mint::Spec {
+                let spec = mint::Spec {
                     provider: &member.name,
                     style,
                     credential: None,
@@ -1580,7 +1549,7 @@ pub fn minters_with(
                     name: Some(&inst_name),
                     module: None,
                     config: None,
-                    accept: busbar_host::egress::Accept(u8::from(member.accepts_plaintext)),
+                    accept: Accept(u8::from(member.accepts_plaintext)),
                 };
                 out.push(Some(open_minter(spec)?));
             } else {
@@ -1589,105 +1558,75 @@ pub fn minters_with(
             continue;
         };
         if let Some((_, minter)) = opened.iter().find(|(p, _)| *p == provider.name) {
-            out.push(Some(std::sync::Arc::clone(minter)));
+            out.push(Some(Arc::clone(minter)));
             continue;
         }
         let mut legacy_keyfile_defer = false;
         let credential = match provider.api_key.as_ref() {
-            None => None,
-            Some(busbar_config::Key::None) => None,
-            Some(key) => {
-                // 1.5.5 jwt-bearer key-file migration (A-M2): an env var holding a filename rather than
-                // inline JSON is validated as an existing regular file before write-back converts it.
-                if settled.upgraded && style == "jwt-bearer" {
-                    if let busbar_config::Key::Env(var) = key {
-                        if let Ok(val) = std::env::var(var) {
-                            if !val.trim_start().starts_with('{') {
-                                let regular = !val.is_empty()
-                                    && !val.chars().any(char::is_control)
-                                    && std::fs::metadata(&val).is_ok_and(|m| m.is_file());
-                                if !regular {
-                                    return Err(Refusal::new(
-                                        BOOT_FATAL,
-                                        format!(
-                                            "CONFIG: `auth.{}-outbound`: `/credential` was not converted to an existing key file",
-                                            provider.name
-                                        ),
-                                    ));
-                                }
-                                let file_key =
-                                    busbar_config::Key::File(std::path::PathBuf::from(&val));
-                                match custody.map(|c| c.resolve_key_coded_sync(&file_key)) {
-                                    Some(Ok(bytes)) => bytes,
-                                    Some(Err(_)) => {
-                                        // Over-bound regular file: let write_back convert it to `{ file: }`
-                                        // first; boot.rs refuses it immediately after write_back with BUSBAR-8020.
-                                        legacy_keyfile_defer = true;
-                                        None
-                                    }
-                                    None => resolve_secret(&file_key, None),
-                                }
-                            } else {
-                                resolve_secret(key, custody)
-                            }
-                        } else {
-                            resolve_secret(key, custody)
+            None | Some(CfgKey::None) => None,
+            Some(key) => match (settled.upgraded && style == "jwt-bearer", key) {
+                (true, CfgKey::Env(var)) => match std::env::var(var) {
+                    Ok(val) if !val.trim_start().starts_with('{') => {
+                        let ok = !val.is_empty()
+                            && !val.chars().any(char::is_control)
+                            && std::fs::metadata(&val).is_ok_and(|m| m.is_file());
+                        if !ok {
+                            return Err(Refusal::new(
+                                BOOT_FATAL,
+                                format!("CONFIG: `auth.{}-outbound`: `/credential` was not converted to an existing key file", provider.name),
+                            ));
                         }
-                    } else {
-                        resolve_secret(key, custody)
+                        let fk = CfgKey::File(std::path::PathBuf::from(&val));
+                        match custody.map(|c| c.resolve_key_coded_sync(&fk)) {
+                            Some(Ok(bytes)) => bytes,
+                            Some(Err(_)) => {
+                                legacy_keyfile_defer = true;
+                                None
+                            }
+                            None => resolve_secret(&fk, None),
+                        }
                     }
-                } else if let Some(c) = custody {
-                    match c.resolve_key_coded_sync(key) {
+                    _ => resolve_secret(key, custody),
+                },
+                _ => match custody {
+                    Some(c) => match c.resolve_key_coded_sync(key) {
                         Ok(bytes) => bytes,
                         Err((code, _))
-                            if matches!(
-                                key,
-                                busbar_config::Key::File(_) | busbar_config::Key::Module { .. }
-                            ) =>
+                            if matches!(key, CfgKey::File(_) | CfgKey::Module { .. }) =>
                         {
-                            let module = match key {
-                                busbar_config::Key::File(_) => "file",
-                                busbar_config::Key::Module { module, .. } => module.as_str(),
+                            let m = match key {
+                                CfgKey::File(_) => "file",
+                                CfgKey::Module { module, .. } => module.as_str(),
                                 _ => "env",
                             };
                             let class = crate::secrets::SecretCustody::class_text(code);
                             return Err(Refusal::new(
                                 8020,
-                                format!(
-                                    "provider '{}' api_key (secret module '{module}') did not resolve: {class}",
-                                    provider.name
-                                ),
+                                format!("provider '{}' api_key (secret module '{m}') did not resolve: {class}", provider.name),
                             ));
                         }
                         Err(_) => None,
-                    }
-                } else {
-                    resolve_secret(key, None)
-                }
-            }
+                    },
+                    None => resolve_secret(key, None),
+                },
+            },
         };
         if legacy_keyfile_defer {
             out.push(None);
             continue;
         }
         let mut bound = Bound::of(snapshot, member, provider, style);
-        let mut authored_secret: Option<busbar_plugin_sdk::secure::SecureVec> = None;
-        if bound.module.is_some() {
-            if let (Some(c), Some(cfg)) = (custody, bound.config.as_deref()) {
-                if let Ok(image) =
-                    busbar_host::mint::owner(images, &bound.name, &bound.style, bound.module)
-                {
-                    let (rewritten, secrets, _) = c.bind_config(image, cfg)?;
-                    bound.config = Some(rewritten);
-                    authored_secret = secrets.into_iter().next();
-                }
+        let mut authored_secret: Option<SecureVec> = None;
+        if let (Some(_), Some(c), Some(cfg)) = (bound.module, custody, bound.config.as_deref()) {
+            if let Ok(img) = mint::owner(images, &bound.name, &bound.style, bound.module) {
+                let (rewritten, secrets, _) = c.bind_config(img, cfg)?;
+                bound.config = Some(rewritten);
+                authored_secret = secrets.into_iter().next();
             }
         }
-        let spec = busbar_host::mint::Spec {
+        let spec = mint::Spec {
             provider: &provider.name,
             style: &bound.style,
-            // An authored instance holds its own credential in its own settings (bound to `$secret`);
-            // core's implicit binding carries the entry's key.
             credential: if bound.module.is_some() {
                 authored_secret
             } else {
@@ -1697,17 +1636,16 @@ pub fn minters_with(
             scope: provider.scope.as_deref(),
             records: records.cloned(),
             settings: bound.settings,
-            name: Some(bound.name.as_str()),
+            name: Some(&bound.name),
             module: bound.module,
             config: bound.config.as_deref(),
-            // An authored instance is judged by its own block's acceptance; core's binding by the provider's.
-            accept: busbar_host::egress::Accept(match bound.module {
-                Some(_) => settled.accept(&["identity-providers", bound.name.as_str()]),
+            accept: Accept(match bound.module {
+                Some(_) => settled.accept(&["identity-providers", &bound.name]),
                 None => provider.accept,
             }),
         };
         let minter = open_minter(spec)?;
-        opened.push((provider.name.as_str(), std::sync::Arc::clone(&minter)));
+        opened.push((&provider.name, Arc::clone(&minter)));
         out.push(Some(minter));
     }
     Ok(out)
@@ -1985,28 +1923,23 @@ pub fn judge_styled(images: &[busbar_host::Image], settled: &Settled) -> Vec<Str
 
 /// The NEED answers `--validate`'s opens use (rc1's bootstrap NEEDs): the data listener's client transport, the
 /// outbound store's trust, no records. `None` when the transport does not open (boot refuses that itself).
-fn validate_opening(
-    images: &[busbar_host::Image],
-    settled: &Settled,
-) -> Option<busbar_host::needs::Opening> {
+fn validate_opening(images: &[Image], settled: &Settled) -> Option<busbar_host::needs::Opening> {
     let image = busbar_host::carriers::supplier(images, "listen").ok()?;
     let transport = busbar_host::kinds::Transport::open(image, "listen").ok()?;
     Some(busbar_host::needs::Opening::new(
-        std::sync::Arc::new(transport),
-        std::sync::Arc::new(settled.outbound.clone()),
+        Arc::new(transport),
+        Arc::new(settled.outbound.clone()),
         None,
     ))
 }
 
-/// A credential reference as rc1 renders it (`shorthand_of`): the operator's `env:<NAME>` or `file:<path>`, `none`.
-fn reference_of(key: &busbar_config::Key) -> String {
+fn reference_of(key: &CfgKey) -> String {
     match key {
-        busbar_config::Key::Env(name) => format!("env:{name}"),
-        busbar_config::Key::File(path) => format!("file:{}", path.display()),
-        busbar_config::Key::Module { module, .. } => format!("module:{module}"),
-        busbar_config::Key::None => "none".to_owned(),
-        // An inline literal is refused at load (INLINE_LITERAL); it is never named.
-        busbar_config::Key::Text(_) => "inline".to_owned(),
+        CfgKey::Env(name) => format!("env:{name}"),
+        CfgKey::File(path) => format!("file:{}", path.display()),
+        CfgKey::Module { module, .. } => format!("module:{module}"),
+        CfgKey::None => "none".to_owned(),
+        CfgKey::Text(_) => "inline".to_owned(),
     }
 }
 

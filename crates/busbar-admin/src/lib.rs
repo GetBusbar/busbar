@@ -443,16 +443,13 @@ impl Admin {
             .collect();
         self.shapes = images
             .iter()
-            .filter(|image| image.kind == busbar_plugin_sdk::ffi::KindCode::Auth)
-            .filter_map(|image| {
-                let describe = image.describe().ok()?;
-                let declared = busbar_plugin_sdk::host_side::codec::auth::decode_issued_shape(
-                    busbar_plugin_sdk::records::Records::new(&describe),
-                );
-                declared
+            .filter(|i| i.kind == busbar_plugin_sdk::ffi::KindCode::Auth)
+            .filter_map(|i| {
+                let d = i.describe().ok()?;
+                busbar_plugin_sdk::host_side::codec::auth::decode_issued_shape(Records::new(&d))
                     .ok()
                     .flatten()
-                    .map(|(kind, shape)| (kind.into_string(), shape))
+                    .map(|(k, s)| (k.into_string(), s))
             })
             .collect();
         self
@@ -530,7 +527,7 @@ impl Admin {
     /// Audits a rejected non-read key route attempt (`key.create`, `key.update`, `key.delete`, `key.rotate`, `key.revoke`).
     /// Applied mutations commit their audit row atomically inside `Keys` in the same store transaction.
     fn audit_key_rejected(&self, who: &Who, method: &str, route: &str) {
-        let (action, resource) = match (
+        let (act, res) = match (
             method,
             route.strip_prefix("/keys/").map(|r| (r, r.split_once('/'))),
         ) {
@@ -542,12 +539,12 @@ impl Admin {
             (_, Some((r, _))) => ("key.mutate", format!("key:{r}")),
             _ => ("key.mutate", "key".to_owned()),
         };
-        if let Err(why) =
-            self.node
-                .ledger()
-                .try_admin(action, &resource, "rejected", &who.principal)
+        if let Err(why) = self
+            .node
+            .ledger()
+            .try_admin(act, &res, "rejected", &who.principal)
         {
-            eprintln!("ERROR busbar: audit persist failed action={action} resource={resource} error={why}");
+            eprintln!("ERROR busbar: audit persist failed action={act} resource={res} error={why}");
         }
     }
 
@@ -789,7 +786,7 @@ impl Admin {
                 if !replayed && is_key_mutation(method, route) {
                     if answer.status < 300 {
                         self.node.ledger().seal_admin(answer.status);
-                    } else if answer.status < 500 {
+                    } else if !keys::is_indeterminate(&answer) {
                         self.audit_key_rejected(who, method, route);
                     }
                 }
@@ -1605,6 +1602,38 @@ mod tests {
             1,
             "live chain must stay intact on lockout refusal"
         );
+
+        // R4-04: definite 500 (no signing key) releases Idempotency-Key so retry succeeds once configured.
+        let r5_admin = self::admin(Chain(vec![Link::Keys]), false);
+        r5_admin.node.keys().resign(None);
+        let req_ns = request(
+            &[("Idempotency-Key", "mint-idem-r5-nosign")],
+            br#"{"name":"ns"}"#,
+        );
+        assert_eq!(r5_admin.route(&who, "POST", "/keys", &req_ns).status, 500);
+        r5_admin.node.keys().resign(Some(
+            busbar_engine::tokens::Signer::of_secret(&[7; 32]).expect("s"),
+        ));
+        assert_eq!(
+            r5_admin.route(&who, "POST", "/keys", &req_ns).status,
+            201,
+            "definite 500 must release Idempotency-Key reservation"
+        );
+
+        // R4-05: clearing an already-empty /overlay/root is a true no-op (changed:false, version/ETag unchanged).
+        let gen_before = r5_admin.groups.generation();
+        let etag_before = r5_admin.etag();
+        let noop = rt
+            .block_on(r5_admin.config_write(&who, "DELETE", "/overlay/root", &clear_req))
+            .expect("noop clear");
+        assert_eq!(noop.status, 200);
+        assert!(
+            noop.body.contains(r#""changed":false"#),
+            "empty root overlay clear must report changed:false: {}",
+            noop.body
+        );
+        assert_eq!(r5_admin.groups.generation(), gen_before);
+        assert_eq!(r5_admin.etag(), etag_before);
     }
 }
 #[cfg(test)]

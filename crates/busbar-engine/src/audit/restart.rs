@@ -206,15 +206,8 @@ fn stable_identity(configured: Option<&str>) -> Result<String, String> {
     match configured {
         Some(id) if id != kept => Err(busbar_errors::Refusal::new(
             1059,
-            format!(
-                "node.id is `{id}` but the node identity {} kept in this node's data directory is `{kept}`; boot \
-                 refuses to start rather than run this node under another identity or rewrite the kept one. Remove \
-                 node.id (or set it to `{kept}`) to boot as this node, or point BUSBAR_DATA_DIR at the data directory \
-                 of node `{id}`",
-                path.display()
-            ),
-        )
-        .to_string()),
+            format!("node.id is `{id}` but the node identity {} kept in this node's data directory is `{kept}`; boot refuses to start rather than run this node under another identity or rewrite the kept one. Remove node.id (or set it to `{kept}`) to boot as this node, or point BUSBAR_DATA_DIR at the data directory of node `{id}`", path.display()),
+        ).to_string()),
         _ => Ok(kept),
     }
 }
@@ -285,12 +278,7 @@ impl Registry {
         let (held_lease, held_claim) = (plain(read.first()), plain(read.get(1)));
         if let Some(holder) = held_claim.as_deref().and_then(Assignment::parse) {
             if live(store, &scope, holder, now).await? {
-                return Err(format!(
-                    "NODE_IDENTITY_FORKED: node identity {stable} is held by live incarnation node_{:016x}; a \
-                     copied data directory starts a second node with the same identity: give this node its own \
-                     data directory",
-                    holder.id
-                ));
+                return Err(format!("NODE_IDENTITY_FORKED: node identity {stable} is held by live incarnation node_{:016x}; a copied data directory starts a second node with the same identity: give this node its own data directory", holder.id));
             }
         }
         let lease = lease(holder, now.saturating_add(LEASE_TTL_MS));
@@ -336,7 +324,6 @@ impl Registry {
         }
     }
 
-    /// Renews this writer's lease (rc1's lease renewal), against the row it last wrote.
     pub(super) async fn renew(&self) -> Result<(), String> {
         let now = self
             .store
@@ -359,7 +346,6 @@ impl Registry {
         }
     }
 
-    /// A clean stop: the node's `stop:` row, written once.
     pub(super) async fn stop(&self) -> Result<(), String> {
         let now = self
             .store
@@ -368,17 +354,14 @@ impl Registry {
             .map_err(store_error)?
             .saturating_mul(1000)
             .to_be_bytes();
-        let key = key("stop:", &self.node.to_be_bytes());
+        let k = key("stop:", &self.node.to_be_bytes());
         let ops = [
-            absent(&self.scope, SCHEMA, &key),
-            put(&self.scope, SCHEMA, &key, &now),
+            absent(&self.scope, SCHEMA, &k),
+            put(&self.scope, SCHEMA, &k, &now),
         ];
         self.store.commit(&ops).await.map(drop).map_err(store_error)
     }
 
-    /// THE PREDECESSOR SEALER (rc1 §3.6.2): seals every dead node registered on this host that has no seal row yet,
-    /// signing with `deployment`. Answers what it could not seal; a node it cannot seal now is left for a later
-    /// process.
     pub(super) async fn seal_predecessors(&self, deployment: &LocalSigner) -> Vec<String> {
         let mut findings = Vec::new();
         if self.host.is_empty() {
@@ -388,18 +371,14 @@ impl Registry {
             Ok(nodes) => nodes,
             Err(why) => return vec![why],
         };
-        for assignment in nodes {
-            if let Err(why) = self.seal_one(assignment, deployment).await {
-                findings.push(format!(
-                    "audit predecessor node_{:016x}: {why}",
-                    assignment.id
-                ));
+        for a in nodes {
+            if let Err(why) = self.seal_one(a, deployment).await {
+                findings.push(format!("audit predecessor node_{:016x}: {why}", a.id));
             }
         }
         findings
     }
 
-    /// Every node registered on this host but this one whose assignment matches its reservation.
     async fn host_nodes(&self) -> Result<Vec<Assignment>, String> {
         let prefix = key("host:", format!("{}\0", self.host).as_bytes());
         let (mut rows, mut after) = (Vec::new(), None::<Vec<u8>>);
@@ -409,41 +388,32 @@ impl Registry {
                 .scan(&self.scope, SCHEMA, &prefix, after.as_deref())
                 .await
                 .map_err(store_error)?;
-            rows.extend(
-                page.rows
-                    .into_iter()
-                    .map(|(_, value)| value.as_slice().to_vec()),
-            );
+            rows.extend(page.rows.into_iter().map(|(_, v)| v.as_slice().to_vec()));
             match page.next {
                 Some(next) => after = Some(next),
                 None => break,
             }
         }
-        let primary = key("host:", self.host.as_bytes());
         let primary = self
             .store
-            .get(&self.scope, SCHEMA, &primary)
+            .get(&self.scope, SCHEMA, &key("host:", self.host.as_bytes()))
             .await
             .map_err(store_error)?;
         rows.extend(plain(Some(&primary)));
         let mut out: Vec<Assignment> = Vec::new();
         for row in rows {
-            let Some(assignment) = Assignment::parse(&row).filter(|a| a.id != self.node) else {
+            let Some(a) = Assignment::parse(&row).filter(|a| a.id != self.node) else {
                 continue;
             };
             let reserved = self
                 .store
-                .get(
-                    &self.scope,
-                    SCHEMA,
-                    &key("id:", &assignment.id.to_be_bytes()),
-                )
+                .get(&self.scope, SCHEMA, &key("id:", &a.id.to_be_bytes()))
                 .await
                 .map_err(store_error)?;
-            let genuine =
-                plain(Some(&reserved)).is_some_and(|reserved| reserved == assignment.bytes());
-            if genuine && !out.iter().any(|a| a.id == assignment.id) {
-                out.push(assignment);
+            if plain(Some(&reserved)).is_some_and(|r| r == a.bytes())
+                && !out.iter().any(|x| x.id == a.id)
+            {
+                out.push(a);
             }
         }
         Ok(out)
@@ -589,24 +559,19 @@ async fn live(
     holder: Assignment,
     now: u64,
 ) -> Result<bool, String> {
+    let (sk, wk) = (
+        key("stop:", &holder.id.to_be_bytes()),
+        writer_key(holder.epoch, holder.writer),
+    );
     let read = store
-        .read(&[
-            (
-                scope,
-                SCHEMA,
-                key("stop:", &holder.id.to_be_bytes()).as_slice(),
-            ),
-            (
-                scope,
-                SCHEMA,
-                writer_key(holder.epoch, holder.writer).as_slice(),
-            ),
-        ])
+        .read(&[(scope, SCHEMA, &sk), (scope, SCHEMA, &wk)])
         .await
         .map_err(store_error)?;
-    let stopped = plain(read.first()).is_some();
-    let expires = plain(read.get(1)).as_deref().and_then(lease_expiry);
-    Ok(!stopped && expires.is_some_and(|expires| expires > now))
+    Ok(plain(read.first()).is_none()
+        && plain(read.get(1))
+            .as_deref()
+            .and_then(lease_expiry)
+            .is_some_and(|e| e > now))
 }
 
 /// Where a chain stops being vouched for (rc1's `BreakAt`).
@@ -685,11 +650,13 @@ fn item(frame: &Frame, bootstrap: &PublicKey) -> Result<Option<Item>, ()> {
             return None;
         }
         let (seq, prev, hash, ms) = (r.num()?, r.bytes32()?, r.bytes32()?, r.num()?);
-        let node = super::heads::head_of(&frame.body)?.0;
-        let whole = super::chain::recomputes(&frame.body, at);
+        let (node, whole) = (
+            super::heads::head_of(&frame.body)?.0,
+            super::chain::recomputes(&frame.body, at),
+        );
         let mut certifies = None;
         if tag == Some(CERT_TAG) {
-            let (_, key_id, _, public, signed_by, signature) = (
+            let (_, key_id, _, public, signed_by, sig) = (
                 r.num()?,
                 r.text()?,
                 r.text()?,
@@ -699,7 +666,7 @@ fn item(frame: &Frame, bootstrap: &PublicKey) -> Result<Option<Item>, ()> {
             );
             let preimage = super::chain::cert_preimage(node, seq, &prev, key_id, public);
             let signed = signed_by == &*bootstrap.key_id
-                && busbar_crypto::verify(bootstrap, &preimage, signature).is_ok();
+                && busbar_crypto::verify(bootstrap, &preimage, sig).is_ok();
             certifies = Some((PublicKey::new(SigAlg::Ed25519, public), signed));
         }
         Some(Line {
@@ -716,18 +683,11 @@ fn item(frame: &Frame, bootstrap: &PublicKey) -> Result<Option<Item>, ()> {
     Ok(Some(header().map_or(Item::Undecodable(at), Item::Line)))
 }
 
-/// THE RESTART WALK (rc1's §3.6.0, its reference walk with certified pages): node `node`'s journal `frames`, oldest
-/// first, from its newest page stamp that verifies (under the deployment key `bootstrap`, or under a key a
-/// certificate line of the deployment key certifies and no later certificate, final or after-restart page ended)
-/// through its links to its tail, and whether that tail is a crash leftover of `host` no longer than a crash leaves.
 pub(super) fn walk(frames: &[Frame], node: u64, host: &str, bootstrap: &PublicKey) -> Walked {
     let mut items = Vec::new();
-    for frame in frames
-        .iter()
-        .filter(|frame| frame.class == Class::Transaction)
-    {
+    for frame in frames.iter().filter(|f| f.class == Class::Transaction) {
         match item(frame, bootstrap) {
-            Ok(Some(item)) => items.push(item),
+            Ok(Some(it)) => items.push(it),
             Ok(None) => {}
             Err(()) => return Walked::Unsupported,
         }
@@ -735,32 +695,27 @@ pub(super) fn walk(frames: &[Frame], node: u64, host: &str, bootstrap: &PublicKe
     let lines: Vec<(usize, &Line)> = items
         .iter()
         .enumerate()
-        .filter_map(|(i, item)| match item {
-            Item::Line(line) => Some((i, line)),
+        .filter_map(|(i, it)| match it {
+            Item::Line(l) => Some((i, l)),
             _ => None,
         })
         .collect();
     let Some(&(_, tail)) = lines.last() else {
         return Walked::Nothing { through: 0 };
     };
-    // Step 1: the newest page stamp that verifies at its endpoint is the anchor.
     let (mut anchor, mut failed, mut stamped) = (None, false, false);
-    for (i, item) in items.iter().enumerate().rev() {
-        let Item::Stamp(at, stamp) = item else {
-            continue;
-        };
+    for (i, it) in items.iter().enumerate().rev() {
+        let Item::Stamp(at, stamp) = it else { continue };
         stamped = true;
         if stamp.sig_alg != ED25519 {
             return Walked::Unsupported;
         }
-        let end = lines
-            .iter()
-            .find(|(j, line)| line.seq == stamp.to && *j < i);
-        let ends = end.is_some_and(|(_, line)| {
-            stamp.node == node && line.node == node && line.whole && line.hash == stamp.fingerprint
+        let end = lines.iter().find(|(j, l)| l.seq == stamp.to && *j < i);
+        let ends = end.is_some_and(|(_, l)| {
+            stamp.node == node && l.node == node && l.whole && l.hash == stamp.fingerprint
         });
         if ends && genuine(&items, i, *at, stamp, node, bootstrap) {
-            anchor = end.map(|&(j, line)| (j, line, stamp));
+            anchor = end.map(|&(j, l)| (j, l, stamp));
             break;
         }
         failed = true;

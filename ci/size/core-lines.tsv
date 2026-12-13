@@ -308,7 +308,7 @@
 # crate	lines
 
 busbar	13
-busbar-admin	8306
+busbar-admin	8304
 busbar-artifact-metadata	788
 busbar-artifact-verifier	3974
 busbar-config	7325
@@ -316,7 +316,7 @@ busbar-contract	20428
 busbar-core	1727
 busbar-crypto	3452
 busbar-crypto-backend	1797
-busbar-engine	32926
+busbar-engine	32925
 busbar-errors	48
 busbar-ffi	5104
 busbar-host	8932
@@ -325,4 +325,4 @@ busbar-plugin-sdk	39189
 busbar-ports	2734
 busbar-seal	41
 plugin-loader	21514
-total	160034
+total	160031

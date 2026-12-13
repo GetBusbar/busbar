@@ -2198,10 +2198,13 @@ fn bounded_inspector_kills_on_timeout_and_output_overflow() {
     let _ = std::fs::remove_file(&pid_file);
     let t0 = std::time::Instant::now();
     let timed = run_bounded_command(
-        sh(&format!("echo $$ > '{}'; sleep 5", pid_file.display())),
+        sh(&format!(
+            "echo $$ > '{p}.tmp' && mv '{p}.tmp' '{p}'; sleep 5",
+            p = pid_file.display()
+        )),
         b"",
         1024,
-        std::time::Duration::from_millis(120),
+        std::time::Duration::from_millis(400),
     );
     let elapsed = t0.elapsed();
     assert!(
@@ -2212,24 +2215,24 @@ fn bounded_inspector_kills_on_timeout_and_output_overflow() {
         elapsed < std::time::Duration::from_secs(2),
         "timeout must not block; took {elapsed:?}"
     );
-    if let Ok(pid) = std::fs::read_to_string(&pid_file) {
-        let pid = pid.trim();
-        let ps = std::process::Command::new("ps")
-            .args(["-o", "stat=", "-p", pid])
-            .output()
-            .expect("ps");
-        let stat = String::from_utf8_lossy(&ps.stdout);
-        assert!(
-            !ps.status.success() || stat.trim().is_empty(),
-            "timed-out child pid {pid} must be reaped (ps stat={stat:?})"
-        );
-    }
+    let pid = std::fs::read_to_string(&pid_file).expect("child must write pid before timeout");
+    let pid = pid.trim();
+    assert!(!pid.is_empty(), "pid file must be non-empty");
+    let ps = std::process::Command::new("ps")
+        .args(["-o", "stat=", "-p", pid])
+        .output()
+        .expect("ps");
+    let stat = String::from_utf8_lossy(&ps.stdout);
+    assert!(
+        !ps.status.success() || stat.trim().is_empty(),
+        "timed-out child pid {pid} must be reaped (ps stat={stat:?})"
+    );
     let _ = std::fs::remove_file(&pid_file);
-    // Descendant holding inherited stdout/stderr/stdin with a large unread payload must not block completion or leak threads.
+    // Descendant holding inherited stdout/stderr/stdin with a large unread payload must not block completion or write to disk after exit.
     let big_payload = vec![b'x'; 256 * 1024];
     let t1 = std::time::Instant::now();
     let descendant = run_bounded_command(
-        sh("sleep 3 & printf ok"),
+        sh("(sleep 1; printf after-exit) & printf ok"),
         &big_payload,
         1024,
         std::time::Duration::from_secs(2),
@@ -2238,7 +2241,7 @@ fn bounded_inspector_kills_on_timeout_and_output_overflow() {
         descendant
             .as_ref()
             .is_ok_and(|(st, out, _)| st.success() && out == b"ok"),
-        "descendant holding stdio must not block regular-file capture: {descendant:?}"
+        "descendant holding stdio must not block socket capture: {descendant:?}"
     );
     assert!(
         t1.elapsed() < std::time::Duration::from_secs(1),
