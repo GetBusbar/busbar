@@ -226,13 +226,31 @@ fn socket(addr: SocketAddr) -> std::io::Result<std::net::TcpListener> {
 /// The serving workers.
 #[derive(Debug)]
 pub struct Running {
+    accept_stop: Option<watch::Sender<bool>>,
+    listeners_open: Option<Arc<std::sync::atomic::AtomicUsize>>,
     stop: watch::Sender<bool>,
     threads: Vec<JoinHandle<()>>,
 }
 
 impl Running {
-    /// Stops every worker: no new connection is accepted, the open ones end with their worker.
-    pub fn stop(self) {
+    /// Phase 1 of shutdown: closes all listening sockets and waits for accept loops to exit.
+    pub fn stop_accepting(&mut self) {
+        if let Some(accept_stop) = self.accept_stop.take() {
+            let _ = accept_stop.send(true);
+            if let Some(open) = self.listeners_open.take() {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while open.load(std::sync::atomic::Ordering::Acquire) > 0
+                    && Instant::now() < deadline
+                {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            }
+        }
+    }
+
+    /// Stops every worker: closes all listening sockets first, then drains open sessions/requests.
+    pub fn stop(mut self) {
+        self.stop_accepting();
         let _ = self.stop.send(true);
         for thread in self.threads {
             let _ = thread.join();
@@ -264,17 +282,29 @@ pub fn serve<E: Exchange>(listeners: Vec<Listener>, exchange: Arc<E>) -> Result<
             ));
         }
     }
+    let (accept_stop, accept_stopped) = watch::channel(false);
     let (stop, stopped) = watch::channel(false);
+    let listeners_open = Arc::new(std::sync::atomic::AtomicUsize::new(workers));
     let mut threads = Vec::with_capacity(workers);
     for (n, share) in shares.into_iter().enumerate() {
-        let (exchange, stopped) = (Arc::clone(&exchange), stopped.clone());
+        let (exchange, accept_stopped, stopped, open) = (
+            Arc::clone(&exchange),
+            accept_stopped.clone(),
+            stopped.clone(),
+            Arc::clone(&listeners_open),
+        );
         let thread = std::thread::Builder::new()
             .name(format!("busbar-worker-{n}"))
-            .spawn(move || worker(share, exchange, stopped))
+            .spawn(move || worker(share, exchange, accept_stopped, stopped, open))
             .map_err(|e| Refusal::new(BOOT_FATAL, format!("cannot start a worker: {e}")))?;
         threads.push(thread);
     }
-    Ok(Running { stop, threads })
+    Ok(Running {
+        accept_stop: Some(accept_stop),
+        listeners_open: Some(listeners_open),
+        stop,
+        threads,
+    })
 }
 
 /// A background task the node runs off the data path (the health probers): one thread `name` with its own
@@ -300,6 +330,8 @@ where
         })
         .map_err(|e| Refusal::new(BOOT_FATAL, format!("cannot start {name}: {e}")))?;
     Ok(Running {
+        accept_stop: None,
+        listeners_open: None,
         stop,
         threads: vec![thread],
     })
@@ -338,14 +370,22 @@ impl Drop for ConnGuard {
 }
 
 /// One worker: its runtime, its sockets, until the stop, draining open connections cleanly.
-fn worker<E: Exchange>(share: Share, exchange: Arc<E>, mut stopped: watch::Receiver<bool>) {
+fn worker<E: Exchange>(
+    share: Share,
+    exchange: Arc<E>,
+    mut accept_stopped: watch::Receiver<bool>,
+    mut stopped: watch::Receiver<bool>,
+    listeners_open: Arc<std::sync::atomic::AtomicUsize>,
+) {
     let Ok(runtime) = crate::rt::current_thread() else {
+        listeners_open.fetch_sub(1, std::sync::atomic::Ordering::Release);
         return;
     };
     let local = tokio::task::LocalSet::new();
     local.block_on(&runtime, async move {
         let active = Rc::new(Cell::new(0usize));
         let drained = Rc::new(tokio::sync::Notify::new());
+        let mut accept_handles = Vec::with_capacity(share.len());
         for (socket, transport, upgrades, tls, gate) in share {
             if let Ok(listener) = TcpListener::from_std(socket) {
                 let door = Door {
@@ -354,18 +394,25 @@ fn worker<E: Exchange>(share: Share, exchange: Arc<E>, mut stopped: watch::Recei
                     tls,
                     gate,
                 };
-                tokio::task::spawn_local(accept(
+                accept_handles.push(tokio::task::spawn_local(accept(
                     listener,
                     door,
                     Arc::clone(&exchange),
+                    accept_stopped.clone(),
                     stopped.clone(),
                     Rc::clone(&active),
                     Rc::clone(&drained),
-                ));
+                )));
             }
         }
+        let _ = accept_stopped.wait_for(|stop| *stop).await;
+        for handle in accept_handles {
+            handle.abort();
+            let _ = handle.await;
+        }
+        listeners_open.fetch_sub(1, std::sync::atomic::Ordering::Release);
         let _ = stopped.wait_for(|stop| *stop).await;
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
         while active.get() > 0 {
             if tokio::time::timeout_at(deadline, drained.notified())
                 .await
@@ -381,7 +428,8 @@ async fn accept<E: Exchange>(
     listener: TcpListener,
     door: Door,
     exchange: Arc<E>,
-    mut stopped: watch::Receiver<bool>,
+    mut accept_stopped: watch::Receiver<bool>,
+    stopped: watch::Receiver<bool>,
     active: Rc<Cell<usize>>,
     drained: Rc<tokio::sync::Notify>,
 ) {
@@ -389,7 +437,7 @@ async fn accept<E: Exchange>(
     loop {
         let accepted = tokio::select! {
             biased;
-            _ = stopped.wait_for(|s| *s) => return,
+            _ = accept_stopped.wait_for(|s| *s) => return,
             res = listener.accept() => res,
         };
         match accepted {
@@ -1310,7 +1358,15 @@ impl Upstream {
             Some(client) => {
                 let offered = (!p.is_empty() && p != "h2c").then(|| client.with_alpn(p));
                 match crate::tls::connect(offered.as_ref().unwrap_or(client), host, socket).await {
-                    Ok(s) => (alpn_str(s.get_ref().1.alpn_protocol(), p), Box::new(s)),
+                    Ok(s) => {
+                        let negotiated = s.get_ref().1.alpn_protocol();
+                        if p == "h2" && negotiated != Some(b"h2".as_slice()) {
+                            return Err(DialError::Unreachable(
+                                "TLS peer did not negotiate ALPN h2".into(),
+                            ));
+                        }
+                        (alpn_str(negotiated, p), Box::new(s))
+                    }
                     Err(f) if f.untrusted => return Err(DialError::Untrusted(f.why)),
                     Err(f) => return Err(DialError::Unreachable(f.why)),
                 }

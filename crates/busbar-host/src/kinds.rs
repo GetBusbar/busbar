@@ -492,6 +492,10 @@ pub struct Plane {
     additions: Additions,
     describe: Vec<u8>,
     want_keys: Vec<Box<str>>,
+    project_keys: Vec<Box<str>>,
+    content_type: Option<Box<str>>,
+    output_content_type: Option<Box<str>>,
+    label_facts: Vec<(u32, Box<str>)>,
 }
 
 impl std::fmt::Debug for Plane {
@@ -522,16 +526,56 @@ impl Plane {
             ))
         })?;
         let additions = additions_of(KindCode::Plane, image.revision);
-        let want_keys: Vec<Box<str>> = Records::new(&describe)
-            .flatten()
-            .filter(|rec| rec.tag == p::tag::D_WANT_KEY)
-            .filter_map(|rec| rec.text().ok().map(Box::from))
-            .collect();
+        let mut want_keys: Vec<Box<str>> = Vec::new();
+        let mut project_keys: Vec<Box<str>> = Vec::new();
+        let mut content_type: Option<Box<str>> = None;
+        let mut output_content_type: Option<Box<str>> = None;
+        let mut label_facts: Vec<(u32, Box<str>)> = Vec::new();
+        for rec in Records::new(&describe).flatten() {
+            match rec.tag {
+                p::tag::D_WANT_KEY => {
+                    if let Ok(text) = rec.text() {
+                        want_keys.push(Box::from(text));
+                    }
+                }
+                p::tag::D_PROJECT_KEY => {
+                    if let Ok(text) = rec.text() {
+                        project_keys.push(Box::from(text));
+                    }
+                }
+                p::tag::D_CONTENT_TYPE => {
+                    if let Ok(text) = rec.text() {
+                        content_type = Some(Box::from(text));
+                    }
+                }
+                p::tag::D_OUTPUT_CONTENT_TYPE => {
+                    if let Ok(text) = rec.text() {
+                        output_content_type = Some(Box::from(text));
+                    }
+                }
+                p::tag::D_FACT_KEY => {
+                    if let Ok((decl, tail)) = rec.pod_tail::<p::KeyDeclRec>() {
+                        if decl.flags & p::FK_LABEL != 0 {
+                            if let Ok(text) = std::str::from_utf8(tail) {
+                                if !text.is_empty() {
+                                    label_facts.push((decl.key, Box::from(text)));
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
         Ok(Arc::new(Self {
             proxy,
             additions,
             describe,
             want_keys,
+            project_keys,
+            content_type,
+            output_content_type,
+            label_facts,
         }))
     }
 
@@ -559,6 +603,30 @@ impl Plane {
     /// Capacity names declared via `D_WANT_KEY` (valid keys for `W_NEEDS`).
     pub fn want_keys(&self) -> &[Box<str>] {
         &self.want_keys
+    }
+
+    /// Hook projection field names declared via `D_PROJECT_KEY`.
+    #[must_use]
+    pub fn project_keys(&self) -> &[Box<str>] {
+        &self.project_keys
+    }
+
+    /// Projected content document type declared via `D_CONTENT_TYPE`.
+    #[must_use]
+    pub fn content_type(&self) -> Option<&str> {
+        self.content_type.as_deref()
+    }
+
+    /// Output document type declared via `D_OUTPUT_CONTENT_TYPE`.
+    #[must_use]
+    pub fn output_content_type(&self) -> Option<&str> {
+        self.output_content_type.as_deref()
+    }
+
+    /// Label facts declared via `D_FACT_KEY` with `FK_LABEL`: `(key, name)`.
+    #[must_use]
+    pub fn label_facts(&self) -> &[(u32, Box<str>)] {
+        &self.label_facts
     }
 
     /// A buffer for one plane call's answer.

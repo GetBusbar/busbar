@@ -9,9 +9,13 @@
 # Wave 4C (durable work/RUN_USAGE, POINT_REWRITE, scoped hooks, transient 3xx/408/429/5xx failover+Retry-After,
 # open-body h2c, WS CallerGone, budget-cut billing, deregister_delay, C24 high-water, Target.params):
 # reallocated 600 unused lines from busbar-admin (+600 busbar-engine); sum remains 59,291.
+# Wave 4D (Declaration projection/output, RunUsage payer metering + Relay WORK drain, TLS open-body h2 ALPN,
+# decisions_hooks CRUD/redaction/hook_no_ack, deployment id + OPEN_WEB private reach, store write-back & reload trial,
+# OBS-ENTRY-SPANS + FK_LABEL, GENESIS, 2-phase shutdown drain, unbilled section gate, command.pin mapping):
+# reallocated 300 unused lines from busbar-admin (+100 busbar-host, +200 busbar-engine); sum remains 59,291.
 busbar-errors	48
 busbar-core	1783
-busbar-admin	9829
+busbar-admin	9529
 busbar-config	8463
-busbar-host	8607
-busbar-engine	30561
+busbar-host	8707
+busbar-engine	30761

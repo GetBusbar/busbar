@@ -17,7 +17,7 @@ const ROWS_MAX: usize = 100_000;
 const LIMIT_DEFAULT: usize = 100;
 const LIMIT_MAX: usize = 1000;
 /// The hash the first row chains from.
-const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+const GENESIS: &str = "";
 
 /// One row: its position, and its `AuditEntry` text without the closing brace (the hash names the text).
 #[derive(Debug)]
