@@ -453,6 +453,7 @@ dependencies = [
  "busbar-core",
  "busbar-crypto",
  "busbar-engine",
+ "busbar-hook-complexity",
  "busbar-hook-ranking",
  "busbar-host",
  "busbar-plane-agents",
@@ -536,6 +537,15 @@ dependencies = [
  "object",
  "windows-sys 0.61.2",
  "zerocopy",
+]
+
+[[package]]
+name = "busbar-hook-complexity"
+version = "1.6.0"
+source = "git+https://github.com/GetBusbar/busbar-hook-complexity?rev=6da9ec52dc86ce7b759fb9acea1b5467ffc8eaf1#6da9ec52dc86ce7b759fb9acea1b5467ffc8eaf1"
+dependencies = [
+ "busbar-plugin-sdk",
+ "serde",
 ]
 
 [[package]]

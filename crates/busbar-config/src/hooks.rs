@@ -44,6 +44,8 @@ pub struct HookDef {
     pub stages: Vec<HookStage>,
     pub tap: bool,
     pub global: bool,
+    pub expose_message: bool,
+    pub private_reach: Vec<String>,
     pub accept: u8,
 }
 
@@ -57,8 +59,8 @@ fn parse_stages(def: &Value) -> Vec<HookStage> {
         let stage = match word {
             "route" | "request" | "routing" => Some(HookStage::Route),
             "send" | "pre_send" => Some(HookStage::Send),
-            "output" | "response" => Some(HookStage::Output),
-            "notify" | "tap" | "post" => Some(HookStage::Notify),
+            "output" => Some(HookStage::Output),
+            "response" | "notify" | "tap" | "post" => Some(HookStage::Notify),
             _ => None,
         };
         if let Some(s) = stage {
@@ -135,6 +137,17 @@ impl Settled {
                     .is_some_and(|m| m == "tap" || m == "notify")
             });
             let global = def.get("global").and_then(Value::as_bool).unwrap_or(false);
+            let expose_message = def
+                .get("expose_message")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let private_reach = def
+                .get("private_reach")
+                .and_then(Value::as_sequence)
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect();
             let stages = parse_stages(def);
             let accept = self.accept(&["hooks", name]);
             out.push(HookDef {
@@ -148,6 +161,8 @@ impl Settled {
                 stages,
                 tap,
                 global,
+                expose_message,
+                private_reach,
                 accept,
             });
         }
