@@ -46,8 +46,11 @@ use busbar_plugin_loader::sign::{
     try_embedded_release_keys, FirstPartyKey, Manifest, NeedLevel, SigningKey,
     FIRST_PARTY_PUBLISHER,
 };
+use busbar_plugin_loader::{pack_native, tarball};
 use std::collections::HashMap;
-use std::process::ExitCode;
+use std::path::Path;
+use std::process::{Child, Command, ExitCode, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
 
 const SIGN_KEY_ENV: &str = "BUSBAR_SIGN_KEY";
 
@@ -164,31 +167,16 @@ fn report(outcome: Result<String, String>) -> ExitCode {
     }
 }
 
-fn release_args(
-    args: &[String],
-    known: &[&str],
-) -> Result<(String, Vec<(String, String)>), String> {
-    let mut tarball: Option<String> = None;
-    let mut flags: Vec<(String, String)> = Vec::new();
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        if let Some(name) = a.strip_prefix("--") {
-            if !known.contains(&name) {
-                return Err(format!("unknown flag --{name}"));
-            }
-            if flags.iter().any(|(k, _)| k == name) {
-                return Err(format!("--{name} given twice"));
-            }
-            let v = it.next().ok_or_else(|| format!("--{name} needs a value"))?;
-            flags.push((name.to_string(), v.clone()));
-        } else if tarball.is_none() {
-            tarball = Some(a.clone());
-        } else {
-            return Err(format!("unexpected argument '{a}' (one tarball per call)"));
-        }
+fn release_args(args: &[String], known: &[&str]) -> Result<(String, FlagPairs), String> {
+    let (mut pos, flags) = flag_args(args, known)?;
+    match pos.len() {
+        0 => Err("missing <tarball>".to_string()),
+        1 => Ok((pos.remove(0), flags)),
+        _ => Err(format!(
+            "unexpected argument '{}' (one tarball per call)",
+            pos[1]
+        )),
     }
-    let tarball = tarball.ok_or_else(|| "missing <tarball>".to_string())?;
-    Ok((tarball, flags))
 }
 
 fn flag<'a>(flags: &'a [(String, String)], name: &str) -> Option<&'a str> {
@@ -215,28 +203,29 @@ fn canonical_sha256(m: &Manifest) -> String {
 
 fn canonical_cli(args: &[String]) -> Result<String, String> {
     let (path, flags) = release_args(args, &["out"])?;
-    let p = busbar_plugin_loader::tarball::unpack(&read_file(&path)?)
+    let p = tarball::unpack(&read_file(&path)?)
         .map_err(|e| format!("'{path}' is not a plugin tarball: {e}"))?;
     let bytes = canonical_manifest_bytes(&p.manifest);
     if let Some(out) = flag(&flags, "out") {
-        std::fs::write(out, &bytes).map_err(|e| format!("cannot write '{out}': {e}"))?;
+        write_file(out, &bytes)?;
     }
     let m = &p.manifest;
+    let signed = !m.signature.trim().is_empty();
     Ok(format!(
-        "canonical-sha256={} name={} version={} kind={} publisher={} lib-sha256={} signed={}",
+        "canonical-sha256={} name={} version={} kind={} publisher={} lib-sha256={} signed={signed}",
         sha256_hex(&bytes),
         m.name,
         m.version,
         m.kind,
         m.publisher,
         m.sha256,
-        !m.signature.trim().is_empty()
     ))
 }
 
 fn release_checks() -> Result<release_trust::Checks, String> {
+    let now = release_trust::try_now().map_err(|e| e.to_string())?;
     Ok(release_trust::Checks {
-        now: release_trust::try_now().map_err(|error| error.to_string())?,
+        now,
         keys_floor: 0,
         enforce_expiry: true,
     })
@@ -279,16 +268,23 @@ fn write_file(path: &str, bytes: &[u8]) -> Result<(), String> {
     std::fs::write(path, bytes).map_err(|e| format!("cannot write '{path}': {e}"))
 }
 
-pub(crate) fn release_entry(tarball: &[u8], target: &str) -> Result<release_trust::Target, String> {
-    let up = busbar_plugin_loader::tarball::unpack(tarball)?;
-    let m = &up.manifest;
+fn validate_manifest_structure(m: &Manifest, lib: &[u8], prefix: &str) -> Result<(), String> {
     busbar_plugin_loader::sign::validate_structure(
         m,
-        &up.lib_bytes,
+        lib,
         &busbar_plugin_loader::supported_abi,
         busbar_plugin_loader::sign::HOST_IDENTITY,
     )
-    .map_err(|e| format!("structural validation: {e}"))?;
+    .map_err(|e| format!("{prefix}: {e}"))
+}
+
+pub(crate) fn release_entry(
+    tarball_bytes: &[u8],
+    target: &str,
+) -> Result<release_trust::Target, String> {
+    let up = tarball::unpack(tarball_bytes)?;
+    let m = &up.manifest;
+    validate_manifest_structure(m, &up.lib_bytes, "structural validation")?;
     if m.publisher != FIRST_PARTY_PUBLISHER {
         return Err(format!(
             "publisher is '{}', not '{FIRST_PARTY_PUBLISHER}': a release lists first-party plugins only",
@@ -338,7 +334,7 @@ fn release_manifest_cli(args: &[String]) -> Result<String, String> {
         .map_err(|e| format!("--version: {e}"))?;
     let expires = wire::parse_time(need(&flags, "expires")?)?;
     if pos.is_empty() {
-        return Err("no <tarball>=<target> given".to_string());
+        return Err("no <tarball>=<target> given".into());
     }
     let mut targets = Vec::new();
     for p in &pos {
@@ -355,9 +351,8 @@ fn release_manifest_cli(args: &[String]) -> Result<String, String> {
             t.attest = Some(attest.clone());
         }
     }
-    let n = targets.len();
+    let (n, out) = (targets.len(), need(&flags, "out")?);
     let bytes = release_manifest_bytes(version, expires, targets)?;
-    let out = need(&flags, "out")?;
     write_file(out, &bytes)?;
     Ok(format!(
         "release-manifest version={version} entries={n} signed-sha256={} -> {out}",
@@ -388,12 +383,7 @@ pub(crate) fn keys_doc_bytes(spec: &[u8]) -> Result<Vec<u8>, String> {
     let spec: KeysSpec = serde_json::from_slice(spec).map_err(|e| format!("the spec: {e}"))?;
     if spec.signers.is_empty() || spec.threshold == 0 || spec.threshold > spec.signers.len() as u64
     {
-        return Err(format!(
-            "the spec names {} signer(s) with threshold {}; it must name at least one and a \
-             threshold between 1 and their number",
-            spec.signers.len(),
-            spec.threshold
-        ));
+        return Err(format!("the spec names {} signer(s) with threshold {}; it must name at least one and a threshold between 1 and their number", spec.signers.len(), spec.threshold));
     }
     let mut keys = std::collections::BTreeMap::new();
     for s in &spec.signers {
@@ -422,11 +412,13 @@ pub(crate) fn keys_doc_bytes(spec: &[u8]) -> Result<Vec<u8>, String> {
 
 fn keys_doc_cli(args: &[String]) -> Result<String, String> {
     let (pos, flags) = flag_args(args, &["spec", "out"])?;
-    if !pos.is_empty() {
-        return Err(format!("unexpected argument '{}'", pos[0]));
+    if let Some(a) = pos.first() {
+        return Err(format!("unexpected argument '{a}'"));
     }
-    let bytes = keys_doc_bytes(&read_file(need(&flags, "spec")?)?)?;
-    let out = need(&flags, "out")?;
+    let (bytes, out) = (
+        keys_doc_bytes(&read_file(need(&flags, "spec")?)?)?,
+        need(&flags, "out")?,
+    );
     write_file(out, &bytes)?;
     Ok(format!(
         "keys-doc signed-sha256={} -> {out}",
@@ -443,7 +435,7 @@ pub(crate) fn envelope(signed: &[u8], key: &ReleaseKey, sig: &[u8]) -> Result<Ve
                 .into(),
         );
     }
-    if !wire::verify(key, signed, sig).map_err(|error| error.to_string())? {
+    if !wire::verify(key, signed, sig).map_err(|e| e.to_string())? {
         return Err(format!(
             "the signature does not verify over the signed bytes with {} key {}",
             key.algorithm(),
@@ -455,16 +447,15 @@ pub(crate) fn envelope(signed: &[u8], key: &ReleaseKey, sig: &[u8]) -> Result<Ve
 
 fn envelope_cli(args: &[String]) -> Result<String, String> {
     let (pos, flags) = flag_args(args, &["signed", "key", "signature", "out"])?;
-    if !pos.is_empty() {
-        return Err(format!("unexpected argument '{}'", pos[0]));
+    if let Some(a) = pos.first() {
+        return Err(format!("unexpected argument '{a}'"));
     }
-    let key = public_key(need(&flags, "key")?)?;
+    let (key, out) = (public_key(need(&flags, "key")?)?, need(&flags, "out")?);
     let env = envelope(
         &read_file(need(&flags, "signed")?)?,
         &key,
         &read_file(need(&flags, "signature")?)?,
     )?;
-    let out = need(&flags, "out")?;
     write_file(out, &env)?;
     Ok(format!("envelope keyid={} -> {out}", wire::key_id(&key)))
 }
@@ -484,21 +475,22 @@ pub(crate) fn seal(
     roots: &[FirstPartyKey],
 ) -> Result<(Vec<u8>, String), String> {
     release_entry(unsigned, target)?;
-    let up = busbar_plugin_loader::tarball::unpack(unsigned)?;
+    let up = tarball::unpack(unsigned)?;
     let manifest = Manifest {
         signature: wire::write_seal(keys, release)?,
         ..up.manifest
     };
-    let sealed = busbar_plugin_loader::tarball::package(&manifest, &up.lib_name, &up.lib_bytes)?;
-
-    let id = verify_first_party(&sealed, roots, target)?;
-    Ok((sealed, id))
+    let sealed = tarball::package(&manifest, &up.lib_name, &up.lib_bytes)?;
+    Ok((sealed.clone(), verify_first_party(&sealed, roots, target)?))
 }
 
 fn seal_cli(args: &[String]) -> Result<String, String> {
     let (path, flags) = release_args(args, &["keys-doc", "release", "target", "keys", "out"])?;
-    let roots = release_keys(&flags)?;
-    let target = need(&flags, "target")?;
+    let (roots, target, out) = (
+        release_keys(&flags)?,
+        need(&flags, "target")?,
+        need(&flags, "out")?,
+    );
     let (sealed, root) = seal(
         &read_file(&path)?,
         &read_file(need(&flags, "keys-doc")?)?,
@@ -507,8 +499,7 @@ fn seal_cli(args: &[String]) -> Result<String, String> {
         &roots,
     )
     .map_err(|e| format!("'{path}': {e}"))?;
-    let m = busbar_plugin_loader::tarball::unpack(&sealed)?.manifest;
-    let out = need(&flags, "out")?;
+    let m = tarball::unpack(&sealed)?.manifest;
     write_file(out, &sealed)?;
     Ok(format!(
         "sealed {} v{} target={target} root={root} canonical-sha256={} tarball-sha256={} -> {out}",
@@ -520,26 +511,16 @@ fn seal_cli(args: &[String]) -> Result<String, String> {
 }
 
 pub(crate) fn verify_first_party(
-    tarball: &[u8],
+    tb: &[u8],
     roots: &[FirstPartyKey],
     target: &str,
 ) -> Result<String, String> {
     if roots.is_empty() {
-        return Err(
-            "no first-party root key to verify against (pass --keys, or build this binary with \
-             BUSBAR_RELEASE_PUBKEY set to the key list)"
-                .to_string(),
-        );
+        return Err("no first-party root key to verify against (pass --keys, or build this binary with BUSBAR_RELEASE_PUBKEY set to the key list)".into());
     }
-    let up = busbar_plugin_loader::tarball::unpack(tarball)?;
+    let up = tarball::unpack(tb)?;
     let m = &up.manifest;
-    busbar_plugin_loader::sign::validate_structure(
-        m,
-        &up.lib_bytes,
-        &busbar_plugin_loader::supported_abi,
-        busbar_plugin_loader::sign::HOST_IDENTITY,
-    )
-    .map_err(|e| format!("structural validation: {e}"))?;
+    validate_manifest_structure(m, &up.lib_bytes, "structural validation")?;
     if m.publisher != FIRST_PARTY_PUBLISHER {
         return Err(format!(
             "publisher is '{}', not '{FIRST_PARTY_PUBLISHER}': not a first-party plugin",
@@ -547,9 +528,8 @@ pub(crate) fn verify_first_party(
         ));
     }
     if m.signature.trim().is_empty() {
-        return Err("the manifest carries no seal or signature".to_string());
+        return Err("the manifest carries no seal or signature".into());
     }
-
     first_party_signer_for(m, &up.lib_bytes, roots, release_checks()?, target)
         .map(|k| k.id.clone())
         .map_err(|unverified| unverified.naming_trusted_keys())
@@ -560,31 +540,21 @@ fn verify_cli(args: &[String]) -> ExitCode {
     let mut run = || -> Result<String, String> {
         let (p, flags) = release_args(args, &["keys", "target", "name", "version"])?;
         path.clone_from(&p);
-        let keys = release_keys(&flags)?;
-        let target = flag(&flags, "target").unwrap_or(release_trust::PLUGIN_TARGET);
-        let bytes = read_file(&p)?;
+        let (keys, target, bytes) = (
+            release_keys(&flags)?,
+            flag(&flags, "target").unwrap_or(release_trust::PLUGIN_TARGET),
+            read_file(&p)?,
+        );
         let key_id = verify_first_party(&bytes, &keys, target)?;
         let m = busbar_plugin_loader::tarball::unpack(&bytes)?.manifest;
-        if let Some(want) = flag(&flags, "name") {
-            if m.name != want {
-                return Err(format!("manifest name is '{}', expected '{want}'", m.name));
-            }
-        }
-        if let Some(want) = flag(&flags, "version") {
-            if m.version != want {
-                return Err(format!(
-                    "manifest version is '{}', expected '{want}'",
-                    m.version
-                ));
+        for (k, have) in [("name", m.name.as_str()), ("version", m.version.as_str())] {
+            if let Some(want) = flag(&flags, k).filter(|w| *w != have) {
+                return Err(format!("manifest {k} is '{have}', expected '{want}'"));
             }
         }
         Ok(format!(
             "VERIFIED {p} name={} version={} kind={} target={target} root={key_id} lib-sha256={} canonical-sha256={}",
-            m.name,
-            m.version,
-            m.kind,
-            m.sha256.to_ascii_lowercase(),
-            canonical_sha256(&m)
+            m.name, m.version, m.kind, m.sha256.to_ascii_lowercase(), canonical_sha256(&m)
         ))
     };
     match run() {
@@ -600,27 +570,18 @@ fn verify_cli(args: &[String]) -> ExitCode {
 }
 
 fn keygen() -> ExitCode {
-    let mut seed = [0u8; 32];
-    if let Err(e) = busbar_contract::crypto::fill(&mut seed) {
-        eprintln!("error: OS RNG unavailable: {e}");
-        return ExitCode::FAILURE;
-    }
-    let key = match SigningKey::try_from_seed(&seed) {
-        Ok(key) => key,
-        Err(_) => {
-            eprintln!("error: crypto backend refused the signing seed");
-            return ExitCode::FAILURE;
-        }
+    let run = || -> Result<String, String> {
+        let mut seed = [0u8; 32];
+        busbar_contract::crypto::fill(&mut seed).map_err(|e| format!("OS RNG unavailable: {e}"))?;
+        let key = SigningKey::try_from_seed(&seed)
+            .map_err(|_| "crypto backend refused the signing seed".to_string())?;
+        Ok(format!(
+            "private (BUSBAR_SIGN_KEY, keep secret): {}\npublic  (publishers allowlist / BUSBAR_RELEASE_PUBKEY): {}",
+            hex::encode(seed),
+            hex::encode(key.verifying_key().to_bytes())
+        ))
     };
-    println!(
-        "private (BUSBAR_SIGN_KEY, keep secret): {}",
-        hex::encode(seed)
-    );
-    println!(
-        "public  (publishers allowlist / BUSBAR_RELEASE_PUBKEY): {}",
-        hex::encode(key.verifying_key().to_bytes())
-    );
-    ExitCode::SUCCESS
+    report(run())
 }
 
 struct Flags {
@@ -634,6 +595,24 @@ struct Flags {
 const FORMER_NAME: &str = "former-name";
 
 fn parse_flags(args: &[String]) -> Result<Flags, String> {
+    const KNOWN: &[&str] = &[
+        "lib",
+        "name",
+        "alias",
+        "kind",
+        "version",
+        "publisher",
+        "out",
+        "abi-version",
+        "description",
+        "homepage",
+        "license",
+        "needs-prompt",
+        "needs-user",
+        "settings-schema-file",
+        "declares-file",
+        FORMER_NAME,
+    ];
     let mut map = HashMap::new();
     let mut allow_unsigned = false;
     let mut schema_derived = false;
@@ -641,49 +620,22 @@ fn parse_flags(args: &[String]) -> Result<Flags, String> {
     let mut native = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
-        if a == "--native" {
-            if native {
-                return Err("--native was supplied more than once".into());
+        let bool_flag = match a.as_str() {
+            "--native" => Some(&mut native),
+            "--allow-unsigned" => Some(&mut allow_unsigned),
+            "--schema-derived" => Some(&mut schema_derived),
+            _ => None,
+        };
+        if let Some(slot) = bool_flag {
+            if std::mem::replace(slot, true) {
+                return Err(format!("{a} was supplied more than once"));
             }
-            native = true;
-            continue;
-        }
-        if a == "--allow-unsigned" {
-            if allow_unsigned {
-                return Err("--allow-unsigned was supplied more than once".into());
-            }
-            allow_unsigned = true;
-            continue;
-        }
-        if a == "--schema-derived" {
-            if schema_derived {
-                return Err("--schema-derived was supplied more than once".into());
-            }
-            schema_derived = true;
             continue;
         }
         let Some(name) = a.strip_prefix("--") else {
             return Err(format!("unexpected argument '{a}'"));
         };
-        if !matches!(
-            name,
-            "lib"
-                | "name"
-                | "alias"
-                | "kind"
-                | "version"
-                | "publisher"
-                | "out"
-                | "abi-version"
-                | "description"
-                | "homepage"
-                | "license"
-                | "needs-prompt"
-                | "needs-user"
-                | "settings-schema-file"
-                | "declares-file"
-                | FORMER_NAME
-        ) {
+        if !KNOWN.contains(&name) {
             return Err(format!("unknown flag --{name}"));
         }
         let Some(v) = it.next() else {
@@ -730,16 +682,12 @@ fn pack(args: &[String]) -> ExitCode {
             .ok_or_else(|| format!("missing required --{k}"))
     };
     let run = || -> Result<String, String> {
-        let lib_path = required("lib")?;
-        let out = required("out")?;
-        let kind = required("kind")?;
-        let lib_bytes =
-            busbar_plugin_loader::pack_native::read_image(std::path::Path::new(&lib_path))?;
-        let native = busbar_plugin_loader::pack_native::is_native(&lib_bytes)?;
-        if !native {
-            let operation = if require_native { "--native" } else { "pack" };
+        let (lib_path, out, kind) = (required("lib")?, required("out")?, required("kind")?);
+        let lib_bytes = pack_native::read_image(Path::new(&lib_path))?;
+        if !pack_native::is_native(&lib_bytes)? {
+            let op = if require_native { "--native" } else { "pack" };
             return Err(format!(
-                "{operation} requires a native stamp; this artifact is legacy or unstamped"
+                "{op} requires a native stamp; this artifact is legacy or unstamped"
             ));
         }
         if schema_derived
@@ -758,30 +706,25 @@ fn pack(args: &[String]) -> ExitCode {
             .get("abi-version")
             .map(|v| v.parse::<u32>().map_err(|e| format!("--abi-version: {e}")))
             .transpose()?;
-
+        let opt = |k| flags.get(k).cloned().unwrap_or_default();
         let manifest = Manifest {
             name: required("name")?,
             alias: required("alias")?,
             kind,
-
-            version: flags.get("version").cloned().unwrap_or_default(),
+            version: opt("version"),
             publisher: required("publisher")?,
-            // complete derives the ABI from the verified stamp and checks any explicit assertion.
             abi_version: abi_assertion.unwrap_or_default(),
             sha256: String::new(),
             signature: String::new(),
-            description: flags.get("description").cloned().unwrap_or_default(),
-            homepage: flags.get("homepage").cloned().unwrap_or_default(),
-            license: flags.get("license").cloned().unwrap_or_default(),
-
+            description: opt("description"),
+            homepage: opt("homepage"),
+            license: opt("license"),
             needs: Default::default(),
             settings_schema: None,
             schema_derived: false,
             host: None,
-
             declares: Default::default(),
             statement: None,
-
             former_names,
         };
         let manifest = complete_manifest(&lib_path, &lib_bytes, manifest, abi_assertion)?;
@@ -817,53 +760,33 @@ fn pack(args: &[String]) -> ExitCode {
                 m
             }
             Err(_) => {
-                return Err(format!(
-                    "{SIGN_KEY_ENV} is not set. Set it to the 64-hex ed25519 seed to sign, or pass \
-                     --allow-unsigned to package an UNSIGNED tarball (dev only; busbar loads it \
-                     only under plugins.trust.allow_untrusted: true)."
-                ));
+                return Err(format!("{SIGN_KEY_ENV} is not set. Set it to the 64-hex ed25519 seed to sign, or pass --allow-unsigned to package an UNSIGNED tarball (dev only; busbar loads it only under plugins.trust.allow_untrusted: true)."));
             }
         };
 
-        busbar_plugin_loader::sign::validate_structure(
+        validate_manifest_structure(
             &manifest,
             &lib_bytes,
-            &busbar_plugin_loader::supported_abi,
-            busbar_plugin_loader::sign::HOST_IDENTITY,
-        )
-        .map_err(|e| format!("manifest would fail busbar's structural validation: {e}"))?;
+            "manifest would fail busbar's structural validation",
+        )?;
 
-        let lib_file = std::path::Path::new(&lib_path)
+        let lib_file = Path::new(&lib_path)
             .file_name()
             .and_then(|f| f.to_str())
-            .unwrap_or("plugin-lib")
-            .to_string();
-        let tarball = busbar_plugin_loader::tarball::package(&manifest, &lib_file, &lib_bytes)?;
-        std::fs::write(&out, &tarball).map_err(|e| format!("cannot write '{out}': {e}"))?;
+            .unwrap_or("plugin-lib");
+        let tb = tarball::package(&manifest, lib_file, &lib_bytes)?;
+        write_file(&out, &tb)?;
+        let sig_label = if manifest.signature.is_empty() {
+            "UNSIGNED"
+        } else {
+            "signed"
+        };
         Ok(format!(
-            "packaged {} ({} v{}, kind {}, publisher {}, {}) -> {out}",
-            manifest.name,
-            manifest.alias,
-            manifest.version,
-            manifest.kind,
-            manifest.publisher,
-            if manifest.signature.is_empty() {
-                "UNSIGNED"
-            } else {
-                "signed"
-            },
+            "packaged {} ({} v{}, kind {}, publisher {}, {sig_label}) -> {out}",
+            manifest.name, manifest.alias, manifest.version, manifest.kind, manifest.publisher,
         ))
     };
-    match run() {
-        Ok(msg) => {
-            println!("{msg}");
-            ExitCode::SUCCESS
-        }
-        Err(e) => {
-            eprintln!("error: {e}");
-            ExitCode::FAILURE
-        }
-    }
+    report(run())
 }
 
 /// Runs native inspection in a child process with `BUSBAR_SIGN_KEY` removed whenever the signing
@@ -876,24 +799,24 @@ fn complete_manifest(
     abi_assertion: Option<u32>,
 ) -> Result<Manifest, String> {
     if std::env::var_os(SIGN_KEY_ENV).is_none() {
-        return busbar_plugin_loader::pack_native::complete(lib_bytes, manifest, abi_assertion);
+        return pack_native::complete(lib_bytes, manifest, abi_assertion);
     }
     let exe = std::env::current_exe()
         .map_err(|e| format!("cannot locate busbar-plugin-pack for isolated inspection: {e}"))?;
     let mut cmd = std::process::Command::new(exe);
-    cmd.arg("inspect-native")
-        .arg("--lib")
-        .arg(lib_path)
+    cmd.args(["inspect-native", "--lib", lib_path])
         .env_remove(SIGN_KEY_ENV);
     if let Some(abi) = abi_assertion {
-        cmd.arg("--abi-version").arg(abi.to_string());
+        cmd.args(["--abi-version", &abi.to_string()]);
     }
     let payload = busbar_contract::json::to_vec(&manifest)
         .map_err(|e| format!("cannot encode manifest for inspection: {e}"))?;
-    const INSPECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-    const INSPECT_MAX_OUTPUT: usize = 1024 * 1024;
-    let (status, stdout, stderr) =
-        run_bounded_command(cmd, &payload, INSPECT_MAX_OUTPUT, INSPECT_TIMEOUT)?;
+    let (status, stdout, stderr) = run_bounded_command(
+        cmd,
+        &payload,
+        1024 * 1024,
+        std::time::Duration::from_secs(30),
+    )?;
     if !status.success() {
         let msg = String::from_utf8_lossy(&stderr).trim().to_owned();
         return Err(if msg.is_empty() {
@@ -906,12 +829,19 @@ fn complete_manifest(
         .map_err(|e| format!("isolated inspector returned invalid JSON: {e}"))?;
     let completed: Manifest = busbar_contract::json::from_value(&val)
         .map_err(|e| format!("isolated inspector returned invalid manifest: {e}"))?;
-    if completed.name != manifest.name
-        || completed.alias != manifest.alias
-        || completed.kind != manifest.kind
-        || completed.publisher != manifest.publisher
-        || completed.sha256 != sha256_hex(lib_bytes)
-    {
+    if (
+        &completed.name,
+        &completed.alias,
+        &completed.kind,
+        &completed.publisher,
+        &completed.sha256,
+    ) != (
+        &manifest.name,
+        &manifest.alias,
+        &manifest.kind,
+        &manifest.publisher,
+        &sha256_hex(lib_bytes),
+    ) {
         return Err("isolated inspector returned mismatched manifest identity".into());
     }
     Ok(completed)
@@ -925,6 +855,7 @@ impl Drop for InspectTempDir {
     }
 }
 
+#[cfg(not(unix))]
 fn read_file_capped(path: &std::path::Path, limit: usize) -> Result<Vec<u8>, String> {
     use std::io::Read as _;
     let f = std::fs::File::open(path)
@@ -941,23 +872,53 @@ fn read_file_capped(path: &std::path::Path, limit: usize) -> Result<Vec<u8>, Str
     Ok(buf)
 }
 
+fn kill_reap(child: &mut Child, err: String) -> String {
+    let _ = child.kill();
+    let _ = child.wait();
+    err
+}
+
+#[cfg(unix)]
+fn drain_stream(
+    s: &mut std::os::unix::net::UnixStream,
+    buf: &mut Vec<u8>,
+    max: usize,
+) -> Result<bool, String> {
+    use std::io::{ErrorKind, Read as _};
+    let mut chunk = [0u8; 8192];
+    loop {
+        match s.read(&mut chunk) {
+            Ok(0) => return Ok(true),
+            Ok(n) => {
+                buf.extend_from_slice(&chunk[..n]);
+                if buf.len() > max {
+                    return Err(format!(
+                        "isolated native inspector output exceeded {max} bytes"
+                    ));
+                }
+            }
+            Err(e) if e.kind() == ErrorKind::WouldBlock => return Ok(false),
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            Err(e) => return Err(format!("isolated native inspector read failed: {e}")),
+        }
+    }
+}
+
 fn run_bounded_command(
-    mut cmd: std::process::Command,
+    mut cmd: Command,
     payload: &[u8],
-    max_bytes: usize,
-    timeout: std::time::Duration,
-) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>), String> {
-    use std::io::{Seek as _, SeekFrom, Write as _};
+    max: usize,
+    timeout: Duration,
+) -> Result<(ExitStatus, Vec<u8>, Vec<u8>), String> {
+    use std::io::Write as _;
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEQ: AtomicU64 = AtomicU64::new(0);
-    let id = SEQ.fetch_add(1, Ordering::Relaxed);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
-    let dir = std::env::temp_dir().join(format!(
-        "busbar-inspect-{}-{nanos}-{id}",
-        std::process::id()
-    ));
+    let pid = std::process::id();
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("busbar-inspect-{pid}-{nanos}-{seq}"));
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     {
@@ -966,64 +927,120 @@ fn run_bounded_command(
     }
     builder
         .create(&dir)
-        .map_err(|e| format!("cannot create isolated inspector tempdir: {e}"))?;
+        .map_err(|e| format!("inspector tempdir: {e}"))?;
     let _guard = InspectTempDir(dir.clone());
-    let (in_p, out_p, err_p) = (dir.join("in"), dir.join("out"), dir.join("err"));
-    let new_file = |p: &std::path::Path| {
-        std::fs::OpenOptions::new()
-            .create_new(true)
-            .read(true)
-            .write(true)
-            .open(p)
+    let in_p = dir.join("in");
+    std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&in_p)
+        .and_then(|mut f| f.write_all(payload))
+        .map_err(|e| format!("inspector stdin write: {e}"))?;
+    let in_ro = std::fs::File::open(&in_p).map_err(|e| format!("inspector stdin open: {e}"))?;
+    let timeout_msg = || {
+        format!(
+            "isolated native inspector timed out after {}s",
+            timeout.as_secs()
+        )
     };
-    let mut in_f =
-        new_file(&in_p).map_err(|e| format!("cannot create inspector stdin file: {e}"))?;
-    in_f.write_all(payload)
-        .and_then(|()| in_f.seek(SeekFrom::Start(0)))
-        .map_err(|e| format!("cannot write inspector stdin file: {e}"))?;
-    let out_f =
-        new_file(&out_p).map_err(|e| format!("cannot create inspector stdout file: {e}"))?;
-    let err_f =
-        new_file(&err_p).map_err(|e| format!("cannot create inspector stderr file: {e}"))?;
-    let mut child = cmd
-        .stdin(std::process::Stdio::from(in_f))
-        .stdout(std::process::Stdio::from(out_f))
-        .stderr(std::process::Stdio::from(err_f))
-        .spawn()
-        .map_err(|e| format!("cannot spawn isolated native inspector: {e}"))?;
-    let over = |p: &std::path::Path| std::fs::metadata(p).is_ok_and(|m| m.len() > max_bytes as u64);
-    let deadline = std::time::Instant::now() + timeout;
-    let status = loop {
-        if over(&out_p) || over(&err_p) {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(format!(
-                "isolated native inspector output exceeded {max_bytes} bytes"
-            ));
-        }
-        match child.try_wait() {
-            Ok(Some(st)) => break st,
-            Ok(None) if std::time::Instant::now() >= deadline => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!(
-                    "isolated native inspector timed out after {}s",
-                    timeout.as_secs()
+    let deadline = Instant::now() + timeout;
+    #[cfg(unix)]
+    {
+        use std::os::{fd::OwnedFd, unix::net::UnixStream};
+        let mk = |tag| {
+            let (p, c) = UnixStream::pair().map_err(|e| format!("inspector {tag} socket: {e}"))?;
+            p.set_nonblocking(true)
+                .map_err(|e| format!("inspector {tag} nonblock: {e}"))?;
+            Ok::<_, String>((p, Stdio::from(OwnedFd::from(c))))
+        };
+        let ((mut p_out, c_out), (mut p_err, c_err)) = (mk("stdout")?, mk("stderr")?);
+        let mut child = cmd
+            .stdin(Stdio::from(in_ro))
+            .stdout(c_out)
+            .stderr(c_err)
+            .spawn()
+            .map_err(|e| format!("cannot spawn isolated native inspector: {e}"))?;
+        let (mut stdout, mut stderr, mut oe, mut ee) = (Vec::new(), Vec::new(), false, false);
+        let mut drain = |oe: &mut bool, ee: &mut bool| -> Result<(), String> {
+            if !*oe {
+                *oe = drain_stream(&mut p_out, &mut stdout, max)?;
+            }
+            if !*ee {
+                *ee = drain_stream(&mut p_err, &mut stderr, max)?;
+            }
+            Ok(())
+        };
+        let status = loop {
+            if let Err(e) = drain(&mut oe, &mut ee) {
+                return Err(kill_reap(&mut child, e));
+            }
+            match child.try_wait() {
+                Ok(Some(st)) => {
+                    drain(&mut oe, &mut ee)?;
+                    break st;
+                }
+                Ok(None) if Instant::now() >= deadline => {
+                    return Err(kill_reap(&mut child, timeout_msg()))
+                }
+                Ok(None) => std::thread::sleep(Duration::from_millis(5)),
+                Err(e) => {
+                    return Err(kill_reap(
+                        &mut child,
+                        format!("isolated native inspector wait failed: {e}"),
+                    ))
+                }
+            }
+        };
+        Ok((status, stdout, stderr))
+    }
+    #[cfg(not(unix))]
+    {
+        let (out_p, err_p) = (dir.join("out"), dir.join("err"));
+        let new_f = |p: &Path| {
+            std::fs::OpenOptions::new()
+                .create_new(true)
+                .read(true)
+                .write(true)
+                .open(p)
+        };
+        let (out_f, err_f) = (
+            new_f(&out_p).map_err(|e| format!("stdout: {e}"))?,
+            new_f(&err_p).map_err(|e| format!("stderr: {e}"))?,
+        );
+        let mut child = cmd
+            .stdin(Stdio::from(in_ro))
+            .stdout(Stdio::from(out_f))
+            .stderr(Stdio::from(err_f))
+            .spawn()
+            .map_err(|e| format!("cannot spawn isolated native inspector: {e}"))?;
+        let over = |p: &Path| std::fs::metadata(p).is_ok_and(|m| m.len() > max as u64);
+        let status = loop {
+            if over(&out_p) || over(&err_p) {
+                return Err(kill_reap(
+                    &mut child,
+                    format!("isolated native inspector output exceeded {max} bytes"),
                 ));
             }
-            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(10)),
-            Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!("isolated native inspector wait failed: {e}"));
+            match child.try_wait() {
+                Ok(Some(st)) => break st,
+                Ok(None) if Instant::now() >= deadline => {
+                    return Err(kill_reap(&mut child, timeout_msg()))
+                }
+                Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+                Err(e) => {
+                    return Err(kill_reap(
+                        &mut child,
+                        format!("isolated native inspector wait failed: {e}"),
+                    ))
+                }
             }
-        }
-    };
-    Ok((
-        status,
-        read_file_capped(&out_p, max_bytes)?,
-        read_file_capped(&err_p, max_bytes)?,
-    ))
+        };
+        Ok((
+            status,
+            read_file_capped(&out_p, max)?,
+            read_file_capped(&err_p, max)?,
+        ))
+    }
 }
 
 fn inspect_native_cli(args: &[String]) -> ExitCode {
@@ -1034,51 +1051,29 @@ fn inspect_native_cli(args: &[String]) -> ExitCode {
         return ExitCode::FAILURE;
     }
     let run = || -> Result<Vec<u8>, String> {
-        let mut lib_path = None;
-        let mut abi_assertion = None;
-        let mut it = args.iter();
-        while let Some(arg) = it.next() {
-            match arg.as_str() {
-                "--lib" => lib_path = it.next().cloned(),
-                "--abi-version" => {
-                    let raw = it
-                        .next()
-                        .ok_or_else(|| "--abi-version requires a value".to_owned())?;
-                    abi_assertion = Some(
-                        raw.parse::<u32>()
-                            .map_err(|e| format!("--abi-version: {e}"))?,
-                    );
-                }
-                other => return Err(format!("unknown inspect-native argument '{other}'")),
-            }
+        let (pos, flags) = flag_args(args, &["lib", "abi-version"])?;
+        if let Some(arg) = pos.first() {
+            return Err(format!("unknown inspect-native argument '{arg}'"));
         }
-        let lib_path = lib_path.ok_or_else(|| "missing --lib".to_owned())?;
+        let lib_path = need(&flags, "lib")?;
+        let abi = flag(&flags, "abi-version")
+            .map(|r| r.parse::<u32>().map_err(|e| format!("--abi-version: {e}")))
+            .transpose()?;
         let mut stdin_bytes = Vec::new();
-        {
-            use std::io::Read as _;
-            std::io::stdin()
-                .read_to_end(&mut stdin_bytes)
-                .map_err(|e| format!("cannot read manifest from stdin: {e}"))?;
-        }
+        std::io::Read::read_to_end(&mut std::io::stdin(), &mut stdin_bytes)
+            .map_err(|e| format!("cannot read manifest from stdin: {e}"))?;
         let val = busbar_contract::json::parse_value(&stdin_bytes)
             .map_err(|e| format!("invalid manifest JSON: {e}"))?;
         let manifest: Manifest = busbar_contract::json::from_value(&val)
             .map_err(|e| format!("invalid manifest: {e}"))?;
-        let lib_bytes =
-            busbar_plugin_loader::pack_native::read_image(std::path::Path::new(&lib_path))?;
-        let completed =
-            busbar_plugin_loader::pack_native::complete(&lib_bytes, manifest, abi_assertion)?;
+        let lib_bytes = pack_native::read_image(Path::new(lib_path))?;
+        let completed = pack_native::complete(&lib_bytes, manifest, abi)?;
         busbar_contract::json::to_vec(&completed)
             .map_err(|e| format!("cannot serialize completed manifest: {e}"))
     };
     match run() {
-        Ok(bytes) => {
-            use std::io::Write as _;
-            if std::io::stdout().write_all(&bytes).is_err() {
-                return ExitCode::FAILURE;
-            }
-            ExitCode::SUCCESS
-        }
+        Ok(b) if std::io::Write::write_all(&mut std::io::stdout(), &b).is_ok() => ExitCode::SUCCESS,
+        Ok(_) => ExitCode::FAILURE,
         Err(e) => {
             eprintln!("{e}");
             ExitCode::FAILURE

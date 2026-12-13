@@ -63,11 +63,13 @@ const ASK_ROUNDS: usize = 16;
 /// Out-of-band line emitter callback for `--stdio` sessions (`carrier_id, line_bytes -> emitted`).
 pub(crate) type LineEmitFn = dyn Fn(u64, &[u8]) -> bool + Send + Sync;
 
-/// Line-carrier context for `--stdio` sessions: carrier id, out-of-band EMIT sink, and stop signal.
+/// Line-carrier context for `--stdio` sessions: carrier id, out-of-band EMIT sink, stop signal, and detached cap.
 pub(crate) struct LineContext {
     pub(crate) carrier: u64,
     pub(crate) emit: std::sync::Arc<LineEmitFn>,
     pub(crate) stop: tokio::sync::watch::Receiver<bool>,
+    pub(crate) detached: std::sync::Arc<tokio::sync::Semaphore>,
+    pub(crate) permit: std::sync::Mutex<Option<tokio::sync::OwnedSemaphorePermit>>,
 }
 
 impl std::fmt::Debug for LineContext {
@@ -708,6 +710,18 @@ async fn exchange<'m, R: Respond>(
         }
         client.record_flush();
         let _ = client.out.flush().await;
+        let _detach_permit = match meter.line {
+            Some(line) => {
+                let Ok(dp) = std::sync::Arc::clone(&line.detached).try_acquire_owned() else {
+                    return Ok(());
+                };
+                if let Ok(mut slot) = line.permit.lock() {
+                    let _ = slot.take();
+                }
+                Some(dp)
+            }
+            None => None,
+        };
         let mut sig_guard = serving.signals.register(key, client.subject);
         let deadline =
             std::time::Instant::now() + std::time::Duration::from_secs(ttl_s.clamp(1, 3600));
