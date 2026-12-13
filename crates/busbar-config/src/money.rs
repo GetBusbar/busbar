@@ -140,7 +140,8 @@ fn nanos(value: &Value) -> Option<u128> {
     let f = value
         .as_f64()
         .or_else(|| value.as_str().and_then(|s| s.trim().parse::<f64>().ok()))?;
-    (f.is_finite() && f >= 0.0).then_some((f * 1000.0).round() as u128)
+    let rounded = (f * 1000.0).round();
+    (rounded.is_finite() && (0.0..u128::MAX as f64).contains(&rounded)).then_some(rounded as u128)
 }
 
 /// The window length of `per`, in seconds (`total`: none).
@@ -420,5 +421,11 @@ mod tests {
         assert_eq!(groups[0].limits[0].per_s, Some(86_400));
         assert_eq!(groups[0].limits[1].per, None);
         assert_eq!(groups[1].parent.as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn huge_float_rate_does_not_saturate_to_u128_max() {
+        let v: Value = busbar_plugin_sdk::yaml::from_str("1e100").expect("yaml");
+        assert_eq!(nanos(&v), None);
     }
 }

@@ -103,11 +103,15 @@ pub(crate) fn read(doc: &Value) -> Result<Outbound, Refusal> {
     };
     for (i, entry) in entries.into_iter().flatten().enumerate() {
         let at = format!("outbound.tls.destinations[{i}]");
-        let matches = entry.get("match").and_then(Value::as_str).ok_or_else(|| {
-            refuse(format!(
+        let Some(matches) = entry
+            .get("match")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+        else {
+            return Err(refuse(format!(
                 "{at}: `match` names a host, a *.domain, an IP or a CIDR"
-            ))
-        })?;
+            )));
+        };
         if entry.get("plaintext").and_then(Value::as_bool) == Some(true) {
             return Err(refuse(
                 "`plaintext` on an `outbound.tls.destinations` entry is refused: set `insecure_transport: \
@@ -115,7 +119,12 @@ pub(crate) fn read(doc: &Value) -> Result<Outbound, Refusal> {
                     .into(),
             ));
         }
-        let pin_only = entry.get("verify").and_then(Value::as_str) == Some("pin");
+        let pin_only = match entry.get("verify").filter(|v| !v.is_null()) {
+            None => false,
+            Some(v) if v.as_str() == Some("pin") => true,
+            Some(v) if v.as_str() == Some("chain") => false,
+            Some(_) => return Err(refuse(format!("{at}.verify: must be `pin` or `chain`"))),
+        };
         let pins = pins(
             &format!("{at}.pin_spki_sha256"),
             entry.get("pin_spki_sha256"),
@@ -230,6 +239,22 @@ mod tests {
         assert!(read(&doc("outbound:\n  tls:\n    roots: false\n")).is_err());
         assert!(read(&doc(
             "outbound:\n  tls:\n    destinations:\n      match: a.example\n"
+        ))
+        .is_err());
+    }
+
+    #[test]
+    fn unknown_verify_and_empty_match_are_refused() {
+        assert!(read(&doc(
+            "outbound:\n  tls:\n    destinations:\n      - match: a.example\n        verify: pni\n"
+        ))
+        .is_err());
+        assert!(read(&doc(
+            "outbound:\n  tls:\n    destinations:\n      - match: a.example\n        verify: true\n"
+        ))
+        .is_err());
+        assert!(read(&doc(
+            "outbound:\n  tls:\n    destinations:\n      - match: \"   \"\n"
         ))
         .is_err());
     }

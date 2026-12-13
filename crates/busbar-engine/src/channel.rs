@@ -28,6 +28,9 @@ use crate::snapshot::Member;
 type ChanKey = (String, String, Option<String>);
 type MintedLines<'a> = &'a [(Box<str>, SecureVec)];
 
+const CORE_HEADERS: [&str; 3] = ["accept-encoding", "content-length", "transfer-encoding"];
+const CRED_HEADERS: [&str; 3] = ["authorization", "proxy-authorization", "cookie"];
+
 /// One `CHANNEL` intent stated by a plane.
 #[derive(Clone, Debug)]
 pub(crate) struct ChannelAsk {
@@ -821,16 +824,9 @@ impl ChannelHub {
         full |= head.put_text(g::H_PATH, &joined).is_err();
         full |= head.put_text(g::H_AUTHORITY, &member.authority).is_err();
         full |= head.put_text(g::H_SCHEME, &member.scheme).is_err();
-        let core_owned = |name: &str| {
-            name.eq_ignore_ascii_case("accept-encoding")
-                || name.eq_ignore_ascii_case("content-length")
-                || name.eq_ignore_ascii_case("transfer-encoding")
-        };
         for (name, value) in &headers {
-            if core_owned(name)
-                || minted
-                    .iter()
-                    .any(|(m, _)| m.eq_ignore_ascii_case(name.as_str()))
+            if CORE_HEADERS.iter().any(|h| name.eq_ignore_ascii_case(h))
+                || minted.iter().any(|(m, _)| m.eq_ignore_ascii_case(name))
             {
                 continue;
             }
@@ -840,7 +836,15 @@ impl ChannelHub {
             .put_pair(g::PAIR, "accept-encoding", b"identity")
             .is_err();
         // Enforce BUSBAR-3146: never send credentials in cleartext over http://, ws://, or non-TLS without acceptance.
-        let in_clear = !minted.is_empty() || member.credential.is_some();
+        let is_cred = |(n, v): (&str, &[u8])| {
+            !v.is_empty() && CRED_HEADERS.iter().any(|h| n.eq_ignore_ascii_case(h))
+        };
+        let in_clear = !minted.is_empty()
+            || member.credential.is_some()
+            || headers.iter().any(|(n, v)| is_cred((n, v)))
+            || transport
+                .defaults()
+                .any(|(n, v)| !has_field(head.as_bytes(), n) && is_cred((n, v)));
         if (matches!(member.scheme.as_str(), "http" | "ws") || member.tls.is_none()) && in_clear {
             let loopback = busbar_plugin_sdk::net::host_is_loopback(&member.host);
             if !member.accepts_plaintext || !loopback {
