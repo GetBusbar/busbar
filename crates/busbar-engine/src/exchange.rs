@@ -27,7 +27,7 @@ use busbar_plugin_sdk::host_side::codec::plane::{
 };
 use busbar_plugin_sdk::host_side::HostOut;
 use busbar_plugin_sdk::plane::{self as p, PlaneReq, SessionHandle, Target};
-use busbar_plugin_sdk::records::{tag as g, Records, Reply, U32Rec, U64Rec, Writer as _};
+use busbar_plugin_sdk::records::{tag as g, Fixed, Records, Reply, U32Rec, U64Rec, Writer as _};
 use busbar_plugin_sdk::secure::SecureVec;
 use busbar_plugin_sdk::transport as t;
 use busbar_plugin_sdk::types::{Bytes, Pair, Slice, Str};
@@ -148,16 +148,11 @@ pub(crate) async fn run<R: Respond>(
             .map(str::to_owned),
         ..Unit::default()
     };
-    let all_hooks = all_plane_hooks(serving);
     let mut client = ToClient {
         out,
         head: None,
         pending_body: None,
-        output_gate_buf: serving
-            .hooks
-            .as_ref()
-            .is_some_and(|h| h.has_output_work(&all_hooks))
-            .then(Vec::new),
+        output_gate_buf: serving.has_output_hooks.then(Vec::new),
         output_gate_tail: Vec::new(),
         output_gate_ended: false,
         trailers: None,
@@ -355,23 +350,6 @@ fn section_and_entry_hooks<'a>(
     out
 }
 
-/// All hook names attached anywhere under `serving` (section, any set, or any member).
-fn all_plane_hooks(serving: &Serving) -> Vec<&str> {
-    let mut out: Vec<&str> = serving
-        .snapshot
-        .section_hooks
-        .iter()
-        .map(String::as_str)
-        .collect();
-    for set in &serving.snapshot.sets {
-        out.extend(set.hooks.iter().map(String::as_str));
-    }
-    for m in &serving.snapshot.members {
-        out.extend(m.hooks.iter().map(String::as_str));
-    }
-    out
-}
-
 /// What one plane answer asked of core: a forward, the member its walk names, its LOOKUP and its ENTITLE asks.
 #[derive(Default)]
 struct Asks {
@@ -462,11 +440,7 @@ async fn exchange<'m, R: Respond>(
         buf
     });
     let identity_bytes = identity_buf.as_ref().map_or(&[][..], Reply::as_bytes);
-    let project_flags = if serving
-        .hooks
-        .as_ref()
-        .is_some_and(|h| h.has_project_work(&all_plane_hooks(serving)))
-    {
+    let project_flags = if serving.has_project_hooks {
         p::RQ_PROJECT
     } else {
         0
@@ -548,46 +522,46 @@ async fn exchange<'m, R: Respond>(
     // section route gates first so a gate's refusal answers and audits before any entitlement
     // denial, provider dial, or ticket mint.
     if !asks.forward && (!asks.entitles.is_empty() || !asks.issues.is_empty()) {
-        let section_hooks = section_and_entry_hooks(serving, None, None);
-        if let Some(hooks) = serving
-            .hooks
-            .as_ref()
-            .filter(|h| h.has_route_work(None, &section_hooks))
-        {
-            let mut eligible = Vec::new();
-            let route_content = asks
-                .content
-                .as_ref()
-                .map(|(b, ct)| (b.as_slice(), ct.as_deref()))
-                .or_else(|| (!request.body.is_empty()).then_some((request.body.as_slice(), None)));
-            let rv = crate::hooks::RouteView {
-                candidates: &[],
-                signals: &[],
-                content: route_content,
-                project_facts: &asks.project_facts,
-                project_fields: &asks.project_fields,
-                child: meter.node.map(|node| crate::hooks::ChildContext {
-                    node,
-                    key: meter.key,
-                    group: meter.group,
-                    subject,
-                }),
-                skip_gates: None,
-            };
-            if let Err(reject) = hooks
-                .rank_route(
-                    (None, &section_hooks),
-                    &serving.snapshot.members,
-                    &rv,
-                    &mut eligible,
-                )
-                .await
-            {
-                reject_hook(Some((plane, &req, &request.body)), client, &reject);
-                drop(session);
-                return Ok(());
+        if let Some(hooks) = serving.hooks.as_ref() {
+            let section_hooks = section_and_entry_hooks(serving, None, None);
+            if hooks.has_route_work(None, &section_hooks) {
+                let mut eligible = Vec::new();
+                let route_content = asks
+                    .content
+                    .as_ref()
+                    .map(|(b, ct)| (b.as_slice(), ct.as_deref()))
+                    .or_else(|| {
+                        (!request.body.is_empty()).then_some((request.body.as_slice(), None))
+                    });
+                let rv = crate::hooks::RouteView {
+                    candidates: &[],
+                    signals: &[],
+                    content: route_content,
+                    project_facts: &asks.project_facts,
+                    project_fields: &asks.project_fields,
+                    child: meter.node.map(|node| crate::hooks::ChildContext {
+                        node,
+                        key: meter.key,
+                        group: meter.group,
+                        subject,
+                    }),
+                    skip_gates: None,
+                };
+                if let Err(reject) = hooks
+                    .rank_route(
+                        (None, &section_hooks),
+                        &serving.snapshot.members,
+                        &rv,
+                        &mut eligible,
+                    )
+                    .await
+                {
+                    reject_hook(Some((plane, &req, &request.body)), client, &reject);
+                    drop(session);
+                    return Ok(());
+                }
+                client.section_route_screened = true;
             }
-            client.section_route_screened = true;
         }
     }
     // What the plane asked of core, answered in rc1's order (a STORE or DELETE not applied, the LOOKUP hits, the
@@ -2128,7 +2102,11 @@ async fn walk_members<R: Respond>(
             Walk::Set(set) => set.strategy.as_deref(),
             Walk::Member(_) => None,
         };
-        let walk_attached = section_and_entry_hooks(serving, Some(current_walk), None);
+        let walk_attached = if serving.hooks.is_some() && !sight {
+            section_and_entry_hooks(serving, Some(current_walk), None)
+        } else {
+            Vec::new()
+        };
         let order = if let Some(hooks) = serving
             .hooks
             .as_ref()
@@ -2524,21 +2502,25 @@ async fn exchanges<R: Respond>(
             return Ok(Tried::fail(503, code, text));
         }
     };
-    let cap_values: Vec<String> = caps.iter().map(|(_, v)| v.to_string()).collect();
-    let mut param_pairs: Vec<Pair<'_>> = Vec::with_capacity(member.params.len() + caps.len());
-    for (k, v) in &member.params {
-        if !caps.iter().any(|(ck, _)| ck == k) {
+    let mut cap_values: Vec<String> = Vec::new();
+    let mut param_pairs: Vec<Pair<'_>> = Vec::new();
+    if !caps.is_empty() || !member.params.is_empty() {
+        cap_values.extend(caps.iter().map(|(_, v)| v.to_string()));
+        param_pairs.reserve(member.params.len() + caps.len());
+        for (k, v) in &member.params {
+            if !caps.iter().any(|(ck, _)| ck == k) {
+                param_pairs.push(Pair {
+                    name: Str::new(k),
+                    value: Bytes::new(v.as_bytes()),
+                });
+            }
+        }
+        for ((k, _), v) in caps.iter().zip(cap_values.iter()) {
             param_pairs.push(Pair {
                 name: Str::new(k),
                 value: Bytes::new(v.as_bytes()),
             });
         }
-    }
-    for ((k, _), v) in caps.iter().zip(cap_values.iter()) {
-        param_pairs.push(Pair {
-            name: Str::new(k),
-            value: Bytes::new(v.as_bytes()),
-        });
     }
     let mut target = target_of(member);
     target.attempt = attempt_no;
@@ -2557,9 +2539,8 @@ async fn exchanges<R: Respond>(
     }
     let since = std::time::Instant::now();
     let tls = member.tls.as_ref();
-    let mut extra: std::collections::VecDeque<UpEx> = ups.out.into_iter().collect();
-    let mut pending_chans: std::collections::VecDeque<crate::channel::ChannelAsk> =
-        ups.channels.into_iter().collect();
+    let mut extra = std::collections::VecDeque::from(ups.out);
+    let mut pending_chans = std::collections::VecDeque::from(ups.channels);
     let mut attachments: Vec<crate::channel::Attachment> = Vec::new();
     let mut finished = ups.finish;
     let stop_on_client_end = !client.ended;
@@ -2767,35 +2748,33 @@ async fn exchanges<R: Respond>(
                 .chain(caller)
                 .collect()
         };
-        let active_set = client
-            .unit
-            .named
-            .as_deref()
-            .and_then(|n| serving.snapshot.sets.iter().find(|s| s.name == n));
-        let send_attached =
-            section_and_entry_hooks(serving, active_set.map(Walk::Set), Some(member));
-        if let Some(hooks) = serving
-            .hooks
-            .as_ref()
-            .filter(|h| h.has_send_work(&send_attached))
-        {
-            let method = ex.method.as_deref().unwrap_or("POST");
-            let path = ex.path.as_deref().unwrap_or("/");
-            if let Err(reject) = hooks
-                .gate_send(
-                    &send_attached,
-                    method,
-                    path,
-                    &member.protocol,
-                    &mut ex.body,
-                    attempt_no > 1,
-                )
-                .await
-            {
-                reject_hook(Some((plane, req, req_body)), client, &reject);
-                return Ok(Tried::Served {
-                    status: u32::from(reject.status),
-                });
+        if let Some(hooks) = serving.hooks.as_ref() {
+            let active_set = client
+                .unit
+                .named
+                .as_deref()
+                .and_then(|n| serving.snapshot.sets.iter().find(|s| s.name == n));
+            let send_attached =
+                section_and_entry_hooks(serving, active_set.map(Walk::Set), Some(member));
+            if hooks.has_send_work(&send_attached) {
+                let method = ex.method.as_deref().unwrap_or("POST");
+                let path = ex.path.as_deref().unwrap_or("/");
+                if let Err(reject) = hooks
+                    .gate_send(
+                        &send_attached,
+                        method,
+                        path,
+                        &member.protocol,
+                        &mut ex.body,
+                        attempt_no > 1,
+                    )
+                    .await
+                {
+                    reject_hook(Some((plane, req, req_body)), client, &reject);
+                    return Ok(Tried::Served {
+                        status: u32::from(reject.status),
+                    });
+                }
             }
         }
         let head = head_of(serving, member, &ex, &lines)?;
@@ -3209,18 +3188,26 @@ async fn exchanges<R: Respond>(
                 if let Err(why) = client.flush_pending() {
                     client.error.get_or_insert(why);
                 }
-                let flushed = tokio::select! {
-                    flushed = client.out.flush() => flushed,
-                    why = wait_lost(standing) => {
-                        cut = Some(why);
-                        Ok(())
+                if client.out.has_pending() {
+                    let flushed = if standing.is_some() {
+                        tokio::select! {
+                            flushed = client.out.flush() => flushed,
+                            why = wait_lost(standing) => { cut = Some(why); Ok(()) }
+                        }
+                    } else {
+                        client.out.flush().await
+                    };
+                    if let (Some(why), Some(standing)) = (cut, standing.as_ref()) {
+                        let status = if relay.headed { relay.status } else { status };
+                        return Ok(revoked(standing, why, client, status));
                     }
-                };
-                if let (Some(why), Some(standing)) = (cut, standing.as_ref()) {
-                    let status = if relay.headed { relay.status } else { status };
-                    return Ok(revoked(standing, why, client, status));
+                    flushed?;
+                } else if let Some(standing) = standing.as_ref() {
+                    if let Some(why) = standing.now_lost() {
+                        let status = if relay.headed { relay.status } else { status };
+                        return Ok(revoked(standing, why, client, status));
+                    }
                 }
-                flushed?;
                 client_upgraded |= client.out.upgrade();
                 if let Some(why) = relay.error.take() {
                     return Err(why);
@@ -3367,7 +3354,8 @@ async fn feed_up_events<R: Respond>(
 ) -> Result<(), String> {
     let (session, buf, member) = state;
     let plane = &serving.plane;
-    for ev in events {
+    let mut iter = events.into_iter().peekable();
+    while let Some(ev) = iter.next() {
         if relay.error.is_some() || relay.retry {
             break;
         }
@@ -3391,17 +3379,30 @@ async fn feed_up_events<R: Respond>(
                 }
             }
             busbar_host::carriers::UpEvent::Body { flags, bytes } => {
-                relay.on(
-                    plane,
-                    session,
-                    buf,
-                    client,
-                    Event::Body {
-                        stream: 0,
-                        flags,
-                        bytes: &bytes,
-                    },
-                );
+                if flags == 0
+                    && !bytes.is_empty()
+                    && !relay.ended
+                    && matches!(iter.peek(), Some(busbar_host::carriers::UpEvent::End))
+                {
+                    iter.next();
+                    relay.ended = true;
+                    match relay.feed(plane, session, buf, client, p::P_BODY | p::P_END, &bytes) {
+                        Ok(retry) => relay.retry |= retry,
+                        Err(why) => relay.error = Some(why),
+                    }
+                } else {
+                    relay.on(
+                        plane,
+                        session,
+                        buf,
+                        client,
+                        Event::Body {
+                            stream: 0,
+                            flags,
+                            bytes: &bytes,
+                        },
+                    );
+                }
                 settle_midstream(serving, (session, buf, member), client, relay, ctx).await?;
             }
             busbar_host::carriers::UpEvent::Trailers(pairs) => {
@@ -3846,8 +3847,16 @@ fn head_of(
     ex: &UpEx,
     minted: &[(Box<str>, SecureVec)],
 ) -> Result<Reply, String> {
-    let mut head = Reply::new();
+    let mut head = Reply::with_capacity(512);
     let mut full = false;
+    let mut seen_defaults: u64 = 0;
+    let mut mark_default = |name: &str| {
+        for (i, (d, _)) in serving.transport.defaults().enumerate().take(64) {
+            if d.eq_ignore_ascii_case(name) {
+                seen_defaults |= 1u64 << i;
+            }
+        }
+    };
     if let Some(method) = &ex.method {
         full |= head.put_text(g::H_METHOD, method).is_err();
     }
@@ -3857,9 +3866,6 @@ fn head_of(
         full |= head.put_text(g::H_AUTHORITY, &member.authority).is_err();
         full |= head.put_text(g::H_SCHEME, &member.scheme).is_err();
     }
-    // A minted line replaces the plane's line of the same name. Core owns `accept-encoding: identity`
-    // and framing (`content-length` via `H_BODY_LEN`, `transfer-encoding`) so upstream replies are
-    // never compressed and rewritten bodies never carry a stale caller `content-length`.
     let core_owned = |name: &str| {
         name.eq_ignore_ascii_case("accept-encoding")
             || name.eq_ignore_ascii_case("content-length")
@@ -3868,6 +3874,7 @@ fn head_of(
     if minted.is_empty() {
         for (name, value) in &ex.headers {
             if !core_owned(name) {
+                mark_default(name);
                 full |= head.put_pair(g::PAIR, name, value).is_err();
             }
         }
@@ -3876,27 +3883,35 @@ fn head_of(
             core_owned(name) || minted.iter().any(|(n, _)| n.eq_ignore_ascii_case(name))
         };
         for (name, value) in ex.headers.iter().filter(|(name, _)| !replaced(name)) {
+            mark_default(name);
             full |= head.put_pair(g::PAIR, name, value).is_err();
         }
         for (name, value) in minted {
+            mark_default(name);
             full |= head.put_pair(g::PAIR, name, value).is_err();
         }
     }
+    mark_default("accept-encoding");
     full |= head
         .put_pair(g::PAIR, "accept-encoding", b"identity")
         .is_err();
-    // A line minted, signed or presented for this exchange is the credential: the entry's own is never added beside it.
     if let Some(credential) = member
         .credential
         .as_ref()
         .filter(|_| minted.is_empty() && ex.outbound != p::OUTBOUND_NONE)
     {
+        mark_default("authorization");
         full |= head
             .put_pair(g::PAIR, "authorization", credential.0.as_bytes())
             .is_err();
     }
-    for (name, value) in serving.transport.defaults() {
-        if !has_field(head.as_bytes(), name) {
+    for (i, (name, value)) in serving.transport.defaults().enumerate() {
+        let present = if i < 64 {
+            seen_defaults & (1u64 << i) != 0
+        } else {
+            has_field(head.as_bytes(), name)
+        };
+        if !present {
             full |= head.put_pair(g::PAIR, name, value).is_err();
         }
     }
@@ -4183,6 +4198,7 @@ struct Relay<'a> {
     up_end: bool,
     up_cut: bool,
     wake_at: Option<u64>,
+    head_buf: Vec<u8>,
 }
 
 impl<'a> Relay<'a> {
@@ -4213,6 +4229,7 @@ impl<'a> Relay<'a> {
             up_end: false,
             up_cut: false,
             wake_at: None,
+            head_buf: Vec::new(),
         }
     }
 
@@ -4273,8 +4290,13 @@ impl<'a> Relay<'a> {
                     self.transient = true;
                     return;
                 }
-                let piece = upstream_head(head);
-                let fed = self.feed(plane, session, buf, client, p::P_HEAD, piece.as_bytes());
+                let mut piece = std::mem::take(&mut self.head_buf);
+                let len = upstream_head_into(head, self.status, &mut piece);
+                let fed = self.feed(plane, session, buf, client, p::P_HEAD, &piece[..len]);
+                if piece.capacity() > 4096 {
+                    piece = Vec::new();
+                }
+                self.head_buf = piece;
                 if end {
                     self.ended = true;
                     fed.and_then(|retry| {
@@ -4537,20 +4559,20 @@ fn exhausted<R: Respond>(
     })
 }
 
-/// FROM_UPSTREAM P_HEAD bytes: H_STATUS, then every field but the hop-by-hop ones (and those `connection` names).
-fn upstream_head(head: Records<'_>) -> Reply {
-    let mut piece = Reply::with_capacity(512);
+fn upstream_head_into(head: Records<'_>, status: u32, buf: &mut Vec<u8>) -> usize {
+    let need = head.rest().len().saturating_add(32);
+    if buf.len() < need {
+        buf.resize(need, 0);
+    }
     let mut connection: &[u8] = &[];
-    let mut status = 0;
-    for rec in head.flatten() {
-        match (rec.tag, rec.pair()) {
-            (g::PAIR, Ok((name, value))) if name.eq_ignore_ascii_case("connection") => {
+    for rec in head.flatten().filter(|r| r.tag == g::PAIR) {
+        if let Ok((name, value)) = rec.pair() {
+            if name.len() == 10 && name.eq_ignore_ascii_case("connection") {
                 connection = value;
             }
-            (g::H_STATUS, _) => status = rec.pod::<U32Rec>().map_or(0, |s| s.value),
-            _ => {}
         }
     }
+    let mut piece = Fixed::new(buf.as_mut_slice());
     let _ = piece.put_pod(
         g::H_STATUS,
         &U32Rec {
@@ -4562,15 +4584,48 @@ fn upstream_head(head: Records<'_>) -> Reply {
         let Ok((name, value)) = rec.pair() else {
             continue;
         };
-        let hop = HOP_BY_HOP.iter().any(|h| h.eq_ignore_ascii_case(name))
-            || connection
-                .split(|b| *b == b',')
-                .any(|named| named.trim_ascii().eq_ignore_ascii_case(name.as_bytes()));
+        let hop = (matches!(
+            name.as_bytes().first().map(u8::to_ascii_lowercase),
+            Some(b'c' | b'k' | b'p' | b't' | b'u')
+        ) && HOP_BY_HOP.iter().any(|h| h.eq_ignore_ascii_case(name)))
+            || (!connection.is_empty()
+                && connection
+                    .split(|b| *b == b',')
+                    .any(|named| named.trim_ascii().eq_ignore_ascii_case(name.as_bytes())));
         if !hop && !name.is_empty() {
             let _ = piece.put_pair(g::PAIR, name, value);
         }
     }
-    piece
+    piece.len()
+}
+
+/// FROM_UPSTREAM P_HEAD bytes: H_STATUS, then every field but the hop-by-hop ones (and those `connection` names).
+#[cfg(test)]
+fn upstream_head(head: Records<'_>) -> Reply {
+    let status = head
+        .flatten()
+        .find(|r| r.tag == g::H_STATUS)
+        .and_then(|r| r.pod::<U32Rec>().ok())
+        .map_or(0, |s| s.value);
+    let mut buf = Vec::new();
+    let len = upstream_head_into(head, status, &mut buf);
+    let mut reply = Reply::with_capacity(len);
+    for rec in Records::new(&buf[..len]).flatten() {
+        match rec.tag {
+            g::H_STATUS => {
+                if let Ok(s) = rec.pod::<U32Rec>() {
+                    let _ = reply.put_pod(g::H_STATUS, &s);
+                }
+            }
+            g::PAIR => {
+                if let Ok((k, v)) = rec.pair() {
+                    let _ = reply.put_pair(g::PAIR, k, v);
+                }
+            }
+            _ => {}
+        }
+    }
+    reply
 }
 
 /// Whether the head records state a field named `name`.
@@ -4737,8 +4792,12 @@ impl<R: Respond> ToClient<'_, R> {
                 };
                 head.put_pod(g::H_STATUS, &status).map_err(|_| full())?;
                 if self.unit.request_id != 0 {
-                    let rid = format!("r_{:016x}", self.unit.request_id);
-                    head.put_pair(g::PAIR, "x-request-id", rid.as_bytes())
+                    let mut rid = [0u8; 18];
+                    let _ = std::io::Write::write_fmt(
+                        &mut &mut rid[..],
+                        format_args!("r_{:016x}", self.unit.request_id),
+                    );
+                    head.put_pair(g::PAIR, "x-request-id", &rid)
                         .map_err(|_| full())?;
                 }
                 if let Some((name, value)) = &self.stamp {
@@ -4747,8 +4806,11 @@ impl<R: Respond> ToClient<'_, R> {
                 if let (Some(route_id), Some(member)) =
                     (self.route_headers, self.unit.member.as_deref())
                 {
-                    let policy = route_id.to_string();
-                    head.put_pair(g::PAIR, "x-busbar-route-policy", policy.as_bytes())
+                    let mut pbuf = [0u8; 10];
+                    let mut cur = &mut pbuf[..];
+                    let _ = std::io::Write::write_fmt(&mut cur, format_args!("{route_id}"));
+                    let plen = 10 - cur.len();
+                    head.put_pair(g::PAIR, "x-busbar-route-policy", &pbuf[..plen])
                         .map_err(|_| full())?;
                     head.put_pair(g::PAIR, "x-busbar-route-target", member.as_bytes())
                         .map_err(|_| full())?;
