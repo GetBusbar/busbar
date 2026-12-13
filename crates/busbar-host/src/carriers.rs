@@ -1621,6 +1621,13 @@ pub fn until_signal(ready: impl FnOnce() -> Result<(), Refusal>) -> Result<(), R
     })
 }
 
+/// Completes on the next process stop signal (SIGTERM/SIGINT on Unix, Ctrl-C elsewhere).
+pub async fn wait_signal() -> std::io::Result<()> {
+    let mut signals = Signals::new()?;
+    signals.recv().await;
+    Ok(())
+}
+
 #[cfg(unix)]
 struct Signals(tokio::signal::unix::Signal, tokio::signal::unix::Signal);
 

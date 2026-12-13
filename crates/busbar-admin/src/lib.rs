@@ -864,10 +864,17 @@ impl Exchange for Admin {
                 }
                 return;
             }
-            // An asynchronous read answered whole (it may scan the journal), not a stream.
-            if let Some(streams::Feed::Range { query }) = answer.stream.as_deref() {
-                let query = query.clone();
-                answer = usage::range(&self.node, &query).await;
+            // An asynchronous read answered whole (it may scan the journal or long-poll), not a stream.
+            match answer.stream.as_deref() {
+                Some(streams::Feed::Range { query }) => {
+                    let query = query.clone();
+                    answer = usage::range(&self.node, &query).await;
+                }
+                Some(streams::Feed::RecordsWait { query, wait_secs }) => {
+                    let (query, wait_secs) = (query.clone(), *wait_secs);
+                    answer = usage::records_wait(&self.node, &query, wait_secs).await;
+                }
+                _ => {}
             }
             if let Some(feed) = answer.stream.take() {
                 return streams::serve(&self.node, *feed, &id, out).await;

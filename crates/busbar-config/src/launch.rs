@@ -349,6 +349,19 @@ impl Settled {
         std::time::Duration::from_secs(stated.unwrap_or(10))
     }
 
+    /// `limits.upstream_request_timeout_secs`: how long an upstream head/request may take (default 300).
+    pub fn upstream_request_timeout(&self) -> std::time::Duration {
+        let stated = self
+            .doc()
+            .and_then(|d| {
+                d.get("limits")?
+                    .get("upstream_request_timeout_secs")?
+                    .as_u64()
+            })
+            .filter(|&s| s > 0);
+        std::time::Duration::from_secs(stated.unwrap_or(300))
+    }
+
     /// The WARN lines of the listeners that serve in the clear to this host only (loopback, no acceptance).
     pub fn listener_notes(&self) -> Vec<String> {
         self.doc().map_or_else(Vec::new, |doc| listeners(&doc).1)
