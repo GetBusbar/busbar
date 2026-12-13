@@ -291,26 +291,29 @@ fn auth_keys(doc: &Value, out: &mut Vec<String>) {
     let bad = |v: &Value| {
         !v.is_null() && !matches!(v.as_str().map(str::trim), Some("read-only" | "full"))
     };
-    let pairs_of = |v: Option<&Value>| v.and_then(Value::as_mapping).into_iter().flatten();
-    for (p, e) in pairs_of(doc.get("identity-providers")) {
-        if e.get("max_admin_scope").is_some_and(bad) {
-            let p = p.as_str().unwrap_or_default();
-            out.push(format!(
-                "identity-providers.{p}.max_admin_scope: must be `read-only` or `full`"
-            ));
+    fn pairs_of(v: Option<&Value>) -> &[(Value, Value)] {
+        v.and_then(Value::as_mapping).map_or(&[], Vec::as_slice)
+    }
+    let mut chk = |p: &Value, k: &str, v: Option<&Value>| {
+        if v.is_some_and(bad) {
+            let n = p.as_str().unwrap_or_default();
+            out.push(format!("{k}.{n}: must be `read-only` or `full`"));
         }
+    };
+    for (p, e) in pairs_of(doc.get("identity-providers")) {
+        chk(
+            p,
+            "identity-providers.max_admin_scope",
+            e.get("max_admin_scope"),
+        );
     }
     for (m, roles) in pairs_of(doc.get("auth").and_then(|a| a.get("role_bindings"))) {
         for (r, b) in pairs_of(Some(roles)) {
-            if b.get("admin_scope").is_some_and(bad) {
-                let (m, r) = (
-                    m.as_str().unwrap_or_default(),
-                    r.as_str().unwrap_or_default(),
-                );
-                out.push(format!(
-                    "auth.role_bindings.{m}.{r}.admin_scope: must be `read-only` or `full`"
-                ));
-            }
+            chk(
+                r,
+                m.as_str().unwrap_or("role_bindings"),
+                b.get("admin_scope"),
+            );
         }
     }
 }
