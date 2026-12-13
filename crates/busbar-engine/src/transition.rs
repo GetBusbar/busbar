@@ -4,9 +4,9 @@
 //! Principal-namespace transition CLI workflows (`--principal-transition`) and
 //! `release-engine` contract pin enforcement (`pins/*.pin`, matching `rc1` `RELEASE_KIND=rc|final`).
 
-use std::fmt::Write as _;
 use std::sync::Arc;
 
+use busbar_errors::quote as json_escape;
 use busbar_plugin_sdk::yaml::{self, prelude::*};
 
 use crate::store::{CoreStore, PendingMode};
@@ -146,23 +146,18 @@ pub fn verify_release_pins(images: &[busbar_host::Image]) -> Result<(), busbar_e
                 include_str!(concat!("../../../pins/", $n, ".pin"))
             };
         }
+        let fail_pin = |msg| Err(busbar_errors::Refusal::new(9007, msg));
         for img in images {
             let Some((ca, cm, cf, ka, km, kf)) = img.contract() else {
-                return Err(busbar_errors::Refusal::new(
-                    9007,
-                    format!(
-                        "plugin `{}` stamp unreadable under release-engine",
-                        img.alias
-                    ),
+                return fail_pin(format!(
+                    "plugin `{}` stamp unreadable under release-engine",
+                    img.alias
                 ));
             };
             if !pin_has_line(pin!("core"), ca, cm, cf) {
-                return Err(busbar_errors::Refusal::new(
-                    9007,
-                    format!(
-                        "plugin `{}` core contract {ca}.{cm} is not in pins/core.pin",
-                        img.alias
-                    ),
+                return fail_pin(format!(
+                    "plugin `{}` core contract {ca}.{cm} is not in pins/core.pin",
+                    img.alias
                 ));
             }
             let kind_pin = match img.kind {
@@ -175,12 +170,9 @@ pub fn verify_release_pins(images: &[busbar_host::Image]) -> Result<(), busbar_e
                 KindCode::Transport => pin!("transport"),
             };
             if !pin_has_line(kind_pin, ka, km, kf) {
-                return Err(busbar_errors::Refusal::new(
-                    9007,
-                    format!(
-                        "plugin `{}` kind contract {ka}.{km} is not in pins/",
-                        img.alias
-                    ),
+                return fail_pin(format!(
+                    "plugin `{}` kind contract {ka}.{km} is not in pins/",
+                    img.alias
                 ));
             }
         }
@@ -199,6 +191,7 @@ pub fn check_boot_fence(store: &Arc<CoreStore>) -> Result<(), String> {
 }
 
 /// Outcome of a `--principal-transition` CLI invocation.
+#[derive(Default)]
 pub struct TransitionResult {
     pub stdout: String,
     pub stderr: String,
@@ -208,57 +201,27 @@ pub struct TransitionResult {
 }
 
 fn hex_sha256(bytes: &[u8]) -> String {
-    let mut sha = String::with_capacity(64);
-    for byte in busbar_crypto::sha256(bytes) {
-        let _ = write!(sha, "{byte:02x}");
-    }
-    sha
-}
-
-fn json_escape(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len() + 2);
-    out.push('"');
-    for ch in raw.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
-                let _ = write!(out, "\\u{:04x}", c as u32);
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
+    busbar_plugin_sdk::codec::hex_lower(&busbar_crypto::sha256(bytes))
 }
 
 fn ok_out(stdout: String) -> TransitionResult {
     TransitionResult {
         stdout,
-        stderr: String::new(),
-        code: 0,
-        should_serve: false,
-        store: None,
+        ..TransitionResult::default()
     }
 }
 
 fn err_res(code: u8, msg: String) -> TransitionResult {
     TransitionResult {
-        stdout: String::new(),
         stderr: format!("[error] {msg}\n"),
         code,
-        should_serve: false,
-        store: None,
+        ..TransitionResult::default()
     }
 }
 
 fn fail(msg: String) -> TransitionResult {
     err_res(FAILURE, msg)
 }
-
 fn usage(msg: String) -> TransitionResult {
     err_res(USAGE, msg)
 }
@@ -329,12 +292,12 @@ fn validate_attestation(
     expected_plan_sha: &str,
     store_sha: &str,
 ) -> Result<(), String> {
-    let non_empty = |k: &str| {
+    let non_empty = |k| {
         att.get(k)
             .and_then(Value::as_str)
             .is_some_and(|s| !s.trim().is_empty())
     };
-    let is_true = |k: &str| att.get(k).and_then(Value::as_bool) == Some(true);
+    let is_true = |k| att.get(k).and_then(Value::as_bool) == Some(true);
     let plan_match = att
         .get("plan_sha256")
         .or_else(|| att.get("document_sha256"))
@@ -344,21 +307,20 @@ fn validate_attestation(
         .get("store_config_sha256")
         .and_then(Value::as_str)
         .is_none_or(|s| s == store_sha);
-    if non_empty("actor")
-        && non_empty("reason")
-        && non_empty("epoch")
-        && is_true("sender_quiesced")
-        && is_true("backend_quiesced")
-        && is_true("recovery_and_corrections_settled")
+    if ["actor", "reason", "epoch"].into_iter().all(non_empty)
+        && [
+            "sender_quiesced",
+            "backend_quiesced",
+            "recovery_and_corrections_settled",
+        ]
+        .into_iter()
+        .all(is_true)
         && store_ok
         && plan_match
     {
         Ok(())
     } else {
-        Err(
-            "transition attestation requires non-empty actor/reason/epoch, sender/backend quiescence, recovery_and_corrections_settled=true, and matching plan_sha256"
-                .into(),
-        )
+        Err("transition attestation requires non-empty actor/reason/epoch, sender/backend quiescence, recovery_and_corrections_settled=true, and matching plan_sha256".into())
     }
 }
 
@@ -396,12 +358,13 @@ fn run_inner(
         }
         Err(refusal) => return Err(fail(refusal.to_string())),
     };
-    let read_state =
-        |store: &Arc<CoreStore>| -> Result<(Option<String>, Option<Vec<u8>>), TransitionResult> {
-            let head = crate::store::read_principal_head(store).map_err(fail)?;
-            let pending = crate::store::check_principal_pending(store).map_err(fail)?;
-            Ok((head, pending))
-        };
+    let read_state = |s: &Arc<CoreStore>| {
+        Ok((
+            crate::store::read_principal_head(s).map_err(fail)?,
+            crate::store::check_principal_pending(s).map_err(fail)?,
+        ))
+    };
+    let is_true = |d: &Value, k: &str| d.get(k).and_then(Value::as_bool) == Some(true);
 
     match action {
         "inspect" => {
@@ -412,42 +375,34 @@ fn run_inner(
                 .as_deref()
                 .map_or_else(|| "null".to_owned(), json_escape);
             let sha_json = json_escape(&sha);
-            let mut reqs: Vec<String> = Vec::new();
-            let mut seen: Vec<String> = Vec::new();
+            let (mut reqs, mut seen) = (Vec::new(), Vec::new());
             for img in images
                 .iter()
                 .filter(|i| i.kind == busbar_plugin_sdk::ffi::KindCode::Auth)
             {
                 let name = img.alias.as_ref().to_owned();
-                if seen.contains(&name) {
-                    continue;
+                if !seen.contains(&name) {
+                    reqs.push(format!(
+                        "{{\"provider\":{},\"module\":{},\"format\":\"canonical_v2\"}}",
+                        json_escape(&name),
+                        json_escape(&img.name)
+                    ));
+                    seen.push(name);
                 }
-                seen.push(name.clone());
-                reqs.push(format!(
-                    "{{\"provider\":{},\"module\":{},\"format\":\"canonical_v2\"}}",
-                    json_escape(&name),
-                    json_escape(&img.name)
-                ));
             }
             if reqs.is_empty() {
                 reqs.push(
                     "{\"provider\":\"keys\",\"module\":\"keys\",\"format\":\"canonical_v2\"}"
-                        .to_owned(),
+                        .into(),
                 );
             }
             reqs.sort();
-            let required = !reqs.is_empty();
             let reqs_json = format!("[{}]", reqs.join(","));
-            Ok(ok_out(format!(
-                "{{\"store_ephemeral\":{ephemeral},\"store_config_sha256\":{sha_json},\"principal_receipt_head_sha256\":{head_json},\"pending\":{pending},\"requirements\":{reqs_json},\"principal_format_required\":{required},\"principal_format_ready\":{ready}}}\n"
-            )))
+            Ok(ok_out(format!("{{\"store_ephemeral\":{ephemeral},\"store_config_sha256\":{sha_json},\"principal_receipt_head_sha256\":{head_json},\"pending\":{pending},\"requirements\":{reqs_json},\"principal_format_required\":{},\"principal_format_ready\":{ready}}}\n", !reqs.is_empty())))
         }
         "initialize-fresh" | "initialize-fresh-and-serve" => {
             if action == "initialize-fresh-and-serve" && !ephemeral {
-                return Err(fail(
-                    "initialize-fresh-and-serve is only permitted for ephemeral stores; use initialize-fresh for durable stores"
-                        .into(),
-                ));
+                return Err(fail("initialize-fresh-and-serve is only permitted for ephemeral stores; use initialize-fresh for durable stores".into()));
             }
             if bootstrap.is_some() && action != "initialize-fresh-and-serve" {
                 return Err(usage(
@@ -456,13 +411,14 @@ fn run_inner(
             }
             let (text, doc) =
                 read_json_object(input, "principal transition receipt").map_err(fail)?;
-            let str_eq = |k: &str, want: &str| doc.get(k).and_then(Value::as_str) == Some(want);
-            let is_true = |k: &str| doc.get(k).and_then(Value::as_bool) == Some(true);
-            let valid = str_eq("store_config_sha256", &sha)
-                && is_true("newly_created_namespace")
-                && is_true("sender_quiesced")
-                && is_true("backend_quiesced")
-                && (!ephemeral || (is_true("ephemeral_instance") && is_true("exclusive_instance")));
+            let valid = doc.get("store_config_sha256").and_then(Value::as_str)
+                == Some(sha.as_str())
+                && is_true(&doc, "newly_created_namespace")
+                && is_true(&doc, "sender_quiesced")
+                && is_true(&doc, "backend_quiesced")
+                && (!ephemeral
+                    || (is_true(&doc, "ephemeral_instance")
+                        && is_true(&doc, "exclusive_instance")));
             if !valid {
                 return Err(fail(
                     "principal transition receipt does not match this store configuration".into(),
@@ -479,7 +435,6 @@ fn run_inner(
                 ));
             }
             let head = hex_sha256(text.as_bytes());
-            // Absent-head + absent-pending CAS: a namespace cannot be initialized twice or clear an active fence.
             crate::store::commit_principal_cas(
                 &store,
                 None,
@@ -487,9 +442,9 @@ fn run_inner(
                 extra,
                 PendingMode::RequireAbsent,
             )
-            .map_err(|why| {
+            .map_err(|w| {
                 fail(format!(
-                    "failed to initialize fresh principal namespace: {why}"
+                    "failed to initialize fresh principal namespace: {w}"
                 ))
             })?;
             if action == "initialize-fresh-and-serve" {
@@ -499,10 +454,7 @@ fn run_inner(
                     ..ok_out(String::new())
                 })
             } else {
-                Ok(ok_out(format!(
-                    "{{\"ok\":true,\"action\":\"initialize-fresh\",\"principal_receipt_head_sha256\":{}}}\n",
-                    json_escape(&head)
-                )))
+                Ok(ok_out(format!("{{\"ok\":true,\"action\":\"initialize-fresh\",\"principal_receipt_head_sha256\":{}}}\n", json_escape(&head))))
             }
         }
         "prepare" | "check" | "verify" => {
@@ -533,29 +485,19 @@ fn run_inner(
             } else if action == "verify"
                 && (pending_raw.is_some() || head.as_deref() != Some(digest.as_str()))
             {
-                return Err(fail(
-                    "stored principal receipt head does not match the completed transition document"
-                        .into(),
-                ));
+                return Err(fail("stored principal receipt head does not match the completed transition document".into()));
             }
-            Ok(ok_out(format!(
-                "{{\"ok\":true,\"action\":{},\"store_config_sha256\":{},\"plan_sha256\":{},\"document_sha256\":{}}}\n",
-                json_escape(action),
-                json_escape(&sha),
-                json_escape(&digest),
-                json_escape(&digest)
-            )))
+            Ok(ok_out(format!("{{\"ok\":true,\"action\":{},\"store_config_sha256\":{},\"plan_sha256\":{},\"document_sha256\":{}}}\n", json_escape(action), json_escape(&sha), json_escape(&digest), json_escape(&digest))))
         }
         "apply" | "reauthorize" => {
             let (text, doc) =
                 read_json_object(input, "principal transition document").map_err(fail)?;
-            if action == "apply" {
-                if doc_store_sha(&doc) != Some(sha.as_str()) {
-                    return Err(fail(
-                        "principal transition document does not match store_config_sha256".into(),
-                    ));
-                }
-            } else if doc_store_sha(&doc).is_some_and(|s| s != sha.as_str()) {
+            if action == "apply" && doc_store_sha(&doc) != Some(sha.as_str()) {
+                return Err(fail(
+                    "principal transition document does not match store_config_sha256".into(),
+                ));
+            }
+            if action == "reauthorize" && doc_store_sha(&doc).is_some_and(|s| s != sha.as_str()) {
                 return Err(fail(
                     "reauthorize document store_config_sha256 does not match this store".into(),
                 ));
@@ -582,11 +524,7 @@ fn run_inner(
                             .into(),
                     ));
                 }
-                if doc
-                    .get("identity_outputs_unchanged")
-                    .and_then(Value::as_bool)
-                    != Some(true)
-                {
+                if !is_true(&doc, "identity_outputs_unchanged") {
                     return Err(fail(
                         "reauthorize document requires identity_outputs_unchanged: true".into(),
                     ));
@@ -604,11 +542,7 @@ fn run_inner(
                 Vec::new(),
                 pending_mode,
             )
-            .map_err(|why| {
-                fail(format!(
-                    "failed to persist principal transition head: {why}"
-                ))
-            })?;
+            .map_err(|w| fail(format!("failed to persist principal transition head: {w}")))?;
             Ok(ok_out(format!(
                 "{{\"ok\":true,\"action\":{},\"principal_receipt_head_sha256\":{}}}\n",
                 json_escape(action),

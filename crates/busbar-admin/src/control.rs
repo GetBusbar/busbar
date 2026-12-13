@@ -130,7 +130,7 @@ impl Admin {
         let Some(doc) = object(&request.body) else {
             return invalid("expected a JSON object");
         };
-        let asked = match doc.as_mapping().map(|m| m.as_slice()) {
+        let asked = match doc.as_mapping().map(Vec::as_slice) {
             Some([(k, v)]) if k.as_str() == Some("admin_auth") => match v.as_sequence() {
                 Some(items) => match items
                     .iter()
@@ -143,11 +143,11 @@ impl Admin {
                 None => return invalid("invalid type for `admin_auth`: expected a sequence"),
             },
             Some(m) => {
-                for (k, _) in m {
-                    let key = k.as_str().unwrap_or_default();
-                    if key != "admin_auth" {
-                        return invalid(&format!("unknown field `{key}`, expected `admin_auth`"));
-                    }
+                if let Some((k, _)) = m.iter().find(|(k, _)| k.as_str() != Some("admin_auth")) {
+                    return invalid(&format!(
+                        "unknown field `{}`, expected `admin_auth`",
+                        k.as_str().unwrap_or_default()
+                    ));
                 }
                 return invalid("missing field `admin_auth`");
             }
@@ -162,8 +162,10 @@ impl Admin {
             Err(name) => {
                 return Answer::bad(
                     "unknown_module",
-                    format!("admin_auth names '{name}', which no admitted `kind: auth` plugin answers to"),
-                );
+                    format!(
+                    "admin_auth names '{name}', which no admitted `kind: auth` plugin answers to"
+                ),
+                )
             }
         };
         let outcome = candidate.authenticate(Records::new(&request.head), self.node.keys());
@@ -183,16 +185,9 @@ impl Admin {
         }
         *wlock(&self.chain) = Arc::new(candidate);
         let version = self.groups.publish();
-        Answer::new(
-            200,
-            format!(r#"{{"configured":true,"modules":{serialized},"applied":true,"config_version":{version},"note":"stored in the config overlay: kept across every config change, reload and restart; DELETE /api/v1/admin/overlay/root returns to config.yaml's auth.admin_auth"}}"#),
-        )
-        .tagged(self.etag())
+        Answer::new(200, format!(r#"{{"configured":true,"modules":{serialized},"applied":true,"config_version":{version},"note":"stored in the config overlay: kept across every config change, reload and restart; DELETE /api/v1/admin/overlay/root returns to config.yaml's auth.admin_auth"}}"#)).tagged(self.etag())
     }
 
-    /// `POST /config/apply`: `{config, providers?}`, the documents as JSON (no `providers`: the library file in
-    /// force). The configuration this node runs is applied as the next generation; a changed one is judged, opened
-    /// and compiled as boot does and swapped in whole, or refused with nothing changed.
     pub(crate) async fn apply(&self, body: &[u8]) -> Answer {
         let malformed =
             |why: &str| Answer::bad("malformed_body", format!("malformed config body: {why}"));
@@ -217,8 +212,10 @@ impl Admin {
         if !config.is_mapping() || providers.is_some_and(|p| !p.is_mapping()) {
             return malformed("`config` and `providers` are JSON objects");
         }
-        let running = self.live_doc();
-        let disk = std::fs::read_to_string(&self.providers_path).unwrap_or_default();
+        let (running, disk) = (
+            self.live_doc(),
+            std::fs::read_to_string(&self.providers_path).unwrap_or_default(),
+        );
         let same = yaml::same_tree(config, &running)
             && providers.is_none_or(|p| {
                 yaml::from_str::<Value>(&disk).is_ok_and(|d| yaml::same_tree(p, &d))
@@ -229,33 +226,22 @@ impl Admin {
             let (text, catalog) = (to_json(config), providers.map_or(disk, to_json));
             match busbar_config::load::read_with(&text, &catalog, self.providers_path.clone()) {
                 Ok(settled) => match Box::pin(self.next(settled, false)).await {
-                    Ok(version) => version,
+                    Ok(v) => v,
                     Err(refused) => return refused,
                 },
-                Err(refusal) => return invalid(refusal.to_string()),
+                Err(r) => return invalid(r.to_string()),
             }
         };
-        Answer::new(
-            200,
-            format!(
-                r#"{{"applied":true,"config_version":{version},"note":"live until the next reload/restart returns to disk truth; persist by updating config.yaml"}}"#
-            ),
-        )
-        .tagged(self.etag())
+        Answer::new(200, format!(r#"{{"applied":true,"config_version":{version},"note":"live until the next reload/restart returns to disk truth; persist by updating config.yaml"}}"#)).tagged(self.etag())
     }
 
-    /// `POST /config/reload`: the files read again, as boot reads them, and published as [`Admin::apply`] does.
     pub(crate) async fn reload(&self) -> Answer {
         let Some((path, providers)) = &self.files else {
-            return Answer::refuse(
-                400,
-                "no_disk_base",
-                "this busbar was started without config files (ephemeral mode); there is nothing to reload",
-            );
+            return Answer::refuse(400, "no_disk_base", "this busbar was started without config files (ephemeral mode); there is nothing to reload");
         };
         let read = match busbar_config::load_as(path, providers.as_deref(), self.config_only) {
             Ok(read) => read,
-            Err(refusal) => return invalid(refusal.to_string()),
+            Err(r) => return invalid(r.to_string()),
         };
         let same = {
             let live = self.live();
@@ -265,12 +251,15 @@ impl Admin {
             self.groups.publish()
         } else {
             match Box::pin(self.next(read, false)).await {
-                Ok(version) => version,
+                Ok(v) => v,
                 Err(refused) => return refused,
             }
         };
-        let body = format!(r#"{{"reloaded":true,"config_version":{version}}}"#);
-        Answer::new(200, body).tagged(self.etag())
+        Answer::new(
+            200,
+            format!(r#"{{"reloaded":true,"config_version":{version}}}"#),
+        )
+        .tagged(self.etag())
     }
 
     /// Publishes `settled` as the generation in force: the plane servings it compiles are swapped in whole and it
@@ -484,24 +473,20 @@ pub(crate) fn kinds(
             format!("kind `{kind}` not found"),
         ));
     }
-    let mut rows = Vec::new();
-    for inst in instances.iter().filter(|i| i.kind == kind) {
-        let rev = hex(&busbar_crypto::sha256(
-            format!("{kind}\n{kind}\n{}\n{}", inst.id, inst.version).as_bytes(),
-        ));
-        let ver = if inst.version.is_empty() {
-            "null".to_owned()
-        } else {
-            quote(&inst.version)
-        };
-        let id = quote(&inst.id);
-        let etag = quote(&format!("\"{}\"", rev.get(..32).unwrap_or_default()));
-        rows.push(format!(
-            r#"{{"id":{id},"name":{id},"plugin":{{"name":{},"version":{ver},"publisher":null,"key_fingerprint":null}},"state":{{"status":"ok","since":{},"reason":null}},"labels":{{}},"etag":{etag}}}"#,
-            quote(&inst.plugin),
-            started_at_ms / 1000,
-        ));
-    }
+    let rows: Vec<String> = instances
+            .iter()
+            .filter(|i| i.kind == kind)
+            .map(|inst| {
+                let rev = hex(&busbar_crypto::sha256(format!("{kind}\n{kind}\n{}\n{}", inst.id, inst.version).as_bytes()));
+                let ver = if inst.version.is_empty() { "null".to_owned() } else { quote(&inst.version) };
+                let (id, etag) = (quote(&inst.id), quote(&format!("\"{}\"", rev.get(..32).unwrap_or_default())));
+                format!(
+                    r#"{{"id":{id},"name":{id},"plugin":{{"name":{},"version":{ver},"publisher":null,"key_fingerprint":null}},"state":{{"status":"ok","since":{},"reason":null}},"labels":{{}},"etag":{etag}}}"#,
+                    quote(&inst.plugin),
+                    started_at_ms / 1000,
+                )
+            })
+            .collect();
     Some(Answer::new(
         200,
         format!(r#"{{"items":[{}],"next_cursor":null}}"#, rows.join(",")),
@@ -542,7 +527,6 @@ impl Admin {
         Answer::new(200, to_json(&rlock(&self.root_config)))
     }
 
-    /// `PUT /config/settings`: merges live root settings into the running config and applies live via `next`.
     pub(crate) async fn put_settings(&self, body: &[u8]) -> Answer {
         let Some(patch) = object(body) else {
             return malformed_body();
@@ -562,7 +546,6 @@ impl Admin {
         .tagged(self.etag())
     }
 
-    /// `POST /config/validate`: validates a candidate configuration JSON object without applying it.
     pub(crate) fn validate_config(&self, body: &[u8]) -> Answer {
         let Some(doc) = object(body) else {
             return malformed_body();
@@ -578,7 +561,7 @@ impl Admin {
             )),
             Ok(s) if s.refusals.is_empty() => Answer::new(200, r#"{"valid":true}"#),
             Ok(s) => invalid(listed(&s.refusals)),
-            Err(refusal) => invalid(refusal.to_string()),
+            Err(r) => invalid(r.to_string()),
         }
     }
 
@@ -614,8 +597,11 @@ impl Admin {
             return Answer::new(204, "").tagged(self.etag());
         }
         let q = quote(name);
-        let body = format!(r#"{{"name":{q},"applied":true,"config_version":{version}}}"#);
-        Answer::new(status, body).tagged(self.etag())
+        Answer::new(
+            status,
+            format!(r#"{{"name":{q},"applied":true,"config_version":{version}}}"#),
+        )
+        .tagged(self.etag())
     }
 
     fn is_base_file_hook(&self, name: &str) -> bool {
@@ -633,11 +619,13 @@ impl Admin {
             .unwrap_or(false)
     }
 
-    fn cleared_answer(&self, section: &str, version: u64) -> Answer {
+    fn cleared_answer(&self, section: &str, changed: bool, version: u64) -> Answer {
         let q = quote(section);
         Answer::new(
             200,
-            format!(r#"{{"cleared":true,"section":{q},"config_version":{version}}}"#),
+            format!(
+                r#"{{"cleared":{changed},"changed":{changed},"section":{q},"config_version":{version}}}"#
+            ),
         )
         .tagged(self.etag())
     }
@@ -731,23 +719,32 @@ impl Admin {
         )
     }
 
-    /// `DELETE /overlay/{section}`: genuinely restores the named overlay section back to disk/boot truth.
     async fn delete_overlay(&self, section: &str, request: &Request) -> Answer {
         match section {
             "root" | "hooks" => {
-                if section == "root" && names(&self.chain()) != names(&self.boot_chain) {
-                    let outcome = self
+                let chain_changed =
+                    section == "root" && names(&self.chain()) != names(&self.boot_chain);
+                if chain_changed {
+                    let out = self
                         .boot_chain
                         .authenticate(Records::new(&request.head), self.node.keys());
-                    if Who::of(outcome, self.node.keys()).is_none_or(|who| who.scope != "full") {
-                        return Answer::conflict(
-                            "lockout_self",
-                            "restoring config.yaml's admin_auth chain would not grant THIS caller full scope — refusing to lock you out",
-                        );
+                    if Who::of(out, self.node.keys()).is_none_or(|who| who.scope != "full") {
+                        return Answer::conflict("lockout_self", "restoring config.yaml's admin_auth chain would not grant THIS caller full scope — refusing to lock you out");
                     }
                 }
-                let boot = yaml::from_str::<Value>(&self.boot_source).unwrap_or(Value::Null);
-                let mut candidate = self.live_doc();
+                let store_has_auth = match (section, self.node.store()) {
+                    ("root", Some(store)) => match has_admin_auth_overlay(store).await {
+                        Ok(has) => has,
+                        Err(refused) => return refused,
+                    },
+                    _ => false,
+                };
+                let auth_changed = chain_changed || store_has_auth;
+                let (boot, live_doc) = (
+                    yaml::from_str::<Value>(&self.boot_source).unwrap_or(Value::Null),
+                    self.live_doc(),
+                );
+                let mut candidate = live_doc.clone();
                 let keys: &[&str] = if section == "root" {
                     &["security", "limits"]
                 } else {
@@ -755,22 +752,30 @@ impl Admin {
                 };
                 if let Some(map) = candidate.as_mapping_mut() {
                     for &key in keys {
-                        if let Some(v) = boot.get(key) {
-                            map.insert_key(Value::Text(key.into()), v.clone());
-                        } else {
-                            map.retain(|(k, _)| k.as_str() != Some(key));
+                        match boot.get(key) {
+                            Some(v) => {
+                                map.insert_key(Value::Text(key.into()), v.clone());
+                            }
+                            None => map.retain(|(k, _)| k.as_str() != Some(key)),
                         }
                     }
                 }
-                let version = match Box::pin(self.apply_doc(&candidate, section == "root")).await {
-                    Ok(v) => v,
-                    Err(refused) => return refused,
-                };
-                self.cleared_answer(section, version)
+                if yaml::same_tree(&candidate, &live_doc) && !auth_changed {
+                    return self.cleared_answer(section, false, self.groups.generation());
+                }
+                match Box::pin(self.apply_doc(&candidate, auth_changed)).await {
+                    Ok(v) => self.cleared_answer(section, true, v),
+                    Err(refused) => refused,
+                }
             }
             "groups" => {
-                self.groups.clear_overlay(&self.live().source.0);
-                self.cleared_answer(section, self.groups.publish())
+                let changed = self.groups.clear_overlay(&self.live().source.0);
+                let v = if changed {
+                    self.groups.publish()
+                } else {
+                    self.groups.generation()
+                };
+                self.cleared_answer(section, changed, v)
             }
             _ => Answer::refuse(
                 404,
@@ -801,7 +806,6 @@ impl Admin {
         }
     }
 
-    /// `/plugins*` routes.
     pub(crate) fn route_overlay_and_plugins(
         &self,
         method: &str,
@@ -869,6 +873,7 @@ impl Admin {
         if let Err(refused) = self.precondition(Records::new(&request.head)) {
             return Some(refused);
         }
+        let before_gen = self.groups.generation();
         let answer = if let Some(sec) = overlay {
             Box::pin(self.delete_overlay(sec, request)).await
         } else {
@@ -889,39 +894,63 @@ impl Admin {
         self.node
             .ledger()
             .admin(action, route, outcome, &who.principal);
-        Some(self.recorded(who, answer, summary))
+        Some(if self.groups.generation() != before_gen {
+            self.recorded(who, answer, summary)
+        } else {
+            answer
+        })
     }
+}
+
+fn overlay_scope() -> Result<busbar_engine::store::Scope, Answer> {
+    busbar_engine::store::Scope::host_private("admin-overlay").map_err(|_| {
+        Answer::refuse(
+            500,
+            "store_unavailable",
+            "invalid admin_auth overlay store scope",
+        )
+    })
+}
+
+async fn has_admin_auth_overlay(store: &busbar_engine::store::CoreStore) -> Result<bool, Answer> {
+    let scope = overlay_scope()?;
+    store
+        .get(&scope, "overlay", b"admin_auth")
+        .await
+        .map(|v| v.is_some())
+        .map_err(|e| {
+            Answer::refuse(
+                503,
+                "store_unavailable",
+                format!("cannot read admin_auth overlay: {e:?}"),
+            )
+        })
 }
 
 async fn write_admin_auth_overlay(
     store: &busbar_engine::store::CoreStore,
     value: Option<&[u8]>,
 ) -> Result<(), Answer> {
-    let Ok(scope) = busbar_engine::store::Scope::host_private("admin-overlay") else {
-        return Err(Answer::refuse(
-            500,
-            "store_unavailable",
-            "invalid admin_auth overlay store scope",
-        ));
-    };
+    let scope = overlay_scope()?;
+    let (schema, key) = ("overlay", b"admin_auth".as_slice());
     let op = match value {
         Some(value) => busbar_engine::store::Op::Put {
             scope: &scope,
-            schema: "overlay",
-            key: b"admin_auth",
+            schema,
+            key,
             value,
         },
         None => busbar_engine::store::Op::Delete {
             scope: &scope,
-            schema: "overlay",
-            key: b"admin_auth",
+            schema,
+            key,
         },
     };
-    store.commit(&[op]).await.map(|_| ()).map_err(|err| {
+    store.commit(&[op]).await.map(|_| ()).map_err(|e| {
         Answer::refuse(
             503,
             "store_unavailable",
-            format!("failed to update admin_auth overlay: {err:?}"),
+            format!("failed to update admin_auth overlay: {e:?}"),
         )
     })
 }

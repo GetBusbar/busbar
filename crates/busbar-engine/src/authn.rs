@@ -604,6 +604,8 @@ pub struct Keys {
     last_raw: Mutex<Option<Vec<u8>>>,
     /// Serializes snapshot writes so an earlier mutation can never overwrite a newer revoke/rotation.
     persist_lock: Mutex<()>,
+    /// Set after an indeterminate store commit; triggers automatic resync before next read/verify/write.
+    dirty: std::sync::atomic::AtomicBool,
 }
 
 impl Default for Keys {
@@ -645,7 +647,32 @@ impl Keys {
             store: Mutex::default(),
             last_raw: Mutex::default(),
             persist_lock: Mutex::default(),
+            dirty: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    fn resync_if_dirty(&self) -> Result<(), String> {
+        use std::sync::atomic::Ordering;
+        if !self.dirty.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let _serial = locked(&self.persist_lock);
+        if !self.dirty.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let Some(store) = locked(&self.store).clone() else {
+            self.dirty.store(false, Ordering::Release);
+            return Ok(());
+        };
+        let raw = crate::store::host_get_sync(&store, "busbar.keys", "keys.v1", b"table")?;
+        let (rows, rev, iss) = raw
+            .as_deref()
+            .map(decode_state)
+            .transpose()?
+            .unwrap_or_default();
+        self.commit_mem(rows, rev, iss, raw);
+        self.dirty.store(false, Ordering::Release);
+        Ok(())
     }
 
     fn sync_index(&self, rows: &[Key]) {
@@ -758,8 +785,9 @@ impl Keys {
             }
             return Ok(out);
         };
+        let dirty = self.dirty.load(std::sync::atomic::Ordering::Acquire);
         for attempt in 0..8 {
-            let (mut rows, mut rev, mut iss, expected) = if attempt == 0 {
+            let (mut rows, mut rev, mut iss, expected) = if attempt == 0 && !dirty {
                 let (r, v, i) = snap();
                 (r, v, i, locked(&self.last_raw).clone())
             } else {
@@ -769,6 +797,8 @@ impl Keys {
                     .map(decode_state)
                     .transpose()?
                     .unwrap_or_default();
+                self.dirty
+                    .store(false, std::sync::atomic::Ordering::Release);
                 (r, v, i, raw)
             };
             let (out, changed) = apply(&mut rows, &mut rev, &mut iss)?;
@@ -805,38 +835,59 @@ impl Keys {
             let applied = match write_res {
                 Ok(applied) => applied,
                 Err(why) => {
-                    let cur =
-                        crate::store::host_get_sync(&store, "busbar.keys", "keys.v1", b"table");
-                    if cur.as_ref().ok().and_then(Option::as_deref) == Some(next.as_slice()) {
-                        true
-                    } else if staged.as_ref().filter(|s| s.has_store).is_some_and(|s| {
-                        crate::store::host_get_sync(
-                            &store,
-                            crate::audit::AUDIT_STORE_INSTANCE,
-                            &s.schema,
-                            &s.key,
-                        )
-                        .ok()
-                        .flatten()
-                        .is_some_and(|raw| raw == s.bytes)
-                    }) {
-                        let latest = cur
+                    let mut outcome = None;
+                    for probe in 0..3 {
+                        if probe > 0 {
+                            std::thread::sleep(std::time::Duration::from_millis(20));
+                        }
+                        let cur =
+                            crate::store::host_get_sync(&store, "busbar.keys", "keys.v1", b"table");
+                        if cur.as_ref().ok().and_then(Option::as_deref) == Some(next.as_slice()) {
+                            outcome = Some(Ok(true));
+                            break;
+                        }
+                        if staged.as_ref().filter(|s| s.has_store).is_some_and(|s| {
+                            crate::store::host_get_sync(
+                                &store,
+                                crate::audit::AUDIT_STORE_INSTANCE,
+                                &s.schema,
+                                &s.key,
+                            )
                             .ok()
                             .flatten()
-                            .and_then(|raw| decode_state(&raw).ok().map(|s| (s, raw)));
-                        if let Some(((r, v, i), raw)) = latest {
-                            self.commit_mem(r, v, i, Some(raw));
-                        } else {
-                            self.commit_mem(rows, rev, iss, None);
+                            .is_some_and(|raw| raw == s.bytes)
+                        }) {
+                            match cur
+                                .ok()
+                                .flatten()
+                                .and_then(|raw| decode_state(&raw).ok().map(|s| (s, raw)))
+                            {
+                                Some(((r, v, i), raw)) => self.commit_mem(r, v, i, Some(raw)),
+                                None => {
+                                    self.commit_mem(rows, rev, iss, None);
+                                    self.dirty.store(true, std::sync::atomic::Ordering::Release);
+                                }
+                            }
+                            if let Some(s) = staged.take() {
+                                s.commit();
+                            }
+                            return Ok(out);
                         }
-                        if let Some(s) = staged.take() {
-                            s.commit();
+                        if matches!(cur, Ok(ref raw) if raw == &expected) {
+                            outcome = Some(Err(why.clone()));
+                            break;
                         }
-                        return Ok(out);
-                    } else if matches!(cur, Ok(ref raw) if raw == &expected) {
-                        return Err(why);
-                    } else {
-                        return Err(format!("indeterminate: {why}"));
+                    }
+                    match outcome {
+                        Some(Ok(applied)) => applied,
+                        Some(Err(err)) => return Err(err),
+                        None => {
+                            self.dirty.store(true, std::sync::atomic::Ordering::Release);
+                            if let Some(s) = staged.take() {
+                                s.mark_dirty();
+                            }
+                            return Err(format!("indeterminate: {why}"));
+                        }
                     }
                 }
             };
@@ -989,6 +1040,7 @@ impl Keys {
 
     /// [`Self::verify`], with what the token was verified at.
     pub fn verified(&self, token: &str) -> Option<(String, Option<String>, Held)> {
+        self.resync_if_dirty().ok()?;
         let now = now_s();
         let claims = self.signer.load_full()?.key_claims_any(token, now)?;
         let index = self.index.load();
@@ -1047,6 +1099,7 @@ impl Keys {
     /// The root key of a delegated token (`bbd_`) this table's signer signed and the token's claims, while its root
     /// stands at the generation the token names and neither it nor any ancestor was revoked by id.
     pub fn verify_delegate(&self, token: &str) -> Option<(String, crate::tokens::Delegate)> {
+        self.resync_if_dirty().ok()?;
         let now = now_s();
         let delegate = self.signer.load_full()?.delegate(token, now)?;
         if self.any_revoked(&delegate.ids) {
@@ -1217,6 +1270,9 @@ impl Keys {
     /// The secret of the live credential of `kind` with public id `id` (rc1's ISSUED_WANTED lookup): empty when no
     /// standing key owns one, through the same path.
     pub fn issued_secret(&self, kind: &str, id: &str) -> Vec<u8> {
+        if self.resync_if_dirty().is_err() {
+            return Vec::new();
+        }
         let Some((key, mut secret)) = locked(&self.issued)
             .iter()
             .find(|i| i.kind == kind && i.public_id == id)
@@ -1240,6 +1296,7 @@ impl Keys {
     /// The standing key that owns the credential of `kind` with public id `id`: its id, admin scope and what it
     /// stands at.
     pub fn issued_owner(&self, kind: &str, id: &str) -> Option<(String, Option<String>, Held)> {
+        self.resync_if_dirty().ok()?;
         let owner = locked(&self.issued)
             .iter()
             .find(|i| i.kind == kind && i.public_id == id)
@@ -1283,11 +1340,13 @@ impl Keys {
 
     /// The key `id`.
     pub fn get(&self, id: &str) -> Option<Key> {
+        let _ = self.resync_if_dirty();
         self.index.load().get(id).map(|e| e.key.clone())
     }
 
     /// Every key, oldest first.
     pub fn list(&self) -> Vec<Key> {
+        let _ = self.resync_if_dirty();
         locked(&self.rows).clone()
     }
 
@@ -1688,34 +1747,34 @@ fn decode_state(raw: &[u8]) -> Result<DecodedState, String> {
         if item.as_object().is_none() {
             return Err("corrupt key row: expected object".to_owned());
         }
-        let grants = opt_v(item, "grants")
-            .map(|v| {
-                arr_of(v, "grants")?
-                    .iter()
-                    .map(|p| pair_str(p, "grant"))
-                    .collect::<Result<Vec<_>, _>>()
-            })
-            .transpose()?
-            .unwrap_or_default();
-        let labels = opt_v(item, "labels")
-            .map(|v| {
-                v.as_object()
-                    .ok_or_else(|| "corrupt key row: labels".to_owned())?
-                    .iter()
-                    .map(|(k, v)| Ok((k.to_owned(), req_str(Some(v), "label")?)))
-                    .collect::<Result<_, String>>()
-            })
-            .transpose()?
-            .unwrap_or_default();
-        let admin_verbs = opt_v(item, "admin_verbs")
-            .map(|v| {
+        let (mut grants, mut labels, mut admin_verbs, mut idp) =
+            (Vec::new(), std::collections::BTreeMap::new(), None, None);
+        if let Some(v) = opt_v(item, "grants") {
+            grants = arr_of(v, "grants")?
+                .iter()
+                .map(|p| pair_str(p, "grant"))
+                .collect::<Result<_, _>>()?;
+        }
+        if let Some(v) = opt_v(item, "labels") {
+            let obj = v
+                .as_object()
+                .ok_or_else(|| "corrupt key row: labels".to_owned())?;
+            labels = obj
+                .iter()
+                .map(|(k, v)| Ok((k.to_owned(), req_str(Some(v), "label")?)))
+                .collect::<Result<_, String>>()?;
+        }
+        if let Some(v) = opt_v(item, "admin_verbs") {
+            admin_verbs = Some(
                 arr_of(v, "admin_verbs")?
                     .iter()
                     .map(|e| req_str(Some(e), "admin_verbs"))
-                    .collect::<Result<Vec<_>, _>>()
-            })
-            .transpose()?;
-        let idp = opt_v(item, "idp").map(|v| pair_str(v, "idp")).transpose()?;
+                    .collect::<Result<_, _>>()?,
+            );
+        }
+        if let Some(v) = opt_v(item, "idp") {
+            idp = Some(pair_str(v, "idp")?);
+        }
         let req_bool = |f: &str| {
             item.get(f)
                 .and_then(json::Value::as_bool)
@@ -1763,12 +1822,11 @@ fn decode_state(raw: &[u8]) -> Result<DecodedState, String> {
             else {
                 return Err("corrupt issued credential".to_owned());
             };
-            let bytes = busbar_plugin_sdk::codec::hex_decode(
-                req_str(Some(sec), "issued secret")?.as_bytes(),
-            )
-            .ok_or_else(|| "corrupt issued hex".to_owned())?
-            .as_slice()
-            .to_vec();
+            let raw = req_str(Some(sec), "issued secret")?;
+            let bytes = busbar_plugin_sdk::codec::hex_decode(raw.as_bytes())
+                .ok_or_else(|| "corrupt issued hex".to_owned())?
+                .as_slice()
+                .to_vec();
             Ok(Issued {
                 key: req_str(Some(k), "issued key")?,
                 kind: req_str(Some(kind), "issued kind")?,

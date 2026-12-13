@@ -27,11 +27,8 @@ const SEALED: &[u8] = b"v1:aead:";
 const ATTEMPTS: usize = 8;
 const DIGITS: &[u8; 16] = b"0123456789abcdef";
 /// rc1's `KEYSET_NO_AT_REST_KEY` and `KEYSET_UNOPENABLE`.
-const NO_AT_REST_KEY: &str = "the deployment keyset is sealed under the at-rest key derived from auth.signing_key, \
-     and this node has no auth.signing_key: set the same auth.signing_key on every node that shares the store";
-const KEYSET_UNOPENABLE: &str = "the deployment keyset does not open under the at-rest key derived \
-     from this node's auth.signing_key: it was sealed under a different auth.signing_key. Every node \
-     that shares the store must use the same auth.signing_key";
+const NO_AT_REST_KEY: &str = "the deployment keyset is sealed under the at-rest key derived from auth.signing_key, and this node has no auth.signing_key: set the same auth.signing_key on every node that shares the store";
+const KEYSET_UNOPENABLE: &str = "the deployment keyset does not open under the at-rest key derived from this node's auth.signing_key: it was sealed under a different auth.signing_key. Every node that shares the store must use the same auth.signing_key";
 const KEYSET_META: [&str; 4] = ["deployment", "", KEYSET_SCHEMA, ""];
 
 fn store_error(error: crate::store::StoreError) -> String {
@@ -45,8 +42,8 @@ fn seal(
     durability: Durability,
 ) -> Result<SecureVec, String> {
     if let Some(material) = at_rest_key.filter(|_| durability != Durability::Ephemeral) {
-        let sealer = crate::atrest::Sealer::of_material(material)?;
-        let env = sealer.seal_credential(KEYSET_META, plain.as_slice())?;
+        let env = crate::atrest::Sealer::of_material(material)?
+            .seal_credential(KEYSET_META, plain.as_slice())?;
         return Ok(SecureVec::from(env.into_bytes()));
     }
     Ok(plain)
@@ -70,8 +67,7 @@ fn opened(row: &SecureVec, at_rest_key: Option<&[u8]>) -> Result<LocalSigner, St
         let material = at_rest_key.ok_or_else(|| NO_AT_REST_KEY.to_owned())?;
         let env = std::str::from_utf8(row.as_slice())
             .map_err(|_| "the deployment keyset row is malformed".to_owned())?;
-        let sealer = crate::atrest::Sealer::of_material(material)?;
-        owned = sealer
+        owned = crate::atrest::Sealer::of_material(material)?
             .open_credential(KEYSET_META, env)
             .ok_or_else(|| KEYSET_UNOPENABLE.to_owned())?;
         owned.as_slice()
@@ -79,24 +75,10 @@ fn opened(row: &SecureVec, at_rest_key: Option<&[u8]>) -> Result<LocalSigner, St
         row.as_slice()
     };
     let invalid = || "the stored deployment keyset is invalid".to_owned();
-    if text.len() != 64 {
+    if text.len() != 64 || text.iter().any(|b| !matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
         return Err(invalid());
     }
-    let nibble = |c: u8| match c {
-        b'0'..=b'9' => Some(c - b'0'),
-        b'a'..=b'f' => Some(c - b'a' + 10),
-        _ => None,
-    };
-    let mut seed = SecureVec::with_capacity(32).map_err(|_| invalid())?;
-    for pair in text.chunks(2) {
-        let (high, low) = (pair.first().copied(), pair.get(1).copied());
-        let byte = high
-            .and_then(nibble)
-            .zip(low.and_then(nibble))
-            .map(|(high, low)| (high << 4) | low)
-            .ok_or_else(invalid)?;
-        seed.push(byte).map_err(|_| invalid())?;
-    }
+    let seed = busbar_plugin_sdk::codec::hex_decode(text).ok_or_else(invalid)?;
     let seed: &[u8; 32] = seed.as_slice().try_into().map_err(|_| invalid())?;
     LocalSigner::from_seed(seed).map_err(|_| invalid())
 }
@@ -166,16 +148,8 @@ pub(super) fn ephemeral() -> Result<LocalSigner, String> {
 
 /// rc1's KeysetMissing: the journal holds a Bootstrap sealing another keyset fingerprint.
 fn missing(fingerprint: &[u8; 32]) -> String {
-    let mut hex = String::with_capacity(64);
-    for byte in fingerprint {
-        hex.push(char::from(DIGITS[usize::from(byte >> 4)]));
-        hex.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
-    }
-    format!(
-        "KeysetMissing: the journal the configured store keeps holds a Bootstrap sealing keyset fingerprint {hex}, \
-         and the store does not yield that fingerprint. Restore the store's deployment keyset, or boot against a \
-         store that holds it"
-    )
+    let hex = busbar_plugin_sdk::codec::hex_lower(fingerprint);
+    format!("KeysetMissing: the journal the configured store keeps holds a Bootstrap sealing keyset fingerprint {hex}, and the store does not yield that fingerprint. Restore the store's deployment keyset, or boot against a store that holds it")
 }
 
 /// rc1's Bootstrap verdict over the node's `journal` (its verified `frames`) for the bound deployment `key` (`registry::bootstrap`): the

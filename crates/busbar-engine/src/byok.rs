@@ -45,21 +45,10 @@ pub(crate) fn assemble(
             ChainMember::Provider { name, .. } => unjudged.push(name),
         }
     }
-    for set in sets
-        .iter_mut()
-        .filter(|set| passthrough.contains(&set.name))
-    {
+    for set in sets.iter_mut().filter(|s| passthrough.contains(&s.name)) {
         let at = format!("{term}.{}", set.name);
         if !unjudged.is_empty() {
-            return Err(Refusal::new(
-                CONSUMED,
-                format!(
-                    "`{at}` is `upstream_credentials: passthrough`, but core holds no carriers for the data chain \
-                     position(s) {}, so it cannot prove the caller's upstream key is not a credential the chain \
-                     consumes",
-                    unjudged.join(", ")
-                ),
-            ));
+            return Err(Refusal::new(CONSUMED, format!("`{at}` is `upstream_credentials: passthrough`, but core holds no carriers for the data chain position(s) {}, so it cannot prove the caller's upstream key is not a credential the chain consumes", unjudged.join(", "))));
         }
         let of_set: Vec<&Member> = set
             .members
@@ -70,81 +59,37 @@ pub(crate) fn assemble(
             continue;
         };
         if let Some(other) = of_set.iter().find(|m| m.provider != first.provider) {
-            return Err(Refusal::new(
-                MIXED,
-                format!(
-                    "member set `{at}` has `upstream_credentials: passthrough` members of two providers (`{}`, \
-                     `{}`): a caller's key is never sent to a second provider. Give each provider's passthrough \
-                     members a set of their own",
-                    first.provider, other.provider
-                ),
-            ));
+            return Err(Refusal::new(MIXED, format!("member set `{at}` has `upstream_credentials: passthrough` members of two providers (`{}`, `{}`): a caller's key is never sent to a second provider. Give each provider's passthrough members a set of their own", first.provider, other.provider)));
         }
-        // A protocol whose binding signs or mints its credential takes no bearer key of the caller's here.
         let readable = |field: &str, scheme: Option<&str>| {
-            let bearer_field = field == "authorization";
-            match scheme {
-                Some(scheme) => bearer_field && scheme == "Bearer",
-                None => !bearer_field,
-            }
+            let bearer = field == "authorization";
+            scheme.map_or(!bearer, |s| bearer && s == "Bearer")
         };
-        let declared: Vec<&(String, String, Option<String>)> = carriers
+        let declared: Vec<_> = carriers
             .iter()
-            .filter(|(word, field, scheme)| {
-                *word == first.protocol && readable(field.as_str(), scheme.as_deref())
+            .filter(|(w, f, s)| {
+                *w == first.protocol && readable(f, s.as_deref()) && first.mints.is_none()
             })
-            .filter(|_| first.mints.is_none())
             .collect();
         if declared.is_empty() {
-            return Err(Refusal::new(
-                UNDECLARED,
-                format!(
-                    "`{at}` is `upstream_credentials: passthrough`, but its protocol `{}` declares no carrier a \
-                     caller may present its own upstream key on; use `own` or `connection`, or a plane that \
-                     declares one",
-                    first.protocol
-                ),
-            ));
+            return Err(Refusal::new(UNDECLARED, format!("`{at}` is `upstream_credentials: passthrough`, but its protocol `{}` declares no carrier a caller may present its own upstream key on; use `own` or `connection`, or a plane that declares one", first.protocol)));
         }
-        let chosen = declared.iter().find(|(_, field, _)| {
-            !consumed
-                .iter()
-                .any(|taken| taken.eq_ignore_ascii_case(field))
-        });
-        let Some((_, field, scheme)) = chosen else {
-            let fields: Vec<&str> = declared
-                .iter()
-                .map(|(_, field, _)| field.as_str())
-                .collect();
-            return Err(Refusal::new(
-                CONSUMED,
-                format!(
-                    "`{at}` is `upstream_credentials: passthrough`, but every carrier its protocol `{}` declares for \
-                     the caller's upstream key ({}) is read by the data chain ({}): a credential the gate consumed \
-                     is never sent upstream. Have callers authenticate on a carrier the protocol does not declare, \
-                     or use `own`",
-                    first.protocol,
-                    fields.join(", "),
-                    consumed.join(", ")
-                ),
-            ));
+        let Some((_, field, scheme)) = declared
+            .iter()
+            .find(|(_, f, _)| !consumed.iter().any(|t| t.eq_ignore_ascii_case(f)))
+        else {
+            let fields: Vec<&str> = declared.iter().map(|(_, f, _)| f.as_str()).collect();
+            return Err(Refusal::new(CONSUMED, format!("`{at}` is `upstream_credentials: passthrough`, but every carrier its protocol `{}` declares for the caller's upstream key ({}) is read by the data chain ({}): a credential the gate consumed is never sent upstream. Have callers authenticate on a carrier the protocol does not declare, or use `own`", first.protocol, fields.join(", "), consumed.join(", "))));
         };
         set.caller = Some(Caller {
             field: field.clone(),
             bearer: scheme.as_deref() == Some("Bearer"),
         });
     }
-    // The grant names a passthrough set of the plane that serves the catalog, or `*`.
     if term == crate::frozen_customer_text::LEGACY_TERM {
         for grant in settled.caller_grants() {
             if grant != crate::grants::ALL && !passthrough.contains(&grant) {
-                return Err(Refusal::new(
-                    GRANT_UNKNOWN,
-                    format!(
-                        "`allow_caller_credential` names `{grant}`, which is no member set whose members are \
-                         `upstream_credentials: passthrough`; name such a set, or `*`"
-                    ),
-                ));
+                return Err(Refusal::new(GRANT_UNKNOWN, format!("`allow_caller_credential` names `{grant}`, which is no member set whose members are `upstream_credentials: passthrough`; name such a set, or `*`")));
             }
         }
     }
