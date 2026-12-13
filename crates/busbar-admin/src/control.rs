@@ -130,29 +130,28 @@ impl Admin {
         let Some(doc) = object(&request.body) else {
             return invalid("expected a JSON object");
         };
-        let mut asked = None;
-        for (key, value) in doc.as_mapping().into_iter().flatten() {
-            match key.as_str().unwrap_or_default() {
-                "admin_auth" => {
-                    let Some(items) = value.as_sequence() else {
-                        return invalid("invalid type for `admin_auth`: expected a sequence");
-                    };
-                    let Some(names) = items
-                        .iter()
-                        .map(|i| i.as_str().map(str::to_owned))
-                        .collect::<Option<Vec<_>>>()
-                    else {
-                        return invalid("invalid type for `admin_auth`: expected a string");
-                    };
-                    asked = Some(names);
+        let asked = match doc.as_mapping().map(|m| m.as_slice()) {
+            Some([(k, v)]) if k.as_str() == Some("admin_auth") => match v.as_sequence() {
+                Some(items) => match items
+                    .iter()
+                    .map(|i| i.as_str().map(str::to_owned))
+                    .collect::<Option<Vec<_>>>()
+                {
+                    Some(names) => names,
+                    None => return invalid("invalid type for `admin_auth`: expected a string"),
+                },
+                None => return invalid("invalid type for `admin_auth`: expected a sequence"),
+            },
+            Some(m) => {
+                for (k, _) in m {
+                    let key = k.as_str().unwrap_or_default();
+                    if key != "admin_auth" {
+                        return invalid(&format!("unknown field `{key}`, expected `admin_auth`"));
+                    }
                 }
-                other => {
-                    return invalid(&format!("unknown field `{other}`, expected `admin_auth`"))
-                }
+                return invalid("missing field `admin_auth`");
             }
-        }
-        let Some(asked) = asked else {
-            return invalid("missing field `admin_auth`");
+            None => return invalid("missing field `admin_auth`"),
         };
         if asked.is_empty() {
             return Answer::conflict("state_conflict", "an empty admin_auth chain identifies no one: 1.6.0 has no open admin posture, so it would lock every caller out of the admin API. Name at least one admin provider; nothing was changed");
@@ -163,10 +162,8 @@ impl Admin {
             Err(name) => {
                 return Answer::bad(
                     "unknown_module",
-                    format!(
-                    "admin_auth names '{name}', which no admitted `kind: auth` plugin answers to"
-                ),
-                )
+                    format!("admin_auth names '{name}', which no admitted `kind: auth` plugin answers to"),
+                );
             }
         };
         let outcome = candidate.authenticate(Records::new(&request.head), self.node.keys());
@@ -181,7 +178,6 @@ impl Admin {
                 "cannot persist admin_auth overlay: no store is configured",
             );
         };
-        let _serial = self.admin_auth_lock.lock().await;
         if let Err(err) = write_admin_auth_overlay(store, Some(serialized.as_bytes())).await {
             return err;
         }
@@ -189,9 +185,7 @@ impl Admin {
         let version = self.groups.publish();
         Answer::new(
             200,
-            format!(
-                r#"{{"configured":true,"modules":{serialized},"applied":true,"config_version":{version},"note":"stored in the config overlay: kept across every config change, reload and restart; DELETE /api/v1/admin/overlay/root returns to config.yaml's auth.admin_auth"}}"#
-            ),
+            format!(r#"{{"configured":true,"modules":{serialized},"applied":true,"config_version":{version},"note":"stored in the config overlay: kept across every config change, reload and restart; DELETE /api/v1/admin/overlay/root returns to config.yaml's auth.admin_auth"}}"#),
         )
         .tagged(self.etag())
     }
@@ -311,16 +305,11 @@ impl Admin {
         let staged = Box::pin(self.node.stage_trust(&servings))
             .await
             .map_err(invalid)?;
-        // Serialize admin_auth overlay deletion + live chain swap against concurrent PUT /admin-auth.
-        let _admin_auth_guard = if clear_admin_auth {
-            let guard = self.admin_auth_lock.lock().await;
+        if clear_admin_auth {
             if let Some(store) = self.node.store() {
                 write_admin_auth_overlay(store, None).await?;
             }
-            Some(guard)
-        } else {
-            None
-        };
+        }
         // Update process-wide metadata blocklist atomically at commit point (after all fallible steps succeed).
         busbar_host::needs::set_blocked_metadata_hosts(candidate_blocked);
         self.node.publish(servings, &staged);
@@ -346,7 +335,6 @@ impl Admin {
             *wlock(&self.chain) = Arc::clone(&self.boot_chain);
         }
         let version = self.groups.publish();
-        drop(_admin_auth_guard);
         Ok(version)
     }
 
@@ -362,12 +350,10 @@ impl Admin {
     async fn apply_doc(&self, candidate: &Value, clear_admin_auth: bool) -> Result<u64, Answer> {
         if yaml::same_tree(candidate, &self.live_doc()) {
             if clear_admin_auth {
-                let _serial = self.admin_auth_lock.lock().await;
                 if let Some(store) = self.node.store() {
                     write_admin_auth_overlay(store, None).await?;
                 }
                 *wlock(&self.chain) = Arc::clone(&self.boot_chain);
-                return Ok(self.groups.publish());
             }
             return Ok(self.groups.publish());
         }
@@ -636,12 +622,11 @@ impl Admin {
         let disk = self
             .files
             .as_ref()
-            .and_then(|(path, _)| std::fs::read_to_string(path).ok());
-        let base = disk.as_deref().unwrap_or(&self.boot_source);
-        yaml::from_str::<Value>(base)
+            .and_then(|(p, _)| std::fs::read_to_string(p).ok());
+        yaml::from_str::<Value>(disk.as_deref().unwrap_or(&self.boot_source))
             .ok()
-            .and_then(|doc| {
-                doc.get("hooks")?
+            .and_then(|d| {
+                d.get("hooks")?
                     .as_mapping()
                     .map(|m| m.iter().any(|(k, _)| k.as_str() == Some(name)))
             })
@@ -704,7 +689,8 @@ impl Admin {
                 format!("`{k}` must be a JSON object"),
             )
         };
-        match (method, sub) {
+        let mut candidate = self.live_doc();
+        let (status, deleted) = match (method, sub) {
             ("PUT", None) => {
                 let Some(raw) = object(body) else {
                     return Some(malformed_body());
@@ -714,16 +700,14 @@ impl Admin {
                     Some(_) => return Some(bad_obj("config")),
                     None => raw,
                 };
-                let mut candidate = self.live_doc();
                 set_hook_in_doc(&mut candidate, name, cfg);
-                Some(self.apply_hook_change(200, name, false, &candidate).await)
+                (200, false)
             }
             ("DELETE", None) => {
-                let mut candidate = self.live_doc();
                 if !remove_hook_in_doc(&mut candidate, name) {
                     return Some(missing_hook(name));
                 }
-                Some(self.apply_hook_change(204, name, true, &candidate).await)
+                (204, true)
             }
             ("PATCH", Some("settings")) => {
                 let Some(patch) = object(body) else {
@@ -734,20 +718,34 @@ impl Admin {
                     Some(_) => return Some(bad_obj("settings")),
                     None => (false, &patch),
                 };
-                let mut candidate = self.live_doc();
                 if !patch_hook_settings_in_doc(&mut candidate, name, inner, replace) {
                     return Some(missing_hook(name));
                 }
-                Some(self.apply_hook_change(200, name, false, &candidate).await)
+                (200, false)
             }
-            _ => None,
-        }
+            _ => return None,
+        };
+        Some(
+            self.apply_hook_change(status, name, deleted, &candidate)
+                .await,
+        )
     }
 
     /// `DELETE /overlay/{section}`: genuinely restores the named overlay section back to disk/boot truth.
-    async fn delete_overlay(&self, section: &str) -> Answer {
+    async fn delete_overlay(&self, section: &str, request: &Request) -> Answer {
         match section {
             "root" | "hooks" => {
+                if section == "root" && names(&self.chain()) != names(&self.boot_chain) {
+                    let outcome = self
+                        .boot_chain
+                        .authenticate(Records::new(&request.head), self.node.keys());
+                    if Who::of(outcome, self.node.keys()).is_none_or(|who| who.scope != "full") {
+                        return Answer::conflict(
+                            "lockout_self",
+                            "restoring config.yaml's admin_auth chain would not grant THIS caller full scope — refusing to lock you out",
+                        );
+                    }
+                }
                 let boot = yaml::from_str::<Value>(&self.boot_source).unwrap_or(Value::Null);
                 let mut candidate = self.live_doc();
                 let keys: &[&str] = if section == "root" {
@@ -867,11 +865,12 @@ impl Admin {
         if honors_lock && self.locked {
             return Some(locked_refusal());
         }
+        let _serial = self.admin_auth_lock.lock().await;
         if let Err(refused) = self.precondition(Records::new(&request.head)) {
             return Some(refused);
         }
         let answer = if let Some(sec) = overlay {
-            Box::pin(self.delete_overlay(sec)).await
+            Box::pin(self.delete_overlay(sec, request)).await
         } else {
             match (method, route) {
                 ("POST", "/config/apply") => Box::pin(self.apply(&request.body)).await,

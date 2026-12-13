@@ -150,23 +150,20 @@ impl Stored {
     /// rc1's `StoredRateCard` read back (`None`: it does not read).
     pub(super) fn parse(bytes: &[u8]) -> Option<Self> {
         let doc = json::parse_value(bytes).ok()?;
-        let flat = doc
-            .get("rate_card")
-            .filter(|flat| !flat.is_null())
-            .map(lanes_of)
-            .map_or(Some(None), |l| l.map(Some))?;
+        let flat = match doc.get("rate_card").filter(|f| !f.is_null()) {
+            Some(v) => Some(lanes_of(v)?),
+            None => None,
+        };
         let mut planes = BTreeMap::new();
         if let Some(found) = doc.get("planes").and_then(json::Value::as_object) {
             for (plane, at) in found.iter() {
-                let lanes = at
-                    .get("rate_card")
-                    .map(lanes_of)
-                    .map_or(Some(None), |l| l.map(Some))?;
-                let fee = |fees: &json::Value, name: &str| {
-                    fees.get(name).map_or(Some(0), json::Value::as_i64)
+                let lanes = match at.get("rate_card") {
+                    Some(v) => Some(lanes_of(v)?),
+                    None => None,
                 };
+                let fee = |f: &json::Value, k: &str| f.get(k).map_or(Some(0), json::Value::as_i64);
                 let fees = match at.get("fees") {
-                    Some(fees) => Some((fee(fees, "per_request")?, fee(fees, "per_session")?)),
+                    Some(f) => Some((fee(f, "per_request")?, fee(f, "per_session")?)),
                     None => None,
                 };
                 planes.insert(plane.to_owned(), (lanes, fees));
@@ -186,17 +183,12 @@ impl Stored {
             for (n, (lane, units)) in lanes.iter().enumerate() {
                 let _ = write!(out, "{}{}:{{", if n == 0 { "" } else { "," }, quote(lane));
                 if !units.is_empty() {
-                    out.push_str(r#""units":{"#);
-                    for (m, (unit, rate)) in units.iter().enumerate() {
-                        let _ = write!(
-                            out,
-                            "{}{}:{}",
-                            if m == 0 { "" } else { "," },
-                            quote(unit),
-                            unit_rate(*rate)
-                        );
-                    }
-                    out.push('}');
+                    let body = units
+                        .iter()
+                        .map(|(u, r)| format!("{}:{}", quote(u), unit_rate(*r)))
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    let _ = write!(out, r#""units":{{{body}}}"#);
                 }
                 out.push('}');
             }
@@ -416,34 +408,30 @@ impl Book {
         let find = |tag: u8, key: &[u8]| {
             rows.iter()
                 .find(|(at, _)| at.first() == Some(&tag) && at.get(1..21) == Some(key))
-                .map(|(_, value)| value.as_slice())
+                .map(|(_, v)| v.as_slice())
         };
         let mut book = Self::default();
         for (at, value) in rows.iter().filter(|(at, _)| at.first() == Some(&b'E')) {
             let key: [u8; 20] = at
                 .get(1..)
-                .and_then(|key| key.try_into().ok())
+                .and_then(|k| k.try_into().ok())
                 .ok_or_else(corrupt)?;
             let status = find(b'S', &key).ok_or_else(corrupt)?;
-            // An entry not active yet (another writer's preparation) is not in the history.
             if let Some(entry) = Entry::read(key, value, status) {
                 book.entries.push(entry);
             }
         }
-        book.entries.sort_by_key(|entry| entry.key);
+        book.entries.sort_by_key(|e| e.key);
         if let Some(winner) = book.entries.iter().position(Entry::opening) {
-            for entry in book
-                .entries
+            book.entries
                 .iter_mut()
                 .skip(winner + 1)
                 .filter(|e| e.opening())
-            {
-                entry.voided = true;
-            }
+                .for_each(|e| e.voided = true);
         }
         for (at, value) in rows.iter().filter(|(at, _)| at.first() == Some(&b'V')) {
-            let record = json::parse_value(value).map_err(|_| corrupt())?;
-            let voided = record
+            let rec = json::parse_value(value).map_err(|_| corrupt())?;
+            let voided = rec
                 .get("voided")
                 .and_then(json::Value::as_str)
                 .and_then(unhex::<20>);
@@ -570,11 +558,8 @@ pub(super) fn cursor(last: &str) -> String {
 /// The last key (hex) a cursor names; `None` for a cursor of another list or not one at all.
 pub(super) fn after(cursor: &str) -> Option<String> {
     let encoded = cursor.strip_prefix("k1.ledger-rate-history..")?;
-    let bytes: Vec<u8> = (0..encoded.len())
-        .step_by(2)
-        .map(|at| u8::from_str_radix(encoded.get(at..at + 2)?, 16).ok())
-        .collect::<Option<_>>()?;
-    String::from_utf8(bytes)
+    let bytes = busbar_plugin_sdk::codec::hex_decode(encoded.as_bytes())?;
+    String::from_utf8(bytes.as_slice().to_vec())
         .ok()
         .filter(|key| unhex::<20>(key).is_some())
 }
@@ -587,28 +572,18 @@ fn row(
     in_force: impl Iterator<Item = (u64, Option<u64>)>,
 ) {
     let doc = json::parse_value(&entry.stored.0).unwrap_or_default();
-    let text = |name: &str| {
-        doc.get(name)
-            .and_then(json::Value::as_str)
-            .map(str::to_owned)
-    };
     let authored = doc
         .get("from")
         .and_then(json::Value::as_u64)
         .unwrap_or(entry.from);
-    let until = |out: &mut String, name: &str, until: Option<u64>| {
-        if let Some(until) = until {
-            let _ = write!(out, r#","{name}":{until}"#);
+    let until = |out: &mut String, name: &str, u: Option<u64>| {
+        if let Some(u) = u {
+            let _ = write!(out, r#","{name}":{u}"#);
         }
     };
     let author = doc.get("author");
-    let reason = author
-        .and_then(|a| a.get("reason"))
-        .and_then(json::Value::as_str);
-    let kind = author
-        .and_then(|a| a.get("kind"))
-        .and_then(json::Value::as_str)
-        .unwrap_or("change");
+    let a_str = |k: &str| author.and_then(|a| a.get(k)).and_then(json::Value::as_str);
+    let (reason, kind) = (a_str("reason"), a_str("kind").unwrap_or("change"));
     let _ = write!(
         out,
         r#"{}{{"key":"{}","entry_id":"{}","effective_from_ms":{}"#,
@@ -647,13 +622,9 @@ fn row(
     let set: Vec<String> = doc
         .get("set")
         .and_then(json::Value::as_array)
-        .map(|set| {
-            set.iter()
-                .filter_map(json::Value::as_str)
-                .map(quote)
-                .collect()
-        })
-        .unwrap_or_default();
+        .into_iter()
+        .flat_map(|s| s.iter().filter_map(json::Value::as_str).map(quote))
+        .collect();
     let _ = write!(out, r#","set_fields":[{}]"#, set.join(","));
     if let Some(reason) = reason {
         let _ = write!(out, r#","correction":{{"from_ms":{authored}"#);
@@ -661,9 +632,9 @@ fn row(
         let _ = write!(out, r#","reason_sha256":{}}}"#, quote(reason));
     }
     if kind == "migrated" {
-        let number = |name: &str| {
+        let num = |k: &str| {
             author
-                .and_then(|a| a.get(name))
+                .and_then(|a| a.get(k))
                 .and_then(json::Value::as_u64)
                 .unwrap_or(0)
         };
@@ -674,12 +645,12 @@ fn row(
         let _ = write!(
             out,
             r#","migrated_from":{{"node":"{:016x}","node_seq":"{}","opening":{opening}}}"#,
-            number("node"),
-            number("node_seq")
+            num("node"),
+            num("node_seq")
         );
     }
-    if let Some(envelope) = text("correction") {
-        let _ = write!(out, r#","envelope":{}"#, quote(&envelope));
+    if let Some(envelope) = doc.get("correction").and_then(json::Value::as_str) {
+        let _ = write!(out, r#","envelope":{}"#, quote(envelope));
     }
     out.push_str(r#","rate_card":"#);
     sheet_row(out, &entry.sheet);
@@ -921,21 +892,20 @@ pub(super) fn correct(
         return Err("already_applied");
     }
     for (lane, class, nanos) in &c.cells {
-        // rc1's `cells_onto`: the lane, and its plane's sheet, made when the base names neither.
-        let units = match lane.split_once('\u{1f}') {
-            Some((plane, _)) => sheet
-                .planes
-                .entry(plane.to_owned())
-                .or_default()
-                .0
-                .get_or_insert_with(Lanes::new),
-            None => sheet.flat.get_or_insert_with(Lanes::new),
+        let (units, lane_key) = match lane.split_once('\u{1f}') {
+            Some((plane, l)) => (
+                sheet
+                    .planes
+                    .entry(plane.to_owned())
+                    .or_default()
+                    .0
+                    .get_or_insert_with(Lanes::new),
+                l,
+            ),
+            None => (sheet.flat.get_or_insert_with(Lanes::new), lane.as_str()),
         };
-        let lane = lane
-            .split_once('\u{1f}')
-            .map_or(lane.as_str(), |(_, lane)| lane);
         units
-            .entry(lane.to_owned())
+            .entry(lane_key.to_owned())
             .or_default()
             .insert(class.clone(), u128::from(*nanos));
     }

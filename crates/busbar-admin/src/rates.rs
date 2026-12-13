@@ -36,10 +36,9 @@ pub(crate) fn nanos(text: &str) -> Option<u64> {
         Some((m, e)) => (m, e.parse::<i32>().ok()?),
         None => (text, 0),
     };
-    let (negative, mantissa) = match mantissa.strip_prefix('-') {
-        Some(rest) => (true, rest),
-        None => (false, mantissa),
-    };
+    let (negative, mantissa) = mantissa
+        .strip_prefix('-')
+        .map_or((false, mantissa), |r| (true, r));
     let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
     if whole.is_empty()
         || !whole
@@ -92,21 +91,17 @@ pub(crate) fn correction(body: &[u8], now_ms: u64) -> Result<Correction, ()> {
     let doc = object(body).ok_or(())?;
     let field = |name: &str| doc.get(name).filter(|v| !v.is_null());
     let from_ms = field("effective_from").and_then(Value::as_u64).ok_or(())?;
-    let until_ms = field("effective_until")
-        .map(|v| v.as_u64().ok_or(()))
-        .ok_or(())??;
-    if until_ms <= from_ms || from_ms > now_ms || until_ms > now_ms {
+    let until_ms = field("effective_until").and_then(Value::as_u64).ok_or(())?;
+    if until_ms <= from_ms || from_ms > now_ms || until_ms > now_ms || doc.get("currency").is_some()
+    {
         return Err(());
     }
     let reason = field("reason")
         .and_then(Value::as_str)
         .filter(|r| !r.is_empty())
         .ok_or(())?;
-    if doc.get("currency").is_some() {
-        return Err(());
-    }
     let per_request_fee = field("per_request_fee")
-        .map(|v| v.as_i64().filter(|fee| *fee >= 0).ok_or(()))
+        .map(|v| v.as_i64().filter(|f| *f >= 0).ok_or(()))
         .transpose()?;
     let plane = field("plane")
         .map(|v| {
@@ -123,10 +118,10 @@ pub(crate) fn correction(body: &[u8], now_ms: u64) -> Result<Correction, ()> {
     }
     let mut cells: Vec<(String, String, u64)> = Vec::new();
     if let Some(rates) = doc.get("rates") {
-        let rows = rates.as_sequence().ok_or(())?;
-        if rows.len() > MAX_AMEND_RATES {
-            return Err(());
-        }
+        let rows = rates
+            .as_sequence()
+            .filter(|r| r.len() <= MAX_AMEND_RATES)
+            .ok_or(())?;
         for row in rows {
             let text = |name: &str| {
                 row.get(name)
