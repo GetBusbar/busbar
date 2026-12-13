@@ -786,7 +786,7 @@ impl Keys {
                 expected.as_deref(),
                 next.as_slice(),
             );
-            let applied = match staged.as_ref().filter(|s| s.has_store) {
+            let write_res = match staged.as_ref().filter(|s| s.has_store) {
                 Some(s) => crate::store::host_cas_batch_sync(
                     &store,
                     &[
@@ -799,8 +799,46 @@ impl Keys {
                             &s.bytes,
                         ),
                     ],
-                )?,
-                None => crate::store::host_cas_batch_sync(&store, &[key_w])?,
+                ),
+                None => crate::store::host_cas_batch_sync(&store, &[key_w]),
+            };
+            let applied = match write_res {
+                Ok(applied) => applied,
+                Err(why) => {
+                    let cur =
+                        crate::store::host_get_sync(&store, "busbar.keys", "keys.v1", b"table");
+                    if cur.as_ref().ok().and_then(Option::as_deref) == Some(next.as_slice()) {
+                        true
+                    } else if staged.as_ref().filter(|s| s.has_store).is_some_and(|s| {
+                        crate::store::host_get_sync(
+                            &store,
+                            crate::audit::AUDIT_STORE_INSTANCE,
+                            &s.schema,
+                            &s.key,
+                        )
+                        .ok()
+                        .flatten()
+                        .is_some_and(|raw| raw == s.bytes)
+                    }) {
+                        let latest = cur
+                            .ok()
+                            .flatten()
+                            .and_then(|raw| decode_state(&raw).ok().map(|s| (s, raw)));
+                        if let Some(((r, v, i), raw)) = latest {
+                            self.commit_mem(r, v, i, Some(raw));
+                        } else {
+                            self.commit_mem(rows, rev, iss, None);
+                        }
+                        if let Some(s) = staged.take() {
+                            s.commit();
+                        }
+                        return Ok(out);
+                    } else if matches!(cur, Ok(ref raw) if raw == &expected) {
+                        return Err(why);
+                    } else {
+                        return Err(format!("indeterminate: {why}"));
+                    }
+                }
             };
             if applied {
                 if let Some(s) = staged.take() {
@@ -1179,26 +1217,23 @@ impl Keys {
     /// The secret of the live credential of `kind` with public id `id` (rc1's ISSUED_WANTED lookup): empty when no
     /// standing key owns one, through the same path.
     pub fn issued_secret(&self, kind: &str, id: &str) -> Vec<u8> {
-        let owner = locked(&self.issued)
+        let Some((key, mut secret)) = locked(&self.issued)
             .iter()
-            .find(|issued| issued.kind == kind && issued.public_id == id)
-            .map(|issued| (issued.key.clone(), issued.secret.0.clone()));
-        let now = now_s();
-        match owner {
-            Some((key, secret))
-                if self
-                    .index
-                    .load()
-                    .get(&key)
-                    .is_some_and(|e| e.key.stands(now)) =>
-            {
-                secret
-            }
-            Some((_, mut secret)) => {
-                secret.fill(0);
-                Vec::new()
-            }
-            None => Vec::new(),
+            .find(|i| i.kind == kind && i.public_id == id)
+            .map(|i| (i.key.clone(), i.secret.0.clone()))
+        else {
+            return Vec::new();
+        };
+        if self
+            .index
+            .load()
+            .get(&key)
+            .is_some_and(|e| e.key.stands(now_s()))
+        {
+            secret
+        } else {
+            secret.fill(0);
+            Vec::new()
         }
     }
 
@@ -1207,18 +1242,21 @@ impl Keys {
     pub fn issued_owner(&self, kind: &str, id: &str) -> Option<(String, Option<String>, Held)> {
         let owner = locked(&self.issued)
             .iter()
-            .find(|issued| issued.kind == kind && issued.public_id == id)
-            .map(|issued| issued.key.clone())?;
+            .find(|i| i.kind == kind && i.public_id == id)
+            .map(|i| i.key.clone())?;
         let now = now_s();
         let index = self.index.load();
         let key = &index.get(&owner).filter(|e| e.key.stands(now))?.key;
-        let held = Held {
-            g: key.generation.clone(),
-            exp: key
-                .expires_at
-                .unwrap_or_else(|| now.saturating_add(KEY_TTL_S)),
-        };
-        Some((key.id.clone(), key.admin.clone(), held))
+        Some((
+            key.id.clone(),
+            key.admin.clone(),
+            Held {
+                g: key.generation.clone(),
+                exp: key
+                    .expires_at
+                    .unwrap_or_else(|| now.saturating_add(KEY_TTL_S)),
+            },
+        ))
     }
 
     /// Claims `key` for the verifier `scope` for `ttl` seconds (clamped to 1..=86,400, rc1's ReplayRec rule): `true`
@@ -1554,16 +1592,6 @@ fn generation() -> Result<String, String> {
         .map_err(|e| format!("CSPRNG unavailable: {e:?}"))
 }
 
-fn decode_hex(s: &str) -> Option<Vec<u8>> {
-    if s.len() & 1 != 0 {
-        return None;
-    }
-    (0..s.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok())
-        .collect()
-}
-
 fn encode_state(
     rows: &[Key],
     revoked: &[(String, u64)],
@@ -1616,6 +1644,9 @@ fn decode_state(raw: &[u8]) -> Result<DecodedState, String> {
     fn opt_v<'a>(item: &'a json::Value, f: &str) -> Option<&'a json::Value> {
         item.get(f).filter(|v| !v.is_null())
     }
+    fn arr_of<'a>(v: &'a json::Value, f: &str) -> Result<&'a json::Array, String> {
+        v.as_array().ok_or_else(|| format!("corrupt key row: {f}"))
+    }
     let val = json::parse_value(raw).map_err(|e| format!("corrupt key table JSON: {e}"))?;
     let req_arr = |k: &str| {
         val.get(k)
@@ -1646,8 +1677,8 @@ fn decode_state(raw: &[u8]) -> Result<DecodedState, String> {
             .transpose()
     };
     let pair_str = |v: &json::Value, f: &str| -> Result<(String, String), String> {
-        let a = v
-            .as_array()
+        let a = arr_of(v, f)
+            .ok()
             .filter(|a| a.len() == 2)
             .ok_or_else(|| format!("corrupt key row: {f}"))?;
         Ok((req_str(a.first(), f)?, req_str(a.get(1), f)?))
@@ -1659,8 +1690,7 @@ fn decode_state(raw: &[u8]) -> Result<DecodedState, String> {
         }
         let grants = opt_v(item, "grants")
             .map(|v| {
-                v.as_array()
-                    .ok_or_else(|| "corrupt key row: grants".to_owned())?
+                arr_of(v, "grants")?
                     .iter()
                     .map(|p| pair_str(p, "grant"))
                     .collect::<Result<Vec<_>, _>>()
@@ -1679,8 +1709,7 @@ fn decode_state(raw: &[u8]) -> Result<DecodedState, String> {
             .unwrap_or_default();
         let admin_verbs = opt_v(item, "admin_verbs")
             .map(|v| {
-                v.as_array()
-                    .ok_or_else(|| "corrupt key row: admin_verbs".to_owned())?
+                arr_of(v, "admin_verbs")?
                     .iter()
                     .map(|e| req_str(Some(e), "admin_verbs"))
                     .collect::<Result<Vec<_>, _>>()
@@ -1714,31 +1743,36 @@ fn decode_state(raw: &[u8]) -> Result<DecodedState, String> {
         .into_iter()
         .flatten()
         .map(|p| {
-            let a = p
-                .as_array()
-                .filter(|a| a.len() == 2)
-                .ok_or_else(|| "corrupt delegate revocation".to_owned())?;
-            let exp = a
-                .get(1)
-                .and_then(json::Value::as_u64)
+            let a = arr_of(p, "revoked")?;
+            let (Some(id), Some(exp), None) = (a.first(), a.get(1), a.get(2)) else {
+                return Err("corrupt delegate revocation".to_owned());
+            };
+            let exp = exp
+                .as_u64()
                 .ok_or_else(|| "corrupt delegate revocation expiry".to_owned())?;
-            Ok((req_str(a.first(), "revoked id")?, exp))
+            Ok((req_str(Some(id), "revoked id")?, exp))
         })
         .collect::<Result<Vec<_>, String>>()?;
     let issued = iss_arr
         .into_iter()
         .flatten()
         .map(|item| {
-            let a = item
-                .as_array()
-                .filter(|a| a.len() == 4)
-                .ok_or_else(|| "corrupt issued credential".to_owned())?;
-            let bytes = decode_hex(&req_str(a.get(3), "issued secret")?)
-                .ok_or_else(|| "corrupt issued hex".to_owned())?;
+            let a = arr_of(item, "issued")?;
+            let (Some(k), Some(kind), Some(pub_id), Some(sec), None) =
+                (a.first(), a.get(1), a.get(2), a.get(3), a.get(4))
+            else {
+                return Err("corrupt issued credential".to_owned());
+            };
+            let bytes = busbar_plugin_sdk::codec::hex_decode(
+                req_str(Some(sec), "issued secret")?.as_bytes(),
+            )
+            .ok_or_else(|| "corrupt issued hex".to_owned())?
+            .as_slice()
+            .to_vec();
             Ok(Issued {
-                key: req_str(a.first(), "issued key")?,
-                kind: req_str(a.get(1), "issued kind")?,
-                public_id: req_str(a.get(2), "issued public_id")?,
+                key: req_str(Some(k), "issued key")?,
+                kind: req_str(Some(kind), "issued kind")?,
+                public_id: req_str(Some(pub_id), "issued public_id")?,
                 secret: SecureVec(bytes),
             })
         })

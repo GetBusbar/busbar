@@ -416,6 +416,7 @@ async fn serve_stdio_async(node: Arc<Node>, max_line: usize) -> u8 {
         });
 
     let (in_tx, mut in_rx) = mpsc::channel::<Result<Vec<u8>, String>>(INPUT_QUEUE);
+    let (eof_tx, mut eof_rx) = watch::channel(false);
     let _reader_handle = std::thread::Builder::new()
         .name("busbar-stdio-in".into())
         .spawn(move || {
@@ -428,7 +429,10 @@ async fn serve_stdio_async(node: Arc<Node>, max_line: usize) -> u8 {
                             break;
                         }
                     }
-                    Ok(None) => break,
+                    Ok(None) => {
+                        let _ = eof_tx.send(true);
+                        break;
+                    }
                     Err(e) => {
                         let _ = in_tx.blocking_send(Err(e.to_string()));
                         break;
@@ -475,17 +479,38 @@ async fn serve_stdio_async(node: Arc<Node>, max_line: usize) -> u8 {
                 None => break,
             },
         };
-        let permit = tokio::select! {
-            _ = &mut sig => break,
-            err = &mut failed_rx => {
-                output_err = err.ok();
-                break;
+        let permit = match Arc::clone(&inflight).try_acquire_owned() {
+            Ok(p) => Some(p),
+            Err(_) => {
+                let mut eof_signaled = *eof_rx.borrow();
+                if eof_signaled {
+                    let _ = stop_tx.send(true);
+                }
+                let mut eof_deadline =
+                    eof_signaled.then(|| tokio::time::Instant::now() + DRAIN_GRACE);
+                loop {
+                    tokio::select! {
+                        _ = &mut sig => break None,
+                        err = &mut failed_rx => {
+                            output_err = err.ok();
+                            break None;
+                        }
+                        _ = eof_rx.wait_for(|&closed| closed), if !eof_signaled => {
+                            eof_signaled = true;
+                            let _ = stop_tx.send(true);
+                            eof_deadline = Some(tokio::time::Instant::now() + DRAIN_GRACE);
+                        }
+                        () = async {
+                            if let Some(at) = eof_deadline {
+                                tokio::time::sleep_until(at).await;
+                            }
+                        }, if eof_deadline.is_some() => break None,
+                        p = Arc::clone(&inflight).acquire_owned() => break p.ok(),
+                    }
+                }
             }
-            p = Arc::clone(&inflight).acquire_owned() => match p {
-                Ok(p) => p,
-                Err(_) => break,
-            },
         };
+        let Some(permit) = permit else { break };
         let s = Arc::clone(&session);
         units.spawn_local(async move {
             let _permit = permit;

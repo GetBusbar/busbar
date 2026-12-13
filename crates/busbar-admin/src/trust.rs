@@ -38,11 +38,39 @@ const LIST_OP: &str = "trust";
 
 /// One applied ruling's answer, replayed for its `Idempotency-Key`: when, the bytes the key bound, the answer.
 pub(crate) struct Held {
-    at: u64,
-    digest: [u8; 32],
+    pub(crate) at: u64,
+    pub(crate) digest: [u8; 32],
     pub(crate) status: u16,
     body: String,
     fields: Vec<(&'static str, String)>,
+}
+
+impl Held {
+    pub(crate) fn pending(at: u64, digest: [u8; 32]) -> Self {
+        Self {
+            at,
+            digest,
+            status: 0,
+            body: String::new(),
+            fields: Vec::new(),
+        }
+    }
+
+    pub(crate) fn from_answer(at: u64, digest: [u8; 32], answer: &Answer) -> Self {
+        Self {
+            at,
+            digest,
+            status: answer.status,
+            body: answer.body.to_string(),
+            fields: answer.fields.clone(),
+        }
+    }
+
+    pub(crate) fn replay(&self) -> Answer {
+        let mut answer = Answer::new(self.status, self.body.clone());
+        answer.fields.clone_from(&self.fields);
+        answer.with(REPLAYED, "true")
+    }
 }
 
 /// The replay window: by (principal, `<verb>:<Idempotency-Key>`). Held across a decision, so one key decides once.
@@ -136,34 +164,14 @@ pub(crate) async fn replayable(
                 ));
             }
             replayed(by, verb, first);
-            let mut answer = Answer::new(first.status, first.body.clone());
-            answer.fields.clone_from(&first.fields);
-            return answer.with(REPLAYED, "true");
+            return first.replay();
         }
-        held.insert(
-            slot.clone(),
-            Held {
-                at: now,
-                digest,
-                status: 0,
-                body: String::new(),
-                fields: Vec::new(),
-            },
-        );
+        held.insert(slot.clone(), Held::pending(now, digest));
     }
     let (answer, applied) = decide.await;
     let mut held = REPLAYS.lock().unwrap_or_else(PoisonError::into_inner);
     if applied {
-        held.insert(
-            slot,
-            Held {
-                at: now,
-                digest,
-                status: answer.status,
-                body: answer.body.to_string(),
-                fields: answer.fields.clone(),
-            },
-        );
+        held.insert(slot, Held::from_answer(now, digest, &answer));
     } else {
         held.remove(&slot);
     }
@@ -401,15 +409,11 @@ fn list(servings: &[Serving], query: &str, in_header: Option<&str>) -> Answer {
         }
         row_json(&mut out, instance, row);
     }
-    out.push_str(r#"],"next_cursor":"#);
-    match rows.last().filter(|_| more) {
-        Some((sort, ..)) => out.push_str(&quote(&format!(
-            "k1.{LIST_OP}..{}",
-            crate::hex(sort.as_bytes())
-        ))),
-        None => out.push_str("null"),
-    }
-    out.push('}');
+    let next = rows.last().filter(|_| more).map_or_else(
+        || "null".to_owned(),
+        |(s, ..)| quote(&format!("k1.{LIST_OP}..{}", crate::hex(s.as_bytes()))),
+    );
+    let _ = write!(out, r#"],"next_cursor":{next}}}"#);
     Answer::new(200, out)
 }
 
