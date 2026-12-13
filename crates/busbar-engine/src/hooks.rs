@@ -142,25 +142,23 @@ fn encode_view_bytes(hv: &hcodec::HookView<'_>, prior_tail: Option<&[u8]>) -> Op
     Some(view.as_bytes().to_vec())
 }
 
-fn apply_order(eligible: &mut Vec<usize>, order: &[u32]) {
+fn apply_order(eligible: &mut Vec<usize>, orig: &[usize], order: &[u32]) {
     if order.is_empty() {
         return;
     }
     let mut reordered = Vec::with_capacity(eligible.len());
-    let mut seen = vec![false; eligible.len()];
     for &idx in order {
         let Ok(pos) = usize::try_from(idx) else {
             continue;
         };
-        if let (Some(&member_at), Some(flag)) = (eligible.get(pos), seen.get_mut(pos)) {
-            if !*flag {
-                *flag = true;
+        if let Some(&member_at) = orig.get(pos) {
+            if eligible.contains(&member_at) && !reordered.contains(&member_at) {
                 reordered.push(member_at);
             }
         }
     }
-    for (pos, &member_at) in eligible.iter().enumerate() {
-        if !seen.get(pos).copied().unwrap_or(false) {
+    for &member_at in eligible.iter() {
+        if !reordered.contains(&member_at) {
             reordered.push(member_at);
         }
     }
@@ -378,6 +376,7 @@ impl HookRuntime {
         rv: &RouteView<'_>,
         eligible: &mut Vec<usize>,
     ) -> Result<(), HookReject> {
+        let orig_eligible = eligible.clone();
         let hv = hook_view(rv.signals, rv.candidates, None, None);
         let Some(base_view) = encode_view_bytes(&hv, None) else {
             return if let Some(b) = self.route_gates.iter().find(|b| {
@@ -412,7 +411,14 @@ impl HookRuntime {
                         .call(h::POINT_ROUTE, &wview, Duration::from_secs(2))
                         .await
                     {
-                        Self::apply_route_outcome(Some(word), false, &outcome, members, eligible)?;
+                        Self::apply_route_outcome(
+                            Some(word),
+                            false,
+                            &outcome,
+                            members,
+                            &orig_eligible,
+                            eligible,
+                        )?;
                     }
                 }
             }
@@ -493,6 +499,7 @@ impl HookRuntime {
                     bound.expose_message,
                     &out,
                     members,
+                    &orig_eligible,
                     eligible,
                 )?,
                 Err(why) if bound.on_error == HookOnError::FailClosed => {
@@ -572,10 +579,11 @@ impl HookRuntime {
         expose_message: bool,
         outcome: &busbar_host::kinds::HookOutcome,
         members: &[crate::snapshot::Member],
+        orig: &[usize],
         eligible: &mut Vec<usize>,
     ) -> Result<(), HookReject> {
         match outcome.verb {
-            h::VERB_PREFER | h::VERB_PRIORITIZE => apply_order(eligible, &outcome.order),
+            h::VERB_PREFER | h::VERB_PRIORITIZE => apply_order(eligible, orig, &outcome.order),
             h::VERB_RESTRICT => eligible.retain(|&at| {
                 members
                     .get(at)
@@ -1006,5 +1014,26 @@ impl ChildDispatch for HookChildRunner {
             }));
             self.cache(rx.await.unwrap_or(Err(NeedErr::Unavailable)))
         })
+    }
+}
+
+#[cfg(test)]
+mod route_order_tests {
+    use super::apply_order;
+
+    #[test]
+    fn later_route_gate_maps_order_through_original_candidate_indices() {
+        let orig = vec![10, 20, 30];
+        let mut eligible = orig.clone();
+        // Gate 1 reverses order: [30, 20, 10]
+        apply_order(&mut eligible, &orig, &[2, 1, 0]);
+        assert_eq!(eligible, vec![30, 20, 10]);
+        // Gate 2 sees original candidate list [10, 20, 30] and prefers index 1 (20) then index 0 (10)
+        apply_order(&mut eligible, &orig, &[1, 0]);
+        assert_eq!(eligible, vec![20, 10, 30]);
+        // Restrict removes 10, leaving [20, 30]; gate 3 asking for [0, 2] must not restore 10
+        eligible.retain(|&m| m != 10);
+        apply_order(&mut eligible, &orig, &[0, 2]);
+        assert_eq!(eligible, vec![30, 20]);
     }
 }

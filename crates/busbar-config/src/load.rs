@@ -221,6 +221,8 @@ pub struct Settled {
     pub server_timing: bool,
     /// `telemetry.response_headers.route_policy`: served calls state `x-busbar-route-policy` and `x-busbar-route-target`.
     pub route_headers: bool,
+    /// `telemetry.response_headers.strict_transport_security` & `content_type_options`: security headers policy.
+    pub security_headers: busbar_host::carriers::SecurityHeaders,
     /// The interpolated config text: the plane-owned blocks are read from it once the planes have declared
     /// their terms (`planes.rs`).
     pub source: Source,
@@ -575,6 +577,7 @@ fn settle(doc: &Value, catalog: &str, providers_path: PathBuf) -> Result<Settled
         outbound: crate::outbound::read(doc)?,
         server_timing: crate::outbound::server_timing(doc),
         route_headers: crate::outbound::route_policy(doc),
+        security_headers: crate::outbound::security_headers(doc)?,
         source: Source::default(),
         tls: crate::launch::tls_blocks(doc),
         read: Source::default(),

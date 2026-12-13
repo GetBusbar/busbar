@@ -881,6 +881,11 @@ fn seal_lifted_credentials(
         return Ok(());
     };
     let dir = directory(config);
+    let cfg_name = config
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.is_empty())
+        .unwrap_or("config");
     for (id, entry) in idps.iter_mut() {
         let (Some(id), Some(settings)) = (
             id.as_str(),
@@ -898,9 +903,10 @@ fn seal_lifted_credentials(
         else {
             continue;
         };
-        let candidate = dir.join(format!("{id}-password.busbar-sealed"));
+        let candidate = dir.join(format!("{cfg_name}-{id}-password.busbar-sealed"));
         let path_str = locator(&candidate)?;
         let path = PathBuf::from(&path_str);
+        absent_or_equal(sealer, &LIFTED, &path, password.as_bytes())?;
         let sealed = sealer.seal(&LIFTED, &path_str, password.as_bytes())?;
         let refuse = |e: &std::io::Error| io_refusal(&path, "cannot write lifted secret", e);
         if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
@@ -1167,7 +1173,7 @@ mod tests {
         fs::create_dir_all(&dir).expect("create temp dir");
         let cfg = dir.join("config.yaml");
         let victim = dir.join("victim.txt");
-        let link = dir.join("ldap-password.busbar-sealed");
+        let link = dir.join("config.yaml-ldap-password.busbar-sealed");
         fs::write(&cfg, "config_version: 1\n").expect("write cfg");
         fs::write(&victim, "untouched").expect("write victim");
         std::os::unix::fs::symlink(&victim, &link).expect("create symlink");
@@ -1180,5 +1186,68 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         assert!(res.is_err(), "symlink destination must be refused");
         assert_eq!(after, "untouched");
+    }
+
+    #[test]
+    fn seal_lifted_credentials_isolates_configs_and_refuses_different_existing() {
+        struct ExactSeal;
+        impl Seal for ExactSeal {
+            fn seal(&self, _: &Archive, _: &str, plain: &[u8]) -> Result<Vec<u8>, Refusal> {
+                Ok(plain.to_vec())
+            }
+            fn holds(&self, _: &Archive, _: &str, kept: &[u8], plain: &[u8]) -> bool {
+                kept == plain
+            }
+            fn open(&self, _: &Archive, _: &str, sealed: &[u8]) -> Result<Vec<u8>, Refusal> {
+                Ok(sealed.to_vec())
+            }
+            fn digest(&self, _: &[u8]) -> String {
+                String::new()
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "busbar-stamp-lifted-isolate-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let cfg_a = dir.join("a.yaml");
+        let cfg_b = dir.join("b.yaml");
+        fs::write(&cfg_a, "config_version: 1\n").expect("write a");
+        fs::write(&cfg_b, "config_version: 1\n").expect("write b");
+
+        let mut doc_a: Value = yaml::from_str(
+            "identity-providers:\n  ldap:\n    settings:\n      credential: secret-a\n",
+        )
+        .expect("parse a");
+        let mut doc_b: Value = yaml::from_str(
+            "identity-providers:\n  ldap:\n    settings:\n      credential: secret-b\n",
+        )
+        .expect("parse b");
+        seal_lifted_credentials(&mut doc_a, &cfg_a, &ExactSeal).expect("lift a");
+        seal_lifted_credentials(&mut doc_b, &cfg_b, &ExactSeal).expect("lift b");
+        assert_eq!(
+            fs::read(dir.join("a.yaml-ldap-password.busbar-sealed")).expect("read a"),
+            b"secret-a"
+        );
+        assert_eq!(
+            fs::read(dir.join("b.yaml-ldap-password.busbar-sealed")).expect("read b"),
+            b"secret-b"
+        );
+
+        let mut doc_a_diff: Value = yaml::from_str(
+            "identity-providers:\n  ldap:\n    settings:\n      credential: other-secret\n",
+        )
+        .expect("parse diff");
+        assert!(
+            seal_lifted_credentials(&mut doc_a_diff, &cfg_a, &ExactSeal).is_err(),
+            "must refuse overwriting existing lifted secret with different content"
+        );
+        assert_eq!(
+            fs::read(dir.join("a.yaml-ldap-password.busbar-sealed")).expect("still a"),
+            b"secret-a"
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 }

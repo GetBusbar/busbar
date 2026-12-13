@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 use busbar_errors::Refusal;
 use busbar_plugin_sdk::host_side::vt;
+use busbar_plugin_sdk::records::{tag as g, Records, Reply, U32Rec, Writer as _};
 use busbar_plugin_sdk::transport as t;
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
@@ -126,6 +127,62 @@ impl std::fmt::Debug for Tls {
     }
 }
 
+/// Standard security response headers (`telemetry.response_headers`: HSTS over TLS, `nosniff`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SecurityHeaders {
+    /// Pre-formatted `Strict-Transport-Security` value; `None` when disabled.
+    pub hsts: Option<Arc<str>>,
+    /// Whether to stamp `X-Content-Type-Options: nosniff`.
+    pub nosniff: bool,
+}
+
+impl Default for SecurityHeaders {
+    fn default() -> Self {
+        Self {
+            hsts: Some(Arc::from("max-age=31536000")),
+            nosniff: true,
+        }
+    }
+}
+
+impl SecurityHeaders {
+    /// Stamps configured security headers onto one response head without replacing headers already set.
+    /// Skips `101 Switching Protocols`; sends `Strict-Transport-Security` only when `tls` is true.
+    pub fn stamp(&self, head: &[u8], tls: bool) -> Option<Vec<u8>> {
+        let want_hsts = tls && self.hsts.is_some();
+        if !want_hsts && !self.nosniff {
+            return None;
+        }
+        let (mut has_hsts, mut has_nosniff) = (false, false);
+        for rec in Records::new(head).flatten() {
+            if rec.tag == g::H_STATUS && rec.pod::<U32Rec>().is_ok_and(|c| c.value == 101) {
+                return None;
+            }
+            if rec.tag == g::PAIR {
+                if let Ok((name, _)) = rec.pair() {
+                    has_hsts |= name.eq_ignore_ascii_case("strict-transport-security");
+                    has_nosniff |= name.eq_ignore_ascii_case("x-content-type-options");
+                }
+            }
+        }
+        let (add_hsts, add_nosniff) = (want_hsts && !has_hsts, self.nosniff && !has_nosniff);
+        if !add_hsts && !add_nosniff {
+            return None;
+        }
+        let mut extra = Reply::new();
+        if let Some(hsts) = add_hsts.then_some(self.hsts.as_deref()).flatten() {
+            let _ = extra.put_pair(g::PAIR, "strict-transport-security", hsts.as_bytes());
+        }
+        if add_nosniff {
+            let _ = extra.put_pair(g::PAIR, "x-content-type-options", b"nosniff");
+        }
+        let mut out = Vec::with_capacity(head.len() + extra.len());
+        out.extend_from_slice(head);
+        out.extend_from_slice(extra.as_bytes());
+        Some(out)
+    }
+}
+
 /// A bound listener: one socket per worker on one address, and the transport its sessions begin on.
 #[derive(Debug)]
 pub struct Listener {
@@ -135,6 +192,7 @@ pub struct Listener {
     sockets: Vec<std::net::TcpListener>,
     tls: Option<Tls>,
     gate: Arc<Gate>,
+    security: SecurityHeaders,
 }
 
 impl Listener {
@@ -142,6 +200,13 @@ impl Listener {
     #[must_use]
     pub fn with_upgrades(mut self, upgrades: Vec<(String, Arc<Transport>)>) -> Self {
         self.upgrades = upgrades.into();
+        self
+    }
+
+    /// Sets the security response header policy stamped on answers from this listener.
+    #[must_use]
+    pub fn with_security_headers(mut self, security: SecurityHeaders) -> Self {
+        self.security = security;
         self
     }
 
@@ -214,6 +279,7 @@ pub fn bind(
         sockets,
         tls,
         gate: Arc::new(Gate::default()),
+        security: SecurityHeaders::default(),
     })
 }
 
@@ -270,6 +336,7 @@ type Share = Vec<(
     Upgrades,
     Option<Tls>,
     Arc<Gate>,
+    SecurityHeaders,
 )>;
 
 /// Starts the workers: worker `n` serves socket `n` of every listener.
@@ -284,6 +351,7 @@ pub fn serve<E: Exchange>(listeners: Vec<Listener>, exchange: Arc<E>) -> Result<
                 Arc::clone(&listener.upgrades),
                 listener.tls.clone(),
                 Arc::clone(&listener.gate),
+                listener.security.clone(),
             ));
         }
     }
@@ -391,13 +459,14 @@ fn worker<E: Exchange>(
         let active = Rc::new(Cell::new(0usize));
         let drained = Rc::new(tokio::sync::Notify::new());
         let mut accept_handles = Vec::with_capacity(share.len());
-        for (socket, transport, upgrades, tls, gate) in share {
+        for (socket, transport, upgrades, tls, gate, security) in share {
             if let Ok(listener) = TcpListener::from_std(socket) {
                 let door = Door {
                     transport,
                     upgrades,
                     tls,
                     gate,
+                    security,
                 };
                 accept_handles.push(tokio::task::spawn_local(accept(
                     listener,
@@ -478,6 +547,7 @@ async fn accept<E: Exchange>(
                         Arc::clone(&door.transport),
                         Arc::clone(&door.upgrades),
                         door.tls.clone(),
+                        door.security.clone(),
                     ),
                     (slot, guard),
                     Arc::clone(&exchange),
@@ -499,6 +569,7 @@ struct Door {
     upgrades: Upgrades,
     tls: Option<Tls>,
     gate: Arc<Gate>,
+    security: SecurityHeaders,
 }
 
 /// rc1's accept-error backoff: 5 ms doubling to 250 ms.
@@ -653,6 +724,8 @@ struct Answer<'c, S> {
     peer: &'c str,
     local: &'c str,
     alpn: &'c str,
+    tls: bool,
+    security: &'c SecurityHeaders,
     stopped: &'c mut watch::Receiver<bool>,
     sleep: &'c mut Timer,
     upgraded: bool,
@@ -729,19 +802,33 @@ impl<S> Answer<'_, S> {
 
 impl<S: AsyncRead + AsyncWrite + Unpin> Respond for Answer<'_, S> {
     fn emit(&mut self, pieces: u32, arg: u32, parts: &[&[u8]]) -> Result<(), String> {
+        let stamped = (pieces & t::E_HEAD != 0)
+            .then(|| parts.first().and_then(|h| self.security.stamp(h, self.tls)))
+            .flatten();
+        let mut adjusted = Vec::new();
+        let effective = match stamped.as_deref() {
+            Some(head) => {
+                adjusted.reserve(parts.len());
+                adjusted.push(head);
+                adjusted.extend_from_slice(&parts[1..]);
+                adjusted.as_slice()
+            }
+            None => parts,
+        };
         let (mut up_proto, mut leftover) = (None::<String>, Vec::new());
-        let flow = self.session.emit(
-            self.stream,
-            pieces,
-            arg,
-            parts,
-            self.out,
-            &mut |ev| match ev {
-                Event::Upgrade(proto) => up_proto = Some(proto.to_owned()),
-                Event::Leftover(bytes) => leftover.extend_from_slice(bytes),
-                _ => {}
-            },
-        )?;
+        let flow =
+            self.session.emit(
+                self.stream,
+                pieces,
+                arg,
+                effective,
+                self.out,
+                &mut |ev| match ev {
+                    Event::Upgrade(proto) => up_proto = Some(proto.to_owned()),
+                    Event::Leftover(bytes) => leftover.extend_from_slice(bytes),
+                    _ => {}
+                },
+            )?;
         self.close |= flow.close;
         self.wake = sooner(self.wake, flow.wake);
         if let Some(proto) = up_proto {
@@ -907,6 +994,9 @@ async fn write<S: AsyncWrite + Unpin + ?Sized>(
         written += n;
     }
     out.clear();
+    if written > 0 {
+        tcp.flush().await.map_err(|e| format!("flush: {e}"))?;
+    }
     Ok(())
 }
 
@@ -921,7 +1011,7 @@ fn alpn_str(raw: Option<&[u8]>, fallback: &str) -> String {
 async fn conn<E: Exchange>(
     tcp: TcpStream,
     peer: SocketAddr,
-    (transport, upgrades, tls): (Arc<Transport>, Upgrades, Option<Tls>),
+    (transport, upgrades, tls, security): (Arc<Transport>, Upgrades, Option<Tls>, SecurityHeaders),
     (_slot, _guard): (Slot, ConnGuard),
     exchange: Arc<E>,
     stopped: watch::Receiver<bool>,
@@ -932,7 +1022,7 @@ async fn conn<E: Exchange>(
         None => {
             serve_conn(
                 tcp,
-                (peer, &local, ""),
+                (peer, &local, "", false, &security),
                 (transport, upgrades),
                 exchange,
                 stopped,
@@ -946,7 +1036,7 @@ async fn conn<E: Exchange>(
                 let alpn = alpn_str(secured.get_ref().1.alpn_protocol(), "");
                 serve_conn(
                     secured,
-                    (peer, &local, &alpn),
+                    (peer, &local, &alpn, true, &security),
                     (transport, upgrades),
                     exchange,
                     stopped,
@@ -960,7 +1050,7 @@ async fn conn<E: Exchange>(
 /// One connection's bytes: its session begins, then every read is ingested and every request it frames answered.
 async fn serve_conn<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
     mut tcp: S,
-    (peer, local, alpn): (SocketAddr, &str, &str),
+    (peer, local, alpn, is_tls, security): (SocketAddr, &str, &str, bool, &SecurityHeaders),
     (transport, upgrades): (Arc<Transport>, Upgrades),
     exchange: Arc<E>,
     mut stopped: watch::Receiver<bool>,
@@ -986,7 +1076,14 @@ async fn serve_conn<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
             Err(e) => return warn("session", &e),
         };
     let mut sleep = new_timer();
-    let meta = (&*upgrades, peer_text.as_str(), local, alpn);
+    let meta = (
+        &*upgrades,
+        peer_text.as_str(),
+        local,
+        alpn,
+        is_tls,
+        security,
+    );
     let Some(mut wake) = settle(
         (&mut tcp, &mut session, &mut out),
         (&mut inbox, &*exchange, &mut stopped, &mut sleep),
@@ -1080,7 +1177,14 @@ async fn serve_conn<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
     }
 }
 
-type ConnMeta<'a> = (&'a [(String, Arc<Transport>)], &'a str, &'a str, &'a str);
+type ConnMeta<'a> = (
+    &'a [(String, Arc<Transport>)],
+    &'a str,
+    &'a str,
+    &'a str,
+    bool,
+    &'a SecurityHeaders,
+);
 
 type Timer = Pin<Box<tokio::time::Sleep>>;
 
@@ -1093,7 +1197,7 @@ fn new_timer() -> Timer {
 async fn settle<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
     (tcp, session, out): (&mut S, &mut Session, &mut Vec<u8>),
     (inbox, exchange, stopped, sleep): (&mut Inbox, &E, &mut watch::Receiver<bool>, &mut Timer),
-    (upgrades, peer, local, alpn): ConnMeta<'_>,
+    (upgrades, peer, local, alpn, tls, security): ConnMeta<'_>,
     flow: Flow,
 ) -> Option<Option<u64>> {
     for (stream, credit) in inbox.credits.drain(..) {
@@ -1116,6 +1220,8 @@ async fn settle<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
             peer,
             local,
             alpn,
+            tls,
+            security,
             stopped: &mut *stopped,
             sleep: &mut *sleep,
             upgraded: false,
@@ -1730,6 +1836,98 @@ mod tests {
         let max_idle = std::hint::black_box(CACHE_MAX);
         assert!(per_key >= 32, "CACHE_PER_KEY must cover c=32 bursts");
         assert!(max_idle >= 64, "CACHE_MAX must cover multi-upstream bursts");
+    }
+
+    #[test]
+    fn write_flushes_buffered_stream_after_draining_bytes() {
+        use std::pin::Pin;
+        use std::task::{Context, Poll};
+
+        struct RecordingSink {
+            written: Vec<u8>,
+            flushes: usize,
+        }
+
+        impl AsyncWrite for RecordingSink {
+            fn poll_write(
+                mut self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+                buf: &[u8],
+            ) -> Poll<std::io::Result<usize>> {
+                let take = buf.len().min(4);
+                self.written.extend_from_slice(&buf[..take]);
+                Poll::Ready(Ok(take))
+            }
+
+            fn poll_flush(
+                mut self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+            ) -> Poll<std::io::Result<()>> {
+                self.flushes += 1;
+                Poll::Ready(Ok(()))
+            }
+
+            fn poll_shutdown(
+                self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+            ) -> Poll<std::io::Result<()>> {
+                Poll::Ready(Ok(()))
+            }
+        }
+
+        let rt = crate::rt::current_thread().expect("rt");
+        rt.block_on(async {
+            let mut sink = RecordingSink {
+                written: Vec::new(),
+                flushes: 0,
+            };
+            let mut out = b"hello world".to_vec();
+            write(&mut sink, &mut out).await.expect("write succeeds");
+            assert!(out.is_empty());
+            assert_eq!(sink.written, b"hello world");
+            assert_eq!(sink.flushes, 1, "write must flush buffered TLS writes");
+        });
+    }
+
+    #[test]
+    fn security_headers_stamp_nosniff_and_hsts_over_tls_only() {
+        let policy = SecurityHeaders {
+            hsts: Some(Arc::from("max-age=63072000; includeSubDomains; preload")),
+            nosniff: true,
+        };
+        let mut head = Reply::new();
+        head.put_pod(g::H_STATUS, &U32Rec { value: 200, _r: 0 })
+            .expect("status");
+        let plain = policy.stamp(head.as_bytes(), false).expect("stamped");
+        let pairs: Vec<_> = Records::new(&plain)
+            .flatten()
+            .filter_map(|r| (r.tag == g::PAIR).then(|| r.pair().ok()).flatten())
+            .collect();
+        assert_eq!(
+            pairs,
+            vec![("x-content-type-options", b"nosniff".as_slice())]
+        );
+        let secured = policy.stamp(head.as_bytes(), true).expect("stamped");
+        let pairs: Vec<_> = Records::new(&secured)
+            .flatten()
+            .filter_map(|r| (r.tag == g::PAIR).then(|| r.pair().ok()).flatten())
+            .collect();
+        assert_eq!(
+            pairs,
+            vec![
+                (
+                    "strict-transport-security",
+                    b"max-age=63072000; includeSubDomains; preload".as_slice()
+                ),
+                ("x-content-type-options", b"nosniff".as_slice()),
+            ]
+        );
+        assert!(policy.stamp(&secured, true).is_none());
+        let mut switching = Reply::new();
+        switching
+            .put_pod(g::H_STATUS, &U32Rec { value: 101, _r: 0 })
+            .expect("101");
+        assert!(policy.stamp(switching.as_bytes(), true).is_none());
     }
 }
 
