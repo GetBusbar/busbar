@@ -170,8 +170,8 @@ pub(crate) struct Groups {
     rows: Mutex<BTreeMap<String, Group>>,
     /// The names config.yaml's `groups:` defines.
     base: Mutex<Vec<String>>,
-    /// In-flight mint/patch references per group name (always updated while holding `rows`).
-    pins: Mutex<BTreeMap<String, usize>>,
+    /// In-flight mint/patch references per group name: `(pin_count, pending_auto_provision)`. Always updated under `rows`.
+    pins: Mutex<BTreeMap<String, (usize, bool)>>,
 }
 
 /// Active reference pinning a group across an in-flight key mutation so concurrent rollbacks or deletes cannot remove it.
@@ -183,16 +183,22 @@ pub(crate) struct GroupPin<'a> {
 }
 
 impl GroupPin<'_> {
-    /// Releases this pin and deletes the group only if this mint provisioned it and no pin, key, or child references it.
+    /// Marks the pinned group committed so later failed pins do not auto-remove it, and releases this pin.
+    pub(crate) fn commit(mut self) {
+        let _rows = self.groups.rows();
+        let _ = self.groups.unpin_locked(&self.name, true);
+        self.released = true;
+    }
+
+    /// Releases this pin and deletes an uncommitted auto-provisioned group once the last pin drops and nothing references it.
     pub(crate) fn rollback(mut self, keys: &Keys) {
         let mut rows = self.groups.rows();
-        let remaining = self.groups.unpin_locked(&self.name);
+        let (remaining, auto_uncommitted) = self.groups.unpin_locked(&self.name, false);
         self.released = true;
-        if self.provisioned {
-            let in_use = remaining > 0
-                || rows
-                    .values()
-                    .any(|g| g.parent.as_deref() == Some(self.name.as_str()))
+        if auto_uncommitted && remaining == 0 {
+            let in_use = rows
+                .values()
+                .any(|g| g.parent.as_deref() == Some(self.name.as_str()))
                 || keys.list().iter().any(|k| {
                     k.deleted_at.is_none() && k.group.as_deref() == Some(self.name.as_str())
                 });
@@ -207,7 +213,7 @@ impl Drop for GroupPin<'_> {
     fn drop(&mut self) {
         if !self.released {
             let _rows = self.groups.rows();
-            let _ = self.groups.unpin_locked(&self.name);
+            let _ = self.groups.unpin_locked(&self.name, false);
         }
     }
 }
@@ -278,20 +284,25 @@ impl Groups {
         base.iter().any(|base| base == name)
     }
 
+    fn into_parts(self) -> (BTreeMap<String, Group>, Vec<String>) {
+        (
+            self.rows
+                .into_inner()
+                .unwrap_or_else(PoisonError::into_inner),
+            self.base
+                .into_inner()
+                .unwrap_or_else(PoisonError::into_inner),
+        )
+    }
+
     /// An apply or reload: config.yaml's `groups:` in `source` replace the base groups (a base group wins over an
     /// API group of its name); the groups the API created are kept.
     pub(crate) fn rebase(&self, source: &str) {
-        let next = Self::from_config(source);
-        let next_rows = next
-            .rows
-            .into_inner()
-            .unwrap_or_else(PoisonError::into_inner);
-        let next_base = next
-            .base
-            .into_inner()
-            .unwrap_or_else(PoisonError::into_inner);
-        let mut rows = self.rows();
-        let mut base = self.base.lock().unwrap_or_else(PoisonError::into_inner);
+        let (next_rows, next_base) = Self::from_config(source).into_parts();
+        let (mut rows, mut base) = (
+            self.rows(),
+            self.base.lock().unwrap_or_else(PoisonError::into_inner),
+        );
         for name in base.iter() {
             rows.remove(name);
         }
@@ -301,15 +312,9 @@ impl Groups {
 
     /// `DELETE /overlay/groups`: resets groups to config.yaml's `groups:` alone, removing API-created groups.
     pub(crate) fn clear_overlay(&self, source: &str) {
-        let next = Self::from_config(source);
-        *self.rows() = next
-            .rows
-            .into_inner()
-            .unwrap_or_else(PoisonError::into_inner);
-        *self.base.lock().unwrap_or_else(PoisonError::into_inner) = next
-            .base
-            .into_inner()
-            .unwrap_or_else(PoisonError::into_inner);
+        let (next_rows, next_base) = Self::from_config(source).into_parts();
+        *self.rows() = next_rows;
+        *self.base.lock().unwrap_or_else(PoisonError::into_inner) = next_base;
     }
 
     /// Whether `group` exists.
@@ -395,14 +400,21 @@ impl Groups {
         self.install(&mut rows, name, group, if existed { 200 } else { 201 })
     }
 
+    fn writable(&self, rows: &BTreeMap<String, Group>, name: &str) -> Result<(), Answer> {
+        if !rows.contains_key(name) {
+            return Err(not_found(name));
+        }
+        if self.base(name) {
+            return Err(base_owned(name));
+        }
+        Ok(())
+    }
+
     /// `PUT /groups/{name}`: `{config}`, the whole replacement definition.
     fn replace(&self, name: &str, body: &[u8]) -> Answer {
         let mut rows = self.rows();
-        if !rows.contains_key(name) {
-            return not_found(name);
-        }
-        if self.base(name) {
-            return base_owned(name);
+        if let Err(err) = self.writable(&rows, name) {
+            return err;
         }
         let Some(doc) = object(body) else {
             return malformed("group", "expected a JSON object");
@@ -422,12 +434,12 @@ impl Groups {
     /// `child_default` to remove.
     fn patch(&self, name: &str, body: &[u8]) -> Answer {
         let mut rows = self.rows();
-        let Some(current) = rows.get(name).cloned() else {
+        if let Err(err) = self.writable(&rows, name) {
+            return err;
+        }
+        let Some(mut merged) = rows.get(name).cloned() else {
             return not_found(name);
         };
-        if self.base(name) {
-            return base_owned(name);
-        }
         let refused = |why: &str| {
             Answer::refuse(
                 400,
@@ -438,8 +450,7 @@ impl Groups {
         let Some(doc) = object(body) else {
             return refused("expected a JSON object");
         };
-        let mut fields = Vec::new();
-        let mut clear = Vec::new();
+        let (mut fields, mut clear) = (Vec::new(), Vec::new());
         for (key, value) in doc.as_mapping().into_iter().flatten() {
             match key.as_str().unwrap_or_default() {
                 "clear" if !value.is_null() => {
@@ -462,7 +473,6 @@ impl Groups {
             Ok(patch) => patch,
             Err(why) => return refused(why.as_str()),
         };
-        let mut merged = current;
         for (key, _) in &fields {
             match key.as_str().unwrap_or_default() {
                 "parent" => merged.parent.clone_from(&patch.parent),
@@ -472,9 +482,10 @@ impl Groups {
             }
         }
         for word in clear {
-            match word {
-                "parent" => merged.parent = None,
-                _ => merged.child_default = None,
+            if word == "parent" {
+                merged.parent = None;
+            } else {
+                merged.child_default = None;
             }
         }
         self.install(&mut rows, name, merged, 200)
@@ -483,11 +494,8 @@ impl Groups {
     /// `DELETE /groups/{name}`: 204; refused while a live key is bound to it or another group names it as parent.
     fn delete(&self, keys: &Keys, name: &str) -> Answer {
         let mut rows = self.rows();
-        if !rows.contains_key(name) {
-            return not_found(name);
-        }
-        if self.base(name) {
-            return base_owned(name);
+        if let Err(err) = self.writable(&rows, name) {
+            return err;
         }
         let bound = keys
             .list()
@@ -496,7 +504,7 @@ impl Groups {
                 !key.revoked && key.deleted_at.is_none() && key.group.as_deref() == Some(name)
             })
             .count()
-            + self.pins_locked().get(name).copied().unwrap_or(0);
+            + self.pins_locked().get(name).map_or(0, |&(n, _)| n);
         if bound > 0 {
             return Answer::conflict("bound_keys", format!("cannot delete group `{name}`: {bound} key(s) are still bound to it; rebind those keys to another group (PATCH /api/v1/admin/keys/{{id}} with `group`) or delete them first"));
         }
@@ -552,19 +560,22 @@ impl Groups {
         (groups, frozen)
     }
 
-    fn pins_locked(&self) -> MutexGuard<'_, BTreeMap<String, usize>> {
+    fn pins_locked(&self) -> MutexGuard<'_, BTreeMap<String, (usize, bool)>> {
         self.pins.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn unpin_locked(&self, name: &str) -> usize {
+    fn unpin_locked(&self, name: &str, commit: bool) -> (usize, bool) {
         let mut pins = self.pins_locked();
-        let next = pins.get(name).copied().unwrap_or(0).saturating_sub(1);
+        let (count, auto) = pins.get(name).copied().unwrap_or((0, false));
+        let auto = if commit { false } else { auto };
+        let next = count.saturating_sub(1);
         if next == 0 {
             pins.remove(name);
+            (0, auto)
         } else {
-            pins.insert(name.to_owned(), next);
+            pins.insert(name.to_owned(), (next, auto));
+            (next, false)
         }
-        next
     }
 
     /// A mint's group: `Ok(true)` when `group` is to be auto-provisioned as a leaf under `parent`, `Ok(false)` when it
@@ -605,7 +616,10 @@ impl Groups {
             );
             self.publish();
         }
-        *self.pins_locked().entry(group.to_owned()).or_insert(0) += 1;
+        let mut pins = self.pins_locked();
+        let entry = pins.entry(group.to_owned()).or_insert((0, false));
+        entry.0 += 1;
+        entry.1 |= created;
         Ok(GroupPin {
             groups: self,
             name: group.to_owned(),
@@ -616,8 +630,10 @@ impl Groups {
 
     /// Creates `group` as a leaf under `parent`, its limits the nearest ancestor's `child_default`.
     pub(crate) fn provision(&self, group: &str, parent: &str) -> Result<bool, Answer> {
-        self.acquire_for_mint(group, Some(parent))
-            .map(|pin| pin.provisioned)
+        let pin = self.acquire_for_mint(group, Some(parent))?;
+        let provisioned = pin.provisioned;
+        pin.commit();
+        Ok(provisioned)
     }
 }
 
@@ -944,7 +960,20 @@ mod tests {
             groups.exists("leaf"),
             "leaf must not be deleted while Mint B holds an in-flight pin"
         );
-        drop(pin_b);
+        // Mint B ALSO fails and rolls back -> last pin drops on uncommitted auto-provisioned leaf -> removed!
+        pin_b.rollback(&keys);
+        assert!(
+            !groups.exists("leaf"),
+            "leaf must be cleaned up when both concurrent mints fail"
+        );
+        // If Mint B commits after Mint A rolls back, leaf MUST remain.
+        let pin_a2 = groups
+            .acquire_for_mint("leaf-ok", Some("team-a"))
+            .expect("a2");
+        let pin_b2 = groups.acquire_for_mint("leaf-ok", None).expect("b2");
+        pin_a2.rollback(&keys);
+        pin_b2.commit();
+        assert!(groups.exists("leaf-ok"), "committed leaf must stay");
         // Standalone rollback with no remaining pin/key/child removes the leaf.
         let pin_c = groups
             .acquire_for_mint("leaf-2", Some("team-a"))

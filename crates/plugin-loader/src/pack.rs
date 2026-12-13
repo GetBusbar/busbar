@@ -884,10 +884,7 @@ fn complete_manifest(
     cmd.arg("inspect-native")
         .arg("--lib")
         .arg(lib_path)
-        .env_remove(SIGN_KEY_ENV)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
+        .env_remove(SIGN_KEY_ENV);
     if let Some(abi) = abi_assertion {
         cmd.arg("--abi-version").arg(abi.to_string());
     }
@@ -895,11 +892,8 @@ fn complete_manifest(
         .map_err(|e| format!("cannot encode manifest for inspection: {e}"))?;
     const INSPECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
     const INSPECT_MAX_OUTPUT: usize = 1024 * 1024;
-    let child = cmd
-        .spawn()
-        .map_err(|e| format!("cannot spawn isolated native inspector: {e}"))?;
     let (status, stdout, stderr) =
-        run_bounded_child(child, payload, INSPECT_MAX_OUTPUT, INSPECT_TIMEOUT)?;
+        run_bounded_command(cmd, &payload, INSPECT_MAX_OUTPUT, INSPECT_TIMEOUT)?;
     if !status.success() {
         let msg = String::from_utf8_lossy(&stderr).trim().to_owned();
         return Err(if msg.is_empty() {
@@ -923,18 +917,23 @@ fn complete_manifest(
     Ok(completed)
 }
 
-fn read_capped(
-    r: impl std::io::Read,
-    limit: usize,
-    overflow: &std::sync::atomic::AtomicBool,
-) -> Result<Vec<u8>, String> {
+struct InspectTempDir(std::path::PathBuf);
+
+impl Drop for InspectTempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn read_file_capped(path: &std::path::Path, limit: usize) -> Result<Vec<u8>, String> {
     use std::io::Read as _;
+    let f = std::fs::File::open(path)
+        .map_err(|e| format!("isolated native inspector read failed: {e}"))?;
     let mut buf = Vec::new();
-    r.take(limit as u64 + 1)
+    f.take(limit as u64 + 1)
         .read_to_end(&mut buf)
         .map_err(|e| format!("isolated native inspector read failed: {e}"))?;
     if buf.len() > limit {
-        overflow.store(true, std::sync::atomic::Ordering::Release);
         return Err(format!(
             "isolated native inspector output exceeded {limit} bytes"
         ));
@@ -942,89 +941,88 @@ fn read_capped(
     Ok(buf)
 }
 
-fn spawn_pipe<R: std::io::Read + Send + 'static>(
-    pipe: Option<R>,
-    limit: usize,
-    ov: std::sync::Arc<std::sync::atomic::AtomicBool>,
-) -> std::sync::mpsc::Receiver<Result<Vec<u8>, String>> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    match pipe {
-        Some(r) => {
-            std::thread::spawn(move || {
-                let _ = tx.send(read_capped(r, limit, &ov));
-            });
-        }
-        None => {
-            let _ = tx.send(Ok(Vec::new()));
-        }
-    }
-    rx
-}
-
-fn run_bounded_child(
-    mut child: std::process::Child,
-    payload: Vec<u8>,
+fn run_bounded_command(
+    mut cmd: std::process::Command,
+    payload: &[u8],
     max_bytes: usize,
     timeout: std::time::Duration,
 ) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>), String> {
-    use std::io::Write as _;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{mpsc, Arc};
-    if let Some(mut s) = child.stdin.take() {
-        std::thread::spawn(move || {
-            let _ = s.write_all(&payload);
-        });
+    use std::io::{Seek as _, SeekFrom, Write as _};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let id = SEQ.fetch_add(1, Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let dir = std::env::temp_dir().join(format!(
+        "busbar-inspect-{}-{nanos}-{id}",
+        std::process::id()
+    ));
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        builder.mode(0o700);
     }
-    let overflow = Arc::new(AtomicBool::new(false));
-    let out_rx = spawn_pipe(child.stdout.take(), max_bytes, Arc::clone(&overflow));
-    let err_rx = spawn_pipe(child.stderr.take(), max_bytes, Arc::clone(&overflow));
+    builder
+        .create(&dir)
+        .map_err(|e| format!("cannot create isolated inspector tempdir: {e}"))?;
+    let _guard = InspectTempDir(dir.clone());
+    let (in_p, out_p, err_p) = (dir.join("in"), dir.join("out"), dir.join("err"));
+    let new_file = |p: &std::path::Path| {
+        std::fs::OpenOptions::new()
+            .create_new(true)
+            .read(true)
+            .write(true)
+            .open(p)
+    };
+    let mut in_f =
+        new_file(&in_p).map_err(|e| format!("cannot create inspector stdin file: {e}"))?;
+    in_f.write_all(payload)
+        .and_then(|()| in_f.seek(SeekFrom::Start(0)))
+        .map_err(|e| format!("cannot write inspector stdin file: {e}"))?;
+    let out_f =
+        new_file(&out_p).map_err(|e| format!("cannot create inspector stdout file: {e}"))?;
+    let err_f =
+        new_file(&err_p).map_err(|e| format!("cannot create inspector stderr file: {e}"))?;
+    let mut child = cmd
+        .stdin(std::process::Stdio::from(in_f))
+        .stdout(std::process::Stdio::from(out_f))
+        .stderr(std::process::Stdio::from(err_f))
+        .spawn()
+        .map_err(|e| format!("cannot spawn isolated native inspector: {e}"))?;
+    let over = |p: &std::path::Path| std::fs::metadata(p).is_ok_and(|m| m.len() > max_bytes as u64);
     let deadline = std::time::Instant::now() + timeout;
-    let mut abort = None;
     let status = loop {
-        if overflow.load(Ordering::Acquire) {
-            abort = Some(format!(
+        if over(&out_p) || over(&err_p) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!(
                 "isolated native inspector output exceeded {max_bytes} bytes"
             ));
-            break None;
         }
         match child.try_wait() {
-            Ok(Some(st)) => break Some(st),
+            Ok(Some(st)) => break st,
             Ok(None) if std::time::Instant::now() >= deadline => {
-                abort = Some(format!(
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!(
                     "isolated native inspector timed out after {}s",
                     timeout.as_secs()
                 ));
-                break None;
             }
-            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(20)),
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(10)),
             Err(e) => {
-                abort = Some(format!("isolated native inspector wait failed: {e}"));
-                break None;
-            }
-        }
-    };
-    if let Some(err) = abort {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(err);
-    }
-    let recv_buf = |rx: mpsc::Receiver<Result<Vec<u8>, String>>| {
-        let rem = deadline.saturating_duration_since(std::time::Instant::now());
-        match rx.recv_timeout(rem) {
-            Ok(res) => res,
-            Err(mpsc::RecvTimeoutError::Timeout) => Err(format!(
-                "isolated native inspector streams timed out after {}s",
-                timeout.as_secs()
-            )),
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                Err("isolated inspector stream thread panicked".to_owned())
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("isolated native inspector wait failed: {e}"));
             }
         }
     };
     Ok((
-        status.ok_or_else(|| "isolated native inspector exited without status".to_owned())?,
-        recv_buf(out_rx)?,
-        recv_buf(err_rx)?,
+        status,
+        read_file_capped(&out_p, max_bytes)?,
+        read_file_capped(&err_p, max_bytes)?,
     ))
 }
 
