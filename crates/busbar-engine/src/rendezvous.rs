@@ -1275,6 +1275,11 @@ async fn drive_held_call(mut call: HeldCall) {
     let mut udp_c = vec![0u8; 65_536];
     let mut udp_p = vec![0u8; 65_536];
     let mut turn = HeldTurn::default();
+    let end_budget = {
+        let mut b = [0u8; 16];
+        b[..4].copy_from_slice(&p::END_BUDGET_EXHAUSTED.to_le_bytes());
+        b
+    };
 
     loop {
         // 1. Check budget cut before continuing.
@@ -1284,22 +1289,13 @@ async fn drive_held_call(mut call: HeldCall) {
             if let Some(p_leg) = provider_leg.as_mut() {
                 p_leg.close(t::CR_REVOKED).await;
             }
-            let ending = p::EndingRec {
-                reason: p::END_BUDGET_EXHAUSTED,
-                _r: 0,
-                drain_remaining_ms: 0,
-            };
-            let mut end_bytes = Vec::with_capacity(16);
-            end_bytes.extend_from_slice(&ending.reason.to_le_bytes());
-            end_bytes.extend_from_slice(&ending._r.to_le_bytes());
-            end_bytes.extend_from_slice(&ending.drain_remaining_ms.to_le_bytes());
             let mut buf = Plane::buffer();
             if let Ok(ans) = Plane::piece(
                 &mut call.session,
                 &mut buf,
                 p::FROM_CORE,
                 p::P_ENDING,
-                &end_bytes,
+                &end_budget,
             ) {
                 let _ = turn.absorb(plane, PlaneCall::Piece(p::FROM_CORE), &ans, &mut call.unit);
             }
@@ -1378,22 +1374,13 @@ async fn drive_held_call(mut call: HeldCall) {
                 if call.ledger.budget_dried(call.group.as_deref(), &call.unit) {
                     close_reason = "budget";
                     call.caller_leg.close(t::CR_REVOKED).await;
-                    let ending = p::EndingRec {
-                        reason: p::END_BUDGET_EXHAUSTED,
-                        _r: 0,
-                        drain_remaining_ms: 0,
-                    };
-                    let mut end_bytes = Vec::with_capacity(16);
-                    end_bytes.extend_from_slice(&ending.reason.to_le_bytes());
-                    end_bytes.extend_from_slice(&ending._r.to_le_bytes());
-                    end_bytes.extend_from_slice(&ending.drain_remaining_ms.to_le_bytes());
                     let mut buf = Plane::buffer();
                     let _ = Plane::piece(
                         &mut call.session,
                         &mut buf,
                         p::FROM_CORE,
                         p::P_ENDING,
-                        &end_bytes,
+                        &end_budget,
                     );
                     break;
                 }

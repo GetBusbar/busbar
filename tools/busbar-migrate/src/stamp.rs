@@ -730,30 +730,34 @@ pub enum Wrote {
 }
 
 /// Strips ignored 1.5.5 catalog keys (`notes`) from the providers catalog file when present,
-/// writing the cleaned catalog to `providers.busbar-1.6.yaml` beside `config.yaml` and updating
-/// `providers_file:` so the original catalog stays intact for rollback.
-fn sanitize_providers_file(doc: &mut Value, config: &Path) -> Result<(), Refusal> {
+/// staging the cleaned catalog for atomic publication to `providers.busbar-1.6.yaml` beside
+/// `config.yaml` and updating `providers_file:` so the original catalog stays intact for rollback.
+fn sanitize_providers_file(
+    doc: &mut Value,
+    config: &Path,
+) -> Result<Option<(PathBuf, String)>, Refusal> {
     let dir = directory(config);
-    let source = doc
-        .get("providers_file")
-        .and_then(Value::as_str)
-        .map(|p| {
-            let path = Path::new(p);
-            if path.is_absolute() {
-                path.to_path_buf()
-            } else {
-                dir.join(path)
-            }
+    let source = busbar_config::retired::providers_path()
+        .map(PathBuf::from)
+        .or_else(|| {
+            doc.get("providers_file").and_then(Value::as_str).map(|p| {
+                let path = Path::new(p);
+                if path.is_absolute() {
+                    path.to_path_buf()
+                } else {
+                    dir.join(path)
+                }
+            })
         })
         .unwrap_or_else(|| dir.join("providers.yaml"));
     let Ok(raw) = fs::read_to_string(&source) else {
-        return Ok(());
+        return Ok(None);
     };
     let Ok(catalog) = busbar_plugin_sdk::yaml::from_str::<Value>(&raw) else {
-        return Ok(());
+        return Ok(None);
     };
     let Value::Map(entries) = catalog else {
-        return Ok(());
+        return Ok(None);
     };
     let mut changed = false;
     let mut cleaned = Vec::with_capacity(entries.len());
@@ -766,28 +770,26 @@ fn sanitize_providers_file(doc: &mut Value, config: &Path) -> Result<(), Refusal
         cleaned.push((k, v));
     }
     if !changed {
-        return Ok(());
+        return Ok(None);
     }
     let out_name = "providers.busbar-1.6.yaml";
     let out_path = dir.join(out_name);
     let rendered = busbar_plugin_sdk::yaml::to_string(&Value::Map(cleaned))
         .map_err(|e| fatal(format!("CATALOG: cannot serialize cleaned catalog: {e}")))?;
-    fs::write(&out_path, rendered)
-        .map_err(|e| io_refusal(&out_path, "cannot write cleaned catalog", &e))?;
     if let Some(root) = doc.as_mapping_mut() {
         root.insert_key(
             Value::Text("providers_file".into()),
             Value::Text(out_name.into()),
         );
     }
-    Ok(())
+    Ok(Some((out_path, rendered)))
 }
 
 /// Converts 1.5.5 `jwt-bearer` provider credentials whose `api_key: { env: VAR }` resolves to a
 /// filename (rather than inline JSON) into `{ file: <verbatim path> }`, enforcing the A-M2 leak
 /// guard (existing regular file, no control characters) before anything is written to disk.
 fn convert_legacy_key_files(doc: &mut Value, config: &Path) -> Result<(), Refusal> {
-    let catalog = crate::upgrade::sibling_catalog(Some(config));
+    let catalog = crate::upgrade::sibling_catalog(Some(config), doc);
     let Some(Value::Map(providers)) = doc
         .as_mapping_mut()
         .and_then(|root| root.get_key_mut("providers"))
@@ -894,8 +896,8 @@ pub fn write_back<S: Seal>(
     crate::upgrade::plan(&mut resolved, Some(config), config_only)?;
     carry_acceptances(&resolved, &mut new);
     written_moves(&mut new);
-    sanitize_providers_file(&mut new, config)?;
     convert_legacy_key_files(&mut new, config)?;
+    let staged_catalog = sanitize_providers_file(&mut new, config)?;
     let sealer = open(config, Path::new(&key()?))?;
     seal_lifted_credentials(&mut new, config, &sealer)?;
     let stamped = crate::edit::patch(&text, &old, &new, Some(FORMAT))
@@ -904,6 +906,16 @@ pub fn write_back<S: Seal>(
     absent_or_equal(&sealer, &CONFIG, &backup, text.as_bytes())?;
     if let Some((overlay, bytes)) = &overlay {
         absent_or_equal(&sealer, &OVERLAY, &sibling(overlay, ".1.5.5"), bytes)?;
+    }
+    if let Some((cat_path, cat_text)) = &staged_catalog {
+        if let Ok(existing) = fs::read(cat_path) {
+            if existing != cat_text.as_bytes() {
+                return Err(fatal(format!(
+                    "CATALOG: {} already exists with different content; nothing was written",
+                    cat_path.display()
+                )));
+            }
+        }
     }
     let fresh = create_like(config, config, stamped.as_bytes())?;
     let kept =
@@ -914,6 +926,14 @@ pub fn write_back<S: Seal>(
     if let Err(refusal) = kept {
         let _ = fs::remove_file(&fresh);
         return Err(refusal);
+    }
+    if let Some((cat_path, cat_text)) = &staged_catalog {
+        let fresh_cat = create_like(config, cat_path, cat_text.as_bytes())?;
+        if let Err(refusal) = replace(&fresh_cat, cat_path) {
+            let _ = fs::remove_file(&fresh_cat);
+            let _ = fs::remove_file(&fresh);
+            return Err(refusal);
+        }
     }
     replace(&fresh, config)?;
     if let Some((path, _)) = &overlay {

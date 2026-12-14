@@ -31,6 +31,7 @@ config: |
     # The token endpoint is the plaintext loopback mock: its acceptance is the entry's own.
     p-oauth:
       api_key: { env: HAMMER_OAUTH_CLIENT }
+      allow_private: true
       insecure_transport:
         accept: plaintext
         reason: "loopback hammer token endpoint"

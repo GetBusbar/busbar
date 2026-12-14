@@ -1045,7 +1045,7 @@ pub(crate) fn now_ms() -> u64 {
 }
 
 fn now_secs() -> u64 {
-    now_ms() / 1_000
+    crate::authn::now_s()
 }
 
 /// `text` as a JSON string.

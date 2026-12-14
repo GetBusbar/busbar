@@ -324,24 +324,25 @@
 # MR 4 (Wave C2): hot-path 2.0x+ perf (concurrent H2 streams, O(1) indexed audit/win_get + live_use compaction,
 # sharded O(1) claim_replay + lock-free revoked/issued/BearerLease + async dirty resync + single keys.entry)
 # + genuine dedupe; shipped 160804 -> 161269 (RC3 60499 / 60500).
+# MR 8 (Pass 2 Lean + Codex 1H/12M/1L Closure + dead plane_old_judge cut): shipped 161266 -> 161101 (RC3 60497 / 60500).
 # crate	lines
 
 busbar	13
-busbar-admin	9363
+busbar-admin	9393
 busbar-artifact-metadata	788
 busbar-artifact-verifier	3974
-busbar-config	5795
+busbar-config	5796
 busbar-contract	20428
-busbar-core	1817
+busbar-core	1829
 busbar-crypto	3452
 busbar-crypto-backend	1797
-busbar-engine	33656
+busbar-engine	33614
 busbar-errors	48
 busbar-ffi	5104
-busbar-host	9817
+busbar-host	9812
 busbar-kernel-breaker	1736
 busbar-plugin-sdk	39189
-busbar-ports	2734
+busbar-ports	2733
 busbar-seal	41
-plugin-loader	21514
-total	161266
+plugin-loader	21349
+total	161096

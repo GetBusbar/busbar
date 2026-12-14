@@ -932,19 +932,26 @@ fn boot(
     // directory's tarballs (rc1 runs it before any image is opened).
     busbar_host::image::dir::preflight(&settled.plugins, &images).map_err(boot_fatal)?;
     let opened_early = if settled.plugins.enabled {
-        // Bootstrap store plugin (if dropped-in and not linked) loads first with mandatory archive pin.
-        if busbar_host::image::dir::needs_store_image(&settled.plugins, &images) {
-            let start = u32::try_from(images.len()).unwrap_or(0);
-            images.extend(busbar_host::image::dir::load_ready(
+        let load_into = |imgs: &mut Vec<Image>,
+                         floors: &busbar_host::image::dir::LoadFloors|
+         -> Result<(), Refused> {
+            let start = u32::try_from(imgs.len()).unwrap_or(0);
+            imgs.extend(busbar_host::image::dir::load_ready(
                 &settled.plugins,
                 start,
-                &images,
-                &busbar_host::image::dir::LoadFloors {
-                    kind_only: Some("store"),
-                    require_fetch_pin: true,
-                    ..Default::default()
-                },
+                imgs,
+                floors,
             )?);
+            Ok(())
+        };
+        // Bootstrap store plugin (if dropped-in and not linked) loads first with mandatory archive pin.
+        if busbar_host::image::dir::needs_store_image(&settled.plugins, &images) {
+            let store_floors = busbar_host::image::dir::LoadFloors {
+                kind_only: Some("store"),
+                require_fetch_pin: true,
+                ..Default::default()
+            };
+            load_into(&mut images, &store_floors)?;
         }
         // Open Store BEFORE loading remaining dropped-in plugins so downgrade and keys-rollback floors gate dlopen.
         let opened = busbar_engine::store::opening_with(&images, &settled, preopened.take())?;
@@ -952,13 +959,7 @@ fn boot(
             Some(core_store) => read_plugin_floors(core_store).map_err(boot_fatal)?,
             None => busbar_host::image::dir::LoadFloors::default(),
         };
-        let start = u32::try_from(images.len()).unwrap_or(0);
-        images.extend(busbar_host::image::dir::load_ready(
-            &settled.plugins,
-            start,
-            &images,
-            &floors,
-        )?);
+        load_into(&mut images, &floors)?;
         busbar_engine::transition::verify_release_pins(&images)?;
         Some(opened)
     } else {
@@ -990,23 +991,27 @@ fn boot(
         None => busbar_engine::store::opening_with(&images, &settled, preopened)?,
     };
     publish_deployment_id(store.as_ref())?;
+    let disk_boot_source = settled.source.0.clone();
     if let Some(ref core_store) = store {
         busbar_engine::transition::check_boot_fence(core_store).map_err(boot_fatal)?;
         check_first_party_high_water(core_store, &images).map_err(boot_fatal)?;
         if !argv.config_only {
-            if let Some(overlay_text) =
+            if let Some((overlay_text, overlay_providers)) =
                 busbar_admin::load_persisted_config_overlay(core_store, &settled.source.0)
             {
-                let catalog = match std::fs::read_to_string(&settled.providers_path) {
-                    Ok(text) => text,
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-                    Err(e) => {
-                        return Err(boot_fatal(format!(
-                            "cannot read providers catalog `{}` for Store overlay: {e}",
-                            settled.providers_path.display()
-                        ))
-                        .into())
-                    }
+                let catalog = match overlay_providers {
+                    Some(text) => text,
+                    None => match std::fs::read_to_string(&settled.providers_path) {
+                        Ok(text) => text,
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+                        Err(e) => {
+                            return Err(boot_fatal(format!(
+                                "cannot read providers catalog `{}` for Store overlay: {e}",
+                                settled.providers_path.display()
+                            ))
+                            .into())
+                        }
+                    },
                 };
                 let overlaid = busbar_config::load::read_with(
                     &overlay_text,
@@ -1019,6 +1024,12 @@ fn boot(
                 if !o_refusals.is_empty() {
                     return Err(Refused::Config(o_refusals));
                 }
+                let extra = busbar_admin::blocked_hosts(&overlaid.source.0).ok_or_else(|| {
+                    boot_fatal(
+                        "config overlay: invalid document while parsing security.blocked_metadata_hosts",
+                    )
+                })?;
+                busbar_host::needs::set_blocked_metadata_hosts(extra);
                 settled = overlaid;
             }
         }
@@ -1274,6 +1285,7 @@ fn boot(
             release,
             argv.config_only,
         )
+        .with_boot_source(disk_boot_source)
         .with_images(&images)
         .with_retired_header(build.retired_header)
         .issuing(issuer)
