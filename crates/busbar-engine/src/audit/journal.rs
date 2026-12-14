@@ -364,6 +364,58 @@ fn json_str<'a>(d: &'a json::Value, k: &str) -> Option<&'a str> {
     d.get(k).and_then(json::Value::as_str)
 }
 
+/// Rejects duplicate keys anywhere in an already-parsed RFC 8259 JSON document.
+fn check_no_dup_keys(src: &[u8]) -> Result<(), String> {
+    let mut stack: Vec<Option<std::collections::HashSet<String>>> = Vec::new();
+    let (mut i, mut expect_key) = (0, false);
+    while let Some(&b) = src.get(i) {
+        i += 1;
+        match b {
+            b'{' => {
+                stack.push(Some(std::collections::HashSet::new()));
+                expect_key = true;
+            }
+            b'[' => {
+                stack.push(None);
+                expect_key = false;
+            }
+            b'}' | b']' => {
+                stack.pop();
+                expect_key = false;
+            }
+            b',' => expect_key = matches!(stack.last(), Some(Some(_))),
+            b':' => expect_key = false,
+            b'"' => {
+                let start = i - 1;
+                while let Some(&c) = src.get(i) {
+                    i += 1;
+                    if c == b'\\' {
+                        i += 1;
+                    } else if c == b'"' {
+                        break;
+                    }
+                }
+                if expect_key {
+                    let key = json::parse_value(&src[start..i.min(src.len())])
+                        .ok()
+                        .and_then(|v| v.as_str().map(str::to_owned))
+                        .ok_or("invalid JSON key")?;
+                    if stack
+                        .last_mut()
+                        .and_then(Option::as_mut)
+                        .is_some_and(|s| !s.insert(key))
+                    {
+                        return Err("duplicate JSON key".into());
+                    }
+                    expect_key = false;
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 fn verify_row_body(
     body: &str,
     expected_seq: u64,
@@ -371,7 +423,9 @@ fn verify_row_body(
     expected_meta: Option<(&str, &str, &str)>,
 ) -> Result<String, String> {
     const KNOWN_FIELDS: &str = "chain seq ts at_ms action resource outcome principal prev_hash scheme config_generation sections_changed request_id client_request_id idempotency_key operation_id trace_id on_behalf_of before_digest after_digest kind instance severity message unconditional data hash";
-    let d = json::parse_value(format!("{body}}}").as_bytes()).map_err(|e| format!("body: {e}"))?;
+    let full = format!("{body}}}");
+    let d = json::parse_value(full.as_bytes()).map_err(|e| format!("body: {e}"))?;
+    check_no_dup_keys(full.as_bytes())?;
     if d.as_object().is_none_or(|o| {
         !o.iter()
             .all(|(k, _)| KNOWN_FIELDS.split(' ').any(|w| w == k))
@@ -422,8 +476,7 @@ fn verify_row_body(
     };
     let mut data_canon = String::new();
     match d.get("data") {
-        Some(v) if v.as_object().is_some() => canonical_val(v, &mut data_canon)?,
-        Some(_) => return Err("invalid data".into()),
+        Some(v) => canonical_val(v, &mut data_canon)?,
         None if scheme < 3 => data_canon.push_str("{}"),
         None => return Err("missing data".into()),
     }
@@ -491,6 +544,7 @@ fn parse_stored_row(
     let err = |why: &str| format!("corrupt audit journal row {seq}: {why}");
     let doc =
         busbar_plugin_sdk::json::parse_value(val_bytes).map_err(|e| err(&format!("JSON: {e}")))?;
+    check_no_dup_keys(val_bytes).map_err(|why| err(&why))?;
     let (Some(ch), Some(act), Some(res), Some(body)) = (
         json_str(&doc, "chain"),
         json_str(&doc, "action"),
@@ -627,6 +681,14 @@ impl Ledger {
         spec: &AdminRow<'_>,
         at_ms: u64,
     ) -> Result<PreparedAudit<'_>, String> {
+        if !spec.data.is_empty() {
+            let v = json::parse_value(spec.data.as_bytes())
+                .map_err(|e| format!("audit data JSON: {e}"))?;
+            check_no_dup_keys(spec.data.as_bytes())?;
+            if v.as_object().is_none() {
+                return Err("audit data must be a JSON object".into());
+            }
+        }
         self.journal.resync_if_dirty()?;
         let guard = self.journal.rows();
         let (row, hash) = build_row(
@@ -908,13 +970,23 @@ mod tests {
                 .1,
             ht
         );
-        // R4-02 / R5-02: tampering data, message, typed fields, or injecting unknown keys must fail closed.
+        // R4-02 / R5-02 / R6-03: tampering data, message, typed fields, unknown keys, or duplicate keys must fail closed.
         for bad_text in [
             rt.text.replace(r#""a":1"#, r#""a":9"#),
             rt.text
                 .replace(r#""message":"minted""#, r#""message":"forged""#),
             rt.text
                 .replace(r#""sections_changed":[]"#, r#""sections_changed":[123]"#),
+            rt.text.replace(
+                r#""sections_changed":[]"#,
+                r#""sections_changed":[123],"sections_changed":[]"#,
+            ),
+            rt.text.replace(
+                r#""sections_changed":[]"#,
+                r#""\u0073ections_changed":[123],"sections_changed":[]"#,
+            ),
+            rt.text
+                .replace(r#""data":{"a":1,"b":2}"#, r#""data":{"a":9,"a":1,"b":2}"#),
             rt.text
                 .replace(r#""request_id":null"#, r#""request_id":123"#),
             rt.text
@@ -937,9 +1009,34 @@ mod tests {
             .expect("enc bad");
             assert!(
                 parse_stored_row(&3u64.to_be_bytes(), &bv, &ph2).is_err(),
-                "tampered data/message must fail closed"
+                "tampered data/message/dup-key must fail closed"
             );
         }
+        // R6-02: try_admin_typed rejects non-object JSON data, while pre-upgrade non-object data still verifies on replay.
+        let ledger = Ledger::new(Vec::new(), Vec::new());
+        assert!(ledger
+            .try_admin_typed(&AdminRow {
+                data: "[1,2]",
+                ..spec
+            })
+            .is_err());
+        let (arr_row, arr_hash) = build_row(
+            "admin".into(),
+            3,
+            &h2,
+            &AdminRow {
+                data: "[1,2]",
+                ..spec
+            },
+            3_000,
+        );
+        let arr_v = encode_stored_row(&arr_row).expect("enc arr");
+        assert_eq!(
+            parse_stored_row(&3u64.to_be_bytes(), &arr_v, &ph2)
+                .expect("pre-upgrade non-object data replays")
+                .1,
+            arr_hash
+        );
         // R4-01: legacy Round-3 scheme-1 JSON-prefix row must replay cleanly, and fail closed if tampered.
         let legacy_pre = r#"{"chain":"admin","seq":1,"ts":1,"at_ms":1000,"action":"key.create","resource":"key:1","outcome":"applied","principal":"admin","prev_hash":"","scheme":1,"config_generation":null,"sections_changed":[],"request_id":null,"client_request_id":null,"idempotency_key":null,"operation_id":null,"trace_id":null,"kind":null,"instance":null,"severity":"info","message":"","unconditional":null,"data":{}"#;
         let legacy_hash = sha256_hex(legacy_pre.as_bytes());

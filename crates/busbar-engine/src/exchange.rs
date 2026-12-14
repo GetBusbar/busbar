@@ -519,47 +519,47 @@ async fn exchange<'m, R: Respond>(
     // Routes that check ENTITLE/ISSUE before forwarding (e.g. ephemeral-secret mints) evaluate
     // section route gates first so a gate's refusal answers and audits before any entitlement
     // denial, provider dial, or ticket mint.
-    if !asks.forward && (!asks.entitles.is_empty() || !asks.issues.is_empty()) {
-        if let Some(hooks) = serving.hooks.as_ref() {
-            let section_hooks = section_and_entry_hooks(serving, None, None);
-            if hooks.has_route_work(None, &section_hooks) {
-                let mut eligible = Vec::new();
-                let route_content = asks
-                    .content
-                    .as_ref()
-                    .map(|(b, ct)| (b.as_slice(), ct.as_deref()))
-                    .or_else(|| {
-                        (!request.body.is_empty()).then_some((request.body.as_slice(), None))
-                    });
-                let rv = crate::hooks::RouteView {
-                    candidates: &[],
-                    signals: &[],
-                    content: route_content,
-                    project_facts: &asks.project_facts,
-                    project_fields: &asks.project_fields,
-                    child: meter.node.map(|node| crate::hooks::ChildContext {
-                        node,
-                        key: meter.key,
-                        group: meter.group,
-                        subject,
-                    }),
-                    skip_gates: None,
-                };
-                if let Err(reject) = hooks
-                    .rank_route(
-                        (None, &section_hooks),
-                        &serving.snapshot.members,
-                        &rv,
-                        &mut eligible,
-                    )
-                    .await
-                {
-                    reject_hook(Some((plane, &req, &request.body)), client, &reject);
-                    drop(session);
-                    return Ok(());
-                }
-                client.section_route_screened = true;
+    if let Some(hooks) = serving
+        .hooks
+        .as_ref()
+        .filter(|_| !asks.forward && (!asks.entitles.is_empty() || !asks.issues.is_empty()))
+    {
+        let section_hooks = section_and_entry_hooks(serving, None, None);
+        if hooks.has_route_work(None, &section_hooks) {
+            let mut eligible = Vec::new();
+            let route_content = asks
+                .content
+                .as_ref()
+                .map(|(b, ct)| (b.as_slice(), ct.as_deref()))
+                .or_else(|| (!request.body.is_empty()).then_some((request.body.as_slice(), None)));
+            let rv = crate::hooks::RouteView {
+                candidates: &[],
+                signals: &[],
+                content: route_content,
+                project_facts: &asks.project_facts,
+                project_fields: &asks.project_fields,
+                child: meter.node.map(|node| crate::hooks::ChildContext {
+                    node,
+                    key: meter.key,
+                    group: meter.group,
+                    subject,
+                }),
+                skip_gates: None,
+            };
+            if let Err(reject) = hooks
+                .rank_route(
+                    (None, &section_hooks),
+                    &serving.snapshot.members,
+                    &rv,
+                    &mut eligible,
+                )
+                .await
+            {
+                reject_hook(Some((plane, &req, &request.body)), client, &reject);
+                drop(session);
+                return Ok(());
             }
+            client.section_route_screened = true;
         }
     }
     // What the plane asked of core, answered in rc1's order (a STORE or DELETE not applied, the LOOKUP hits, the
@@ -575,11 +575,12 @@ async fn exchange<'m, R: Respond>(
     .await?;
     if let Some((rv_ex, offer)) = asks.rv_accept.take() {
         let admitted_member = asks.member.clone();
-        if let Some(name) = admitted_member.as_deref() {
-            if !grants.permits(term, name) {
-                drop(session);
-                return deny(serving, &req, &request.body, client);
-            }
+        if admitted_member
+            .as_deref()
+            .is_some_and(|name| !grants.permits(term, name))
+        {
+            drop(session);
+            return deny(serving, &req, &request.body, client);
         }
         if hold_slot.is_none() {
             match meter.ledger.admit(meter.group, route.money) {
@@ -696,22 +697,26 @@ async fn exchange<'m, R: Respond>(
                 Ok(dp) => Some(dp),
                 Err(_) => {
                     drop(session);
-                    client.head = None;
-                    client.pending_body = None;
-                    client.began = false;
-                    client.ended = false;
+                    (client.head, client.pending_body, client.trailers) = (None, None, None);
+                    (client.output_gate_buf, client.output_gate_ended) = (None, false);
+                    (client.began, client.ended, client.unit.body_bytes) = (false, false, 0);
                     client.out.cut();
-                    let over = crate::audit::Refused {
-                        metric: busbar_config::Metric::Budget,
-                        stalled: true,
-                        disabled: false,
-                        unit_budget: false,
-                        retry_s: None,
-                        text: "detached stdio session limit reached".into(),
-                    };
-                    let res = refuse_limit(serving, &req, &request.body, client, &over);
-                    client.unit.end = End::Refused("detached_limit");
-                    return res;
+                    let msg = "detached stdio session limit reached";
+                    let fb = r#"{"error":{"code":"detached_limit","message":"detached stdio session limit reached"}}"#;
+                    return render_refusal(
+                        serving,
+                        &req,
+                        &request.body,
+                        client,
+                        (
+                            503,
+                            busbar_plugin_sdk::fail::failed::F_UNAVAILABLE,
+                            "detached_limit",
+                            msg,
+                            fb,
+                            &[],
+                        ),
+                    );
                 }
             },
             None => None,
@@ -1766,22 +1771,27 @@ fn absorb<R: Respond>(
                 ttl_s,
                 resource,
                 record,
-            } => asks.issues.push(IssueAsk {
-                check,
-                flags,
-                ttl_s,
-                resource: resource.to_owned(),
-                record: record.map_or_else(Vec::new, <[u8]>::to_vec),
-            }),
+            } => {
+                let record = record.map_or_else(Vec::new, <[u8]>::to_vec);
+                asks.issues.push(IssueAsk {
+                    check,
+                    flags,
+                    ttl_s,
+                    resource: resource.to_owned(),
+                    record,
+                });
+            }
             PlaneOut::Credential {
                 check,
                 flags,
                 argument,
-            } => asks.creds.push(CredAsk {
-                check,
-                flags,
-                argument: argument.to_vec(),
-            }),
+            } => {
+                asks.creds.push(CredAsk {
+                    check,
+                    flags,
+                    argument: argument.to_vec(),
+                });
+            }
             PlaneOut::Work {
                 check,
                 op,
@@ -1794,9 +1804,7 @@ fn absorb<R: Respond>(
                 target: target.map(str::to_owned),
                 reference: reference.map(str::to_owned),
             }),
-            PlaneOut::Conversation(bytes) => {
-                asks.content = Some((bytes.to_vec(), None));
-            }
+            PlaneOut::Conversation(bytes) => asks.content = Some((bytes.to_vec(), None)),
             PlaneOut::Content {
                 content_type,
                 bytes,
@@ -1810,25 +1818,26 @@ fn absorb<R: Respond>(
             PlaneOut::ProjectField(name, val) => {
                 asks.project_fields.push((name.to_owned(), val.to_owned()));
             }
-            PlaneOut::Fact(key, FactRef::Text(val)) => {
-                if (busbar_plugin_sdk::fail::fact::PJ_MEMBER
+            PlaneOut::Fact(key, fact) => {
+                let in_pj = (busbar_plugin_sdk::fail::fact::PJ_MEMBER
                     ..=busbar_plugin_sdk::fail::fact::PJ_TEXT_COMPLETE)
-                    .contains(&key)
-                {
-                    asks.project_facts
-                        .push((key, crate::hooks::ProjectFact::Text(val.to_owned())));
+                    .contains(&key);
+                match fact {
+                    FactRef::Text(val) => {
+                        if in_pj {
+                            asks.project_facts
+                                .push((key, crate::hooks::ProjectFact::Text(val.to_owned())));
+                        }
+                        record_label_fact(plane, &mut client.unit, key, val);
+                    }
+                    FactRef::U(n) => {
+                        if in_pj {
+                            asks.project_facts
+                                .push((key, crate::hooks::ProjectFact::U(n)));
+                        }
+                        record_label_fact(plane, &mut client.unit, key, &n.to_string());
+                    }
                 }
-                record_label_fact(plane, &mut client.unit, key, val);
-            }
-            PlaneOut::Fact(key, FactRef::U(n)) => {
-                if (busbar_plugin_sdk::fail::fact::PJ_MEMBER
-                    ..=busbar_plugin_sdk::fail::fact::PJ_TEXT_COMPLETE)
-                    .contains(&key)
-                {
-                    asks.project_facts
-                        .push((key, crate::hooks::ProjectFact::U(n)));
-                }
-                record_label_fact(plane, &mut client.unit, key, &n.to_string());
             }
             PlaneOut::Want(p::W_SIGHT, FactRef::U(1)) => asks.sight = true,
             PlaneOut::Channel {
@@ -1879,22 +1888,28 @@ fn absorb<R: Respond>(
     })
 }
 
-/// The walk is refused for want of a grant (403, rc1's admission row 10): the plane renders it in its own protocol
-/// (`render(RENDER_REFUSAL)`, the request body lent after the REFUSAL), with core's `insufficient_scope` challenge;
-/// core's own answer when the plane renders nothing.
-fn deny<R: Respond>(
+type RefusalSpec<'a> = (
+    u16,
+    u32,
+    &'static str,
+    &'a str,
+    &'a str,
+    &'a [(&'a str, &'a [u8])],
+);
+
+fn render_refusal<R: Respond>(
     serving: &Serving,
     req: &PlaneReq<'_>,
     body: &[u8],
     client: &mut ToClient<'_, R>,
+    spec: RefusalSpec<'_>,
 ) -> Result<(), String> {
-    client.stamp = Some(("www-authenticate", Cow::Borrowed(CHALLENGE_SCOPE)));
-    client.unit.end = End::Refused("denied");
+    let (status, code, reason, text, fallback, extra) = spec;
+    client.unit.end = End::Refused(reason);
     let mut arg = Reply::new();
-    encode_refusal(&mut arg, 403, refused::R_DENIED, DENIED)
+    encode_refusal(&mut arg, status, code, text)
         .map_err(|_| "the refusal does not fit".to_owned())?;
     if !body.is_empty() {
-        // A body too large to lend is not lent: the REFUSAL alone is rendered.
         let _ = arg.put(p::tag::BODY, body);
     }
     let mut buf = Plane::buffer();
@@ -1913,18 +1928,38 @@ fn deny<R: Respond>(
     }
     if !client.began && client.error.is_none() {
         client.head = None;
-        answer_core(
-            client.out,
-            403,
-            DENIED_BODY,
-            &[("www-authenticate", CHALLENGE_SCOPE)],
-        );
-        client.unit.status = 403;
-        client.unit.body_bytes = DENIED_BODY.len() as u64;
-        client.began = true;
-        client.ended = true;
+        answer_core(client.out, status, fallback, extra);
+        (client.unit.status, client.unit.body_bytes) = (status, fallback.len() as u64);
+        (client.began, client.ended) = (true, true);
     }
     Ok(())
+}
+
+/// The walk is refused for want of a grant (403, rc1's admission row 10): the plane renders it in its own protocol
+/// (`render(RENDER_REFUSAL)`, the request body lent after the REFUSAL), with core's `insufficient_scope` challenge;
+/// core's own answer when the plane renders nothing.
+fn deny<R: Respond>(
+    serving: &Serving,
+    req: &PlaneReq<'_>,
+    body: &[u8],
+    client: &mut ToClient<'_, R>,
+) -> Result<(), String> {
+    client.stamp = Some(("www-authenticate", Cow::Borrowed(CHALLENGE_SCOPE)));
+    let extra = [("www-authenticate", CHALLENGE_SCOPE)];
+    render_refusal(
+        serving,
+        req,
+        body,
+        client,
+        (
+            403,
+            refused::R_DENIED,
+            "denied",
+            DENIED,
+            DENIED_BODY,
+            &extra,
+        ),
+    )
 }
 
 fn over_refusal(over: &crate::audit::Refused) -> (u16, u32, &'static str) {
@@ -1951,48 +1986,23 @@ fn refuse_limit<R: Respond>(
     over: &crate::audit::Refused,
 ) -> Result<(), String> {
     let (status, code, reason) = over_refusal(over);
-    client.unit.end = End::Refused(reason);
-    if let Some(secs) = over.retry_s {
-        client.stamp = Some(("retry-after", Cow::Owned(secs.to_string().into_bytes())));
+    let retry_bytes = over.retry_s.map(|s| s.to_string().into_bytes());
+    let mut extra: Vec<(&str, &[u8])> = Vec::new();
+    if let Some(bytes) = retry_bytes.as_deref() {
+        client.stamp = Some(("retry-after", Cow::Owned(bytes.to_vec())));
+        extra.push(("retry-after", bytes));
     }
-    let mut arg = Reply::new();
-    encode_refusal(&mut arg, status, code, &over.text)
-        .map_err(|_| "the refusal does not fit".to_owned())?;
-    if !body.is_empty() {
-        let _ = arg.put(p::tag::BODY, body);
-    }
-    let mut buf = Plane::buffer();
-    let rendered = serving
-        .plane
-        .render(&mut buf, req, p::RENDER_REFUSAL, arg.as_bytes())
-        .and_then(|answer| {
-            walk(&serving.plane, Call::Render, &answer, &mut |item| {
-                client.take(item)
-            })
-        });
-    if let Err(why) = rendered {
-        warn(&format!(
-            "a plane could not render a limit refusal; core's answer is used: {why}"
-        ));
-    }
-    if !client.began && client.error.is_none() {
-        client.head = None;
-        let text = format!(
-            r#"{{"error":{{"code":"{reason}","message":{}}}}}"#,
-            busbar_errors::quote(&over.text)
-        );
-        let retry_bytes = over.retry_s.map(|s| s.to_string().into_bytes());
-        let mut extra: Vec<(&str, &[u8])> = Vec::new();
-        if let Some(bytes) = retry_bytes.as_deref() {
-            extra.push(("retry-after", bytes));
-        }
-        answer_core(client.out, status, &text, &extra);
-        client.unit.status = status;
-        client.unit.body_bytes = text.len() as u64;
-        client.began = true;
-        client.ended = true;
-    }
-    Ok(())
+    let fb = format!(
+        r#"{{"error":{{"code":"{reason}","message":{}}}}}"#,
+        busbar_errors::quote(&over.text)
+    );
+    render_refusal(
+        serving,
+        req,
+        body,
+        client,
+        (status, code, reason, &over.text, &fb, &extra),
+    )
 }
 
 fn reject_hook<R: Respond>(
@@ -2000,9 +2010,7 @@ fn reject_hook<R: Respond>(
     client: &mut ToClient<'_, R>,
     reject: &crate::hooks::HookReject,
 ) {
-    client.head = None;
-    client.pending_body = None;
-    client.output_gate_buf = None;
+    (client.head, client.pending_body, client.output_gate_buf) = (None, None, None);
     client.unit.end = if client.unit.attempts > 0 {
         End::Failed
     } else {
@@ -2014,14 +2022,16 @@ fn reject_hook<R: Respond>(
         client.ended = true;
         return;
     }
-    if let Some((plane, req, _body)) = render {
+    if let Some((plane, req, _)) = render {
         let mut arg = Reply::new();
         if encode_refusal(&mut arg, reject.status, refused::R_POLICY, &reject.message).is_ok() {
             let mut rbuf = Plane::buffer();
-            if let Ok(answer) = plane.render(&mut rbuf, req, p::RENDER_REFUSAL, arg.as_bytes()) {
-                if walk(plane, Call::Render, &answer, &mut |item| client.take(item)).is_ok() {
-                    let _ = client.flush_pending();
-                }
+            let ok = plane
+                .render(&mut rbuf, req, p::RENDER_REFUSAL, arg.as_bytes())
+                .and_then(|ans| walk(plane, Call::Render, &ans, &mut |it| client.take(it)))
+                .is_ok();
+            if ok {
+                let _ = client.flush_pending();
             }
         }
     }
@@ -2032,15 +2042,14 @@ fn reject_hook<R: Respond>(
         );
         let rid =
             (client.unit.request_id != 0).then(|| format!("r_{:016x}", client.unit.request_id));
-        let hdrs: Vec<(&str, &[u8])> = rid
+        let hdrs: Vec<_> = rid
             .as_deref()
-            .map(|r| vec![("x-request-id", r.as_bytes())])
-            .unwrap_or_default();
+            .map(|r| ("x-request-id", r.as_bytes()))
+            .into_iter()
+            .collect();
         answer_core(client.out, reject.status, &body, &hdrs);
-        client.unit.status = reject.status;
-        client.unit.body_bytes = body.len() as u64;
-        client.began = true;
-        client.ended = true;
+        (client.unit.status, client.unit.body_bytes) = (reject.status, body.len() as u64);
+        (client.began, client.ended) = (true, true);
     }
 }
 
@@ -2091,22 +2100,18 @@ async fn walk_members<R: Respond>(
         "the upstream failed",
         None::<u32>,
     );
-    let mut needs: Vec<(String, u64)> = initial_needs;
-    let mut any_eligible = false;
-    let mut n = 0usize;
-    let mut current_walk = start_walk;
-    let mut visited_sets: Vec<&str> = Vec::new();
-    let mut rewrote = false;
+    let (mut needs, mut any_eligible, mut n) = (initial_needs, false, 0usize);
+    let (mut current_walk, mut visited_sets, mut rewrote) = (start_walk, Vec::<&str>::new(), false);
     for _depth in 0..5usize {
-        if let Walk::Set(set) = current_walk {
-            visited_sets.push(set.name.as_str());
-        }
-        let repeatable = match current_walk {
-            Walk::Set(set) => set.repeatable,
-            Walk::Member(_) => serving.snapshot.legacy,
+        let (repeatable, strategy, breaker) = match current_walk {
+            Walk::Set(set) => {
+                visited_sets.push(set.name.as_str());
+                (set.repeatable, set.strategy.as_deref(), set.breaker)
+            }
+            Walk::Member(_) => (serving.snapshot.legacy, None, None),
         };
-        let strategy = match current_walk {
-            Walk::Set(set) => set.strategy.as_deref(),
+        let set_pos = |at: usize| match current_walk {
+            Walk::Set(set) => set.members.iter().position(|&m| m == at).map(|p| (set, p)),
             Walk::Member(_) => None,
         };
         let walk_attached = if serving.hooks.is_some() && !sight {
@@ -2127,15 +2132,11 @@ async fn walk_members<R: Respond>(
                 .collect();
             let cap_slices: Vec<Vec<(&str, u64)>> = eligible
                 .iter()
-                .map(|&at| match current_walk {
-                    Walk::Set(set) => set
-                        .members
-                        .iter()
-                        .position(|&m| m == at)
-                        .and_then(|pos| set.capacities.get(pos))
+                .map(|&at| {
+                    set_pos(at)
+                        .and_then(|(s, p)| s.capacities.get(p))
                         .map(|caps| caps.iter().map(|(k, v)| (k.as_str(), *v)).collect())
-                        .unwrap_or_default(),
-                    Walk::Member(_) => Vec::new(),
+                        .unwrap_or_default()
                 })
                 .collect();
             let candidates: Vec<hcodec::CandidateIn<'_>> = eligible
@@ -2143,18 +2144,13 @@ async fn walk_members<R: Respond>(
                 .enumerate()
                 .filter_map(|(pos, &at)| {
                     let m = serving.snapshot.members.get(at)?;
-                    let lane = serving.lanes.get(at);
-                    let weight = match current_walk {
-                        Walk::Set(set) => set
-                            .members
-                            .iter()
-                            .position(|&idx| idx == at)
-                            .and_then(|p| set.weights.get(p))
-                            .and_then(|&w| u32::try_from(w).ok())
-                            .unwrap_or(1),
-                        Walk::Member(_) => 1,
-                    };
-                    let unhealthy = lane
+                    let weight = set_pos(at)
+                        .and_then(|(s, p)| s.weights.get(p))
+                        .and_then(|&w| u32::try_from(w).ok())
+                        .unwrap_or(1);
+                    let unhealthy = serving
+                        .lanes
+                        .get(at)
                         .is_some_and(|l| l.unhealthy.load(std::sync::atomic::Ordering::Relaxed));
                     Some(hcodec::CandidateIn {
                         rec: h::CandidateRec {
@@ -2188,16 +2184,10 @@ async fn walk_members<R: Respond>(
             }
             let route_content =
                 projected.or_else(|| (!req_body.is_empty()).then_some((req_body, None)));
-            let skip_section: Vec<&str> = if client.section_route_screened {
-                serving
-                    .snapshot
-                    .section_hooks
-                    .iter()
-                    .map(String::as_str)
-                    .collect()
-            } else {
-                Vec::new()
-            };
+            let mut skip_section: Vec<&str> = Vec::new();
+            if client.section_route_screened {
+                skip_section.extend(serving.snapshot.section_hooks.iter().map(String::as_str));
+            }
             let rv = crate::hooks::RouteView {
                 candidates: &candidates,
                 signals: &sigs,
@@ -2221,50 +2211,43 @@ async fn walk_members<R: Respond>(
                 reject_hook(Some((plane, req, req_body)), client, &reject);
                 return Ok(());
             }
-            if !rewrote && !eligible.is_empty() && plane.methods() & p::M_REWRITE != 0 {
-                if let Some((doc, ct)) = projected {
-                    rewrote = true;
-                    match hooks.rewrite_request(&walk_attached, &sigs, doc, ct).await {
-                        Ok(Some(rewritten)) => {
-                            let declared_keys: Vec<&str> = plane
-                                .describe()
-                                .flatten()
-                                .filter(|r| r.tag == p::tag::D_REWRITE_KEY)
-                                .filter_map(|r| r.text().ok())
-                                .collect();
-                            let keys_ok = if declared_keys.is_empty() {
-                                true
-                            } else {
-                                let mut all = true;
-                                busbar_plugin_sdk::spans::scan(&rewritten, 0, |m| {
-                                    all = all && declared_keys.iter().any(|k| m.is(k));
-                                })
-                                .is_some()
-                                    && all
-                            };
-                            if keys_ok {
-                                if let Ok(answer) = Plane::rewrite(session, buf, &rewritten) {
-                                    let _ = walk(plane, Call::Rewrite, &answer, &mut |item| {
-                                        client.take(item)
-                                    });
-                                }
+            if let Some((doc, ct)) = projected
+                .filter(|_| !rewrote && !eligible.is_empty() && plane.methods() & p::M_REWRITE != 0)
+            {
+                rewrote = true;
+                match hooks.rewrite_request(&walk_attached, &sigs, doc, ct).await {
+                    Ok(Some(rewritten)) => {
+                        let declared: Vec<&str> = plane
+                            .describe()
+                            .flatten()
+                            .filter(|r| r.tag == p::tag::D_REWRITE_KEY)
+                            .filter_map(|r| r.text().ok())
+                            .collect();
+                        let mut all = true;
+                        let keys_ok = declared.is_empty()
+                            || (busbar_plugin_sdk::spans::scan(&rewritten, 0, |m| {
+                                all = all && declared.iter().any(|k| m.is(k));
+                            })
+                            .is_some()
+                                && all);
+                        if keys_ok {
+                            if let Ok(answer) = Plane::rewrite(session, buf, &rewritten) {
+                                let _ = walk(plane, Call::Rewrite, &answer, &mut |item| {
+                                    client.take(item)
+                                });
                             }
                         }
-                        Ok(None) => {}
-                        Err(reject) => {
-                            reject_hook(Some((plane, req, req_body)), client, &reject);
-                            return Ok(());
-                        }
+                    }
+                    Ok(None) => {}
+                    Err(reject) => {
+                        reject_hook(Some((plane, req, req_body)), client, &reject);
+                        return Ok(());
                     }
                 }
             }
             crate::pipeline::Ordered::Many(eligible.into_iter())
         } else {
             serving.order_sticky(current_walk, sticky)
-        };
-        let breaker = match current_walk {
-            Walk::Set(set) => set.breaker,
-            Walk::Member(_) => None,
         };
         let mut dispatched_stop = false;
         for at in order {
@@ -2274,15 +2257,9 @@ async fn walk_members<R: Respond>(
             let Some(member) = serving.snapshot.members.get(at) else {
                 continue;
             };
-            let caps: &[(String, u64)] = match current_walk {
-                Walk::Set(set) => set
-                    .members
-                    .iter()
-                    .position(|&m| m == at)
-                    .and_then(|pos| set.capacities.get(pos))
-                    .map_or(&[][..], Vec::as_slice),
-                Walk::Member(_) => &[][..],
-            };
+            let caps = set_pos(at)
+                .and_then(|(s, pos)| s.capacities.get(pos))
+                .map_or(&[][..], Vec::as_slice);
             if needs.iter().any(|(key, min)| {
                 caps.iter()
                     .find(|(k, _)| k == key)
@@ -2291,9 +2268,8 @@ async fn walk_members<R: Respond>(
                 continue;
             }
             any_eligible = true;
-            let cur = n;
             n += 1;
-            let attempt_no = u32::try_from(cur + 1).unwrap_or(u32::MAX);
+            let attempt_no = u32::try_from(n).unwrap_or(u32::MAX);
             client.unit.member = Some(member.name.clone());
             client.unit.provider = Some(member.provider.clone());
             client.unit.attempts = attempt_no;
@@ -4706,23 +4682,23 @@ impl<R: Respond> ToClient<'_, R> {
         let caller = caller.as_ref();
         for write in std::mem::take(&mut self.writes) {
             let (key, applied) = match (records, write) {
-                (Some(r), Write::Store(flags, ttl_s, key, value)) => {
-                    let applied = r.put(flags, ttl_s, &key, &value, caller).await;
-                    (key, applied)
+                (Some(r), Write::Store(f, ttl, k, v)) => {
+                    let ok = r.put(f, ttl, &k, &v, caller).await;
+                    (k, ok)
                 }
-                (Some(r), Write::Delete(flags, key)) => {
-                    let applied = r.remove(flags, &key, caller).await;
-                    (key, applied)
+                (Some(r), Write::Delete(f, k)) => {
+                    let ok = r.remove(f, &k, caller).await;
+                    (k, ok)
                 }
                 (records, Write::Commit(check, raw)) => {
-                    let (outcome, failed, status) = match records {
+                    let (o, f, s) = match records {
                         Some(r) => r.commit(&raw, caller).await,
                         None => (0, 0, busbar_plugin_sdk::fail::refused::R_UNSUPPORTED),
                     };
-                    self.committed.push((check, outcome, failed, status));
+                    self.committed.push((check, o, f, s));
                     continue;
                 }
-                (None, Write::Store(_, _, key, _) | Write::Delete(_, key)) => (key, false),
+                (None, Write::Store(_, _, k, _) | Write::Delete(_, k)) => (k, false),
             };
             if !applied {
                 self.failed.push(key);
@@ -4745,7 +4721,7 @@ impl<R: Respond> ToClient<'_, R> {
             return;
         }
         let done = match item {
-            PlaneOut::Respond { status } => self.flush_head().and_then(|()| {
+            PlaneOut::Respond { status } => self.flush_pending().and_then(|()| {
                 self.unit.status = status;
                 let mut head = Reply::with_capacity(512);
                 let status = U32Rec {
@@ -4901,7 +4877,6 @@ impl<R: Respond> ToClient<'_, R> {
                 self.writes.push(Write::Commit(check, ops.rest().to_vec()));
                 Ok(())
             }
-            // The latest LEDGER row of a class stands.
             PlaneOut::Ledger {
                 thing,
                 total_micros,
@@ -4921,8 +4896,8 @@ impl<R: Respond> ToClient<'_, R> {
                 };
                 self.unit.plane_audits.push((
                     p::AUDIT_DEGRADED,
-                    "plane-usage-unread".to_owned(),
-                    res.to_owned(),
+                    "plane-usage-unread".into(),
+                    res.into(),
                 ));
                 Ok(())
             }
@@ -4933,7 +4908,7 @@ impl<R: Respond> ToClient<'_, R> {
             } => {
                 self.unit
                     .plane_audits
-                    .push((verdict, action.to_owned(), resource.to_owned()));
+                    .push((verdict, action.into(), resource.into()));
                 Ok(())
             }
             PlaneOut::Emit { carrier, bytes } => {
@@ -4952,22 +4927,22 @@ impl<R: Respond> ToClient<'_, R> {
     /// Emits a `STAGE_OUTPUT`-screened chunk (coalescing held `head` and optional `E_END`).
     fn emit_gated(&mut self, body: &[u8], is_final: bool) -> Result<(), String> {
         let head = self.head.take();
-        let res = match (head, !body.is_empty(), is_final) {
+        match (head, !body.is_empty(), is_final) {
             (Some(h), true, true) => {
-                self.emit(t::E_HEAD | t::E_BODY | t::E_END, &[h.as_bytes(), body, &[]])
+                self.emit(t::E_HEAD | t::E_BODY | t::E_END, &[h.as_bytes(), body, &[]])?
             }
-            (Some(h), true, false) => self.emit(t::E_HEAD | t::E_BODY, &[h.as_bytes(), body]),
-            (Some(h), false, true) => self.emit(t::E_HEAD | t::E_END, &[h.as_bytes(), &[]]),
-            (Some(h), false, false) => self.emit(t::E_HEAD, &[h.as_bytes()]),
-            (None, true, true) => self.emit(t::E_BODY | t::E_END, &[body, &[]]),
-            (None, true, false) => self.emit(t::E_BODY, &[body]),
-            (None, false, true) => self.emit(t::E_END, &[&[]]),
-            (None, false, false) => Ok(()),
-        };
-        if is_final && res.is_ok() {
+            (Some(h), true, false) => self.emit(t::E_HEAD | t::E_BODY, &[h.as_bytes(), body])?,
+            (Some(h), false, true) => self.emit(t::E_HEAD | t::E_END, &[h.as_bytes(), &[]])?,
+            (Some(h), false, false) => self.emit(t::E_HEAD, &[h.as_bytes()])?,
+            (None, true, true) => self.emit(t::E_BODY | t::E_END, &[body, &[]])?,
+            (None, true, false) => self.emit(t::E_BODY, &[body])?,
+            (None, false, true) => self.emit(t::E_END, &[&[]])?,
+            (None, false, false) => {}
+        }
+        if is_final {
             self.ended = true;
         }
-        res
+        Ok(())
     }
 
     /// Sends any buffered head and/or first body chunk (coalescing `E_HEAD | E_BODY` when both are present).
@@ -4984,11 +4959,6 @@ impl<R: Respond> ToClient<'_, R> {
         if let Err(why) = self.flush_pending() {
             self.error.get_or_insert(why);
         }
-    }
-
-    /// Sends the held head, if any.
-    fn flush_head(&mut self) -> Result<(), String> {
-        self.flush_pending()
     }
 
     fn emit(&mut self, pieces: u32, parts: &[&[u8]]) -> Result<(), String> {
@@ -5011,16 +4981,21 @@ type SignedOut = (
     Option<std::sync::Arc<busbar_host::mint::Minter>>,
 );
 
-async fn signed(serving: &Serving, member: &Member, ex: &UpEx) -> Result<SignedOut, u32> {
-    let minter = serving
+fn member_minter<'a>(
+    serving: &'a Serving,
+    member: &Member,
+) -> Option<&'a std::sync::Arc<busbar_host::mint::Minter>> {
+    serving
         .snapshot
         .members
         .iter()
         .position(|m| std::ptr::eq(m, member))
         .and_then(|at| serving.minters.get(at))
         .and_then(Option::as_ref)
-        .filter(|minter| minter.per_request());
-    let Some(minter) = minter else {
+}
+
+async fn signed(serving: &Serving, member: &Member, ex: &UpEx) -> Result<SignedOut, u32> {
+    let Some(minter) = member_minter(serving, member).filter(|m| m.per_request()) else {
         return Ok((Vec::new(), None, None));
     };
     let path = ex.path.as_deref().unwrap_or("/");
@@ -5062,14 +5037,7 @@ async fn wait_lost(standing: &mut Option<crate::standing::Standing<'_>>) -> &'st
 async fn wait_line_stop(stop: &mut Option<tokio::sync::watch::Receiver<bool>>) {
     match stop.as_mut() {
         Some(rx) => {
-            if *rx.borrow() {
-                return;
-            }
-            while rx.changed().await.is_ok() {
-                if *rx.borrow() {
-                    return;
-                }
-            }
+            let _ = rx.wait_for(|&v| v).await;
         }
         None => std::future::pending().await,
     }
@@ -5086,17 +5054,15 @@ async fn wait_wake(wake_at: Option<u64>) {
 }
 
 const fn msg_to_piece(flags: u32) -> u32 {
-    let mut out = 0;
-    if flags & t::MSG_TEXT != 0 {
-        out |= p::P_TEXT;
-    }
-    if flags & t::MSG_BINARY != 0 {
-        out |= p::P_BINARY;
-    }
-    if flags & t::MSG_FIN != 0 {
-        out |= p::P_FIN;
-    }
-    out
+    (if flags & t::MSG_TEXT != 0 {
+        p::P_TEXT
+    } else {
+        0
+    }) | (if flags & t::MSG_BINARY != 0 {
+        p::P_BINARY
+    } else {
+        0
+    }) | (if flags & t::MSG_FIN != 0 { p::P_FIN } else { 0 })
 }
 
 async fn send_up_chunk(
@@ -5140,34 +5106,29 @@ async fn drain_upstream(
         }
     }
     if failed {
-        relay.up_end = false;
-        relay.up_cut = false;
+        (relay.up_end, relay.up_cut, relay.ended) = (false, false, true);
         up.cut().await;
-        relay.ended = true;
         return true;
     }
     if relay.up_cut {
-        relay.up_cut = false;
-        relay.up_end = false;
+        (relay.up_cut, relay.up_end) = (false, false);
         up.cut().await;
         return true;
     }
     if relay.up_end {
         relay.up_end = false;
-        if let (Some(m), Some(ch)) = (minter, chain.as_mut()) {
-            let Ok(fr) = m.frame(ch.as_slice(), &[], true).await else {
-                up.cut().await;
-                relay.ended = true;
-                return true;
-            };
-            *ch = fr.chain_next;
-            if up.send_body(0, &fr.out).await.is_err() {
-                up.cut().await;
-                relay.ended = true;
-                return true;
+        let fin_ok = if let (Some(m), Some(ch)) = (minter, chain.as_mut()) {
+            match m.frame(ch.as_slice(), &[], true).await {
+                Ok(fr) => {
+                    *ch = fr.chain_next;
+                    up.send_body(0, &fr.out).await.is_ok()
+                }
+                Err(_) => false,
             }
-        }
-        if up.end_stream().await.is_err() {
+        } else {
+            true
+        };
+        if !fin_ok || up.end_stream().await.is_err() {
             up.cut().await;
             relay.ended = true;
             return true;
@@ -5182,11 +5143,11 @@ async fn end_upgraded<R: Respond>(
     (end_reason, close_reason): (u32, u32),
     unit_end: End,
 ) {
-    let has_ending = plane
+    if plane
         .describe()
         .flatten()
-        .any(|r| r.tag == p::tag::D_ENDING);
-    if has_ending {
+        .any(|r| r.tag == p::tag::D_ENDING)
+    {
         let mut raw = [0u8; 16];
         raw[..4].copy_from_slice(&end_reason.to_le_bytes());
         if end_reason == p::END_DRAINING {
@@ -5222,62 +5183,38 @@ async fn resolve_caller_grant(
     if ex.outbound == p::OUTBOUND_NONE {
         return CallerGrant::Lines(Vec::new());
     }
-    let minter = serving
-        .snapshot
-        .members
-        .iter()
-        .position(|m| std::ptr::eq(m, member))
-        .and_then(|at| serving.minters.get(at))
-        .and_then(Option::as_ref)
-        .filter(|m| m.caller());
-    let Some(minter) = minter else {
+    let Some(minter) = member_minter(serving, member).filter(|m| m.caller()) else {
         return CallerGrant::Lines(Vec::new());
     };
     let (plugin, inst) = (serving.plugin_name(), serving.instance_name());
-    let conns = serving.connections.as_ref();
-    let grant = match (conns, subject) {
-        (Some(c), Some(sub)) => c.read_grant(plugin, inst, sub, &member.name).await,
-        _ => None,
-    };
-    if let Some(grant) = grant {
-        let joined = join_prefix(&member.prefix, ex.path.as_deref().unwrap_or("/"), ex.origin);
-        let url = format!("{}://{}{joined}", member.scheme, member.authority);
-        let method = ex.method.as_deref().unwrap_or("POST");
-        match minter.present_grant((method, &url), &grant).await {
-            Ok(ans) => {
-                if let (Some(updated), Some(c), Some(sub)) = (ans.grant_update, conns, subject) {
-                    let _ = c.put_grant(plugin, inst, sub, &member.name, &updated).await;
+    if let Some((c, sub)) = serving.connections.as_ref().zip(subject) {
+        if let Some(grant) = c.read_grant(plugin, inst, sub, &member.name).await {
+            let joined = join_prefix(&member.prefix, ex.path.as_deref().unwrap_or("/"), ex.origin);
+            let url = format!("{}://{}{joined}", member.scheme, member.authority);
+            let method = ex.method.as_deref().unwrap_or("POST");
+            match minter.present_grant((method, &url), &grant).await {
+                Ok(ans) => {
+                    if let Some(updated) = ans.grant_update {
+                        let _ = c.put_grant(plugin, inst, sub, &member.name, &updated).await;
+                    }
+                    return CallerGrant::Lines(ans.headers);
                 }
-                return CallerGrant::Lines(ans.headers);
-            }
-            Err(code) if code == refused::R_CONNECT_REQUIRED => {
-                if let (Some(c), Some(sub)) = (conns, subject) {
+                Err(code) if code == refused::R_CONNECT_REQUIRED => {
                     let _ = c.delete_grant(plugin, inst, sub, &member.name).await;
                 }
+                Err(code) => return CallerGrant::Failed(code),
             }
-            Err(code) => return CallerGrant::Failed(code),
         }
+        return CallerGrant::Connect(c.mint_connect_url(plugin, inst, sub, &member.name).await);
     }
-    let url = match (conns, subject) {
-        (Some(c), Some(sub)) => c.mint_connect_url(plugin, inst, sub, &member.name).await,
-        _ => None,
-    };
-    CallerGrant::Connect(url)
+    CallerGrant::Connect(None)
 }
 
 async fn minted(serving: &Serving, member: &Member) -> Result<Vec<(Box<str>, SecureVec)>, u32> {
     if member.mints.is_none() {
         return Ok(Vec::new());
     }
-    let at = serving
-        .snapshot
-        .members
-        .iter()
-        .position(|m| std::ptr::eq(m, member));
-    let minter = at
-        .and_then(|at| serving.minters.get(at))
-        .and_then(Option::as_ref);
-    let Some(minter) = minter else {
+    let Some(minter) = member_minter(serving, member) else {
         return Err(refused::R_DENIED);
     };
     let url = format!("{}://{}{}", member.scheme, member.authority, member.prefix);
