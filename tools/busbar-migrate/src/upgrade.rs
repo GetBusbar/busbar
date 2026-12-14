@@ -231,19 +231,27 @@ fn drop_unusable_metadata_hosts(doc: &mut Value, report: &mut Vec<String>) {
     }
 }
 
-/// Reads the sibling `providers.yaml` catalog (when present) for 1.5.5 upgrade inspection.
-pub(crate) fn sibling_catalog(config: Option<&Path>) -> Option<Value> {
+/// Reads the effective providers catalog (env override, explicit `providers_file`, or sibling
+/// `providers.yaml`) for 1.5.5 upgrade inspection, matching runtime precedence.
+pub(crate) fn sibling_catalog(config: Option<&Path>, doc: &Value) -> Option<Value> {
+    let dir = config.and_then(Path::parent).map(|d| {
+        if d.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            d
+        }
+    });
     let path = busbar_config::retired::providers_path()
         .map(PathBuf::from)
         .or_else(|| {
-            let dir = config?.parent()?;
-            let dir = if dir.as_os_str().is_empty() {
-                Path::new(".")
+            let p = Path::new(doc.get("providers_file").and_then(Value::as_str)?);
+            if p.is_absolute() {
+                Some(p.to_path_buf())
             } else {
-                dir
-            };
-            Some(dir.join("providers.yaml"))
-        })?;
+                Some(dir?.join(p))
+            }
+        })
+        .or_else(|| Some(dir?.join("providers.yaml")))?;
     let text = std::fs::read_to_string(path).ok()?;
     yaml::from_str::<Value>(&text).ok()
 }
@@ -252,7 +260,7 @@ pub(crate) fn sibling_catalog(config: Option<&Path>) -> Option<Value> {
 /// and preserves private/loopback reach per provider (`providers.<name>.allow_private: true`) without relaxing
 /// global `outbound.block_private_addresses` for other sinks or plugins.
 fn provider_token_urls(doc: &mut Value, config: Option<&Path>) {
-    let catalog = sibling_catalog(config);
+    let catalog = sibling_catalog(config, doc);
     if let Some(Value::Map(providers)) = doc
         .as_mapping_mut()
         .and_then(|d| d.get_key_mut("providers"))

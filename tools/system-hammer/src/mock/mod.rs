@@ -532,27 +532,44 @@ mod der_cert {
     }
 }
 
-/// A self-signed LEAF certificate (`basicConstraints` critical `CA:FALSE`) for
-/// 127.0.0.1/localhost, its SPKI pin and its PEM. A scenario pins it with `cert_spki` AND names
-/// the PEM as the member's own root (`tls.ca_cert_pem`): the pin is checked on top of the chain,
-/// never instead of it, and a `CA:TRUE` certificate served as the leaf is refused.
+/// A CA-issued LEAF certificate (`basicConstraints` critical `CA:FALSE`) for 127.0.0.1/localhost
+/// signed by a fresh `CA:TRUE` root, its leaf SPKI pin, and the root CA PEM.
 fn tls_acceptor() -> std::io::Result<(tokio_rustls::TlsAcceptor, String, String)> {
     use aws_lc_rs::signature::KeyPair as _;
     use base64::Engine as _;
+    let (_, ca_kp) = der_cert::generate_p256()?;
+    let ca_exts = [
+        der_cert::ext_basic_constraints(true),
+        der_cert::ext_key_usage_ca(),
+    ];
+    let ca_der = der_cert::sign_cert(
+        &ca_kp,
+        "hammer mock pin root",
+        "hammer mock pin root",
+        ca_kp.public_key().as_ref(),
+        &ca_exts,
+    )?;
     let (pkcs8_der, kp) = der_cert::generate_p256()?;
     let point = kp.public_key().as_ref();
     let exts = [
         der_cert::ext_basic_constraints(false),
+        der_cert::ext_key_usage_leaf(),
         der_cert::ext_san(&["127.0.0.1", "localhost"]),
     ];
-    let cert_der = der_cert::sign_cert(&kp, "hammer mock leaf", "hammer mock leaf", point, &exts)?;
+    let cert_der = der_cert::sign_cert(
+        &ca_kp,
+        "hammer mock pin root",
+        "hammer mock leaf",
+        point,
+        &exts,
+    )?;
     let spki = der_cert::p256_spki(point);
     let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &spki);
     let pin = format!(
         "sha256/{}",
         base64::engine::general_purpose::STANDARD.encode(digest.as_ref())
     );
-    let pem = der_cert::pem_certificate(&cert_der);
+    let pem = der_cert::pem_certificate(&ca_der);
     let cert = rustls::pki_types::CertificateDer::from(cert_der);
     let key = rustls::pki_types::PrivateKeyDer::Pkcs8(pkcs8_der.into());
     let acceptor = server_acceptor(vec![cert], key)?;
