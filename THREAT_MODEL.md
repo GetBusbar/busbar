@@ -150,7 +150,7 @@ An explicit `auth.chain: [anonymous]` lets callers use the resources granted by 
 without a credential. When migrating a 1.5.5 configuration whose `auth:` is absent or null, the
 upgrade preserves its open relay by writing the anonymous chain and a wildcard grant. The upgrade
 reports BUSBAR-8014 and warns that any caller who can reach the listener can spend the configured
-provider credentials (`crates/busbar-config/src/upgrade.rs`).
+provider credentials (`tools/busbar-migrate/src/upgrade.rs`).
 
 **Unauthenticated by design:** the health endpoints `/healthz`, `/livez` and `/readyz` on both
 listeners; `/.well-known/oauth-protected-resource`; routes whose handler judges its own caller rather
@@ -204,7 +204,7 @@ when the admin listener binds anything but loopback or `localhost` without `admi
 unless `admin_require_mtls: false` is set explicitly; the retired `admin_insecure` key is refused,
 never rewritten: a 1.6.0 configuration holding it fails the strict parse as an unknown key, and the
 first-boot migration refuses an unstamped configuration that still holds it, naming its inverted
-replacement `admin_require_mtls` (`crates/busbar-config/src/load.rs`, `crates/busbar-config/src/upgrade.rs`). A hostname is treated as exposed without resolving
+replacement `admin_require_mtls` (`crates/busbar-config/src/load.rs`, `tools/busbar-migrate/src/upgrade.rs`). A hostname is treated as exposed without resolving
 it. The admin scope a request needs is derived from method and path only, never the body
 (`crates/busbar-admin/src/lib.rs`): `GET` and `HEAD` need read-only,
 every other method outside two named dry-run paths needs full.

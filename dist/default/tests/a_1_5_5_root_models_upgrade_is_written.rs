@@ -78,6 +78,7 @@ fn a_1_5_5_root_models_document_boots_and_its_upgrade_is_written_keeping_its_tex
         "mock:\n  protocol: openai\n  base_url: \"http://127.0.0.1:9\"\n  error_map: {}\n",
     )
     .expect("write providers.yaml");
+    let _ = common::boot::migrate(&config);
     let mut gateway =
         common::chat_spend::Gateway::spawn(&dir, &config, &providers, data, admin, &[]);
     let log = gateway.log.clone();

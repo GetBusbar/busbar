@@ -391,6 +391,7 @@ dependencies = [
  "busbar-hook-complexity",
  "busbar-hook-ranking",
  "busbar-host",
+ "busbar-migrate",
  "busbar-plane-agents",
  "busbar-plane-decisions",
  "busbar-plane-models",
@@ -510,6 +511,16 @@ version = "1.6.0"
 dependencies = [
  "busbar-contract",
  "foldhash 0.2.0",
+]
+
+[[package]]
+name = "busbar-migrate"
+version = "1.6.0"
+dependencies = [
+ "busbar-config",
+ "busbar-crypto",
+ "busbar-errors",
+ "busbar-plugin-sdk",
 ]
 
 [[package]]

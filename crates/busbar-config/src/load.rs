@@ -222,8 +222,7 @@ pub struct Settled {
     pub source: Source,
     /// The listeners' `tls:` blocks, read once ([`crate::launch`]).
     pub tls: Vec<(&'static str, Result<crate::launch::TlsRefs, String>)>,
-    /// What boot read, as the first boot's write-back compares it: config.yaml's bytes and the 1.5.5 overlay folded
-    /// into an unstamped one ([`crate::stamp::read_set`]).
+    /// Reserved for compatibility; 1.5.5 upgrades now run via standalone `busbar-migrate`.
     pub read: Source,
 }
 
@@ -410,25 +409,21 @@ pub fn load(path: &Path, providers: Option<&str>) -> Result<Settled, Refusal> {
 pub fn load_as(
     path: &Path,
     providers: Option<&str>,
-    config_only: bool,
+    _config_only: bool,
 ) -> Result<Settled, Refusal> {
     let raw = read_file(path)?;
     let (text, unset) = interpolate(&raw)?;
-    let mut doc = document(&text)?;
-    let read = crate::stamp::read_set(path, &raw, &doc);
-    let mut report = Vec::new();
-    let upgraded = !crate::upgrade::stamped(&doc);
-    if upgraded {
-        if providers.is_some() {
-            return Err(Refusal::new(
-                3015,
-                format!(
-                    "1.5.5 had no --providers flag; use {} or stamp config.yaml first",
-                    crate::retired::providers_name()
-                ),
-            ));
-        }
-        report = crate::upgrade::plan(&mut doc, Some(path), config_only)?;
+    let doc = document(&text)?;
+    if doc.get("config_version").is_none() {
+        return Err(Refusal::new(
+            9007,
+            format!(
+                "CONFIG: {} is an unstamped 1.5.x config (missing `config_version: 1`); \
+                 run `busbar-migrate {}` first",
+                path.display(),
+                path.display()
+            ),
+        ));
     }
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
     let env_providers = crate::retired::providers_path();
@@ -451,15 +446,8 @@ pub fn load_as(
             settled.unset.push(name);
         }
     }
-    settled.migration.append(&mut report);
-    settled.source = if upgraded {
-        let mut upgraded_src = String::new();
-        json(&doc, &mut upgraded_src);
-        Source(upgraded_src)
-    } else {
-        Source(text)
-    };
-    settled.read = Source(read);
+    settled.source = Source(text);
+    settled.read = Source(String::new());
     Ok(settled)
 }
 
@@ -472,12 +460,7 @@ pub fn read(text: &str) -> Result<Settled, Refusal> {
 /// documents; no overlay).
 pub fn read_with(text: &str, catalog: &str, providers_path: PathBuf) -> Result<Settled, Refusal> {
     let (text, unset) = interpolate(text)?;
-    let mut doc = document(&text)?;
-    let mut report = Vec::new();
-    let upgraded = !crate::upgrade::stamped(&doc);
-    if upgraded {
-        report = crate::upgrade::plan(&mut doc, None, false)?;
-    }
+    let doc = document(&text)?;
     let (catalog, catalog_unset) = interpolate(catalog)?;
     let mut settled = settle(&doc, &catalog, providers_path)?;
     settled.unset = unset;
@@ -486,14 +469,7 @@ pub fn read_with(text: &str, catalog: &str, providers_path: PathBuf) -> Result<S
             settled.unset.push(name);
         }
     }
-    settled.migration.append(&mut report);
-    settled.source = if upgraded {
-        let mut upgraded_src = String::new();
-        json(&doc, &mut upgraded_src);
-        Source(upgraded_src)
-    } else {
-        Source(text)
-    };
+    settled.source = Source(text);
     Ok(settled)
 }
 
@@ -508,7 +484,7 @@ fn refuse(why: String) -> Refusal {
 
 /// rc1's `${VAR}` interpolation of the config text, as `--validate` reads it: an unset variable is replaced by
 /// its own name and recorded (first seen, once each); a value that could inject YAML structure is refused.
-pub(crate) fn interpolate(text: &str) -> Result<(String, Vec<String>), Refusal> {
+pub fn interpolate(text: &str) -> Result<(String, Vec<String>), Refusal> {
     let mut out = String::with_capacity(text.len());
     let mut unset: Vec<String> = Vec::new();
     let mut rest = text;
@@ -545,7 +521,7 @@ pub(crate) fn interpolate(text: &str) -> Result<(String, Vec<String>), Refusal> 
     Ok((out, unset))
 }
 
-pub(crate) fn document(text: &str) -> Result<Value, Refusal> {
+pub fn document(text: &str) -> Result<Value, Refusal> {
     let doc: Value = yaml::from_str(text).map_err(|e| refuse(e.to_string()))?;
     if !doc.is_mapping() {
         return Err(refuse("the document is not a mapping".into()));
@@ -589,7 +565,7 @@ fn settle(doc: &Value, catalog: &str, providers_path: PathBuf) -> Result<Settled
         unset: Vec::new(),
         refusals: judged.refusals,
         migration: judged.migration,
-        upgraded: !crate::upgrade::stamped(doc),
+        upgraded: false,
         plugins: crate::plugins::read(doc)?,
         outbound: crate::outbound::read(doc)?,
         server_timing: crate::outbound::server_timing(doc),
@@ -1009,6 +985,23 @@ mod tests {
                 .provider("consented")
                 .expect("consented")
                 .private_reach
+        );
+    }
+
+    #[test]
+    fn unstamped_1_5_5_file_is_refused_naming_busbar_migrate() {
+        let dir = std::env::temp_dir().join(format!(
+            "busbar-config-unstamped-refusal-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let cfg = dir.join("config.yaml");
+        std::fs::write(&cfg, "listen: \"127.0.0.1:8080\"\n").expect("write cfg");
+        let err = load_as(&cfg, None, false).expect_err("unstamped 1.5.x config must be refused");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            err.to_string().contains("busbar-migrate"),
+            "expected busbar-migrate guidance, got: {err}"
         );
     }
 }

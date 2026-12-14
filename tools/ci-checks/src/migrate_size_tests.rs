@@ -65,7 +65,7 @@ fn bloat_json_names_and_sizes_are_read_in_any_key_order() {
 #[test]
 fn a_310kb_fn_counts_in_the_migrator_and_not_elsewhere() {
     let prefixes = gateway_prefixes(DIST, DIST_LOCK);
-    let inside = bloat(&[("busbar_config::upgrade::big", 310 * KB)]);
+    let inside = bloat(&[("busbar_migrate::upgrade::big", 310 * KB)]);
     let outside = bloat(&[("busbar_engine::other::big", 310 * KB)]);
     assert!(gateway_bytes(&inside, &prefixes) > BYTE_GATE);
     assert_eq!(gateway_bytes(&outside, &prefixes), 0);
@@ -75,7 +75,7 @@ fn a_310kb_fn_counts_in_the_migrator_and_not_elsewhere() {
 #[test]
 fn a_symbol_matching_two_prefixes_is_counted_once() {
     let prefixes = gateway_prefixes(DIST, DIST_LOCK);
-    let both = bloat(&[("busbar_config::upgrade::x::busbar_config::stamp::y", 100)]);
+    let both = bloat(&[("busbar_migrate::upgrade::x::busbar_migrate::stamp::y", 100)]);
     assert_eq!(gateway_bytes(&both, &prefixes), 100);
 }
 
@@ -94,16 +94,16 @@ fn the_line_count_skips_blank_and_comment_lines() {
 #[test]
 fn a_missing_anchor_symbol_is_named_and_a_present_one_is_not() {
     let all = bloat(&[
-        ("busbar_config::upgrade::plan", 10),
-        ("busbar_config::stamp::write_back", 10),
+        ("busbar_migrate::upgrade::plan", 10),
+        ("busbar_migrate::stamp::write_back", 10),
     ]);
     assert!(anchors_missing(&all).is_empty());
-    let renamed = bloat(&[("busbar_config::upgrade::planned", 10)]);
+    let renamed = bloat(&[("busbar_migrate::upgrade::planned", 10)]);
     let missing = anchors_missing(&renamed);
     assert_eq!(missing.len(), 2, "{missing:?}");
     assert!(missing
         .iter()
-        .any(|m| m.contains("busbar_config::stamp::write_back")));
+        .any(|m| m.contains("busbar_migrate::stamp::write_back")));
     assert!(missing.iter().all(|m| m.contains("anchor not found")));
     assert_eq!(anchors_missing(&[]).len(), 2);
 }
@@ -135,7 +135,7 @@ fn linked_plugin_migrate_code_is_counted_from_the_manifest() {
 
 const LOCK: &str = r#"
 [[package]]
-name = "busbar-config"
+name = "busbar-migrate"
 version = "1.6.0"
 dependencies = [
  "busbar-contract",
@@ -200,13 +200,14 @@ fn the_real_migrator_has_no_forbidden_dependency() {
 #[test]
 fn a_migrate_binary_fails_separation() {
     let bin =
-        "[package]\nname = \"x\"\n\n[[bin]]\nname = \"busbar-config\"\npath = \"src/main.rs\"\n";
+        "[package]\nname = \"x\"\n\n[[bin]]\nname = \"busbar-migrate\"\npath = \"src/main.rs\"\n";
     assert_eq!(bin_findings("crates/x/Cargo.toml", bin).len(), 1);
+    assert!(bin_findings("tools/busbar-migrate/Cargo.toml", bin).is_empty());
     let other = "[[bin]]\nname = \"busbar\"\npath = \"src/main.rs\"\n";
     assert!(bin_findings("crates/x/Cargo.toml", other).is_empty());
     let one = "COPY binaries/${TARGETARCH}/busbar /busbar\nCOPY providers.yaml /etc/p.yaml\n";
     assert!(dockerfile_findings(one).is_empty());
-    let two = format!("{one}COPY binaries/${{TARGETARCH}}/busbar-config /busbar-config\n");
+    let two = format!("{one}COPY binaries/${{TARGETARCH}}/busbar-migrate /busbar-migrate\n");
     assert!(!dockerfile_findings(&two).is_empty());
 }
 
