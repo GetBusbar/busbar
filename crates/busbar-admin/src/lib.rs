@@ -25,6 +25,7 @@ mod trust;
 mod usage;
 mod versions;
 
+use busbar_config::load::DocExt as _;
 use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -166,9 +167,6 @@ impl Who {
         let Some(verbs) = &self.verbs else {
             return true;
         };
-        if verbs.is_empty() {
-            return true;
-        }
         let read = matches!(method, "GET" | "HEAD");
         let needed = match route {
             "/whoami" | "/openapi.json" if read => None,
@@ -280,7 +278,7 @@ impl Who {
             "operator" => ("null".to_owned(), quote(&self.id)),
             _ => (quote(&self.principal), quote(&self.id)),
         };
-        let verbs_all = self.verbs.as_ref().is_none_or(Vec::is_empty);
+        let verbs_all = self.verbs.is_none();
         format!(
             r#"{{"principal":{},"credential":{{"kind":{},"id":{id},"provider":{provider},"expires_at":null}},"scope":{},"verbs_all":{verbs_all},"require_if_match":{require_if_match}}}"#,
             quote(&self.principal),
@@ -387,10 +385,12 @@ pub struct Admin {
     chain: RwLock<Arc<Chain>>,
     /// Serializes `admin_auth` overlay persistence + live chain swap across `PUT /admin-auth` and root clear.
     admin_auth_lock: tokio::sync::Mutex<()>,
-    /// The admin chain booted from config.yaml (restored by `DELETE /overlay/root`).
-    boot_chain: Arc<Chain>,
+    /// The admin chain booted from config.yaml (restored by `DELETE /overlay/root`, updated by `/config/reload`).
+    boot_chain: RwLock<Arc<Chain>>,
     /// The initial config.yaml source text (restored by `DELETE /overlay/{root,hooks}`).
     boot_source: String,
+    /// The provider catalog text currently serving (from overlay or disk).
+    live_providers: RwLock<String>,
     /// Every auth plugin instance the booted admin chain holds.
     verifiers: Vec<Verifier>,
     /// The groups, and the configuration generation.
@@ -474,11 +474,7 @@ impl Admin {
             })
             .collect();
         let parsed_doc = yaml::from_str::<Value>(&settled.source.0).unwrap_or(Value::Null);
-        let locked = parsed_doc
-            .get("config")
-            .and_then(|c| c.get("locked"))
-            .and_then(Value::as_bool)
-            == Some(true);
+        let locked = parsed_doc.at_bool("config", "locked") == Some(true);
         let (init_settings, init_hooks) = control::overlay_caches(&parsed_doc, &["security"]);
         // The boot's generation is version 0 of the history, capturing initial hooks.
         let history = versions::Versions::default();
@@ -502,8 +498,11 @@ impl Admin {
             node,
             chain: RwLock::new(active_chain),
             admin_auth_lock: tokio::sync::Mutex::new(()),
-            boot_chain: initial_chain,
+            boot_chain: RwLock::new(initial_chain),
             boot_source: settled.source.0.clone(),
+            live_providers: RwLock::new(
+                std::fs::read_to_string(&settled.providers_path).unwrap_or_default(),
+            ),
             verifiers,
             groups: Groups::from_config(&settled.source.0),
             live: RwLock::new(Live::from_settled(settled)),
@@ -535,10 +534,17 @@ impl Admin {
         }
     }
 
-    /// Preserves the disk config source when boot loaded a persisted Store overlay.
+    /// Preserves the disk config source (deriving `locked` from disk, never an overlay) and live overlay catalog.
     #[must_use]
-    pub fn with_boot_source(mut self, source: String) -> Self {
+    pub fn with_boot_source(mut self, source: String, live_providers: Option<String>) -> Self {
+        self.locked = yaml::from_str::<Value>(&source)
+            .ok()
+            .and_then(|d| d.get("config")?.get("locked")?.as_bool())
+            == Some(true);
         self.boot_source = source;
+        if let Some(p) = live_providers {
+            *wlock(&self.live_providers) = p;
+        }
         self
     }
 
@@ -810,25 +816,21 @@ impl Admin {
                     )
                 },
             );
-        let auth_mods: Vec<String> = self.auth_modules.iter().map(|m| quote(m)).collect();
-        let hooks: Vec<String> = self.hook_plugins.iter().map(|h| quote(h)).collect();
+        let opt_q = |s: Option<&str>| s.map_or_else(|| "null".to_owned(), quote);
+        let q_join = |xs: &[String]| xs.iter().map(|s| quote(s)).collect::<Vec<_>>().join(",");
         let loaded: Vec<String> = self.loaded_plugins.iter().map(LoadedPlugin::json).collect();
         let mut body = String::with_capacity(1024);
         let _ = write!(
             body,
             r#"{{"version":{},"api_revision":{API_REVISION},"deployment_id":{},"node_id":{},"engine_identity":{identity_json},"build":{{"arch":{},"auth_modules":[{}],"hook_plugins":[{}],"plugins_loaded":[{}],"weighted_floor":true}},"incarnation":{},"started_at_ms":{},"config_generation":{},"config_digest":{},"warnings":["#,
             quote(self.release),
-            dep.as_deref().map_or_else(|| "null".to_owned(), quote),
-            self.node_id
-                .as_deref()
-                .map_or_else(|| "null".to_owned(), quote),
+            opt_q(dep.as_deref()),
+            opt_q(self.node_id.as_deref()),
             quote(std::env::consts::ARCH),
-            auth_mods.join(","),
-            hooks.join(","),
+            q_join(&self.auth_modules),
+            q_join(&self.hook_plugins),
             loaded.join(","),
-            self.incarnation
-                .as_deref()
-                .map_or_else(|| "null".to_owned(), quote),
+            opt_q(self.incarnation.as_deref()),
             self.started_at_ms,
             self.groups.generation(),
             quote(&digest),
@@ -1649,8 +1651,9 @@ mod tests {
             ),
             chain: RwLock::new(Arc::clone(&initial_chain)),
             admin_auth_lock: tokio::sync::Mutex::new(()),
-            boot_chain: initial_chain,
+            boot_chain: RwLock::new(initial_chain),
             boot_source: String::new(),
+            live_providers: RwLock::new(String::new()),
             verifiers: Vec::new(),
             groups: Groups::default(),
             live: RwLock::new(Live {
@@ -2053,8 +2056,8 @@ mod tests {
         );
 
         // R3-02: DELETE /overlay/root must refuse with 409 lockout_self if restoring boot_chain would drop caller's full scope.
-        let mut locked_admin = admin;
-        locked_admin.boot_chain = Arc::new(Chain(vec![]));
+        let locked_admin = admin;
+        *wlock(&locked_admin.boot_chain) = Arc::new(Chain(vec![]));
         let mut h = Reply::new();
         h.put_text(g::H_METHOD, "DELETE").expect("m");
         h.put_text(g::H_PATH, "/api/v1/admin/overlay/root")
@@ -2218,7 +2221,7 @@ mod tests {
         admin.incarnation = Some("0123456789abcdef0123456789abcdef".into());
         admin.versions.record(0, "system", "boot");
         let (full_key, _) = mint(&admin, Some("full"));
-        let who = Who {
+        let denied_who = Who {
             principal: format!("key:{full_key}"),
             kind: "key",
             id: full_key.clone(),
@@ -2226,8 +2229,17 @@ mod tests {
             verbs: Some(Vec::new()),
         };
         assert!(
+            !denied_who.permits("GET", "/trust"),
+            "explicit empty admin_verbs must deny all routes"
+        );
+        assert!(denied_who.view(false).contains(r#""verbs_all":false"#));
+        let who = Who {
+            verbs: None,
+            ..denied_who
+        };
+        assert!(
             who.permits("GET", "/trust"),
-            "empty admin_verbs must allow all verbs of scope"
+            "unrestricted admin_verbs (None) must allow all verbs of scope"
         );
         assert!(who.view(false).contains(r#""verbs_all":true"#));
 
@@ -2254,7 +2266,7 @@ mod tests {
             info_ready.body
         );
 
-        // 2) POST /auth/cache/flush genuinely clears replay cache.
+        // 2) POST /auth/cache/flush returns 200 and preserves replay protection.
         assert_eq!(
             admin.node.keys().claim_replay("admin:op", b"nonce-1", 60),
             Some(true)
@@ -2267,8 +2279,8 @@ mod tests {
         assert_eq!(flushed.status, 200);
         assert_eq!(
             admin.node.keys().claim_replay("admin:op", b"nonce-1", 60),
-            Some(true),
-            "POST /auth/cache/flush must genuinely clear replay cache"
+            Some(false),
+            "POST /auth/cache/flush must never clear replay protection"
         );
 
         // 3) POST /plugins/reload & /plugins/rollback return honest 501 (never fake 200).

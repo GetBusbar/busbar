@@ -13,6 +13,15 @@ or migrate a Store behind the operator's back.
 
 ## Command interface
 
+> **1.6.0 scope note:** In Busbar 1.6.0, `--principal-transition` validates the operator
+> document and quiescence attestation, atomically consumes the single-use 32-hex attestation
+> `epoch` in the Store, and compare-and-swap advances the stored principal receipt head
+> (`busbar.principal-namespace` / `receipt` / `head`, clearing any `pending` fence on `apply`
+> and checking the head hash on `verify`). Automated in-place rewriting of retained Store key,
+> role-binding, and usage rows is not performed by `busbar --transition-action apply` in 1.6.0;
+> operators retaining 1.5.5 Store rows must complete or migrate those rows before advancing the
+> receipt head.
+
 Use the intended binary, admitted plugins, configuration, providers and original Store namespace.
 The maintenance path opens the bootstrap Store and reconstructs its effective overlay before
 running; an input file cannot select a replacement Store. Except for `initialize-fresh-and-serve`,

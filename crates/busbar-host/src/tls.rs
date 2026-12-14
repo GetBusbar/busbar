@@ -106,7 +106,7 @@ impl Outbound {
         }
         let mut anchors = Vec::new();
         let mut pins = Vec::new();
-        let mut pin_only = false;
+        let mut pin_only = true;
         let mut include_roots = false;
         let mut client_identity = self.base.client_identity.clone();
         for entry in &matched {
@@ -116,7 +116,7 @@ impl Outbound {
                     pins.push(*pin);
                 }
             }
-            pin_only |= entry.trust.pin_only;
+            pin_only &= entry.trust.pin_only;
             include_roots |= entry.include_roots;
             if let Some(id) = &entry.trust.client_identity {
                 client_identity = Some(id.clone());
@@ -717,6 +717,14 @@ pub fn end_point_binding(cert: &[u8]) -> EndPointBinding {
 }
 
 /// Loads OS / system root certificates for `outbound.tls.roots: system`, honoring `SSL_CERT_FILE` / `SSL_CERT_DIR`.
+type SystemRootCache = Option<(
+    (Option<std::ffi::OsString>, Option<std::ffi::OsString>),
+    Vec<CertificateDer<'static>>,
+)>;
+
+static SYSTEM_ROOTS_CACHE: std::sync::LazyLock<std::sync::Mutex<SystemRootCache>> =
+    std::sync::LazyLock::new(Default::default);
+
 fn load_system_roots(store: &mut RootCertStore) -> Result<(), String> {
     const BUNDLES: &[&str] = &[
         "/etc/ssl/certs/ca-certificates.crt",
@@ -726,44 +734,58 @@ fn load_system_roots(store: &mut RootCertStore) -> Result<(), String> {
         "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
         "/etc/ssl/cert.pem",
     ];
-    let mut added = 0usize;
-    let mut add_pem = |bytes: &[u8]| {
-        CertificateDer::pem_slice_iter(bytes)
-            .flatten()
-            .filter(|c| store.add(c.clone()).is_ok())
-            .count()
-    };
     let env = |k| std::env::var_os(k).filter(|v| !v.is_empty());
-    let (file, dir) = (env("SSL_CERT_FILE"), env("SSL_CERT_DIR"));
-    if let Some(ref p) = file {
-        added += add_pem(&std::fs::read(p).map_err(|e| format!("SSL_CERT_FILE: {e}"))?);
+    let key = (env("SSL_CERT_FILE"), env("SSL_CERT_DIR"));
+    if let Some((k, certs)) = SYSTEM_ROOTS_CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+    {
+        if *k == key {
+            certs.iter().for_each(|c| {
+                let _ = store.add(c.clone());
+            });
+            return Ok(());
+        }
     }
-    if let Some(ref d) = dir {
-        for p in std::fs::read_dir(d)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.is_file())
-        {
-            if let Ok(b) = std::fs::read(&p) {
-                added += add_pem(&b);
+    let mut parsed = Vec::new();
+    let add = |out: &mut Vec<_>, b: &[u8]| out.extend(CertificateDer::pem_slice_iter(b).flatten());
+    if let Some(ref p) = key.0 {
+        add(
+            &mut parsed,
+            &std::fs::read(p).map_err(|e| format!("SSL_CERT_FILE: {e}"))?,
+        );
+    }
+    if let Some(ref d) = key.1 {
+        for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+            if e.path().is_file() {
+                if let Ok(b) = std::fs::read(e.path()) {
+                    add(&mut parsed, &b);
+                }
             }
         }
     }
-    if file.is_none() && dir.is_none() {
+    if key.0.is_none() && key.1.is_none() {
         for p in BUNDLES {
             if let Ok(b) = std::fs::read(p) {
-                added += add_pem(&b);
+                add(&mut parsed, &b);
             }
-            if added > 0 {
+            if !parsed.is_empty() {
                 break;
             }
         }
     }
-    (added > 0)
-        .then_some(())
-        .ok_or_else(|| "outbound.tls.roots: system found no root certificates".into())
+    let valid: Vec<_> = parsed
+        .into_iter()
+        .filter(|c| store.add(c.clone()).is_ok())
+        .collect();
+    if valid.is_empty() {
+        return Err("outbound.tls.roots: system found no root certificates".into());
+    }
+    *SYSTEM_ROOTS_CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((key, valid));
+    Ok(())
 }
 
 /// Validates that a DER trust anchor is a CA (`BasicConstraints cA=TRUE`) and not expired at `now_secs`.
@@ -1060,6 +1082,10 @@ mod tests {
         assert_eq!(
             t.client_identity.as_deref().map(String::as_str),
             Some("ID1")
+        );
+        assert!(
+            !t.pin_only,
+            "pin_only must be ANDed across matching destinations so a broad rule cannot weaken CA checks"
         );
     }
 }

@@ -178,44 +178,55 @@ pub(crate) async fn idemp_guard(
             "previous attempt with this Idempotency-Key had an indeterminate outcome; inspect state before retrying with a new key",
         )
     };
+    struct IdempGuard<'a>(
+        &'a Mutex<BTreeMap<(String, String), Held>>,
+        (String, String),
+        [u8; 32],
+        u8,
+    );
+    impl Drop for IdempGuard<'_> {
+        fn drop(&mut self) {
+            if self.3 == 2 {
+                return;
+            }
+            let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            if self.3 == 0 {
+                held.remove(&self.1);
+            } else {
+                held.insert(
+                    self.1.clone(),
+                    Held::indeterminate(crate::now_secs(), self.2),
+                );
+            }
+        }
+    }
     {
         let mut held = cfg.table.lock().unwrap_or_else(PoisonError::into_inner);
-        held.retain(|_, h| h.status <= 1 || now.saturating_sub(h.at) < cfg.replay_secs);
+        held.retain(|_, h| now.saturating_sub(h.at) < cfg.replay_secs);
         if let Some(first) = held.get(&slot) {
-            return if first.digest != digest {
-                mismatch()
-            } else if first.status == 0 {
-                in_flight()
-            } else if first.status == 1 {
-                indet()
-            } else {
-                (first.replay(), Some(first.clone()))
+            return match first.status {
+                _ if first.digest != digest => mismatch(),
+                0 => in_flight(),
+                1 => indet(),
+                _ => (first.replay(), Some(first.clone())),
             };
         }
         held.insert(slot.clone(), Held::pending(now, digest));
     }
+    let mut guard = IdempGuard(cfg.table, slot.clone(), digest, 0);
     if let Some(s) = store {
-        let release = |res: (Answer, Option<Held>)| {
-            cfg.table
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .remove(&slot);
-            res
-        };
         let unavail = |m: &str| {
-            release((
+            (
                 not_applied(Answer::refuse(503, "store_unavailable", m)),
                 None,
-            ))
+            )
         };
         match busbar_engine::store::host_get(s, INST, cfg.schema, &skey).await {
             Ok(Some(prev)) => {
                 let txt = String::from_utf8_lossy(&prev);
                 let (state, hx) = txt.split_once('|').unwrap_or(("", ""));
-                if hx != dh {
-                    return release(mismatch());
-                }
-                return release(match state {
+                return match state {
+                    _ if hx != dh => mismatch(),
                     "applied" => (
                         Answer::conflict("idempotency_replayed", cfg.replayed_msg)
                             .with(EFFECT, "applied"),
@@ -223,33 +234,24 @@ pub(crate) async fn idemp_guard(
                     ),
                     "not_applied" => indet(),
                     _ => in_flight(),
-                });
+                };
             }
             Ok(None) => {
                 match busbar_engine::store::host_cas(s, INST, cfg.schema, &skey, None, &in_val)
                     .await
                 {
                     Ok(true) => {}
-                    Ok(false) => return release(in_flight()),
+                    Ok(false) => return in_flight(),
                     Err(_) => return unavail("cannot claim Idempotency-Key in store"),
                 }
             }
             Err(_) => return unavail("cannot check Idempotency-Key in store"),
         }
     }
+    guard.3 = 1;
     let (answer, applied, is_indet) = run.await;
-    {
-        let mut held = cfg.table.lock().unwrap_or_else(PoisonError::into_inner);
-        if applied {
-            held.insert(slot, Held::from_answer(crate::now_secs(), digest, &answer));
-        } else if is_indet {
-            held.insert(slot, Held::indeterminate(crate::now_secs(), digest));
-        } else {
-            held.remove(&slot);
-        }
-    }
-    if let Some(s) = store {
-        let _ = if applied {
+    let store_failed = if let Some(s) = store {
+        let res = if applied {
             busbar_engine::store::host_cas(s, INST, cfg.schema, &skey, Some(&in_val), &done_val)
                 .await
         } else if is_indet {
@@ -258,7 +260,24 @@ pub(crate) async fn idemp_guard(
         } else {
             busbar_engine::store::host_del_if(s, INST, cfg.schema, &skey, &in_val).await
         };
+        if let Err(ref why) = res {
+            eprintln!("busbar: warning: failed to finalize Idempotency-Key in store: {why}");
+        }
+        res.is_err()
+    } else {
+        false
+    };
+    {
+        let mut held = cfg.table.lock().unwrap_or_else(PoisonError::into_inner);
+        if applied {
+            held.insert(slot, Held::from_answer(crate::now_secs(), digest, &answer));
+        } else if is_indet || store_failed {
+            held.insert(slot, Held::indeterminate(crate::now_secs(), digest));
+        } else {
+            held.remove(&slot);
+        }
     }
+    guard.3 = 2;
     (answer, None)
 }
 

@@ -63,7 +63,23 @@ impl std::fmt::Debug for Key {
 pub(crate) const SECRET_FILE_MAX: u64 = 16 * 1024 * 1024;
 fn read_secret_file(path: &Path) -> Option<String> {
     use std::io::Read;
-    let f = std::fs::File::open(path).ok()?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(0x0004);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(0x0800);
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    if !std::fs::metadata(path).ok()?.is_file() {
+        return None;
+    }
+    let f = opts.open(path).ok()?;
     if !f.metadata().ok()?.is_file() {
         return None;
     }
@@ -126,6 +142,60 @@ impl std::fmt::Debug for SecretInstanceConfig {
     }
 }
 
+/// Concise typed mapping accessors over YAML/JSON [`Value`] nodes.
+pub trait DocExt {
+    fn str_of(&self, k: &str) -> Option<&str>;
+    fn u64_of(&self, k: &str) -> Option<u64>;
+    fn bool_of(&self, k: &str) -> Option<bool>;
+    fn seq_of(&self, k: &str) -> Option<&Vec<Value>>;
+    fn map_of(&self, k: &str) -> Option<&Vec<(Value, Value)>>;
+    fn pairs(&self) -> &[(Value, Value)];
+    fn items(&self) -> &[Value];
+    fn path(&self, a: &str, b: &str) -> Option<&Value>;
+    fn at_str(&self, a: &str, b: &str) -> Option<&str> {
+        self.path(a, b).and_then(ValueExt::as_str)
+    }
+    fn at_u64(&self, a: &str, b: &str) -> Option<u64> {
+        self.path(a, b).and_then(ValueExt::as_u64)
+    }
+    fn at_bool(&self, a: &str, b: &str) -> Option<bool> {
+        self.path(a, b).and_then(Value::as_bool)
+    }
+    fn at_map(&self, a: &str, b: &str) -> Option<&Vec<(Value, Value)>> {
+        self.path(a, b).and_then(ValueExt::as_mapping)
+    }
+    fn at_seq(&self, a: &str, b: &str) -> Option<&Vec<Value>> {
+        self.path(a, b).and_then(ValueExt::as_sequence)
+    }
+}
+
+impl DocExt for Value {
+    fn str_of(&self, k: &str) -> Option<&str> {
+        self.get(k).and_then(ValueExt::as_str)
+    }
+    fn u64_of(&self, k: &str) -> Option<u64> {
+        self.get(k).and_then(ValueExt::as_u64)
+    }
+    fn bool_of(&self, k: &str) -> Option<bool> {
+        self.get(k).and_then(Value::as_bool)
+    }
+    fn seq_of(&self, k: &str) -> Option<&Vec<Value>> {
+        self.get(k).and_then(ValueExt::as_sequence)
+    }
+    fn map_of(&self, k: &str) -> Option<&Vec<(Value, Value)>> {
+        self.get(k).and_then(ValueExt::as_mapping)
+    }
+    fn pairs(&self) -> &[(Value, Value)] {
+        self.as_mapping().map_or(&[], Vec::as_slice)
+    }
+    fn items(&self) -> &[Value] {
+        self.as_sequence().map_or(&[], Vec::as_slice)
+    }
+    fn path(&self, a: &str, b: &str) -> Option<&Value> {
+        self.get(a)?.get(b)
+    }
+}
+
 pub(crate) fn settings_of(value: &Value) -> String {
     let mut out = String::new();
     match value.get("settings").filter(|s| !s.is_null()) {
@@ -137,7 +207,7 @@ pub(crate) fn settings_of(value: &Value) -> String {
 
 /// Parses `{ module: <name>, settings: <object> }` into `Key::Module` for kind-based resolution.
 pub fn parse_module_key(value: &Value) -> Option<Key> {
-    let module = value.get("module").and_then(Value::as_str)?.trim();
+    let module = value.str_of("module")?.trim();
     if module.is_empty() {
         return None;
     }
@@ -243,11 +313,7 @@ impl Settled {
         let Ok(doc) = document(&self.source.0) else {
             return "{}".to_owned();
         };
-        let mut block: Vec<(Value, Value)> = doc
-            .get(term)
-            .and_then(Value::as_mapping)
-            .cloned()
-            .unwrap_or_default();
+        let mut block: Vec<(Value, Value)> = doc.map_of(term).cloned().unwrap_or_default();
         block.retain(|(k, _)| {
             k.as_str()
                 .is_none_or(|k| k == "work" || !CORE_WORDS.split(' ').any(|w| w == k))
@@ -292,8 +358,7 @@ impl Settled {
     /// Top-level `public_url` (trimmed, trailing slash stripped), when configured.
     pub fn public_url(&self) -> Option<String> {
         let doc = document(&self.source.0).ok()?;
-        doc.get("public_url")
-            .and_then(Value::as_str)
+        doc.str_of("public_url")
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(|s| s.trim_end_matches('/').to_owned())
@@ -356,7 +421,7 @@ impl Settled {
         let Ok(doc) = document(&self.source.0) else {
             return Vec::new();
         };
-        let Some(entries) = doc.get("secrets").and_then(Value::as_mapping) else {
+        let Some(entries) = doc.map_of("secrets") else {
             return Vec::new();
         };
         let mut out = Vec::with_capacity(entries.len());
@@ -364,11 +429,7 @@ impl Settled {
             let Some(name) = name.as_str() else {
                 continue;
             };
-            let module = def
-                .get("module")
-                .and_then(Value::as_str)
-                .unwrap_or(name)
-                .to_owned();
+            let module = def.str_of("module").unwrap_or(name).to_owned();
             let settings_json = settings_of(def);
             let cache_ttl_s = def
                 .get("cache_ttl_s")
@@ -438,7 +499,7 @@ pub fn load_as(
     }
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
     let env_providers = crate::retired::providers_path();
-    let named = doc.get("providers_file").and_then(Value::as_str);
+    let named = doc.str_of("providers_file");
     let catalog_path = providers
         .map(PathBuf::from)
         .or_else(|| env_providers.as_deref().map(PathBuf::from))
@@ -591,18 +652,13 @@ fn library(
     let mut out: Vec<Provider> = Vec::new();
     let mut refusals: Vec<String> = Vec::new();
     let has_catalog = catalog.as_mapping().is_some_and(|m| !m.is_empty());
-    let entries = catalog
-        .as_mapping()
-        .into_iter()
-        .flatten()
-        .map(|pair| (false, pair))
-        .chain(
-            config
-                .and_then(Value::as_mapping)
-                .into_iter()
-                .flatten()
-                .map(|pair| (true, pair)),
-        );
+    let entries = catalog.pairs().iter().map(|pair| (false, pair)).chain(
+        config
+            .and_then(Value::as_mapping)
+            .into_iter()
+            .flatten()
+            .map(|pair| (true, pair)),
+    );
     for (from_config, (name, entry)) in entries {
         let name = name
             .as_str()
@@ -651,7 +707,7 @@ fn library(
             }
         };
         let provider = out.get_mut(at).ok_or_else(|| refuse("provider".into()))?;
-        let text = |field: &str| entry.get(field).and_then(Value::as_str).map(str::to_owned);
+        let text = |field: &str| entry.str_of(field).map(str::to_owned);
         if let Some(protocol) = text("protocol") {
             provider.protocol = protocol;
         }
@@ -660,7 +716,7 @@ fn library(
         if let Some(base_url) = text("base_url").or_else(|| text("url")) {
             provider.base_url = base_url;
         }
-        if from_config && entry.get("allow_private").and_then(Value::as_bool) == Some(true) {
+        if from_config && entry.bool_of("allow_private") == Some(true) {
             provider.private_reach = true;
         }
         if let Some(style) = text("auth") {
@@ -686,13 +742,13 @@ fn library(
             provider.tls = Some(tls);
         }
         if let Some(health) = entry.get("health") {
-            let active = health.get("mode").and_then(Value::as_str) == Some("active");
-            let secs = health.get("interval_secs").and_then(Value::as_u64);
+            let active = health.str_of("mode") == Some("active");
+            let secs = health.u64_of("interval_secs");
             provider.probe_secs = active.then_some(secs.unwrap_or(PROBE_INTERVAL_SECS).max(1));
         }
         const CORE_PROVIDER_KEYS: &str = "protocol base_url url api_key auth token_url scope \
             insecure_transport tls health allow_private upstream_credentials";
-        for (k, v) in entry.as_mapping().into_iter().flatten() {
+        for (k, v) in entry.pairs() {
             if let Some(k) = k.as_str() {
                 if !CORE_PROVIDER_KEYS.split(' ').any(|w| w == k) {
                     let mut encoded = String::new();
@@ -706,7 +762,7 @@ fn library(
             Some(Value::Text(key)) if key == "none" => provider.api_key = Some(Key::None),
             Some(Value::Text(key)) => provider.api_key = Some(Key::Text(key.clone())),
             Some(other) => {
-                let field = |f: &str| other.get(f).and_then(Value::as_str);
+                let field = |f: &str| other.str_of(f);
                 provider.api_key = Some(match (field("env"), field("file")) {
                     (Some(env), _) => Key::Env(env.to_owned()),
                     (None, Some(file)) => Key::File(PathBuf::from(file)),

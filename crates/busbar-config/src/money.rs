@@ -5,6 +5,7 @@
 //! (lifted off the block before the plane opens; 1.5.5's root `rate_card` and `per_request_fee` for the legacy
 //! plane), and the `groups:` limits Admit holds a key's group and its ancestors to.
 
+use crate::load::DocExt as _;
 use busbar_plugin_sdk::yaml::prelude::*;
 
 use crate::load::{document, Settled};
@@ -114,7 +115,7 @@ impl Limit {
         let value = document(view).ok()?;
         let word = value.get("metric")?.as_str()?;
         let amount = value.get("amount")?.as_u64()?;
-        let per = value.get("per").and_then(Value::as_str);
+        let per = value.str_of("per");
         match Metric::of(word) {
             Some(metric) => Some(Self::new(metric, amount, per)),
             None if !word.is_empty() => Some(Self::on_unit(word, amount, per)),
@@ -184,7 +185,7 @@ impl Settled {
         let Ok(doc) = document(&self.source.0) else {
             return 1;
         };
-        let every = doc.get("audit").and_then(|audit| audit.get("seal_every"));
+        let every = doc.path("audit", "seal_every");
         every
             .and_then(Value::as_u64)
             .map_or(1, |ms| ms.clamp(1, 1000))
@@ -195,11 +196,11 @@ impl Settled {
         let Ok(doc) = document(&self.source.0) else {
             return Vec::new();
         };
-        let groups = doc.get("groups").and_then(Value::as_mapping);
+        let groups = doc.map_of("groups");
         groups
             .into_iter()
             .flatten()
-            .filter(|(_, entry)| entry.get("enabled").and_then(Value::as_bool) == Some(false))
+            .filter(|(_, entry)| entry.bool_of("enabled") == Some(false))
             .filter_map(|(name, _)| name.as_str().map(str::to_owned))
             .collect()
     }
@@ -268,9 +269,8 @@ fn read_rate_card(text: &str, term: &str, legacy: bool) -> RateCard {
         };
         let units = entry.get("units").unwrap_or(entry);
         let mut rates: Vec<(String, u128)> = units
-            .as_mapping()
-            .into_iter()
-            .flatten()
+            .pairs()
+            .iter()
             .filter_map(|(class, rate)| {
                 let class = class.as_str()?;
                 Some((
@@ -320,27 +320,21 @@ fn limit_groups(text: &str) -> Vec<Group> {
         return Vec::new();
     };
     let mut out = Vec::new();
-    let groups = doc.get("groups").and_then(Value::as_mapping);
+    let groups = doc.map_of("groups");
     for (name, entry) in groups.into_iter().flatten() {
         let Some(name) = name.as_str() else {
             continue;
         };
         let mut group = Group {
             name: name.to_owned(),
-            parent: entry
-                .get("parent")
-                .and_then(Value::as_str)
-                .map(str::to_owned),
+            parent: entry.str_of("parent").map(str::to_owned),
             limits: Vec::new(),
         };
-        let limits = entry.get("limits").and_then(Value::as_sequence);
+        let limits = entry.seq_of("limits");
         for limit in limits.into_iter().flatten() {
-            let per = limit.get("per").and_then(Value::as_str);
-            let finish = limit.get("on_exhaustion").and_then(Value::as_str) == Some("finish");
-            if let (Some(of), Some(amount)) = (
-                limit.get("of").and_then(Value::as_str),
-                limit.get("budget").and_then(Value::as_u64),
-            ) {
+            let per = limit.str_of("per");
+            let finish = limit.str_of("on_exhaustion") == Some("finish");
+            if let (Some(of), Some(amount)) = (limit.str_of("of"), limit.u64_of("budget")) {
                 if !of.is_empty() {
                     let mut entry = Limit::new(Metric::Budget, amount, per);
                     entry.unit = Some(of.to_owned());
@@ -361,10 +355,7 @@ fn limit_groups(text: &str) -> Vec<Group> {
                 let mut entry = Limit::new(metric, amount, per);
                 entry.finish_on_exhaustion = finish;
                 group.limits.push(entry);
-            } else if let (Some(of), Some(amount)) = (
-                limit.get("of").and_then(Value::as_str),
-                limit.get("amount").and_then(Value::as_u64),
-            ) {
+            } else if let (Some(of), Some(amount)) = (limit.str_of("of"), limit.u64_of("amount")) {
                 let mut made = match Metric::of(of) {
                     Some(metric) => Some(Limit::new(metric, amount, per)),
                     None if !of.is_empty() => Some(Limit::on_unit(of, amount, per)),

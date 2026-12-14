@@ -233,6 +233,29 @@ pub(crate) fn spawn_rt<F: std::future::Future<Output = ()> + Send + 'static>(
     }
 }
 
+async fn recv_or_tick<T>(
+    rx: &mut tokio::sync::mpsc::Receiver<T>,
+    shutdown: &mut tokio::sync::watch::Receiver<bool>,
+    tick: Option<Duration>,
+) -> Option<Option<T>> {
+    if *shutdown.borrow() {
+        return Some(rx.try_recv().ok());
+    }
+    match tick {
+        None => Some(tokio::select! {
+            biased;
+            v = rx.recv() => v,
+            _ = shutdown.changed() => rx.try_recv().ok(),
+        }),
+        Some(d) => tokio::select! {
+            biased;
+            v = rx.recv() => Some(v),
+            _ = shutdown.changed() => Some(rx.try_recv().ok()),
+            () = tokio::time::sleep(d) => None,
+        },
+    }
+}
+
 fn spawn_stream_worker(
     export: Arc<Export>,
     stream: u32,
@@ -245,24 +268,12 @@ fn spawn_stream_worker(
         let mut batch = Vec::with_capacity(BATCH_MAX_LINES);
         let tick = Duration::from_millis(200);
         loop {
-            let item = if *shutdown.borrow() {
-                rx.try_recv().ok()
-            } else if batch.is_empty() {
-                tokio::select! {
-                    biased;
-                    v = rx.recv() => v,
-                    _ = shutdown.changed() => rx.try_recv().ok(),
-                }
-            } else {
-                tokio::select! {
-                    biased;
-                    v = rx.recv() => v,
-                    _ = shutdown.changed() => rx.try_recv().ok(),
-                    () = tokio::time::sleep(tick) => {
-                        flush_stream_batch(&export, stream, &destinations, &NEXT_DELIVERY, &mut batch).await;
-                        continue;
-                    }
-                }
+            let Some(item) =
+                recv_or_tick(&mut rx, &mut shutdown, (!batch.is_empty()).then_some(tick)).await
+            else {
+                flush_stream_batch(&export, stream, &destinations, &NEXT_DELIVERY, &mut batch)
+                    .await;
+                continue;
             };
             let Some(line) = item else {
                 if !batch.is_empty() {
@@ -331,24 +342,18 @@ fn spawn_audit_worker(
         let mut pending_bytes: usize = 0;
         let tick = Duration::from_millis(250);
         loop {
-            let next = if *shutdown.borrow() {
-                rx.try_recv().ok()
-            } else if buf.is_empty() {
-                tokio::select! {
-                    biased;
-                    v = rx.recv() => v,
-                    _ = shutdown.changed() => rx.try_recv().ok(),
-                }
-            } else {
-                tokio::select! {
-                    biased;
-                    v = rx.recv() => v,
-                    _ = shutdown.changed() => rx.try_recv().ok(),
-                    () = tokio::time::sleep(tick) => {
-                        ship_audit_batch(&export, &destinations, &mut buf, &mut pending_bytes, &mut shutdown).await;
-                        continue;
-                    }
-                }
+            let Some(next) =
+                recv_or_tick(&mut rx, &mut shutdown, (!buf.is_empty()).then_some(tick)).await
+            else {
+                ship_audit_batch(
+                    &export,
+                    &destinations,
+                    &mut buf,
+                    &mut pending_bytes,
+                    &mut shutdown,
+                )
+                .await;
+                continue;
             };
             let Some(ev) = next else {
                 if !buf.is_empty() {
