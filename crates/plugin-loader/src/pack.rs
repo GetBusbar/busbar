@@ -197,10 +197,6 @@ fn release_keys(flags: &[(String, String)]) -> Result<Vec<FirstPartyKey>, String
     }
 }
 
-fn canonical_sha256(m: &Manifest) -> String {
-    sha256_hex(&canonical_manifest_bytes(m))
-}
-
 fn canonical_cli(args: &[String]) -> Result<String, String> {
     let (path, flags) = release_args(args, &["out"])?;
     let p = tarball::unpack(&read_file(&path)?)
@@ -220,15 +216,6 @@ fn canonical_cli(args: &[String]) -> Result<String, String> {
         m.publisher,
         m.sha256,
     ))
-}
-
-fn release_checks() -> Result<release_trust::Checks, String> {
-    let now = release_trust::try_now().map_err(|e| e.to_string())?;
-    Ok(release_trust::Checks {
-        now,
-        keys_floor: 0,
-        enforce_expiry: true,
-    })
 }
 
 fn public_key(spec: &str) -> Result<ReleaseKey, String> {
@@ -269,13 +256,9 @@ fn write_file(path: &str, bytes: &[u8]) -> Result<(), String> {
 }
 
 fn validate_manifest_structure(m: &Manifest, lib: &[u8], prefix: &str) -> Result<(), String> {
-    busbar_plugin_loader::sign::validate_structure(
-        m,
-        lib,
-        &busbar_plugin_loader::supported_abi,
-        busbar_plugin_loader::sign::HOST_IDENTITY,
-    )
-    .map_err(|e| format!("{prefix}: {e}"))
+    use busbar_plugin_loader::{sign, supported_abi};
+    sign::validate_structure(m, lib, &supported_abi, sign::HOST_IDENTITY)
+        .map_err(|e| format!("{prefix}: {e}"))
 }
 
 pub(crate) fn release_entry(
@@ -295,11 +278,17 @@ pub(crate) fn release_entry(
         return Err("already signed or sealed; a release lists the UNSIGNED tarballs".to_string());
     }
     let bytes = canonical_manifest_bytes(m);
+    let (name, version, target, sha256) = (
+        m.name.clone(),
+        m.version.clone(),
+        target.to_string(),
+        sha256_hex(&bytes),
+    );
     Ok(release_trust::Target {
-        name: m.name.clone(),
-        version: m.version.clone(),
-        target: target.to_string(),
-        sha256: sha256_hex(&bytes),
+        name,
+        version,
+        target,
+        sha256,
         length: bytes.len() as u64,
         attest: None,
     })
@@ -505,7 +494,7 @@ fn seal_cli(args: &[String]) -> Result<String, String> {
         "sealed {} v{} target={target} root={root} canonical-sha256={} tarball-sha256={} -> {out}",
         m.name,
         m.version,
-        canonical_sha256(&m),
+        sha256_hex(&canonical_manifest_bytes(&m)),
         sha256_hex(&sealed)
     ))
 }
@@ -530,7 +519,12 @@ pub(crate) fn verify_first_party(
     if m.signature.trim().is_empty() {
         return Err("the manifest carries no seal or signature".into());
     }
-    first_party_signer_for(m, &up.lib_bytes, roots, release_checks()?, target)
+    let checks = release_trust::Checks {
+        now: release_trust::try_now().map_err(|e| e.to_string())?,
+        keys_floor: 0,
+        enforce_expiry: true,
+    };
+    first_party_signer_for(m, &up.lib_bytes, roots, checks, target)
         .map(|k| k.id.clone())
         .map_err(|unverified| unverified.naming_trusted_keys())
 }
@@ -554,7 +548,7 @@ fn verify_cli(args: &[String]) -> ExitCode {
         }
         Ok(format!(
             "VERIFIED {p} name={} version={} kind={} target={target} root={key_id} lib-sha256={} canonical-sha256={}",
-            m.name, m.version, m.kind, m.sha256.to_ascii_lowercase(), canonical_sha256(&m)
+            m.name, m.version, m.kind, m.sha256.to_ascii_lowercase(), sha256_hex(&canonical_manifest_bytes(&m))
         ))
     };
     match run() {
@@ -595,29 +589,9 @@ struct Flags {
 const FORMER_NAME: &str = "former-name";
 
 fn parse_flags(args: &[String]) -> Result<Flags, String> {
-    const KNOWN: &[&str] = &[
-        "lib",
-        "name",
-        "alias",
-        "kind",
-        "version",
-        "publisher",
-        "out",
-        "abi-version",
-        "description",
-        "homepage",
-        "license",
-        "needs-prompt",
-        "needs-user",
-        "settings-schema-file",
-        "declares-file",
-        FORMER_NAME,
-    ];
     let mut map = HashMap::new();
-    let mut allow_unsigned = false;
-    let mut schema_derived = false;
+    let (mut allow_unsigned, mut schema_derived, mut native) = (false, false, false);
     let mut former_names = Vec::new();
-    let mut native = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let bool_flag = match a.as_str() {
@@ -635,7 +609,11 @@ fn parse_flags(args: &[String]) -> Result<Flags, String> {
         let Some(name) = a.strip_prefix("--") else {
             return Err(format!("unexpected argument '{a}'"));
         };
-        if !KNOWN.contains(&name) {
+        if name != "license"
+            && !"lib name alias kind version publisher out abi-version description homepage needs-prompt needs-user settings-schema-file declares-file former-name"
+                .split(' ')
+                .any(|k| k == name)
+        {
             return Err(format!("unknown flag --{name}"));
         }
         let Some(v) = it.next() else {
@@ -811,12 +789,8 @@ fn complete_manifest(
     }
     let payload = busbar_contract::json::to_vec(&manifest)
         .map_err(|e| format!("cannot encode manifest for inspection: {e}"))?;
-    let (status, stdout, stderr) = run_bounded_command(
-        cmd,
-        &payload,
-        1024 * 1024,
-        std::time::Duration::from_secs(30),
-    )?;
+    let (status, stdout, stderr) =
+        run_bounded_command(cmd, &payload, 1024 * 1024, Duration::from_secs(30))?;
     if !status.success() {
         let msg = String::from_utf8_lossy(&stderr).trim().to_owned();
         return Err(if msg.is_empty() {
@@ -829,19 +803,12 @@ fn complete_manifest(
         .map_err(|e| format!("isolated inspector returned invalid JSON: {e}"))?;
     let completed: Manifest = busbar_contract::json::from_value(&val)
         .map_err(|e| format!("isolated inspector returned invalid manifest: {e}"))?;
-    if (
-        &completed.name,
-        &completed.alias,
-        &completed.kind,
-        &completed.publisher,
-        &completed.sha256,
-    ) != (
-        &manifest.name,
-        &manifest.alias,
-        &manifest.kind,
-        &manifest.publisher,
-        &sha256_hex(lib_bytes),
-    ) {
+    let id_ok = completed.name == manifest.name
+        && completed.alias == manifest.alias
+        && completed.kind == manifest.kind
+        && completed.publisher == manifest.publisher
+        && completed.sha256 == sha256_hex(lib_bytes);
+    if !id_ok {
         return Err("isolated inspector returned mismatched manifest identity".into());
     }
     Ok(completed)
@@ -856,20 +823,48 @@ impl Drop for InspectTempDir {
 }
 
 #[cfg(not(unix))]
-fn read_file_capped(path: &std::path::Path, limit: usize) -> Result<Vec<u8>, String> {
-    use std::io::Read as _;
-    let f = std::fs::File::open(path)
-        .map_err(|e| format!("isolated native inspector read failed: {e}"))?;
-    let mut buf = Vec::new();
-    f.take(limit as u64 + 1)
-        .read_to_end(&mut buf)
-        .map_err(|e| format!("isolated native inspector read failed: {e}"))?;
-    if buf.len() > limit {
-        return Err(format!(
-            "isolated native inspector output exceeded {limit} bytes"
-        ));
-    }
-    Ok(buf)
+type PipeCap = (
+    std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    std::sync::mpsc::Receiver<Result<(), String>>,
+);
+
+#[cfg(not(unix))]
+fn spawn_pipe_reader<R: std::io::Read + Send + 'static>(
+    mut r: R,
+    max: usize,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    over: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> PipeCap {
+    use std::sync::{atomic::Ordering, mpsc, Arc, Mutex};
+    let (buf, (tx, rx)) = (Arc::new(Mutex::new(Vec::new())), mpsc::sync_channel(1));
+    let b = Arc::clone(&buf);
+    std::thread::spawn(move || {
+        let mut chunk = [0u8; 8192];
+        let res = loop {
+            if stop.load(Ordering::Acquire) {
+                break Ok(());
+            }
+            match r.read(&mut chunk) {
+                Ok(0) => break Ok(()),
+                Ok(_) if stop.load(Ordering::Acquire) => break Ok(()),
+                Ok(n) => {
+                    let mut g = b.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if g.len().saturating_add(n) > max {
+                        over.store(true, Ordering::Release);
+                        break Err(format!(
+                            "isolated native inspector output exceeded {max} bytes"
+                        ));
+                    }
+                    g.extend_from_slice(&chunk[..n]);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) => break Err(format!("isolated native inspector read failed: {e}")),
+            }
+        };
+        drop(r);
+        let _ = tx.send(res);
+    });
+    (buf, rx)
 }
 
 fn kill_reap(child: &mut Child, err: String) -> String {
@@ -904,6 +899,38 @@ fn drain_stream(
     }
 }
 
+fn wait_bounded(
+    child: &mut Child,
+    deadline: Instant,
+    timeout: Duration,
+    mut poll: impl FnMut() -> Result<(), String>,
+) -> Result<ExitStatus, String> {
+    loop {
+        if let Err(e) = poll() {
+            return Err(kill_reap(child, e));
+        }
+        match child.try_wait() {
+            Ok(Some(st)) => return Ok(st),
+            Ok(None) if Instant::now() >= deadline => {
+                return Err(kill_reap(
+                    child,
+                    format!(
+                        "isolated native inspector timed out after {}s",
+                        timeout.as_secs()
+                    ),
+                ));
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(5)),
+            Err(e) => {
+                return Err(kill_reap(
+                    child,
+                    format!("isolated native inspector wait failed: {e}"),
+                ));
+            }
+        }
+    }
+}
+
 fn run_bounded_command(
     mut cmd: Command,
     payload: &[u8],
@@ -916,15 +943,14 @@ fn run_bounded_command(
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
-    let pid = std::process::id();
-    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("busbar-inspect-{pid}-{nanos}-{seq}"));
+    let dir = std::env::temp_dir().join(format!(
+        "busbar-inspect-{}-{nanos}-{}",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt as _;
-        builder.mode(0o700);
-    }
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
     builder
         .create(&dir)
         .map_err(|e| format!("inspector tempdir: {e}"))?;
@@ -937,12 +963,6 @@ fn run_bounded_command(
         .and_then(|mut f| f.write_all(payload))
         .map_err(|e| format!("inspector stdin write: {e}"))?;
     let in_ro = std::fs::File::open(&in_p).map_err(|e| format!("inspector stdin open: {e}"))?;
-    let timeout_msg = || {
-        format!(
-            "isolated native inspector timed out after {}s",
-            timeout.as_secs()
-        )
-    };
     let deadline = Instant::now() + timeout;
     #[cfg(unix)]
     {
@@ -953,7 +973,9 @@ fn run_bounded_command(
                 .map_err(|e| format!("inspector {tag} nonblock: {e}"))?;
             Ok::<_, String>((p, Stdio::from(OwnedFd::from(c))))
         };
-        let ((mut p_out, c_out), (mut p_err, c_err)) = (mk("stdout")?, mk("stderr")?);
+        let (p_out, c_out) = mk("stdout")?;
+        let (p_err, c_err) = mk("stderr")?;
+        let (mut p_out, mut p_err) = (p_out, p_err);
         let mut child = cmd
             .stdin(Stdio::from(in_ro))
             .stdout(c_out)
@@ -961,85 +983,63 @@ fn run_bounded_command(
             .spawn()
             .map_err(|e| format!("cannot spawn isolated native inspector: {e}"))?;
         let (mut stdout, mut stderr, mut oe, mut ee) = (Vec::new(), Vec::new(), false, false);
-        let mut drain = |oe: &mut bool, ee: &mut bool| -> Result<(), String> {
-            if !*oe {
-                *oe = drain_stream(&mut p_out, &mut stdout, max)?;
-            }
-            if !*ee {
-                *ee = drain_stream(&mut p_err, &mut stderr, max)?;
-            }
+        let mut drain = || -> Result<(), String> {
+            oe = oe || drain_stream(&mut p_out, &mut stdout, max)?;
+            ee = ee || drain_stream(&mut p_err, &mut stderr, max)?;
             Ok(())
         };
-        let status = loop {
-            if let Err(e) = drain(&mut oe, &mut ee) {
-                return Err(kill_reap(&mut child, e));
-            }
-            match child.try_wait() {
-                Ok(Some(st)) => {
-                    drain(&mut oe, &mut ee)?;
-                    break st;
-                }
-                Ok(None) if Instant::now() >= deadline => {
-                    return Err(kill_reap(&mut child, timeout_msg()))
-                }
-                Ok(None) => std::thread::sleep(Duration::from_millis(5)),
-                Err(e) => {
-                    return Err(kill_reap(
-                        &mut child,
-                        format!("isolated native inspector wait failed: {e}"),
-                    ))
-                }
-            }
-        };
+        let status = wait_bounded(&mut child, deadline, timeout, &mut drain)?;
+        drain()?;
         Ok((status, stdout, stderr))
     }
     #[cfg(not(unix))]
     {
-        let (out_p, err_p) = (dir.join("out"), dir.join("err"));
-        let new_f = |p: &Path| {
-            std::fs::OpenOptions::new()
-                .create_new(true)
-                .read(true)
-                .write(true)
-                .open(p)
-        };
-        let (out_f, err_f) = (
-            new_f(&out_p).map_err(|e| format!("stdout: {e}"))?,
-            new_f(&err_p).map_err(|e| format!("stderr: {e}"))?,
-        );
+        use std::sync::{atomic::AtomicBool, Arc};
         let mut child = cmd
             .stdin(Stdio::from(in_ro))
-            .stdout(Stdio::from(out_f))
-            .stderr(Stdio::from(err_f))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| format!("cannot spawn isolated native inspector: {e}"))?;
-        let over = |p: &Path| std::fs::metadata(p).is_ok_and(|m| m.len() > max as u64);
-        let status = loop {
-            if over(&out_p) || over(&err_p) {
-                return Err(kill_reap(
-                    &mut child,
-                    format!("isolated native inspector output exceeded {max} bytes"),
-                ));
+        let (stop, over) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let (ob, orx) = spawn_pipe_reader(
+            child.stdout.take().ok_or("stdout pipe")?,
+            max,
+            Arc::clone(&stop),
+            Arc::clone(&over),
+        );
+        let (eb, erx) = spawn_pipe_reader(
+            child.stderr.take().ok_or("stderr pipe")?,
+            max,
+            Arc::clone(&stop),
+            Arc::clone(&over),
+        );
+        let over_err = || format!("isolated native inspector output exceeded {max} bytes");
+        let status = wait_bounded(&mut child, deadline, timeout, || {
+            (!over.load(Ordering::Acquire))
+                .then_some(())
+                .ok_or_else(over_err)
+        })
+        .inspect_err(|_| stop.store(true, Ordering::Release))?;
+        let drain_end = Instant::now() + Duration::from_millis(50);
+        for rx in [&orx, &erx] {
+            if let Ok(Err(e)) = rx.recv_timeout(drain_end.saturating_duration_since(Instant::now()))
+            {
+                stop.store(true, Ordering::Release);
+                return Err(e);
             }
-            match child.try_wait() {
-                Ok(Some(st)) => break st,
-                Ok(None) if Instant::now() >= deadline => {
-                    return Err(kill_reap(&mut child, timeout_msg()))
-                }
-                Ok(None) => std::thread::sleep(Duration::from_millis(10)),
-                Err(e) => {
-                    return Err(kill_reap(
-                        &mut child,
-                        format!("isolated native inspector wait failed: {e}"),
-                    ))
-                }
-            }
+        }
+        stop.store(true, Ordering::Release);
+        if over.load(Ordering::Acquire) {
+            return Err(over_err());
+        }
+        let take = |b: Arc<std::sync::Mutex<Vec<u8>>>| {
+            std::mem::take(&mut *b.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
         };
-        Ok((
-            status,
-            read_file_capped(&out_p, max)?,
-            read_file_capped(&err_p, max)?,
-        ))
+        Ok((status, take(ob), take(eb)))
     }
 }
 
