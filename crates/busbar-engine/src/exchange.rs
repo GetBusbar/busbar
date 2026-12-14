@@ -12,6 +12,7 @@
 //! status, delivery and the usage the plane's LEDGER rows state.
 
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use busbar_host::carriers::{DialError, Request, Respond, Upstream};
 use busbar_host::kinds::{method_and_target, Event, Plane};
@@ -146,6 +147,10 @@ pub(crate) async fn run<R: Respond>(
         output_gate_buf: serving.has_output_hooks.then(Vec::new),
         records: Some(&serving.records),
         subject,
+        provider: match meter.principal {
+            Some(crate::authn::Principal::Identity { provider, .. }) => Some(provider.as_str()),
+            _ => None,
+        },
         keys: meter.keys,
         push: serving.push.as_deref(),
         grants: Some(grants),
@@ -997,22 +1002,7 @@ async fn drain_asks<'m, R: Respond>(
                         Ok(())
                     };
                     match admitted {
-                        Ok(()) => {
-                            serving
-                                .channels
-                                .attach(
-                                    (
-                                        std::sync::Arc::clone(&serving.plane),
-                                        std::sync::Arc::clone(&serving.transport),
-                                        std::sync::Arc::clone(&serving.signals),
-                                    ),
-                                    m,
-                                    &[],
-                                    client.subject,
-                                    &ch,
-                                )
-                                .await
-                        }
+                        Ok(()) => attach_channel(serving, m, &[], client.subject, &ch).await,
                         Err(why) => Err(why),
                     }
                 }
@@ -1335,18 +1325,12 @@ async fn answers<R: Respond>(
     meter: Meter<'_>,
 ) -> Result<Vec<(u32, Vec<u8>)>, String> {
     client.settle().await;
-    let caller = client.caller();
-    let mut pieces: Vec<(u32, Vec<u8>)> = client
-        .failed
-        .drain(..)
-        .map(|key| (p::P_STORE_FAILED, key))
-        .collect();
-    append_core_pieces(
-        (&serving.records, serving.snapshot.term.as_str()),
-        caller.as_ref(),
+    let mut pieces = drain_core_pieces(
+        serving,
+        client,
         Some(grants),
-        (&mut asks.lookups, &mut client.committed, &mut asks.entitles),
-        &mut pieces,
+        &mut asks.lookups,
+        &mut asks.entitles,
     )
     .await?;
     if let Some(bytes) = crate::push::answer_judges(&mut asks.judges).await? {
@@ -1428,6 +1412,7 @@ fn issue_tickets<R: Respond>(
         let issued = match (client.keys, client.subject) {
             (Some(keys), Some(subject)) => keys.issue_ticket(crate::authn::TicketSpec {
                 subject: subject.to_owned(),
+                provider: client.provider.map(str::to_owned),
                 grants: client.grants.cloned().unwrap_or_default(),
                 group: client.unit.group.clone(),
                 key: client.unit.key.clone(),
@@ -2402,6 +2387,30 @@ impl Tried {
 /// records out as they come. An exchange 0 that fails lets the walk try the next member, as does a later one the
 /// plane classes a failure before the client has anything; any other later exchange that fails is the plane's to
 /// render (P_ERROR on that exchange).
+async fn drain_core_pieces<R: Respond>(
+    serving: &Serving,
+    client: &mut ToClient<'_, R>,
+    grants: Option<&Grants>,
+    lookups: &mut Vec<(u32, u32, Vec<u8>)>,
+    entitles: &mut Vec<(u32, String)>,
+) -> Result<Vec<(u32, Vec<u8>)>, String> {
+    let caller = client.caller();
+    let mut pieces: Vec<(u32, Vec<u8>)> = client
+        .failed
+        .drain(..)
+        .map(|k| (p::P_STORE_FAILED, k))
+        .collect();
+    append_core_pieces(
+        (&serving.records, serving.snapshot.term.as_str()),
+        caller.as_ref(),
+        grants,
+        (lookups, &mut client.committed, entitles),
+        &mut pieces,
+    )
+    .await?;
+    Ok(pieces)
+}
+
 async fn attempt<R: Respond>(
     serving: &Serving,
     session: &mut SessionHandle,
@@ -2618,18 +2627,10 @@ async fn exchanges<R: Respond>(
             let m = ex.method.as_deref().unwrap_or("POST");
             let p = ex.path.as_deref().unwrap_or("/");
             let named = client.unit.named.as_deref();
-            if let Err(reject) =
-                gate_send_payload(serving, member, named, (m, p, attempt_no > 1), &mut ex.body)
-                    .await
+            for payload in std::iter::once(&mut ex.body).chain(ex.chunks.iter_mut().map(|(_, c)| c))
             {
-                reject_hook(Some((plane, req, req_body)), client, &reject);
-                return Ok(Tried::Served {
-                    status: u32::from(reject.status),
-                });
-            }
-            for (_, chunk) in &mut ex.chunks {
                 if let Err(reject) =
-                    gate_send_payload(serving, member, named, (m, p, attempt_no > 1), chunk).await
+                    gate_send_payload(serving, member, named, (m, p, attempt_no > 1), payload).await
                 {
                     reject_hook(Some((plane, req, req_body)), client, &reject);
                     return Ok(Tried::Served {
@@ -2783,93 +2784,69 @@ async fn exchanges<R: Respond>(
         let mut init_chunks = std::mem::take(&mut ex.chunks);
         let mut sent_any = false;
         let up_conn = loop {
-            let reached = if fresh_only {
-                match Upstream::dial_judged(
-                    up_transport,
-                    &member.host,
-                    member.port,
-                    tls,
-                    reach,
-                    up_alpn,
-                )
-                .await
-                {
-                    Ok(mut up) if open_stream => {
-                        if ex.open_body && (is_msg || !up.is_multiplex()) {
-                            Err(
-                                "open-body stream requires a multiplexed byte-stream transport"
-                                    .to_owned(),
-                            )
-                        } else {
-                            sent_any = true;
-                            let opened = up.open(head.as_bytes()).await;
-                            let sent = if opened.is_ok() && ex.open_body {
-                                let mut r = Ok(());
-                                for (mf, mb) in init_chunks.drain(..) {
-                                    if r.is_ok() {
-                                        r = send_up_chunk(
-                                            &mut up,
-                                            frame_minter.as_deref(),
-                                            &mut chain_state,
-                                            false,
-                                            (mf.unwrap_or(0), &mb),
-                                        )
-                                        .await;
-                                    }
-                                }
-                                r
-                            } else {
-                                opened
-                            };
-                            sent.map(|()| (up, false))
-                        }
-                    }
-                    Ok(mut up) => {
-                        sent_any = true;
-                        up.send(head.as_bytes(), &ex.body)
-                            .await
-                            .map(|()| (up, false))
-                    }
-                    Err(DialError::Untrusted(why)) if first => {
-                        // rc1's Verify refusal: the far end is not the one the operator configured, and no request byte went.
-                        warn(&format!("member {} was not trusted: {why}", member.name));
-                        let text = "the counterparty is not trusted";
-                        return Ok(Tried::fail(403, refused::R_NOT_TRUSTED, text));
-                    }
-                    Err(why) => Err(format!("was not dialled: {why}")),
-                }
+            let dialed = if fresh_only {
+                Upstream::dial_judged(up_transport, &member.host, member.port, tls, reach, up_alpn)
+                    .await
+                    .map(|up| (up, false))
             } else {
-                match Upstream::checkout_judged(
-                    &serving.transport,
-                    &member.host,
-                    member.port,
-                    tls,
-                    reach,
-                )
-                .await
-                {
-                    Ok((mut up, reused)) => match up.send(head.as_bytes(), &ex.body).await {
-                        Ok(()) => {
-                            sent_any = true;
-                            Ok((up, reused))
-                        }
-                        Err(_) if reused && repeatable => {
-                            fresh_only = true;
-                            continue;
-                        }
-                        Err(why) => {
-                            sent_any = true;
-                            Err(why)
-                        }
-                    },
-                    Err(DialError::Untrusted(why)) if first => {
-                        // rc1's Verify refusal: the far end is not the one the operator configured, and no request byte went.
-                        warn(&format!("member {} was not trusted: {why}", member.name));
-                        let text = "the counterparty is not trusted";
-                        return Ok(Tried::fail(403, refused::R_NOT_TRUSTED, text));
+                Upstream::checkout_judged(&serving.transport, &member.host, member.port, tls, reach)
+                    .await
+            };
+            let reached = match dialed {
+                Ok((mut up, false)) if open_stream => {
+                    if ex.open_body && (is_msg || !up.is_multiplex()) {
+                        Err(
+                            "open-body stream requires a multiplexed byte-stream transport"
+                                .to_owned(),
+                        )
+                    } else {
+                        sent_any = true;
+                        let opened = up.open(head.as_bytes()).await;
+                        let sent = if opened.is_ok() && ex.open_body {
+                            let mut r = Ok(());
+                            for (mf, mb) in init_chunks.drain(..) {
+                                if r.is_ok() {
+                                    r = send_up_chunk(
+                                        &mut up,
+                                        frame_minter.as_deref(),
+                                        &mut chain_state,
+                                        false,
+                                        (mf.unwrap_or(0), &mb),
+                                    )
+                                    .await;
+                                }
+                            }
+                            r
+                        } else {
+                            opened
+                        };
+                        sent.map(|()| (up, false))
                     }
-                    Err(why) => Err(format!("was not dialled: {why}")),
                 }
+                Ok((mut up, reused)) => match up.send(head.as_bytes(), &ex.body).await {
+                    Ok(()) => {
+                        sent_any = true;
+                        Ok((up, reused))
+                    }
+                    Err(_) if reused && repeatable => {
+                        fresh_only = true;
+                        continue;
+                    }
+                    Err(why) => {
+                        sent_any = true;
+                        Err(why)
+                    }
+                },
+                Err(DialError::Untrusted(why)) if first => {
+                    // rc1's Verify refusal: the far end is not the one the operator configured, and no request byte went.
+                    warn(&format!("member {} was not trusted: {why}", member.name));
+                    return Ok(Tried::fail(
+                        403,
+                        refused::R_NOT_TRUSTED,
+                        "the counterparty is not trusted",
+                    ));
+                }
+                Err(why) => Err(format!("was not dialled: {why}")),
             };
             let (mut up, reused) = match reached {
                 Ok(pair) => pair,
@@ -3403,18 +3380,12 @@ async fn apply_ups<R: Respond>(
         if !has_core_asks {
             break;
         }
-        let caller = client.caller();
-        let mut pieces: Vec<(u32, Vec<u8>)> = client
-            .failed
-            .drain(..)
-            .map(|key| (p::P_STORE_FAILED, key))
-            .collect();
-        append_core_pieces(
-            (&serving.records, serving.snapshot.term.as_str()),
-            caller.as_ref(),
+        let mut pieces = drain_core_pieces(
+            serving,
+            client,
             client.grants,
-            (&mut ups.lookups, &mut client.committed, &mut ups.entitles),
-            &mut pieces,
+            &mut ups.lookups,
+            &mut ups.entitles,
         )
         .await?;
         if wake_now {
@@ -3433,6 +3404,24 @@ async fn apply_ups<R: Respond>(
     Ok(())
 }
 
+async fn attach_channel(
+    serving: &Serving,
+    member: &Member,
+    minted: &[(Box<str>, SecureVec)],
+    subject: Option<&str>,
+    ch: &crate::channel::ChannelAsk,
+) -> Result<crate::channel::Attachment, String> {
+    let h = (
+        Arc::clone(&serving.plane),
+        Arc::clone(&serving.transport),
+        Arc::clone(&serving.signals),
+    );
+    serving
+        .channels
+        .attach(h, member, minted, subject, ch)
+        .await
+}
+
 /// Attaches every queued `CHANNEL` ask on `member`, delivers `P_CHANNEL` (or `P_ERROR`), and applies its outputs.
 async fn drain_channels<R: Respond>(
     target: (&Serving, &Member, &[(Box<str>, SecureVec)]),
@@ -3448,20 +3437,7 @@ async fn drain_channels<R: Respond>(
         if rounds > MAX_EXCHANGES {
             return Err("the plane opened more channels than one attempt may".into());
         }
-        let attached = serving
-            .channels
-            .attach(
-                (
-                    std::sync::Arc::clone(&serving.plane),
-                    std::sync::Arc::clone(&serving.transport),
-                    std::sync::Arc::clone(&serving.signals),
-                ),
-                member,
-                minted,
-                client.subject,
-                &ch,
-            )
-            .await;
+        let attached = attach_channel(serving, member, minted, client.subject, &ch).await;
         let mut relay = Relay::new(ch.exchange, None, (serving, &member.upstream));
         match attached {
             Ok(att) => {
@@ -4515,6 +4491,7 @@ struct ToClient<'o, R: Respond> {
     /// subject, and the keys of those it could not write.
     records: Option<&'o crate::records::Records>,
     subject: Option<&'o str>,
+    provider: Option<&'o str>,
     keys: Option<&'o crate::authn::Keys>,
     push: Option<&'o crate::push::PushHub>,
     grants: Option<&'o Grants>,
@@ -4562,6 +4539,7 @@ impl<'a, R: Respond> ToClient<'a, R> {
             stamp: None,
             records: None,
             subject: None,
+            provider: None,
             keys: None,
             push: None,
             grants: None,
@@ -4913,13 +4891,13 @@ fn full() -> String {
 type SignedOut = (
     Vec<(Box<str>, SecureVec)>,
     Option<SecureVec>,
-    Option<std::sync::Arc<busbar_host::mint::Minter>>,
+    Option<Arc<busbar_host::mint::Minter>>,
 );
 
 fn member_minter<'a>(
     serving: &'a Serving,
     member: &Member,
-) -> Option<&'a std::sync::Arc<busbar_host::mint::Minter>> {
+) -> Option<&'a Arc<busbar_host::mint::Minter>> {
     serving
         .snapshot
         .members

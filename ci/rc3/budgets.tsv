@@ -53,9 +53,16 @@
 # drop-new without chain break, money stall latch, RootStamp mtime cache, H2 abort-on-close + bounded reset_streams,
 # trust in-flight retain, busbar-migrate pre-seal validation) + RunUsage duplicate-poll dedupe + explicit token_private_reach:
 # 60,498 / 60,500 (-2 under C-43 ceiling).
+# MR 11 (Pass 5 Strict Zero-H/M Closure): closes Codex Pass 4 (1H/15M/1L) + Opus (2L): active admin-auth overlay
+# rebuild with fresh verifiers & wholesale verifier prune, candidate signer self-lockout + unconditional /overlay/root
+# lockout check, atomic config+admin_auth overlay commit, serialized If-Match key mutations, issuer::judge in rebuild(),
+# money Writer CAS watermark probe on post-drop unlatch, SHA-256 RootStamp + multi-bundle OS fallback, cooperative H2
+# accounting-safe close + non-stranding spawn_ready, provider-scoped ticket owner, flush-before-stamp_final shutdown,
+# WorkBook carry-over across reload, strict origin validation on providers.<p>.private_reach, busbar-migrate unset+pre-seal
+# checks, single-lookup versions.diff + genuine exchange.rs/rendezvous.rs/pipeline.rs dedupe: 60,496 / 60,500.
 busbar-errors	48
-busbar-core	1847
-busbar-admin	9518
-busbar-config	5691
-busbar-host	9858
-busbar-engine	33536
+busbar-core	1848
+busbar-admin	9480
+busbar-config	5720
+busbar-host	9867
+busbar-engine	33533

@@ -308,6 +308,18 @@ pub(crate) struct DatagramLeg {
     closed: bool,
 }
 
+macro_rules! dg_call {
+    ($self:ident, $what:expr, $kind:expr, $call:expr) => {{
+        let mut buf = BufQueues::global().acquire(OUT_MAX);
+        let ans = ($call)(&mut $self.session, &mut buf)
+            .map_err(|e| format!("datagram {}: {e:?}", $what))?;
+        if ans.status != Status::OK {
+            return Err(format!("datagram {} status {}", $what, ans.status.0));
+        }
+        decode_actions(ans.records(), $kind, &mut $self.wire)
+    }};
+}
+
 impl DatagramLeg {
     /// Opens an accepted caller media leg (`CONN_ACCEPT`) and returns `(leg, local_answer)`.
     pub(crate) async fn accept(
@@ -890,15 +902,12 @@ impl DatagramLeg {
     }
 
     fn event_sync(&mut self, ev: u32, arg: &[u8]) -> Result<Vec<Action>, String> {
-        let mut buf = BufQueues::global().acquire(OUT_MAX);
-        let ans = self
-            .session
-            .event(&mut buf, ev, arg)
-            .map_err(|e| format!("datagram event: {e:?}"))?;
-        if ans.status != Status::OK {
-            return Err(format!("datagram event status {}", ans.status.0));
-        }
-        decode_actions(ans.records(), TransportCall::Other, &mut self.wire)
+        dg_call!(
+            self,
+            "event",
+            TransportCall::Other,
+            |s: &mut TransportSession, b| s.event(b, ev, arg)
+        )
     }
 
     fn datagram_sync(
@@ -907,27 +916,21 @@ impl DatagramLeg {
         flags: u32,
         bytes: &[u8],
     ) -> Result<Vec<Action>, String> {
-        let mut buf = BufQueues::global().acquire(OUT_MAX);
-        let ans = self
-            .session
-            .datagram(&mut buf, path, flags, bytes)
-            .map_err(|e| format!("datagram recv: {e:?}"))?;
-        if ans.status != Status::OK {
-            return Err(format!("datagram recv status {}", ans.status.0));
-        }
-        decode_actions(ans.records(), TransportCall::Other, &mut self.wire)
+        dg_call!(
+            self,
+            "recv",
+            TransportCall::Other,
+            |s: &mut TransportSession, b| s.datagram(b, path, flags, bytes)
+        )
     }
 
     fn timer_sync(&mut self) -> Result<Vec<Action>, String> {
-        let mut buf = BufQueues::global().acquire(OUT_MAX);
-        let ans = self
-            .session
-            .timer(&mut buf)
-            .map_err(|e| format!("datagram timer: {e:?}"))?;
-        if ans.status != Status::OK {
-            return Err(format!("datagram timer status {}", ans.status.0));
-        }
-        decode_actions(ans.records(), TransportCall::Timer, &mut self.wire)
+        dg_call!(
+            self,
+            "timer",
+            TransportCall::Timer,
+            |s: &mut TransportSession, b| s.timer(b)
+        )
     }
 
     fn emit_sync(
@@ -937,29 +940,19 @@ impl DatagramLeg {
         arg: u32,
         body: &[u8],
     ) -> Result<Vec<Action>, String> {
-        let mut buf = BufQueues::global().acquire(OUT_MAX);
         let parts_arr = [Bytes::new(body)];
         let parts: &[Bytes<'_>] = if pieces & t::E_BODY != 0 {
             &parts_arr
         } else {
             &[]
         };
-        let ans = self
-            .session
-            .emit(&mut buf, stream, pieces, arg, 0, parts)
-            .map_err(|e| format!("datagram emit: {e:?}"))?;
-        if ans.status != Status::OK {
-            return Err(format!("datagram emit status {}", ans.status.0));
-        }
-        decode_actions(
-            ans.records(),
-            TransportCall::Emit {
-                piece: pieces,
-                stream,
-                head: &[],
-            },
-            &mut self.wire,
-        )
+        let kind = TransportCall::Emit {
+            piece: pieces,
+            stream,
+            head: &[],
+        };
+        dg_call!(self, "emit", kind, |s: &mut TransportSession, b| s
+            .emit(b, stream, pieces, arg, 0, parts))
     }
 }
 
