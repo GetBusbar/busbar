@@ -52,7 +52,7 @@ pub fn env_credential(plane: &str) -> String {
         w.chars()
             .map(|c| c.to_ascii_uppercase())
             .map(|c| {
-                if c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_' {
+                if c.is_ascii_alphanumeric() || c == '_' {
                     c
                 } else {
                     '_'
@@ -112,13 +112,12 @@ fn binding(token: &str, resource: &str) -> Binding {
     let Ok(claims) = json::parse_value(&decoded) else {
         return Binding::Opaque;
     };
-    let bound = match claims.get("aud") {
-        Some(aud) if aud.as_str() == Some(resource) => true,
-        Some(aud) => aud
-            .as_array()
-            .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some(resource))),
-        None => false,
-    };
+    let bound = claims.get("aud").is_some_and(|aud| {
+        aud.as_str() == Some(resource)
+            || aud
+                .as_array()
+                .is_some_and(|a| a.iter().any(|v| v.as_str() == Some(resource)))
+    });
     if bound {
         Binding::Bound
     } else {
@@ -213,7 +212,10 @@ impl Respond for LineRespond {
         Ok(())
     }
 
-    fn cut(&mut self) {}
+    fn cut(&mut self) {
+        self.body.clear();
+        self.ended = false;
+    }
 }
 
 struct LineSession {
@@ -319,14 +321,15 @@ fn pick_line_serving(servings: &[Serving]) -> Result<Option<(usize, Route)>, Str
         return Ok(None);
     };
     if let Some((other_idx, _)) = found.next() {
-        let one = servings
-            .get(first.0)
-            .map_or("", |s| crate::audit::instance_of(&s.snapshot.term));
-        let other = servings
-            .get(other_idx)
-            .map_or("", |s| crate::audit::instance_of(&s.snapshot.term));
+        let name = |i: usize| {
+            servings
+                .get(i)
+                .map_or("", |s| crate::audit::instance_of(&s.snapshot.term))
+        };
         return Err(format!(
-            "the plane instances `{one}` and `{other}` both open a session on their first line, and the process's own stdin/stdout carries one"
+            "the plane instances `{}` and `{}` both open a session on their first line, and the process's own stdin/stdout carries one",
+            name(first.0),
+            name(other_idx)
         ));
     }
     Ok(Some(first))
@@ -344,44 +347,38 @@ pub fn serve_stdio(node: Arc<Node>, max_line: usize) -> Result<u8, Refusal> {
 async fn serve_stdio_async(node: Arc<Node>, max_line: usize) -> u8 {
     const MAX_INFLIGHT: usize = 64;
     let servings = node.servings();
+    let fail = |msg: String| {
+        eprintln!("busbar: {msg}");
+        1
+    };
     let (serving_idx, route) = match pick_line_serving(&servings) {
         Ok(Some(pair)) => pair,
-        Ok(None) => {
-            eprintln!("busbar: `--stdio`: no configured plane serves a line route");
-            return 1;
-        }
-        Err(why) => {
-            eprintln!("busbar: stdio serve refused to start: {why}");
-            return 1;
-        }
+        Ok(None) => return fail("`--stdio`: no configured plane serves a line route".into()),
+        Err(why) => return fail(format!("stdio serve refused to start: {why}")),
     };
     let Some(serving) = servings.get(serving_idx) else {
-        eprintln!("busbar: `--stdio`: no configured plane serves a line route");
-        return 1;
+        return fail("`--stdio`: no configured plane serves a line route".into());
     };
     let plane = crate::audit::instance_of(&serving.snapshot.term).to_owned();
     let env = env_credential(&plane);
     let credential = std::env::var(&env).ok().filter(|c| !c.is_empty());
     if let Some(token) = credential.as_deref() {
         let Some(resource) = route.audience.as_deref() else {
-            eprintln!(
-                "busbar: {plane} stdio serve refused to start: the credential in {env} cannot be bound to this deployment: its `{plane}:` block states no canonical resource for a {CARRIER} session to be bound to."
-            );
-            return 1;
+            return fail(format!(
+                "{plane} stdio serve refused to start: the credential in {env} cannot be bound to this deployment: its `{plane}:` block states no canonical resource for a {CARRIER} session to be bound to."
+            ));
         };
         match binding(token, resource) {
             Binding::Deferred | Binding::Bound => {}
             Binding::Mismatch => {
-                eprintln!(
-                    "busbar: {plane} stdio serve refused to start: the credential in {env} carries an audience that does not identify this resource. Request a token whose `resource` (RFC 8707) is this deployment's `{plane}.canonical_uri`."
-                );
-                return 1;
+                return fail(format!(
+                    "{plane} stdio serve refused to start: the credential in {env} carries an audience that does not identify this resource. Request a token whose `resource` (RFC 8707) is this deployment's `{plane}.canonical_uri`."
+                ));
             }
             Binding::Opaque => {
-                eprintln!(
-                    "busbar: {plane} stdio serve refused to start: the credential in {env} carries no readable audience, so it cannot be shown to have been issued for this resource. A busbar-signed key or a JWT access token bound to `{plane}.canonical_uri` is required."
-                );
-                return 1;
+                return fail(format!(
+                    "{plane} stdio serve refused to start: the credential in {env} carries no readable audience, so it cannot be shown to have been issued for this resource. A busbar-signed key or a JWT access token bound to `{plane}.canonical_uri` is required."
+                ));
             }
         }
     }
@@ -390,10 +387,7 @@ async fn serve_stdio_async(node: Arc<Node>, max_line: usize) -> u8 {
         .await
     {
         Ok(adm) => adm,
-        Err(sentence) => {
-            eprintln!("busbar: {plane} stdio serve refused to start: {sentence}");
-            return 1;
-        }
+        Err(sentence) => return fail(format!("{plane} stdio serve refused to start: {sentence}")),
     };
 
     let carrier = NEXT_CARRIER.fetch_add(1, Ordering::Relaxed);
@@ -409,17 +403,12 @@ async fn serve_stdio_async(node: Arc<Node>, max_line: usize) -> u8 {
     let writer_handle = std::thread::Builder::new()
         .name("busbar-stdio-out".into())
         .spawn(move || {
-            let stdout = std::io::stdout();
-            let mut writer = stdout.lock();
+            let mut writer = std::io::stdout().lock();
             while let Some(mut line) = out_rx.blocking_recv() {
                 if !line.ends_with(b"\n") {
                     line.push(b'\n');
                 }
-                if let Err(e) = writer.write_all(&line) {
-                    let _ = failed_tx.send(e.to_string());
-                    return;
-                }
-                if let Err(e) = writer.flush() {
+                if let Err(e) = writer.write_all(&line).and_then(|()| writer.flush()) {
                     let _ = failed_tx.send(e.to_string());
                     return;
                 }
@@ -499,20 +488,13 @@ async fn serve_stdio_async(node: Arc<Node>, max_line: usize) -> u8 {
                 loop {
                     tokio::select! {
                         _ = &mut sig => break None,
-                        err = &mut failed_rx => {
-                            output_err = err.ok();
-                            break None;
-                        }
+                        err = &mut failed_rx => { output_err = err.ok(); break None; }
                         _ = eof_rx.wait_for(|&closed| closed), if !eof_signaled => {
                             eof_signaled = true;
                             let _ = stop_tx.send(true);
                             eof_deadline = Some(tokio::time::Instant::now() + DRAIN_GRACE);
                         }
-                        () = async {
-                            if let Some(at) = eof_deadline {
-                                tokio::time::sleep_until(at).await;
-                            }
-                        }, if eof_deadline.is_some() => break None,
+                        () = async { if let Some(at) = eof_deadline { tokio::time::sleep_until(at).await; } }, if eof_deadline.is_some() => break None,
                         p = Arc::clone(&inflight).acquire_owned() => break p.ok(),
                     }
                 }
@@ -526,34 +508,24 @@ async fn serve_stdio_async(node: Arc<Node>, max_line: usize) -> u8 {
     }
 
     let _ = stop_tx.send(true);
-    if output_err.is_some() {
-        units.abort_all();
-    } else {
-        let drained = tokio::time::timeout(DRAIN_GRACE, async {
+    if output_err.is_some()
+        || tokio::time::timeout(DRAIN_GRACE, async {
             while units.join_next().await.is_some() {}
         })
-        .await;
-        if drained.is_err() {
-            units.abort_all();
-        }
+        .await
+        .is_err()
+    {
+        units.abort_all();
     }
-
     session.close().await;
     drop(session);
     drop(out_tx);
     if let Ok(handle) = writer_handle {
         let _ = handle.join();
     }
-
     match (input_err, output_err) {
-        (Some(error), _) => {
-            eprintln!("busbar: line input failed: {error}");
-            1
-        }
-        (None, Some(error)) => {
-            eprintln!("busbar: line output failed: {error}");
-            1
-        }
+        (Some(error), _) => fail(format!("line input failed: {error}")),
+        (None, Some(error)) => fail(format!("line output failed: {error}")),
         (None, None) => 0,
     }
 }
