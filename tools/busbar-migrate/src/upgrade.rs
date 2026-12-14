@@ -81,15 +81,18 @@ pub fn plan(
 /// value-free BUSBAR-3411 line.
 fn strip_metadata_carve_outs(doc: &mut Value, report: &mut Vec<String>) {
     let mut paths: Vec<String> = Vec::new();
-    if let Some(sec) = doc
-        .as_mapping_mut()
-        .and_then(|r| r.get_key_mut("security"))
-        .and_then(Value::as_mapping_mut)
-    {
-        for key in ["allow_metadata_hosts", "allow_all_metadata"] {
-            if sec.remove_key(key).is_some() {
-                paths.push(format!("security.{key}"));
+    if let Some(root) = doc.as_mapping_mut() {
+        let mut empty_sec = false;
+        if let Some(sec) = root.get_key_mut("security").and_then(Value::as_mapping_mut) {
+            for key in ["allow_metadata_hosts", "allow_all_metadata"] {
+                if sec.remove_key(key).is_some() {
+                    paths.push(format!("security.{key}"));
+                }
             }
+            empty_sec = sec.is_empty();
+        }
+        if empty_sec && !paths.is_empty() {
+            root.remove_key("security");
         }
     }
     if let Some(Value::Map(providers)) = doc
@@ -903,12 +906,14 @@ mod tests {
                 .is_none(),
             "jwt-bearer with HTTPS token endpoint must not get provider insecure_transport from base_url"
         );
-        let mut carve = doc("security:\n  allow_all_metadata: true\n");
+        let raw_carve = "listen: \"127.0.0.1:0\"\nsecurity:\n  allow_all_metadata: true\n";
+        let old_carve = doc(raw_carve);
+        let mut carve = old_carve.clone();
         let rep = plan(&mut carve, None, false).expect("planned");
-        assert!(carve
-            .get("security")
-            .and_then(|s| s.get("allow_all_metadata"))
-            .is_none());
+        assert!(carve.get("security").is_none());
         assert!(rep.iter().any(|l| l.contains("BUSBAR-3411")));
+        let patched = crate::edit::patch(raw_carve, &old_carve, &carve, Some(1))
+            .expect("edit::patch round-trips stripped empty security section");
+        assert!(!patched.contains("allow_all_metadata"));
     }
 }
