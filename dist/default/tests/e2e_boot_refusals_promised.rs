@@ -1029,11 +1029,9 @@ fn e2e_boot_refusals_promised_c24_older_first_party_image_after_newer_refused_at
         "the older first-party image at the next start",
         start_on_store(&dir, "older"),
     );
-    let below = format!("the first-party plugin `{name}` {OLDER} is below {current}");
-    contains_all(
-        "C24 high-water",
-        &log,
-        &[below.as_str(), "plugins/rollback"],
+    let below = format!(
+        "first-party plugin '{name}' version {OLDER} is below the required first-party floor {current}"
     );
+    contains_all("C24 high-water", &log, &[below.as_str(), "anti-downgrade"]);
     let _ = std::fs::remove_dir_all(&dir);
 }

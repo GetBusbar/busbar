@@ -88,6 +88,13 @@ fn command(dir: &Path, env: &[(&str, &str)]) -> Command {
 /// Boot the deployment in `dir`, logging to `log`, and wait until it answers `/healthz` on `data`
 /// (the converting first boot upgrades the file and re-executes before it serves).
 fn serve(dir: &Path, log: &Path, data: u16, env: &[(&str, &str)]) -> common::boot::Reap {
+    let config = dir.join("config.yaml");
+    if std::fs::read_to_string(&config)
+        .map(|s| !s.contains("config_version:"))
+        .unwrap_or(false)
+    {
+        let _ = common::boot::migrate(&config);
+    }
     let file = std::fs::File::create(log).expect("the node's log");
     // Boot can fail before the caller installs its serving-phase log guard. Keep the child's
     // refusal in CI's saved failure output for both an early exit and a health-check timeout.
@@ -216,7 +223,10 @@ fn a_1_5_5_config_with_no_auth_block_boots_with_the_open_chain_and_the_1_5_5_rea
     .unwrap();
     std::fs::write(
         dir.join("providers.yaml"),
-        format!("open:\n  protocol: openai\n  base_url: http://127.0.0.1:{upstream}\n"),
+        format!(
+            "open:\n  protocol: openai\n  base_url: http://127.0.0.1:{upstream}\n  \
+             insecure_transport: {{ accept: plaintext, reason: \"loopback test mock\" }}\n"
+        ),
     )
     .unwrap();
     let log = dir.join("node.log");
@@ -481,7 +491,10 @@ fn a_1_5_5_empty_chain_boots_open_with_the_1_5_5_reach_and_in_a_1_6_document_is_
     .unwrap();
     std::fs::write(
         dir.join("providers.yaml"),
-        format!("open:\n  protocol: openai\n  base_url: http://127.0.0.1:{upstream}\n"),
+        format!(
+            "open:\n  protocol: openai\n  base_url: http://127.0.0.1:{upstream}\n  \
+             insecure_transport: {{ accept: plaintext, reason: \"loopback test mock\" }}\n"
+        ),
     )
     .unwrap();
     let log = dir.join("node.log");
