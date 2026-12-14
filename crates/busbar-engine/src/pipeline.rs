@@ -153,7 +153,7 @@ impl WorkBook {
         key: Option<&str>,
         group: Option<&str>,
         target: &str,
-    ) -> String {
+    ) -> Option<String> {
         let seq = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
         let now_s = crate::authn::now_s();
         let nanos = u64::try_from(
@@ -163,36 +163,29 @@ impl WorkBook {
         )
         .unwrap_or(seq);
         let reference = format!("{nanos:016x}{seq:016x}");
-        if let Ok(mut runs) = self.runs.lock() {
-            if runs.len() >= Self::MAX_RUNS {
-                runs.retain(|_, e| e.expires_at_s > now_s);
-            }
-            if runs.len() >= Self::MAX_RUNS {
-                runs.retain(|_, e| !(e.settled && e.usage_claimed));
-            }
-            if runs.len() >= Self::MAX_RUNS {
-                if let Some(oldest) = runs
-                    .iter()
-                    .min_by_key(|(_, e)| e.expires_at_s)
-                    .map(|(k, _)| k.clone())
-                {
-                    runs.remove(&oldest);
-                }
-            }
-            runs.insert(
-                reference.clone(),
-                WorkEntry {
-                    subject: subject.map(str::to_owned),
-                    key: key.map(str::to_owned),
-                    group: group.map(str::to_owned),
-                    target: target.to_owned(),
-                    settled: false,
-                    usage_claimed: false,
-                    expires_at_s: now_s.saturating_add(Self::DEFAULT_TTL_S),
-                },
-            );
+        let mut runs = self.runs.lock().ok()?;
+        if runs.len() >= Self::MAX_RUNS {
+            runs.retain(|_, e| e.expires_at_s > now_s);
         }
-        reference
+        if runs.len() >= Self::MAX_RUNS {
+            runs.retain(|_, e| !(e.settled && e.usage_claimed));
+        }
+        if runs.len() >= Self::MAX_RUNS {
+            return None;
+        }
+        runs.insert(
+            reference.clone(),
+            WorkEntry {
+                subject: subject.map(str::to_owned),
+                key: key.map(str::to_owned),
+                group: group.map(str::to_owned),
+                target: target.to_owned(),
+                settled: false,
+                usage_claimed: false,
+                expires_at_s: now_s.saturating_add(Self::DEFAULT_TTL_S),
+            },
+        );
+        Some(reference)
     }
 
     pub(crate) fn find(&self, reference: &str, subject: Option<&str>) -> Option<(u32, String)> {
@@ -2876,5 +2869,29 @@ mod role_binding_tests {
         assert_eq!(capped.cap(), 2);
         let small = AtomicUsize::new(2);
         assert!(Admitted::enter(&small, capped.cap()).is_none());
+    }
+
+    #[test]
+    fn work_book_refuses_new_work_when_full_of_live_unmetered_runs() {
+        let book = WorkBook::default();
+        let mut refs = Vec::new();
+        for i in 0..WorkBook::MAX_RUNS {
+            let r = book
+                .open(Some("alice"), Some("k1"), Some("g1"), &format!("t{i}"))
+                .expect("slot available");
+            refs.push(r);
+        }
+        assert!(
+            book.open(Some("alice"), Some("k1"), Some("g1"), "overflow")
+                .is_none(),
+            "must refuse instead of silently evicting live unmetered work"
+        );
+        assert!(book.settle(&refs[0], Some("alice")));
+        assert!(book.claim_run_usage(&refs[0], Some("alice")).is_some());
+        assert!(
+            book.open(Some("alice"), Some("k1"), Some("g1"), "reclaimed")
+                .is_some(),
+            "settled+claimed entry must be reclaimed to admit new work"
+        );
     }
 }
