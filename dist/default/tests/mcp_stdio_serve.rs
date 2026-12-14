@@ -298,7 +298,7 @@ fn the_catalog_sections_are_required_only_when_a_linked_plane_requires_them() {
     // linked plane it never opens requires nothing of it, whichever planes are linked.
     std::fs::write(
         dir.join("config.yaml"),
-        "config_version: 1\nlisten: \"127.0.0.1:0\"\nlisten_insecure_transport: { accept: [plaintext], reason: \"loopback test listener\" }\nadmin_listen: \"127.0.0.1:0\"\nadmin_listen_insecure_transport: { accept: [plaintext], reason: \"loopback test admin listener\" }\nstore: {module: memory}\nauth:\n  chain: []\n",
+        "config_version: 1\nlisten: \"127.0.0.1:0\"\nlisten_insecure_transport: { accept: [plaintext], reason: \"loopback test listener\" }\nadmin_listen: \"127.0.0.1:0\"\nadmin_listen_insecure_transport: { accept: [plaintext], reason: \"loopback test admin listener\" }\nstore: {module: memory}\nauth:\n  chain: [anonymous]\n",
     )
     .unwrap();
     let out = Command::new(common::boot::exe())
