@@ -84,6 +84,7 @@ fn a_1_5_5_providers_only_config_boots_with_the_llm_plane_open() {
         ),
     )
     .expect("write providers.yaml");
+    let _ = common::boot::migrate(&config);
     let mut gateway = common::chat_spend::Gateway::spawn(
         &dir,
         &config,
