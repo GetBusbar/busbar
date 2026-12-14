@@ -23,10 +23,7 @@ use busbar_host::{
 use busbar_plugin_sdk::ffi::{KindCode, Status};
 use busbar_plugin_sdk::host_side::codec::plane::answer::Call as PlaneCall;
 use busbar_plugin_sdk::host_side::codec::plane::out::{FactRef, PlaneOut};
-use busbar_plugin_sdk::host_side::codec::plane::{
-    encode_committed, encode_entitle_answers, encode_lookup_hits, encode_refusal,
-    encode_upstream_head,
-};
+use busbar_plugin_sdk::host_side::codec::plane::{encode_refusal, encode_upstream_head};
 use busbar_plugin_sdk::host_side::codec::transport::{
     decode as decode_transport, encode_keying, encode_path, encode_rendezvous,
     Call as TransportCall, TransportOut,
@@ -1761,50 +1758,19 @@ async fn drain_turn(
             .into_iter()
             .map(|k| (p::P_STORE_FAILED, k))
             .collect();
-        if !turn.lookups.is_empty() {
-            let mut hits = Reply::new();
-            for (at, (flags, limit, key)) in turn.lookups.drain(..).enumerate() {
-                let at = u32::try_from(at).unwrap_or(u32::MAX);
-                for (k, v) in serving
-                    .records
-                    .find(flags, limit, &key, caller_scope.as_ref())
-                    .await
-                {
-                    encode_lookup_hits(&mut hits, &[(at, k.as_slice(), v.as_slice())])
-                        .map_err(|_| "rendezvous lookup reply exceeded buffer limit".to_owned())?;
-                }
-            }
-            pieces.push((p::P_LOOKUP, hits.as_bytes().to_vec()));
-        }
-        if !committed.is_empty() {
-            let mut arg = Reply::new();
-            encode_committed(&mut arg, &committed)
-                .map_err(|_| "rendezvous commit reply exceeded buffer limit".to_owned())?;
-            pieces.push((p::P_COMMITTED, arg.as_bytes().to_vec()));
-        }
-        if !turn.entitles.is_empty() {
-            let term = serving.snapshot.term.as_str();
-            let granted: Vec<(u32, bool)> = turn
-                .entitles
-                .drain(..)
-                .map(|(check, grant)| {
-                    let (kind, name) = grant.split_once(':').unwrap_or((term, grant.as_str()));
-                    let ok =
-                        grants.permits(kind, name) || (kind != term && grants.permits(term, name));
-                    (check, ok)
-                })
-                .collect();
-            let mut arg = Reply::new();
-            encode_entitle_answers(&mut arg, &granted)
-                .map_err(|_| "rendezvous entitle reply exceeded buffer limit".to_owned())?;
-            pieces.push((p::P_ENTITLE, arg.as_bytes().to_vec()));
-        }
+        crate::exchange::append_core_pieces(
+            (&serving.records, serving.snapshot.term.as_str()),
+            caller_scope.as_ref(),
+            Some(grants),
+            (&mut turn.lookups, &mut committed, &mut turn.entitles),
+            &mut pieces,
+        )
+        .await?;
         let had_work = !pieces.is_empty() || !leg_events.is_empty();
         for (pflags, pbytes) in pieces {
             let mut buf = Plane::buffer();
-            if let Ok(ans) = Plane::piece(session, &mut buf, p::FROM_CORE, pflags, &pbytes) {
-                turn.absorb(plane, PlaneCall::Piece(p::FROM_CORE), &ans, unit)?;
-            }
+            let ans = Plane::piece(session, &mut buf, p::FROM_CORE, pflags, &pbytes)?;
+            turn.absorb(plane, PlaneCall::Piece(p::FROM_CORE), &ans, unit)?;
         }
         for ev in leg_events {
             let mut buf = Plane::buffer();

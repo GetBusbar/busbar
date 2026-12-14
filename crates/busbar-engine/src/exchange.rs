@@ -939,21 +939,13 @@ fn fire_signals(serving: &Serving, signals: &mut Vec<(u32, Vec<u8>)>, subject: O
     }
 }
 
-/// Resolves and answers queued `FROM_CORE` asks (including `CHANNEL` / `CH_READY` / `EX_MSG` / `SIGNAL`).
-async fn drain_asks<'m, R: Respond>(
-    ctx: (&Serving, &Route, &Grants, Meter<'m>),
-    state: (&mut SessionHandle, &mut HostOut),
-    work: (
-        &mut Asks,
-        &mut Vec<crate::channel::Attachment>,
-        &mut Option<crate::audit::Hold<'m>>,
-    ),
+/// Settles queued records, fires pending signals, and flushes `CH_READY` / `EX_MSG` notifications.
+async fn flush_channel_asks<R: Respond>(
+    serving: &Serving,
+    asks: &mut Asks,
+    session_chans: &mut [crate::channel::Attachment],
     client: &mut ToClient<'_, R>,
 ) -> Result<(), String> {
-    let (serving, route, grants, meter) = ctx;
-    let (session, buf) = state;
-    let (asks, session_chans, hold_slot) = work;
-    let plane = &serving.plane;
     client.settle().await;
     fire_signals(serving, &mut asks.signals, client.subject);
     for (ex, tail) in asks.ch_ready.drain(..) {
@@ -969,6 +961,25 @@ async fn drain_asks<'m, R: Respond>(
             att.send(msg.flags, &msg.bytes).await?;
         }
     }
+    Ok(())
+}
+
+/// Resolves and answers queued `FROM_CORE` asks (including `CHANNEL` / `CH_READY` / `EX_MSG` / `SIGNAL`).
+async fn drain_asks<'m, R: Respond>(
+    ctx: (&Serving, &Route, &Grants, Meter<'m>),
+    state: (&mut SessionHandle, &mut HostOut),
+    work: (
+        &mut Asks,
+        &mut Vec<crate::channel::Attachment>,
+        &mut Option<crate::audit::Hold<'m>>,
+    ),
+    client: &mut ToClient<'_, R>,
+) -> Result<(), String> {
+    let (serving, route, grants, meter) = ctx;
+    let (session, buf) = state;
+    let (asks, session_chans, hold_slot) = work;
+    let plane = &serving.plane;
+    flush_channel_asks(serving, asks, session_chans, client).await?;
     let mut rounds = 0;
     while (asks.pending(client) || !asks.channels.is_empty()) && rounds < ASK_ROUNDS {
         rounds += 1;
@@ -1003,44 +1014,35 @@ async fn drain_asks<'m, R: Respond>(
                                     .is_some_and(|sm| sm.name == m.name)
                             }) && grants.permits(term, &s.name)
                         });
-                    if !granted {
+                    let admitted = if !granted {
                         Err("caller is not granted access to channel member".to_owned())
                     } else if hold_slot.is_none() {
-                        match meter.ledger.admit(meter.group, route.money) {
-                            Ok(hold) => {
-                                *hold_slot = Some(hold);
-                                serving
-                                    .channels
-                                    .attach(
-                                        (
-                                            std::sync::Arc::clone(&serving.plane),
-                                            std::sync::Arc::clone(&serving.transport),
-                                            std::sync::Arc::clone(&serving.signals),
-                                        ),
-                                        m,
-                                        &[],
-                                        client.subject,
-                                        &ch,
-                                    )
-                                    .await
-                            }
-                            Err(over) => Err(over.text),
-                        }
+                        meter
+                            .ledger
+                            .admit(meter.group, route.money)
+                            .map(|h| *hold_slot = Some(h))
+                            .map_err(|over| over.text)
                     } else {
-                        serving
-                            .channels
-                            .attach(
-                                (
-                                    std::sync::Arc::clone(&serving.plane),
-                                    std::sync::Arc::clone(&serving.transport),
-                                    std::sync::Arc::clone(&serving.signals),
-                                ),
-                                m,
-                                &[],
-                                client.subject,
-                                &ch,
-                            )
-                            .await
+                        Ok(())
+                    };
+                    match admitted {
+                        Ok(()) => {
+                            serving
+                                .channels
+                                .attach(
+                                    (
+                                        std::sync::Arc::clone(&serving.plane),
+                                        std::sync::Arc::clone(&serving.transport),
+                                        std::sync::Arc::clone(&serving.signals),
+                                    ),
+                                    m,
+                                    &[],
+                                    client.subject,
+                                    &ch,
+                                )
+                                .await
+                        }
+                        Err(why) => Err(why),
                     }
                 }
                 None => Err("channel target member not found".to_owned()),
@@ -1076,21 +1078,7 @@ async fn drain_asks<'m, R: Respond>(
                 absorb(plane, Call::Piece(p::FROM_CORE), &answer, asks, client)?;
             }
         }
-        client.settle().await;
-        fire_signals(serving, &mut asks.signals, client.subject);
-        for (ex, tail) in asks.ch_ready.drain(..) {
-            if let Some(att) = session_chans.iter().find(|a| a.exchange() == ex) {
-                att.mark_ready(&tail);
-            }
-        }
-        for msg in asks.ex_msgs.drain(..) {
-            if let Some(att) = session_chans
-                .iter_mut()
-                .find(|a| a.exchange() == msg.exchange)
-            {
-                att.send(msg.flags, &msg.bytes).await?;
-            }
-        }
+        flush_channel_asks(serving, asks, session_chans, client).await?;
     }
     Ok(())
 }
@@ -1312,6 +1300,57 @@ impl Asks {
     }
 }
 
+pub(crate) type CorePieceQueues<'a> = (
+    &'a mut Vec<(u32, u32, Vec<u8>)>,
+    &'a mut Vec<(u32, u32, u32, u32)>,
+    &'a mut Vec<(u32, String)>,
+);
+
+/// Encodes pending store lookups, committed-record acks, and entitlement checks into `FROM_CORE` pieces.
+pub(crate) async fn append_core_pieces(
+    (records, term): (&crate::records::Records, &str),
+    caller: Option<&[u8; 32]>,
+    grants: Option<&Grants>,
+    (lookups, committed, entitles): CorePieceQueues<'_>,
+    pieces: &mut Vec<(u32, Vec<u8>)>,
+) -> Result<(), String> {
+    if !lookups.is_empty() {
+        let mut hits = Reply::new();
+        for (at, (flags, limit, key)) in lookups.drain(..).enumerate() {
+            let at = u32::try_from(at).unwrap_or(u32::MAX);
+            for (k, v) in records.find(flags, limit, &key, caller).await {
+                encode_lookup_hits(&mut hits, &[(at, k.as_slice(), v.as_slice())])
+                    .map_err(|_| "the lookup hits do not fit".to_owned())?;
+            }
+        }
+        pieces.push((p::P_LOOKUP, hits.as_bytes().to_vec()));
+    }
+    if !committed.is_empty() {
+        let mut arg = Reply::new();
+        encode_committed(&mut arg, committed)
+            .map_err(|_| "the commit answers do not fit".to_owned())?;
+        committed.clear();
+        pieces.push((p::P_COMMITTED, arg.as_bytes().to_vec()));
+    }
+    if !entitles.is_empty() {
+        let granted: Vec<(u32, bool)> = entitles
+            .drain(..)
+            .map(|(check, grant)| {
+                let ok = grants.is_some_and(|g| {
+                    let (kind, name) = grant.split_once(':').unwrap_or((term, grant.as_str()));
+                    g.permits(kind, name) || (kind != term && g.permits(term, name))
+                });
+                (check, ok)
+            })
+            .collect();
+        let mut arg = Reply::new();
+        encode_entitle_answers(&mut arg, &granted)
+            .map_err(|_| "the entitle answers do not fit".to_owned())?;
+        pieces.push((p::P_ENTITLE, arg.as_bytes().to_vec()));
+    }
+    Ok(())
+}
+
 /// The FROM_CORE pieces that answer `asks` (and the records `client` could not write), in rc1's order: one
 /// P_STORE_FAILED per key, then one P_LOOKUP with every LOOKUP's hits, then one P_ENTITLE.
 async fn answers<R: Respond>(
@@ -1329,44 +1368,14 @@ async fn answers<R: Respond>(
         .drain(..)
         .map(|key| (p::P_STORE_FAILED, key))
         .collect();
-    if !asks.lookups.is_empty() {
-        let mut hits = Reply::new();
-        for (at, (flags, limit, key)) in asks.lookups.drain(..).enumerate() {
-            let at = u32::try_from(at).unwrap_or(u32::MAX);
-            for (key, value) in serving
-                .records
-                .find(flags, limit, &key, caller.as_ref())
-                .await
-            {
-                encode_lookup_hits(&mut hits, &[(at, key.as_slice(), value.as_slice())])
-                    .map_err(|_| "the lookup hits do not fit".to_owned())?;
-            }
-        }
-        pieces.push((p::P_LOOKUP, hits.as_bytes().to_vec()));
-    }
-    if !client.committed.is_empty() {
-        let mut committed = Reply::new();
-        encode_committed(&mut committed, &client.committed)
-            .map_err(|_| "the commit answers do not fit".to_owned())?;
-        client.committed.clear();
-        pieces.push((p::P_COMMITTED, committed.as_bytes().to_vec()));
-    }
-    if !asks.entitles.is_empty() {
-        let term = serving.snapshot.term.as_str();
-        let granted: Vec<(u32, bool)> = asks
-            .entitles
-            .drain(..)
-            .map(|(check, grant)| {
-                let (kind, name) = grant.split_once(':').unwrap_or((term, grant.as_str()));
-                let ok = grants.permits(kind, name) || (kind != term && grants.permits(term, name));
-                (check, ok)
-            })
-            .collect();
-        let mut arg = Reply::new();
-        encode_entitle_answers(&mut arg, &granted)
-            .map_err(|_| "the entitle answers do not fit".to_owned())?;
-        pieces.push((p::P_ENTITLE, arg.as_bytes().to_vec()));
-    }
+    append_core_pieces(
+        (&serving.records, serving.snapshot.term.as_str()),
+        caller.as_ref(),
+        Some(grants),
+        (&mut asks.lookups, &mut client.committed, &mut asks.entitles),
+        &mut pieces,
+    )
+    .await?;
     if let Some(bytes) = crate::push::answer_judges(&mut asks.judges).await? {
         pieces.push((p::P_JUDGED, bytes));
     }
@@ -1735,6 +1744,58 @@ fn answer_pushes<R: Respond>(
     Ok(answered.then(|| out.as_bytes().to_vec()))
 }
 
+/// Extracts `W_NEEDS`, `IssueForResource`, or `Work` asks common to both `absorb` and `Relay::feed_from`.
+fn take_common_ask(
+    item: &PlaneOut<'_>,
+    needs: &mut Vec<(String, u64)>,
+    issues: &mut Vec<IssueAsk>,
+    works: &mut Vec<WorkAsk>,
+) -> bool {
+    match item {
+        PlaneOut::Want(p::W_NEEDS, FactRef::Text(text))
+        | PlaneOut::Fact(p::W_NEEDS, FactRef::Text(text)) => {
+            if let Some((k, v)) = text.split_once('=') {
+                if let Ok(n) = v.parse::<u64>() {
+                    needs.push((k.to_owned(), n));
+                }
+            }
+            true
+        }
+        PlaneOut::IssueForResource {
+            check,
+            flags,
+            ttl_s,
+            resource,
+            record,
+        } => {
+            issues.push(IssueAsk {
+                check: *check,
+                flags: *flags,
+                ttl_s: *ttl_s,
+                resource: (*resource).to_owned(),
+                record: record.map_or_else(Vec::new, <[u8]>::to_vec),
+            });
+            true
+        }
+        PlaneOut::Work {
+            check,
+            op,
+            target,
+            reference,
+            ..
+        } => {
+            works.push(WorkAsk {
+                check: *check,
+                op: *op,
+                target: target.map(str::to_owned),
+                reference: reference.map(str::to_owned),
+            });
+            true
+        }
+        _ => false,
+    }
+}
+
 /// One plane answer: what it asks of core into `asks`, its client records out.
 fn absorb<R: Respond>(
     plane: &Plane,
@@ -1744,7 +1805,9 @@ fn absorb<R: Respond>(
     client: &mut ToClient<'_, R>,
 ) -> Result<(), String> {
     walk(plane, call, answer, &mut |item| {
-        if take_push(&item, &mut asks.pushes) {
+        if take_push(&item, &mut asks.pushes)
+            || take_common_ask(&item, &mut asks.needs, &mut asks.issues, &mut asks.works)
+        {
             return;
         }
         match item {
@@ -1767,35 +1830,11 @@ fn absorb<R: Respond>(
                 flags,
                 dest: dest.to_owned(),
             }),
-            PlaneOut::Want(p::W_NEEDS, FactRef::Text(text))
-            | PlaneOut::Fact(p::W_NEEDS, FactRef::Text(text)) => {
-                if let Some((k, v)) = text.split_once('=') {
-                    if let Ok(n) = v.parse::<u64>() {
-                        asks.needs.push((k.to_owned(), n));
-                    }
-                }
-            }
             PlaneOut::Want(p::W_STICKY, FactRef::Text(key))
             | PlaneOut::Fact(p::W_STICKY, FactRef::Text(key)) => {
                 if !key.is_empty() {
                     asks.sticky = Some(key.to_owned());
                 }
-            }
-            PlaneOut::IssueForResource {
-                check,
-                flags,
-                ttl_s,
-                resource,
-                record,
-            } => {
-                let record = record.map_or_else(Vec::new, <[u8]>::to_vec);
-                asks.issues.push(IssueAsk {
-                    check,
-                    flags,
-                    ttl_s,
-                    resource: resource.to_owned(),
-                    record,
-                });
             }
             PlaneOut::Credential {
                 check,
@@ -1808,18 +1847,6 @@ fn absorb<R: Respond>(
                     argument: argument.to_vec(),
                 });
             }
-            PlaneOut::Work {
-                check,
-                op,
-                target,
-                reference,
-                ..
-            } => asks.works.push(WorkAsk {
-                check,
-                op,
-                target: target.map(str::to_owned),
-                reference: reference.map(str::to_owned),
-            }),
             PlaneOut::Conversation(bytes) => asks.content = Some((bytes.to_vec(), None)),
             PlaneOut::Content {
                 content_type,
@@ -3017,16 +3044,9 @@ async fn exchanges<R: Respond>(
                             });
                         }
                         Step::Timer => {
-                            relay.wake_at = None;
-                            relay.ups.wake_at = None;
-                            let _ = relay.feed_from(
-                                plane,
-                                session,
-                                buf,
-                                client,
-                                (p::FROM_CORE, p::P_TIMER),
-                                &[],
-                            )?;
+                            (relay.wake_at, relay.ups.wake_at) = (None, None);
+                            let p = (p::FROM_CORE, p::P_TIMER);
+                            let _ = relay.feed_from(plane, session, buf, client, p, &[])?;
                         }
                         Step::Client(busbar_host::carriers::Msg::Message { flags, mut bytes }) => {
                             if let Some(hooks) = serving.hooks.as_ref() {
@@ -3066,36 +3086,18 @@ async fn exchanges<R: Respond>(
                                     }
                                 }
                             }
-                            let _ = relay.feed_from(
-                                plane,
-                                session,
-                                buf,
-                                client,
-                                (p::FROM_CLIENT, msg_to_piece(flags)),
-                                &bytes,
-                            )?;
+                            let p = (p::FROM_CLIENT, msg_to_piece(flags));
+                            let _ = relay.feed_from(plane, session, buf, client, p, &bytes)?;
                         }
                         Step::Client(busbar_host::carriers::Msg::Closed) => {
                             client_closed = true;
-                            let _ = relay.feed_from(
-                                plane,
-                                session,
-                                buf,
-                                client,
-                                (p::FROM_CLIENT, p::P_END),
-                                &[],
-                            )?;
+                            let p = (p::FROM_CLIENT, p::P_END);
+                            let _ = relay.feed_from(plane, session, buf, client, p, &[])?;
                         }
                         Step::Client(busbar_host::carriers::Msg::Gone) => {
                             client.unit.end = End::CallerGone;
-                            let _ = relay.feed_from(
-                                plane,
-                                session,
-                                buf,
-                                client,
-                                (p::FROM_CLIENT, p::P_CLIENT_GONE),
-                                &[],
-                            );
+                            let p = (p::FROM_CLIENT, p::P_CLIENT_GONE);
+                            let _ = relay.feed_from(plane, session, buf, client, p, &[]);
                             let _ = drain_upstream(
                                 &mut relay,
                                 &mut up,
@@ -3515,46 +3517,14 @@ async fn apply_ups<R: Respond>(
             .drain(..)
             .map(|key| (p::P_STORE_FAILED, key))
             .collect();
-        if !ups.lookups.is_empty() {
-            let mut hits = Reply::new();
-            for (at, (flags, limit, key)) in ups.lookups.drain(..).enumerate() {
-                let at = u32::try_from(at).unwrap_or(u32::MAX);
-                for (k, v) in serving
-                    .records
-                    .find(flags, limit, &key, caller.as_ref())
-                    .await
-                {
-                    encode_lookup_hits(&mut hits, &[(at, k.as_slice(), v.as_slice())])
-                        .map_err(|_| "the lookup hits do not fit".to_owned())?;
-                }
-            }
-            pieces.push((p::P_LOOKUP, hits.as_bytes().to_vec()));
-        }
-        if !client.committed.is_empty() {
-            let mut committed = Reply::new();
-            encode_committed(&mut committed, &client.committed)
-                .map_err(|_| "the commit answers do not fit".to_owned())?;
-            client.committed.clear();
-            pieces.push((p::P_COMMITTED, committed.as_bytes().to_vec()));
-        }
-        if !ups.entitles.is_empty() {
-            let term = serving.snapshot.term.as_str();
-            let granted: Vec<(u32, bool)> = ups
-                .entitles
-                .drain(..)
-                .map(|(check, grant)| {
-                    let ok = client.grants.is_some_and(|grants| {
-                        let (kind, name) = grant.split_once(':').unwrap_or((term, grant.as_str()));
-                        grants.permits(kind, name) || (kind != term && grants.permits(term, name))
-                    });
-                    (check, ok)
-                })
-                .collect();
-            let mut arg = Reply::new();
-            encode_entitle_answers(&mut arg, &granted)
-                .map_err(|_| "the entitle answers do not fit".to_owned())?;
-            pieces.push((p::P_ENTITLE, arg.as_bytes().to_vec()));
-        }
+        append_core_pieces(
+            (&serving.records, serving.snapshot.term.as_str()),
+            caller.as_ref(),
+            client.grants,
+            (&mut ups.lookups, &mut client.committed, &mut ups.entitles),
+            &mut pieces,
+        )
+        .await?;
         if wake_now {
             ups.wake_at = None;
             pieces.push((p::P_TIMER, Vec::new()));
@@ -4404,7 +4374,10 @@ impl<'a> Relay<'a> {
                 &mut self.wake_at,
             );
             walk(plane, Call::Piece(from), &answer, &mut |item| {
-                if ups.take(&item) || take_push(&item, &mut pushes) {
+                if ups.take(&item)
+                    || take_push(&item, &mut pushes)
+                    || take_common_ask(&item, &mut raised, &mut issues, &mut works)
+                {
                     return;
                 }
                 match item {
@@ -4423,45 +4396,12 @@ impl<'a> Relay<'a> {
                             unpenalized = true;
                         }
                     }
-                    PlaneOut::Want(p::W_NEEDS, FactRef::Text(text))
-                    | PlaneOut::Fact(p::W_NEEDS, FactRef::Text(text)) => {
-                        if let Some((k, v)) = text.split_once('=') {
-                            if let Ok(n) = v.parse::<u64>() {
-                                raised.push((k.to_owned(), n));
-                            }
-                        }
-                    }
                     PlaneOut::Fact(key, FactRef::Text(val)) => {
                         record_label_fact(plane, &mut client.unit, key, val);
                     }
                     PlaneOut::Fact(key, FactRef::U(n)) => {
                         record_label_fact(plane, &mut client.unit, key, &n.to_string());
                     }
-                    PlaneOut::IssueForResource {
-                        check,
-                        flags,
-                        ttl_s,
-                        resource,
-                        record,
-                    } => issues.push(IssueAsk {
-                        check,
-                        flags,
-                        ttl_s,
-                        resource: resource.to_owned(),
-                        record: record.map_or_else(Vec::new, <[u8]>::to_vec),
-                    }),
-                    PlaneOut::Work {
-                        check,
-                        op,
-                        target,
-                        reference,
-                        ..
-                    } => works.push(WorkAsk {
-                        check,
-                        op,
-                        target: target.map(str::to_owned),
-                        reference: reference.map(str::to_owned),
-                    }),
                     other => {
                         if let Some(other) = asked.take(other) {
                             client.take(other);

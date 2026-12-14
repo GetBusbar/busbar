@@ -757,7 +757,7 @@ pub struct Node {
     /// The group tree a self-serve mint provisions its personal group in (the admin side's), once it is open.
     tree: std::sync::OnceLock<std::sync::Weak<dyn GroupTree>>,
     /// The delegate mint's rate per root key: its window's start and count.
-    rates: std::sync::Mutex<Vec<(String, u64, u32)>>,
+    rates: std::sync::Mutex<std::collections::HashMap<String, (u64, u32)>>,
     /// Money and audit: the rate cards, the group limits and the sealed units.
     ledger: Arc<crate::audit::Ledger>,
     /// The operator's `node.id` (the stable identity the node registers as), when the config names one.
@@ -976,12 +976,9 @@ impl Node {
     /// Charges one delegate mint to `root` at `now`: at most `max` per `window` seconds per root, per node (rc1's
     /// `MintRate`, at most 4096 roots tracked; a full table drops ended windows, else refuses a new root).
     pub(crate) fn charge(&self, root: &str, now: u64, max: u32, window: u64) -> bool {
-        let mut rates = self
-            .rates
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut rates = crate::lock_of(&self.rates);
         let ended = |start: u64| now >= start.saturating_add(window);
-        if let Some((_, start, count)) = rates.iter_mut().find(|(r, _, _)| r == root) {
+        if let Some((start, count)) = rates.get_mut(root) {
             if ended(*start) {
                 (*start, *count) = (now, 0);
             }
@@ -992,7 +989,7 @@ impl Node {
             return true;
         }
         if rates.len() >= 4096 {
-            rates.retain(|(_, start, _)| !ended(*start));
+            rates.retain(|_, (start, _)| !ended(*start));
             if rates.len() >= 4096 {
                 return false;
             }
@@ -1000,7 +997,7 @@ impl Node {
         if max == 0 {
             return false;
         }
-        rates.push((root.to_owned(), now, 1));
+        rates.insert(root.to_owned(), (now, 1));
         true
     }
 
@@ -1332,7 +1329,7 @@ impl Node {
     /// with the rows replayed into it before the generation is published (rc1's admission), so no request ever reads
     /// a re-admitted book without them.
     pub fn publish(&self, mut next: Vec<Serving>, staged: &StagedTrust) {
-        let was = self.servings.load_full();
+        let was = self.servings.load();
         for serving in &mut next {
             let read_at = staged.read_at(&serving.snapshot.term);
             let Some(old) = was
@@ -1438,6 +1435,9 @@ impl Node {
             let bearer = format!("Bearer {token}");
             let _ = head.put_pair(g::PAIR, "authorization", bearer.as_bytes());
         }
+        if self.keys.is_dirty() {
+            let _ = self.keys.resync_if_dirty_async().await;
+        }
         let mut minted_via: Option<(String, String)> = None;
         let mut ticket_auth: Option<crate::authn::Ticket> = None;
         let auth_outcome =
@@ -1449,7 +1449,7 @@ impl Node {
             Outcome::Unverified { presented: true } => {
                 let mut recovered: Option<Principal> = None;
                 if let Some(token) = credential {
-                    if token.starts_with("bbt1.") {
+                    if crate::authn::bare_ticket(token).is_some() {
                         if let Some(ticket) = self
                             .keys
                             .take_ticket_for(token, |t| ticket_permits(t, serving, "/"))
@@ -1528,9 +1528,16 @@ impl Node {
                 ));
             }
         }
-        if let Principal::Key { id, .. } | Principal::Delegate { id, .. } = &principal {
-            let key_aud = self.keys.get(id).and_then(|key| key.audience);
-            if key_aud.as_deref() != route.audience.as_deref() {
+        let key_entry = match &principal {
+            Principal::Key { id, .. } | Principal::Delegate { id, .. } => self.keys.entry(id),
+            _ => None,
+        };
+        if matches!(
+            &principal,
+            Principal::Key { .. } | Principal::Delegate { .. }
+        ) {
+            let key_aud = key_entry.as_deref().and_then(|e| e.key.audience.as_deref());
+            if key_aud != route.audience.as_deref() {
                 return Err(format!(
                     "the credential in {env} carries an audience that does not identify this resource. Request a token whose `resource` (RFC 8707) is this deployment's `{plane}.canonical_uri`."
                 ));
@@ -1549,12 +1556,11 @@ impl Node {
                 Principal::Key {
                     id, admin: None, ..
                 } => {
-                    let row = self.keys.get(id);
-                    let g = row
-                        .as_ref()
-                        .map(|k| Grants::of_key(&k.grants))
+                    let g = key_entry
+                        .as_deref()
+                        .map(|e| e.grants.clone())
                         .unwrap_or_default();
-                    let grp = row.and_then(|k| k.group);
+                    let grp = key_entry.as_deref().and_then(|e| e.key.group.clone());
                     (g, Some(id.clone()), grp)
                 }
                 Principal::Key { .. } => {
@@ -1562,7 +1568,7 @@ impl Node {
                 }
                 Principal::Delegate { id, scopes, .. } => {
                     let g = self.delegated(id, scopes, serving, route);
-                    let grp = self.keys.get(id).and_then(|k| k.group);
+                    let grp = key_entry.as_deref().and_then(|e| e.key.group.clone());
                     (g, Some(id.clone()), grp)
                 }
                 Principal::Identity {
@@ -1657,7 +1663,7 @@ impl Node {
 
     /// `GET /stats`: per-lane health snapshot and group membership scoped to the caller's grants.
     fn stats_json(&self, principal: &Principal) -> String {
-        let bindings = self.bindings.load_full();
+        let bindings = self.bindings.load();
         let grants = self.grants(&bindings, principal);
         let servings = self.servings.load();
         let mut out = String::from(r#"{"lanes":["#);
@@ -1820,7 +1826,13 @@ impl Node {
                 return flush(out).await;
             }
             // Public caller-connection consent callback routes (`GET <redirect_uri path>`), before Authenticate.
-            if method == "GET" {
+            if method == "GET"
+                && self
+                    .connections
+                    .load()
+                    .as_deref()
+                    .is_some_and(|c| c.has_callback(path))
+            {
                 let conns = self.connections.load_full();
                 if let Some(conns) = conns.as_deref().filter(|c| c.has_callback(path)) {
                     let query = target.split_once('?').map_or("", |(_, q)| q);
@@ -1855,11 +1867,14 @@ impl Node {
                 let suffix = path
                     .strip_prefix(crate::frozen_customer_text::WELL_KNOWN_PROTECTED_RESOURCE)
                     .unwrap_or("");
-                let servings = self.servings.load_full();
-                if let Some(aud) = protected_resource_audience(&servings, suffix) {
+                let aud = {
+                    let servings = self.servings.load();
+                    protected_resource_audience(&servings, suffix).map(Cow::into_owned)
+                };
+                if let Some(aud) = aud {
                     let body = format!(
                         r#"{{"resource":{},"bearer_methods_supported":["header"]}}"#,
-                        busbar_errors::quote(aud.as_ref()),
+                        busbar_errors::quote(&aud),
                     );
                     whole(out, 200, JSON, &body, &[]);
                     return flush(out).await;
@@ -1878,6 +1893,9 @@ impl Node {
                     .find(|(id, _)| *id == r.id)
                     .map(|(_, chain)| chain.as_ref())
             });
+            if self.keys.is_dirty() {
+                let _ = self.keys.resync_if_dirty_async().await;
+            }
             let mut minted_via: Option<(String, String)> = None;
             let mut ticket_auth: Option<crate::authn::Ticket> = None;
             let principal = if matched
@@ -1885,23 +1903,27 @@ impl Node {
             {
                 Principal::Anonymous
             } else {
-                let peer_text = request.peer.map(|ip| ip.to_string()).unwrap_or_default();
+                if self.keys.is_dirty() {
+                    let _ = self.keys.resync_if_dirty_async().await;
+                }
                 let peer_cert = request.tls_peer_cert.as_deref().unwrap_or(&[]);
+                let run_auth = |chain: &Chain| {
+                    let peer_text = if chain.has_plugin() {
+                        request.peer.map(|ip| ip.to_string()).unwrap_or_default()
+                    } else {
+                        String::new()
+                    };
+                    chain.authenticate_with_peer(
+                        Records::new(&request.head),
+                        auth_body,
+                        &peer_text,
+                        peer_cert,
+                        &self.keys,
+                    )
+                };
                 let auth_outcome = match route_chain {
-                    Some(chain) => chain.authenticate_with_peer(
-                        Records::new(&request.head),
-                        auth_body,
-                        &peer_text,
-                        peer_cert,
-                        &self.keys,
-                    ),
-                    None => self.chain.load().authenticate_with_peer(
-                        Records::new(&request.head),
-                        auth_body,
-                        &peer_text,
-                        peer_cert,
-                        &self.keys,
-                    ),
+                    Some(chain) => run_auth(chain),
+                    None => run_auth(&self.chain.load()),
                 };
                 match auth_outcome {
                     Outcome::Verified(principal) => principal,
@@ -1915,7 +1937,7 @@ impl Node {
                             recovered = Some(Principal::Anonymous);
                         } else if presented {
                             if let Some(token) = bearer_token(Records::new(&request.head)) {
-                                if token.starts_with("bbt1.") {
+                                if crate::authn::bare_ticket(token).is_some() {
                                     if let Some((serving, _)) = matched {
                                         if let Some(ticket) =
                                             self.keys.take_ticket_for(token, |t| {
