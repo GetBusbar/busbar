@@ -10,7 +10,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use arc_swap::ArcSwap;
 use busbar_host::needs::{Answer, Directory};
@@ -62,7 +62,7 @@ impl HoldSet {
     }
 
     fn write_with(&self, f: impl FnOnce(&mut HashSet<Box<str>>) -> bool) {
-        let _g = self.write.lock().unwrap_or_else(PoisonError::into_inner);
+        let _g = crate::lock_of(&self.write);
         let mut next = (**self.set.load()).clone();
         if f(&mut next) {
             let count = u32::try_from(next.len()).unwrap_or(u32::MAX);
@@ -73,7 +73,7 @@ impl HoldSet {
 
     /// Replaces the entire hold set atomically.
     pub fn replace(&self, items: HashSet<Box<str>>) {
-        let _g = self.write.lock().unwrap_or_else(PoisonError::into_inner);
+        let _g = crate::lock_of(&self.write);
         let count = u32::try_from(items.len()).unwrap_or(u32::MAX);
         self.set.store(Arc::new(items));
         self.len.store(count, Ordering::Release);
