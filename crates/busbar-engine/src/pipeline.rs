@@ -1896,9 +1896,6 @@ impl Node {
             {
                 Principal::Anonymous
             } else {
-                if self.keys.is_dirty() {
-                    let _ = self.keys.resync_if_dirty_async().await;
-                }
                 let peer_cert = request.tls_peer_cert.as_deref().unwrap_or(&[]);
                 let run_auth = |chain: &Chain| {
                     let peer_text = if chain.has_plugin() {
