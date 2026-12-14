@@ -8,7 +8,8 @@
 //! presented and rejected credential is never handed on). A core key (`bbk_`) is judged by `keys` alone and never
 //! shown to a plugin. A walk that ends with no identity is the one unverified answer ([`UNVERIFIED`]).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use busbar_config::Member;
@@ -120,6 +121,11 @@ pub enum Outcome {
 }
 
 impl Chain {
+    /// Whether this auth chain contains any plugin verifier (needing header/peer marshalling).
+    pub fn has_plugin(&self) -> bool {
+        self.0.iter().any(|l| matches!(l, Link::Plugin { .. }))
+    }
+
     /// Walks the chain over `head` (a request head's records), judging core keys against `keys`.
     pub fn authenticate(&self, head: Records<'_>, keys: &Keys) -> Outcome {
         self.authenticate_body(head, &[], keys)
@@ -143,6 +149,7 @@ impl Chain {
         if matches!(self.0.as_slice(), [Link::Anonymous]) {
             return Outcome::Verified(Principal::Anonymous);
         }
+        let has_plugin = self.0.iter().any(|l| matches!(l, Link::Plugin { .. }));
         let (mut method, mut target, mut authority) = ("", "", "");
         let mut headers = Vec::new();
         let mut presented = false;
@@ -174,10 +181,12 @@ impl Chain {
                     } else if name.eq_ignore_ascii_case("host") && authority.is_empty() {
                         authority = std::str::from_utf8(value).unwrap_or_default();
                     }
-                    headers.push(Pair {
-                        name: Str::new(name),
-                        value: Bytes::new(value),
-                    });
+                    if has_plugin {
+                        headers.push(Pair {
+                            name: Str::new(name),
+                            value: Bytes::new(value),
+                        });
+                    }
                 }
                 _ => {}
             }
@@ -609,6 +618,140 @@ pub(crate) struct KeyEntry {
     pub(crate) grants: crate::grants::Grants,
 }
 
+const REPLAY_SHARDS: usize = 16;
+
+#[derive(Debug, Default)]
+struct ReplayShard {
+    entries: HashMap<[u8; 32], (Arc<str>, u64)>,
+    per_scope: HashMap<Arc<str>, usize>,
+}
+
+impl ReplayShard {
+    fn dec(&mut self, scope: &Arc<str>) {
+        if let Some(n) = self.per_scope.get_mut(scope) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                self.per_scope.remove(scope);
+            }
+        }
+    }
+
+    fn sweep(&mut self, now: u64) -> usize {
+        let mut removed = 0usize;
+        let per = &mut self.per_scope;
+        self.entries.retain(|_, (scope, exp)| {
+            if *exp > now {
+                return true;
+            }
+            if let Some(n) = per.get_mut(scope) {
+                *n = n.saturating_sub(1);
+                if *n == 0 {
+                    per.remove(scope);
+                }
+            }
+            removed += 1;
+            false
+        });
+        removed
+    }
+}
+
+#[derive(Debug)]
+struct ReplayTable {
+    shards: [Mutex<ReplayShard>; REPLAY_SHARDS],
+    total: AtomicUsize,
+}
+
+impl Default for ReplayTable {
+    fn default() -> Self {
+        Self {
+            shards: std::array::from_fn(|_| Mutex::new(ReplayShard::default())),
+            total: AtomicUsize::new(0),
+        }
+    }
+}
+
+impl ReplayTable {
+    fn shard_of(scope: &str) -> usize {
+        let h = scope.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+        });
+        usize::from((h & 15) as u8)
+    }
+
+    fn clear(&self) {
+        for shard in &self.shards {
+            let mut g = locked(shard);
+            g.entries.clear();
+            g.per_scope.clear();
+        }
+        self.total.store(0, Ordering::Release);
+    }
+
+    fn claim(&self, scope: &str, key: &[u8], until: u64, now: u64) -> Option<bool> {
+        const MAX_CLAIMS: usize = 65_536;
+        const ADMIN_RESERVE: usize = 4_096;
+        const MAX_PER_SCOPE: usize = 4_096;
+        let digest = busbar_crypto::sha256_parts(&[scope.as_bytes(), b"\0", key]);
+        let is_admin = scope.starts_with("admin:");
+        let cap = if is_admin {
+            MAX_CLAIMS
+        } else {
+            MAX_CLAIMS - ADMIN_RESERVE
+        };
+        let idx = Self::shard_of(scope);
+        let mut shard = locked(&self.shards[idx]);
+        if let Some((_, exp)) = shard.entries.get(&digest) {
+            if *exp > now {
+                return Some(false);
+            }
+            if let Some((old_scope, _)) = shard.entries.remove(&digest) {
+                shard.dec(&old_scope);
+                self.total.fetch_sub(1, Ordering::Relaxed);
+            }
+        }
+        let scope_over = |s: &ReplayShard| {
+            !is_admin && s.per_scope.get(scope).copied().unwrap_or(0) >= MAX_PER_SCOPE
+        };
+        if scope_over(&shard) || self.total.load(Ordering::Relaxed) >= cap {
+            let r = shard.sweep(now);
+            self.total.fetch_sub(r, Ordering::Relaxed);
+            if scope_over(&shard) {
+                return None;
+            }
+            if self.total.load(Ordering::Relaxed) >= cap {
+                drop(shard);
+                for (_, other) in self.shards.iter().enumerate().filter(|(j, _)| *j != idx) {
+                    self.total
+                        .fetch_sub(locked(other).sweep(now), Ordering::Relaxed);
+                }
+                shard = locked(&self.shards[idx]);
+                if shard
+                    .entries
+                    .get(&digest)
+                    .is_some_and(|(_, exp)| *exp > now)
+                {
+                    return Some(false);
+                }
+                if self.total.load(Ordering::Relaxed) >= cap || scope_over(&shard) {
+                    return None;
+                }
+            }
+        }
+        let scope_arc = shard
+            .per_scope
+            .get_key_value(scope)
+            .map(|(k, _)| Arc::clone(k))
+            .unwrap_or_else(|| Arc::<str>::from(scope));
+        shard
+            .entries
+            .insert(digest, (Arc::clone(&scope_arc), until));
+        *shard.per_scope.entry(scope_arc).or_insert(0) += 1;
+        self.total.fetch_add(1, Ordering::Relaxed);
+        Some(true)
+    }
+}
+
 /// The key table, held in memory (the memory store's lifetime: a restart forgets it), the signer of its tokens, and
 /// the delegated tokens revoked by id.
 #[derive(Debug)]
@@ -620,12 +763,16 @@ pub struct Keys {
     signer: arc_swap::ArcSwapOption<crate::tokens::Signer>,
     /// rc1's revoked delegate ids, each until the expiry its id states.
     revoked: Mutex<Vec<(String, u64)>>,
-    /// The replay claims won (rc1's replay guard): by verifier, the claim key, until when it holds.
-    replays: Mutex<Vec<(String, Vec<u8>, u64)>>,
+    /// Lock-free O(1) snapshot of revoked delegate ids.
+    revoked_set: arc_swap::ArcSwap<HashSet<String>>,
+    /// Sharded O(1) replay guard table (rc1's ReplayRec rule).
+    replays: ReplayTable,
     /// The credentials core issued for keys (rc1's issued-credential custody), by kind and public id.
     issued: Mutex<Vec<Issued>>,
-    /// Short-lived resource tickets minted for planes (`I_ISSUE_FOR_RESOURCE`).
-    tickets: Mutex<Vec<Ticket>>,
+    /// Lock-free O(1) snapshot of `issued` keyed by `public_id`.
+    issued_by_id: arc_swap::ArcSwap<HashMap<String, Vec<Issued>>>,
+    /// Short-lived resource tickets minted for planes (`I_ISSUE_FOR_RESOURCE`), indexed by token.
+    tickets: Mutex<HashMap<String, Ticket>>,
     /// Bumped on every change to a row: each live answer admitted on a key wakes and judges its standing anew.
     changed: tokio::sync::watch::Sender<u64>,
     /// Optional durable store holding persisted key rows across restarts.
@@ -634,8 +781,10 @@ pub struct Keys {
     last_raw: Mutex<Option<Vec<u8>>>,
     /// Serializes snapshot writes so an earlier mutation can never overwrite a newer revoke/rotation.
     persist_lock: Mutex<()>,
+    /// Coalesces async dirty resyncs off request paths without blocking Tokio workers.
+    async_resync: tokio::sync::Mutex<()>,
     /// Set after an indeterminate store commit; triggers automatic resync before next read/verify/write.
-    dirty: std::sync::atomic::AtomicBool,
+    dirty: AtomicBool,
 }
 
 impl Default for Keys {
@@ -644,6 +793,17 @@ impl Default for Keys {
     fn default() -> Self {
         Self::signed_by(None)
     }
+}
+
+/// Extracts the bare `bbt1.` ticket, allowing a short vendor prefix like `ek_` (ephemeral client secret).
+pub fn bare_ticket(token: &str) -> Option<&str> {
+    let i = token.find("bbt1.")?;
+    let p = &token[..i];
+    (i == 0
+        || (p.len() <= 6
+            && p.ends_with('_')
+            && p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')))
+    .then(|| &token[i..])
 }
 
 /// Inputs for minting a core-issued resource ticket (`I_ISSUE_FOR_RESOURCE`).
@@ -671,19 +831,74 @@ impl Keys {
             index: arc_swap::ArcSwap::from_pointee(HashMap::new()),
             signer: arc_swap::ArcSwapOption::new(signer.map(Arc::new)),
             revoked: Mutex::default(),
-            replays: Mutex::default(),
+            revoked_set: arc_swap::ArcSwap::from_pointee(HashSet::new()),
+            replays: ReplayTable::default(),
             issued: Mutex::default(),
+            issued_by_id: arc_swap::ArcSwap::from_pointee(HashMap::new()),
             tickets: Mutex::default(),
             changed: tokio::sync::watch::channel(0).0,
             store: Mutex::default(),
             last_raw: Mutex::default(),
             persist_lock: Mutex::default(),
-            dirty: std::sync::atomic::AtomicBool::new(false),
+            async_resync: tokio::sync::Mutex::new(()),
+            dirty: AtomicBool::new(false),
         }
     }
 
+    /// Whether an indeterminate store write left the in-memory table needing a store resync.
+    pub fn is_dirty(&self) -> bool {
+        self.dirty.load(Ordering::Acquire)
+    }
+
+    fn apply_resync(&self, raw: Option<Vec<u8>>, fenced: bool) -> Result<(), String> {
+        let signer = self.signer.load();
+        let sealers = signer.as_deref().map_or(&[][..], |s| s.sealers());
+        let (rows, rev, iss) = raw
+            .as_deref()
+            .map(|b| decode_state(b, sealers, fenced))
+            .transpose()?
+            .unwrap_or_default();
+        self.commit_mem(rows, rev, iss, raw);
+        self.dirty.store(false, Ordering::Release);
+        Ok(())
+    }
+
+    fn marker_fenced(raw: Option<&[u8]>) -> Result<bool, String> {
+        raw.map(crate::atrest::decode_marker)
+            .transpose()
+            .map(|m| m.is_some_and(|kids| !kids.is_empty()))
+    }
+
+    /// Asynchronously resyncs the key table from the store when dirty, avoiding blocking Tokio workers.
+    pub async fn resync_if_dirty_async(&self) -> Result<(), String> {
+        if !self.dirty.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let _async_guard = self.async_resync.lock().await;
+        if !self.dirty.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let Some(store) = locked(&self.store).clone() else {
+            self.dirty.store(false, Ordering::Release);
+            return Ok(());
+        };
+        let marker = crate::store::host_get(
+            &store,
+            crate::atrest::AT_REST_INSTANCE,
+            crate::atrest::AT_REST_KID_SCHEMA,
+            crate::atrest::AT_REST_KIDS_KEY,
+        )
+        .await?;
+        let fenced = Self::marker_fenced(marker.as_deref())?;
+        let raw = crate::store::host_get(&store, "busbar.keys", "keys.v1", b"table").await?;
+        let _serial = locked(&self.persist_lock);
+        if !self.dirty.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        self.apply_resync(raw, fenced)
+    }
+
     fn resync_if_dirty(&self) -> Result<(), String> {
-        use std::sync::atomic::Ordering;
         if !self.dirty.load(Ordering::Acquire) {
             return Ok(());
         }
@@ -695,17 +910,22 @@ impl Keys {
             self.dirty.store(false, Ordering::Release);
             return Ok(());
         };
-        let (fenced, signer) = (Self::is_fenced(&store)?, self.signer.load());
-        let sealers = signer.as_deref().map_or(&[][..], |s| s.sealers());
+        let fenced = Self::is_fenced(&store)?;
         let raw = crate::store::host_get_sync(&store, "busbar.keys", "keys.v1", b"table")?;
-        let (rows, rev, iss) = raw
-            .as_deref()
-            .map(|b| decode_state(b, sealers, fenced))
-            .transpose()?
-            .unwrap_or_default();
-        self.commit_mem(rows, rev, iss, raw);
-        self.dirty.store(false, Ordering::Release);
-        Ok(())
+        self.apply_resync(raw, fenced)
+    }
+
+    fn sync_side_indexes(&self, rev: &[(String, u64)], iss: &[Issued]) {
+        let rev_set: HashSet<String> = rev.iter().map(|(id, _)| id.clone()).collect();
+        self.revoked_set.store(Arc::new(rev_set));
+        let mut by_id: HashMap<String, Vec<Issued>> = HashMap::with_capacity(iss.len());
+        for c in iss {
+            by_id
+                .entry(c.public_id.clone())
+                .or_default()
+                .push(c.clone());
+        }
+        self.issued_by_id.store(Arc::new(by_id));
     }
 
     fn sync_index(&self, rows: &[Key]) {
@@ -727,16 +947,13 @@ impl Keys {
     }
 
     fn is_fenced(store: &Arc<crate::store::CoreStore>) -> Result<bool, String> {
-        crate::store::host_get_sync(
+        let raw = crate::store::host_get_sync(
             store,
             crate::atrest::AT_REST_INSTANCE,
             crate::atrest::AT_REST_KID_SCHEMA,
             crate::atrest::AT_REST_KIDS_KEY,
-        )?
-        .as_deref()
-        .map(crate::atrest::decode_marker)
-        .transpose()
-        .map(|m| m.is_some_and(|kids| !kids.is_empty()))
+        )?;
+        Self::marker_fenced(raw.as_deref())
     }
 
     /// Hydrates persisted keys, delegate revocations and issued credentials from `store` and persists
@@ -772,6 +989,7 @@ impl Keys {
                     issued.push(c);
                 }
             }
+            self.sync_side_indexes(&revoked, &issued);
         }
         *locked(&self.last_raw) = raw;
         *locked(&self.store) = Some(store);
@@ -785,6 +1003,7 @@ impl Keys {
         iss: Vec<Issued>,
         raw: Option<Vec<u8>>,
     ) {
+        self.sync_side_indexes(&rev, &iss);
         *locked(&self.issued) = iss;
         *locked(&self.revoked) = rev;
         self.sync_index(&rows);
@@ -978,33 +1197,40 @@ impl Keys {
         };
         let expires_at_s = now.saturating_add(ttl);
         let mut guard = locked(&self.tickets);
-        guard.retain(|t| t.expires_at_s > now && !t.consumed);
         if guard.len() >= MAX_NODE {
-            return None;
+            guard.retain(|_, t| t.expires_at_s > now && !t.consumed);
+            if guard.len() >= MAX_NODE {
+                return None;
+            }
         }
         if let Some(ref key_id) = spec.key {
             if guard
-                .iter()
-                .filter(|t| t.key.as_deref() == Some(key_id.as_str()))
+                .values()
+                .filter(|t| {
+                    t.expires_at_s > now && !t.consumed && t.key.as_deref() == Some(key_id.as_str())
+                })
                 .count()
                 >= MAX_PER_KEY
             {
                 return None;
             }
         }
-        guard.push(Ticket {
-            token: crate::snapshot::Secret(token.clone()),
-            subject: spec.subject,
-            grants: spec.grants,
-            group: spec.group,
-            key: spec.key,
-            plane: spec.plane,
-            resource: spec.resource,
-            record: spec.record,
-            once: spec.once,
-            expires_at_s,
-            consumed: false,
-        });
+        guard.insert(
+            token.clone(),
+            Ticket {
+                token: crate::snapshot::Secret(token.clone()),
+                subject: spec.subject,
+                grants: spec.grants,
+                group: spec.group,
+                key: spec.key,
+                plane: spec.plane,
+                resource: spec.resource,
+                record: spec.record,
+                once: spec.once,
+                expires_at_s,
+                consumed: false,
+            },
+        );
         Some((token, expires_at_s))
     }
 
@@ -1015,21 +1241,22 @@ impl Keys {
         token: &str,
         accept: impl FnOnce(&Ticket) -> bool,
     ) -> Option<Ticket> {
-        if !token.starts_with("bbt1.") {
+        let token = bare_ticket(token)?;
+        let now = now_s();
+        let mut guard = locked(&self.tickets);
+        let found = guard.get(token)?;
+        if found.expires_at_s <= now || found.consumed {
+            guard.remove(token);
             return None;
         }
-        let now = now_s();
-        let mut guard = self.tickets.lock().unwrap_or_else(PoisonError::into_inner);
-        guard.retain(|t| t.expires_at_s > now && !t.consumed);
-        let found = guard.iter_mut().find(|t| t.token.0 == token)?;
         if !accept(found) {
             return None;
         }
-        let out = found.clone();
         if found.once {
-            found.consumed = true;
+            guard.remove(token)
+        } else {
+            Some(found.clone())
         }
-        Some(out)
     }
 
     /// Verifies (and atomically consumes if `once`) a core-issued resource ticket.
@@ -1134,7 +1361,8 @@ impl Keys {
     pub fn verified(&self, token: &str) -> Option<(String, Option<String>, Held)> {
         self.resync_if_dirty().ok()?;
         let now = now_s();
-        let claims = self.signer.load_full()?.key_claims_any(token, now)?;
+        let signer = self.signer.load();
+        let claims = signer.as_deref()?.key_claims_any(token, now)?;
         let index = self.index.load();
         let key = &index.get(&claims.sub)?.key;
         (key.stands(now)
@@ -1154,7 +1382,8 @@ impl Keys {
     pub fn admin_cred_reason(&self, head: Records<'_>) -> Option<&'static str> {
         let token = head_key_token(head)?;
         let now = now_s();
-        let (claims, token_expired) = self.signer.load_full()?.signed_key_claims(token, now)?;
+        let signer = self.signer.load();
+        let (claims, token_expired) = signer.as_deref()?.signed_key_claims(token, now)?;
         let index = self.index.load();
         let key = &index.get(&claims.sub)?.key;
         key.admin.as_ref()?;
@@ -1173,7 +1402,8 @@ impl Keys {
             return false;
         };
         let now = now_s();
-        let Some(signer) = self.signer.load_full() else {
+        let signer_guard = self.signer.load();
+        let Some(signer) = signer_guard.as_deref() else {
             return false;
         };
         if signer.is_expired_key(token, now) {
@@ -1193,7 +1423,8 @@ impl Keys {
     pub fn verify_delegate(&self, token: &str) -> Option<(String, crate::tokens::Delegate)> {
         self.resync_if_dirty().ok()?;
         let now = now_s();
-        let delegate = self.signer.load_full()?.delegate(token, now)?;
+        let signer = self.signer.load();
+        let delegate = signer.as_deref()?.delegate(token, now)?;
         if self.any_revoked(&delegate.ids) {
             return None;
         }
@@ -1204,9 +1435,8 @@ impl Keys {
     }
 
     fn any_revoked(&self, ids: &[String]) -> bool {
-        locked(&self.revoked)
-            .iter()
-            .any(|(revoked, _)| ids.contains(revoked))
+        let set = self.revoked_set.load();
+        !set.is_empty() && ids.iter().any(|id| set.contains(id))
     }
 
     /// rc1's revoke of one delegated token by id: a stored key may revoke any id minted for it; a delegate its own id
@@ -1214,7 +1444,8 @@ impl Keys {
     /// revoke is no such id (`false`, one answer for all). The revoked token, and every descendant, is refused from
     /// now on and every live answer on it is cut.
     pub fn revoke_delegate(&self, caller: &Principal, id: &str) -> Result<bool, String> {
-        let Some(signer) = self.signer.load_full() else {
+        let signer_guard = self.signer.load();
+        let Some(signer) = signer_guard.as_deref() else {
             return Ok(false);
         };
         let now = now_s();
@@ -1339,7 +1570,8 @@ impl Keys {
         times: (u64, u64),
         via: Option<&str>,
     ) -> Result<(String, String), &'static str> {
-        let signer = self.signer.load_full().ok_or(crate::tokens::UNSIGNED)?;
+        let signer_guard = self.signer.load();
+        let signer = signer_guard.as_deref().ok_or(crate::tokens::UNSIGNED)?;
         signer.mint_delegate_via(root.0, root.1, ch, sc, times, via)
     }
 
@@ -1365,22 +1597,21 @@ impl Keys {
         if self.resync_if_dirty().is_err() {
             return Err(());
         }
-        let Some((key, mut secret)) = locked(&self.issued)
-            .iter()
-            .find(|i| i.kind == kind && i.public_id == id)
-            .map(|i| (i.key.clone(), i.secret.0.clone()))
+        let by_id = self.issued_by_id.load();
+        let Some(found) = by_id
+            .get(id)
+            .and_then(|list| list.iter().find(|i| i.kind == kind))
         else {
             return Ok(Vec::new());
         };
         if self
             .index
             .load()
-            .get(&key)
+            .get(&found.key)
             .is_some_and(|e| e.key.stands(now_s()))
         {
-            Ok(secret)
+            Ok(found.secret.0.clone())
         } else {
-            secret.fill(0);
             Ok(Vec::new())
         }
     }
@@ -1395,13 +1626,13 @@ impl Keys {
     /// stands at.
     pub fn issued_owner(&self, kind: &str, id: &str) -> Option<(String, Option<String>, Held)> {
         self.resync_if_dirty().ok()?;
-        let owner = locked(&self.issued)
-            .iter()
-            .find(|i| i.kind == kind && i.public_id == id)
-            .map(|i| i.key.clone())?;
+        let by_id = self.issued_by_id.load();
+        let found = by_id
+            .get(id)
+            .and_then(|list| list.iter().find(|i| i.kind == kind))?;
         let now = now_s();
         let index = self.index.load();
-        let key = &index.get(&owner).filter(|e| e.key.stands(now))?.key;
+        let key = &index.get(&found.key).filter(|e| e.key.stands(now))?.key;
         Some((
             key.id.clone(),
             key.admin.clone(),
@@ -1418,9 +1649,6 @@ impl Keys {
     /// when won, `false` when it is already held (a replay), `None` when the guard holds as many claims as it can
     /// or the backing store failed (it fails closed: nothing is verified).
     pub fn claim_replay(&self, scope: &str, key: &[u8], ttl: u64) -> Option<bool> {
-        const MAX_CLAIMS: usize = 65_536;
-        const ADMIN_RESERVE: usize = 4_096;
-        const MAX_PER_SCOPE: usize = 4_096;
         let now = now_s();
         let until = now.saturating_add(ttl.clamp(1, 86_400));
         if let Some(store) = locked(&self.store).clone() {
@@ -1446,33 +1674,14 @@ impl Keys {
             )
             .ok();
         }
-        let mut claims = locked(&self.replays);
-        claims.retain(|(_, _, u)| *u > now);
-        if claims
-            .iter()
-            .any(|(held, claimed, _)| held == scope && claimed.as_slice() == key)
-        {
-            return Some(false);
-        }
-        let is_admin = scope.starts_with("admin:");
-        let cap = if is_admin {
-            MAX_CLAIMS
-        } else {
-            MAX_CLAIMS - ADMIN_RESERVE
-        };
-        let scope_count = claims.iter().filter(|(h, _, _)| h == scope).count();
-        if claims.len() >= cap || (!is_admin && scope_count >= MAX_PER_SCOPE) {
-            return None;
-        }
-        claims.push((scope.to_owned(), key.to_vec(), until));
-        Some(true)
+        self.replays.claim(scope, key, until, now)
     }
 
     /// Flushes in-memory auth caches (replay window and key table snapshot), resyncing from Store when attached.
     pub fn flush_caches(&self) {
-        locked(&self.replays).clear();
+        self.replays.clear();
         if locked(&self.store).is_some() {
-            self.dirty.store(true, std::sync::atomic::Ordering::Release);
+            self.dirty.store(true, Ordering::Release);
             let _ = self.resync_if_dirty();
         }
     }
@@ -2497,8 +2706,10 @@ mod replay_and_adoption_tests {
             "wrong plane must not redeem"
         );
         let redeemed = keys
-            .take_ticket_for(&tok, |t| t.plane == "llm" && t.resource == "path:/v1/chat")
-            .expect("rejected wrong-plane attempt must not have consumed one-shot ticket");
+            .take_ticket_for(&format!("ek_{tok}"), |t| {
+                t.plane == "llm" && t.resource == "path:/v1/chat"
+            })
+            .expect("ek_-prefixed ticket must redeem when authorized");
         assert_eq!(redeemed.subject, "alice");
         assert!(
             keys.take_ticket_for(&tok, |_| true).is_none(),
@@ -2524,6 +2735,22 @@ mod replay_and_adoption_tests {
             keys.claim_replay("admin:op", b"admin-req-1", 60),
             Some(true),
             "admin scope must never be starved by tenant flood"
+        );
+        assert_eq!(
+            keys.claim_replay("tenant-b", b"req-1", 60),
+            Some(true),
+            "independent tenant scope must not be blocked by tenant-a cap"
+        );
+        assert_eq!(
+            keys.claim_replay("tenant-b", b"req-1", 60),
+            Some(false),
+            "duplicate claim in same scope must be rejected as replay"
+        );
+        keys.flush_caches();
+        assert_eq!(
+            keys.claim_replay("tenant-b", b"req-1", 60),
+            Some(true),
+            "flush_caches must clear sharded replay state and total count"
         );
     }
 }

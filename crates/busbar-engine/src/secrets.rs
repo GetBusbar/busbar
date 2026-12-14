@@ -424,6 +424,18 @@ impl SecretCustody {
         })
     }
 
+    /// Reads an offline `env`, `file`, or inline `text` key into a wiping `SecureVec`.
+    pub(crate) fn read_static(key: &Key) -> Option<SecureVec> {
+        match key {
+            Key::Env(var) => std::env::var(var)
+                .ok()
+                .map(|s| SecureVec::from(s.into_bytes())),
+            Key::File(path) => std::fs::read(path).ok().map(SecureVec::from),
+            Key::Text(s) => Some(SecureVec::from(s.as_bytes())),
+            Key::Module { .. } | Key::None => None,
+        }
+    }
+
     /// `--validate` dry-run equivalent of [`Self::bind_config`]: rewrites `D_SECRET_PATH` and `D_TRUST_PATH`
     /// references to opaque handles, validates resolved `D_TRUST_PATH` PEM anchors, and resolves offline
     /// `env`/`file` `D_REF_PATH` references so plugin `CHECK` validates the same JSON shape `OPEN` receives.
@@ -432,16 +444,10 @@ impl SecretCustody {
     /// Returns a [`Refusal`] on undeclared secret references, reserved handles, invalid trust anchors, or non-UTF-8 `D_REF_PATH` values.
     pub fn bind_check(image: &Image, config_json: &str) -> Result<String, Refusal> {
         let (out, _, _) = bind_config_with(image, config_json, |key, is_secret| {
-            if is_secret {
-                return Ok(Some(SecureVec::default()));
-            }
-            Ok(match key {
-                Key::Env(var) => std::env::var(var)
-                    .ok()
-                    .map(|s| SecureVec::from(s.into_bytes())),
-                Key::File(path) => std::fs::read(path).ok().map(SecureVec::from),
-                Key::Text(s) => Some(SecureVec::from(s.as_bytes())),
-                Key::Module { .. } | Key::None => None,
+            Ok(if is_secret {
+                Some(SecureVec::default())
+            } else {
+                Self::read_static(key)
             })
         })?;
         Ok(out)
