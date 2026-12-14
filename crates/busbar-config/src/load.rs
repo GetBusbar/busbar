@@ -62,8 +62,14 @@ impl std::fmt::Debug for Key {
 
 pub(crate) const SECRET_FILE_MAX: u64 = 16 * 1024 * 1024;
 fn read_secret_file(path: &Path) -> Option<String> {
-    (std::fs::metadata(path).ok()?.len() <= SECRET_FILE_MAX)
-        .then(|| std::fs::read_to_string(path).ok())?
+    use std::io::Read;
+    let f = std::fs::File::open(path).ok()?;
+    if !f.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut buf = Vec::new();
+    f.take(SECRET_FILE_MAX + 1).read_to_end(&mut buf).ok()?;
+    (buf.len() as u64 <= SECRET_FILE_MAX).then(|| String::from_utf8(buf).ok())?
 }
 
 impl Key {
@@ -443,15 +449,7 @@ pub fn load_as(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && !explicit => String::new(),
         Err(_) => read_file(&catalog_path)?,
     };
-    let (catalog, catalog_unset) = interpolate(&catalog)?;
-    let mut settled = settle(&doc, &catalog, catalog_path)?;
-    settled.unset = unset;
-    for name in catalog_unset {
-        if !settled.unset.iter().any(|u| u == &name) {
-            settled.unset.push(name);
-        }
-    }
-    settled.source = Source(text);
+    let mut settled = settle(&doc, text, unset, &catalog, catalog_path)?;
     settled.read = Source(String::new());
     Ok(settled)
 }
@@ -466,16 +464,7 @@ pub fn read(text: &str) -> Result<Settled, Refusal> {
 pub fn read_with(text: &str, catalog: &str, providers_path: PathBuf) -> Result<Settled, Refusal> {
     let (text, unset) = interpolate(text)?;
     let doc = document(&text)?;
-    let (catalog, catalog_unset) = interpolate(catalog)?;
-    let mut settled = settle(&doc, &catalog, providers_path)?;
-    settled.unset = unset;
-    for name in catalog_unset {
-        if !settled.unset.iter().any(|u| u == &name) {
-            settled.unset.push(name);
-        }
-    }
-    settled.source = Source(text);
-    Ok(settled)
+    settle(&doc, text, unset, catalog, providers_path)
 }
 
 /// `text` under rc1 code `code`, as the operator reads it (`BUSBAR-nnnn: <text>. See …`).
@@ -534,7 +523,19 @@ pub fn document(text: &str) -> Result<Value, Refusal> {
     Ok(doc)
 }
 
-fn settle(doc: &Value, catalog: &str, providers_path: PathBuf) -> Result<Settled, Refusal> {
+fn settle(
+    doc: &Value,
+    text: String,
+    mut unset: Vec<String>,
+    catalog: &str,
+    providers_path: PathBuf,
+) -> Result<Settled, Refusal> {
+    let (catalog, catalog_unset) = interpolate(catalog)?;
+    for name in catalog_unset {
+        if !unset.iter().any(|u| u == &name) {
+            unset.push(name);
+        }
+    }
     let address = |key: &str| match doc.get(key) {
         None => Ok(None),
         Some(value) => value
@@ -545,7 +546,7 @@ fn settle(doc: &Value, catalog: &str, providers_path: PathBuf) -> Result<Settled
     let catalog: Value = if catalog.trim().is_empty() {
         Value::Map(Vec::new())
     } else {
-        yaml::from_str(catalog)
+        yaml::from_str(&catalog)
             .map_err(|e| Refusal::new(BOOT_FATAL, format!("{}: {e}", providers_path.display())))?
     };
     let (providers, provider_refusals) = library(doc.get("providers"), &catalog)?;
@@ -567,7 +568,7 @@ fn settle(doc: &Value, catalog: &str, providers_path: PathBuf) -> Result<Settled
         admin_listen,
         providers_path,
         providers,
-        unset: Vec::new(),
+        unset,
         refusals: judged.refusals,
         migration: judged.migration,
         upgraded: false,
@@ -576,7 +577,7 @@ fn settle(doc: &Value, catalog: &str, providers_path: PathBuf) -> Result<Settled
         server_timing: crate::outbound::server_timing(doc),
         route_headers: crate::outbound::route_policy(doc),
         security_headers: crate::outbound::security_headers(doc)?,
-        source: Source::default(),
+        source: Source(text),
         tls: crate::launch::tls_blocks(doc),
         read: Source::default(),
     })
@@ -821,7 +822,14 @@ mod tests {
     fn bench() -> Settled {
         let doc = document(&BENCH.replacen("{GW_PORT}", "18080", 1)).expect("a mapping");
         let catalog = BENCH_PROVIDERS.replace("{MOCK_PORT}", "9");
-        settle(&doc, &catalog, PathBuf::from("providers.yaml")).expect("settles")
+        settle(
+            &doc,
+            String::new(),
+            Vec::new(),
+            &catalog,
+            PathBuf::from("providers.yaml"),
+        )
+        .expect("settles")
     }
 
     #[test]
@@ -1008,5 +1016,20 @@ mod tests {
             err.to_string().contains("busbar-migrate"),
             "expected busbar-migrate guidance, got: {err}"
         );
+    }
+
+    #[test]
+    fn secret_file_reader_refuses_directories_and_oversize_files() {
+        let dir =
+            std::env::temp_dir().join(format!("busbar-config-secret-file-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        assert!(
+            read_secret_file(&dir).is_none(),
+            "directory must be refused"
+        );
+        let ok = dir.join("ok.key");
+        std::fs::write(&ok, "secret-value\n").expect("write ok");
+        assert_eq!(read_secret_file(&ok).as_deref(), Some("secret-value\n"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

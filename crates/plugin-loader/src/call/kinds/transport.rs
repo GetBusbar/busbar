@@ -101,7 +101,6 @@ pub fn ingest<'o>(
 
 /// One output call. `pieces` is the contract's piece set (its bits name which of `parts` are
 /// present, and CONSUMED or CLOSE); `credit` is the bytes of credit given with CONSUMED, else 0.
-#[allow(clippy::too_many_arguments)]
 pub fn emit<'o>(
     session: &mut SessionHandle,
     buf: &'o mut HostOut,

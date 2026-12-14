@@ -2148,12 +2148,18 @@ fn best<'r>(routes: &'r [Route], method: &str, path: &str) -> Option<(usize, &'r
 }
 
 fn method_bit(method: &str) -> Option<u32> {
-    let at = [
-        "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "CONNECT", "TRACE",
-    ]
-    .iter()
-    .position(|m| *m == method)?;
-    Some(1 << at)
+    Some(match method {
+        "POST" => 1 << 2,
+        "GET" => 1 << 0,
+        "PUT" => 1 << 3,
+        "DELETE" => 1 << 5,
+        "PATCH" => 1 << 4,
+        "HEAD" => 1 << 1,
+        "OPTIONS" => 1 << 6,
+        "CONNECT" => 1 << 7,
+        "TRACE" => 1 << 8,
+        _ => return None,
+    })
 }
 /// Whether `path` matches `pattern` (empty segments skipped on both; a literal matches exactly, `{name}` one
 /// segment, a terminal `{*name}` the rest): the count of literal segments matched.

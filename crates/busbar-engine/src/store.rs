@@ -1282,6 +1282,16 @@ pub fn host_cas_sync(
 /// One host-private CAS write: `(instance, schema, key, expected, value)`.
 pub type HostCasWrite<'a> = (&'a str, &'a str, &'a [u8], Option<&'a [u8]>, &'a [u8]);
 
+fn owned_cas(i: &str, s: &str, k: &[u8], e: Option<&[u8]>, v: Option<&[u8]>) -> OwnedCasOp {
+    (
+        i.to_owned(),
+        s.to_owned(),
+        k.to_vec(),
+        e.map(<[u8]>::to_vec),
+        v.map(<[u8]>::to_vec),
+    )
+}
+
 /// Atomically CAS-writes one or more host-private records synchronously (`expected: None` requires absent).
 pub fn host_cas_batch_sync(
     store: &Arc<CoreStore>,
@@ -1291,64 +1301,71 @@ pub fn host_cas_batch_sync(
         store,
         writes
             .iter()
-            .map(|&(i, s, k, e, v)| {
-                (
-                    i.to_owned(),
-                    s.to_owned(),
-                    k.to_vec(),
-                    e.map(<[u8]>::to_vec),
-                    Some(v.to_vec()),
-                )
-            })
+            .map(|&(i, s, k, e, v)| owned_cas(i, s, k, e, Some(v)))
             .collect(),
-    )
-}
-
-/// Atomically deletes a host-private record if its current bytes equal `expected`.
-pub fn host_del_if_sync(
-    store: &Arc<CoreStore>,
-    instance: &str,
-    schema: &str,
-    key: &[u8],
-    expected: &[u8],
-) -> Result<bool, String> {
-    host_cas_ops_sync(
-        store,
-        vec![(
-            instance.to_owned(),
-            schema.to_owned(),
-            key.to_vec(),
-            Some(expected.to_vec()),
-            None,
-        )],
     )
 }
 
 type OwnedCasOp = (String, String, Vec<u8>, Option<Vec<u8>>, Option<Vec<u8>>);
 
+async fn host_cas_ops_async(store: &CoreStore, owned: &[OwnedCasOp]) -> Result<bool, String> {
+    let scopes: Vec<_> = owned
+        .iter()
+        .map(|(i, ..)| Scope::host_private(i).map_err(|e| format!("scope: {e:?}")))
+        .collect::<Result<_, _>>()?;
+    let mut ops = Vec::with_capacity(owned.len() * 2);
+    for (sc, (_, schema, key, exp, val)) in scopes.iter().zip(owned) {
+        ops.push(op_cond(sc, schema, key, exp.as_deref()));
+        ops.push(match val {
+            Some(v) => op_put(sc, schema, key, v),
+            None => Op::Delete {
+                scope: sc,
+                schema,
+                key,
+            },
+        });
+    }
+    Ok(store
+        .commit(&ops)
+        .await
+        .map_err(|e| format!("store write: {e:?}"))?
+        == Outcome::Applied)
+}
+
+/// Conditionally writes one host-private record asynchronously (`expected: None` requires absent).
+pub async fn host_cas(
+    store: &CoreStore,
+    instance: &str,
+    schema: &str,
+    key: &[u8],
+    expected: Option<&[u8]>,
+    value: &[u8],
+) -> Result<bool, String> {
+    host_cas_ops_async(
+        store,
+        &[owned_cas(instance, schema, key, expected, Some(value))],
+    )
+    .await
+}
+
+/// Atomically deletes a host-private record asynchronously if its current bytes equal `expected`.
+pub async fn host_del_if(
+    store: &CoreStore,
+    instance: &str,
+    schema: &str,
+    key: &[u8],
+    expected: &[u8],
+) -> Result<bool, String> {
+    host_cas_ops_async(
+        store,
+        &[owned_cas(instance, schema, key, Some(expected), None)],
+    )
+    .await
+}
+
 fn host_cas_ops_sync(store: &Arc<CoreStore>, owned: Vec<OwnedCasOp>) -> Result<bool, String> {
     run_sync(store, move |store| async move {
-        let scopes: Vec<_> = owned
-            .iter()
-            .map(|(i, ..)| Scope::host_private(i).map_err(|e| format!("scope: {e:?}")))
-            .collect::<Result<_, _>>()?;
-        let mut ops = Vec::with_capacity(owned.len() * 2);
-        for (sc, (_, schema, key, exp, val)) in scopes.iter().zip(&owned) {
-            ops.push(op_cond(sc, schema, key, exp.as_deref()));
-            ops.push(match val {
-                Some(v) => op_put(sc, schema, key, v),
-                None => Op::Delete {
-                    scope: sc,
-                    schema,
-                    key,
-                },
-            });
-        }
-        Ok(store
-            .commit(&ops)
-            .await
-            .map_err(|e| format!("store write: {e:?}"))?
-            == Outcome::Applied)
+        host_cas_ops_async(&store, &owned).await
     })
 }
 

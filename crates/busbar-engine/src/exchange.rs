@@ -226,16 +226,16 @@ pub(crate) async fn run<R: Respond>(
     let mut unit = std::mem::take(&mut client.unit);
     let mut run_to_meter: Option<(Unit, Vec<(String, u64)>)> = None;
     if let Some(run_ref) = client.run_usage.take() {
-        let mut run_classes = Vec::new();
-        unit.classes.retain(|(class, micros)| {
-            if matches!(class.as_str(), "per_request" | "per_session") {
-                true
-            } else {
-                run_classes.push((class.clone(), *micros));
-                false
-            }
-        });
         if let Some(entry) = serving.works.claim_run_usage(&run_ref, subject) {
+            let mut run_classes = Vec::new();
+            unit.classes.retain(|(class, micros)| {
+                if matches!(class.as_str(), "per_request" | "per_session") {
+                    true
+                } else {
+                    run_classes.push((class.clone(), *micros));
+                    false
+                }
+            });
             if !run_classes.is_empty() {
                 let mut run_unit = unit.clone();
                 run_unit.request_fees = Some(0);
@@ -567,13 +567,19 @@ async fn exchange<'m, R: Respond>(
     // ENTITLE answers by the one grant judgement), each answer's asks in turn, until it asks no more.
     // The STOREs and DELETEs already stated are applied first: one not applied is an ask of its own.
     let mut session_chans: Vec<crate::channel::Attachment> = Vec::new();
-    drain_asks(
-        (serving, route, grants, meter),
-        (&mut session, &mut buf),
-        (&mut asks, &mut session_chans, hold_slot),
-        client,
-    )
-    .await?;
+    let ctx = (serving, route, grants, meter);
+    macro_rules! drain {
+        () => {
+            drain_asks(
+                ctx,
+                (&mut session, &mut buf),
+                (&mut asks, &mut session_chans, hold_slot),
+                client,
+            )
+            .await?
+        };
+    }
+    drain!();
     if let Some((rv_ex, offer)) = asks.rv_accept.take() {
         let admitted_member = asks.member.clone();
         if admitted_member
@@ -620,13 +626,7 @@ async fn exchange<'m, R: Respond>(
             local_desc.as_bytes(),
         )?;
         absorb(plane, Call::Piece(p::FROM_CORE), &answer, &mut asks, client)?;
-        drain_asks(
-            (serving, route, grants, meter),
-            (&mut session, &mut buf),
-            (&mut asks, &mut session_chans, hold_slot),
-            client,
-        )
-        .await?;
+        drain!();
         if drain_output_gate(serving, serving.snapshot.term.as_str(), client)
             .await
             .is_some()
@@ -688,13 +688,7 @@ async fn exchange<'m, R: Respond>(
             drop(session);
             return deny(serving, &req, &request.body, client);
         }
-        drain_asks(
-            (serving, route, grants, meter),
-            (&mut session, &mut buf),
-            (&mut asks, &mut session_chans, hold_slot),
-            client,
-        )
-        .await?;
+        drain!();
     }
     if let Some((ttl_s, _flags, key)) = asks.detach.take().filter(|_| !asks.finish) {
         let _detach_permit = match meter.line {
@@ -772,13 +766,7 @@ async fn exchange<'m, R: Respond>(
             };
             let answer = Plane::piece(&mut session, &mut buf, p::FROM_CORE, pflags, &pbytes)?;
             absorb(plane, Call::Piece(p::FROM_CORE), &answer, &mut asks, client)?;
-            drain_asks(
-                (serving, route, grants, meter),
-                (&mut session, &mut buf),
-                (&mut asks, &mut session_chans, hold_slot),
-                client,
-            )
-            .await?;
+            drain!();
             if asks.forward {
                 asks.forward = false;
                 client.standing = standing.take();
@@ -793,13 +781,7 @@ async fn exchange<'m, R: Respond>(
                 if denied {
                     break;
                 }
-                drain_asks(
-                    (serving, route, grants, meter),
-                    (&mut session, &mut buf),
-                    (&mut asks, &mut session_chans, hold_slot),
-                    client,
-                )
-                .await?;
+                drain!();
             }
             if response_open {
                 let _ = drain_output_gate(serving, serving.snapshot.term.as_str(), client).await;
@@ -1587,23 +1569,20 @@ fn answer_works<R: Respond>(
     for ask in works.drain(..) {
         match ask.op {
             p::WORK_OPEN => {
+                let err = |code: u32| (ask.check, code, 0, String::new(), String::new());
                 if client.subject.is_none() {
-                    owned.push((
-                        ask.check,
-                        refused::R_AUTH_REQUIRED,
-                        0,
-                        String::new(),
-                        String::new(),
-                    ));
+                    owned.push(err(refused::R_AUTH_REQUIRED));
                 } else {
                     let target = ask.target.as_deref().unwrap_or("");
-                    let reference = serving.works.open(
+                    match serving.works.open(
                         client.subject,
                         client.unit.key.as_deref(),
                         client.unit.group.as_deref(),
                         target,
-                    );
-                    owned.push((ask.check, 0, p::WORK_LIVE, reference, String::new()));
+                    ) {
+                        Some(r) => owned.push((ask.check, 0, p::WORK_LIVE, r, String::new())),
+                        None => owned.push(err(refused::R_RATE_LIMITED)),
+                    }
                 }
             }
             p::WORK_FIND => {
@@ -1623,17 +1602,12 @@ fn answer_works<R: Respond>(
             }
             p::WORK_SETTLE => {
                 let reference = ask.reference.as_deref().unwrap_or("");
-                if serving.works.settle(reference, client.subject) {
-                    owned.push((ask.check, 0, p::WORK_SETTLED, String::new(), String::new()));
+                let (status, state) = if serving.works.settle(reference, client.subject) {
+                    (0, p::WORK_SETTLED)
                 } else {
-                    owned.push((
-                        ask.check,
-                        refused::R_NOT_FOUND,
-                        0,
-                        String::new(),
-                        String::new(),
-                    ));
-                }
+                    (refused::R_NOT_FOUND, 0)
+                };
+                owned.push((ask.check, status, state, String::new(), String::new()));
             }
             _ => owned.push((
                 ask.check,
