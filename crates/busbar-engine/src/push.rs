@@ -9,7 +9,7 @@
 //! `HTTPS_PROXY`, `NO_PROXY`, and `outbound.tls` per-destination trust).
 
 use std::net::{IpAddr, Ipv4Addr};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use busbar_host::egress::Reach;
@@ -331,7 +331,7 @@ impl PushHub {
             headers_raw: parsed.headers.as_bytes().to_vec(),
             expires_at_s,
         };
-        let mut guard = self.targets.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut guard = crate::lock_of(&self.targets);
         guard.retain(|t| {
             t.expires_at_s > now
                 && !(t.instance == instance && t.subject == subject && t.task == parsed.task)
@@ -348,7 +348,7 @@ impl PushHub {
             return refused::R_INVALID;
         };
         let now = crate::authn::now_s();
-        let mut guard = self.targets.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut guard = crate::lock_of(&self.targets);
         guard.retain(|t| {
             t.expires_at_s > now
                 && !(t.instance == instance && t.task == task && t.subject == subject)
@@ -396,7 +396,7 @@ impl PushHub {
         }
         let now = crate::authn::now_s();
         let target = {
-            let mut guard = self.targets.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut guard = crate::lock_of(&self.targets);
             guard.retain(|t| t.expires_at_s > now);
             guard
                 .iter()

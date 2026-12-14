@@ -147,6 +147,18 @@ impl Chain {
         tls_peer_cert: &[u8],
         keys: &Keys,
     ) -> Outcome {
+        self.authenticate_for(head, body, peer, tls_peer_cert, keys, None)
+    }
+
+    pub fn authenticate_for(
+        &self,
+        head: Records<'_>,
+        body: &[u8],
+        peer: &str,
+        tls_peer_cert: &[u8],
+        keys: &Keys,
+        signer: Option<&Option<crate::tokens::Signer>>,
+    ) -> Outcome {
         if matches!(self.0.as_slice(), [Link::Anonymous]) {
             return Outcome::Verified(Principal::Anonymous);
         }
@@ -215,7 +227,7 @@ impl Chain {
                     let Some(token) = core_key else {
                         continue;
                     };
-                    if let Some((id, delegate)) = keys.verify_delegate(token) {
+                    if let Some((id, delegate)) = keys.verify_delegate_with(token, signer) {
                         if keys.entry(&id).is_some_and(|e| !e.key.enabled) {
                             return Outcome::Disabled;
                         }
@@ -230,7 +242,7 @@ impl Chain {
                             ids: delegate.ids,
                         });
                     }
-                    return key_outcome(keys, keys.verified(token));
+                    return key_outcome(keys, keys.verified_with(token, signer));
                 }
                 Link::Plugin { .. } if core_key.is_some() => {}
                 Link::Plugin {
@@ -348,24 +360,17 @@ impl Chain {
                 continue;
             }
             let acceptance = busbar_host::egress::Accept(accept(name));
-            let bound =
-                crate::secrets::SecretCustody::bind_check(image, settings).map_err(|refusal| {
-                    Refusal::new(
-                        BOOT_FATAL,
-                        format!(
-                            "serving auth {index} (identity-providers.{name}): {}",
-                            refusal.text
-                        ),
-                    )
-                })?;
-            let checked =
-                Auth::validate(image, name, bound.as_bytes(), acceptance).map_err(|refusal| {
-                    let text = format!(
+            let err = |r: Refusal| {
+                Refusal::new(
+                    BOOT_FATAL,
+                    format!(
                         "serving auth {index} (identity-providers.{name}): {}",
-                        refusal.text
-                    );
-                    Refusal::new(BOOT_FATAL, text)
-                })?;
+                        r.text
+                    ),
+                )
+            };
+            let bound = crate::secrets::SecretCustody::bind_check(image, settings).map_err(err)?;
+            let checked = Auth::validate(image, name, bound.as_bytes(), acceptance).map_err(err)?;
             lines.extend(checked);
         }
         Ok(lines)
@@ -428,34 +433,26 @@ impl Chain {
                         ));
                     }
                     let acceptance = busbar_host::egress::Accept(accept(name));
+                    let err = |r: Refusal| {
+                        Refusal::new(
+                            BOOT_FATAL,
+                            format!("serving auth {index} (identity-providers.{name}): {}", r.text),
+                        )
+                    };
                     let (bound, secrets, trust) = match custody {
-                        Some(c) => c.bind_config(image, settings).map_err(|refusal| {
-                            Refusal::new(
-                                BOOT_FATAL,
-                                format!(
-                                    "serving auth {index} (identity-providers.{name}): {}",
-                                    refusal.text
-                                ),
-                            )
-                        })?,
+                        Some(c) => c.bind_config(image, settings).map_err(err)?,
                         None => (settings.to_owned(), Vec::new(), std::collections::HashMap::new()),
                     };
                     let held = opening.map(|o| o.clone().holding_all(secrets).trusting(trust));
-                    let opened = Auth::open_granted(
+                    let auth = Auth::open_granted(
                         image,
                         name,
                         bound.as_bytes(),
                         kinds,
                         held.as_ref(),
                         acceptance,
-                    );
-                    let auth = opened.map_err(|refusal| {
-                        let text = format!(
-                            "serving auth {index} (identity-providers.{name}): {}",
-                            refusal.text
-                        );
-                        Refusal::new(BOOT_FATAL, text)
-                    })?;
+                    )
+                    .map_err(err)?;
                     links.push(Link::Plugin {
                         name: name.clone(),
                         auth,
@@ -589,6 +586,7 @@ const KEY_TTL_S: u64 = 90 * 86_400;
 pub struct Ticket {
     pub token: crate::snapshot::Secret,
     pub subject: String,
+    pub provider: Option<String>,
     pub grants: crate::grants::Grants,
     pub group: Option<String>,
     pub key: Option<String>,
@@ -831,6 +829,7 @@ pub fn bare_ticket(token: &str) -> Option<&str> {
 /// Inputs for minting a core-issued resource ticket (`I_ISSUE_FOR_RESOURCE`).
 pub struct TicketSpec {
     pub subject: String,
+    pub provider: Option<String>,
     pub grants: crate::grants::Grants,
     pub group: Option<String>,
     pub key: Option<String>,
@@ -1231,17 +1230,24 @@ impl Keys {
         };
         let expires_at_s = now.saturating_add(ttl);
         let mut guard = locked(&self.tickets);
-        fn owner_of<'a>(k: Option<&'a str>, s: &'a str) -> Option<(bool, &'a str)> {
-            k.map(|v| (true, v))
-                .or_else(|| (!s.is_empty()).then_some((false, s)))
+        fn owner_of<'a>(
+            k: Option<&'a str>,
+            p: Option<&'a str>,
+            s: &'a str,
+        ) -> Option<(bool, &'a str, &'a str)> {
+            k.map(|v| (true, "", v))
+                .or_else(|| (!s.is_empty()).then_some((false, p.unwrap_or(""), s)))
         }
-        if let Some(owner_id) = owner_of(spec.key.as_deref(), &spec.subject) {
+        if let Some(owner_id) =
+            owner_of(spec.key.as_deref(), spec.provider.as_deref(), &spec.subject)
+        {
             let mut count = 0usize;
             let mut oldest: Option<(u64, String)> = None;
             for (k, t) in guard.iter() {
                 if t.expires_at_s > now
                     && !t.consumed
-                    && owner_of(t.key.as_deref(), &t.subject) == Some(owner_id)
+                    && owner_of(t.key.as_deref(), t.provider.as_deref(), &t.subject)
+                        == Some(owner_id)
                 {
                     count += 1;
                     if oldest.as_ref().is_none_or(|(seq, _)| t.issued_seq < *seq) {
@@ -1267,6 +1273,7 @@ impl Keys {
             Ticket {
                 token: crate::snapshot::Secret(token.clone()),
                 subject: spec.subject,
+                provider: spec.provider,
                 grants: spec.grants,
                 group: spec.group,
                 key: spec.key,
@@ -1406,22 +1413,43 @@ impl Keys {
     }
 
     /// [`Self::verify`], with what the token was verified at.
-    pub fn verified(&self, token: &str) -> Option<(String, Option<String>, Held)> {
+    fn resolve_signer<T>(
+        &self,
+        override_signer: Option<&Option<crate::tokens::Signer>>,
+        f: impl FnOnce(&crate::tokens::Signer, u64) -> Option<T>,
+    ) -> Option<(u64, T)> {
         self.resync_if_dirty().ok()?;
         let now = now_s();
-        let signer = self.signer.load();
-        let claims = signer.as_deref()?.key_claims_any(token, now)?;
+        let held = self.signer.load();
+        let signer = override_signer.map_or_else(|| held.as_deref(), Option::as_ref)?;
+        Some((now, f(signer, now)?))
+    }
+
+    pub fn verified(&self, token: &str) -> Option<(String, Option<String>, Held)> {
+        self.verified_with(token, None)
+    }
+
+    pub fn verified_with(
+        &self,
+        token: &str,
+        override_signer: Option<&Option<crate::tokens::Signer>>,
+    ) -> Option<(String, Option<String>, Held)> {
+        let (now, claims) =
+            self.resolve_signer(override_signer, |s, n| s.key_claims_any(token, n))?;
         let index = self.index.load();
         let key = &index.get(&claims.sub)?.key;
         (key.stands(now)
             && claims.g.as_deref() == Some(key.generation.as_str())
             && claims.audience == key.audience)
             .then(|| {
-                let held = Held {
-                    g: key.generation.clone(),
-                    exp: claims.exp,
-                };
-                (key.id.clone(), key.admin.clone(), held)
+                (
+                    key.id.clone(),
+                    key.admin.clone(),
+                    Held {
+                        g: key.generation.clone(),
+                        exp: claims.exp,
+                    },
+                )
             })
     }
 
@@ -1469,10 +1497,15 @@ impl Keys {
     /// The root key of a delegated token (`bbd_`) this table's signer signed and the token's claims, while its root
     /// stands at the generation the token names and neither it nor any ancestor was revoked by id.
     pub fn verify_delegate(&self, token: &str) -> Option<(String, crate::tokens::Delegate)> {
-        self.resync_if_dirty().ok()?;
-        let now = now_s();
-        let signer = self.signer.load();
-        let delegate = signer.as_deref()?.delegate(token, now)?;
+        self.verify_delegate_with(token, None)
+    }
+
+    pub fn verify_delegate_with(
+        &self,
+        token: &str,
+        override_signer: Option<&Option<crate::tokens::Signer>>,
+    ) -> Option<(String, crate::tokens::Delegate)> {
+        let (now, delegate) = self.resolve_signer(override_signer, |s, n| s.delegate(token, n))?;
         if self.any_revoked(&delegate.ids) {
             return None;
         }
@@ -2718,6 +2751,7 @@ mod replay_and_adoption_tests {
         let (tok, exp) = keys
             .issue_ticket(TicketSpec {
                 subject: "alice".into(),
+                provider: None,
                 grants: crate::grants::Grants::default(),
                 group: None,
                 key: Some("k_1".into()),
@@ -2792,6 +2826,7 @@ mod replay_and_adoption_tests {
         let keys = Keys::default();
         let spec = |key: &str| TicketSpec {
             subject: "u".into(),
+            provider: None,
             grants: crate::grants::Grants::default(),
             group: None,
             key: Some(key.into()),
@@ -2819,6 +2854,7 @@ mod replay_and_adoption_tests {
         let keys = Keys::default();
         let make = |ttl_s: u64, sub: &str| TicketSpec {
             subject: sub.into(),
+            provider: None,
             grants: crate::grants::Grants::default(),
             group: None,
             key: None,
