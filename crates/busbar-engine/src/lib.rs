@@ -45,5 +45,10 @@ pub use busbar_plugin_sdk::date;
 pub use grants::Grants;
 pub use pipeline::{Node, Serving};
 pub use snapshot::Snapshot;
+
+/// Acquires a mutex, recovering from poison (rc3 shared helper).
+pub(crate) fn lock_of<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 #[cfg(test)]
 mod admin_class_tests;
