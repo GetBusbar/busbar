@@ -36,9 +36,13 @@ fn write_config(dir: &Path, api_key: &str) {
     std::fs::write(
         dir.join("config.yaml"),
         format!(
-            "listen: \"127.0.0.1:0\"\nadmin_listen: \"127.0.0.1:0\"\nstore: {{module: memory}}\n\
+            "config_version: 1\nlisten: \"127.0.0.1:0\"\n\
+             listen_insecure_transport: {{ accept: [plaintext], reason: \"loopback test\" }}\n\
+             admin_listen: \"127.0.0.1:0\"\n\
+             admin_listen_insecure_transport: {{ accept: [plaintext], reason: \"loopback test\" }}\n\
+             store: {{module: memory}}\n\
              auth:\n  chain: [anonymous]\n\
-             providers:\n  mock:\n    api_key: {api_key}\nmodels:\n  test-model:\n    provider: mock\n"
+             providers:\n  mock:\n    api_key: {api_key}\npools:\n  models:\n    test-model:\n      provider: mock\n"
         ),
     )
     .unwrap();

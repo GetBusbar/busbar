@@ -762,6 +762,7 @@ fn write_1_5_5(dir: &Path, data: u16, extra: &str) {
         ),
     )
     .expect("write config.yaml");
+    let _ = common::boot::migrate(&dir.join("config.yaml"));
 }
 
 fn busbar(dir: &Path) -> Command {

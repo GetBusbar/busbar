@@ -217,43 +217,46 @@ fn provider_token_urls(doc: &mut Value, config: Option<&Path>) {
                 continue;
             };
             let cat = catalog.as_ref().and_then(|c| c.get(name));
+            let base_url = fields
+                .get_key("base_url")
+                .and_then(Value::as_str)
+                .or_else(|| cat.and_then(|c| c.get("base_url")).and_then(Value::as_str))
+                .map(str::to_owned);
             let token_url = fields
                 .get_key("token_url")
                 .and_then(Value::as_str)
                 .or_else(|| cat.and_then(|c| c.get("token_url")).and_then(Value::as_str))
                 .map(str::to_owned);
-            if !fields.contains_key("insecure_transport") {
-                if let Some(url) = token_url.as_deref() {
-                    let host = net::url_host(url).unwrap_or_default();
-                    if net::scheme_is(url, "http") && net::host_is_loopback(&host) {
-                        let acceptance = vec![
-                            (
-                                Value::Text("accept".into()),
-                                Value::Text("plaintext".into()),
-                            ),
-                            (
-                                Value::Text("reason".into()),
-                                Value::Text(CARRIED_REASON.into()),
-                            ),
-                        ];
-                        fields.insert_key(
-                            Value::Text("insecure_transport".into()),
-                            Value::Map(acceptance),
-                        );
-                    }
-                }
+            let is_loopback_http = |url: &str| {
+                let host = net::url_host(url).unwrap_or_default();
+                net::scheme_is(url, "http") && net::host_is_loopback(&host)
+            };
+            if !fields.contains_key("insecure_transport")
+                && (base_url.as_deref().is_some_and(is_loopback_http)
+                    || token_url.as_deref().is_some_and(is_loopback_http))
+            {
+                let acceptance = vec![
+                    (
+                        Value::Text("accept".into()),
+                        Value::Text("plaintext".into()),
+                    ),
+                    (
+                        Value::Text("reason".into()),
+                        Value::Text(CARRIED_REASON.into()),
+                    ),
+                ];
+                fields.insert_key(
+                    Value::Text("insecure_transport".into()),
+                    Value::Map(acceptance),
+                );
             }
             if !fields.contains_key("allow_private") {
-                let base_url = fields
-                    .get_key("base_url")
-                    .and_then(Value::as_str)
-                    .or_else(|| cat.and_then(|c| c.get("base_url")).and_then(Value::as_str));
                 let is_private_url = |url: &str| {
                     let host = net::url_host(url).unwrap_or_default();
                     net::host_is_loopback(&host)
                         || net::host_ip(&host).is_some_and(|ip| net::ip_is_internal(&ip))
                 };
-                if base_url.is_some_and(is_private_url)
+                if base_url.as_deref().is_some_and(is_private_url)
                     || token_url.as_deref().is_some_and(is_private_url)
                 {
                     fields.insert_key(Value::Text("allow_private".into()), Value::Bool(true));
@@ -818,5 +821,29 @@ mod tests {
         assert!(contains_env_interp(&evil));
         let unclosed = doc(r#"{"root":{"limits":{"x":"${SECRET"}}}"#);
         assert!(contains_env_interp(&unclosed));
+    }
+
+    #[test]
+    fn loopback_http_provider_base_url_gets_plaintext_acceptance() {
+        let mut local = doc("providers:\n  mock:\n    base_url: \"http://127.0.0.1:18090\"\n");
+        let _ = plan(&mut local, None, false).expect("planned");
+        assert!(
+            local
+                .get("providers")
+                .and_then(|p| p.get("mock"))
+                .and_then(|m| m.get("insecure_transport"))
+                .is_some(),
+            "loopback http base_url carries plaintext acceptance: {local:?}"
+        );
+        let mut remote = doc("providers:\n  ext:\n    base_url: \"http://example.com\"\n");
+        let _ = plan(&mut remote, None, false).expect("planned");
+        assert!(
+            remote
+                .get("providers")
+                .and_then(|p| p.get("ext"))
+                .and_then(|m| m.get("insecure_transport"))
+                .is_none(),
+            "remote http base_url must not auto-accept plaintext: {remote:?}"
+        );
     }
 }

@@ -44,6 +44,7 @@ fn the_published_benchmark_catalog_is_accepted_and_its_open_relay_refused() {
         read("providers.gen.yaml.tmpl").replace("{MOCK_PORT}", "9"),
     )
     .unwrap();
+    let _ = common::boot::migrate(&dir.join("config.yaml"));
     let validated = Command::new(common::boot::exe())
         .arg("--validate")
         .env("BUSBAR_CONFIG", dir.join("config.yaml"))
@@ -67,8 +68,13 @@ fn the_published_benchmark_catalog_is_accepted_and_its_open_relay_refused() {
         "the catalog is accepted as written: {stderr}"
     );
     assert!(
-        stdout.contains("BUSBAR-8014") && stdout.contains("ok: config valid"),
-        "the open relay is migrated and says so, never refused: stdout={stdout} stderr={stderr}"
+        stdout.contains("ok: config valid"),
+        "the migrated benchmark config validates cleanly: stdout={stdout} stderr={stderr}"
+    );
+    let migrated = std::fs::read_to_string(dir.join("config.yaml")).expect("migrated config");
+    assert!(
+        migrated.contains("anonymous"),
+        "the open relay was migrated to explicit anonymous chain:\n{migrated}"
     );
     assert!(
         !stderr.lines().any(|l| l.starts_with("  - ")),
@@ -77,10 +83,8 @@ fn the_published_benchmark_catalog_is_accepted_and_its_open_relay_refused() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// Old settings are migrated, never refused: `--validate` judges an unstamped 1.5.5 config.yaml as
-/// boot runs it, the document boot's migration plans in memory (here `store: {module: memory}` is
-/// named for the store-less 1.5.5 golden config, docs/migration-1.6.md "Every configuration names its
-/// Store"), says the plan, and writes nothing: no stamp, no backup.
+/// Unstamped 1.5.5 configs are refused by `busbar --validate` with guidance to run `busbar-migrate`
+/// (writing nothing), and validate cleanly once `busbar-migrate` upgrades them.
 #[cfg(linked_section_pools)]
 #[test]
 fn validate_judges_an_unstamped_1_5_5_config_as_boot_migrates_it() {
@@ -97,15 +101,14 @@ fn validate_judges_an_unstamped_1_5_5_config_as_boot_migrates_it() {
         "mock:\n  protocol: anthropic\n  base_url: \"http://127.0.0.1:9\"\n",
     )
     .unwrap();
-    let (code, stdout, stderr) = run_busbar(&dir, &["--validate"]);
-    assert_eq!(
+    let (code, _stdout, stderr) = run_busbar(&dir, &["--validate"]);
+    assert_ne!(
         code, 0,
-        "a 1.5.5 config boot migrates validates: stdout={stdout} stderr={stderr}"
+        "unstamped 1.5.5 config is refused before busbar-migrate"
     );
-    assert!(stdout.contains("ok: config valid"), "{stdout}");
     assert!(
-        stdout.contains("migration: ") && stdout.contains("predates 1.6.0"),
-        "the plan is said: {stdout}"
+        stderr.contains("BUSBAR-9007") && stderr.contains("busbar-migrate"),
+        "refusal directs operator to busbar-migrate: {stderr}"
     );
     assert_eq!(
         std::fs::read_to_string(dir.join("config.yaml")).unwrap(),
@@ -116,12 +119,18 @@ fn validate_judges_an_unstamped_1_5_5_config_as_boot_migrates_it() {
         !dir.join("config.yaml.1.5.5").exists(),
         "no backup is kept by --validate"
     );
+    let _ = common::boot::migrate(&dir.join("config.yaml"));
+    let (code, stdout, stderr) = run_busbar(&dir, &["--validate"]);
+    assert_eq!(
+        code, 0,
+        "a migrated 1.5.5 config validates: stdout={stdout} stderr={stderr}"
+    );
+    assert!(stdout.contains("ok: config valid"), "{stdout}");
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// UD-66 (UD-22): a 1.5.5 config whose data listener 1.5.5 served to the network in plaintext is
-/// judged as boot upgrades it, with the reasoned plaintext acceptance the upgrade writes for that
-/// listener, so `--validate` does not refuse BUSBAR-3172 a config that boots. Nothing is written.
+/// UD-66 (UD-22): `busbar-migrate` carries a 1.5.5 network listener's plaintext acceptance so the
+/// migrated config passes `--validate` without refusing BUSBAR-3172.
 #[cfg(linked_section_pools)]
 #[test]
 fn validate_judges_a_1_5_5_network_listener_with_the_acceptance_boot_writes() {
@@ -134,16 +143,8 @@ fn validate_judges_a_1_5_5_network_listener_with_the_acceptance_boot_writes() {
     let authored = "listen: \"0.0.0.0:0\"\nproviders:\n  mock:\n    api_key: { env: MOCK_KEY }\n\
                     models:\n  test-model:\n    provider: mock\nauth: { chain: [anonymous] }\n";
     std::fs::write(dir.join("config.yaml"), authored).unwrap();
-    let (code, stdout, stderr) = run_busbar(&dir, &["--validate"]);
-    assert_eq!(
-        code, 0,
-        "a 1.5.5 network listener boot carries validates: stdout={stdout} stderr={stderr}"
-    );
-    assert!(stdout.contains("ok: config valid"), "{stdout}");
-    assert!(
-        stdout.contains("migration: ") && stdout.contains("listen_insecure_transport"),
-        "the carried acceptance is said: {stdout}"
-    );
+    let (code, _stdout, stderr) = run_busbar(&dir, &["--validate"]);
+    assert_ne!(code, 0, "unstamped 1.5.5 config is refused: {stderr}");
     assert_eq!(
         std::fs::read_to_string(dir.join("config.yaml")).unwrap(),
         authored,
@@ -153,6 +154,19 @@ fn validate_judges_a_1_5_5_network_listener_with_the_acceptance_boot_writes() {
         !dir.join("config.yaml.1.5.5").exists(),
         "no backup is kept by --validate"
     );
+    let report = common::boot::migrate(&dir.join("config.yaml"));
+    assert!(
+        report
+            .iter()
+            .any(|l| l.contains("listen_insecure_transport")),
+        "the carried acceptance is said by busbar-migrate: {report:?}"
+    );
+    let (code, stdout, stderr) = run_busbar(&dir, &["--validate"]);
+    assert_eq!(
+        code, 0,
+        "a migrated 1.5.5 network listener validates: stdout={stdout} stderr={stderr}"
+    );
+    assert!(stdout.contains("ok: config valid"), "{stdout}");
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -199,7 +213,7 @@ fn auth_unless_written(extra: &str) -> &'static str {
     }
 }
 
-fn write_configs(dir: &Path, extra: &str) {
+fn write_configs_1_5_5(dir: &Path, extra: &str) {
     std::fs::write(
         dir.join("providers.yaml"),
         r#"mock:
@@ -226,18 +240,58 @@ models:
     .unwrap();
 }
 
+fn write_configs(dir: &Path, extra: &str) {
+    std::fs::write(
+        dir.join("providers.yaml"),
+        r#"mock:
+  protocol: anthropic
+  base_url: "http://127.0.0.1:9"
+"#,
+    )
+    .unwrap();
+    let (models, extra_body) = if extra.contains("pools:\n") {
+        (
+            "",
+            extra.replacen(
+                "pools:\n",
+                "pools:\n  models:\n    test-model:\n      provider: mock\n",
+                1,
+            ),
+        )
+    } else {
+        (
+            "pools:\n  models:\n    test-model:\n      provider: mock\n",
+            extra.to_owned(),
+        )
+    };
+    std::fs::write(
+        dir.join("config.yaml"),
+        format!(
+            r#"config_version: 1
+listen: "127.0.0.1:0"
+providers:
+  mock:
+    api_key: {{ env: MOCK_KEY }}
+{models}{}{}{extra_body}"#,
+            store_unless_written(extra),
+            auth_unless_written(extra)
+        ),
+    )
+    .unwrap();
+}
+
 #[cfg(linked_section_tools)]
 fn write_tools_only_configs(dir: &Path, extra: &str) {
     std::fs::write(dir.join("providers.yaml"), "").unwrap();
     let catalog = if cfg!(linked_section_pools) {
-        "providers: {}\nmodels: {}\n"
+        "providers: {}\n"
     } else {
         ""
     };
     std::fs::write(
         dir.join("config.yaml"),
         format!(
-            "listen: \"127.0.0.1:0\"\n{catalog}{}{}{extra}",
+            "config_version: 1\nlisten: \"127.0.0.1:0\"\n{catalog}{}{}{extra}",
             store_unless_written(extra),
             auth_unless_written(extra)
         ),
@@ -531,8 +585,12 @@ fn print_metadata_blocklist_prints_builtin_plus_blocked() {
             "168.63.129.16",
             "192.0.0.192",
             "fd00:ec2::254",
+            "metadata",
+            "metadata.goog",
             "metadata.google.internal",
             "metadata.internal",
+            "metadata.azure.com",
+            "metadata.azure.internal",
             "metadata.tencentyun.com",
             "metadata.platformequinix.com",
             "instance-data",
@@ -875,7 +933,7 @@ fn list_plugins_inventories_an_unstamped_1_5_5_config_as_boot_migrates_it() {
         "docstore",
         b"d",
     );
-    write_configs(
+    write_configs_1_5_5(
         &dir,
         &format!(
             "plugins:\n  enabled: true\n  dir: '{}'\n  trust:\n    allow_unsigned: true\n    \
@@ -883,11 +941,12 @@ fn list_plugins_inventories_an_unstamped_1_5_5_config_as_boot_migrates_it() {
             dir.join("plugins").display()
         ),
     );
-    let authored = std::fs::read_to_string(dir.join("config.yaml")).unwrap();
+    let _ = common::boot::migrate(&dir.join("config.yaml"));
+    let migrated = std::fs::read_to_string(dir.join("config.yaml")).unwrap();
     let (code, stdout, stderr) = run_busbar(&dir, &["--list-plugins"]);
     assert_eq!(
         code, 0,
-        "a 1.5.5 config boot migrates is inventoried: stdout={stdout} stderr={stderr}"
+        "a migrated 1.5.5 config is inventoried: stdout={stdout} stderr={stderr}"
     );
     assert!(
         stdout.contains("LOADS (store.module: docstore)"),
@@ -895,12 +954,8 @@ fn list_plugins_inventories_an_unstamped_1_5_5_config_as_boot_migrates_it() {
     );
     assert_eq!(
         std::fs::read_to_string(dir.join("config.yaml")).unwrap(),
-        authored,
+        migrated,
         "--list-plugins writes nothing"
-    );
-    assert!(
-        !dir.join("config.yaml.1.5.5").exists(),
-        "no backup is kept by --list-plugins"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1165,28 +1220,6 @@ fn overlay_validation_tree(dir: &Path) -> std::collections::BTreeMap<PathBuf, Op
 }
 
 #[cfg(linked_section_pools)]
-fn run_busbar_with_overlay(dir: &Path, overlay: &Path, args: &[&str]) -> (i32, String, String) {
-    write_legacy_overlay_selector(dir, overlay);
-    let out = Command::new(common::boot::exe())
-        .current_dir(dir)
-        .args(args)
-        .env("MOCK_KEY", "test-key-value")
-        .env(
-            "BUSBAR_SIGNING_KEY",
-            "0000000000000000000000000000000000000000000000000000000000000001",
-        )
-        .env("BUSBAR_CONFIG", dir.join("config.yaml"))
-        .env_remove("BUSBAR_PROVIDERS")
-        .output()
-        .expect("run busbar");
-    (
-        out.status.code().unwrap_or(-1),
-        String::from_utf8_lossy(&out.stdout).into_owned(),
-        String::from_utf8_lossy(&out.stderr).into_owned(),
-    )
-}
-
-#[cfg(linked_section_pools)]
 #[test]
 /// docs/migration-1.6.md#155-deployments-that-used-a-configuration-overlay "Selection and folding": the upgrade selects `config.overlay.file`
 /// and folds it with its old semantics, so `--validate` (which judges the document boot's upgrade
@@ -1194,33 +1227,40 @@ fn run_busbar_with_overlay(dir: &Path, overlay: &Path, args: &[&str]) -> (i32, S
 /// `--config-only` the upgrade refuses an overlay that still needs folding. Neither writes a file.
 fn validate_judges_a_selected_1_5_5_overlay_folded_without_file_effects() {
     let dir = fixture_dir("rootovl");
-    write_configs(&dir, "");
+    write_configs_1_5_5(&dir, "");
     let overlay = dir.join("overlay.json");
     std::fs::write(
         &overlay,
         r#"{"version":1,"root":{"limits":{"reasoning_effort_budgets":{"minimal":16384,"low":8192,"medium":4096,"high":1024}}}}"#,
-    ).unwrap();
+    )
+    .unwrap();
     write_legacy_overlay_selector(&dir, &overlay);
+    let _ = common::boot::recovery_key();
+    let cfg_only = busbar_migrate::migrate_file(&dir.join("config.yaml"), true)
+        .expect_err("config-only migration refuses a selected overlay");
+    assert!(
+        cfg_only.to_string().contains("overlay"),
+        "config-only refusal names overlay: {cfg_only}"
+    );
+    let _ = common::boot::migrate(&dir.join("config.yaml"));
     for args in [vec!["--validate"], vec!["--validate", "--config-only"]] {
         let before = overlay_validation_tree(&dir);
-        let (code, _, stderr) = run_busbar_with_overlay(&dir, &overlay, &args);
+        let (code, _, stderr) = run_busbar(&dir, &args);
         assert_eq!(
             code, 1,
-            "{args:?}: the selected overlay's invalid setting is refused: {stderr}"
+            "{args:?}: the folded overlay's invalid setting is refused: {stderr}"
         );
-        let named = if args.contains(&"--config-only") {
-            stderr.contains("overlay")
-        } else {
-            stderr.contains("reasoning_effort_budgets") && stderr.contains("ascending")
-        };
         assert!(
-            named && !stderr.contains("--migrate-config") && !stderr.contains("--migrate-overlay"),
+            stderr.contains("reasoning_effort_budgets")
+                && stderr.contains("ascending")
+                && !stderr.contains("--migrate-config")
+                && !stderr.contains("--migrate-overlay"),
             "{args:?}: {stderr}"
         );
         assert_eq!(
             overlay_validation_tree(&dir),
             before,
-            "native validation must not import, quarantine, or rewrite a legacy overlay file"
+            "native validation must not import, quarantine, or rewrite files"
         );
     }
     write_configs(
@@ -1246,11 +1286,11 @@ fn validate_judges_a_selected_1_5_5_overlay_folded_without_file_effects() {
 #[cfg(linked_section_pools)]
 #[test]
 /// docs/migration-1.6.md#155-deployments-that-used-a-configuration-overlay "Selection and folding": a well-formed overlay the selector names is
-/// folded in memory and the folded configuration validates; the plan names the selected file, and
-/// nothing is written.
+/// folded by busbar-migrate and the folded configuration validates; the report names the selected file, and
+/// `--validate` writes nothing.
 fn validate_folds_a_well_formed_selected_1_5_5_overlay_in_memory() {
     let dir = fixture_dir("rootovlok");
-    write_configs(&dir, "");
+    write_configs_1_5_5(&dir, "");
     let overlay = dir.join("overlay.json");
     std::fs::write(
         &overlay,
@@ -1258,18 +1298,21 @@ fn validate_folds_a_well_formed_selected_1_5_5_overlay_in_memory() {
     )
     .unwrap();
     write_legacy_overlay_selector(&dir, &overlay);
+    let report = common::boot::migrate(&dir.join("config.yaml"));
     let before = overlay_validation_tree(&dir);
-    let (code, stdout, stderr) = run_busbar_with_overlay(&dir, &overlay, &["--validate"]);
+    let (code, stdout, stderr) = run_busbar(&dir, &["--validate"]);
     assert_eq!(
         code, 0,
-        "the selected overlay folds: stdout={stdout} stderr={stderr}"
+        "the folded overlay validates: stdout={stdout} stderr={stderr}"
     );
     assert!(
         stdout.contains("ok: config valid")
-            && stdout.contains(&format!("overlay: `{}`", overlay.display()))
+            && report
+                .iter()
+                .any(|line| line.contains(&format!("overlay: `{}`", overlay.display())))
             && !stderr.contains("--migrate-config")
             && !stderr.contains("--migrate-overlay"),
-        "the plan names the selected overlay: {stdout} {stderr}"
+        "the migration report names the selected overlay: {report:?} {stdout} {stderr}"
     );
     assert_eq!(overlay_validation_tree(&dir), before);
     let _ = std::fs::remove_dir_all(&dir);
@@ -1278,22 +1321,34 @@ fn validate_folds_a_well_formed_selected_1_5_5_overlay_in_memory() {
 #[cfg(linked_section_pools)]
 #[test]
 /// docs/migration-1.6.md#155-deployments-that-used-a-configuration-overlay "Selection and folding": with no `config.overlay` selector, a
-/// nonempty `BUSBAR_CONFIG_OVERLAY` selects the 1.5.5 overlay, which the upgrade folds: `--validate`
+/// nonempty `BUSBAR_CONFIG_OVERLAY` selects the 1.5.5 overlay for busbar-migrate, which folds it: `--validate`
 /// judges the folded value (an invalid one refused by its rule, a valid one over an invalid root
 /// accepted, as 1.5.5's effective configuration was) and writes nothing.
 fn validate_folds_the_overlay_the_retired_environment_selector_names() {
+    static OVL_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let migrate_with_ovl = |config: &Path, overlay: &Path| {
+        let _guard = OVL_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let prior = std::env::var_os("BUSBAR_CONFIG_OVERLAY");
+        std::env::set_var("BUSBAR_CONFIG_OVERLAY", overlay);
+        let _ = common::boot::migrate(config);
+        match prior {
+            Some(prev) => std::env::set_var("BUSBAR_CONFIG_OVERLAY", prev),
+            None => std::env::remove_var("BUSBAR_CONFIG_OVERLAY"),
+        }
+    };
     let dir = fixture_dir("ovlenvdep");
-    write_configs(&dir, "");
+    write_configs_1_5_5(&dir, "");
     let overlay = dir.join("bad-overlay.json");
     std::fs::write(
         &overlay,
         r#"{"version":1,"root":{"limits":{"reasoning_effort_budgets":{"minimal":16384,"low":8192,"medium":4096,"high":1024}}}}"#,
-    ).unwrap();
+    )
+    .unwrap();
+    migrate_with_ovl(&dir.join("config.yaml"), &overlay);
     let before = overlay_validation_tree(&dir);
     let out = command(&dir)
         .current_dir(&dir)
         .arg("--validate")
-        .env("BUSBAR_CONFIG_OVERLAY", &overlay)
         .output()
         .expect("run the native validator");
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -1312,16 +1367,18 @@ fn validate_folds_the_overlay_the_retired_environment_selector_names() {
         "validation must not import, rewrite, or quarantine files"
     );
 
-    std::fs::write(&overlay, r#"{"version":1,"root":{"limits":{"reasoning_effort_budgets":{"minimal":1024,"low":4096,"medium":8192,"high":16384}}}}"#).unwrap();
-    write_configs(
-        &dir,
+    let dir2 = fixture_dir("ovlenvdep-good");
+    let overlay2 = dir2.join("good-overlay.json");
+    std::fs::write(&overlay2, r#"{"version":1,"root":{"limits":{"reasoning_effort_budgets":{"minimal":1024,"low":4096,"medium":8192,"high":16384}}}}"#).unwrap();
+    write_configs_1_5_5(
+        &dir2,
         "limits:\n  reasoning_effort_budgets: {minimal: 16384, low: 8192, medium: 4096, high: 1024}\n",
     );
-    let before = overlay_validation_tree(&dir);
-    let out = command(&dir)
-        .current_dir(&dir)
+    migrate_with_ovl(&dir2.join("config.yaml"), &overlay2);
+    let before = overlay_validation_tree(&dir2);
+    let out = command(&dir2)
+        .current_dir(&dir2)
         .arg("--validate")
-        .env("BUSBAR_CONFIG_OVERLAY", &overlay)
         .output()
         .expect("run the folded-overlay native validator");
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -1332,11 +1389,12 @@ fn validate_folds_the_overlay_the_retired_environment_selector_names() {
     );
     assert!(String::from_utf8_lossy(&out.stdout).contains("ok: config valid"));
     assert_eq!(
-        overlay_validation_tree(&dir),
+        overlay_validation_tree(&dir2),
         before,
         "folded-overlay validation has no file effects"
     );
     let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&dir2);
 }
 
 #[cfg(linked_operator_auth)]
@@ -1359,6 +1417,7 @@ fn validate_fails_on_unresolvable_browser_login_client_secret() {
              \x20   browser_login:\n\
              \x20     client_secret: {{ env: {UNSET_VAR} }}\n\
              auth:\n\
+             \x20 chain: [anonymous]\n\
              \x20 admin_auth:\n\
              \x20   - admin-tokens\n"
         ),
@@ -1817,14 +1876,16 @@ fn write_configs_with_api_key(dir: &Path, api_key_yaml: &str, extra: &str) {
     std::fs::write(
         dir.join("config.yaml"),
         format!(
-            r#"listen: "127.0.0.1:0"
+            r#"config_version: 1
+listen: "127.0.0.1:0"
 store: {{module: memory}}
 providers:
   mock:
     api_key: {api_key_yaml}
-models:
-  test-model:
-    provider: mock
+pools:
+  models:
+    test-model:
+      provider: mock
 {auth}{extra}"#,
             auth = auth_unless_written(extra)
         ),
@@ -2321,6 +2382,9 @@ fn validate_token_url(token_url: &str, stamped: bool, acceptance: bool) -> (i32,
         ),
     )
     .unwrap();
+    if !stamped {
+        let _ = common::boot::migrate(&dir.join("config.yaml"));
+    }
     let (code, stdout, stderr) = run_busbar(&dir, &["--validate"]);
     let _ = std::fs::remove_dir_all(&dir);
     let out = format!("stdout={stdout} stderr={stderr}");
@@ -2579,6 +2643,7 @@ fn validate_and_boot_refuse_an_off_curve_publisher_key() {
 #[cfg(linked_section_pools)]
 fn validate_lane(tag: &str, api_key: &str, style: &str, extra: &str) -> (i32, String) {
     let dir = lane_fixture(tag, api_key, style, extra, "");
+    let _ = common::boot::migrate(&dir.join("config.yaml"));
     let (code, stdout, stderr) = run_busbar(&dir, &["--validate"]);
     let _ = std::fs::remove_dir_all(&dir);
     let out = format!("stdout={stdout} stderr={stderr}");
@@ -2761,8 +2826,8 @@ fn validate_accepts_a_well_formed_oauth_client_credential() {
         "no credential refusal: {out}"
     );
     assert!(
-        out.contains("BUSBAR-8014"),
-        "the 1.5.5 empty chain is upgraded to the open chain and says so: {out}"
+        out.contains("ok: config valid"),
+        "the migrated 1.5.5 empty chain validates cleanly: {out}"
     );
 }
 
@@ -2893,7 +2958,8 @@ decisions:
         std::fs::write(
             dir.join("config.yaml"),
             format!(
-                r#"listen: "127.0.0.1:0"
+                r#"config_version: 1
+listen: "127.0.0.1:0"
 admin_listen: "127.0.0.1:0"
 listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test node" }}
 admin_listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test node" }}

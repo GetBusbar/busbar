@@ -340,15 +340,17 @@ fn config_1_5_5(dir: &Path, mode: &str) {
 
 #[test]
 fn a_migrated_1_5_5_agents_passthrough_is_refused_with_the_remedy() {
-    // The control: the same 1.5.5 document with `own` validates as boot migrates it.
+    // The control: the same 1.5.5 document with `own` validates after busbar-migrate.
     let dir = scratch("1-5-5-own");
     config_1_5_5(&dir, "own");
+    let _ = common::boot::migrate(&dir.join("config.yaml"));
     let (valid, said) = validate_in(&dir);
     assert!(valid, "the control (`own`) validates migrated: {said}");
     let _ = std::fs::remove_dir_all(&dir);
 
     let dir = scratch("1-5-5-passthrough");
     config_1_5_5(&dir, "passthrough");
+    let _ = common::boot::migrate(&dir.join("config.yaml"));
     let authored = std::fs::read_to_string(dir.join("config.yaml")).expect("config.yaml");
     let (valid, said) = validate_in(&dir);
     assert!(

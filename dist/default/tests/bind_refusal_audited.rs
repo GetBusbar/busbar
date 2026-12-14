@@ -84,18 +84,22 @@ fn write_configs(dir: &Path, data_port: u16, admin_port: u16, upstream: u16) {
         .expect("run --generate-signing-key");
     assert!(key_hex.status.success(), "generate-signing-key failed");
     std::fs::write(dir.join("signing.key"), &key_hex.stdout).unwrap();
+    let admin_digest = busbar_contract::redacted::sha256_hex(ADMIN_TOKEN.as_bytes());
     std::fs::write(
         dir.join("config.yaml"),
         format!(
-            r#"listen: "127.0.0.1:{data_port}"
+            r#"config_version: 1
+listen: "127.0.0.1:{data_port}"
+listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test" }}
 admin_listen: "127.0.0.1:{admin_port}"
+admin_listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test" }}
 store: {{module: memory}}
 plugins: {plugins}
 admin_require_mtls: false
 identity-providers:
   admin-tokens:
     module: admin-tokens
-    token: {{ env: BUSBAR_ADMIN_TOKEN }}
+    settings: {{ sha256: "{admin_digest}" }}
 auth:
   chain:
     - keys
@@ -108,9 +112,11 @@ providers:
   mock:
     api_key: {{ env: MOCK_KEY }}
     allow_private: true
-models:
-  test-model:
-    provider: mock
+    insecure_transport: {{ accept: [plaintext], reason: "loopback test" }}
+pools:
+  models:
+    test-model:
+      provider: mock
 "#,
             key = dir.join("signing.key").display(),
             plugins = common::plugins::trusted_config_document(&dir.join("plugins")),
