@@ -1900,7 +1900,7 @@ mod tests {
                 labels: vec![("pool".into(), "fast".into())],
             }],
         }];
-        let (ct_prom, body_prom) = render_builtin_metrics(&fam, MetricsRepr::Prometheus);
+        let (ct_prom, body_prom) = render_builtin_metrics(&fam, MetricsRepr::PlainText);
         assert!(std::str::from_utf8(ct_prom).unwrap().contains("0.0.4"));
         assert!(body_prom.contains("busbar_test_requests_total{pool=\"fast\"} 42"));
         let (ct_om, body_om) = render_builtin_metrics(&fam, MetricsRepr::OpenMetrics);
