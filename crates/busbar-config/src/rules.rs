@@ -5,6 +5,7 @@
 //! root rules and the provider credential judgement refuse in a read document, each in rc1's words; and the one
 //! 1.5.5 upgrade line an unstamped document's open relay gets (rc1's `migrate_1_6::write_absent_auth`).
 
+use crate::load::DocExt as _;
 use busbar_plugin_sdk::yaml::{self, prelude::*};
 use busbar_plugin_sdk::{codec, net};
 
@@ -42,12 +43,7 @@ pub(crate) fn judge(doc: &Value, providers: &[Provider]) -> Judged {
     let stamped = doc.get("config_version").is_some();
     let mut refusals = Vec::new();
     // Explicit empty admin chain: refused naming `auth.admin_auth` even beside an empty data chain.
-    if doc
-        .get("auth")
-        .and_then(|a| a.get("admin_auth"))
-        .and_then(Value::as_sequence)
-        .is_some_and(Vec::is_empty)
-    {
+    if doc.at_seq("auth", "admin_auth").is_some_and(Vec::is_empty) {
         refusals.push(coded(3115, "auth.admin_auth is empty: no verifier".into()));
     }
     // rc1's `open_relay_by_omission`: a stamped document with an empty/omitted `auth.chain` is refused, never run open.
@@ -79,9 +75,7 @@ pub(crate) fn judge(doc: &Value, providers: &[Provider]) -> Judged {
     metadata_lists(doc, stamped, &mut refusals);
     ranges(doc, &mut refusals);
     if doc
-        .get("store")
-        .and_then(|s| s.get("module"))
-        .and_then(Value::as_str)
+        .at_str("store", "module")
         .is_some_and(|m| m.trim().is_empty())
     {
         refusals.push(coded(
@@ -214,7 +208,7 @@ fn acceptances(doc: &Value, out: &mut Vec<String>) {
         at("store", store, out);
     }
     for section in ["secrets", "identity-providers", "hooks", "export"] {
-        let Some(pairs) = doc.get(section).and_then(Value::as_mapping) else {
+        let Some(pairs) = doc.map_of(section) else {
             continue;
         };
         for (name, block) in pairs {
@@ -241,7 +235,7 @@ fn acceptances(doc: &Value, out: &mut Vec<String>) {
 /// rc1's admin mTLS rule (BUSBAR-3130): an `admin_listen` that is not a loopback socket address needs
 /// `admin_tls.client_ca` (a required client certificate), unless `admin_require_mtls: false` is written.
 fn admin_mtls(doc: &Value, out: &mut Vec<String>) {
-    let Some(admin) = doc.get("admin_listen").and_then(Value::as_str) else {
+    let Some(admin) = doc.str_of("admin_listen") else {
         return;
     };
     // Judged on the parsed block, never the raw key: a `client_ca` the reader refused is no mTLS.
@@ -277,7 +271,7 @@ const AUTH_KEYS: &str = "unknown_key_refresh_s require_if_match signing_key \
     verdict_cache outbound one_time_tokens";
 
 fn auth_keys(doc: &Value, out: &mut Vec<String>) {
-    let pairs = doc.get("auth").and_then(Value::as_mapping);
+    let pairs = doc.map_of("auth");
     for (key, _) in pairs.into_iter().flatten() {
         let name = key.as_str().unwrap_or_default();
         if !AUTH_KEYS.split(' ').any(|k| k == name) {
@@ -307,7 +301,7 @@ fn auth_keys(doc: &Value, out: &mut Vec<String>) {
             e.get("max_admin_scope"),
         );
     }
-    for (m, roles) in pairs_of(doc.get("auth").and_then(|a| a.get("role_bindings"))) {
+    for (m, roles) in pairs_of(doc.path("auth", "role_bindings")) {
         for (r, b) in pairs_of(Some(roles)) {
             chk(
                 r,
@@ -320,7 +314,7 @@ fn auth_keys(doc: &Value, out: &mut Vec<String>) {
 
 /// A top-level key neither core nor any admitted plane (`D_ROOT_TERM` / `D_ADOPTS_ROOT`) owns, in serde's words.
 pub(crate) fn judge_roots(doc: &Value, planes: &[crate::Plane], out: &mut Vec<String>) {
-    for (key, _) in doc.as_mapping().into_iter().flatten() {
+    for (key, _) in doc.pairs() {
         let name = key.as_str().unwrap_or_default();
         let known_plane = planes
             .iter()
@@ -346,12 +340,7 @@ const INLINE_LITERAL: &str = "a secret value must be a REFERENCE, never an inlin
 /// rc1's `SecretRef` over each provider's `api_key`: a reference or `none`, never the credential itself (an
 /// interpolated `${VAR}` is one too, the value read into the document).
 fn inline_credentials(doc: &Value, out: &mut Vec<String>) {
-    for (name, entry) in doc
-        .get("providers")
-        .and_then(Value::as_mapping)
-        .into_iter()
-        .flatten()
-    {
+    for (name, entry) in doc.map_of("providers").into_iter().flatten() {
         if let Some(Value::Text(key)) = entry.get("api_key") {
             if key != "none" {
                 let name = name.as_str().unwrap_or_default();
@@ -364,7 +353,7 @@ fn inline_credentials(doc: &Value, out: &mut Vec<String>) {
 /// rc1's `validate_public_url` (busbar-core-admin): an absolute http(s) bare origin with a host, https for a
 /// public host, never a cloud-metadata host.
 fn public_url(doc: &Value, out: &mut Vec<String>) {
-    let Some(url) = doc.get("public_url").and_then(Value::as_str) else {
+    let Some(url) = doc.str_of("public_url") else {
         return;
     };
     let rest = url.split_once("://").map_or("", |(_, rest)| rest);
@@ -416,15 +405,11 @@ fn signing_key(doc: &Value, out: &mut Vec<String>) {
     let Some(auth) = doc.get("auth") else {
         return;
     };
-    let keys = auth
-        .get("chain")
-        .and_then(Value::as_sequence)
-        .is_some_and(|chain| {
-            chain.iter().any(|entry| {
-                entry.as_str() == Some("keys")
-                    || entry.get("module").and_then(Value::as_str) == Some("keys")
-            })
-        });
+    let keys = auth.seq_of("chain").is_some_and(|chain| {
+        chain
+            .iter()
+            .any(|entry| entry.as_str() == Some("keys") || entry.str_of("module") == Some("keys"))
+    });
     match auth.get("signing_key") {
         Some(Value::Text(none)) if none == "none" => out.push(
             "auth.signing_key: `none` declares that there is NO credential, which is only meaningful for a \
@@ -452,7 +437,7 @@ fn store_references(doc: &Value, out: &mut Vec<String>) {
     let Some(store) = doc.get("store") else {
         return;
     };
-    let module = store.get("module").and_then(Value::as_str);
+    let module = store.str_of("module");
     if module.is_some_and(|m| m != "memory") {
         return;
     }
@@ -476,19 +461,12 @@ fn storeless(doc: &Value, out: &mut Vec<String>) {
     if doc.get("store").is_some_and(|s| !s.is_null()) {
         return;
     }
-    if let Some(chain) = doc
-        .get("auth")
-        .and_then(|a| a.get("chain"))
-        .and_then(Value::as_sequence)
-    {
+    if let Some(chain) = doc.at_seq("auth", "chain") {
         for entry in chain {
-            let name = entry.as_str().or_else(|| {
-                entry
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .or_else(|| entry.get("module").and_then(Value::as_str))
-            });
-            let module = entry.get("module").and_then(Value::as_str).or(name);
+            let name = entry
+                .as_str()
+                .or_else(|| entry.str_of("name").or_else(|| entry.str_of("module")));
+            let module = entry.str_of("module").or(name);
             if let (Some(name), Some("keys")) = (name, module) {
                 out.push(format!(
                     "auth.chain names `{name}`: keys minted by the admin API are kept in the store, and {REMEDY}, \
@@ -497,16 +475,12 @@ fn storeless(doc: &Value, out: &mut Vec<String>) {
             }
         }
     }
-    if let Some(groups) = doc.get("groups").and_then(Value::as_mapping) {
+    if let Some(groups) = doc.map_of("groups") {
         for (name, group) in groups {
             let Some(name) = name.as_str() else {
                 continue;
             };
-            if group
-                .get("limits")
-                .and_then(Value::as_sequence)
-                .is_some_and(|l| !l.is_empty())
-            {
+            if group.seq_of("limits").is_some_and(|l| !l.is_empty()) {
                 out.push(format!(
                     "groups.{name} sets limits: a group's usage and spend are kept in the store, and {REMEDY}, \
                      or remove groups.{name}.limits"
@@ -520,16 +494,15 @@ fn storeless(doc: &Value, out: &mut Vec<String>) {
 /// `browser_login.client_secret` that cannot resolve refuses (never a silent skip).
 fn browser_login(doc: &Value, out: &mut Vec<String>) {
     let has_public_url = doc
-        .get("public_url")
-        .and_then(Value::as_str)
+        .str_of("public_url")
         .is_some_and(|s| !s.trim().is_empty());
-    let providers = doc.get("identity-providers").and_then(Value::as_mapping);
+    let providers = doc.map_of("identity-providers");
     for (name, def) in providers.into_iter().flatten() {
         let Some(login) = def.get("browser_login") else {
             continue;
         };
         if let Some(secret) = login.get("client_secret") {
-            let field = |f: &str| secret.get(f).and_then(Value::as_str);
+            let field = |f: &str| secret.str_of(f);
             let key = match (field("env"), field("file")) {
                 (Some(env), _) => Some(Key::Env(env.to_owned())),
                 (None, Some(file)) => Some(Key::File(std::path::PathBuf::from(file))),
@@ -570,7 +543,7 @@ fn published_names(doc: &Value, out: &mut Vec<String>) {
         named
     };
     for (term, block) in named(root) {
-        let Some(servers) = block.get("servers").and_then(Value::as_mapping) else {
+        let Some(servers) = block.map_of("servers") else {
             continue;
         };
         let mut seen: Vec<(String, String)> = Vec::new();
@@ -586,7 +559,7 @@ fn published_names(doc: &Value, out: &mut Vec<String>) {
                     continue;
                 };
                 for (capability, allow) in named(caps) {
-                    let renamed = allow.get("publish_as").and_then(Value::as_str);
+                    let renamed = allow.str_of("publish_as");
                     let at = format!("{term}.{server}.{family}.{capability}");
                     let (name, claim) = match renamed {
                         Some(name) => (name.to_owned(), format!("`{at}.publish_as:`")),
@@ -772,7 +745,7 @@ fn client_pair(value: &str) -> Result<(), &'static str> {
 /// bare base64 DER).
 fn service_account(value: &str) -> Result<(), &'static str> {
     let account: Value = yaml::from_str(value).map_err(|_| NOT_A_SERVICE_ACCOUNT)?;
-    let text = |field: &str| account.get(field).and_then(Value::as_str);
+    let text = |field: &str| account.str_of(field);
     let (Some(email), Some(key)) = (text("client_email"), text("private_key")) else {
         return Err(NOT_A_SERVICE_ACCOUNT);
     };
@@ -811,12 +784,10 @@ fn service_account(value: &str) -> Result<(), &'static str> {
 fn budgets(doc: &Value, out: &mut Vec<String>) {
     const DEFAULTS: [u64; 4] = [1024, 4096, 8192, 16384];
     const RUNGS: [&str; 4] = ["minimal", "low", "medium", "high"];
-    let blocks = doc.get("limits").into_iter().chain(
-        doc.as_mapping()
-            .into_iter()
-            .flatten()
-            .filter_map(|(_, v)| v.get("limits")),
-    );
+    let blocks = doc
+        .get("limits")
+        .into_iter()
+        .chain(doc.pairs().iter().filter_map(|(_, v)| v.get("limits")));
     for limits in blocks {
         let Some(table) = limits
             .get("reasoning_effort_budgets")
@@ -937,8 +908,7 @@ fn instance_ids(doc: &Value, out: &mut Vec<String>) {
         "providers",
     ] {
         let mut names: Vec<&str> = doc
-            .get(section)
-            .and_then(Value::as_mapping)
+            .map_of(section)
             .into_iter()
             .flatten()
             .filter_map(|(name, _)| name.as_str())
@@ -1046,7 +1016,7 @@ fn metadata_lists(doc: &Value, stamped: bool, out: &mut Vec<String>) {
             format!("names no usable host: {why}, so it could never match a destination. {fix}");
         Some(refused(entry, why))
     }));
-    let providers = doc.get("providers").and_then(Value::as_mapping);
+    let providers = doc.map_of("providers");
     for (name, entry) in providers.into_iter().flatten() {
         if stamped && !list(Some(entry), ALLOW).is_empty() {
             let name = name.as_str().unwrap_or_default();

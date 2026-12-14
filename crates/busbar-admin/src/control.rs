@@ -8,6 +8,7 @@
 //! opened and compiled as boot does (the core's [`crate::Rebuild`]) and its plane servings swapped in whole, or
 //! refused with nothing changed.
 
+use busbar_config::load::DocExt as _;
 use std::sync::Arc;
 
 use busbar_engine::{Chain, Link};
@@ -37,46 +38,67 @@ fn read_providers_disk(path: &std::path::Path) -> Result<String, Answer> {
 
 /// Extracts `global_hooks` sequence from a config YAML/JSON document text.
 pub(crate) fn global_hooks_of(source: &str) -> Vec<String> {
-    yaml::from_str::<Value>(source)
-        .ok()
-        .and_then(|d| {
-            d.get("global_hooks")?.as_sequence().map(|s| {
-                s.iter()
-                    .filter_map(|v| v.as_str().map(str::to_owned))
-                    .collect()
-            })
+    let Ok(d) = yaml::from_str::<Value>(source) else {
+        return Vec::new();
+    };
+    let mut out: Vec<String> = d
+        .map_of("hooks")
+        .into_iter()
+        .flatten()
+        .filter_map(|(k, v)| {
+            (v.bool_of("global") == Some(true))
+                .then(|| k.as_str().map(str::to_owned))
+                .flatten()
         })
-        .unwrap_or_default()
+        .collect();
+    if let Some(seq) = d.seq_of("global_hooks") {
+        for name in seq.iter().filter_map(Value::as_str) {
+            if !out.iter().any(|h| h == name) {
+                out.push(name.to_owned());
+            }
+        }
+    }
+    out
 }
 
 /// Loads a persisted `POST /config/apply` overlay `(config, providers)` from `store` when
-/// `base_source` does not set `config.locked: true`.
+/// `base_source` does not set `config.locked: true`. Fails closed on Store read or decode error.
 pub fn load_persisted_config_overlay(
     store: &Arc<busbar_engine::store::CoreStore>,
     base_source: &str,
-) -> Option<(String, Option<String>)> {
+) -> Result<Option<(String, Option<String>)>, String> {
     let locked = yaml::from_str::<Value>(base_source)
         .ok()
         .and_then(|d| d.get("config")?.get("locked")?.as_bool())
         == Some(true);
     if locked {
-        return None;
+        return Ok(None);
     }
-    let cfg =
-        match busbar_engine::store::host_get_sync(store, "admin-overlay", "overlay", b"config") {
-            Ok(Some(raw)) => std::str::from_utf8(&raw).ok().map(str::to_owned)?,
-            _ => return None,
-        };
-    let prov = match busbar_engine::store::host_get_sync(
-        store,
-        "admin-overlay",
-        "overlay",
-        b"providers",
-    ) {
-        Ok(Some(raw)) => std::str::from_utf8(&raw).ok().map(str::to_owned),
-        _ => None,
+    let Some(raw) =
+        busbar_engine::store::host_get_sync(store, "admin-overlay", "overlay", b"config")
+            .map_err(|why| format!("cannot read persisted config overlay from store: {why}"))?
+    else {
+        return Ok(None);
     };
-    Some((cfg, prov))
+    let text = std::str::from_utf8(&raw)
+        .map_err(|_| "persisted config overlay in store is not valid UTF-8".to_owned())?;
+    if let Ok(doc) = yaml::from_str::<Value>(text) {
+        if doc.u64_of("__busbar_overlay_bundle") == Some(1) {
+            let cfg = doc
+                .str_of("config")
+                .ok_or_else(|| "persisted config overlay bundle missing `config`".to_owned())?
+                .to_owned();
+            let prov = match doc.get("providers") {
+                None | Some(Value::Null) => None,
+                Some(Value::Text(s)) => Some(s.clone()),
+                Some(_) => {
+                    return Err("persisted config overlay bundle has invalid `providers`".to_owned())
+                }
+            };
+            return Ok(Some((cfg, prov)));
+        }
+    }
+    Ok(Some((text.to_owned(), None)))
 }
 
 /// Loads a persisted `PUT /admin-auth` overlay from the configured store on boot, rebuilding the admin chain
@@ -132,6 +154,13 @@ fn build_chain(asked: &[&str], verifiers: &[crate::Verifier]) -> Result<Chain, S
         .map(to_link)
         .collect::<Result<Vec<_>, _>>()
         .map(Chain)
+}
+
+fn same_catalog(a: &str, b: &str) -> bool {
+    match (yaml::from_str::<Value>(a), yaml::from_str::<Value>(b)) {
+        (Ok(va), Ok(vb)) => yaml::same_tree(&va, &vb),
+        _ => a.trim() == b.trim(),
+    }
 }
 
 fn to_json(v: &Value) -> String {
@@ -264,7 +293,7 @@ impl Admin {
             return malformed("expected a JSON object");
         };
         let (mut config, mut providers) = (None, None);
-        for (key, value) in doc.as_mapping().into_iter().flatten() {
+        for (key, value) in doc.pairs() {
             match key.as_str().unwrap_or_default() {
                 "config" => config = Some(value),
                 "providers" => providers = Some(value),
@@ -281,55 +310,57 @@ impl Admin {
         if !config.is_mapping() || providers.is_some_and(|p| !p.is_mapping()) {
             return malformed("`config` and `providers` are JSON objects");
         }
+        if config.get("config_version").is_none() {
+            return invalid("config.yaml: missing required `config_version: 1`".into());
+        }
+        if config.at_bool("config", "locked") == Some(true) {
+            return invalid(
+                "config.locked: true cannot be set via live overlay; edit config.yaml and restart"
+                    .into(),
+            );
+        }
         let running = self.live_doc();
         let disk = match read_providers_disk(&self.providers_path) {
             Ok(d) => d,
             Err(e) => return e,
         };
-        let same = yaml::same_tree(config, &running)
-            && providers.is_none_or(|p| {
-                yaml::from_str::<Value>(&disk).is_ok_and(|d| yaml::same_tree(p, &d))
-            });
+        let live_cat = rlock(&self.live_providers).clone();
         let applied_text = to_json(config);
         let providers_text = providers.map(to_json);
+        let target_cat = providers_text.as_deref().unwrap_or(&disk);
+        let same_cat = same_catalog(target_cat, &live_cat);
+        let same = yaml::same_tree(config, &running) && same_cat;
         let persist = self.node.store().is_some() && !self.locked;
         let version = if same {
-            if persist {
-                if let Some(store) = self.node.store() {
-                    if let Err(err) = write_config_overlay(
-                        store,
-                        Some((
-                            applied_text.as_bytes(),
-                            providers_text.as_deref().map(str::as_bytes),
-                        )),
-                    )
-                    .await
-                    {
-                        return err;
-                    }
+            if let Some(store) = self.node.store().filter(|_| persist) {
+                if let Err(err) =
+                    write_config_overlay(store, Some((&applied_text, providers_text.as_deref())))
+                        .await
+                {
+                    return err;
                 }
             }
             self.groups.publish()
         } else {
             let catalog = providers_text.clone().unwrap_or(disk);
             let overlay = persist.then_some(OverlayOp::Save {
-                config: applied_text.as_bytes(),
-                providers: providers_text.as_deref().map(str::as_bytes),
+                config: &applied_text,
+                providers: providers_text.as_deref(),
             });
-            match busbar_config::load::read_with(
+            let settled = match busbar_config::load::read_with(
                 &applied_text,
                 &catalog,
                 self.providers_path.clone(),
             ) {
-                Ok(settled) => match Box::pin(self.next_with(settled, false, overlay)).await {
-                    Ok(v) => v,
-                    Err(refused) => return refused,
-                },
+                Ok(s) => s,
                 Err(r) => return invalid(r.to_string()),
+            };
+            match Box::pin(self.next_with(settled, false, false, overlay, Some(catalog))).await {
+                Ok(v) => v,
+                Err(refused) => return refused,
             }
         };
-        let persisted = persist;
-        let note = if persisted {
+        let note = if persist {
             "persisted in Store overlay (survives restarts; revert with DELETE /api/v1/admin/overlay/config)"
         } else {
             "live until the next reload/restart returns to disk truth; persist by updating config.yaml"
@@ -337,7 +368,7 @@ impl Admin {
         Answer::new(
             200,
             format!(
-                r#"{{"applied":true,"persisted":{persisted},"config_version":{version},"note":{}}}"#,
+                r#"{{"applied":true,"persisted":{persist},"config_version":{version},"note":{}}}"#,
                 quote(note)
             ),
         )
@@ -352,14 +383,23 @@ impl Admin {
             Ok(read) => read,
             Err(r) => return invalid(r.to_string()),
         };
+        let disk_cat = read_providers_disk(&read.providers_path).unwrap_or_default();
+        let clear_overlay =
+            (!self.locked && self.node.store().is_some()).then_some(OverlayOp::Clear);
         let same = {
             let live = self.live();
-            read.source == live.source && read.providers == live.providers
+            read.source == live.source
+                && read.providers == live.providers
+                && same_catalog(&disk_cat, &rlock(&self.live_providers))
         };
-        let version = if same && read.unset.is_empty() && read.refusals.is_empty() {
+        let version = if same
+            && clear_overlay.is_none()
+            && read.unset.is_empty()
+            && read.refusals.is_empty()
+        {
             self.groups.publish()
         } else {
-            match Box::pin(self.next(read, false)).await {
+            match Box::pin(self.next_with(read, false, true, clear_overlay, Some(disk_cat))).await {
                 Ok(v) => v,
                 Err(refused) => return refused,
             }
@@ -371,22 +411,39 @@ impl Admin {
         .tagged(self.etag())
     }
 
-    /// Publishes `settled` as the generation in force: the plane servings it compiles are swapped in whole and it
-    /// becomes the configuration `GET /config` reads. Refused with nothing changed when it does not settle, the
-    /// rebuild refuses it, or this node cannot rebuild.
-    async fn next(
-        &self,
-        settled: busbar_config::Settled,
-        clear_admin_auth: bool,
-    ) -> Result<u64, Answer> {
-        self.next_with(settled, clear_admin_auth, None).await
+    /// Rebuilds the admin auth chain from `settled`'s `auth.admin_auth` against admitted `self.verifiers`.
+    fn rebuild_admin_chain(&self, settled: &busbar_config::Settled) -> Result<Chain, Answer> {
+        let ops: Vec<&str> = self
+            .verifiers
+            .iter()
+            .filter(|v| v.operator)
+            .map(|v| v.name.as_str())
+            .collect();
+        let members = settled.chains_with_operators(&ops).admin;
+        let mut names = Vec::with_capacity(members.len());
+        for m in &members {
+            match m {
+                busbar_config::Member::Keys => names.push(KEYS),
+                busbar_config::Member::Provider { name, .. } => names.push(name.as_str()),
+                busbar_config::Member::Anonymous => {
+                    return Err(invalid("auth.admin_auth cannot include `anonymous`".into()));
+                }
+            }
+        }
+        build_chain(&names, &self.verifiers).map_err(|name| {
+            invalid(format!(
+                "auth.admin_auth names '{name}', which no admitted `kind: auth` plugin answers to"
+            ))
+        })
     }
 
     async fn next_with(
         &self,
         settled: busbar_config::Settled,
         clear_admin_auth: bool,
+        update_boot_chain: bool,
         overlay: Option<OverlayOp<'_>>,
+        next_providers: Option<String>,
     ) -> Result<u64, Answer> {
         if let Some(name) = settled.unset.first() {
             return Err(invalid(format!(
@@ -401,6 +458,7 @@ impl Admin {
         let Some(rebuild) = &self.rebuild else {
             return Err(changed());
         };
+        let next_admin_chain = Arc::new(self.rebuild_admin_chain(&settled)?);
         let candidate_blocked = crate::blocked_hosts(&settled.source.0).ok_or_else(|| {
             invalid(
                 "config.yaml: invalid document while parsing security.blocked_metadata_hosts"
@@ -417,6 +475,13 @@ impl Admin {
         let staged = Box::pin(self.node.stage_trust(&servings))
             .await
             .map_err(invalid)?;
+        let has_auth_overlay = if clear_admin_auth {
+            false
+        } else if let Some(store) = self.node.store() {
+            has_admin_auth_overlay(store).await?
+        } else {
+            false
+        };
         if clear_admin_auth {
             if let Some(store) = self.node.store() {
                 write_admin_auth_overlay(store, None).await?;
@@ -446,8 +511,16 @@ impl Admin {
         self.groups.rebase(&settled.source.0);
         self.sync_overlay_caches(&settled.source.0);
         *wlock(&self.live) = Live::from_settled(&settled);
+        if let Some(cat) = next_providers {
+            *wlock(&self.live_providers) = cat;
+        }
+        if update_boot_chain {
+            *wlock(&self.boot_chain) = Arc::clone(&next_admin_chain);
+        }
         if clear_admin_auth {
-            *wlock(&self.chain) = Arc::clone(&self.boot_chain);
+            *wlock(&self.chain) = Arc::clone(&rlock(&self.boot_chain));
+        } else if !has_auth_overlay {
+            *wlock(&self.chain) = next_admin_chain;
         }
         let version = self.groups.publish();
         Ok(version)
@@ -461,21 +534,33 @@ impl Admin {
         *wlock(&self.hooks_store) = hooks;
     }
 
-    /// Compiles and applies a mutated live config `Value` through `self.next`, or refuses without changing state.
+    /// Compiles and applies a mutated live config `Value` through `self.next_with`, or refuses without changing state.
     async fn apply_doc(&self, candidate: &Value, clear_admin_auth: bool) -> Result<u64, Answer> {
         if yaml::same_tree(candidate, &self.live_doc()) {
             if clear_admin_auth {
                 if let Some(store) = self.node.store() {
                     write_admin_auth_overlay(store, None).await?;
                 }
-                *wlock(&self.chain) = Arc::clone(&self.boot_chain);
+                *wlock(&self.chain) = Arc::clone(&rlock(&self.boot_chain));
             }
             return Ok(self.groups.publish());
         }
-        let disk = read_providers_disk(&self.providers_path)?;
+        let live_cat = rlock(&self.live_providers).clone();
+        let disk = if live_cat.is_empty() {
+            read_providers_disk(&self.providers_path)?
+        } else {
+            live_cat
+        };
         let text = to_json(candidate);
+        let persist = self.node.store().is_some() && !self.locked;
+        let overlay = persist.then_some(OverlayOp::Save {
+            config: &text,
+            providers: (!disk.is_empty()).then_some(disk.as_str()),
+        });
         match busbar_config::load::read_with(&text, &disk, self.providers_path.clone()) {
-            Ok(settled) => Box::pin(self.next(settled, clear_admin_auth)).await,
+            Ok(settled) => {
+                Box::pin(self.next_with(settled, clear_admin_auth, false, overlay, None)).await
+            }
             Err(refusal) => Err(invalid(refusal.to_string())),
         }
     }
@@ -513,8 +598,7 @@ pub(crate) fn overlay_caches(doc: &Value, keys: &[&str]) -> (Value, Vec<(String,
         .filter_map(|&k| doc.get(k).map(|v| (Value::Text(k.into()), v.clone())))
         .collect();
     let hooks = doc
-        .get("hooks")
-        .and_then(Value::as_mapping)
+        .map_of("hooks")
         .into_iter()
         .flatten()
         .filter_map(|(k, v)| k.as_str().map(|n| (n.to_owned(), v.clone())))
@@ -564,10 +648,7 @@ pub(crate) fn instances(images: &[Image], source: &str) -> Vec<Instance> {
         .collect();
     let doc = yaml::from_str::<Value>(source).unwrap_or(Value::Null);
     if let Some(store) = doc.get("store").filter(|store| store.is_mapping()) {
-        let module = store
-            .get("module")
-            .and_then(Value::as_str)
-            .unwrap_or("memory");
+        let module = store.str_of("module").unwrap_or("memory");
         let image = images
             .iter()
             .find(|image| image.kind == KindCode::Store && image.answers_to(module));
@@ -694,11 +775,24 @@ impl Admin {
         let Some(config) = doc.get("config").filter(|v| v.is_mapping()) else {
             return Answer::refuse(400, "malformed_body", "missing field `config`");
         };
-        let disk = match read_providers_disk(&self.providers_path) {
-            Ok(d) => d,
-            Err(e) => return e,
+        if config.get("config_version").is_none() {
+            return invalid("config.yaml: missing required `config_version: 1`".into());
+        }
+        let catalog = match doc.get("providers") {
+            Some(p) if p.is_mapping() => to_json(p),
+            Some(_) => {
+                return Answer::refuse(400, "malformed_body", "`providers` must be a JSON object")
+            }
+            None => match read_providers_disk(&self.providers_path) {
+                Ok(d) => d,
+                Err(e) => return e,
+            },
         };
-        match busbar_config::load::read_with(&to_json(config), &disk, self.providers_path.clone()) {
+        match busbar_config::load::read_with(
+            &to_json(config),
+            &catalog,
+            self.providers_path.clone(),
+        ) {
             Ok(s) if !s.unset.is_empty() => invalid(format!(
                 "config.yaml: unset environment variable: {}",
                 s.unset.first().map_or("", String::as_str)
@@ -756,8 +850,7 @@ impl Admin {
         yaml::from_str::<Value>(disk.as_deref().unwrap_or(&self.boot_source))
             .ok()
             .and_then(|d| {
-                d.get("hooks")?
-                    .as_mapping()
+                d.map_of("hooks")
                     .map(|m| m.iter().any(|(k, _)| k.as_str() == Some(name)))
             })
             .unwrap_or(false)
@@ -786,11 +879,7 @@ impl Admin {
         let Some(doc) = object(body) else {
             return malformed_body();
         };
-        let Some(name) = doc
-            .get("name")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-        else {
+        let Some(name) = doc.str_of("name").filter(|s| !s.is_empty()) else {
             return Answer::refuse(400, "malformed_body", "missing field `name`");
         };
         if self.is_base_file_hook(name) {
@@ -866,9 +955,9 @@ impl Admin {
     async fn delete_overlay(&self, section: &str, request: &Request) -> Answer {
         match section {
             "root" | "hooks" => {
-                let chain_changed =
-                    section == "root" && names(&self.chain()) != names(&self.boot_chain);
-                if chain_changed && !self.allows_full_caller(&self.boot_chain, request) {
+                let boot_chain = Arc::clone(&rlock(&self.boot_chain));
+                let chain_changed = section == "root" && names(&self.chain()) != names(&boot_chain);
+                if chain_changed && !self.allows_full_caller(&boot_chain, request) {
                     return Answer::conflict(
                         "lockout_self",
                         "restoring config.yaml's admin_auth chain would not grant THIS caller full scope — refusing to lock you out",
@@ -918,9 +1007,15 @@ impl Admin {
                     },
                     None => false,
                 };
+                let disk = match read_providers_disk(&self.providers_path) {
+                    Ok(d) => d,
+                    Err(refused) => return refused,
+                };
+                let live_cat = rlock(&self.live_providers).clone();
+                let same_cat = same_catalog(&disk, &live_cat);
                 let boot = yaml::from_str::<Value>(&self.boot_source).unwrap_or(Value::Null);
                 let live_doc = self.live_doc();
-                if yaml::same_tree(&boot, &live_doc) {
+                if yaml::same_tree(&boot, &live_doc) && same_cat {
                     if !had_overlay {
                         return self.cleared_answer(section, false, self.groups.generation());
                     }
@@ -931,20 +1026,20 @@ impl Admin {
                     }
                     return self.cleared_answer(section, true, self.groups.publish());
                 }
-                let disk = match read_providers_disk(&self.providers_path) {
-                    Ok(d) => d,
-                    Err(refused) => return refused,
-                };
                 let clear_op = had_overlay.then_some(OverlayOp::Clear);
                 match busbar_config::load::read_with(
                     &self.boot_source,
                     &disk,
                     self.providers_path.clone(),
                 ) {
-                    Ok(settled) => match Box::pin(self.next_with(settled, false, clear_op)).await {
-                        Ok(v) => self.cleared_answer(section, true, v),
-                        Err(refused) => refused,
-                    },
+                    Ok(settled) => {
+                        match Box::pin(self.next_with(settled, false, false, clear_op, Some(disk)))
+                            .await
+                        {
+                            Ok(v) => self.cleared_answer(section, true, v),
+                            Err(refused) => refused,
+                        }
+                    }
                     Err(refusal) => invalid(refusal.to_string()),
                 }
             }
@@ -968,84 +1063,68 @@ impl Admin {
     /// Read-only `/hooks/{name}` and sub-resources (`/health`, `/schema`, `/status`).
     pub(crate) fn route_hooks(&self, method: &str, route: &str, _body: &[u8]) -> Option<Answer> {
         let (name, sub) = split_hook_route(route)?;
-        if !matches!(method, "GET" | "HEAD") {
+        if !matches!(method, "GET" | "HEAD")
+            || !matches!(sub, None | Some("health" | "status" | "schema"))
+        {
             return None;
         }
         let store = rlock(&self.hooks_store);
-        let found = store.iter().find(|(n, _)| n == name);
-        match sub {
-            None => Some(found.map_or_else(
-                || missing_hook(name),
-                |(_, cfg)| Answer::new(200, hook_item_json(name, cfg)),
-            )),
-            Some("health") => Some(found.map_or_else(
-                || missing_hook(name),
-                |(_, cfg)| {
-                    let module = cfg
-                        .get("module")
-                        .or_else(|| cfg.get("plugin"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("");
-                    let admitted = module.is_empty()
-                        || self.hook_plugins.iter().any(|p| p == module || p.ends_with(module));
-                    let status = if admitted { "ok" } else { "degraded" };
-                    Answer::new(
-                        200,
-                        format!(
-                            r#"{{"name":{},"module":{},"healthy":{admitted},"status":{}}}"#,
-                            quote(name),
-                            quote(module),
-                            quote(status),
-                        ),
-                    )
-                },
-            )),
-            Some("status") => Some(found.map_or_else(
-                || missing_hook(name),
-                |(_, cfg)| {
-                    let module = cfg
-                        .get("module")
-                        .or_else(|| cfg.get("plugin"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("");
-                    let on_error = cfg.get("on_error").and_then(Value::as_str).unwrap_or("default");
-                    Answer::new(
-                        200,
-                        format!(
-                            r#"{{"name":{},"module":{},"configured":true,"on_error":{},"settings_keys":[{}]}}"#,
-                            quote(name),
-                            quote(module),
-                            quote(on_error),
-                            settings_keys_json(cfg),
-                        ),
-                    )
-                },
-            )),
-            Some("schema") => Some(found.map_or_else(
-                || missing_hook(name),
-                |(_, cfg)| {
-                    let module = cfg
-                        .get("module")
-                        .or_else(|| cfg.get("plugin"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("");
-                    if let Some((_, schema)) = self
-                        .hook_schemas
+        let Some((_, cfg)) = store.iter().find(|(n, _)| n == name) else {
+            return Some(missing_hook(name));
+        };
+        let module = cfg
+            .get("module")
+            .or_else(|| cfg.get("plugin"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        Some(match sub {
+            None => Answer::new(200, hook_item_json(name, cfg)),
+            Some("health") => {
+                let admitted = module.is_empty()
+                    || self
+                        .hook_plugins
                         .iter()
-                        .find(|(n, _)| n == name || (!module.is_empty() && n == module))
-                    {
-                        Answer::new(200, schema.clone())
-                    } else {
+                        .any(|p| p == module || p.ends_with(module));
+                let status = if admitted { "ok" } else { "degraded" };
+                Answer::new(
+                    200,
+                    format!(
+                        r#"{{"name":{},"module":{},"healthy":{admitted},"status":{}}}"#,
+                        quote(name),
+                        quote(module),
+                        quote(status),
+                    ),
+                )
+            }
+            Some("status") => {
+                let on_error = cfg.str_of("on_error").unwrap_or("default");
+                Answer::new(
+                    200,
+                    format!(
+                        r#"{{"name":{},"module":{},"configured":true,"on_error":{},"settings_keys":[{}]}}"#,
+                        quote(name),
+                        quote(module),
+                        quote(on_error),
+                        settings_keys_json(cfg),
+                    ),
+                )
+            }
+            Some("schema") => self
+                .hook_schemas
+                .iter()
+                .find(|(n, _)| n == name || (!module.is_empty() && n == module))
+                .map_or_else(
+                    || {
                         Answer::refuse(
                             501,
                             "not_implemented",
                             format!("hook `{name}` does not expose a configuration schema"),
                         )
-                    }
-                },
-            )),
-            _ => None,
-        }
+                    },
+                    |(_, schema)| Answer::new(200, schema.clone()),
+                ),
+            _ => return None,
+        })
     }
 
     pub(crate) fn route_overlay_and_plugins(
@@ -1136,7 +1215,7 @@ impl Admin {
                 ("POST", "/config/apply") => Box::pin(self.apply(&request.body)).await,
                 ("POST", "/config/reload") => Box::pin(self.reload()).await,
                 ("POST", "/config/rollback") => {
-                    return Some(Box::pin(self.rollback(who, &request.body)).await);
+                    return Some(Box::pin(self.rollback(who, &request.body)).await)
                 }
                 ("PUT", "/admin-auth") => Box::pin(self.put_admin_auth(request)).await,
                 ("PUT", "/config/settings") => Box::pin(self.put_settings(&request.body)).await,
@@ -1165,7 +1244,7 @@ fn overlay_scope() -> Result<busbar_engine::store::Scope, Answer> {
         Answer::refuse(
             500,
             "store_unavailable",
-            "invalid admin_auth overlay store scope",
+            "invalid admin overlay store scope",
         )
     })
 }
@@ -1192,28 +1271,28 @@ async fn has_admin_auth_overlay(store: &busbar_engine::store::CoreStore) -> Resu
     has_overlay_key(store, b"admin_auth").await
 }
 
-fn overlay_op<'a>(
-    scope: &'a busbar_engine::store::Scope,
-    key: &'a [u8],
-    value: Option<&'a [u8]>,
-) -> busbar_engine::store::Op<'a> {
-    let schema = "overlay";
-    match value {
-        Some(value) => busbar_engine::store::Op::Put {
-            scope,
-            schema,
-            key,
-            value,
-        },
-        None => busbar_engine::store::Op::Delete { scope, schema, key },
-    }
-}
-
-async fn commit_overlay(
+async fn write_overlay(
     store: &busbar_engine::store::CoreStore,
-    ops: &[busbar_engine::store::Op<'_>],
+    entries: &[(&[u8], Option<&[u8]>)],
 ) -> Result<(), Answer> {
-    store.commit(ops).await.map(|_| ()).map_err(|e| {
+    let scope = overlay_scope()?;
+    let ops: Vec<_> = entries
+        .iter()
+        .map(|&(key, val)| match val {
+            Some(value) => busbar_engine::store::Op::Put {
+                scope: &scope,
+                schema: "overlay",
+                key,
+                value,
+            },
+            None => busbar_engine::store::Op::Delete {
+                scope: &scope,
+                schema: "overlay",
+                key,
+            },
+        })
+        .collect();
+    store.commit(&ops).await.map(|_| ()).map_err(|e| {
         Answer::refuse(
             503,
             "store_unavailable",
@@ -1222,44 +1301,38 @@ async fn commit_overlay(
     })
 }
 
-async fn write_overlay_key(
-    store: &busbar_engine::store::CoreStore,
-    key: &[u8],
-    value: Option<&[u8]>,
-) -> Result<(), Answer> {
-    let scope = overlay_scope()?;
-    commit_overlay(store, &[overlay_op(&scope, key, value)]).await
-}
-
 enum OverlayOp<'a> {
     Save {
-        config: &'a [u8],
-        providers: Option<&'a [u8]>,
+        config: &'a str,
+        providers: Option<&'a str>,
     },
     Clear,
 }
 
 async fn write_config_overlay(
     store: &busbar_engine::store::CoreStore,
-    value: Option<(&[u8], Option<&[u8]>)>,
+    value: Option<(&str, Option<&str>)>,
 ) -> Result<(), Answer> {
-    let scope = overlay_scope()?;
-    let (cfg, prov) = match value {
-        Some((c, p)) => (Some(c), p),
-        None => (None, None),
-    };
-    let ops = [
-        overlay_op(&scope, b"config", cfg),
-        overlay_op(&scope, b"providers", prov),
-    ];
-    commit_overlay(store, &ops).await
+    let encoded = value.map(|(cfg, prov)| {
+        let p = prov.map_or_else(|| "null".to_owned(), quote);
+        format!(
+            r#"{{"__busbar_overlay_bundle":1,"config":{},"providers":{p}}}"#,
+            quote(cfg)
+        )
+        .into_bytes()
+    });
+    write_overlay(
+        store,
+        &[(b"config", encoded.as_deref()), (b"providers", None)],
+    )
+    .await
 }
 
 async fn write_admin_auth_overlay(
     store: &busbar_engine::store::CoreStore,
     value: Option<&[u8]>,
 ) -> Result<(), Answer> {
-    write_overlay_key(store, b"admin_auth", value).await
+    write_overlay(store, &[(b"admin_auth", value)]).await
 }
 
 fn hooks_map_mut(doc: &mut Value) -> Option<&mut Vec<(Value, Value)>> {
@@ -1311,8 +1384,7 @@ fn patch_hook_settings_in_doc(doc: &mut Value, name: &str, patch: &Value, replac
 
 fn settings_keys_json(cfg: &Value) -> String {
     let mut keys: Vec<&str> = cfg
-        .get("settings")
-        .and_then(Value::as_mapping)
+        .map_of("settings")
         .map(|m| m.iter().filter_map(|(k, _)| k.as_str()).collect())
         .unwrap_or_default();
     keys.sort_unstable();

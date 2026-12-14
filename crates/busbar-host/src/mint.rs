@@ -34,6 +34,7 @@ const MAX_HOLD: Duration = Duration::from_secs(86_400);
 const REPORT_WINDOW: Duration = Duration::from_secs(60);
 
 /// What one provider entry's binding is opened with.
+#[derive(Default)]
 pub struct Spec<'a> {
     pub provider: &'a str,
     pub style: &'a str,
@@ -56,6 +57,7 @@ pub struct Spec<'a> {
     /// The provider's own transport acceptance (`providers.<p>.insecure_transport`): its binding's declared endpoints
     /// are judged by it (rc1).
     pub accept: crate::egress::Accept,
+    pub private_reach: Vec<String>,
 }
 
 /// One minting binding.
@@ -130,7 +132,9 @@ impl Minter {
         );
         // Its open and its mints answer their NEEDs alike: the credential, core's records, and the FETCHes rc1 admits
         // for the endpoints its CHECK froze.
-        let mut opening = Opening::new(transport, outbound, spec.records).holding(spec.credential);
+        let mut opening = Opening::new(transport, outbound, spec.records)
+            .holding(spec.credential)
+            .reaching(spec.private_reach);
         if let Some(audit) = audit {
             opening = opening.auditing_as(audit);
         }

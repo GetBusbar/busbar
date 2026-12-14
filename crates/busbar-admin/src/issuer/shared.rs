@@ -1309,8 +1309,7 @@ impl Storage for Kept {
     }
 
     async fn put_device_grant(&self, grant: DeviceGrant) -> Result<(), StorageError> {
-        let now = self.now().await?;
-        let device = grant.device_code.clone();
+        let (now, device) = (self.now().await?, grant.device_code.clone());
         self.cas::<Option<String>, ()>(
             "uc",
             &digest(&normalize_user_code(&grant.user_code)),
@@ -1369,7 +1368,7 @@ impl Storage for Kept {
         let is_expected = |b: &Bucket| {
             b.devices
                 .get(&updated.device_code)
-                .is_some_and(|current| current.state == *expected)
+                .is_some_and(|c| c.state == *expected)
         };
         if !is_expected(&self.bucket(&client).await?) {
             return Ok(false);
@@ -1377,7 +1376,7 @@ impl Storage for Kept {
         if self
             .read_cell::<Option<String>>("uc", &digest(&normalize_user_code(&updated.user_code)))
             .await?
-            .is_some_and(|owner| owner != updated.device_code)
+            .is_some_and(|o| o != updated.device_code)
         {
             return Err(StorageError::new(
                 "user code is already indexed for a different device_code",
@@ -1415,9 +1414,12 @@ impl Storage for Kept {
             return Ok(false);
         };
         self.update_now(&client, |b, _| {
-            match b.codes.get(&updated.code) {
-                Some(current) if current.state == *expected => {}
-                _ => return Ok(Swap::Keep(false)),
+            if !b
+                .codes
+                .get(&updated.code)
+                .is_some_and(|c| c.state == *expected)
+            {
+                return Ok(Swap::Keep(false));
             }
             b.codes.insert(updated.code.clone(), updated.clone());
             Ok(Swap::Write(true))

@@ -4,6 +4,7 @@
 //! Principal-namespace transition CLI workflows (`--principal-transition`) and
 //! `release-engine` contract pin enforcement (`pins/*.pin`, matching `rc1` `RELEASE_KIND=rc|final`).
 
+use busbar_config::load::DocExt as _;
 use std::sync::Arc;
 
 use busbar_errors::quote as json_escape;
@@ -287,40 +288,29 @@ fn check_previous_head(
     }
 }
 
-fn validate_attestation(
-    att: &Value,
-    expected_plan_sha: &str,
-    store_sha: &str,
-) -> Result<(), String> {
-    let non_empty = |k| {
-        att.get(k)
-            .and_then(Value::as_str)
-            .is_some_and(|s| !s.trim().is_empty())
-    };
-    let is_true = |k| att.get(k).and_then(Value::as_bool) == Some(true);
-    let plan_match = att
-        .get("plan_sha256")
-        .or_else(|| att.get("document_sha256"))
-        .and_then(Value::as_str)
-        == Some(expected_plan_sha);
+fn valid_epoch(s: &str) -> bool {
+    s.len() == 32
+        && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        && s.bytes().any(|b| b != b'0')
+}
+
+fn validate_attestation(att: &Value, plan_sha: &str, store_sha: &str) -> Result<String, String> {
+    let ok_s = |k| att.str_of(k).is_some_and(|s| !s.trim().is_empty());
+    let ok_b = |k| att.bool_of(k) == Some(true);
+    let epoch = att.str_of("epoch").filter(|s| valid_epoch(s));
+    let plan_ok = att
+        .str_of("plan_sha256")
+        .or_else(|| att.str_of("document_sha256"))
+        == Some(plan_sha);
     let store_ok = att
-        .get("store_config_sha256")
-        .and_then(Value::as_str)
+        .str_of("store_config_sha256")
         .is_none_or(|s| s == store_sha);
-    if ["actor", "reason", "epoch"].into_iter().all(non_empty)
-        && [
-            "sender_quiesced",
-            "backend_quiesced",
-            "recovery_and_corrections_settled",
-        ]
-        .into_iter()
-        .all(is_true)
-        && store_ok
-        && plan_match
-    {
-        Ok(())
-    } else {
-        Err("transition attestation requires non-empty actor/reason/epoch, sender/backend quiescence, recovery_and_corrections_settled=true, and matching plan_sha256".into())
+    let flags_ok = ok_b("sender_quiesced")
+        && ok_b("backend_quiesced")
+        && ok_b("recovery_and_corrections_settled");
+    match epoch {
+        Some(ep) if ok_s("actor") && ok_s("reason") && flags_ok && store_ok && plan_ok => Ok(ep.to_owned()),
+        _ => Err("transition attestation requires non-empty actor/reason, fresh non-zero 32-hex epoch, sender/backend quiescence, recovery_and_corrections_settled=true, and matching plan_sha256".into()),
     }
 }
 
@@ -364,7 +354,7 @@ fn run_inner(
             crate::store::check_principal_pending(s).map_err(fail)?,
         ))
     };
-    let is_true = |d: &Value, k: &str| d.get(k).and_then(Value::as_bool) == Some(true);
+    let is_true = |d: &Value, k: &str| d.bool_of(k) == Some(true);
 
     match action {
         "inspect" => {
@@ -411,8 +401,7 @@ fn run_inner(
             }
             let (text, doc) =
                 read_json_object(input, "principal transition receipt").map_err(fail)?;
-            let valid = doc.get("store_config_sha256").and_then(Value::as_str)
-                == Some(sha.as_str())
+            let valid = doc.str_of("store_config_sha256") == Some(sha.as_str())
                 && is_true(&doc, "newly_created_namespace")
                 && is_true(&doc, "sender_quiesced")
                 && is_true(&doc, "backend_quiesced")
@@ -441,6 +430,7 @@ fn run_inner(
                 &head,
                 extra,
                 PendingMode::RequireAbsent,
+                None,
             )
             .map_err(|w| {
                 fail(format!(
@@ -475,7 +465,7 @@ fn run_inner(
                     "recovery_and_corrections_settled",
                 ]
                 .iter()
-                .any(|k| doc.get(*k).and_then(Value::as_bool) == Some(false))
+                .any(|k| doc.bool_of(k) == Some(false))
                 {
                     return Err(fail(
                         "transition document does not attest quiescence and settled recovery"
@@ -505,18 +495,17 @@ fn run_inner(
             let (head, pending) = read_state(&store)?;
             check_previous_head(&doc, head.as_deref(), true).map_err(fail)?;
             let doc_sha = hex_sha256(text.as_bytes());
-            let pending_mode = if action == "apply" {
+            let (pending_mode, epoch) = if action == "apply" {
                 let att_path = attestation.ok_or_else(|| {
                     usage("--transition-attestation is required for apply".into())
                 })?;
                 let (_, att) =
                     read_json_object(att_path, "transition attestation").map_err(fail)?;
-                validate_attestation(&att, &doc_sha, &sha).map_err(fail)?;
-                PendingMode::ClearIfPresent(pending)
+                let ep = validate_attestation(&att, &doc_sha, &sha).map_err(fail)?;
+                (PendingMode::ClearIfPresent(pending), ep)
             } else {
                 let baseline = doc
-                    .get("baseline_sha256")
-                    .and_then(Value::as_str)
+                    .str_of("baseline_sha256")
                     .ok_or_else(|| fail("reauthorize document requires baseline_sha256".into()))?;
                 if head.as_deref() != Some(baseline) {
                     return Err(fail(
@@ -532,8 +521,8 @@ fn run_inner(
                 let att = doc
                     .get("attestation")
                     .ok_or_else(|| fail("reauthorize document requires attestation".into()))?;
-                validate_attestation(att, baseline, &sha).map_err(fail)?;
-                PendingMode::RequireAbsent
+                let ep = validate_attestation(att, baseline, &sha).map_err(fail)?;
+                (PendingMode::RequireAbsent, ep)
             };
             crate::store::commit_principal_cas(
                 &store,
@@ -541,6 +530,7 @@ fn run_inner(
                 &doc_sha,
                 Vec::new(),
                 pending_mode,
+                Some(&epoch),
             )
             .map_err(|w| fail(format!("failed to persist principal transition head: {w}")))?;
             Ok(ok_out(format!(
@@ -552,5 +542,32 @@ fn run_inner(
         _ => Err(usage(format!(
             "unrecognized principal transition action '{action}'"
         ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn attestation_requires_nonzero_32_hex_epoch() {
+        let valid = yaml::from_str::<Value>(
+            r#"{"actor":"ops","reason":"cutover","epoch":"0123456789abcdef0123456789abcdef","sender_quiesced":true,"backend_quiesced":true,"recovery_and_corrections_settled":true,"plan_sha256":"abc","store_config_sha256":"st"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            validate_attestation(&valid, "abc", "st").unwrap(),
+            "0123456789abcdef0123456789abcdef"
+        );
+        let zero = yaml::from_str::<Value>(
+            r#"{"actor":"ops","reason":"cutover","epoch":"00000000000000000000000000000000","sender_quiesced":true,"backend_quiesced":true,"recovery_and_corrections_settled":true,"plan_sha256":"abc"}"#,
+        )
+        .unwrap();
+        assert!(validate_attestation(&zero, "abc", "st").is_err());
+        let short = yaml::from_str::<Value>(
+            r#"{"actor":"ops","reason":"cutover","epoch":"short","sender_quiesced":true,"backend_quiesced":true,"recovery_and_corrections_settled":true,"plan_sha256":"abc"}"#,
+        )
+        .unwrap();
+        assert!(validate_attestation(&short, "abc", "st").is_err());
     }
 }

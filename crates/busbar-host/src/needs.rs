@@ -877,6 +877,14 @@ impl Bound {
     }
 }
 
+impl Bound {
+    fn check_caller(&self, cx: &Caller<'_>) -> Result<(), NeedErr> {
+        (*cx.name == *self.name)
+            .then_some(())
+            .ok_or(NeedErr::Denied)
+    }
+}
+
 impl Needs for Bound {
     fn retire(&self, instance: u64) {
         self.conns.retire(instance);
@@ -888,11 +896,8 @@ impl Needs for Bound {
         n: OpenNeed<'_>,
         res: &mut NeedOut<'_>,
     ) -> Result<(), NeedErr> {
-        if *cx.name != *self.name {
-            return Err(NeedErr::Denied);
-        }
-        let policy = self.open_policy();
-        self.conns.open(cx, n, &policy, res).await
+        self.check_caller(cx)?;
+        self.conns.open(cx, n, &self.open_policy(), res).await
     }
 
     async fn starttls(
@@ -902,11 +907,10 @@ impl Needs for Bound {
         tls: TlsMode<'_>,
         res: &mut NeedOut<'_>,
     ) -> Result<(), NeedErr> {
-        if *cx.name != *self.name {
-            return Err(NeedErr::Denied);
-        }
-        let policy = self.open_policy();
-        self.conns.starttls(cx, c, tls, &policy, res).await
+        self.check_caller(cx)?;
+        self.conns
+            .starttls(cx, c, tls, &self.open_policy(), res)
+            .await
     }
 
     async fn write(
@@ -916,9 +920,7 @@ impl Needs for Bound {
         bytes: &[u8],
         res: &mut NeedOut<'_>,
     ) -> Result<(), NeedErr> {
-        if *cx.name != *self.name {
-            return Err(NeedErr::Denied);
-        }
+        self.check_caller(cx)?;
         self.conns.write(cx, c, bytes, res).await
     }
 
@@ -929,17 +931,14 @@ impl Needs for Bound {
         max: u32,
         res: &mut NeedOut<'_>,
     ) -> Result<(), NeedErr> {
-        if *cx.name != *self.name {
-            return Err(NeedErr::Denied);
-        }
+        self.check_caller(cx)?;
         self.conns.read(cx, c, max, res).await
     }
 
     async fn close(&self, cx: &Caller<'_>, c: ConnId, reusable: bool) {
-        if *cx.name != *self.name {
-            return;
+        if self.check_caller(cx).is_ok() {
+            self.conns.close(cx, c, reusable);
         }
-        self.conns.close(cx, c, reusable);
     }
 
     async fn directory(
@@ -948,9 +947,7 @@ impl Needs for Bound {
         n: DirNeed<'_>,
         res: &mut NeedOut<'_>,
     ) -> Result<(), NeedErr> {
-        if *cx.name != *self.name {
-            return Err(NeedErr::Denied);
-        }
+        self.check_caller(cx)?;
         match &self.directory {
             Some(dir) => dir.apply(cx, n, res).await,
             None => Err(NeedErr::Denied),

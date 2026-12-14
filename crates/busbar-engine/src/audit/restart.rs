@@ -119,10 +119,13 @@ pub(super) fn parse_identity(bytes: &[u8]) -> Option<String> {
         .then(|| format!("nid_{}", super::body::hex(&id)))
 }
 
+fn checksummed(body: &[u8]) -> Vec<u8> {
+    let check = busbar_crypto::sha256(body);
+    [body, check.get(..8).unwrap_or_default()].concat()
+}
+
 pub(super) fn identity_bytes(id: [u8; 16]) -> Vec<u8> {
-    let body = [IDENTITY_MAGIC.as_slice(), &id].concat();
-    let check = busbar_crypto::sha256(&body);
-    [body.as_slice(), check.get(..8).unwrap_or_default()].concat()
+    checksummed(&[IDENTITY_MAGIC.as_slice(), &id].concat())
 }
 
 /// A named identity's file (rc1's `named_bytes`): the magic, the id's length and text, then its check.
@@ -131,9 +134,7 @@ const NAMED_MAGIC: &[u8; 8] = b"BBNID002";
 /// The operator's `node.id` as its kept file holds it.
 fn named_bytes(id: &str) -> Vec<u8> {
     let length = u8::try_from(id.len()).unwrap_or(u8::MAX);
-    let body = [NAMED_MAGIC.as_slice(), &[length], id.as_bytes()].concat();
-    let check = busbar_crypto::sha256(&body);
-    [body.as_slice(), check.get(..8).unwrap_or_default()].concat()
+    checksummed(&[NAMED_MAGIC.as_slice(), &[length], id.as_bytes()].concat())
 }
 
 /// A kept identity: a minted one (`nid_<32 hex>`) or a named one (the operator's `node.id`, judged again).

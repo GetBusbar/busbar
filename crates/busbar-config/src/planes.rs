@@ -6,6 +6,7 @@
 //! provider `protocol` words and member paths) and the hook images' strategy words. Core keeps no list of protocol
 //! words or sections of its own. [`crate::rules`] judges the document itself before any plane is known.
 
+use crate::load::DocExt as _;
 use std::fmt::Write as _;
 
 use busbar_plugin_sdk::yaml::prelude::*;
@@ -149,10 +150,7 @@ pub(crate) fn hook_names_of(value: Option<&Value>) -> Vec<String> {
     let mut out = Vec::new();
     let push_seq = |seq: &[Value], out: &mut Vec<String>| {
         for item in seq {
-            if let Some(name) = item
-                .as_str()
-                .or_else(|| item.get("name").and_then(Value::as_str))
-            {
+            if let Some(name) = item.as_str().or_else(|| item.str_of("name")) {
                 out.push(name.to_owned());
             }
         }
@@ -347,7 +345,7 @@ fn approval_shape(at: &str, value: &Value) -> Result<(), String> {
 /// authenticity root (its own `root`, or a key pin, operator CA or program pin on the registration). The first
 /// refusal per block, in name order; names the key, never a digest.
 fn trust(doc: &Value, planes: &[Plane], out: &mut Vec<String>) {
-    let blocks = doc.get("trust").and_then(Value::as_mapping);
+    let blocks = doc.map_of("trust");
     for (term, approvals) in blocks.into_iter().flatten() {
         let term = term.as_str().unwrap_or_default();
         let Some(plane) = planes.iter().find(|p| p.term == term) else {
@@ -367,9 +365,8 @@ fn trust(doc: &Value, planes: &[Plane], out: &mut Vec<String>) {
                 .map(|(_, v)| v)
         };
         let mut named: Vec<(&str, &Value)> = approvals
-            .as_mapping()
-            .into_iter()
-            .flatten()
+            .pairs()
+            .iter()
             .filter_map(|(k, v)| Some((k.as_str()?, v)))
             .collect();
         named.sort_by_key(|entry| entry.0);
@@ -396,7 +393,7 @@ fn trust(doc: &Value, planes: &[Plane], out: &mut Vec<String>) {
         };
         let has_tls_root =
             |tls: Option<&Value>| tls.is_some_and(|t| ne(t.get("pin_spki")) || ne(t.get("trust")));
-        let outbound_tls = doc.get("outbound").and_then(|o| o.get("tls"));
+        let outbound_tls = doc.path("outbound", "tls");
         let outbound_rooted = outbound_tls
             .and_then(|t| t.get("trust_anchors"))
             .and_then(Value::as_sequence)
@@ -407,7 +404,7 @@ fn trust(doc: &Value, planes: &[Plane], out: &mut Vec<String>) {
                 .is_some_and(|d| !d.is_empty());
         let unrooted = named.iter().find(|entry| {
             let (name, approval) = **entry;
-            let items = approval.get("items").and_then(Value::as_mapping);
+            let items = approval.map_of("items");
             let m = member(name);
             let provider_tls = m
                 .and_then(|m| m.get("provider"))
@@ -478,6 +475,14 @@ fn secret_ref(value: &Value) -> Option<crate::Key> {
         return Some(crate::Key::File(std::path::PathBuf::from(file)));
     }
     crate::load::parse_module_key(value)
+}
+
+fn group_pointers(plane: &Plane) -> Vec<&str> {
+    if plane.groups.is_empty() {
+        vec!["/*"]
+    } else {
+        plane.groups.iter().map(String::as_str).collect()
+    }
 }
 
 /// The pairs of the map at `pointer`'s parent (e.g. `/items/*`: the block's `items` map).
@@ -558,8 +563,7 @@ fn parent_mut<'v>(block: &'v mut Value, pointer: &str) -> Option<&'v mut Vec<(Va
 /// The names a `hooks:` list holds.
 fn hooks(block: &Value) -> impl Iterator<Item = &str> {
     block
-        .get("hooks")
-        .and_then(Value::as_sequence)
+        .seq_of("hooks")
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
@@ -594,14 +598,10 @@ impl Settled {
                     let at = format!("{section}.{coll}.{name}");
                     for (field, val) in [
                         ("auth.bearer", auth.get("bearer")),
-                        (
-                            "auth.api_key.secret",
-                            auth.get("api_key").and_then(|a| a.get("secret")),
-                        ),
+                        ("auth.api_key.secret", auth.path("api_key", "secret")),
                         (
                             "auth.token_exchange.subject_token",
-                            auth.get("token_exchange")
-                                .and_then(|t| t.get("subject_token")),
+                            auth.path("token_exchange", "subject_token"),
                         ),
                     ] {
                         if let Some(crate::Key::Module {
@@ -640,12 +640,12 @@ impl Settled {
             let Some(name) = name.as_str() else {
                 continue;
             };
-            let items = entry.get("items").and_then(Value::as_mapping);
+            let items = entry.map_of("items");
             out.push((
                 name.to_owned(),
                 Approval {
-                    root: text(entry.get("root").and_then(|r| r.get("key"))),
-                    mechanism: text(entry.get("root").and_then(|r| r.get("mechanism"))),
+                    root: text(entry.path("root", "key")),
+                    mechanism: text(entry.path("root", "mechanism")),
                     fingerprint: text(entry.get("fingerprint")),
                     items: items
                         .into_iter()
@@ -701,9 +701,7 @@ impl Settled {
             .find(|(k, _)| k.as_str() == Some(text.as_str()) || k.as_u64() == Some(u64::from(id)))
             .map(|(_, route)| route)?;
         route
-            .get("media")
-            .and_then(|m| m.get("listen"))
-            .and_then(Value::as_str)
+            .at_str("media", "listen")
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty())
     }
@@ -730,7 +728,7 @@ impl Settled {
                         .find(|(k, _)| k.as_str() == Some(key.as_str()))
                     {
                         Some((_, Value::Map(into))) => {
-                            into.extend(adopted.as_mapping().into_iter().flatten().cloned());
+                            into.extend(adopted.pairs().iter().cloned());
                         }
                         Some(_) => {}
                         None => pairs.push((Value::Text(key.clone()), adopted.clone())),
@@ -799,7 +797,7 @@ impl Settled {
     }
 
     fn parse_member(name: &str, entry: &Value, upstream_name_key: Option<&str>) -> Entry {
-        let text = |key: &str| entry.get(key).and_then(Value::as_str).map(str::to_owned);
+        let text = |key: &str| entry.str_of(key).map(str::to_owned);
         let auth = entry.get("auth");
         let bearer = auth.and_then(|a| a.get("bearer")).and_then(secret_ref);
         let bearer_cache_max_s = auth
@@ -809,17 +807,14 @@ impl Settled {
             Some(conn) if conn.is_mapping() => {
                 let mut json = String::new();
                 json_sorted(conn, &mut json);
-                let cb = conn
-                    .get("redirect_uri")
-                    .and_then(Value::as_str)
-                    .and_then(|u| {
-                        let rest = u
-                            .strip_prefix("https://")
-                            .or_else(|| u.strip_prefix("http://"))?;
-                        let tail = &rest[rest.find('/')?..];
-                        let path = &tail[..tail.find(['?', '#']).unwrap_or(tail.len())];
-                        (!path.is_empty()).then(|| path.to_owned())
-                    });
+                let cb = conn.str_of("redirect_uri").and_then(|u| {
+                    let rest = u
+                        .strip_prefix("https://")
+                        .or_else(|| u.strip_prefix("http://"))?;
+                    let tail = &rest[rest.find('/')?..];
+                    let path = &tail[..tail.find(['?', '#']).unwrap_or(tail.len())];
+                    (!path.is_empty()).then(|| path.to_owned())
+                });
                 (Some(json), cb)
             }
             _ => (None, None),
@@ -834,17 +829,15 @@ impl Settled {
             .is_some_and(|bits| bits & 1 != 0);
         let command = entry.get("command").and_then(|c| {
             let argv: Vec<String> = c
-                .get("argv")
-                .and_then(Value::as_sequence)?
+                .seq_of("argv")?
                 .iter()
                 .filter_map(|v| v.as_str().map(str::to_owned))
                 .collect();
             (!argv.is_empty()).then(|| StdioCommand {
                 argv,
-                cwd: c.get("cwd").and_then(Value::as_str).map(str::to_owned),
+                cwd: c.str_of("cwd").map(str::to_owned),
                 env: c
-                    .get("env")
-                    .and_then(Value::as_mapping)
+                    .map_of("env")
                     .into_iter()
                     .flatten()
                     .filter_map(|(k, v)| Some((k.as_str()?.to_owned(), v.as_str()?.to_owned())))
@@ -852,7 +845,7 @@ impl Settled {
             })
         });
         let mut params = Vec::new();
-        for (k, v) in entry.as_mapping().into_iter().flatten() {
+        for (k, v) in entry.pairs() {
             let Some(k) = k.as_str() else { continue };
             if MEMBER_WORDS.split(' ').any(|w| w == k)
                 || matches!(
@@ -889,7 +882,7 @@ impl Settled {
             connection,
             connect_callback,
             accepts_plaintext,
-            allow_private: entry.get("allow_private").and_then(Value::as_bool) == Some(true),
+            allow_private: entry.bool_of("allow_private") == Some(true),
             upstream_name: upstream_name_key.and_then(text),
             protocol: text("protocol"),
             params,
@@ -904,10 +897,13 @@ impl Settled {
         let block = self.written(&self.document(), plane);
         let mut out = Walks::default();
         let mut words = Vec::new();
+        fn tail(p: &str) -> Option<&str> {
+            p.strip_suffix("/*")
+                .and_then(|s| s.rsplit('/').find(|seg| !seg.is_empty()))
+        }
         for pointer in &plane.members {
-            if let Some(path) = pointer.strip_suffix("/*") {
-                let word = path.rsplit('/').next().unwrap_or(path);
-                words.push(word.strip_suffix('s').unwrap_or(word).to_owned());
+            if let Some(w) = tail(pointer) {
+                words.push(w.trim_end_matches('s').to_owned());
             }
             for (name, entry) in parent(&block, pointer).into_iter().flatten() {
                 if let Some(name) = name.as_str() {
@@ -919,22 +915,18 @@ impl Settled {
                 }
             }
         }
-        let pointers: Vec<&str> = if plane.groups.is_empty() {
-            vec!["/*"]
-        } else {
-            plane.groups.iter().map(String::as_str).collect()
-        };
-        for pointer in pointers {
+        for pointer in group_pointers(plane) {
+            let fb_key = format!(
+                "fallback_{}",
+                tail(pointer).unwrap_or(&plane.term).trim_end_matches('s')
+            );
             for (set, entry) in parent(&block, pointer).into_iter().flatten() {
-                let (Some(set), Some(listed)) = (
-                    set.as_str(),
-                    entry.get("members").and_then(Value::as_sequence),
-                ) else {
+                let (Some(set), Some(listed)) = (set.as_str(), entry.seq_of("members")) else {
                     continue;
                 };
                 let mut names = Vec::new();
                 let mut params = Vec::new();
-                let set_weights = entry.get("weights").and_then(Value::as_mapping);
+                let set_weights = entry.map_of("weights");
                 for member in listed {
                     let Some(name) = member
                         .as_str()
@@ -943,14 +935,13 @@ impl Settled {
                                 .iter()
                                 .find_map(|word| member.get(word.as_str()).and_then(Value::as_str))
                         })
-                        .or_else(|| member.get("name").and_then(Value::as_str))
+                        .or_else(|| member.str_of("name"))
                     else {
                         continue;
                     };
                     names.push(name.to_owned());
                     let weight = member
-                        .get("weight")
-                        .and_then(Value::as_u64)
+                        .u64_of("weight")
                         .or_else(|| {
                             set_weights.and_then(|map| {
                                 map.iter()
@@ -961,7 +952,7 @@ impl Settled {
                         .filter(|&w| w >= 1)
                         .unwrap_or(1);
                     let mut caps = Vec::new();
-                    for (k, v) in member.as_mapping().into_iter().flatten() {
+                    for (k, v) in member.pairs() {
                         if let (Some(k), Some(n)) = (k.as_str(), v.as_u64()) {
                             if k != "weight" {
                                 caps.push((k.to_owned(), n));
@@ -970,43 +961,31 @@ impl Settled {
                     }
                     params.push((weight, caps));
                 }
-                let strategy = entry
-                    .get("strategy")
-                    .or_else(|| entry.get("policy"))
-                    .or_else(|| entry.get("routing"))
-                    .and_then(Value::as_str)
+                let strat = ["strategy", "policy", "routing"]
+                    .into_iter()
+                    .find_map(|k| entry.str_of(k))
                     .map(str::to_owned);
-                let repeatable = entry.get("repeatable").and_then(Value::as_bool);
-                let fallback = entry
-                    .get("on_exhausted")
-                    .and_then(|v| v.get("fallback_set").or_else(|| v.get("fallback")))
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
-                let explicit_weights =
-                    set_weights.is_some() || listed.iter().any(|m| m.get("weight").is_some());
-                let breaker = entry.get("breaker").map(|b| {
-                    let cooldown = b
-                        .get("base_cooldown_secs")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(30)
-                        .max(1);
-                    let consecutive = b
-                        .get("trip")
-                        .and_then(|t| t.get("consecutive_n"))
-                        .and_then(Value::as_u64)
-                        .unwrap_or(5)
-                        .max(1);
-                    (consecutive, cooldown)
+                let fb = entry.get("on_exhausted").and_then(|v| {
+                    ["fallback_set", fb_key.as_str(), "fallback"]
+                        .into_iter()
+                        .find_map(|k| v.str_of(k))
+                        .map(str::to_owned)
                 });
-                let set_hooks = hook_names_of(entry.get("hooks"));
                 out.sets.push((set.to_owned(), names));
                 out.set_params.push(params);
-                out.set_strategies.push(strategy);
-                out.set_repeatable.push(repeatable);
-                out.set_fallback.push(fallback);
-                out.set_explicit_weights.push(explicit_weights);
-                out.set_breaker.push(breaker);
-                out.set_hooks.push(set_hooks);
+                out.set_strategies.push(strat);
+                out.set_repeatable.push(entry.bool_of("repeatable"));
+                out.set_fallback.push(fb);
+                out.set_explicit_weights.push(
+                    set_weights.is_some() || listed.iter().any(|m| m.get("weight").is_some()),
+                );
+                out.set_breaker.push(entry.get("breaker").map(|b| {
+                    (
+                        b.at_u64("trip", "consecutive_n").unwrap_or(5).max(1),
+                        b.u64_of("base_cooldown_secs").unwrap_or(30).max(1),
+                    )
+                }));
+                out.set_hooks.push(hook_names_of(entry.get("hooks")));
             }
         }
         out
@@ -1016,14 +995,10 @@ impl Settled {
     pub fn member_sets(&self, planes: &[Plane]) -> usize {
         let doc = self.document();
         let member_sets_of = |block: &Value, plane: &Plane| -> usize {
-            let ptrs: Vec<&str> = if plane.groups.is_empty() {
-                vec!["/*"]
-            } else {
-                plane.groups.iter().map(String::as_str).collect()
-            };
-            ptrs.into_iter()
+            group_pointers(plane)
+                .into_iter()
                 .flat_map(|p| parent(block, p).into_iter().flatten())
-                .filter(|(_, set)| set.get("members").and_then(Value::as_sequence).is_some())
+                .filter(|(_, set)| set.seq_of("members").is_some())
                 .count()
         };
         planes
@@ -1046,11 +1021,8 @@ impl Settled {
         for plane in planes {
             let set_word = plane.term.strip_suffix('s').unwrap_or(plane.term.as_str());
             let block = self.written(&doc, plane);
-            for (set, entry) in block.as_mapping().into_iter().flatten() {
-                let (Some(set), Some(members)) = (
-                    set.as_str(),
-                    entry.get("members").and_then(Value::as_sequence),
-                ) else {
+            for (set, entry) in block.pairs() {
+                let (Some(set), Some(members)) = (set.as_str(), entry.seq_of("members")) else {
                     continue;
                 };
                 let mut protocols = std::collections::BTreeSet::new();
@@ -1062,14 +1034,14 @@ impl Settled {
                     let word = word.strip_suffix('s').unwrap_or(word);
                     let named = parent(&block, pointer);
                     for member in members {
-                        let Some(name) = member.get(word).and_then(Value::as_str) else {
+                        let Some(name) = member.str_of(word) else {
                             continue;
                         };
                         let provider = named
                             .into_iter()
                             .flatten()
                             .find(|(key, _)| key.as_str() == Some(name))
-                            .and_then(|(_, m)| m.get("provider").and_then(Value::as_str))
+                            .and_then(|(_, m)| m.str_of("provider"))
                             .and_then(|provider| self.provider(provider));
                         if let Some(provider) = provider.filter(|p| !p.protocol.is_empty()) {
                             protocols.insert(provider.protocol.as_str());
@@ -1093,7 +1065,7 @@ impl Settled {
             let block = self.written(&doc, plane);
             for pointer in &plane.members {
                 for (_, entry) in parent(&block, pointer).into_iter().flatten() {
-                    if let Some(p) = entry.get("provider").and_then(Value::as_str) {
+                    if let Some(p) = entry.str_of("provider") {
                         referenced_providers.push(p.to_owned());
                     }
                 }
@@ -1210,7 +1182,7 @@ impl Settled {
                 let Some(lane) = lane_k.as_str() else {
                     continue;
                 };
-                if let Some(units) = spec.get("units").and_then(Value::as_mapping) {
+                if let Some(units) = spec.map_of("units") {
                     for (uk, _) in units {
                         let Some(unit) = uk.as_str() else {
                             continue;
@@ -1254,20 +1226,10 @@ impl Settled {
         if !all_units.is_empty() {
             const LIMIT_KEYS: &str = "per budget of mode action burst window currency soft hard \
                 requests concurrent in_flight cost usd spend usd_micros on_exhaustion";
-            for (gk, group) in doc
-                .get("groups")
-                .and_then(Value::as_mapping)
-                .into_iter()
-                .flatten()
-            {
+            for (gk, group) in doc.map_of("groups").into_iter().flatten() {
                 let gname = gk.as_str().unwrap_or("");
-                for entry in group
-                    .get("limits")
-                    .and_then(Value::as_sequence)
-                    .into_iter()
-                    .flatten()
-                {
-                    if let Some(of) = entry.get("of").and_then(Value::as_str) {
+                for entry in group.seq_of("limits").into_iter().flatten() {
+                    if let Some(of) = entry.str_of("of") {
                         if !matches!(of, "usd" | "cost" | "requests")
                             && !all_units.iter().any(|u| u == of)
                         {
@@ -1279,7 +1241,7 @@ impl Settled {
                             ));
                         }
                     }
-                    for (k, _) in entry.as_mapping().into_iter().flatten() {
+                    for (k, _) in entry.pairs() {
                         if let Some(k) = k.as_str() {
                             if !LIMIT_KEYS.split(' ').any(|w| w == k)
                                 && !all_units.iter().any(|u| u == k)
@@ -1302,8 +1264,7 @@ impl Settled {
     pub fn judge_planes(&self, planes: &[Plane], words: &[String]) -> Vec<String> {
         let doc = self.document();
         let defined: Vec<&str> = doc
-            .get("hooks")
-            .and_then(Value::as_mapping)
+            .map_of("hooks")
             .into_iter()
             .flatten()
             .filter_map(|(name, _)| name.as_str())
@@ -1376,23 +1337,17 @@ impl Settled {
                     if let Some(auth) = member.get("auth") {
                         for (field, val) in [
                             ("auth.bearer", auth.get("bearer")),
-                            (
-                                "auth.api_key.secret",
-                                auth.get("api_key").and_then(|a| a.get("secret")),
-                            ),
+                            ("auth.api_key.secret", auth.path("api_key", "secret")),
                             (
                                 "auth.token_exchange.subject_token",
-                                auth.get("token_exchange")
-                                    .and_then(|t| t.get("subject_token")),
+                                auth.path("token_exchange", "subject_token"),
                             ),
                         ] {
                             let Some(key) = val.and_then(|v| {
-                                v.get("env")
-                                    .and_then(Value::as_str)
+                                v.str_of("env")
                                     .map(|e| crate::Key::Env(e.to_owned()))
                                     .or_else(|| {
-                                        v.get("file")
-                                            .and_then(Value::as_str)
+                                        v.str_of("file")
                                             .map(|f| crate::Key::File(std::path::PathBuf::from(f)))
                                     })
                             }) else {
@@ -1413,7 +1368,7 @@ impl Settled {
                             }
                         }
                     }
-                    let mode = member.get(CREDENTIALS).and_then(Value::as_str);
+                    let mode = member.str_of(CREDENTIALS);
                     if !plane.catalog && mode == Some("passthrough") {
                         lines.push(coded(
                             SECTION_INVALID,
@@ -1422,7 +1377,7 @@ impl Settled {
                             ),
                         ));
                     }
-                    let Some(provider) = member.get("provider").and_then(Value::as_str) else {
+                    let Some(provider) = member.str_of("provider") else {
                         continue;
                     };
                     if !plane.catalog {
@@ -1485,12 +1440,7 @@ impl Settled {
             if !plane.catalog {
                 lines.extend(section_default(&doc, term));
             }
-            let group_pointers: Vec<&str> = if plane.groups.is_empty() {
-                vec!["/*"]
-            } else {
-                plane.groups.iter().map(String::as_str).collect()
-            };
-            for pointer in group_pointers {
+            for pointer in group_pointers(plane) {
                 let noun = pointer
                     .strip_suffix("/*")
                     .and_then(|p| p.rsplit('/').next())
@@ -1498,10 +1448,7 @@ impl Settled {
                     .unwrap_or(term);
                 let noun = noun.strip_suffix('s').unwrap_or(noun);
                 for (set, entry) in parent(&block, pointer).into_iter().flatten() {
-                    let (Some(set), Some(listed)) = (
-                        set.as_str(),
-                        entry.get("members").and_then(Value::as_sequence),
-                    ) else {
+                    let (Some(set), Some(listed)) = (set.as_str(), entry.seq_of("members")) else {
                         continue;
                     };
                     if listed.is_empty() {
@@ -1519,7 +1466,7 @@ impl Settled {
                         .map(|s| s.strip_suffix('s').unwrap_or(s))
                         .unwrap_or("member");
                     for member in listed {
-                        if member.get("weight").and_then(Value::as_u64) == Some(0) {
+                        if member.u64_of("weight") == Some(0) {
                             let name = member
                                 .get(member_noun)
                                 .or_else(|| member.get("name"))
@@ -1535,7 +1482,7 @@ impl Settled {
                         if plane.strict_member_keys {
                             const CORE_MEMBER_KEYS: [&str; 5] =
                                 ["name", "weight", "tier", "tags", "attempt_timeout_ms"];
-                            for (k, _) in member.as_mapping().into_iter().flatten() {
+                            for (k, _) in member.pairs() {
                                 let Some(k) = k.as_str() else {
                                     continue;
                                 };
@@ -1543,22 +1490,18 @@ impl Settled {
                                     || CORE_MEMBER_KEYS.contains(&k)
                                     || plane.member_keys.iter().any(|allowed| allowed == k);
                                 if !ok {
-                                    let mut expected: Vec<String> = Vec::new();
-                                    expected.push(format!("`{member_noun}`"));
-                                    for c in CORE_MEMBER_KEYS {
-                                        if c != member_noun {
-                                            expected.push(format!("`{c}`"));
-                                        }
-                                    }
-                                    for m in &plane.member_keys {
-                                        expected.push(format!("`{m}`"));
-                                    }
+                                    let expected: Vec<String> = std::iter::once(member_noun)
+                                        .chain(
+                                            CORE_MEMBER_KEYS
+                                                .into_iter()
+                                                .filter(|&c| c != member_noun),
+                                        )
+                                        .chain(plane.member_keys.iter().map(String::as_str))
+                                        .map(|f| format!("`{f}`"))
+                                        .collect();
                                     lines.push(coded(
                                         MEMBER_SET_FIELD_UNKNOWN,
-                                        format!(
-                                            "{noun} '{set}': unknown field `{k}`, expected one of {}",
-                                            expected.join(", ")
-                                        ),
+                                        format!("{noun} '{set}': unknown field `{k}`, expected one of {}", expected.join(", ")),
                                     ));
                                 }
                             }
@@ -1808,6 +1751,20 @@ mod tests {
             refused.is_empty(),
             "on_exhaustion must be accepted as a limit key: {refused:?}"
         );
+    }
+
+    #[test]
+    fn on_exhausted_fallback_pool_is_preserved_for_upgraded_configs() {
+        let settled = crate::load::read(
+            "config_version: 1\npools:\n  primary:\n    on_exhausted: { fallback_pool: backup }\n    members: [{ model: m1 }]\n",
+        )
+        .expect("settles");
+        let plane = Plane {
+            term: "pools".into(),
+            ..Plane::default()
+        };
+        let walks = settled.walks(&plane);
+        assert_eq!(walks.set_fallback, vec![Some("backup".to_owned())]);
     }
 }
 

@@ -3,6 +3,7 @@
 
 //! Hook configuration parsing (Stage-2 Subsystem 2b): top-level `hooks:` registry and per-plane attachments.
 
+use crate::load::DocExt as _;
 use busbar_plugin_sdk::yaml::prelude::*;
 
 use crate::load::{document, settings_of, Settled};
@@ -146,7 +147,7 @@ impl Settled {
         let Ok(doc) = document(&self.source.0) else {
             return Vec::new();
         };
-        let Some(entries) = doc.get("hooks").and_then(Value::as_mapping) else {
+        let Some(entries) = doc.map_of("hooks") else {
             return Vec::new();
         };
         let mut out = Vec::with_capacity(entries.len());
@@ -172,12 +173,12 @@ impl Settled {
                 _ => HookGrant::None,
             };
             let stages = parse_stages(def);
-            let is_output_gate = stages.contains(&HookStage::Output)
-                && !def.get("tap").and_then(Value::as_bool).unwrap_or(false);
+            let is_output_gate =
+                stages.contains(&HookStage::Output) && !def.bool_of("tap").unwrap_or(false);
             let on_error = if is_output_gate {
                 HookOnError::FailClosed
             } else {
-                match def.get("on_error").and_then(Value::as_str) {
+                match def.str_of("on_error") {
                     Some("fail_open" | "open" | "allow" | "weighted" | "nothing") => {
                         HookOnError::FailOpen
                     }
@@ -189,29 +190,23 @@ impl Settled {
                 }
             };
             let timeout_ms = def
-                .get("timeout_ms")
-                .and_then(Value::as_u64)
+                .u64_of("timeout_ms")
                 .filter(|&ms| ms > 0)
                 .unwrap_or(5_000);
             let output_overlap_bytes = def
-                .get("output_overlap_bytes")
-                .and_then(Value::as_u64)
+                .u64_of("output_overlap_bytes")
                 .and_then(|v| usize::try_from(v).ok())
                 .unwrap_or(256);
-            let tap = def.get("tap").and_then(Value::as_bool).unwrap_or_else(|| {
+            let tap = def.bool_of("tap").unwrap_or_else(|| {
                 def.get("mode")
                     .or_else(|| def.get("kind"))
                     .and_then(Value::as_str)
                     .is_some_and(|m| m == "tap" || m == "notify")
             });
-            let global = def.get("global").and_then(Value::as_bool).unwrap_or(false);
-            let expose_message = def
-                .get("expose_message")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
+            let global = def.bool_of("global").unwrap_or(false);
+            let expose_message = def.bool_of("expose_message").unwrap_or(false);
             let private_reach = def
-                .get("private_reach")
-                .and_then(Value::as_sequence)
+                .seq_of("private_reach")
                 .into_iter()
                 .flatten()
                 .filter_map(|v| v.as_str().map(str::to_owned))
@@ -246,11 +241,7 @@ impl Settled {
     pub fn telemetry_enabled(&self) -> bool {
         document(&self.source.0)
             .ok()
-            .and_then(|d| {
-                d.get("telemetry")
-                    .and_then(|t| t.get("enabled"))
-                    .and_then(Value::as_bool)
-            })
+            .and_then(|d| d.at_bool("telemetry", "enabled"))
             .unwrap_or(true)
     }
 
