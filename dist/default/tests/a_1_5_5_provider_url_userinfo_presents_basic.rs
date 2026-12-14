@@ -140,6 +140,7 @@ fn a_1_5_5_provider_url_userinfo_boots_migrated_and_presents_the_same_basic_head
         ),
     )
     .expect("write providers.yaml");
+    let _ = common::boot::migrate(&config);
     let mut gateway =
         common::chat_spend::Gateway::spawn(&dir, &config, &providers, data, admin, &[]);
     let log = gateway.log.clone();

@@ -51,10 +51,10 @@ fn write_configs(dir: &Path, data_port: u16, admin_port: u16) {
     std::fs::write(
         dir.join("config.yaml"),
         format!(
-            "listen: \"127.0.0.1:{data_port}\"\nadmin_listen: \"127.0.0.1:{admin_port}\"\n\
-             admin_require_mtls: false\nstore: {{module: memory}}\nplugins:\n  enabled: true\n  dir: '{}'\n  trust:\n    \
+            "config_version: 1\nlisten: \"127.0.0.1:{data_port}\"\nadmin_listen: \"127.0.0.1:{admin_port}\"\n\
+             admin_require_mtls: false\nstore: {{module: memory}}\nauth:\n  chain: [anonymous]\nplugins:\n  enabled: true\n  dir: '{}'\n  trust:\n    \
              allow_untrusted: true\nproviders:\n  mock:\n    api_key: {{ env: MOCK_KEY }}\n\
-             models:\n  test-model:\n    provider: mock\n",
+             pools:\n  models:\n    test-model:\n      provider: mock\n",
             dir.join("plugins").display()
         ),
     )
