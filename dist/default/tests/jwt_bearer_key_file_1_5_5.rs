@@ -32,14 +32,13 @@ fn workdir(tag: &str) -> PathBuf {
     d
 }
 
-/// Boot a 1.5.5 document whose jwt-bearer provider's `api_key` is `{env: SA_PATH}` with `SA_PATH`
-/// holding `key_path`, through the first boot's write-back and automatic restart.
-fn boot_1_5_5(dir: &Path, key_path: &Path) -> common::chat_spend::Gateway {
-    boot_1_5_5_written(dir, key_path).0
-}
-
-/// [`boot_1_5_5`], also answering the exact 1.5.5 text it wrote as config.yaml.
-fn boot_1_5_5_written(dir: &Path, key_path: &Path) -> (common::chat_spend::Gateway, String) {
+/// Write a 1.5.5 document whose jwt-bearer provider's `api_key` is `{env: SA_PATH}` and run
+/// standalone `busbar-migrate` with `SA_PATH` holding `key_path`.
+fn write_and_migrate_1_5_5(
+    dir: &Path,
+    key_path: &Path,
+) -> (Result<Vec<String>, String>, u16, u16, String) {
+    static SA_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let (data, admin) = (common::boot::free_port(), common::boot::free_port());
     // A 1.5.5 document (no `config_version`): loopback listeners accepted in the clear, the
     // operator credential in the form 1.6 reads (`settings: {sha256}`; a `token:` is refused by
@@ -49,18 +48,18 @@ fn boot_1_5_5_written(dir: &Path, key_path: &Path) -> (common::chat_spend::Gatew
     let digest = busbar_contract::redacted::sha256_hex(common::chat_spend::ADMIN_TOKEN.as_bytes());
     let config = dir.join("config.yaml");
     let written = format!(
-            "listen: \"127.0.0.1:{data}\"\nadmin_listen: \"127.0.0.1:{admin}\"\n\
-             listen_insecure_transport: {{ accept: [plaintext], reason: \"loopback test node\" }}\n\
-             admin_listen_insecure_transport: {{ accept: [plaintext], reason: \"loopback test node\" }}\n\
-             admin_require_mtls: false\nstore: {{ module: memory }}\n\
-             identity-providers:\n  admin-tokens:\n    module: admin-tokens\n    \
-             settings: {{ sha256: \"{digest}\" }}\n\
-             auth:\n  chain: [keys]\n  signing_key: {{ file: \"{signing}\" }}\n  \
-             admin_auth: [admin-tokens]\n\
-             providers:\n  mock:\n    api_key: {{ env: SA_PATH }}\n    auth: jwt-bearer\n\
-             models:\n  test-model:\n    provider: mock\n",
-            signing = signing.display(),
-        );
+        "listen: \"127.0.0.1:{data}\"\nadmin_listen: \"127.0.0.1:{admin}\"\n\
+         listen_insecure_transport: {{ accept: [plaintext], reason: \"loopback test node\" }}\n\
+         admin_listen_insecure_transport: {{ accept: [plaintext], reason: \"loopback test node\" }}\n\
+         admin_require_mtls: false\nstore: {{ module: memory }}\n\
+         identity-providers:\n  admin-tokens:\n    module: admin-tokens\n    \
+         settings: {{ sha256: \"{digest}\" }}\n\
+         auth:\n  chain: [keys]\n  signing_key: {{ file: \"{signing}\" }}\n  \
+         admin_auth: [admin-tokens]\n\
+         providers:\n  mock:\n    api_key: {{ env: SA_PATH }}\n    auth: jwt-bearer\n\
+         models:\n  test-model:\n    provider: mock\n",
+        signing = signing.display(),
+    );
     std::fs::write(&config, &written).unwrap();
     let providers = dir.join("providers.yaml");
     // `error_map` is required on a written catalog entry (the llm plane's D_PROVIDER_SCHEMA).
@@ -70,15 +69,34 @@ fn boot_1_5_5_written(dir: &Path, key_path: &Path) -> (common::chat_spend::Gatew
     )
     .unwrap();
     let path = key_path.to_str().expect("a UTF-8 test path").to_owned();
-    let gateway = common::chat_spend::Gateway::spawn(
+    let _guard = SA_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let _ = common::boot::recovery_key();
+    let prior = std::env::var_os("SA_PATH");
+    std::env::set_var("SA_PATH", &path);
+    let migrated = busbar_migrate::migrate_file(&config, false)
+        .map(|(_, report)| report)
+        .map_err(|e| e.to_string());
+    match prior {
+        Some(prev) => std::env::set_var("SA_PATH", prev),
+        None => std::env::remove_var("SA_PATH"),
+    }
+    (migrated, data, admin, written)
+}
+
+/// Migrate and boot a 1.5.5 document whose jwt-bearer provider's `api_key` is `{env: SA_PATH}`
+/// with `SA_PATH` holding `key_path`.
+fn boot_1_5_5(dir: &Path, key_path: &Path) -> common::chat_spend::Gateway {
+    let (migrated, data, admin, _) = write_and_migrate_1_5_5(dir, key_path);
+    migrated.unwrap_or_else(|e| panic!("busbar-migrate failed: {e}"));
+    let path = key_path.to_str().expect("a UTF-8 test path").to_owned();
+    common::chat_spend::Gateway::spawn(
         dir,
-        &config,
-        &providers,
+        &dir.join("config.yaml"),
+        &dir.join("providers.yaml"),
         data,
         admin,
         &[("SA_PATH", &path)],
-    );
-    (gateway, written)
+    )
 }
 
 /// The migrated config.yaml names `key_path` verbatim as a file reference and no longer the
@@ -145,17 +163,16 @@ fn a_1_5_5_key_file_name_with_spaces_is_kept_verbatim_and_serves() {
 fn a_1_5_5_key_file_that_is_a_device_is_refused_at_the_write_back() {
     let dir = workdir("device");
     let device = Path::new("/dev/zero");
-    let (mut gateway, written) = boot_1_5_5_written(&dir, device);
-    let log = gateway
-        .ready()
-        .expect_err("the first boot refuses a credential that is not an existing key file");
+    let (migrated, _, _, written) = write_and_migrate_1_5_5(&dir, device);
+    let err =
+        migrated.expect_err("busbar-migrate refuses a credential that is not an existing key file");
     assert!(
-        log.contains("was not converted to an existing key file"),
-        "the leak guard's refusal; log:\n{log}"
+        err.contains("was not converted to an existing key file"),
+        "the leak guard's refusal; err:\n{err}"
     );
     assert!(
-        !log.contains("BEGIN PRIVATE KEY"),
-        "no key text is echoed; log:\n{log}"
+        !err.contains("BEGIN PRIVATE KEY"),
+        "no key text is echoed; err:\n{err}"
     );
     // Byte for byte the 1.5.5 text (its `signing_key: {file: ..}` included): the credential is
     // still `{env: SA_PATH}`, no `{file: /dev/zero}` and no stamp were written.
@@ -165,7 +182,6 @@ fn a_1_5_5_key_file_that_is_a_device_is_refused_at_the_write_back() {
         !dir.join("config.yaml.1.5.5").exists(),
         "no upgrade backup: the file was never rewritten"
     );
-    drop(gateway);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

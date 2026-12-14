@@ -766,11 +766,15 @@ fn write_configs(dir: &Path, data_port: u16, admin_port: u16, upstream_port: u16
     assert!(signing_key.status.success(), "--generate-signing-key");
     std::fs::write(dir.join("signing.key"), &signing_key.stdout).unwrap();
 
+    let admin_digest = busbar_contract::redacted::sha256_hex(ADMIN_TOKEN.as_bytes());
     std::fs::write(
         dir.join("config.yaml"),
         format!(
-            r#"listen: "127.0.0.1:{data_port}"
+            r#"config_version: 1
+listen: "127.0.0.1:{data_port}"
+listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test" }}
 admin_listen: "127.0.0.1:{admin_port}"
+admin_listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test" }}
 store: {{module: memory}}
 limits:
   request_body_max_bytes: {cap}
@@ -778,7 +782,7 @@ admin_require_mtls: false
 identity-providers:
   admin-tokens:
     module: admin-tokens
-    token: {{ env: BUSBAR_ADMIN_TOKEN }}
+    settings: {{ sha256: "{admin_digest}" }}
   aws:
     module: sigv4
     issued_kinds: [sigv4]
@@ -791,10 +795,12 @@ providers:
   bedrock-lane:
     api_key: {{ env: {UPSTREAM_CREDS_ENV} }}
     allow_private: true
-models:
-  {MODEL}:
-    provider: bedrock-lane
-    upstream_model: "{WIRE_MODEL}"
+    insecure_transport: {{ accept: [plaintext], reason: "loopback test" }}
+pools:
+  models:
+    {MODEL}:
+      provider: bedrock-lane
+      upstream_model: "{WIRE_MODEL}"
 "#,
             signing = dir.join("signing.key").display(),
             cap = BODY_CAP,
