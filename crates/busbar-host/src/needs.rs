@@ -804,33 +804,25 @@ impl Bound {
         if n.cert.is_some_and(|c| c != 0) {
             return Err(NeedErr::Denied);
         }
-        let trust_override = if n.trust != 0 {
-            Some(self.trust_handles.get(&n.trust).ok_or(NeedErr::Denied)?)
-        } else {
-            None
-        };
+        let trust_override = (n.trust != 0)
+            .then(|| self.trust_handles.get(&n.trust).ok_or(NeedErr::Denied))
+            .transpose()?;
         let plaintext = self.accept.0 & Accept::PLAINTEXT != 0;
         let (_, host, _, _, _) = parse_fetch_url(n.url, plaintext).ok_or(NeedErr::Denied)?;
         // rc1's admission: the class the plugin states, a private-reach one to a frozen endpoint only;
         // `outbound.block_private_addresses: false` admits private/loopback destinations for provider egress.
-        let mut reach = admitted_with_consent(
-            &self.frozen,
-            n.url,
-            n.egress,
-            plaintext,
-            &self.private_reach,
-        )
-        .ok_or(NeedErr::Denied)?;
-        if self.outbound.allow_private
-            && matches!(
+        let reach = effective_reach(
+            admitted_with_consent(
+                &self.frozen,
+                n.url,
                 n.egress,
-                busbar_plugin_sdk::need::egress::DEFAULT
-                    | busbar_plugin_sdk::need::egress::PROVIDER
-                    | busbar_plugin_sdk::need::egress::OPEN_WEB
+                plaintext,
+                &self.private_reach,
             )
-        {
-            reach = Reach::Private;
-        }
+            .ok_or(NeedErr::Denied)?,
+            self.outbound.allow_private,
+            n.egress,
+        );
         let asked = Fetch {
             method: n.method,
             url: n.url,
@@ -841,20 +833,18 @@ impl Bound {
             reach,
             plaintext,
         };
-        let fetched = match fetch_with(&self.transport, &self.outbound, trust_override, asked).await
-        {
-            Ok(f) => f,
-            Err(NeedErr::Denied) => {
-                let reason = if refused_name(host, reach).is_some_and(|r| r == METADATA) {
-                    "metadata"
-                } else {
-                    "internal"
-                };
-                self.audit_dial_refusal(host, reason);
-                return Err(NeedErr::Denied);
-            }
-            Err(e) => return Err(e),
-        };
+        let fetched = fetch_with(&self.transport, &self.outbound, trust_override, asked)
+            .await
+            .inspect_err(|e| {
+                if matches!(e, NeedErr::Denied) {
+                    let why = if refused_name(host, reach) == Some(METADATA) {
+                        "metadata"
+                    } else {
+                        "internal"
+                    };
+                    self.audit_dial_refusal(host, why);
+                }
+            })?;
         res.set(u64::from(fetched.status), 0);
         res.put0(&fetched.body)?;
         for (name, value) in &fetched.fields {
@@ -867,30 +857,23 @@ impl Bound {
         let Some(audit) = self.dial_audit.get() else {
             return;
         };
-        let due = {
-            let mut audited = self
-                .dial_audited
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let now = Instant::now();
-            match audited.iter_mut().find(|(h, _)| &**h == host) {
-                Some((_, at)) if now.saturating_duration_since(*at) < AUDIT_WINDOW => false,
-                Some((_, at)) => {
-                    *at = now;
-                    true
+        let mut audited = self
+            .dial_audited
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let now = Instant::now();
+        match audited.iter_mut().find(|(h, _)| &**h == host) {
+            Some((_, at)) if now.saturating_duration_since(*at) < AUDIT_WINDOW => return,
+            Some((_, at)) => *at = now,
+            None => {
+                if audited.len() == AUDIT_REMEMBERED {
+                    audited.remove(0);
                 }
-                None => {
-                    if audited.len() == AUDIT_REMEMBERED {
-                        audited.remove(0);
-                    }
-                    audited.push((host.into(), now));
-                    true
-                }
+                audited.push((host.into(), now));
             }
-        };
-        if due {
-            audit(host, reason);
         }
+        drop(audited);
+        audit(host, reason);
     }
 }
 
@@ -1245,6 +1228,20 @@ impl Opening {
     }
 }
 
+fn effective_reach(reach: Reach, allow_private: bool, egress: u32) -> Reach {
+    use busbar_plugin_sdk::need::egress as eg;
+    if allow_private
+        && matches!(
+            egress,
+            eg::DEFAULT | eg::PROVIDER | eg::OPEN_WEB | eg::OPERATOR_INFRASTRUCTURE
+        )
+    {
+        Reach::Private
+    } else {
+        reach
+    }
+}
+
 #[cfg(test)]
 #[path = "needs_tests.rs"]
 mod tests;
@@ -1274,5 +1271,22 @@ mod blocked_host_tests {
         assert_eq!(split_host_port("[::1]evil.com"), None);
         assert_eq!(split_host_port("[::1]:8443"), Some(("::1", Some("8443"))));
         assert_eq!(split_host_port("[::1]"), Some(("::1", None)));
+    }
+
+    #[test]
+    fn allow_private_admits_operator_infrastructure_and_defaults_closed() {
+        use busbar_plugin_sdk::need::egress::OPERATOR_INFRASTRUCTURE;
+        assert_eq!(
+            effective_reach(Reach::Public, true, OPERATOR_INFRASTRUCTURE),
+            Reach::Private
+        );
+        assert_eq!(
+            effective_reach(Reach::Public, false, OPERATOR_INFRASTRUCTURE),
+            Reach::Public
+        );
+        assert_eq!(
+            effective_reach(Reach::Public, true, u32::MAX),
+            Reach::Public
+        );
     }
 }
