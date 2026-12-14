@@ -478,6 +478,7 @@ fn rebuild(
     let (planes, words) = declared(images);
     let specs: Vec<busbar_config::Plane> = planes.iter().map(|(_, plane)| plane.clone()).collect();
     let mut refusals = judge_config(images, settled, &specs, &words);
+    refusals.extend(busbar_admin::issuer::judge(settled));
     if let Err(refusal) = busbar_engine::store::check(images, settled) {
         refusals.push(refusal.to_string());
     } else if settled.store() != *live_store {

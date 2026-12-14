@@ -759,9 +759,14 @@ impl Ledger {
                 // The data plane drained: every line it linked is vouched for by the final page, committed before boot
                 // stops this thread.
                 node.ledger().flush_intake();
-                node.ledger().stamp_final();
-                node.ledger().flush().await;
-                node.ledger().registry_step(true).await;
+                let _ = node.ledger().flush().await;
+                let stamped = node.ledger().stamp_final() || {
+                    let _ = node.ledger().flush().await;
+                    node.ledger().stamp_final()
+                };
+                if stamped && node.ledger().flush().await {
+                    node.ledger().registry_step(true).await;
+                }
                 node.ledger().notary_live.store(false, Ordering::Release);
                 let _ = drained.send(());
             };
@@ -794,15 +799,15 @@ impl Ledger {
     /// Stamps the lines linked since the last stamp as one `live` page. Off the request path: the notary's thread
     /// and the admin reads call it.
     pub(super) fn stamp(&self) {
-        self.seal_page("live");
+        let _ = self.seal_page("live");
     }
 
     /// Commits the frames linked and stamped up to now to the node's journal ([`Ledger::confirm`]). A commit that fails
     /// is logged and its frames kept, ahead of any newer, for the next. Without a journal the frames are dropped.
-    async fn flush(&self) {
+    async fn flush(&self) -> bool {
         if self.wal.get().is_none() {
             self.state().chain.pending.clear();
-            return;
+            return true;
         }
         let at = self.state().chain.rows;
         if let Err(why) = self.confirm(at).await {
@@ -810,7 +815,9 @@ impl Ledger {
                 "the audit journal could not commit {} frame(s); they are kept for the next commit: {why}",
                 self.state().chain.pending.len()
             ));
+            return false;
         }
+        true
     }
 
     /// Returns once the journal holds position `at` (rc1's `confirm`): the pending frames are committed in order, a
@@ -1016,23 +1023,23 @@ impl Ledger {
 
     /// The final page (rc1's notary at shutdown): every line linked since the last stamp, as one `final` page,
     /// after which the notary key signs nothing. Called once, after the data plane drained.
-    fn stamp_final(&self) {
-        self.seal_page("final");
+    fn stamp_final(&self) -> bool {
+        self.seal_page("final")
     }
 
     /// Signs one page of `kind` over the lines linked since the last stamp; nothing when none are new, the final
     /// page is stamped, or no key is bound. A signature the backend refuses is logged and no page is written.
-    fn seal_page(&self, kind: &'static str) {
+    fn seal_page(&self, kind: &'static str) -> bool {
         self.flush_intake();
         let Some(keys) = self.notary.get() else {
-            return;
+            return true;
         };
         let _one = lock(&self.stamping);
         let (from, to, fingerprint, to_at) = {
             let state = self.state();
             let chain = &state.chain;
             if chain.sealed || chain.seq <= chain.stamped {
-                return;
+                return true;
             }
             (
                 chain.stamped + 1,
@@ -1056,7 +1063,7 @@ impl Ledger {
             warn(&format!(
                 "the audit notary could not sign the {kind} page over lines {from} to {to}: {why}"
             ));
-            return;
+            return false;
         }
         let journaled = keys.stamp_body(self.node, &stamp).encode();
         let mut state = self.state();
@@ -1064,7 +1071,7 @@ impl Ledger {
         // rc1 journals the stamp (`audit.stamp.v1`) at its signing date's seconds; it takes the next position.
         let at = chain.journal(Arc::from(journaled), stamp.stamped_ms);
         if at == 0 {
-            return;
+            return false;
         }
         stamp.at = at;
         stamp.text = Arc::from(keys.stamp_json(self.node, &stamp));
@@ -1084,6 +1091,7 @@ impl Ledger {
         chain.spans.push_back((stamp.at, stamp.from, stamp.to));
         chain.stamps.push_back(stamp);
         (chain.stamped, chain.stamped_at, chain.sealed) = (to, to_at, kind == "final");
+        true
     }
 
     /// `GET /audit/keys` (rc1's `expose::keys_body`): the deployment key a third party verifies the chain under.

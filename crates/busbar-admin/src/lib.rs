@@ -409,6 +409,8 @@ pub struct Admin {
     chain: RwLock<Arc<Chain>>,
     /// Serializes `admin_auth` overlay persistence + live chain swap across `PUT /admin-auth` and root clear.
     admin_auth_lock: tokio::sync::Mutex<()>,
+    /// Serializes `If-Match` precondition checks with `PATCH`/`DELETE` `/keys/{id}` mutations.
+    key_write_lock: std::sync::Mutex<()>,
     /// The admin chain booted from config.yaml (restored by `DELETE /overlay/root`, updated by `/config/reload`).
     boot_chain: RwLock<Arc<Chain>>,
     /// The initial config.yaml source text (restored by `DELETE /overlay/{root,hooks}`).
@@ -507,6 +509,7 @@ impl Admin {
             node,
             chain: RwLock::new(active_chain),
             admin_auth_lock: tokio::sync::Mutex::new(()),
+            key_write_lock: std::sync::Mutex::new(()),
             boot_chain: RwLock::new(initial_chain),
             boot_source: settled.source.0.clone(),
             live_providers: RwLock::new(
@@ -972,30 +975,25 @@ impl Admin {
             }
         }
         let body = request.body.as_slice();
+        let query = method_and_target(Records::new(&request.head))
+            .1
+            .split_once('?')
+            .map_or("", |(_, q)| q);
         let tagged = |answer: Answer| answer.tagged(self.etag());
         match (method, route) {
             ("GET" | "HEAD", "/openapi.json") => Answer::new(200, OPENAPI),
             ("GET" | "HEAD", "/info") => Answer::new(200, self.info()),
             ("GET" | "HEAD", "/config") => tagged(Answer::new(200, self.config())),
-            ("GET" | "HEAD", "/config/diff") => {
-                let (_, target) = method_and_target(Records::new(&request.head));
-                let query = target.split_once('?').map_or("", |(_, q)| q);
-                tagged(self.versions.diff(query))
-            }
+            ("GET" | "HEAD", "/config/diff") => tagged(self.versions.diff(query)),
             ("GET" | "HEAD", "/config/settings") => tagged(self.get_settings()),
             ("POST", "/config/validate") => self.validate_config(body),
-            ("GET" | "HEAD", "/auth") => tagged(self.admin_auth()),
+            ("GET" | "HEAD", "/auth" | "/admin-auth") => tagged(self.admin_auth()),
             ("POST", "/auth/cache/flush") => self.flush_auth_cache(body),
             ("POST", "/restart") => self.restart(body),
             ("GET" | "HEAD", "/whoami") => Answer::new(200, who.view(self.live().require_if_match)),
-            ("GET" | "HEAD", "/admin-auth") => tagged(self.admin_auth()),
             ("GET" | "HEAD", "/config/versions") => self.versions.list(),
             ("GET" | "HEAD", "/hooks") => self.hooks(),
-            ("GET" | "HEAD", "/kinds") => {
-                let (_, target) = method_and_target(Records::new(&request.head));
-                let query = target.split_once('?').map_or("", |(_, query)| query);
-                planes::list(&self.planes, &self.node.servings(), query)
-            }
+            ("GET" | "HEAD", "/kinds") => planes::list(&self.planes, &self.node.servings(), query),
             _ => {
                 if let Some(answer) = route
                     .strip_prefix("/config/versions/")
@@ -1033,8 +1031,6 @@ impl Admin {
                     }
                     return if ok || read { tagged(answer) } else { answer };
                 }
-                let (_, target) = method_and_target(Records::new(&request.head));
-                let query = target.split_once('?').map_or("", |(_, query)| query);
                 let resume = header(Records::new(&request.head), "last-event-id");
                 if let Some(answer) =
                     control::kinds(&self.instances, self.started_at_ms, method, route)
@@ -1047,21 +1043,6 @@ impl Admin {
                 let is_mint = (method, route) == ("POST", "/keys");
                 let is_rotate =
                     method == "POST" && route.starts_with("/keys/") && route.ends_with("/rotate");
-                if matches!(method, "PATCH" | "DELETE") {
-                    if let Some(key_id) = route
-                        .strip_prefix("/keys/")
-                        .filter(|r| !r.is_empty() && !r.contains('/'))
-                    {
-                        if let Err(refused) = keys::check_key_if_match(
-                            self.node.keys(),
-                            key_id,
-                            header(Records::new(&request.head), "if-match"),
-                            self.live().require_if_match,
-                        ) {
-                            return refused;
-                        }
-                    }
-                }
                 let run_keys = || {
                     if (is_mint || (method == "PATCH" && route.starts_with("/keys/")))
                         && keys::misnamed_grant(&self.grants, body)
@@ -1101,6 +1082,23 @@ impl Admin {
                     )
                     .await
                 } else {
+                    let _key_guard =
+                        is_key_mutation(method, route).then(|| lock_of(&self.key_write_lock));
+                    if matches!(method, "PATCH" | "DELETE") {
+                        if let Some(key_id) = route
+                            .strip_prefix("/keys/")
+                            .filter(|r| !r.is_empty() && !r.contains('/'))
+                        {
+                            if let Err(refused) = keys::check_key_if_match(
+                                self.node.keys(),
+                                key_id,
+                                header(Records::new(&request.head), "if-match"),
+                                self.live().require_if_match,
+                            ) {
+                                return refused;
+                            }
+                        }
+                    }
                     (run_keys(), false)
                 };
                 if !replayed && is_key_mutation(method, route) {
@@ -1405,6 +1403,11 @@ fn render_builtin_metrics(
             .collect();
         return (JSON, format!(r#"{{"families":[{}]}}"#, fams.join(",")));
     }
+    let esc = |s: &str| {
+        s.replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('\n', "\\n")
+    };
     for f in families {
         let help = f.help.replace('\\', "\\\\").replace('\n', "\\n");
         let _ = write!(
@@ -1423,14 +1426,7 @@ fn render_builtin_metrics(
             let mut lbls: Vec<String> = s
                 .labels
                 .iter()
-                .map(|(k, v)| {
-                    format!(
-                        "{k}=\"{}\"",
-                        v.replace('\\', "\\\\")
-                            .replace('"', "\\\"")
-                            .replace('\n', "\\n")
-                    )
-                })
+                .map(|(k, v)| format!("{k}=\"{}\"", esc(v)))
                 .collect();
             if s.role == SAMPLE_QUANTILE {
                 lbls.push(format!("quantile=\"{}\"", s.bound));
@@ -1663,6 +1659,7 @@ mod tests {
             ),
             chain: RwLock::new(Arc::clone(&initial_chain)),
             admin_auth_lock: tokio::sync::Mutex::new(()),
+            key_write_lock: std::sync::Mutex::new(()),
             boot_chain: RwLock::new(initial_chain),
             boot_source: String::new(),
             live_providers: RwLock::new(String::new()),

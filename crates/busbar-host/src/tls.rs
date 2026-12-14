@@ -717,7 +717,7 @@ pub fn end_point_binding(cert: &[u8]) -> EndPointBinding {
 }
 
 /// Loads OS / system root certificates for `outbound.tls.roots: system`, honoring `SSL_CERT_FILE` / `SSL_CERT_DIR`.
-type RootStamp = Vec<(std::path::PathBuf, u64, Option<std::time::SystemTime>)>;
+type RootStamp = Vec<(std::path::PathBuf, [u8; 32])>;
 type SystemRootCache = Option<(RootStamp, Vec<CertificateDer<'static>>)>;
 
 static SYSTEM_ROOTS_CACHE: std::sync::LazyLock<std::sync::Mutex<SystemRootCache>> =
@@ -734,7 +734,14 @@ fn load_system_roots(store: &mut RootCertStore) -> Result<(), String> {
     ];
     let env = |k| std::env::var_os(k).filter(|v| !v.is_empty());
     let (file_env, dir_env) = (env("SSL_CERT_FILE"), env("SSL_CERT_DIR"));
-    let mut files: Vec<std::path::PathBuf> = file_env.iter().map(Into::into).collect();
+    let mut raw_files: Vec<(std::path::PathBuf, Vec<u8>)> = Vec::new();
+    if let Some(ref f) = file_env {
+        let p: std::path::PathBuf = f.into();
+        raw_files.push((
+            p.clone(),
+            std::fs::read(&p).map_err(|e| format!("SSL_CERT_FILE: {e}"))?,
+        ));
+    }
     if let Some(ref d) = dir_env {
         let mut entries: Vec<_> = std::fs::read_dir(d)
             .into_iter()
@@ -744,22 +751,22 @@ fn load_system_roots(store: &mut RootCertStore) -> Result<(), String> {
             .filter(|p| p.is_file())
             .collect();
         entries.sort();
-        files.extend(entries);
+        raw_files.extend(
+            entries
+                .into_iter()
+                .filter_map(|p| std::fs::read(&p).ok().map(|b| (p, b))),
+        );
     } else if file_env.is_none() {
-        if let Some(p) = BUNDLES.iter().find(|p| std::path::Path::new(p).is_file()) {
-            files.push(p.into());
-        }
+        raw_files.extend(BUNDLES.iter().filter_map(|p| {
+            std::fs::read(p)
+                .ok()
+                .filter(|b| !b.is_empty())
+                .map(|b| (p.into(), b))
+        }));
     }
-    let stamp: RootStamp = files
+    let stamp: RootStamp = raw_files
         .iter()
-        .map(|p| {
-            let m = std::fs::metadata(p).ok();
-            (
-                p.clone(),
-                m.as_ref().map_or(0, std::fs::Metadata::len),
-                m.and_then(|m| m.modified().ok()),
-            )
-        })
+        .map(|(p, b)| (p.clone(), busbar_crypto::sha256(b)))
         .collect();
     if !stamp.is_empty() {
         if let Some((k, certs)) = crate::lock_of(&SYSTEM_ROOTS_CACHE).as_ref() {
@@ -771,18 +778,17 @@ fn load_system_roots(store: &mut RootCertStore) -> Result<(), String> {
             }
         }
     }
-    let mut parsed = Vec::new();
-    for (i, p) in files.iter().enumerate() {
-        match std::fs::read(p) {
-            Ok(b) => parsed.extend(CertificateDer::pem_slice_iter(&b).flatten()),
-            Err(e) if i == 0 && file_env.is_some() => return Err(format!("SSL_CERT_FILE: {e}")),
-            Err(_) => {}
+    let mut valid = Vec::new();
+    for (_, b) in &raw_files {
+        for c in CertificateDer::pem_slice_iter(b).flatten() {
+            if store.add(c.clone()).is_ok() {
+                valid.push(c);
+            }
+        }
+        if file_env.is_none() && dir_env.is_none() && !valid.is_empty() {
+            break;
         }
     }
-    let valid: Vec<_> = parsed
-        .into_iter()
-        .filter(|c| store.add(c.clone()).is_ok())
-        .collect();
     if valid.is_empty() {
         return Err("outbound.tls.roots: system found no root certificates".into());
     }

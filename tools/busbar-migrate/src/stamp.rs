@@ -920,45 +920,41 @@ pub fn write_back<S: Seal>(
     let (check_cat_text, check_cat_path) = match &staged_catalog {
         Some((_, p, t)) => (t.clone(), p.clone()),
         None => {
-            let p = directory(config).join(
-                resolved
-                    .get("providers_file")
-                    .and_then(Value::as_str)
-                    .unwrap_or("providers.yaml"),
-            );
-            (fs::read_to_string(&p).unwrap_or_default(), p)
+            let env_cat = busbar_config::retired::providers_path();
+            let explicit = env_cat.is_some() || resolved.get("providers_file").is_some();
+            let p = env_cat.as_deref().map(PathBuf::from).unwrap_or_else(|| {
+                directory(config).join(
+                    resolved
+                        .get("providers_file")
+                        .and_then(Value::as_str)
+                        .unwrap_or("providers.yaml"),
+                )
+            });
+            let text = match fs::read_to_string(&p) {
+                Ok(t) => t,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound && !explicit => String::new(),
+                Err(e) => {
+                    return Err(fatal(format!(
+                        "VERIFY: cannot read provider catalog {}: {e}; nothing was written",
+                        p.display()
+                    )))
+                }
+            };
+            (text, p)
         }
     };
     let preview = crate::edit::patch(&text, &old, &new, Some(FORMAT))
         .map_err(|why| fatal(format!("VERIFY: {why}; nothing was written")))?;
-    let settled = busbar_config::load::read_with(&preview, &check_cat_text, check_cat_path.clone())
-        .map_err(|r| {
+    // Verify structural parseability before touching disk; offline migration intentionally allows
+    // unset runtime env vars and semantic refusals that `busbar --validate` / boot will judge.
+    busbar_config::load::read_with(&preview, &check_cat_text, check_cat_path.clone()).map_err(
+        |r| {
             fatal(format!(
                 "VERIFY: migrated config fails to parse: {r}; nothing was written"
             ))
-        })?;
-    if !settled.refusals.is_empty() {
-        return Err(fatal(format!(
-            "VERIFY: migrated config has refusals: {}; nothing was written",
-            settled.refusals.join("; ")
-        )));
-    }
+        },
+    )?;
     let sealer = open(config, Path::new(&key()?))?;
-    seal_lifted_credentials(&mut new, config, &sealer)?;
-    let stamped = crate::edit::patch(&text, &old, &new, Some(FORMAT))
-        .map_err(|why| fatal(format!("VERIFY: {why}; nothing was written")))?;
-    let settled2 = busbar_config::load::read_with(&stamped, &check_cat_text, check_cat_path)
-        .map_err(|r| {
-            fatal(format!(
-                "VERIFY: migrated config fails to parse: {r}; nothing was written"
-            ))
-        })?;
-    if !settled2.refusals.is_empty() {
-        return Err(fatal(format!(
-            "VERIFY: migrated config has refusals: {}; nothing was written",
-            settled2.refusals.join("; ")
-        )));
-    }
     let backup = crate::upgrade::backup_path(config);
     absent_or_equal(&sealer, &CONFIG, &backup, text.as_bytes())?;
     if let Some((overlay, bytes)) = &overlay {
@@ -974,6 +970,14 @@ pub fn write_back<S: Seal>(
             }
         }
     }
+    seal_lifted_credentials(&mut new, config, &sealer)?;
+    let stamped = crate::edit::patch(&text, &old, &new, Some(FORMAT))
+        .map_err(|why| fatal(format!("VERIFY: {why}; nothing was written")))?;
+    busbar_config::load::read_with(&stamped, &check_cat_text, check_cat_path).map_err(|r| {
+        fatal(format!(
+            "VERIFY: migrated config fails to parse: {r}; nothing was written"
+        ))
+    })?;
     let fresh = create_like(config, config, stamped.as_bytes())?;
     let kept =
         keep(&sealer, &CONFIG, config, &backup, text.as_bytes()).and_then(|()| match &overlay {

@@ -270,12 +270,8 @@ impl Groups {
         self.generation.fetch_add(1, Ordering::AcqRel) + 1
     }
 
-    fn base_locked(&self) -> MutexGuard<'_, Vec<String>> {
-        crate::lock_of(&self.base)
-    }
-
     fn base(&self, name: &str) -> bool {
-        self.base_locked().iter().any(|b| b == name)
+        crate::lock_of(&self.base).iter().any(|b| b == name)
     }
 
     fn into_parts(self) -> (BTreeMap<String, Group>, Vec<String>) {
@@ -293,7 +289,7 @@ impl Groups {
     /// API group of its name); the groups the API created are kept.
     pub(crate) fn rebase(&self, source: &str) {
         let (next_rows, next_base) = Self::from_config(source).into_parts();
-        let (mut rows, mut base) = (self.rows(), self.base_locked());
+        let (mut rows, mut base) = (self.rows(), crate::lock_of(&self.base));
         for name in base.iter() {
             rows.remove(name);
         }
@@ -305,7 +301,7 @@ impl Groups {
     /// Returns `true` if any group state changed.
     pub(crate) fn clear_overlay(&self, source: &str) -> bool {
         let (next_rows, next_base) = Self::from_config(source).into_parts();
-        let (mut rows, mut base) = (self.rows(), self.base_locked());
+        let (mut rows, mut base) = (self.rows(), crate::lock_of(&self.base));
         let changed = *rows != next_rows || *base != next_base;
         if changed {
             *rows = next_rows;
@@ -503,7 +499,7 @@ impl Groups {
                 !key.revoked && key.deleted_at.is_none() && key.group.as_deref() == Some(name)
             })
             .count()
-            + self.pins_locked().get(name).map_or(0, |&(n, _)| n);
+            + crate::lock_of(&self.pins).get(name).map_or(0, |&(n, _)| n);
         if bound > 0 {
             return Answer::conflict("bound_keys", format!("cannot delete group `{name}`: {bound} key(s) are still bound to it; rebind those keys to another group (PATCH /api/v1/admin/keys/{{id}} with `group`) or delete them first"));
         }
@@ -559,12 +555,8 @@ impl Groups {
         (groups, frozen)
     }
 
-    fn pins_locked(&self) -> MutexGuard<'_, BTreeMap<String, (usize, bool)>> {
-        self.pins.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
     fn unpin_locked(&self, name: &str, commit: bool) -> (usize, bool) {
-        let mut pins = self.pins_locked();
+        let mut pins = crate::lock_of(&self.pins);
         let (count, auto) = pins.remove(name).unwrap_or((0, false));
         let (auto, next) = (auto && !commit, count.saturating_sub(1));
         if next > 0 {
@@ -611,7 +603,7 @@ impl Groups {
             );
             self.publish();
         }
-        let mut pins = self.pins_locked();
+        let mut pins = crate::lock_of(&self.pins);
         let entry = pins.entry(group.to_owned()).or_insert((0, false));
         entry.0 += 1;
         entry.1 |= created;

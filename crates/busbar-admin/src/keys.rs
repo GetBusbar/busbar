@@ -154,26 +154,27 @@ pub(crate) fn route_query(
         };
     }
     let rest = route.strip_prefix("/keys/")?;
-    let not_found = || Answer::refuse(404, "unknown_resource", format!("key `{rest}` not found"));
+    let not_found =
+        |id: &str| Answer::refuse(404, "unknown_resource", format!("key `{id}` not found"));
     match (method, rest.split_once('/')) {
-        ("GET" | "HEAD", None) => Some(keys.get(rest).map_or_else(not_found, |key| {
-            let etag = key_etag(&key);
-            Answer::new(200, view(&key, None)).tagged(etag)
-        })),
+        ("GET" | "HEAD", None) => Some(keys.get(rest).map_or_else(
+            || not_found(rest),
+            |key| Answer::new(200, view(&key, None)).tagged(key_etag(&key)),
+        )),
         ("PATCH", None) => Some(patch(keys, groups, rest, body, audit)),
         ("DELETE", None) => Some(match keys.delete_with(rest, audit) {
             Ok(Some(_)) => Answer::new(204, ""),
-            Ok(None) => not_found(),
+            Ok(None) => not_found(rest),
             Err(why) => store_err("delete_key", &why),
         }),
         ("POST", Some((id, "rotate"))) => Some(match keys.rotate_with(id, audit) {
             Ok(Some((key, token))) => Answer::new(200, view(&key, Some(&token))),
-            Ok(None) => Answer::refuse(404, "unknown_resource", format!("key `{id}` not found")),
+            Ok(None) => not_found(id),
             Err(why) => store_err("rotate_key", &why),
         }),
         ("POST", Some((id, "revoke"))) => Some(match keys.revoke_with(id, audit) {
             Ok(Some(key)) => Answer::new(200, format!(r#"{{"revoked":{}}}"#, quote(&key.id))),
-            Ok(None) => Answer::refuse(404, "unknown_resource", format!("key `{id}` not found")),
+            Ok(None) => not_found(id),
             Err(why) => store_err("revoke_key", &why),
         }),
         _ => None,
