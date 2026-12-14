@@ -41,9 +41,15 @@
 # H2 reset cancel + body budget + write cursor, async key/trust idempotency, dirty_gen monotonicity, WorkBook no live eviction,
 # bounded secret file read, mTLS self-lockout, busbar-migrate ordering) + genuine RC3 dedupe (read_step, idemp_guard, check_etag,
 # drain!, finish_auth, write_state, open_form_session, owned_cas): 60,496 / 60,500 (net +0 RC3 LOC, -166 shipped LOC).
+# MR 9 (Pass 3 Triple-Model 0H/0M + Blitz P0 Closure): closes all 4 Highs + 14 Mediums + 5/5 Blitz P0s (authn dirty_gen/replay/FIFO
+# tickets, cooperative H2 reset/drain, Chain::journal drop-new + cold_read recompute, fallback_pool, output_gate_msgs/E_END,
+# verbs:[] fail-closed, single-row atomic overlay + reload/apply admin_auth chain rebuild, cancel-safe idempotency, device_screen
+# lookup, unified key ETag, bounded SEAL_GCM_CACHE, AND pin_only + cached system roots, O_NONBLOCK secret read, strict fips_strict/
+# release pin, single-use transition epoch CAS, money stall latch, busbar-migrate validation) + ValueExt/relay/handoff dedupe:
+# 60,495 / 60,500 (-5 under C-43 ceiling).
 busbar-errors	48
-busbar-core	1829
-busbar-admin	9393
-busbar-config	5796
-busbar-host	9812
-busbar-engine	33614
+busbar-core	1844
+busbar-admin	9527
+busbar-config	5694
+busbar-host	9840
+busbar-engine	33544

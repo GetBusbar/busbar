@@ -5,6 +5,7 @@
 //! refuses a client naming itself as the deployment or asking for an unsafe redirect, and the operator-provisioned
 //! `private_key_jwt` clients the block declares.
 
+use busbar_config::load::DocExt as _;
 use busbar_plugin_sdk::codec;
 use busbar_plugin_sdk::yaml::prelude::*;
 use oauth_as::client::{Client, ClientAuth, ClientId};
@@ -144,7 +145,7 @@ pub(super) fn clients(value: Option<&Value>) -> Result<Vec<Provisioned>, String>
         .as_sequence()
         .ok_or_else(|| "issuer.clients: invalid type, expected a sequence".to_owned())?;
     for entry in entries {
-        for (key, _) in entry.as_mapping().into_iter().flatten() {
+        for (key, _) in entry.pairs() {
             let name = key.as_str().unwrap_or_default();
             if !CLIENT_FIELDS.contains(&name) {
                 return Err(format!(
@@ -153,10 +154,7 @@ pub(super) fn clients(value: Option<&Value>) -> Result<Vec<Provisioned>, String>
                 ));
             }
         }
-        let client_id = entry
-            .get("client_id")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
+        let client_id = entry.str_of("client_id").unwrap_or_default();
         let refuse = |why: &str| format!("issuer.clients entry `{client_id}`: {why}");
         if client_id.is_empty() {
             return Err(refuse("client_id is empty"));
@@ -165,16 +163,12 @@ pub(super) fn clients(value: Option<&Value>) -> Result<Vec<Provisioned>, String>
             return Err(refuse("the client_id is declared twice"));
         }
         let redirect_uris: Vec<String> = entry
-            .get("redirect_uris")
-            .and_then(Value::as_sequence)
+            .seq_of("redirect_uris")
             .into_iter()
             .flatten()
             .map(|u| u.as_str().unwrap_or_default().to_owned())
             .collect();
-        let device = entry
-            .get("device_authorization")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
+        let device = entry.bool_of("device_authorization").unwrap_or(false);
         if redirect_uris.is_empty() && !device {
             return Err(refuse(
                 "redirect_uris is empty; the authorization code has nowhere to go",
@@ -188,19 +182,13 @@ pub(super) fn clients(value: Option<&Value>) -> Result<Vec<Provisioned>, String>
                 "every redirect_uri must be an absolute http(s) URL with no fragment",
             ));
         }
-        let jwks: Vec<&Value> = entry
-            .get("jwks")
-            .and_then(|j| j.get("keys"))
-            .and_then(Value::as_sequence)
-            .into_iter()
-            .flatten()
-            .collect();
+        let jwks: Vec<&Value> = entry.at_seq("jwks", "keys").into_iter().flatten().collect();
         let Some(&first) = jwks.first() else {
             return Err(refuse(
                 "jwks.keys is empty; a private_key_jwt client needs a key",
             ));
         };
-        let field = |k: &Value, n: &str| k.get(n).and_then(Value::as_str).map(str::to_owned);
+        let field = |k: &Value, n: &str| k.str_of(n).map(str::to_owned);
         let kty = field(first, "kty").unwrap_or_default();
         let mut keys = Vec::new();
         for key in jwks {

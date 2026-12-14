@@ -347,6 +347,83 @@ pub(crate) fn watch_upstream(head: &[u8]) -> Option<String> {
     None
 }
 
+async fn wait_watch<T: Clone>(
+    rx: &mut watch::Receiver<Option<Result<T, String>>>,
+    secs: u64,
+    closed: &str,
+    timed_out: &str,
+) -> Result<T, String> {
+    tokio::time::timeout(std::time::Duration::from_secs(secs), async {
+        loop {
+            if let Some(res) = rx.borrow().clone() {
+                return res;
+            }
+            if rx.changed().await.is_err() {
+                return Err(closed.to_owned());
+            }
+        }
+    })
+    .await
+    .map_err(|_| timed_out.to_owned())?
+}
+
+impl Attachment {
+    fn watch_only(
+        hub: &Arc<ChannelHub>,
+        chan_key: ChanKey,
+        generation: u64,
+        ask: &ChannelAsk,
+        serial: bool,
+        serial_sem: Arc<Semaphore>,
+    ) -> Self {
+        Self {
+            hub: Arc::clone(hub),
+            chan_key,
+            generation,
+            slot: 0,
+            exchange: ask.exchange,
+            greet: false,
+            watch_only: true,
+            framing: ask.framing,
+            serial,
+            ready_tail: Vec::new(),
+            writer: None,
+            serial_sem,
+            held_permit: None,
+            rx: mpsc::unbounded_channel().1,
+        }
+    }
+
+    fn slot_from(
+        hub: &Arc<ChannelHub>,
+        chan_key: ChanKey,
+        entry: &mut ChannelEntry,
+        exchange: u32,
+        ready_tail: Vec<u8>,
+    ) -> Self {
+        entry.next_slot += 1;
+        let slot = entry.next_slot;
+        let (tx, rx) = mpsc::unbounded_channel();
+        entry.slots.insert(slot, tx);
+        Self {
+            hub: Arc::clone(hub),
+            chan_key,
+            generation: entry.generation,
+            slot,
+            exchange,
+            greet: false,
+            watch_only: false,
+            framing: entry.framing,
+            serial: entry.serial,
+            ready_tail,
+            writer: entry.writer.clone(),
+            serial_sem: Arc::clone(&entry.serial_sem),
+            held_permit: None,
+            rx,
+        }
+    }
+}
+
 impl ChannelHub {
     pub(crate) fn new() -> Self {
         Self::default()
@@ -394,53 +471,28 @@ impl ChannelHub {
                 map.remove(&chan_key);
             }
             if let Some(entry) = map.get_mut(&chan_key) {
-                if watch_only {
-                    if entry.heard_first {
-                        let (_, rx) = mpsc::unbounded_channel();
-                        Action::Attached(Attachment {
-                            hub: Arc::clone(self),
-                            chan_key: chan_key.clone(),
-                            generation: entry.generation,
-                            slot: 0,
-                            exchange: ask.exchange,
-                            greet: false,
-                            watch_only: true,
-                            framing: entry.framing,
-                            serial: entry.serial,
-                            ready_tail: Vec::new(),
-                            writer: None,
-                            serial_sem: Arc::clone(&entry.serial_sem),
-                            held_permit: None,
-                            rx,
-                        })
-                    } else {
-                        Action::WaitReady {
-                            generation: entry.generation,
-                            ready_rx: entry.ready_rx.clone(),
-                            first_rx: entry.first_rx.clone(),
-                        }
-                    }
-                } else if let Some(Ok(tail)) = entry.ready_rx.borrow().as_ref() {
-                    entry.next_slot += 1;
-                    let slot = entry.next_slot;
-                    let (tx, rx) = mpsc::unbounded_channel();
-                    entry.slots.insert(slot, tx);
-                    Action::Attached(Attachment {
-                        hub: Arc::clone(self),
-                        chan_key: chan_key.clone(),
-                        generation: entry.generation,
-                        slot,
-                        exchange: ask.exchange,
-                        greet: false,
-                        watch_only: false,
-                        framing: entry.framing,
-                        serial: entry.serial,
-                        ready_tail: tail.clone(),
-                        writer: entry.writer.clone(),
-                        serial_sem: Arc::clone(&entry.serial_sem),
-                        held_permit: None,
-                        rx,
-                    })
+                let ready = (!watch_only)
+                    .then(|| entry.ready_rx.borrow().clone())
+                    .flatten();
+                if watch_only && entry.heard_first {
+                    let mut a = Attachment::watch_only(
+                        self,
+                        chan_key.clone(),
+                        entry.generation,
+                        ask,
+                        entry.serial,
+                        Arc::clone(&entry.serial_sem),
+                    );
+                    a.framing = entry.framing;
+                    Action::Attached(a)
+                } else if let Some(Ok(tail)) = ready {
+                    Action::Attached(Attachment::slot_from(
+                        self,
+                        chan_key.clone(),
+                        entry,
+                        ask.exchange,
+                        tail,
+                    ))
                 } else {
                     Action::WaitReady {
                         generation: entry.generation,
@@ -537,39 +589,21 @@ impl ChannelHub {
                             return Ok(att);
                         }
                         // CH_WATCH opener: wait for first message (bounded).
-                        let wait =
-                            tokio::time::timeout(std::time::Duration::from_secs(10), async {
-                                loop {
-                                    if let Some(res) = first_rx.borrow().clone() {
-                                        return res;
-                                    }
-                                    if first_rx.changed().await.is_err() {
-                                        return Err(
-                                            "channel closed before first message".to_owned()
-                                        );
-                                    }
-                                }
-                            })
-                            .await
-                            .map_err(|_| "channel open timed out".to_owned())?;
-                        wait?;
-                        let (_, rx) = mpsc::unbounded_channel();
-                        Ok(Attachment {
-                            hub: Arc::clone(self),
+                        wait_watch(
+                            &mut first_rx,
+                            10,
+                            "channel closed before first message",
+                            "channel open timed out",
+                        )
+                        .await?;
+                        Ok(Attachment::watch_only(
+                            self,
                             chan_key,
                             generation,
-                            slot: 0,
-                            exchange: ask.exchange,
-                            greet: false,
-                            watch_only: true,
-                            framing: ask.framing,
+                            ask,
                             serial,
-                            ready_tail: Vec::new(),
-                            writer: None,
-                            serial_sem: Arc::new(Semaphore::new(1)),
-                            held_permit: None,
-                            rx,
-                        })
+                            Arc::new(Semaphore::new(1)),
+                        ))
                     }
                     Err(why) => {
                         self.mark_dead(&chan_key, generation, &why);
@@ -583,49 +617,29 @@ impl ChannelHub {
                 mut first_rx,
             } => {
                 if watch_only {
-                    let wait = tokio::time::timeout(std::time::Duration::from_secs(10), async {
-                        loop {
-                            if let Some(res) = first_rx.borrow().clone() {
-                                return res;
-                            }
-                            if first_rx.changed().await.is_err() {
-                                return Err("channel closed before first message".to_owned());
-                            }
-                        }
-                    })
-                    .await
-                    .map_err(|_| "channel open timed out".to_owned())?;
-                    wait?;
-                    let (_, rx) = mpsc::unbounded_channel();
-                    return Ok(Attachment {
-                        hub: Arc::clone(self),
+                    wait_watch(
+                        &mut first_rx,
+                        10,
+                        "channel closed before first message",
+                        "channel open timed out",
+                    )
+                    .await?;
+                    return Ok(Attachment::watch_only(
+                        self,
                         chan_key,
                         generation,
-                        slot: 0,
-                        exchange: ask.exchange,
-                        greet: false,
-                        watch_only: true,
-                        framing: ask.framing,
+                        ask,
                         serial,
-                        ready_tail: Vec::new(),
-                        writer: None,
-                        serial_sem: Arc::new(Semaphore::new(1)),
-                        held_permit: None,
-                        rx,
-                    });
+                        Arc::new(Semaphore::new(1)),
+                    ));
                 }
-                let tail = tokio::time::timeout(std::time::Duration::from_secs(15), async {
-                    loop {
-                        if let Some(res) = ready_rx.borrow().clone() {
-                            return res;
-                        }
-                        if ready_rx.changed().await.is_err() {
-                            return Err("channel closed while greeting".to_owned());
-                        }
-                    }
-                })
-                .await
-                .map_err(|_| "channel greeting timed out".to_owned())??;
+                let tail = wait_watch(
+                    &mut ready_rx,
+                    15,
+                    "channel closed while greeting",
+                    "channel greeting timed out",
+                )
+                .await?;
 
                 let mut map = self
                     .entries
@@ -640,26 +654,13 @@ impl ChannelHub {
                 if let Some(why) = &entry.dead {
                     return Err(why.clone());
                 }
-                entry.next_slot += 1;
-                let slot = entry.next_slot;
-                let (tx, rx) = mpsc::unbounded_channel();
-                entry.slots.insert(slot, tx);
-                Ok(Attachment {
-                    hub: Arc::clone(self),
+                Ok(Attachment::slot_from(
+                    self,
                     chan_key,
-                    generation,
-                    slot,
-                    exchange: ask.exchange,
-                    greet: false,
-                    watch_only: false,
-                    framing: entry.framing,
-                    serial: entry.serial,
-                    ready_tail: tail,
-                    writer: entry.writer.clone(),
-                    serial_sem: Arc::clone(&entry.serial_sem),
-                    held_permit: None,
-                    rx,
-                })
+                    entry,
+                    ask.exchange,
+                    tail,
+                ))
             }
         }
     }

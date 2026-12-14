@@ -96,7 +96,7 @@ enum Binding {
 fn binding(token: &str, resource: &str) -> Binding {
     if token.starts_with(crate::tokens::KEY_PREFIX)
         || token.starts_with(crate::tokens::DELEGATE_PREFIX)
-        || token.starts_with("bbt1.")
+        || crate::authn::bare_ticket(token).is_some()
     {
         return Binding::Deferred;
     }

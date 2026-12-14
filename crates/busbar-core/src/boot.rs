@@ -992,12 +992,14 @@ fn boot(
     };
     publish_deployment_id(store.as_ref())?;
     let disk_boot_source = settled.source.0.clone();
+    let mut live_overlay_providers: Option<String> = None;
     if let Some(ref core_store) = store {
         busbar_engine::transition::check_boot_fence(core_store).map_err(boot_fatal)?;
         check_first_party_high_water(core_store, &images).map_err(boot_fatal)?;
         if !argv.config_only {
             if let Some((overlay_text, overlay_providers)) =
                 busbar_admin::load_persisted_config_overlay(core_store, &settled.source.0)
+                    .map_err(boot_fatal)?
             {
                 let catalog = match overlay_providers {
                     Some(text) => text,
@@ -1019,7 +1021,19 @@ fn boot(
                     settled.providers_path.clone(),
                 )
                 .map_err(|r| Refused::Config(vec![r.to_string()]))?;
-                let mut o_refusals = judge_config(&images, &overlaid, &specs, &words);
+                let mut o_refusals = overlaid.refusals.clone();
+                if !busbar_config::load::document(&overlaid.source.0).is_ok_and(|d| {
+                    busbar_config::load::DocExt::u64_of(&d, "config_version") == Some(1)
+                }) {
+                    o_refusals.push("config overlay: missing required `config_version: 1`".into());
+                }
+                o_refusals.extend(
+                    overlaid
+                        .unset
+                        .iter()
+                        .map(|u| format!("config overlay: unset environment variable: {u}")),
+                );
+                o_refusals.extend(judge_config(&images, &overlaid, &specs, &words));
                 o_refusals.extend(busbar_admin::issuer::judge(&overlaid));
                 if !o_refusals.is_empty() {
                     return Err(Refused::Config(o_refusals));
@@ -1030,6 +1044,7 @@ fn boot(
                     )
                 })?;
                 busbar_host::needs::set_blocked_metadata_hosts(extra);
+                live_overlay_providers = Some(catalog);
                 settled = overlaid;
             }
         }
@@ -1285,7 +1300,7 @@ fn boot(
             release,
             argv.config_only,
         )
-        .with_boot_source(disk_boot_source)
+        .with_boot_source(disk_boot_source, live_overlay_providers)
         .with_images(&images)
         .with_retired_header(build.retired_header)
         .issuing(issuer)

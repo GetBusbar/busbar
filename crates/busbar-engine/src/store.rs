@@ -1409,21 +1409,63 @@ pub fn check_principal_pending(store: &Arc<CoreStore>) -> Result<Option<Vec<u8>>
     host_get_sync(store, "busbar.principal-namespace", "receipt", b"pending")
 }
 
-/// Atomically updates the principal-namespace receipt head with compare-and-swap against `expected_head`
-/// and `pending_mode`.
+/// Claims one replay digest in Store in a single roundtrip, deleting any swept expired digests.
+pub fn host_claim_replay_sync(
+    store: &Arc<CoreStore>,
+    digest: [u8; 32],
+    now: u64,
+    until: u64,
+    expired: Vec<[u8; 32]>,
+) -> Result<bool, String> {
+    let val = until.to_be_bytes();
+    run_sync(store, move |store| async move {
+        let prev = host_get(&store, "busbar.replay", "replay.v1", &digest).await?;
+        if let Some(ref raw) = prev {
+            let held = <[u8; 8]>::try_from(raw.as_slice())
+                .map(u64::from_be_bytes)
+                .unwrap_or(u64::MAX);
+            if held > now {
+                return Ok(false);
+            }
+        }
+        let scope = Scope::host_private("busbar.replay").map_err(|e| format!("scope: {e:?}"))?;
+        let mut ops = Vec::with_capacity(2 + expired.len());
+        ops.push(op_cond(&scope, "replay.v1", &digest, prev.as_deref()));
+        ops.push(op_put(&scope, "replay.v1", &digest, &val));
+        for old in &expired {
+            if old != &digest {
+                ops.push(Op::Delete {
+                    scope: &scope,
+                    schema: "replay.v1",
+                    key: old,
+                });
+            }
+        }
+        Ok(store
+            .commit(&ops)
+            .await
+            .map_err(|e| format!("store write: {e:?}"))?
+            == Outcome::Applied)
+    })
+}
+
+/// Atomically updates the principal-namespace receipt head with compare-and-swap against `expected_head`,
+/// `pending_mode`, and an optional single-use attestation `epoch`.
 pub fn commit_principal_cas(
     store: &Arc<CoreStore>,
     expected_head: Option<&str>,
     new_head: &str,
     extra: Vec<(&'static str, &'static [u8], Vec<u8>)>,
     pending_mode: PendingMode,
+    consume_epoch: Option<&str>,
 ) -> Result<(), String> {
     let expected = expected_head.map(|s| s.as_bytes().to_vec());
     let head_bytes = new_head.as_bytes().to_vec();
+    let epoch_bytes = consume_epoch.map(|s| s.as_bytes().to_vec());
     run_sync(store, move |store| async move {
         let scope = Scope::host_private("busbar.principal-namespace")
             .map_err(|e| format!("principal scope: {e:?}"))?;
-        let mut ops = Vec::with_capacity(4 + extra.len());
+        let mut ops = Vec::with_capacity(6 + extra.len());
         ops.push(op_cond(&scope, "receipt", b"head", expected.as_deref()));
         match &pending_mode {
             PendingMode::RequireAbsent | PendingMode::ClearIfPresent(None) => {
@@ -1438,15 +1480,20 @@ pub fn commit_principal_cas(
                 });
             }
         }
+        if let Some(ref ep) = epoch_bytes {
+            ops.push(op_cond(&scope, "epoch", ep, None));
+            ops.push(op_put(&scope, "epoch", ep, &head_bytes));
+        }
         ops.push(op_put(&scope, "receipt", b"head", &head_bytes));
         for (schema, key, value) in &extra {
             ops.push(op_put(&scope, schema, key, value));
         }
         match store.commit(&ops).await {
             Ok(Outcome::Applied) => Ok(()),
-            Ok(Outcome::Conflict) => {
-                Err("principal transition store conflict: predecessor state changed".to_owned())
-            }
+            Ok(Outcome::Conflict) => Err(
+                "principal transition store conflict: predecessor state changed or attestation epoch already consumed"
+                    .to_owned(),
+            ),
             Err(e) => Err(format!("store commit failed: {e:?}")),
         }
     })

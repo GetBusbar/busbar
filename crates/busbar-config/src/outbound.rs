@@ -6,6 +6,7 @@
 //! `telemetry.response_headers.server_timing` (1.5.x's `advanced.response_headers`), the one response header core
 //! adds on request.
 
+use crate::load::DocExt as _;
 use std::sync::Arc;
 
 use busbar_errors::Refusal;
@@ -27,11 +28,11 @@ fn source(at: &str, value: &Value) -> Result<String, Refusal> {
     if let Some(text) = value.as_str() {
         return Ok(text.to_owned());
     }
-    if let Some(path) = value.get("file").and_then(Value::as_str) {
+    if let Some(path) = value.str_of("file") {
         return std::fs::read_to_string(path)
             .map_err(|e| refuse(format!("{at}: cannot read {path}: {e}")));
     }
-    if let Some(name) = value.get("env").and_then(Value::as_str) {
+    if let Some(name) = value.str_of("env") {
         return std::env::var(name)
             .map_err(|_| refuse(format!("{at}: the environment variable {name} is not set")));
     }
@@ -93,10 +94,7 @@ pub(crate) fn read(doc: &Value) -> Result<Outbound, Refusal> {
     let Some(outbound) = doc.get("outbound") else {
         return Ok(out);
     };
-    out.allow_private = outbound
-        .get("block_private_addresses")
-        .and_then(Value::as_bool)
-        == Some(false);
+    out.allow_private = outbound.bool_of("block_private_addresses") == Some(false);
     let Some(tls) = outbound.get("tls") else {
         return Ok(out);
     };
@@ -123,11 +121,7 @@ pub(crate) fn read(doc: &Value) -> Result<Outbound, Refusal> {
     };
     for (i, entry) in entries.into_iter().flatten().enumerate() {
         let at = format!("outbound.tls.destinations[{i}]");
-        let Some(matches) = entry
-            .get("match")
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-        else {
+        let Some(matches) = entry.str_of("match").filter(|s| !s.trim().is_empty()) else {
             return Err(refuse(format!(
                 "{at}: `match` names a host, a *.domain, an IP or a CIDR"
             )));
@@ -140,7 +134,7 @@ pub(crate) fn read(doc: &Value) -> Result<Outbound, Refusal> {
                 )));
             }
         }
-        if entry.get("plaintext").and_then(Value::as_bool) == Some(true) {
+        if entry.bool_of("plaintext") == Some(true) {
             return Err(refuse(
                 "`plaintext` on an `outbound.tls.destinations` entry is refused: set `insecure_transport: \
                  { accept: plaintext, reason: \"...\" }` on the instance that needs it"
@@ -174,7 +168,7 @@ pub(crate) fn read(doc: &Value) -> Result<Outbound, Refusal> {
                     entry.get("client_identity"),
                 )?,
             },
-            include_roots: entry.get("include_roots").and_then(Value::as_bool) == Some(true),
+            include_roots: entry.bool_of("include_roots") == Some(true),
         });
     }
     Ok(out)
