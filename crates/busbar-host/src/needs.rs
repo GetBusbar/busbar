@@ -163,11 +163,26 @@ fn refused_address(ip: IpAddr, reach: Reach) -> Option<&'static str> {
     (!ok && net::ip_is_internal(&ip)).then_some(PRIVATE)
 }
 
+const EXTRA_METADATA_HOSTS: &[&str] = &[
+    "metadata",
+    "metadata.goog",
+    "metadata.azure.com",
+    "metadata.azure.internal",
+];
+
 fn refused_name(host: &str, reach: Reach) -> Option<&'static str> {
+    if host.contains('%') {
+        return Some("IPv6 zone identifiers are refused");
+    }
     let Ok(name) = net::judged_host(host) else {
         return Some("it names no host the guard can read");
     };
-    if net::METADATA_HOSTS.contains(&name.as_str()) || is_extra_blocked(&name) {
+    if net::METADATA_HOSTS.contains(&name.as_str())
+        || EXTRA_METADATA_HOSTS
+            .iter()
+            .any(|m| name.eq_ignore_ascii_case(m))
+        || is_extra_blocked(&name)
+    {
         return Some(METADATA);
     }
     let literal = net::host_ip(&name);
@@ -696,10 +711,11 @@ async fn fetch_with(
             // Through the operator's proxy: the destination is judged here as a direct dial judges it (name, then
             // every address), then reached only through the tunnel.
             Some(hop) => {
-                judged(host, port, f.reach)
+                let resolved = judged(host, port, f.reach)
                     .await
                     .map_err(|_| NeedErr::Denied)?;
-                let socket = tunnel(hop, host, port).await?;
+                let pinned = resolved.first().ok_or(NeedErr::Denied)?.ip().to_string();
+                let socket = tunnel(hop, &pinned, port).await?;
                 Upstream::over(transport, host, socket, Some(&client), None).await
             }
             None => {

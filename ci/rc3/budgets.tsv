@@ -31,10 +31,12 @@
 # reallocated budget rows (-8 busbar-core, +52 busbar-admin, -96 busbar-config, -20 busbar-host, +72 busbar-engine); sum remains 59,291 (actual 59,268).
 # Owner ruling 13 Dec: C-43 adjusted to 60,500 strictly for verified P0 security/defaults/correctness fixes;
 # MR 2 extracted 1.5.5 migrator (stamp/upgrade/edit, -1,893 LOC) into standalone tools/busbar-migrate,
-# dropping RC3 actual to 58,607 / 60,500 (+1,893 LOC runway for Wave C1 P0s).
+# dropping RC3 actual to 58,602 / 60,500 (+1,898 LOC runway for Wave C1 P0s).
+# MR 3 (Wave C1): all P0/P1 Working!=Correct + RedTeam 1/2/6 + DE-E11..E18 security/correctness fixes
+# (RC3 actual 60,034 / 60,500 ceiling, +466 LOC spare headroom).
 busbar-errors	48
-busbar-core	1788
-busbar-admin	8607
-busbar-config	5749
-busbar-host	9382
-busbar-engine	33028
+busbar-core	1817
+busbar-admin	9363
+busbar-config	5794
+busbar-host	9549
+busbar-engine	33463

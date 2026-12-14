@@ -37,6 +37,7 @@ const KID: &str = "k1";
 /// The delegate signing key's and token id MAC key's derivation labels, and the claims version this build reads.
 const DELEGATE_LABEL: &[u8] = b"busbar/delegate/v1";
 const DELEGATE_ID_LABEL: &[u8] = b"busbar/delegate-id/v1";
+const ENGINE_IDENTITY_LABEL: &[u8] = b"busbar/engine-identity/v1";
 const DELEGATE_VERSION: u64 = 1;
 /// The largest delegated token verified (refused before any decode), the most ancestors it names, and its id's
 /// prefix and layout: expiry (8) and random (12), then the root tag (10) and the lineage tag (10).
@@ -86,6 +87,8 @@ pub struct Signer {
     key: SigningKey,
     /// The current secret's delegate signing key: the only one that mints a delegated token.
     delegate_key: SigningKey,
+    /// The Ed25519 engine identity key derived from `auth.signing_key` (`busbar/engine-identity/v1`).
+    identity_key: SigningKey,
     /// The current secret's first, then each verify-only secret's.
     sets: Vec<Keyset>,
     /// At-rest AES-256-GCM sealers derived from the current and verify-only secrets.
@@ -161,6 +164,10 @@ impl Signer {
         let delegate_key = SigningKey::from_seed(&delegate_seed).map_err(refused);
         wipe(&mut delegate_seed);
         let delegate_key = delegate_key?;
+        let mut identity_seed = seed(ENGINE_IDENTITY_LABEL, current);
+        let identity_key = SigningKey::from_seed(&identity_seed).map_err(refused);
+        wipe(&mut identity_seed);
+        let identity_key = identity_key?;
         let mut sets = vec![Keyset::of(current)?];
         let mut sealers = vec![crate::atrest::Sealer::of_material(current)?];
         for secret in verify_only {
@@ -173,9 +180,18 @@ impl Signer {
         Ok(Self {
             key,
             delegate_key,
+            identity_key,
             sets,
             sealers,
         })
+    }
+
+    /// Signs `statement` under the engine identity key, returning `(identity_hex, public_key_hex, signature_hex)`.
+    pub fn sign_engine_identity(&self, statement: &[u8]) -> (String, String, String) {
+        let pk = self.identity_key.verifying_key().to_bytes();
+        let identity = busbar_crypto::sha256(&pk);
+        let sig = self.identity_key.sign(statement);
+        (hex_lower(&identity), hex_lower(&pk), hex_lower(&sig))
     }
 
     /// The at-rest AES-256-GCM sealers derived from `auth.signing_key` (current first, then verify-only).

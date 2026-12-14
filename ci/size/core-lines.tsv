@@ -316,24 +316,29 @@
 # 1.5.5 migrator extraction -2,166 LOC follows in MR 2); exact count 160034 -> 161269 (+1235).
 # MR 2 (Owner ruling 13 Dec): extracted 1.5.5 config migrator (stamp/upgrade/edit) from daily busbar binary
 # into standalone tools/busbar-migrate (-1,893 LOC shipped: 161270 -> 159377; RC3 core 60500 -> 58607).
+# MR 3 (Wave C1): Working!=Correct admin endpoints + /info identity/readiness + real peer/tls_peer_cert +
+# fail-closed blocked_hosts/providers + unified metadata SSRF + RedTeam 6 FIPS fips_strict default +
+# RedTeam 2 realtime gates/S_CONTENT_TYPE/HTTPS_PROXY IP-pin/IPv6 push/claim_replay/persistent AEAD_SEAL +
+# RedTeam 1 bbt1 tickets/reclaim parked writer slots/bounded Chain::pending/cancellation-safe duplex/WorkBook TTL/
+# money stall latch/Standing on HeldCall/rendezvous overflow + DE-E11..E18; shipped 159372 -> 160804 (RC3 60034 / 60500).
 # crate	lines
 
 busbar	13
-busbar-admin	8607
+busbar-admin	9363
 busbar-artifact-metadata	788
 busbar-artifact-verifier	3974
-busbar-config	5749
+busbar-config	5794
 busbar-contract	20428
-busbar-core	1788
+busbar-core	1817
 busbar-crypto	3452
 busbar-crypto-backend	1797
-busbar-engine	33028
+busbar-engine	33463
 busbar-errors	48
 busbar-ffi	5104
-busbar-host	9382
+busbar-host	9549
 busbar-kernel-breaker	1736
 busbar-plugin-sdk	39189
 busbar-ports	2734
 busbar-seal	41
 plugin-loader	21514
-total	159372
+total	160804

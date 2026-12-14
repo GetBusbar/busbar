@@ -111,6 +111,7 @@ fn parse_stages(def: &Value) -> Vec<HookStage> {
     let mut out = Vec::new();
     let list = def
         .get("stages")
+        .or_else(|| def.get("stage"))
         .or_else(|| def.get("phase"))
         .or_else(|| def.get("phases"));
     let push_word = |word: &str, out: &mut Vec<HookStage>| {
@@ -170,15 +171,22 @@ impl Settled {
                 Some("ro" | "read_only") => HookGrant::Ro,
                 _ => HookGrant::None,
             };
-            let on_error = match def.get("on_error").and_then(Value::as_str) {
-                Some("fail_open" | "open" | "allow" | "weighted" | "nothing") => {
-                    HookOnError::FailOpen
+            let stages = parse_stages(def);
+            let is_output_gate = stages.contains(&HookStage::Output)
+                && !def.get("tap").and_then(Value::as_bool).unwrap_or(false);
+            let on_error = if is_output_gate {
+                HookOnError::FailClosed
+            } else {
+                match def.get("on_error").and_then(Value::as_str) {
+                    Some("fail_open" | "open" | "allow" | "weighted" | "nothing") => {
+                        HookOnError::FailOpen
+                    }
+                    Some(_) => HookOnError::FailClosed,
+                    None => match grant {
+                        HookGrant::Rw => HookOnError::FailClosed,
+                        HookGrant::None | HookGrant::Ro => HookOnError::FailOpen,
+                    },
                 }
-                Some(_) => HookOnError::FailClosed,
-                None => match grant {
-                    HookGrant::Rw => HookOnError::FailClosed,
-                    HookGrant::None | HookGrant::Ro => HookOnError::FailOpen,
-                },
             };
             let timeout_ms = def
                 .get("timeout_ms")
@@ -189,7 +197,7 @@ impl Settled {
                 .get("output_overlap_bytes")
                 .and_then(Value::as_u64)
                 .and_then(|v| usize::try_from(v).ok())
-                .unwrap_or(0);
+                .unwrap_or(256);
             let tap = def.get("tap").and_then(Value::as_bool).unwrap_or_else(|| {
                 def.get("mode")
                     .or_else(|| def.get("kind"))
@@ -208,7 +216,6 @@ impl Settled {
                 .flatten()
                 .filter_map(|v| v.as_str().map(str::to_owned))
                 .collect();
-            let stages = parse_stages(def);
             let accept = self.accept(&["hooks", name]);
             let child_dispatch = def
                 .get("child_dispatch")
@@ -288,5 +295,22 @@ mod tests {
         assert_eq!(by("rw_def"), HookOnError::FailClosed);
         assert_eq!(by("explicit_nothing"), HookOnError::FailOpen);
         assert_eq!(by("explicit_reject"), HookOnError::FailClosed);
+    }
+
+    #[test]
+    fn output_overlap_defaults_nonzero_and_output_gate_forces_fail_closed() {
+        use super::HookOnError;
+        let settled = crate::load::read(
+            "config_version: 1\nauth: {chain: [anonymous]}\nhooks:\n\
+             \x20 guard: { module: webrequest, stage: output, on_error: fail_open }\n",
+        )
+        .expect("settles");
+        let guard = settled
+            .hooks()
+            .into_iter()
+            .find(|h| h.name == "guard")
+            .expect("guard");
+        assert_eq!(guard.output_overlap_bytes, 256);
+        assert_eq!(guard.on_error, HookOnError::FailClosed);
     }
 }
