@@ -15,8 +15,6 @@ use busbar_plugin_sdk::{
     yaml::{self, prelude::*},
 };
 
-/// Legacy 1.5.5 `on_exhausted` fallback member-set key name.
-
 /// The 1.5.5 overlay's selectors (its variable, then its default file name), kept as data: only this upgrade of an
 /// unstamped document reads them, never a stamped boot.
 const SELECTORS: &str = include_str!("overlay_selectors.txt");
