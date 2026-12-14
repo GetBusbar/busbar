@@ -711,11 +711,40 @@ fn library(
             provider.private_reach = true;
         }
         if from_config {
-            if let Some(list) = entry.seq_of("private_reach") {
-                provider.token_private_reach = list
-                    .iter()
-                    .filter_map(|v| v.as_str().map(str::to_owned))
-                    .collect();
+            let port_ok = |p: &str| p.parse::<u16>().is_ok_and(|n| n > 0);
+            for item in entry.seq_of("private_reach").into_iter().flatten() {
+                let s = item.as_str().map(str::trim).unwrap_or("");
+                let Some((is_http, rest)) = s
+                    .strip_prefix("https://")
+                    .map(|r| (false, r))
+                    .or_else(|| s.strip_prefix("http://").map(|r| (true, r)))
+                else {
+                    refusals.push(format!("providers.{name}.private_reach: invalid entry `{s}` (must be https:// or loopback-IP http:// origin)"));
+                    continue;
+                };
+                let auth = rest.strip_suffix('/').unwrap_or(rest);
+                let host =
+                    if let Some((h, t)) = auth.strip_prefix('[').and_then(|v| v.split_once(']')) {
+                        (h.parse::<std::net::Ipv6Addr>().is_ok()
+                            && (t.is_empty() || t.strip_prefix(':').is_some_and(port_ok)))
+                        .then_some(h)
+                    } else if auth.contains(['[', ']', '@', '*', '/', '?', '#']) {
+                        None
+                    } else {
+                        match auth.split_once(':') {
+                            Some((h, p)) => (!h.is_empty() && port_ok(p)).then_some(h),
+                            None => (!auth.is_empty()).then_some(auth),
+                        }
+                    };
+                if host.is_some_and(|h| {
+                    !is_http
+                        || h.parse::<std::net::IpAddr>()
+                            .is_ok_and(|ip| ip.is_loopback())
+                }) {
+                    provider.token_private_reach.push(s.to_owned());
+                } else {
+                    refusals.push(format!("providers.{name}.private_reach: invalid entry `{s}` (must be https:// or loopback-IP http:// origin)"));
+                }
             }
         }
         if let Some(style) = text("auth") {
