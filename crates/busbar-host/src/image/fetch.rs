@@ -5,15 +5,13 @@
 //! downloads and verifies SHA-256 pins BEFORE tarball unpack or signature check,
 //! writing atomically via a sibling `.tmp.<rand>` file over `crate::needs::fetch`.
 
-use std::fs::OpenOptions;
-use std::io::Write as _;
-use std::path::Path;
+use std::{fs::OpenOptions, io::Write as _, path::Path};
 
-use busbar_artifact_verifier::tarball;
-use busbar_plugin_sdk::codec::hex_lower;
-use busbar_plugin_sdk::records::Records;
+use busbar_artifact_verifier::{sign, supported_abi, tarball};
+use busbar_plugin_sdk::{codec::hex_lower, records::Records};
 
 use crate::egress::Reach;
+use crate::image::dir::{policy_with, Plugins};
 use crate::kinds::Transport;
 use crate::needs::{fetch, Fetch};
 use crate::tls::Outbound;
@@ -103,6 +101,7 @@ async fn fetch_one(
     spec: &FetchSpec,
     transport: &Transport,
     outbound: &Outbound,
+    policy: &sign::TrustPolicy,
 ) -> Result<FetchOutcome, String> {
     let f = &spec.filename;
     if f.is_empty() || matches!(f.as_str(), "." | "..") || f.contains(['/', '\\', '\0']) {
@@ -168,23 +167,35 @@ async fn fetch_one(
             ));
         }
     }
-    tarball::unpack(bytes)
+    let unpacked = tarball::unpack(bytes)
         .map_err(|why| format!("plugins.fetch '{safe}': invalid plugin tarball ({why})"))?;
+    sign::validate_structure(
+        &unpacked.manifest,
+        &unpacked.lib_bytes,
+        &supported_abi,
+        sign::HOST_IDENTITY,
+    )
+    .map_err(|why| format!("plugins.fetch '{safe}': {why} (not written)"))?;
+    sign::evaluate(&unpacked.lib_bytes, &unpacked.manifest, policy)
+        .map_err(|rej| format!("plugins.fetch '{safe}': {} (not written)", rej.reason))?;
     write_atomic(dir, f, bytes)?;
     Ok(FetchOutcome::Fetched { filename: f.into() })
 }
 
-/// Downloads and pins tarballs into `dir` BEFORE `dir::preflight` / signature verification runs.
+/// Downloads, pins, and trust/expiry-verifies tarballs into `dir` BEFORE overwriting any installed copy.
 pub async fn fetch_plugins(
     dir: &Path,
-    specs: &[FetchSpec],
+    plugins: &Plugins,
     fatal_on_miss: bool,
     transport: &Transport,
     outbound: &Outbound,
 ) -> Result<Vec<FetchOutcome>, Vec<String>> {
+    let pol =
+        policy_with(plugins, &std::collections::BTreeMap::new(), 0, true).map_err(|e| vec![e])?;
+    let specs = &plugins.fetch;
     let (mut outcomes, mut errors) = (Vec::with_capacity(specs.len()), Vec::new());
     for spec in specs {
-        match fetch_one(dir, spec, transport, outbound).await {
+        match fetch_one(dir, spec, transport, outbound, &pol).await {
             Ok(outcome) => outcomes.push(outcome),
             Err(error) if fatal_on_miss => errors.push(error),
             Err(error) => outcomes.push(FetchOutcome::Warned {
@@ -199,7 +210,7 @@ pub async fn fetch_plugins(
 /// Synchronous wrapper around [`fetch_plugins`] for boot-time preflight.
 pub fn fetch_plugins_sync(
     dir: &Path,
-    specs: &[FetchSpec],
+    plugins: &Plugins,
     fatal: bool,
     tx: &Transport,
     out: &Outbound,
@@ -207,7 +218,7 @@ pub fn fetch_plugins_sync(
     let run = || {
         let rt = crate::rt::current_thread()
             .map_err(|e| vec![format!("plugins.fetch runtime failed: {e}")])?;
-        rt.block_on(fetch_plugins(dir, specs, fatal, tx, out))
+        rt.block_on(fetch_plugins(dir, plugins, fatal, tx, out))
     };
     if tokio::runtime::Handle::try_current().is_err() {
         return run();

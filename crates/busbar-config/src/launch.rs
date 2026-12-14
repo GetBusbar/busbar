@@ -179,7 +179,7 @@ const LISTENERS: [(&str, &str, &str, &str); 2] = [
     ("listen", "0.0.0.0:8080", "tls", "listen_insecure_transport"),
     (
         "admin_listen",
-        "",
+        "127.0.0.1:8081",
         "admin_tls",
         "admin_listen_insecure_transport",
     ),
@@ -260,12 +260,18 @@ pub(crate) fn listeners(doc: &Value) -> (Vec<String>, Vec<String>) {
     let (mut refused, mut warned) = (Vec::new(), Vec::new());
     for (slot, default, section, key) in LISTENERS {
         let address = match doc.get(slot) {
+            Some(Value::Null) => continue,
             Some(a) => match a.as_str() {
+                Some(text)
+                    if slot == "admin_listen"
+                        && (text.trim().is_empty() || text.trim().eq_ignore_ascii_case("none")) =>
+                {
+                    continue
+                }
                 Some(text) => text,
                 None => continue,
             },
-            None if slot == "listen" => default,
-            None => continue,
+            None => default,
         };
         let secured = doc.get(section).is_some_and(|b| !b.is_null());
         if let Some(Err(why)) = tls_block(doc, section) {
@@ -377,10 +383,20 @@ impl Settled {
         };
         let mut out = Vec::new();
         for (slot, default, section, key) in LISTENERS {
-            let address = match doc.get(slot).and_then(Value::as_str) {
-                Some(address) => address,
-                None if slot == "listen" => default,
-                None => continue,
+            let address = match doc.get(slot) {
+                Some(Value::Null) => continue,
+                Some(a) => match a.as_str() {
+                    Some(text)
+                        if slot == "admin_listen"
+                            && (text.trim().is_empty()
+                                || text.trim().eq_ignore_ascii_case("none")) =>
+                    {
+                        continue
+                    }
+                    Some(text) => text,
+                    None => continue,
+                },
+                None => default,
             };
             let secured = doc.get(section).is_some_and(|b| !b.is_null());
             let Some(accepted) = doc.get(key).filter(|a| !a.is_null()).filter(|_| !secured) else {

@@ -7,13 +7,17 @@
 //! its digest and the trust evaluation are busbar-artifact-verifier's, reused byte-identical; every text here is
 //! rc1's.
 
-use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
+use busbar_artifact_verifier::release_trust::wire::read_seal;
 use busbar_artifact_verifier::sign::{
     self, Manifest, RejectKind, TrustInput, TrustPolicy, Verdict,
 };
 use busbar_artifact_verifier::{supported_abi, tarball};
+use busbar_plugin_sdk::json::{self, JsonValueTrait as _};
 
 /// `plugins.dir` when the block names none.
 pub const DEFAULT_DIR: &str = "plugins";
@@ -23,7 +27,7 @@ const STORE_REMEDY: &str =
     "install a signed plugin of kind store and select it with store.module set to its name";
 const LIST_HEADER: &str = "FILE                               NAME                     ALIAS        KIND   VERSION   SIGNATURE                STATUS";
 
-use crate::image::Image;
+use crate::image::{kind_str as ks, Image};
 use busbar_plugin_sdk::ffi::KindCode;
 
 /// Built-in non-plugin auth chain words owned by core (`anonymous` open relay, `keys` virtual keys).
@@ -59,6 +63,13 @@ pub fn operator_modules(images: &[Image]) -> Vec<String> {
     out
 }
 
+/// Whether `p.store` names a store module that is not yet in `admitted` (requires bootstrap load before Store opens).
+pub fn needs_store_image(p: &Plugins, admitted: &[Image]) -> bool {
+    p.store
+        .as_deref()
+        .is_some_and(|m| !has_linked(admitted, KindCode::Store, m))
+}
+
 /// Whether `module` resolves to an admitted `KindCode::Store` image declaring `FB_EPHEMERAL`.
 pub fn is_ephemeral_store(images: &[Image], module: &str) -> bool {
     images
@@ -79,6 +90,8 @@ pub struct Plugins {
     pub dir: String,
     /// `plugins.trust.allow_untrusted` (or 1.5.5's two opt-ins, both true).
     pub allow_untrusted: bool,
+    /// `plugins.trust.fips_strict`: refuse non-FIPS and unverified plugins under a FIPS backend.
+    pub fips_strict: bool,
     /// `plugins.trust.publishers`.
     pub publishers: Vec<Publisher>,
     /// `plugins.min_versions`: per-name anti-downgrade floors.
@@ -108,6 +121,7 @@ enum Refused {
 /// One tarball of the directory, judged.
 struct Found {
     file: String,
+    archive_sha256: String,
     manifest: Option<Manifest>,
     lib: Vec<u8>,
     verdict: Result<Verdict, Refused>,
@@ -121,6 +135,7 @@ impl Found {
     fn invalid(file: String, why: String) -> Self {
         Self {
             file,
+            archive_sha256: String::new(),
             manifest: None,
             lib: Vec::new(),
             verdict: Err(Refused::Invalid(why)),
@@ -128,8 +143,22 @@ impl Found {
     }
 }
 
-/// The trust policy the block states (rc1's `TrustPolicy::from_config` with no rollback pin).
-fn policy(p: &Plugins) -> Result<TrustPolicy, String> {
+/// Persisted anti-downgrade floors and bootstrap filter passed into [`load_ready`].
+#[derive(Clone, Debug, Default)]
+pub struct LoadFloors {
+    pub high_water: BTreeMap<String, String>,
+    pub release_keys_floor: u64,
+    pub kind_only: Option<&'static str>,
+    pub require_fetch_pin: bool,
+}
+
+/// The trust policy the block states, optionally with persisted floors and fetch expiry enforcement.
+pub(crate) fn policy_with(
+    p: &Plugins,
+    high_water: &BTreeMap<String, String>,
+    release_keys_floor: u64,
+    enforce_expiry: bool,
+) -> Result<TrustPolicy, String> {
     let publishers: Vec<sign::PublisherInput<'_>> = p
         .publishers
         .iter()
@@ -138,16 +167,25 @@ fn policy(p: &Plugins) -> Result<TrustPolicy, String> {
             (n.as_str(), ps.as_slice(), ks)
         })
         .collect();
-    let pol = TrustPolicy::from_config(TrustInput {
+    let mut pol = TrustPolicy::from_config(TrustInput {
         publishers: &publishers,
         allow_untrusted: p.allow_untrusted,
         min_versions: &p.min_versions,
         first_party_floors: &BTreeMap::new(),
         binary_version: env!("CARGO_PKG_VERSION"),
     })?;
+    pol.fips_strict = p.fips_strict;
+    pol.first_party_high_water.clone_from(high_water);
+    pol.release_keys_floor = release_keys_floor;
+    pol.release_enforce_expiry = enforce_expiry;
     #[cfg(feature = "test-harness")]
     let pol = harness_key(pol)?;
     Ok(pol)
+}
+
+/// The trust policy the block states (rc1's `TrustPolicy::from_config` with no rollback pin).
+fn policy(p: &Plugins) -> Result<TrustPolicy, String> {
+    policy_with(p, &BTreeMap::new(), 0, false)
 }
 
 #[cfg(feature = "test-harness")]
@@ -208,7 +246,12 @@ fn examine(path: &Path, policy: &TrustPolicy) -> Found {
         .and_then(|f| f.to_str())
         .unwrap_or("plugin")
         .to_owned();
-    let unpacked = match read_capped(path).and_then(|b| tarball::unpack(&b)) {
+    let raw = match read_capped(path) {
+        Ok(b) => b,
+        Err(reason) => return Found::invalid(file, reason),
+    };
+    let archive_sha256 = sign::sha256_hex(&raw);
+    let unpacked = match tarball::unpack(&raw) {
         Ok(u) => u,
         Err(reason) => return Found::invalid(file, reason),
     };
@@ -222,6 +265,7 @@ fn examine(path: &Path, policy: &TrustPolicy) -> Found {
         };
     Found {
         file,
+        archive_sha256,
         manifest: Some(manifest),
         lib,
         verdict,
@@ -649,49 +693,104 @@ fn skip_line(file: &str, kind: &str, reject: RejectKind) -> String {
     format!("\"{cut}\" (kind {kind}) was not admitted: {why}")
 }
 
-/// Scans `p.dir` under `p`'s trust policy, checks for conflicts against other dropped-in plugins and `admitted`,
-/// and stages + `dlopen`-admits every ready tarball starting at host slot `start_slot`.
+/// Scans `p.dir` under `p`'s trust policy, enforces Store-persisted anti-downgrade floors (`high_water`,
+/// `release_keys_floor`), optional kind filtering, and bootstrap `plugins.fetch[].sha256` pins BEFORE `dlopen`,
+/// checks for conflicts against other dropped-in plugins and `admitted`, and stages + `dlopen`-admits every
+/// ready tarball starting at host slot `start_slot`.
 pub fn load_ready(
     p: &Plugins,
     start_slot: u32,
-    admitted: &[crate::image::Image],
-) -> Result<Vec<crate::image::Image>, busbar_errors::Refusal> {
+    admitted: &[Image],
+    floors: &LoadFloors,
+) -> Result<Vec<Image>, busbar_errors::Refusal> {
     if !p.enabled {
         return Ok(Vec::new());
     }
     let fail = |why: String| busbar_errors::Refusal::new(crate::image::PLUGIN_REFUSED, why);
-    let pol = policy(p).map_err(&fail)?;
+    let pol =
+        policy_with(p, &floors.high_water, floors.release_keys_floor, false).map_err(&fail)?;
     let found = scan(&p.dir, &pol).map_err(&fail)?;
     let conflict_msgs: Vec<String> = conflicts(&found).into_iter().map(|(msg, _)| msg).collect();
     if !conflict_msgs.is_empty() {
         return Err(fail(conflict_msgs.join("\n")));
     }
-    let mut loaded = Vec::new();
-    let mut slot = start_slot;
+    let (mut loaded, mut slot) = (Vec::new(), start_slot);
     for f in &found {
+        if let Err(Refused::Skipped(k, r)) = &f.verdict {
+            if matches!(
+                k,
+                RejectKind::AntiDowngrade
+                    | RejectKind::UntrustedFloored
+                    | RejectKind::ExternalCrypto
+                    | RejectKind::CryptoUnattested
+            ) || r.contains("keys-rollback")
+            {
+                return Err(fail(format!("plugin `{}` refused: {r}", f.file)));
+            }
+            continue;
+        }
         let (Ok(verdict), Some(manifest)) = (&f.verdict, &f.manifest) else {
             continue;
         };
+        if floors.kind_only.is_some_and(|only| manifest.kind != only) {
+            continue;
+        }
+        let pin = p
+            .fetch
+            .iter()
+            .find(|s| s.filename == f.file)
+            .and_then(|s| s.sha256.as_deref());
+        if let Some(pin) = pin {
+            if !f.archive_sha256.eq_ignore_ascii_case(pin) {
+                return Err(fail(format!(
+                    "plugin `{}` archive sha256 {} does not match plugins.fetch pin {pin}",
+                    f.file, f.archive_sha256
+                )));
+            }
+        } else if floors.require_fetch_pin {
+            return Err(fail(format!(
+                "bootstrap plugin `{}` ({}) requires an exact plugins.fetch[].sha256 pin before Store recovery",
+                manifest.name, f.file
+            )));
+        }
+        if floors.kind_only.is_none()
+            && admitted
+                .iter()
+                .any(|i| !i.bundled && ks(i.kind) == manifest.kind && i.name == manifest.name)
+        {
+            continue;
+        }
         if claimed_words(manifest).iter().any(|w| {
             admitted
                 .iter()
-                .any(|img| crate::image::kind_str(img.kind) == manifest.kind && img.answers_to(w))
+                .any(|i| ks(i.kind) == manifest.kind && i.answers_to(w))
         }) {
             return Err(fail(format!(
                 "dropped-in plugin '{}' ({}) collides with a linked built-in plugin - remove it from '{}'",
                 manifest.name, f.file, p.dir
             )));
         }
-        let first_party = matches!(
-            verdict,
-            Verdict::Trusted {
-                first_party: true,
-                ..
-            }
-        );
-        let img = crate::image::stage::open_and_admit(&f.lib, manifest, slot, first_party)?;
-        slot = slot.saturating_add(1);
+        let (trusted, first_party) = match verdict {
+            Verdict::Trusted { first_party, .. } => (true, *first_party),
+            Verdict::Allowed { .. } => (false, false),
+        };
+        let keys_version = first_party
+            .then(|| {
+                let (k, _) = read_seal(&manifest.signature)?.ok()?;
+                let v = json::parse_value(&k).ok()?;
+                v.get("signed")?.get("version")?.as_u64()
+            })
+            .flatten();
+        let img = crate::image::stage::open_and_admit(
+            &f.lib,
+            manifest,
+            slot,
+            first_party,
+            trusted,
+            keys_version,
+        )?;
         loaded.push(img);
+        slot = slot.saturating_add(1);
     }
     Ok(loaded)
 }

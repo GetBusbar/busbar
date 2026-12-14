@@ -6,8 +6,7 @@
 //! written canonically, so two configurations whose rate cards rc1 calls equal give equal bytes, whatever their text's
 //! formatting or key order. The engine's rate history compares and digests them.
 
-use std::collections::BTreeMap;
-use std::fmt::Write as _;
+use std::{collections::BTreeMap, fmt::Write as _};
 
 use busbar_plugin_sdk::yaml::prelude::*;
 

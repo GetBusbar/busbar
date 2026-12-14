@@ -8,11 +8,15 @@
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    {Arc, Mutex},
+};
 
-use busbar_host::carriers::{complete, Upstream};
-use busbar_host::kinds::{Event, Plane, Transport};
+use busbar_host::{
+    carriers::{complete, Upstream},
+    kinds::{Event, Plane, Transport},
+};
 use busbar_plugin_sdk::host_side::codec::plane::answer::Call;
 use busbar_plugin_sdk::host_side::codec::plane::encode_chan_attach;
 use busbar_plugin_sdk::host_side::codec::plane::out::PlaneOut;
@@ -21,9 +25,11 @@ use busbar_plugin_sdk::records::{tag as g, Records, Reply, U32Rec, U64Rec, Write
 use busbar_plugin_sdk::secure::SecureVec;
 use tokio::sync::{mpsc, watch, OwnedSemaphorePermit, Semaphore};
 
-use crate::exchange::{has_field, join_prefix, walk};
-use crate::pipeline::warn;
-use crate::snapshot::Member;
+use crate::{
+    exchange::{has_field, join_prefix, walk},
+    pipeline::warn,
+    snapshot::Member,
+};
 
 type ChanKey = (String, String, Option<String>);
 type MintedLines<'a> = &'a [(Box<str>, SecureVec)];
@@ -846,10 +852,15 @@ impl ChannelHub {
             || transport
                 .defaults()
                 .any(|(n, v)| !has_field(head.as_bytes(), n) && is_cred((n, v)));
-        if (matches!(member.scheme.as_str(), "http" | "ws") || member.tls.is_none()) && in_clear {
+        if matches!(member.scheme.as_str(), "http" | "ws") || member.tls.is_none() {
             let loopback = busbar_plugin_sdk::net::host_is_loopback(&member.host);
-            if !member.accepts_plaintext || !loopback {
-                return Err("plaintext upstream with credential refused".into());
+            if !member.accepts_plaintext || (in_clear && !loopback) {
+                return Err(if in_clear {
+                    "plaintext upstream with credential refused"
+                } else {
+                    "plaintext upstream refused without insecure_transport acceptance"
+                }
+                .into());
             }
         }
         for (name, value) in minted {

@@ -7,18 +7,22 @@
 
 use std::collections::HashMap;
 use std::io::ErrorKind;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    {Mutex, PoisonError},
+};
 use std::time::{Duration, Instant};
 
 use busbar_plugin_sdk::host_side::needs::{ConnId, NeedErr, NeedOut, OpenNeed, TlsMode};
 use busbar_plugin_sdk::host_side::{transport_verdict, Accept, Caller, Verdict};
 use busbar_plugin_sdk::need::{egress, need_flag, op, open_flag};
 use busbar_plugin_sdk::secure::SecureVec;
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::net::TcpStream;
 #[cfg(unix)]
 use tokio::net::UnixStream;
+use tokio::{
+    io::{AsyncReadExt as _, AsyncWriteExt as _},
+    net::TcpStream,
+};
 use tokio_rustls::client::TlsStream;
 
 use crate::egress::{Endpoint, Reach};
@@ -174,9 +178,16 @@ fn tls_parts(tls: TlsMode<'_>) -> (&str, &str, u32, Option<u32>) {
 }
 
 fn trust_digest(trust: &Trust) -> [u8; 32] {
-    let mut parts: Vec<&[u8]> = Vec::with_capacity(trust.anchors.len() + trust.pins.len() + 2);
-    parts.push(if trust.roots { b"1" } else { b"0" });
+    let mut parts: Vec<&[u8]> = Vec::with_capacity(trust.anchors.len() + trust.pins.len() + 3);
+    parts.push(match trust.roots {
+        crate::tls::Roots::Bundled => b"1",
+        crate::tls::Roots::System => b"2",
+        crate::tls::Roots::None => b"0",
+    });
     parts.push(if trust.pin_only { b"1" } else { b"0" });
+    if let Some(id) = &trust.client_identity {
+        parts.push(id.as_bytes());
+    }
     parts.extend(trust.anchors.iter().map(String::as_bytes));
     parts.extend(trust.pins.iter().map(<[u8; 32]>::as_slice));
     busbar_crypto::sha256_parts(&parts)

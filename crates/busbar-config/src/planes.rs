@@ -73,6 +73,8 @@ pub struct Entry {
     pub connect_callback: Option<String>,
     /// A registration's own `insecure_transport` plaintext acceptance.
     pub accepts_plaintext: bool,
+    /// Explicit `allow_private: true` consent on an inline registration.
+    pub allow_private: bool,
     /// Optional wire identifier for this member, when it differs from the configured member name.
     pub upstream_name: Option<String>,
     /// Optional inline protocol word (`protocol`), when stated on a registration (e.g. `ag-ui`).
@@ -887,6 +889,7 @@ impl Settled {
             connection,
             connect_callback,
             accepts_plaintext,
+            allow_private: entry.get("allow_private").and_then(Value::as_bool) == Some(true),
             upstream_name: upstream_name_key.and_then(text),
             protocol: text("protocol"),
             params,

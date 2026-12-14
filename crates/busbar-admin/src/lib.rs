@@ -191,27 +191,54 @@ impl Who {
         };
         needed.is_none_or(|verb| !verb.is_empty() && verbs.iter().any(|held| held == verb))
     }
-    /// The caller the admin chain verified, when it may use the admin API: an identity a plugin verified (the
-    /// operator credential, a plugin stating FB_OPERATOR, holds full scope), or a key holding an admin grant.
-    fn of(outcome: Outcome, keys: &busbar_engine::Keys) -> Option<Self> {
+    /// The caller the admin chain verified, when it may use the admin API: an operator credential holds full scope;
+    /// a non-operator identity provider is governed by `role_bindings.<idp>.<role>.admin_scope` capped by
+    /// `identity-providers.<idp>.max_admin_scope` (refused if no binding grants an `admin_scope`); a key requires
+    /// an admin grant.
+    fn of(outcome: Outcome, keys: &busbar_engine::Keys, live: &Live) -> Option<Self> {
         match outcome {
             Outcome::Verified(Principal::Identity {
                 provider,
                 subject,
                 operator,
+                roles,
                 ..
-            }) => Some(Self {
-                principal: subject,
-                kind: if operator {
-                    "operator"
+            }) => {
+                let scope = if operator {
+                    "full".to_owned()
                 } else {
-                    "identity_provider"
-                },
-                id: provider,
-                // Another provider's identity holds the most restrictive admin scope (rc1's default ceiling).
-                scope: if operator { "full" } else { "read-only" }.to_owned(),
-                verbs: None,
-            }),
+                    let ceiling = live
+                        .idp_max_scope
+                        .iter()
+                        .find(|(p, _)| *p == provider)
+                        .map_or("read-only", |(_, s)| s.as_str());
+                    let mut granted: Option<&str> = None;
+                    for (m, r, s) in &live.admin_bindings {
+                        if *m == provider && (r == "*" || roles.iter().any(|held| held == r)) {
+                            if s == "full" {
+                                granted = Some("full");
+                            } else if granted.is_none() && s == "read-only" {
+                                granted = Some("read-only");
+                            }
+                        }
+                    }
+                    match granted? {
+                        "full" if ceiling == "full" => "full".to_owned(),
+                        _ => "read-only".to_owned(),
+                    }
+                };
+                Some(Self {
+                    principal: subject,
+                    kind: if operator {
+                        "operator"
+                    } else {
+                        "identity_provider"
+                    },
+                    id: provider,
+                    scope,
+                    verbs: None,
+                })
+            }
             Outcome::Verified(Principal::Key {
                 id,
                 admin: Some(scope),
@@ -234,7 +261,7 @@ impl Who {
     }
 
     /// `GET /whoami`: the principal, its credential and its scope.
-    fn view(&self) -> String {
+    fn view(&self, require_if_match: bool) -> String {
         let (id, provider) = match self.kind {
             "key" => (quote(&self.id), "null".to_owned()),
             "operator" => ("null".to_owned(), quote(&self.id)),
@@ -242,7 +269,7 @@ impl Who {
         };
         let verbs_all = self.verbs.is_none();
         format!(
-            r#"{{"principal":{},"credential":{{"kind":{},"id":{id},"provider":{provider},"expires_at":null}},"scope":{},"verbs_all":{verbs_all},"require_if_match":false}}"#,
+            r#"{{"principal":{},"credential":{{"kind":{},"id":{id},"provider":{provider},"expires_at":null}},"scope":{},"verbs_all":{verbs_all},"require_if_match":{require_if_match}}}"#,
             quote(&self.principal),
             quote(self.kind),
             quote(&self.scope),
@@ -289,6 +316,28 @@ struct Live {
     providers: Vec<busbar_config::Provider>,
     configured: String,
     telemetry_disabled: bool,
+    require_if_match: bool,
+    admin_bindings: Vec<(String, String, String)>,
+    idp_max_scope: Vec<(String, String)>,
+}
+
+impl Live {
+    fn from_settled(settled: &Settled) -> Self {
+        let admin_bindings = settled
+            .bindings()
+            .into_iter()
+            .filter_map(|b| b.admin_scope.map(|s| (b.member, b.role, s)))
+            .collect();
+        Self {
+            source: settled.source.clone(),
+            providers: settled.providers.clone(),
+            configured: configured(settled),
+            telemetry_disabled: !settled.telemetry_enabled(),
+            require_if_match: settled.require_if_match(),
+            admin_bindings,
+            idp_max_scope: settled.admin_idp_max_scopes(),
+        }
+    }
 }
 
 /// The admin listener's side of a request.
@@ -398,12 +447,7 @@ impl Admin {
             boot_source: settled.source.0.clone(),
             verifiers,
             groups: Groups::from_config(&settled.source.0),
-            live: RwLock::new(Live {
-                source: settled.source.clone(),
-                providers: settled.providers.clone(),
-                configured: configured(settled),
-                telemetry_disabled: !settled.telemetry_enabled(),
-            }),
+            live: RwLock::new(Live::from_settled(settled)),
             providers_path: settled.providers_path.clone(),
             rebuild: None,
             files: None,
@@ -521,7 +565,7 @@ impl Admin {
                 return None;
             }
         }
-        Who::of(outcome, self.node.keys())
+        Who::of(outcome, self.node.keys(), &self.live())
     }
 
     /// Audits a rejected non-read key route attempt (`key.create`, `key.update`, `key.delete`, `key.rotate`, `key.revoke`).
@@ -587,6 +631,13 @@ impl Admin {
     /// force is refused.
     fn precondition(&self, head: Records<'_>) -> Result<(), Answer> {
         let Some(value) = header(head, "if-match").map(str::trim) else {
+            if self.live().require_if_match {
+                return Err(Answer::refuse(
+                    428,
+                    "precondition_required",
+                    "If-Match header is required when auth.require_if_match is true",
+                ));
+            }
             return Ok(());
         };
         if value == "*" {
@@ -682,7 +733,7 @@ impl Admin {
             ("GET" | "HEAD", "/auth") => tagged(self.admin_auth()),
             ("POST", "/auth/cache/flush") => Answer::new(200, r#"{"flushed":true}"#),
             ("POST", "/restart") => Answer::new(200, r#"{"restarting":true}"#),
-            ("GET" | "HEAD", "/whoami") => Answer::new(200, who.view()),
+            ("GET" | "HEAD", "/whoami") => Answer::new(200, who.view(self.live().require_if_match)),
             ("GET" | "HEAD", "/admin-auth") => tagged(self.admin_auth()),
             ("POST", "/config/rollback") => self.rollback(who, body),
             ("GET" | "HEAD", "/config/versions") => self.versions.list(),
@@ -809,7 +860,7 @@ impl Exchange for Admin {
         } else if let Some(owner) = self
             .issuer
             .as_deref()
-            .filter(|_| path == issuer::CONSENT_PATH)
+            .filter(|_| path == issuer::CONSENT_PATH || path == issuer::OPERATOR_DEVICE_PATH)
         {
             // The issuer's consent page: for an operator the admin chain verifies with full scope and no verb restriction.
             match self.who(head) {
@@ -933,10 +984,12 @@ impl Exchange for Admin {
             }
             whole(out, answer.status, JSON, &body, &extra);
         } else if method == "GET" {
-            if self.exports.as_deref().is_some_and(|h| h.has_scope(path)) {
+            if path == "/metrics"
+                || path == "/metrics/hooks"
+                || self.exports.as_deref().is_some_and(|h| h.has_scope(path))
+            {
                 self.serve_metrics(head, path, out);
-            } else if path == "/metrics"
-                || path.starts_with("/metrics/")
+            } else if path.starts_with("/metrics/")
                 || issuer::owns_path(path)
                 || path.starts_with("/.well-known/")
             {
@@ -969,21 +1022,32 @@ impl Admin {
                 &Answer::refuse(503, "telemetry_disabled", "telemetry is disabled"),
             );
         }
-        if let Some(res) = self.exports.as_deref().and_then(|h| h.render_scope(path)) {
-            match res {
-                Ok((ct, b)) => whole(out, 200, ct.as_bytes(), &String::from_utf8_lossy(&b), &[]),
-                Err(why) => whole(
-                    out,
-                    500,
-                    JSON,
-                    &format!(
-                        r#"{{"error":{{"code":"export_failed","message":{}}}}}"#,
-                        quote(&why)
+        let repr = negotiate_metrics(header(head, "accept"));
+        if repr != MetricsRepr::Json {
+            if let Some(res) = self.exports.as_deref().and_then(|h| h.render_scope(path)) {
+                return match res {
+                    Ok((ct, b)) => {
+                        whole(out, 200, ct.as_bytes(), &String::from_utf8_lossy(&b), &[])
+                    }
+                    Err(why) => whole(
+                        out,
+                        500,
+                        JSON,
+                        &format!(
+                            r#"{{"error":{{"code":"export_failed","message":{}}}}}"#,
+                            quote(&why)
+                        ),
+                        &[],
                     ),
-                    &[],
-                ),
+                };
             }
         }
+        let mut families = busbar_engine::metrics::registry().default_families();
+        if path == "/metrics/hooks" {
+            families.retain(|f| f.name.starts_with("busbar_hook_"));
+        }
+        let (ct, body) = render_builtin_metrics(&families, repr);
+        whole(out, 200, ct, &body, &[]);
     }
 
     fn write_answer<R: Respond>(&self, out: &mut R, answer: &Answer) {
@@ -998,6 +1062,124 @@ impl Admin {
 
     fn write_refusal<R: Respond>(&self, out: &mut R, status: u16) {
         self.write_answer(out, &Answer::new(status, ""));
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MetricsRepr {
+    PlainText,
+    OpenMetrics,
+    Json,
+}
+
+fn negotiate_metrics(accept: Option<&str>) -> MetricsRepr {
+    for item in accept.unwrap_or("").split(',') {
+        let mut p = item.split(';');
+        let media = p.next().unwrap_or("").trim();
+        if p.any(|x| {
+            x.trim()
+                .strip_prefix("q=")
+                .is_some_and(|q| q.trim().parse::<f64>().is_ok_and(|v| v <= 0.0))
+        }) {
+            continue;
+        }
+        match media.to_ascii_lowercase().as_str() {
+            "application/json" => return MetricsRepr::Json,
+            "application/openmetrics-text" => return MetricsRepr::OpenMetrics,
+            "text/plain" => return MetricsRepr::PlainText,
+            _ => {}
+        }
+    }
+    MetricsRepr::PlainText
+}
+
+fn render_builtin_metrics(
+    families: &[busbar_engine::metrics::Family],
+    repr: MetricsRepr,
+) -> (&'static [u8], String) {
+    use busbar_plugin_sdk::export::{
+        FAMILY_COUNTER, FAMILY_GAUGE, FAMILY_SUMMARY, SAMPLE_COUNT, SAMPLE_QUANTILE, SAMPLE_SUM,
+    };
+    let kind = |k| match k {
+        FAMILY_COUNTER => "counter",
+        FAMILY_GAUGE => "gauge",
+        FAMILY_SUMMARY => "summary",
+        _ => "untyped",
+    };
+    let mut out = String::new();
+    if repr == MetricsRepr::Json {
+        let fams: Vec<String> = families
+            .iter()
+            .map(|f| {
+                let samples: Vec<String> = f
+                    .samples
+                    .iter()
+                    .map(|s| {
+                        let lbls = s
+                            .labels
+                            .iter()
+                            .map(|(k, v)| format!("{}:{}", quote(k), quote(v)))
+                            .collect::<Vec<_>>()
+                            .join(",");
+                        format!(r#"{{"labels":{{{lbls}}},"value":{}}}"#, s.value)
+                    })
+                    .collect();
+                format!(
+                    r#"{{"name":{},"type":{},"help":{},"samples":[{}]}}"#,
+                    quote(&f.name),
+                    quote(kind(f.kind)),
+                    quote(&f.help),
+                    samples.join(",")
+                )
+            })
+            .collect();
+        return (JSON, format!(r#"{{"families":[{}]}}"#, fams.join(",")));
+    }
+    for f in families {
+        let help = f.help.replace('\\', "\\\\").replace('\n', "\\n");
+        let _ = write!(
+            out,
+            "# HELP {} {help}\n# TYPE {} {}\n",
+            f.name,
+            f.name,
+            kind(f.kind)
+        );
+        for s in &f.samples {
+            let suf = match s.role {
+                SAMPLE_SUM => "_sum",
+                SAMPLE_COUNT => "_count",
+                _ => "",
+            };
+            let mut lbls: Vec<String> = s
+                .labels
+                .iter()
+                .map(|(k, v)| {
+                    format!(
+                        "{k}=\"{}\"",
+                        v.replace('\\', "\\\\")
+                            .replace('"', "\\\"")
+                            .replace('\n', "\\n")
+                    )
+                })
+                .collect();
+            if s.role == SAMPLE_QUANTILE {
+                lbls.push(format!("quantile=\"{}\"", s.bound));
+            }
+            if lbls.is_empty() {
+                let _ = writeln!(out, "{}{suf} {}", f.name, s.value);
+            } else {
+                let _ = writeln!(out, "{}{suf}{{{}}} {}", f.name, lbls.join(","), s.value);
+            }
+        }
+    }
+    if repr == MetricsRepr::OpenMetrics {
+        out.push_str("# EOF\n");
+        (
+            b"application/openmetrics-text; version=1.0.0; charset=utf-8",
+            out,
+        )
+    } else {
+        (b"text/plain; version=0.0.4; charset=utf-8", out)
     }
 }
 
@@ -1250,7 +1432,7 @@ mod tests {
         let who = judge(Some(full_token.as_str())).expect("admitted");
         assert_eq!(who.principal, format!("key:{full}"));
         assert_eq!(who.scope, "full");
-        assert!(who.view().contains(r#""scope":"full""#));
+        assert!(who.view(false).contains(r#""scope":"full""#));
         assert_eq!(judge(Some(data_token.as_str())), None);
         assert_eq!(judge(None), None, "no credential");
         assert_eq!(judge(Some("bbk_not.a.signed.key")), None);
@@ -1634,6 +1816,101 @@ mod tests {
         );
         assert_eq!(r5_admin.groups.generation(), gen_before);
         assert_eq!(r5_admin.etag(), etag_before);
+    }
+
+    #[test]
+    fn external_idp_admin_scope_requires_role_binding_and_respects_max_admin_scope() {
+        let keys = busbar_engine::Keys::default();
+        let make = |roles: &[&str]| {
+            Outcome::Verified(Principal::Identity {
+                provider: "corp".into(),
+                subject: "alice".into(),
+                operator: false,
+                roles: roles.iter().map(|r| (*r).to_owned()).collect(),
+                replay: None,
+            })
+        };
+        let empty = Live::default();
+        assert!(
+            Who::of(make(&["viewer"]), &keys, &empty).is_none(),
+            "external IdP with zero admin_scope role bindings must be refused"
+        );
+        let capped = Live {
+            admin_bindings: vec![
+                ("corp".into(), "viewer".into(), "read-only".into()),
+                ("corp".into(), "admin".into(), "full".into()),
+            ],
+            idp_max_scope: vec![("corp".into(), "read-only".into())],
+            ..Live::default()
+        };
+        assert!(Who::of(make(&["unbound"]), &keys, &capped).is_none());
+        assert_eq!(
+            Who::of(make(&["viewer"]), &keys, &capped)
+                .expect("viewer admitted")
+                .scope,
+            "read-only"
+        );
+        assert_eq!(
+            Who::of(make(&["admin"]), &keys, &capped)
+                .expect("capped admin")
+                .scope,
+            "read-only"
+        );
+        let full = Live {
+            idp_max_scope: vec![("corp".into(), "full".into())],
+            ..capped
+        };
+        assert_eq!(
+            Who::of(make(&["admin"]), &keys, &full)
+                .expect("full admin")
+                .scope,
+            "full"
+        );
+    }
+
+    #[test]
+    fn require_if_match_enforces_428_and_reports_in_whoami() {
+        let admin = admin(Chain(vec![Link::Keys]), false);
+        wlock(&admin.live).require_if_match = true;
+        let req_head = Reply::new();
+        let err = admin
+            .precondition(Records::new(req_head.as_bytes()))
+            .expect_err("missing If-Match must return 428");
+        assert_eq!(err.status, 428);
+        let who = Who {
+            principal: "op".into(),
+            kind: "operator",
+            id: "admin-tokens".into(),
+            scope: "full".into(),
+            verbs: None,
+        };
+        assert!(who.view(true).contains(r#""require_if_match":true"#));
+    }
+
+    #[test]
+    fn builtin_metrics_renders_prometheus_openmetrics_and_json() {
+        let fam = vec![busbar_engine::metrics::Family {
+            name: "busbar_test_requests_total".into(),
+            help: "Test counter".into(),
+            kind: busbar_plugin_sdk::export::FAMILY_COUNTER,
+            samples: vec![busbar_engine::metrics::Sample {
+                role: busbar_plugin_sdk::export::SAMPLE_VALUE,
+                bound: f64::NAN,
+                value: 42.0,
+                labels: vec![("pool".into(), "fast".into())],
+            }],
+        }];
+        let (ct_prom, body_prom) = render_builtin_metrics(&fam, MetricsRepr::PlainText);
+        assert!(std::str::from_utf8(ct_prom).unwrap().contains("0.0.4"));
+        assert!(body_prom.contains("busbar_test_requests_total{pool=\"fast\"} 42"));
+        let (ct_om, body_om) = render_builtin_metrics(&fam, MetricsRepr::OpenMetrics);
+        assert!(std::str::from_utf8(ct_om)
+            .unwrap()
+            .contains("openmetrics-text"));
+        assert!(body_om.ends_with("# EOF\n"));
+        let (ct_json, body_json) = render_builtin_metrics(&fam, MetricsRepr::Json);
+        assert_eq!(ct_json, JSON);
+        assert!(body_json.contains(r#""name":"busbar_test_requests_total""#));
     }
 }
 #[cfg(test)]

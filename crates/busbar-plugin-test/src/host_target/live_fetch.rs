@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use busbar_contract::crypto::tls;
-use busbar_host::tls::{Client as HostTlsClient, Trust as HostTrust};
+use busbar_host::tls::{Client as HostTlsClient, Roots as HostRoots, Trust as HostTrust};
 use busbar_plugin_sdk::host_side::caller::{Accept, Caller};
 use busbar_plugin_sdk::host_side::needs::{FetchNeed, NeedErr, NeedOut};
 use busbar_plugin_sdk::need::egress;
@@ -257,10 +257,11 @@ impl LiveFetch {
                 } else {
                     let trust = match trust_pem {
                         Some(pem) => HostTrust {
-                            roots: false,
+                            roots: HostRoots::None,
                             anchors: vec![pem],
                             pins: Vec::new(),
                             pin_only: false,
+                            client_identity: None,
                         },
                         None => HostTrust::default(),
                     };

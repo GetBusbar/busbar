@@ -10,8 +10,10 @@
 use std::path::{Path, PathBuf};
 
 use busbar_errors::Refusal;
-use busbar_plugin_sdk::net;
-use busbar_plugin_sdk::yaml::{self, prelude::*};
+use busbar_plugin_sdk::{
+    net,
+    yaml::{self, prelude::*},
+};
 
 /// Legacy 1.5.5 `on_exhausted` fallback member-set key name.
 pub(crate) const LEGACY_FALLBACK_KEY: &str = "fallback_pool";
@@ -796,6 +798,7 @@ pub(crate) fn backfill_bindings(
                 role: EVERY.to_owned(),
                 grants,
                 group: None,
+                admin_scope: None,
             });
         }
     }
