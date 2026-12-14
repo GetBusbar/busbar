@@ -7,7 +7,6 @@
 
 mod auth;
 mod cards;
-mod edit;
 mod exports;
 mod hooks;
 mod launch;
@@ -21,7 +20,6 @@ mod plugins;
 pub mod retired;
 mod rules;
 pub mod stamp;
-pub mod upgrade;
 
 pub use auth::{Binding, Ceiling, Chains, Delegated, Member, Minting, Provisioning, CALLER_GRANT};
 pub use exports::{ExportConfig, ExportDest};
@@ -30,6 +28,7 @@ pub use launch::TlsRefs;
 pub use load::{load, load_as, locate, Key, Provider, SecretInstanceConfig, Settled, Source};
 pub use money::{Group, Limit, Metric, Priced, RateCard};
 pub use planes::{Approval, Entry, Plane, StdioCommand, Walks};
+pub use rules::unmappable;
 
 #[cfg(test)]
 mod cards_tests;

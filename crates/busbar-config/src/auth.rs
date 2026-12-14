@@ -388,9 +388,6 @@ impl Settled {
                 });
             }
         }
-        if self.upgraded {
-            crate::upgrade::backfill_bindings(&doc, &self.chains().data, &mut out);
-        }
         out
     }
 
