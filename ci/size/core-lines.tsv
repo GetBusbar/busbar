@@ -338,10 +338,10 @@ busbar-crypto-backend	1797
 busbar-engine	33656
 busbar-errors	48
 busbar-ffi	5104
-busbar-host	9821
+busbar-host	9817
 busbar-kernel-breaker	1736
 busbar-plugin-sdk	39189
 busbar-ports	2734
 busbar-seal	41
 plugin-loader	21514
-total	161269
+total	161265
