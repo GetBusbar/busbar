@@ -91,6 +91,9 @@ impl Journal {
         };
         let schema = format!("{AUDIT_STORE_SCHEMA}.{}", self.chain_name());
         let mut guard = self.rows();
+        if !self.dirty.load(Ordering::Acquire) {
+            return Ok(());
+        }
         let (last_known, head_known) = (guard.1, guard.2.clone());
         let (added, _, _) = st::host_scan_fold_sync(
             &store,
@@ -162,20 +165,19 @@ impl Journal {
                 Ok(())
             },
         )?;
-        {
-            let mut rows = self.rows();
-            let (held, last, head) = &mut *rows;
-            for row in scanned {
-                if held.len() >= ROWS_MAX {
-                    held.pop_front();
-                }
-                held.push_back(row);
+        let mut rows = self.rows();
+        let (held, last, head) = &mut *rows;
+        for row in scanned {
+            if held.len() >= ROWS_MAX {
+                held.pop_front();
             }
-            *last = (*last).max(scanned_last);
-            if !scanned_head.is_empty() {
-                *head = scanned_head;
-            }
+            held.push_back(row);
         }
+        *last = (*last).max(scanned_last);
+        if !scanned_head.is_empty() {
+            *head = scanned_head;
+        }
+        drop(rows);
         *lock(&self.store) = Some(store);
         Ok(())
     }
@@ -248,8 +250,7 @@ struct SealFields<'a> {
     ts: u64,
     at_ms: u64,
     core: [&'a str; 4],
-    config_generation: Option<u64>,
-    opts: [Option<&'a str>; 4],
+    opts: [Option<&'a str>; 5],
     sections: &'a [&'a str],
     severity: &'a str,
     message: &'a str,
@@ -280,8 +281,6 @@ fn seal_hash(scheme: u64, s: &SealFields<'_>) -> Result<String, String> {
                 push_len(&mut b, f.as_bytes());
             }
             if scheme >= 3 {
-                let gen_b = s.config_generation.map(u64::to_be_bytes);
-                push_opt(&mut b, gen_b.as_ref().map(|g| &g[..]));
                 for opt in s.opts {
                     push_opt(&mut b, opt.map(str::as_bytes));
                 }
@@ -314,25 +313,27 @@ fn build_row(chain: String, seq: u64, prev: &str, row: &AdminRow<'_>, at_ms: u64
     let raw_data = if row.data.is_empty() { "{}" } else { row.data };
     let data = canonical_json(raw_data).unwrap_or_else(|_| "{}".to_owned());
     let (ts, severity) = (at_ms / 1000, row.severity.unwrap_or("info"));
-    let hash = seal_hash(
-        4,
-        &SealFields {
-            prev,
-            seq,
-            ts,
-            at_ms,
-            core: [row.action, row.resource, row.outcome, row.actor],
-            config_generation: None,
-            opts: [row.request_id, row.idempotency_key, row.kind, row.instance],
-            sections: &[],
-            severity,
-            message: row.message,
-            data_canon: &data,
-            s4_opts: [None; 6],
-            unconditional: false,
-        },
-    )
-    .unwrap_or_default();
+    let seal = SealFields {
+        prev,
+        seq,
+        ts,
+        at_ms,
+        core: [row.action, row.resource, row.outcome, row.actor],
+        opts: [
+            None,
+            row.request_id,
+            row.idempotency_key,
+            row.kind,
+            row.instance,
+        ],
+        sections: &[],
+        severity,
+        message: row.message,
+        data_canon: &data,
+        s4_opts: [None; 6],
+        unconditional: false,
+    };
+    let hash = seal_hash(4, &seal).unwrap_or_default();
     let mut text = String::with_capacity(512);
     let _ = write!(
         text,
@@ -349,16 +350,14 @@ fn build_row(chain: String, seq: u64, prev: &str, row: &AdminRow<'_>, at_ms: u64
         quote(severity),
         quote(row.message),
     );
-    (
-        Row {
-            seq,
-            chain,
-            action: row.action.to_owned(),
-            resource: row.resource.to_owned(),
-            text,
-        },
-        hash,
-    )
+    let row = Row {
+        seq,
+        chain,
+        action: row.action.into(),
+        resource: row.resource.into(),
+        text,
+    };
+    (row, hash)
 }
 
 fn json_str<'a>(d: &'a json::Value, k: &str) -> Option<&'a str> {
@@ -371,14 +370,29 @@ fn verify_row_body(
     expected_prev: Option<&str>,
     expected_meta: Option<(&str, &str, &str)>,
 ) -> Result<String, String> {
+    const KNOWN_FIELDS: &str = "chain seq ts at_ms action resource outcome principal prev_hash scheme config_generation sections_changed request_id client_request_id idempotency_key operation_id trace_id on_behalf_of before_digest after_digest kind instance severity message unconditional data hash";
     let d = json::parse_value(format!("{body}}}").as_bytes()).map_err(|e| format!("body: {e}"))?;
+    if d.as_object().is_none_or(|o| {
+        !o.iter()
+            .all(|(k, _)| KNOWN_FIELDS.split(' ').any(|w| w == k))
+    }) {
+        return Err("unknown audit field".into());
+    }
     let u64_of = |k| {
         d.get(k)
             .and_then(json::Value::as_u64)
             .ok_or_else(|| format!("missing {k}"))
     };
     let req_s = |k| json_str(&d, k).ok_or_else(|| format!("missing {k}"));
-    let (seq, ts, scheme) = (u64_of("seq")?, u64_of("ts")?, u64_of("scheme").unwrap_or(1));
+    let opt_s = |k| match d.get(k) {
+        None => Ok(None),
+        Some(v) if v.is_null() => Ok(None),
+        Some(v) => v.as_str().map(Some).ok_or_else(|| format!("invalid {k}")),
+    };
+    let scheme = d
+        .get("scheme")
+        .map_or(Ok(1), |v| v.as_u64().ok_or("invalid scheme"))?;
+    let (seq, ts) = (u64_of("seq")?, u64_of("ts")?);
     let (ch, prev, act, res, out, actor, hash) = (
         req_s("chain")?,
         req_s("prev_hash")?,
@@ -396,45 +410,65 @@ fn verify_row_body(
     {
         return Err("integrity check failed".into());
     }
-    let sections: Vec<&str> = d
-        .get("sections_changed")
-        .and_then(json::Value::as_array)
-        .map(|a| a.iter().filter_map(json::Value::as_str).collect())
-        .unwrap_or_default();
+    let sections: Vec<&str> = match d.get("sections_changed") {
+        None => Vec::new(),
+        Some(v) if v.is_null() && scheme < 3 => Vec::new(),
+        Some(v) => v
+            .as_array()
+            .ok_or("invalid sections_changed")?
+            .iter()
+            .map(|e| e.as_str().ok_or("invalid sections_changed"))
+            .collect::<Result<Vec<_>, _>>()?,
+    };
     let mut data_canon = String::new();
     match d.get("data") {
-        Some(val) => canonical_val(val, &mut data_canon)?,
-        None => data_canon.push_str("{}"),
+        Some(v) if v.as_object().is_some() => canonical_val(v, &mut data_canon)?,
+        Some(_) => return Err("invalid data".into()),
+        None if scheme < 3 => data_canon.push_str("{}"),
+        None => return Err("missing data".into()),
     }
+    let at_ms = match d.get("at_ms") {
+        None if scheme < 4 => ts.saturating_mul(1000),
+        Some(v) if v.is_null() && scheme < 4 => ts.saturating_mul(1000),
+        Some(v) => v.as_u64().ok_or("invalid at_ms")?,
+        None => return Err("missing at_ms".into()),
+    };
+    let str_or = |k, def| match d.get(k) {
+        None if scheme < 3 => Ok(def),
+        Some(v) => v.as_str().ok_or_else(|| format!("invalid {k}")),
+        None => Err(format!("missing {k}")),
+    };
+    let unconditional = match d.get("unconditional") {
+        None => false,
+        Some(v) if v.is_null() => false,
+        Some(v) => v.as_bool().ok_or("invalid unconditional")?,
+    };
     let seal = SealFields {
         prev,
         seq,
         ts,
-        at_ms: u64_of("at_ms").unwrap_or_else(|_| ts.saturating_mul(1000)),
+        at_ms,
         core: [act, res, out, actor],
-        config_generation: u64_of("config_generation").ok(),
         opts: [
-            json_str(&d, "request_id"),
-            json_str(&d, "idempotency_key"),
-            json_str(&d, "kind"),
-            json_str(&d, "instance"),
+            opt_s("config_generation")?,
+            opt_s("request_id")?,
+            opt_s("idempotency_key")?,
+            opt_s("kind")?,
+            opt_s("instance")?,
         ],
         sections: &sections,
-        severity: json_str(&d, "severity").unwrap_or("info"),
-        message: json_str(&d, "message").unwrap_or_default(),
+        severity: str_or("severity", "info")?,
+        message: str_or("message", "")?,
         data_canon: &data_canon,
         s4_opts: [
-            json_str(&d, "client_request_id"),
-            json_str(&d, "trace_id"),
-            json_str(&d, "operation_id"),
-            json_str(&d, "on_behalf_of"),
-            json_str(&d, "before_digest"),
-            json_str(&d, "after_digest"),
+            opt_s("client_request_id")?,
+            opt_s("trace_id")?,
+            opt_s("operation_id")?,
+            opt_s("on_behalf_of")?,
+            opt_s("before_digest")?,
+            opt_s("after_digest")?,
         ],
-        unconditional: d
-            .get("unconditional")
-            .and_then(json::Value::as_bool)
-            .unwrap_or(false),
+        unconditional,
     };
     let legacy_ok = scheme == 1
         && body
@@ -467,16 +501,14 @@ fn parse_stored_row(
     };
     let hash = verify_row_body(body, seq, Some(expected_prev), Some((ch, act, res)))
         .map_err(|why| err(&why))?;
-    Ok((
-        Row {
-            seq,
-            chain: ch.to_owned(),
-            action: act.to_owned(),
-            resource: res.to_owned(),
-            text: body.to_owned(),
-        },
-        hash,
-    ))
+    let row = Row {
+        seq,
+        chain: ch.into(),
+        action: act.into(),
+        resource: res.into(),
+        text: body.into(),
+    };
+    Ok((row, hash))
 }
 
 fn push_row(state: &mut (VecDeque<Row>, u64, String), row: Row, hash: String) {
@@ -540,14 +572,23 @@ pub struct AdminRow<'a> {
 }
 
 impl Ledger {
-    pub fn admin(&self, action: &str, resource: &str, outcome: &str, actor: &str) {
-        self.admin_typed(&AdminRow {
+    fn admin_row<'a>(
+        action: &'a str,
+        resource: &'a str,
+        outcome: &'a str,
+        actor: &'a str,
+    ) -> AdminRow<'a> {
+        AdminRow {
             action,
             resource,
             outcome,
             actor,
             ..AdminRow::default()
-        });
+        }
+    }
+
+    pub fn admin(&self, action: &str, resource: &str, outcome: &str, actor: &str) {
+        self.admin_typed(&Self::admin_row(action, resource, outcome, actor));
     }
 
     pub fn try_admin(
@@ -557,13 +598,7 @@ impl Ledger {
         outcome: &str,
         actor: &str,
     ) -> Result<(), String> {
-        self.try_admin_typed(&AdminRow {
-            action,
-            resource,
-            outcome,
-            actor,
-            ..AdminRow::default()
-        })
+        self.try_admin_typed(&Self::admin_row(action, resource, outcome, actor))
     }
 
     pub fn admin_typed(&self, row: &AdminRow<'_>) {
@@ -582,13 +617,7 @@ impl Ledger {
         actor: &str,
     ) -> Result<PreparedAudit<'_>, String> {
         self.prepare_audit_row(
-            &AdminRow {
-                action,
-                resource,
-                outcome: "applied",
-                actor,
-                ..AdminRow::default()
-            },
+            &Self::admin_row(action, resource, "applied", actor),
             now_ms(),
         )
     }
@@ -631,14 +660,15 @@ impl Ledger {
         for _ in 0..8 {
             let staged = self.prepare_audit_row(row, at_ms)?;
             if let Some(ref store) = store {
-                if !st::host_cas_sync(
+                let cas = st::host_cas_sync(
                     store,
                     AUDIT_STORE_INSTANCE,
                     &staged.schema,
                     &staged.key,
                     None,
                     &staged.bytes,
-                )? {
+                )?;
+                if !cas {
                     let seq = staged.row.seq;
                     if !staged.resync_if_present(store)? {
                         return Err(format!("audit journal seq {seq} conflicted but is missing"));
@@ -653,22 +683,21 @@ impl Ledger {
     }
 
     pub fn verify(&self) -> String {
-        let mut findings: Vec<String> = Vec::new();
-        if let Some(broken) = self.state().amendments.verify() {
-            findings.push(format!("amendment chain: {broken}"));
-        }
+        let mut findings: Vec<String> = self
+            .state()
+            .amendments
+            .verify()
+            .map(|b| format!("amendment chain: {b}"))
+            .into_iter()
+            .collect();
         if let Err(why) = self.journal.resync_if_dirty() {
             findings.push(format!("audit journal resync failed: {why}"));
         }
         let rows = self.journal.rows();
         let mut prev = rows.0.front().is_some_and(|r| r.seq == 1).then(String::new);
         for r in &rows.0 {
-            match verify_row_body(
-                &r.text,
-                r.seq,
-                prev.as_deref(),
-                Some((&r.chain, &r.action, &r.resource)),
-            ) {
+            let meta = Some((r.chain.as_str(), r.action.as_str(), r.resource.as_str()));
+            match verify_row_body(&r.text, r.seq, prev.as_deref(), meta) {
                 Ok(hash) => prev = Some(hash),
                 Err(why) => {
                     findings.push(format!("audit row {} failed verification: {why}", r.seq));
@@ -700,9 +729,8 @@ impl Ledger {
             }
         }
         let _ = self.journal.resync_if_dirty();
-        self.journal
-            .rows()
-            .0
+        let rows = self.journal.rows();
+        rows.0
             .iter()
             .filter(|r| r.seq > after && r.admitted(action, resource, chain))
             .take(max)
@@ -722,17 +750,10 @@ impl Ledger {
                 "action" => action = Some(value),
                 "resource" => resource = Some(value),
                 "chain" => chain = Some(value),
+                "order" if value == "desc" => descending = true,
+                "order" if value == "asc" => descending = false,
                 "order" => {
-                    descending = match value {
-                        "desc" => true,
-                        "asc" => false,
-                        _ => {
-                            return Err((
-                                "invalid_query_value",
-                                "invalid `order: expected asc|desc`",
-                            ))
-                        }
-                    };
+                    return Err(("invalid_query_value", "invalid `order: expected asc|desc`"))
                 }
                 "limit" => {
                     limit = value
@@ -745,7 +766,7 @@ impl Ledger {
                     after = Some(
                         audit_position(value)
                             .ok_or(("malformed_cursor", "invalid pagination cursor"))?,
-                    )
+                    );
                 }
                 _ => {}
             }
@@ -784,12 +805,10 @@ impl Ledger {
         }
         let retained = (held.front().map(|r| r.seq), held.back().map(|r| r.seq));
         drop(rows);
-        let text =
-            |seq: Option<u64>| seq.map_or_else(|| "null".to_owned(), |s| format!(r#""{s}""#));
-        let next = match (more, last) {
-            (true, Some(s)) => format!(r#""a1.{s}""#),
-            _ => "null".to_owned(),
-        };
+        let text = |seq: Option<u64>| seq.map_or_else(|| "null".into(), |s| format!(r#""{s}""#));
+        let next = last
+            .filter(|_| more)
+            .map_or_else(|| "null".into(), |s| format!(r#""a1.{s}""#));
         Ok(format!(
             r#"{{"items":[{items}],"next_cursor":{next},"returned_from":{},"returned_to":{},"retained_from":{},"retained_to":{},"chains":[],"retention_limit":"{ROWS_MAX}","semantics":"exact","complete":{},"late":false,"late_rows":[],"overflow":false,"missing":[],"truncated":{more}}}"#,
             text(first),
@@ -889,11 +908,21 @@ mod tests {
                 .1,
             ht
         );
-        // R4-02: tampering data or message on a Scheme 4 row must fail verification.
+        // R4-02 / R5-02: tampering data, message, typed fields, or injecting unknown keys must fail closed.
         for bad_text in [
             rt.text.replace(r#""a":1"#, r#""a":9"#),
             rt.text
                 .replace(r#""message":"minted""#, r#""message":"forged""#),
+            rt.text
+                .replace(r#""sections_changed":[]"#, r#""sections_changed":[123]"#),
+            rt.text
+                .replace(r#""request_id":null"#, r#""request_id":123"#),
+            rt.text
+                .replace(r#""unconditional":null"#, r#""unconditional":"yes""#),
+            rt.text.replace(
+                r#""data":{"a":1,"b":2}"#,
+                r#""data":{"a":1,"b":2},"evil":1"#,
+            ),
         ] {
             let bv = encode_stored_row(&Row {
                 text: bad_text,
