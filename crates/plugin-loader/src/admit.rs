@@ -408,8 +408,8 @@ pub(crate) fn checked(
         );
     }
     let stamp_crypto = scan::text(&stamp.crypto);
-    let effective_crypto = if !fips_strict && !facts.external_plugins && stamp_crypto == "external"
-    {
+    let strict = fips_strict || crate::sign::is_fips_active();
+    let effective_crypto = if !strict && !facts.external_plugins && stamp_crypto == "external" {
         "host"
     } else {
         stamp_crypto

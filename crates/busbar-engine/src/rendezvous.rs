@@ -1092,6 +1092,14 @@ pub(crate) struct HeldCall {
     pub forward_pending: bool,
     pub forward_member: Option<String>,
     pub finish: bool,
+    pub standing: Option<crate::standing::OwnedStanding>,
+}
+
+async fn wait_standing_lost(standing: &mut Option<crate::standing::OwnedStanding>) -> &'static str {
+    match standing.as_mut() {
+        Some(s) => s.lost().await,
+        None => std::future::pending().await,
+    }
 }
 
 #[derive(Default)]
@@ -1485,8 +1493,21 @@ async fn drive_held_call(mut call: HeldCall) {
         }
         let sleep_dur = deadline.saturating_duration_since(now);
         let mut leg_events = Vec::new();
+        if call
+            .standing
+            .as_ref()
+            .and_then(crate::standing::OwnedStanding::now_lost)
+            .is_some()
+        {
+            call.unit.end = End::Failed;
+            break;
+        }
         if let Some(p_leg) = provider_leg.as_mut() {
             tokio::select! {
+                _ = wait_standing_lost(&mut call.standing) => {
+                    call.unit.end = End::Failed;
+                    break;
+                }
                 res = call.caller_leg.socket.recv_from(&mut udp_c) => {
                     if let Ok((n, from)) = res {
                         let _ = call.caller_leg.on_udp(from, &udp_c[..n], &mut leg_events).await;
@@ -1504,6 +1525,10 @@ async fn drive_held_call(mut call: HeldCall) {
             }
         } else {
             tokio::select! {
+                _ = wait_standing_lost(&mut call.standing) => {
+                    call.unit.end = End::Failed;
+                    break;
+                }
                 res = call.caller_leg.socket.recv_from(&mut udp_c) => {
                     if let Ok((n, from)) = res {
                         let _ = call.caller_leg.on_udp(from, &udp_c[..n], &mut leg_events).await;
@@ -1745,14 +1770,16 @@ async fn drain_turn(
                     .find(flags, limit, &key, caller_scope.as_ref())
                     .await
                 {
-                    let _ = encode_lookup_hits(&mut hits, &[(at, k.as_slice(), v.as_slice())]);
+                    encode_lookup_hits(&mut hits, &[(at, k.as_slice(), v.as_slice())])
+                        .map_err(|_| "rendezvous lookup reply exceeded buffer limit".to_owned())?;
                 }
             }
             pieces.push((p::P_LOOKUP, hits.as_bytes().to_vec()));
         }
         if !committed.is_empty() {
             let mut arg = Reply::new();
-            let _ = encode_committed(&mut arg, &committed);
+            encode_committed(&mut arg, &committed)
+                .map_err(|_| "rendezvous commit reply exceeded buffer limit".to_owned())?;
             pieces.push((p::P_COMMITTED, arg.as_bytes().to_vec()));
         }
         if !turn.entitles.is_empty() {
@@ -1768,7 +1795,8 @@ async fn drain_turn(
                 })
                 .collect();
             let mut arg = Reply::new();
-            let _ = encode_entitle_answers(&mut arg, &granted);
+            encode_entitle_answers(&mut arg, &granted)
+                .map_err(|_| "rendezvous entitle reply exceeded buffer limit".to_owned())?;
             pieces.push((p::P_ENTITLE, arg.as_bytes().to_vec()));
         }
         let had_work = !pieces.is_empty() || !leg_events.is_empty();

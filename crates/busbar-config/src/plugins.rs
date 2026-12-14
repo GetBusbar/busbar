@@ -193,11 +193,15 @@ pub(crate) fn read(doc: &Value) -> Result<Plugins, Refusal> {
     let dir = block
         .and_then(|b| text(b, "dir"))
         .unwrap_or_else(|| DEFAULT_DIR.to_owned());
+    let fips_strict = trust
+        .and_then(|t| t.get("fips_strict"))
+        .and_then(Value::as_bool)
+        .unwrap_or(busbar_host::FIPS_VALIDATED_MODE);
     Ok(Plugins {
         enabled: flag(block, "enabled"),
         dir,
         allow_untrusted,
-        fips_strict: flag(trust, "fips_strict"),
+        fips_strict,
         publishers,
         min_versions,
         store: doc.get("store").and_then(|s| text(s, "module")),

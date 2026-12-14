@@ -16,12 +16,30 @@ fn idp() -> &'static Idp {
     use base64::Engine as _;
     static IDP: std::sync::OnceLock<Idp> = std::sync::OnceLock::new();
     IDP.get_or_init(|| {
-        let certificate = busbar_contract::crypto::testing::cert::generate_simple_self_signed(vec!["127.0.0.1".into()])
-            .expect("the local IdP certificate");
-        let signing_key = busbar_contract::crypto::ecdsa_p256::from_pkcs8(
-            &certificate.signing_key.serialize_der(),
-        )
-        .expect("the IdP's P-256 signing key");
+        let ca_key = busbar_contract::crypto::testing::cert::KeyPair::generate()
+            .expect("the local IdP CA key");
+        let mut ca_params =
+            busbar_contract::crypto::testing::cert::CertificateParams::new(Vec::new())
+                .expect("the local IdP CA params");
+        ca_params.is_ca = busbar_contract::crypto::testing::cert::IsCa::Ca(
+            busbar_contract::crypto::testing::cert::BasicConstraints::Unconstrained,
+        );
+        let ca = ca_params
+            .self_signed(&ca_key)
+            .expect("the local IdP CA certificate");
+        let issuer = busbar_contract::crypto::testing::cert::Issuer::new(ca_params, ca_key);
+        let leaf_key = busbar_contract::crypto::testing::cert::KeyPair::generate()
+            .expect("the local IdP leaf key");
+        let leaf_params = busbar_contract::crypto::testing::cert::CertificateParams::new(vec![
+            "127.0.0.1".into(),
+        ])
+        .expect("the local IdP leaf params");
+        let leaf = leaf_params
+            .signed_by(&leaf_key, &issuer)
+            .expect("the local IdP leaf certificate");
+        let signing_key =
+            busbar_contract::crypto::ecdsa_p256::from_pkcs8(&leaf_key.serialize_der())
+                .expect("the IdP's P-256 signing key");
         let point = &signing_key.public_key();
         let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
         let jwks = json::json!({"keys": [{
@@ -29,13 +47,15 @@ fn idp() -> &'static Idp {
             "x": b64.encode(&point[1..33]), "y": b64.encode(&point[33..65]),
         }]})
         .to_string();
-        let cert_pem = certificate.cert.pem();
+        let cert_pem = ca.pem();
         let private = rustls_pki_types::PrivateKeyDer::Pkcs8(
-            rustls_pki_types::PrivatePkcs8KeyDer::from(certificate.signing_key.serialize_der()),
+            rustls_pki_types::PrivatePkcs8KeyDer::from(leaf_key.serialize_der()),
         );
         let tls = busbar_contract::crypto::tls::server_config(|b| {
-            b.with_no_client_auth()
-                .with_single_cert(vec![certificate.cert.der().clone()], private)
+            b.with_no_client_auth().with_single_cert(
+                vec![leaf.der().clone()],
+                private,
+            )
         })
         .expect("the IdP TLS certificate");
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("the local IdP port");

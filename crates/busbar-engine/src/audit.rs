@@ -896,7 +896,7 @@ impl Ledger {
         };
         if money {
             let unsaved = self.latch.unsaved();
-            if unsaved != 0 && self.latch.stalled(unsaved, now_ms()) {
+            if self.latch.stalled(unsaved, now_ms()) {
                 return fail(
                     Metric::Budget,
                     "money has not been committed within the stall limit".into(),

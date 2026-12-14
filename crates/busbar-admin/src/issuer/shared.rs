@@ -416,7 +416,7 @@ impl Kept {
         mut f: impl FnMut(&mut T, u64) -> Result<Swap<R>, StorageError> + Send,
     ) -> Result<Option<R>, StorageError>
     where
-        T: Serialize + DeserializeOwned + Default + Send,
+        T: Serialize + DeserializeOwned + Default + Send + 'static,
         R: Send,
     {
         let family_id = family.map(digest);
@@ -468,10 +468,9 @@ impl Kept {
             let schema = atomic(name);
             rows.push(Row::Guard(schema.clone(), id.to_owned(), raw.clone()));
             rows.push(Row::Put(schema, id.to_owned(), written));
-            if name == "bucket" {
-                let bucket: Bucket = decode(name, &encode(name, &value)?)?;
+            if let Some(bucket) = (&value as &dyn std::any::Any).downcast_ref::<Bucket>() {
                 let previous: Option<Cell<Bucket>> = live_of(name, raw.as_deref())?;
-                self.indexes(&mut rows, &bucket, previous.map(|c| c.b), now)
+                self.indexes(&mut rows, bucket, previous.map(|c| c.b), now)
                     .await?;
             }
             if self.commit(&rows).await? {
