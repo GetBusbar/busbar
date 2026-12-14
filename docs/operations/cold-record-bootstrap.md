@@ -1,5 +1,11 @@
 # Cold record bootstrap
 
+> **1.6.0 status:** `BUSBAR_RECORD_BOOTSTRAP_RECEIPT` and the `record-quota-bootstrap:` host
+> entitlement are **not implemented in Busbar 1.6.0** (this document describes the planned cold
+> record bootstrap design). Setting `BUSBAR_RECORD_BOOTSTRAP_RECEIPT` has no effect in 1.6.0;
+> use `--principal-transition <fresh.json> --transition-action initialize-fresh` (or
+> `initialize-fresh-and-serve` for ephemeral stores) to initialize a principal namespace.
+
 A plugin rebuilding durable aggregate metadata may ask the existing service
 `Services.entitled(handle, "record-quota-bootstrap:")`. This is a host capability,
 reserved before ordinary principal scopes. It is false unless the process operator

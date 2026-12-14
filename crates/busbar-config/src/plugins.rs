@@ -54,8 +54,15 @@ fn parse_fetch_entry(i: usize, entry: &Value) -> Result<FetchSpec, Refusal> {
         let (own, repo) = rp
             .split_once('/')
             .ok_or_else(|| bad("release expects `org/repo@tag`"))?;
-        if own.is_empty() || repo.is_empty() || repo.contains('/') || tag.is_empty() {
-            return Err(bad("release expects `org/repo@tag`"));
+        if !own.eq_ignore_ascii_case("GetBusbar")
+            || repo.is_empty()
+            || repo.contains('/')
+            || repo.contains("..")
+            || tag.is_empty()
+            || tag.contains('/')
+            || tag.contains("..")
+        {
+            return Err(bad("release expects `GetBusbar/<repo>@<tag>`"));
         }
         let f = fname_opt
             .clone()
@@ -193,10 +200,15 @@ pub(crate) fn read(doc: &Value) -> Result<Plugins, Refusal> {
     let dir = block
         .and_then(|b| text(b, "dir"))
         .unwrap_or_else(|| DEFAULT_DIR.to_owned());
-    let fips_strict = trust
+    let fips_strict = match trust
         .and_then(|t| t.get("fips_strict"))
-        .and_then(Value::as_bool)
-        .unwrap_or(busbar_host::FIPS_VALIDATED_MODE);
+        .filter(|v| !v.is_null())
+    {
+        Some(v) => v
+            .as_bool()
+            .ok_or_else(|| refuse("plugins.trust.fips_strict: expected a boolean".into()))?,
+        None => busbar_host::FIPS_VALIDATED_MODE,
+    };
     Ok(Plugins {
         enabled: flag(block, "enabled"),
         dir,
@@ -294,5 +306,14 @@ mod tests {
         assert_eq!(p.fetch[2].sha256.as_deref(), Some(sha.as_str()));
         assert!(crate::load::read("plugins:\n  fetch:\n    - bogus: \"nope\"\n").is_err());
         assert!(crate::load::read("plugins:\n  fetch:\n    - release: \"bad-no-at\"\n").is_err());
+        assert!(
+            crate::load::read("plugins:\n  fetch:\n    - release: \"OtherOrg/repo@v1.0.0\"\n")
+                .is_err()
+        );
+        assert!(crate::load::read(
+            "plugins:\n  fetch:\n    - release: \"GetBusbar/repo@v1/evil\"\n"
+        )
+        .is_err());
+        assert!(crate::load::read("plugins:\n  trust:\n    fips_strict: \"yes\"\n").is_err());
     }
 }

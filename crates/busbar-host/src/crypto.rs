@@ -145,9 +145,14 @@ impl Gcm {
     }
 }
 
-static SEAL_GCM_CACHE: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashMap<[u8; 32], std::sync::Arc<Gcm>>>,
-> = std::sync::LazyLock::new(Default::default);
+#[derive(Default)]
+struct SealGcmCache {
+    entries: std::collections::HashMap<[u8; 32], std::sync::Arc<Gcm>>,
+    order: std::collections::VecDeque<[u8; 32]>,
+}
+
+static SEAL_GCM_CACHE: std::sync::LazyLock<std::sync::Mutex<SealGcmCache>> =
+    std::sync::LazyLock::new(Default::default);
 
 fn cached_seal_gcm(key: &[u8]) -> Result<std::sync::Arc<Gcm>, u32> {
     const MAX_CACHED_KEYS: usize = 1024;
@@ -155,14 +160,19 @@ fn cached_seal_gcm(key: &[u8]) -> Result<std::sync::Arc<Gcm>, u32> {
     let mut cache = SEAL_GCM_CACHE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(existing) = cache.get(&id) {
+    if let Some(existing) = cache.entries.get(&id) {
         return Ok(std::sync::Arc::clone(existing));
     }
-    if cache.len() >= MAX_CACHED_KEYS {
-        return Err(cs::LIMIT);
-    }
     let gcm = std::sync::Arc::new(Gcm::new(key).map_err(status)?);
-    cache.insert(id, std::sync::Arc::clone(&gcm));
+    while cache.entries.len() >= MAX_CACHED_KEYS {
+        if let Some(old) = cache.order.pop_front() {
+            cache.entries.remove(&old);
+        } else {
+            break;
+        }
+    }
+    cache.order.push_back(id);
+    cache.entries.insert(id, std::sync::Arc::clone(&gcm));
     Ok(gcm)
 }
 
@@ -406,5 +416,14 @@ mod tests {
             std::sync::Arc::ptr_eq(&a, &b),
             "AEAD_SEAL must reuse persistent Gcm instance so SP 800-38D counter is never reset"
         );
+        for i in 0u32..1100 {
+            let mut k = [0u8; 32];
+            k[..4].copy_from_slice(&i.to_le_bytes());
+            k[4] = 0x99;
+            assert!(
+                cached_seal_gcm(&k).is_ok(),
+                "AEAD_SEAL cache must evict FIFO past 1024 keys instead of returning LIMIT"
+            );
+        }
     }
 }

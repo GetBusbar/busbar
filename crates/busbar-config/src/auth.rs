@@ -6,6 +6,7 @@
 //! whose module an auth plugin answers; and rc1's rules over `auth.role_bindings`' plane grants and over a `keys` chain
 //! no admin credential can mint for.
 
+use crate::load::DocExt as _;
 use busbar_errors::Refusal;
 use busbar_plugin_sdk::yaml::prelude::*;
 
@@ -140,9 +141,7 @@ impl Settled {
     /// [`Self::signing_key`] reads its own.
     pub fn signing_keys_verify_only(&self) -> Vec<crate::Key> {
         let doc = document(&self.source.0).unwrap_or(Value::Null);
-        doc.get("auth")
-            .and_then(|auth| auth.get("signing_keys_verify_only"))
-            .and_then(Value::as_sequence)
+        doc.at_seq("auth", "signing_keys_verify_only")
             .into_iter()
             .flatten()
             .map(secret_reference)
@@ -190,11 +189,7 @@ impl Settled {
                 .flatten()
                 .find_map(|(name, entry)| {
                     let name = name.as_str()?;
-                    let module = entry
-                        .get("module")
-                        .and_then(Value::as_str)
-                        .unwrap_or(name)
-                        .trim();
+                    let module = entry.str_of("module").unwrap_or(name).trim();
                     operator_modules.contains(&module).then_some(name)
                 });
             if let Some(op) = configured_op.or_else(|| operator_modules.first().copied()) {
@@ -210,7 +205,7 @@ impl Settled {
     pub fn provisioning(&self) -> Vec<Provisioning> {
         let doc = document(&self.source.0).unwrap_or(Value::Null);
         let mut out = Vec::new();
-        let Some(providers) = doc.get("identity-providers").and_then(Value::as_mapping) else {
+        let Some(providers) = doc.map_of("identity-providers") else {
             return out;
         };
         for (name, entry) in providers {
@@ -223,7 +218,7 @@ impl Settled {
             else {
                 continue;
             };
-            let enabled = prov.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+            let enabled = prov.bool_of("enabled").unwrap_or(true);
             if !enabled {
                 continue;
             }
@@ -250,9 +245,7 @@ impl Settled {
     pub fn judge_mint_path(&self, operator_modules: &[&str]) -> Vec<String> {
         let doc = document(&self.source.0).unwrap_or(Value::Null);
         let written: Option<Vec<&str>> = doc
-            .get("auth")
-            .and_then(|a| a.get("admin_auth"))
-            .and_then(Value::as_sequence)
+            .at_seq("auth", "admin_auth")
             .map(|names| names.iter().filter_map(Value::as_str).collect());
         if written.as_ref().is_some_and(Vec::is_empty) {
             return vec![Refusal::new(
@@ -311,22 +304,18 @@ impl Settled {
     /// Whether `auth.require_if_match: true` requires `If-Match` on admin config writes.
     pub fn require_if_match(&self) -> bool {
         let doc = document(&self.source.0).unwrap_or(Value::Null);
-        doc.get("auth")
-            .and_then(|a| a.get("require_if_match"))
-            .and_then(Value::as_bool)
-            == Some(true)
+        doc.at_bool("auth", "require_if_match") == Some(true)
     }
 
     /// Per-identity-provider `max_admin_scope` ceilings (`"full"` or `"read-only"`, default `"read-only"`).
     pub fn admin_idp_max_scopes(&self) -> Vec<(String, String)> {
         let doc = document(&self.source.0).unwrap_or(Value::Null);
-        doc.get("identity-providers")
-            .and_then(Value::as_mapping)
+        doc.map_of("identity-providers")
             .into_iter()
             .flatten()
             .filter_map(|(name, entry)| {
                 let name = name.as_str()?;
-                let scope = match entry.get("max_admin_scope").and_then(Value::as_str) {
+                let scope = match entry.str_of("max_admin_scope") {
                     Some("full") => "full",
                     _ => "read-only",
                 };
@@ -339,28 +328,23 @@ impl Settled {
     /// `allowed_<term>` field and the names its list holds; a field that is not a list holds none), in config order.
     pub fn bindings(&self) -> Vec<Binding> {
         let doc = document(&self.source.0).unwrap_or(Value::Null);
-        let bindings = doc
-            .get("auth")
-            .and_then(|a| a.get("role_bindings"))
-            .and_then(Value::as_mapping);
+        let bindings = doc.at_map("auth", "role_bindings");
         let mut out = Vec::new();
         for (member, roles) in bindings.into_iter().flatten() {
             let Some(member) = member.as_str() else {
                 continue;
             };
-            for (role, binding) in roles.as_mapping().into_iter().flatten() {
+            for (role, binding) in roles.pairs() {
                 let grants = binding
-                    .as_mapping()
-                    .into_iter()
-                    .flatten()
+                    .pairs()
+                    .iter()
                     .filter_map(|(field, list)| {
                         let field = field
                             .as_str()
                             .filter(|f| f.starts_with(GRANT) || *f == CALLER_GRANT)?;
                         let names: Vec<String> = list
-                            .as_sequence()
-                            .into_iter()
-                            .flatten()
+                            .items()
+                            .iter()
                             .filter_map(Value::as_str)
                             .map(str::to_owned)
                             .collect();
@@ -368,14 +352,12 @@ impl Settled {
                     })
                     .collect();
                 let group = binding
-                    .get("group")
-                    .and_then(Value::as_str)
+                    .str_of("group")
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(str::to_owned);
                 let admin_scope = binding
-                    .get("admin_scope")
-                    .and_then(Value::as_str)
+                    .str_of("admin_scope")
                     .map(str::trim)
                     .filter(|s| matches!(*s, "read-only" | "full"))
                     .map(str::to_owned);
@@ -395,16 +377,13 @@ impl Settled {
     /// term of a loaded plane (`planes`). One coded line per field that names none.
     pub fn judge_bindings(&self, planes: &[Plane]) -> Vec<String> {
         let doc = document(&self.source.0).unwrap_or(Value::Null);
-        let bindings = doc
-            .get("auth")
-            .and_then(|a| a.get("role_bindings"))
-            .and_then(Value::as_mapping);
+        let bindings = doc.at_map("auth", "role_bindings");
         let mut out = Vec::new();
         for (module, roles) in bindings.into_iter().flatten() {
             let module = module.as_str().unwrap_or_default();
-            for (role, binding) in roles.as_mapping().into_iter().flatten() {
+            for (role, binding) in roles.pairs() {
                 let role = role.as_str().unwrap_or_default();
-                for (field, _) in binding.as_mapping().into_iter().flatten() {
+                for (field, _) in binding.pairs() {
                     let Some(field) = field.as_str() else {
                         continue;
                     };
@@ -484,8 +463,8 @@ fn member(word: &str, providers: Option<&Value>) -> Member {
 /// resolved text, or the reference as written when it does not resolve (the plugin refuses it at open). Any other
 /// value is written as it is.
 fn reference(value: &Value, out: &mut String) {
-    let env = value.get("env").and_then(Value::as_str);
-    let file = value.get("file").and_then(Value::as_str);
+    let env = value.str_of("env");
+    let file = value.str_of("file");
     let resolved = match (env, file) {
         (Some(var), _) => std::env::var(var).ok(),
         (None, Some(path)) => std::fs::read_to_string(path)
@@ -576,14 +555,13 @@ impl Settled {
             return Vec::new();
         };
         fn mode(entry: &Value) -> Option<&str> {
-            entry.get("upstream_credentials").and_then(Value::as_str)
+            entry.str_of("upstream_credentials")
         }
         let default = mode(block);
         block
-            .as_mapping()
-            .into_iter()
-            .flatten()
-            .filter(|(_, entry)| entry.get("members").and_then(Value::as_sequence).is_some())
+            .pairs()
+            .iter()
+            .filter(|(_, entry)| entry.seq_of("members").is_some())
             .filter(|(_, entry)| mode(entry).or(default) == Some("passthrough"))
             .filter_map(|(name, _)| name.as_str().map(str::to_owned))
             .collect()
@@ -620,14 +598,13 @@ impl Settled {
     /// Each identity provider's `issued_kinds`: the core-issued credential kinds the operator grants it.
     pub fn issued_kinds(&self) -> Vec<(String, Vec<String>)> {
         let doc = document(&self.source.0).unwrap_or(Value::Null);
-        let providers = doc.get("identity-providers").and_then(Value::as_mapping);
+        let providers = doc.map_of("identity-providers");
         providers
             .into_iter()
             .flatten()
             .filter_map(|(name, entry)| {
                 let kinds: Vec<String> = entry
-                    .get("issued_kinds")
-                    .and_then(Value::as_sequence)?
+                    .seq_of("issued_kinds")?
                     .iter()
                     .filter_map(Value::as_str)
                     .map(str::to_owned)
@@ -652,8 +629,8 @@ impl Settled {
             .and_then(|a| a.get("role_bindings"))
             .and_then(Value::as_mapping);
         for (member, roles) in bindings.into_iter().flatten() {
-            for (role, binding) in roles.as_mapping().into_iter().flatten() {
-                let group = binding.get("group").and_then(Value::as_str);
+            for (role, binding) in roles.pairs() {
+                let group = binding.str_of("group");
                 if let (Some(member), Some(role), Some(group)) =
                     (member.as_str(), role.as_str(), group)
                 {
@@ -678,9 +655,8 @@ impl Settled {
             .flatten()
             .filter_map(|(role, ceiling)| {
                 let grants = ceiling
-                    .as_mapping()
-                    .into_iter()
-                    .flatten()
+                    .pairs()
+                    .iter()
                     .filter_map(|(field, list)| {
                         let field = field
                             .as_str()
@@ -708,17 +684,14 @@ impl Settled {
             teams,
             binding_modes: texts(policy.and_then(|p| p.get("binding_modes"))),
             ceilings,
-            public_url: doc
-                .get("public_url")
-                .and_then(Value::as_str)
-                .map(str::to_owned),
+            public_url: doc.str_of("public_url").map(str::to_owned),
         }
     }
 }
 
 /// `delegated_mint` when `enabled` and its durations read: rc1's defaults (depth 1, 10 mints a minute).
 fn delegated(block: &Value) -> Option<Delegated> {
-    if block.get("enabled").and_then(Value::as_bool) != Some(true) {
+    if block.bool_of("enabled") != Some(true) {
         return None;
     }
     let secs = |s: &str| busbar_plugin_sdk::duration::parse_duration_secs(s).ok();
@@ -741,8 +714,7 @@ fn delegated(block: &Value) -> Option<Delegated> {
         .filter_map(|(name, value)| Some((name.as_str()?.to_owned(), value.as_str()?.to_owned())))
         .collect();
     let instances = block
-        .get("instances")
-        .and_then(Value::as_mapping)
+        .map_of("instances")
         .into_iter()
         .flatten()
         .filter_map(|(name, _)| name.as_str().map(str::to_owned))
@@ -757,15 +729,9 @@ fn delegated(block: &Value) -> Option<Delegated> {
         groups: texts("groups"),
         labels,
         instances,
-        max_ttl_secs: block
-            .get("max_ttl")
-            .and_then(Value::as_str)
-            .and_then(secs)?,
+        max_ttl_secs: block.str_of("max_ttl").and_then(secs)?,
         max_depth: u32_of(block.get("max_depth"), 1)?,
-        require_ceiling: block
-            .get("require_ceiling")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
+        require_ceiling: block.bool_of("require_ceiling").unwrap_or(false),
         rate_max: u32_of(rate.and_then(|r| r.get("max")), 10)?,
         rate_window_secs: rate
             .and_then(|r| r.get("window"))
