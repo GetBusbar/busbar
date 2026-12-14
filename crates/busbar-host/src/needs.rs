@@ -27,7 +27,7 @@ use busbar_plugin_sdk::records::{tag as g, Records as Pieces, Reply, U32Rec, U64
 use busbar_plugin_sdk::secure::SecureVec;
 
 use crate::carriers::{DialError, Upstream};
-use crate::egress::{admitted_with_plaintext, Accept, Endpoint, Reach};
+use crate::egress::{admitted_with_consent, Accept, Endpoint, Reach};
 use crate::kinds::{Event, Transport};
 use crate::tls::{Outbound, Trust};
 
@@ -275,6 +275,8 @@ pub struct Bound {
     cert_handles: Arc<HashMap<u32, SecureVec>>,
     /// Operator-approved Unix socket paths bound for this instance.
     unix_paths: Arc<[Box<str>]>,
+    /// Operator-configured `private_reach` consent list for this instance.
+    private_reach: Arc<[String]>,
     /// Where a refused private-address dial (`egress.dial_refused`) is audited.
     dial_audit: Arc<std::sync::OnceLock<DialAudit>>,
     dial_audited: Audited,
@@ -795,8 +797,14 @@ impl Bound {
         let (_, host, _, _, _) = parse_fetch_url(n.url, plaintext).ok_or(NeedErr::Denied)?;
         // rc1's admission: the class the plugin states, a private-reach one to a frozen endpoint only;
         // `outbound.block_private_addresses: false` admits private/loopback destinations for provider egress.
-        let mut reach = admitted_with_plaintext(&self.frozen, n.url, n.egress, plaintext)
-            .ok_or(NeedErr::Denied)?;
+        let mut reach = admitted_with_consent(
+            &self.frozen,
+            n.url,
+            n.egress,
+            plaintext,
+            &self.private_reach,
+        )
+        .ok_or(NeedErr::Denied)?;
         if self.outbound.allow_private
             && matches!(
                 n.egress,
@@ -1069,6 +1077,7 @@ pub struct Opening {
     conns: Arc<conn::ConnCache>,
     pub(crate) secrets: Vec<SecureVec>,
     pub(crate) trust_handles: HashMap<u32, Trust>,
+    pub(crate) private_reach: Vec<String>,
     /// Where a refused private-reach check (BUSBAR-3164) is audited, once the node holds a ledger, and when each
     /// instance last was (rc1's per-instance window).
     audit: Arc<std::sync::OnceLock<ReachAudit>>,
@@ -1103,6 +1112,7 @@ impl Opening {
             conns: Arc::new(conn::ConnCache::default()),
             secrets: Vec::new(),
             trust_handles: HashMap::new(),
+            private_reach: Vec::new(),
             audit: Arc::default(),
             audited: Arc::default(),
             dial_audit: Arc::default(),
@@ -1190,6 +1200,13 @@ impl Opening {
         self
     }
 
+    /// These answers, operator `private_reach` consent entries for this instance.
+    #[must_use]
+    pub fn reaching(mut self, private_reach: Vec<String>) -> Self {
+        self.private_reach = private_reach;
+        self
+    }
+
     /// The NEED answers of the instance `name`, whose CHECK froze `frozen`.
     pub(crate) fn bound(&self, name: &str, frozen: Box<[Endpoint]>) -> Bound {
         Bound {
@@ -1205,6 +1222,7 @@ impl Opening {
             trust_handles: Arc::new(self.trust_handles.clone()),
             cert_handles: Arc::default(),
             unix_paths: Arc::from([]),
+            private_reach: Arc::from(self.private_reach.as_slice()),
             dial_audit: Arc::clone(&self.dial_audit),
             dial_audited: Arc::clone(&self.dial_audited),
         }

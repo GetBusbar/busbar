@@ -113,19 +113,61 @@ pub enum Reach {
     Private,
 }
 
-/// What a FETCH of `url` in egress class `class` may reach for an instance whose CHECK froze `frozen`: rc1's
-/// `admit_network`. `None` is DENIED: a class past `LOOPBACK_ALLOWED`, a URL the freeze cannot read, or a private-reach
-/// class to an endpoint the instance did not declare.
-pub fn admitted(frozen: &[Endpoint], url: &str, class: u32) -> Option<Reach> {
-    admitted_with_plaintext(frozen, url, class, false)
+/// Whether an instance's `private_reach` consent list covers canonical endpoint `dest` (`scheme://host:port`).
+pub fn private_reach_covers(lifts: &[String], dest: &str) -> bool {
+    let Some((d_scheme, d_auth)) = dest.split_once("://") else {
+        return false;
+    };
+    fn split(a: &str) -> (&str, Option<&str>) {
+        if let Some((h, r)) = a.strip_prefix('[').and_then(|v| v.split_once(']')) {
+            return (h, r.strip_prefix(':'));
+        }
+        match a.rsplit_once(':') {
+            Some((h, p)) if !h.contains(':') => (h, Some(p)),
+            _ => (a, None),
+        }
+    }
+    let (d_host, d_port) = split(d_auth);
+    let def_port = if d_scheme.eq_ignore_ascii_case("https") {
+        "443"
+    } else {
+        "80"
+    };
+    lifts
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .any(|e| {
+            let Some((p_scheme, rest)) = e.split_once("://") else {
+                return crate::tls::matches(e, d_host);
+            };
+            if !p_scheme.eq_ignore_ascii_case(d_scheme) {
+                return false;
+            }
+            let (p_host, p_port) = split(rest.split(['/', '?', '#']).next().unwrap_or_default());
+            let port_ok = match p_port {
+                Some("*") => true,
+                Some(p) => Some(p) == d_port,
+                None => d_port == Some(def_port),
+            };
+            port_ok && crate::tls::matches(p_host, d_host)
+        })
 }
 
-/// Like [`admitted`], allowing plaintext `http://` endpoints frozen without `TLS_REQUIRED` when `plaintext` is true.
-pub fn admitted_with_plaintext(
+/// What a FETCH of `url` in egress class `class` may reach for an instance whose CHECK froze `frozen` with no
+/// explicit `private_reach` lift: `OPERATOR_INFRASTRUCTURE` is refused without explicit consent.
+pub fn admitted(frozen: &[Endpoint], url: &str, class: u32) -> Option<Reach> {
+    admitted_with_consent(frozen, url, class, false, &[])
+}
+
+/// Like [`admitted`], allowing plaintext `http://` endpoints when `plaintext` is true and checking explicit
+/// instance `private_reach` consent (`OPERATOR_INFRASTRUCTURE` requires consent; other classes may be lifted).
+pub fn admitted_with_consent(
     frozen: &[Endpoint],
     url: &str,
     class: u32,
     plaintext: bool,
+    private_reach: &[String],
 ) -> Option<Reach> {
     if class > egress::LOOPBACK_ALLOWED {
         return None;
@@ -147,10 +189,23 @@ pub fn admitted_with_plaintext(
                 )
                 .is_some_and(|e| frozen.contains(&e)))
     };
+    let consented = private_reach_covers(private_reach, &endpoint.dest);
     match class {
-        egress::OPERATOR_INFRASTRUCTURE => matches().then_some(Reach::Private),
-        egress::LOOPBACK_ALLOWED => matches().then_some(Reach::Loopback),
-        _ => Some(Reach::Public),
+        egress::OPERATOR_INFRASTRUCTURE => matches().then_some(if consented {
+            Reach::Private
+        } else {
+            Reach::Public
+        }),
+        egress::LOOPBACK_ALLOWED => matches().then_some(if consented {
+            Reach::Private
+        } else {
+            Reach::Loopback
+        }),
+        _ => Some(if consented {
+            Reach::Private
+        } else {
+            Reach::Public
+        }),
     }
 }
 

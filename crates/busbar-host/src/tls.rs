@@ -10,15 +10,19 @@
 //! provider entry's own `tls.trust` on top, and every key pin (`pin_spki_sha256`, `tls.pin_spki`) checked on top
 //! of the chain and the name. There is no way to switch verification off.
 
-use std::net::IpAddr;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::{
+    net::IpAddr,
+    sync::atomic::{AtomicU64, Ordering},
+    sync::Arc,
+};
 
 use busbar_crypto::tls as crypto_tls;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::client::WebPkiServerVerifier;
-use rustls::pki_types::pem::PemObject as _;
-use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::pki_types::{
+    pem::PemObject as _,
+    {CertificateDer, ServerName, UnixTime},
+};
 use rustls::{ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme};
 use tokio::net::TcpStream;
 
@@ -27,11 +31,23 @@ const PIN_REFUSED: &str = "the peer's key is not one this destination is pinned 
 /// The pinned-key verifier's refusal of a certificate carrying no key it can read (rc1's words).
 const PIN_UNREADABLE: &str = "peer certificate carries no readable key";
 
+/// Which base root store an outbound TLS configuration trusts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Roots {
+    /// Bundled Mozilla roots (`roots: bundled`, the default).
+    #[default]
+    Bundled,
+    /// Host / OS system trust store (`roots: system`, honoring `SSL_CERT_FILE` / `SSL_CERT_DIR`).
+    System,
+    /// No base roots (`roots: none`).
+    None,
+}
+
 /// What one dial is verified against.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Trust {
-    /// Whether the bundled Mozilla roots are trusted.
-    pub roots: bool,
+    /// Which base roots are trusted (`bundled`, `system`, or `none`).
+    pub roots: Roots,
     /// PEM bundles of further trust anchors.
     pub anchors: Vec<String>,
     /// SHA-256 digests of the SubjectPublicKeyInfo the far end must present (any one passes; none: any key the
@@ -40,15 +56,18 @@ pub struct Trust {
     /// `verify: pin`: the far end is trusted by its pinned key alone (no chain or name is verified; the handshake
     /// signature still proves it holds the key).
     pub pin_only: bool,
+    /// Optional combined PEM client certificate chain and private key for outbound mTLS (`client_identity`).
+    pub client_identity: Option<Wiped>,
 }
 
 impl Default for Trust {
     fn default() -> Self {
         Self {
-            roots: true,
+            roots: Roots::Bundled,
             anchors: Vec::new(),
             pins: Vec::new(),
             pin_only: false,
+            client_identity: None,
         }
     }
 }
@@ -58,7 +77,7 @@ impl Default for Trust {
 pub struct Outbound {
     /// The base set and `trust_anchors` (`roots: none` clears `roots`).
     pub base: Trust,
-    /// `destinations`, in config order: the first whose `match` names the dial host is that dial's.
+    /// `destinations`, in config order: every entry whose `match` names the dial host contributes to the union.
     pub destinations: Vec<Destination>,
     /// `outbound.block_private_addresses: false`: allows provider-egress plugin fetches to reach private/loopback IPs.
     pub allow_private: bool,
@@ -67,35 +86,66 @@ pub struct Outbound {
 /// One `outbound.tls.destinations` entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Destination {
-    /// An exact host, a `*.domain` wildcard (names under it, never the apex), an IP or a CIDR.
+    /// An exact host, a `*.domain` wildcard (at least two labels, never the apex), an IP or a CIDR.
     pub matches: String,
-    /// Its anchors (they replace the base set unless `include_roots`) and its key pins.
+    /// Its anchors (they replace the base set unless `include_roots`), key pins, and optional `client_identity`.
     pub trust: Trust,
     pub include_roots: bool,
 }
 
 impl Outbound {
-    /// The trust a dial of `host` is verified against.
+    /// The trust a dial of `host` is verified against: the union of every matching destination rule.
     pub fn trust(&self, host: &str) -> Trust {
-        let Some(entry) = self.destinations.iter().find(|d| matches(&d.matches, host)) else {
+        let matched: Vec<&Destination> = self
+            .destinations
+            .iter()
+            .filter(|d| matches(&d.matches, host))
+            .collect();
+        if matched.is_empty() {
             return self.base.clone();
-        };
-        let mut trust = entry.trust.clone();
-        // Its anchors replace the base set; an entry naming none (pins only) keeps it.
-        let keeps = entry.include_roots || trust.anchors.is_empty();
-        trust.roots = keeps && self.base.roots;
-        if keeps {
-            trust.anchors.extend(self.base.anchors.iter().cloned());
         }
-        trust
+        let mut anchors = Vec::new();
+        let mut pins = Vec::new();
+        let mut pin_only = false;
+        let mut include_roots = false;
+        let mut client_identity = self.base.client_identity.clone();
+        for entry in &matched {
+            anchors.extend(entry.trust.anchors.iter().cloned());
+            for pin in &entry.trust.pins {
+                if !pins.contains(pin) {
+                    pins.push(*pin);
+                }
+            }
+            pin_only |= entry.trust.pin_only;
+            include_roots |= entry.include_roots;
+            if let Some(id) = &entry.trust.client_identity {
+                client_identity = Some(id.clone());
+            }
+        }
+        // Matching destinations replace base anchors unless any sets `include_roots` or none states anchors.
+        let keeps = include_roots || anchors.is_empty();
+        if keeps {
+            anchors.extend(self.base.anchors.iter().cloned());
+        }
+        Trust {
+            roots: if keeps { self.base.roots } else { Roots::None },
+            anchors,
+            pins,
+            pin_only,
+            client_identity,
+        }
     }
 }
 
-/// Whether a destination `pattern` names the dial `host`: a name entry matches only a name, an IP or CIDR entry
-/// only an IP literal.
-fn matches(pattern: &str, host: &str) -> bool {
+/// Whether a destination `pattern` names the dial `host`: a name entry matches only a name (single-label wildcards
+/// like `*.internal` are never admitted), an IP or CIDR entry only an IP literal.
+pub(crate) fn matches(pattern: &str, host: &str) -> bool {
     let (pattern, host) = (pattern.trim(), host.trim_end_matches('.'));
     if let Some(domain) = pattern.strip_prefix("*.") {
+        let domain = domain.trim_end_matches('.');
+        if !domain.contains('.') || domain.starts_with('.') || domain.contains('*') {
+            return false;
+        }
         let lower = host.to_ascii_lowercase();
         let suffix = format!(".{}", domain.to_ascii_lowercase());
         return host.parse::<IpAddr>().is_err()
@@ -406,13 +456,19 @@ impl Client {
     pub fn with_opts(opts: &ClientOpts<'_>) -> Result<Self, String> {
         let trust = opts.trust;
         let mut store = RootCertStore::empty();
-        if trust.roots {
-            store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        match trust.roots {
+            Roots::Bundled => store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned()),
+            Roots::System => load_system_roots(&mut store)?,
+            Roots::None => {}
         }
+        let now_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
         for pem in &trust.anchors {
             let mut any = false;
             for cert in CertificateDer::pem_slice_iter(pem.as_bytes()) {
                 let cert = cert.map_err(|e| format!("a trust anchor does not parse: {e}"))?;
+                validate_anchor_der(cert.as_ref(), now_secs)?;
                 store
                     .add(cert)
                     .map_err(|e| format!("a trust anchor is not usable: {e}"))?;
@@ -432,7 +488,10 @@ impl Client {
         } else {
             Some(crypto_tls::server_verifier(Arc::new(store)).map_err(|e| e.to_string())?)
         };
-        let identity = opts.client_cert.map(parse_client_identity).transpose()?;
+        let cert_pem = opts
+            .client_cert
+            .or_else(|| trust.client_identity.as_ref().map(|s| s.as_bytes()));
+        let identity = cert_pem.map(parse_client_identity).transpose()?;
         let alpn = (!opts.alpn.is_empty()).then(|| vec![opts.alpn.as_bytes().to_vec()]);
         let config = match verifier {
             Some(verifier) if trust.pins.is_empty() => crypto_tls::client_config(|b| {
@@ -657,6 +716,145 @@ pub fn end_point_binding(cert: &[u8]) -> EndPointBinding {
     }
 }
 
+/// Loads OS / system root certificates for `outbound.tls.roots: system`, honoring `SSL_CERT_FILE` / `SSL_CERT_DIR`.
+fn load_system_roots(store: &mut RootCertStore) -> Result<(), String> {
+    const BUNDLES: &[&str] = &[
+        "/etc/ssl/certs/ca-certificates.crt",
+        "/etc/pki/tls/certs/ca-bundle.crt",
+        "/etc/ssl/ca-bundle.pem",
+        "/etc/pki/tls/cacert.pem",
+        "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
+        "/etc/ssl/cert.pem",
+    ];
+    let mut added = 0usize;
+    let mut add_pem = |bytes: &[u8]| {
+        CertificateDer::pem_slice_iter(bytes)
+            .flatten()
+            .filter(|c| store.add(c.clone()).is_ok())
+            .count()
+    };
+    let env = |k| std::env::var_os(k).filter(|v| !v.is_empty());
+    let (file, dir) = (env("SSL_CERT_FILE"), env("SSL_CERT_DIR"));
+    if let Some(ref p) = file {
+        added += add_pem(&std::fs::read(p).map_err(|e| format!("SSL_CERT_FILE: {e}"))?);
+    }
+    if let Some(ref d) = dir {
+        for p in std::fs::read_dir(d)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_file())
+        {
+            if let Ok(b) = std::fs::read(&p) {
+                added += add_pem(&b);
+            }
+        }
+    }
+    if file.is_none() && dir.is_none() {
+        for p in BUNDLES {
+            if let Ok(b) = std::fs::read(p) {
+                added += add_pem(&b);
+            }
+            if added > 0 {
+                break;
+            }
+        }
+    }
+    (added > 0)
+        .then_some(())
+        .ok_or_else(|| "outbound.tls.roots: system found no root certificates".into())
+}
+
+/// Validates that a DER trust anchor is a CA (`BasicConstraints cA=TRUE`) and not expired at `now_secs`.
+fn validate_anchor_der(cert: &[u8], now_secs: u64) -> Result<(), String> {
+    fn bad() -> String {
+        "a trust anchor has malformed DER".to_owned()
+    }
+    fn step<'a>(r: &mut &'a [u8]) -> Result<(u8, &'a [u8]), String> {
+        let (t, e) = element(r).ok_or_else(bad)?;
+        *r = r.get(e.len()..).ok_or_else(bad)?;
+        Ok((t, e))
+    }
+    let tbs =
+        sequence(contents(sequence(cert).ok_or_else(bad)?).ok_or_else(bad)?).ok_or_else(bad)?;
+    let mut r = contents(tbs).ok_or_else(bad)?;
+    if r.first() == Some(&0xA0) {
+        let _ = step(&mut r)?;
+    }
+    for _ in 0..3 {
+        let _ = step(&mut r)?;
+    }
+    let mut vr = contents(step(&mut r)?.1).ok_or_else(bad)?;
+    let _ = step(&mut vr)?;
+    let (nt, na) = step(&mut vr)?;
+    if parse_x509_time(nt, contents(na).ok_or_else(bad)?)
+        .is_some_and(|e| now_secs > 0 && e < now_secs)
+    {
+        return Err("a trust anchor certificate is expired".into());
+    }
+    for _ in 0..2 {
+        let _ = step(&mut r)?;
+    }
+    let mut is_ca = false;
+    while !r.is_empty() {
+        let (tag, elem) = step(&mut r)?;
+        if tag != 0xA3 {
+            continue;
+        }
+        let mut er =
+            contents(sequence(contents(elem).ok_or_else(bad)?).ok_or_else(bad)?).ok_or_else(bad)?;
+        while !er.is_empty() {
+            let mut f = contents(step(&mut er)?.1).ok_or_else(bad)?;
+            let (ot, oid) = step(&mut f)?;
+            if ot != 0x06 || contents(oid) != Some(&[0x55, 0x1D, 0x13][..]) {
+                continue;
+            }
+            if f.first() == Some(&0x01) {
+                let _ = step(&mut f)?;
+            }
+            if let Ok((0x04, oct)) = step(&mut f) {
+                is_ca = contents(oct)
+                    .and_then(sequence)
+                    .and_then(contents)
+                    .and_then(element)
+                    .is_some_and(|(t, b)| {
+                        t == 0x01 && contents(b).is_some_and(|v| v.first().is_some_and(|&x| x != 0))
+                    });
+            }
+        }
+    }
+    is_ca.then_some(()).ok_or_else(|| {
+        "a trust anchor certificate is not a CA (BasicConstraints cA=TRUE required)".into()
+    })
+}
+
+fn parse_x509_time(tag: u8, bytes: &[u8]) -> Option<u64> {
+    let s = std::str::from_utf8(bytes).ok()?.strip_suffix('Z')?;
+    let d = |r: std::ops::Range<usize>| s.get(r)?.parse::<i64>().ok();
+    let (yr, o) = match (tag, s.len()) {
+        (0x17, 12) => {
+            let yy = d(0..2)?;
+            (if yy >= 50 { 1900 + yy } else { 2000 + yy }, 2)
+        }
+        (0x18, 14) => (d(0..4)?, 4),
+        _ => return None,
+    };
+    let (mo, day, h, m, sec) = (
+        d(o..o + 2)?,
+        d(o + 2..o + 4)?,
+        d(o + 4..o + 6)?,
+        d(o + 6..o + 8)?,
+        d(o + 8..o + 10)?,
+    );
+    let y = yr - i64::from(mo <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (mo + if mo > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    let days = era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468;
+    u64::try_from(days * 86_400 + h * 3600 + m * 60 + sec).ok()
+}
+
 /// The SubjectPublicKeyInfo of a DER certificate, whole (rc1's walk): Certificate → TBSCertificate → past the
 /// optional version and the five members before the key.
 fn spki(cert: &[u8]) -> Option<&[u8]> {
@@ -744,30 +942,32 @@ mod tests {
         let entry = |include_roots| Destination {
             matches: "127.0.0.1".into(),
             trust: Trust {
-                roots: true,
+                roots: Roots::Bundled,
                 anchors: vec!["CA".into()],
                 pins: Vec::new(),
                 pin_only: false,
+                client_identity: None,
             },
             include_roots,
         };
         let mut outbound = Outbound {
             base: Trust {
-                roots: true,
+                roots: Roots::Bundled,
                 anchors: vec!["BASE".into()],
                 pins: Vec::new(),
                 pin_only: false,
+                client_identity: None,
             },
             destinations: vec![entry(false)],
             allow_private: false,
         };
         let trust = outbound.trust("127.0.0.1");
-        assert!(!trust.roots);
+        assert_eq!(trust.roots, Roots::None);
         assert_eq!(trust.anchors, ["CA"]);
         assert_eq!(outbound.trust("example.com"), outbound.base);
         outbound.destinations = vec![entry(true)];
         let trust = outbound.trust("127.0.0.1");
-        assert!(trust.roots);
+        assert_eq!(trust.roots, Roots::Bundled);
         assert_eq!(trust.anchors, ["CA", "BASE"]);
     }
 
@@ -792,17 +992,19 @@ mod tests {
     #[test]
     fn no_anchor_at_all_is_refused() {
         let trust = Trust {
-            roots: false,
+            roots: Roots::None,
             anchors: Vec::new(),
             pins: Vec::new(),
             pin_only: false,
+            client_identity: None,
         };
         assert!(Client::new(&trust).is_err());
         let trust = Trust {
-            roots: false,
+            roots: Roots::None,
             anchors: vec!["not a PEM".into()],
             pins: Vec::new(),
             pin_only: false,
+            client_identity: None,
         };
         assert!(Client::new(&trust).is_err());
     }
@@ -811,6 +1013,53 @@ mod tests {
     fn wildcard_destination_does_not_match_ip_literals() {
         assert!(!matches("*.0.0.1", "127.0.0.1"));
         assert!(!matches("*.1", "127.0.0.1"));
+        assert!(!matches("*.internal", "api.internal"));
         assert!(matches("*.example.com", "api.example.com"));
+    }
+
+    #[test]
+    fn matching_destinations_union_anchors_pins_and_client_identity() {
+        let outbound = Outbound {
+            base: Trust {
+                roots: Roots::Bundled,
+                anchors: vec!["BASE".into()],
+                pins: Vec::new(),
+                pin_only: false,
+                client_identity: None,
+            },
+            destinations: vec![
+                Destination {
+                    matches: "*.example.com".into(),
+                    trust: Trust {
+                        roots: Roots::None,
+                        anchors: vec!["CA1".into()],
+                        pins: vec![[1; 32]],
+                        pin_only: false,
+                        client_identity: Some(Wiped::new("ID1".into())),
+                    },
+                    include_roots: false,
+                },
+                Destination {
+                    matches: "api.example.com".into(),
+                    trust: Trust {
+                        roots: Roots::None,
+                        anchors: vec!["CA2".into()],
+                        pins: vec![[2; 32]],
+                        pin_only: false,
+                        client_identity: None,
+                    },
+                    include_roots: true,
+                },
+            ],
+            allow_private: false,
+        };
+        let t = outbound.trust("api.example.com");
+        assert_eq!(t.roots, Roots::Bundled);
+        assert_eq!(t.anchors, ["CA1", "CA2", "BASE"]);
+        assert_eq!(t.pins, [[1; 32], [2; 32]]);
+        assert_eq!(
+            t.client_identity.as_deref().map(String::as_str),
+            Some("ID1")
+        );
     }
 }

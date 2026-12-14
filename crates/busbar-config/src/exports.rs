@@ -9,8 +9,7 @@
 use std::path::PathBuf;
 
 use busbar_errors::Refusal;
-use busbar_plugin_sdk::export as x;
-use busbar_plugin_sdk::yaml::prelude::*;
+use busbar_plugin_sdk::{export as x, yaml::prelude::*};
 
 use crate::load::{document, settings_of, Settled};
 

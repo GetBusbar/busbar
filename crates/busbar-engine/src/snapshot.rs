@@ -709,7 +709,9 @@ impl Snapshot {
                         || plane_plaintext
                         || settled.upgraded,
                     upstream_name: entry.upstream_name.clone(),
-                    private_reach: true,
+                    private_reach: entry.allow_private
+                        || settled.upgraded
+                        || settled.outbound.allow_private,
                     provider_json: "{}".to_owned(),
                     params: entry.params.clone(),
                     hooks: entry.hooks.clone(),
@@ -2053,6 +2055,9 @@ fn client_for(
     if let Some(own) = own {
         trust.anchors.extend(own.anchors.iter().cloned());
         trust.pins.extend(own.pins.iter().copied());
+        if own.client_identity.is_some() {
+            trust.client_identity.clone_from(&own.client_identity);
+        }
     }
     busbar_host::tls::Client::new(&trust)
 }

@@ -6,19 +6,21 @@
 //! SIGSEGV), prefers a sealed Linux `memfd` with a pinned `0700` temp-file fallback + TOCTOU re-hash,
 //! verifies the stamp + manifest + null fields + ABI contract (`judge`), and leaks admitted images (I13).
 
-use std::borrow::Cow;
-use std::fs::OpenOptions;
-use std::io::Write as _;
 #[cfg(target_os = "linux")]
 use std::path::PathBuf;
-use std::sync::mpsc::{self, SyncSender};
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::{borrow::Cow, fs::OpenOptions, io::Write as _};
+use std::{
+    sync::mpsc::{self, SyncSender},
+    sync::{Mutex, OnceLock, PoisonError},
+};
 
 use busbar_artifact_verifier::sign::{self, Manifest};
 use busbar_errors::Refusal;
-use busbar_plugin_sdk::ffi::image::ImageError;
-use busbar_plugin_sdk::ffi::loader::Opened;
-use busbar_plugin_sdk::ffi::os::worker::{run_on, Job};
+use busbar_plugin_sdk::ffi::{
+    image::ImageError,
+    loader::Opened,
+    os::worker::{run_on, Job},
+};
 use busbar_plugin_sdk::stamp::Stamp;
 use zerocopy::{FromBytes as _, IntoBytes as _};
 
@@ -73,7 +75,6 @@ fn on_worker<F: FnOnce() -> R, R>(f: F) -> Result<R, String> {
         .map_err(|_| "plugin initializer panicked during dlopen".to_owned())
 }
 
-#[cfg(unix)]
 fn hash_file(file: &mut std::fs::File) -> Result<[u8; 32], String> {
     use std::io::{Read as _, Seek as _};
     let mut buf = Vec::new();
@@ -113,9 +114,13 @@ fn try_open_memfd(bytes: &[u8]) -> Result<(Opened, Staged), String> {
 
 fn open_staged_file(bytes: &[u8]) -> Result<(Opened, Staged), String> {
     #[cfg(unix)]
-    use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _};
+    use std::os::unix::fs::{
+        DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _,
+    };
+    #[cfg(windows)]
+    use std::os::windows::fs::OpenOptionsExt as _;
     #[cfg(unix)]
-    let dir = {
+    let (dir, euid) = {
         let euid = rustix::process::geteuid().as_raw();
         let dir = std::env::temp_dir().join(format!("busbar-plugin-staging-{euid}"));
         if std::fs::symlink_metadata(&dir).is_err() {
@@ -133,7 +138,7 @@ fn open_staged_file(bytes: &[u8]) -> Result<(Opened, Staged), String> {
                 dir.display()
             ));
         }
-        dir
+        (dir, euid)
     };
     #[cfg(not(unix))]
     let dir = std::env::temp_dir();
@@ -141,53 +146,89 @@ fn open_staged_file(bytes: &[u8]) -> Result<(Opened, Staged), String> {
     let hex = busbar_plugin_sdk::codec::hex_lower(&rnd);
     let path = dir.join(format!("plugin-{hex}.{}", std::env::consts::DLL_EXTENSION));
     let mut opts = OpenOptions::new();
-    opts.create_new(true).read(true).write(true);
+    opts.create_new(true).write(true);
     #[cfg(unix)]
-    opts.mode(0o700);
-    let mut file = opts
-        .open(&path)
-        .map_err(|e| format!("cannot create plugin staging file: {e}"))?;
-    let drop_fail = |file: std::fs::File, why: String| {
+    opts.mode(0o600);
+    #[cfg(windows)]
+    opts.share_mode(0);
+    let drop_fail = |file: Option<std::fs::File>, why: String| {
         drop(file);
         let _ = std::fs::remove_file(&path);
         Err(why)
     };
-    if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
-        return drop_fail(file, format!("cannot write plugin staging file: {e}"));
-    }
-    #[cfg(unix)]
-    let (expected, dev, ino) = {
-        let expected = busbar_crypto::sha256(bytes);
-        let Ok(om) = file.metadata() else {
-            return drop_fail(file, "cannot stat plugin staging handle".into());
-        };
-        if hash_file(&mut file)? != expected {
-            return drop_fail(file, "staging file hash mismatch before dlopen".into());
+    {
+        let mut wf = opts
+            .open(&path)
+            .map_err(|e| format!("cannot create plugin staging file: {e}"))?;
+        if let Err(e) = wf.write_all(bytes).and_then(|()| wf.sync_all()) {
+            return drop_fail(Some(wf), format!("cannot write plugin staging file: {e}"));
         }
-        (expected, om.dev(), om.ino())
+        #[cfg(unix)]
+        if let Err(e) = wf.set_permissions(std::fs::Permissions::from_mode(0o400)) {
+            return drop_fail(
+                Some(wf),
+                format!("cannot set 0400 mode on staging file: {e}"),
+            );
+        }
+    }
+    let mut ro = OpenOptions::new();
+    ro.read(true);
+    #[cfg(windows)]
+    ro.share_mode(1);
+    let mut file = match ro.open(&path) {
+        Ok(f) => f,
+        Err(e) => return drop_fail(None, format!("cannot reopen plugin staging file: {e}")),
     };
+    let expected = busbar_crypto::sha256(bytes);
+    #[cfg(unix)]
+    let (dev, ino) = {
+        let Ok(om) = file.metadata() else {
+            return drop_fail(Some(file), "cannot stat plugin staging handle".into());
+        };
+        if om.uid() != euid || (om.mode() & 0o7777) != 0o400 || om.nlink() != 1 {
+            return drop_fail(
+                Some(file),
+                "staging file failed 0400 single-link ownership check".into(),
+            );
+        }
+        (om.dev(), om.ino())
+    };
+    let pre = hash_file(&mut file);
+    if pre.as_ref().ok() != Some(&expected) {
+        return drop_fail(
+            Some(file),
+            pre.err()
+                .unwrap_or_else(|| "staging hash mismatch before dlopen".into()),
+        );
+    }
     let opened = match on_worker(|| Opened::open(path.as_os_str(), bytes)) {
         Ok(Ok(o)) => o,
-        Ok(Err(e)) => return drop_fail(file, format_image_error(&e)),
-        Err(why) => return drop_fail(file, why),
+        Ok(Err(e)) => return drop_fail(Some(file), format_image_error(&e)),
+        Err(why) => return drop_fail(Some(file), why),
     };
-    #[cfg(unix)]
-    {
-        let post = std::fs::symlink_metadata(&path)
-            .map_err(|e| format!("staging file disappeared after dlopen: {e}"))
-            .and_then(|m| {
-                if m.file_type().is_symlink() || m.dev() != dev || m.ino() != ino {
-                    return Err("staging file identity changed during dlopen (TOCTOU)".to_owned());
-                }
-                if hash_file(&mut file)? != expected {
-                    return Err("staging file digest changed during dlopen (TOCTOU)".to_owned());
-                }
-                Ok(())
-            });
-        if let Err(why) = post {
-            let _ = on_worker(move || opened.close());
-            return drop_fail(file, why);
+    let post = (|| -> Result<(), String> {
+        #[cfg(unix)]
+        {
+            let m = std::fs::symlink_metadata(&path)
+                .map_err(|e| format!("staging file disappeared after dlopen: {e}"))?;
+            if m.file_type().is_symlink()
+                || m.dev() != dev
+                || m.ino() != ino
+                || m.uid() != euid
+                || (m.mode() & 0o7777) != 0o400
+                || m.nlink() != 1
+            {
+                return Err("staging file identity changed during dlopen (TOCTOU)".to_owned());
+            }
         }
+        if hash_file(&mut file)? != expected {
+            return Err("staging file digest changed during dlopen (TOCTOU)".to_owned());
+        }
+        Ok(())
+    })();
+    if let Err(why) = post {
+        let _ = on_worker(move || opened.close());
+        return drop_fail(Some(file), why);
     }
     Ok((opened, Box::new((file, path))))
 }
@@ -199,6 +240,8 @@ pub(crate) fn open_and_admit(
     manifest: &Manifest,
     slot: u32,
     first_party: bool,
+    trusted: bool,
+    keys_version: Option<u64>,
 ) -> Result<Image, Refusal> {
     let refuse = |why: String| {
         Refusal::new(
@@ -272,6 +315,8 @@ pub(crate) fn open_and_admit(
         former_names,
         bundled: false,
         first_party,
+        trusted,
+        keys_version,
         admitted,
     })
 }

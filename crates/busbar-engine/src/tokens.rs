@@ -18,8 +18,10 @@
 
 use std::fmt::Write as _;
 
-use busbar_crypto::ed25519::{SigningKey, VerifyingKey};
-use busbar_crypto::HmacSha256Key;
+use busbar_crypto::{
+    ed25519::{SigningKey, VerifyingKey},
+    HmacSha256Key,
+};
 use busbar_errors::quote_into;
 use busbar_plugin_sdk::codec::{base64url_decode, hex_lower, push_base64url};
 use busbar_plugin_sdk::yaml::{self, prelude::*};
@@ -86,6 +88,8 @@ pub struct Signer {
     delegate_key: SigningKey,
     /// The current secret's first, then each verify-only secret's.
     sets: Vec<Keyset>,
+    /// At-rest AES-256-GCM sealers derived from the current and verify-only secrets.
+    sealers: Vec<crate::atrest::Sealer>,
 }
 
 impl std::fmt::Debug for Signer {
@@ -158,17 +162,25 @@ impl Signer {
         wipe(&mut delegate_seed);
         let delegate_key = delegate_key?;
         let mut sets = vec![Keyset::of(current)?];
+        let mut sealers = vec![crate::atrest::Sealer::of_material(current)?];
         for secret in verify_only {
             let set = Keyset::of(secret)?;
             if !sets.iter().any(|known| known.verifying == set.verifying) {
                 sets.push(set);
+                sealers.push(crate::atrest::Sealer::of_material(secret)?);
             }
         }
         Ok(Self {
             key,
             delegate_key,
             sets,
+            sealers,
         })
+    }
+
+    /// The at-rest AES-256-GCM sealers derived from `auth.signing_key` (current first, then verify-only).
+    pub(crate) fn sealers(&self) -> &[crate::atrest::Sealer] {
+        &self.sealers
     }
 
     /// The keys of one secret alone.
