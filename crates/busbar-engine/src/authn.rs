@@ -758,9 +758,7 @@ impl Keys {
         *locked(&self.revoked) = rev;
         self.sync_index(&rows);
         *locked(&self.rows) = rows;
-        if let Some(raw) = raw {
-            *locked(&self.last_raw) = Some(raw);
-        }
+        *locked(&self.last_raw) = raw;
         self.notify();
     }
 
@@ -819,6 +817,7 @@ impl Keys {
                     .map(|b| decode_state(b, sealers, fenced))
                     .transpose()?
                     .unwrap_or_default();
+                self.commit_mem(r.clone(), v.clone(), i.clone(), raw.clone());
                 self.dirty
                     .store(false, std::sync::atomic::Ordering::Release);
                 (r, v, i, raw)
@@ -1685,30 +1684,18 @@ fn encode_state(
     use busbar_plugin_sdk::json;
     let now = now_s();
     let keys: Vec<json::Value> = rows
-        .iter()
-        .map(|k| {
-            let grants: Vec<json::Value> =
-                k.grants.iter().map(|(a, b)| json::json!([a, b])).collect();
-            let idp = k.idp.as_ref().map(|(p, s)| json::json!([p, s]));
-            json::json!({
-                "id": k.id,
-                "name": k.name,
-                "admin": k.admin,
-                "admin_verbs": k.admin_verbs,
-                "group": k.group,
-                "audience": k.audience,
-                "grants": grants,
-                "labels": k.labels,
-                "created_at": k.created_at,
-                "revoked": k.revoked,
-                "enabled": k.enabled,
-                "expires_at": k.expires_at,
-                "deleted_at": k.deleted_at,
-                "idp": idp,
-                "generation": k.generation,
+            .iter()
+            .map(|k| {
+                let grants: Vec<_> = k.grants.iter().map(|(a, b)| json::json!([a, b])).collect();
+                let idp = k.idp.as_ref().map(|(p, s)| json::json!([p, s]));
+                json::json!({
+                    "id": k.id, "name": k.name, "admin": k.admin, "admin_verbs": k.admin_verbs,
+                    "group": k.group, "audience": k.audience, "grants": grants, "labels": k.labels,
+                    "created_at": k.created_at, "revoked": k.revoked, "enabled": k.enabled,
+                    "expires_at": k.expires_at, "deleted_at": k.deleted_at, "idp": idp, "generation": k.generation,
+                })
             })
-        })
-        .collect();
+            .collect();
     let rev: Vec<json::Value> = revoked
         .iter()
         .filter(|(_, exp)| *exp > now)
@@ -2316,5 +2303,28 @@ mod replay_and_adoption_tests {
                 "expected fail-closed error for {bad}"
             );
         }
+    }
+
+    #[test]
+    fn dirty_noop_mutation_publishes_recovered_state_before_clearing_dirty() {
+        let (store, _held) = crate::journal::fixture::store("r5-01-dirty-noop");
+        let keys = Keys::signed_by(crate::tokens::Signer::of_secret(&[9; 32]).ok());
+        keys.attach_store(Arc::clone(&store)).expect("attach");
+        let (key, token) = keys.mint(Mint::default()).expect("mint");
+        assert!(keys.verify(&token).is_some());
+        // Simulate R5-01: durable table revoked the key, while live index still holds unrevoked key and dirty=true.
+        let mut revoked_rows = locked(&keys.rows).clone();
+        revoked_rows[0].revoked = true;
+        let raw = encode_state(&revoked_rows, &[], &[], None).expect("encode");
+        crate::store::host_put_sync(&store, "busbar.keys", "keys.v1", b"table", &raw).expect("put");
+        keys.dirty.store(true, std::sync::atomic::Ordering::Release);
+        // Queued no-op PATCH for an unknown key returns Ok(None), clears dirty, and MUST publish the revoked key.
+        assert_eq!(keys.change("missing-key", |_| {}).expect("noop"), None);
+        assert!(!keys.dirty.load(std::sync::atomic::Ordering::Acquire));
+        assert!(
+            keys.verify(&token).is_none(),
+            "revoked key must not verify after dirty no-op mutation"
+        );
+        assert!(keys.get(&key.id).expect("key").revoked);
     }
 }
