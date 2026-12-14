@@ -321,6 +321,9 @@
 # RedTeam 2 realtime gates/S_CONTENT_TYPE/HTTPS_PROXY IP-pin/IPv6 push/claim_replay/persistent AEAD_SEAL +
 # RedTeam 1 bbt1 tickets/reclaim parked writer slots/bounded Chain::pending/cancellation-safe duplex/WorkBook TTL/
 # money stall latch/Standing on HeldCall/rendezvous overflow + DE-E11..E18; shipped 159372 -> 160804 (RC3 60034 / 60500).
+# MR 4 (Wave C2): hot-path 2.0x+ perf (concurrent H2 streams, O(1) indexed audit/win_get + live_use compaction,
+# sharded O(1) claim_replay + lock-free revoked/issued/BearerLease + async dirty resync + single keys.entry)
+# + genuine dedupe; shipped 160804 -> 161269 (RC3 60499 / 60500).
 # crate	lines
 
 busbar	13
@@ -332,13 +335,13 @@ busbar-contract	20428
 busbar-core	1817
 busbar-crypto	3452
 busbar-crypto-backend	1797
-busbar-engine	33463
+busbar-engine	33656
 busbar-errors	48
 busbar-ffi	5104
-busbar-host	9549
+busbar-host	9821
 busbar-kernel-breaker	1736
 busbar-plugin-sdk	39189
 busbar-ports	2734
 busbar-seal	41
 plugin-loader	21514
-total	160804
+total	161269

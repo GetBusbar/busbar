@@ -24,7 +24,7 @@ use busbar_plugin_sdk::transport as t;
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::watch;
+use tokio::sync::{watch, Notify};
 use tokio_rustls::TlsAcceptor;
 
 use crate::image::Image;
@@ -647,6 +647,7 @@ impl Drop for Slot {
 #[derive(Default)]
 struct Inbox {
     open: Vec<Request>,
+    open_body_bytes: usize,
     done: VecDeque<Request>,
     credits: Vec<(u64, u64)>,
     peer: Option<std::net::IpAddr>,
@@ -687,9 +688,15 @@ impl Inbox {
             }
             Event::Body { stream, bytes, .. } => {
                 if !bytes.is_empty() {
-                    self.credits.push((stream, bytes.len() as u64));
+                    let credit = bytes.len() as u64;
+                    if let Some((_, existing)) =
+                        self.credits.last_mut().filter(|(s, _)| *s == stream)
+                    {
+                        *existing = existing.saturating_add(credit);
+                    } else {
+                        self.credits.push((stream, credit));
+                    }
                 }
-                let conn_bytes: usize = self.open.iter().map(|r| r.body.len()).sum();
                 let cap = if self.max_body > 0 {
                     self.max_body
                 } else {
@@ -698,22 +705,34 @@ impl Inbox {
                 if let Some(request) = self.open.iter_mut().find(|r| r.stream == stream) {
                     if request.over
                         || request.body.len().saturating_add(bytes.len()) > cap
-                        || conn_bytes.saturating_add(bytes.len()) > cap
+                        || self.open_body_bytes.saturating_add(bytes.len()) > cap
                     {
+                        self.open_body_bytes =
+                            self.open_body_bytes.saturating_sub(request.body.len());
                         request.over = true;
                         request.body = Vec::new();
                     } else {
                         request.body.extend_from_slice(bytes);
+                        self.open_body_bytes = self.open_body_bytes.saturating_add(bytes.len());
                     }
                 }
             }
             Event::End(stream) => {
                 if let Some(at) = self.open.iter().position(|r| r.stream == stream) {
-                    self.done.push_back(self.open.swap_remove(at));
+                    let req = self.open.swap_remove(at);
+                    self.open_body_bytes = self.open_body_bytes.saturating_sub(req.body.len());
+                    self.done.push_back(req);
                 }
             }
             Event::Reset(stream) => {
-                self.open.retain(|r| r.stream != stream);
+                self.open.retain(|r| {
+                    if r.stream == stream {
+                        self.open_body_bytes = self.open_body_bytes.saturating_sub(r.body.len());
+                        false
+                    } else {
+                        true
+                    }
+                });
             }
             Event::Trailers { .. } | Event::Opened(_) | Event::Upgrade(_) | Event::Leftover(_) => {}
         }
@@ -762,6 +781,43 @@ struct Answer<'c, S> {
     ws_gone: bool,
 }
 
+/// Feeds `buf` (buffered in `input` across partial frames) to `step`, which returns bytes consumed.
+fn feed_chunks<E>(
+    input: &mut Vec<u8>,
+    buf: &[u8],
+    mut step: impl FnMut(&[u8]) -> Result<usize, E>,
+) -> Result<(), E> {
+    let mut off = 0usize;
+    if !input.is_empty() {
+        input.extend_from_slice(buf);
+        off = buf.len();
+    }
+    loop {
+        let slice = if input.is_empty() {
+            buf.get(off..).unwrap_or_default()
+        } else {
+            input.as_slice()
+        };
+        if slice.is_empty() {
+            return Ok(());
+        }
+        let taken = step(slice)?.min(slice.len());
+        if input.is_empty() {
+            off += taken;
+        } else if taken == input.len() {
+            input.clear();
+        } else {
+            input.drain(..taken);
+        }
+        if taken == 0 {
+            if input.is_empty() && off < buf.len() {
+                input.extend_from_slice(buf.get(off..).unwrap_or_default());
+            }
+            return Ok(());
+        }
+    }
+}
+
 impl<S> Answer<'_, S> {
     fn next_msg(&mut self) -> Option<Msg> {
         if let Some(m) = self.msg_queue.pop_front() {
@@ -777,72 +833,55 @@ impl<S> Answer<'_, S> {
     }
 
     fn ingest_ws_chunk(&mut self, n: usize) {
-        let mut off = 0usize;
-        if !self.msg_input.is_empty() {
-            self.msg_input
-                .extend_from_slice(self.msg_chunk.get(..n).unwrap_or_default());
-            off = n;
+        let buf = self.msg_chunk.get(..n).unwrap_or_default();
+        let (session, out, wake, queue, ws_closed, ws_gone) = (
+            &mut *self.session,
+            &mut *self.out,
+            &mut self.wake,
+            &mut self.msg_queue,
+            &mut self.ws_closed,
+            &mut self.ws_gone,
+        );
+        if feed_chunks(&mut self.msg_input, buf, |slice| {
+            let flow = session.ingest(slice, out, &mut |ev| {
+                take_ws_event(ev, queue, ws_closed, ws_gone);
+            })?;
+            *wake = sooner(*wake, flow.wake);
+            *ws_gone |= flow.close;
+            Ok::<usize, String>(flow.taken)
+        })
+        .is_err()
+        {
+            *ws_gone = true;
         }
-        loop {
-            let slice = if self.msg_input.is_empty() {
-                self.msg_chunk.get(off..n).unwrap_or_default()
-            } else {
-                &self.msg_input
-            };
-            if slice.is_empty() {
-                break;
-            }
-            let Ok(flow) = self.session.ingest(slice, self.out, &mut |ev| {
-                take_ws_event(
-                    ev,
-                    &mut self.msg_queue,
-                    &mut self.ws_closed,
-                    &mut self.ws_gone,
-                );
-            }) else {
-                self.ws_gone = true;
-                break;
-            };
-            self.wake = sooner(self.wake, flow.wake);
-            self.ws_gone |= flow.close;
-            let taken = flow.taken.min(slice.len());
-            if self.msg_input.is_empty() {
-                off += taken;
-            } else {
-                if taken == self.msg_input.len() {
-                    self.msg_input.clear();
-                } else {
-                    self.msg_input.drain(..taken);
-                }
-            }
-            if taken == 0 {
-                if self.msg_input.is_empty() && off < n {
-                    self.msg_input
-                        .extend_from_slice(self.msg_chunk.get(off..n).unwrap_or_default());
-                }
-                break;
-            }
-        }
+    }
+}
+
+/// Stamps security response headers onto `parts[0]` when `pieces` includes `E_HEAD`, calling `f` with the slice.
+fn with_stamped_head<T>(
+    security: &SecurityHeaders,
+    tls: bool,
+    pieces: u32,
+    parts: &[&[u8]],
+    f: impl FnOnce(&[&[u8]]) -> T,
+) -> T {
+    let stamped = (pieces & t::E_HEAD != 0)
+        .then(|| parts.first().and_then(|h| security.stamp(h, tls)))
+        .flatten();
+    if let Some(head) = stamped.as_deref() {
+        let mut adjusted = Vec::with_capacity(parts.len());
+        adjusted.push(head);
+        adjusted.extend_from_slice(&parts[1..]);
+        f(&adjusted)
+    } else {
+        f(parts)
     }
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin> Respond for Answer<'_, S> {
     fn emit(&mut self, pieces: u32, arg: u32, parts: &[&[u8]]) -> Result<(), String> {
-        let stamped = (pieces & t::E_HEAD != 0)
-            .then(|| parts.first().and_then(|h| self.security.stamp(h, self.tls)))
-            .flatten();
-        let mut adjusted = Vec::new();
-        let effective = match stamped.as_deref() {
-            Some(head) => {
-                adjusted.reserve(parts.len());
-                adjusted.push(head);
-                adjusted.extend_from_slice(&parts[1..]);
-                adjusted.as_slice()
-            }
-            None => parts,
-        };
         let (mut up_proto, mut leftover) = (None::<String>, Vec::new());
-        let flow =
+        let flow = with_stamped_head(self.security, self.tls, pieces, parts, |effective| {
             self.session.emit(
                 self.stream,
                 pieces,
@@ -854,7 +893,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Respond for Answer<'_, S> {
                     Event::Leftover(bytes) => leftover.extend_from_slice(bytes),
                     _ => {}
                 },
-            )?;
+            )
+        })?;
         self.close |= flow.close;
         self.wake = sooner(self.wake, flow.wake);
         if let Some(proto) = up_proto {
@@ -1147,6 +1187,17 @@ async fn serve_conn<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
             Ok(begun) => begun,
             Err(e) => return warn("session", &e),
         };
+    if alpn == "h2" {
+        serve_conn_h2(
+            tcp,
+            (session, out, inbox, flow, None),
+            (is_tls, security.clone()),
+            exchange,
+            stopped,
+        )
+        .await;
+        return;
+    }
     let mut sleep = new_timer();
     let meta = (
         &*upgrades,
@@ -1166,7 +1217,7 @@ async fn serve_conn<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
     else {
         return;
     };
-    let (mut input, mut chunk) = (Vec::new(), vec![0u8; READ]);
+    let (mut input, mut chunk, mut first_read) = (Vec::new(), vec![0u8; READ], true);
     loop {
         if *stopped.borrow() {
             return;
@@ -1201,6 +1252,20 @@ async fn serve_conn<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
             let _ = session.ingest(&[], &mut out, &mut |_| {});
             let _ = write(&mut tcp, &mut out).await;
             return;
+        }
+        if first_read {
+            first_read = false;
+            if !is_tls && chunk.get(..n).is_some_and(|b| b.starts_with(H2_PREFACE)) {
+                serve_conn_h2(
+                    tcp,
+                    (session, out, inbox, Flow::default(), Some(&chunk[..n])),
+                    (is_tls, security.clone()),
+                    exchange,
+                    stopped,
+                )
+                .await;
+                return;
+            }
         }
         let mut off = 0usize;
         if !input.is_empty() {
@@ -1244,6 +1309,247 @@ async fn serve_conn<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
                     input.extend_from_slice(chunk.get(off..n).unwrap_or_default());
                 }
                 break;
+            }
+        }
+    }
+}
+
+const H2_PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+const H2_MAX_CONCURRENT: usize = 256;
+
+struct H2Shared {
+    session: Session,
+    out: Vec<u8>,
+    close: bool,
+    wake: Option<u64>,
+    taken_gen: u64,
+    flushed_gen: u64,
+    write_err: bool,
+}
+
+impl H2Shared {
+    fn drain_credits(&mut self, inbox: &mut Inbox) {
+        for (stream, credit) in inbox.credits.drain(..) {
+            self.session.consumed(stream, credit, &mut self.out);
+        }
+    }
+    fn note(&mut self, flow: Flow) {
+        self.close |= flow.close;
+        self.wake = sooner(self.wake, flow.wake);
+    }
+}
+
+struct H2Drop<F: FnMut()>(F);
+impl<F: FnMut()> Drop for H2Drop<F> {
+    fn drop(&mut self) {
+        (self.0)();
+    }
+}
+
+struct H2Answer {
+    shared: Rc<RefCell<H2Shared>>,
+    stream: u64,
+    tls: bool,
+    security: SecurityHeaders,
+    flush_notify: Rc<Notify>,
+    flushed_notify: Rc<Notify>,
+}
+
+impl Respond for H2Answer {
+    fn emit(&mut self, pieces: u32, arg: u32, parts: &[&[u8]]) -> Result<(), String> {
+        let has_out = with_stamped_head(&self.security, self.tls, pieces, parts, |effective| {
+            let st = &mut *self.shared.borrow_mut();
+            if st.write_err {
+                return Err("connection closed".to_owned());
+            }
+            let flow = st.session.emit(
+                self.stream,
+                pieces,
+                arg,
+                effective,
+                &mut st.out,
+                &mut |_| {},
+            )?;
+            st.note(flow);
+            Ok(!st.out.is_empty())
+        })?;
+        if has_out {
+            self.flush_notify.notify_one();
+        }
+        Ok(())
+    }
+
+    fn has_pending(&self) -> bool {
+        !self.shared.borrow().out.is_empty()
+    }
+
+    async fn flush(&mut self) -> Result<(), String> {
+        let target = {
+            let st = self.shared.borrow();
+            if st.write_err {
+                return Err("connection closed".to_owned());
+            }
+            st.taken_gen.saturating_add(u64::from(!st.out.is_empty()))
+        };
+        loop {
+            let wait = self.flushed_notify.notified();
+            tokio::pin!(wait);
+            wait.as_mut().enable();
+            {
+                let st = self.shared.borrow();
+                if st.write_err {
+                    return Err("connection closed".into());
+                }
+                if st.flushed_gen >= target {
+                    return Ok(());
+                }
+            }
+            self.flush_notify.notify_one();
+            wait.await;
+        }
+    }
+
+    fn cut(&mut self) {
+        self.shared.borrow_mut().close = true;
+        self.flush_notify.notify_one();
+    }
+}
+
+/// Concurrent HTTP/2 connection driver on the worker's `LocalSet`: each completed stream runs in its own
+/// local task while the driver continuously ingests peer frames and flushes outbound bytes without head-of-line stalls.
+async fn serve_conn_h2<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
+    tcp: S,
+    (session, out, mut inbox, flow, initial): (Session, Vec<u8>, Inbox, Flow, Option<&[u8]>),
+    (is_tls, security): (bool, SecurityHeaders),
+    exchange: Arc<E>,
+    mut stopped: watch::Receiver<bool>,
+) {
+    let (mut rd, mut wr) = tokio::io::split(tcp);
+    let shared = Rc::new(RefCell::new(H2Shared {
+        session,
+        out,
+        close: flow.close,
+        wake: flow.wake,
+        taken_gen: 0,
+        flushed_gen: 0,
+        write_err: false,
+    }));
+    let (flush_notify, flushed_notify, done_notify) = (
+        Rc::new(Notify::new()),
+        Rc::new(Notify::new()),
+        Rc::new(Notify::new()),
+    );
+    let active = Rc::new(Cell::new(0usize));
+    let _close_guard = H2Drop({
+        let (s, f) = (Rc::clone(&shared), Rc::clone(&flushed_notify));
+        move || {
+            s.borrow_mut().write_err = true;
+            f.notify_waiters();
+        }
+    });
+    let (mut input, mut chunk, mut sleep, mut rd_eof) =
+        (Vec::new(), vec![0u8; READ], new_timer(), false);
+    let spawn_ready = |inbox: &mut Inbox| {
+        while active.get() < H2_MAX_CONCURRENT {
+            let Some(request) = inbox.done.pop_front() else {
+                break;
+            };
+            active.set(active.get() + 1);
+            let (a, d, ex) = (
+                Rc::clone(&active),
+                Rc::clone(&done_notify),
+                Arc::clone(&exchange),
+            );
+            let mut answer = H2Answer {
+                shared: Rc::clone(&shared),
+                stream: request.stream,
+                tls: is_tls,
+                security: security.clone(),
+                flush_notify: Rc::clone(&flush_notify),
+                flushed_notify: Rc::clone(&flushed_notify),
+            };
+            tokio::task::spawn_local(async move {
+                let _g = H2Drop(move || {
+                    a.set(a.get().saturating_sub(1));
+                    d.notify_one();
+                });
+                ex.serve(&request, &mut answer).await;
+                let _ = answer.flush().await;
+            });
+        }
+    };
+    let ingest = |inbox: &mut Inbox, input: &mut Vec<u8>, buf: &[u8]| -> Result<(), String> {
+        feed_chunks(input, buf, |slice| {
+            let st = &mut *shared.borrow_mut();
+            let flow = st
+                .session
+                .ingest(slice, &mut st.out, &mut |e| inbox.take(e))?;
+            st.drain_credits(inbox);
+            st.note(flow);
+            Ok(flow.taken)
+        })
+    };
+    shared.borrow_mut().drain_credits(&mut inbox);
+    if let Some(first) = initial {
+        if let Err(e) = ingest(&mut inbox, &mut input, first) {
+            return warn("ingest", &e);
+        }
+    }
+    spawn_ready(&mut inbox);
+    loop {
+        if *stopped.borrow() {
+            return;
+        }
+        if !shared.borrow().out.is_empty() {
+            let (batch, mut bytes) = {
+                let st = &mut *shared.borrow_mut();
+                st.taken_gen = st.taken_gen.saturating_add(1);
+                (st.taken_gen, std::mem::take(&mut st.out))
+            };
+            if write(&mut wr, &mut bytes).await.is_err() {
+                return;
+            }
+            shared.borrow_mut().flushed_gen = batch;
+            flushed_notify.notify_waiters();
+            continue;
+        }
+        if (rd_eof || shared.borrow().close) && active.get() == 0 && inbox.done.is_empty() {
+            let _ = wr.shutdown().await;
+            return;
+        }
+        let can_read = !rd_eof && active.get() < H2_MAX_CONCURRENT;
+        let cur_wake = shared.borrow().wake;
+        tokio::select! {
+            biased;
+            _ = stopped.wait_for(|s| *s) => return,
+            () = flush_notify.notified() => {}
+            () = done_notify.notified(), if active.get() > 0 => spawn_ready(&mut inbox),
+            read = read_or_wake(&mut rd, &mut chunk, cur_wake, &mut sleep), if can_read => {
+                let Some(read) = read else {
+                    let res = {
+                        let st = &mut *shared.borrow_mut();
+                        st.wake = None;
+                        st.session.timer(&mut st.out, &mut |e| inbox.take(e)).map(|f| {
+                            st.drain_credits(&mut inbox);
+                            st.note(f);
+                        })
+                    };
+                    if let Err(e) = res {
+                        return warn("timer", &e);
+                    }
+                    spawn_ready(&mut inbox);
+                    continue;
+                };
+                let Ok(n) = read else { return };
+                if n == 0 {
+                    rd_eof = true;
+                    let st = &mut *shared.borrow_mut();
+                    let _ = st.session.ingest(&[], &mut st.out, &mut |e| inbox.take(e));
+                    st.drain_credits(&mut inbox);
+                } else if let Err(e) = ingest(&mut inbox, &mut input, chunk.get(..n).unwrap_or_default()) {
+                    return warn("ingest", &e);
+                }
+                spawn_ready(&mut inbox);
             }
         }
     }
@@ -1867,35 +2173,17 @@ impl Upstream {
             return Ok(false);
         }
         let mut closed = false;
-        let data: &[u8] = if self.input.is_empty() {
-            self.chunk.get(..n).unwrap_or_default()
-        } else {
-            self.input
-                .extend_from_slice(self.chunk.get(..n).unwrap_or_default());
-            &self.input
-        };
-        let mut offset = 0usize;
-        while offset < data.len() {
-            let slice = data.get(offset..).unwrap_or_default();
-            let flow = self.session.ingest(slice, &mut self.out, &mut seen)?;
-            self.wake = flow.wake;
-            closed |= flow.close || flow.no_new;
-            let taken = flow.taken.min(slice.len());
-            offset += taken;
-            if taken == 0 {
-                break;
-            }
-        }
-        if self.input.is_empty() {
-            if offset < n {
-                self.input
-                    .extend_from_slice(self.chunk.get(offset..n).unwrap_or_default());
-            }
-        } else if offset == self.input.len() {
-            self.input.clear();
-        } else {
-            self.input.drain(..offset);
-        }
+        let (session, out, wake) = (&mut self.session, &mut self.out, &mut self.wake);
+        feed_chunks(
+            &mut self.input,
+            self.chunk.get(..n).unwrap_or_default(),
+            |slice| {
+                let flow = session.ingest(slice, out, &mut seen)?;
+                *wake = flow.wake;
+                closed |= flow.close || flow.no_new;
+                Ok::<usize, String>(flow.taken)
+            },
+        )?;
         if n == self.chunk.len() && self.chunk.len() < 64 * 1024 {
             self.chunk.resize((self.chunk.len() * 2).min(64 * 1024), 0);
         }
@@ -2142,6 +2430,32 @@ mod tests {
         def.take(Event::End(2));
         let req2 = def.done.pop_front().expect("default request completed");
         assert!(req2.over, "33 MiB body must be capped under default 32 MiB");
+        assert_eq!(custom.open_body_bytes, 0);
+        assert_eq!(def.open_body_bytes, 0);
+        assert_eq!(
+            custom.credits,
+            vec![(1, 35 * 1024 * 1024)],
+            "consecutive body chunks on same stream must coalesce credits"
+        );
+    }
+
+    #[test]
+    fn feed_chunks_buffers_partial_frames_and_drains_complete_frames() {
+        let mut input = Vec::new();
+        let mut seen = Vec::new();
+        let take4 = |seen: &mut Vec<Vec<u8>>, slice: &[u8]| -> Result<usize, ()> {
+            if slice.len() < 4 {
+                return Ok(0);
+            }
+            seen.push(slice[..4].to_vec());
+            Ok(4)
+        };
+        feed_chunks(&mut input, b"ab", |s| take4(&mut seen, s)).expect("ok");
+        assert!(seen.is_empty());
+        assert_eq!(input, b"ab");
+        feed_chunks(&mut input, b"cdefghij", |s| take4(&mut seen, s)).expect("ok");
+        assert_eq!(seen, vec![b"abcd".to_vec(), b"efgh".to_vec()]);
+        assert_eq!(input, b"ij");
     }
 }
 

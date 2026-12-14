@@ -1191,6 +1191,21 @@ pub fn read_principal_head(store: &Arc<CoreStore>) -> Result<Option<String>, Str
     }
 }
 
+/// Reads one host-private record asynchronously on the caller's runtime.
+pub async fn host_get(
+    store: &CoreStore,
+    instance: &str,
+    schema: &str,
+    key: &[u8],
+) -> Result<Option<Vec<u8>>, String> {
+    let scope = Scope::host_private(instance).map_err(|e| format!("scope: {e:?}"))?;
+    store
+        .get(&scope, schema, key)
+        .await
+        .map(|v| v.map(|b| b.as_slice().to_vec()))
+        .map_err(|e| format!("store read failed: {e:?}"))
+}
+
 /// Reads one host-private record synchronously on a fresh runtime thread.
 pub fn host_get_sync(
     store: &Arc<CoreStore>,
@@ -1200,12 +1215,7 @@ pub fn host_get_sync(
 ) -> Result<Option<Vec<u8>>, String> {
     let (instance, schema, key) = (instance.to_owned(), schema.to_owned(), key.to_vec());
     run_sync(store, move |store| async move {
-        let scope = Scope::host_private(&instance).map_err(|e| format!("scope: {e:?}"))?;
-        store
-            .get(&scope, &schema, &key)
-            .await
-            .map(|v| v.map(|b| b.as_slice().to_vec()))
-            .map_err(|e| format!("store read failed: {e:?}"))
+        host_get(&store, &instance, &schema, &key).await
     })
 }
 
