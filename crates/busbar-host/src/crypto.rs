@@ -145,13 +145,34 @@ impl Gcm {
     }
 }
 
+static SEAL_GCM_CACHE: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<[u8; 32], std::sync::Arc<Gcm>>>,
+> = std::sync::LazyLock::new(Default::default);
+
+fn cached_seal_gcm(key: &[u8]) -> Result<std::sync::Arc<Gcm>, u32> {
+    const MAX_CACHED_KEYS: usize = 1024;
+    let id = crypto::sha256_parts(&[&(key.len() as u64).to_be_bytes(), key]);
+    let mut cache = SEAL_GCM_CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(existing) = cache.get(&id) {
+        return Ok(std::sync::Arc::clone(existing));
+    }
+    if cache.len() >= MAX_CACHED_KEYS {
+        return Err(cs::LIMIT);
+    }
+    let gcm = std::sync::Arc::new(Gcm::new(key).map_err(status)?);
+    cache.insert(id, std::sync::Arc::clone(&gcm));
+    Ok(gcm)
+}
+
 fn aead_seal(r: &Req<'_>) -> CryptoOut {
     if !r.aux.is_empty() {
         return CryptoOut::status(cs::INVALID);
     }
-    let gcm = match Gcm::new(r.key) {
+    let gcm = match cached_seal_gcm(r.key) {
         Ok(g) => g,
-        Err(e) => return CryptoOut::status(status(e)),
+        Err(code) => return CryptoOut::status(code),
     };
     let Some(len) = r.data.len().checked_add(12 + 16) else {
         return CryptoOut::status(cs::LIMIT);
@@ -160,7 +181,7 @@ fn aead_seal(r: &Req<'_>) -> CryptoOut {
         let (nonce_out, rest) = out.split_at_mut(12);
         let (body, tag_out) = rest.split_at_mut(r.data.len());
         body.copy_from_slice(r.data);
-        let (nonce, tag) = match &gcm {
+        let (nonce, tag) = match &*gcm {
             Gcm::A128(g) => g.seal_random_nonce(r.aad, body)?,
             Gcm::A256(g) => g.seal_random_nonce(r.aad, body)?,
         };
@@ -374,5 +395,16 @@ mod tests {
         let mut a = [0u8; 32];
         Core::random(&mut a).expect("random");
         assert_ne!(a, [0u8; 32]);
+    }
+
+    #[test]
+    fn aead_seal_reuses_persistent_gcm_instance_per_key() {
+        let key = [0x42u8; 32];
+        let a = cached_seal_gcm(&key).expect("first gcm");
+        let b = cached_seal_gcm(&key).expect("second gcm");
+        assert!(
+            std::sync::Arc::ptr_eq(&a, &b),
+            "AEAD_SEAL must reuse persistent Gcm instance so SP 800-38D counter is never reset"
+        );
     }
 }

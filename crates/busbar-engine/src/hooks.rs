@@ -39,8 +39,13 @@ pub struct HookReject {
 }
 
 fn reject(hook: Option<&str>, status: u16, message: impl Into<String>) -> HookReject {
+    let clamped = if (400..=599).contains(&status) {
+        status
+    } else {
+        403
+    };
     HookReject {
-        status,
+        status: clamped,
         message: message.into(),
         hook: hook.map(str::to_owned),
     }
@@ -412,20 +417,35 @@ impl HookRuntime {
                     signals: &sigs,
                     ..hv
                 };
-                if let Some(wview) = encode_view_bytes(&whv, None) {
-                    if let Ok(outcome) = hook
+                let fail_closed = self
+                    .route_gates
+                    .iter()
+                    .find(|b| b.name == word)
+                    .is_some_and(|b| b.on_error == HookOnError::FailClosed);
+                match encode_view_bytes(&whv, None) {
+                    Some(wview) => match hook
                         .call(h::POINT_ROUTE, &wview, Duration::from_secs(2))
                         .await
                     {
-                        Self::apply_route_outcome(
+                        Ok(outcome) => Self::apply_route_outcome(
                             Some(word),
                             false,
                             &outcome,
                             members,
                             &orig_eligible,
                             eligible,
-                        )?;
+                        )?,
+                        Err(why) if fail_closed => return Err(reject(Some(word), 503, why)),
+                        Err(_) => {}
+                    },
+                    None if fail_closed => {
+                        return Err(reject(
+                            Some(word),
+                            503,
+                            "strategy hook view encoding failed",
+                        ))
                     }
+                    None => {}
                 }
             }
         }
@@ -620,14 +640,15 @@ impl HookRuntime {
         stage: &str,
     ) -> Result<bool, HookReject> {
         let granted = bound.grant != HookGrant::None;
-        let hv = hook_view(
-            sigs,
-            &[],
-            granted.then_some(body.as_slice()),
-            Some(wire_format),
-        );
+        let mime = if wire_format.contains('/') {
+            wire_format
+        } else {
+            "application/json"
+        };
+        let hv = hook_view(sigs, &[], granted.then_some(body.as_slice()), Some(mime));
+        let fail_closed = stage == "output" || bound.on_error == HookOnError::FailClosed;
         let Some(view) = encode_view_bytes(&hv, granted.then_some(prior_tail).flatten()) else {
-            return if bound.on_error == HookOnError::FailClosed {
+            return if fail_closed {
                 Err(reject(
                     Some(&bound.name),
                     503,
@@ -648,19 +669,17 @@ impl HookRuntime {
                 },
             )),
             Ok(out) if out.verb == h::VERB_REWRITE => {
-                if bound.grant != HookGrant::Rw {
+                if stage == "output" || bound.grant != HookGrant::Rw {
                     return Err(reject(
                         Some(&bound.name),
                         500,
-                        format!("{stage} hook rewrite under RO grant"),
+                        format!("{stage} hook rewrite is not permitted"),
                     ));
                 }
                 Ok(out.rewrite.map(|next| *body = next).is_some())
             }
             Ok(_) => Ok(false),
-            Err(why) if bound.on_error == HookOnError::FailClosed => {
-                Err(reject(Some(&bound.name), 503, why))
-            }
+            Err(why) if fail_closed => Err(reject(Some(&bound.name), 503, why)),
             Err(_) => Ok(false),
         }
     }
@@ -948,11 +967,9 @@ impl ChildDispatch for HookChildRunner {
                 return self.cache(Err(NeedErr::Unavailable));
             }
             let req = Request {
-                stream: 0,
                 head: head.as_bytes().to_vec(),
                 body,
-                over: false,
-                peer: None,
+                ..Request::default()
             };
             let (ledger, key, group, subject) = (
                 Arc::clone(&self.ledger),

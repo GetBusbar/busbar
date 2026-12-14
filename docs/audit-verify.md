@@ -1,6 +1,13 @@
 # Verify an audit range offline
 
-`busbar-audit-verify` verifies captured audit API responses without starting the busbar server,
+> **Note:** The standalone `busbar-audit-verify` CLI binary has been retired from the Busbar Engine
+> distribution; managed and offline audit verification is provided through **Busbar Console**.
+> The published digest and verification contracts below ([v7](audit-chain-digest-v7.md),
+> [link-v1](audit-link-v1.md), and [billing-link-v1](audit-billing-link-v1.md)) remain the
+> authoritative specification for verifying captured `/api/v1/admin/audit/*` responses with SHA-256
+> and strict Ed25519 verification.
+
+`busbar-audit-verify` (historical CLI interface; superseded by Busbar Console verification) verifies captured audit API responses without starting the busbar server,
 loading plugins, contacting a node, or reading any signing secret. It uses the published
 [v7](audit-chain-digest-v7.md), [link-v1](audit-link-v1.md) and
 [billing-link-v1](audit-billing-link-v1.md) digest contracts, SHA-256 and strict Ed25519

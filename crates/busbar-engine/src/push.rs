@@ -85,34 +85,35 @@ pub(crate) async fn answer_judges(asks: &mut Vec<JudgeAsk>) -> Result<Option<Vec
     Ok(Some(out.as_bytes().to_vec()))
 }
 
+const EXTRA_METADATA_HOSTS: &[&str] = &[
+    "metadata",
+    "metadata.goog",
+    "metadata.azure.com",
+    "metadata.azure.internal",
+    "metadata.packet.net",
+];
+
+fn is_metadata_host(lower: &str) -> bool {
+    busbar_plugin_sdk::net::METADATA_HOSTS
+        .iter()
+        .chain(EXTRA_METADATA_HOSTS)
+        .any(|m| lower.eq_ignore_ascii_case(m))
+}
+
 fn is_metadata_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => matches!(
-            v4.octets(),
-            [169, 254, 169, 254] | [169, 254, 170, 2] | [100, 100, 100, 200]
-        ),
-        IpAddr::V6(v6) => {
-            v6.to_ipv4_mapped()
-                .is_some_and(|v4| is_metadata_ip(IpAddr::V4(v4)))
-                || v6.segments() == [0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254]
+    let read = match ip {
+        IpAddr::V6(v6) if !v6.is_loopback() => {
+            busbar_plugin_sdk::net::embedded_ipv4(&v6).map_or(ip, IpAddr::V4)
         }
-    }
+        _ => ip,
+    };
+    matches!(read, IpAddr::V6(v6) if busbar_plugin_sdk::net::is_link_local_v6(&v6))
+        || busbar_plugin_sdk::net::ip_is_cloud_metadata(&ip)
+        || busbar_plugin_sdk::net::ip_is_cloud_metadata(&read)
 }
 
 fn is_obfuscated_ipv4(host: &str) -> bool {
-    if host.is_empty() || host.contains(':') {
-        return false;
-    }
-    let labels: Vec<&str> = host.split('.').collect();
-    let numeric = |s: &str| match s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
-        Some(hex) => !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit()),
-        None => !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()),
-    };
-    labels.iter().all(|l| numeric(l))
-        && (labels.len() != 4
-            || labels.iter().any(|l| {
-                l.starts_with("0x") || l.starts_with("0X") || (l.len() > 1 && l.starts_with('0'))
-            }))
+    busbar_plugin_sdk::net::is_alternate_ipv4_encoding(host)
 }
 
 fn split_authority(rest: &str) -> Option<(&str, Option<&str>)> {
@@ -176,15 +177,11 @@ async fn judge_destination(dest: &str, flags: u32) -> u32 {
         },
         None => 443,
     };
+    if host.contains('%') {
+        return p::DEST_NO_HOST;
+    }
     let lower = host.trim_end_matches('.').to_ascii_lowercase();
-    if matches!(
-        lower.as_str(),
-        "metadata.google.internal"
-            | "metadata.goog"
-            | "metadata.azure.internal"
-            | "metadata.packet.net"
-            | "instance-data"
-    ) {
+    if is_metadata_host(&lower) {
         return p::DEST_METADATA;
     }
     if is_obfuscated_ipv4(&lower) {
@@ -468,42 +465,33 @@ fn judge_public_https(url: &str) -> Result<(), u32> {
             return Err(refused::R_INVALID);
         }
     }
+    if host.contains('%') {
+        return Err(refused::R_DENIED);
+    }
     let lower = host.trim_end_matches('.').to_ascii_lowercase();
-    if is_local_name(&lower) || host.parse::<IpAddr>().is_ok_and(|ip| !is_public_ip(ip)) {
+    if is_metadata_host(&lower)
+        || is_local_name(&lower)
+        || is_obfuscated_ipv4(&lower)
+        || host.parse::<IpAddr>().is_ok_and(|ip| !is_public_ip(ip))
+    {
         return Err(refused::R_DENIED);
     }
     Ok(())
 }
 
 fn is_public_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => is_public_v4(v4),
-        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or_else(
-            || {
-                let first = v6.segments()[0];
-                !(v6.is_loopback()
-                    || v6.is_unspecified()
-                    || v6.is_multicast()
-                    || (first & 0xfe00) == 0xfc00
-                    || (first & 0xffc0) == 0xfe80)
-            },
-            is_public_v4,
-        ),
-    }
-}
-
-fn is_public_v4(ip: Ipv4Addr) -> bool {
-    let [a, b, ..] = ip.octets();
-    !(ip.is_private()
-        || ip.is_loopback()
-        || ip.is_link_local()
-        || ip.is_broadcast()
-        || ip.is_documentation()
-        || ip.is_unspecified()
-        || ip.is_multicast()
-        || (a == 100 && (64..=127).contains(&b))
-        || a == 0
-        || a >= 240)
+    let read = match ip {
+        IpAddr::V6(v6) if !v6.is_loopback() => {
+            busbar_plugin_sdk::net::embedded_ipv4(&v6).map_or(ip, IpAddr::V4)
+        }
+        _ => ip,
+    };
+    !(read.is_unspecified()
+        || read.is_multicast()
+        || read == IpAddr::V4(Ipv4Addr::BROADCAST)
+        || is_metadata_ip(ip)
+        || busbar_plugin_sdk::net::ip_is_internal(&ip)
+        || busbar_plugin_sdk::net::ip_is_internal(&read))
 }
 
 /// Delivers one webhook push with at most 3 attempts (0ms, 250ms, 500ms); 2xx succeeds, 4xx and
@@ -548,5 +536,38 @@ async fn deliver_push(
             Err(NeedErr::Denied | NeedErr::Invalid) => return,
             Ok(_) | Err(_) => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn judge_blocks_ipv6_embedded_zone_ids_and_cloud_metadata_hosts() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("rt");
+        for host in [
+            "https://metadata/latest",
+            "https://metadata.goog/computeMetadata",
+            "https://metadata.azure.com/metadata",
+            "https://metadata.azure.internal/metadata",
+            "https://[::169.254.169.254]/",
+            "https://[64:ff9b::169.254.169.254]/",
+            "https://[2002:a9fe:a9fe::1]/",
+        ] {
+            let v = rt.block_on(judge_destination(host, p::JUDGE_REFUSE_PRIVATE));
+            assert_eq!(v, p::DEST_METADATA, "must classify {host} as metadata");
+        }
+        for host in ["https://[::127.0.0.1]/", "https://[fec0::1]/"] {
+            let v = rt.block_on(judge_destination(host, p::JUDGE_REFUSE_PRIVATE));
+            assert_eq!(v, p::DEST_INTERNAL, "must classify {host} as internal");
+        }
+        let zone = rt.block_on(judge_destination(
+            "https://[fe80::1%eth0]/",
+            p::JUDGE_REFUSE_PRIVATE,
+        ));
+        assert_ne!(zone, p::DEST_ALLOWED, "IPv6 zone id must be refused");
     }
 }

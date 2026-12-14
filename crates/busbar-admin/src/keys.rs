@@ -42,6 +42,53 @@ pub(crate) fn is_indeterminate(answer: &Answer) -> bool {
         .is_some_and(|(r, _)| *r == "store_indeterminate")
 }
 
+/// Computes a stable quoted ETag over a key's mutable metadata fields (`DE-E13`).
+pub(crate) fn key_etag(key: &Key) -> String {
+    let digest = busbar_crypto::sha256(view(key, None).as_bytes());
+    format!("\"{}\"", hex(&digest[..16]))
+}
+
+/// Enforces `If-Match` against a single key's ETag for `PATCH`/`DELETE /keys/{id}`.
+pub(crate) fn check_key_if_match(
+    keys: &Keys,
+    id: &str,
+    if_match: Option<&str>,
+    require_if_match: bool,
+) -> Result<(), Answer> {
+    let Some(raw) = if_match.map(str::trim) else {
+        return if require_if_match {
+            Err(Answer::refuse(
+                428,
+                "precondition_required",
+                "If-Match header is required when auth.require_if_match is true",
+            ))
+        } else {
+            Ok(())
+        };
+    };
+    if raw == "*" {
+        return Ok(());
+    }
+    let bare = raw.strip_prefix("W/").unwrap_or(raw);
+    if !(bare.len() >= 2 && bare.starts_with('"') && bare.ends_with('"')) {
+        return Err(Answer::bad(
+            "malformed_if_match",
+            "malformed If-Match: expected the quoted key ETag or *",
+        ));
+    }
+    let Some(key) = keys.get(id) else {
+        return Ok(());
+    };
+    let current = key_etag(&key);
+    if bare != current {
+        return Err(Answer::conflict(
+            "stale_if_match",
+            format!("If-Match {bare} is stale (current is {current})"),
+        ));
+    }
+    Ok(())
+}
+
 /// Honors `Idempotency-Key` on `POST /keys` and `POST /keys/{id}/rotate` (docs/admin-api.md).
 pub(crate) fn with_idempotency(
     store: Option<&Arc<CoreStore>>,
@@ -162,10 +209,10 @@ pub(crate) fn route_query(
     let rest = route.strip_prefix("/keys/")?;
     let not_found = || Answer::refuse(404, "unknown_resource", format!("key `{rest}` not found"));
     match (method, rest.split_once('/')) {
-        ("GET" | "HEAD", None) => Some(
-            keys.get(rest)
-                .map_or_else(not_found, |key| Answer::new(200, view(&key, None))),
-        ),
+        ("GET" | "HEAD", None) => Some(keys.get(rest).map_or_else(not_found, |key| {
+            let etag = key_etag(&key);
+            Answer::new(200, view(&key, None)).tagged(etag)
+        })),
         ("PATCH", None) => Some(patch(keys, groups, rest, body, audit)),
         ("DELETE", None) => Some(match keys.delete_with(rest, audit) {
             Ok(Some(_)) => Answer::new(204, ""),
@@ -255,6 +302,7 @@ pub(crate) fn mint_issuing_audited(
     let Ok(admin_verbs) = opt_str_list(admin.and_then(|a| a.get("verbs"))) else {
         return Answer::new(400, "");
     };
+    let admin_verbs = admin_verbs.filter(|v| !v.is_empty());
     if let (Some(allowed), Some(_)) = (caller_verbs, &scope) {
         if admin_verbs
             .as_ref()
@@ -489,7 +537,8 @@ fn patch(
     match changed {
         Ok(Some(Ok(key))) => {
             finish_pin(group_pin, true);
-            Answer::new(200, view(&key, None))
+            let etag = key_etag(&key);
+            Answer::new(200, view(&key, None)).tagged(etag)
         }
         Ok(Some(Err(why))) => {
             finish_pin(group_pin, false);
