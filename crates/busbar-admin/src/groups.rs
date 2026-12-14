@@ -257,7 +257,7 @@ impl Groups {
     }
 
     fn rows(&self) -> MutexGuard<'_, BTreeMap<String, Group>> {
-        self.rows.lock().unwrap_or_else(PoisonError::into_inner)
+        crate::lock_of(&self.rows)
     }
 
     /// The configuration generation in force.
@@ -271,7 +271,7 @@ impl Groups {
     }
 
     fn base_locked(&self) -> MutexGuard<'_, Vec<String>> {
-        self.base.lock().unwrap_or_else(PoisonError::into_inner)
+        crate::lock_of(&self.base)
     }
 
     fn base(&self, name: &str) -> bool {

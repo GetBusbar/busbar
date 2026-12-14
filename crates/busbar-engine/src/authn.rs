@@ -638,7 +638,7 @@ impl ReplayShard {
         }
     }
 
-    fn sweep(&mut self, now: u64, expired: &mut Vec<[u8; 32]>) -> usize {
+    fn sweep(&mut self, now: u64, expired: &mut Vec<([u8; 32], u64)>) -> usize {
         let mut removed = 0usize;
         let per = &mut self.per_scope;
         self.entries.retain(|digest, (scope, exp)| {
@@ -652,7 +652,7 @@ impl ReplayShard {
                 }
             }
             if expired.len() < 16 {
-                expired.push(*digest);
+                expired.push((*digest, *exp));
             }
             removed += 1;
             false
@@ -690,7 +690,7 @@ impl ReplayTable {
         key: &[u8],
         until: u64,
         now: u64,
-    ) -> (Option<bool>, Vec<[u8; 32]>) {
+    ) -> (Option<bool>, Vec<([u8; 32], u64)>) {
         const MAX_CLAIMS: usize = 65_536;
         const ADMIN_RESERVE: usize = 4_096;
         const MAX_PER_SCOPE: usize = 32_768;
@@ -752,6 +752,21 @@ impl ReplayTable {
         *shard.per_scope.entry(scope_arc).or_insert(0) += 1;
         self.total.fetch_add(1, Ordering::Relaxed);
         (Some(true), expired)
+    }
+
+    fn release(&self, scope: &str, key: &[u8], expected_until: u64) {
+        let digest = busbar_crypto::sha256_parts(&[scope.as_bytes(), b"\0", key]);
+        let mut shard = locked(&self.shards[Self::shard_of(scope)]);
+        if shard
+            .entries
+            .get(&digest)
+            .is_some_and(|(_, exp)| *exp == expected_until)
+        {
+            if let Some((old_scope, _)) = shard.entries.remove(&digest) {
+                shard.dec(&old_scope);
+                self.total.fetch_sub(1, Ordering::Relaxed);
+            }
+        }
     }
 }
 
@@ -1216,19 +1231,18 @@ impl Keys {
         };
         let expires_at_s = now.saturating_add(ttl);
         let mut guard = locked(&self.tickets);
-        let owner = spec
-            .key
-            .as_deref()
-            .or((!spec.subject.is_empty()).then_some(spec.subject.as_str()));
-        if let Some(owner_id) = owner {
+        fn owner_of<'a>(k: Option<&'a str>, s: &'a str) -> Option<(bool, &'a str)> {
+            k.map(|v| (true, v))
+                .or_else(|| (!s.is_empty()).then_some((false, s)))
+        }
+        if let Some(owner_id) = owner_of(spec.key.as_deref(), &spec.subject) {
             let mut count = 0usize;
             let mut oldest: Option<(u64, String)> = None;
             for (k, t) in guard.iter() {
-                let t_owner = t
-                    .key
-                    .as_deref()
-                    .or((!t.subject.is_empty()).then_some(t.subject.as_str()));
-                if t.expires_at_s > now && !t.consumed && t_owner == Some(owner_id) {
+                if t.expires_at_s > now
+                    && !t.consumed
+                    && owner_of(t.key.as_deref(), &t.subject) == Some(owner_id)
+                {
                     count += 1;
                     if oldest.as_ref().is_none_or(|(seq, _)| t.issued_seq < *seq) {
                         oldest = Some((t.issued_seq, k.clone()));
@@ -1691,7 +1705,13 @@ impl Keys {
         }
         if let Some(store) = locked(&self.store).clone() {
             let digest = busbar_crypto::sha256_parts(&[scope.as_bytes(), b"\0", key]);
-            return crate::store::host_claim_replay_sync(&store, digest, now, until, expired).ok();
+            return match crate::store::host_claim_replay_sync(&store, digest, now, until, expired) {
+                Ok(v) => Some(v),
+                Err(_) => {
+                    self.replays.release(scope, key, until);
+                    None
+                }
+            };
         }
         Some(true)
     }
