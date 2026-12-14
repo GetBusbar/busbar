@@ -330,7 +330,7 @@ busbar	13
 busbar-admin	9363
 busbar-artifact-metadata	788
 busbar-artifact-verifier	3974
-busbar-config	5794
+busbar-config	5795
 busbar-contract	20428
 busbar-core	1817
 busbar-crypto	3452
@@ -344,4 +344,4 @@ busbar-plugin-sdk	39189
 busbar-ports	2734
 busbar-seal	41
 plugin-loader	21514
-total	161265
+total	161266
