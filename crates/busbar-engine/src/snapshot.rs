@@ -7,6 +7,7 @@
 //! outbound binding per protocol word (D_PROTOCOL_AUTH), its members (each with its provider entry's protocol,
 //! origin and credential, or its own registration URL) and its member sets.
 
+use busbar_config::load::DocExt as _;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -133,6 +134,23 @@ impl Member {
             (false, true) if matches!(&*self.scheme, "http" | "ws") => R::Loopback,
             _ => R::Public,
         }
+    }
+
+    pub(crate) fn plaintext_refusal(&self, in_clear: bool) -> Option<(u16, &'static str)> {
+        if !(matches!(self.scheme.as_str(), "http" | "ws") || self.tls.is_none()) {
+            return None;
+        }
+        let loopback = busbar_plugin_sdk::net::host_is_loopback(&self.host);
+        if self.accepts_plaintext && (!in_clear || loopback) {
+            return None;
+        }
+        let status = if loopback { 502 } else { 503 };
+        let text = if in_clear {
+            "plaintext upstream with credential refused"
+        } else {
+            "plaintext upstream refused without insecure_transport acceptance"
+        };
+        Some((status, text))
     }
 }
 
@@ -996,11 +1014,7 @@ impl Snapshot {
             .then(|| {
                 yaml::from_str::<Value>(&settled.source.0)
                     .ok()
-                    .and_then(|d| {
-                        d.get("public_url")
-                            .and_then(Value::as_str)
-                            .map(str::to_owned)
-                    })
+                    .and_then(|d| d.str_of("public_url").map(str::to_owned))
             })
             .flatten();
         let plane_bag = settled.bag(plane_spec);
@@ -1300,7 +1314,7 @@ pub fn judge_providers(images: &[Image], settled: &Settled) -> Vec<String> {
                 }
                 if let Some(sp) = props
                     .get("settings")
-                    .and_then(|s| s.get("properties"))
+                    .and_then(|v| v.get("properties"))
                     .and_then(|v| v.as_object())
                 {
                     style_keys.extend(sp.iter().map(|(k, _)| k.to_owned()));
@@ -1533,14 +1547,12 @@ pub fn minters_with(
                     provider: &member.name,
                     style: word.as_deref().unwrap_or_default(),
                     credential: bound_secret,
-                    token_url: None,
-                    scope: None,
                     records: records.cloned(),
-                    settings: None,
                     name: Some(name),
                     module: Some(module),
                     config: Some(bound_cfg.as_deref().unwrap_or(config)),
                     accept: Accept(settled.accept(&["identity-providers", name])),
+                    ..Default::default()
                 };
                 let minter = open_minter(spec)?;
                 opened.push((name, Arc::clone(&minter)));
@@ -1550,15 +1562,11 @@ pub fn minters_with(
                 let spec = mint::Spec {
                     provider: &member.name,
                     style,
-                    credential: None,
-                    token_url: None,
-                    scope: None,
                     records: records.cloned(),
                     settings: Some(connection),
                     name: Some(&inst_name),
-                    module: None,
-                    config: None,
                     accept: Accept(u8::from(member.accepts_plaintext)),
+                    ..Default::default()
                 };
                 out.push(Some(open_minter(spec)?));
             } else {
@@ -1652,6 +1660,12 @@ pub fn minters_with(
                 Some(_) => settled.accept(&["identity-providers", &bound.name]),
                 None => provider.accept,
             }),
+            private_reach: provider
+                .private_reach
+                .then(|| provider.token_url.clone())
+                .flatten()
+                .into_iter()
+                .collect(),
         };
         let minter = open_minter(spec)?;
         opened.push((&provider.name, Arc::clone(&minter)));
@@ -2088,7 +2102,7 @@ pub(crate) fn declared_config(
         .flatten()
     {
         let named = pattern.as_str().unwrap_or_default();
-        for (op, operation) in item.as_mapping().into_iter().flatten() {
+        for (op, operation) in item.pairs() {
             let Some(declared) = operation.get("x-busbar-rate-class") else {
                 continue;
             };
@@ -2242,7 +2256,7 @@ fn plane_audience(
         return Some(uri.to_owned());
     }
     let mount = mount?;
-    let base = doc.get("public_url").and_then(Value::as_str)?;
+    let base = doc.str_of("public_url")?;
     Some(format!("{}{mount}", base.trim_end_matches('/')))
 }
 
@@ -2259,10 +2273,7 @@ fn route_audience(settled: &Settled, term: &str, id: u32) -> Option<String> {
             .and_then(|s| s.parse::<u32>().ok())
             .or_else(|| key.as_u64().and_then(|n| u32::try_from(n).ok()));
         if matched == Some(id) {
-            return value
-                .get("audience")
-                .and_then(Value::as_str)
-                .map(str::to_owned);
+            return value.str_of("audience").map(str::to_owned);
         }
     }
     None

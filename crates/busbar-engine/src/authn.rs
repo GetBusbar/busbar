@@ -597,6 +597,7 @@ pub struct Ticket {
     pub record: Vec<u8>,
     pub once: bool,
     pub expires_at_s: u64,
+    issued_seq: u64,
     consumed: bool,
 }
 
@@ -637,10 +638,10 @@ impl ReplayShard {
         }
     }
 
-    fn sweep(&mut self, now: u64) -> usize {
+    fn sweep(&mut self, now: u64, expired: &mut Vec<[u8; 32]>) -> usize {
         let mut removed = 0usize;
         let per = &mut self.per_scope;
-        self.entries.retain(|_, (scope, exp)| {
+        self.entries.retain(|digest, (scope, exp)| {
             if *exp > now {
                 return true;
             }
@@ -649,6 +650,9 @@ impl ReplayShard {
                 if *n == 0 {
                     per.remove(scope);
                 }
+            }
+            if expired.len() < 16 {
+                expired.push(*digest);
             }
             removed += 1;
             false
@@ -680,19 +684,16 @@ impl ReplayTable {
         usize::from((h & 15) as u8)
     }
 
-    fn clear(&self) {
-        for shard in &self.shards {
-            let mut g = locked(shard);
-            g.entries.clear();
-            g.per_scope.clear();
-        }
-        self.total.store(0, Ordering::Release);
-    }
-
-    fn claim(&self, scope: &str, key: &[u8], until: u64, now: u64) -> Option<bool> {
+    fn claim(
+        &self,
+        scope: &str,
+        key: &[u8],
+        until: u64,
+        now: u64,
+    ) -> (Option<bool>, Vec<[u8; 32]>) {
         const MAX_CLAIMS: usize = 65_536;
         const ADMIN_RESERVE: usize = 4_096;
-        const MAX_PER_SCOPE: usize = 4_096;
+        const MAX_PER_SCOPE: usize = 32_768;
         let digest = busbar_crypto::sha256_parts(&[scope.as_bytes(), b"\0", key]);
         let is_admin = scope.starts_with("admin:");
         let cap = if is_admin {
@@ -700,11 +701,12 @@ impl ReplayTable {
         } else {
             MAX_CLAIMS - ADMIN_RESERVE
         };
+        let mut expired = Vec::new();
         let idx = Self::shard_of(scope);
         let mut shard = locked(&self.shards[idx]);
         if let Some((_, exp)) = shard.entries.get(&digest) {
             if *exp > now {
-                return Some(false);
+                return (Some(false), expired);
             }
             if let Some((old_scope, _)) = shard.entries.remove(&digest) {
                 shard.dec(&old_scope);
@@ -715,16 +717,16 @@ impl ReplayTable {
             !is_admin && s.per_scope.get(scope).copied().unwrap_or(0) >= MAX_PER_SCOPE
         };
         if scope_over(&shard) || self.total.load(Ordering::Relaxed) >= cap {
-            let r = shard.sweep(now);
+            let r = shard.sweep(now, &mut expired);
             self.total.fetch_sub(r, Ordering::Relaxed);
             if scope_over(&shard) {
-                return None;
+                return (None, expired);
             }
             if self.total.load(Ordering::Relaxed) >= cap {
                 drop(shard);
                 for (_, other) in self.shards.iter().enumerate().filter(|(j, _)| *j != idx) {
                     self.total
-                        .fetch_sub(locked(other).sweep(now), Ordering::Relaxed);
+                        .fetch_sub(locked(other).sweep(now, &mut expired), Ordering::Relaxed);
                 }
                 shard = locked(&self.shards[idx]);
                 if shard
@@ -732,10 +734,10 @@ impl ReplayTable {
                     .get(&digest)
                     .is_some_and(|(_, exp)| *exp > now)
                 {
-                    return Some(false);
+                    return (Some(false), expired);
                 }
                 if self.total.load(Ordering::Relaxed) >= cap || scope_over(&shard) {
-                    return None;
+                    return (None, expired);
                 }
             }
         }
@@ -749,7 +751,7 @@ impl ReplayTable {
             .insert(digest, (Arc::clone(&scope_arc), until));
         *shard.per_scope.entry(scope_arc).or_insert(0) += 1;
         self.total.fetch_add(1, Ordering::Relaxed);
-        Some(true)
+        (Some(true), expired)
     }
 }
 
@@ -774,6 +776,8 @@ pub struct Keys {
     issued_by_id: arc_swap::ArcSwap<HashMap<String, Vec<Issued>>>,
     /// Short-lived resource tickets minted for planes (`I_ISSUE_FOR_RESOURCE`), indexed by token.
     tickets: Mutex<HashMap<String, Ticket>>,
+    /// Monotonic ticket issuance sequence for FIFO per-owner eviction.
+    ticket_seq: AtomicU64,
     /// Bumped on every change to a row: each live answer admitted on a key wakes and judges its standing anew.
     changed: tokio::sync::watch::Sender<u64>,
     /// Optional durable store holding persisted key rows across restarts.
@@ -839,6 +843,7 @@ impl Keys {
             issued: Mutex::default(),
             issued_by_id: arc_swap::ArcSwap::from_pointee(HashMap::new()),
             tickets: Mutex::default(),
+            ticket_seq: AtomicU64::new(0),
             changed: tokio::sync::watch::channel(0).0,
             store: Mutex::default(),
             last_raw: Mutex::default(),
@@ -901,7 +906,9 @@ impl Keys {
         let fenced = Self::marker_fenced(marker.as_deref())?;
         let raw = crate::store::host_get(&store, "busbar.keys", "keys.v1", b"table").await?;
         let _serial = locked(&self.persist_lock);
-        if self.dirty_gen.load(Ordering::Acquire) != gen {
+        if self.dirty_gen.load(Ordering::Acquire) != gen
+            || self.synced_gen.load(Ordering::Acquire) >= gen
+        {
             return Ok(());
         }
         self.apply_resync(raw, fenced, gen)
@@ -1179,7 +1186,9 @@ impl Keys {
                 if let Some(s) = staged.take() {
                     s.commit();
                 }
+                let next_gen = self.dirty_gen.fetch_add(1, Ordering::AcqRel) + 1;
                 self.commit_mem(rows, rev, iss, Some(next));
+                self.synced_gen.store(next_gen, Ordering::Release);
                 return Ok(out);
             }
             if let Some(s) = staged.filter(|s| s.has_store) {
@@ -1207,15 +1216,22 @@ impl Keys {
         };
         let expires_at_s = now.saturating_add(ttl);
         let mut guard = locked(&self.tickets);
-        if let Some(ref key_id) = spec.key {
+        let owner = spec
+            .key
+            .as_deref()
+            .or((!spec.subject.is_empty()).then_some(spec.subject.as_str()));
+        if let Some(owner_id) = owner {
             let mut count = 0usize;
             let mut oldest: Option<(u64, String)> = None;
             for (k, t) in guard.iter() {
-                if t.expires_at_s > now && !t.consumed && t.key.as_deref() == Some(key_id.as_str())
-                {
+                let t_owner = t
+                    .key
+                    .as_deref()
+                    .or((!t.subject.is_empty()).then_some(t.subject.as_str()));
+                if t.expires_at_s > now && !t.consumed && t_owner == Some(owner_id) {
                     count += 1;
-                    if oldest.as_ref().is_none_or(|(exp, _)| t.expires_at_s < *exp) {
-                        oldest = Some((t.expires_at_s, k.clone()));
+                    if oldest.as_ref().is_none_or(|(seq, _)| t.issued_seq < *seq) {
+                        oldest = Some((t.issued_seq, k.clone()));
                     }
                 }
             }
@@ -1231,6 +1247,7 @@ impl Keys {
                 return None;
             }
         }
+        let issued_seq = self.ticket_seq.fetch_add(1, Ordering::Relaxed);
         guard.insert(
             token.clone(),
             Ticket {
@@ -1244,6 +1261,7 @@ impl Keys {
                 record: spec.record,
                 once: spec.once,
                 expires_at_s,
+                issued_seq,
                 consumed: false,
             },
         );
@@ -1667,35 +1685,19 @@ impl Keys {
     pub fn claim_replay(&self, scope: &str, key: &[u8], ttl: u64) -> Option<bool> {
         let now = now_s();
         let until = now.saturating_add(ttl.clamp(1, 86_400));
+        let (local, expired) = self.replays.claim(scope, key, until, now);
+        if local != Some(true) {
+            return local;
+        }
         if let Some(store) = locked(&self.store).clone() {
             let digest = busbar_crypto::sha256_parts(&[scope.as_bytes(), b"\0", key]);
-            let val = until.to_be_bytes();
-            let prev =
-                crate::store::host_get_sync(&store, "busbar.replay", "replay.v1", &digest).ok()?;
-            if let Some(ref raw) = prev {
-                let held_until = <[u8; 8]>::try_from(raw.as_slice())
-                    .map(u64::from_be_bytes)
-                    .unwrap_or(u64::MAX);
-                if held_until > now {
-                    return Some(false);
-                }
-            }
-            return crate::store::host_cas_sync(
-                &store,
-                "busbar.replay",
-                "replay.v1",
-                &digest,
-                prev.as_deref(),
-                &val,
-            )
-            .ok();
+            return crate::store::host_claim_replay_sync(&store, digest, now, until, expired).ok();
         }
-        self.replays.claim(scope, key, until, now)
+        Some(true)
     }
 
-    /// Flushes in-memory auth caches (replay window and key table snapshot), resyncing from Store when attached.
+    /// Flushes in-memory key table snapshot, resyncing from Store when attached (preserves replay protection).
     pub fn flush_caches(&self) {
-        self.replays.clear();
         if locked(&self.store).is_some() {
             self.mark_dirty();
             let _ = self.resync_if_dirty();
@@ -2731,7 +2733,7 @@ mod replay_and_adoption_tests {
     #[test]
     fn claim_replay_isolates_scopes_and_reserves_admin_quota() {
         let keys = Keys::default();
-        for i in 0..4_096u32 {
+        for i in 0..32_768u32 {
             assert_eq!(
                 keys.claim_replay("tenant-a", &i.to_be_bytes(), 60),
                 Some(true)
@@ -2760,8 +2762,8 @@ mod replay_and_adoption_tests {
         keys.flush_caches();
         assert_eq!(
             keys.claim_replay("tenant-b", b"req-1", 60),
-            Some(true),
-            "flush_caches must clear sharded replay state and total count"
+            Some(false),
+            "flush_caches must preserve replay protection"
         );
     }
 
@@ -2789,6 +2791,47 @@ mod replay_and_adoption_tests {
         assert!(
             keys.take_ticket_for(&other_tok, |_| true).is_some(),
             "other key's ticket must survive k_burst rotation"
+        );
+    }
+
+    #[test]
+    fn ticket_eviction_is_fifo_and_flush_caches_preserves_replay() {
+        let keys = Keys::default();
+        let make = |ttl_s: u64, sub: &str| TicketSpec {
+            subject: sub.into(),
+            grants: crate::grants::Grants::default(),
+            group: None,
+            key: None,
+            plane: "streams".into(),
+            resource: "r".into(),
+            record: Vec::new(),
+            once: true,
+            ttl_s,
+        };
+        let (first_long, _) = keys.issue_ticket(make(600, "alice")).expect("first");
+        let mut last_short = String::new();
+        for i in 0..256 {
+            let (tok, _) = keys
+                .issue_ticket(make(if i == 255 { 10 } else { 300 }, "alice"))
+                .expect("issued");
+            if i == 255 {
+                last_short = tok;
+            }
+        }
+        assert!(
+            keys.take_ticket_for(&first_long, |_| true).is_none(),
+            "oldest-issued ticket must be evicted FIFO"
+        );
+        assert!(
+            keys.take_ticket_for(&last_short, |_| true).is_some(),
+            "newest short-lived ticket must NOT be evicted ahead of older long-lived tickets"
+        );
+        assert_eq!(keys.claim_replay("oidc", b"jti-1", 60), Some(true));
+        keys.flush_caches();
+        assert_eq!(
+            keys.claim_replay("oidc", b"jti-1", 60),
+            Some(false),
+            "flush_caches must never clear replay protection"
         );
     }
 }

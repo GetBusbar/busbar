@@ -17,6 +17,7 @@ use busbar_host::carriers::Request;
 use busbar_plugin_sdk::codec;
 use busbar_plugin_sdk::records::Records;
 use oauth_as::http::{ApprovalDecision, ApprovalRequest, Body};
+use oauth_as::store::Storage as _;
 
 use super::Issuer;
 
@@ -423,19 +424,52 @@ impl Issuer {
                  <form method=get action=\"{dp}\"><input name=user_code required><button type=submit>Continue</button></form>"
             ));
         };
+        let norm = oauth_as::device::normalize_user_code(&code);
+        let grant = match self
+            .server
+            .store()
+            .find_device_grant_by_user_code(&norm)
+            .await
+        {
+            Ok(Some(g))
+                if g.state == oauth_as::device::DeviceGrantState::Pending
+                    && std::time::SystemTime::now() < g.expires_at =>
+            {
+                g
+            }
+            Ok(_) => {
+                return page(
+                    400,
+                    "<!doctype html><meta charset=utf-8><title>busbar — device sign-in</title><h1>Invalid or expired device code</h1>\
+                     <p>That device code is unknown, already used, or expired.</p>"
+                        .to_owned(),
+                );
+            }
+            Err(_) => return page(503, PAGE_NO_SESSION.to_owned()),
+        };
         let Some((form, csrf)) = self
             .open_form_session(|c| format!("device:{c}:{code}"))
             .await
         else {
             return page(503, PAGE_NO_SESSION.to_owned());
         };
+        let raw_scope = grant.scope.to_string();
+        let scope_text = if raw_scope.is_empty() {
+            "(default)"
+        } else {
+            &raw_scope
+        };
         let html = format!(
             "<!doctype html><meta charset=utf-8><title>busbar — device sign-in</title><h1>Authorize device?</h1>\
-             <p>Code: <code>{c}</code></p><form method=post action=\"{dp}\">\
+             <p>Client: <code>{client}</code></p><p>Scope: <code>{scope}</code></p><p>Code: <code>{c}</code></p>\
+             <form method=post action=\"{dp}\">\
              <input type=hidden name=user_code value=\"{c}\"><input type=hidden name=\"csrf_token\" value=\"{t}\">\
              <button type=submit name=action value=approve>Approve</button>\
              <button type=submit name=action value=deny>Deny</button></form>",
-            c = Escaped(&code), t = Escaped(&csrf),
+            client = Escaped(grant.client_id.as_str()),
+            scope = Escaped(scope_text),
+            c = Escaped(&code),
+            t = Escaped(&csrf),
         );
         let mut opened = page(200, html);
         opened

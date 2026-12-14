@@ -541,20 +541,12 @@ impl Chain {
     /// Queues one Transaction frame (rc1 journals every audit row as one, at its date's seconds), taking the next
     /// journal position, bounded by [`HELD_MOST`] so an extended store outage cannot OOM the process.
     fn journal(&mut self, body: Arc<[u8]>, at_ms: u64) -> u64 {
-        let mut pending_bytes = bytes_of(&self.pending);
         let add_bytes = body.len() + HEADER;
-        let mut dropped = 0u64;
-        while !self.pending.is_empty()
-            && (self.pending.len() >= HELD_MOST.0
-                || pending_bytes.saturating_add(add_bytes) > HELD_MOST.1)
+        if self.pending.len() >= HELD_MOST.0
+            || bytes_of(&self.pending).saturating_add(add_bytes) > HELD_MOST.1
         {
-            if let Some((_, _, old)) = self.pending.pop_front() {
-                pending_bytes = pending_bytes.saturating_sub(old.len() + HEADER);
-                dropped += 1;
-            }
-        }
-        if dropped > 0 {
-            crate::metrics::count("busbar_audit_pending_dropped_total", &[], dropped);
+            crate::metrics::count("busbar_audit_pending_dropped_total", &[], 1);
+            return 0;
         }
         self.pending
             .push_back((Class::Transaction, at_ms / 1000, body));
@@ -971,9 +963,10 @@ impl Ledger {
                 .insert(cell, n);
         }
         let mut state = self.state();
+        let current = self.budget_windows(now_ms() / 1000);
         (state.past, state.budgets) = (past, indexed);
         state.live_use.retain(|_, wins| {
-            wins.retain(|w, _| *w == 0 || windows.contains(w));
+            wins.retain(|w, _| *w == 0 || windows.contains(w) || current.contains(w));
             !wins.is_empty()
         });
         Ok(())

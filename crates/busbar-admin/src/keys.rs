@@ -40,10 +40,29 @@ pub(crate) fn is_indeterminate(answer: &Answer) -> bool {
         .is_some_and(|(r, _)| *r == "store_indeterminate")
 }
 
+/// Computes the raw hex ETag digest over a key's mutable metadata fields (`DE-E13`), shared by HTTP `ETag` and body `etag`.
+fn key_etag_raw(key: &Key) -> String {
+    let mut raw = String::new();
+    let _ = write!(
+        raw,
+        "{}\n{}\n{}\n{:?}\n{:?}\n{}\n{:?}\n{:?}\n{:?}\n{:?}",
+        key.id,
+        key.name,
+        key.created_at,
+        key.expires_at,
+        key.deleted_at,
+        key.revoked,
+        key.group,
+        key.admin,
+        key.admin_verbs,
+        key.grants,
+    );
+    hex(&busbar_crypto::sha256(raw.as_bytes())[..16])
+}
+
 /// Computes a stable quoted ETag over a key's mutable metadata fields (`DE-E13`).
 pub(crate) fn key_etag(key: &Key) -> String {
-    let digest = busbar_crypto::sha256(view(key, None).as_bytes());
-    format!("\"{}\"", hex(&digest[..16]))
+    format!("\"{}\"", key_etag_raw(key))
 }
 
 /// Enforces `If-Match` against a single key's ETag for `PATCH`/`DELETE /keys/{id}`.
@@ -604,16 +623,14 @@ fn view(key: &Key, token: Option<&str>) -> String {
             )
         },
     );
-    let etag = hex(&busbar_crypto::sha256(
-        format!("{}\n{}\n{}", key.id, key.name, key.created_at).as_bytes(),
-    ));
+    let etag = key_etag_raw(key);
     let _ = write!(
         out,
         r#","expires_at":{},"deleted_at":{},"minted_by":null,"minted_via":null,"idp_subject":{},"binding_mode":null,"admin":{admin},"rotation":{{"generation":"1","rotated_at":null,"count":"0"}},"origin":"created","etag":{},"state":{}"#,
         secs(key.expires_at),
         secs(key.deleted_at),
         opt(key.idp.as_ref().map(|(_, subject)| subject.as_str())),
-        quote(etag.get(..16).unwrap_or_default()),
+        quote(&etag),
         quote(if key.revoked { "revoked" } else { "active" }),
     );
     if let Some(token) = token {
@@ -967,5 +984,15 @@ mod issue_tests {
             br#"{"name":"b","group":"leaf","parent":"team-b"}"#,
         );
         assert_eq!(conflict.status, 409);
+
+        // Opus L7 + Blitz P1: body `etag` must match the HTTP `ETag` / `If-Match` value.
+        let key = keys.list().into_iter().next().expect("minted key");
+        let body = view(&key, None);
+        let expected_hdr = key_etag(&key);
+        let unquoted = expected_hdr.trim_matches('"');
+        assert!(
+            body.contains(&format!(r#""etag":"{unquoted}""#)),
+            "body etag must match HTTP ETag {expected_hdr}: {body}"
+        );
     }
 }

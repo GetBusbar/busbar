@@ -974,17 +974,7 @@ impl Auth {
         } else {
             &[][..]
         };
-        let lent = AuthIn {
-            method: asked.method,
-            path: asked.path,
-            query: asked.query,
-            authority: asked.authority,
-            headers: asked.headers,
-            peer: asked.peer,
-            tls_peer_cert: asked.tls_peer_cert,
-            body,
-            now_s: asked.now_s,
-        };
+        let lent = AuthIn { body, ..*asked };
         let req = auth_req(&lent, issued, flags);
         let answer = match self.proxy.verify(&mut buf, &req) {
             Ok(answer) => answer,

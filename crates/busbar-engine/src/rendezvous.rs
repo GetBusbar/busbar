@@ -672,6 +672,14 @@ impl DatagramLeg {
         self.apply_actions(actions, &mut rv, events).await
     }
 
+    fn emit_path(&mut self, queue: &mut VecDeque<Action>, pid: u32, flag: u32, addr: &str) {
+        let mut arg = Reply::new();
+        let _ = encode_path(&mut arg, pid, flag, addr);
+        if let Ok(more) = self.event_sync(t::EV_PATH, arg.as_bytes()) {
+            queue.extend(more);
+        }
+    }
+
     async fn apply_actions(
         &mut self,
         initial: Vec<Action>,
@@ -718,18 +726,10 @@ impl DatagramLeg {
                             0
                         };
                         if pid > 0 {
-                            let mut arg = Reply::new();
-                            let _ = encode_path(&mut arg, pid, t::PATH_NEW, &addr_str);
-                            if let Ok(more) = self.event_sync(t::EV_PATH, arg.as_bytes()) {
-                                queue.extend(more);
-                            }
+                            self.emit_path(&mut queue, pid, t::PATH_NEW, &addr_str);
                         }
                     } else {
-                        let mut arg = Reply::new();
-                        let _ = encode_path(&mut arg, 0, t::PATH_DENIED, &addr_str);
-                        if let Ok(more) = self.event_sync(t::EV_PATH, arg.as_bytes()) {
-                            queue.extend(more);
-                        }
+                        self.emit_path(&mut queue, 0, t::PATH_DENIED, &addr_str);
                     }
                 }
                 Action::PathProven(pid) => {
@@ -746,11 +746,7 @@ impl DatagramLeg {
                         } else {
                             t::PATH_REJECTED
                         };
-                        let mut arg = Reply::new();
-                        let _ = encode_path(&mut arg, pid, flag, &addr);
-                        if let Ok(more) = self.event_sync(t::EV_PATH, arg.as_bytes()) {
-                            queue.extend(more);
-                        }
+                        self.emit_path(&mut queue, pid, flag, &addr);
                     }
                 }
                 Action::PathBind(pid) => {
@@ -770,11 +766,7 @@ impl DatagramLeg {
                         } else {
                             t::PATH_REJECTED
                         };
-                        let mut arg = Reply::new();
-                        let _ = encode_path(&mut arg, pid, flag, &addr);
-                        if let Ok(more) = self.event_sync(t::EV_PATH, arg.as_bytes()) {
-                            queue.extend(more);
-                        }
+                        self.emit_path(&mut queue, pid, flag, &addr);
                     }
                 }
                 Action::Secure {
@@ -1760,43 +1752,28 @@ async fn drain_turn(
             turn.absorb(plane, PlaneCall::Piece(p::FROM_CORE), &ans, unit)?;
         }
         for ev in leg_events {
-            let mut buf = Plane::buffer();
-            match ev {
+            let (exchange, from, flags, bytes) = match ev {
                 LegEvent::Head {
                     exchange,
                     from,
                     bytes,
-                } => {
-                    if let Ok(ans) =
-                        Plane::piece_on(session, &mut buf, from, exchange, p::P_HEAD, &bytes)
-                    {
-                        turn.absorb(plane, PlaneCall::Piece(from), &ans, unit)?;
-                    }
-                }
+                } => (exchange, from, p::P_HEAD, bytes),
                 LegEvent::Msg {
                     exchange,
                     from,
                     flags,
                     bytes,
-                } => {
-                    if let Ok(ans) =
-                        Plane::piece_on(session, &mut buf, from, exchange, flags, &bytes)
-                    {
-                        turn.absorb(plane, PlaneCall::Piece(from), &ans, unit)?;
-                    }
-                }
+                } => (exchange, from, flags, bytes),
                 LegEvent::End {
                     exchange,
                     from,
                     bytes,
-                } => {
-                    if let Ok(ans) =
-                        Plane::piece_on(session, &mut buf, from, exchange, p::P_END, &bytes)
-                    {
-                        turn.absorb(plane, PlaneCall::Piece(from), &ans, unit)?;
-                    }
-                }
-                LegEvent::Closed => {}
+                } => (exchange, from, p::P_END, bytes),
+                LegEvent::Closed => continue,
+            };
+            let mut buf = Plane::buffer();
+            if let Ok(ans) = Plane::piece_on(session, &mut buf, from, exchange, flags, &bytes) {
+                turn.absorb(plane, PlaneCall::Piece(from), &ans, unit)?;
             }
         }
         if !had_work
@@ -1881,12 +1858,11 @@ async fn dial_http_up(
         format!("{}/{raw_path}", member.prefix)
     };
     let mut head = Reply::new();
-    head.put_text(g::H_METHOD, method)
-        .map_err(|_| "up method does not fit".to_owned())?;
-    head.put_text(g::H_PATH, &path)
-        .map_err(|_| "up path does not fit".to_owned())?;
+    let put_err = "up header does not fit";
+    head.put_text(g::H_METHOD, method).map_err(|_| put_err)?;
+    head.put_text(g::H_PATH, &path).map_err(|_| put_err)?;
     head.put_text(g::H_AUTHORITY, &member.authority)
-        .map_err(|_| "up authority does not fit".to_owned())?;
+        .map_err(|_| put_err)?;
     let mut has_auth = false;
     let mut has_accept = false;
     let mut has_ae = false;
@@ -1907,18 +1883,8 @@ async fn dial_http_up(
     // never add or overwrite with the deployment's own key.
     // Enforce BUSBAR-3146: never send a credential in cleartext over http://, ws://, or non-TLS without acceptance.
     let attaches_cred = up.outbound != p::OUTBOUND_NONE && !has_auth && member.credential.is_some();
-    let in_clear = attaches_cred || has_auth;
-    if matches!(member.scheme.as_str(), "http" | "ws") || member.tls.is_none() {
-        let loopback = busbar_plugin_sdk::net::host_is_loopback(&member.host);
-        if !member.accepts_plaintext || (in_clear && !loopback) {
-            let status = if loopback { 502 } else { 503 };
-            let text = if in_clear {
-                "plaintext upstream with credential refused"
-            } else {
-                "plaintext upstream refused without insecure_transport acceptance"
-            };
-            return emit_up_err(plane, session, up.id, status, text, turn, unit);
-        }
+    if let Some((status, text)) = member.plaintext_refusal(attaches_cred || has_auth) {
+        return emit_up_err(plane, session, up.id, status, text, turn, unit);
     }
     if attaches_cred {
         if let Some(cred) = &member.credential {

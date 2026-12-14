@@ -8,7 +8,7 @@
 //! upstream exchange rides an [`Upstream`] (one client session of the same transport). The transport frames.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::future::Future;
 use std::net::{SocketAddr, ToSocketAddrs as _};
 use std::pin::Pin;
@@ -1360,6 +1360,7 @@ struct H2Shared {
     taken_gen: u64,
     flushed_gen: u64,
     write_err: bool,
+    reset_streams: std::collections::HashSet<u64>,
 }
 
 impl H2Shared {
@@ -1394,7 +1395,7 @@ impl Respond for H2Answer {
     fn emit(&mut self, pieces: u32, arg: u32, parts: &[&[u8]]) -> Result<(), String> {
         let has_out = with_stamped_head(&self.security, self.tls, pieces, parts, |effective| {
             let st = &mut *self.shared.borrow_mut();
-            if st.write_err {
+            if st.write_err || st.reset_streams.contains(&self.stream) {
                 return Err("connection closed".to_owned());
             }
             let flow = st.session.emit(
@@ -1421,7 +1422,7 @@ impl Respond for H2Answer {
     async fn flush(&mut self) -> Result<(), String> {
         let target = {
             let st = self.shared.borrow();
-            if st.write_err {
+            if st.write_err || st.reset_streams.contains(&self.stream) {
                 return Err("connection closed".to_owned());
             }
             st.taken_gen.saturating_add(u64::from(!st.out.is_empty()))
@@ -1432,7 +1433,7 @@ impl Respond for H2Answer {
             wait.as_mut().enable();
             {
                 let st = self.shared.borrow();
-                if st.write_err {
+                if st.write_err || st.reset_streams.contains(&self.stream) {
                     return Err("connection closed".into());
                 }
                 if st.flushed_gen >= target {
@@ -1468,6 +1469,7 @@ async fn serve_conn_h2<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
         taken_gen: 0,
         flushed_gen: 0,
         write_err: false,
+        reset_streams: std::collections::HashSet::new(),
     }));
     let (flush_notify, flushed_notify, done_notify) = (
         Rc::new(Notify::new()),
@@ -1475,34 +1477,32 @@ async fn serve_conn_h2<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
         Rc::new(Notify::new()),
     );
     let active = Rc::new(Cell::new(0usize));
-    let tasks: Rc<RefCell<HashMap<u64, tokio::task::AbortHandle>>> =
-        Rc::new(RefCell::new(HashMap::new()));
     let _close_guard = H2Drop({
-        let (s, f, t) = (
-            Rc::clone(&shared),
-            Rc::clone(&flushed_notify),
-            Rc::clone(&tasks),
-        );
+        let (s, f) = (Rc::clone(&shared), Rc::clone(&flushed_notify));
         move || {
             s.borrow_mut().write_err = true;
             f.notify_waiters();
-            let handles: Vec<_> = t.borrow_mut().drain().map(|(_, h)| h).collect();
-            for h in handles {
-                h.abort();
-            }
         }
     });
-    let cancel_resets = |inbox: &mut Inbox| {
-        for stream in inbox.resets.drain(..) {
-            if let Some(h) = tasks.borrow_mut().remove(&stream) {
-                h.abort();
+    let mark_resets = |inbox: &mut Inbox| {
+        if inbox.resets.is_empty() {
+            return;
+        }
+        {
+            let mut st = shared.borrow_mut();
+            for stream in inbox.resets.drain(..) {
+                st.reset_streams.insert(stream);
             }
         }
+        flushed_notify.notify_waiters();
     };
-    let (mut input, mut chunk, mut sleep, mut rd_eof) =
-        (Vec::new(), vec![0u8; READ], new_timer(), false);
-    let spawn_ready = |inbox: &mut Inbox| {
-        cancel_resets(inbox);
+    let (mut input, mut chunk, mut sleep, mut rd_eof, mut draining) =
+        (Vec::new(), vec![0u8; READ], new_timer(), false, false);
+    let spawn_ready = |inbox: &mut Inbox, draining: bool| {
+        mark_resets(inbox);
+        if draining {
+            return;
+        }
         while active.get() < H2_MAX_CONCURRENT {
             let Some(request) = inbox.done.pop_front() else {
                 break;
@@ -1510,11 +1510,11 @@ async fn serve_conn_h2<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
             active.set(active.get() + 1);
             let stream = request.stream;
             let body_len = request.body.len();
-            let (a, d, ex, t, held) = (
+            let (a, d, ex, s_drop, held) = (
                 Rc::clone(&active),
                 Rc::clone(&done_notify),
                 Arc::clone(&exchange),
-                Rc::clone(&tasks),
+                Rc::clone(&shared),
                 Rc::clone(&inbox.held_body_bytes),
             );
             let mut answer = H2Answer {
@@ -1525,17 +1525,17 @@ async fn serve_conn_h2<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
                 flush_notify: Rc::clone(&flush_notify),
                 flushed_notify: Rc::clone(&flushed_notify),
             };
-            let handle = tokio::task::spawn_local(async move {
-                let _g = H2Drop(move || {
-                    t.borrow_mut().remove(&stream);
-                    held.set(held.get().saturating_sub(body_len));
-                    a.set(a.get().saturating_sub(1));
-                    d.notify_one();
-                });
+            let guard = H2Drop(move || {
+                s_drop.borrow_mut().reset_streams.remove(&stream);
+                held.set(held.get().saturating_sub(body_len));
+                a.set(a.get().saturating_sub(1));
+                d.notify_one();
+            });
+            drop(tokio::task::spawn_local(async move {
+                let _g = guard;
                 ex.serve(&request, &mut answer).await;
                 let _ = answer.flush().await;
-            });
-            tasks.borrow_mut().insert(stream, handle.abort_handle());
+            }));
         }
     };
     let ingest = |inbox: &mut Inbox, input: &mut Vec<u8>, buf: &[u8]| -> Result<(), String> {
@@ -1555,10 +1555,12 @@ async fn serve_conn_h2<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
             return warn("ingest", &e);
         }
     }
-    spawn_ready(&mut inbox);
+    spawn_ready(&mut inbox, draining);
     loop {
-        if *stopped.borrow() {
-            return;
+        if !draining && *stopped.borrow() {
+            draining = true;
+            inbox.done.clear();
+            inbox.held_body_bytes.set(0);
         }
         if !shared.borrow().out.is_empty() {
             let (batch, mut bytes) = {
@@ -1573,17 +1575,24 @@ async fn serve_conn_h2<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
             flushed_notify.notify_waiters();
             continue;
         }
-        if (rd_eof || shared.borrow().close) && active.get() == 0 && inbox.done.is_empty() {
+        if (draining || rd_eof || shared.borrow().close)
+            && active.get() == 0
+            && (draining || inbox.done.is_empty())
+        {
             let _ = wr.shutdown().await;
             return;
         }
-        let can_read = !rd_eof && active.get() < H2_MAX_CONCURRENT;
+        let can_read = !draining && !rd_eof && inbox.done.len() < H2_MAX_CONCURRENT;
         let cur_wake = shared.borrow().wake;
         tokio::select! {
             biased;
-            _ = stopped.wait_for(|s| *s) => return,
+            _ = stopped.wait_for(|s| *s), if !draining => {
+                draining = true;
+                inbox.done.clear();
+                inbox.held_body_bytes.set(0);
+            }
             () = flush_notify.notified() => {}
-            () = done_notify.notified(), if active.get() > 0 => spawn_ready(&mut inbox),
+            () = done_notify.notified(), if active.get() > 0 => spawn_ready(&mut inbox, draining),
             read = read_or_wake(&mut rd, &mut chunk, cur_wake, &mut sleep), if can_read => {
                 let Some(read) = read else {
                     let res = {
@@ -1597,7 +1606,7 @@ async fn serve_conn_h2<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
                     if let Err(e) = res {
                         return warn("timer", &e);
                     }
-                    spawn_ready(&mut inbox);
+                    spawn_ready(&mut inbox, draining);
                     continue;
                 };
                 let Ok(n) = read else { return };
@@ -1609,7 +1618,7 @@ async fn serve_conn_h2<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
                 } else if let Err(e) = ingest(&mut inbox, &mut input, chunk.get(..n).unwrap_or_default()) {
                     return warn("ingest", &e);
                 }
-                spawn_ready(&mut inbox);
+                spawn_ready(&mut inbox, draining);
             }
         }
     }

@@ -6,6 +6,7 @@
 //! refused as an unknown exporter (BUSBAR-3131), unless its `uninstalled: { accept: skip, reason }` acceptance lets
 //! the configuration skip it with one warning (the 1.6.0 upgrade of a 1.5.5 built-in exporter writes one).
 
+use crate::load::DocExt as _;
 use std::path::PathBuf;
 
 use busbar_errors::Refusal;
@@ -53,14 +54,8 @@ fn stream_id(word: &str) -> Option<u32> {
 }
 
 fn parse_dest(value: &Value) -> Option<ExportDest> {
-    let path = value
-        .get("path")
-        .and_then(Value::as_str)
-        .filter(|p| !p.is_empty())?;
-    let rotate_mb = value
-        .get("rotate_mb")
-        .and_then(Value::as_u64)
-        .unwrap_or(100);
+    let path = value.str_of("path").filter(|p| !p.is_empty())?;
+    let rotate_mb = value.u64_of("rotate_mb").unwrap_or(100);
     let keep_files = value
         .get("keep")
         .or_else(|| value.get("keep_files"))
@@ -76,13 +71,10 @@ fn parse_dest(value: &Value) -> Option<ExportDest> {
 
 /// The reason of the acceptance at `at` (its full key), or rc1's refusal of it.
 fn reason_at<'v>(accepted: &'v Value, at: &str) -> Result<&'v str, String> {
-    if accepted.get("accept").and_then(Value::as_str) != Some("skip") {
+    if accepted.str_of("accept") != Some("skip") {
         return Err(format!("{at}.accept must be `skip`"));
     }
-    let reason = accepted
-        .get("reason")
-        .and_then(Value::as_str)
-        .map_or("", str::trim);
+    let reason = accepted.str_of("reason").map_or("", str::trim);
     if reason.is_empty() {
         return Err(format!(
             "{at}.reason is required: say why this instance may run without its plugin"
@@ -104,21 +96,14 @@ fn reason_at<'v>(accepted: &'v Value, at: &str) -> Result<&'v str, String> {
 /// Every `export:` instance judged at static load time. When `plugins.enabled` is true, unknown-module
 /// refusals are deferred to `Settled::judge_exports` once dropped-in export images are admitted.
 pub(crate) fn judge(doc: &Value, refusals: &mut Vec<String>) -> Vec<String> {
-    let plugins_enabled = doc
-        .get("plugins")
-        .and_then(|p| p.get("enabled"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    let plugins_enabled = doc.at_bool("plugins", "enabled").unwrap_or(false);
     let mut skipped = Vec::new();
-    let instances = doc.get("export").and_then(Value::as_mapping);
+    let instances = doc.map_of("export");
     for (name, def) in instances.into_iter().flatten() {
         let name = name.as_str().unwrap_or_default();
-        let module = def
-            .get("module")
-            .and_then(Value::as_str)
-            .map_or("", str::trim);
+        let module = def.str_of("module").map_or("", str::trim);
         let refuse = |detail: String| Refusal::new(EXPORT_INVALID, detail).to_string();
-        if def.get("durable").and_then(Value::as_bool) == Some(true) {
+        if def.bool_of("durable") == Some(true) {
             refusals.push(refuse(format!(
                 "export.{name}.durable: durable export spooling is not supported in this release"
             )));
@@ -180,7 +165,7 @@ impl Settled {
         let Ok(doc) = document(&self.source.0) else {
             return Vec::new();
         };
-        let Some(instances) = doc.get("export").and_then(Value::as_mapping) else {
+        let Some(instances) = doc.map_of("export") else {
             return Vec::new();
         };
         let mut out = Vec::with_capacity(instances.len());
@@ -188,21 +173,16 @@ impl Settled {
             let Some(name) = name.as_str() else {
                 continue;
             };
-            let module = def
-                .get("module")
-                .and_then(Value::as_str)
-                .map_or(name, str::trim)
-                .to_owned();
+            let module = def.str_of("module").map_or(name, str::trim).to_owned();
             let skip_reason = def
                 .get("uninstalled")
-                .filter(|u| u.get("accept").and_then(Value::as_str) == Some("skip"))
+                .filter(|u| u.str_of("accept") == Some("skip"))
                 .and_then(|u| u.get("reason")?.as_str())
                 .map(|r| r.trim().to_owned());
             let settings_json = settings_of(def);
             let mut streams = Vec::new();
             for id in def
-                .get("streams")
-                .and_then(Value::as_sequence)
+                .seq_of("streams")
                 .into_iter()
                 .flatten()
                 .filter_map(|i| stream_id(i.as_str()?))
@@ -215,8 +195,7 @@ impl Settled {
                 Some(s) => match parse_dest(s).or_else(|| parse_dest(s.get("destination")?)) {
                     Some(d) => vec![d],
                     None => s
-                        .get("destinations")
-                        .and_then(Value::as_sequence)
+                        .seq_of("destinations")
                         .into_iter()
                         .flatten()
                         .filter_map(parse_dest)

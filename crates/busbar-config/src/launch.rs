@@ -4,6 +4,7 @@
 //! What boot reads off a settled document before anything starts: the data-plane worker count, the `log:` filter
 //! and the retired cloud-metadata carve-outs it still states (rc1 removes them with one BUSBAR-3411 line).
 
+use crate::load::DocExt as _;
 use busbar_plugin_sdk::yaml::prelude::*;
 
 use crate::load::{document, Key, Settled};
@@ -315,8 +316,7 @@ pub(crate) fn listeners(doc: &Value) -> (Vec<String>, Vec<String>) {
         }
     }
     if let Some(limit) = doc
-        .get("limits")
-        .and_then(|l| l.get("tls_handshake_timeout_secs"))
+        .path("limits", "tls_handshake_timeout_secs")
         .filter(|v| !v.is_null())
     {
         match limit.as_u64() {
