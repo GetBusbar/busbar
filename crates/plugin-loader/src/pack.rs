@@ -170,7 +170,7 @@ fn report(outcome: Result<String, String>) -> ExitCode {
 fn release_args(args: &[String], known: &[&str]) -> Result<(String, FlagPairs), String> {
     let (mut pos, flags) = flag_args(args, known)?;
     match pos.len() {
-        0 => Err("missing <tarball>".to_string()),
+        0 => Err("missing <tarball>".into()),
         1 => Ok((pos.remove(0), flags)),
         _ => Err(format!(
             "unexpected argument '{}' (one tarball per call)",
@@ -206,15 +206,15 @@ fn canonical_cli(args: &[String]) -> Result<String, String> {
         write_file(out, &bytes)?;
     }
     let m = &p.manifest;
-    let signed = !m.signature.trim().is_empty();
     Ok(format!(
-        "canonical-sha256={} name={} version={} kind={} publisher={} lib-sha256={} signed={signed}",
+        "canonical-sha256={} name={} version={} kind={} publisher={} lib-sha256={} signed={}",
         sha256_hex(&bytes),
         m.name,
         m.version,
         m.kind,
         m.publisher,
         m.sha256,
+        !m.signature.trim().is_empty(),
     ))
 }
 
@@ -227,8 +227,7 @@ fn public_key(spec: &str) -> Result<ReleaseKey, String> {
 type FlagPairs = Vec<(String, String)>;
 
 fn flag_args(args: &[String], known: &[&str]) -> Result<(Vec<String>, FlagPairs), String> {
-    let mut pos = Vec::new();
-    let mut flags: Vec<(String, String)> = Vec::new();
+    let (mut pos, mut flags) = (Vec::new(), Vec::new());
     let mut it = args.iter();
     while let Some(a) = it.next() {
         if let Some(name) = a.strip_prefix("--") {
@@ -1024,18 +1023,20 @@ fn run_bounded_command(
                 .ok_or_else(over_err)
         })
         .inspect_err(|_| stop.store(true, Ordering::Release))?;
-        let drain_end = Instant::now() + Duration::from_millis(50);
         for rx in [&orx, &erx] {
-            if let Ok(Err(e)) = rx.recv_timeout(drain_end.saturating_duration_since(Instant::now()))
-            {
-                stop.store(true, Ordering::Release);
-                return Err(e);
-            }
+            let res = rx.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+            let err = match res {
+                Ok(Ok(())) => continue,
+                Ok(Err(e)) => e,
+                Err(_) => format!(
+                    "isolated native inspector timed out after {}s",
+                    timeout.as_secs()
+                ),
+            };
+            stop.store(true, Ordering::Release);
+            return Err(err);
         }
         stop.store(true, Ordering::Release);
-        if over.load(Ordering::Acquire) {
-            return Err(over_err());
-        }
         let take = |b: Arc<std::sync::Mutex<Vec<u8>>>| {
             std::mem::take(&mut *b.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
         };
@@ -1055,7 +1056,6 @@ fn inspect_native_cli(args: &[String]) -> ExitCode {
         if let Some(arg) = pos.first() {
             return Err(format!("unknown inspect-native argument '{arg}'"));
         }
-        let lib_path = need(&flags, "lib")?;
         let abi = flag(&flags, "abi-version")
             .map(|r| r.parse::<u32>().map_err(|e| format!("--abi-version: {e}")))
             .transpose()?;
@@ -1066,7 +1066,7 @@ fn inspect_native_cli(args: &[String]) -> ExitCode {
             .map_err(|e| format!("invalid manifest JSON: {e}"))?;
         let manifest: Manifest = busbar_contract::json::from_value(&val)
             .map_err(|e| format!("invalid manifest: {e}"))?;
-        let lib_bytes = pack_native::read_image(Path::new(lib_path))?;
+        let lib_bytes = pack_native::read_image(Path::new(need(&flags, "lib")?))?;
         let completed = pack_native::complete(&lib_bytes, manifest, abi)?;
         busbar_contract::json::to_vec(&completed)
             .map_err(|e| format!("cannot serialize completed manifest: {e}"))
