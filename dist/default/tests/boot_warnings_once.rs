@@ -28,12 +28,13 @@ fn auth_block(dir: &std::path::Path) -> String {
     assert!(key.status.success(), "generate-signing-key failed");
     let path = dir.join("signing.key");
     std::fs::write(&path, &key.stdout).unwrap();
+    let admin_digest = busbar_contract::redacted::sha256_hex(b"boot-warnings-once-admin-token");
     format!(
         concat!(
             "identity-providers:\n",
             "  admin-tokens:\n",
             "    module: admin-tokens\n",
-            "    token: {{ env: BUSBAR_ADMIN_TOKEN }}\n",
+            "    settings: {{ sha256: '{}' }}\n",
             "auth:\n",
             "  chain:\n",
             "    - keys\n",
@@ -41,6 +42,7 @@ fn auth_block(dir: &std::path::Path) -> String {
             "  admin_auth:\n",
             "    - admin-tokens\n",
         ),
+        admin_digest,
         path.display()
     )
 }
@@ -67,8 +69,11 @@ fn a_heterogeneous_pool_warning_prints_once_per_boot() {
     std::fs::write(
         dir.join("config.yaml"),
         format!(
-            r#"listen: "127.0.0.1:{data_port}"
+            r#"config_version: 1
+listen: "127.0.0.1:{data_port}"
+listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test" }}
 admin_listen: "127.0.0.1:{admin_port}"
+admin_listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test" }}
 admin_require_mtls: false
 store: {{module: memory}}
 {auth}providers:
@@ -76,12 +81,12 @@ store: {{module: memory}}
     api_key: {{ env: BOOT_WARNINGS_ONCE_KEY }}
   second:
     api_key: {{ env: BOOT_WARNINGS_ONCE_KEY }}
-models:
-  m-first:
-    provider: first
-  m-second:
-    provider: second
 pools:
+  models:
+    m-first:
+      provider: first
+    m-second:
+      provider: second
   mixed:
     members:
       - model: m-first
@@ -157,8 +162,11 @@ fn a_fresh_instance_transition_that_serves_prints_the_warning_once() {
     std::fs::write(
         dir.join("config.yaml"),
         format!(
-            r#"listen: "127.0.0.1:{data_port}"
+            r#"config_version: 1
+listen: "127.0.0.1:{data_port}"
+listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test" }}
 admin_listen: "127.0.0.1:{admin_port}"
+admin_listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test" }}
 admin_require_mtls: false
 store: {{module: memory}}
 {auth}providers:
@@ -166,12 +174,12 @@ store: {{module: memory}}
     api_key: {{ env: BOOT_WARNINGS_ONCE_KEY }}
   second:
     api_key: {{ env: BOOT_WARNINGS_ONCE_KEY }}
-models:
-  m-first:
-    provider: first
-  m-second:
-    provider: second
 pools:
+  models:
+    m-first:
+      provider: first
+    m-second:
+      provider: second
   mixed:
     members:
       - model: m-first

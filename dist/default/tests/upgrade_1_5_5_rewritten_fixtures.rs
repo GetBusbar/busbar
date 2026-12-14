@@ -69,6 +69,17 @@ fn a_1_5_5_boot_smoke_config_boots_migrated_and_serves_healthz() {
     let dir = workdir("smoke");
     let (data, admin) = (common::boot::free_port(), common::boot::free_port());
     let config = smoke_config_1_5_5(&dir, data, admin);
+    {
+        static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let prior = std::env::var_os("BUSBAR_ADMIN_TOKEN_SHA256");
+        std::env::set_var("BUSBAR_ADMIN_TOKEN_SHA256", SMOKE_TOKEN_SHA256);
+        let _ = common::boot::migrate(&config);
+        match prior {
+            Some(prev) => std::env::set_var("BUSBAR_ADMIN_TOKEN_SHA256", prev),
+            None => std::env::remove_var("BUSBAR_ADMIN_TOKEN_SHA256"),
+        }
+    }
     let log = dir.join("gateway.log");
     let out = std::fs::File::create(&log).expect("log file");
     let child = std::process::Command::new(common::boot::exe())
@@ -124,8 +135,8 @@ fn an_unstamped_document_with_providers_flag_is_refused_and_left_untouched() {
     );
     assert!(!out.status.success(), "the refusal exits non-zero:\n{log}");
     assert!(
-        log.contains("1.5.5 had no --providers flag"),
-        "the refusal names its cause:\n{log}"
+        log.contains("BUSBAR-9007") && log.contains("busbar-migrate"),
+        "the refusal names its cause (BUSBAR-9007 / busbar-migrate):\n{log}"
     );
     assert_eq!(
         std::fs::read(&config).expect("config.yaml"),

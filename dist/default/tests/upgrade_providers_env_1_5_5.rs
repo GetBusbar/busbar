@@ -57,10 +57,11 @@ mod upgrade {
         )
     }
 
-    /// The 1.5.5 launcher: catalog by environment, no flag. Migrated, not refused.
+    /// The 1.5.5 launcher: catalog by environment, no flag. Migrated via busbar-migrate, not refused.
     #[test]
     fn an_unstamped_config_with_the_providers_env_is_migrated() {
         let dir = workspace("env");
+        let _ = common::boot::migrate(&dir.join("config.yaml"));
         let (code, stdout, stderr) = validate(&dir, false);
         assert_eq!(code, 0, "stdout={stdout} stderr={stderr}");
         assert!(!stderr.contains("BUSBAR-9007"), "{stderr}");
@@ -75,7 +76,7 @@ mod upgrade {
         let (code, stdout, stderr) = validate(&dir, true);
         assert_ne!(code, 0, "stdout={stdout} stderr={stderr}");
         assert!(
-            stderr.contains("BUSBAR-3015") && stderr.contains("1.5.5 had no --providers flag"),
+            stderr.contains("BUSBAR-9007") && stderr.contains("busbar-migrate"),
             "stdout={stdout} stderr={stderr}"
         );
         let _ = std::fs::remove_dir_all(dir);

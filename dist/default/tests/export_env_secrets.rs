@@ -113,6 +113,7 @@ fn write_1_5_5(dir: &Path, data: u16, providers: &str, extra: &str) {
         ),
     )
     .expect("write config.yaml");
+    let _ = common::boot::migrate(&dir.join("config.yaml"));
 }
 
 fn busbar(dir: &Path) -> Command {
@@ -369,6 +370,7 @@ fn write_1_5_5_unedited(dir: &Path, data: u16, extra: &str) {
         ),
     )
     .expect("write config.yaml");
+    let _ = common::boot::migrate(&dir.join("config.yaml"));
 }
 
 /// What the upgraded `config.yaml` must show for a node that booted from unedited 1.5.5 text: it
