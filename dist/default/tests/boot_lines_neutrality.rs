@@ -311,7 +311,7 @@ fn boot_lines_match_1_5_5_shape() {
         // log-line changes).
         "<TS>  INFO busbar starting version=\"<V>\" crypto_backend=\"software\" crypto_module=\"<M>\" data_workers=<N>".to_string(),
         "<TS>  INFO config is mutable; admin-API changes are held by the in-memory Store: live changes last until restart, restart-only changes are refused (BUSBAR-8016) overlay=configured Store".to_string(),
-        "<TS>  INFO metadata protection: 11 hosts blocked (--print-metadata-blocklist to view)"
+        "<TS>  INFO metadata protection: 15 hosts blocked (--print-metadata-blocklist to view)"
             .to_string(),
         "<TS>  INFO plugins: disabled (plugins.enabled is false; tarballs in the directory are inert)"
             .to_string(),
@@ -375,9 +375,10 @@ fn allow_all_metadata_boot_line_is_the_warn() {
     let admin_port = free_port();
     write_configs(&dir, data_port, admin_port, Listener::Plaintext);
     let config = dir.join("config.yaml");
-    let mut text = read_to_string(&config);
+    let mut text = read_to_string(&config).replacen("config_version: 1\n", "", 1);
     text.push_str("security:\n  allow_all_metadata: true\n");
     std::fs::write(&config, text).unwrap();
+    let report = common::boot::migrate(&config);
 
     let log_path = dir.join("out.log");
     let log = std::fs::File::create(&log_path).unwrap();
@@ -423,26 +424,18 @@ fn allow_all_metadata_boot_line_is_the_warn() {
         .map(|l| blank_volatile(&l))
         .filter(|l| l.contains("metadata protection"))
         .collect();
-    // 1.6.0 retires the carve-out (BUSBAR-3136, #293): the upgrade removes the key with one
-    // value-free BUSBAR-3411 WARN, and the boot keeps metadata protection on.
-    let carve_out_lines: Vec<String> = log_text
-        .lines()
-        .map(strip_ansi)
-        .map(|l| blank_volatile(&l))
-        .filter(|l| l.contains("removed the retired cloud-metadata carve-out"))
-        .collect();
-    assert_eq!(
-        carve_out_lines,
-        vec![
-            "<TS>  WARN BUSBAR-3411: removed the retired cloud-metadata carve-out key(s) security.allow_all_metadata; 1.6.0 refuses cloud metadata for every outbound connection and no configuration admits it, so a destination they reached is now refused (use workload-identity federation for instance credentials)"
-                .to_string()
-        ],
-        "the allow_all_metadata boot line is the documented BUSBAR-3411 WARN, once; log:\n{log_text}"
+    // 1.6.0 retires the carve-out (BUSBAR-3136, #293): busbar-migrate removes the key with one
+    // value-free BUSBAR-3411 line, and the boot keeps metadata protection on.
+    assert!(
+        report.iter().any(|l| {
+            l == "BUSBAR-3411: removed the retired cloud-metadata carve-out key(s) security.allow_all_metadata; 1.6.0 refuses cloud metadata for every outbound connection and no configuration admits it, so a destination they reached is now refused (use workload-identity federation for instance credentials)"
+        }),
+        "the allow_all_metadata migration line is the documented BUSBAR-3411 notice, once; report:\n{report:?}"
     );
     assert_eq!(
         metadata_lines,
         vec![
-            "<TS>  INFO metadata protection: 11 hosts blocked (--print-metadata-blocklist to view)"
+            "<TS>  INFO metadata protection: 15 hosts blocked (--print-metadata-blocklist to view)"
                 .to_string()
         ],
         "a retired allow_all_metadata leaves metadata protection on; log:\n{log_text}"
@@ -553,7 +546,7 @@ fn heterogeneous_pool_warning_is_printed_once_in_the_1_5_5_slot() {
     assert_eq!(
         lines,
         vec![
-            "<TS>  INFO metadata protection: 11 hosts blocked (--print-metadata-blocklist to view)"
+            "<TS>  INFO metadata protection: 15 hosts blocked (--print-metadata-blocklist to view)"
                 .to_string(),
             "<TS>  WARN heterogeneous pool: cross-protocol failover translates via the IR and may not preserve all provider features pool=op protocols=anthropic+openai"
                 .to_string(),

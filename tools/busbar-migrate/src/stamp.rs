@@ -729,6 +729,60 @@ pub enum Wrote {
     Stamped,
 }
 
+/// Strips ignored 1.5.5 catalog keys (`notes`) from the providers catalog file when present,
+/// writing the cleaned catalog to `providers.busbar-1.6.yaml` beside `config.yaml` and updating
+/// `providers_file:` so the original catalog stays intact for rollback.
+fn sanitize_providers_file(doc: &mut Value, config: &Path) -> Result<(), Refusal> {
+    let dir = directory(config);
+    let source = doc
+        .get("providers_file")
+        .and_then(Value::as_str)
+        .map(|p| {
+            let path = Path::new(p);
+            if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                dir.join(path)
+            }
+        })
+        .unwrap_or_else(|| dir.join("providers.yaml"));
+    let Ok(raw) = fs::read_to_string(&source) else {
+        return Ok(());
+    };
+    let Ok(catalog) = busbar_plugin_sdk::yaml::from_str::<Value>(&raw) else {
+        return Ok(());
+    };
+    let Value::Map(entries) = catalog else {
+        return Ok(());
+    };
+    let mut changed = false;
+    let mut cleaned = Vec::with_capacity(entries.len());
+    for (k, mut v) in entries {
+        if let Value::Map(ref mut fields) = v {
+            if fields.remove_key("notes").is_some() {
+                changed = true;
+            }
+        }
+        cleaned.push((k, v));
+    }
+    if !changed {
+        return Ok(());
+    }
+    let out_name = "providers.busbar-1.6.yaml";
+    let out_path = dir.join(out_name);
+    let rendered = busbar_plugin_sdk::yaml::to_string(&Value::Map(cleaned))
+        .map_err(|e| fatal(format!("CATALOG: cannot serialize cleaned catalog: {e}")))?;
+    fs::write(&out_path, rendered)
+        .map_err(|e| io_refusal(&out_path, "cannot write cleaned catalog", &e))?;
+    if let Some(root) = doc.as_mapping_mut() {
+        root.insert_key(
+            Value::Text("providers_file".into()),
+            Value::Text(out_name.into()),
+        );
+    }
+    Ok(())
+}
+
 /// Converts 1.5.5 `jwt-bearer` provider credentials whose `api_key: { env: VAR }` resolves to a
 /// filename (rather than inline JSON) into `{ file: <verbatim path> }`, enforcing the A-M2 leak
 /// guard (existing regular file, no control characters) before anything is written to disk.
@@ -840,6 +894,7 @@ pub fn write_back<S: Seal>(
     crate::upgrade::plan(&mut resolved, Some(config), config_only)?;
     carry_acceptances(&resolved, &mut new);
     written_moves(&mut new);
+    sanitize_providers_file(&mut new, config)?;
     convert_legacy_key_files(&mut new, config)?;
     let sealer = open(config, Path::new(&key()?))?;
     seal_lifted_credentials(&mut new, config, &sealer)?;

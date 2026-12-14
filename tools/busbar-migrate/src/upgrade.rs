@@ -71,8 +71,50 @@ pub fn plan(
     provider_userinfo(doc);
     provider_token_urls(doc, config);
     exporters(doc, &mut report);
+    strip_metadata_carve_outs(doc, &mut report);
     drop_unusable_metadata_hosts(doc, &mut report);
     Ok(report)
+}
+
+/// Removes retired 1.5.5 cloud-metadata carve-out keys (`security.allow_all_metadata`,
+/// `security.allow_metadata_hosts`, `providers.<p>.allow_metadata_hosts`) and records one
+/// value-free BUSBAR-3411 line.
+fn strip_metadata_carve_outs(doc: &mut Value, report: &mut Vec<String>) {
+    let mut paths: Vec<String> = Vec::new();
+    if let Some(sec) = doc
+        .as_mapping_mut()
+        .and_then(|r| r.get_key_mut("security"))
+        .and_then(Value::as_mapping_mut)
+    {
+        for key in ["allow_metadata_hosts", "allow_all_metadata"] {
+            if sec.remove_key(key).is_some() {
+                paths.push(format!("security.{key}"));
+            }
+        }
+    }
+    if let Some(Value::Map(providers)) = doc
+        .as_mapping_mut()
+        .and_then(|r| r.get_key_mut("providers"))
+    {
+        for (name, entry) in providers.iter_mut() {
+            if let (Some(name), Value::Map(fields)) = (name.as_str(), entry) {
+                if fields.remove_key("allow_metadata_hosts").is_some() {
+                    paths.push(format!(
+                        "providers.{}.allow_metadata_hosts",
+                        name.escape_debug()
+                    ));
+                }
+            }
+        }
+    }
+    if !paths.is_empty() {
+        report.push(format!(
+            "BUSBAR-3411: removed the retired cloud-metadata carve-out key(s) {}; 1.6.0 refuses cloud metadata \
+             for every outbound connection and no configuration admits it, so a destination they reached is now \
+             refused (use workload-identity federation for instance credentials)",
+            paths.join(", ")
+        ));
+    }
 }
 
 /// Splits `scheme://user:password@host...` into `(scheme://host..., user, password)`.
@@ -227,12 +269,17 @@ fn provider_token_urls(doc: &mut Value, config: Option<&Path>) {
                 .and_then(Value::as_str)
                 .or_else(|| cat.and_then(|c| c.get("token_url")).and_then(Value::as_str))
                 .map(str::to_owned);
+            let style = fields
+                .get_key("auth")
+                .and_then(Value::as_str)
+                .or_else(|| cat.and_then(|c| c.get("auth")).and_then(Value::as_str));
+            let is_oauth = matches!(style, Some("jwt-bearer" | "oauth-client-credentials"));
             let is_loopback_http = |url: &str| {
                 let host = net::url_host(url).unwrap_or_default();
                 net::scheme_is(url, "http") && net::host_is_loopback(&host)
             };
             if !fields.contains_key("insecure_transport")
-                && (base_url.as_deref().is_some_and(is_loopback_http)
+                && ((!is_oauth && base_url.as_deref().is_some_and(is_loopback_http))
                     || token_url.as_deref().is_some_and(is_loopback_http))
             {
                 let acceptance = vec![
@@ -845,5 +892,23 @@ mod tests {
                 .is_none(),
             "remote http base_url must not auto-accept plaintext: {remote:?}"
         );
+        let mut oauth =
+            doc("providers:\n  v:\n    auth: jwt-bearer\n    base_url: \"http://127.0.0.1:9\"\n");
+        let _ = plan(&mut oauth, None, false).expect("planned");
+        assert!(
+            oauth
+                .get("providers")
+                .and_then(|p| p.get("v"))
+                .and_then(|m| m.get("insecure_transport"))
+                .is_none(),
+            "jwt-bearer with HTTPS token endpoint must not get provider insecure_transport from base_url"
+        );
+        let mut carve = doc("security:\n  allow_all_metadata: true\n");
+        let rep = plan(&mut carve, None, false).expect("planned");
+        assert!(carve
+            .get("security")
+            .and_then(|s| s.get("allow_all_metadata"))
+            .is_none());
+        assert!(rep.iter().any(|l| l.contains("BUSBAR-3411")));
     }
 }
