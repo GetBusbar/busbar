@@ -664,10 +664,12 @@ impl Keys {
             self.dirty.store(false, Ordering::Release);
             return Ok(());
         };
+        let (fenced, signer) = (Self::is_fenced(&store)?, self.signer.load());
+        let sealers = signer.as_deref().map_or(&[][..], |s| s.sealers());
         let raw = crate::store::host_get_sync(&store, "busbar.keys", "keys.v1", b"table")?;
         let (rows, rev, iss) = raw
             .as_deref()
-            .map(decode_state)
+            .map(|b| decode_state(b, sealers, fenced))
             .transpose()?
             .unwrap_or_default();
         self.commit_mem(rows, rev, iss, raw);
@@ -710,8 +712,7 @@ impl Keys {
     /// future mutations into `store` with CAS version checks. Fails closed if reading or decoding fails.
     pub fn attach_store(&self, store: Arc<crate::store::CoreStore>) -> Result<(), String> {
         let _serial = locked(&self.persist_lock);
-        let fenced = Self::is_fenced(&store)?;
-        let signer = self.signer.load();
+        let (fenced, signer) = (Self::is_fenced(&store)?, self.signer.load());
         let sealers = signer.as_deref().map_or(&[][..], |s| s.sealers());
         let raw = crate::store::host_get_sync(&store, "busbar.keys", "keys.v1", b"table")?;
         if let Some(ref bytes) = raw {
