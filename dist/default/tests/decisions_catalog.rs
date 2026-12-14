@@ -60,8 +60,11 @@ fn write_config(dir: &Path, entries: &[&str]) {
     std::fs::write(
         dir.join("config.yaml"),
         format!(
-            r#"listen: "127.0.0.1:18480"
+            r#"config_version: 1
+listen: "127.0.0.1:18480"
+listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test" }}
 admin_listen: "127.0.0.1:18481"
+admin_listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test" }}
 store: {{module: memory}}
 admin_require_mtls: false
 identity-providers:
@@ -75,8 +78,7 @@ auth:
   admin_auth:
     - admin-tokens
 providers:
-{providers}models: {{}}
-decisions:
+{providers}decisions:
   catalog:
 {catalog}  models:
 {models}  rate_card:

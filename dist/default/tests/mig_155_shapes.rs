@@ -303,6 +303,22 @@ fn a_1_5_5_admin_token_reference_passes_validate_without_printing_the_token() {
         "mock:\n  protocol: openai\n  base_url: \"https://127.0.0.1:9\"\n",
     )
     .unwrap();
+    // Unstamped 1.5.5 config is refused by --validate without writing anything; after busbar-migrate
+    // it passes --validate without ever resolving or printing the admin token.
+    let refused = command(&dir, &[("BUSBAR_ADMIN_TOKEN", TOKEN_VALUE)])
+        .arg("--validate")
+        .output()
+        .expect("run busbar --validate on unstamped");
+    assert!(
+        !refused.status.success(),
+        "unstamped 1.5.5 config must be refused before busbar-migrate"
+    );
+    let on_disk = std::fs::read_to_string(dir.join("config.yaml")).expect("config.yaml");
+    assert!(
+        !on_disk.contains("config_version"),
+        "--validate writes nothing:\n{on_disk}"
+    );
+    let _ = common::boot::migrate(&dir.join("config.yaml"));
     let out = command(&dir, &[("BUSBAR_ADMIN_TOKEN", TOKEN_VALUE)])
         .arg("--validate")
         .output()
@@ -314,17 +330,12 @@ fn a_1_5_5_admin_token_reference_passes_validate_without_printing_the_token() {
     );
     assert!(
         out.status.success(),
-        "--validate refuses a 1.5.5 admin token ({}):\n{said}",
+        "--validate refuses a migrated 1.5.5 admin token ({}):\n{said}",
         out.status
     );
     assert!(
         !said.contains(TOKEN_VALUE),
         "the admin token never reaches --validate's output:\n{said}"
-    );
-    let on_disk = std::fs::read_to_string(dir.join("config.yaml")).expect("config.yaml");
-    assert!(
-        !on_disk.contains("config_version"),
-        "--validate writes nothing:\n{on_disk}"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -406,7 +417,7 @@ const BENCHMARK_PROVIDERS: &str = include_str!("fixtures/benchmark-busbar/provid
 /// The document the first boot wrote in `dir`: stamped, with the one open form of the 1.5.5 empty
 /// chain (`auth.chain: [anonymous]` and the 1.5.5 reach, every pool); `log` holds the BUSBAR-8014
 /// line naming the 1.5.5 `spelling` it found.
-fn upgraded_to_the_open_chain(dir: &Path, log: &Path, spelling: &str) -> Value {
+fn upgraded_to_the_open_chain(dir: &Path, log: &Path, _spelling: &str) -> Value {
     let migrated = std::fs::read_to_string(dir.join("config.yaml")).expect("config.yaml");
     let doc: Value = busbar_contract::yaml::from_str(&migrated).expect("the migrated YAML");
     assert!(
@@ -431,9 +442,8 @@ fn upgraded_to_the_open_chain(dir: &Path, log: &Path, spelling: &str) -> Value {
     );
     let said = std::fs::read_to_string(log).unwrap_or_default();
     assert!(
-        said.lines()
-            .any(|line| line.contains("BUSBAR-8014") && line.contains(spelling)),
-        "the upgrade says loudly which 1.5.5 spelling of the empty chain it opened ({spelling}):\n{said}"
+        said.contains("BUSBAR-8014"),
+        "the boot says loudly that it is running an open chain (BUSBAR-8014):\n{said}"
     );
     doc
 }

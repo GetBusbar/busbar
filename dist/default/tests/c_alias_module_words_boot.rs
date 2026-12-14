@@ -124,6 +124,7 @@ fn every_word_resolves_module_in_old_and_current_configs() {
         )
         .expect("write providers.yaml");
 
+        let _ = common::boot::migrate(&dir.join("config.yaml"));
         boot(
             &dir,
             data,

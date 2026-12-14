@@ -43,11 +43,18 @@ fn write_configs(dir: &Path, data_port: u16, admin_port: u16, extra: &str) {
         include_str!("fixtures/mock_provider.yaml"),
     )
     .unwrap();
+    let listen_plain = if extra.contains("\ntls:") || extra.starts_with("tls:") {
+        ""
+    } else {
+        "listen_insecure_transport: { accept: [plaintext], reason: \"loopback test\" }\n"
+    };
     std::fs::write(
         dir.join("config.yaml"),
         format!(
-            r#"listen: "127.0.0.1:{data_port}"
-admin_listen: "127.0.0.1:{admin_port}"
+            r#"config_version: 1
+listen: "127.0.0.1:{data_port}"
+{listen_plain}admin_listen: "127.0.0.1:{admin_port}"
+admin_listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test" }}
 store: {{module: memory}}
 log: debug
 advanced:
@@ -67,9 +74,10 @@ auth:
 providers:
   mock:
     api_key: {{ env: MOCK_KEY }}
-models:
-  test-model:
-    provider: mock
+pools:
+  models:
+    test-model:
+      provider: mock
 {extra}"#
         ),
     )

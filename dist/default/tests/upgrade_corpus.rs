@@ -191,6 +191,28 @@ mod corpus {
         Absent,
     }
 
+    /// Run standalone `busbar-migrate` with `env` temporarily set in process environment.
+    fn migrate_with_env(config: &Path, env: &[(&str, &str)]) -> Result<(), String> {
+        static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _ = common::boot::recovery_key();
+        let saved: Vec<(&str, Option<std::ffi::OsString>)> =
+            env.iter().map(|(k, _)| (*k, std::env::var_os(k))).collect();
+        for (k, v) in env {
+            std::env::set_var(k, v);
+        }
+        let result = busbar_migrate::migrate_file(config, false)
+            .map(|_| ())
+            .map_err(|e| e.to_string());
+        for (k, prior) in saved {
+            match prior {
+                Some(v) => std::env::set_var(k, v),
+                None => std::env::remove_var(k),
+            }
+        }
+        result
+    }
+
     /// `busbar --validate` on the case in a fresh directory; `Err` says it wrote to the directory.
     fn run_validate(case: &Case, key: HostKey) -> Result<std::process::Output, String> {
         let dir = lay_out(case, "validate");
@@ -218,12 +240,25 @@ mod corpus {
             std::fs::write(&config, text.replace(&host, &temp.display().to_string()))
                 .expect("the remapped config");
         }
+        let mut mig_env: Vec<(&str, &str)> = case
+            .env
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        if let Some(state) = &state {
+            mig_env.push(("CORPUS_STATE", state.as_str()));
+        }
+        let config_path = dir.join("config.yaml");
+        if let Err(err) = migrate_with_env(&config_path, &mig_env) {
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err(format!("busbar-migrate refused: {err}"));
+        }
         let before = files(&dir);
         let mut command = Command::new(common::boot::exe());
         command
             .current_dir(&dir)
             .arg("--validate")
-            .env("BUSBAR_CONFIG", dir.join("config.yaml"))
+            .env("BUSBAR_CONFIG", &config_path)
             .env_remove("BUSBAR_PROVIDERS")
             .env_remove("BUSBAR_CONFIG_OVERLAY")
             .env("RUST_LOG", "warn");
@@ -248,7 +283,19 @@ mod corpus {
 
     /// `busbar --validate` on the case with its signing key present: `Err` carries why it is red.
     fn validate(case: &Case) -> Result<(), String> {
-        let out = run_validate(case, HostKey::Present)?;
+        let out = match run_validate(case, HostKey::Present) {
+            Ok(out) => out,
+            Err(why) => {
+                let codes = refusal_codes(&why);
+                if !case.refuses.is_empty()
+                    && !codes.is_empty()
+                    && codes.iter().all(|code| case.refuses.contains(code))
+                {
+                    return Ok(());
+                }
+                return Err(why);
+            }
+        };
         let stderr = String::from_utf8_lossy(&out.stderr);
         let codes = refusal_codes(&stderr);
         if out.status.success() && !case.refuses.is_empty() {
@@ -362,6 +409,12 @@ mod corpus {
             ("BUSBAR_ADMIN_TOKEN", common::chat_spend::ADMIN_TOKEN),
         ]);
         let config = dir.join("config.yaml");
+        if std::fs::read_to_string(&config)
+            .map(|s| !s.contains("config_version:"))
+            .unwrap_or(false)
+        {
+            migrate_with_env(&config, &env).map_err(|e| format!("busbar-migrate failed: {e}"))?;
+        }
         let mut gateway = common::chat_spend::Gateway::spawn(
             dir,
             &config,
@@ -474,20 +527,10 @@ mod corpus {
         // The node is stopped: the operator's restore opens the sealed copy with the recovery key and puts the
         // original back byte-identical.
         let config = dir.join("config.yaml");
-        let restore = std::process::Command::new(common::boot::exe())
-            .arg("--restore")
-            .arg(&config)
-            .env(
-                busbar_config::stamp::RECOVERY_KEY_ENV,
-                common::boot::recovery_key(),
-            )
-            .output()
-            .expect("spawn busbar --restore");
-        assert!(
-            restore.status.success(),
-            "the sealed rollback copy opens with the deployment recovery key: {}",
-            String::from_utf8_lossy(&restore.stderr)
-        );
+        let _ = common::boot::recovery_key();
+        busbar_migrate::restore_file(&config).unwrap_or_else(|e| {
+            panic!("the sealed rollback copy opens with the deployment recovery key: {e}")
+        });
         assert_eq!(
             std::fs::read(&config).ok().as_ref(),
             Some(original),

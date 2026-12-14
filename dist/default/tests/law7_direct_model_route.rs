@@ -77,11 +77,21 @@ fn write_configs(dir: &Path, upstream: u16, data: u16, admin: u16, pools: &str) 
         .expect("generate a signing key");
     assert!(signing_key.status.success(), "--generate-signing-key");
     std::fs::write(dir.join("signing.key"), &signing_key.stdout).unwrap();
+    let pools_block = if let Some(rest) = pools.strip_prefix("pools:\n") {
+        format!("pools:\n  models:\n    test-model:\n      provider: mock\n{rest}")
+    } else if pools.trim().is_empty() {
+        "pools:\n  models:\n    test-model:\n      provider: mock\n".to_owned()
+    } else {
+        format!("pools:\n  models:\n    test-model:\n      provider: mock\n{pools}")
+    };
     std::fs::write(
         dir.join("config.yaml"),
         format!(
-            r#"listen: "127.0.0.1:{data}"
+            r#"config_version: 1
+listen: "127.0.0.1:{data}"
+listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test" }}
 admin_listen: "127.0.0.1:{admin}"
+admin_listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test" }}
 store: {{module: memory}}
 admin_require_mtls: false
 identity-providers:
@@ -98,10 +108,8 @@ providers:
   mock:
     api_key: {{ env: MOCK_KEY }}
     allow_private: true
-models:
-  test-model:
-    provider: mock
-{pools}"#,
+    insecure_transport: {{ accept: [plaintext], reason: "loopback test" }}
+{pools_block}"#,
             signing = dir.join("signing.key").display()
         ),
     )
