@@ -20,6 +20,7 @@ busbar-crypto	4
 busbar-ffi	4
 busbar-artifact-verifier	3
 busbar-kernel-breaker	3
+busbar-migrate	3
 busbar-ports	3
 busbar-abi-canon	2
 busbar-artifact-metadata	2

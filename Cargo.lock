@@ -411,6 +411,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "busbar-migrate"
+version = "1.6.0"
+dependencies = [
+ "busbar-config",
+ "busbar-crypto",
+ "busbar-errors",
+ "busbar-plugin-sdk",
+]
+
+[[package]]
 name = "busbar-openapi-diff"
 version = "1.6.0"
 dependencies = [

@@ -257,33 +257,28 @@ fn list_plugins(argv: &Argv) -> (String, String, u8) {
     }
 }
 
-/// `--restore <config.yaml>`: restores the authenticated 1.5.5 rollback copy `<config>.1.5.5`.
+/// `--restore <config.yaml>`: moved to standalone `busbar-migrate --restore <config.yaml>`.
 fn restore_config(argv: &Argv) -> (String, String, u8) {
-    let Some(target) = argv
+    let target = argv
         .words
         .get(1)
         .map(String::as_str)
         .or(argv.config.as_deref())
-    else {
-        return (
-            String::new(),
-            format!(
-                "[error] {}\n",
-                Refusal::new(
-                    9102,
-                    "--restore requires <config.yaml>; try 'busbar --help'"
+        .unwrap_or("<config.yaml>");
+    (
+        String::new(),
+        format!(
+            "[error] {}\n",
+            Refusal::new(
+                9102,
+                format!(
+                    "1.5.5 config migration and rollback moved to standalone `busbar-migrate`; \
+                     run `busbar-migrate --restore {target}`"
                 )
-            ),
-            USAGE,
-        );
-    };
-    match busbar_config::stamp::restore_original(
-        std::path::Path::new(target),
-        busbar_engine::atrest::Sealer::load,
-    ) {
-        Ok(()) => (format!("restored {target}\n"), String::new(), 0),
-        Err(refusal) => (String::new(), format!("[error] {refusal}\n"), FAILURE),
-    }
+            )
+        ),
+        USAGE,
+    )
 }
 
 fn prepare_transition(
