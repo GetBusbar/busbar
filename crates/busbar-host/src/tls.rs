@@ -717,10 +717,8 @@ pub fn end_point_binding(cert: &[u8]) -> EndPointBinding {
 }
 
 /// Loads OS / system root certificates for `outbound.tls.roots: system`, honoring `SSL_CERT_FILE` / `SSL_CERT_DIR`.
-type SystemRootCache = Option<(
-    (Option<std::ffi::OsString>, Option<std::ffi::OsString>),
-    Vec<CertificateDer<'static>>,
-)>;
+type RootStamp = Vec<(std::path::PathBuf, u64, Option<std::time::SystemTime>)>;
+type SystemRootCache = Option<(RootStamp, Vec<CertificateDer<'static>>)>;
 
 static SYSTEM_ROOTS_CACHE: std::sync::LazyLock<std::sync::Mutex<SystemRootCache>> =
     std::sync::LazyLock::new(Default::default);
@@ -735,44 +733,50 @@ fn load_system_roots(store: &mut RootCertStore) -> Result<(), String> {
         "/etc/ssl/cert.pem",
     ];
     let env = |k| std::env::var_os(k).filter(|v| !v.is_empty());
-    let key = (env("SSL_CERT_FILE"), env("SSL_CERT_DIR"));
-    if let Some((k, certs)) = SYSTEM_ROOTS_CACHE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .as_ref()
-    {
-        if *k == key {
-            certs.iter().for_each(|c| {
-                let _ = store.add(c.clone());
-            });
-            return Ok(());
+    let (file_env, dir_env) = (env("SSL_CERT_FILE"), env("SSL_CERT_DIR"));
+    let mut files: Vec<std::path::PathBuf> = file_env.iter().map(Into::into).collect();
+    if let Some(ref d) = dir_env {
+        let mut entries: Vec<_> = std::fs::read_dir(d)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_file())
+            .collect();
+        entries.sort();
+        files.extend(entries);
+    } else if file_env.is_none() {
+        if let Some(p) = BUNDLES.iter().find(|p| std::path::Path::new(p).is_file()) {
+            files.push(p.into());
+        }
+    }
+    let stamp: RootStamp = files
+        .iter()
+        .map(|p| {
+            let m = std::fs::metadata(p).ok();
+            (
+                p.clone(),
+                m.as_ref().map_or(0, std::fs::Metadata::len),
+                m.and_then(|m| m.modified().ok()),
+            )
+        })
+        .collect();
+    if !stamp.is_empty() {
+        if let Some((k, certs)) = crate::lock_of(&SYSTEM_ROOTS_CACHE).as_ref() {
+            if *k == stamp {
+                certs.iter().for_each(|c| {
+                    let _ = store.add(c.clone());
+                });
+                return Ok(());
+            }
         }
     }
     let mut parsed = Vec::new();
-    let add = |out: &mut Vec<_>, b: &[u8]| out.extend(CertificateDer::pem_slice_iter(b).flatten());
-    if let Some(ref p) = key.0 {
-        add(
-            &mut parsed,
-            &std::fs::read(p).map_err(|e| format!("SSL_CERT_FILE: {e}"))?,
-        );
-    }
-    if let Some(ref d) = key.1 {
-        for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
-            if e.path().is_file() {
-                if let Ok(b) = std::fs::read(e.path()) {
-                    add(&mut parsed, &b);
-                }
-            }
-        }
-    }
-    if key.0.is_none() && key.1.is_none() {
-        for p in BUNDLES {
-            if let Ok(b) = std::fs::read(p) {
-                add(&mut parsed, &b);
-            }
-            if !parsed.is_empty() {
-                break;
-            }
+    for (i, p) in files.iter().enumerate() {
+        match std::fs::read(p) {
+            Ok(b) => parsed.extend(CertificateDer::pem_slice_iter(&b).flatten()),
+            Err(e) if i == 0 && file_env.is_some() => return Err(format!("SSL_CERT_FILE: {e}")),
+            Err(_) => {}
         }
     }
     let valid: Vec<_> = parsed
@@ -782,9 +786,7 @@ fn load_system_roots(store: &mut RootCertStore) -> Result<(), String> {
     if valid.is_empty() {
         return Err("outbound.tls.roots: system found no root certificates".into());
     }
-    *SYSTEM_ROOTS_CACHE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((key, valid));
+    *crate::lock_of(&SYSTEM_ROOTS_CACHE) = Some((stamp, valid));
     Ok(())
 }
 

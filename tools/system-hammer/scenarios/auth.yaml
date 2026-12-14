@@ -32,6 +32,7 @@ config: |
     p-oauth:
       api_key: { env: HAMMER_OAUTH_CLIENT }
       allow_private: true
+      private_reach: ["{MOCK}/token"]
       insecure_transport:
         accept: plaintext
         reason: "loopback hammer token endpoint"

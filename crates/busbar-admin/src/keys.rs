@@ -45,17 +45,20 @@ fn key_etag_raw(key: &Key) -> String {
     let mut raw = String::new();
     let _ = write!(
         raw,
-        "{}\n{}\n{}\n{:?}\n{:?}\n{}\n{:?}\n{:?}\n{:?}\n{:?}",
+        "{}\n{}\n{}\n{:?}\n{:?}\n{}\n{}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}\n{:?}",
         key.id,
         key.name,
         key.created_at,
         key.expires_at,
         key.deleted_at,
         key.revoked,
+        key.enabled,
         key.group,
+        key.audience,
         key.admin,
         key.admin_verbs,
         key.grants,
+        key.labels,
     );
     hex(&busbar_crypto::sha256(raw.as_bytes())[..16])
 }
@@ -246,7 +249,6 @@ pub(crate) fn mint_issuing_audited(
     let Ok(admin_verbs) = opt_str_list(admin.and_then(|a| a.get("verbs"))) else {
         return Answer::new(400, "");
     };
-    let admin_verbs = admin_verbs.filter(|v| !v.is_empty());
     if let (Some(allowed), Some(_)) = (caller_verbs, &scope) {
         if admin_verbs
             .as_ref()
@@ -994,5 +996,34 @@ mod issue_tests {
             body.contains(&format!(r#""etag":"{unquoted}""#)),
             "body etag must match HTTP ETag {expected_hdr}: {body}"
         );
+
+        // Codex H1 + M6: explicit `admin.verbs: []` stays deny-all (never wildcard None),
+        // and `enabled`/`labels` mutations advance key_etag.
+        let empty_v = mint_issuing_audited(
+            &keys,
+            &groups,
+            br#"{"name":"deny-all","admin":{"scope":"full","verbs":[]}}"#,
+            &[],
+            ("full", None),
+            None,
+        );
+        assert_eq!(empty_v.status, 201);
+        assert!(
+            empty_v.body.contains(r#""verbs_all":false"#),
+            "empty verbs list must not become wildcard: {}",
+            empty_v.body
+        );
+        let mut mutated = keys
+            .list()
+            .into_iter()
+            .find(|k| k.name == "deny-all")
+            .expect("minted");
+        assert_eq!(mutated.admin_verbs, Some(Vec::new()));
+        let tag_before = key_etag(&mutated);
+        mutated.enabled = false;
+        assert_ne!(tag_before, key_etag(&mutated), "enabled must affect etag");
+        mutated.enabled = true;
+        mutated.labels.insert("env".into(), "prod".into());
+        assert_ne!(tag_before, key_etag(&mutated), "labels must affect etag");
     }
 }

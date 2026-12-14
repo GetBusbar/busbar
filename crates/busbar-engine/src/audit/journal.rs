@@ -129,10 +129,7 @@ impl Journal {
     }
 
     fn chain_name(&self) -> String {
-        let guard = self
-            .chain
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let guard = super::read(&self.chain);
         if guard.is_empty() {
             "admin".to_owned()
         } else {
@@ -141,10 +138,7 @@ impl Journal {
     }
 
     pub(super) fn set_chain_name(&self, name: &str) {
-        let mut guard = self
-            .chain
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut guard = super::write(&self.chain);
         guard.clear();
         guard.push_str(name);
     }

@@ -98,7 +98,15 @@ pub fn load_persisted_config_overlay(
             return Ok(Some((cfg, prov)));
         }
     }
-    Ok(Some((text.to_owned(), None)))
+    let legacy_prov =
+        busbar_engine::store::host_get_sync(store, "admin-overlay", "overlay", b"providers")
+            .map_err(|w| format!("cannot read legacy providers overlay from store: {w}"))?
+            .map(|b| {
+                String::from_utf8(b)
+                    .map_err(|_| String::from("legacy providers overlay not valid UTF-8"))
+            })
+            .transpose()?;
+    Ok(Some((text.to_owned(), legacy_prov)))
 }
 
 /// Loads a persisted `PUT /admin-auth` overlay from the configured store on boot, rebuilding the admin chain
@@ -192,8 +200,7 @@ impl Admin {
     /// `GET /admin-auth`: the admin chain in force.
     pub(crate) fn admin_auth(&self) -> Answer {
         let modules = names(&self.chain());
-        let is_default = self
-            .verifiers
+        let is_default = rlock(&self.verifiers)
             .iter()
             .find(|v| v.operator)
             .is_some_and(|op| modules.len() == 2 && modules[0] == op.name && modules[1] == KEYS);
@@ -208,7 +215,7 @@ impl Admin {
         )
     }
 
-    fn allows_full_caller(&self, chain: &Chain, request: &Request) -> bool {
+    fn allows_full_caller(&self, chain: &Chain, request: &Request, live: &Live) -> bool {
         let peer = request.peer.map(|p| p.to_string()).unwrap_or_default();
         let cert = request.tls_peer_cert.as_deref().unwrap_or(&[]);
         let outcome = chain.authenticate_with_peer(
@@ -218,7 +225,7 @@ impl Admin {
             cert,
             self.node.keys(),
         );
-        Who::of(outcome, self.node.keys(), &self.live()).is_some_and(|who| who.scope == "full")
+        Who::of(outcome, self.node.keys(), live).is_some_and(|who| who.scope == "full")
     }
 
     /// `PUT /admin-auth`: `{"admin_auth": [names]}` replaces the admin chain. An empty chain, a name no admitted
@@ -229,34 +236,35 @@ impl Admin {
         let Some(doc) = object(&request.body) else {
             return invalid("expected a JSON object");
         };
-        let asked = match doc.as_mapping().map(Vec::as_slice) {
-            Some([(k, v)]) if k.as_str() == Some("admin_auth") => match v.as_sequence() {
-                Some(items) => match items
-                    .iter()
-                    .map(|i| i.as_str().map(str::to_owned))
-                    .collect::<Option<Vec<_>>>()
-                {
-                    Some(names) => names,
-                    None => return invalid("invalid type for `admin_auth`: expected a string"),
-                },
-                None => return invalid("invalid type for `admin_auth`: expected a sequence"),
-            },
-            Some(m) => {
-                if let Some((k, _)) = m.iter().find(|(k, _)| k.as_str() != Some("admin_auth")) {
-                    return invalid(&format!(
-                        "unknown field `{}`, expected `admin_auth`",
-                        k.as_str().unwrap_or_default()
-                    ));
-                }
-                return invalid("missing field `admin_auth`");
-            }
-            None => return invalid("missing field `admin_auth`"),
+        if let Some((k, _)) = doc
+            .as_mapping()
+            .into_iter()
+            .flatten()
+            .find(|(k, _)| k.as_str() != Some("admin_auth"))
+        {
+            return invalid(&format!(
+                "unknown field `{}`, expected `admin_auth`",
+                k.as_str().unwrap_or_default()
+            ));
+        }
+        let Some(val) = doc.get("admin_auth") else {
+            return invalid("missing field `admin_auth`");
+        };
+        let Some(items) = val.as_sequence() else {
+            return invalid("invalid type for `admin_auth`: expected a sequence");
+        };
+        let Some(asked) = items
+            .iter()
+            .map(|i| i.as_str().map(str::to_owned))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return invalid("invalid type for `admin_auth`: expected a string");
         };
         if asked.is_empty() {
             return Answer::conflict("state_conflict", "an empty admin_auth chain identifies no one: 1.6.0 has no open admin posture, so it would lock every caller out of the admin API. Name at least one admin provider; nothing was changed");
         }
         let asked_refs: Vec<&str> = asked.iter().map(String::as_str).collect();
-        let candidate = match build_chain(&asked_refs, &self.verifiers) {
+        let candidate = match build_chain(&asked_refs, &rlock(&self.verifiers)) {
             Ok(chain) => chain,
             Err(name) => {
                 return Answer::bad(
@@ -267,7 +275,7 @@ impl Admin {
                 )
             }
         };
-        if !self.allows_full_caller(&candidate, request) {
+        if !self.allows_full_caller(&candidate, request, &self.live()) {
             return Answer::conflict("lockout_self", "the new admin_auth chain would not grant THIS caller full scope — refusing to lock you out. Authenticate with a credential the new chain accepts (at full scope) and retry, or change the chain in config.yaml and restart");
         }
         let serialized = strings(&asked);
@@ -286,31 +294,31 @@ impl Admin {
         Answer::new(200, format!(r#"{{"configured":true,"modules":{serialized},"applied":true,"config_version":{version},"note":"stored in the config overlay: kept across every config change, reload and restart; DELETE /api/v1/admin/overlay/root returns to config.yaml's auth.admin_auth"}}"#)).tagged(self.etag())
     }
 
-    pub(crate) async fn apply(&self, body: &[u8]) -> Answer {
+    pub(crate) async fn apply(&self, request: &Request) -> Answer {
         let malformed =
             |why: &str| Answer::bad("malformed_body", format!("malformed config body: {why}"));
-        let Some(doc) = object(body) else {
+        let Some(doc) = object(&request.body) else {
             return malformed("expected a JSON object");
         };
-        let (mut config, mut providers) = (None, None);
-        for (key, value) in doc.pairs() {
-            match key.as_str().unwrap_or_default() {
-                "config" => config = Some(value),
-                "providers" => providers = Some(value),
-                other => {
-                    return malformed(&format!(
-                        "unknown field `{other}`, expected `config` or `providers`"
-                    ))
-                }
-            }
+        if let Some((k, _)) = doc
+            .as_mapping()
+            .into_iter()
+            .flatten()
+            .find(|(k, _)| !matches!(k.as_str(), Some("config" | "providers")))
+        {
+            return malformed(&format!(
+                "unknown field `{}`, expected `config` or `providers`",
+                k.as_str().unwrap_or_default()
+            ));
         }
-        let Some(config) = config else {
+        let Some(config) = doc.get("config") else {
             return malformed("missing field `config`");
         };
+        let providers = doc.get("providers");
         if !config.is_mapping() || providers.is_some_and(|p| !p.is_mapping()) {
             return malformed("`config` and `providers` are JSON objects");
         }
-        if config.get("config_version").is_none() {
+        if config.u64_of("config_version") != Some(1) {
             return invalid("config.yaml: missing required `config_version: 1`".into());
         }
         if config.at_bool("config", "locked") == Some(true) {
@@ -355,7 +363,8 @@ impl Admin {
                 Ok(s) => s,
                 Err(r) => return invalid(r.to_string()),
             };
-            match Box::pin(self.next_with(settled, false, false, overlay, Some(catalog))).await {
+            let fut = self.next_with(settled, false, false, overlay, Some(catalog), Some(request));
+            match Box::pin(fut).await {
                 Ok(v) => v,
                 Err(refused) => return refused,
             }
@@ -399,7 +408,9 @@ impl Admin {
         {
             self.groups.publish()
         } else {
-            match Box::pin(self.next_with(read, false, true, clear_overlay, Some(disk_cat))).await {
+            match Box::pin(self.next_with(read, false, true, clear_overlay, Some(disk_cat), None))
+                .await
+            {
                 Ok(v) => v,
                 Err(refused) => return refused,
             }
@@ -411,32 +422,6 @@ impl Admin {
         .tagged(self.etag())
     }
 
-    /// Rebuilds the admin auth chain from `settled`'s `auth.admin_auth` against admitted `self.verifiers`.
-    fn rebuild_admin_chain(&self, settled: &busbar_config::Settled) -> Result<Chain, Answer> {
-        let ops: Vec<&str> = self
-            .verifiers
-            .iter()
-            .filter(|v| v.operator)
-            .map(|v| v.name.as_str())
-            .collect();
-        let members = settled.chains_with_operators(&ops).admin;
-        let mut names = Vec::with_capacity(members.len());
-        for m in &members {
-            match m {
-                busbar_config::Member::Keys => names.push(KEYS),
-                busbar_config::Member::Provider { name, .. } => names.push(name.as_str()),
-                busbar_config::Member::Anonymous => {
-                    return Err(invalid("auth.admin_auth cannot include `anonymous`".into()));
-                }
-            }
-        }
-        build_chain(&names, &self.verifiers).map_err(|name| {
-            invalid(format!(
-                "auth.admin_auth names '{name}', which no admitted `kind: auth` plugin answers to"
-            ))
-        })
-    }
-
     async fn next_with(
         &self,
         settled: busbar_config::Settled,
@@ -444,6 +429,7 @@ impl Admin {
         update_boot_chain: bool,
         overlay: Option<OverlayOp<'_>>,
         next_providers: Option<String>,
+        caller_req: Option<&Request>,
     ) -> Result<u64, Answer> {
         if let Some(name) = settled.unset.first() {
             return Err(invalid(format!(
@@ -458,18 +444,18 @@ impl Admin {
         let Some(rebuild) = &self.rebuild else {
             return Err(changed());
         };
-        let next_admin_chain = Arc::new(self.rebuild_admin_chain(&settled)?);
         let candidate_blocked = crate::blocked_hosts(&settled.source.0).ok_or_else(|| {
             invalid(
                 "config.yaml: invalid document while parsing security.blocked_metadata_hosts"
                     .into(),
             )
         })?;
-        let (servings, chain) =
+        let (servings, chain, admin_chain) =
             busbar_host::needs::with_candidate_blocked_hosts(candidate_blocked.clone(), || {
                 (rebuild.0)(&settled)
             })
             .map_err(|refusals| invalid(listed(&refusals)))?;
+        let next_admin_chain = Arc::new(admin_chain);
         // rc1's `stage`: the kept trust rulings are read before the generation is published, and one that cannot be
         // read refuses it with nothing changed; they are replayed into its books before it is published.
         let staged = Box::pin(self.node.stage_trust(&servings))
@@ -482,9 +468,13 @@ impl Admin {
         } else {
             false
         };
-        if clear_admin_auth {
-            if let Some(store) = self.node.store() {
-                write_admin_auth_overlay(store, None).await?;
+        let next_live = Live::from_settled(&settled);
+        if let Some(req) = caller_req.filter(|_| !has_auth_overlay) {
+            if !self.allows_full_caller(&next_admin_chain, req, &next_live) {
+                return Err(Answer::conflict(
+                    "lockout_self",
+                    "the new auth.admin_auth chain would not grant THIS caller full scope — refusing to lock you out",
+                ));
             }
         }
         if let (Some(op), Some(store)) = (overlay, self.node.store()) {
@@ -493,6 +483,11 @@ impl Admin {
                     write_config_overlay(store, Some((config, providers))).await?;
                 }
                 OverlayOp::Clear => write_config_overlay(store, None).await?,
+            }
+        }
+        if clear_admin_auth {
+            if let Some(store) = self.node.store() {
+                write_admin_auth_overlay(store, None).await?;
             }
         }
         // Update process-wide metadata blocklist atomically at commit point (after all fallible steps succeed).
@@ -510,9 +505,19 @@ impl Admin {
         self.node.remeter(&settled);
         self.groups.rebase(&settled.source.0);
         self.sync_overlay_caches(&settled.source.0);
-        *wlock(&self.live) = Live::from_settled(&settled);
+        *wlock(&self.live) = next_live;
         if let Some(cat) = next_providers {
             *wlock(&self.live_providers) = cat;
+        }
+        {
+            let mut vs = wlock(&self.verifiers);
+            for v in crate::chain_verifiers(&next_admin_chain) {
+                if let Some(slot) = vs.iter_mut().find(|cur| cur.name == v.name) {
+                    *slot = v;
+                } else {
+                    vs.push(v);
+                }
+            }
         }
         if update_boot_chain {
             *wlock(&self.boot_chain) = Arc::clone(&next_admin_chain);
@@ -559,7 +564,8 @@ impl Admin {
         });
         match busbar_config::load::read_with(&text, &disk, self.providers_path.clone()) {
             Ok(settled) => {
-                Box::pin(self.next_with(settled, clear_admin_auth, false, overlay, None)).await
+                Box::pin(self.next_with(settled, clear_admin_auth, false, overlay, None, None))
+                    .await
             }
             Err(refusal) => Err(invalid(refusal.to_string())),
         }
@@ -775,7 +781,7 @@ impl Admin {
         let Some(config) = doc.get("config").filter(|v| v.is_mapping()) else {
             return Answer::refuse(400, "malformed_body", "missing field `config`");
         };
-        if config.get("config_version").is_none() {
+        if config.u64_of("config_version") != Some(1) {
             return invalid("config.yaml: missing required `config_version: 1`".into());
         }
         let catalog = match doc.get("providers") {
@@ -957,7 +963,7 @@ impl Admin {
             "root" | "hooks" => {
                 let boot_chain = Arc::clone(&rlock(&self.boot_chain));
                 let chain_changed = section == "root" && names(&self.chain()) != names(&boot_chain);
-                if chain_changed && !self.allows_full_caller(&boot_chain, request) {
+                if chain_changed && !self.allows_full_caller(&boot_chain, request, &self.live()) {
                     return Answer::conflict(
                         "lockout_self",
                         "restoring config.yaml's admin_auth chain would not grant THIS caller full scope — refusing to lock you out",
@@ -1033,8 +1039,15 @@ impl Admin {
                     self.providers_path.clone(),
                 ) {
                     Ok(settled) => {
-                        match Box::pin(self.next_with(settled, false, false, clear_op, Some(disk)))
-                            .await
+                        match Box::pin(self.next_with(
+                            settled,
+                            false,
+                            false,
+                            clear_op,
+                            Some(disk),
+                            Some(request),
+                        ))
+                        .await
                         {
                             Ok(v) => self.cleared_answer(section, true, v),
                             Err(refused) => refused,
@@ -1073,42 +1086,36 @@ impl Admin {
             return Some(missing_hook(name));
         };
         let module = cfg
-            .get("module")
-            .or_else(|| cfg.get("plugin"))
-            .and_then(Value::as_str)
+            .str_of("module")
+            .or_else(|| cfg.str_of("plugin"))
             .unwrap_or("");
+        let qn = quote(name);
+        let qm = quote(module);
         Some(match sub {
             None => Answer::new(200, hook_item_json(name, cfg)),
             Some("health") => {
-                let admitted = module.is_empty()
+                let ok = module.is_empty()
                     || self
                         .hook_plugins
                         .iter()
                         .any(|p| p == module || p.ends_with(module));
-                let status = if admitted { "ok" } else { "degraded" };
+                let st = if ok { "ok" } else { "degraded" };
                 Answer::new(
                     200,
                     format!(
-                        r#"{{"name":{},"module":{},"healthy":{admitted},"status":{}}}"#,
-                        quote(name),
-                        quote(module),
-                        quote(status),
+                        r#"{{"name":{qn},"module":{qm},"healthy":{ok},"status":{}}}"#,
+                        quote(st)
                     ),
                 )
             }
-            Some("status") => {
-                let on_error = cfg.str_of("on_error").unwrap_or("default");
-                Answer::new(
-                    200,
-                    format!(
-                        r#"{{"name":{},"module":{},"configured":true,"on_error":{},"settings_keys":[{}]}}"#,
-                        quote(name),
-                        quote(module),
-                        quote(on_error),
-                        settings_keys_json(cfg),
-                    ),
-                )
-            }
+            Some("status") => Answer::new(
+                200,
+                format!(
+                    r#"{{"name":{qn},"module":{qm},"configured":true,"on_error":{},"settings_keys":[{}]}}"#,
+                    quote(cfg.str_of("on_error").unwrap_or("default")),
+                    settings_keys_json(cfg),
+                ),
+            ),
             Some("schema") => self
                 .hook_schemas
                 .iter()
@@ -1135,20 +1142,13 @@ impl Admin {
     ) -> Option<Answer> {
         match (method, route) {
             ("GET" | "HEAD", "/plugins") => {
-                let items: Vec<String> = self
-                    .loaded_plugins
-                    .iter()
-                    .map(crate::LoadedPlugin::json)
-                    .collect();
-                Some(Answer::new(
-                    200,
-                    format!(r#"{{"items":[{}]}}"#, items.join(",")),
-                ))
+                let items: Vec<_> = self.loaded_plugins.iter().map(crate::LoadedPlugin::json).collect();
+                Some(Answer::new(200, format!(r#"{{"items":[{}]}}"#, items.join(","))))
             }
             ("POST", "/plugins" | "/plugins/inspect") => Some(if object(body).is_none() {
                 malformed_body()
             } else {
-                Answer::refuse(400, "plugins_disabled", "plugin staging is disabled")
+                Answer::bad("plugins_disabled", "plugin staging is disabled")
             }),
             ("POST", "/plugins/reload" | "/plugins/rollback") => Some(Answer::refuse(
                 501,
@@ -1163,11 +1163,7 @@ impl Admin {
                     _ => None,
                 }
                 .filter(|f| !f.is_empty() && !f.contains('/'))?;
-                Some(Answer::refuse(
-                    404,
-                    "not_found",
-                    format!("plugin `{file}` not found"),
-                ))
+                Some(Answer::refuse(404, "not_found", format!("plugin `{file}` not found")))
             }
         }
     }
@@ -1212,7 +1208,7 @@ impl Admin {
             Box::pin(self.delete_overlay(sec, request)).await
         } else {
             match (method, route) {
-                ("POST", "/config/apply") => Box::pin(self.apply(&request.body)).await,
+                ("POST", "/config/apply") => Box::pin(self.apply(request)).await,
                 ("POST", "/config/reload") => Box::pin(self.reload()).await,
                 ("POST", "/config/rollback") => {
                     return Some(Box::pin(self.rollback(who, &request.body)).await)

@@ -9,7 +9,7 @@
 //! force.
 
 use std::collections::VecDeque;
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 
 use busbar_plugin_sdk::yaml::prelude::*;
 
@@ -57,7 +57,7 @@ impl Versions {
         global_hooks: Vec<String>,
     ) {
         let ts = crate::now_secs();
-        let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut kept = crate::lock_of(&self.0);
         if let Some(at) = kept.iter().position(|v| v.version == version) {
             kept.remove(at);
         }
@@ -77,7 +77,7 @@ impl Versions {
     /// Records `version`, preserving the previous recorded hook snapshot.
     pub(crate) fn record(&self, version: u64, principal: &str, summary: &str) {
         let (hooks, global_hooks) = {
-            let kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            let kept = crate::lock_of(&self.0);
             kept.back()
                 .map(|v| (v.hooks.clone(), v.global_hooks.clone()))
                 .unwrap_or_default()
@@ -86,12 +86,12 @@ impl Versions {
     }
 
     pub(crate) fn get(&self, version: u64) -> Option<Version> {
-        let kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let kept = crate::lock_of(&self.0);
         kept.iter().find(|v| v.version == version).cloned()
     }
 
     pub(crate) fn list(&self) -> Answer {
-        let kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let kept = crate::lock_of(&self.0);
         let items: Vec<_> = kept.iter().rev().map(|v| v.json("")).collect();
         Answer::new(
             200,
@@ -132,51 +132,29 @@ impl Versions {
 
     /// `GET /config/diff?from=N&to=M`: structured diff of hooks and global hook wiring between two retained versions.
     pub(crate) fn diff(&self, query: &str) -> Answer {
+        let bad = |msg: String| Answer::bad("invalid_query_value", msg);
         let (mut from, mut to) = (None, None);
-        for pair in query.split('&').filter(|p| !p.is_empty()) {
-            let Some((k, v)) = pair.split_once('=') else {
-                continue;
-            };
-            match k {
-                "from" => match v.parse::<u64>() {
-                    Ok(n) => from = Some(n),
-                    Err(_) => {
-                        return Answer::refuse(
-                            400,
-                            "invalid_query_value",
-                            format!("`from` must be a non-negative integer; got `{v}`"),
-                        )
-                    }
-                },
-                "to" => match v.parse::<u64>() {
-                    Ok(n) => to = Some(n),
-                    Err(_) => {
-                        return Answer::refuse(
-                            400,
-                            "invalid_query_value",
-                            format!("`to` must be a non-negative integer; got `{v}`"),
-                        )
-                    }
-                },
-                _ => {}
+        for (k, v) in query.split('&').filter_map(|p| p.split_once('=')) {
+            if matches!(k, "from" | "to") {
+                let Ok(n) = v.parse::<u64>() else {
+                    return bad(format!("`{k}` must be a non-negative integer; got `{v}`"));
+                };
+                *(if k == "from" { &mut from } else { &mut to }) = Some(n);
             }
         }
         let (Some(from_v), Some(to_v)) = (from, to) else {
-            return Answer::refuse(
-                400,
-                "invalid_query_value",
-                "query parameters `from` and `to` (non-negative integers) are required",
+            return bad(
+                "query parameters `from` and `to` (non-negative integers) are required".into(),
             );
         };
-        let Some(a) = self.get(from_v) else {
-            return unknown(from_v);
+        let (Some(a), Some(b)) = (self.get(from_v), self.get(to_v)) else {
+            return unknown(if self.get(from_v).is_none() {
+                from_v
+            } else {
+                to_v
+            });
         };
-        let Some(b) = self.get(to_v) else {
-            return unknown(to_v);
-        };
-        let mut added = Vec::new();
-        let mut removed = Vec::new();
-        let mut changed = Vec::new();
+        let (mut added, mut removed, mut changed) = (Vec::new(), Vec::new(), Vec::new());
         for (name, b_cfg) in &b.hooks {
             match a.hooks.iter().find(|(n, _)| n == name) {
                 None => added.push(quote(name)),
@@ -191,16 +169,15 @@ impl Versions {
                 removed.push(quote(name));
             }
         }
-        added.sort_unstable();
-        removed.sort_unstable();
-        changed.sort_unstable();
+        for list in [&mut added, &mut removed, &mut changed] {
+            list.sort_unstable();
+        }
+        let qlist = |v: &[String]| v.iter().map(|g| quote(g)).collect::<Vec<_>>().join(",");
         let global_delta = if a.global_hooks != b.global_hooks {
-            let af: Vec<String> = a.global_hooks.iter().map(|g| quote(g)).collect();
-            let bt: Vec<String> = b.global_hooks.iter().map(|g| quote(g)).collect();
             format!(
                 r#","global_hooks":{{"from":[{}],"to":[{}]}}"#,
-                af.join(","),
-                bt.join(",")
+                qlist(&a.global_hooks),
+                qlist(&b.global_hooks)
             )
         } else {
             String::new()
