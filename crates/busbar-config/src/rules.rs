@@ -70,7 +70,7 @@ pub(crate) fn judge(doc: &Value, providers: &[Provider]) -> Judged {
         storeless(doc, &mut refusals);
     }
     acceptances(doc, &mut refusals);
-    budgets(doc, stamped, &mut refusals);
+    budgets(doc, &mut refusals);
     browser_login(doc, &mut refusals);
     published_names(doc, &mut refusals);
     crate::exports::judge(doc, &mut refusals);
@@ -682,42 +682,43 @@ fn credential(provider: &Provider, stamped: bool, out: &mut Vec<String>) {
         return;
     };
     let from = key.reference();
-    let value = key.value();
-    if matches!(key, Key::Env(_) | Key::File(_)) && value.is_none() {
-        let desc = match key {
-            Key::Env(_) => "(secret module 'env')".to_owned(),
-            Key::File(_) => "(secret module 'file')".to_owned(),
-            _ => "(secret module 'secret')".to_owned(),
-        };
-        if key.is_blank() {
-            out.push(format!(
-                "providers.{name}.api_key: provider '{name}' api_key {desc} did not resolve: \
-                 secret {from} resolved to an EMPTY or whitespace-only (BLANK) value; a secret must be non-empty \
-                 (fail-closed)"
-            ));
-        } else {
-            let detail = match key {
-                Key::Env(var) => format!(" (env:{var} unset or empty)"),
-                _ => " (unset, unreadable or empty)".to_owned(),
+    let Some(value) = key.value() else {
+        if let Key::Env(_) | Key::File(_) = key {
+            let (desc, detail) = match key {
+                Key::Env(var) => (
+                    "(secret module 'env')",
+                    format!(" (env:{var} unset or empty)"),
+                ),
+                Key::File(p)
+                    if std::fs::metadata(p)
+                        .is_ok_and(|m| m.len() > crate::load::SECRET_FILE_MAX) =>
+                {
+                    (
+                        "(secret module 'file')",
+                        " (invalid settings or value)".into(),
+                    )
+                }
+                _ => (
+                    "(secret module 'file')",
+                    " (unset, unreadable or empty)".into(),
+                ),
             };
-            out.push(format!(
-                "BUSBAR-8020: providers.{name}.api_key: provider '{name}' api_key {desc} did not resolve{detail}. A provider credential \
-                 that cannot resolve refuses boot; if this upstream takes NO credential (a local server), declare it: \
-                 `api_key: none`"
-            ));
+            out.push(if key.is_blank() {
+                format!(
+                    "providers.{name}.api_key: provider '{name}' api_key {desc} did not resolve: \
+                     secret {from} resolved to an EMPTY or whitespace-only (BLANK) value; a secret must be non-empty \
+                     (fail-closed)"
+                )
+            } else {
+                format!(
+                    "BUSBAR-8020: providers.{name}.api_key: provider '{name}' api_key {desc} did not resolve{detail}. A provider credential \
+                     that cannot resolve refuses boot; if this upstream takes NO credential (a local server), declare it: \
+                     `api_key: none`"
+                )
+            });
         }
         return;
-    }
-    let Some(value) = value else {
-        return;
     };
-    if !stamped
-        && style == "jwt-bearer"
-        && matches!(key, Key::Env(_))
-        && !value.trim_start().starts_with('{')
-    {
-        return;
-    }
     let judged = match style {
         s if s.ends_with("-client-credentials") => client_pair(&value),
         "jwt-bearer" => service_account(&value),
@@ -805,22 +806,17 @@ fn service_account(value: &str) -> Result<(), &'static str> {
     )
 }
 
-/// Any plane's reasoning-effort table (`<section>.limits`, and 1.5.5's root `limits` when unstamped):
+/// Any plane's or root's reasoning-effort table (`limits` / `<section>.limits`):
 /// every rung above zero and ascending, unset rungs at defaults.
-fn budgets(doc: &Value, stamped: bool, out: &mut Vec<String>) {
+fn budgets(doc: &Value, out: &mut Vec<String>) {
     const DEFAULTS: [u64; 4] = [1024, 4096, 8192, 16384];
     const RUNGS: [&str; 4] = ["minimal", "low", "medium", "high"];
-    let mut blocks: Vec<&Value> = Vec::new();
-    if !stamped {
-        if let Some(root) = doc.get("limits") {
-            blocks.push(root);
-        }
-    }
-    for (_, v) in doc.as_mapping().into_iter().flatten() {
-        if let Some(limits) = v.get("limits") {
-            blocks.push(limits);
-        }
-    }
+    let blocks = doc.get("limits").into_iter().chain(
+        doc.as_mapping()
+            .into_iter()
+            .flatten()
+            .filter_map(|(_, v)| v.get("limits")),
+    );
     for limits in blocks {
         let Some(table) = limits
             .get("reasoning_effort_budgets")
