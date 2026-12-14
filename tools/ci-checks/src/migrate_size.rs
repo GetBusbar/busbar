@@ -50,7 +50,7 @@ const OVERLAY_WORDS: &[&str] = &[
 /// Fixed gateway prefixes (§7 table) and the anchor fn each carries (C1 rows).
 const FIXED_PREFIXES: [&str; 2] = ["busbar_migrate::upgrade::", "busbar_migrate::stamp::"];
 
-/// Lines counted for the 5,000 figure: standalone migrator tool.
+/// Lines counted for the 5,000 figure: standalone migrator.
 const COUNTED_DIRS: [&str; 0] = [];
 const COUNTED_FILES: [&str; 2] = [
     "tools/busbar-migrate/src/upgrade.rs",
@@ -218,7 +218,7 @@ pub(crate) fn separation_deps(lock: &str, forbidden: &BTreeSet<String>) -> Vec<S
     findings
 }
 
-/// (5) A `[[bin]]` named `busbar-migrate` outside the standalone `tools/busbar-migrate` package.
+/// (5) A `[[bin]]` named `busbar-migrate` outside its standalone package.
 pub(crate) fn bin_findings(file: &str, toml: &str) -> Vec<String> {
     if file == "tools/busbar-migrate/Cargo.toml" {
         return Vec::new();
@@ -230,7 +230,7 @@ pub(crate) fn bin_findings(file: &str, toml: &str) -> Vec<String> {
             in_bin = line == "[[bin]]";
         } else if in_bin && line.replace(' ', "") == format!("name=\"{MIGRATE_CRATE}\"") {
             findings.push(format!(
-                "{file}: `[[bin]] {MIGRATE_CRATE}` exists outside tools/busbar-migrate"
+                "{file}: `[[bin]] {MIGRATE_CRATE}` exists outside its standalone package"
             ));
         }
     }

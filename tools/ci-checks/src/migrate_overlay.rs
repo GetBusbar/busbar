@@ -32,7 +32,7 @@ pub(crate) const WORDS: [&str; 3] = [
     "busbar-overlay.json",
     "DEFAULT_OVERLAY_FILENAME",
 ];
-/// The one crate that may name them: the standalone one-time migrator tool.
+/// The one crate that may name them: the standalone one-time migrator.
 const HELPER: &str = "busbar-migrate";
 /// The overlay key only the overlay-shape pass may name.
 pub(crate) const HOOK_KEY: &str = "global_hooks";
@@ -84,7 +84,12 @@ pub(crate) fn separation(root: &Path) -> Result<Vec<String>, String> {
 
 pub(crate) fn hook_keys(root: &Path) -> Result<Vec<String>, String> {
     let mut files = Vec::new();
-    rust_files(&root.join("tools").join(HELPER).join("src"), &mut files)?;
+    let dir = root
+        .join(HOOK_PASS)
+        .parent()
+        .ok_or_else(|| format!("{HOOK_PASS}: missing parent"))?
+        .to_path_buf();
+    rust_files(&dir, &mut files)?;
     let mut hits = Vec::new();
     let mut test_modules = Vec::new();
     for file in files {
