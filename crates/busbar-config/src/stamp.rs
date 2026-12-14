@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! Runtime config write-back for settled store settings and lifted-secret envelope constants.
-//! One-time 1.5.5 -> 1.6.0 migration and rollback live in the standalone `busbar-migrate` tool.
+//! One-time 1.5.5 -> 1.6.0 migration and rollback live in the standalone `busbar-migrate` binary.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::Write as _;
