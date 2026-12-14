@@ -8,9 +8,10 @@
 //! presented and rejected credential is never handed on). A core key (`bbk_`) is judged by `keys` alone and never
 //! shown to a plugin. A walk that ends with no identity is the one unverified answer ([`UNVERIFIED`]).
 
+use crate::lock_of as locked;
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use busbar_config::Member;
 use busbar_errors::Refusal;
@@ -784,7 +785,9 @@ pub struct Keys {
     /// Coalesces async dirty resyncs off request paths without blocking Tokio workers.
     async_resync: tokio::sync::Mutex<()>,
     /// Set after an indeterminate store commit; triggers automatic resync before next read/verify/write.
-    dirty: AtomicBool,
+    /// Monotonic dirty generation (`dirty_gen != synced_gen` means a store resync is owed).
+    dirty_gen: AtomicU64,
+    synced_gen: AtomicU64,
 }
 
 impl Default for Keys {
@@ -841,16 +844,21 @@ impl Keys {
             last_raw: Mutex::default(),
             persist_lock: Mutex::default(),
             async_resync: tokio::sync::Mutex::new(()),
-            dirty: AtomicBool::new(false),
+            dirty_gen: AtomicU64::new(0),
+            synced_gen: AtomicU64::new(0),
         }
+    }
+
+    fn mark_dirty(&self) {
+        self.dirty_gen.fetch_add(1, Ordering::AcqRel);
     }
 
     /// Whether an indeterminate store write left the in-memory table needing a store resync.
     pub fn is_dirty(&self) -> bool {
-        self.dirty.load(Ordering::Acquire)
+        self.dirty_gen.load(Ordering::Acquire) != self.synced_gen.load(Ordering::Acquire)
     }
 
-    fn apply_resync(&self, raw: Option<Vec<u8>>, fenced: bool) -> Result<(), String> {
+    fn apply_resync(&self, raw: Option<Vec<u8>>, fenced: bool, gen: u64) -> Result<(), String> {
         let signer = self.signer.load();
         let sealers = signer.as_deref().map_or(&[][..], |s| s.sealers());
         let (rows, rev, iss) = raw
@@ -859,7 +867,7 @@ impl Keys {
             .transpose()?
             .unwrap_or_default();
         self.commit_mem(rows, rev, iss, raw);
-        self.dirty.store(false, Ordering::Release);
+        self.synced_gen.store(gen, Ordering::Release);
         Ok(())
     }
 
@@ -871,15 +879,16 @@ impl Keys {
 
     /// Asynchronously resyncs the key table from the store when dirty, avoiding blocking Tokio workers.
     pub async fn resync_if_dirty_async(&self) -> Result<(), String> {
-        if !self.dirty.load(Ordering::Acquire) {
+        if !self.is_dirty() {
             return Ok(());
         }
         let _async_guard = self.async_resync.lock().await;
-        if !self.dirty.load(Ordering::Acquire) {
+        let gen = self.dirty_gen.load(Ordering::Acquire);
+        if gen == self.synced_gen.load(Ordering::Acquire) {
             return Ok(());
         }
         let Some(store) = locked(&self.store).clone() else {
-            self.dirty.store(false, Ordering::Release);
+            self.synced_gen.store(gen, Ordering::Release);
             return Ok(());
         };
         let marker = crate::store::host_get(
@@ -892,27 +901,28 @@ impl Keys {
         let fenced = Self::marker_fenced(marker.as_deref())?;
         let raw = crate::store::host_get(&store, "busbar.keys", "keys.v1", b"table").await?;
         let _serial = locked(&self.persist_lock);
-        if !self.dirty.load(Ordering::Acquire) {
+        if self.dirty_gen.load(Ordering::Acquire) != gen {
             return Ok(());
         }
-        self.apply_resync(raw, fenced)
+        self.apply_resync(raw, fenced, gen)
     }
 
     fn resync_if_dirty(&self) -> Result<(), String> {
-        if !self.dirty.load(Ordering::Acquire) {
+        if !self.is_dirty() {
             return Ok(());
         }
         let _serial = locked(&self.persist_lock);
-        if !self.dirty.load(Ordering::Acquire) {
+        let gen = self.dirty_gen.load(Ordering::Acquire);
+        if gen == self.synced_gen.load(Ordering::Acquire) {
             return Ok(());
         }
         let Some(store) = locked(&self.store).clone() else {
-            self.dirty.store(false, Ordering::Release);
+            self.synced_gen.store(gen, Ordering::Release);
             return Ok(());
         };
         let fenced = Self::is_fenced(&store)?;
         let raw = crate::store::host_get_sync(&store, "busbar.keys", "keys.v1", b"table")?;
-        self.apply_resync(raw, fenced)
+        self.apply_resync(raw, fenced, gen)
     }
 
     fn sync_side_indexes(&self, rev: &[(String, u64)], iss: &[Issued]) {
@@ -1051,7 +1061,7 @@ impl Keys {
             }
             return Ok(out);
         };
-        let dirty = self.dirty.load(std::sync::atomic::Ordering::Acquire);
+        let dirty = self.is_dirty();
         let signer = self.signer.load();
         let sealers = signer.as_deref().map_or(&[][..], |s| s.sealers());
         let durable = store.store().info().durability != busbar_host::store::Durability::Ephemeral;
@@ -1061,6 +1071,7 @@ impl Keys {
                 let (r, v, i) = snap();
                 (r, v, i, locked(&self.last_raw).clone())
             } else {
+                let g = self.dirty_gen.load(Ordering::Acquire);
                 let raw = crate::store::host_get_sync(&store, "busbar.keys", "keys.v1", b"table")?;
                 let (r, v, i) = raw
                     .as_deref()
@@ -1068,8 +1079,7 @@ impl Keys {
                     .transpose()?
                     .unwrap_or_default();
                 self.commit_mem(r.clone(), v.clone(), i.clone(), raw.clone());
-                self.dirty
-                    .store(false, std::sync::atomic::Ordering::Release);
+                self.synced_gen.store(g, Ordering::Release);
                 (r, v, i, raw)
             };
             let (out, changed) = apply(&mut rows, &mut rev, &mut iss)?;
@@ -1139,7 +1149,7 @@ impl Keys {
                                 Some(((r, v, i), raw)) => self.commit_mem(r, v, i, Some(raw)),
                                 None => {
                                     self.commit_mem(rows, rev, iss, None);
-                                    self.dirty.store(true, std::sync::atomic::Ordering::Release);
+                                    self.mark_dirty();
                                 }
                             }
                             if let Some(s) = staged.take() {
@@ -1156,7 +1166,7 @@ impl Keys {
                         Some(Ok(applied)) => applied,
                         Some(Err(err)) => return Err(err),
                         None => {
-                            self.dirty.store(true, std::sync::atomic::Ordering::Release);
+                            self.mark_dirty();
                             if let Some(s) = staged.take() {
                                 s.mark_dirty();
                             }
@@ -1197,21 +1207,27 @@ impl Keys {
         };
         let expires_at_s = now.saturating_add(ttl);
         let mut guard = locked(&self.tickets);
+        if let Some(ref key_id) = spec.key {
+            let mut count = 0usize;
+            let mut oldest: Option<(u64, String)> = None;
+            for (k, t) in guard.iter() {
+                if t.expires_at_s > now && !t.consumed && t.key.as_deref() == Some(key_id.as_str())
+                {
+                    count += 1;
+                    if oldest.as_ref().is_none_or(|(exp, _)| t.expires_at_s < *exp) {
+                        oldest = Some((t.expires_at_s, k.clone()));
+                    }
+                }
+            }
+            if count >= MAX_PER_KEY {
+                if let Some((_, victim)) = oldest {
+                    guard.remove(&victim);
+                }
+            }
+        }
         if guard.len() >= MAX_NODE {
             guard.retain(|_, t| t.expires_at_s > now && !t.consumed);
             if guard.len() >= MAX_NODE {
-                return None;
-            }
-        }
-        if let Some(ref key_id) = spec.key {
-            if guard
-                .values()
-                .filter(|t| {
-                    t.expires_at_s > now && !t.consumed && t.key.as_deref() == Some(key_id.as_str())
-                })
-                .count()
-                >= MAX_PER_KEY
-            {
                 return None;
             }
         }
@@ -1681,7 +1697,7 @@ impl Keys {
     pub fn flush_caches(&self) {
         self.replays.clear();
         if locked(&self.store).is_some() {
-            self.dirty.store(true, Ordering::Release);
+            self.mark_dirty();
             let _ = self.resync_if_dirty();
         }
     }
@@ -2011,11 +2027,6 @@ fn draw(alphabet: &str, count: usize) -> Result<String, String> {
         }
     }
     Ok(out)
-}
-
-/// `mutex`'s guard; a poisoned lock is still the table (every writer leaves it whole).
-fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// A fresh key generation: 16 random bytes as hex.
@@ -2667,10 +2678,10 @@ mod replay_and_adoption_tests {
         revoked_rows[0].revoked = true;
         let raw = encode_state(&revoked_rows, &[], &[], None).expect("encode");
         crate::store::host_put_sync(&store, "busbar.keys", "keys.v1", b"table", &raw).expect("put");
-        keys.dirty.store(true, std::sync::atomic::Ordering::Release);
+        keys.mark_dirty();
         // Queued no-op PATCH for an unknown key returns Ok(None), clears dirty, and MUST publish the revoked key.
         assert_eq!(keys.change("missing-key", |_| {}).expect("noop"), None);
-        assert!(!keys.dirty.load(std::sync::atomic::Ordering::Acquire));
+        assert!(!keys.is_dirty());
         assert!(
             keys.verify(&token).is_none(),
             "revoked key must not verify after dirty no-op mutation"
@@ -2751,6 +2762,33 @@ mod replay_and_adoption_tests {
             keys.claim_replay("tenant-b", b"req-1", 60),
             Some(true),
             "flush_caches must clear sharded replay state and total count"
+        );
+    }
+
+    #[test]
+    fn tickets_evict_oldest_per_key_without_starving_other_keys() {
+        let keys = Keys::default();
+        let spec = |key: &str| TicketSpec {
+            subject: "u".into(),
+            grants: crate::grants::Grants::default(),
+            group: None,
+            key: Some(key.into()),
+            plane: "streams".into(),
+            resource: "session".into(),
+            record: Vec::new(),
+            once: true,
+            ttl_s: 60,
+        };
+        let (other_tok, _) = keys.issue_ticket(spec("k_other")).expect("other key");
+        for _ in 0..300 {
+            assert!(
+                keys.issue_ticket(spec("k_burst")).is_some(),
+                "bursting one key must rotate its own ring, never lock out"
+            );
+        }
+        assert!(
+            keys.take_ticket_for(&other_tok, |_| true).is_some(),
+            "other key's ticket must survive k_burst rotation"
         );
     }
 }

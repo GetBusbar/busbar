@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use busbar_engine::authn::{Key, KeyAudit, Mint};
 use busbar_engine::store::CoreStore;
@@ -29,8 +29,6 @@ fn route(keys: &Keys, groups: &Groups, method: &str, route: &str, body: &[u8]) -
 }
 
 const KEY_REPLAY_SECS: u64 = 600;
-const IDEMP_INST: &str = "busbar.idemp";
-const IDEMP_SCHEMA: &str = "key.v1";
 
 static KEY_REPLAYS: LazyLock<Mutex<BTreeMap<(String, String), crate::trust::Held>>> =
     LazyLock::new(Mutex::default);
@@ -55,42 +53,13 @@ pub(crate) fn check_key_if_match(
     if_match: Option<&str>,
     require_if_match: bool,
 ) -> Result<(), Answer> {
-    let Some(raw) = if_match.map(str::trim) else {
-        return if require_if_match {
-            Err(Answer::refuse(
-                428,
-                "precondition_required",
-                "If-Match header is required when auth.require_if_match is true",
-            ))
-        } else {
-            Ok(())
-        };
-    };
-    if raw == "*" {
-        return Ok(());
-    }
-    let bare = raw.strip_prefix("W/").unwrap_or(raw);
-    if !(bare.len() >= 2 && bare.starts_with('"') && bare.ends_with('"')) {
-        return Err(Answer::bad(
-            "malformed_if_match",
-            "malformed If-Match: expected the quoted key ETag or *",
-        ));
-    }
-    let Some(key) = keys.get(id) else {
-        return Ok(());
-    };
-    let current = key_etag(&key);
-    if bare != current {
-        return Err(Answer::conflict(
-            "stale_if_match",
-            format!("If-Match {bare} is stale (current is {current})"),
-        ));
-    }
-    Ok(())
+    crate::check_etag(if_match, require_if_match, "key", || {
+        keys.get(id).map(|k| key_etag(&k))
+    })
 }
 
 /// Honors `Idempotency-Key` on `POST /keys` and `POST /keys/{id}/rotate` (docs/admin-api.md).
-pub(crate) fn with_idempotency(
+pub(crate) async fn with_idempotency(
     store: Option<&Arc<CoreStore>>,
     actor: &str,
     method: &str,
@@ -99,87 +68,43 @@ pub(crate) fn with_idempotency(
     body: &[u8],
     run: impl FnOnce() -> Answer,
 ) -> (Answer, bool) {
-    use crate::trust::Held;
-    use busbar_engine::store as st;
-    let nope = |a: Answer| (a.with("x-busbar-effect", "not_applied"), false);
-    let conflict = |r, m| nope(Answer::conflict(r, m));
     let Some(raw) = key_raw else {
         return (run(), false);
     };
     let ok = |b: &u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-');
     if raw.is_empty() || raw.len() > 128 || !raw.iter().all(ok) {
-        return nope(Answer::bad(
-            "malformed_idempotency_key",
-            "Idempotency-Key must be 1 to 128 of A-Z a-z 0-9 . _ : -",
-        ));
+        return (
+            Answer::bad(
+                "malformed_idempotency_key",
+                "Idempotency-Key must be 1 to 128 of A-Z a-z 0-9 . _ : -",
+            )
+            .with("x-busbar-effect", "not_applied"),
+            false,
+        );
     }
     let key = std::str::from_utf8(raw).unwrap_or_default();
     let digest =
         busbar_crypto::sha256(&[method.as_bytes(), b"\0", route.as_bytes(), b"\0", body].concat());
-    let (dh, now) = (hex(&digest), crate::now_secs());
     let slot = (actor.to_owned(), format!("{method}:{route}:{key}"));
     let skey = busbar_crypto::sha256(format!("{actor}\0{method}\0{route}\0{key}").as_bytes());
-    let (in_val, done_val) = (
-        format!("in_flight|{dh}").into_bytes(),
-        format!("applied|{dh}").into_bytes(),
-    );
-    let (mismatch_m, flight_m) = (
-        "this Idempotency-Key was already used with a different request body",
-        "a request with this Idempotency-Key is already in flight",
-    );
-    {
-        let mut held = KEY_REPLAYS.lock().unwrap_or_else(PoisonError::into_inner);
-        held.retain(|_, h| h.status == 0 || now.saturating_sub(h.at) < KEY_REPLAY_SECS);
-        if let Some(first) = held.get(&slot) {
-            return if first.digest != digest {
-                conflict("idempotency_mismatch", mismatch_m)
-            } else if first.status == 0 {
-                conflict("idempotency_in_flight", flight_m)
-            } else {
-                (first.replay(), true)
-            };
-        }
-        if let Some(s) = store {
-            let unavail = |m| (Answer::refuse(503, "store_unavailable", m), false);
-            match st::host_get_sync(s, IDEMP_INST, IDEMP_SCHEMA, &skey) {
-                Ok(Some(prev)) => {
-                    let txt = String::from_utf8_lossy(&prev);
-                    let (state, hx) = txt.split_once('|').unwrap_or(("", ""));
-                    if hx != dh {
-                        return conflict("idempotency_mismatch", mismatch_m);
-                    }
-                    return if state == "applied" {
-                        (Answer::conflict("idempotency_replayed", "this Idempotency-Key was already applied; secret cannot be replayed after restart"), false)
-                    } else {
-                        conflict("idempotency_in_flight", flight_m)
-                    };
-                }
-                Ok(None) => {
-                    match st::host_cas_sync(s, IDEMP_INST, IDEMP_SCHEMA, &skey, None, &in_val) {
-                        Ok(true) => {}
-                        Ok(false) => return conflict("idempotency_in_flight", flight_m),
-                        Err(_) => return unavail("cannot claim Idempotency-Key in store"),
-                    }
-                }
-                Err(_) => return unavail("cannot check Idempotency-Key in store"),
-            }
-        }
-        held.insert(slot.clone(), Held::pending(now, digest));
-    }
-    let answer = run();
-    let mut held = KEY_REPLAYS.lock().unwrap_or_else(PoisonError::into_inner);
-    if answer.status < 300 {
-        held.insert(slot, Held::from_answer(crate::now_secs(), digest, &answer));
-        if let Some(s) = store {
-            let _ = st::host_cas_sync(s, IDEMP_INST, IDEMP_SCHEMA, &skey, Some(&in_val), &done_val);
-        }
-    } else if !is_indeterminate(&answer) {
-        held.remove(&slot);
-        if let Some(s) = store {
-            let _ = st::host_del_if_sync(s, IDEMP_INST, IDEMP_SCHEMA, &skey, &in_val);
-        }
-    }
-    (answer, false)
+    let (ans, replayed) = crate::trust::idemp_guard(
+        store,
+        crate::trust::IdempCfg {
+            table: &KEY_REPLAYS,
+            schema: "key.v1",
+            replay_secs: KEY_REPLAY_SECS,
+            replayed_msg:
+                "this Idempotency-Key was already applied; secret cannot be replayed after restart",
+        },
+        (slot, skey, digest),
+        async move {
+            let a = run();
+            let (applied, indet) = (a.status < 300, is_indeterminate(&a));
+            (a, applied, indet)
+        },
+    )
+    .await;
+    (ans, replayed.is_some())
 }
 
 /// The answer to `method` on `route` (below the mount) with raw URL `query` when it is a key route.

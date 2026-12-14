@@ -1073,11 +1073,18 @@ impl Auth {
             .outbound(&mut driver, req)
             .await
             .map_err(|_| R_DENIED)?;
+        Self::finish_auth(&owned, |r| acodec::decode_outbound(r, asked.framed))
+    }
+
+    fn finish_auth<T, E>(
+        owned: &busbar_plugin_sdk::host_side::OwnedAnswer,
+        decode: impl FnOnce(busbar_plugin_sdk::records::Records<'_>) -> Result<T, E>,
+    ) -> Result<T, u32> {
         let answer = owned.answer();
         if answer.status != Status::OK {
             return Err(answer.fail().map_or(R_DENIED, |(code, _)| code));
         }
-        acodec::decode_outbound(answer.records(), asked.framed).map_err(|_| R_DENIED)
+        decode(answer.records()).map_err(|_| R_DENIED)
     }
 
     /// [`Self::outbound`] for one request: its head's lines and, for a style that signs the body, the body's
@@ -1118,27 +1125,20 @@ impl Auth {
         let now_s = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
-        acodec::encode_frame(
-            &mut req,
-            &acodec::FrameIn {
-                chain,
-                payload,
-                last,
-                now_s,
-            },
-        )
-        .map_err(|_| R_DENIED)?;
+        let frame_in = acodec::FrameIn {
+            chain,
+            payload,
+            last,
+            now_s,
+        };
+        acodec::encode_frame(&mut req, &frame_in).map_err(|_| R_DENIED)?;
         let mut driver = self.auth_driver(needs, deadline);
         let owned = self
             .proxy
             .frame(&mut driver, req)
             .await
             .map_err(|_| R_DENIED)?;
-        let answer = owned.answer();
-        if answer.status != Status::OK {
-            return Err(answer.fail().map_or(R_DENIED, |(code, _)| code));
-        }
-        acodec::decode_frame(answer.records(), payload.len()).map_err(|_| R_DENIED)
+        Self::finish_auth(&owned, |r| acodec::decode_frame(r, payload.len()))
     }
 
     /// Masks `value` (bound to secret handle `handle`) in everything the instance logs or fails with.
@@ -1186,11 +1186,7 @@ impl Auth {
             .login(&mut driver, req, step)
             .await
             .map_err(|_| R_DENIED)?;
-        let answer = owned.answer();
-        if answer.status != Status::OK {
-            return Err(answer.fail().map_or(R_DENIED, |(code, _)| code));
-        }
-        acodec::decode_login(step, connect, answer.records()).map_err(|_| R_DENIED)
+        Self::finish_auth(&owned, |r| acodec::decode_login(step, connect, r))
     }
 }
 

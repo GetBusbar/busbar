@@ -283,6 +283,10 @@ fn write_domain(res: &mut NeedOut<'_>, code: u32, b: u64, facts: [u8; 16]) -> Re
     res.put1(&facts)
 }
 
+fn write_state(res: &mut NeedOut<'_>, code: u32, ver: u64, state: u32) -> Result<(), NeedErr> {
+    write_domain(res, code, ver, facts_bytes(state, 0, 0))
+}
+
 fn mint_id() -> Result<String, NeedErr> {
     let bytes = busbar_crypto::random::<16>().map_err(|_| NeedErr::Unavailable)?;
     let mut id = String::with_capacity(32);
@@ -633,12 +637,7 @@ impl EngineDirectory {
             };
             let cur = decode_entry(cur_raw.as_slice()).ok_or(NeedErr::Invalid)?;
             if expected_version != 0 && cur.version != expected_version {
-                return write_domain(
-                    res,
-                    dir::PRECONDITION,
-                    cur.version,
-                    facts_bytes(cur.state, 0, 0),
-                );
+                return write_state(res, dir::PRECONDITION, cur.version, cur.state);
             }
             let next_state = if apply & dir::APPLY_STATE != 0 {
                 state
@@ -721,14 +720,7 @@ impl EngineDirectory {
             };
             let guard = match self.plan_guard(scope, policy, active_delta < 0).await? {
                 Ok(g) => g,
-                Err(()) => {
-                    return write_domain(
-                        res,
-                        dir::GUARD,
-                        cur.version,
-                        facts_bytes(cur.state, 0, 0),
-                    );
-                }
+                Err(()) => return write_state(res, dir::GUARD, cur.version, cur.state),
             };
             let cur_active_raw = if active_delta != 0 {
                 self.get(scope, &akey).await?
@@ -764,12 +756,7 @@ impl EngineDirectory {
                         self.holds.release(instance, id);
                     }
                 }
-                return write_domain(
-                    res,
-                    dir::OK,
-                    next_entry.version,
-                    facts_bytes(next_state, 0, 0),
-                );
+                return write_state(res, dir::OK, next_entry.version, next_state);
             }
         }
         Err(NeedErr::Unavailable)
@@ -794,12 +781,7 @@ impl EngineDirectory {
             };
             let cur = decode_entry(cur_raw.as_slice()).ok_or(NeedErr::Invalid)?;
             if expected_version != 0 && cur.version != expected_version {
-                return write_domain(
-                    res,
-                    dir::PRECONDITION,
-                    cur.version,
-                    facts_bytes(cur.state, 0, 0),
-                );
+                return write_state(res, dir::PRECONDITION, cur.version, cur.state);
             }
             let cur_count_raw = self.get(scope, &ckey).await?;
             let next_count = read_u64(cur_count_raw.as_deref())
@@ -808,14 +790,7 @@ impl EngineDirectory {
             let was_active = kind == dir::SUBJECT && cur.state == dir::STATE_ACTIVE;
             let guard = match self.plan_guard(scope, policy, was_active).await? {
                 Ok(g) => g,
-                Err(()) => {
-                    return write_domain(
-                        res,
-                        dir::GUARD,
-                        cur.version,
-                        facts_bytes(cur.state, 0, 0),
-                    );
-                }
+                Err(()) => return write_state(res, dir::GUARD, cur.version, cur.state),
             };
             let cur_active_raw = if was_active {
                 self.get(scope, &akey).await?

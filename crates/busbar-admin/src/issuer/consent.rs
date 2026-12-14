@@ -400,6 +400,18 @@ impl Issuer {
         })
     }
 
+    async fn open_form_session(
+        &self,
+        key_for: impl FnOnce(&str) -> String,
+    ) -> Option<(String, String)> {
+        let (form, csrf) = (new_handle()?, new_handle()?);
+        let key = busbar_crypto::sha256(key_for(&csrf).as_bytes());
+        let store = self.server.store();
+        store.open_session(&form, SUBJECT, SESSION_TTL).await.ok()?;
+        store.stake(&form, &key, true, SESSION_TTL).await.ok()?;
+        Some((form, csrf))
+    }
+
     async fn device_screen(&self, target: &str, admin_origin: &str) -> Opened {
         let dp = super::OPERATOR_DEVICE_PATH;
         let Some(code) = query_value(target, "user_code")
@@ -411,19 +423,12 @@ impl Issuer {
                  <form method=get action=\"{dp}\"><input name=user_code required><button type=submit>Continue</button></form>"
             ));
         };
-        let (Some(form), Some(csrf)) = (new_handle(), new_handle()) else {
+        let Some((form, csrf)) = self
+            .open_form_session(|c| format!("device:{c}:{code}"))
+            .await
+        else {
             return page(503, PAGE_NO_SESSION.to_owned());
         };
-        let key = busbar_crypto::sha256(format!("device:{csrf}:{code}").as_bytes());
-        let store = self.server.store();
-        if store
-            .open_session(&form, SUBJECT, SESSION_TTL)
-            .await
-            .is_err()
-            || store.stake(&form, &key, true, SESSION_TTL).await.is_err()
-        {
-            return page(503, PAGE_NO_SESSION.to_owned());
-        }
         let html = format!(
             "<!doctype html><meta charset=utf-8><title>busbar — device sign-in</title><h1>Authorize device?</h1>\
              <p>Code: <code>{c}</code></p><form method=post action=\"{dp}\">\
@@ -432,19 +437,10 @@ impl Issuer {
              <button type=submit name=action value=deny>Deny</button></form>",
             c = Escaped(&code), t = Escaped(&csrf),
         );
-        let sec = if admin_origin.starts_with("https://") {
-            "; Secure"
-        } else {
-            ""
-        };
         let mut opened = page(200, html);
-        let ck = format!(
-            "busbar_as_device={form}; Path={dp}; HttpOnly{sec}; SameSite=Lax; Max-Age={}",
-            SESSION_TTL.as_secs()
-        );
         opened
             .fields
-            .push(("set-cookie".to_owned(), ck.into_bytes()));
+            .push(session_cookie("busbar_as_device", &form, dp, admin_origin));
         opened
     }
 
@@ -546,19 +542,12 @@ impl Issuer {
                 .filter(|h| !h.is_empty())
                 .unwrap_or(uri)
         });
-        let (Some(form), Some(csrf)) = (new_handle(), new_handle()) else {
+        let Some((form, csrf)) = self
+            .open_form_session(|c| form_key(c, &reference, &back))
+            .await
+        else {
             return page(503, PAGE_NO_SESSION.to_owned());
         };
-        let key = busbar_crypto::sha256(form_key(&csrf, &reference, &back).as_bytes());
-        let store = self.server.store();
-        if store
-            .open_session(&form, SUBJECT, SESSION_TTL)
-            .await
-            .is_err()
-            || store.stake(&form, &key, true, SESSION_TTL).await.is_err()
-        {
-            return page(503, PAGE_NO_SESSION.to_owned());
-        }
         let name = client.as_deref().and_then(|c| c.name.clone());
         let html = format!(
             "<!doctype html><meta charset=utf-8><title>busbar — authorize</title><h1>Authorize this client?</h1><p>Client: <code>{client}</code></p><p>Name (self-asserted by the client, not verified): <code>{name}</code></p><p>Requesting: <code>{scope}</code></p><p>Sends the credential to: <code>{host}</code></p><form method=post action=\"{CONSENT_PATH}\"><input type=hidden name=return value=\"{back}\"><input type=hidden name=ref value=\"{reference}\"><input type=hidden name=\"csrf_token\" value=\"{csrf}\"><button type=submit id=approve name=answer value=approve>Approve</button><button type=submit id=deny name=answer value=deny>Deny</button></form>",

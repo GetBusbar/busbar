@@ -37,9 +37,13 @@
 # MR 4 (Wave C2): hot-path 2.0x+ perf (concurrent H2 streams, O(1) indexed audit/win_get + live_use compaction,
 # sharded O(1) claim_replay + lock-free revoked/issued/BearerLease + async dirty resync + single keys.entry)
 # + genuine dedupe (append_core_pieces, feed_chunks, take_common_ask, flush_channel_asks, lock_of): 60,499 / 60,500.
+# MR 8 (Pass 2 Lean + Codex 1H/12M/1L Closure): fixes all 14 Codex Pass 1 findings (overlay blocklist/providers/base/atomic commit,
+# H2 reset cancel + body budget + write cursor, async key/trust idempotency, dirty_gen monotonicity, WorkBook no live eviction,
+# bounded secret file read, mTLS self-lockout, busbar-migrate ordering) + genuine RC3 dedupe (read_step, idemp_guard, check_etag,
+# drain!, finish_auth, write_state, open_form_session, owned_cas): 60,496 / 60,500 (net +0 RC3 LOC, -166 shipped LOC).
 busbar-errors	48
-busbar-core	1817
-busbar-admin	9363
-busbar-config	5795
-busbar-host	9817
-busbar-engine	33656
+busbar-core	1829
+busbar-admin	9393
+busbar-config	5796
+busbar-host	9812
+busbar-engine	33614

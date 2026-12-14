@@ -535,6 +535,13 @@ impl Admin {
         }
     }
 
+    /// Preserves the disk config source when boot loaded a persisted Store overlay.
+    #[must_use]
+    pub fn with_boot_source(mut self, source: String) -> Self {
+        self.boot_source = source;
+        self
+    }
+
     /// This admin side listing the instances of the linked `images` (rc1: every linked transport image is an opened
     /// instance named by its identity; the `store:` section is the one store instance, its plugin the linked image
     /// its module names).
@@ -657,6 +664,13 @@ impl Admin {
         Arc::clone(&rlock(&self.chain))
     }
 
+    #[cfg(test)]
+    fn route(&self, who: &Who, method: &str, route: &str, request: &Request) -> Answer {
+        busbar_host::rt::current_thread()
+            .expect("test rt")
+            .block_on(self.route_async(who, method, route, request))
+    }
+
     /// Who the admin chain says the caller of `head` is, when it may use the admin API.
     #[cfg(test)]
     fn who(&self, head: Records<'_>) -> Option<Who> {
@@ -757,34 +771,12 @@ impl Admin {
     /// rc1's `If-Match` precondition on a config write: absent or `*` passes; anything but the quoted config ETag in
     /// force is refused.
     fn precondition(&self, head: Records<'_>) -> Result<(), Answer> {
-        let Some(value) = header(head, "if-match").map(str::trim) else {
-            if self.live().require_if_match {
-                return Err(Answer::refuse(
-                    428,
-                    "precondition_required",
-                    "If-Match header is required when auth.require_if_match is true",
-                ));
-            }
-            return Ok(());
-        };
-        if value == "*" {
-            return Ok(());
-        }
-        let bare = value.strip_prefix("W/").unwrap_or(value);
-        if !(bare.len() >= 2 && bare.starts_with('"') && bare.ends_with('"')) {
-            return Err(Answer::bad(
-                "malformed_if_match",
-                "malformed If-Match: expected the quoted config ETag or *",
-            ));
-        }
-        let current = self.etag();
-        if bare != current {
-            return Err(Answer::conflict(
-                "stale_if_match",
-                format!("If-Match {bare} is stale (current is {current})"),
-            ));
-        }
-        Ok(())
+        check_etag(
+            header(head, "if-match"),
+            self.live().require_if_match,
+            "config",
+            || Some(self.etag()),
+        )
     }
 
     /// `GET /info`: live `InfoView` with real deployment/node identity, Ed25519 engine identity proof,
@@ -946,7 +938,7 @@ impl Admin {
 
     /// The answer to `method` on `route` (the path below [`MOUNT`]) for the caller `who`. A read-only caller is
     /// refused every method but a read (403); a config write is held to its `If-Match` first.
-    fn route(&self, who: &Who, method: &str, route: &str, request: &Request) -> Answer {
+    async fn route_async(&self, who: &Who, method: &str, route: &str, request: &Request) -> Answer {
         let read = matches!(method, "GET" | "HEAD");
         if let Some(refused) = self.denied(who, method, route) {
             return refused;
@@ -1093,6 +1085,7 @@ impl Admin {
                         body,
                         run_keys,
                     )
+                    .await
                 } else {
                     (run_keys(), false)
                 };
@@ -1165,7 +1158,7 @@ impl Exchange for Admin {
                         {
                             a
                         } else {
-                            self.route(who, method, route, request)
+                            Box::pin(self.route_async(who, method, route, request)).await
                         };
                         self.meter_groups();
                         answer
@@ -1573,6 +1566,44 @@ fn now_ms() -> u64 {
 #[cfg(test)]
 std::thread_local! {
     static TEST_NOW_SECS: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+pub(crate) fn check_etag(
+    if_match: Option<&str>,
+    require: bool,
+    kind: &str,
+    current: impl FnOnce() -> Option<String>,
+) -> Result<(), Answer> {
+    let Some(raw) = if_match.map(str::trim) else {
+        return if require {
+            Err(Answer::refuse(
+                428,
+                "precondition_required",
+                "If-Match header is required when auth.require_if_match is true",
+            ))
+        } else {
+            Ok(())
+        };
+    };
+    if raw == "*" {
+        return Ok(());
+    }
+    let bare = raw.strip_prefix("W/").unwrap_or(raw);
+    if !(bare.len() >= 2 && bare.starts_with('"') && bare.ends_with('"')) {
+        return Err(Answer::bad(
+            "malformed_if_match",
+            format!("malformed If-Match: expected the quoted {kind} ETag or *"),
+        ));
+    }
+    if let Some(cur) = current() {
+        if bare != cur {
+            return Err(Answer::conflict(
+                "stale_if_match",
+                format!("If-Match {bare} is stale (current is {cur})"),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// [`now_ms`] in whole seconds.

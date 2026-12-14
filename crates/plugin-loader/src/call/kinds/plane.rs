@@ -205,7 +205,6 @@ pub fn channel<'o>(
 }
 
 /// `blobs[0]` = `bytes`; the envelope is judged as `envelope` says.
-#[allow(clippy::too_many_arguments)]
 pub fn piece_as<'o, J: Judge>(
     s: &mut SessionHandle,
     buf: &'o mut HostOut,
