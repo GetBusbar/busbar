@@ -383,6 +383,13 @@ impl Issuer {
     pub async fn operator(&self, method: &str, target: &str, request: &Request) -> Option<Opened> {
         let path = target.split_once('?').map_or(target, |(path, _)| path);
         let admin_origin = self.admin_origin.as_deref()?;
+        if path == super::OPERATOR_DEVICE_PATH {
+            return Some(match method {
+                "GET" => self.device_screen(target, admin_origin).await,
+                "POST" => self.device_submit(request, admin_origin).await,
+                _ => page(405, PAGE_NO_REQUEST.to_owned()),
+            });
+        }
         if path != CONSENT_PATH {
             return None;
         }
@@ -391,6 +398,105 @@ impl Issuer {
             "POST" => self.consent_submit(request, admin_origin).await,
             _ => page(405, PAGE_NO_REQUEST.to_owned()),
         })
+    }
+
+    async fn device_screen(&self, target: &str, admin_origin: &str) -> Opened {
+        let dp = super::OPERATOR_DEVICE_PATH;
+        let Some(code) = query_value(target, "user_code")
+            .map(|c| c.trim().to_owned())
+            .filter(|c| !c.is_empty())
+        else {
+            return page(200, format!(
+                "<!doctype html><meta charset=utf-8><title>busbar — device sign-in</title><h1>Enter device code</h1>\
+                 <form method=get action=\"{dp}\"><input name=user_code required><button type=submit>Continue</button></form>"
+            ));
+        };
+        let (Some(form), Some(csrf)) = (new_handle(), new_handle()) else {
+            return page(503, PAGE_NO_SESSION.to_owned());
+        };
+        let key = busbar_crypto::sha256(format!("device:{csrf}:{code}").as_bytes());
+        let store = self.server.store();
+        if store
+            .open_session(&form, SUBJECT, SESSION_TTL)
+            .await
+            .is_err()
+            || store.stake(&form, &key, true, SESSION_TTL).await.is_err()
+        {
+            return page(503, PAGE_NO_SESSION.to_owned());
+        }
+        let html = format!(
+            "<!doctype html><meta charset=utf-8><title>busbar — device sign-in</title><h1>Authorize device?</h1>\
+             <p>Code: <code>{c}</code></p><form method=post action=\"{dp}\">\
+             <input type=hidden name=user_code value=\"{c}\"><input type=hidden name=\"csrf_token\" value=\"{t}\">\
+             <button type=submit name=action value=approve>Approve</button>\
+             <button type=submit name=action value=deny>Deny</button></form>",
+            c = Escaped(&code), t = Escaped(&csrf),
+        );
+        let sec = if admin_origin.starts_with("https://") {
+            "; Secure"
+        } else {
+            ""
+        };
+        let mut opened = page(200, html);
+        let ck = format!(
+            "busbar_as_device={form}; Path={dp}; HttpOnly{sec}; SameSite=Lax; Max-Age={}",
+            SESSION_TTL.as_secs()
+        );
+        opened
+            .fields
+            .push(("set-cookie".to_owned(), ck.into_bytes()));
+        opened
+    }
+
+    async fn device_submit(&self, request: &Request, admin_origin: &str) -> Opened {
+        let head = Records::new(&request.head);
+        let same_origin = crate::header(head, "sec-fetch-site").map_or_else(
+            || crate::header(head, "origin").is_some_and(|o| o.eq_ignore_ascii_case(admin_origin)),
+            |s| s.eq_ignore_ascii_case("same-origin"),
+        );
+        if !same_origin {
+            return page(403, PAGE_FORBIDDEN.to_owned());
+        }
+        let body = String::from_utf8_lossy(&request.body);
+        let val = |k: &str| pairs(&body).find(|(n, _)| n == k).map(|(_, v)| v);
+        let Some(code) = val("user_code")
+            .map(|c| c.trim().to_owned())
+            .filter(|c| !c.is_empty())
+        else {
+            return page(400, PAGE_NO_REQUEST.to_owned());
+        };
+        let store = self.server.store();
+        let consumed = match (
+            cookie(head, "busbar_as_device"),
+            val("csrf_token").filter(|t| !t.is_empty()),
+        ) {
+            (Some(id), Some(csrf)) => {
+                let key = busbar_crypto::sha256(format!("device:{csrf}:{code}").as_bytes());
+                matches!(store.session_subject(id).await, Ok(Some(s)) if s == SUBJECT)
+                    && matches!(store.spend(id, &key).await, Ok(Some(true)))
+            }
+            _ => false,
+        };
+        if !consumed {
+            return page(403, PAGE_FORBIDDEN.to_owned());
+        }
+        let res = match val("action").as_deref() {
+            Some("approve") => self
+                .server
+                .approve_device(&code, SUBJECT)
+                .await
+                .map(|()| "<h1>Device approved</h1>"),
+            Some("deny") => self
+                .server
+                .deny_device(&code)
+                .await
+                .map(|()| "<h1>Device denied</h1>"),
+            _ => return page(400, PAGE_NO_REQUEST.to_owned()),
+        };
+        match res {
+            Ok(h) => page(200, format!("<!doctype html><meta charset=utf-8>{h}")),
+            Err(_) => page(400, PAGE_NO_REQUEST.to_owned()),
+        }
     }
 
     async fn consent_screen(&self, target: &str, admin_origin: &str) -> Opened {

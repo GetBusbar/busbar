@@ -14,8 +14,10 @@ use busbar_host::store::Durability;
 use busbar_plugin_sdk::secure::SecureVec;
 
 use super::{absent, exact, put};
-use crate::journal::{Body, Class, Frame, Journal, Reader};
-use crate::store::{CoreStore, Outcome, Scope};
+use crate::{
+    journal::{Body, Class, Frame, Journal, Reader},
+    store::{CoreStore, Outcome, Scope},
+};
 
 /// rc1's `boot_identity::INSTANCE`, `KEYSET_SCHEMA` and `KEYSET_KEY`.
 const INSTANCE: &str = "busbar.boot";
@@ -60,8 +62,13 @@ fn hex_of(seed: &[u8; 32]) -> Result<SecureVec, String> {
     Ok(out)
 }
 
-/// The signer of a kept row: opens `v1:aead:` under `at_rest_key`, or decodes a plain seed row.
-fn opened(row: &SecureVec, at_rest_key: Option<&[u8]>) -> Result<LocalSigner, String> {
+/// The signer of a kept row: opens `v1:aead:` under `at_rest_key`, or decodes a plain seed row
+/// (refused once the store's at-rest marker fences plaintext rows).
+fn opened(
+    row: &SecureVec,
+    at_rest_key: Option<&[u8]>,
+    fenced: bool,
+) -> Result<LocalSigner, String> {
     let owned;
     let text = if row.as_slice().starts_with(SEALED) {
         let material = at_rest_key.ok_or_else(|| NO_AT_REST_KEY.to_owned())?;
@@ -71,6 +78,10 @@ fn opened(row: &SecureVec, at_rest_key: Option<&[u8]>) -> Result<LocalSigner, St
             .open_credential(KEYSET_META, env)
             .ok_or_else(|| KEYSET_UNOPENABLE.to_owned())?;
         owned.as_slice()
+    } else if fenced {
+        return Err(
+            "the deployment keyset row is plaintext after at-rest sealing fence".to_owned(),
+        );
     } else {
         row.as_slice()
     };
@@ -90,27 +101,52 @@ pub(super) async fn deployment(
     store: &CoreStore,
     at_rest_key: Option<&[u8]>,
 ) -> Result<LocalSigner, String> {
+    use crate::atrest::{self, AT_REST_KIDS_KEY as KK, AT_REST_KID_SCHEMA as KS};
     let scope = Scope::host_private(INSTANCE).map_err(store_error)?;
     let durability = store.store().info().durability;
+    let sealer = at_rest_key
+        .filter(|_| durability != Durability::Ephemeral)
+        .map(atrest::Sealer::of_material)
+        .transpose()?;
     for _ in 0..ATTEMPTS {
+        let marker = store.get(&scope, KS, KK).await.map_err(store_error)?;
+        let fenced = marker
+            .as_ref()
+            .map(|b| atrest::decode_marker(b.as_slice()))
+            .transpose()?
+            .is_some_and(|m| !m.is_empty());
+        if fenced && at_rest_key.is_none() {
+            return Err(atrest::SIGNING_KEY_IN_USE.to_owned());
+        }
+        fn mark<'a>(sc: &'a Scope, s: &'a crate::atrest::Sealer) -> [crate::store::Op<'a>; 2] {
+            use crate::atrest::{AT_REST_KIDS_KEY as K, AT_REST_KID_SCHEMA as S};
+            [absent(sc, S, K), put(sc, S, K, s.kid().as_bytes())]
+        }
         if let Some(row) = store
             .get(&scope, KEYSET_SCHEMA, KEYSET_KEY)
             .await
             .map_err(store_error)?
         {
-            let signer = opened(&row, at_rest_key)?;
-            if !row.as_slice().starts_with(SEALED)
-                && at_rest_key.is_some()
-                && durability != Durability::Ephemeral
-            {
-                let sealed = seal(row.clone(), at_rest_key, durability)?;
-                let ops = [
-                    exact(&scope, KEYSET_SCHEMA, KEYSET_KEY, row.as_slice()),
-                    put(&scope, KEYSET_SCHEMA, KEYSET_KEY, sealed.as_slice()),
-                ];
-                match store.commit(&ops).await.map_err(store_error)? {
-                    Outcome::Applied => return Ok(signer),
-                    Outcome::Conflict => continue,
+            let signer = opened(&row, at_rest_key, fenced)?;
+            if let Some(ref s) = sealer {
+                let sealed = (!row.as_slice().starts_with(SEALED))
+                    .then(|| seal(row.clone(), at_rest_key, durability))
+                    .transpose()?;
+                let mut ops = Vec::new();
+                if let Some(ref sb) = sealed {
+                    ops.push(exact(&scope, KEYSET_SCHEMA, KEYSET_KEY, row.as_slice()));
+                    ops.push(put(&scope, KEYSET_SCHEMA, KEYSET_KEY, sb.as_slice()));
+                }
+                if !fenced {
+                    ops.extend(mark(&scope, s));
+                }
+                if !ops.is_empty()
+                    && matches!(
+                        store.commit(&ops).await.map_err(store_error)?,
+                        Outcome::Conflict
+                    )
+                {
+                    continue;
                 }
             }
             return Ok(signer);
@@ -120,17 +156,19 @@ pub(super) async fn deployment(
                 .to_owned()
         })?;
         let value = seal(hex_of(minted.seed())?, at_rest_key, durability)?;
-        let ops = [
+        let mut ops = vec![
             absent(&scope, KEYSET_SCHEMA, KEYSET_KEY),
             put(&scope, KEYSET_SCHEMA, KEYSET_KEY, value.as_slice()),
         ];
-        match store.commit(&ops).await.map_err(store_error)? {
-            Outcome::Applied => {
-                return LocalSigner::from_seed(minted.seed())
-                    .map_err(|_| "the deployment keyset could not be bound".to_owned());
-            }
-            // Another node kept its keyset first: the next read takes that one.
-            Outcome::Conflict => {}
+        if let (false, Some(s)) = (fenced, sealer.as_ref()) {
+            ops.extend(mark(&scope, s));
+        }
+        if matches!(
+            store.commit(&ops).await.map_err(store_error)?,
+            Outcome::Applied
+        ) {
+            return LocalSigner::from_seed(minted.seed())
+                .map_err(|_| "the deployment keyset could not be bound".to_owned());
         }
     }
     Err("the deployment keyset row kept changing under its bind".to_owned())

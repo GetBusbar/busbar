@@ -193,6 +193,7 @@ pub struct Listener {
     tls: Option<Tls>,
     gate: Arc<Gate>,
     security: SecurityHeaders,
+    max_body: usize,
 }
 
 impl Listener {
@@ -207,6 +208,15 @@ impl Listener {
     #[must_use]
     pub fn with_security_headers(mut self, security: SecurityHeaders) -> Self {
         self.security = security;
+        self
+    }
+
+    /// Sets the per-request/connection body cap (`limits.request_body_max_bytes`, default [`BODY_MAX`]).
+    #[must_use]
+    pub fn with_max_body(mut self, max_body: usize) -> Self {
+        if max_body > 0 {
+            self.max_body = max_body;
+        }
         self
     }
 
@@ -280,6 +290,7 @@ pub fn bind(
         tls,
         gate: Arc::new(Gate::default()),
         security: SecurityHeaders::default(),
+        max_body: BODY_MAX,
     })
 }
 
@@ -337,6 +348,7 @@ type Share = Vec<(
     Option<Tls>,
     Arc<Gate>,
     SecurityHeaders,
+    usize,
 )>;
 
 /// Starts the workers: worker `n` serves socket `n` of every listener.
@@ -352,6 +364,7 @@ pub fn serve<E: Exchange>(listeners: Vec<Listener>, exchange: Arc<E>) -> Result<
                 listener.tls.clone(),
                 Arc::clone(&listener.gate),
                 listener.security.clone(),
+                listener.max_body,
             ));
         }
     }
@@ -459,7 +472,7 @@ fn worker<E: Exchange>(
         let active = Rc::new(Cell::new(0usize));
         let drained = Rc::new(tokio::sync::Notify::new());
         let mut accept_handles = Vec::with_capacity(share.len());
-        for (socket, transport, upgrades, tls, gate, security) in share {
+        for (socket, transport, upgrades, tls, gate, security, max_body) in share {
             if let Ok(listener) = TcpListener::from_std(socket) {
                 let door = Door {
                     transport,
@@ -467,6 +480,7 @@ fn worker<E: Exchange>(
                     tls,
                     gate,
                     security,
+                    max_body,
                 };
                 accept_handles.push(tokio::task::spawn_local(accept(
                     listener,
@@ -548,6 +562,7 @@ async fn accept<E: Exchange>(
                         Arc::clone(&door.upgrades),
                         door.tls.clone(),
                         door.security.clone(),
+                        door.max_body,
                     ),
                     (slot, guard),
                     Arc::clone(&exchange),
@@ -570,6 +585,7 @@ struct Door {
     tls: Option<Tls>,
     gate: Arc<Gate>,
     security: SecurityHeaders,
+    max_body: usize,
 }
 
 /// rc1's accept-error backoff: 5 ms doubling to 250 ms.
@@ -633,6 +649,7 @@ struct Inbox {
     credits: Vec<(u64, u64)>,
     peer: Option<std::net::IpAddr>,
     spare: Option<Request>,
+    max_body: usize,
 }
 
 impl Inbox {
@@ -669,10 +686,15 @@ impl Inbox {
                     self.credits.push((stream, bytes.len() as u64));
                 }
                 let conn_bytes: usize = self.open.iter().map(|r| r.body.len()).sum();
+                let cap = if self.max_body > 0 {
+                    self.max_body
+                } else {
+                    BODY_MAX
+                };
                 if let Some(request) = self.open.iter_mut().find(|r| r.stream == stream) {
                     if request.over
-                        || request.body.len().saturating_add(bytes.len()) > BODY_MAX
-                        || conn_bytes.saturating_add(bytes.len()) > BODY_MAX
+                        || request.body.len().saturating_add(bytes.len()) > cap
+                        || conn_bytes.saturating_add(bytes.len()) > cap
                     {
                         request.over = true;
                         request.body = Vec::new();
@@ -1011,7 +1033,13 @@ fn alpn_str(raw: Option<&[u8]>, fallback: &str) -> String {
 async fn conn<E: Exchange>(
     tcp: TcpStream,
     peer: SocketAddr,
-    (transport, upgrades, tls, security): (Arc<Transport>, Upgrades, Option<Tls>, SecurityHeaders),
+    (transport, upgrades, tls, security, max_body): (
+        Arc<Transport>,
+        Upgrades,
+        Option<Tls>,
+        SecurityHeaders,
+        usize,
+    ),
     (_slot, _guard): (Slot, ConnGuard),
     exchange: Arc<E>,
     stopped: watch::Receiver<bool>,
@@ -1022,7 +1050,7 @@ async fn conn<E: Exchange>(
         None => {
             serve_conn(
                 tcp,
-                (peer, &local, "", false, &security),
+                (peer, &local, "", false, &security, max_body),
                 (transport, upgrades),
                 exchange,
                 stopped,
@@ -1036,7 +1064,7 @@ async fn conn<E: Exchange>(
                 let alpn = alpn_str(secured.get_ref().1.alpn_protocol(), "");
                 serve_conn(
                     secured,
-                    (peer, &local, &alpn, true, &security),
+                    (peer, &local, &alpn, true, &security, max_body),
                     (transport, upgrades),
                     exchange,
                     stopped,
@@ -1050,7 +1078,14 @@ async fn conn<E: Exchange>(
 /// One connection's bytes: its session begins, then every read is ingested and every request it frames answered.
 async fn serve_conn<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
     mut tcp: S,
-    (peer, local, alpn, is_tls, security): (SocketAddr, &str, &str, bool, &SecurityHeaders),
+    (peer, local, alpn, is_tls, security, max_body): (
+        SocketAddr,
+        &str,
+        &str,
+        bool,
+        &SecurityHeaders,
+        usize,
+    ),
     (transport, upgrades): (Arc<Transport>, Upgrades),
     exchange: Arc<E>,
     mut stopped: watch::Receiver<bool>,
@@ -1059,6 +1094,7 @@ async fn serve_conn<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
         Vec::with_capacity(2048),
         Inbox {
             peer: Some(peer.ip()),
+            max_body,
             ..Inbox::default()
         },
     );
@@ -1319,10 +1355,10 @@ pub struct Upstream {
     sleep: Timer,
 }
 
-/// Idle keep-alive limits per `(transport, host, port, tls, reach)` key on one worker.
-const CACHE_PER_KEY: usize = 32;
-const CACHE_MAX: usize = 64;
-const CACHE_IDLE_TTL: Duration = Duration::from_secs(60);
+/// Idle keep-alive limits per `(transport, host, port, tls, reach)` key on one worker (rc1 parity).
+const CACHE_PER_KEY: usize = 8192;
+const CACHE_MAX: usize = 8192;
+const CACHE_IDLE_TTL: Duration = Duration::from_secs(300);
 const UPSTREAM_READ: usize = 8 * 1024;
 
 type CacheKey = (usize, String, u16, u64, crate::egress::Reach);
@@ -1928,6 +1964,48 @@ mod tests {
             .put_pod(g::H_STATUS, &U32Rec { value: 101, _r: 0 })
             .expect("101");
         assert!(policy.stamp(switching.as_bytes(), true).is_none());
+    }
+
+    #[test]
+    fn inbox_honors_custom_max_body_above_32mib_and_default_caps_at_32mib() {
+        let chunk = vec![b'a'; 1024 * 1024];
+        let mut custom = Inbox {
+            max_body: 40 * 1024 * 1024,
+            ..Inbox::default()
+        };
+        custom.take(Event::Head {
+            stream: 1,
+            end: false,
+            head: Records::new(&[]),
+        });
+        for _ in 0..35 {
+            custom.take(Event::Body {
+                stream: 1,
+                flags: 0,
+                bytes: &chunk,
+            });
+        }
+        custom.take(Event::End(1));
+        let req = custom.done.pop_front().expect("request completed");
+        assert!(!req.over, "35 MiB body must pass under 40 MiB cap");
+        assert_eq!(req.body.len(), 35 * 1024 * 1024);
+
+        let mut def = Inbox::default();
+        def.take(Event::Head {
+            stream: 2,
+            end: false,
+            head: Records::new(&[]),
+        });
+        for _ in 0..33 {
+            def.take(Event::Body {
+                stream: 2,
+                flags: 0,
+                bytes: &chunk,
+            });
+        }
+        def.take(Event::End(2));
+        let req2 = def.done.pop_front().expect("default request completed");
+        assert!(req2.over, "33 MiB body must be capped under default 32 MiB");
     }
 }
 

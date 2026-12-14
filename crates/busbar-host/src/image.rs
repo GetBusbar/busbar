@@ -70,6 +70,10 @@ pub struct Image {
     pub bundled: bool,
     /// True for linked images and Busbar-signed first-party artifacts.
     pub first_party: bool,
+    /// True for linked images and publisher-trusted (first- or third-party) artifacts.
+    pub trusted: bool,
+    /// Release-keys document version carried by a first-party release seal, when present.
+    pub keys_version: Option<u64>,
     pub(crate) admitted: Admitted,
 }
 
@@ -147,6 +151,8 @@ pub fn admit(linked: Linked, slot: u32) -> Result<Image, Refusal> {
         former_names,
         bundled: true,
         first_party: true,
+        trusted: true,
+        keys_version: None,
         admitted,
     })
 }

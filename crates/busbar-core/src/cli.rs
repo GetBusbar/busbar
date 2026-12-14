@@ -5,9 +5,7 @@
 //! pass. The commands that answer from the command line alone run here; the ones that need the configuration,
 //! the plugins or the Store are refused until the milestone that loads them.
 
-use std::fmt::Write as _;
-use std::io::Write as _;
-use std::process::ExitCode;
+use std::{fmt::Write as _, io::Write as _, process::ExitCode};
 
 use busbar_errors::Refusal;
 use busbar_host::Linked;
@@ -305,6 +303,7 @@ fn prepare_transition(
             &settled.plugins,
             start,
             &images,
+            &busbar_host::image::dir::LoadFloors::default(),
         )?);
         busbar_engine::transition::verify_release_pins(&images)?;
     }

@@ -218,8 +218,13 @@ pub fn initialize(directory: &Path, command: &Command) -> Result<json::Value, St
         allow_untrusted: true,
         ..Default::default()
     };
-    let loaded =
-        busbar_host::image::dir::load_ready(&plugins, 0, &[]).expect("the staged Store admits");
+    let loaded = busbar_host::image::dir::load_ready(
+        &plugins,
+        0,
+        &[],
+        &busbar_host::image::dir::LoadFloors::default(),
+    )
+    .expect("the staged Store admits");
     let store_img = loaded
         .iter()
         .find(|img| img.kind == busbar_plugin_sdk::ffi::KindCode::Store)

@@ -55,7 +55,7 @@ fn budget_rows_over_the_ceiling_fail_the_build() {
     let text = text(&output);
     assert!(!output.status.success(), "{text}");
     assert!(
-        text.contains("rows sum to 59292, over the 59291 ceiling"),
+        text.contains("rows sum to 60501, over the 60500 ceiling"),
         "{text}"
     );
 }

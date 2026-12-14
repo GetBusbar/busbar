@@ -58,7 +58,7 @@ pub const METADATA_PATH: &str = "/.well-known/oauth-authorization-server";
 /// The issuer's public keys (RFC 8414 `jwks_uri`).
 pub const JWKS_PATH: &str = "/jwks";
 /// The RFC 8628 device verification page, on the admin listener.
-const OPERATOR_DEVICE_PATH: &str = "/oauth/device";
+pub const OPERATOR_DEVICE_PATH: &str = "/oauth/device";
 /// The plain posture's metadata content type (rc1's).
 const METADATA_KIND: &[u8] = b"application/json;charset=UTF-8";
 
@@ -205,7 +205,21 @@ fn settings(block: Option<&Value>) -> Result<Settings, String> {
 /// precondition is known.
 pub fn judge(settled: &Settled) -> Vec<String> {
     let doc = yaml::from_str::<Value>(&settled.source.0).unwrap_or(Value::Null);
-    settings(doc.get("issuer")).err().into_iter().collect()
+    let block = doc.get("issuer");
+    let cfg = match settings(block) {
+        Ok(cfg) => cfg,
+        Err(why) => return vec![why],
+    };
+    if block.is_some_and(|v| !v.is_null())
+        && cfg.signing_key.is_none()
+        && !doc
+            .get("auth")
+            .and_then(|a| a.get("signing_key"))
+            .is_some_and(|k| !k.is_null())
+    {
+        return vec![NO_CUSTODY.to_owned()];
+    }
+    Vec::new()
 }
 
 /// One line on stderr in rc1's `LEVEL target: message` shape.
@@ -542,7 +556,10 @@ impl Issuer {
         }
         // A client named by its metadata document is fetched and judged before the library looks it up.
         let path = target.split_once('?').map_or(target, |(path, _)| path);
-        if matches!(path, "/authorize" | "/token" | "/revoke") {
+        if matches!(
+            path,
+            "/authorize" | "/token" | "/revoke" | "/device_authorization" | "/par"
+        ) {
             let form = || {
                 let body = String::from_utf8_lossy(&request.body);
                 let mut pairs = consent::pairs(&body);
@@ -636,15 +653,16 @@ fn plain_metadata(server: &Server, provisioned: bool) -> Result<String, String> 
     busbar_plugin_sdk::json::to_string(&meta).map_err(|e| format!("the issuer's metadata: {e}"))
 }
 
-/// The issuer's public paths on the data listener. The device and PAR endpoints answer as no route until their
-/// approval pages land (nothing is issued through them).
-const PATHS: [&str; 6] = [
+/// The issuer's public paths on the data listener (including RFC 8628 device authorization and RFC 9126 PAR).
+const PATHS: [&str; 8] = [
     METADATA_PATH,
     JWKS_PATH,
     "/authorize",
     "/token",
     "/register",
     "/revoke",
+    "/device_authorization",
+    "/par",
 ];
 
 impl Door for Issuer {
@@ -656,6 +674,10 @@ impl Door for Issuer {
     ) -> Option<Pin<Box<dyn Future<Output = Opened> + 'a>>> {
         let path = target.split_once('?').map_or(target, |(path, _)| path);
         if !PATHS.contains(&path) {
+            return None;
+        }
+        // PAR is mounted only when FAPI 2.0 posture is enabled (`self.metadata.is_none()`).
+        if path == "/par" && self.metadata.is_some() {
             return None;
         }
         if let (METADATA_PATH, "GET", Some(document)) = (path, method, &self.metadata) {

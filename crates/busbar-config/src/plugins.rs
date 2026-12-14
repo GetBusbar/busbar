@@ -5,11 +5,100 @@
 //! (`store.module`, `auth.chain`, `identity-providers`, the `hooks:` registry), read into the plugins directory's
 //! own value (busbar-host `image::dir`), which judges them.
 
-use busbar_host::image::dir::{Plugins, DEFAULT_DIR};
-use busbar_host::image::fetch::FetchSpec;
+use busbar_errors::Refusal;
+use busbar_host::{
+    image::dir::{Plugins, DEFAULT_DIR},
+    image::fetch::FetchSpec,
+};
 use busbar_plugin_sdk::yaml::prelude::*;
 
+const DOWNLOAD_HOST: &str = "https://getbusbar.com/download";
 const RELEASE_HOST: &str = "https://github.com";
+const BOOT_FATAL: u16 = 9007;
+
+fn refuse(why: String) -> Refusal {
+    Refusal::new(BOOT_FATAL, format!("config.yaml: {why}"))
+}
+
+fn parse_fetch_entry(i: usize, entry: &Value) -> Result<FetchSpec, Refusal> {
+    let at = format!("plugins.fetch[{i}]");
+    let bad = |m: &str| refuse(format!("{at}: {m}"));
+    let pairs = entry
+        .as_mapping()
+        .ok_or_else(|| bad("must be a mapping (`release:`, `url:`, or `env:`)"))?;
+    for (k, _) in pairs {
+        let k = k.as_str().ok_or_else(|| bad("non-string key"))?;
+        if !matches!(
+            k,
+            "release" | "url" | "env" | "sha256" | "filename" | "file" | "repo" | "version"
+        ) {
+            return Err(refuse(format!("{at}: unknown field `{k}`")));
+        }
+    }
+    let fname_opt = text(entry, "filename").or_else(|| text(entry, "file"));
+    let mut sha256 = text(entry, "sha256").map(|s| s.trim().to_ascii_lowercase());
+    let tail = |u: &str| {
+        u.split(['?', '#'])
+            .next()
+            .unwrap_or(u)
+            .rsplit('/')
+            .next()
+            .unwrap_or("plugin.tar.gz")
+            .to_owned()
+    };
+    let (url, def) = if let Some(rel) = text(entry, "release") {
+        let (rp, tag) = rel
+            .trim()
+            .split_once('@')
+            .ok_or_else(|| bad("release expects `org/repo@tag`"))?;
+        let (own, repo) = rp
+            .split_once('/')
+            .ok_or_else(|| bad("release expects `org/repo@tag`"))?;
+        if own.is_empty() || repo.is_empty() || repo.contains('/') || tag.is_empty() {
+            return Err(bad("release expects `org/repo@tag`"));
+        }
+        let f = fname_opt
+            .clone()
+            .unwrap_or_else(|| format!("{repo}.tar.gz"));
+        (format!("{DOWNLOAD_HOST}/{repo}/{tag}/{f}"), f)
+    } else if let Some(u) = text(entry, "url") {
+        let f = tail(&u);
+        (u, f)
+    } else if let Some(var) = text(entry, "env") {
+        let raw = std::env::var(var.trim()).map_err(|_| bad("env variable is not set"))?;
+        let raw = raw.trim();
+        if raw.is_empty() {
+            return Err(bad("env variable is empty"));
+        }
+        let (u, s) = match raw.rsplit_once('@') {
+            Some((u, s)) if s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()) => {
+                (u.to_owned(), Some(s.to_ascii_lowercase()))
+            }
+            _ => (raw.to_owned(), None),
+        };
+        sha256 = sha256.or(s);
+        let f = tail(&u);
+        (u, f)
+    } else if let (Some(repo), Some(ver)) = (text(entry, "repo"), text(entry, "version")) {
+        let f = fname_opt
+            .clone()
+            .unwrap_or_else(|| format!("{}.tar.gz", repo.rsplit('/').next().unwrap_or(&repo)));
+        let pre = if ver.starts_with('v') { "" } else { "v" };
+        (
+            format!("{RELEASE_HOST}/{repo}/releases/download/{pre}{ver}/{f}"),
+            f,
+        )
+    } else {
+        return Err(bad(
+            "entry has no source; write `release: org/repo@tag`, `url:`, or `env:`",
+        ));
+    };
+    Ok(FetchSpec {
+        url,
+        sha256,
+        filename: fname_opt.unwrap_or(def),
+    })
+}
 
 fn text(value: &Value, key: &str) -> Option<String> {
     value.get(key).and_then(Value::as_str).map(str::to_owned)
@@ -39,7 +128,7 @@ fn words(value: Option<&Value>) -> Vec<String> {
 
 /// The document's plugin facts. 1.5.5's `allow_unsigned` and `allow_third_party`, both on, read as the
 /// `allow_untrusted: true` the upgrade writes for them.
-pub(crate) fn read(doc: &Value) -> Plugins {
+pub(crate) fn read(doc: &Value) -> Result<Plugins, Refusal> {
     let block = doc.get("plugins");
     let trust = block.and_then(|b| b.get("trust"));
     let allow_untrusted = match trust.and_then(|t| t.get("allow_untrusted")) {
@@ -92,40 +181,23 @@ pub(crate) fn read(doc: &Value) -> Plugins {
         .iter()
         .filter_map(|(_, h)| text(h, "module").or_else(|| text(h, "plugin")))
         .collect();
-    let fetch = seq(block.and_then(|b| b.get("fetch")))
-        .iter()
-        .filter_map(|entry| {
-            let fname_opt = text(entry, "filename").or_else(|| text(entry, "file"));
-            let url = if let Some(u) = text(entry, "url") {
-                u
-            } else if let (Some(repo), Some(ver)) = (text(entry, "repo"), text(entry, "version")) {
-                let f = fname_opt.clone().unwrap_or_else(|| {
-                    format!("{}.tar.gz", repo.rsplit('/').next().unwrap_or(&repo))
-                });
-                let pre = if ver.starts_with('v') { "" } else { "v" };
-                format!("{RELEASE_HOST}/{repo}/releases/download/{pre}{ver}/{f}")
-            } else {
-                return None;
-            };
-            let filename = fname_opt.unwrap_or_else(|| {
-                let c = url.split(['?', '#']).next().unwrap_or(&url);
-                c.rsplit('/').next().unwrap_or("plugin.tar.gz").to_owned()
-            });
-            let sha256 = text(entry, "sha256").map(|s| s.trim().to_ascii_lowercase());
-            Some(FetchSpec {
-                url,
-                sha256,
-                filename,
-            })
-        })
-        .collect();
+    let mut fetch = Vec::new();
+    if let Some(raw_fetch) = block.and_then(|b| b.get("fetch")).filter(|v| !v.is_null()) {
+        let items = raw_fetch
+            .as_sequence()
+            .ok_or_else(|| refuse("plugins.fetch: must be a list".into()))?;
+        for (i, entry) in items.iter().enumerate() {
+            fetch.push(parse_fetch_entry(i, entry)?);
+        }
+    }
     let dir = block
         .and_then(|b| text(b, "dir"))
         .unwrap_or_else(|| DEFAULT_DIR.to_owned());
-    Plugins {
+    Ok(Plugins {
         enabled: flag(block, "enabled"),
         dir,
         allow_untrusted,
+        fips_strict: flag(trust, "fips_strict"),
         publishers,
         min_versions,
         store: doc.get("store").and_then(|s| text(s, "module")),
@@ -133,7 +205,7 @@ pub(crate) fn read(doc: &Value) -> Plugins {
         identity,
         hooks,
         fetch,
-    }
+    })
 }
 
 #[cfg(test)]
@@ -190,5 +262,33 @@ mod tests {
         );
         assert_eq!(p.publishers[0].2, vec![("ab".to_owned(), true)]);
         assert_eq!(p.min_versions.get("foo").map(String::as_str), Some("1.6"));
+    }
+
+    #[test]
+    fn plugins_fetch_supports_release_url_env_and_refuses_unknown_shapes() {
+        let sha = "a".repeat(64);
+        std::env::set_var(
+            "BUSBAR_TEST_SB08_URL",
+            format!("https://cdn.example.com/custom.tar.gz@{sha}"),
+        );
+        let p = plugins(&format!(
+            "plugins:\n  enabled: true\n  trust:\n    fips_strict: true\n  fetch:\n\
+             \x20   - release: \"GetBusbar/store-sqlite@v1.6.0\"\n      sha256: \"{sha}\"\n\
+             \x20   - url: \"https://example.com/p.tar.gz\"\n\
+             \x20   - env: \"BUSBAR_TEST_SB08_URL\"\n"
+        ));
+        assert!(p.fips_strict);
+        assert_eq!(p.fetch.len(), 3);
+        assert_eq!(
+            p.fetch[0].url,
+            "https://getbusbar.com/download/store-sqlite/v1.6.0/store-sqlite.tar.gz"
+        );
+        assert_eq!(p.fetch[0].filename, "store-sqlite.tar.gz");
+        assert_eq!(p.fetch[0].sha256.as_deref(), Some(sha.as_str()));
+        assert_eq!(p.fetch[1].url, "https://example.com/p.tar.gz");
+        assert_eq!(p.fetch[2].url, "https://cdn.example.com/custom.tar.gz");
+        assert_eq!(p.fetch[2].sha256.as_deref(), Some(sha.as_str()));
+        assert!(crate::load::read("plugins:\n  fetch:\n    - bogus: \"nope\"\n").is_err());
+        assert!(crate::load::read("plugins:\n  fetch:\n    - release: \"bad-no-at\"\n").is_err());
     }
 }
