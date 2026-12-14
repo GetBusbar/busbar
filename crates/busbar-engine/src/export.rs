@@ -619,14 +619,25 @@ impl ExportHub {
             }
             let streams: Vec<u32> = if cfg.streams.is_empty() {
                 (0..x::STREAM_COUNT)
-                    .filter(|s| meta.streams & (1u32 << s) != 0)
+                    .filter(|&s| {
+                        s != x::STREAM_CONTENT
+                            && s != x::STREAM_IDENTITY
+                            && meta.streams & (1u32 << s) != 0
+                    })
                     .collect()
             } else {
-                cfg.streams
-                    .iter()
-                    .copied()
-                    .filter(|s| meta.streams & (1u32 << s) != 0)
-                    .collect()
+                for &s in &cfg.streams {
+                    if meta.streams & (1u32 << s) == 0 {
+                        return Err(export_err(
+                            &cfg.name,
+                            &format!(
+                                "plugin `{}` does not support requested stream id {s}",
+                                cfg.module
+                            ),
+                        ));
+                    }
+                }
+                cfg.streams.clone()
             };
             for stream in streams {
                 let (tx, rx) = tokio::sync::mpsc::channel::<Vec<u8>>(STREAM_QUEUE_CAP);

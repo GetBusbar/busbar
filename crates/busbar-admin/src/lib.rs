@@ -41,6 +41,7 @@ use busbar_host::Image;
 use busbar_plugin_sdk::records::{tag as g, Records};
 use busbar_plugin_sdk::yaml::{self, prelude::*};
 
+pub use control::load_persisted_config_overlay;
 pub use reads::{blocked_hosts, METADATA};
 
 use groups::Groups;
@@ -51,8 +52,6 @@ const OPENAPI: &str = include_str!("../../../dist/default/openapi.json");
 const MOUNT: &str = "/api/v1/admin";
 /// rc1's `ADMIN_API_REVISION`.
 const API_REVISION: u32 = 1;
-/// The auth modules this binary compiles in (rc1's `auth_modules_compiled_in`).
-const AUTH_MODULES: &str = r#"["keys"]"#;
 /// The challenge of the admin listener's 401.
 const CHALLENGE: &[u8] = b"Bearer";
 /// rc1's deployment id before a Store names one: the config ETag's first half.
@@ -132,7 +131,7 @@ impl Answer {
     }
 
     /// This answer stating `etag`.
-    fn tagged(mut self, etag: String) -> Self {
+    pub(crate) fn tagged(mut self, etag: String) -> Self {
         self.etag = Some(etag.into_boxed_str());
         self
     }
@@ -167,6 +166,9 @@ impl Who {
         let Some(verbs) = &self.verbs else {
             return true;
         };
+        if verbs.is_empty() {
+            return true;
+        }
         let read = matches!(method, "GET" | "HEAD");
         let needed = match route {
             "/whoami" | "/openapi.json" if read => None,
@@ -174,7 +176,16 @@ impl Who {
             "/config" | "/config/versions" | "/config/diff" | "/config/settings" if read => {
                 Some("get_config")
             }
-            "/audit" | "/audit/stream" | "/audit/range" | "/audit/head" | "/audit/keys" if read => {
+            r if read && r.starts_with("/config/versions/") => Some("get_config"),
+            "/audit"
+            | "/audit/stream"
+            | "/audit/range"
+            | "/audit/head"
+            | "/audit/keys"
+            | "/verify"
+            | "/ledger/checkpoints"
+                if read =>
+            {
                 Some("get_audit")
             }
             "/records" | "/records/stream" if read => Some("get_records"),
@@ -185,6 +196,8 @@ impl Who {
             "/kinds" if read => Some("get_kinds"),
             r if read && r.starts_with("/kinds/") => Some("get_kinds"),
             "/hooks" if read => Some("get_hooks"),
+            r if read && r.starts_with("/hooks/") => Some("get_hooks"),
+            "/trust" if read => Some("get_trust"),
             "/metrics" | "/metrics/hooks" if read => Some("get_metrics"),
             "/admin-auth" | "/auth" if read => Some("get_admin_auth"),
             _ => Some(""),
@@ -267,7 +280,7 @@ impl Who {
             "operator" => ("null".to_owned(), quote(&self.id)),
             _ => (quote(&self.principal), quote(&self.id)),
         };
-        let verbs_all = self.verbs.is_none();
+        let verbs_all = self.verbs.as_ref().is_none_or(Vec::is_empty);
         format!(
             r#"{{"principal":{},"credential":{{"kind":{},"id":{id},"provider":{provider},"expires_at":null}},"scope":{},"verbs_all":{verbs_all},"require_if_match":{require_if_match}}}"#,
             quote(&self.principal),
@@ -293,6 +306,32 @@ struct Instance {
     id: String,
     plugin: String,
     version: String,
+}
+
+/// One admitted plugin entry for `GET /info` (`build.plugins_loaded`) and `GET /plugins`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LoadedPlugin {
+    pub(crate) file: String,
+    pub(crate) name: String,
+    pub(crate) kind: &'static str,
+    pub(crate) version: String,
+    pub(crate) archive_sha256: Option<String>,
+}
+
+impl LoadedPlugin {
+    pub(crate) fn json(&self) -> String {
+        let sha = self
+            .archive_sha256
+            .as_deref()
+            .map_or_else(|| "null".to_owned(), quote);
+        format!(
+            r#"{{"file":{},"name":{},"kind":{},"version":{},"archive_sha256":{sha}}}"#,
+            quote(&self.file),
+            quote(&self.name),
+            quote(self.kind),
+            quote(&self.version),
+        )
+    }
 }
 
 /// An apply's or reload's next generation, judged, opened and compiled as boot does: the plane servings, or every
@@ -376,6 +415,15 @@ pub struct Admin {
     hooks_store: RwLock<Vec<(String, Value)>>,
     started_at_ms: u64,
     incarnation: Option<String>,
+    node_id: Option<String>,
+    /// Linked/admitted auth module names (`keys` + linked auth plugins).
+    auth_modules: Vec<String>,
+    /// Linked/admitted hook plugin names (`InfoView.build.hook_plugins`).
+    pub(crate) hook_plugins: Vec<String>,
+    /// Dynamically loaded plugins (`InfoView.build.plugins_loaded` and `GET /plugins`).
+    pub(crate) loaded_plugins: Vec<LoadedPlugin>,
+    /// Optional per-hook JSON configuration schemas exposed by loaded hook plugins.
+    pub(crate) hook_schemas: Vec<(String, String)>,
     /// The grant fields a key may state: `allowed_<root term>` of each linked plane, the term as it declares it.
     /// The configuration history (`GET /config/versions`, `POST /config/rollback`).
     versions: versions::Versions,
@@ -425,9 +473,6 @@ impl Admin {
                 _ => None,
             })
             .collect();
-        // The boot's generation is version 0 of the history.
-        let history = versions::Versions::default();
-        history.record(0, "system", "boot");
         let parsed_doc = yaml::from_str::<Value>(&settled.source.0).unwrap_or(Value::Null);
         let locked = parsed_doc
             .get("config")
@@ -435,6 +480,20 @@ impl Admin {
             .and_then(Value::as_bool)
             == Some(true);
         let (init_settings, init_hooks) = control::overlay_caches(&parsed_doc, &["security"]);
+        // The boot's generation is version 0 of the history, capturing initial hooks.
+        let history = versions::Versions::default();
+        history.record_with(
+            0,
+            "system",
+            "boot",
+            init_hooks.clone(),
+            control::global_hooks_of(&settled.source.0),
+        );
+        let node_id = settled.node_id().or_else(|| {
+            busbar_crypto::random::<8>()
+                .ok()
+                .map(|b| format!("node_{}", hex(&b)))
+        });
         let initial_chain = Arc::new(chain);
         let active_chain = control::load_persisted_admin_auth(&node, &verifiers)
             .map(Arc::new)
@@ -460,6 +519,11 @@ impl Admin {
             hooks_store: RwLock::new(init_hooks),
             started_at_ms,
             incarnation,
+            node_id,
+            auth_modules: vec!["keys".to_owned()],
+            hook_plugins: Vec::new(),
+            loaded_plugins: Vec::new(),
+            hook_schemas: Vec::new(),
             grants: Vec::new(),
             shapes: Vec::new(),
             versions: history,
@@ -496,6 +560,50 @@ impl Admin {
                     .map(|(k, s)| (k.into_string(), s))
             })
             .collect();
+        let mut auth_mods = vec!["keys".to_owned()];
+        for i in images
+            .iter()
+            .filter(|i| i.kind == busbar_plugin_sdk::ffi::KindCode::Auth)
+        {
+            let name = i.alias.to_string();
+            if !auth_mods.iter().any(|m| m == &name) {
+                auth_mods.push(name);
+            }
+        }
+        self.auth_modules = auth_mods;
+        let mut hooks: Vec<String> = images
+            .iter()
+            .filter(|i| i.kind == busbar_plugin_sdk::ffi::KindCode::Hook)
+            .map(|i| i.name.clone())
+            .collect();
+        hooks.sort();
+        hooks.dedup();
+        self.hook_plugins = hooks;
+        let mut loaded: Vec<LoadedPlugin> = images
+            .iter()
+            .filter(|i| !i.bundled)
+            .map(|i| {
+                use busbar_plugin_sdk::ffi::KindCode;
+                let kind = match i.kind {
+                    KindCode::Transport => "transport",
+                    KindCode::Plane => "plane",
+                    KindCode::Auth => "auth",
+                    KindCode::Store => "store",
+                    KindCode::Secret => "secret",
+                    KindCode::Hook => "hook",
+                    KindCode::Export => "export",
+                };
+                LoadedPlugin {
+                    file: i.alias.to_string(),
+                    name: i.name.clone(),
+                    kind,
+                    version: i.version.clone(),
+                    archive_sha256: None,
+                }
+            })
+            .collect();
+        loaded.sort_by(|a, b| a.file.cmp(&b.file));
+        self.loaded_plugins = loaded;
         self
     }
 
@@ -550,8 +658,22 @@ impl Admin {
     }
 
     /// Who the admin chain says the caller of `head` is, when it may use the admin API.
+    #[cfg(test)]
     fn who(&self, head: Records<'_>) -> Option<Who> {
-        let outcome = self.chain().authenticate(head, self.node.keys());
+        self.who_with(head, "", &[])
+    }
+
+    /// Who the admin chain says the caller of `request` is, threading live peer IP and mTLS leaf cert.
+    fn who_req(&self, request: &Request) -> Option<Who> {
+        let peer_text = request.peer.map(|ip| ip.to_string()).unwrap_or_default();
+        let peer_cert = request.tls_peer_cert.as_deref().unwrap_or(&[]);
+        self.who_with(Records::new(&request.head), &peer_text, peer_cert)
+    }
+
+    fn who_with(&self, head: Records<'_>, peer: &str, tls_peer_cert: &[u8]) -> Option<Who> {
+        let outcome =
+            self.chain()
+                .authenticate_with_peer(head, &[], peer, tls_peer_cert, self.node.keys());
         // An identity's replay claim (its verdict's REPLAY) is won once, as rc1's admin door claims it: a replayed
         // admin request is no caller. The admin chain's claims are kept apart from the data chain's.
         if let Outcome::Verified(Principal::Identity {
@@ -624,7 +746,12 @@ impl Admin {
 
     /// The config ETag of the generation in force (rc1's `"<deployment_id>.<config_generation>"`).
     fn etag(&self) -> String {
-        format!("\"{NO_DEPLOYMENT}.{}\"", self.groups.generation())
+        let dep = busbar_host::deployment_id().unwrap_or_else(|| NO_DEPLOYMENT.to_owned());
+        format!("\"{dep}.{}\"", self.groups.generation())
+    }
+
+    fn config_digest(&self) -> String {
+        hex(&busbar_crypto::sha256(self.live().source.0.as_bytes()))
     }
 
     /// rc1's `If-Match` precondition on a config write: absent or `*` passes; anything but the quoted config ETag in
@@ -660,20 +787,59 @@ impl Admin {
         Ok(())
     }
 
-    /// `GET /info`: rc1's `InfoView` members this core states (no Store identity yet: `deployment_id` and
-    /// `node_id` are absent, `config_digest` is null).
+    /// `GET /info`: live `InfoView` with real deployment/node identity, Ed25519 engine identity proof,
+    /// config digest, build surface, and readiness invariant (`ready == reasons.is_empty()`).
     fn info(&self) -> String {
-        let ready = self.node.probe("GET", "/readyz") == Some((200, "ok"));
-        let mut body = String::with_capacity(512);
+        let reasons = self.node.readiness_reasons();
+        let ready = reasons.is_empty();
+        let reasons_json: Vec<String> = reasons.into_iter().map(quote).collect();
+        let dep = busbar_host::deployment_id();
+        let digest = self.config_digest();
+        let observed_at_ms = now_ms();
+        let identity_json = self
+            .incarnation
+            .as_deref()
+            .and_then(|inc| {
+                self.node.keys().engine_identity_proof(
+                    dep.as_deref().unwrap_or(""),
+                    self.node_id.as_deref().unwrap_or(""),
+                    inc,
+                    observed_at_ms,
+                )
+            })
+            .map_or_else(
+                || "null".to_owned(),
+                |(identity, pk, sig)| {
+                    format!(
+                        r#"{{"identity":{},"public_key":{},"observed_at_ms":{observed_at_ms},"signature":{}}}"#,
+                        quote(&identity),
+                        quote(&pk),
+                        quote(&sig),
+                    )
+                },
+            );
+        let auth_mods: Vec<String> = self.auth_modules.iter().map(|m| quote(m)).collect();
+        let hooks: Vec<String> = self.hook_plugins.iter().map(|h| quote(h)).collect();
+        let loaded: Vec<String> = self.loaded_plugins.iter().map(LoadedPlugin::json).collect();
+        let mut body = String::with_capacity(1024);
         let _ = write!(
             body,
-            r#"{{"version":{},"api_revision":{API_REVISION},"build":{{"auth_modules":{AUTH_MODULES},"hook_plugins":[],"weighted_floor":true}},"incarnation":{},"started_at_ms":{},"config_generation":{},"config_digest":null,"warnings":["#,
+            r#"{{"version":{},"api_revision":{API_REVISION},"deployment_id":{},"node_id":{},"engine_identity":{identity_json},"build":{{"arch":{},"auth_modules":[{}],"hook_plugins":[{}],"plugins_loaded":[{}],"weighted_floor":true}},"incarnation":{},"started_at_ms":{},"config_generation":{},"config_digest":{},"warnings":["#,
             quote(self.release),
+            dep.as_deref().map_or_else(|| "null".to_owned(), quote),
+            self.node_id
+                .as_deref()
+                .map_or_else(|| "null".to_owned(), quote),
+            quote(std::env::consts::ARCH),
+            auth_mods.join(","),
+            hooks.join(","),
+            loaded.join(","),
             self.incarnation
                 .as_deref()
                 .map_or_else(|| "null".to_owned(), quote),
             self.started_at_ms,
             self.groups.generation(),
+            quote(&digest),
         );
         if self.config_only {
             let _ = write!(
@@ -684,7 +850,8 @@ impl Admin {
         }
         let _ = write!(
             body,
-            r#"],"readiness":{{"ready":{ready},"reasons":[]}},"crypto":{{"validated_mode":{},"validation":{}}}}}"#,
+            r#"],"readiness":{{"ready":{ready},"reasons":[{}]}},"crypto":{{"validated_mode":{},"validation":{}}}}}"#,
+            reasons_json.join(","),
             busbar_crypto::VALIDATED_MODE,
             busbar_crypto::VALIDATION.map_or_else(|| "null".to_owned(), quote),
         );
@@ -693,10 +860,87 @@ impl Admin {
 
     /// `GET /config`: the effective configuration this core runs.
     fn config(&self) -> String {
+        let digest = self.config_digest();
         format!(
-            r#"{{"version":1,"config_generation":{},"config_digest":null,{}}}"#,
+            r#"{{"version":1,"config_generation":{},"config_digest":{},{}}}"#,
             self.groups.generation(),
+            quote(&digest),
             self.live().configured
+        )
+    }
+
+    /// `POST /auth/cache/flush`: flushes auth caches (replay window + key store snapshot) and reports outcome.
+    fn flush_auth_cache(&self, body: &[u8]) -> Answer {
+        let module = if body.is_empty() {
+            None
+        } else {
+            let Some(doc) = object(body) else {
+                return Answer::bad("malformed_body", "expected a JSON object");
+            };
+            match doc.get("module") {
+                None => None,
+                Some(v) if v.is_null() => None,
+                Some(v) => match v.as_str() {
+                    Some(m) => Some(m.to_owned()),
+                    None => {
+                        return Answer::bad("malformed_body", "`module` must be a string or null")
+                    }
+                },
+            }
+        };
+        self.node.keys().flush_caches();
+        Answer::new(
+            200,
+            format!(
+                r#"{{"flushed":true,"module":{}}}"#,
+                module.as_deref().map_or_else(|| "null".to_owned(), quote)
+            ),
+        )
+    }
+
+    /// `POST /restart`: drains the node and signals graceful exit when `confirm: true` or a supervisor is detected.
+    fn restart(&self, body: &[u8]) -> Answer {
+        let mut confirm = false;
+        if !body.is_empty() {
+            let Some(doc) = object(body) else {
+                return Answer::bad("malformed_body", "expected a JSON object");
+            };
+            for (k, v) in doc.as_mapping().into_iter().flatten() {
+                match k.as_str().unwrap_or_default() {
+                    "confirm" => match v.as_bool() {
+                        Some(b) => confirm = b,
+                        None => {
+                            return Answer::bad("malformed_body", "`confirm` must be a boolean")
+                        }
+                    },
+                    other => {
+                        return Answer::bad(
+                            "malformed_body",
+                            format!("unknown field `{other}`, expected `confirm`"),
+                        )
+                    }
+                }
+            }
+        }
+        let supervised = std::env::var_os("NOTIFY_SOCKET").is_some()
+            || std::env::var_os("INVOCATION_ID").is_some()
+            || std::env::var_os("KUBERNETES_SERVICE_HOST").is_some();
+        if !confirm && !supervised {
+            return Answer::conflict(
+                "supervisor_not_detected",
+                "no process supervisor detected; pass {\"confirm\":true} to confirm draining and exiting",
+            );
+        }
+        self.node.stop();
+        busbar_host::carriers::request_shutdown();
+        Answer::new(
+            200,
+            format!(
+                r#"{{"restarting":true,"incarnation_before":{},"note":"draining live requests and exiting for supervisor restart"}}"#,
+                self.incarnation
+                    .as_deref()
+                    .map_or_else(|| "null".to_owned(), quote),
+            ),
         )
     }
 
@@ -727,15 +971,18 @@ impl Admin {
             ("GET" | "HEAD", "/openapi.json") => Answer::new(200, OPENAPI),
             ("GET" | "HEAD", "/info") => Answer::new(200, self.info()),
             ("GET" | "HEAD", "/config") => tagged(Answer::new(200, self.config())),
-            ("GET" | "HEAD", "/config/diff") => tagged(Answer::new(200, r#"{"diff":[]}"#)),
+            ("GET" | "HEAD", "/config/diff") => {
+                let (_, target) = method_and_target(Records::new(&request.head));
+                let query = target.split_once('?').map_or("", |(_, q)| q);
+                tagged(self.versions.diff(query))
+            }
             ("GET" | "HEAD", "/config/settings") => tagged(self.get_settings()),
             ("POST", "/config/validate") => self.validate_config(body),
             ("GET" | "HEAD", "/auth") => tagged(self.admin_auth()),
-            ("POST", "/auth/cache/flush") => Answer::new(200, r#"{"flushed":true}"#),
-            ("POST", "/restart") => Answer::new(200, r#"{"restarting":true}"#),
+            ("POST", "/auth/cache/flush") => self.flush_auth_cache(body),
+            ("POST", "/restart") => self.restart(body),
             ("GET" | "HEAD", "/whoami") => Answer::new(200, who.view(self.live().require_if_match)),
             ("GET" | "HEAD", "/admin-auth") => tagged(self.admin_auth()),
-            ("POST", "/config/rollback") => self.rollback(who, body),
             ("GET" | "HEAD", "/config/versions") => self.versions.list(),
             ("GET" | "HEAD", "/hooks") => self.hooks(),
             ("GET" | "HEAD", "/kinds") => {
@@ -794,6 +1041,21 @@ impl Admin {
                 let is_mint = (method, route) == ("POST", "/keys");
                 let is_rotate =
                     method == "POST" && route.starts_with("/keys/") && route.ends_with("/rotate");
+                if matches!(method, "PATCH" | "DELETE") {
+                    if let Some(key_id) = route
+                        .strip_prefix("/keys/")
+                        .filter(|r| !r.is_empty() && !r.contains('/'))
+                    {
+                        if let Err(refused) = keys::check_key_if_match(
+                            self.node.keys(),
+                            key_id,
+                            header(Records::new(&request.head), "if-match"),
+                            self.live().require_if_match,
+                        ) {
+                            return refused;
+                        }
+                    }
+                }
                 let run_keys = || {
                     if (is_mint || (method == "PATCH" && route.starts_with("/keys/")))
                         && keys::misnamed_grant(&self.grants, body)
@@ -863,7 +1125,7 @@ impl Exchange for Admin {
             .filter(|_| path == issuer::CONSENT_PATH || path == issuer::OPERATOR_DEVICE_PATH)
         {
             // The issuer's consent page: for an operator the admin chain verifies with full scope and no verb restriction.
-            match self.who(head) {
+            match self.who_req(request) {
                 Some(who) if who.scope == "full" && who.permits(method, path) => {
                     let opened = owner.operator(method, target, request).await;
                     let opened = opened.unwrap_or_else(issuer::not_found);
@@ -877,7 +1139,7 @@ impl Exchange for Admin {
                 who => self.write_refusal(out, if who.is_some() { 403 } else { 401 }),
             }
         } else if let Some(route) = route {
-            let who = self.who(head);
+            let who = self.who_req(request);
             let id = format!("r_{:016x}", self.next_id.fetch_add(1, Ordering::Relaxed));
             let mut answer = match &who {
                 Some(who) => {
@@ -988,7 +1250,7 @@ impl Exchange for Admin {
                 || path == "/metrics/hooks"
                 || self.exports.as_deref().is_some_and(|h| h.has_scope(path))
             {
-                self.serve_metrics(head, path, out);
+                self.serve_metrics(request, path, out);
             } else if path.starts_with("/metrics/")
                 || issuer::owns_path(path)
                 || path.starts_with("/.well-known/")
@@ -1009,8 +1271,9 @@ impl Exchange for Admin {
 }
 
 impl Admin {
-    fn serve_metrics<R: Respond>(&self, head: Records<'_>, path: &str, out: &mut R) {
-        let Some(who) = self.who(head) else {
+    fn serve_metrics<R: Respond>(&self, request: &Request, path: &str, out: &mut R) {
+        let head = Records::new(&request.head);
+        let Some(who) = self.who_req(request) else {
             return self.write_refusal(out, 401);
         };
         if !who.permits("GET", path) {
@@ -1375,6 +1638,11 @@ mod tests {
             hooks_store: RwLock::new(Vec::new()),
             started_at_ms: 7,
             incarnation: None,
+            node_id: Some("node_0000000000000001".into()),
+            auth_modules: vec!["keys".into()],
+            hook_plugins: Vec::new(),
+            loaded_plugins: Vec::new(),
+            hook_schemas: Vec::new(),
             grants: vec!["allowed_pools".to_owned()],
             shapes: Vec::new(),
             versions: versions::Versions::default(),
@@ -1911,6 +2179,138 @@ mod tests {
         let (ct_json, body_json) = render_builtin_metrics(&fam, MetricsRepr::Json);
         assert_eq!(ct_json, JSON);
         assert!(body_json.contains(r#""name":"busbar_test_requests_total""#));
+    }
+
+    #[test]
+    fn wave_c1_admin_endpoints_reflect_real_state_deltas() {
+        let mut admin = admin(Chain(vec![Link::Keys]), false);
+        admin.incarnation = Some("0123456789abcdef0123456789abcdef".into());
+        admin.versions.record(0, "system", "boot");
+        let (full_key, _) = mint(&admin, Some("full"));
+        let who = Who {
+            principal: format!("key:{full_key}"),
+            kind: "key",
+            id: full_key.clone(),
+            scope: "full".into(),
+            verbs: Some(Vec::new()),
+        };
+        assert!(
+            who.permits("GET", "/trust"),
+            "empty admin_verbs must allow all verbs of scope"
+        );
+        assert!(who.view(false).contains(r#""verbs_all":true"#));
+
+        // 1) /info carries real config_digest, node_id, engine_identity proof, and readiness invariant.
+        let info_ready = admin.route(&who, "GET", "/info", &Request::default());
+        assert_eq!(info_ready.status, 200);
+        assert!(
+            !info_ready.body.contains(r#""config_digest":null"#),
+            "config_digest must be real SHA-256 hex: {}",
+            info_ready.body
+        );
+        assert!(
+            info_ready
+                .body
+                .contains(r#""engine_identity":{"identity":"#),
+            "engine_identity proof must be signed when auth.signing_key is present: {}",
+            info_ready.body
+        );
+        assert!(
+            info_ready
+                .body
+                .contains(r#""readiness":{"ready":true,"reasons":[]}"#),
+            "ready node must have empty reasons: {}",
+            info_ready.body
+        );
+
+        // 2) POST /auth/cache/flush genuinely clears replay cache.
+        assert_eq!(
+            admin.node.keys().claim_replay("admin:op", b"nonce-1", 60),
+            Some(true)
+        );
+        assert_eq!(
+            admin.node.keys().claim_replay("admin:op", b"nonce-1", 60),
+            Some(false)
+        );
+        let flushed = admin.route(&who, "POST", "/auth/cache/flush", &request(&[], br#"{}"#));
+        assert_eq!(flushed.status, 200);
+        assert_eq!(
+            admin.node.keys().claim_replay("admin:op", b"nonce-1", 60),
+            Some(true),
+            "POST /auth/cache/flush must genuinely clear replay cache"
+        );
+
+        // 3) POST /plugins/reload & /plugins/rollback return honest 501 (never fake 200).
+        assert_eq!(
+            admin
+                .route(&who, "POST", "/plugins/reload", &request(&[], br#"{}"#))
+                .status,
+            501
+        );
+        assert_eq!(
+            admin
+                .route(&who, "POST", "/plugins/rollback", &request(&[], br#"{}"#))
+                .status,
+            501
+        );
+
+        // 4) GET /config/diff computes real hook delta between versions.
+        admin.versions.record_with(
+            1,
+            "op",
+            "add hook",
+            vec![("h1".into(), Value::Map(Vec::new()))],
+            vec!["h1".into()],
+        );
+        let mut h = Reply::new();
+        h.put_text(g::H_METHOD, "GET").expect("m");
+        h.put_text(g::H_PATH, "/api/v1/admin/config/diff?from=0&to=1")
+            .expect("p");
+        let diff_req = Request {
+            head: h.as_bytes().to_vec(),
+            ..Request::default()
+        };
+        let diff = admin.route(&who, "GET", "/config/diff", &diff_req);
+        assert_eq!(diff.status, 200);
+        assert!(
+            diff.body.contains(r#""added":["h1"]"#),
+            "config diff must report added hook: {}",
+            diff.body
+        );
+
+        // 5) GET /keys/{id} returns ETag and PATCH rejects stale If-Match with 409.
+        let key_get = admin.route(
+            &who,
+            "GET",
+            &format!("/keys/{full_key}"),
+            &Request::default(),
+        );
+        assert_eq!(key_get.status, 200);
+        assert!(key_get.etag.is_some(), "GET /keys/{{id}} must carry ETag");
+        let stale_patch = admin.route(
+            &who,
+            "PATCH",
+            &format!("/keys/{full_key}"),
+            &request(&[("If-Match", "\"stale\"")], br#"{"enabled":true}"#),
+        );
+        assert_eq!(stale_patch.status, 409);
+
+        // 6) POST /restart with confirm:true flips node readiness to ready:false with reasons:["draining"].
+        let restarted = admin.route(
+            &who,
+            "POST",
+            "/restart",
+            &request(&[], br#"{"confirm":true}"#),
+        );
+        assert_eq!(restarted.status, 200);
+        let info_draining = admin.route(&who, "GET", "/info", &Request::default());
+        assert!(
+            info_draining
+                .body
+                .contains(r#""readiness":{"ready":false,"reasons":["draining"]}"#),
+            "draining node must report ready:false with draining reason: {}",
+            info_draining.body
+        );
     }
 }
 #[cfg(test)]

@@ -859,7 +859,7 @@ fn boot(
     if argv.config_only {
         log("WARN", OVERLAY_IGNORED);
     }
-    let (config_path, settled) = settle(argv)?;
+    let (config_path, mut settled) = settle(argv)?;
     // The effective `log:` is the console filter unless `--log` names one.
     if std::env::var_os("RUST_LOG").is_some_and(|v| !v.is_empty()) {
         log(
@@ -993,6 +993,35 @@ fn boot(
     if let Some(ref core_store) = store {
         busbar_engine::transition::check_boot_fence(core_store).map_err(boot_fatal)?;
         check_first_party_high_water(core_store, &images).map_err(boot_fatal)?;
+        if !argv.config_only {
+            if let Some(overlay_text) =
+                busbar_admin::load_persisted_config_overlay(core_store, &settled.source.0)
+            {
+                let catalog = match std::fs::read_to_string(&settled.providers_path) {
+                    Ok(text) => text,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+                    Err(e) => {
+                        return Err(boot_fatal(format!(
+                            "cannot read providers catalog `{}` for Store overlay: {e}",
+                            settled.providers_path.display()
+                        ))
+                        .into())
+                    }
+                };
+                let overlaid = busbar_config::load::read_with(
+                    &overlay_text,
+                    &catalog,
+                    settled.providers_path.clone(),
+                )
+                .map_err(|r| Refused::Config(vec![r.to_string()]))?;
+                let mut o_refusals = judge_config(&images, &overlaid, &specs, &words);
+                o_refusals.extend(busbar_admin::issuer::judge(&overlaid));
+                if !o_refusals.is_empty() {
+                    return Err(Refused::Config(o_refusals));
+                }
+                settled = overlaid;
+            }
+        }
     }
     // Open `KindCode::Secret` custody (`secret-env`, `secret-file`, and operator `secrets:` instances).
     let custody = busbar_engine::secrets::SecretCustody::open(&images, &settled, &opening)?;
