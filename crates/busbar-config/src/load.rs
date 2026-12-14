@@ -65,6 +65,7 @@ fn read_secret_file(path: &Path) -> Option<String> {
     use std::io::Read;
     let mut opts = std::fs::OpenOptions::new();
     opts.read(true);
+    // Open with O_NONBLOCK so a FIFO at the secret path cannot block boot before the `is_file()` check below.
     #[cfg(target_os = "macos")]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -219,7 +220,7 @@ pub fn parse_module_key(value: &Value) -> Option<Key> {
 
 /// One entry of the provider library: the catalog's `protocol` and `base_url`, the config's credential and its
 /// outbound binding (`auth:` style, `token_url`, and whether the entry states its own `insecure_transport`).
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Provider {
     pub name: String,
     pub protocol: String,
@@ -243,6 +244,8 @@ pub struct Provider {
     /// Whether this provider's dials may reach private/loopback addresses: true when the operator wrote `base_url`
     /// in config.yaml (or set `allow_private: true`); false when `base_url` came from the catalog alone.
     pub private_reach: bool,
+    /// Explicit `private_reach` endpoint list for this provider's outbound credential binding (`token_url`).
+    pub token_private_reach: Vec<String>,
     /// Non-core provider keys (e.g. plane-owned `error_map`), each serialized as canonical JSON text.
     pub extra: std::collections::BTreeMap<String, String>,
 }
@@ -689,19 +692,7 @@ fn library(
             None => {
                 out.push(Provider {
                     name: name.to_owned(),
-                    protocol: String::new(),
-                    base_url: String::new(),
-                    api_key: None,
-                    style: None,
-                    token_url: None,
-                    scope: None,
-                    accepts_plaintext: false,
-                    accept: 0,
-                    acceptance_refused: None,
-                    probe_secs: None,
-                    tls: None,
-                    private_reach: false,
-                    extra: std::collections::BTreeMap::new(),
+                    ..Default::default()
                 });
                 out.len() - 1
             }
@@ -718,6 +709,14 @@ fn library(
         }
         if from_config && entry.bool_of("allow_private") == Some(true) {
             provider.private_reach = true;
+        }
+        if from_config {
+            if let Some(list) = entry.seq_of("private_reach") {
+                provider.token_private_reach = list
+                    .iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect();
+            }
         }
         if let Some(style) = text("auth") {
             provider.style = Some(style);
@@ -747,7 +746,7 @@ fn library(
             provider.probe_secs = active.then_some(secs.unwrap_or(PROBE_INTERVAL_SECS).max(1));
         }
         const CORE_PROVIDER_KEYS: &str = "protocol base_url url api_key auth token_url scope \
-            insecure_transport tls health allow_private upstream_credentials";
+            insecure_transport tls health allow_private private_reach upstream_credentials";
         for (k, v) in entry.pairs() {
             if let Some(k) = k.as_str() {
                 if !CORE_PROVIDER_KEYS.split(' ').any(|w| w == k) {

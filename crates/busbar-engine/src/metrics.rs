@@ -146,7 +146,7 @@ impl Series {
             FAMILY_COUNTER => vec![sample(SAMPLE_VALUE, f64::NAN, held as f64)],
             FAMILY_GAUGE => vec![sample(SAMPLE_VALUE, f64::NAN, f64::from_bits(held))],
             _ => {
-                let rolling = self.rolling.lock().unwrap_or_else(PoisonError::into_inner);
+                let rolling = crate::lock_of(&self.rolling);
                 let window = rolling.window(now, width);
                 let at = |q| window.quantile(q).ok().flatten().unwrap_or(0.0);
                 let mut out: Vec<Sample> = QUANTILES
@@ -176,11 +176,7 @@ impl SeriesHandle {
         self.0.value.fetch_add(by, Ordering::AcqRel);
     }
     pub fn observe_batch(&self, values: &[f64], at: Instant, width: Duration) {
-        let mut rolling = self
-            .0
-            .rolling
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut rolling = crate::lock_of(&self.0.rolling);
         values.iter().for_each(|&v| rolling.add(v, at, width));
     }
 }
@@ -307,10 +303,7 @@ impl Registry {
     pub fn observe(&self, name: &'static str, labels: Labels<'_>, value: f64) {
         let width = self.width();
         self.on(FAMILY_SUMMARY, name, labels, |series| {
-            let mut rolling = series
-                .rolling
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
+            let mut rolling = crate::lock_of(&series.rolling);
             rolling.add(value, Instant::now(), width);
         });
     }

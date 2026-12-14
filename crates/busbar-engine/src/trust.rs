@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use busbar_config::Approval;
 
@@ -275,7 +275,7 @@ impl TrustBook {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Party>> {
-        self.parties.lock().unwrap_or_else(PoisonError::into_inner)
+        crate::lock_of(&self.parties)
     }
 
     /// Re-admits the counterparties a new generation declares, under the book's one lock (rc1's A2T-RELOAD: one book
@@ -421,7 +421,7 @@ impl TrustBook {
         }
         drop(parties);
         if !owed.is_empty() {
-            let mut slot = self.owed.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut slot = crate::lock_of(&self.owed);
             slot.extend(owed);
             self.has_owed.store(true, Ordering::Release);
         }
@@ -1269,10 +1269,7 @@ impl TrustBook {
     /// The latched Verify refusals whose window has passed (every one, at the drain) with repeats held back: one row
     /// resource each, carrying its count (rc1's once-a-minute sweep and its last pass).
     pub(crate) fn sweep(&self, drain: bool) -> Vec<String> {
-        self.unverified
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .owed(now_secs(), drain)
+        crate::lock_of(&self.unverified).owed(now_secs(), drain)
     }
 }
 
@@ -1325,7 +1322,7 @@ impl TrustBook {
             return;
         }
         let owed = {
-            let mut slot = self.owed.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut slot = crate::lock_of(&self.owed);
             self.has_owed.store(false, Ordering::Release);
             std::mem::take(&mut *slot)
         };
@@ -1361,7 +1358,7 @@ impl TrustBook {
             crate::pipeline::warn(
                 "trust persistence: a sighting's quarantine or demotion was not kept; owed again",
             );
-            let mut owed = self.owed.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut owed = crate::lock_of(&self.owed);
             unkept.extend(owed.drain(..));
             unkept.truncate(LATCHES_MAX);
             *owed = unkept;
@@ -1371,10 +1368,7 @@ impl TrustBook {
 
     /// The destination_unverified row resource for a Verify refusal of `dest` (`why`), when its latch writes one.
     pub(crate) fn unverified(&self, plane: &str, dest: &str, why: &str) -> Option<String> {
-        self.unverified
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .admit(now_secs(), plane, dest, why)
+        crate::lock_of(&self.unverified).admit(now_secs(), plane, dest, why)
     }
 }
 

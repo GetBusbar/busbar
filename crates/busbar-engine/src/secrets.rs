@@ -6,7 +6,7 @@
 
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -277,7 +277,7 @@ impl SecretCustody {
             busbar_crypto::sha256(settings_json),
         );
         if !secret.meta().resolves_offline {
-            let guard = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+            let guard = crate::lock_of(&self.cache);
             if let Some(hit) = guard
                 .get(&cache_key)
                 .filter(|h| Instant::now() < h.expires_at)
@@ -297,10 +297,7 @@ impl SecretCustody {
                     value: resolved.value.clone(),
                     expires_at,
                 };
-                self.cache
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .insert(cache_key, entry);
+                crate::lock_of(&self.cache).insert(cache_key, entry);
             }
         }
         Ok(resolved.value)

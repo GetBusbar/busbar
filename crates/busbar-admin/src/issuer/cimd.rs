@@ -9,7 +9,7 @@
 //! that does not fetch or does not judge leaves the client unknown: the library refuses it.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use busbar_host::kinds::Transport;
@@ -43,7 +43,7 @@ struct Flight<'d> {
 
 impl Drop for Flight<'_> {
     fn drop(&mut self) {
-        let mut flying = self.flying.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut flying = crate::lock_of(self.flying);
         if let Some(n) = flying.get_mut(&self.site) {
             *n = n.saturating_sub(1);
             if *n == 0 {
@@ -56,13 +56,13 @@ impl Drop for Flight<'_> {
 impl Documents {
     /// Whether `url`'s client stands (fetched and judged within [`DOCUMENT_TTL`]).
     fn stands(&self, url: &str) -> bool {
-        let held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        let held = crate::lock_of(&self.held);
         held.get(url).is_some_and(|until| *until > Instant::now())
     }
 
     /// A place for one fetch from `site`, within the totals; `None` when they are spent.
     fn fly(&self, site: &str) -> Option<Flight<'_>> {
-        let mut flying = self.flying.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut flying = crate::lock_of(&self.flying);
         let total: usize = flying.values().sum();
         let here = flying.get(site).copied().unwrap_or(0);
         if total >= MAX_CONCURRENT_FETCHES || here >= MAX_FETCHES_PER_SITE {
@@ -78,7 +78,7 @@ impl Documents {
     /// `url`'s client stands for [`DOCUMENT_TTL`] when `commit` is true; `false` when the held set is full.
     fn hold(&self, url: &str, commit: bool) -> bool {
         let now = Instant::now();
-        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut held = crate::lock_of(&self.held);
         if held.len() >= MAX_CACHED_DOCUMENTS && !held.contains_key(url) {
             held.retain(|_, until| *until > now);
             if held.len() >= MAX_CACHED_DOCUMENTS {

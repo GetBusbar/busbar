@@ -1160,11 +1160,7 @@ impl<'s> Writer<'s> {
                             self.node
                         ));
                     }
-                    return if self.carry.is_empty() {
-                        Tick::Committed
-                    } else {
-                        Tick::Held
-                    };
+                    return Tick::Held;
                 }
                 self.rows = (deltas.len() / 2).max(1);
             }

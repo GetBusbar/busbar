@@ -157,9 +157,7 @@ static SEAL_GCM_CACHE: std::sync::LazyLock<std::sync::Mutex<SealGcmCache>> =
 fn cached_seal_gcm(key: &[u8]) -> Result<std::sync::Arc<Gcm>, u32> {
     const MAX_CACHED_KEYS: usize = 1024;
     let id = crypto::sha256_parts(&[&(key.len() as u64).to_be_bytes(), key]);
-    let mut cache = SEAL_GCM_CACHE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut cache = crate::lock_of(&SEAL_GCM_CACHE);
     if let Some(existing) = cache.entries.get(&id) {
         return Ok(std::sync::Arc::clone(existing));
     }

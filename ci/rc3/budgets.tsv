@@ -47,9 +47,15 @@
 # lookup, unified key ETag, bounded SEAL_GCM_CACHE, AND pin_only + cached system roots, O_NONBLOCK secret read, strict fips_strict/
 # release pin, single-use transition epoch CAS, money stall latch, busbar-migrate validation) + ValueExt/relay/handoff dedupe:
 # 60,495 / 60,500 (-5 under C-43 ceiling).
+# MR 10 (Pass 4 Zero-H/M Closure + 4/4 macos-root Parity): closes Codex 7H/11M/1L + Opus 2M (admin.verbs:[] minting,
+# full key_etag, CAS replay delete + store-error release, typed ticket owner, rebuild/open_chains plugin verifiers +
+# legacy providers fallback + config_version/self-lockout + overlay-before-delete, cold_read deadlock + durable journal
+# drop-new without chain break, money stall latch, RootStamp mtime cache, H2 abort-on-close + bounded reset_streams,
+# trust in-flight retain, busbar-migrate pre-seal validation) + RunUsage duplicate-poll dedupe + explicit token_private_reach:
+# 60,498 / 60,500 (-2 under C-43 ceiling).
 busbar-errors	48
-busbar-core	1844
-busbar-admin	9527
-busbar-config	5694
-busbar-host	9840
-busbar-engine	33544
+busbar-core	1847
+busbar-admin	9518
+busbar-config	5691
+busbar-host	9858
+busbar-engine	33536

@@ -208,16 +208,16 @@ pub(crate) async fn run<R: Respond>(
     let mut unit = std::mem::take(&mut client.unit);
     let mut run_to_meter: Option<(Unit, Vec<(String, u64)>)> = None;
     if let Some(run_ref) = client.run_usage.take() {
+        let mut run_classes = Vec::new();
+        unit.classes.retain(|(class, micros)| {
+            if matches!(class.as_str(), "per_request" | "per_session") {
+                true
+            } else {
+                run_classes.push((class.clone(), *micros));
+                false
+            }
+        });
         if let Some(entry) = serving.works.claim_run_usage(&run_ref, subject) {
-            let mut run_classes = Vec::new();
-            unit.classes.retain(|(class, micros)| {
-                if matches!(class.as_str(), "per_request" | "per_session") {
-                    true
-                } else {
-                    run_classes.push((class.clone(), *micros));
-                    false
-                }
-            });
             if !run_classes.is_empty() {
                 let mut run_unit = unit.clone();
                 run_unit.request_fees = Some(0);

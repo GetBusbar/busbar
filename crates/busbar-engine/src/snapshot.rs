@@ -599,17 +599,11 @@ impl Snapshot {
         // refuses boot, naming the plane and the path (`issuer_path_reserved`).
         let plane = crate::audit::instance_of(term);
         for route in &routes {
-            if route.pattern == "/auth/delegate" || route.pattern.starts_with("/auth/delegate/") {
-                return Err(Refusal::new(
-                    BOOT_FATAL,
-                    format!(
-                        "plane `{plane}` route declaration refused: route {} claims {}, a path core reserves for delegated credentials",
-                        route.id, route.pattern
-                    ),
-                ));
-            }
-            let issuer_reserved = route.pattern
-                == crate::frozen_customer_text::WELL_KNOWN_AUTH_SERVER
+            let reserved = if route.pattern == "/auth/delegate"
+                || route.pattern.starts_with("/auth/delegate/")
+            {
+                Some("delegated credentials")
+            } else if route.pattern == crate::frozen_customer_text::WELL_KNOWN_AUTH_SERVER
                 || matches!(
                     route.pattern.as_str(),
                     "/token"
@@ -618,12 +612,17 @@ impl Snapshot {
                         | "/revoke"
                         | "/jwks.json"
                         | "/.well-known/openid-configuration"
-                );
-            if issuer_reserved {
+                )
+            {
+                Some("its issuer")
+            } else {
+                None
+            };
+            if let Some(owner) = reserved {
                 return Err(Refusal::new(
                     BOOT_FATAL,
                     format!(
-                        "plane `{plane}` route declaration refused: route {} claims {}, a path core reserves for its issuer",
+                        "plane `{plane}` route declaration refused: route {} claims {}, a path core reserves for {owner}",
                         route.id, route.pattern
                     ),
                 ));
@@ -1660,12 +1659,7 @@ pub fn minters_with(
                 Some(_) => settled.accept(&["identity-providers", &bound.name]),
                 None => provider.accept,
             }),
-            private_reach: provider
-                .private_reach
-                .then(|| provider.token_url.clone())
-                .flatten()
-                .into_iter()
-                .collect(),
+            private_reach: provider.token_private_reach.clone(),
         };
         let minter = open_minter(spec)?;
         opened.push((&provider.name, Arc::clone(&minter)));

@@ -7,7 +7,7 @@
 
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -921,7 +921,7 @@ impl HookChildRunner {
     }
 
     fn cache(&self, outcome: ChildOutcome) -> ChildOutcome {
-        let mut slot = self.once.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut slot = crate::lock_of(&self.once);
         slot.get_or_insert(outcome).clone()
     }
 }
@@ -933,12 +933,7 @@ impl ChildDispatch for HookChildRunner {
             if caller_name != self.hook_name {
                 return Err(NeedErr::Denied);
             }
-            if let Some(kept) = self
-                .once
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clone()
-            {
+            if let Some(kept) = crate::lock_of(&self.once).clone() {
                 return kept;
             }
             if body.len() > self.grant.max_input_bytes {
