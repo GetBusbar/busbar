@@ -691,6 +691,31 @@ async fn exchange<'m, R: Respond>(
         .await?;
     }
     if let Some((ttl_s, _flags, key)) = asks.detach.take().filter(|_| !asks.finish) {
+        let _detach_permit = match meter.line {
+            Some(line) => match std::sync::Arc::clone(&line.detached).try_acquire_owned() {
+                Ok(dp) => Some(dp),
+                Err(_) => {
+                    drop(session);
+                    client.head = None;
+                    client.pending_body = None;
+                    client.began = false;
+                    client.ended = false;
+                    client.out.cut();
+                    let over = crate::audit::Refused {
+                        metric: busbar_config::Metric::Budget,
+                        stalled: true,
+                        disabled: false,
+                        unit_budget: false,
+                        retry_s: None,
+                        text: "detached stdio session limit reached".into(),
+                    };
+                    let res = refuse_limit(serving, &req, &request.body, client, &over);
+                    client.unit.end = End::Refused("detached_limit");
+                    return res;
+                }
+            },
+            None => None,
+        };
         let response_open = !client.ended;
         if drain_output_gate(serving, serving.snapshot.term.as_str(), client)
             .await
@@ -700,18 +725,11 @@ async fn exchange<'m, R: Respond>(
         }
         client.record_flush();
         let _ = client.out.flush().await;
-        let _detach_permit = match meter.line {
-            Some(line) => {
-                let Ok(dp) = std::sync::Arc::clone(&line.detached).try_acquire_owned() else {
-                    return Ok(());
-                };
-                if let Ok(mut slot) = line.permit.lock() {
-                    let _ = slot.take();
-                }
-                Some(dp)
+        if let Some(line) = meter.line {
+            if let Ok(mut slot) = line.permit.lock() {
+                let _ = slot.take();
             }
-            None => None,
-        };
+        }
         let mut sig_guard = serving.signals.register(key, client.subject);
         let deadline =
             std::time::Instant::now() + std::time::Duration::from_secs(ttl_s.clamp(1, 3600));

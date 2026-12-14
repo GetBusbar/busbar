@@ -325,7 +325,7 @@ busbar-contract	20428
 busbar-core	1839
 busbar-crypto	3452
 busbar-crypto-backend	1797
-busbar-engine	33060
+busbar-engine	33057
 busbar-errors	48
 busbar-ffi	5104
 busbar-host	9382
@@ -334,4 +334,4 @@ busbar-plugin-sdk	39189
 busbar-ports	2734
 busbar-seal	41
 plugin-loader	21514
-total	161270
+total	161267
