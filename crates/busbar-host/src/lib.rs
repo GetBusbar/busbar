@@ -36,3 +36,7 @@ pub fn deployment_id() -> Option<String> {
     let raw = busbar_plugin_sdk::host_side::host_vt::vt::deployment();
     (raw.0 != [0u8; 16]).then(|| format!("dep_{}", busbar_plugin_sdk::codec::hex_lower(&raw.0)))
 }
+
+pub(crate) fn lock_of<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}

@@ -60,9 +60,7 @@ struct Inner {
 
 impl Sessions {
     fn inner(&self) -> std::sync::MutexGuard<'_, Inner> {
-        self.inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        crate::lock_of(&self.inner)
     }
 
     /// The operator answered for session `id`: it is live for [`SESSION_TTL`], the oldest dropped past
