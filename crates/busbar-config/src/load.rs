@@ -60,13 +60,18 @@ impl std::fmt::Debug for Key {
     }
 }
 
+pub(crate) const SECRET_FILE_MAX: u64 = 16 * 1024 * 1024;
+fn read_secret_file(path: &Path) -> Option<String> {
+    (std::fs::metadata(path).ok()?.len() <= SECRET_FILE_MAX)
+        .then(|| std::fs::read_to_string(path).ok())?
+}
+
 impl Key {
-    /// The key's value now (`None`: its variable is unset or empty, its file unreadable or empty, a dynamic module
-    /// reference resolved by custody, or `none`).
+    /// The resolved secret text (`env:` / `file:` / inline), `None` when unset, unreadable, over-bound, or blank.
     pub fn value(&self) -> Option<String> {
         let text = match self {
             Key::Env(name) => std::env::var(name).ok()?,
-            Key::File(path) => std::fs::read_to_string(path).ok()?.trim_end().to_owned(),
+            Key::File(path) => read_secret_file(path)?.trim_end().to_owned(),
             Key::Text(text) => return Some(text.clone()),
             Key::Module { .. } | Key::None => return None,
         };
@@ -77,8 +82,8 @@ impl Key {
     pub fn is_blank(&self) -> bool {
         match self {
             Key::Env(name) => std::env::var(name).ok(),
-            Key::File(path) => std::fs::read_to_string(path).ok(),
-            Key::Module { .. } | Key::Text(_) | Key::None => None,
+            Key::File(path) => read_secret_file(path),
+            _ => None,
         }
         .is_some_and(|text| text.trim().is_empty())
     }
