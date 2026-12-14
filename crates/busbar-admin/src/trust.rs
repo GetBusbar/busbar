@@ -37,6 +37,7 @@ const HEADER_CURSOR_MAX: usize = 11 * 1024 + 512;
 const LIST_OP: &str = "trust";
 
 /// One applied ruling's answer, replayed for its `Idempotency-Key`: when, the bytes the key bound, the answer.
+#[derive(Clone)]
 pub(crate) struct Held {
     pub(crate) at: u64,
     pub(crate) digest: [u8; 32],
@@ -135,6 +136,132 @@ pub(crate) async fn route(
     Some(replayable(&by, verb, &bound, decision, replayed).await)
 }
 
+pub(crate) struct IdempCfg<'a> {
+    pub(crate) table: &'a Mutex<BTreeMap<(String, String), Held>>,
+    pub(crate) schema: &'a str,
+    pub(crate) replay_secs: u64,
+    pub(crate) replayed_msg: &'a str,
+}
+
+/// Shared async durable idempotency gate (used by both trust rulings and key mint/rotate).
+/// Never holds `cfg.table` across Store I/O; coordinates concurrent in-flight keys per `(actor, key)`.
+pub(crate) async fn idemp_guard(
+    store: Option<&std::sync::Arc<busbar_engine::store::CoreStore>>,
+    cfg: IdempCfg<'_>,
+    (slot, skey, digest): ((String, String), [u8; 32], [u8; 32]),
+    run: impl std::future::Future<Output = (Answer, bool, bool)>,
+) -> (Answer, Option<Held>) {
+    const INST: &str = "busbar.idemp";
+    let not_applied = |answer: Answer| answer.with(EFFECT, "not_applied");
+    let (dh, now) = (crate::hex(&digest), crate::now_secs());
+    let (in_val, done_val, indet_val) = (
+        format!("in_flight|{dh}").into_bytes(),
+        format!("applied|{dh}").into_bytes(),
+        format!("not_applied|{dh}").into_bytes(),
+    );
+    let conflict = |code, msg| (not_applied(Answer::conflict(code, msg)), None);
+    let mismatch = || {
+        conflict(
+            "idempotency_mismatch",
+            "this Idempotency-Key was already used with a different request body",
+        )
+    };
+    let in_flight = || {
+        conflict(
+            "idempotency_in_flight",
+            "a request with this Idempotency-Key is already in flight",
+        )
+    };
+    let indet = || {
+        conflict(
+            "outcome_not_applied",
+            "previous attempt with this Idempotency-Key had an indeterminate outcome; inspect state before retrying with a new key",
+        )
+    };
+    {
+        let mut held = cfg.table.lock().unwrap_or_else(PoisonError::into_inner);
+        held.retain(|_, h| h.status <= 1 || now.saturating_sub(h.at) < cfg.replay_secs);
+        if let Some(first) = held.get(&slot) {
+            return if first.digest != digest {
+                mismatch()
+            } else if first.status == 0 {
+                in_flight()
+            } else if first.status == 1 {
+                indet()
+            } else {
+                (first.replay(), Some(first.clone()))
+            };
+        }
+        held.insert(slot.clone(), Held::pending(now, digest));
+    }
+    if let Some(s) = store {
+        let release = |res: (Answer, Option<Held>)| {
+            cfg.table
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&slot);
+            res
+        };
+        let unavail = |m: &str| {
+            release((
+                not_applied(Answer::refuse(503, "store_unavailable", m)),
+                None,
+            ))
+        };
+        match busbar_engine::store::host_get(s, INST, cfg.schema, &skey).await {
+            Ok(Some(prev)) => {
+                let txt = String::from_utf8_lossy(&prev);
+                let (state, hx) = txt.split_once('|').unwrap_or(("", ""));
+                if hx != dh {
+                    return release(mismatch());
+                }
+                return release(match state {
+                    "applied" => (
+                        Answer::conflict("idempotency_replayed", cfg.replayed_msg)
+                            .with(EFFECT, "applied"),
+                        None,
+                    ),
+                    "not_applied" => indet(),
+                    _ => in_flight(),
+                });
+            }
+            Ok(None) => {
+                match busbar_engine::store::host_cas(s, INST, cfg.schema, &skey, None, &in_val)
+                    .await
+                {
+                    Ok(true) => {}
+                    Ok(false) => return release(in_flight()),
+                    Err(_) => return unavail("cannot claim Idempotency-Key in store"),
+                }
+            }
+            Err(_) => return unavail("cannot check Idempotency-Key in store"),
+        }
+    }
+    let (answer, applied, is_indet) = run.await;
+    {
+        let mut held = cfg.table.lock().unwrap_or_else(PoisonError::into_inner);
+        if applied {
+            held.insert(slot, Held::from_answer(crate::now_secs(), digest, &answer));
+        } else if is_indet {
+            held.insert(slot, Held::indeterminate(crate::now_secs(), digest));
+        } else {
+            held.remove(&slot);
+        }
+    }
+    if let Some(s) = store {
+        let _ = if applied {
+            busbar_engine::store::host_cas(s, INST, cfg.schema, &skey, Some(&in_val), &done_val)
+                .await
+        } else if is_indet {
+            busbar_engine::store::host_cas(s, INST, cfg.schema, &skey, Some(&in_val), &indet_val)
+                .await
+        } else {
+            busbar_engine::store::host_del_if(s, INST, cfg.schema, &skey, &in_val).await
+        };
+    }
+    (answer, None)
+}
+
 /// rc1's `replayable`: with no `Idempotency-Key` the ruling runs; a key seen within the window with the same bytes
 /// answers what the first ruling answered (`idempotent-replayed: true`), with other bytes `idempotency_mismatch`,
 /// and while the first is still deciding `idempotency_in_flight`. Only an applied ruling's answer is kept.
@@ -145,141 +272,38 @@ pub(crate) async fn replayable(
     decide: impl std::future::Future<Output = (Answer, bool)>,
     replayed: fn(&By<'_>, &str, &Held),
 ) -> Answer {
-    let not_applied = |answer: Answer| answer.with(EFFECT, "not_applied");
     let Some(key) = by.operation else {
         return decide.await.0;
     };
     let valid = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-');
     if key.len() > 128 || !key.bytes().all(valid) {
-        return not_applied(Answer::bad(
+        return Answer::bad(
             "malformed_body",
             "Idempotency-Key must be 1 to 128 of A-Z a-z 0-9 . _ : -",
-        ));
+        )
+        .with(EFFECT, "not_applied");
     }
-    let (digest, now) = (busbar_crypto::sha256(bound), crate::now_secs());
-    let dh = crate::hex(&digest);
+    let digest = busbar_crypto::sha256(bound);
     let slot = (by.actor.to_owned(), format!("{verb}:{key}"));
     let skey = busbar_crypto::sha256(format!("{}\0{verb}\0{key}", by.actor).as_bytes());
-    let (in_val, done_val, indet_val) = (
-        format!("in_flight|{dh}").into_bytes(),
-        format!("applied|{dh}").into_bytes(),
-        format!("not_applied|{dh}").into_bytes(),
-    );
-    let store = by.node.store();
-    {
-        let mut held = REPLAYS.lock().unwrap_or_else(PoisonError::into_inner);
-        held.retain(|_, h| h.status <= 1 || now.saturating_sub(h.at) < REPLAY_SECS);
-        if let Some(first) = held.get(&slot) {
-            if first.digest != digest {
-                return not_applied(Answer::conflict(
-                    "idempotency_mismatch",
-                    "this Idempotency-Key was already used with a different request body",
-                ));
-            }
-            if first.status == 0 {
-                return not_applied(Answer::conflict(
-                    "idempotency_in_flight",
-                    "a request with this Idempotency-Key is already in flight",
-                ));
-            }
-            if first.status == 1 {
-                return not_applied(Answer::conflict(
-                    "outcome_not_applied",
-                    "previous attempt with this Idempotency-Key had an indeterminate outcome; inspect state before retrying with a new key",
-                ));
-            }
-            replayed(by, verb, first);
-            return first.replay();
-        }
-        if let Some(s) = store {
-            let unavail = |m: &str| not_applied(Answer::refuse(503, "store_unavailable", m));
-            match busbar_engine::store::host_get_sync(s, "busbar.idemp", "trust.v1", &skey) {
-                Ok(Some(prev)) => {
-                    let txt = String::from_utf8_lossy(&prev);
-                    let (state, hx) = txt.split_once('|').unwrap_or(("", ""));
-                    if hx != dh {
-                        return not_applied(Answer::conflict(
-                            "idempotency_mismatch",
-                            "this Idempotency-Key was already used with a different request body",
-                        ));
-                    }
-                    return match state {
-                        "applied" => Answer::conflict(
-                            "idempotency_replayed",
-                            "this Idempotency-Key was already applied",
-                        )
-                        .with(EFFECT, "applied"),
-                        "not_applied" => not_applied(Answer::conflict(
-                            "outcome_not_applied",
-                            "previous attempt with this Idempotency-Key had an indeterminate outcome; inspect state before retrying with a new key",
-                        )),
-                        _ => not_applied(Answer::conflict(
-                            "idempotency_in_flight",
-                            "a request with this Idempotency-Key is already in flight",
-                        )),
-                    };
-                }
-                Ok(None) => {
-                    match busbar_engine::store::host_cas_sync(
-                        s,
-                        "busbar.idemp",
-                        "trust.v1",
-                        &skey,
-                        None,
-                        &in_val,
-                    ) {
-                        Ok(true) => {}
-                        Ok(false) => {
-                            return not_applied(Answer::conflict(
-                                "idempotency_in_flight",
-                                "a request with this Idempotency-Key is already in flight",
-                            ))
-                        }
-                        Err(_) => return unavail("cannot claim Idempotency-Key in store"),
-                    }
-                }
-                Err(_) => return unavail("cannot check Idempotency-Key in store"),
-            }
-        }
-        held.insert(slot.clone(), Held::pending(now, digest));
-    }
-    let (answer, applied) = decide.await;
-    let mut held = REPLAYS.lock().unwrap_or_else(PoisonError::into_inner);
-    if applied {
-        held.insert(slot, Held::from_answer(now, digest, &answer));
-        if let Some(s) = store {
-            let _ = busbar_engine::store::host_cas_sync(
-                s,
-                "busbar.idemp",
-                "trust.v1",
-                &skey,
-                Some(&in_val),
-                &done_val,
-            );
-        }
-    } else if answer.status >= 500 {
-        held.insert(slot, Held::indeterminate(now, digest));
-        if let Some(s) = store {
-            let _ = busbar_engine::store::host_cas_sync(
-                s,
-                "busbar.idemp",
-                "trust.v1",
-                &skey,
-                Some(&in_val),
-                &indet_val,
-            );
-        }
-    } else {
-        held.remove(&slot);
-        if let Some(s) = store {
-            let _ = busbar_engine::store::host_del_if_sync(
-                s,
-                "busbar.idemp",
-                "trust.v1",
-                &skey,
-                &in_val,
-            );
-        }
+    let (answer, first) = idemp_guard(
+        by.node.store(),
+        IdempCfg {
+            table: &REPLAYS,
+            schema: "trust.v1",
+            replay_secs: REPLAY_SECS,
+            replayed_msg: "this Idempotency-Key was already applied",
+        },
+        (slot, skey, digest),
+        async move {
+            let (ans, applied) = decide.await;
+            let indet = !applied && ans.status >= 500;
+            (ans, applied, indet)
+        },
+    )
+    .await;
+    if let Some(first) = first {
+        replayed(by, verb, &first);
     }
     answer
 }

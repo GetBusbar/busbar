@@ -114,7 +114,6 @@ pub trait TransportPort: Send + Sync + 'static {
     /// The one output call. `pieces` = the contract's piece set (E_HEAD | E_BODY | E_TRAILERS | E_END in
     /// one call, or E_RESET, E_REFUSE, E_CLOSE, E_CONSUMED); `credit` = the bytes of credit given with
     /// E_CONSUMED, else 0; `parts` = one entry per byte-carrying piece in the set.
-    #[allow(clippy::too_many_arguments)]
     fn emit(
         &self,
         s: &mut TransportSession,

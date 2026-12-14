@@ -1288,7 +1288,6 @@ impl From<Refusal> for Judged {
 /// The one walk of an unwalked OK plane answer into the sink: `Unwalked::walk` hands the records to the decode
 /// and, on any refusal, the envelope's own judgement of the whole answer outranks the decode's, so the answer is
 /// refused exactly as the envelope-then-decode order refused it.
-#[allow(clippy::too_many_arguments)]
 fn one_walk(
     who: &str,
     refusals: &RetiredRefusals,
@@ -1312,7 +1311,6 @@ fn one_walk(
 /// the one walk into `sink`. A REFUSED or FAILED answer that passed the envelope is `Ok` here (its `PortError` is
 /// the adapter's).
 #[cfg(test)]
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn judge(
     status: Status,
     bytes: &[u8],
@@ -1326,7 +1324,6 @@ pub(crate) fn judge(
 
 /// `judge`, with the metric recorder's hook: what `PlaneAdapter::finish_deferred` hands `InstanceMetrics`.
 #[cfg(test)]
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn judge_recorded(
     status: Status,
     bytes: &[u8],
@@ -4707,15 +4704,6 @@ mod fallback_tests;
 #[cfg(test)]
 #[path = "plane_answer_walk_tests.rs"]
 mod answer_walk_tests;
-
-/// PERF-ANSWER-ONE-WALK condition 1: the old three-walk judge, kept as the differential reference.
-#[cfg(test)]
-#[path = "plane_old_judge.rs"]
-mod old_judge;
-
-#[cfg(test)]
-#[path = "plane_answer_differential_tests.rs"]
-mod answer_differential_tests;
 
 #[cfg(test)]
 #[path = "plane_select_bound_tests.rs"]

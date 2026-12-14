@@ -22,7 +22,6 @@ super::proxy!(Export);
 
 impl Proxy {
     /// `blobs[0]` = `batch`; `lines` is the count of lines in it.
-    #[allow(clippy::too_many_arguments)]
     pub fn deliver<'a, N: Needs>(
         &'a self,
         drv: &'a mut Driver<'a, N>,
