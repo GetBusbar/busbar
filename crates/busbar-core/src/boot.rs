@@ -515,14 +515,6 @@ pub(crate) fn validate(built_in: &[Linked], argv: &Argv) -> u8 {
     for line in &settled.migration {
         println!("migration: {line}");
     }
-    if settled.upgraded {
-        println!(
-            "migration: {} predates 1.6.0: validated as boot upgrades it in memory; boot rewrites it in place and \
-             keeps the original as {} (this command writes nothing)",
-            path.display(),
-            busbar_config::upgrade::backup_path(&path).display()
-        );
-    }
     let mut images = match crate::admit_all(built_in) {
         Ok(images) => images,
         Err(refusal) => {
@@ -1206,48 +1198,6 @@ fn boot(
                 .admin("egress.dial_refused", &resource, "rejected", "system");
         }
     }));
-    // Every instance opened: a 1.5.5 document is written upgraded now, its original kept sealed (rc1's first boot),
-    // and the upgrade's lines are said once.
-    match busbar_config::stamp::write_back(
-        &config_path,
-        argv.config_only,
-        &settled.read.0,
-        busbar_engine::atrest::Sealer::load,
-    )? {
-        busbar_config::stamp::Wrote::Stamped => {
-            for line in &settled.migration {
-                log("WARN", line);
-            }
-            // Verify any 1.5.5 jwt-bearer key-file converted to `{ file: <path> }` through the real
-            // `file` secret plugin so an over-bound file fails after write-back with BUSBAR-8020 (SA-14).
-            for provider in &settled.providers {
-                if provider.style.as_deref() != Some("jwt-bearer") {
-                    continue;
-                }
-                let Some(busbar_config::Key::Env(var)) = &provider.api_key else {
-                    continue;
-                };
-                let Ok(val) = std::env::var(var) else {
-                    continue;
-                };
-                if val.trim_start().starts_with('{') {
-                    continue;
-                }
-                let file_key = busbar_config::Key::File(std::path::PathBuf::from(val));
-                if let Err((code, _)) = custody.resolve_key_coded_sync(&file_key) {
-                    let class = busbar_engine::secrets::SecretCustody::class_text(code);
-                    return Err(Refused::One(Refusal::new(
-                        8020,
-                        format!(
-                            "provider '{}' api_key (secret module 'file') did not resolve: {class}",
-                            provider.name
-                        ),
-                    )));
-                }
-            }
-        }
-        busbar_config::stamp::Wrote::Nothing => {}
-    }
     if !argv.config_only {
         if let Some(settled_bag) = store.as_ref().and_then(|s| s.store().settled_config()) {
             busbar_config::stamp::write_back_store_settings(&config_path, settled_bag)?;

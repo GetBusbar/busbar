@@ -368,6 +368,7 @@ mysql = "MySQL store uses native client authentication and TLS that cannot use a
 
 [dev-dependencies]
 busbar-config = { path = "../../crates/busbar-config" }
+busbar-migrate = { path = "../../tools/busbar-migrate" }
 busbar-hook-ranking = { workspace = true }
 busbar-plugin-loader = { path = "../../crates/plugin-loader", features = ["test-support"] }
 busbar-ports = { path = "../../crates/busbar-ports" }

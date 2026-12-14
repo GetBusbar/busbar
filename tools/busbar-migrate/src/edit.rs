@@ -123,7 +123,7 @@ pub(crate) fn flow(value: &Value, out: &mut String) {
             out.push(']');
         }
         Value::Text(text) if !needs_quotes(text) => out.push_str(text),
-        Value::Text(_) => crate::load::json(value, out),
+        Value::Text(_) => busbar_config::load::json(value, out),
         Value::Tag(_, inner) => flow(inner, out),
         Value::Float(f) if f.is_finite() => {
             let s = f.to_string();
@@ -132,7 +132,7 @@ pub(crate) fn flow(value: &Value, out: &mut String) {
                 out.push_str(".0");
             }
         }
-        other => crate::load::json(other, out),
+        other => busbar_config::load::json(other, out),
     }
 }
 

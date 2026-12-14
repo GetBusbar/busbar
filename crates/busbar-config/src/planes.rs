@@ -979,11 +979,7 @@ impl Settled {
                 let repeatable = entry.get("repeatable").and_then(Value::as_bool);
                 let fallback = entry
                     .get("on_exhausted")
-                    .and_then(|v| {
-                        v.get("fallback_set")
-                            .or_else(|| v.get(crate::upgrade::LEGACY_FALLBACK_KEY))
-                            .or_else(|| v.get("fallback"))
-                    })
+                    .and_then(|v| v.get("fallback_set").or_else(|| v.get("fallback")))
                     .and_then(Value::as_str)
                     .map(str::to_owned);
                 let explicit_weights =
