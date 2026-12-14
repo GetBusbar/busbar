@@ -1476,11 +1476,20 @@ async fn serve_conn_h2<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
         Rc::new(Notify::new()),
         Rc::new(Notify::new()),
     );
-    let active = Rc::new(Cell::new(0usize));
+    let active_tasks: Rc<RefCell<std::collections::HashMap<u64, tokio::task::AbortHandle>>> =
+        Rc::new(RefCell::new(std::collections::HashMap::new()));
     let _close_guard = H2Drop({
-        let (s, f) = (Rc::clone(&shared), Rc::clone(&flushed_notify));
+        let (s, t, f) = (
+            Rc::clone(&shared),
+            Rc::clone(&active_tasks),
+            Rc::clone(&flushed_notify),
+        );
         move || {
             s.borrow_mut().write_err = true;
+            let handles: Vec<_> = t.borrow_mut().drain().map(|(_, h)| h).collect();
+            for h in handles {
+                h.abort();
+            }
             f.notify_waiters();
         }
     });
@@ -1490,8 +1499,19 @@ async fn serve_conn_h2<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
         }
         {
             let mut st = shared.borrow_mut();
+            let tasks = active_tasks.borrow();
             for stream in inbox.resets.drain(..) {
-                st.reset_streams.insert(stream);
+                inbox.done.retain(|req| {
+                    let drop_it = req.stream == stream;
+                    if drop_it {
+                        let held = inbox.held_body_bytes.get().saturating_sub(req.body.len());
+                        inbox.held_body_bytes.set(held);
+                    }
+                    !drop_it
+                });
+                if tasks.contains_key(&stream) {
+                    st.reset_streams.insert(stream);
+                }
             }
         }
         flushed_notify.notify_waiters();
@@ -1503,15 +1523,14 @@ async fn serve_conn_h2<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
         if draining {
             return;
         }
-        while active.get() < H2_MAX_CONCURRENT {
+        while active_tasks.borrow().len() < H2_MAX_CONCURRENT {
             let Some(request) = inbox.done.pop_front() else {
                 break;
             };
-            active.set(active.get() + 1);
             let stream = request.stream;
             let body_len = request.body.len();
-            let (a, d, ex, s_drop, held) = (
-                Rc::clone(&active),
+            let (t_drop, d, ex, s_drop, held) = (
+                Rc::clone(&active_tasks),
                 Rc::clone(&done_notify),
                 Arc::clone(&exchange),
                 Rc::clone(&shared),
@@ -1527,15 +1546,17 @@ async fn serve_conn_h2<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
             };
             let guard = H2Drop(move || {
                 s_drop.borrow_mut().reset_streams.remove(&stream);
+                t_drop.borrow_mut().remove(&stream);
                 held.set(held.get().saturating_sub(body_len));
-                a.set(a.get().saturating_sub(1));
                 d.notify_one();
             });
-            drop(tokio::task::spawn_local(async move {
+            let handle = tokio::task::spawn_local(async move {
                 let _g = guard;
                 ex.serve(&request, &mut answer).await;
                 let _ = answer.flush().await;
-            }));
+            })
+            .abort_handle();
+            active_tasks.borrow_mut().insert(stream, handle);
         }
     };
     let ingest = |inbox: &mut Inbox, input: &mut Vec<u8>, buf: &[u8]| -> Result<(), String> {
@@ -1576,7 +1597,7 @@ async fn serve_conn_h2<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
             continue;
         }
         if (draining || rd_eof || shared.borrow().close)
-            && active.get() == 0
+            && active_tasks.borrow().is_empty()
             && (draining || inbox.done.is_empty())
         {
             let _ = wr.shutdown().await;
@@ -1592,7 +1613,7 @@ async fn serve_conn_h2<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
                 inbox.held_body_bytes.set(0);
             }
             () = flush_notify.notified() => {}
-            () = done_notify.notified(), if active.get() > 0 => spawn_ready(&mut inbox, draining),
+            () = done_notify.notified(), if !active_tasks.borrow().is_empty() => spawn_ready(&mut inbox, draining),
             read = read_or_wake(&mut rd, &mut chunk, cur_wake, &mut sleep), if can_read => {
                 let Some(read) = read else {
                     let res = {

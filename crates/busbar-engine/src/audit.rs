@@ -36,10 +36,7 @@ pub use prices::{Amended, Correction};
 
 use crate::store::{Op, Scope};
 
-/// A lock or a read or write guard taken, a poisoned one as it stands.
-pub(crate) fn lock<T>(held: &Mutex<T>) -> MutexGuard<'_, T> {
-    held.lock().unwrap_or_else(PoisonError::into_inner)
-}
+pub(crate) use crate::lock_of as lock;
 
 fn read<T>(held: &RwLock<T>) -> RwLockReadGuard<'_, T> {
     held.read().unwrap_or_else(PoisonError::into_inner)

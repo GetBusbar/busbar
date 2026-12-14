@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::OpenOptions;
 use std::io::Write as _;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use busbar_config::{ExportDest, Settled};
@@ -499,9 +499,7 @@ fn export_err(name: &str, text: &str) -> Refusal {
     Refusal::new(EXPORT_INVALID, format!("export.{name}: {text}"))
 }
 
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(PoisonError::into_inner)
-}
+use crate::lock_of as lock;
 
 fn check_metrics_gate(
     name: &str,

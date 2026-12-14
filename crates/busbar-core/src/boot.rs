@@ -433,6 +433,33 @@ fn servings(
 
 /// An apply's or reload's next generation (`settled`), judged, opened and compiled as boot judges, opens and
 /// compiles it: the plane servings over `transport`, or every refusal.
+fn open_chains(
+    images: &[Image],
+    settled: &busbar_config::Settled,
+    opening: &busbar_host::needs::Opening,
+    custody: &busbar_engine::secrets::SecretCustody,
+) -> Result<(busbar_engine::Chain, busbar_engine::Chain, Vec<String>), Refusal> {
+    let ops = busbar_host::image::dir::operator_modules(images);
+    let op_refs: Vec<&str> = ops.iter().map(String::as_str).collect();
+    let chains = settled.chains_with_operators(&op_refs);
+    if chains.data.is_empty() {
+        return Err(Refusal::new(BOOT_FATAL, busbar_engine::authn::EMPTY_CHAIN));
+    }
+    let acc = provider_accept(settled);
+    let (data, mut said) = busbar_engine::Chain::open_granting(
+        images,
+        &chains.data,
+        &settled.issued_kinds(),
+        Some(opening),
+        Some(custody),
+        &acc,
+    )?;
+    let (admin, more) =
+        busbar_engine::Chain::open(images, &chains.admin, Some(opening), Some(custody), &acc)?;
+    said.extend(more);
+    Ok((data, admin, said))
+}
+
 fn rebuild(
     images: &[Image],
     settled: &busbar_config::Settled,
@@ -440,7 +467,14 @@ fn rebuild(
     store: Option<&Arc<busbar_engine::store::CoreStore>>,
     live_store: &(String, String),
     opening: &busbar_host::needs::Opening,
-) -> Result<(Vec<busbar_engine::Serving>, busbar_engine::Chain), Vec<String>> {
+) -> Result<
+    (
+        Vec<busbar_engine::Serving>,
+        busbar_engine::Chain,
+        busbar_engine::Chain,
+    ),
+    Vec<String>,
+> {
     let (planes, words) = declared(images);
     let specs: Vec<busbar_config::Plane> = planes.iter().map(|(_, plane)| plane.clone()).collect();
     let mut refusals = judge_config(images, settled, &specs, &words);
@@ -468,22 +502,8 @@ fn rebuild(
     if !refusals.is_empty() {
         return Err(refusals);
     }
-    let ops = busbar_host::image::dir::operator_modules(images);
-    let op_refs: Vec<&str> = ops.iter().map(String::as_str).collect();
-    let chains = settled.chains_with_operators(&op_refs);
-    if chains.data.is_empty() {
-        return Err(vec![busbar_engine::authn::EMPTY_CHAIN.to_owned()]);
-    }
-    // The data chain opens as boot opens it; one that does not open refuses the apply, nothing changed.
-    let (chain, said) = busbar_engine::Chain::open_granting(
-        images,
-        &chains.data,
-        &settled.issued_kinds(),
-        Some(opening),
-        Some(&custody),
-        &provider_accept(settled),
-    )
-    .map_err(|refusal| vec![refusal.to_string()])?;
+    let (chain, admin_chain, said) =
+        open_chains(images, settled, opening, &custody).map_err(|r| vec![r.to_string()])?;
     for line in &said {
         log("WARN", line);
     }
@@ -498,7 +518,7 @@ fn rebuild(
         Some(&custody),
     )
     .map_err(|line| vec![line])?;
-    Ok((servings, chain))
+    Ok((servings, chain, admin_chain))
 }
 
 /// `--validate`: rc1's report on stdout and 0, or the refusal on stderr and 1. An unstamped document's upgrade
@@ -1073,28 +1093,10 @@ fn boot(
     // The key-token signing secret (`auth.signing_key`), read before any listener is bound: one that does not
     // resolve, or is no 32-byte secret, refuses boot.
     let signer = busbar_engine::tokens::Signer::configured(&settled).map_err(boot_fatal)?;
-    // Recompute chains after dynamic plugins loaded so a dropped-in operator module joins default admin_auth.
-    let ops = busbar_host::image::dir::operator_modules(&images);
-    let op_refs: Vec<&str> = ops.iter().map(String::as_str).collect();
-    let chains = settled.chains_with_operators(&op_refs);
     // Authenticate (step 4): the data and admin chains, opened over the linked auth images before any listener is
     // bound; an instance that does not open refuses the boot.
-    let (data_chain, said) = busbar_engine::Chain::open_granting(
-        &images,
-        &chains.data,
-        &settled.issued_kinds(),
-        Some(&opening),
-        Some(&custody),
-        &provider_accept(&settled),
-    )?;
-    let (admin_chain, more) = busbar_engine::Chain::open(
-        &images,
-        &chains.admin,
-        Some(&opening),
-        Some(&custody),
-        &provider_accept(&settled),
-    )?;
-    for line in said.iter().chain(&more) {
+    let (data_chain, admin_chain, said) = open_chains(&images, &settled, &opening, &custody)?;
+    for line in &said {
         log("WARN", line);
     }
     let upgrade_transports: Vec<(String, Arc<Transport>)> = images

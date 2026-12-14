@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 
 use busbar_engine::audit::{instance_of, AdminRow};
 use busbar_engine::trust::{KeyRow, Reviewed, Ruling, Undecided};
@@ -189,7 +189,7 @@ pub(crate) async fn idemp_guard(
             if self.3 == 2 {
                 return;
             }
-            let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut held = crate::lock_of(self.0);
             if self.3 == 0 {
                 held.remove(&self.1);
             } else {
@@ -201,8 +201,8 @@ pub(crate) async fn idemp_guard(
         }
     }
     {
-        let mut held = cfg.table.lock().unwrap_or_else(PoisonError::into_inner);
-        held.retain(|_, h| now.saturating_sub(h.at) < cfg.replay_secs);
+        let mut held = crate::lock_of(cfg.table);
+        held.retain(|_, h| h.status == 0 || now.saturating_sub(h.at) < cfg.replay_secs);
         if let Some(first) = held.get(&slot) {
             return match first.status {
                 _ if first.digest != digest => mismatch(),
@@ -268,7 +268,7 @@ pub(crate) async fn idemp_guard(
         false
     };
     {
-        let mut held = cfg.table.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut held = crate::lock_of(cfg.table);
         if applied {
             held.insert(slot, Held::from_answer(crate::now_secs(), digest, &answer));
         } else if is_indet || store_failed {

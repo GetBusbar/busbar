@@ -146,6 +146,29 @@ pub(crate) fn wlock<T>(lock: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
     lock.write().unwrap_or_else(PoisonError::into_inner)
 }
 
+pub(crate) fn lock_of<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub(crate) fn chain_verifiers(chain: &Chain) -> Vec<Verifier> {
+    chain
+        .0
+        .iter()
+        .filter_map(|link| match link {
+            Link::Plugin {
+                name,
+                auth,
+                operator,
+            } => Some(Verifier {
+                name: name.clone(),
+                auth: Arc::clone(auth),
+                operator: *operator,
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Who the admin chain says the caller is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Who {
@@ -334,7 +357,8 @@ impl LoadedPlugin {
 
 /// An apply's or reload's next generation, judged, opened and compiled as boot does: the plane servings, or every
 /// refusal.
-pub type Rebuild = dyn Fn(&Settled) -> Result<(Vec<Serving>, Chain), Vec<String>> + Send + Sync;
+pub type Rebuild =
+    dyn Fn(&Settled) -> Result<(Vec<Serving>, Chain, Chain), Vec<String>> + Send + Sync;
 
 /// The core's [`Rebuild`], when this node can publish a changed configuration.
 struct Rebuilder(Box<Rebuild>);
@@ -391,8 +415,8 @@ pub struct Admin {
     boot_source: String,
     /// The provider catalog text currently serving (from overlay or disk).
     live_providers: RwLock<String>,
-    /// Every auth plugin instance the booted admin chain holds.
-    verifiers: Vec<Verifier>,
+    /// Every auth plugin instance the live admin chain holds (refreshed on apply/reload).
+    verifiers: RwLock<Vec<Verifier>>,
     /// The groups, and the configuration generation.
     groups: Groups,
     /// The configuration in force, and the provider library's file.
@@ -457,22 +481,7 @@ impl Admin {
     ) -> Self {
         let started_at_ms = now_ms();
         let incarnation = busbar_crypto::random::<16>().ok().map(|bytes| hex(&bytes));
-        let verifiers: Vec<Verifier> = chain
-            .0
-            .iter()
-            .filter_map(|link| match link {
-                Link::Plugin {
-                    name,
-                    auth,
-                    operator,
-                } => Some(Verifier {
-                    name: name.clone(),
-                    auth: Arc::clone(auth),
-                    operator: *operator,
-                }),
-                _ => None,
-            })
-            .collect();
+        let verifiers = chain_verifiers(&chain);
         let parsed_doc = yaml::from_str::<Value>(&settled.source.0).unwrap_or(Value::Null);
         let locked = parsed_doc.at_bool("config", "locked") == Some(true);
         let (init_settings, init_hooks) = control::overlay_caches(&parsed_doc, &["security"]);
@@ -503,7 +512,7 @@ impl Admin {
             live_providers: RwLock::new(
                 std::fs::read_to_string(&settled.providers_path).unwrap_or_default(),
             ),
-            verifiers,
+            verifiers: RwLock::new(verifiers),
             groups: Groups::from_config(&settled.source.0),
             live: RwLock::new(Live::from_settled(settled)),
             providers_path: settled.providers_path.clone(),
@@ -654,7 +663,10 @@ impl Admin {
     #[must_use]
     pub fn rebuilding(
         mut self,
-        rebuild: impl Fn(&Settled) -> Result<(Vec<Serving>, Chain), Vec<String>> + Send + Sync + 'static,
+        rebuild: impl Fn(&Settled) -> Result<(Vec<Serving>, Chain, Chain), Vec<String>>
+            + Send
+            + Sync
+            + 'static,
     ) -> Self {
         self.rebuild = Some(Rebuilder(Box::new(rebuild)));
         self
@@ -1654,7 +1666,7 @@ mod tests {
             boot_chain: RwLock::new(initial_chain),
             boot_source: String::new(),
             live_providers: RwLock::new(String::new()),
-            verifiers: Vec::new(),
+            verifiers: RwLock::new(Vec::new()),
             groups: Groups::default(),
             live: RwLock::new(Live {
                 configured: String::from(r#""planes":[]"#),

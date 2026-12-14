@@ -20,7 +20,7 @@
 //! store answers the verdict it recorded, never applying it twice.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use busbar_host::store::{
     AttemptId, CandidateHead, Condition, Failure, Mutation, ReadOut, ScanOut, ScanRequest, Store,
@@ -371,7 +371,7 @@ struct Lease<'s> {
 
 impl Drop for Lease<'_> {
     fn drop(&mut self) {
-        let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut slots = crate::lock_of(self.slots);
         slots.push((self.slot, self.seq + 1));
     }
 }
@@ -629,7 +629,7 @@ impl CoreStore {
         const PARKED_TTL: std::time::Duration = std::time::Duration::from_secs(120);
         let mut reclaimed = Vec::new();
         {
-            let mut parked = self.parked.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut parked = crate::lock_of(&self.parked);
             parked.retain(|_, p| {
                 if !p.sending && p.parked_at.elapsed() >= PARKED_TTL {
                     reclaimed.push((p.head.slot, p.head.seq + 1));
@@ -640,7 +640,7 @@ impl CoreStore {
             });
         }
         if !reclaimed.is_empty() {
-            let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut slots = crate::lock_of(&self.slots);
             slots.extend(reclaimed);
         }
     }
@@ -648,7 +648,7 @@ impl CoreStore {
     fn attempt(&self, conditions: Vec<Row>, writes: Vec<Row>) -> Result<Attempt<'_>, StoreError> {
         self.reclaim_parked();
         let lease = {
-            let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut slots = crate::lock_of(&self.slots);
             let (slot, seq) = slots.pop().ok_or(StoreError::Busy)?;
             Lease {
                 slots: &self.slots,
@@ -852,7 +852,7 @@ impl CoreStore {
             writes,
         } = attempt;
         head.time = Some(time);
-        let mut parked = self.parked.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut parked = crate::lock_of(&self.parked);
         if let std::collections::hash_map::Entry::Vacant(slot) = parked.entry(logical) {
             // The slot stays leased while the attempt is kept: it goes back when the attempt is decided.
             std::mem::forget(lease);
@@ -872,7 +872,7 @@ impl CoreStore {
     /// while it is uncertain (it stays kept) or another call is sending it.
     async fn resume(&self, logical: [u8; 32]) -> Result<Option<Verdict>, StoreError> {
         let kept = {
-            let mut parked = self.parked.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut parked = crate::lock_of(&self.parked);
             match parked.get_mut(&logical) {
                 None => return Ok(None),
                 Some(p) if p.sending => {
@@ -896,12 +896,9 @@ impl CoreStore {
                 Err(StoreError::Unavailable(why)) => last = StoreError::Unavailable(why),
                 // Decided (or refused with no effect): the attempt is dropped and its slot goes back.
                 decided => {
-                    self.parked
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .remove(&logical);
+                    crate::lock_of(&self.parked).remove(&logical);
                     std::mem::forget(sending);
-                    let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
+                    let mut slots = crate::lock_of(&self.slots);
                     slots.push((head.slot, head.seq + 1));
                     return decided.map(Some);
                 }
@@ -969,7 +966,7 @@ struct Sending<'s> {
 
 impl Drop for Sending<'_> {
     fn drop(&mut self) {
-        let mut parked = self.parked.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut parked = crate::lock_of(self.parked);
         if let Some(p) = parked.get_mut(&self.logical) {
             p.sending = false;
         }
@@ -1409,13 +1406,13 @@ pub fn check_principal_pending(store: &Arc<CoreStore>) -> Result<Option<Vec<u8>>
     host_get_sync(store, "busbar.principal-namespace", "receipt", b"pending")
 }
 
-/// Claims one replay digest in Store in a single roundtrip, deleting any swept expired digests.
+/// Claims one replay digest in Store and conditionally deletes swept expired digests only if unrenewed.
 pub fn host_claim_replay_sync(
     store: &Arc<CoreStore>,
     digest: [u8; 32],
     now: u64,
     until: u64,
-    expired: Vec<[u8; 32]>,
+    expired: Vec<([u8; 32], u64)>,
 ) -> Result<bool, String> {
     let val = until.to_be_bytes();
     run_sync(store, move |store| async move {
@@ -1429,23 +1426,28 @@ pub fn host_claim_replay_sync(
             }
         }
         let scope = Scope::host_private("busbar.replay").map_err(|e| format!("scope: {e:?}"))?;
-        let mut ops = Vec::with_capacity(2 + expired.len());
-        ops.push(op_cond(&scope, "replay.v1", &digest, prev.as_deref()));
-        ops.push(op_put(&scope, "replay.v1", &digest, &val));
-        for old in &expired {
-            if old != &digest {
-                ops.push(Op::Delete {
-                    scope: &scope,
-                    schema: "replay.v1",
-                    key: old,
-                });
-            }
-        }
-        Ok(store
-            .commit(&ops)
+        let applied = store
+            .commit(&[
+                op_cond(&scope, "replay.v1", &digest, prev.as_deref()),
+                op_put(&scope, "replay.v1", &digest, &val),
+            ])
             .await
             .map_err(|e| format!("store write: {e:?}"))?
-            == Outcome::Applied)
+            == Outcome::Applied;
+        for (old, old_exp) in expired.into_iter().filter(|(o, _)| *o != digest) {
+            let exp_bytes = old_exp.to_be_bytes();
+            let _ = store
+                .commit(&[
+                    op_cond(&scope, "replay.v1", &old, Some(&exp_bytes)),
+                    Op::Delete {
+                        scope: &scope,
+                        schema: "replay.v1",
+                        key: &old,
+                    },
+                ])
+                .await;
+        }
+        Ok(applied)
     })
 }
 

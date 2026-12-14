@@ -1457,20 +1457,21 @@ impl Storage for Kept {
     }
 
     async fn put_token(&self, token: IssuedToken) -> Result<WriteOutcome, StorageError> {
-        let access = token.access_token.clone();
+        let k = token.access_token.clone();
+        let meta = (
+            token.client_id.as_str(),
+            "tok",
+            k.as_str(),
+            token.family_id.as_deref(),
+            token.subject.as_deref(),
+            token.grant_established_at,
+        );
         self.guarded(
-            (
-                token.client_id.as_str(),
-                "tok",
-                &access,
-                token.family_id.as_deref(),
-                token.subject.as_deref(),
-                token.grant_established_at,
-            ),
+            meta,
             |b| {
-                b.tokens.insert(access.clone(), token.clone());
+                b.tokens.insert(k.clone(), token.clone());
             },
-            |b| b.tokens.remove(&access).is_some(),
+            |b| b.tokens.remove(&k).is_some(),
         )
         .await
     }
@@ -1487,20 +1488,21 @@ impl Storage for Kept {
     }
 
     async fn put_refresh_token(&self, r: RefreshTokenRecord) -> Result<WriteOutcome, StorageError> {
-        let rt = r.refresh_token.clone();
+        let k = r.refresh_token.clone();
+        let meta = (
+            r.client_id.as_str(),
+            "rt",
+            k.as_str(),
+            Some(r.family_id.as_str()),
+            r.subject.as_deref(),
+            r.grant_established_at,
+        );
         self.guarded(
-            (
-                r.client_id.as_str(),
-                "rt",
-                &rt,
-                Some(&r.family_id),
-                r.subject.as_deref(),
-                r.grant_established_at,
-            ),
+            meta,
             |b| {
-                b.refresh.insert(rt.clone(), r.clone());
+                b.refresh.insert(k.clone(), r.clone());
             },
-            |b| b.refresh.remove(&rt).is_some(),
+            |b| b.refresh.remove(&k).is_some(),
         )
         .await
     }
@@ -1525,13 +1527,17 @@ impl Storage for Kept {
         if self.family_barred(Some(&expected.family_id)).await? {
             return Ok(false);
         }
-        self.index("tok", &access.access_token, client, now).await?;
-        if let Some(f) = &access.family_id {
-            self.index("fam", f, client, now).await?;
-        }
-        if let Some(n) = next {
-            self.index("rt", &n.refresh_token, client, now).await?;
-            self.index("fam", &n.family_id, client, now).await?;
+        for (tag, k) in [("tok", access.access_token.as_str())]
+            .into_iter()
+            .chain(access.family_id.as_deref().map(|f| ("fam", f)))
+            .chain(next.into_iter().flat_map(|n| {
+                [
+                    ("rt", n.refresh_token.as_str()),
+                    ("fam", n.family_id.as_str()),
+                ]
+            }))
+        {
+            self.index(tag, k, client, now).await?;
         }
         let rotated = self
             .update(client, Some(&expected.family_id), now, |b, _| {
