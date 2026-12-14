@@ -731,6 +731,31 @@ pub enum Wrote {
     Stamped,
 }
 
+fn resolve_catalog_path(config: &Path, env_override: Option<&str>, named: Option<&str>) -> PathBuf {
+    let dir = directory(config);
+    if let Some(raw) = env_override {
+        let p = PathBuf::from(raw);
+        if !p.is_absolute() && !p.exists() {
+            let beside = dir.join(&p);
+            if beside.exists() {
+                return beside;
+            }
+        }
+        return p;
+    }
+    match named {
+        Some(raw) => {
+            let p = Path::new(raw);
+            if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                dir.join(p)
+            }
+        }
+        None => dir.join("providers.yaml"),
+    }
+}
+
 /// Strips ignored 1.5.5 catalog keys (`notes`) from the providers catalog file when present,
 /// staging the cleaned catalog for atomic publication to `providers.busbar-1.6.yaml` beside
 /// `config.yaml` and updating `providers_file:` so the original catalog stays intact for rollback.
@@ -741,23 +766,11 @@ fn sanitize_providers_file(
 ) -> Result<Option<(PathBuf, PathBuf, String)>, Refusal> {
     let dir = directory(config);
     let env_override = busbar_config::retired::providers_path();
-    let source = env_override
-        .as_deref()
-        .map(PathBuf::from)
-        .or_else(|| {
-            resolved
-                .get("providers_file")
-                .and_then(Value::as_str)
-                .map(|p| {
-                    let path = Path::new(p);
-                    if path.is_absolute() {
-                        path.to_path_buf()
-                    } else {
-                        dir.join(path)
-                    }
-                })
-        })
-        .unwrap_or_else(|| dir.join("providers.yaml"));
+    let source = resolve_catalog_path(
+        config,
+        env_override.as_deref(),
+        resolved.get("providers_file").and_then(Value::as_str),
+    );
     let Ok(raw) = fs::read_to_string(&source) else {
         return Ok(None);
     };
@@ -921,15 +934,9 @@ pub fn write_back<S: Seal>(
         Some((_, p, t)) => (t.clone(), p.clone()),
         None => {
             let env_cat = busbar_config::retired::providers_path();
-            let explicit = env_cat.is_some() || resolved.get("providers_file").is_some();
-            let p = env_cat.as_deref().map(PathBuf::from).unwrap_or_else(|| {
-                directory(config).join(
-                    resolved
-                        .get("providers_file")
-                        .and_then(Value::as_str)
-                        .unwrap_or("providers.yaml"),
-                )
-            });
+            let named = resolved.get("providers_file").and_then(Value::as_str);
+            let explicit = env_cat.is_some() || named.is_some();
+            let p = resolve_catalog_path(config, env_cat.as_deref(), named);
             let text = match fs::read_to_string(&p) {
                 Ok(t) => t,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound && !explicit => String::new(),
@@ -1330,5 +1337,58 @@ mod tests {
             b"pw-2"
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn relative_busbar_providers_env_resolves_beside_config() {
+        struct PassSeal;
+        impl Seal for PassSeal {
+            fn seal(&self, _: &Archive, _: &str, plain: &[u8]) -> Result<Vec<u8>, Refusal> {
+                Ok(plain.to_vec())
+            }
+            fn holds(&self, _: &Archive, _: &str, sealed: &[u8], plain: &[u8]) -> bool {
+                sealed == plain
+            }
+            fn open(&self, _: &Archive, _: &str, sealed: &[u8]) -> Result<Vec<u8>, Refusal> {
+                Ok(sealed.to_vec())
+            }
+            fn digest(&self, _: &[u8]) -> String {
+                String::from("deadbeef")
+            }
+        }
+        let dir =
+            std::env::temp_dir().join(format!("busbar-stamp-providers-env-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let cfg = dir.join("config.yaml");
+        let cat = dir.join("fleet-providers.yaml");
+        let key = dir.join("recovery.key");
+        let raw = "listen: 127.0.0.1:0\nproviders:\n  acme:\n    api_key: { env: ACME_KEY }\nmodels:\n  m:\n    provider: acme\n";
+        fs::write(&cfg, raw).expect("write cfg");
+        fs::write(
+            &cat,
+            "providers:\n  acme:\n    protocol: openai\n    base_url: https://api.acme.example/v1\n",
+        )
+        .expect("write cat");
+        fs::write(&key, [7u8; 32]).expect("write key");
+
+        let prior_prov = std::env::var_os("BUSBAR_PROVIDERS");
+        let prior_key = std::env::var_os(RECOVERY_KEY_ENV);
+        std::env::set_var("BUSBAR_PROVIDERS", "fleet-providers.yaml");
+        std::env::set_var(RECOVERY_KEY_ENV, &key);
+        let res = write_back(&cfg, false, raw, |_, _| Ok(PassSeal));
+        match prior_prov {
+            Some(v) => std::env::set_var("BUSBAR_PROVIDERS", v),
+            None => std::env::remove_var("BUSBAR_PROVIDERS"),
+        }
+        match prior_key {
+            Some(v) => std::env::set_var(RECOVERY_KEY_ENV, v),
+            None => std::env::remove_var(RECOVERY_KEY_ENV),
+        }
+        let _ = fs::remove_dir_all(&dir);
+        assert!(
+            matches!(res, Ok(Wrote::Stamped)),
+            "relative BUSBAR_PROVIDERS beside config.yaml must resolve cleanly: {res:?}"
+        );
     }
 }
