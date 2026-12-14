@@ -83,6 +83,17 @@ impl<'k> Standing<'k> {
         }
     }
 
+    /// Converts this borrowed standing handle into a `'static` [`OwnedStanding`] for detached/held tasks.
+    pub(crate) fn into_owned(self, keys: std::sync::Arc<Keys>) -> OwnedStanding {
+        OwnedStanding {
+            keys,
+            admitted: self.admitted,
+            exp: self.exp,
+            changes: self.changes,
+            walked: self.walked,
+        }
+    }
+
     /// The engine's line for a cut: the key and the reason.
     pub(crate) fn say(&self, why: &str) {
         crate::pipeline::warn(&format!(
@@ -90,6 +101,54 @@ impl<'k> Standing<'k> {
              (CR_REVOKED) key={} reason={why}",
             self.admitted.id
         ));
+    }
+}
+
+/// `'static` version of [`Standing`] carried into detached held-call tasks so key revocation cuts them immediately.
+pub(crate) struct OwnedStanding {
+    keys: std::sync::Arc<Keys>,
+    admitted: Admission,
+    exp: Option<u64>,
+    changes: watch::Receiver<u64>,
+    walked: Option<(String, String)>,
+}
+
+impl OwnedStanding {
+    pub(crate) fn now_lost(&self) -> Option<&'static str> {
+        if self.exp.is_some_and(|exp| exp <= now_s()) {
+            return Some("expired");
+        }
+        let walked = self
+            .walked
+            .as_ref()
+            .map(|(term, name)| (term.as_str(), name.as_str()));
+        self.keys.lost(&self.admitted, walked, now_s())
+    }
+
+    pub(crate) async fn lost(&mut self) -> &'static str {
+        loop {
+            if let Some(why) = self.now_lost() {
+                return why;
+            }
+            let deadline = [self.exp, self.keys.deadline(&self.admitted.id)]
+                .into_iter()
+                .flatten()
+                .min();
+            let wait = deadline.and_then(|at| {
+                UNIX_EPOCH.checked_add(Duration::from_secs(at)).map(|at| {
+                    at.duration_since(SystemTime::now())
+                        .unwrap_or(Duration::ZERO)
+                })
+            });
+            tokio::select! {
+                changed = self.changes.changed() => {
+                    if changed.is_err() {
+                        until(wait).await;
+                    }
+                }
+                () = until(wait) => {}
+            }
+        }
     }
 }
 

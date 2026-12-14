@@ -56,6 +56,17 @@ impl Held {
         }
     }
 
+    /// Sentinel status for an indeterminate/5xx write whose outcome cannot be proven applied or rolled back.
+    pub(crate) fn indeterminate(at: u64, digest: [u8; 32]) -> Self {
+        Self {
+            at,
+            digest,
+            status: 1,
+            body: String::new(),
+            fields: Vec::new(),
+        }
+    }
+
     pub(crate) fn from_answer(at: u64, digest: [u8; 32], answer: &Answer) -> Self {
         Self {
             at,
@@ -146,10 +157,18 @@ pub(crate) async fn replayable(
         ));
     }
     let (digest, now) = (busbar_crypto::sha256(bound), crate::now_secs());
+    let dh = crate::hex(&digest);
     let slot = (by.actor.to_owned(), format!("{verb}:{key}"));
+    let skey = busbar_crypto::sha256(format!("{}\0{verb}\0{key}", by.actor).as_bytes());
+    let (in_val, done_val, indet_val) = (
+        format!("in_flight|{dh}").into_bytes(),
+        format!("applied|{dh}").into_bytes(),
+        format!("not_applied|{dh}").into_bytes(),
+    );
+    let store = by.node.store();
     {
         let mut held = REPLAYS.lock().unwrap_or_else(PoisonError::into_inner);
-        held.retain(|_, h| now.saturating_sub(h.at) < REPLAY_SECS);
+        held.retain(|_, h| h.status <= 1 || now.saturating_sub(h.at) < REPLAY_SECS);
         if let Some(first) = held.get(&slot) {
             if first.digest != digest {
                 return not_applied(Answer::conflict(
@@ -163,8 +182,64 @@ pub(crate) async fn replayable(
                     "a request with this Idempotency-Key is already in flight",
                 ));
             }
+            if first.status == 1 {
+                return not_applied(Answer::conflict(
+                    "outcome_not_applied",
+                    "previous attempt with this Idempotency-Key had an indeterminate outcome; inspect state before retrying with a new key",
+                ));
+            }
             replayed(by, verb, first);
             return first.replay();
+        }
+        if let Some(s) = store {
+            let unavail = |m: &str| not_applied(Answer::refuse(503, "store_unavailable", m));
+            match busbar_engine::store::host_get_sync(s, "busbar.idemp", "trust.v1", &skey) {
+                Ok(Some(prev)) => {
+                    let txt = String::from_utf8_lossy(&prev);
+                    let (state, hx) = txt.split_once('|').unwrap_or(("", ""));
+                    if hx != dh {
+                        return not_applied(Answer::conflict(
+                            "idempotency_mismatch",
+                            "this Idempotency-Key was already used with a different request body",
+                        ));
+                    }
+                    return match state {
+                        "applied" => Answer::conflict(
+                            "idempotency_replayed",
+                            "this Idempotency-Key was already applied",
+                        )
+                        .with(EFFECT, "applied"),
+                        "not_applied" => not_applied(Answer::conflict(
+                            "outcome_not_applied",
+                            "previous attempt with this Idempotency-Key had an indeterminate outcome; inspect state before retrying with a new key",
+                        )),
+                        _ => not_applied(Answer::conflict(
+                            "idempotency_in_flight",
+                            "a request with this Idempotency-Key is already in flight",
+                        )),
+                    };
+                }
+                Ok(None) => {
+                    match busbar_engine::store::host_cas_sync(
+                        s,
+                        "busbar.idemp",
+                        "trust.v1",
+                        &skey,
+                        None,
+                        &in_val,
+                    ) {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            return not_applied(Answer::conflict(
+                                "idempotency_in_flight",
+                                "a request with this Idempotency-Key is already in flight",
+                            ))
+                        }
+                        Err(_) => return unavail("cannot claim Idempotency-Key in store"),
+                    }
+                }
+                Err(_) => return unavail("cannot check Idempotency-Key in store"),
+            }
         }
         held.insert(slot.clone(), Held::pending(now, digest));
     }
@@ -172,8 +247,39 @@ pub(crate) async fn replayable(
     let mut held = REPLAYS.lock().unwrap_or_else(PoisonError::into_inner);
     if applied {
         held.insert(slot, Held::from_answer(now, digest, &answer));
+        if let Some(s) = store {
+            let _ = busbar_engine::store::host_cas_sync(
+                s,
+                "busbar.idemp",
+                "trust.v1",
+                &skey,
+                Some(&in_val),
+                &done_val,
+            );
+        }
+    } else if answer.status >= 500 {
+        held.insert(slot, Held::indeterminate(now, digest));
+        if let Some(s) = store {
+            let _ = busbar_engine::store::host_cas_sync(
+                s,
+                "busbar.idemp",
+                "trust.v1",
+                &skey,
+                Some(&in_val),
+                &indet_val,
+            );
+        }
     } else {
         held.remove(&slot);
+        if let Some(s) = store {
+            let _ = busbar_engine::store::host_del_if_sync(
+                s,
+                "busbar.idemp",
+                "trust.v1",
+                &skey,
+                &in_val,
+            );
+        }
     }
     answer
 }

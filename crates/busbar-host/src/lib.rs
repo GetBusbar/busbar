@@ -23,7 +23,16 @@ pub mod tls;
 
 pub use image::{admit, Declared, Image, Linked, HOST};
 
+/// Whether the compiled cryptographic backend is running in FIPS validated mode.
+pub const FIPS_VALIDATED_MODE: bool = busbar_crypto::VALIDATED_MODE;
+
 /// Publishes the process-wide 16-byte deployment identity into the plugin host vtable once at boot.
 pub fn set_deployment(id: [u8; 16]) {
     busbar_plugin_sdk::host_side::host_vt::set_deployment(id);
+}
+
+/// Returns the process-wide deployment id (`dep_` + 32 lowercase hex) once published at boot, or `None` if unset.
+pub fn deployment_id() -> Option<String> {
+    let raw = busbar_plugin_sdk::host_side::host_vt::vt::deployment();
+    (raw.0 != [0u8; 16]).then(|| format!("dep_{}", busbar_plugin_sdk::codec::hex_lower(&raw.0)))
 }

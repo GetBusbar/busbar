@@ -210,16 +210,24 @@ pub fn judge(settled: &Settled) -> Vec<String> {
         Ok(cfg) => cfg,
         Err(why) => return vec![why],
     };
-    if block.is_some_and(|v| !v.is_null())
-        && cfg.signing_key.is_none()
-        && !doc
-            .get("auth")
-            .and_then(|a| a.get("signing_key"))
-            .is_some_and(|k| !k.is_null())
-    {
-        return vec![NO_CUSTODY.to_owned()];
+    let mut refusals = Vec::new();
+    if block.is_some_and(|v| !v.is_null()) {
+        if doc.get("store").is_none_or(Value::is_null) {
+            refusals.push(
+                "BUSBAR-3120: `issuer:` requires a configured `store:` to keep clients, codes and tokens"
+                    .to_owned(),
+            );
+        }
+        if cfg.signing_key.is_none()
+            && !doc
+                .get("auth")
+                .and_then(|a| a.get("signing_key"))
+                .is_some_and(|k| !k.is_null())
+        {
+            refusals.push(NO_CUSTODY.to_owned());
+        }
     }
-    Vec::new()
+    refusals
 }
 
 /// One line on stderr in rc1's `LEVEL target: message` shape.
@@ -359,11 +367,10 @@ pub fn build(settled: &Settled, node: &Node) -> Result<Option<Arc<Issuer>>, Stri
     let kept = match node.store() {
         Some(store) if !doc.get("store").is_none_or(Value::is_null) => Arc::clone(store),
         _ => {
-            say(
-                "INFO",
-                "serving nothing: no core store is open to keep its clients, codes and tokens",
+            return refused(
+                "BUSBAR-3120: no core store is open to keep issuer clients, codes and tokens"
+                    .to_owned(),
             );
-            return Ok(None);
         }
     };
     let resources = resources(&doc, node);
