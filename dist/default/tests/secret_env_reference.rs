@@ -78,7 +78,8 @@ fn write_configs(dir: &Path, api_key: &str, data: u16, admin: u16) {
     std::fs::write(
         dir.join("config.yaml"),
         format!(
-            r#"listen: "127.0.0.1:{data}"
+            r#"config_version: 1
+listen: "127.0.0.1:{data}"
 listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test listener" }}
 admin_listen: "127.0.0.1:{admin}"
 admin_listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test listener" }}
@@ -98,7 +99,6 @@ providers:
   typesafe:
     api_key: {api_key}
     allow_private: true
-models: {{}}
 decisions:
   insecure_transport: {{ accept: plaintext, reason: "loopback test upstream" }}
   # This date is the release of this synthetic fixture, not a provider model.

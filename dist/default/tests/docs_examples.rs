@@ -103,22 +103,39 @@ fn run_validate(config_path: &Path, providers_path: &Path) -> (i32, String, Stri
             None
         }
     };
-    let effective = rewritten.as_deref().unwrap_or(config_path);
+    let mut migrated_scratch: Option<PathBuf> = None;
+    let effective = {
+        let candidate = rewritten.as_deref().unwrap_or(config_path);
+        let stamped = std::fs::read_to_string(candidate)
+            .unwrap_or_default()
+            .lines()
+            .any(|line| line.starts_with("config_version:"));
+        if stamped {
+            candidate.to_path_buf()
+        } else {
+            let dir = std::env::temp_dir().join(format!(
+                "busbar-doc-migrate-{}-{}",
+                std::process::id(),
+                config_path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().replace(['.', '/'], "_"))
+                    .unwrap_or_default()
+            ));
+            std::fs::create_dir_all(&dir).expect("create doc-migrate scratch dir");
+            let copy = dir.join("config.yaml");
+            std::fs::copy(candidate, &copy).expect("copy unstamped shipped config");
+            let _ = common::boot::migrate(&copy);
+            migrated_scratch = Some(dir);
+            copy
+        }
+    };
 
     let mut cmd = Command::new(common::boot::exe());
 
-    cmd.arg("--validate").env("BUSBAR_CONFIG", effective);
-    // `--providers` is a 1.6 flag: a stamped document takes it; a 1.5.x one is upgraded from the
-    // catalog 1.5.5 read (BUSBAR_PROVIDERS) and refuses the flag.
-    let stamped = std::fs::read_to_string(effective)
-        .unwrap_or_default()
-        .lines()
-        .any(|line| line.starts_with("config_version:"));
-    if stamped {
-        cmd.arg("--providers").arg(providers_path);
-    } else {
-        cmd.env("BUSBAR_PROVIDERS", providers_path);
-    }
+    cmd.arg("--validate")
+        .env("BUSBAR_CONFIG", &effective)
+        .arg("--providers")
+        .arg(providers_path);
     for name in &referenced {
         cmd.env(
             name,
@@ -126,6 +143,9 @@ fn run_validate(config_path: &Path, providers_path: &Path) -> (i32, String, Stri
         );
     }
     let out = cmd.output().expect("run busbar --validate");
+    if let Some(dir) = migrated_scratch {
+        let _ = std::fs::remove_dir_all(dir);
+    }
     (
         out.status.code().unwrap_or(-1),
         String::from_utf8_lossy(&out.stdout).into_owned(),

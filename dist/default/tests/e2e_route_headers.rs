@@ -184,6 +184,7 @@ fn boot_1_5_5(dir: &Path, upstream: &Scripted) -> common::chat_spend::Gateway {
         ),
     )
     .expect("write providers.yaml");
+    let _ = common::boot::migrate(&config);
     common::chat_spend::Gateway::spawn(dir, &config, &providers, data, admin, &[])
 }
 

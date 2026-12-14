@@ -36,8 +36,10 @@ fn a_tls_material_refusal_names_the_listener_once() {
     std::fs::write(
         dir.join("config.yaml"),
         format!(
-            r#"listen: "127.0.0.1:{port}"
+            r#"config_version: 1
+listen: "127.0.0.1:{port}"
 admin_listen: "127.0.0.1:0"
+admin_listen_insecure_transport: {{ accept: [plaintext], reason: "loopback test" }}
 store: {{module: memory}}
 auth:
   chain: [anonymous]
@@ -50,10 +52,10 @@ tls:
 providers:
   mock:
     api_key: {{ env: MOCK_KEY }}
-models:
-  test-model:
-    provider: mock
 pools:
+  models:
+    test-model:
+      provider: mock
   op:
     members:
       - model: test-model

@@ -94,6 +94,9 @@ fn boot(dir: &Path, config: &str) -> common::chat_spend::Gateway {
         ),
     )
     .expect("write providers.yaml");
+    if !config.contains("config_version:") {
+        let _ = common::boot::migrate(&path);
+    }
     common::chat_spend::Gateway::spawn(dir, &path, &providers, data, admin, &[])
 }
 

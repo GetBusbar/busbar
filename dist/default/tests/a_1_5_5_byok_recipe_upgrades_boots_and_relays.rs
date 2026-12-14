@@ -89,6 +89,7 @@ auth:
 providers:
   mock:
     api_key: {{ file: \"{lane_key}\" }}
+    insecure_transport: {{ accept: [plaintext], reason: \"loopback test\" }}
 models:
   test-model:
     provider: mock
@@ -138,7 +139,7 @@ fn the_1_5_5_byok_recipe_upgrades_boots_and_relays_the_callers_own_key() {
         refused_stderr.contains("busbar-migrate"),
         "refusal should name busbar-migrate:\n{refused_stderr}"
     );
-    let report = common::boot::migrate(&config);
+    let _ = common::boot::migrate(&config);
     let mut gateway = common::chat_spend::Gateway::spawn(
         &dir,
         &config,
@@ -170,8 +171,9 @@ fn the_1_5_5_byok_recipe_upgrades_boots_and_relays_the_callers_own_key() {
         "the anonymous binding carries the caller-credential grant:\n{migrated}"
     );
     assert!(
-        report.iter().any(|line| line.contains("BUSBAR-8014")),
-        "the open relay holding the grant is said by busbar-migrate; report:\n{report:?}"
+        gateway.log().contains("BUSBAR-8014"),
+        "the open relay holding the grant is said at boot; log:\n{}",
+        gateway.log()
     );
 
     // RELAYS: the caller's own key, on the carrier the protocol declares (its bearer field), reaches the upstream.
