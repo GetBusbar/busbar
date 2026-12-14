@@ -1,0 +1,25 @@
+[package]
+name = "busbar-migrate"
+version = "1.6.0"
+publish = false
+edition = "2021"
+rust-version = "1.97"
+description = "Standalone 1.5.5 -> 1.6.0 config.yaml migrator and authenticated rollback tool."
+license = "Apache-2.0"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "busbar-migrate"
+path = "src/main.rs"
+bench = false
+
+[dependencies]
+busbar-config = { path = "../../crates/busbar-config" }
+busbar-crypto = { path = "../../crates/busbar-crypto", default-features = false }
+busbar-errors = { path = "../../crates/busbar-errors" }
+busbar-plugin-sdk = { path = "../../crates/busbar-plugin-sdk", features = ["config", "codec"] }
+
+[lints]
+workspace = true

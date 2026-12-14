@@ -32,15 +32,15 @@ pub(crate) const WORDS: [&str; 3] = [
     "busbar-overlay.json",
     "DEFAULT_OVERLAY_FILENAME",
 ];
-/// The one crate that may name them: the boot's one-time migration.
-const HELPER: &str = "busbar-config";
+/// The one crate that may name them: the standalone one-time migrator tool.
+const HELPER: &str = "busbar-migrate";
 /// The overlay key only the overlay-shape pass may name.
 pub(crate) const HOOK_KEY: &str = "global_hooks";
 /// That pass.
-const HOOK_PASS: &str = "crates/busbar-config/src/upgrade.rs";
+const HOOK_PASS: &str = "tools/busbar-migrate/src/upgrade.rs";
 /// 1a's port of v1.5.5's marker function, which must name the retired top-level key in its refusal
 /// (MIGRATE-ON-BOOT §A7: banned "outside `config/markers.rs` (1a's port, which must name them)").
-const MARKERS: &str = "crates/busbar-config/src/upgrade.rs";
+const MARKERS: &str = "tools/busbar-migrate/src/upgrade.rs";
 const DOCS: &str = "docs/migration-1.6.md";
 /// (f2) the sentence the upgrade page carries.
 pub(crate) const ONE_BOOT: &str = "1.6.0 checks the overlay only on this one upgrade boot";
@@ -84,7 +84,7 @@ pub(crate) fn separation(root: &Path) -> Result<Vec<String>, String> {
 
 pub(crate) fn hook_keys(root: &Path) -> Result<Vec<String>, String> {
     let mut files = Vec::new();
-    rust_files(&root.join("crates").join(HELPER).join("src"), &mut files)?;
+    rust_files(&root.join("tools").join(HELPER).join("src"), &mut files)?;
     let mut hits = Vec::new();
     let mut test_modules = Vec::new();
     for file in files {
