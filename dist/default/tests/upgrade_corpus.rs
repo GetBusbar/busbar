@@ -251,7 +251,7 @@ mod corpus {
         let config_path = dir.join("config.yaml");
         if let Err(err) = migrate_with_env(&config_path, &mig_env) {
             let _ = std::fs::remove_dir_all(&dir);
-            return Err(format!("busbar-migrate refused: {err}"));
+            return Err(format!("[error] {err}"));
         }
         let before = files(&dir);
         let mut command = Command::new(common::boot::exe());
