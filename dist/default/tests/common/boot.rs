@@ -95,6 +95,14 @@ pub fn recovery_key() -> std::path::PathBuf {
         .expect("exe() names the test recovery key")
 }
 
+/// Runs standalone `busbar-migrate` against an unstamped 1.5.5 `config.yaml` before booting `busbar`.
+pub fn migrate(config: &Path) -> Vec<String> {
+    let _ = recovery_key();
+    busbar_migrate::migrate_file(config, false)
+        .unwrap_or_else(|e| panic!("busbar-migrate failed on {}: {e}", config.display()))
+        .1
+}
+
 pub fn free_port() -> u16 {
     static HELD: std::sync::Mutex<Vec<(std::fs::File, Option<socket2::Socket>)>> =
         std::sync::Mutex::new(Vec::new());

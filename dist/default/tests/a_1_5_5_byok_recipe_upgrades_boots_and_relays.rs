@@ -123,6 +123,22 @@ fn the_1_5_5_byok_recipe_upgrades_boots_and_relays_the_callers_own_key() {
         ),
     )
     .expect("write providers.yaml");
+    // Unstamped 1.5.5 config is refused by `busbar --validate` with guidance to run `busbar-migrate`.
+    let refused = std::process::Command::new(common::boot::exe())
+        .args(["--validate", "--config"])
+        .arg(&config)
+        .output()
+        .expect("run busbar --validate on unstamped 1.5.5 config");
+    assert!(
+        !refused.status.success(),
+        "unstamped 1.5.5 config must be refused before busbar-migrate"
+    );
+    let refused_stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        refused_stderr.contains("busbar-migrate"),
+        "refusal should name busbar-migrate:\n{refused_stderr}"
+    );
+    let report = common::boot::migrate(&config);
     let mut gateway = common::chat_spend::Gateway::spawn(
         &dir,
         &config,
@@ -154,9 +170,8 @@ fn the_1_5_5_byok_recipe_upgrades_boots_and_relays_the_callers_own_key() {
         "the anonymous binding carries the caller-credential grant:\n{migrated}"
     );
     assert!(
-        gateway.log().contains("BUSBAR-8014"),
-        "the open relay holding the grant is said at boot; log:\n{}",
-        gateway.log()
+        report.iter().any(|line| line.contains("BUSBAR-8014")),
+        "the open relay holding the grant is said by busbar-migrate; report:\n{report:?}"
     );
 
     // RELAYS: the caller's own key, on the carrier the protocol declares (its bearer field), reaches the upstream.
