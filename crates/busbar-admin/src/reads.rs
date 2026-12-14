@@ -7,16 +7,19 @@
 
 use busbar_plugin_sdk::yaml::{self, prelude::*};
 
-/// rc1's built-in metadata denylist (`metadata_enforced_entries`): 1.5.5's eleven entries in their order, then
-/// the two enforced entries 1.5.5 never listed.
-pub const METADATA: [&str; 13] = [
+/// Canonical built-in cloud-metadata denylist (enforced across host egress, plane JUDGE, and `/config`).
+pub const METADATA: [&str; 17] = [
     "169.254.0.0/16",
     "100.100.100.200",
     "168.63.129.16",
     "192.0.0.192",
     "fd00:ec2::254",
+    "metadata",
+    "metadata.goog",
     "metadata.google.internal",
     "metadata.internal",
+    "metadata.azure.com",
+    "metadata.azure.internal",
     "metadata.tencentyun.com",
     "metadata.platformequinix.com",
     "instance-data",

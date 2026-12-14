@@ -18,13 +18,15 @@ use crate::{object, quote, Admin, Answer, Who};
 /// rc1's retention: the newest versions kept.
 const MAX_VERSIONS: usize = 100;
 
-/// One recorded version: its number, unix seconds, principal and summary.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Version {
+/// One recorded version: its number, unix seconds, principal, summary, and captured hook surface.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Version {
     version: u64,
     ts: u64,
     principal: String,
     summary: String,
+    pub(crate) hooks: Vec<(String, Value)>,
+    pub(crate) global_hooks: Vec<String>,
 }
 
 impl Version {
@@ -45,8 +47,15 @@ impl Version {
 pub(crate) struct Versions(Mutex<VecDeque<Version>>);
 
 impl Versions {
-    /// Records `version` (a version recorded again replaces the earlier record).
-    pub(crate) fn record(&self, version: u64, principal: &str, summary: &str) {
+    /// Records `version` carrying its current hook snapshot (a version recorded again replaces the earlier record).
+    pub(crate) fn record_with(
+        &self,
+        version: u64,
+        principal: &str,
+        summary: &str,
+        hooks: Vec<(String, Value)>,
+        global_hooks: Vec<String>,
+    ) {
         let ts = crate::now_secs();
         let mut kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(at) = kept.iter().position(|v| v.version == version) {
@@ -60,10 +69,23 @@ impl Versions {
             ts,
             principal: principal.to_owned(),
             summary: summary.to_owned(),
+            hooks,
+            global_hooks,
         });
     }
 
-    fn get(&self, version: u64) -> Option<Version> {
+    /// Records `version`, preserving the previous recorded hook snapshot.
+    pub(crate) fn record(&self, version: u64, principal: &str, summary: &str) {
+        let (hooks, global_hooks) = {
+            let kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            kept.back()
+                .map(|v| (v.hooks.clone(), v.global_hooks.clone()))
+                .unwrap_or_default()
+        };
+        self.record_with(version, principal, summary, hooks, global_hooks);
+    }
+
+    pub(crate) fn get(&self, version: u64) -> Option<Version> {
         let kept = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         kept.iter().find(|v| v.version == version).cloned()
     }
@@ -87,7 +109,110 @@ impl Versions {
         };
         self.get(n).map_or_else(
             || unknown(n),
-            |ver| Answer::new(200, ver.json(r#","hooks":{},"global_hooks":[]"#)),
+            |ver| {
+                let mut hooks_json = String::from("{");
+                for (i, (name, cfg)) in ver.hooks.iter().enumerate() {
+                    if i > 0 {
+                        hooks_json.push(',');
+                    }
+                    hooks_json.push_str(&quote(name));
+                    hooks_json.push(':');
+                    hooks_json.push_str(&crate::control::hook_item_json(name, cfg));
+                }
+                hooks_json.push('}');
+                let globals: Vec<String> = ver.global_hooks.iter().map(|g| quote(g)).collect();
+                let tail = format!(
+                    r#","hooks":{hooks_json},"global_hooks":[{}]"#,
+                    globals.join(",")
+                );
+                Answer::new(200, ver.json(&tail))
+            },
+        )
+    }
+
+    /// `GET /config/diff?from=N&to=M`: structured diff of hooks and global hook wiring between two retained versions.
+    pub(crate) fn diff(&self, query: &str) -> Answer {
+        let (mut from, mut to) = (None, None);
+        for pair in query.split('&').filter(|p| !p.is_empty()) {
+            let Some((k, v)) = pair.split_once('=') else {
+                continue;
+            };
+            match k {
+                "from" => match v.parse::<u64>() {
+                    Ok(n) => from = Some(n),
+                    Err(_) => {
+                        return Answer::refuse(
+                            400,
+                            "invalid_query_value",
+                            format!("`from` must be a non-negative integer; got `{v}`"),
+                        )
+                    }
+                },
+                "to" => match v.parse::<u64>() {
+                    Ok(n) => to = Some(n),
+                    Err(_) => {
+                        return Answer::refuse(
+                            400,
+                            "invalid_query_value",
+                            format!("`to` must be a non-negative integer; got `{v}`"),
+                        )
+                    }
+                },
+                _ => {}
+            }
+        }
+        let (Some(from_v), Some(to_v)) = (from, to) else {
+            return Answer::refuse(
+                400,
+                "invalid_query_value",
+                "query parameters `from` and `to` (non-negative integers) are required",
+            );
+        };
+        let Some(a) = self.get(from_v) else {
+            return unknown(from_v);
+        };
+        let Some(b) = self.get(to_v) else {
+            return unknown(to_v);
+        };
+        let mut added = Vec::new();
+        let mut removed = Vec::new();
+        let mut changed = Vec::new();
+        for (name, b_cfg) in &b.hooks {
+            match a.hooks.iter().find(|(n, _)| n == name) {
+                None => added.push(quote(name)),
+                Some((_, a_cfg)) if !busbar_plugin_sdk::yaml::same_tree(a_cfg, b_cfg) => {
+                    changed.push(quote(name));
+                }
+                _ => {}
+            }
+        }
+        for (name, _) in &a.hooks {
+            if !b.hooks.iter().any(|(n, _)| n == name) {
+                removed.push(quote(name));
+            }
+        }
+        added.sort_unstable();
+        removed.sort_unstable();
+        changed.sort_unstable();
+        let global_delta = if a.global_hooks != b.global_hooks {
+            let af: Vec<String> = a.global_hooks.iter().map(|g| quote(g)).collect();
+            let bt: Vec<String> = b.global_hooks.iter().map(|g| quote(g)).collect();
+            format!(
+                r#","global_hooks":{{"from":[{}],"to":[{}]}}"#,
+                af.join(","),
+                bt.join(",")
+            )
+        } else {
+            String::new()
+        };
+        Answer::new(
+            200,
+            format!(
+                r#"{{"from":{from_v},"to":{to_v},"hooks":{{"added":[{}],"removed":[{}],"changed":[{}]}}{global_delta}}}"#,
+                added.join(","),
+                removed.join(","),
+                changed.join(",")
+            ),
         )
     }
 }
@@ -103,13 +228,20 @@ fn unknown(version: u64) -> Answer {
 impl Admin {
     pub(crate) fn recorded(&self, who: &Who, answer: Answer, summary: &str) -> Answer {
         if answer.status < 300 {
-            self.versions
-                .record(self.groups.generation(), &who.principal, summary);
+            let hooks = crate::rlock(&self.hooks_store).clone();
+            let globals = crate::control::global_hooks_of(&self.live().source.0);
+            self.versions.record_with(
+                self.groups.generation(),
+                &who.principal,
+                summary,
+                hooks,
+                globals,
+            );
         }
         answer
     }
 
-    pub(crate) fn rollback(&self, who: &Who, body: &[u8]) -> Answer {
+    pub(crate) async fn rollback(&self, who: &Who, body: &[u8]) -> Answer {
         let invalid = |why: &str| Answer::bad("malformed_body", format!("invalid body: {why}"));
         let Some(doc) = object(body) else {
             return invalid("expected a JSON object");
@@ -138,16 +270,24 @@ impl Admin {
                 .ledger()
                 .admin("config.rollback", &resource, out, &who.principal)
         };
-        if self.versions.get(version).is_none() {
+        let Some(target) = self.versions.get(version) else {
             audit("rejected");
             return unknown(version);
-        }
-        let next = self.groups.publish();
+        };
+        let next = match Box::pin(self.restore_hooks(&target.hooks)).await {
+            Ok(v) => v,
+            Err(refused) => {
+                audit("rejected");
+                return refused;
+            }
+        };
         audit("applied");
-        self.versions.record(
+        self.versions.record_with(
             next,
             &who.principal,
             &format!("config.rollback to v{version}"),
+            target.hooks,
+            target.global_hooks,
         );
         Answer::new(
             200,

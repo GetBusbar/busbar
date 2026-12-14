@@ -118,6 +118,40 @@ pub(crate) fn judge(doc: &Value, refusals: &mut Vec<String>) -> Vec<String> {
             .and_then(Value::as_str)
             .map_or("", str::trim);
         let refuse = |detail: String| Refusal::new(EXPORT_INVALID, detail).to_string();
+        if def.get("durable").and_then(Value::as_bool) == Some(true) {
+            refusals.push(refuse(format!(
+                "export.{name}.durable: durable export spooling is not supported in this release"
+            )));
+        }
+        if let Some(raw) = def.get("streams").filter(|v| !v.is_null()) {
+            let Some(items) = raw.as_sequence() else {
+                refusals.push(refuse(format!("export.{name}.streams: must be a list")));
+                continue;
+            };
+            if items.is_empty() {
+                refusals.push(refuse(format!(
+                    "export.{name}.streams: must name at least one item"
+                )));
+            }
+            let mut seen = Vec::new();
+            for item in items {
+                let Some(word) = item.as_str() else {
+                    refusals.push(refuse(format!(
+                        "export.{name}.streams: entries must be strings"
+                    )));
+                    continue;
+                };
+                match stream_id(word) {
+                    None => refusals.push(refuse(format!(
+                        "export.{name}.streams: unknown item `{word}`"
+                    ))),
+                    Some(id) if seen.contains(&id) => refusals.push(refuse(format!(
+                        "export.{name}.streams: duplicate item `{word}`"
+                    ))),
+                    Some(id) => seen.push(id),
+                }
+            }
+        }
         if let Some(accepted) = def.get("uninstalled") {
             let at = format!("export.{name}.uninstalled");
             match reason_at(accepted, &at) {
@@ -232,5 +266,21 @@ mod tests {
             settled.exports()[0].skip_reason.is_none(),
             "accept: deny must not populate skip_reason"
         );
+    }
+
+    #[test]
+    fn export_refuses_durable_empty_unknown_and_duplicate_entries_at_load() {
+        for yaml in [
+            "config_version: 1\nplugins: { enabled: true }\nexport:\n  e: { module: otlp, durable: true }\n",
+            "config_version: 1\nplugins: { enabled: true }\nexport:\n  e: { module: otlp, streams: [] }\n",
+            "config_version: 1\nplugins: { enabled: true }\nexport:\n  e: { module: otlp, streams: [bogus] }\n",
+            "config_version: 1\nplugins: { enabled: true }\nexport:\n  e: { module: otlp, streams: [logs, logs] }\n",
+        ] {
+            let settled = crate::load::read(yaml).expect("settles");
+            assert!(
+                !settled.refusals.is_empty(),
+                "invalid export config must fail closed at load: {yaml}"
+            );
+        }
     }
 }

@@ -128,6 +128,18 @@ impl Chain {
     /// [`Self::authenticate`] with the request's `body` (as read, within the body cap): lent only to an auth instance
     /// whose credential covers the body (rc1's HeadBody verify), within the bound it states.
     pub fn authenticate_body(&self, head: Records<'_>, body: &[u8], keys: &Keys) -> Outcome {
+        self.authenticate_with_peer(head, body, "", &[], keys)
+    }
+
+    /// [`Self::authenticate_body`] with the live connection's `peer` address and mTLS `tls_peer_cert` DER bytes.
+    pub fn authenticate_with_peer(
+        &self,
+        head: Records<'_>,
+        body: &[u8],
+        peer: &str,
+        tls_peer_cert: &[u8],
+        keys: &Keys,
+    ) -> Outcome {
         if matches!(self.0.as_slice(), [Link::Anonymous]) {
             return Outcome::Verified(Principal::Anonymous);
         }
@@ -181,8 +193,8 @@ impl Chain {
             query,
             authority,
             headers: &headers,
-            peer: "",
-            tls_peer_cert: &[],
+            peer,
+            tls_peer_cert,
             body,
             now_s: now_s(),
         };
@@ -215,43 +227,60 @@ impl Chain {
                     name,
                     auth,
                     operator,
-                } => match auth.verify(&asked, &|kind, id| keys.issued_secret(kind, id)) {
-                    // An instance granted its issued kind names a credential core issued: its owning key is the
-                    // caller (rc1's `IssuedCredentials::granted`), and a credential no live key owns verifies no one.
-                    Verdict::Identity {
-                        subject, replay, ..
-                    } if auth.granted_kind().is_some() => {
-                        let kind = auth.granted_kind().unwrap_or_default();
-                        // A replay of the signed request is refused, as rc1's chain claims it.
-                        if let Some((key, ttl)) = &replay {
-                            match keys.claim_replay(name, key, *ttl) {
-                                Some(true) => {}
-                                Some(false) => return Outcome::Unverified { presented: true },
-                                None => return Outcome::Unavailable,
+                } => {
+                    let resync_failed = std::cell::Cell::new(false);
+                    let verdict =
+                        auth.verify(&asked, &|kind, id| match keys.try_issued_secret(kind, id) {
+                            Ok(secret) => secret,
+                            Err(()) => {
+                                resync_failed.set(true);
+                                Vec::new()
                             }
-                        }
-                        return key_outcome(keys, keys.issued_owner(kind, &subject));
-                    }
-                    Verdict::Identity {
-                        subject,
-                        groups,
-                        replay,
-                    } => {
-                        return Outcome::Verified(Principal::Identity {
-                            provider: name.clone(),
-                            subject,
-                            operator: *operator,
-                            roles: groups,
-                            replay,
-                        })
-                    }
-                    Verdict::NotMine => {}
-                    Verdict::Rejected => return Outcome::Unverified { presented: true },
-                    Verdict::Unavailable(why) => {
-                        crate::pipeline::warn(&format!("auth `{name}` could not judge: {why}"));
+                        });
+                    if resync_failed.get() {
+                        crate::pipeline::warn(&format!(
+                            "auth `{name}` failed closed: key store resync unavailable"
+                        ));
                         return Outcome::Unavailable;
                     }
-                },
+                    match verdict {
+                        // An instance granted its issued kind names a credential core issued: its owning key is the
+                        // caller (rc1's `IssuedCredentials::granted`), and a credential no live key owns verifies no one.
+                        Verdict::Identity {
+                            subject, replay, ..
+                        } if auth.granted_kind().is_some() => {
+                            let kind = auth.granted_kind().unwrap_or_default();
+                            // A replay of the signed request is refused, as rc1's chain claims it.
+                            if let Some((key, ttl)) = &replay {
+                                match keys.claim_replay(name, key, *ttl) {
+                                    Some(true) => {}
+                                    Some(false) => return Outcome::Unverified { presented: true },
+                                    None => return Outcome::Unavailable,
+                                }
+                            }
+                            return key_outcome(keys, keys.issued_owner(kind, &subject));
+                        }
+                        Verdict::Identity {
+                            subject,
+                            groups,
+                            replay,
+                        } => {
+                            return Outcome::Verified(Principal::Identity {
+                                provider: name.clone(),
+                                subject,
+                                operator: *operator,
+                                roles: groups,
+                                replay,
+                            })
+                        }
+                        Verdict::NotMine => {}
+                        Verdict::Rejected => return Outcome::Unverified { presented: true },
+                        Verdict::Unavailable(why) => {
+                            crate::pipeline::warn(&format!("auth `{name}` could not judge: {why}"));
+                            return Outcome::Unavailable;
+                        }
+                    }
+                }
             }
         }
         Outcome::Unverified { presented }
@@ -553,6 +582,7 @@ pub struct Ticket {
     pub grants: crate::grants::Grants,
     pub group: Option<String>,
     pub key: Option<String>,
+    pub plane: String,
     pub resource: String,
     pub record: Vec<u8>,
     pub once: bool,
@@ -622,6 +652,7 @@ pub struct TicketSpec {
     pub grants: crate::grants::Grants,
     pub group: Option<String>,
     pub key: Option<String>,
+    pub plane: String,
     pub resource: String,
     pub record: Vec<u8>,
     pub once: bool,
@@ -929,24 +960,45 @@ impl Keys {
         Err("key table write conflict after retries".to_owned())
     }
 
-    /// Mints a short-lived ticket for `spec.resource` carrying `spec.record`, clamped to 1..=3600 seconds.
+    /// Mints a short-lived ticket for `spec.resource` carrying `spec.record`, clamped to 1..=600 seconds
+    /// and bounded to 256 active tickets per key / 4096 per node.
     pub fn issue_ticket(&self, spec: TicketSpec) -> Option<(String, u64)> {
+        const MAX_TTL_S: u64 = 600;
+        const MAX_PER_KEY: usize = 256;
+        const MAX_NODE: usize = 4096;
+        if spec.resource.is_empty() {
+            return None;
+        }
         let token = format!("bbt1.{}", hex_lower(&busbar_crypto::random::<16>().ok()?));
         let now = now_s();
         let ttl = if spec.ttl_s == 0 {
             60
         } else {
-            spec.ttl_s.clamp(1, 3600)
+            spec.ttl_s.clamp(1, MAX_TTL_S)
         };
         let expires_at_s = now.saturating_add(ttl);
         let mut guard = locked(&self.tickets);
         guard.retain(|t| t.expires_at_s > now && !t.consumed);
+        if guard.len() >= MAX_NODE {
+            return None;
+        }
+        if let Some(ref key_id) = spec.key {
+            if guard
+                .iter()
+                .filter(|t| t.key.as_deref() == Some(key_id.as_str()))
+                .count()
+                >= MAX_PER_KEY
+            {
+                return None;
+            }
+        }
         guard.push(Ticket {
             token: crate::snapshot::Secret(token.clone()),
             subject: spec.subject,
             grants: spec.grants,
             group: spec.group,
             key: spec.key,
+            plane: spec.plane,
             resource: spec.resource,
             record: spec.record,
             once: spec.once,
@@ -956,18 +1008,34 @@ impl Keys {
         Some((token, expires_at_s))
     }
 
-    /// Verifies (and atomically consumes if `once`) a core-issued resource ticket.
-    pub fn take_ticket(&self, token: &str) -> Option<Ticket> {
-        let bare = token.find("bbt1.").and_then(|i| token.get(i..))?;
+    /// Verifies (and atomically consumes if `once`) a core-issued resource ticket only when `accept`
+    /// confirms the ticket is authorized for the target plane and resource.
+    pub fn take_ticket_for(
+        &self,
+        token: &str,
+        accept: impl FnOnce(&Ticket) -> bool,
+    ) -> Option<Ticket> {
+        if !token.starts_with("bbt1.") {
+            return None;
+        }
         let now = now_s();
         let mut guard = self.tickets.lock().unwrap_or_else(PoisonError::into_inner);
         guard.retain(|t| t.expires_at_s > now && !t.consumed);
-        let found = guard.iter_mut().find(|t| t.token.0 == bare)?;
+        let found = guard.iter_mut().find(|t| t.token.0 == token)?;
+        if !accept(found) {
+            return None;
+        }
         let out = found.clone();
         if found.once {
             found.consumed = true;
         }
         Some(out)
+    }
+
+    /// Verifies (and atomically consumes if `once`) a core-issued resource ticket.
+    #[cfg(test)]
+    pub fn take_ticket(&self, token: &str) -> Option<Ticket> {
+        self.take_ticket_for(token, |_| true)
     }
 
     /// The signer, or rc1's refusal `why` when no signing key is configured.
@@ -1291,18 +1359,18 @@ impl Keys {
         ))
     }
 
-    /// The secret of the live credential of `kind` with public id `id` (rc1's ISSUED_WANTED lookup): empty when no
-    /// standing key owns one, through the same path.
-    pub fn issued_secret(&self, kind: &str, id: &str) -> Vec<u8> {
+    /// Returns the secret of the live credential of `kind` with public id `id`, or `Err(())` when
+    /// a required store resync failed (callers must fail closed rather than verifying against empty bytes).
+    pub(crate) fn try_issued_secret(&self, kind: &str, id: &str) -> Result<Vec<u8>, ()> {
         if self.resync_if_dirty().is_err() {
-            return Vec::new();
+            return Err(());
         }
         let Some((key, mut secret)) = locked(&self.issued)
             .iter()
             .find(|i| i.kind == kind && i.public_id == id)
             .map(|i| (i.key.clone(), i.secret.0.clone()))
         else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
         if self
             .index
@@ -1310,11 +1378,17 @@ impl Keys {
             .get(&key)
             .is_some_and(|e| e.key.stands(now_s()))
         {
-            secret
+            Ok(secret)
         } else {
             secret.fill(0);
-            Vec::new()
+            Ok(Vec::new())
         }
+    }
+
+    /// The secret of the live credential of `kind` with public id `id` (rc1's ISSUED_WANTED lookup): empty when no
+    /// standing key owns one, through the same path.
+    pub fn issued_secret(&self, kind: &str, id: &str) -> Vec<u8> {
+        self.try_issued_secret(kind, id).unwrap_or_default()
     }
 
     /// The standing key that owns the credential of `kind` with public id `id`: its id, admin scope and what it
@@ -1342,24 +1416,81 @@ impl Keys {
 
     /// Claims `key` for the verifier `scope` for `ttl` seconds (clamped to 1..=86,400, rc1's ReplayRec rule): `true`
     /// when won, `false` when it is already held (a replay), `None` when the guard holds as many claims as it can
-    /// (it fails closed: nothing is verified).
+    /// or the backing store failed (it fails closed: nothing is verified).
     pub fn claim_replay(&self, scope: &str, key: &[u8], ttl: u64) -> Option<bool> {
         const MAX_CLAIMS: usize = 65_536;
+        const ADMIN_RESERVE: usize = 4_096;
+        const MAX_PER_SCOPE: usize = 4_096;
         let now = now_s();
+        let until = now.saturating_add(ttl.clamp(1, 86_400));
+        if let Some(store) = locked(&self.store).clone() {
+            let digest = busbar_crypto::sha256_parts(&[scope.as_bytes(), b"\0", key]);
+            let val = until.to_be_bytes();
+            let prev =
+                crate::store::host_get_sync(&store, "busbar.replay", "replay.v1", &digest).ok()?;
+            if let Some(ref raw) = prev {
+                let held_until = <[u8; 8]>::try_from(raw.as_slice())
+                    .map(u64::from_be_bytes)
+                    .unwrap_or(u64::MAX);
+                if held_until > now {
+                    return Some(false);
+                }
+            }
+            return crate::store::host_cas_sync(
+                &store,
+                "busbar.replay",
+                "replay.v1",
+                &digest,
+                prev.as_deref(),
+                &val,
+            )
+            .ok();
+        }
         let mut claims = locked(&self.replays);
-        claims.retain(|(_, _, until)| *until > now);
+        claims.retain(|(_, _, u)| *u > now);
         if claims
             .iter()
             .any(|(held, claimed, _)| held == scope && claimed.as_slice() == key)
         {
             return Some(false);
         }
-        if claims.len() >= MAX_CLAIMS {
+        let is_admin = scope.starts_with("admin:");
+        let cap = if is_admin {
+            MAX_CLAIMS
+        } else {
+            MAX_CLAIMS - ADMIN_RESERVE
+        };
+        let scope_count = claims.iter().filter(|(h, _, _)| h == scope).count();
+        if claims.len() >= cap || (!is_admin && scope_count >= MAX_PER_SCOPE) {
             return None;
         }
-        let until = now.saturating_add(ttl.clamp(1, 86_400));
         claims.push((scope.to_owned(), key.to_vec(), until));
         Some(true)
+    }
+
+    /// Flushes in-memory auth caches (replay window and key table snapshot), resyncing from Store when attached.
+    pub fn flush_caches(&self) {
+        locked(&self.replays).clear();
+        if locked(&self.store).is_some() {
+            self.dirty.store(true, std::sync::atomic::Ordering::Release);
+            let _ = self.resync_if_dirty();
+        }
+    }
+
+    /// Signs the `/info` `EngineIdentityProof` statement under the `auth.signing_key`-derived Ed25519 key.
+    pub fn engine_identity_proof(
+        &self,
+        deployment_id: &str,
+        node_id: &str,
+        incarnation: &str,
+        observed_at_ms: u64,
+    ) -> Option<(String, String, String)> {
+        let signer = self.signer.load();
+        let stmt =
+            format!("busbar-engine-identity/v1\n{deployment_id}\n{node_id}\n{incarnation}\n{observed_at_ms}");
+        signer
+            .as_deref()
+            .map(|s| s.sign_engine_identity(stmt.as_bytes()))
     }
 
     /// The key `id`.
@@ -1463,11 +1594,21 @@ impl Keys {
         id: &str,
         audit: Option<KeyAudit<'_>>,
     ) -> Result<Option<Key>, String> {
-        self.change_key(id, "key.delete", audit, |k| {
-            k.deleted_at = Some(now_s());
-            Ok::<(), std::convert::Infallible>(())
-        })
-        .map(|o| o.map(|r| r.unwrap_or_else(|e| match e {})))
+        let res = format!("key:{id}");
+        self.mutate_with(
+            audit.map(|(l, a)| (l, "key.delete", res.as_str(), a)),
+            |rows, _, issued| {
+                let Some(k) = rows
+                    .iter_mut()
+                    .find(|k| k.id == id && k.deleted_at.is_none())
+                else {
+                    return Ok((None, false));
+                };
+                k.deleted_at = Some(now_s());
+                issued.retain(|i| i.key != id);
+                Ok((Some(k.clone()), true))
+            },
+        )
     }
 
     /// Rotates the key `id` (not revoked): a new generation and its token, every earlier token (and every delegate of
@@ -2326,5 +2467,63 @@ mod replay_and_adoption_tests {
             "revoked key must not verify after dirty no-op mutation"
         );
         assert!(keys.get(&key.id).expect("key").revoked);
+    }
+
+    #[test]
+    fn tickets_require_exact_prefix_validate_target_before_consume_and_clamp_ttl() {
+        let keys = Keys::default();
+        let before = now_s();
+        let (tok, exp) = keys
+            .issue_ticket(TicketSpec {
+                subject: "alice".into(),
+                grants: crate::grants::Grants::default(),
+                group: None,
+                key: Some("k_1".into()),
+                plane: "llm".into(),
+                resource: "path:/v1/chat".into(),
+                record: b"rec".to_vec(),
+                once: true,
+                ttl_s: 9999,
+            })
+            .expect("mint ticket");
+        assert!(exp <= before.saturating_add(605), "ttl must clamp to 600s");
+        assert!(
+            keys.take_ticket_for(&format!("garbage_{tok}"), |_| true)
+                .is_none(),
+            "substring prefix garbage must be rejected"
+        );
+        assert!(
+            keys.take_ticket_for(&tok, |t| t.plane == "other").is_none(),
+            "wrong plane must not redeem"
+        );
+        let redeemed = keys
+            .take_ticket_for(&tok, |t| t.plane == "llm" && t.resource == "path:/v1/chat")
+            .expect("rejected wrong-plane attempt must not have consumed one-shot ticket");
+        assert_eq!(redeemed.subject, "alice");
+        assert!(
+            keys.take_ticket_for(&tok, |_| true).is_none(),
+            "second redemption of once ticket must fail"
+        );
+    }
+
+    #[test]
+    fn claim_replay_isolates_scopes_and_reserves_admin_quota() {
+        let keys = Keys::default();
+        for i in 0..4_096u32 {
+            assert_eq!(
+                keys.claim_replay("tenant-a", &i.to_be_bytes(), 60),
+                Some(true)
+            );
+        }
+        assert_eq!(
+            keys.claim_replay("tenant-a", b"overflow", 60),
+            None,
+            "single non-admin scope must hit per-scope cap"
+        );
+        assert_eq!(
+            keys.claim_replay("admin:op", b"admin-req-1", 60),
+            Some(true),
+            "admin scope must never be starved by tenant flood"
+        );
     }
 }

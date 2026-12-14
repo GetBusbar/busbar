@@ -96,7 +96,7 @@ enum Binding {
 fn binding(token: &str, resource: &str) -> Binding {
     if token.starts_with(crate::tokens::KEY_PREFIX)
         || token.starts_with(crate::tokens::DELEGATE_PREFIX)
-        || token.contains("bbt1.")
+        || token.starts_with("bbt1.")
     {
         return Binding::Deferred;
     }
@@ -251,8 +251,7 @@ impl LineSession {
             stream: id,
             head: head.as_bytes().to_vec(),
             body: line,
-            over: false,
-            peer: None,
+            ..Request::default()
         };
         let held = match &self.admission.principal {
             Principal::Key { held, .. } => Some((held, &[][..])),

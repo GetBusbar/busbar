@@ -51,6 +51,8 @@ pub struct Request {
     pub over: bool,
     /// The connection's peer address.
     pub peer: Option<std::net::IpAddr>,
+    /// The client's leaf TLS certificate DER bytes when mTLS authenticated the connection.
+    pub tls_peer_cert: Option<Arc<[u8]>>,
 }
 
 /// Where the engine writes one request's answer: the request's stream of the accepted connection.
@@ -648,6 +650,7 @@ struct Inbox {
     done: VecDeque<Request>,
     credits: Vec<(u64, u64)>,
     peer: Option<std::net::IpAddr>,
+    peer_cert: Option<Arc<[u8]>>,
     spare: Option<Request>,
     max_body: usize,
 }
@@ -675,6 +678,7 @@ impl Inbox {
                 request.body.clear();
                 request.over = false;
                 request.peer = self.peer;
+                request.tls_peer_cert.clone_from(&self.peer_cert);
                 if end {
                     self.done.push_back(request);
                 } else {
@@ -1003,20 +1007,16 @@ async fn write<S: AsyncWrite + Unpin + ?Sized>(
     tcp: &mut S,
     out: &mut Vec<u8>,
 ) -> Result<(), String> {
-    let mut written = 0;
-    while written < out.len() {
-        let n = tcp
-            .write(&out[written..])
-            .await
-            .map_err(|e| format!("write: {e}"))?;
+    let mut wrote = false;
+    while !out.is_empty() {
+        let n = tcp.write(out).await.map_err(|e| format!("write: {e}"))?;
         if n == 0 {
-            out.drain(..written);
             return Err("write: zero bytes".into());
         }
-        written += n;
+        out.drain(..n);
+        wrote = true;
     }
-    out.clear();
-    if written > 0 {
+    if wrote {
         tcp.flush().await.map_err(|e| format!("flush: {e}"))?;
     }
     Ok(())
@@ -1050,7 +1050,15 @@ async fn conn<E: Exchange>(
         None => {
             serve_conn(
                 tcp,
-                (peer, &local, "", false, &security, max_body),
+                ServeConnMeta {
+                    peer,
+                    peer_cert: None,
+                    local: &local,
+                    alpn: "",
+                    is_tls: false,
+                    security: &security,
+                    max_body,
+                },
                 (transport, upgrades),
                 exchange,
                 stopped,
@@ -1062,9 +1070,23 @@ async fn conn<E: Exchange>(
                 tokio::time::timeout(tls.handshake, tls.acceptor.accept(tcp)).await
             {
                 let alpn = alpn_str(secured.get_ref().1.alpn_protocol(), "");
+                let peer_cert = secured
+                    .get_ref()
+                    .1
+                    .peer_certificates()
+                    .and_then(|certs| certs.first())
+                    .map(|c| Arc::<[u8]>::from(c.as_ref()));
                 serve_conn(
                     secured,
-                    (peer, &local, &alpn, true, &security, max_body),
+                    ServeConnMeta {
+                        peer,
+                        peer_cert,
+                        local: &local,
+                        alpn: &alpn,
+                        is_tls: true,
+                        security: &security,
+                        max_body,
+                    },
                     (transport, upgrades),
                     exchange,
                     stopped,
@@ -1075,25 +1097,39 @@ async fn conn<E: Exchange>(
     }
 }
 
+/// Per-connection metadata passed from `accept` into `serve_conn`.
+struct ServeConnMeta<'a> {
+    peer: SocketAddr,
+    peer_cert: Option<Arc<[u8]>>,
+    local: &'a str,
+    alpn: &'a str,
+    is_tls: bool,
+    security: &'a SecurityHeaders,
+    max_body: usize,
+}
+
 /// One connection's bytes: its session begins, then every read is ingested and every request it frames answered.
 async fn serve_conn<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
     mut tcp: S,
-    (peer, local, alpn, is_tls, security, max_body): (
-        SocketAddr,
-        &str,
-        &str,
-        bool,
-        &SecurityHeaders,
-        usize,
-    ),
+    meta_in: ServeConnMeta<'_>,
     (transport, upgrades): (Arc<Transport>, Upgrades),
     exchange: Arc<E>,
     mut stopped: watch::Receiver<bool>,
 ) {
+    let ServeConnMeta {
+        peer,
+        peer_cert,
+        local,
+        alpn,
+        is_tls,
+        security,
+        max_body,
+    } = meta_in;
     let (mut out, mut inbox) = (
         Vec::with_capacity(2048),
         Inbox {
             peer: Some(peer.ip()),
+            peer_cert,
             max_body,
             ..Inbox::default()
         },
@@ -1353,6 +1389,8 @@ pub struct Upstream {
     /// The session's WAKE_AT: its `timer` is due then (the SDK host clock).
     wake: Option<u64>,
     sleep: Timer,
+    /// Decoded events buffered across `flush_out` awaits so `read_events` is cancellation-safe under `select!`.
+    pending_events: Vec<UpEvent>,
 }
 
 /// Idle keep-alive limits per `(transport, host, port, tls, reach)` key on one worker (rc1 parity).
@@ -1571,6 +1609,7 @@ impl Upstream {
             closed: flow.close || flow.no_new,
             wake: flow.wake,
             sleep: new_timer(),
+            pending_events: Vec::new(),
         })
     }
 
@@ -1678,10 +1717,38 @@ impl Upstream {
     }
 
     /// Reads one chunk and returns owned [`UpEvent`]s without borrowing caller/relay state during the await.
+    /// Cancellation-safe under `tokio::select!`: events are buffered on `self` before any write flush.
     pub async fn read_events(&mut self) -> Result<(bool, Vec<UpEvent>), String> {
+        if !self.out.is_empty() {
+            self.flush_out().await?;
+        }
+        if !self.pending_events.is_empty() {
+            return Ok((
+                !self.ended && !self.closed,
+                std::mem::take(&mut self.pending_events),
+            ));
+        }
         let mut events = Vec::new();
-        let more = self
-            .read(&mut |ev: Event<'_>| match ev {
+        let read = read_or_wake(&mut self.tcp, &mut self.chunk, self.wake, &mut self.sleep).await;
+        let stream = self.stream;
+        let (mut ended, mut reset) = (self.ended, false);
+        let mut credits = 0u64;
+        let mut take_ev = |event: Event<'_>| {
+            if let Event::Body {
+                stream: s, bytes, ..
+            } = &event
+            {
+                if *s == stream {
+                    credits = credits.saturating_add(bytes.len() as u64);
+                }
+            }
+            if matches!(event, Event::End(s) | Event::Reset(s) if s == stream)
+                || matches!(event, Event::Head { stream: s, end: true, .. } if s == stream)
+            {
+                ended = true;
+            }
+            reset |= matches!(event, Event::Reset(s) if s == stream);
+            match event {
                 Event::Head { end, head, .. } => events.push(UpEvent::Head {
                     end,
                     head: head.rest().to_vec(),
@@ -1696,9 +1763,64 @@ impl Upstream {
                 Event::End(_) => events.push(UpEvent::End),
                 Event::Reset(_) => events.push(UpEvent::Reset),
                 Event::Opened(_) | Event::Upgrade(_) | Event::Leftover(_) => {}
-            })
-            .await?;
-        Ok((more, events))
+            }
+        };
+        let Some(read) = read else {
+            self.wake = None;
+            let flow = self.session.timer(&mut self.out, &mut take_ev)?;
+            self.ended = ended;
+            self.closed |= flow.close || flow.no_new || reset;
+            self.wake = flow.wake;
+            self.pending_events = events;
+            self.flush_out().await?;
+            return Ok((
+                !self.ended && !flow.close,
+                std::mem::take(&mut self.pending_events),
+            ));
+        };
+        let n = read.map_err(|e| {
+            self.closed = true;
+            format!("read: {e}")
+        })?;
+        if n == 0 {
+            self.closed = true;
+            let _ = self.session.ingest(&[], &mut self.out, &mut take_ev)?;
+            self.ended = ended;
+            return Ok((false, events));
+        }
+        let mut closed = false;
+        let data: &[u8] = if self.input.is_empty() {
+            &self.chunk[..n]
+        } else {
+            self.input.extend_from_slice(&self.chunk[..n]);
+            &self.input
+        };
+        let mut at = 0;
+        while at < data.len() && !closed {
+            let flow = self
+                .session
+                .ingest(&data[at..], &mut self.out, &mut take_ev)?;
+            at += flow.taken;
+            self.wake = flow.wake;
+            closed = flow.close || flow.no_new;
+            if flow.taken == 0 {
+                break;
+            }
+        }
+        if at < data.len() {
+            let rest = data[at..].to_vec();
+            self.input = rest;
+        } else {
+            self.input.clear();
+        }
+        if credits > 0 {
+            self.session.consumed(stream, credits, &mut self.out);
+        }
+        self.ended = ended;
+        self.closed |= closed || reset;
+        self.pending_events = events;
+        self.flush_out().await?;
+        Ok((!self.ended, std::mem::take(&mut self.pending_events)))
     }
 
     /// Reads once (or runs the session's `timer` once its WAKE_AT passes first) and hands the session's events to
@@ -1787,7 +1909,15 @@ impl Upstream {
     }
 }
 
-/// Blocks until SIGTERM or SIGINT (Ctrl-C off unix). `ready` runs once the handlers are installed, so a signal
+static SHUTDOWN_TRIGGER: std::sync::LazyLock<tokio::sync::Notify> =
+    std::sync::LazyLock::new(tokio::sync::Notify::new);
+
+/// Triggers graceful process shutdown from in-process control paths (such as `POST /api/v1/admin/restart`).
+pub fn request_shutdown() {
+    SHUTDOWN_TRIGGER.notify_waiters();
+}
+
+/// Blocks until SIGTERM, SIGINT, or [`request_shutdown`]. `ready` runs once the handlers are installed, so a signal
 /// sent after it has returned is never the default (fatal) action.
 pub fn until_signal(ready: impl FnOnce() -> Result<(), Refusal>) -> Result<(), Refusal> {
     let fatal = |why: String| Refusal::new(BOOT_FATAL, why);
@@ -1796,8 +1926,14 @@ pub fn until_signal(ready: impl FnOnce() -> Result<(), Refusal>) -> Result<(), R
     runtime.block_on(async move {
         let mut signals =
             Signals::new().map_err(|e| fatal(format!("cannot watch for signals: {e}")))?;
+        let shutdown = SHUTDOWN_TRIGGER.notified();
+        tokio::pin!(shutdown);
+        shutdown.as_mut().enable();
         ready()?;
-        signals.recv().await;
+        tokio::select! {
+            () = signals.recv() => {}
+            () = &mut shutdown => {}
+        }
         Ok(())
     })
 }

@@ -624,7 +624,29 @@ impl CoreStore {
     }
 
     /// A retained attempt over native rows: a slot and sequence leased, an operation id minted.
+    /// Reclaims abandoned non-sending parked claim slots older than `PARKED_TTL` so writer slots can never wedge.
+    fn reclaim_parked(&self) {
+        const PARKED_TTL: std::time::Duration = std::time::Duration::from_secs(120);
+        let mut reclaimed = Vec::new();
+        {
+            let mut parked = self.parked.lock().unwrap_or_else(PoisonError::into_inner);
+            parked.retain(|_, p| {
+                if !p.sending && p.parked_at.elapsed() >= PARKED_TTL {
+                    reclaimed.push((p.head.slot, p.head.seq + 1));
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+        if !reclaimed.is_empty() {
+            let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
+            slots.extend(reclaimed);
+        }
+    }
+
     fn attempt(&self, conditions: Vec<Row>, writes: Vec<Row>) -> Result<Attempt<'_>, StoreError> {
+        self.reclaim_parked();
         let lease = {
             let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
             let (slot, seq) = slots.pop().ok_or(StoreError::Busy)?;
@@ -839,6 +861,7 @@ impl CoreStore {
                 conditions,
                 writes,
                 sending: false,
+                parked_at: std::time::Instant::now(),
             });
         }
         Ok(())
@@ -926,6 +949,7 @@ struct Parked {
     conditions: Vec<Row>,
     writes: Vec<Row>,
     sending: bool,
+    parked_at: std::time::Instant,
 }
 
 impl std::fmt::Debug for Parked {

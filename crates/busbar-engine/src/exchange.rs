@@ -147,6 +147,7 @@ pub(crate) async fn run<R: Respond>(
         head: None,
         pending_body: None,
         output_gate_buf: serving.has_output_hooks.then(Vec::new),
+        output_gate_msgs: Vec::new(),
         output_gate_tail: Vec::new(),
         output_gate_ended: false,
         trailers: None,
@@ -665,6 +666,10 @@ async fn exchange<'m, R: Respond>(
                 forward_pending: asks.forward,
                 forward_member: asks.member.take(),
                 finish: asks.finish,
+                standing: client
+                    .standing
+                    .take()
+                    .map(|s| s.into_owned(node.keys_arc())),
             });
             *handed_off = true;
             return Ok(());
@@ -841,7 +846,8 @@ async fn drain_output_gate<R: Respond>(
     let has_data = client
         .output_gate_buf
         .as_ref()
-        .is_some_and(|b| !b.is_empty());
+        .is_some_and(|b| !b.is_empty())
+        || !client.output_gate_msgs.is_empty();
     if !has_data && !client.output_gate_ended {
         return None;
     }
@@ -864,13 +870,18 @@ async fn drain_output_gate<R: Respond>(
         .as_mut()
         .map(std::mem::take)
         .unwrap_or_default();
+    let msgs = std::mem::take(&mut client.output_gate_msgs);
     let is_final = std::mem::take(&mut client.output_gate_ended);
     let Some(hooks) = serving
         .hooks
         .as_ref()
         .filter(|h| h.has_output_work(&attached))
     else {
-        if let Err(why) = client.emit_gated(&chunk, is_final) {
+        if !msgs.is_empty() {
+            if let Err(why) = client.emit_gated_msgs(&msgs) {
+                client.error.get_or_insert(why);
+            }
+        } else if let Err(why) = client.emit_gated(&chunk, is_final) {
             client.error.get_or_insert(why);
         }
         return None;
@@ -894,7 +905,11 @@ async fn drain_output_gate<R: Respond>(
                     client.output_gate_tail.drain(..drop_n);
                 }
             }
-            if let Err(why) = client.emit_gated(&chunk, is_final) {
+            if !msgs.is_empty() {
+                if let Err(why) = client.emit_gated_msgs(&msgs) {
+                    client.error.get_or_insert(why);
+                }
+            } else if let Err(why) = client.emit_gated(&chunk, is_final) {
                 client.error.get_or_insert(why);
             }
             None
@@ -1441,6 +1456,7 @@ fn issue_tickets<R: Respond>(
                 grants: client.grants.cloned().unwrap_or_default(),
                 group: client.unit.group.clone(),
                 key: client.unit.key.clone(),
+                plane: client.unit.instance.clone(),
                 resource: ask.resource,
                 record: ask.record,
                 once,
@@ -2640,6 +2656,24 @@ async fn exchanges<R: Respond>(
                         status: u32::from(reject.status),
                     });
                 }
+                for (_, chunk) in &mut ex.chunks {
+                    if let Err(reject) = hooks
+                        .gate_send(
+                            &send_attached,
+                            method,
+                            path,
+                            &member.protocol,
+                            chunk,
+                            attempt_no > 1,
+                        )
+                        .await
+                    {
+                        reject_hook(Some((plane, req, req_body)), client, &reject);
+                        return Ok(Tried::Served {
+                            status: u32::from(reject.status),
+                        });
+                    }
+                }
             }
         }
         // A request-signing style signs each exchange after send gates so any body rewrite is covered;
@@ -2994,7 +3028,44 @@ async fn exchanges<R: Respond>(
                                 &[],
                             )?;
                         }
-                        Step::Client(busbar_host::carriers::Msg::Message { flags, bytes }) => {
+                        Step::Client(busbar_host::carriers::Msg::Message { flags, mut bytes }) => {
+                            if let Some(hooks) = serving.hooks.as_ref() {
+                                let active_set = client.unit.named.as_deref().and_then(|n| {
+                                    serving.snapshot.sets.iter().find(|s| s.name == n)
+                                });
+                                let send_attached = section_and_entry_hooks(
+                                    serving,
+                                    active_set.map(Walk::Set),
+                                    Some(member),
+                                );
+                                if hooks.has_send_work(&send_attached) {
+                                    let method = ex.method.as_deref().unwrap_or("POST");
+                                    let path = ex.path.as_deref().unwrap_or("/");
+                                    if let Err(reject) = hooks
+                                        .gate_send(
+                                            &send_attached,
+                                            method,
+                                            path,
+                                            &member.protocol,
+                                            &mut bytes,
+                                            false,
+                                        )
+                                        .await
+                                    {
+                                        end_upgraded(
+                                            (plane, session, buf),
+                                            (client, &mut up),
+                                            (p::END_REVOKED, t::CR_REVOKED),
+                                            End::Refused("hook_veto"),
+                                        )
+                                        .await;
+                                        client.unit.hook.clone_from(&reject.hook);
+                                        return Ok(Tried::Served {
+                                            status: u32::from(reject.status),
+                                        });
+                                    }
+                                }
+                            }
                             let _ = relay.feed_from(
                                 plane,
                                 session,
@@ -3915,6 +3986,7 @@ pub(crate) async fn probe(serving: &Serving, member: &Member) -> Result<bool, St
         head: None,
         pending_body: None,
         output_gate_buf: None,
+        output_gate_msgs: Vec::new(),
         output_gate_tail: Vec::new(),
         output_gate_ended: false,
         trailers: None,
@@ -4630,6 +4702,8 @@ struct ToClient<'o, R: Respond> {
     pending_body: Option<Vec<u8>>,
     /// When `Some`, response body chunks are held here until `STAGE_OUTPUT` hooks approve/rewrite them.
     output_gate_buf: Option<Vec<u8>>,
+    /// Framed `PlaneOut::Msg` payloads held until `STAGE_OUTPUT` hooks approve them.
+    output_gate_msgs: Vec<(u32, Vec<u8>)>,
     /// Rolling overlap window kept across `STAGE_OUTPUT` gate chunks.
     output_gate_tail: Vec<u8>,
     /// Set when `PlaneOut::End` arrived while `output_gate_buf` is active.
@@ -4794,14 +4868,25 @@ impl<R: Respond> ToClient<'_, R> {
                         .and_then(|()| self.emit(t::E_BODY, &[bytes]))
                 }
             }
-            PlaneOut::Msg { flags, bytes } => self.flush_pending().and_then(|()| {
-                self.began = true;
-                self.out.emit(
-                    t::E_BODY,
-                    flags & (t::MSG_TEXT | t::MSG_BINARY | t::MSG_FIN),
-                    &[bytes],
-                )
-            }),
+            PlaneOut::Msg { flags, bytes } => {
+                if let Some(gate_buf) = &mut self.output_gate_buf {
+                    gate_buf.extend_from_slice(bytes);
+                    self.output_gate_msgs.push((
+                        flags & (t::MSG_TEXT | t::MSG_BINARY | t::MSG_FIN),
+                        bytes.to_vec(),
+                    ));
+                    Ok(())
+                } else {
+                    self.flush_pending().and_then(|()| {
+                        self.began = true;
+                        self.out.emit(
+                            t::E_BODY,
+                            flags & (t::MSG_TEXT | t::MSG_BINARY | t::MSG_FIN),
+                            &[bytes],
+                        )
+                    })
+                }
+            }
             PlaneOut::Trailers => self
                 .flush_pending()
                 .map(|()| self.trailers = Some(Reply::new())),
@@ -4922,6 +5007,16 @@ impl<R: Respond> ToClient<'_, R> {
         if let Err(why) = done {
             self.error = Some(why);
         }
+    }
+
+    /// Emits `STAGE_OUTPUT`-screened framed message payloads.
+    fn emit_gated_msgs(&mut self, msgs: &[(u32, Vec<u8>)]) -> Result<(), String> {
+        self.flush_pending()?;
+        for (flags, bytes) in msgs {
+            self.began = true;
+            self.out.emit(t::E_BODY, *flags, &[bytes])?;
+        }
+        Ok(())
     }
 
     /// Emits a `STAGE_OUTPUT`-screened chunk (coalescing held `head` and optional `E_END`).

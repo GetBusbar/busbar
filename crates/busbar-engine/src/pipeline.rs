@@ -132,6 +132,7 @@ pub(crate) struct WorkEntry {
     pub(crate) target: String,
     pub(crate) settled: bool,
     pub(crate) usage_claimed: bool,
+    pub(crate) expires_at_s: u64,
 }
 
 /// Instance-local durable run custody (`WORK_OPEN`, `WORK_FIND`, `WORK_SETTLE`, `RUN_USAGE`).
@@ -142,6 +143,10 @@ pub(crate) struct WorkBook {
 }
 
 impl WorkBook {
+    const MAX_RUNS: usize = 65_536;
+    const DEFAULT_TTL_S: u64 = 86_400;
+    const SETTLED_GRACE_S: u64 = 300;
+
     pub(crate) fn open(
         &self,
         subject: Option<&str>,
@@ -150,6 +155,7 @@ impl WorkBook {
         target: &str,
     ) -> String {
         let seq = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
+        let now_s = crate::authn::now_s();
         let nanos = u64::try_from(
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -158,6 +164,21 @@ impl WorkBook {
         .unwrap_or(seq);
         let reference = format!("{nanos:016x}{seq:016x}");
         if let Ok(mut runs) = self.runs.lock() {
+            if runs.len() >= Self::MAX_RUNS {
+                runs.retain(|_, e| e.expires_at_s > now_s);
+            }
+            if runs.len() >= Self::MAX_RUNS {
+                runs.retain(|_, e| !(e.settled && e.usage_claimed));
+            }
+            if runs.len() >= Self::MAX_RUNS {
+                if let Some(oldest) = runs
+                    .iter()
+                    .min_by_key(|(_, e)| e.expires_at_s)
+                    .map(|(k, _)| k.clone())
+                {
+                    runs.remove(&oldest);
+                }
+            }
             runs.insert(
                 reference.clone(),
                 WorkEntry {
@@ -167,6 +188,7 @@ impl WorkBook {
                     target: target.to_owned(),
                     settled: false,
                     usage_claimed: false,
+                    expires_at_s: now_s.saturating_add(Self::DEFAULT_TTL_S),
                 },
             );
         }
@@ -174,9 +196,10 @@ impl WorkBook {
     }
 
     pub(crate) fn find(&self, reference: &str, subject: Option<&str>) -> Option<(u32, String)> {
+        let now_s = crate::authn::now_s();
         let runs = self.runs.lock().ok()?;
         let entry = runs.get(reference)?;
-        if entry.subject.as_deref() != subject {
+        if entry.expires_at_s <= now_s || entry.subject.as_deref() != subject {
             return None;
         }
         let state = if entry.settled {
@@ -188,16 +211,22 @@ impl WorkBook {
     }
 
     pub(crate) fn settle(&self, reference: &str, subject: Option<&str>) -> bool {
+        let now_s = crate::authn::now_s();
         let Ok(mut runs) = self.runs.lock() else {
             return false;
         };
         let Some(entry) = runs.get_mut(reference) else {
             return false;
         };
-        if entry.subject.as_deref() != subject {
+        if entry.expires_at_s <= now_s || entry.subject.as_deref() != subject {
             return false;
         }
         entry.settled = true;
+        if entry.usage_claimed {
+            entry.expires_at_s = entry
+                .expires_at_s
+                .min(now_s.saturating_add(Self::SETTLED_GRACE_S));
+        }
         true
     }
 
@@ -206,13 +235,40 @@ impl WorkBook {
         reference: &str,
         subject: Option<&str>,
     ) -> Option<WorkEntry> {
+        let now_s = crate::authn::now_s();
         let mut runs = self.runs.lock().ok()?;
         let entry = runs.get_mut(reference)?;
-        if entry.subject.as_deref() != subject || entry.usage_claimed {
+        if entry.expires_at_s <= now_s || entry.subject.as_deref() != subject || entry.usage_claimed
+        {
             return None;
         }
         entry.usage_claimed = true;
+        if entry.settled {
+            entry.expires_at_s = entry
+                .expires_at_s
+                .min(now_s.saturating_add(Self::SETTLED_GRACE_S));
+        }
         Some(entry.clone())
+    }
+}
+
+/// Validates that a `bbt1.` resource ticket is bound to `serving`'s plane and target resource before consumption.
+fn ticket_permits(ticket: &crate::authn::Ticket, serving: &Serving, path: &str) -> bool {
+    let instance = crate::audit::instance_of(&serving.snapshot.term);
+    if !ticket.plane.is_empty() && ticket.plane != instance && ticket.plane != serving.snapshot.term
+    {
+        return false;
+    }
+    let Some((kind, val)) = ticket.resource.split_once(':') else {
+        return false;
+    };
+    if kind.is_empty() || val.is_empty() {
+        return false;
+    }
+    match kind {
+        "path" => path == val || path.starts_with(&format!("{val}/")),
+        _ if kind == serving.snapshot.term => ticket.grants.permits(kind, val),
+        _ => true,
     }
 }
 
@@ -679,7 +735,7 @@ pub struct Node {
     /// The data chain (`auth.chain`) every request but a probe is authenticated by.
     chain: ArcSwap<Chain>,
     /// The key table the `keys` members of both chains judge against, and the admin API mints into.
-    keys: Keys,
+    keys: Arc<Keys>,
     /// `auth.role_bindings`: each chain member's roles and the grant each binds (an apply or reload swaps them).
     bindings: ArcSwap<Vec<(String, String, Grants)>>,
     /// `auth.role_bindings`: each chain member's roles and the optional metering group each binds.
@@ -951,7 +1007,7 @@ impl Node {
     /// This node's key tokens signed by `signer` (`auth.signing_key`).
     #[must_use]
     pub fn signing(mut self, signer: crate::tokens::Signer) -> Self {
-        self.keys = Keys::signed_by(Some(signer));
+        self.keys = Arc::new(Keys::signed_by(Some(signer)));
         self
     }
 
@@ -1138,6 +1194,10 @@ impl Node {
     /// The key table.
     pub fn keys(&self) -> &Keys {
         &self.keys
+    }
+
+    pub(crate) fn keys_arc(&self) -> Arc<Keys> {
+        Arc::clone(&self.keys)
     }
 
     /// The money and audit ledger.
@@ -1389,8 +1449,11 @@ impl Node {
             Outcome::Unverified { presented: true } => {
                 let mut recovered: Option<Principal> = None;
                 if let Some(token) = credential {
-                    if token.contains("bbt1.") {
-                        if let Some(ticket) = self.keys.take_ticket(token) {
+                    if token.starts_with("bbt1.") {
+                        if let Some(ticket) = self
+                            .keys
+                            .take_ticket_for(token, |t| ticket_permits(t, serving, "/"))
+                        {
                             let sub = ticket.subject.clone();
                             ticket_auth = Some(ticket);
                             recovered = Some(Principal::Identity {
@@ -1559,32 +1622,35 @@ impl Node {
         Cow::Owned(found.unwrap_or_default())
     }
 
+    /// Conditions currently holding this node back from readiness (empty iff `GET /readyz` returns 200).
+    pub fn readiness_reasons(&self) -> Vec<&'static str> {
+        let mut reasons = Vec::new();
+        if self.stopping.load(Ordering::Acquire) {
+            reasons.push("draining");
+        }
+        let servings = self.servings.load();
+        let has_members = servings.iter().any(|s| !s.snapshot.members.is_empty());
+        let any_usable = servings
+            .iter()
+            .any(|s| (0..s.snapshot.members.len()).any(|at| s.lane_usable(at)));
+        if has_members && !any_usable {
+            reasons.push("no_usable_lanes");
+        }
+        reasons
+    }
+
     /// The probe answer for `method` on `path`, when it is a probe.
     pub fn probe(&self, method: &str, path: &str) -> Option<(u16, &'static str)> {
         if method != "GET" && method != "HEAD" {
             return None;
         }
-        let stopping = self.stopping.load(Ordering::Acquire);
+        let reasons = self.readiness_reasons();
         match path {
             "/livez" => Some((200, "ok")),
-            "/healthz" if stopping => Some((503, "draining")),
-            "/readyz" if stopping => Some((503, "not ready")),
-            "/healthz" | "/readyz" => {
-                let servings = self.servings.load();
-                let has_members = servings.iter().any(|s| !s.snapshot.members.is_empty());
-                let any_usable = servings
-                    .iter()
-                    .any(|s| (0..s.snapshot.members.len()).any(|at| s.lane_usable(at)));
-                if has_members && !any_usable {
-                    if path == "/healthz" {
-                        Some((503, "no usable lanes"))
-                    } else {
-                        Some((503, "not ready"))
-                    }
-                } else {
-                    Some((200, "ok"))
-                }
-            }
+            "/healthz" if reasons.contains(&"draining") => Some((503, "draining")),
+            "/healthz" if reasons.contains(&"no_usable_lanes") => Some((503, "no usable lanes")),
+            "/readyz" if !reasons.is_empty() => Some((503, "not ready")),
+            "/healthz" | "/readyz" => Some((200, "ok")),
             _ => None,
         }
     }
@@ -1819,13 +1885,21 @@ impl Node {
             {
                 Principal::Anonymous
             } else {
+                let peer_text = request.peer.map(|ip| ip.to_string()).unwrap_or_default();
+                let peer_cert = request.tls_peer_cert.as_deref().unwrap_or(&[]);
                 let auth_outcome = match route_chain {
-                    Some(chain) => {
-                        chain.authenticate_body(Records::new(&request.head), auth_body, &self.keys)
-                    }
-                    None => self.chain.load().authenticate_body(
+                    Some(chain) => chain.authenticate_with_peer(
                         Records::new(&request.head),
                         auth_body,
+                        &peer_text,
+                        peer_cert,
+                        &self.keys,
+                    ),
+                    None => self.chain.load().authenticate_with_peer(
+                        Records::new(&request.head),
+                        auth_body,
+                        &peer_text,
+                        peer_cert,
                         &self.keys,
                     ),
                 };
@@ -1841,17 +1915,23 @@ impl Node {
                             recovered = Some(Principal::Anonymous);
                         } else if presented {
                             if let Some(token) = bearer_token(Records::new(&request.head)) {
-                                if token.contains("bbt1.") {
-                                    if let Some(ticket) = self.keys.take_ticket(token) {
-                                        let sub = ticket.subject.clone();
-                                        ticket_auth = Some(ticket);
-                                        recovered = Some(Principal::Identity {
-                                            provider: "ticket".to_owned(),
-                                            subject: sub,
-                                            operator: false,
-                                            roles: Vec::new(),
-                                            replay: None,
-                                        });
+                                if token.starts_with("bbt1.") {
+                                    if let Some((serving, _)) = matched {
+                                        if let Some(ticket) =
+                                            self.keys.take_ticket_for(token, |t| {
+                                                ticket_permits(t, serving, path)
+                                            })
+                                        {
+                                            let sub = ticket.subject.clone();
+                                            ticket_auth = Some(ticket);
+                                            recovered = Some(Principal::Identity {
+                                                provider: "ticket".to_owned(),
+                                                subject: sub,
+                                                operator: false,
+                                                roles: Vec::new(),
+                                                replay: None,
+                                            });
+                                        }
                                     }
                                 } else if let Some(verified) = match door {
                                     Some(door) => door.verify(token).await,
