@@ -961,8 +961,21 @@ impl Ledger {
         let windows = self.budget_windows(now);
         let (past, budgets) =
             super::money::hydrate(store, (now - now % 86_400, &windows), self.node).await?;
+        let mut indexed = super::UseIndex::new();
+        for (cell, n) in budgets {
+            indexed
+                .entry(cell.bucket.clone())
+                .or_default()
+                .entry(cell.window)
+                .or_default()
+                .insert(cell, n);
+        }
         let mut state = self.state();
-        (state.past, state.budgets) = (past, budgets);
+        (state.past, state.budgets) = (past, indexed);
+        state.live_use.retain(|_, wins| {
+            wins.retain(|w, _| *w == 0 || windows.contains(w));
+            !wins.is_empty()
+        });
         Ok(())
     }
 

@@ -34,9 +34,12 @@
 # dropping RC3 actual to 58,602 / 60,500 (+1,898 LOC runway for Wave C1 P0s).
 # MR 3 (Wave C1): all P0/P1 Working!=Correct + RedTeam 1/2/6 + DE-E11..E18 security/correctness fixes
 # (RC3 actual 60,034 / 60,500 ceiling, +466 LOC spare headroom).
+# MR 4 (Wave C2): hot-path 2.0x+ perf (concurrent H2 streams, O(1) indexed audit/win_get + live_use compaction,
+# sharded O(1) claim_replay + lock-free revoked/issued/BearerLease + async dirty resync + single keys.entry)
+# + genuine dedupe (append_core_pieces, feed_chunks, take_common_ask, flush_channel_asks, lock_of): 60,499 / 60,500.
 busbar-errors	48
 busbar-core	1817
 busbar-admin	9363
 busbar-config	5794
-busbar-host	9549
-busbar-engine	33463
+busbar-host	9821
+busbar-engine	33656

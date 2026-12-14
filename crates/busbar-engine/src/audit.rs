@@ -251,30 +251,34 @@ pub struct Refused {
     pub unit_budget: bool,
 }
 
+/// Two-level budget index `(bucket -> window_start -> Use -> total)` for O(1)-ish zero-alloc `use_sum`.
+type UseIndex = BTreeMap<String, BTreeMap<u64, BTreeMap<money::Use, u128>>>;
+
 /// The counters the limits read.
 #[derive(Debug, Default)]
 struct State {
     seq: u64,
     sealed: VecDeque<Sealed>,
-    /// Each `requests` limit's window start and count, by group and limit position.
-    admitted: BTreeMap<(String, usize), (u64, u128)>,
+    /// Each `requests` limit's window start and count, indexed by group name then limit position.
+    admitted: BTreeMap<String, Vec<(u64, u128)>>,
     /// Each group's requests in flight.
     inflight: BTreeMap<String, u128>,
-    /// In-flight unit budget reservations `(group, limit_index) -> (window_start, micros)`.
-    reserved: BTreeMap<(String, usize), (u64, u128)>,
+    /// In-flight unit budget reservations `group -> limit_index -> (window_start, micros)`.
+    reserved: BTreeMap<String, Vec<(u64, u128)>>,
     /// The audit chain every sealed unit links a line to.
     chain: chain::Chain,
     /// The amendment chain: every content access by a hook or an export.
     amendments: amend::Amendments,
     /// The ledger cells sealed since the money writer last took them (their unsaved stamp is the latch's).
     pending: BTreeMap<money::Row, i128>,
-    /// Every ledger cell this process sealed, committed or not: with `past` and `budgets`, what readers sum (rc1's
-    /// readers: every node's committed rows plus this node's own and held totals).
-    live: BTreeMap<money::Row, u128>,
+    /// Every metering cell this process sealed, committed or not (summed with `past` for `/usage`).
+    live_meter: BTreeMap<money::Cell, u128>,
+    /// Every budget cell this process sealed, indexed by `(bucket, window)` for O(1) limit checks.
+    live_use: UseIndex,
     /// Every node's committed metering totals as boot read them (rc1's hydrate).
     past: BTreeMap<money::Cell, u128>,
-    /// Every node's committed usage of the budget windows current at boot (rc1's hydrated budget cells).
-    budgets: BTreeMap<money::Use, u128>,
+    /// Every node's committed usage of the budget windows current at boot, indexed by `(bucket, window)`.
+    budgets: UseIndex,
     /// Cached metric series handles for `seal_batch` (bounded to avoid unbounded cardinality growth).
     metric_counters: Vec<(
         String,
@@ -382,7 +386,11 @@ impl Hold<'_> {
         }
         let mut state = self.ledger.state();
         for (group, at, start) in self.admitted.drain(..) {
-            if let Some((since, count)) = state.admitted.get_mut(&(group, at)) {
+            if let Some((since, count)) = state
+                .admitted
+                .get_mut(group.as_str())
+                .and_then(|slots| slots.get_mut(at))
+            {
                 if *since == start {
                     *count = count.saturating_sub(1);
                 }
@@ -425,7 +433,11 @@ fn release_hold(ledger: &Ledger, held: &[String], reserved: &[(String, usize, u6
         }
     }
     for (group, at, start, micros) in reserved {
-        if let Some((since, held_amt)) = state.reserved.get_mut(&(group.clone(), *at)) {
+        if let Some((since, held_amt)) = state
+            .reserved
+            .get_mut(group.as_str())
+            .and_then(|slots| slots.get_mut(*at))
+        {
             if *since == *start {
                 *held_amt = held_amt.saturating_sub(*micros);
             }
@@ -549,20 +561,28 @@ fn emit_unit_traces(hub: &crate::export::ExportHub, unit: &Unit) {
     }
 }
 
-fn win_get(map: &BTreeMap<(String, usize), (u64, u128)>, g: &str, at: usize, start: u64) -> u128 {
-    map.get(&(g.to_owned(), at))
+fn win_get(map: &BTreeMap<String, Vec<(u64, u128)>>, g: &str, at: usize, start: u64) -> u128 {
+    map.get(g)
+        .and_then(|slots| slots.get(at))
         .filter(|(since, _)| *since == start)
         .map_or(0, |(_, v)| *v)
 }
 
 fn win_add(
-    map: &mut BTreeMap<(String, usize), (u64, u128)>,
+    map: &mut BTreeMap<String, Vec<(u64, u128)>>,
     g: &str,
     at: usize,
     start: u64,
     delta: u128,
 ) {
-    let slot = map.entry((g.to_owned(), at)).or_insert((start, 0));
+    let slots = match map.get_mut(g) {
+        Some(slots) => slots,
+        None => map.entry(g.to_owned()).or_default(),
+    };
+    if slots.len() <= at {
+        slots.resize(at + 1, (0, 0));
+    }
+    let slot = &mut slots[at];
     if slot.0 != start {
         *slot = (start, 0);
     }
@@ -843,12 +863,20 @@ impl Ledger {
         if !unit.money || group.is_none() {
             return false;
         }
+        let has_hard_budget = {
+            let tree = self.tree();
+            chain(&tree.groups, group).iter().any(|g| {
+                g.limits.iter().any(|l| {
+                    !l.finish_on_exhaustion && l.metric == Metric::Budget && l.unit.is_none()
+                })
+            })
+        };
+        if !has_hard_budget {
+            return false;
+        }
         self.flush_intake();
         let tree = self.tree();
         let chain = chain(&tree.groups, group);
-        if chain.iter().all(|g| g.limits.is_empty()) {
-            return false;
-        }
         let now = now_ms() / 1000;
         let state = self.state();
         let cards = read(&self.cards);
@@ -908,7 +936,17 @@ impl Ledger {
         if group.is_none() {
             return Ok(hold);
         }
-        self.flush_intake();
+        let needs_usage = {
+            let tree = self.tree();
+            chain(&tree.groups, group).iter().any(|g| {
+                g.limits
+                    .iter()
+                    .any(|l| !matches!(l.metric, Metric::Concurrent | Metric::Requests))
+            })
+        };
+        if needs_usage {
+            self.flush_intake();
+        }
         let (tree, sums) = (self.tree(), self.sums());
         let chain = chain(&tree.groups, group);
         if let Some(missing) = group.filter(|_| chain.is_empty()) {
@@ -931,7 +969,7 @@ impl Ledger {
             return Ok(hold);
         }
         let now = now_ms() / 1000;
-        let expected = read(&self.expected).clone();
+        let expected = read(&self.expected);
         let estimate_of = |word: &str| -> u128 {
             expected
                 .iter()
@@ -1211,18 +1249,30 @@ impl Ledger {
         linked_ms: u64,
         store: bool,
     ) {
-        let meters = cells.into_iter().map(|(mut c, d)| {
+        for (mut c, d) in cells {
             if let Some((from, version)) = era {
                 (c.priced_from_ms, c.version) = (*from, version.clone());
             }
-            (money::Row::Meter(c), d)
-        });
-        let use_rows = uses.into_iter().map(|(c, d)| (money::Row::Use(c), d));
-        for (row, d) in meters.chain(use_rows) {
-            let live = state.live.entry(row.clone()).or_default();
+            let live = state.live_meter.entry(c.clone()).or_default();
             *live = live.saturating_add(d.unsigned_abs());
             if store {
-                let slot = state.pending.entry(row).or_default();
+                let slot = state.pending.entry(money::Row::Meter(c)).or_default();
+                *slot = slot.saturating_add(d);
+                self.latch.stamp(linked_ms);
+            }
+        }
+        for (c, d) in uses {
+            let live = state
+                .live_use
+                .entry(c.bucket.clone())
+                .or_default()
+                .entry(c.window)
+                .or_default()
+                .entry(c.clone())
+                .or_default();
+            *live = live.saturating_add(d.unsigned_abs());
+            if store {
+                let slot = state.pending.entry(money::Row::Use(c)).or_default();
                 *slot = slot.saturating_add(d);
                 self.latch.stamp(linked_ms);
             }
@@ -1917,27 +1967,30 @@ fn use_sum(
     live: bool,
     value: &dyn Fn(&money::Use, u128) -> u128,
 ) -> u128 {
-    let sealed = state
-        .live
-        .iter()
-        .filter(|_| live)
-        .filter_map(|(row, n)| match row {
-            money::Row::Use(cell) => Some((cell, n)),
-            money::Row::Meter(_) => None,
-        });
-    let cells = state.budgets.iter().chain(sealed);
-    let mine = cells.filter(|(c, _)| c.bucket == group && c.window == start);
-    mine.fold(0u128, |sum, (c, n)| sum.saturating_add(value(c, *n)))
+    let mut sum = 0u128;
+    if let Some(cells) = state.budgets.get(group).and_then(|w| w.get(&start)) {
+        for (c, n) in cells {
+            sum = sum.saturating_add(value(c, *n));
+        }
+    }
+    if live {
+        if let Some(cells) = state.live_use.get(group).and_then(|w| w.get(&start)) {
+            for (c, n) in cells {
+                sum = sum.saturating_add(value(c, *n));
+            }
+        }
+    }
+    sum
 }
 
 /// Every metering cell the usage readers sum: every node's committed totals as boot read them, and every cell this
 /// process sealed (rc1's readers: the committed rows plus this node's own and held totals).
 fn meter_cells(state: &State) -> impl Iterator<Item = (&money::Cell, u128)> {
-    let sealed = state.live.iter().filter_map(|(row, n)| match row {
-        money::Row::Meter(cell) => Some((cell, *n)),
-        money::Row::Use(_) => None,
-    });
-    state.past.iter().map(|(cell, n)| (cell, *n)).chain(sealed)
+    state
+        .past
+        .iter()
+        .chain(state.live_meter.iter())
+        .map(|(cell, n)| (cell, *n))
 }
 
 /// A budget cell's requests.
@@ -2400,5 +2453,56 @@ mod tests {
             "updating an existing class to zero must clear it: {:?}",
             u.classes
         );
+    }
+
+    #[test]
+    fn indexed_win_and_use_sum_isolate_buckets_and_windows() {
+        let mut map = BTreeMap::new();
+        win_add(&mut map, "team-a", 1, 100, 3);
+        win_add(&mut map, "team-a", 1, 100, 2);
+        assert_eq!(win_get(&map, "team-a", 1, 100), 5);
+        assert_eq!(win_get(&map, "team-a", 1, 200), 0);
+        win_add(&mut map, "team-a", 1, 200, 1);
+        assert_eq!(win_get(&map, "team-a", 1, 200), 1);
+
+        let mut state = State::default();
+        let u1 = money::Use {
+            bucket: "team-a:hour".into(),
+            window: 3600,
+            lane: "llm\u{1f}m1".into(),
+            counter: money::Counter::Requests,
+            era: String::new(),
+        };
+        let u2 = money::Use {
+            bucket: "team-b:hour".into(),
+            window: 3600,
+            lane: "llm\u{1f}m1".into(),
+            counter: money::Counter::Requests,
+            era: String::new(),
+        };
+        state
+            .budgets
+            .entry(u1.bucket.clone())
+            .or_default()
+            .entry(u1.window)
+            .or_default()
+            .insert(u1.clone(), 4);
+        state
+            .live_use
+            .entry(u1.bucket.clone())
+            .or_default()
+            .entry(u1.window)
+            .or_default()
+            .insert(u1, 3);
+        state
+            .live_use
+            .entry(u2.bucket.clone())
+            .or_default()
+            .entry(u2.window)
+            .or_default()
+            .insert(u2, 99);
+        assert_eq!(use_sum(&state, "team-a:hour", 3600, false, &requests_of), 4);
+        assert_eq!(use_sum(&state, "team-a:hour", 3600, true, &requests_of), 7);
+        assert_eq!(use_sum(&state, "team-a:hour", 7200, true, &requests_of), 0);
     }
 }
