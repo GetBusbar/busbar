@@ -1341,6 +1341,7 @@ impl Node {
             old.trust
                 .readmit_kept(&serving.snapshot.parties, &staged.rows, read_at);
             serving.trust = Arc::clone(&old.trust);
+            serving.works = Arc::clone(&old.works);
             for (member, spent) in serving.snapshot.members.iter().zip(&serving.spent) {
                 let Some(cap) = member.max_requests else {
                     continue;
@@ -1829,13 +1830,7 @@ impl Node {
                 let conns = self.connections.load_full();
                 if let Some(conns) = conns.as_deref().filter(|c| c.has_callback(path)) {
                     let query = target.split_once('?').map_or("", |(_, q)| q);
-                    let ans = conns.callback(path, query).await;
-                    let mut fields: Vec<(&str, &[u8])> = vec![("cache-control", b"no-store")];
-                    if let Some(loc) = ans.location.as_deref() {
-                        fields.push(("location", loc.as_bytes()));
-                    }
-                    whole(out, ans.status, TEXT, ans.body, &fields);
-                    return flush(out).await;
+                    return send_conn_answer(out, conns.callback(path, query).await).await;
                 }
             }
             // Public sign-in page (`GET /auth/token`, inbound table R05 / V71).
@@ -1967,16 +1962,7 @@ impl Node {
                         match recovered {
                             Some(principal) => principal,
                             None => {
-                                let challenge = challenge_for(matched, presented);
-                                let extra = [("www-authenticate", challenge.as_ref())];
-                                crate::envelope::refuse(
-                                    matched,
-                                    (method, path),
-                                    out,
-                                    (401, UNVERIFIED),
-                                    &extra,
-                                );
-                                return flush(out).await;
+                                return refuse_401(matched, (method, path), out, presented).await;
                             }
                         }
                     }
@@ -2031,16 +2017,7 @@ impl Node {
                 let exchange = method == "POST" && path == crate::token_exchange::PATH;
                 let claimed = exchange || self.keys.claim_replay(provider, key, *ttl) == Some(true);
                 if !claimed {
-                    let challenge = challenge_for(matched, true);
-                    let extra = [("www-authenticate", challenge.as_ref())];
-                    crate::envelope::refuse(
-                        matched,
-                        (method, path),
-                        out,
-                        (401, UNVERIFIED),
-                        &extra,
-                    );
-                    return flush(out).await;
+                    return refuse_401(matched, (method, path), out, true).await;
                 }
             }
             // `DELETE /auth/delegate/{id}`: rc1's revoke of one delegated token by id, by a stored key or a delegate.
@@ -2111,13 +2088,7 @@ impl Node {
                 };
                 let query = target.split_once('?').map_or("", |(_, q)| q);
                 let visitor = subject(&principal).unwrap_or_default();
-                let ans = conns.visit(query, &visitor).await;
-                let mut fields: Vec<(&str, &[u8])> = vec![("cache-control", b"no-store")];
-                if let Some(loc) = ans.location.as_deref() {
-                    fields.push(("location", loc.as_bytes()));
-                }
-                whole(out, ans.status, TEXT, ans.body, &fields);
-                return flush(out).await;
+                return send_conn_answer(out, conns.visit(query, &visitor).await).await;
             }
             // `GET /stats`: per-lane health snapshot and group membership behind the data auth chain.
             if (method == "GET" || method == "HEAD") && path == "/stats" {
@@ -2139,15 +2110,7 @@ impl Node {
                 ) {
                     let key_aud = key_entry.as_deref().and_then(|e| e.key.audience.as_deref());
                     if key_aud != route.audience.as_deref() {
-                        let challenge = challenge_for(Some((serving, route)), true);
-                        crate::envelope::refuse(
-                            Some((serving, route)),
-                            (method, path),
-                            out,
-                            (401, UNVERIFIED),
-                            &[("www-authenticate", challenge.as_ref())],
-                        );
-                        return flush(out).await;
+                        return refuse_401(Some((serving, route)), (method, path), out, true).await;
                     }
                 }
                 let id = self.next_request_id();
@@ -2382,6 +2345,23 @@ fn has_header(head: Records<'_>, name: &str) -> bool {
         .any(|rec| rec.pair().is_ok_and(|(k, _)| k.eq_ignore_ascii_case(name)))
 }
 
+async fn refuse_401<R: Respond>(
+    matched: Option<(&Serving, &Route)>,
+    req: (&str, &str),
+    out: &mut R,
+    rejected: bool,
+) {
+    let challenge = challenge_for(matched, rejected);
+    crate::envelope::refuse(
+        matched,
+        req,
+        out,
+        (401, UNVERIFIED),
+        &[("www-authenticate", challenge.as_ref())],
+    );
+    flush(out).await;
+}
+
 /// RFC 9728 §3.1 `WWW-Authenticate` challenge for a 401 on `matched`: carries `resource_metadata` when the route
 /// is bound to an RFC 8707 audience, and `error="invalid_token"` when a credential was presented and rejected.
 fn challenge_for(matched: Option<(&Serving, &Route)>, rejected: bool) -> Cow<'static, [u8]> {
@@ -2422,6 +2402,15 @@ fn challenge_for(matched: Option<(&Serving, &Route)>, rejected: bool) -> Cow<'st
         format!("Bearer resource_metadata=\"{meta}\"")
     };
     Cow::Owned(header.into_bytes())
+}
+
+async fn send_conn_answer<R: Respond>(out: &mut R, ans: crate::connections::BrowserAnswer) {
+    let mut fields: Vec<(&str, &[u8])> = vec![("cache-control", b"no-store")];
+    if let Some(loc) = ans.location.as_deref() {
+        fields.push(("location", loc.as_bytes()));
+    }
+    whole(out, ans.status, TEXT, ans.body, &fields);
+    flush(out).await;
 }
 
 /// The verified subject a caller-scoped record is kept under, rc1's ID_SUBJECT text exactly (port_auth `Subject::as_str`):

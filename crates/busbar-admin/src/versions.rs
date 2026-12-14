@@ -147,12 +147,11 @@ impl Versions {
                 "query parameters `from` and `to` (non-negative integers) are required".into(),
             );
         };
-        let (Some(a), Some(b)) = (self.get(from_v), self.get(to_v)) else {
-            return unknown(if self.get(from_v).is_none() {
-                from_v
-            } else {
-                to_v
-            });
+        let Some(a) = self.get(from_v) else {
+            return unknown(from_v);
+        };
+        let Some(b) = self.get(to_v) else {
+            return unknown(to_v);
         };
         let (mut added, mut removed, mut changed) = (Vec::new(), Vec::new(), Vec::new());
         for (name, b_cfg) in &b.hooks {

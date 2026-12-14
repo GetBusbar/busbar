@@ -9,7 +9,7 @@
 //! applied.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use busbar_plugin_sdk::plane::{LK_CALLER, LK_CHAIN, LK_PREFIX};
@@ -52,7 +52,7 @@ fn live(row: &Row, now: Instant) -> bool {
 
 impl Records {
     fn rows(&self) -> MutexGuard<'_, BTreeMap<Vec<u8>, Row>> {
-        self.rows.lock().unwrap_or_else(PoisonError::into_inner)
+        crate::lock_of(&self.rows)
     }
 
     /// STORE: whether it was applied.

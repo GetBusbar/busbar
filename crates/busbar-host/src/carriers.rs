@@ -1476,20 +1476,12 @@ async fn serve_conn_h2<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
         Rc::new(Notify::new()),
         Rc::new(Notify::new()),
     );
-    let active_tasks: Rc<RefCell<std::collections::HashMap<u64, tokio::task::AbortHandle>>> =
-        Rc::new(RefCell::new(std::collections::HashMap::new()));
+    let active_tasks: Rc<RefCell<std::collections::HashSet<u64>>> =
+        Rc::new(RefCell::new(std::collections::HashSet::new()));
     let _close_guard = H2Drop({
-        let (s, t, f) = (
-            Rc::clone(&shared),
-            Rc::clone(&active_tasks),
-            Rc::clone(&flushed_notify),
-        );
+        let (s, f) = (Rc::clone(&shared), Rc::clone(&flushed_notify));
         move || {
             s.borrow_mut().write_err = true;
-            let handles: Vec<_> = t.borrow_mut().drain().map(|(_, h)| h).collect();
-            for h in handles {
-                h.abort();
-            }
             f.notify_waiters();
         }
     });
@@ -1509,7 +1501,7 @@ async fn serve_conn_h2<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
                     }
                     !drop_it
                 });
-                if tasks.contains_key(&stream) {
+                if tasks.contains(&stream) {
                     st.reset_streams.insert(stream);
                 }
             }
@@ -1550,13 +1542,12 @@ async fn serve_conn_h2<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
                 held.set(held.get().saturating_sub(body_len));
                 d.notify_one();
             });
-            let handle = tokio::task::spawn_local(async move {
+            active_tasks.borrow_mut().insert(stream);
+            drop(tokio::task::spawn_local(async move {
                 let _g = guard;
                 ex.serve(&request, &mut answer).await;
                 let _ = answer.flush().await;
-            })
-            .abort_handle();
-            active_tasks.borrow_mut().insert(stream, handle);
+            }));
         }
     };
     let ingest = |inbox: &mut Inbox, input: &mut Vec<u8>, buf: &[u8]| -> Result<(), String> {
@@ -1590,12 +1581,13 @@ async fn serve_conn_h2<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
                 (st.taken_gen, std::mem::take(&mut st.out))
             };
             if write(&mut wr, &mut bytes).await.is_err() {
-                return;
+                break;
             }
             shared.borrow_mut().flushed_gen = batch;
             flushed_notify.notify_waiters();
             continue;
         }
+        spawn_ready(&mut inbox, draining);
         if (draining || rd_eof || shared.borrow().close)
             && active_tasks.borrow().is_empty()
             && (draining || inbox.done.is_empty())
@@ -1605,6 +1597,7 @@ async fn serve_conn_h2<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
         }
         let can_read = !draining && !rd_eof && inbox.done.len() < H2_MAX_CONCURRENT;
         let cur_wake = shared.borrow().wake;
+        let wait_done = !active_tasks.borrow().is_empty() || !inbox.done.is_empty();
         tokio::select! {
             biased;
             _ = stopped.wait_for(|s| *s), if !draining => {
@@ -1613,7 +1606,7 @@ async fn serve_conn_h2<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
                 inbox.held_body_bytes.set(0);
             }
             () = flush_notify.notified() => {}
-            () = done_notify.notified(), if !active_tasks.borrow().is_empty() => spawn_ready(&mut inbox, draining),
+            () = done_notify.notified(), if wait_done => spawn_ready(&mut inbox, draining),
             read = read_or_wake(&mut rd, &mut chunk, cur_wake, &mut sleep), if can_read => {
                 let Some(read) = read else {
                     let res = {
@@ -1625,24 +1618,34 @@ async fn serve_conn_h2<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
                         })
                     };
                     if let Err(e) = res {
-                        return warn("timer", &e);
+                        warn("timer", &e);
+                        break;
                     }
                     spawn_ready(&mut inbox, draining);
                     continue;
                 };
-                let Ok(n) = read else { return };
+                let Ok(n) = read else { break };
                 if n == 0 {
                     rd_eof = true;
                     let st = &mut *shared.borrow_mut();
                     let _ = st.session.ingest(&[], &mut st.out, &mut |e| inbox.take(e));
                     st.drain_credits(&mut inbox);
                 } else if let Err(e) = ingest(&mut inbox, &mut input, chunk.get(..n).unwrap_or_default()) {
-                    return warn("ingest", &e);
+                    warn("ingest", &e);
+                    break;
                 }
                 spawn_ready(&mut inbox, draining);
             }
         }
     }
+    shared.borrow_mut().write_err = true;
+    flushed_notify.notify_waiters();
+    let _ = tokio::time::timeout(Duration::from_secs(15), async {
+        while !active_tasks.borrow().is_empty() {
+            done_notify.notified().await;
+        }
+    })
+    .await;
 }
 
 type ConnMeta<'a> = (

@@ -908,6 +908,7 @@ pub(super) struct Writer<'s> {
     refusals: u32,
     unexplained: u32,
     terminal: bool,
+    probe: bool,
 }
 
 /// What one send of the held batch came to.
@@ -960,6 +961,7 @@ impl<'s> Writer<'s> {
             refusals: 0,
             unexplained: 0,
             terminal: false,
+            probe: false,
         };
         for _ in 0..TAKE_ATTEMPTS {
             match store.redrive(&attempt).await {
@@ -1090,7 +1092,7 @@ impl<'s> Writer<'s> {
         let mut committed = false;
         loop {
             if self.held.is_none() {
-                if self.carry.is_empty() {
+                if self.carry.is_empty() && !self.probe {
                     return if committed {
                         Tick::Committed
                     } else {
@@ -1106,6 +1108,7 @@ impl<'s> Writer<'s> {
             match self.send().await {
                 Sent::Applied => {
                     self.adopt();
+                    self.probe = false;
                     committed = true;
                 }
                 Sent::Again => return Tick::Held,
@@ -1160,6 +1163,7 @@ impl<'s> Writer<'s> {
                             self.node
                         ));
                     }
+                    self.probe = true;
                     return Tick::Held;
                 }
                 self.rows = (deltas.len() / 2).max(1);
