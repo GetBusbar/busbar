@@ -869,11 +869,7 @@ fn in_issuer(rel: &str, issuer: &Issuer) -> bool {
 
 /// Whether `rel` is part of the 1.5.5 config migrator (G08).
 fn is_migrator_home(rel: &str) -> bool {
-    rel.starts_with(MIGRATOR_HOME)
-        || matches!(
-            rel,
-            "crates/busbar-config/src/upgrade.rs" | "crates/busbar-config/src/stamp.rs"
-        )
+    rel.starts_with(MIGRATOR_HOME) || rel.starts_with("tools/busbar-migrate/")
 }
 
 /// S12 issuer-plane-blind: each issuer crate (tests included) holds no plane root term, plane key or plane
@@ -1600,7 +1596,7 @@ pub(crate) fn core_file_findings_in(
         }
     }
     if let Some(file) = file {
-        if rel != "crates/busbar-config/src/upgrade.rs" {
+        if rel != "tools/busbar-migrate/src/upgrade.rs" {
             emit(
                 &mut findings,
                 rel,

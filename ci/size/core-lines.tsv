@@ -314,18 +314,20 @@
 # --providers CWD + env interpolation, /device_authorization + /oauth/device + /par, require_if_match, hooks on_error,
 # CACHE_MAX=8192/300s; fail-at-boot validation). Owner ruling 13 Dec: C-43 ceiling adjusted to 60,500 (actual 60,499;
 # 1.5.5 migrator extraction -2,166 LOC follows in MR 2); exact count 160034 -> 161269 (+1235).
+# MR 2 (Owner ruling 13 Dec): extracted 1.5.5 config migrator (stamp/upgrade/edit) from daily busbar binary
+# into standalone tools/busbar-migrate (-1,893 LOC shipped: 161270 -> 159377; RC3 core 60500 -> 58607).
 # crate	lines
 
 busbar	13
 busbar-admin	8607
 busbar-artifact-metadata	788
 busbar-artifact-verifier	3974
-busbar-config	7564
+busbar-config	5749
 busbar-contract	20428
-busbar-core	1839
+busbar-core	1788
 busbar-crypto	3452
 busbar-crypto-backend	1797
-busbar-engine	33055
+busbar-engine	33028
 busbar-errors	48
 busbar-ffi	5104
 busbar-host	9382
@@ -334,4 +336,4 @@ busbar-plugin-sdk	39189
 busbar-ports	2734
 busbar-seal	41
 plugin-loader	21514
-total	161265
+total	159372

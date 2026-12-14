@@ -28,7 +28,7 @@ pub(crate) const LINE_GATE: usize = 5_000;
 /// AGREED 256: the gateway's migrator bytes. Printed, not gated.
 pub(crate) const BYTE_GATE: u64 = 300 * 1024;
 
-const MIGRATE_CRATE: &str = "busbar-config";
+const MIGRATE_CRATE: &str = "busbar-migrate";
 /// The shared facade `busbar-config` is allowed to reach (YAML, digests); not entered.
 const FACADE: &str = "busbar-contract";
 /// The facade and rc3's own contract/error crates.
@@ -48,13 +48,13 @@ const OVERLAY_WORDS: &[&str] = &[
 ];
 
 /// Fixed gateway prefixes (§7 table) and the anchor fn each carries (C1 rows).
-const FIXED_PREFIXES: [&str; 2] = ["busbar_config::upgrade::", "busbar_config::stamp::"];
+const FIXED_PREFIXES: [&str; 2] = ["busbar_migrate::upgrade::", "busbar_migrate::stamp::"];
 
-/// Lines counted for the 5,000 figure: crate, seam, and the call path.
+/// Lines counted for the 5,000 figure: standalone migrator.
 const COUNTED_DIRS: [&str; 0] = [];
 const COUNTED_FILES: [&str; 2] = [
-    "crates/busbar-config/src/upgrade.rs",
-    "crates/busbar-config/src/stamp.rs",
+    "tools/busbar-migrate/src/upgrade.rs",
+    "tools/busbar-migrate/src/stamp.rs",
 ];
 
 pub(crate) fn run(root: &Path) -> Result<Vec<String>, String> {
@@ -218,8 +218,11 @@ pub(crate) fn separation_deps(lock: &str, forbidden: &BTreeSet<String>) -> Vec<S
     findings
 }
 
-/// (5) A `[[bin]]` named `busbar-migrate`.
+/// (5) A `[[bin]]` named `busbar-migrate` outside its standalone package.
 pub(crate) fn bin_findings(file: &str, toml: &str) -> Vec<String> {
+    if file == "tools/busbar-migrate/Cargo.toml" {
+        return Vec::new();
+    }
     let mut findings = Vec::new();
     let mut in_bin = false;
     for line in toml.lines().map(str::trim) {
@@ -227,7 +230,7 @@ pub(crate) fn bin_findings(file: &str, toml: &str) -> Vec<String> {
             in_bin = line == "[[bin]]";
         } else if in_bin && line.replace(' ', "") == format!("name=\"{MIGRATE_CRATE}\"") {
             findings.push(format!(
-                "{file}: `[[bin]] {MIGRATE_CRATE}` exists; the migrator is a library"
+                "{file}: `[[bin]] {MIGRATE_CRATE}` exists outside its standalone package"
             ));
         }
     }

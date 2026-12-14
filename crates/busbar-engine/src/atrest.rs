@@ -1,11 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The kept 1.5.5 original's seal (rc1's at-rest envelope, frozen for its `restore_original`): the external
-//! recovery key (rc1's `lifted::keys`: exactly 32 bytes, outside config.yaml's directory) gives the AES-256-GCM key
-//! (HKDF-SHA256 under rc1's label) and its id; the original is kept as `\0busbar-config-rollback-v1\0` and
-//! `v1:aead:<kid>:<nonce>:<ciphertext and tag>` (URL-safe base64, no padding), its associated data rc1's frozen
-//! rollback context. busbar-config's write-back holds no key: it calls this through [`busbar_config::stamp::Seal`].
+//! At-rest AES-256-GCM sealing for issued credentials, deployment keysets, and credentials lifted
+//! by standalone `busbar-migrate` (`v1:aead:<kid>:<nonce>:<ciphertext and tag>`, HKDF-SHA256).
 
 use std::{
     fs::File,
@@ -13,7 +10,7 @@ use std::{
     path::Path,
 };
 
-use busbar_config::stamp::{directory, fatal, io_refusal, Archive};
+use busbar_config::stamp::{directory, fatal, io_refusal};
 use busbar_errors::Refusal;
 use busbar_plugin_sdk::codec::{base64url_decode, base64url_encode, hex_lower};
 use busbar_plugin_sdk::secure::SecureVec;
@@ -37,8 +34,6 @@ pub fn decode_marker(bytes: &[u8]) -> Result<Vec<String>, String> {
 /// rc1's at-rest key derivation labels.
 const LABEL: &[u8] = b"busbar credential-at-rest v1";
 const KID_LABEL: &[u8] = b"busbar credential-at-rest kid v1";
-/// rc1's frozen rollback context: its id and key id (the kind and public id are the archive's).
-const CONTEXT: [&str; 2] = ["config-migration", "rollback"];
 
 /// The at-rest key and its id derived from the external recovery key (rc1's `CredentialKek::derive`).
 pub struct Sealer {
@@ -138,37 +133,5 @@ impl Sealer {
             buf.truncate(split);
             buf
         })
-    }
-}
-
-/// A kept original's context: rc1's migration id, the archive's key id and kind, and `public_id`.
-fn context<'a>(archive: &'a Archive, public_id: &'a str) -> [&'a str; 4] {
-    [CONTEXT[0], archive.key_id, archive.kind, public_id]
-}
-
-impl busbar_config::stamp::Seal for Sealer {
-    fn seal(&self, archive: &Archive, public_id: &str, plain: &[u8]) -> Result<Vec<u8>, Refusal> {
-        let envelope = self
-            .seal_credential(context(archive, public_id), plain)
-            .map_err(|e| fatal(format!("CONFIG: the original could not be sealed: {e}")))?;
-        Ok([archive.marker, envelope.as_bytes()].concat())
-    }
-
-    fn holds(&self, archive: &Archive, public_id: &str, sealed: &[u8], plain: &[u8]) -> bool {
-        self.open(archive, public_id, sealed)
-            .is_ok_and(|opened| opened.as_slice() == plain)
-    }
-
-    fn open(&self, archive: &Archive, public_id: &str, sealed: &[u8]) -> Result<Vec<u8>, Refusal> {
-        sealed
-            .strip_prefix(archive.marker)
-            .and_then(|rest| std::str::from_utf8(rest).ok())
-            .and_then(|envelope| self.open_credential(context(archive, public_id), envelope))
-            .map(|opened| opened.as_slice().to_vec())
-            .ok_or_else(|| fatal("CONFIG: rollback copy authentication failed".into()))
-    }
-
-    fn digest(&self, bytes: &[u8]) -> String {
-        hex_lower(&busbar_crypto::sha256(bytes))
     }
 }

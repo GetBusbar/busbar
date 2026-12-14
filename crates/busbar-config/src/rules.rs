@@ -979,7 +979,10 @@ fn carve_out(key: &str) -> String {
 }
 
 /// rc1's `unmappable_metadata_entry`: why a host list entry could never match a destination, and its fix.
-pub(crate) fn unmappable(entry: &str) -> Option<(&'static str, &'static str)> {
+/// Maps a retired 1.5.5 top-level or module key that has no automatic 1.6.0 equivalent to its
+/// refusal code and operator remedy text.
+#[must_use]
+pub fn unmappable(entry: &str) -> Option<(&'static str, &'static str)> {
     let trimmed = entry.trim();
     if !trimmed.is_ascii()
         && !net::url_host_to_ascii(trimmed).is_ok_and(|m| !m.trim_end_matches('.').is_empty())
