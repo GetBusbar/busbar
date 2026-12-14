@@ -119,9 +119,13 @@ fn the_published_benchmark_configuration_boots_and_serves_gpt_4o_mini() {
     let seen = Arc::new(Mutex::new(Vec::new()));
     mock(upstream, Arc::clone(&seen));
     let data = common::boot::free_port();
+    let config_path = dir.join("config.yaml");
     std::fs::write(
-        dir.join("config.yaml"),
-        CONFIG.replace("{GW_PORT}", &data.to_string()),
+        &config_path,
+        CONFIG.replace("{GW_PORT}", &data.to_string()).replace(
+            "  mock-openai:\n",
+            "  mock-openai:\n    insecure_transport: { accept: [plaintext], reason: \"benchmark loopback\" }\n",
+        ),
     )
     .unwrap();
     std::fs::write(
@@ -129,6 +133,7 @@ fn the_published_benchmark_configuration_boots_and_serves_gpt_4o_mini() {
         PROVIDERS.replace("{MOCK_PORT}", &mock_port.to_string()),
     )
     .unwrap();
+    let _ = common::boot::migrate(&config_path);
 
     let validated = command(&dir)
         .arg("--validate")

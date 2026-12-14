@@ -107,6 +107,7 @@ auth:
 providers:
   mock:
     base_url: \"http://{USER}:{PASSWORD}@127.0.0.1:{upstream}\"
+    insecure_transport: {{ accept: [plaintext], reason: \"loopback test\" }}
 models:
   test-model:
     provider: mock

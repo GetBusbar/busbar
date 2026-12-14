@@ -94,6 +94,7 @@ fn boot_1_5_5(name: &str) -> (PathBuf, common::chat_spend::Gateway) {
         ),
     )
     .expect("write providers.yaml");
+    let _ = common::boot::migrate(&config);
     let mut gateway =
         common::chat_spend::Gateway::spawn(&dir, &config, &providers, data, admin, &[]);
     gateway

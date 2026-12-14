@@ -83,6 +83,7 @@ fn no_store_block_boots_on_the_ephemeral_store() {
     )
     .expect("write providers.yaml");
 
+    let _ = common::boot::migrate(&config);
     let mut gateway = common::chat_spend::Gateway::spawn(
         &dir,
         &config,

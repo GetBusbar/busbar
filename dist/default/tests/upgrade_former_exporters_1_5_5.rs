@@ -37,6 +37,7 @@ mod upgrade {
     #[test]
     fn a_1_5_5_setup_with_former_builtin_exporters_is_carried_not_refused() {
         let dir = workspace();
+        let report = common::boot::migrate(&dir.join("config.yaml"));
         let out = Command::new(common::boot::exe())
             .current_dir(&dir)
             .arg("--validate")
@@ -47,7 +48,8 @@ mod upgrade {
                 "0000000000000000000000000000000000000000000000000000000000000001",
             )
             .env("BUSBAR_CONFIG", dir.join("config.yaml"))
-            .env("BUSBAR_PROVIDERS", dir.join("catalog.yaml"))
+            .arg("--providers")
+            .arg(dir.join("catalog.yaml"))
             .output()
             .expect("run busbar");
         let code = out.status.code().unwrap_or(-1);
@@ -59,7 +61,7 @@ mod upgrade {
             "a former built-in exporter is not refused: stdout={stdout} stderr={stderr}"
         );
         assert!(stdout.contains("ok: config valid"), "{stdout}");
-        let said = format!("{stdout}\n{stderr}");
+        let said = format!("{}\n{stdout}\n{stderr}", report.join("\n"));
         for instance in INSTANCES {
             assert!(
                 said.contains(&format!("export.{instance}.uninstalled")),
