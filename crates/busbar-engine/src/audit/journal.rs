@@ -682,9 +682,12 @@ impl Ledger {
         at_ms: u64,
     ) -> Result<PreparedAudit<'_>, String> {
         if !spec.data.is_empty() {
-            let v = json::parse_value(spec.data.as_bytes())
-                .map_err(|e| format!("audit data JSON: {e}"))?;
-            check_no_dup_keys(spec.data.as_bytes())?;
+            let raw = spec.data.as_bytes();
+            if json::exceeds_max_depth(raw, 127) {
+                return Err("audit data nesting exceeds limit".into());
+            }
+            let v = json::parse_value(raw).map_err(|e| format!("audit data JSON: {e}"))?;
+            check_no_dup_keys(raw)?;
             if v.as_object().is_none() {
                 return Err("audit data must be a JSON object".into());
             }
@@ -699,11 +702,8 @@ impl Ledger {
             at_ms,
         );
         let schema = format!("{AUDIT_STORE_SCHEMA}.{}", row.chain);
-        let (key, bytes, has_store) = (
-            row.seq.to_be_bytes(),
-            encode_stored_row(&row)?,
-            lock(&self.journal.store).is_some(),
-        );
+        let (key, bytes) = (row.seq.to_be_bytes(), encode_stored_row(&row)?);
+        let has_store = lock(&self.journal.store).is_some();
         Ok(PreparedAudit {
             journal: &self.journal,
             guard,
@@ -1036,6 +1036,45 @@ mod tests {
                 .expect("pre-upgrade non-object data replays")
                 .1,
             arr_hash
+        );
+        // R6-03: duplicate key in outer stored envelope must also fail closed.
+        let dup_outer = String::from_utf8(vt.clone()).expect("utf8").replacen(
+            r#""action":"#,
+            r#""action":"forged","action":"#,
+            1,
+        );
+        assert!(parse_stored_row(&3u64.to_be_bytes(), dup_outer.as_bytes(), &ph2).is_err());
+        // R7-01: depth-128 data (129 with row envelope) is rejected on write; depth-127 succeeds and replays.
+        let deep = |n: usize| format!(r#"{{"a":{}{}}}"#, "[".repeat(n), "]".repeat(n));
+        assert!(ledger
+            .try_admin_typed(&AdminRow {
+                data: &deep(127),
+                ..spec
+            })
+            .is_err());
+        let ok_data = deep(126);
+        assert!(ledger
+            .try_admin_typed(&AdminRow {
+                data: &ok_data,
+                ..spec
+            })
+            .is_ok());
+        let (d_row, d_hash) = build_row(
+            "admin".into(),
+            3,
+            &h2,
+            &AdminRow {
+                data: &ok_data,
+                ..spec
+            },
+            3_000,
+        );
+        let d_v = encode_stored_row(&d_row).expect("enc deep");
+        assert_eq!(
+            parse_stored_row(&3u64.to_be_bytes(), &d_v, &ph2)
+                .expect("depth-127 data replays cleanly")
+                .1,
+            d_hash
         );
         // R4-01: legacy Round-3 scheme-1 JSON-prefix row must replay cleanly, and fail closed if tampered.
         let legacy_pre = r#"{"chain":"admin","seq":1,"ts":1,"at_ms":1000,"action":"key.create","resource":"key:1","outcome":"applied","principal":"admin","prev_hash":"","scheme":1,"config_generation":null,"sections_changed":[],"request_id":null,"client_request_id":null,"idempotency_key":null,"operation_id":null,"trace_id":null,"kind":null,"instance":null,"severity":"info","message":"","unconditional":null,"data":{}"#;
