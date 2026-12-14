@@ -917,10 +917,6 @@ pub fn write_back<S: Seal>(
     written_moves(&mut new);
     convert_legacy_key_files(&mut new, &resolved, config)?;
     let staged_catalog = sanitize_providers_file(&mut new, &resolved, config)?;
-    let sealer = open(config, Path::new(&key()?))?;
-    seal_lifted_credentials(&mut new, config, &sealer)?;
-    let stamped = crate::edit::patch(&text, &old, &new, Some(FORMAT))
-        .map_err(|why| fatal(format!("VERIFY: {why}; nothing was written")))?;
     let (check_cat_text, check_cat_path) = match &staged_catalog {
         Some((_, p, t)) => (t.clone(), p.clone()),
         None => {
@@ -933,11 +929,36 @@ pub fn write_back<S: Seal>(
             (fs::read_to_string(&p).unwrap_or_default(), p)
         }
     };
-    busbar_config::load::read_with(&stamped, &check_cat_text, check_cat_path).map_err(|r| {
-        fatal(format!(
-            "VERIFY: migrated config fails to parse: {r}; nothing was written"
-        ))
-    })?;
+    let preview = crate::edit::patch(&text, &old, &new, Some(FORMAT))
+        .map_err(|why| fatal(format!("VERIFY: {why}; nothing was written")))?;
+    let settled = busbar_config::load::read_with(&preview, &check_cat_text, check_cat_path.clone())
+        .map_err(|r| {
+            fatal(format!(
+                "VERIFY: migrated config fails to parse: {r}; nothing was written"
+            ))
+        })?;
+    if !settled.refusals.is_empty() {
+        return Err(fatal(format!(
+            "VERIFY: migrated config has refusals: {}; nothing was written",
+            settled.refusals.join("; ")
+        )));
+    }
+    let sealer = open(config, Path::new(&key()?))?;
+    seal_lifted_credentials(&mut new, config, &sealer)?;
+    let stamped = crate::edit::patch(&text, &old, &new, Some(FORMAT))
+        .map_err(|why| fatal(format!("VERIFY: {why}; nothing was written")))?;
+    let settled2 = busbar_config::load::read_with(&stamped, &check_cat_text, check_cat_path)
+        .map_err(|r| {
+            fatal(format!(
+                "VERIFY: migrated config fails to parse: {r}; nothing was written"
+            ))
+        })?;
+    if !settled2.refusals.is_empty() {
+        return Err(fatal(format!(
+            "VERIFY: migrated config has refusals: {}; nothing was written",
+            settled2.refusals.join("; ")
+        )));
+    }
     let backup = crate::upgrade::backup_path(config);
     absent_or_equal(&sealer, &CONFIG, &backup, text.as_bytes())?;
     if let Some((overlay, bytes)) = &overlay {

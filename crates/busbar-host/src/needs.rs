@@ -857,10 +857,7 @@ impl Bound {
         let Some(audit) = self.dial_audit.get() else {
             return;
         };
-        let mut audited = self
-            .dial_audited
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut audited = crate::lock_of(&self.dial_audited);
         let now = Instant::now();
         match audited.iter_mut().find(|(h, _)| &**h == host) {
             Some((_, at)) if now.saturating_duration_since(*at) < AUDIT_WINDOW => return,
@@ -1150,10 +1147,7 @@ impl Opening {
             return;
         };
         let due = {
-            let mut audited = self
-                .audited
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut audited = crate::lock_of(&self.audited);
             let now = Instant::now();
             match audited.iter_mut().find(|(i, _)| &**i == instance) {
                 Some((_, at)) if now.saturating_duration_since(*at) < AUDIT_WINDOW => false,

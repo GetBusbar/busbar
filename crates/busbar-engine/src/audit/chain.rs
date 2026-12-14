@@ -534,17 +534,25 @@ impl Chain {
         self.frame.extend(self.scratch.as_slice());
         let body: Arc<[u8]> = Arc::from(self.frame.as_slice());
         line.body = Arc::clone(&body);
-        line.at = self.journal(body, linked_ms);
+        let at = self.journal(body, linked_ms);
+        if at == 0 {
+            return;
+        }
+        line.at = at;
         self.push(line);
     }
 
     /// Queues one Transaction frame (rc1 journals every audit row as one, at its date's seconds), taking the next
     /// journal position, bounded by [`HELD_MOST`] so an extended store outage cannot OOM the process.
     fn journal(&mut self, body: Arc<[u8]>, at_ms: u64) -> u64 {
-        let add_bytes = body.len() + HEADER;
-        if self.pending.len() >= HELD_MOST.0
-            || bytes_of(&self.pending).saturating_add(add_bytes) > HELD_MOST.1
-        {
+        let add = body.len() + HEADER;
+        let over = |p: &VecDeque<(Class, u64, Arc<[u8]>)>| {
+            p.len() >= HELD_MOST.0 || bytes_of(p).saturating_add(add) > HELD_MOST.1
+        };
+        while !self.durable && !self.pending.is_empty() && over(&self.pending) {
+            self.pending.pop_front();
+        }
+        if self.durable && over(&self.pending) {
             crate::metrics::count("busbar_audit_pending_dropped_total", &[], 1);
             return 0;
         }
@@ -962,8 +970,8 @@ impl Ledger {
                 .or_default()
                 .insert(cell, n);
         }
-        let mut state = self.state();
         let current = self.budget_windows(now_ms() / 1000);
+        let mut state = self.state();
         (state.past, state.budgets) = (past, indexed);
         state.live_use.retain(|_, wins| {
             wins.retain(|w, _| *w == 0 || windows.contains(w) || current.contains(w));
@@ -1054,7 +1062,11 @@ impl Ledger {
         let mut state = self.state();
         let chain = &mut state.chain;
         // rc1 journals the stamp (`audit.stamp.v1`) at its signing date's seconds; it takes the next position.
-        stamp.at = chain.journal(Arc::from(journaled), stamp.stamped_ms);
+        let at = chain.journal(Arc::from(journaled), stamp.stamped_ms);
+        if at == 0 {
+            return;
+        }
+        stamp.at = at;
         stamp.text = Arc::from(keys.stamp_json(self.node, &stamp));
         // With a journal only the newest stamps are held; the rest are read back by their position.
         if chain.stamps.len()
