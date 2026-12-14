@@ -180,6 +180,7 @@ pub struct BearerLease {
     key: busbar_config::Key,
     custody: Option<crate::secrets::SecretCustody>,
     ttl: std::time::Duration,
+    fast: arc_swap::ArcSwapOption<(Secret, std::time::Instant)>,
     state: std::sync::Mutex<(Option<Secret>, std::time::Instant, u8)>,
 }
 
@@ -197,31 +198,42 @@ impl BearerLease {
         ttl: std::time::Duration,
         initial: Option<Secret>,
     ) -> Self {
+        let now = std::time::Instant::now();
+        let fast = arc_swap::ArcSwapOption::new(initial.clone().map(|s| Arc::new((s, now))));
         Self {
             key,
             custody: custody.map(crate::secrets::SecretCustody::for_lease),
             ttl,
-            state: std::sync::Mutex::new((initial, std::time::Instant::now(), 0)),
+            fast,
+            state: std::sync::Mutex::new((initial, now, 0)),
         }
     }
 
     /// Current `Bearer <secret>` header value, or [`Lease::Revoked`] once the source lapsed and was dropped.
     pub fn resolve(&self, member: &str) -> Lease {
-        let mut guard = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        {
+            let hit = self.fast.load();
+            if let Some((secret, checked)) = hit.as_deref() {
+                if checked.elapsed() < self.ttl {
+                    return Lease::Value(secret.0.clone());
+                }
+            }
+        }
+        let mut guard = crate::lock_of(&self.state);
         let (cached, checked, misses) = &mut *guard;
         if cached.is_some() && checked.elapsed() < self.ttl {
             return cached
                 .as_ref()
                 .map_or(Lease::Absent, |s| Lease::Value(s.0.clone()));
         }
+        let now = std::time::Instant::now();
         match resolve_text(&self.key, self.custody.as_ref()) {
             Some(val) => {
                 let header = format!("Bearer {val}");
-                *cached = Some(Secret(header.clone()));
-                *checked = std::time::Instant::now();
+                let secret = Secret(header.clone());
+                self.fast.store(Some(Arc::new((secret.clone(), now))));
+                *cached = Some(secret);
+                *checked = now;
                 *misses = 0;
                 Lease::Value(header)
             }
@@ -233,7 +245,8 @@ impl BearerLease {
                             " WARN busbar: BUSBAR-8027: member '{member}' upstream credential revoked at source; dropping cached credential"
                         );
                     }
-                    *checked = std::time::Instant::now();
+                    self.fast.store(None);
+                    *checked = now;
                     Lease::Revoked
                 } else {
                     cached
@@ -1387,13 +1400,7 @@ fn trim_secret(key: &CfgKey, mut value: SecureVec) -> Option<SecureVec> {
 }
 
 fn secret_of(key: &CfgKey) -> Option<SecureVec> {
-    let value = match key {
-        CfgKey::Env(name) => SecureVec::from(std::env::var(name).ok()?.into_bytes()),
-        CfgKey::File(path) => SecureVec::from(std::fs::read(path).ok()?),
-        CfgKey::Text(text) => SecureVec::from(text.as_bytes()),
-        CfgKey::Module { .. } | CfgKey::None => return None,
-    };
-    trim_secret(key, value)
+    trim_secret(key, crate::secrets::SecretCustody::read_static(key)?)
 }
 
 fn resolve_secret(
@@ -2644,5 +2651,29 @@ pools:
             Snapshot::check(&settled).is_ok(),
             "undescribed Snapshot::check should not run byok::assemble without plane carriers"
         );
+    }
+
+    #[test]
+    fn bearer_lease_fast_path_serves_cached_and_refreshes_after_ttl() {
+        let lease = BearerLease::new(
+            busbar_config::Key::Text("secret-v2".into()),
+            None,
+            std::time::Duration::from_secs(60),
+            Some(Secret("Bearer secret-v1".into())),
+        );
+        assert!(matches!(
+            lease.resolve("m"),
+            Lease::Value(ref v) if v == "Bearer secret-v1"
+        ));
+        let expired = BearerLease::new(
+            busbar_config::Key::Text("secret-v2".into()),
+            None,
+            std::time::Duration::ZERO,
+            Some(Secret("Bearer secret-v1".into())),
+        );
+        assert!(matches!(
+            expired.resolve("m"),
+            Lease::Value(ref v) if v == "Bearer secret-v2"
+        ));
     }
 }
