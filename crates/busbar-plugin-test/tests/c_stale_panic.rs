@@ -29,7 +29,7 @@ fn a_stale_stash_after_a_panic_faults() {
 /// `ci/core.yml`) runs this file under that cfg and so requires the case red.
 #[test]
 #[cfg(busbar_abi_test_bare_current)]
-#[should_panic]
+#[should_panic(expected = "stale stash read after panic must FAULT")]
 fn the_bare_store_build_fails_the_case() {
     the_case();
 }
@@ -39,7 +39,11 @@ fn the_case() {
     // Lent, as the engine host lends a request: the stash then points into host memory that outlives the
     // chain, so a stale read let through in the bare build is a wrong answer, not a read of a freed buffer.
     assert_eq!(fx::done_lent(&instance, b"stash-panic"), Status::FAULT);
-    assert_eq!(fx::describe(Describe::ReadPanicked), Status::FAULT);
+    assert_eq!(
+        fx::describe(Describe::ReadPanicked),
+        Status::FAULT,
+        "stale stash read after panic must FAULT"
+    );
     assert_eq!(fx::describe(Describe::PollNeed), Status::FAULT);
     assert_eq!(fx::done(&instance, b"read-panicked"), Status::FAULT);
     let other = fx::instance();
