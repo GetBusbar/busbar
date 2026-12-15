@@ -48,3 +48,61 @@ fn a_plane_instance_is_named_as_rc1_names_it() {
         assert_eq!(super::instance(&plane), instance);
     }
 }
+
+/// Bare core with no built-in HTTP transport must still verify pre-staged `plugins.fetch` entries on
+/// disk without failing closed on `BUSBAR-9007: no linked transport serves the \`listen\` listener`.
+#[test]
+fn bare_core_verifies_cached_plugins_fetch_without_built_in_listen_transport() {
+    use std::fmt::Write as _;
+
+    busbar_host::crypto::install();
+    let root = std::env::temp_dir().join(format!(
+        "busbar-boot-cached-fetch-{}-{}",
+        std::process::id(),
+        busbar_crypto::random::<8>()
+            .map(|r| r.iter().fold(String::new(), |mut s, b| {
+                let _ = write!(s, "{b:02x}");
+                s
+            }))
+            .unwrap_or_default()
+    ));
+    let plugins_dir = root.join("plugins");
+    std::fs::create_dir_all(&plugins_dir).unwrap();
+    let payload = b"not-a-real-tarball";
+    std::fs::write(plugins_dir.join("cached.tar.gz"), payload).unwrap();
+    let mut sha = String::with_capacity(64);
+    for b in busbar_crypto::sha256(payload) {
+        let _ = write!(sha, "{b:02x}");
+    }
+    let cfg = root.join("config.yaml");
+    std::fs::write(
+        &cfg,
+        format!(
+            "config_version: 1\nlisten: \"127.0.0.1:1\"\nlisten_insecure_transport: {{accept: [plaintext], reason: \"test\"}}\nproviders: {{}}\nauth: {{chain: [anonymous]}}\nplugins:\n  enabled: true\n  dir: {:?}\n  trust: {{allow_untrusted: true}}\n  fetch:\n    - url: \"https://plugins.example/cached.tar.gz\"\n      sha256: \"{sha}\"\n",
+            plugins_dir.to_string_lossy()
+        ),
+    )
+    .unwrap();
+    let argv = crate::cli::Argv {
+        config: Some(cfg.to_string_lossy().into_owned()),
+        ..crate::cli::Argv::default()
+    };
+    let build = crate::Build {
+        info: "test",
+        package: "test",
+        retired_header: None,
+        plane_names: &[],
+    };
+    let err = super::boot(&[], build, &argv, None)
+        .expect_err("dummy cached tarball should be refused later by preflight");
+    let _ = std::fs::remove_dir_all(&root);
+    let msg = match err {
+        super::Refused::One(r) => r.to_string(),
+        super::Refused::Config(v) => v.join("; "),
+    };
+    assert!(
+        !msg.contains("no linked transport serves the `listen` listener")
+            && msg.contains("cached.tar.gz"),
+        "expected boot to pass cached plugins.fetch and reach preflight on cached.tar.gz, got: {msg}"
+    );
+}
