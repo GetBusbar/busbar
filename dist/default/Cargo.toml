@@ -55,7 +55,7 @@ tikv-jemallocator = { workspace = true, features = ["disable_initial_exec_tls"] 
 # DTLS (busbar-crypto `dtls`): the root crates turn it on, never a library crate. A private backend
 # without DTLS items builds with `--no-default-features`.
 default = ["dtls"]
-dtls = ["busbar-crypto/dtls"]
+dtls = ["busbar-core/dtls", "busbar-crypto/dtls"]
 # The harness build (never shipped): HARNESS-SIGN's first-party key hook and `--store-kit`.
 test-harness = ["busbar-core/test-harness"]
 # An engine built for release (opt-in; RELEASE-ENGINE): admits only released contract lines from pins/.

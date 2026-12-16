@@ -28,7 +28,7 @@ tikv-jemallocator = { workspace = true }
 
 [features]
 default = ["dtls"]
-dtls = ["busbar-crypto/dtls"]
+dtls = ["busbar-core/dtls", "busbar-crypto/dtls"]
 test-harness = ["busbar-core/test-harness"]
 release-engine = ["busbar-core/release-engine"]
 
