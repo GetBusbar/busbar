@@ -34,12 +34,9 @@ pub mod records;
 pub mod rendezvous;
 #[cfg(not(feature = "dtls"))]
 pub mod rendezvous {
-    use std::sync::Arc;
-
-    use busbar_host::{kinds::Transport, Image};
-
-    /// Datagram media transport requires the `dtls` feature; builds without DTLS admit none.
-    pub fn open_datagram(_images: &[Image]) -> Option<Arc<Transport>> {
+    pub fn open_datagram(
+        _: &[busbar_host::Image],
+    ) -> Option<std::sync::Arc<busbar_host::kinds::Transport>> {
         None
     }
 }
