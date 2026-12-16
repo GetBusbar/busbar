@@ -337,14 +337,14 @@ fn a_group_bucket_id_is_rc1s() {
 
 #[test]
 fn a_group_charges_one_bucket_per_window_its_limits_count() {
-    use busbar_config::{Group, Limit, Metric};
+    use busbar_config::{Group, Limit, Metric, Per};
     let group = Group {
         name: "g".to_owned(),
         parent: None,
         limits: vec![
-            Limit::new(Metric::Requests, 5, Some("minute")),
-            Limit::new(Metric::Budget, 9, Some("minute")),
-            Limit::new(Metric::Budget, 100, Some("day")),
+            Limit::new(Metric::Requests, 5, Some(Per::Minute)),
+            Limit::new(Metric::Budget, 9, Some(Per::Minute)),
+            Limit::new(Metric::Budget, 100, Some(Per::Day)),
             Limit::new(Metric::Concurrent, 2, None),
         ],
     };
