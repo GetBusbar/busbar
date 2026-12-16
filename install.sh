@@ -14,7 +14,7 @@
 # (`BUSBAR_INSTALL_DIR=... curl ... | sh` sets the variable for curl, not for sh: a silent no-op.)
 # A specific release: BUSBAR_VERSION=1.6.0 (default: the newest final release, from latest.json).
 # QA requires an explicit launch RC pin and never reads latest.json or the production host:
-#   curl -fsSL https://qa.example/install.sh | BUSBAR_STAGE=qa BUSBAR_VERSION=1.6.0-rc.1 sh
+#   curl -fsSL https://qa.example/install.sh | BUSBAR_STAGE=qa BUSBAR_VERSION=1.6.0-rc.N sh
 # BUSBAR_STAGE defaults to main (final releases only); qa accepts only 1.6.0-rc.N, N >= 1.
 # QA requires a signed catalog. Production prefers the same signed inputs, then reads
 # providers.yaml over HTTPS from the release source for older binary-only packages.
