@@ -32,6 +32,9 @@ zeroize = { version = "1", default-features = false, features = ["alloc"] }
 # Safe Unix syscalls for sealed Linux memfd and private 0700 plugin staging (already pinned in lock).
 rustix = { version = "1.1", default-features = false, features = ["std", "fs", "process"] }
 
+[dev-dependencies]
+busbar-crypto = { path = "../busbar-crypto", features = ["test-support"] }
+
 [features]
 test-harness = []
 
