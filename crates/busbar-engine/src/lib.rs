@@ -30,7 +30,19 @@ pub mod pipeline;
 pub mod probe;
 pub mod push;
 pub mod records;
+#[cfg(feature = "dtls")]
 pub mod rendezvous;
+#[cfg(not(feature = "dtls"))]
+pub mod rendezvous {
+    use std::sync::Arc;
+
+    use busbar_host::{kinds::Transport, Image};
+
+    /// Datagram media transport requires the `dtls` feature; builds without DTLS admit none.
+    pub fn open_datagram(_images: &[Image]) -> Option<Arc<Transport>> {
+        None
+    }
+}
 pub mod secrets;
 pub mod snapshot;
 mod standing;

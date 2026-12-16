@@ -8,14 +8,13 @@
 //! (CR_REVOKED), and the engine says so with the key and the reason.
 
 use std::ops::Deref;
-use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tokio::sync::watch;
 
 use crate::authn::{now_s, Admission, Held, Keys};
 
-/// What one live answer stands on (borrowed as [`Standing`] or `'static` as [`OwnedStanding`]).
+/// What one live answer stands on (borrowed as [`Standing`] or `'static` as `OwnedStanding` with `dtls`).
 pub(crate) struct Stand<K> {
     keys: K,
     admitted: Admission,
@@ -27,7 +26,8 @@ pub(crate) struct Stand<K> {
 }
 
 pub(crate) type Standing<'k> = Stand<&'k Keys>;
-pub(crate) type OwnedStanding = Stand<Arc<Keys>>;
+#[cfg(feature = "dtls")]
+pub(crate) type OwnedStanding = Stand<std::sync::Arc<Keys>>;
 
 impl<K: Deref<Target = Keys>> Stand<K> {
     /// Why the answer no longer stands now, if it does not: judged before every dial and send.
@@ -91,7 +91,8 @@ impl<'k> Standing<'k> {
     }
 
     /// Converts this borrowed standing handle into a `'static` [`OwnedStanding`] for detached/held tasks.
-    pub(crate) fn into_owned(self, keys: Arc<Keys>) -> OwnedStanding {
+    #[cfg(feature = "dtls")]
+    pub(crate) fn into_owned(self, keys: std::sync::Arc<Keys>) -> OwnedStanding {
         OwnedStanding {
             keys,
             admitted: self.admitted,

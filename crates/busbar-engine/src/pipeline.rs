@@ -106,6 +106,7 @@ pub struct Serving {
     /// Instance-local detached session signal registry (`DETACH` / `SIGNAL` / `DX_BROADCAST`).
     pub(crate) signals: Arc<crate::channel::SignalHub>,
     /// Optional datagram transport instance (`FB_DATAGRAM`) for `ROLE_DATAGRAM` media sessions.
+    #[cfg(feature = "dtls")]
     pub(crate) datagram: Option<Arc<Transport>>,
     /// Opened client transport instances keyed by their declared `D_PROTOCOL` word.
     pub(crate) protocol_transports: Vec<(String, Arc<Transport>)>,
@@ -311,6 +312,7 @@ impl Serving {
             push: None,
             channels: Arc::new(crate::channel::ChannelHub::default()),
             signals: Arc::new(crate::channel::SignalHub::default()),
+            #[cfg(feature = "dtls")]
             datagram: None,
             protocol_transports: Vec::new(),
             works: Arc::new(WorkBook::default()),
@@ -371,8 +373,15 @@ impl Serving {
     }
 
     /// Attaches the datagram transport (`FB_DATAGRAM`) for media rendezvous sessions.
+    #[cfg(feature = "dtls")]
     pub fn with_datagram(mut self, datagram: Option<Arc<Transport>>) -> Self {
         self.datagram = datagram;
+        self
+    }
+
+    /// Attaches the datagram transport (`FB_DATAGRAM`) for media rendezvous sessions (no-op without `dtls`).
+    #[cfg(not(feature = "dtls"))]
+    pub fn with_datagram(self, _datagram: Option<Arc<Transport>>) -> Self {
         self
     }
 
@@ -1167,6 +1176,7 @@ impl Node {
         &self.keys
     }
 
+    #[cfg(feature = "dtls")]
     pub(crate) fn keys_arc(&self) -> Arc<Keys> {
         Arc::clone(&self.keys)
     }

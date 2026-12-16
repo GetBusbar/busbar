@@ -591,70 +591,79 @@ async fn exchange<'m, R: Respond>(
                 }
             }
         }
-        let listen = route
-            .media_listen
-            .unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
-        let Some(datagram) = serving.datagram.as_ref() else {
-            return Err("no datagram transport available for media rendezvous".into());
-        };
-        let (caller_leg, local_desc) =
-            crate::rendezvous::DatagramLeg::accept(datagram, rv_ex, listen, &offer).await?;
-        let answer = Plane::piece_on(
-            &mut session,
-            &mut buf,
-            p::FROM_CORE,
-            rv_ex,
-            p::P_RENDEZVOUS,
-            local_desc.as_bytes(),
-        )?;
-        absorb(plane, Call::Piece(p::FROM_CORE), &answer, &mut asks, client)?;
-        drain!();
-        if drain_output_gate(serving, serving.snapshot.term.as_str(), client)
-            .await
-            .is_some()
+        #[cfg(not(feature = "dtls"))]
         {
-            return Ok(());
+            let _ = (rv_ex, offer, admitted_member, since, handed_off);
+            drop(session);
+            return Err("no datagram transport available for media rendezvous".into());
         }
-        client.record_flush();
-        client.settle().await;
-        let _ = client.out.flush().await;
-        if let Some(node) = meter.node {
-            let ledger_arc = node.ledger_arc();
-            let owned_hold = hold_slot
-                .take()
-                .map(|h| h.into_owned(std::sync::Arc::clone(&ledger_arc)));
-            let unit = std::mem::take(&mut client.unit);
-            crate::rendezvous::spawn_held_call(crate::rendezvous::HeldCall {
-                serving: crate::rendezvous::HeldServing {
-                    snapshot: serving.snapshot.clone(),
-                    plane: std::sync::Arc::clone(&serving.plane),
-                    transport: std::sync::Arc::clone(&serving.transport),
-                    datagram: std::sync::Arc::clone(datagram),
-                    records: serving.records.clone(),
-                    signals: std::sync::Arc::clone(&serving.signals),
-                },
-                route: route.clone(),
-                grants: grants.clone(),
-                ledger: ledger_arc,
-                group: meter.group.map(str::to_owned),
-                subject: subject.map(str::to_owned),
-                unit,
-                hold: owned_hold,
-                since,
-                session,
-                caller_leg,
-                admitted_member,
-                wake_at: asks.wake_at.take(),
-                forward_pending: asks.forward,
-                forward_member: asks.member.take(),
-                finish: asks.finish,
-                standing: client
-                    .standing
+        #[cfg(feature = "dtls")]
+        {
+            let listen = route
+                .media_listen
+                .unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
+            let Some(datagram) = serving.datagram.as_ref() else {
+                return Err("no datagram transport available for media rendezvous".into());
+            };
+            let (caller_leg, local_desc) =
+                crate::rendezvous::DatagramLeg::accept(datagram, rv_ex, listen, &offer).await?;
+            let answer = Plane::piece_on(
+                &mut session,
+                &mut buf,
+                p::FROM_CORE,
+                rv_ex,
+                p::P_RENDEZVOUS,
+                local_desc.as_bytes(),
+            )?;
+            absorb(plane, Call::Piece(p::FROM_CORE), &answer, &mut asks, client)?;
+            drain!();
+            if drain_output_gate(serving, serving.snapshot.term.as_str(), client)
+                .await
+                .is_some()
+            {
+                return Ok(());
+            }
+            client.record_flush();
+            client.settle().await;
+            let _ = client.out.flush().await;
+            if let Some(node) = meter.node {
+                let ledger_arc = node.ledger_arc();
+                let owned_hold = hold_slot
                     .take()
-                    .map(|s| s.into_owned(node.keys_arc())),
-            });
-            *handed_off = true;
-            return Ok(());
+                    .map(|h| h.into_owned(std::sync::Arc::clone(&ledger_arc)));
+                let unit = std::mem::take(&mut client.unit);
+                crate::rendezvous::spawn_held_call(crate::rendezvous::HeldCall {
+                    serving: crate::rendezvous::HeldServing {
+                        snapshot: serving.snapshot.clone(),
+                        plane: std::sync::Arc::clone(&serving.plane),
+                        transport: std::sync::Arc::clone(&serving.transport),
+                        datagram: std::sync::Arc::clone(datagram),
+                        records: serving.records.clone(),
+                        signals: std::sync::Arc::clone(&serving.signals),
+                    },
+                    route: route.clone(),
+                    grants: grants.clone(),
+                    ledger: ledger_arc,
+                    group: meter.group.map(str::to_owned),
+                    subject: subject.map(str::to_owned),
+                    unit,
+                    hold: owned_hold,
+                    since,
+                    session,
+                    caller_leg,
+                    admitted_member,
+                    wake_at: asks.wake_at.take(),
+                    forward_pending: asks.forward,
+                    forward_member: asks.member.take(),
+                    finish: asks.finish,
+                    standing: client
+                        .standing
+                        .take()
+                        .map(|s| s.into_owned(node.keys_arc())),
+                });
+                *handed_off = true;
+                return Ok(());
+            }
         }
     }
     if asks.forward {
