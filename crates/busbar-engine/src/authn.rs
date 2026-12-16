@@ -8,7 +8,9 @@
 //! presented and rejected credential is never handed on). A core key (`bbk_`) is judged by `keys` alone and never
 //! shown to a plugin. A walk that ends with no identity is the one unverified answer ([`UNVERIFIED`]).
 
+use crate::atrest::{AT_REST_INSTANCE, AT_REST_KIDS_KEY, AT_REST_KID_SCHEMA};
 use crate::lock_of as locked;
+use crate::store as st;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -791,6 +793,13 @@ impl ReplayTable {
         usize::from((h & 15) as u8)
     }
 
+    fn remove_entry(&self, shard: &mut ReplayShard, digest: &[u8; 32]) {
+        if let Some((old_scope, _)) = shard.entries.remove(digest) {
+            shard.dec(&old_scope);
+            self.total.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+
     fn claim(
         &self,
         scope: &str,
@@ -815,10 +824,7 @@ impl ReplayTable {
             if *exp > now {
                 return (Some(false), expired);
             }
-            if let Some((old_scope, _)) = shard.entries.remove(&digest) {
-                shard.dec(&old_scope);
-                self.total.fetch_sub(1, Ordering::Relaxed);
-            }
+            self.remove_entry(&mut shard, &digest);
         }
         let scope_over = |s: &ReplayShard| {
             !is_admin && s.per_scope.get(scope).copied().unwrap_or(0) >= MAX_PER_SCOPE
@@ -869,10 +875,7 @@ impl ReplayTable {
             .get(&digest)
             .is_some_and(|(_, exp)| *exp == expected_until)
         {
-            if let Some((old_scope, _)) = shard.entries.remove(&digest) {
-                shard.dec(&old_scope);
-                self.total.fetch_sub(1, Ordering::Relaxed);
-            }
+            self.remove_entry(&mut shard, &digest);
         }
     }
 }
@@ -952,6 +955,24 @@ pub struct TicketSpec {
 /// Audit target paired with a key mutation (`(ledger, actor)`) so key and audit row commit atomically.
 pub type KeyAudit<'a> = (&'a crate::audit::Ledger, &'a str);
 pub type MintOutcome = (Key, String, Option<(String, String)>);
+/// A local replay claim, released when dropped armed (its Store claim failed, or the claiming future was dropped).
+struct LocalClaim<'a>(&'a ReplayTable, &'a str, &'a [u8], u64, bool);
+
+impl Drop for LocalClaim<'_> {
+    fn drop(&mut self) {
+        if self.4 {
+            self.0.release(self.1, self.2, self.3);
+        }
+    }
+}
+
+type ReplayPrep = (
+    Arc<crate::store::CoreStore>,
+    [u8; 32],
+    u64,
+    u64,
+    Vec<([u8; 32], u64)>,
+);
 
 impl Keys {
     /// An empty table whose tokens `signer` signs.
@@ -986,7 +1007,13 @@ impl Keys {
         self.dirty_gen.load(Ordering::Acquire) != self.synced_gen.load(Ordering::Acquire)
     }
 
-    fn apply_resync(&self, raw: Option<Vec<u8>>, fenced: bool, gen: u64) -> Result<(), String> {
+    fn marker_fenced(raw: Option<&[u8]>) -> Result<bool, String> {
+        raw.map(crate::atrest::decode_marker)
+            .transpose()
+            .map(|m| m.is_some_and(|kids| !kids.is_empty()))
+    }
+
+    fn finish_resync(&self, raw: Option<Vec<u8>>, fenced: bool, gen: u64) -> Result<bool, String> {
         let signer = self.signer.load();
         let sealers = signer.as_deref().map_or(&[][..], |s| s.sealers());
         let (rows, rev, iss) = raw
@@ -994,15 +1021,30 @@ impl Keys {
             .map(|b| decode_state(b, sealers, fenced))
             .transpose()?
             .unwrap_or_default();
+        let _serial = locked(&self.persist_lock);
+        if self.synced_gen.load(Ordering::Acquire) >= gen {
+            return Ok(true);
+        }
+        if self.dirty_gen.load(Ordering::Acquire) != gen {
+            return Ok(false);
+        }
         self.commit_mem(rows, rev, iss, raw);
         self.synced_gen.store(gen, Ordering::Release);
-        Ok(())
+        Ok(true)
     }
 
-    fn marker_fenced(raw: Option<&[u8]>) -> Result<bool, String> {
-        raw.map(crate::atrest::decode_marker)
-            .transpose()
-            .map(|m| m.is_some_and(|kids| !kids.is_empty()))
+    fn resync_prep(&self) -> Option<(u64, Arc<crate::store::CoreStore>)> {
+        let gen = self.dirty_gen.load(Ordering::Acquire);
+        if gen == self.synced_gen.load(Ordering::Acquire) {
+            return None;
+        }
+        match locked(&self.store).clone() {
+            Some(store) => Some((gen, store)),
+            None => {
+                self.synced_gen.store(gen, Ordering::Release);
+                None
+            }
+        }
     }
 
     /// Asynchronously resyncs the key table from the store when dirty, avoiding blocking Tokio workers.
@@ -1011,48 +1053,38 @@ impl Keys {
             return Ok(());
         }
         let _async_guard = self.async_resync.lock().await;
-        let gen = self.dirty_gen.load(Ordering::Acquire);
-        if gen == self.synced_gen.load(Ordering::Acquire) {
-            return Ok(());
+        for _ in 0..4 {
+            let Some((gen, store)) = self.resync_prep() else {
+                return Ok(());
+            };
+            let marker = st::host_get(
+                &store,
+                AT_REST_INSTANCE,
+                AT_REST_KID_SCHEMA,
+                AT_REST_KIDS_KEY,
+            )
+            .await?;
+            let fenced = Self::marker_fenced(marker.as_deref())?;
+            let raw = st::host_get(&store, "busbar.keys", "keys.v1", b"table").await?;
+            if self.finish_resync(raw, fenced, gen)? {
+                return Ok(());
+            }
         }
-        let Some(store) = locked(&self.store).clone() else {
-            self.synced_gen.store(gen, Ordering::Release);
-            return Ok(());
-        };
-        let marker = crate::store::host_get(
-            &store,
-            crate::atrest::AT_REST_INSTANCE,
-            crate::atrest::AT_REST_KID_SCHEMA,
-            crate::atrest::AT_REST_KIDS_KEY,
-        )
-        .await?;
-        let fenced = Self::marker_fenced(marker.as_deref())?;
-        let raw = crate::store::host_get(&store, "busbar.keys", "keys.v1", b"table").await?;
-        let _serial = locked(&self.persist_lock);
-        if self.dirty_gen.load(Ordering::Acquire) != gen
-            || self.synced_gen.load(Ordering::Acquire) >= gen
-        {
-            return Ok(());
-        }
-        self.apply_resync(raw, fenced, gen)
+        Ok(())
     }
 
     fn resync_if_dirty(&self) -> Result<(), String> {
-        if !self.is_dirty() {
-            return Ok(());
+        for _ in 0..4 {
+            let Some((gen, store)) = self.resync_prep() else {
+                return Ok(());
+            };
+            let fenced = Self::is_fenced(&store)?;
+            let raw = st::host_get_sync(&store, "busbar.keys", "keys.v1", b"table")?;
+            if self.finish_resync(raw, fenced, gen)? {
+                return Ok(());
+            }
         }
-        let _serial = locked(&self.persist_lock);
-        let gen = self.dirty_gen.load(Ordering::Acquire);
-        if gen == self.synced_gen.load(Ordering::Acquire) {
-            return Ok(());
-        }
-        let Some(store) = locked(&self.store).clone() else {
-            self.synced_gen.store(gen, Ordering::Release);
-            return Ok(());
-        };
-        let fenced = Self::is_fenced(&store)?;
-        let raw = crate::store::host_get_sync(&store, "busbar.keys", "keys.v1", b"table")?;
-        self.apply_resync(raw, fenced, gen)
+        Ok(())
     }
 
     fn sync_side_indexes(&self, rev: &[(String, u64)], iss: &[Issued]) {
@@ -1086,12 +1118,12 @@ impl Keys {
         self.index.load().get(id).cloned()
     }
 
-    fn is_fenced(store: &Arc<crate::store::CoreStore>) -> Result<bool, String> {
-        let raw = crate::store::host_get_sync(
+    fn is_fenced(store: &Arc<st::CoreStore>) -> Result<bool, String> {
+        let raw = st::host_get_sync(
             store,
-            crate::atrest::AT_REST_INSTANCE,
-            crate::atrest::AT_REST_KID_SCHEMA,
-            crate::atrest::AT_REST_KIDS_KEY,
+            AT_REST_INSTANCE,
+            AT_REST_KID_SCHEMA,
+            AT_REST_KIDS_KEY,
         )?;
         Self::marker_fenced(raw.as_deref())
     }
@@ -1152,6 +1184,29 @@ impl Keys {
         self.notify();
     }
 
+    fn publish_mem(
+        &self,
+        rows: Vec<Key>,
+        rev: Vec<(String, u64)>,
+        iss: Vec<Issued>,
+        expected: &Option<Vec<u8>>,
+        next: Vec<u8>,
+    ) {
+        let _serial = locked(&self.persist_lock);
+        if *locked(&self.last_raw) == *expected {
+            self.commit_mem(rows, rev, iss, Some(next));
+            let prev = self.dirty_gen.fetch_add(1, Ordering::AcqRel);
+            let _ = self.synced_gen.compare_exchange(
+                prev,
+                prev + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
+        } else if *locked(&self.last_raw) != Some(next) {
+            self.mark_dirty();
+        }
+    }
+
     fn mutate<R>(
         &self,
         apply: impl FnMut(
@@ -1172,7 +1227,6 @@ impl Keys {
             &mut Vec<Issued>,
         ) -> Result<(R, bool), String>,
     ) -> Result<R, String> {
-        let _serial = locked(&self.persist_lock);
         let snap = || {
             (
                 locked(&self.rows).clone(),
@@ -1180,7 +1234,9 @@ impl Keys {
                 locked(&self.issued).clone(),
             )
         };
-        let Some(store) = locked(&self.store).clone() else {
+        let store = locked(&self.store).clone();
+        let Some(store) = store else {
+            let _serial = locked(&self.persist_lock);
             let (mut rows, mut rev, mut iss) = snap();
             let (out, changed) = apply(&mut rows, &mut rev, &mut iss)?;
             if changed {
@@ -1198,6 +1254,7 @@ impl Keys {
         for attempt in 0..8 {
             let fenced = Self::is_fenced(&store)?;
             let (mut rows, mut rev, mut iss, expected) = if attempt == 0 && !dirty {
+                let _serial = locked(&self.persist_lock);
                 let (r, v, i) = snap();
                 (r, v, i, locked(&self.last_raw).clone())
             } else {
@@ -1208,8 +1265,15 @@ impl Keys {
                     .map(|b| decode_state(b, sealers, fenced))
                     .transpose()?
                     .unwrap_or_default();
-                self.commit_mem(r.clone(), v.clone(), i.clone(), raw.clone());
-                self.synced_gen.store(g, Ordering::Release);
+                {
+                    let _serial = locked(&self.persist_lock);
+                    if self.dirty_gen.load(Ordering::Acquire) == g
+                        && self.synced_gen.load(Ordering::Acquire) < g
+                    {
+                        self.commit_mem(r.clone(), v.clone(), i.clone(), raw.clone());
+                        self.synced_gen.store(g, Ordering::Release);
+                    }
+                }
                 (r, v, i, raw)
             };
             let (out, changed) = apply(&mut rows, &mut rev, &mut iss)?;
@@ -1218,6 +1282,7 @@ impl Keys {
             }
             let next = encode_state(&rows, &rev, &iss, sealers.first())?;
             let mut staged = audit
+                .filter(|(l, ..)| l.journal_has_store())
                 .map(|(l, a, r, p)| l.prepare_audit(a, r, p))
                 .transpose()?;
             let mut batch = vec![(
@@ -1230,9 +1295,9 @@ impl Keys {
             if !fenced && durable && !iss.is_empty() {
                 if let Some(sealer) = sealers.first() {
                     batch.push((
-                        crate::atrest::AT_REST_INSTANCE,
-                        crate::atrest::AT_REST_KID_SCHEMA,
-                        crate::atrest::AT_REST_KIDS_KEY,
+                        AT_REST_INSTANCE,
+                        AT_REST_KID_SCHEMA,
+                        AT_REST_KIDS_KEY,
                         None,
                         sealer.kid().as_bytes(),
                     ));
@@ -1247,7 +1312,7 @@ impl Keys {
                     s.bytes.as_slice(),
                 ));
             }
-            let write_res = crate::store::host_cas_batch_sync(&store, &batch);
+            let write_res = st::host_cas_batch_sync(&store, &batch);
             let applied = match write_res {
                 Ok(applied) => applied,
                 Err(why) => {
@@ -1256,14 +1321,13 @@ impl Keys {
                         if probe > 0 {
                             std::thread::sleep(std::time::Duration::from_millis(20));
                         }
-                        let cur =
-                            crate::store::host_get_sync(&store, "busbar.keys", "keys.v1", b"table");
+                        let cur = st::host_get_sync(&store, "busbar.keys", "keys.v1", b"table");
                         if cur.as_ref().ok().and_then(Option::as_deref) == Some(next.as_slice()) {
                             outcome = Some(Ok(true));
                             break;
                         }
                         if staged.as_ref().filter(|s| s.has_store).is_some_and(|s| {
-                            crate::store::host_get_sync(
+                            st::host_get_sync(
                                 &store,
                                 crate::audit::AUDIT_STORE_INSTANCE,
                                 &s.schema,
@@ -1276,11 +1340,10 @@ impl Keys {
                             match cur.ok().flatten().and_then(|raw| {
                                 decode_state(&raw, sealers, fenced).ok().map(|s| (s, raw))
                             }) {
-                                Some(((r, v, i), raw)) => self.commit_mem(r, v, i, Some(raw)),
-                                None => {
-                                    self.commit_mem(rows, rev, iss, None);
-                                    self.mark_dirty();
+                                Some(((r, v, i), raw)) => {
+                                    self.publish_mem(r, v, i, &expected, raw);
                                 }
+                                None => self.mark_dirty(),
                             }
                             if let Some(s) = staged.take() {
                                 s.commit();
@@ -1308,10 +1371,10 @@ impl Keys {
             if applied {
                 if let Some(s) = staged.take() {
                     s.commit();
+                } else if let Some((l, act, res, actor)) = audit {
+                    let _ = l.try_admin(act, res, "applied", actor);
                 }
-                let next_gen = self.dirty_gen.fetch_add(1, Ordering::AcqRel) + 1;
-                self.commit_mem(rows, rev, iss, Some(next));
-                self.synced_gen.store(next_gen, Ordering::Release);
+                self.publish_mem(rows, rev, iss, &expected, next);
                 return Ok(out);
             }
             if let Some(s) = staged.filter(|s| s.has_store) {
@@ -1833,27 +1896,47 @@ impl Keys {
         ))
     }
 
-    /// Claims `key` for the verifier `scope` for `ttl` seconds (clamped to 1..=86,400, rc1's ReplayRec rule): `true`
-    /// when won, `false` when it is already held (a replay), `None` when the guard holds as many claims as it can
-    /// or the backing store failed (it fails closed: nothing is verified).
-    pub fn claim_replay(&self, scope: &str, key: &[u8], ttl: u64) -> Option<bool> {
+    fn prep_replay(&self, scope: &str, key: &[u8], ttl: u64) -> Result<ReplayPrep, Option<bool>> {
         let now = now_s();
         let until = now.saturating_add(ttl.clamp(1, 86_400));
         let (local, expired) = self.replays.claim(scope, key, until, now);
         if local != Some(true) {
-            return local;
+            return Err(local);
         }
-        if let Some(store) = locked(&self.store).clone() {
-            let digest = busbar_crypto::sha256_parts(&[scope.as_bytes(), b"\0", key]);
-            return match crate::store::host_claim_replay_sync(&store, digest, now, until, expired) {
-                Ok(v) => Some(v),
-                Err(_) => {
-                    self.replays.release(scope, key, until);
-                    None
-                }
-            };
-        }
-        Some(true)
+        let Some(store) = locked(&self.store).clone() else {
+            return Err(Some(true));
+        };
+        let digest = busbar_crypto::sha256_parts(&[scope.as_bytes(), b"\0", key]);
+        Ok((store, digest, now, until, expired))
+    }
+
+    /// Claims `key` for the verifier `scope` for `ttl` seconds (clamped to 1..=86,400, rc1's ReplayRec rule): `true`
+    /// when won, `false` when it is already held (a replay), `None` when the guard holds as many claims as it can
+    /// or the backing store failed (it fails closed: nothing is verified).
+    pub fn claim_replay(&self, scope: &str, key: &[u8], ttl: u64) -> Option<bool> {
+        let (store, digest, now, until, expired) = match self.prep_replay(scope, key, ttl) {
+            Ok(v) => v,
+            Err(r) => return r,
+        };
+        let mut claim = LocalClaim(&self.replays, scope, key, until, true);
+        let won = st::host_claim_replay_sync(&store, digest, now, until, expired).ok();
+        claim.4 = won.is_none();
+        won
+    }
+
+    /// Asynchronous [`Keys::claim_replay`]: awaits the backing Store round-trip without blocking Tokio workers
+    /// or holding the `store` mutex across I/O, releasing the local claim if the future is dropped before completion.
+    pub async fn claim_replay_async(&self, scope: &str, key: &[u8], ttl: u64) -> Option<bool> {
+        let (store, digest, now, until, expired) = match self.prep_replay(scope, key, ttl) {
+            Ok(v) => v,
+            Err(r) => return r,
+        };
+        let mut claim = LocalClaim(&self.replays, scope, key, until, true);
+        let won = st::host_claim_replay(&store, digest, now, until, expired)
+            .await
+            .ok();
+        claim.4 = won.is_none();
+        won
     }
 
     /// Flushes in-memory key table snapshot, resyncing from Store when attached (preserves replay protection).
