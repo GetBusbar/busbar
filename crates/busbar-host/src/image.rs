@@ -170,7 +170,7 @@ pub(crate) fn kind_prefixes(kind: &str) -> &'static [&'static str] {
     }
 }
 
-pub(crate) fn kind_str(kind: KindCode) -> &'static str {
+pub fn kind_str(kind: KindCode) -> &'static str {
     match kind {
         KindCode::Secret => "secret",
         KindCode::Hook => "hook",
@@ -296,19 +296,13 @@ impl Image {
             return out;
         };
         for rec in Records::new(&items).flatten() {
-            let into = match (self.kind, rec.tag) {
-                (KindCode::Plane, pt::D_ROOT_TERM) => {
-                    out.term = rec.text().ok().map(str::to_owned);
-                    continue;
-                }
+            match (self.kind, rec.tag) {
+                (KindCode::Plane, pt::D_ROOT_TERM) => out.term = rec.text().ok().map(str::to_owned),
                 (KindCode::Plane, pt::D_PUBLIC_URL_PATH) => {
                     out.public_url_path = rec.text().ok().map(str::to_owned);
-                    continue;
                 }
-                (KindCode::Plane, pt::D_PROVIDER_SCHEMA) => {
-                    out.catalog = true;
-                    continue;
-                }
+                (KindCode::Plane, pt::D_PROVIDER_SCHEMA) => out.catalog = true,
+                (KindCode::Plane, pt::D_LEGACY_CLASS) => out.legacy = true,
                 (KindCode::Plane, pt::D_ADOPTS_ROOT) => {
                     if let Some(from) = rec
                         .nested()
@@ -318,12 +312,10 @@ impl Image {
                     {
                         out.adopts.push(from.to_owned());
                     }
-                    continue;
                 }
                 (_, g::D_LEDGER) => {
                     out.things
                         .extend(decode_ledger_decl(rec.body).ok().map(str::to_owned));
-                    continue;
                 }
                 (_, g::D_LEDGER_SUM) => {
                     let sum = rec
@@ -332,11 +324,6 @@ impl Image {
                         .and_then(|(&n, r)| std::str::from_utf8(r.get(..usize::from(n))?).ok());
                     out.sums
                         .extend(sum.filter(|s| !s.is_empty()).map(str::to_owned));
-                    continue;
-                }
-                (KindCode::Plane, pt::D_LEGACY_CLASS) => {
-                    out.legacy = true;
-                    continue;
                 }
                 (KindCode::Plane, pt::D_METRIC_LABEL) => {
                     let text =
@@ -344,7 +331,6 @@ impl Image {
                     if let (Some(slot), Some(word)) = (text(pt::ML_SLOT), text(pt::ML_WORD)) {
                         out.labels.push((slot.to_owned(), word.to_owned()));
                     }
-                    continue;
                 }
                 (KindCode::Plane, pt::D_ROUTE_ADMISSION) => {
                     let tail = rec.pod_tail::<RouteAdmissionRec>().map(|(_, tail)| tail);
@@ -354,15 +340,21 @@ impl Image {
                     {
                         out.kinds.push(kind.to_owned());
                     }
-                    continue;
                 }
-                (KindCode::Plane, pt::D_PROVIDER_PROTOCOL) => &mut out.protocols,
-                (KindCode::Plane, pt::D_UPSTREAM_PATH) => &mut out.members,
-                (KindCode::Plane, pt::D_GROUP_PATH) => &mut out.groups,
-                (KindCode::Hook, ht::D_WORD) => &mut out.words,
-                _ => continue,
-            };
-            into.extend(rec.text().ok().map(str::to_owned));
+                (KindCode::Plane, pt::D_PROVIDER_PROTOCOL) => {
+                    out.protocols.extend(rec.text().ok().map(str::to_owned));
+                }
+                (KindCode::Plane, pt::D_UPSTREAM_PATH) => {
+                    out.members.extend(rec.text().ok().map(str::to_owned));
+                }
+                (KindCode::Plane, pt::D_GROUP_PATH) => {
+                    out.groups.extend(rec.text().ok().map(str::to_owned));
+                }
+                (KindCode::Hook, ht::D_WORD) => {
+                    out.words.extend(rec.text().ok().map(str::to_owned));
+                }
+                _ => {}
+            }
         }
         out
     }

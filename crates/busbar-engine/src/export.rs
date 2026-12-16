@@ -333,156 +333,150 @@ fn spawn_audit_worker(
     bounds: xcodec::AuditBounds,
     destinations: Vec<ExportDest>,
     mut rx: tokio::sync::mpsc::Receiver<AuditEvent>,
-    mut shutdown: tokio::sync::watch::Receiver<bool>,
+    shutdown: tokio::sync::watch::Receiver<bool>,
 ) -> Result<std::thread::JoinHandle<()>, String> {
     spawn_rt("busbar-export-audit".into(), async move {
         let max_lines = usize::try_from(bounds.max_lines).unwrap_or(64).max(2);
         let max_bytes = usize::try_from(bounds.max_bytes).unwrap_or(64 * 1024);
-        let mut buf: Vec<AuditEvent> = Vec::with_capacity(max_lines.min(256));
-        let mut pending_bytes: usize = 0;
+        let mut batch = AuditBatch {
+            export,
+            destinations,
+            buf: Vec::with_capacity(max_lines.min(256)),
+            pending_bytes: 0,
+            shutdown,
+        };
         let tick = Duration::from_millis(250);
         loop {
-            let Some(next) =
-                recv_or_tick(&mut rx, &mut shutdown, (!buf.is_empty()).then_some(tick)).await
+            let Some(next) = recv_or_tick(
+                &mut rx,
+                &mut batch.shutdown,
+                (!batch.buf.is_empty()).then_some(tick),
+            )
+            .await
             else {
-                ship_audit_batch(
-                    &export,
-                    &destinations,
-                    &mut buf,
-                    &mut pending_bytes,
-                    &mut shutdown,
-                )
-                .await;
+                batch.ship().await;
                 continue;
             };
             let Some(ev) = next else {
-                if !buf.is_empty() {
-                    ship_audit_batch(
-                        &export,
-                        &destinations,
-                        &mut buf,
-                        &mut pending_bytes,
-                        &mut shutdown,
-                    )
-                    .await;
+                if !batch.buf.is_empty() {
+                    batch.ship().await;
                 }
                 break;
             };
             let ev_len = ev.line.len();
-            if !buf.is_empty()
-                && (buf.len() >= max_lines || pending_bytes.saturating_add(ev_len) > max_bytes)
+            if !batch.buf.is_empty()
+                && (batch.buf.len() >= max_lines
+                    || batch.pending_bytes.saturating_add(ev_len) > max_bytes)
             {
-                ship_audit_batch(
-                    &export,
-                    &destinations,
-                    &mut buf,
-                    &mut pending_bytes,
-                    &mut shutdown,
-                )
-                .await;
+                batch.ship().await;
             }
             if ev_len > max_bytes {
                 eprintln!(
                     "busbar: export '{}' audit line ({ev_len} bytes) exceeds exporter max_bytes ({max_bytes}); shipping solo",
-                    export.name()
+                    batch.export.name()
                 );
             }
-            pending_bytes = pending_bytes.saturating_add(ev_len);
-            buf.push(ev);
-            if buf.len() >= max_lines || pending_bytes >= max_bytes {
-                ship_audit_batch(
-                    &export,
-                    &destinations,
-                    &mut buf,
-                    &mut pending_bytes,
-                    &mut shutdown,
-                )
-                .await;
+            batch.pending_bytes = batch.pending_bytes.saturating_add(ev_len);
+            batch.buf.push(ev);
+            if batch.buf.len() >= max_lines || batch.pending_bytes >= max_bytes {
+                batch.ship().await;
             }
         }
     })
 }
 
-async fn ship_audit_batch(
-    export: &Export,
-    destinations: &[ExportDest],
-    buf: &mut Vec<AuditEvent>,
-    pending_bytes: &mut usize,
-    shutdown: &mut tokio::sync::watch::Receiver<bool>,
-) {
-    let (Some(first), Some(last)) = (buf.first(), buf.last()) else {
-        *pending_bytes = 0;
-        return;
-    };
-    let line_refs: Vec<&[u8]> = buf.iter().map(|e| e.line.as_bytes()).collect();
-    let batch = xcodec::AuditBatch {
-        node: first.node,
-        first: first.seq,
-        last: last.seq,
-        prev_hash: first.prev_hash,
-        last_hash: last.hash,
-        lines: &line_refs,
-    };
-    let mut backoff = Duration::from_millis(100);
-    let mut attempts = 0u32;
-    loop {
-        match export.deliver_audit(&batch).await {
-            Ok(AuditDeliverOut::Durable(_)) => break,
-            Ok(AuditDeliverOut::Append { dest, .. }) => {
-                let Some(target) = usize::try_from(dest)
-                    .ok()
-                    .and_then(|idx| idx.checked_sub(1))
-                    .and_then(|idx| destinations.get(idx))
-                else {
-                    eprintln!(
-                        "busbar: export '{}' audit append referenced unknown dest {dest}",
-                        export.name()
-                    );
-                    break;
-                };
-                let owned: Vec<Vec<u8>> = buf.iter().map(|e| e.line.as_bytes().to_vec()).collect();
-                let bytes = join_ndjson(&owned);
-                match append_to_dest(target, &bytes, true) {
-                    Ok(()) => break,
-                    Err(e) => {
+struct AuditBatch {
+    export: Arc<Export>,
+    destinations: Vec<ExportDest>,
+    buf: Vec<AuditEvent>,
+    pending_bytes: usize,
+    shutdown: tokio::sync::watch::Receiver<bool>,
+}
+
+impl AuditBatch {
+    async fn ship(&mut self) {
+        let Self {
+            export,
+            destinations,
+            buf,
+            pending_bytes,
+            shutdown,
+        } = self;
+        let (Some(first), Some(last)) = (buf.first(), buf.last()) else {
+            *pending_bytes = 0;
+            return;
+        };
+        let line_refs: Vec<&[u8]> = buf.iter().map(|e| e.line.as_bytes()).collect();
+        let batch = xcodec::AuditBatch {
+            node: first.node,
+            first: first.seq,
+            last: last.seq,
+            prev_hash: first.prev_hash,
+            last_hash: last.hash,
+            lines: &line_refs,
+        };
+        let mut backoff = Duration::from_millis(100);
+        let mut attempts = 0u32;
+        loop {
+            match export.deliver_audit(&batch).await {
+                Ok(AuditDeliverOut::Durable(_)) => break,
+                Ok(AuditDeliverOut::Append { dest, .. }) => {
+                    let Some(target) = usize::try_from(dest)
+                        .ok()
+                        .and_then(|idx| idx.checked_sub(1))
+                        .and_then(|idx| destinations.get(idx))
+                    else {
                         eprintln!(
-                            "busbar: export '{}' durable audit append failed (retrying): {e}",
+                            "busbar: export '{}' audit append referenced unknown dest {dest}",
                             export.name()
                         );
+                        break;
+                    };
+                    let owned: Vec<Vec<u8>> =
+                        buf.iter().map(|e| e.line.as_bytes().to_vec()).collect();
+                    let bytes = join_ndjson(&owned);
+                    match append_to_dest(target, &bytes, true) {
+                        Ok(()) => break,
+                        Err(e) => {
+                            eprintln!(
+                                "busbar: export '{}' durable audit append failed (retrying): {e}",
+                                export.name()
+                            );
+                        }
                     }
                 }
-            }
-            Ok(AuditDeliverOut::Gap(mark)) => {
-                eprintln!(
+                Ok(AuditDeliverOut::Gap(mark)) => {
+                    eprintln!(
                     "busbar: export '{}' audit exporter reported sequence gap at {:?} while shipping {}..={}",
                     export.name(),
                     mark,
                     first.seq,
                     last.seq
                 );
-                break;
+                    break;
+                }
+                Ok(AuditDeliverOut::Retry) | Err(_) => {}
             }
-            Ok(AuditDeliverOut::Retry) | Err(_) => {}
-        }
-        attempts = attempts.saturating_add(1);
-        if *shutdown.borrow() && attempts >= 3 {
-            eprintln!(
+            attempts = attempts.saturating_add(1);
+            if *shutdown.borrow() && attempts >= 3 {
+                eprintln!(
                 "busbar: export '{}' audit batch {}..={} undelivered at shutdown after {attempts} attempts",
                 export.name(),
                 first.seq,
                 last.seq
             );
-            break;
+                break;
+            }
+            tokio::select! {
+                biased;
+                _ = shutdown.changed() => {}
+                () = tokio::time::sleep(backoff) => {}
+            }
+            backoff = (backoff * 2).min(Duration::from_secs(30));
         }
-        tokio::select! {
-            biased;
-            _ = shutdown.changed() => {}
-            () = tokio::time::sleep(backoff) => {}
-        }
-        backoff = (backoff * 2).min(Duration::from_secs(30));
+        buf.clear();
+        *pending_bytes = 0;
     }
-    buf.clear();
-    *pending_bytes = 0;
 }
 
 fn unknown_exporter(name: &str, module: &str, installed: &str) -> Refusal {

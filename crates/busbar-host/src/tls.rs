@@ -45,7 +45,7 @@ pub enum Roots {
 }
 
 /// What one dial is verified against.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Trust {
     /// Which base roots are trusted (`bundled`, `system`, or `none`).
     pub roots: Roots,
@@ -59,18 +59,6 @@ pub struct Trust {
     pub pin_only: bool,
     /// Optional combined PEM client certificate chain and private key for outbound mTLS (`client_identity`).
     pub client_identity: Option<Wiped>,
-}
-
-impl Default for Trust {
-    fn default() -> Self {
-        Self {
-            roots: Roots::Bundled,
-            anchors: Vec::new(),
-            pins: Vec::new(),
-            pin_only: false,
-            client_identity: None,
-        }
-    }
 }
 
 /// `outbound.tls`: the store every outbound TLS dial starts from.

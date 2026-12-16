@@ -20,7 +20,7 @@
 //! store answers the verdict it recorded, never applying it twice.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use busbar_host::store::{
     AttemptId, CandidateHead, Condition, Failure, Mutation, ReadOut, ScanOut, ScanRequest, Store,
@@ -28,8 +28,6 @@ use busbar_host::store::{
 };
 use busbar_plugin_sdk::secure::SecureVec;
 
-/// The instance record namespace (rc1 `host_records::RECORDS`).
-pub const RECORDS: [u8; 16] = *b"busbar.records1\0";
 /// Core's host-private record namespace (rc1 `host_records::HOST_RECORDS`).
 pub const HOST_RECORDS: [u8; 16] = *b"busbar.hostrec1\0";
 /// The plugin-records schema (rc1 `plugin_records::store::RECORDS`).
@@ -117,11 +115,6 @@ impl Scope {
         let mut scope = len.to_be_bytes().to_vec();
         scope.extend_from_slice(instance.as_bytes());
         Ok(Self { owner, scope })
-    }
-
-    /// `instance`'s scope in the instance record namespace (rc1 `ScopedStore::authorized`).
-    pub fn records(instance: &str) -> Result<Self, StoreError> {
-        Self::new(RECORDS, instance)
     }
 
     /// `instance`'s scope in core's host-private namespace (rc1 `ScopedStore::host_private`).
@@ -358,8 +351,6 @@ pub struct CoreStore {
     slots: Mutex<Vec<(u32, u64)>>,
     /// The claim attempts kept across a cancelled or uncertain send, by logical claim (rc1's logical custody).
     parked: Mutex<HashMap<[u8; 32], Parked>>,
-    /// The dataset's restore band second (`None`: never restored), read once.
-    restored_at: OnceLock<Option<u64>>,
 }
 
 /// A slot taken from the free list, its sequence spent; given back when dropped.
@@ -387,7 +378,6 @@ impl CoreStore {
             writer,
             slots: Mutex::new((0..SLOTS).rev().map(|slot| (slot, 1)).collect()),
             parked: Mutex::new(HashMap::new()),
-            restored_at: OnceLock::new(),
         })
     }
 
@@ -795,47 +785,6 @@ impl CoreStore {
         ))
     }
 
-    /// [`CoreStore::redeem`] for a SINGLE-USE claim guarding something outside the store (rc1's `redeem_since`):
-    /// `issued_at` (store seconds) is the earliest instant an earlier spend of the token could still bind this one.
-    /// After a detected store restore (the dataset's restore band, rc1's `busbar.restore.v1` `band` row in the
-    /// `busbar.boot` scope, read once), a claim binding back to before the restore was detected may have been spent in
-    /// the window the restore lost: it is `AlreadyClaimed` and nothing is written.
-    pub async fn redeem_since(
-        &self,
-        owner: &str,
-        kind: &str,
-        token: &str,
-        issued_at: u64,
-        expires_at: u64,
-        effect: &[Op<'_>],
-    ) -> Result<Claim, StoreError> {
-        let restored_at = match self.restored_at.get() {
-            Some(at) => *at,
-            None => {
-                let scope = Scope::host_private("busbar.boot")?;
-                let band = self.get(&scope, "busbar.restore.v1", b"band").await?;
-                let at = match band.as_ref().map(SecureVec::as_slice) {
-                    None => None,
-                    Some(row) => match (row.get(..8), row.get(8..)) {
-                        (Some(epoch), Some(at))
-                            if row.len() == 16 && epoch.iter().any(|b| *b != 0) =>
-                        {
-                            Some(u64::from_be_bytes(
-                                at.try_into().map_err(|_| StoreError::Corrupt)?,
-                            ))
-                        }
-                        _ => return Err(StoreError::Corrupt),
-                    },
-                };
-                *self.restored_at.get_or_init(|| at)
-            }
-        };
-        if restored_at.is_some_and(|at| issued_at < at) {
-            return Ok(Claim::AlreadyClaimed);
-        }
-        self.redeem(owner, kind, token, expires_at, effect).await
-    }
-
     /// The logical claim `logical`'s attempt kept: a slot leased and an operation id minted for it.
     fn park(
         &self,
@@ -1131,18 +1080,7 @@ pub fn check(
     })
 }
 
-/// The node's store: the linked store image `settled`'s `store:` section names (its `module`: an image's stamp name,
-/// its alias, or either without its `busbar-store-`/`store-` prefix), opened with its `settings`. `Ok(None)`, said
-/// once, when no linked image is that store (a dropped-in store waits for its loader): what needs a store then
-/// refuses rather than keeping state nowhere.
-pub fn open(
-    images: &[busbar_host::Image],
-    settled: &busbar_config::Settled,
-) -> Result<Option<Arc<CoreStore>>, busbar_errors::Refusal> {
-    open_with(images, settled, None)
-}
-
-/// Like [`open`], passing `opening` so network store plugins can use connection NEEDs.
+/// Opens the node's store image from `settled`'s `store:` section, passing `opening` so network store plugins can use connection NEEDs.
 pub fn open_with(
     images: &[busbar_host::Image],
     settled: &busbar_config::Settled,

@@ -83,10 +83,6 @@ impl std::fmt::Debug for SignalHub {
 }
 
 impl SignalHub {
-    pub(crate) fn new() -> Self {
-        Self::default()
-    }
-
     pub(crate) fn register(self: &Arc<Self>, key: Vec<u8>, subject: Option<&str>) -> SignalGuard {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
         let (tx, rx) = mpsc::unbounded_channel();
@@ -129,14 +125,9 @@ impl SignalHub {
         };
         let mut sent = 0u32;
         list.retain(|sub| {
-            if sent >= p::MAX_FANOUT {
-                return true;
-            }
-            let allowed = match subject_filter {
-                Some(want) => sub.subject.as_deref() == want,
-                None => true,
-            };
-            if !allowed {
+            if sent >= p::MAX_FANOUT
+                || !subject_filter.is_none_or(|want| sub.subject.as_deref() == want)
+            {
                 return true;
             }
             sent += 1;
@@ -211,18 +202,22 @@ impl std::fmt::Debug for ChannelHub {
     }
 }
 
+fn reap_child(child_arc: &Mutex<Option<Child>>) {
+    if let Ok(mut guard) = child_arc.lock() {
+        if let Some(mut c) = guard.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+}
+
 impl Drop for ChannelHub {
     fn drop(&mut self) {
         if let Ok(mut map) = self.entries.lock() {
             for (_, entry) in map.drain() {
                 drop(entry.writer);
                 if let Some(child_arc) = entry.child {
-                    if let Ok(mut guard) = child_arc.lock() {
-                        if let Some(mut child) = guard.take() {
-                            let _ = child.kill();
-                            let _ = child.wait();
-                        }
-                    }
+                    reap_child(&child_arc);
                 }
             }
         }
@@ -425,10 +420,6 @@ impl Attachment {
 }
 
 impl ChannelHub {
-    pub(crate) fn new() -> Self {
-        Self::default()
-    }
-
     /// Attaches a session exchange to the shared channel for `(member.upstream, ask.key, subject?)`.
     pub(crate) async fn attach(
         self: &Arc<Self>,
@@ -504,51 +495,35 @@ impl ChannelHub {
                 let generation = self.next_gen.fetch_add(1, Ordering::Relaxed) + 1;
                 let (ready_tx, ready_rx) = watch::channel(None);
                 let (first_tx, first_rx) = watch::channel(None);
-                let serial_sem = Arc::new(Semaphore::new(1));
-                let mut slots = HashMap::new();
-                let (greet_slot, next_slot, rx_opt) = if watch_only {
-                    (None, 0, None)
-                } else {
-                    let (tx, rx) = mpsc::unbounded_channel();
-                    slots.insert(1, tx);
-                    (Some(1), 1, Some(rx))
-                };
-                map.insert(
-                    chan_key.clone(),
-                    ChannelEntry {
-                        generation,
-                        framing: ask.framing,
-                        serial,
-                        writer: None,
-                        ready_tx,
-                        ready_rx,
-                        first_tx,
-                        first_rx: first_rx.clone(),
-                        heard_first: false,
-                        greet_slot,
-                        next_slot,
-                        slots,
-                        ask_line: VecDeque::new(),
-                        serial_sem: Arc::clone(&serial_sem),
-                        child: None,
-                        dead: None,
-                    },
-                );
-                let attachment = rx_opt.map(|rx| Attachment {
-                    hub: Arc::clone(self),
-                    chan_key: chan_key.clone(),
+                let entry = ChannelEntry {
                     generation,
-                    slot: 1,
-                    exchange: ask.exchange,
-                    greet: true,
-                    watch_only: false,
                     framing: ask.framing,
                     serial,
-                    ready_tail: Vec::new(),
                     writer: None,
-                    serial_sem,
-                    held_permit: None,
-                    rx,
+                    ready_tx,
+                    ready_rx,
+                    first_tx,
+                    first_rx: first_rx.clone(),
+                    heard_first: false,
+                    greet_slot: (!watch_only).then_some(1),
+                    next_slot: 0,
+                    slots: HashMap::new(),
+                    ask_line: VecDeque::new(),
+                    serial_sem: Arc::new(Semaphore::new(1)),
+                    child: None,
+                    dead: None,
+                };
+                let entry = map.entry(chan_key.clone()).or_insert(entry);
+                let attachment = (!watch_only).then(|| {
+                    let mut a = Attachment::slot_from(
+                        self,
+                        chan_key.clone(),
+                        entry,
+                        ask.exchange,
+                        Vec::new(),
+                    );
+                    a.greet = true;
+                    a
                 });
                 Action::Spawn {
                     generation,
@@ -710,15 +685,10 @@ impl ChannelHub {
             .ok_or_else(|| "stdio child stdout missing".to_owned())?;
         let child_arc = Arc::new(Mutex::new(Some(child)));
         let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
-        if let Ok(mut map) = self.entries.lock() {
-            if let Some(entry) = map
-                .get_mut(&chan_key)
-                .filter(|e| e.generation == generation)
-            {
-                entry.writer = Some(tx.clone());
-                entry.child = Some(Arc::clone(&child_arc));
-            }
-        }
+        self.with_entry(&chan_key, generation, |entry| {
+            entry.writer = Some(tx.clone());
+            entry.child = Some(Arc::clone(&child_arc));
+        });
         let child_in = Arc::clone(&child_arc);
         let _ = std::thread::Builder::new()
             .name("busbar-ch-in".into())
@@ -729,12 +699,7 @@ impl ChannelHub {
                     }
                 }
                 drop(stdin);
-                if let Ok(mut guard) = child_in.lock() {
-                    if let Some(mut c) = guard.take() {
-                        let _ = c.kill();
-                        let _ = c.wait();
-                    }
-                }
+                reap_child(&child_in);
             });
         let hub = Arc::clone(self);
         let _ = std::thread::Builder::new()
@@ -853,16 +818,8 @@ impl ChannelHub {
             || transport
                 .defaults()
                 .any(|(n, v)| !has_field(head.as_bytes(), n) && is_cred((n, v)));
-        if matches!(member.scheme.as_str(), "http" | "ws") || member.tls.is_none() {
-            let loopback = busbar_plugin_sdk::net::host_is_loopback(&member.host);
-            if !member.accepts_plaintext || (in_clear && !loopback) {
-                return Err(if in_clear {
-                    "plaintext upstream with credential refused"
-                } else {
-                    "plaintext upstream refused without insecure_transport acceptance"
-                }
-                .into());
-            }
+        if let Some((_, msg)) = member.plaintext_refusal(in_clear) {
+            return Err(msg.into());
         }
         for (name, value) in minted {
             full |= head.put_pair(g::PAIR, name, value.as_slice()).is_err();
@@ -1132,45 +1089,48 @@ impl ChannelHub {
         }
     }
 
+    fn with_entry<T>(
+        &self,
+        chan_key: &ChanKey,
+        generation: u64,
+        f: impl FnOnce(&mut ChannelEntry) -> T,
+    ) -> Option<T> {
+        let mut map = self.entries.lock().ok()?;
+        map.get_mut(chan_key)
+            .filter(|e| e.generation == generation)
+            .map(f)
+    }
+
     fn mark_ready(&self, chan_key: &ChanKey, generation: u64, tail: Vec<u8>) {
-        if let Ok(mut map) = self.entries.lock() {
-            if let Some(entry) = map.get_mut(chan_key).filter(|e| e.generation == generation) {
-                entry.greet_slot = None;
-                let _ = entry.ready_tx.send(Some(Ok(tail)));
-            }
-        }
+        self.with_entry(chan_key, generation, |entry| {
+            entry.greet_slot = None;
+            let _ = entry.ready_tx.send(Some(Ok(tail)));
+        });
     }
 
     fn push_ask(&self, chan_key: &ChanKey, generation: u64, slot: u64) {
-        if let Ok(mut map) = self.entries.lock() {
-            if let Some(entry) = map.get_mut(chan_key).filter(|e| e.generation == generation) {
-                entry.ask_line.push_back(slot);
-            }
-        }
+        self.with_entry(chan_key, generation, |entry| entry.ask_line.push_back(slot));
     }
 
     fn detach(&self, chan_key: &ChanKey, generation: u64, slot: u64) {
-        if let Ok(mut map) = self.entries.lock() {
-            if let Some(entry) = map.get_mut(chan_key).filter(|e| e.generation == generation) {
-                entry.slots.remove(&slot);
-                entry.ask_line.retain(|&s| s != slot);
-                if entry.greet_slot == Some(slot) {
-                    entry.greet_slot = None;
-                    let _ = entry.ready_tx.send(Some(Err(
-                        "greeting session ended before CH_READY".to_owned(),
-                    )));
-                    entry.dead = Some("greeting session ended before CH_READY".to_owned());
-                }
+        self.with_entry(chan_key, generation, |entry| {
+            entry.slots.remove(&slot);
+            entry.ask_line.retain(|&s| s != slot);
+            if entry.greet_slot == Some(slot) {
+                entry.greet_slot = None;
+                let _ = entry.ready_tx.send(Some(Err(
+                    "greeting session ended before CH_READY".to_owned()
+                )));
+                entry.dead = Some("greeting session ended before CH_READY".to_owned());
             }
-        }
+        });
     }
 
     fn mark_dead(&self, chan_key: &ChanKey, generation: u64, why: &str) {
-        let mut child_to_kill: Option<Arc<Mutex<Option<Child>>>> = None;
-        if let Ok(mut map) = self.entries.lock() {
-            if let Some(entry) = map.get_mut(chan_key).filter(|e| e.generation == generation) {
+        let child_to_kill = self
+            .with_entry(chan_key, generation, |entry| {
                 if entry.dead.is_some() {
-                    return;
+                    return None;
                 }
                 entry.dead = Some(why.to_owned());
                 entry.writer = None;
@@ -1179,16 +1139,11 @@ impl ChannelHub {
                 for (_, tx) in entry.slots.drain() {
                     let _ = tx.send(ChannelMsg::Died(why.to_owned()));
                 }
-                child_to_kill = entry.child.take();
-            }
-        }
+                entry.child.take()
+            })
+            .flatten();
         if let Some(child_arc) = child_to_kill {
-            if let Ok(mut guard) = child_arc.lock() {
-                if let Some(mut c) = guard.take() {
-                    let _ = c.kill();
-                    let _ = c.wait();
-                }
-            }
+            reap_child(&child_arc);
         }
     }
 }

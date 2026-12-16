@@ -362,17 +362,20 @@ impl Chain {
         self.rows
     }
 
+    fn retained(&self) -> usize {
+        if self.durable {
+            RING as usize
+        } else {
+            LINES_MAX
+        }
+    }
+
     /// Appends `line` as the tip; the oldest line past the retention is cut.
     pub(super) fn push(&mut self, line: Line) {
         self.seq = line.seq;
         self.head = line.hash;
         // The journal keeps every line: the ring holds the newest. Without one, a line past the retention is cut.
-        let held = if self.durable {
-            RING as usize
-        } else {
-            LINES_MAX
-        };
-        if self.lines.len() >= held {
+        if self.lines.len() >= self.retained() {
             if let Some(cut) = self.lines.pop_front() {
                 if !self.durable {
                     self.base = cut.seq;
@@ -879,7 +882,7 @@ impl Ledger {
         // No append moves the head under the cut's commits.
         let _driver = journal.driver().await;
         if journal.has_pending_deletes() {
-            if let Err(why) = journal.finish_deletes().await {
+            if let Err(why) = journal.delete_below().await {
                 warn(&format!(
                     "the audit journal did not finish deleting cut rows: {why}"
                 ));
@@ -1076,13 +1079,7 @@ impl Ledger {
         stamp.at = at;
         stamp.text = Arc::from(keys.stamp_json(self.node, &stamp));
         // With a journal only the newest stamps are held; the rest are read back by their position.
-        if chain.stamps.len()
-            >= if chain.durable {
-                RING as usize
-            } else {
-                LINES_MAX
-            }
-        {
+        if chain.stamps.len() >= chain.retained() {
             chain.stamps.pop_front();
         }
         if chain.spans.len() >= LINES_MAX {

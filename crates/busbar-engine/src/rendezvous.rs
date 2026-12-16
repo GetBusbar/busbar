@@ -69,17 +69,11 @@ pub fn open_datagram(images: &[Image]) -> Option<Arc<Transport>> {
 
 /// Formats `der`'s SHA-256 digest as `sha-256 AA:BB:...:FF` for `ConnInfo.local_fingerprint`.
 fn sha256_fingerprint(der: &[u8]) -> String {
-    let digest = busbar_crypto::sha256(der);
-    let mut out = String::with_capacity(8 + 32 * 3);
-    out.push_str("sha-256 ");
-    for (i, byte) in digest.iter().enumerate() {
-        if i > 0 {
-            out.push(':');
-        }
-        use std::fmt::Write as _;
-        let _ = write!(out, "{byte:02X}");
-    }
-    out
+    let hex: Vec<String> = busbar_crypto::sha256(der)
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect();
+    format!("sha-256 {}", hex.join(":"))
 }
 
 /// Constant-time certificate digest comparison against `SECURE`'s `(alg, expected)`.
@@ -291,6 +285,30 @@ pub(crate) enum LegEvent {
     Closed,
 }
 
+impl LegEvent {
+    fn into_piece(self) -> Option<(u32, u32, u32, Vec<u8>)> {
+        match self {
+            Self::Head {
+                exchange,
+                from,
+                bytes,
+            } => Some((exchange, from, p::P_HEAD, bytes)),
+            Self::Msg {
+                exchange,
+                from,
+                flags,
+                bytes,
+            } => Some((exchange, from, flags, bytes)),
+            Self::End {
+                exchange,
+                from,
+                bytes,
+            } => Some((exchange, from, p::P_END, bytes)),
+            Self::Closed => None,
+        }
+    }
+}
+
 /// One live `ROLE_DATAGRAM` transport leg (either caller `CONN_ACCEPT` or provider `CONN_DIAL`).
 pub(crate) struct DatagramLeg {
     exchange: u32,
@@ -458,21 +476,9 @@ impl DatagramLeg {
             p.recvd = true;
             p.id
         } else {
-            if self.paths.len() >= MAX_PATHS {
+            let Some(id) = self.add_path(from, true) else {
                 return Ok(());
-            }
-            let id = self.next_path_id;
-            self.next_path_id = self.next_path_id.saturating_add(1);
-            self.paths.push(PathState {
-                id,
-                addr: from,
-                sent: false,
-                recvd: true,
-                verified: false,
-                bound: false,
-                dtls: None,
-                early_dtls: VecDeque::new(),
-            });
+            };
             self.send_path_event(id, t::PATH_NEW, &from.to_string(), events)
                 .await?;
             id
@@ -590,19 +596,34 @@ impl DatagramLeg {
         }
     }
 
+    fn add_path(&mut self, addr: SocketAddr, recvd: bool) -> Option<u32> {
+        if self.paths.len() >= MAX_PATHS {
+            return None;
+        }
+        let id = self.next_path_id;
+        self.next_path_id = self.next_path_id.saturating_add(1);
+        self.paths.push(PathState {
+            id,
+            addr,
+            sent: false,
+            recvd,
+            verified: false,
+            bound: false,
+            dtls: None,
+            early_dtls: VecDeque::new(),
+        });
+        Some(id)
+    }
+
     fn next_deadline(&self) -> Option<Instant> {
-        let mut best: Option<Instant> = None;
-        if let Some(wake) = self.wake_at {
-            let rem = Duration::from_nanos(wake.saturating_sub(vt::mono()));
-            let at = Instant::now() + rem;
-            best = Some(best.map_or(at, |b| b.min(at)));
-        }
-        for p in &self.paths {
-            if let Some(at) = p.dtls.as_ref().and_then(|d| d.next_timeout) {
-                best = Some(best.map_or(at, |b| b.min(at)));
-            }
-        }
-        best
+        let wake = self
+            .wake_at
+            .map(|w| Instant::now() + Duration::from_nanos(w.saturating_sub(vt::mono())));
+        self.paths
+            .iter()
+            .filter_map(|p| p.dtls.as_ref().and_then(|d| d.next_timeout))
+            .chain(wake)
+            .min()
     }
 
     async fn drive_dtls_packet_actions(
@@ -718,25 +739,13 @@ impl DatagramLeg {
                         self.allow_private || (!sa.ip().is_loopback() && !is_private_ip(sa.ip()))
                     });
                     if let (Some(sa), true) = (parsed, allowed) {
-                        let pid = if let Some(existing) = self.paths.iter().find(|p| p.addr == sa) {
-                            existing.id
-                        } else if self.paths.len() < MAX_PATHS {
-                            let id = self.next_path_id;
-                            self.next_path_id = self.next_path_id.saturating_add(1);
-                            self.paths.push(PathState {
-                                id,
-                                addr: sa,
-                                sent: false,
-                                recvd: false,
-                                verified: false,
-                                bound: false,
-                                dtls: None,
-                                early_dtls: VecDeque::new(),
-                            });
-                            id
-                        } else {
-                            0
-                        };
+                        let pid = self
+                            .paths
+                            .iter()
+                            .find(|p| p.addr == sa)
+                            .map(|p| p.id)
+                            .or_else(|| self.add_path(sa, false))
+                            .unwrap_or(0);
                         if pid > 0 {
                             self.emit_path(&mut queue, pid, t::PATH_NEW, &addr_str);
                         }
@@ -1115,6 +1124,24 @@ struct HeldUp {
 }
 
 impl HeldTurn {
+    fn push_up(&mut self, id: u32, carrier: u32, outbound: u32) {
+        self.ups.push(HeldUp {
+            id,
+            carrier,
+            outbound,
+            ..HeldUp::default()
+        });
+        self.open_up = true;
+    }
+
+    fn on_up(&mut self, f: impl FnOnce(&mut HeldUp)) {
+        if self.open_up {
+            if let Some(u) = self.ups.last_mut() {
+                f(u);
+            }
+        }
+    }
+
     fn absorb(
         &mut self,
         plane: &Plane,
@@ -1149,52 +1176,22 @@ impl HeldTurn {
                 self.ex_msgs.push((exchange, stream, flags, bytes.to_vec()));
             }
             PlaneOut::UpCarrier { carrier, outbound } => {
-                self.ups.push(HeldUp {
-                    id: 0,
-                    carrier,
-                    outbound,
-                    ..HeldUp::default()
-                });
-                self.open_up = true;
+                self.push_up(0, carrier, outbound);
             }
             PlaneOut::UpNew {
                 exchange,
                 carrier,
                 outbound,
             } => {
-                self.ups.push(HeldUp {
-                    id: exchange,
-                    carrier,
-                    outbound,
-                    ..HeldUp::default()
-                });
-                self.open_up = true;
+                self.push_up(exchange, carrier, outbound);
             }
-            PlaneOut::UpMethod(m) if self.open_up => {
-                if let Some(u) = self.ups.last_mut() {
-                    u.method = Some(m.to_owned());
-                }
+            PlaneOut::UpMethod(m) => self.on_up(|u| u.method = Some(m.to_owned())),
+            PlaneOut::UpPath(path) => self.on_up(|u| u.path = Some(path.to_owned())),
+            PlaneOut::UpOriginPath => self.on_up(|u| u.origin = true),
+            PlaneOut::Header(name, val) => {
+                self.on_up(|u| u.headers.push((name.to_owned(), val.to_vec())));
             }
-            PlaneOut::UpPath(path) if self.open_up => {
-                if let Some(u) = self.ups.last_mut() {
-                    u.path = Some(path.to_owned());
-                }
-            }
-            PlaneOut::UpOriginPath if self.open_up => {
-                if let Some(u) = self.ups.last_mut() {
-                    u.origin = true;
-                }
-            }
-            PlaneOut::Header(name, val) if self.open_up => {
-                if let Some(u) = self.ups.last_mut() {
-                    u.headers.push((name.to_owned(), val.to_vec()));
-                }
-            }
-            PlaneOut::UpBody(b) if self.open_up => {
-                if let Some(u) = self.ups.last_mut() {
-                    u.body.extend_from_slice(b);
-                }
-            }
+            PlaneOut::UpBody(b) => self.on_up(|u| u.body.extend_from_slice(b)),
             PlaneOut::UpEnd => self.open_up = false,
             PlaneOut::Lookup { flags, limit, key } => {
                 self.lookups.push((flags, limit, key.to_vec()));
@@ -1525,57 +1522,19 @@ async fn drive_held_call(mut call: HeldCall) {
 
         // Deliver leg events to plane session.
         for ev in leg_events {
-            let mut buf = Plane::buffer();
-            match ev {
-                LegEvent::Head {
-                    exchange,
-                    from,
-                    bytes,
-                } => {
-                    if let Ok(ans) = Plane::piece_on(
-                        &mut call.session,
-                        &mut buf,
-                        from,
-                        exchange,
-                        p::P_HEAD,
-                        &bytes,
-                    ) {
-                        let _ = turn.absorb(plane, PlaneCall::Piece(from), &ans, &mut call.unit);
-                    }
-                }
-                LegEvent::Msg {
-                    exchange,
-                    from,
-                    flags,
-                    bytes,
-                } => {
-                    if !forwarded {
-                        continue;
-                    }
-                    if let Ok(ans) =
-                        Plane::piece_on(&mut call.session, &mut buf, from, exchange, flags, &bytes)
-                    {
-                        let _ = turn.absorb(plane, PlaneCall::Piece(from), &ans, &mut call.unit);
-                    }
-                }
-                LegEvent::End {
-                    exchange,
-                    from,
-                    bytes,
-                } => {
-                    if let Ok(ans) = Plane::piece_on(
-                        &mut call.session,
-                        &mut buf,
-                        from,
-                        exchange,
-                        p::P_END,
-                        &bytes,
-                    ) {
-                        let _ = turn.absorb(plane, PlaneCall::Piece(from), &ans, &mut call.unit);
-                    }
-                }
-                LegEvent::Closed => {
-                    close_reason = "client_gone";
+            if matches!(ev, LegEvent::Closed) {
+                close_reason = "client_gone";
+                continue;
+            }
+            if matches!(ev, LegEvent::Msg { .. }) && !forwarded {
+                continue;
+            }
+            if let Some((exchange, from, flags, bytes)) = ev.into_piece() {
+                let mut buf = Plane::buffer();
+                if let Ok(ans) =
+                    Plane::piece_on(&mut call.session, &mut buf, from, exchange, flags, &bytes)
+                {
+                    let _ = turn.absorb(plane, PlaneCall::Piece(from), &ans, &mut call.unit);
                 }
             }
         }
@@ -1745,24 +1704,8 @@ async fn drain_turn(
             turn.absorb(plane, PlaneCall::Piece(p::FROM_CORE), &ans, unit)?;
         }
         for ev in leg_events {
-            let (exchange, from, flags, bytes) = match ev {
-                LegEvent::Head {
-                    exchange,
-                    from,
-                    bytes,
-                } => (exchange, from, p::P_HEAD, bytes),
-                LegEvent::Msg {
-                    exchange,
-                    from,
-                    flags,
-                    bytes,
-                } => (exchange, from, flags, bytes),
-                LegEvent::End {
-                    exchange,
-                    from,
-                    bytes,
-                } => (exchange, from, p::P_END, bytes),
-                LegEvent::Closed => continue,
+            let Some((exchange, from, flags, bytes)) = ev.into_piece() else {
+                continue;
             };
             let mut buf = Plane::buffer();
             if let Ok(ans) = Plane::piece_on(session, &mut buf, from, exchange, flags, &bytes) {
@@ -1856,21 +1799,15 @@ async fn dial_http_up(
     head.put_text(g::H_PATH, &path).map_err(|_| put_err)?;
     head.put_text(g::H_AUTHORITY, &member.authority)
         .map_err(|_| put_err)?;
-    let mut has_auth = false;
-    let mut has_accept = false;
-    let mut has_ae = false;
+    let has_hdr = |k: &str| up.headers.iter().any(|(n, _)| n.eq_ignore_ascii_case(k));
+    let (has_auth, has_accept, has_ae) = (
+        has_hdr("authorization"),
+        has_hdr("accept"),
+        has_hdr("accept-encoding"),
+    );
     for (name, val) in &up.headers {
-        if name.eq_ignore_ascii_case("authorization") {
-            has_auth = true;
-        }
-        if name.eq_ignore_ascii_case("accept") {
-            has_accept = true;
-        }
-        if name.eq_ignore_ascii_case("accept-encoding") {
-            has_ae = true;
-        }
         head.put_pair(g::PAIR, name, val)
-            .map_err(|_| "up header does not fit".to_owned())?;
+            .map_err(|_| put_err.to_owned())?;
     }
     // Honor OUTBOUND_NONE: when the plane carries its own credential (e.g. sealed provider secret),
     // never add or overwrite with the deployment's own key.

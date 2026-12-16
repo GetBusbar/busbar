@@ -227,11 +227,6 @@ impl Listener {
     pub fn addr(&self) -> SocketAddr {
         self.addr
     }
-
-    /// The connections this listener closed unanswered past its cap, counted each.
-    pub fn refused(&self) -> u64 {
-        self.gate.refused.load(std::sync::atomic::Ordering::Acquire)
-    }
 }
 
 /// The workers the data plane runs: one per core.
@@ -344,31 +339,23 @@ impl Running {
 }
 
 type Upgrades = Arc<[(String, Arc<Transport>)]>;
-type Share = Vec<(
-    std::net::TcpListener,
-    Arc<Transport>,
-    Upgrades,
-    Option<Tls>,
-    Arc<Gate>,
-    SecurityHeaders,
-    usize,
-)>;
+type Share = Vec<(std::net::TcpListener, Door)>;
 
 /// Starts the workers: worker `n` serves socket `n` of every listener.
 pub fn serve<E: Exchange>(listeners: Vec<Listener>, exchange: Arc<E>) -> Result<Running, Refusal> {
     let workers = listeners.iter().map(|l| l.sockets.len()).max().unwrap_or(0);
     let mut shares: Vec<Share> = std::iter::repeat_with(Vec::new).take(workers).collect();
     for listener in listeners {
+        let door = Door {
+            transport: listener.transport,
+            upgrades: listener.upgrades,
+            tls: listener.tls,
+            gate: listener.gate,
+            security: listener.security,
+            max_body: listener.max_body,
+        };
         for (socket, share) in listener.sockets.into_iter().zip(shares.iter_mut()) {
-            share.push((
-                socket,
-                Arc::clone(&listener.transport),
-                Arc::clone(&listener.upgrades),
-                listener.tls.clone(),
-                Arc::clone(&listener.gate),
-                listener.security.clone(),
-                listener.max_body,
-            ));
+            share.push((socket, door.clone()));
         }
     }
     let (accept_stop, accept_stopped) = watch::channel(false);
@@ -475,16 +462,8 @@ fn worker<E: Exchange>(
         let active = Rc::new(Cell::new(0usize));
         let drained = Rc::new(tokio::sync::Notify::new());
         let mut accept_handles = Vec::with_capacity(share.len());
-        for (socket, transport, upgrades, tls, gate, security, max_body) in share {
+        for (socket, door) in share {
             if let Ok(listener) = TcpListener::from_std(socket) {
-                let door = Door {
-                    transport,
-                    upgrades,
-                    tls,
-                    gate,
-                    security,
-                    max_body,
-                };
                 accept_handles.push(tokio::task::spawn_local(accept(
                     listener,
                     door,
@@ -560,13 +539,7 @@ async fn accept<E: Exchange>(
                 tokio::task::spawn_local(conn(
                     stream,
                     peer,
-                    (
-                        Arc::clone(&door.transport),
-                        Arc::clone(&door.upgrades),
-                        door.tls.clone(),
-                        door.security.clone(),
-                        door.max_body,
-                    ),
+                    door.clone(),
                     (slot, guard),
                     Arc::clone(&exchange),
                     stopped.clone(),
@@ -582,6 +555,7 @@ async fn accept<E: Exchange>(
 }
 
 /// What one accept loop serves: the transport its sessions begin on, its upgrades, TLS, and connection gate.
+#[derive(Clone)]
 struct Door {
     transport: Arc<Transport>,
     upgrades: Upgrades,
@@ -1156,13 +1130,7 @@ impl AsyncWrite for TlsConn {
 async fn conn<E: Exchange>(
     tcp: TcpStream,
     peer: SocketAddr,
-    (transport, upgrades, tls, security, max_body): (
-        Arc<Transport>,
-        Upgrades,
-        Option<Tls>,
-        SecurityHeaders,
-        usize,
-    ),
+    door: Door,
     (_slot, _guard): (Slot, ConnGuard),
     exchange: Arc<E>,
     stopped: watch::Receiver<bool>,
@@ -1175,14 +1143,14 @@ async fn conn<E: Exchange>(
         local: &local,
         alpn,
         is_tls,
-        security: &security,
-        max_body,
+        security: &door.security,
+        max_body: door.max_body,
     };
-    let Some(tls) = tls else {
+    let Some(tls) = door.tls else {
         return serve_conn(
             tcp,
             meta(None, "", false),
-            (transport, upgrades),
+            (door.transport, door.upgrades),
             exchange,
             stopped,
         )
@@ -1209,7 +1177,7 @@ async fn conn<E: Exchange>(
         serve_conn(
             TlsConn(secured),
             meta(peer_cert, &alpn, true),
-            (transport, upgrades),
+            (door.transport, door.upgrades),
             exchange,
             stopped,
         )

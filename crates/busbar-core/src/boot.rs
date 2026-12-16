@@ -525,24 +525,26 @@ fn rebuild(
 /// `--validate`: rc1's report on stdout and 0, or the refusal on stderr and 1. An unstamped document's upgrade
 /// lines are said first, as rc1 says its plan. The planes judge their blocks as at boot and run their CHECKs.
 pub(crate) fn validate(built_in: &[Linked], argv: &Argv) -> u8 {
-    retired_notices();
-    let (path, settled) = match settle(argv) {
-        Ok(settled) => settled,
-        Err(refusal) => {
+    match validate_inner(built_in, argv) {
+        Ok(()) => 0,
+        Err(Refused::One(refusal)) => {
             eprintln!("[error] {refusal}");
-            return 1;
+            1
         }
-    };
+        Err(Refused::Config(items)) => {
+            eprintln!("{}", listed(VALIDATE_INVALID, &items));
+            1
+        }
+    }
+}
+
+fn validate_inner(built_in: &[Linked], argv: &Argv) -> Result<(), Refused> {
+    retired_notices();
+    let (path, settled) = settle(argv)?;
     for line in &settled.migration {
         println!("migration: {line}");
     }
-    let mut images = match crate::admit_all(built_in) {
-        Ok(images) => images,
-        Err(refusal) => {
-            eprintln!("[error] {refusal}");
-            return 1;
-        }
-    };
+    let mut images = crate::admit_all(built_in)?;
     let preflight = busbar_host::image::dir::preflight(&settled.plugins, &images);
     if settled.plugins.enabled {
         let count = u32::try_from(images.len()).unwrap_or(0);
@@ -555,8 +557,7 @@ pub(crate) fn validate(built_in: &[Linked], argv: &Argv) -> u8 {
             images.extend(extra);
         }
         if let Err(why) = &preflight {
-            eprintln!("[error] {}", Refusal::new(PLUGIN_PREFLIGHT, why.clone()));
-            return 1;
+            return Err(Refusal::new(PLUGIN_PREFLIGHT, why.clone()).into());
         }
     }
     let (planes, words) = declared(&images);
@@ -568,17 +569,10 @@ pub(crate) fn validate(built_in: &[Linked], argv: &Argv) -> u8 {
     if !settled.plugins.enabled {
         refusals.extend(busbar_engine::export::ExportHub::check(&images, &settled));
         if !refusals.is_empty() {
-            eprintln!("{}", listed(VALIDATE_INVALID, &refusals));
-            return 1;
+            return Err(Refused::Config(refusals));
         }
     }
-    let plugins = match preflight {
-        Ok(lines) => lines,
-        Err(why) => {
-            eprintln!("[error] {}", Refusal::new(PLUGIN_PREFLIGHT, why));
-            return 1;
-        }
-    };
+    let plugins = preflight.map_err(|why| Refusal::new(PLUGIN_PREFLIGHT, why))?;
     let mut reach = Vec::new();
     let mut checked = |done: Result<Vec<String>, Refusal>| match done {
         Ok(lines) => reach.extend(lines),
@@ -619,31 +613,25 @@ pub(crate) fn validate(built_in: &[Linked], argv: &Argv) -> u8 {
         let accept = Accept(settled.accept(&[plane.term.as_str()]));
         let public_url_path = image.declared().public_url_path;
         let bag = settled.bag_with_public_url(plane, public_url_path.as_deref());
+        let section_err = |r: Refusal| {
+            Refusal::new(SECTION_INVALID, format!("`{}:` {}", plane.term, r.text)).to_string()
+        };
         let bag = match busbar_engine::secrets::SecretCustody::bind_check(image, &bag) {
             Ok(b) => b,
             Err(r) => {
-                refusals.push(
-                    Refusal::new(SECTION_INVALID, format!("`{}:` {}", plane.term, r.text))
-                        .to_string(),
-                );
+                refusals.push(section_err(r));
                 continue;
             }
         };
         match Plane::check(image, instance(plane), bag.as_bytes(), accept) {
             Ok(lines) => reach.extend(lines),
-            Err(r) => refusals.push(
-                Refusal::new(SECTION_INVALID, format!("`{}:` {}", plane.term, r.text)).to_string(),
-            ),
+            Err(r) => refusals.push(section_err(r)),
         }
     }
     if !refusals.is_empty() {
-        eprintln!("{}", listed(VALIDATE_INVALID, &refusals));
-        return 1;
+        return Err(Refused::Config(refusals));
     }
-    if let Err(refusal) = busbar_engine::Snapshot::check(&settled) {
-        eprintln!("[error] {refusal}");
-        return 1;
-    }
+    busbar_engine::Snapshot::check(&settled)?;
     println!(
         "ok: config valid \u{2014} {} provider(s), {} member(s), {} member group(s)\n  config:    {}\n  providers: {}",
         settled.providers.len(),
@@ -665,12 +653,7 @@ pub(crate) fn validate(built_in: &[Linked], argv: &Argv) -> u8 {
             settled.unset.join(", ")
         );
     }
-    0
-}
-
-/// Serves until a stop signal; the process's exit code.
-pub(crate) fn serve(built_in: &[Linked], build: crate::Build, argv: &Argv) -> u8 {
-    serve_with_store(built_in, build, argv, None)
+    Ok(())
 }
 
 /// Serves until a stop signal, optionally reusing an already-opened store instance.
@@ -691,11 +674,6 @@ pub(crate) fn serve_with_store(
             1
         }
     }
-}
-
-/// `--stdio`: serves the one configured plane declaring `ROUTE_LINE` over stdin/stdout without binding listeners.
-pub(crate) fn stdio(built_in: &[Linked], build: crate::Build, argv: &Argv) -> u8 {
-    serve_with_store(built_in, build, argv, None)
 }
 
 /// Why boot stopped: one refusal, or the config rules' list.

@@ -379,12 +379,6 @@ impl SecretCustody {
         }
     }
 
-    /// Resolves a [`Key`] through the real `KindCode::Secret` ABI (`secret-env`, `secret-file`, or
-    /// any configured `secrets.<name>` source).
-    pub async fn resolve_key(&self, key: &Key) -> Result<Option<SecureVec>, String> {
-        self.resolve_key_coded(key).await.map_err(|(_, msg)| msg)
-    }
-
     /// Synchronous coded helper for boot-time provider credential resolution through `SecretCustody`.
     pub fn resolve_key_coded_sync(&self, key: &Key) -> Result<Option<SecureVec>, (u16, String)> {
         let run = || {

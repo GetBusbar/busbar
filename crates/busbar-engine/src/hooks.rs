@@ -51,6 +51,19 @@ fn reject(hook: Option<&str>, status: u16, message: impl Into<String>) -> HookRe
     }
 }
 
+fn verb_reject(
+    hook: Option<&str>,
+    expose: bool,
+    out: &busbar_host::kinds::HookOutcome,
+) -> HookReject {
+    let msg = if expose {
+        out.message.as_deref().unwrap_or(POLICY_REFUSED_MSG)
+    } else {
+        POLICY_REFUSED_MSG
+    };
+    reject(hook, out.reject_status.unwrap_or(403), msg)
+}
+
 const POLICY_REFUSED_MSG: &str = "the request was refused by policy";
 
 /// Per-unit inputs for `POINT_ROUTE` (`HookRuntime::rank_route`).
@@ -573,16 +586,7 @@ impl HookRuntime {
                 .await
             {
                 Ok(out) if out.verb == h::VERB_REJECT => {
-                    let msg = if bound.expose_message {
-                        out.message.unwrap_or_else(|| POLICY_REFUSED_MSG.into())
-                    } else {
-                        POLICY_REFUSED_MSG.into()
-                    };
-                    return Err(reject(
-                        Some(&bound.name),
-                        out.reject_status.unwrap_or(403),
-                        msg,
-                    ));
+                    return Err(verb_reject(Some(&bound.name), bound.expose_message, &out));
                 }
                 Ok(out) if out.verb == h::VERB_REWRITE => {
                     if let Some(next) = out.rewrite {
@@ -615,17 +619,7 @@ impl HookRuntime {
                     .get(at)
                     .is_some_and(|m| outcome.restrict.iter().any(|r| r.as_ref() == m.name))
             }),
-            h::VERB_REJECT => {
-                let msg = if expose_message {
-                    outcome
-                        .message
-                        .clone()
-                        .unwrap_or_else(|| POLICY_REFUSED_MSG.into())
-                } else {
-                    POLICY_REFUSED_MSG.into()
-                };
-                return Err(reject(hook, outcome.reject_status.unwrap_or(403), msg));
-            }
+            h::VERB_REJECT => return Err(verb_reject(hook, expose_message, outcome)),
             _ => {}
         }
         Ok(())
@@ -659,15 +653,9 @@ impl HookRuntime {
             };
         };
         match bound.hook.call(h::POINT_ROUTE, &view, bound.timeout).await {
-            Ok(out) if out.verb == h::VERB_REJECT => Err(reject(
-                Some(&bound.name),
-                out.reject_status.unwrap_or(403),
-                if bound.expose_message {
-                    out.message.unwrap_or_else(|| POLICY_REFUSED_MSG.into())
-                } else {
-                    POLICY_REFUSED_MSG.into()
-                },
-            )),
+            Ok(out) if out.verb == h::VERB_REJECT => {
+                Err(verb_reject(Some(&bound.name), bound.expose_message, &out))
+            }
             Ok(out) if out.verb == h::VERB_REWRITE => {
                 if stage == "output" || bound.grant != HookGrant::Rw {
                     return Err(reject(

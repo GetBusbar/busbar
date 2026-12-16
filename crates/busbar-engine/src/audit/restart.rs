@@ -261,7 +261,7 @@ impl Registry {
         let holder = busbar_crypto::random::<16>()
             .map_err(|_| "no entropy for the node lease".to_owned())?;
         let (epoch, writer) = store.writer();
-        let now = store.now().await.map_err(store_error)?.saturating_mul(1000);
+        let now = store_ms(store).await?;
         let assignment = Assignment {
             id: node,
             epoch,
@@ -326,12 +326,7 @@ impl Registry {
     }
 
     pub(super) async fn renew(&self) -> Result<(), String> {
-        let now = self
-            .store
-            .now()
-            .await
-            .map_err(store_error)?
-            .saturating_mul(1000);
+        let now = store_ms(&self.store).await?;
         let held = lock(&self.lease).clone();
         let next = lease(self.holder, now.saturating_add(LEASE_TTL_MS));
         let ops = [
@@ -348,13 +343,7 @@ impl Registry {
     }
 
     pub(super) async fn stop(&self) -> Result<(), String> {
-        let now = self
-            .store
-            .now()
-            .await
-            .map_err(store_error)?
-            .saturating_mul(1000)
-            .to_be_bytes();
+        let now = store_ms(&self.store).await?.to_be_bytes();
         let k = key("stop:", &self.node.to_be_bytes());
         let ops = [
             absent(&self.scope, SCHEMA, &k),
@@ -445,12 +434,7 @@ impl Registry {
         if sealed.is_some() {
             return Ok(());
         }
-        let now = self
-            .store
-            .now()
-            .await
-            .map_err(store_error)?
-            .saturating_mul(1000);
+        let now = store_ms(&self.store).await?;
         let expires = held_lease.as_deref().and_then(lease_expiry);
         if stopped.is_none() && expires.is_some_and(|expires| expires > now) {
             // A running sibling.
@@ -838,6 +822,10 @@ fn genuine(
         && stamp.from <= stamp.to
         && stamp.key_id == *key.key_id
         && busbar_crypto::verify(key, &preimage, &stamp.signature).is_ok()
+}
+
+async fn store_ms(store: &CoreStore) -> Result<u64, String> {
+    Ok(store.now().await.map_err(store_error)?.saturating_mul(1000))
 }
 
 #[cfg(test)]

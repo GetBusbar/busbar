@@ -60,12 +60,7 @@ const TEXT: &[u8] = b"text/plain; charset=utf-8";
 /// The most body bytes one `emit` of a core answer carries.
 const PIECE: usize = 64 * 1024;
 
-/// Current unix timestamp in milliseconds for lane breaker cooldowns.
-fn lane_now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-}
+use crate::trust::now_ms as lane_now_ms;
 
 /// Lock-free runtime state of one member lane (health probe verdict, breaker cooldown, live counters).
 #[derive(Debug, Default)]
@@ -314,8 +309,8 @@ impl Serving {
             has_output_hooks: false,
             has_project_hooks: false,
             push: None,
-            channels: Arc::new(crate::channel::ChannelHub::new()),
-            signals: Arc::new(crate::channel::SignalHub::new()),
+            channels: Arc::new(crate::channel::ChannelHub::default()),
+            signals: Arc::new(crate::channel::SignalHub::default()),
             datagram: None,
             protocol_transports: Vec::new(),
             works: Arc::new(WorkBook::default()),
@@ -330,16 +325,6 @@ impl Serving {
     pub fn named(mut self, plugin: &str, instance: &str) -> Self {
         plugin.clone_into(&mut self.plugin_name);
         instance.clone_into(&mut self.instance_name);
-        self
-    }
-
-    /// Attaches the node-level caller-connection custody to this serving.
-    #[must_use]
-    pub fn with_connections(
-        mut self,
-        connections: Option<Arc<crate::connections::Connections>>,
-    ) -> Self {
-        self.connections = connections;
         self
     }
 
@@ -404,14 +389,9 @@ impl Serving {
         proto: Option<&'a str>,
     ) -> (&'a Transport, Option<&'a str>) {
         if let Some(word) = proto {
-            if let Some((_, tr)) = self
-                .protocol_transports
-                .iter()
-                .find(|(p, _)| p.eq_ignore_ascii_case(word))
-            {
-                return (tr.as_ref(), tr.alpn());
-            }
-            return (self.transport.as_ref(), Some(word));
+            return self
+                .declared_transport(word)
+                .unwrap_or((self.transport.as_ref(), Some(word)));
         }
         (self.transport.as_ref(), None)
     }
@@ -421,14 +401,15 @@ impl Serving {
         &'a self,
         scheme: &str,
     ) -> (&'a Transport, Option<&'a str>) {
-        if let Some((_, tr)) = self
-            .protocol_transports
+        self.declared_transport(scheme)
+            .unwrap_or((self.transport.as_ref(), None))
+    }
+
+    fn declared_transport(&self, word: &str) -> Option<(&Transport, Option<&str>)> {
+        self.protocol_transports
             .iter()
-            .find(|(p, _)| p.eq_ignore_ascii_case(scheme))
-        {
-            return (tr.as_ref(), tr.alpn());
-        }
-        (self.transport.as_ref(), None)
+            .find(|(p, _)| p.eq_ignore_ascii_case(word))
+            .map(|(_, tr)| (tr.as_ref(), tr.alpn()))
     }
 
     /// Marks `member` as having emitted its plaintext-credential admission audit row for this serving;
@@ -1499,16 +1480,8 @@ impl Node {
                 return Err("the auth chain is temporarily unavailable.".to_owned());
             }
         };
-        if let (
-            Some(holds),
-            Principal::Identity {
-                provider, subject, ..
-            },
-        ) = (&self.holds, &principal)
-        {
-            if holds.holds(provider, subject) {
-                return Err(format!("the credential in {env} is disabled."));
-            }
+        if self.is_held(&principal) {
+            return Err(format!("the credential in {env} is disabled."));
         }
         if let Principal::Identity {
             provider,
@@ -1593,6 +1566,14 @@ impl Node {
             minted_via,
             ticket_record: ticket_auth.map_or_else(Vec::new, |t| t.record),
         })
+    }
+
+    fn is_held(&self, principal: &Principal) -> bool {
+        matches!(
+            (&self.holds, principal),
+            (Some(holds), Principal::Identity { provider, subject, .. })
+                if holds.holds(provider, subject)
+        )
     }
 
     /// The grant of a verified principal: the anonymous caller's and an identity's are their role bindings'; a key's
@@ -1980,12 +1961,7 @@ impl Node {
                     Outcome::Disabled
                         if method == "POST" && path == crate::token_exchange::PATH =>
                     {
-                        answer_core(
-                            out,
-                            401,
-                            UNVERIFIED,
-                            &[("www-authenticate", CHALLENGE_REJECTED)],
-                        );
+                        answer_core(out, 401, UNVERIFIED, REJECTED_HDR);
                         return flush(out).await;
                     }
                     Outcome::Disabled => {
@@ -1994,17 +1970,9 @@ impl Node {
                     }
                 }
             };
-            if let (
-                Some(holds),
-                Principal::Identity {
-                    provider, subject, ..
-                },
-            ) = (&self.holds, &principal)
-            {
-                if holds.holds(provider, subject) {
-                    answer_core(out, 403, DISABLED, &[]);
-                    return flush(out).await;
-                }
+            if self.is_held(&principal) {
+                answer_core(out, 403, DISABLED, &[]);
+                return flush(out).await;
             }
             // An identity's replay claim (its verdict's REPLAY) is won before it is served, as rc1's chain claims it; the
             // token exchange claims it last, after every refusal of its own.
@@ -2040,12 +2008,9 @@ impl Node {
                         };
                         bare(out, status);
                     }
-                    Principal::Anonymous | Principal::Identity { .. } => answer_core(
-                        out,
-                        401,
-                        UNVERIFIED,
-                        &[("www-authenticate", CHALLENGE_REJECTED)],
-                    ),
+                    Principal::Anonymous | Principal::Identity { .. } => {
+                        answer_core(out, 401, UNVERIFIED, REJECTED_HDR);
+                    }
                 }
                 return flush(out).await;
             }
@@ -2073,12 +2038,7 @@ impl Node {
                         None => key_aud.is_none(),
                     };
                     if !admitted {
-                        answer_core(
-                            out,
-                            401,
-                            UNVERIFIED,
-                            &[("www-authenticate", CHALLENGE_REJECTED)],
-                        );
+                        answer_core(out, 401, UNVERIFIED, REJECTED_HDR);
                         return flush(out).await;
                     }
                 }
@@ -2139,7 +2099,7 @@ impl Node {
                 // Approve (GS-1): refuse a caller whose grant reaches nothing on this plane before judging
                 // oversized bodies (413) or HTTP/1.1 trailers (400), while letting normal requests reach the
                 // plane so protocol-native refusal envelopes (e.g. transport status in trailers) are preserved.
-                if over || has_header(Records::new(&request.head), "trailer") {
+                if over || crate::exchange::has_field(&request.head, "trailer") {
                     let term = serving.snapshot.term.as_str();
                     let plane_names = serving.snapshot.names();
                     let can_reach_plane = route.scope == busbar_plugin_sdk::plane::SCOPE_NONE
@@ -2338,12 +2298,7 @@ fn protected_resource_audience<'a>(servings: &'a [Serving], suffix: &str) -> Opt
     None
 }
 
-/// Whether `head` contains a header named `name` (case-insensitive).
-fn has_header(head: Records<'_>, name: &str) -> bool {
-    head.flatten()
-        .filter(|rec| rec.tag == g::PAIR)
-        .any(|rec| rec.pair().is_ok_and(|(k, _)| k.eq_ignore_ascii_case(name)))
-}
+const REJECTED_HDR: &[(&str, &[u8])] = &[("www-authenticate", CHALLENGE_REJECTED)];
 
 async fn refuse_401<R: Respond>(
     matched: Option<(&Serving, &Route)>,

@@ -82,13 +82,33 @@ pub struct Transport {
     messages: bool,
 }
 
-impl std::fmt::Debug for Transport {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Transport")
-            .field("name", &self.proxy.instance().name)
-            .finish()
-    }
+macro_rules! impl_proxy_debug {
+    (struct $($ty:ty),* $(,)?) => {
+        $(
+            impl std::fmt::Debug for $ty {
+                fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.debug_struct(stringify!($ty))
+                        .field("name", &self.proxy.instance().name)
+                        .finish()
+                }
+            }
+        )*
+    };
+    (tuple $($ty:ty),* $(,)?) => {
+        $(
+            impl std::fmt::Debug for $ty {
+                fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.debug_tuple(stringify!($ty))
+                        .field(&self.proxy.instance().name)
+                        .finish()
+                }
+            }
+        )*
+    };
 }
+
+impl_proxy_debug!(struct Transport, Plane, Auth);
+impl_proxy_debug!(tuple Secret, Hook, Export);
 
 impl Transport {
     /// `--validate`'s open of `image` as the transport named `name` (rc1's DRY_RUN check): its CHECK alone.
@@ -500,14 +520,6 @@ pub struct Plane {
     label_facts: Vec<(u32, Box<str>)>,
 }
 
-impl std::fmt::Debug for Plane {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Plane")
-            .field("name", &self.proxy.instance().name)
-            .finish()
-    }
-}
-
 impl Plane {
     /// Opens `image` as the plane instance `name` with `settings` (its JSON settings bag), its NEEDs answered over
     /// `opening`, its declared endpoints judged under `accept`.
@@ -811,14 +823,6 @@ pub struct Auth {
     frozen: Box<[Endpoint]>,
 }
 
-impl std::fmt::Debug for Auth {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Auth")
-            .field("name", &self.proxy.instance().name)
-            .finish()
-    }
-}
-
 impl Auth {
     /// `--validate`'s DRY_RUN check of `image` as the outbound binding `name` with `config` (rc1's
     /// `check_endpoints_with_refs`, and with the credential resolved its `judge_credential`): the CHECK alone, every
@@ -920,11 +924,6 @@ impl Auth {
     #[must_use]
     pub fn facts(&self) -> u64 {
         self.facts
-    }
-
-    /// The issued kind its image declares and the shape core mints it in.
-    pub fn issued(&self) -> Option<(&str, &acodec::IssuedShape)> {
-        self.issued.as_ref().map(|(kind, shape)| (&**kind, shape))
     }
 
     /// The endpoints its CHECK froze.
@@ -1195,14 +1194,6 @@ pub struct Secret {
     bound: crate::needs::Bound,
 }
 
-impl std::fmt::Debug for Secret {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_tuple("Secret")
-            .field(&self.proxy.instance().name)
-            .finish()
-    }
-}
-
 impl Secret {
     /// Decodes `D_SUGAR`, `D_REF_SCHEMA`, and `D_RESOLVES_OFFLINE` from `image`'s describe output.
     /// Security invariant: refuses any non-linked (dropped-in) image declaring `D_RESOLVES_OFFLINE`.
@@ -1279,9 +1270,6 @@ impl Secret {
 
     pub fn meta(&self) -> &SecretMeta {
         &self.meta
-    }
-    pub fn instance_id(&self) -> u64 {
-        self.proxy.instance().id
     }
     pub fn name(&self) -> &str {
         &self.proxy.instance().name
@@ -1369,14 +1357,6 @@ pub struct Hook {
     proxy: HookProxy,
     meta: HookMeta,
     bound: Arc<crate::needs::Bound>,
-}
-
-impl std::fmt::Debug for Hook {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_tuple("Hook")
-            .field(&self.proxy.instance().name)
-            .finish()
-    }
 }
 
 impl Hook {
@@ -1583,14 +1563,6 @@ pub struct Export {
     proxy: ExportProxy,
     meta: ExportMeta,
     bound: crate::needs::Bound,
-}
-
-impl std::fmt::Debug for Export {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_tuple("Export")
-            .field(&self.proxy.instance().name)
-            .finish()
-    }
 }
 
 impl Export {

@@ -11,7 +11,7 @@ use std::fmt::Write as _;
 
 use busbar_plugin_sdk::yaml::prelude::*;
 
-use crate::load::{coded, document, json_sorted, Provider, Settled, CORE_WORDS};
+use crate::load::{coded, json_sorted, Provider, Settled, CORE_WORDS};
 
 /// What one linked plane declares for its block.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -570,10 +570,6 @@ fn hooks(block: &Value) -> impl Iterator<Item = &str> {
 }
 
 impl Settled {
-    fn document(&self) -> Value {
-        document(&self.source.0).unwrap_or(Value::Null)
-    }
-
     /// Every `{ module, settings }` secret reference authored under any section's member `auth` block
     /// (`<section>.<collection>.<member>.auth.{bearer,api_key.secret,token_exchange.subject_token}`).
     pub fn module_auth_secrets(&self) -> Vec<(String, String, String)> {
@@ -1343,14 +1339,7 @@ impl Settled {
                                 auth.path("token_exchange", "subject_token"),
                             ),
                         ] {
-                            let Some(key) = val.and_then(|v| {
-                                v.str_of("env")
-                                    .map(|e| crate::Key::Env(e.to_owned()))
-                                    .or_else(|| {
-                                        v.str_of("file")
-                                            .map(|f| crate::Key::File(std::path::PathBuf::from(f)))
-                                    })
-                            }) else {
+                            let Some(key) = val.and_then(crate::load::env_or_file) else {
                                 continue;
                             };
                             if key.value().is_none() {
@@ -1705,7 +1694,7 @@ mod tests {
             let text = format!(
                 "decisions:\n  models:\n    v: {member_yaml}\ntrust:\n  decisions:\n    v:\n      items:\n        tool: \"sha256:{h}\"\n"
             );
-            let doc = document(&text).expect("doc");
+            let doc = crate::load::document(&text).expect("doc");
             let mut out = Vec::new();
             trust(&doc, &[decisions()], &mut out);
             out

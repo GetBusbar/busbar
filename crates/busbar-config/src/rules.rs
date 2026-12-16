@@ -102,10 +102,7 @@ pub(crate) fn judge(doc: &Value, providers: &[Provider]) -> Judged {
     }
 }
 
-/// rc1's `insecure_transport_at` and `resolve_at` (BUSBAR-3163): `value`, written at `at`
-/// (`<path>.insecure_transport`), as the transport judge's acceptance bits (1 plaintext, 2 unverified TLS), or the
-/// refusal naming the key at fault.
-pub(crate) fn acceptance_at(at: &str, value: &Value) -> Result<u8, String> {
+pub(crate) fn acceptance_words(at: &str, value: &Value) -> Result<Vec<u8>, String> {
     let refuse = |key: &str, why: &str| format!("BUSBAR-3163: {at}{key} {why}");
     let Some(pairs) = value.as_mapping() else {
         return Err(refuse(
@@ -160,6 +157,15 @@ pub(crate) fn acceptance_at(at: &str, value: &Value) -> Result<u8, String> {
     if reason.is_some_and(|reason| reason.as_str().is_none()) {
         return Err(refuse(".reason", "must be one line of text"));
     }
+    Ok(words)
+}
+
+/// rc1's `insecure_transport_at` and `resolve_at` (BUSBAR-3163): `value`, written at `at`
+/// (`<path>.insecure_transport`), as the transport judge's acceptance bits (1 plaintext, 2 unverified TLS), or the
+/// refusal naming the key at fault.
+pub(crate) fn acceptance_at(at: &str, value: &Value) -> Result<u8, String> {
+    let refuse = |key: &str, why: &str| format!("BUSBAR-3163: {at}{key} {why}");
+    let words = acceptance_words(at, value)?;
     if words.is_empty() {
         return Err(refuse(
             ".accept",
@@ -176,7 +182,11 @@ pub(crate) fn acceptance_at(at: &str, value: &Value) -> Result<u8, String> {
         }
         bits |= word;
     }
-    let reason = reason.and_then(Value::as_str).unwrap_or_default();
+    let reason = value
+        .get("reason")
+        .filter(|reason| !reason.is_null())
+        .and_then(Value::as_str)
+        .unwrap_or_default();
     let bad = if reason.trim().is_empty() {
         Some("is missing or empty: say why this instance may not use verified TLS")
     } else if reason.chars().count() > 256 {
@@ -501,20 +511,16 @@ fn browser_login(doc: &Value, out: &mut Vec<String>) {
         let Some(login) = def.get("browser_login") else {
             continue;
         };
-        if let Some(secret) = login.get("client_secret") {
-            let field = |f: &str| secret.str_of(f);
-            let key = match (field("env"), field("file")) {
-                (Some(env), _) => Some(Key::Env(env.to_owned())),
-                (None, Some(file)) => Some(Key::File(std::path::PathBuf::from(file))),
-                (None, None) => None,
-            };
-            if let Some(key) = key.filter(|k| k.value().is_none()) {
-                out.push(format!(
-                    "identity-providers.{}.browser_login.client_secret: {} did not resolve (unset, unreadable or empty)",
-                    name.as_str().unwrap_or_default(),
-                    key.reference()
-                ));
-            }
+        if let Some(key) = login
+            .get("client_secret")
+            .and_then(crate::load::env_or_file)
+            .filter(|k| k.value().is_none())
+        {
+            out.push(format!(
+                "identity-providers.{}.browser_login.client_secret: {} did not resolve (unset, unreadable or empty)",
+                name.as_str().unwrap_or_default(),
+                key.reference()
+            ));
         }
         if !has_public_url {
             out.push(coded(

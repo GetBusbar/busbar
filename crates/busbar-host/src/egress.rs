@@ -24,6 +24,19 @@ pub use busbar_plugin_sdk::host_side::Accept;
 /// rc1's code of a private-reach refusal (CONFIG_PRIVATE_REACH_UNNAMED).
 pub const PRIVATE_REACH_CODE: u16 = 3164;
 
+/// Whether a `unix:` socket path is malformed (not absolute, too short/long, NUL, dot segments, or `//`).
+pub(crate) fn bad_unix_path(path: &str) -> bool {
+    !path.starts_with('/')
+        || path.len() < 2
+        || path.len() > 107
+        || path.contains('\0')
+        || path.contains("//")
+        || path.contains("/./")
+        || path.contains("/../")
+        || path.ends_with("/.")
+        || path.ends_with("/..")
+}
+
 /// One endpoint as rc1 freezes it: the op, the `NeedRec.flags` (TLS bits and the egress class) and the canonical
 /// destination (`scheme://host:port` for a FETCH, `host:port` or a `unix:` path for an OPEN).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -49,17 +62,7 @@ impl Endpoint {
         let dest: Box<str> = if op_ == op::OPEN {
             match dest.strip_prefix("unix:") {
                 Some(path) => {
-                    let bad = tls != need_flag::TLS_NONE
-                        || !path.starts_with('/')
-                        || path.len() <= 1
-                        || path.len() > 107
-                        || path.contains('\0')
-                        || path.contains("/../")
-                        || path.ends_with("/..")
-                        || path.contains("/./")
-                        || path.ends_with("/.")
-                        || path.contains("//");
-                    if bad {
+                    if tls != need_flag::TLS_NONE || bad_unix_path(path) {
                         return None;
                     }
                     dest.into()

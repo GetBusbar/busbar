@@ -352,10 +352,7 @@ impl Groups {
     fn list(&self) -> Answer {
         let rows = self.rows();
         let items: Vec<String> = rows.iter().map(|(name, group)| group.view(name)).collect();
-        Answer::new(
-            200,
-            format!(r#"{{"items":[{}],"next_cursor":null}}"#, items.join(",")),
-        )
+        Answer::page(&items)
     }
 
     /// `POST /groups`: `{name, config}`. 201 with the group (200 when it replaced an API group of that name).

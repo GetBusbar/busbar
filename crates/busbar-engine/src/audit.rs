@@ -9,11 +9,11 @@
 //! (the memory store's lifetime), newest last, and read by the admin API's `/records`, `/usage` and
 //! `/keys/{id}/usage` in rc1's shapes.
 
+use crate::trust::now_ms;
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock, RwLockReadGuard};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use busbar_config::{Group, Limit, Metric, RateCard};
 use busbar_errors::quote;
@@ -446,12 +446,6 @@ impl Drop for Hold<'_> {
     fn drop(&mut self) {
         release_hold(self.ledger, &self.held, &self.reserved);
     }
-}
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 fn next_trace_id() -> u64 {

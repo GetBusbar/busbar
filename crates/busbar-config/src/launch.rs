@@ -196,56 +196,7 @@ pub(crate) fn loopback_only(address: &str) -> bool {
 
 /// rc1's `insecure_transport_at` for a root listener: `{accept: plaintext, reason: ".."}` and nothing else.
 fn acceptance(key: &str, value: &Value) -> Result<(), String> {
-    let refuse = |at: &str, why: &str| Err(format!("BUSBAR-3163: {key}{at} {why}"));
-    let Some(pairs) = value.as_mapping() else {
-        return refuse(
-            "",
-            "must be a map: { accept: plaintext | unverified_tls | [plaintext, unverified_tls], reason: \"...\" }",
-        );
-    };
-    for (name, _) in pairs {
-        match name.as_str() {
-            Some("accept" | "reason") => {}
-            Some(other) => {
-                return refuse(
-                    &format!(".{other}"),
-                    "is not a key of an acceptance: the keys are accept and reason",
-                )
-            }
-            None => {
-                return refuse(
-                    "",
-                    "has a key that is not a word: the keys are accept and reason",
-                )
-            }
-        }
-    }
-    let word = |v: &Value| matches!(v.as_str(), Some("plaintext" | "unverified_tls"));
-    let words: Vec<&str> = match value.get("accept") {
-        None => {
-            return refuse(
-                ".accept",
-                "is missing: name plaintext, unverified_tls or both",
-            )
-        }
-        Some(a) if word(a) => a.as_str().into_iter().collect(),
-        Some(a) => match a.as_sequence().filter(|items| items.iter().all(word)) {
-            Some(items) => items.iter().filter_map(Value::as_str).collect(),
-            None => {
-                return refuse(
-                    ".accept",
-                    "is not plaintext, unverified_tls or a list of them",
-                )
-            }
-        },
-    };
-    if value
-        .get("reason")
-        .is_some_and(|r| !r.is_null() && r.as_str().is_none())
-    {
-        return refuse(".reason", "must be one line of text");
-    }
-    if words != ["plaintext"] {
+    if crate::rules::acceptance_words(key, value)? != [1] {
         return Err(format!(
             "BUSBAR-3163: {key}.accept names unverified_tls: a listener serves TLS or plaintext, so the only word it \
              accepts is plaintext"
@@ -254,25 +205,25 @@ fn acceptance(key: &str, value: &Value) -> Result<(), String> {
     Ok(())
 }
 
+fn listener_address<'a>(doc: &'a Value, slot: &str, default: &'a str) -> Option<&'a str> {
+    match doc.get(slot) {
+        Some(Value::Null) => None,
+        Some(a) => a.as_str().filter(|text| {
+            !(slot == "admin_listen"
+                && (text.trim().is_empty() || text.trim().eq_ignore_ascii_case("none")))
+        }),
+        None => Some(default),
+    }
+}
+
 /// rc1's listener acceptance (SEC-L1) and the TLS blocks' own refusals: a listener with no TLS serves plaintext only
 /// under its written acceptance; TLS beside an acceptance is a contradiction; a loopback-only listener needs none and
 /// is warned. Returns the refusals and the warnings, in listener order.
 pub(crate) fn listeners(doc: &Value) -> (Vec<String>, Vec<String>) {
     let (mut refused, mut warned) = (Vec::new(), Vec::new());
     for (slot, default, section, key) in LISTENERS {
-        let address = match doc.get(slot) {
-            Some(Value::Null) => continue,
-            Some(a) => match a.as_str() {
-                Some(text)
-                    if slot == "admin_listen"
-                        && (text.trim().is_empty() || text.trim().eq_ignore_ascii_case("none")) =>
-                {
-                    continue
-                }
-                Some(text) => text,
-                None => continue,
-            },
-            None => default,
+        let Some(address) = listener_address(doc, slot, default) else {
+            continue;
         };
         let secured = doc.get(section).is_some_and(|b| !b.is_null());
         if let Some(Err(why)) = tls_block(doc, section) {
@@ -383,20 +334,8 @@ impl Settled {
         };
         let mut out = Vec::new();
         for (slot, default, section, key) in LISTENERS {
-            let address = match doc.get(slot) {
-                Some(Value::Null) => continue,
-                Some(a) => match a.as_str() {
-                    Some(text)
-                        if slot == "admin_listen"
-                            && (text.trim().is_empty()
-                                || text.trim().eq_ignore_ascii_case("none")) =>
-                    {
-                        continue
-                    }
-                    Some(text) => text,
-                    None => continue,
-                },
-                None => default,
+            let Some(address) = listener_address(&doc, slot, default) else {
+                continue;
             };
             let secured = doc.get(section).is_some_and(|b| !b.is_null());
             let Some(accepted) = doc.get(key).filter(|a| !a.is_null()).filter(|_| !secured) else {

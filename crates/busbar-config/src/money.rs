@@ -163,11 +163,8 @@ impl Settled {
 
     /// The per-call unit estimates (`expected_units: { <class>: <count> }`) of the plane whose root term is `term`.
     pub fn expected_units(&self, term: &str) -> Vec<(String, u64)> {
-        let Ok(doc) = document(&self.source.0) else {
-            return Vec::new();
-        };
-        doc.get(term)
-            .and_then(|b| b.get("expected_units"))
+        self.document()
+            .path(term, "expected_units")
             .and_then(Value::as_mapping)
             .into_iter()
             .flatten()
@@ -182,22 +179,15 @@ impl Settled {
 
     /// `audit.seal_every`: the notary's stamp cadence in milliseconds, 1 to 1000 (rc1's default, 1).
     pub fn seal_every(&self) -> u64 {
-        let Ok(doc) = document(&self.source.0) else {
-            return 1;
-        };
-        let every = doc.path("audit", "seal_every");
-        every
-            .and_then(Value::as_u64)
+        self.document()
+            .at_u64("audit", "seal_every")
             .map_or(1, |ms| ms.clamp(1, 1000))
     }
 
     /// The `groups:` entries stating `enabled: false` (frozen: every request through one is refused).
     pub fn frozen_groups(&self) -> Vec<String> {
-        let Ok(doc) = document(&self.source.0) else {
-            return Vec::new();
-        };
-        let groups = doc.map_of("groups");
-        groups
+        self.document()
+            .map_of("groups")
             .into_iter()
             .flatten()
             .filter(|(_, entry)| entry.bool_of("enabled") == Some(false))
