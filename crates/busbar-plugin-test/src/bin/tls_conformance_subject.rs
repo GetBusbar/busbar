@@ -3,7 +3,7 @@
 
 //! Standalone TLS conformance subject driving `busbar-host`'s production TLS listener and carrier
 //! (`busbar_host::tls::server` + `busbar_host::carriers::{Tls, bind, serve}`) directly with an
-//! in-process HTTP/1.x responder transport and zero dependency on `busbar-transport-http`.
+//! in-process HTTP/1.x responder transport and zero dependency on any external transport plugin.
 
 #![forbid(unsafe_code)]
 
@@ -22,7 +22,7 @@ use busbar_plugin_sdk::need::ChainBytes;
 use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
 use busbar_plugin_sdk::records::{tag as head_tag, Out, Reply, U32Rec, Writer as _};
 use busbar_plugin_sdk::transport::{
-    self as tp, tag, CloseRec, ConnInfo, StreamHead, WireEnd, WirePart,
+    self as proto, tag, CloseRec, ConnInfo, StreamHead, WireEnd, WirePart,
 };
 use busbar_plugin_sdk::types::{Bytes, Slice};
 use busbar_plugin_sdk::Transport;
@@ -60,8 +60,8 @@ impl Open for Http1TlsSubject {
     }
 
     fn describe(d: &mut Describe<'_>) {
-        d.methods(tp::M_BEGIN | tp::M_INGEST | tp::M_EMIT | tp::M_OFFER)
-            .facts(tp::FB_SERVER)
+        d.methods(proto::M_BEGIN | proto::M_INGEST | proto::M_EMIT | proto::M_OFFER)
+            .facts(proto::FB_SERVER)
             .schema(r#"{"type":"object"}"#);
     }
 }
@@ -165,7 +165,7 @@ impl Transport for Http1TlsSubject {
         conn: &ConnInfo<'_>,
         out: &mut Out<'_>,
     ) -> Result<Http1Session, Fail> {
-        if conn.role != tp::ROLE_SERVER {
+        if conn.role != proto::ROLE_SERVER {
             return Err(Fail::refused_because(
                 refused::R_UNSUPPORTED,
                 "tls-conformance-http1 serves ROLE_SERVER connections only",
@@ -173,7 +173,7 @@ impl Transport for Http1TlsSubject {
         }
         out.put_pod(
             tag::SESSION,
-            &tp::SessionRec {
+            &proto::SessionRec {
                 flags: 0,
                 stream_window: 0,
                 conn_window: 0,
@@ -210,7 +210,7 @@ impl Transport for Http1TlsSubject {
             out.put_pod(
                 tag::CLOSE,
                 &CloseRec {
-                    how: tp::CLOSE_GRACEFUL,
+                    how: proto::CLOSE_GRACEFUL,
                     _r: 0,
                 },
             )
@@ -221,7 +221,7 @@ impl Transport for Http1TlsSubject {
             out.put_pod(
                 tag::CLOSE,
                 &CloseRec {
-                    how: tp::CLOSE_GRACEFUL,
+                    how: proto::CLOSE_GRACEFUL,
                     _r: 0,
                 },
             )
@@ -246,7 +246,7 @@ impl Transport for Http1TlsSubject {
                 tag::STREAM_HEAD,
                 &StreamHead {
                     stream,
-                    flags: tp::SH_END_STREAM,
+                    flags: proto::SH_END_STREAM,
                     _r: 0,
                 },
                 head.as_bytes(),
@@ -285,43 +285,43 @@ impl Transport for Http1TlsSubject {
             }
         };
         let slice = parts.get();
-        let body: &[u8] = if pieces & tp::E_BODY != 0 {
-            let idx = usize::from(pieces & tp::E_HEAD != 0);
+        let body: &[u8] = if pieces & proto::E_BODY != 0 {
+            let idx = usize::from(pieces & proto::E_HEAD != 0);
             slice.get(idx).copied().map_or(&[], Bytes::get)
         } else {
             &[]
         };
 
-        if pieces & tp::E_HEAD != 0 {
+        if pieces & proto::E_HEAD != 0 {
             let headers = format_http_headers(info.http10, body.len());
             out.put_pod_tail(
                 tag::WIRE_PART,
                 &WirePart {
                     stream,
-                    class: tp::WIRE_CONTROL,
+                    class: proto::WIRE_CONTROL,
                     _r: 0,
                 },
                 headers.as_bytes(),
             )
             .map_err(full)?;
         }
-        if pieces & tp::E_BODY != 0 && !body.is_empty() {
+        if pieces & proto::E_BODY != 0 && !body.is_empty() {
             out.put_pod_tail(
                 tag::WIRE_PART,
                 &WirePart {
                     stream,
-                    class: tp::WIRE_PAYLOAD,
+                    class: proto::WIRE_PAYLOAD,
                     _r: 0,
                 },
                 body,
             )
             .map_err(full)?;
         }
-        if pieces & tp::E_END != 0 {
+        if pieces & proto::E_END != 0 {
             let how = if info.close {
-                tp::END_SHUTDOWN
+                proto::END_SHUTDOWN
             } else {
-                tp::END_FLUSH
+                proto::END_FLUSH
             };
             out.put_pod(
                 tag::WIRE_END,
@@ -336,7 +336,7 @@ impl Transport for Http1TlsSubject {
                 out.put_pod(
                     tag::CLOSE,
                     &CloseRec {
-                        how: tp::CLOSE_GRACEFUL,
+                        how: proto::CLOSE_GRACEFUL,
                         _r: 0,
                     },
                 )
@@ -348,8 +348,8 @@ impl Transport for Http1TlsSubject {
 
     fn offer(&self, _h: &Host, role: u32, out: &mut Out<'_>) -> Result<(), Fail> {
         match role {
-            tp::ROLE_SERVER => out.put_text(tag::ALPN, "http/1.1").map_err(full),
-            tp::ROLE_CLIENT => Ok(()),
+            proto::ROLE_SERVER => out.put_text(tag::ALPN, "http/1.1").map_err(full),
+            proto::ROLE_CLIENT => Ok(()),
             _ => Err(Fail::refused(refused::R_UNSUPPORTED)),
         }
     }
@@ -364,7 +364,7 @@ impl Exchange for OkExchange {
         let mut head = Reply::new();
         let _ = head.put_pod(head_tag::H_STATUS, &U32Rec { value: 200, _r: 0 });
         let _ = head.put_pair(head_tag::PAIR, "content-length", b"3");
-        let pieces = tp::E_HEAD | tp::E_BODY | tp::E_END;
+        let pieces = proto::E_HEAD | proto::E_BODY | proto::E_END;
         if out
             .emit(pieces, 0, &[head.as_bytes(), b"ok\n", &[]])
             .is_err()
