@@ -961,14 +961,18 @@ fn boot(
             )?);
             Ok(())
         };
-        // Bootstrap store plugin (if dropped-in and not linked) loads first with mandatory archive pin.
+        // Bootstrap store and listen transport (if dropped-in) with mandatory pins before store open.
+        let mut pin = busbar_host::image::dir::LoadFloors {
+            require_fetch_pin: true,
+            ..Default::default()
+        };
         if busbar_host::image::dir::needs_store_image(&settled.plugins, &images) {
-            let store_floors = busbar_host::image::dir::LoadFloors {
-                kind_only: Some("store"),
-                require_fetch_pin: true,
-                ..Default::default()
-            };
-            load_into(&mut images, &store_floors)?;
+            pin.kind_only = Some("store");
+            load_into(&mut images, &pin)?;
+        }
+        if carriers::supplier(&images, "listen").is_err() {
+            pin.kind_only = Some("transport");
+            load_into(&mut images, &pin)?;
         }
         // Open Store BEFORE loading remaining dropped-in plugins so downgrade and keys-rollback floors gate dlopen.
         let opened = busbar_engine::store::opening_with(&images, &settled, preopened.take())?;
