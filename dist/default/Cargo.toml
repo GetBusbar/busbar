@@ -24,6 +24,7 @@ path = "../../crates/busbar-core/src/main.rs"
 busbar-core = { path = "../../crates/busbar-core" }
 busbar-host = { path = "../../crates/busbar-host" }
 busbar-engine = { path = "../../crates/busbar-engine" }
+busbar-migrate = { path = "../../tools/busbar-migrate" }
 busbar-plugin-sdk = { path = "../../crates/busbar-plugin-sdk", features = ["host"] }
 busbar-crypto = { path = "../../crates/busbar-crypto" }
 # The 15 linked plugins declared in [package.metadata.busbar.rc3] linked.
@@ -368,7 +369,6 @@ mysql = "MySQL store uses native client authentication and TLS that cannot use a
 
 [dev-dependencies]
 busbar-config = { path = "../../crates/busbar-config" }
-busbar-migrate = { path = "../../tools/busbar-migrate" }
 busbar-hook-ranking = { workspace = true }
 busbar-plugin-loader = { path = "../../crates/plugin-loader", features = ["test-support"] }
 busbar-ports = { path = "../../crates/busbar-ports" }

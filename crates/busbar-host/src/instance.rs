@@ -21,7 +21,7 @@ use busbar_plugin_sdk::host_side::codec::transport::decode_listener_slots;
 use busbar_plugin_sdk::host_side::driver::{
     Driver, Finished, First, Image as Mapped, Instance, InstanceParts, NeedRow, SlotCell,
 };
-use busbar_plugin_sdk::host_side::entry::guard_fixed;
+use busbar_plugin_sdk::host_side::entry::{guard_fixed, MigrationScope, StoreMigrationAdmission};
 use busbar_plugin_sdk::host_side::watch::{ENTRY_CLOSE, ENTRY_OPEN};
 use busbar_plugin_sdk::host_side::{BufQueues, CallStack, Caller, InstanceLimits, Needs, Scrub};
 use busbar_plugin_sdk::plugin::OPEN_DRY_RUN;
@@ -95,7 +95,20 @@ impl Image {
         opening: Option<&Opening>,
         accept: Accept,
     ) -> Result<Opened, Refusal> {
-        off_runtime(|| self.opened::<K>(name, config, opening, accept))
+        off_runtime(|| self.opened::<K>(name, config, opening, accept, None))
+            .unwrap_or_else(|| Err(self.refused(name, "its open did not finish".into())))
+    }
+
+    /// Like [`Image::open_settled`] for a store plugin with an explicit [`StoreMigrationAdmission`].
+    pub fn open_store_settled<K: Kind>(
+        &self,
+        name: &str,
+        config: &[u8],
+        opening: Option<&Opening>,
+        accept: Accept,
+        admission: Arc<StoreMigrationAdmission>,
+    ) -> Result<Opened, Refusal> {
+        off_runtime(|| self.opened::<K>(name, config, opening, accept, Some(admission)))
             .unwrap_or_else(|| Err(self.refused(name, "its open did not finish".into())))
     }
 
@@ -154,7 +167,7 @@ impl Image {
             let bound = opening.bound(name, frozen).accepting(accept);
             let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
             let Finished { answer, instance } = self
-                .chain::<K, _>(name, config, &bound, false, id)
+                .chain::<K, _>(name, config, &bound, false, id, None)
                 .await
                 .map_err(|why| Declined::Other(format!("call: {why}")))?;
             let Some(live) = instance else {
@@ -180,7 +193,7 @@ impl Image {
         }
         let asked = format!("{name}: the plugin's config-only CHECK asked");
         let Finished { answer, instance } = self
-            .chain::<K, _>(name, config, &Host, true, 0)
+            .chain::<K, _>(name, config, &Host, true, 0, None)
             .await
             .map_err(|why| {
                 // rc1: a CHECK that asked a host service is a plan error; any other chain failure its call error.
@@ -303,6 +316,7 @@ impl Image {
         config: &[u8],
         opening: Option<&Opening>,
         accept: Accept,
+        migration: Option<Arc<StoreMigrationAdmission>>,
     ) -> Result<Opened, Refusal> {
         if self.kind != K::CODE {
             return Err(self.refused(name, "it is another kind of plugin".into()));
@@ -328,9 +342,27 @@ impl Image {
             };
             let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
             let opened = match &bound {
-                Some(b) => self.chain::<K, _>(name, config, b, false, id).await,
-                None => self.chain::<K, _>(name, config, &Host, false, id).await,
+                Some(b) => {
+                    self.chain::<K, _>(name, config, b, false, id, migration.clone())
+                        .await
+                }
+                None => {
+                    self.chain::<K, _>(name, config, &Host, false, id, migration.clone())
+                        .await
+                }
             };
+            if let Some(count) = migration.as_ref().and_then(|a| a.first_refused()) {
+                let _denied = MigrationScope::deny();
+                drop(opened);
+                return Err(self.refused(
+                    name,
+                    format!(
+                        "STORE: {count} recoverable credential(s) require `auth.signing_key` \
+                         before migrating; configure `auth.signing_key` and boot again (nothing \
+                         was written)"
+                    ),
+                ));
+            }
             let Finished { answer, instance } =
                 opened.map_err(|why| self.refused(name, mask(why)))?;
             let Some(live) = instance else {
@@ -376,7 +408,7 @@ impl Image {
             return Err(self.refused(name, "it is another kind of plugin".into()));
         }
         let Finished { answer, instance } = self
-            .chain::<K, _>(name, config, &Host, true, 0)
+            .chain::<K, _>(name, config, &Host, true, 0, None)
             .await
             .map_err(|why| self.refused(name, why))?;
         if instance.is_some() {
@@ -413,6 +445,7 @@ impl Image {
         needs: &N,
         check: bool,
         instance_id: u64,
+        migration: Option<Arc<StoreMigrationAdmission>>,
     ) -> Result<Finished<K>, String> {
         let caller = Caller {
             plugin: &self.name,
@@ -434,6 +467,10 @@ impl Image {
         let mut driver = Driver::new(needs, caller).for_open();
         if check {
             driver = driver.with_row(NeedRow::EMPTY);
+        } else if K::CODE == KindCode::Store {
+            if let Some(admission) = migration {
+                driver = driver.with_store_migration(admission);
+            }
         }
         let asked = AtomicBool::new(false);
         let asked_at = &asked;

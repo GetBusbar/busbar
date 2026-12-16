@@ -10,8 +10,10 @@
 mod boot;
 pub mod cli;
 
+use std::path::Path;
 use std::process::ExitCode;
 
+use busbar_errors::Refusal;
 use busbar_host::Linked;
 
 /// What the build script knows: the build-provenance stamp and the distribution package.
@@ -68,12 +70,39 @@ pub(crate) fn self_test_passed() {
     }
 }
 
-/// The process: `args` without the program name.
-pub fn main(linked: &[Linked], build: Build, args: &[String]) -> ExitCode {
+pub type PlannedUpgrade = (String, Vec<String>, Vec<String>, String);
+pub type PlanUpgradeFn = fn(&Path, Option<&str>, bool) -> Result<Option<PlannedUpgrade>, Refusal>;
+
+/// 1.5.5 -> 1.6.0 config migration hooks supplied by the `busbar` binary entrypoints.
+#[derive(Clone, Copy)]
+pub struct MigrationHooks {
+    pub plan: PlanUpgradeFn,
+    pub write_back: fn(&Path, bool, &str) -> Result<bool, Refusal>,
+    pub restore: fn(&Path) -> Result<(), Refusal>,
+}
+
+#[cfg(test)]
+impl Default for MigrationHooks {
+    fn default() -> Self {
+        Self {
+            plan: |_, _, _| Ok(None),
+            write_back: |_, _, _| Ok(false),
+            restore: |p| {
+                Err(busbar_errors::Refusal::new(
+                    9102,
+                    format!("run `busbar-migrate --restore {}`", p.display()),
+                ))
+            },
+        }
+    }
+}
+
+/// The process: `args` without the program name, with 1.5.5 migration hooks supplied by the binary.
+pub fn main(linked: &[Linked], build: Build, args: &[String], hooks: MigrationHooks) -> ExitCode {
     busbar_crypto::power_on::start(self_test_failed);
     busbar_host::crypto::install();
     busbar_engine::audit::register_plane_names(build.plane_names);
-    cli::run(linked, build, args)
+    cli::run(linked, build, args, hooks)
 }
 
 #[cfg(test)]
