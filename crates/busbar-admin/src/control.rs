@@ -8,10 +8,10 @@
 //! opened and compiled as boot does (the core's [`crate::Rebuild`]) and its plane servings swapped in whole, or
 //! refused with nothing changed.
 
-use busbar_config::load::DocExt as _;
+use busbar_config::load::{read_with, DocExt as _};
 use std::sync::Arc;
 
-use busbar_engine::store::{CoreStore, Op, Scope};
+use busbar_engine::store::{host_get_sync, CoreStore, Op, Scope};
 use busbar_engine::{Chain, Link};
 use busbar_host::carriers::Request;
 use busbar_host::Image;
@@ -65,19 +65,18 @@ pub(crate) fn global_hooks_of(source: &str) -> Vec<String> {
 /// Loads a persisted `POST /config/apply` overlay `(config, providers)` from `store` when
 /// `base_source` does not set `config.locked: true`. Fails closed on Store read or decode error.
 pub fn load_persisted_config_overlay(
-    store: &Arc<busbar_engine::store::CoreStore>,
+    store: &Arc<CoreStore>,
     base_source: &str,
 ) -> Result<Option<(String, Option<String>)>, String> {
-    let locked = yaml::from_str::<Value>(base_source)
+    if yaml::from_str::<Value>(base_source)
         .ok()
         .and_then(|d| d.get("config")?.get("locked")?.as_bool())
-        == Some(true);
-    if locked {
+        == Some(true)
+    {
         return Ok(None);
     }
-    let Some(raw) =
-        busbar_engine::store::host_get_sync(store, "admin-overlay", "overlay", b"config")
-            .map_err(|why| format!("cannot read persisted config overlay from store: {why}"))?
+    let Some(raw) = host_get_sync(store, "admin-overlay", "overlay", b"config")
+        .map_err(|why| format!("cannot read persisted config overlay from store: {why}"))?
     else {
         return Ok(None);
     };
@@ -99,28 +98,26 @@ pub fn load_persisted_config_overlay(
             return Ok(Some((cfg, prov)));
         }
     }
-    let legacy_prov =
-        busbar_engine::store::host_get_sync(store, "admin-overlay", "overlay", b"providers")
-            .map_err(|w| format!("cannot read legacy providers overlay from store: {w}"))?
-            .map(|b| {
-                String::from_utf8(b)
-                    .map_err(|_| String::from("legacy providers overlay not valid UTF-8"))
-            })
-            .transpose()?;
+    let legacy_prov = host_get_sync(store, "admin-overlay", "overlay", b"providers")
+        .map_err(|w| format!("cannot read legacy providers overlay from store: {w}"))?
+        .map(|b| {
+            String::from_utf8(b)
+                .map_err(|_| String::from("legacy providers overlay not valid UTF-8"))
+        })
+        .transpose()?;
     Ok(Some((text.to_owned(), legacy_prov)))
 }
 
+fn str_list(v: &Value) -> Option<Vec<String>> {
+    v.as_sequence()?
+        .iter()
+        .map(|i| i.as_str().map(str::to_owned))
+        .collect()
+}
+
 fn parse_admin_auth_overlay(bytes: &[u8]) -> Option<Vec<String>> {
-    std::str::from_utf8(bytes)
-        .ok()
-        .and_then(|t| yaml::from_str::<Value>(t).ok())
-        .and_then(|v| v.as_sequence().cloned())
-        .and_then(|s| {
-            s.iter()
-                .map(|i| i.as_str().map(str::to_owned))
-                .collect::<Option<Vec<_>>>()
-        })
-        .filter(|v| !v.is_empty())
+    let text = std::str::from_utf8(bytes).ok()?;
+    str_list(&yaml::from_str::<Value>(text).ok()?).filter(|v| !v.is_empty())
 }
 
 /// Loads a persisted `PUT /admin-auth` overlay from the configured store on boot, rebuilding the admin chain
@@ -133,12 +130,7 @@ pub(crate) fn load_persisted_admin_auth(
         eprintln!("busbar: warning: persisted admin-auth {why}; using config.yaml admin chain");
         None
     };
-    let raw = match busbar_engine::store::host_get_sync(
-        node.store()?,
-        "admin-overlay",
-        "overlay",
-        b"admin_auth",
-    ) {
+    let raw = match host_get_sync(node.store()?, "admin-overlay", "overlay", b"admin_auth") {
         Ok(Some(raw)) => raw,
         Ok(None) => return None,
         Err(why) => return warn(&format!("overlay load failed ({why})")),
@@ -178,10 +170,17 @@ fn same_catalog(a: &str, b: &str) -> bool {
     }
 }
 
-fn to_json(v: &Value) -> String {
+pub(crate) fn to_json(v: &Value) -> String {
     let mut out = String::new();
     busbar_config::load::json(v, &mut out);
     out
+}
+
+pub(crate) fn unknown_field<'a>(doc: &'a Value, allowed: &[&str]) -> Option<&'a str> {
+    doc.as_mapping().into_iter().flatten().find_map(|(k, _)| {
+        let s = k.as_str().unwrap_or_default();
+        (!allowed.contains(&s)).then_some(s)
+    })
 }
 
 /// The chain names of `chain`'s members, in order.
@@ -199,8 +198,7 @@ fn names(chain: &Chain) -> Vec<String> {
 
 /// A JSON array of strings.
 fn strings(items: &[String]) -> String {
-    let quoted: Vec<String> = items.iter().map(|item| quote(item)).collect();
-    format!("[{}]", quoted.join(","))
+    format!("[{}]", crate::quoted_join(items))
 }
 
 impl Admin {
@@ -250,28 +248,16 @@ impl Admin {
         let Some(doc) = object(&request.body) else {
             return invalid("expected a JSON object");
         };
-        if let Some((k, _)) = doc
-            .as_mapping()
-            .into_iter()
-            .flatten()
-            .find(|(k, _)| k.as_str() != Some("admin_auth"))
-        {
-            return invalid(&format!(
-                "unknown field `{}`, expected `admin_auth`",
-                k.as_str().unwrap_or_default()
-            ));
+        if let Some(k) = unknown_field(&doc, &["admin_auth"]) {
+            return invalid(&format!("unknown field `{k}`, expected `admin_auth`"));
         }
         let Some(val) = doc.get("admin_auth") else {
             return invalid("missing field `admin_auth`");
         };
-        let Some(items) = val.as_sequence() else {
+        if !val.is_sequence() {
             return invalid("invalid type for `admin_auth`: expected a sequence");
-        };
-        let Some(asked) = items
-            .iter()
-            .map(|i| i.as_str().map(str::to_owned))
-            .collect::<Option<Vec<_>>>()
-        else {
+        }
+        let Some(asked) = str_list(val) else {
             return invalid("invalid type for `admin_auth`: expected a string");
         };
         if asked.is_empty() {
@@ -316,15 +302,9 @@ impl Admin {
         let Some(doc) = object(&request.body) else {
             return malformed("expected a JSON object");
         };
-        if let Some((k, _)) = doc
-            .as_mapping()
-            .into_iter()
-            .flatten()
-            .find(|(k, _)| !matches!(k.as_str(), Some("config" | "providers")))
-        {
+        if let Some(k) = unknown_field(&doc, &["config", "providers"]) {
             return malformed(&format!(
-                "unknown field `{}`, expected `config` or `providers`",
-                k.as_str().unwrap_or_default()
+                "unknown field `{k}`, expected `config` or `providers`"
             ));
         }
         let Some(config) = doc.get("config") else {
@@ -585,12 +565,9 @@ impl Admin {
             config: &text,
             providers: (!disk.is_empty()).then_some(disk.as_str()),
         });
-        match busbar_config::load::read_with(&text, &disk, self.providers_path.clone()) {
-            Ok(settled) => {
-                Box::pin(self.next_with(settled, clear_admin_auth, overlay, None, caller_req)).await
-            }
-            Err(refusal) => Err(invalid(refusal.to_string())),
-        }
+        let settled = read_with(&text, &disk, self.providers_path.clone())
+            .map_err(|r| invalid(r.to_string()))?;
+        Box::pin(self.next_with(settled, clear_admin_auth, overlay, None, caller_req)).await
     }
 
     /// Restores a recorded version's hook map into the live configuration.
@@ -807,11 +784,7 @@ impl Admin {
                 Err(e) => return e,
             },
         };
-        match busbar_config::load::read_with(
-            &to_json(config),
-            &catalog,
-            self.providers_path.clone(),
-        ) {
+        match read_with(&to_json(config), &catalog, self.providers_path.clone()) {
             Ok(s) => settled_err(&s).unwrap_or_else(|| Answer::new(200, r#"{"valid":true}"#)),
             Err(r) => invalid(r.to_string()),
         }
@@ -1267,7 +1240,7 @@ enum OverlayOp<'a> {
 }
 
 fn encode_overlay_bundle(cfg: &str, prov: Option<&str>) -> Vec<u8> {
-    let p = prov.map_or_else(|| "null".to_owned(), quote);
+    let p = crate::opt_quote(prov);
     format!(
         r#"{{"__busbar_overlay_bundle":1,"config":{},"providers":{p}}}"#,
         quote(cfg)

@@ -311,12 +311,11 @@ impl Settled {
             .into_iter()
             .flatten()
             .filter_map(|(name, entry)| {
-                let name = name.as_str()?;
                 let scope = match entry.str_of("max_admin_scope") {
                     Some("full") => "full",
                     _ => "read-only",
                 };
-                Some((name.to_owned(), scope.to_owned()))
+                Some((name.as_str()?.to_owned(), scope.to_owned()))
             })
             .collect()
     }

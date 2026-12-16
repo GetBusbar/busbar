@@ -1319,7 +1319,7 @@ pub fn host_put_sync(
     run_sync(store, move |store| async move {
         let scope = host_scope(&instance)?;
         let attempt = store
-            .commit_attempt(&[op_put(&scope, &schema, &key, &value)])
+            .commit_attempt(&[op_write(&scope, &schema, &key, Some(&value))])
             .map_err(|e| format!("store commit build failed: {e:?}"))?;
         store
             .redrive(&attempt)
@@ -1341,17 +1341,16 @@ fn op_cond<'a>(scope: &'a Scope, schema: &'a str, key: &'a [u8], val: Option<&'a
     }
 }
 
-fn op_put<'a>(scope: &'a Scope, schema: &'a str, key: &'a [u8], value: &'a [u8]) -> Op<'a> {
-    Op::Put {
-        scope,
-        schema,
-        key,
-        value,
+fn op_write<'a>(scope: &'a Scope, schema: &'a str, key: &'a [u8], val: Option<&'a [u8]>) -> Op<'a> {
+    match val {
+        Some(value) => Op::Put {
+            scope,
+            schema,
+            key,
+            value,
+        },
+        None => Op::Delete { scope, schema, key },
     }
-}
-
-fn op_del<'a>(scope: &'a Scope, schema: &'a str, key: &'a [u8]) -> Op<'a> {
-    Op::Delete { scope, schema, key }
 }
 
 /// One host-private CAS write: `(instance, schema, key, expected, value)`.
@@ -1391,10 +1390,7 @@ async fn host_cas_ops_async(store: &CoreStore, owned: &[OwnedCasOp]) -> Result<b
     let mut ops = Vec::with_capacity(owned.len() * 2);
     for (sc, (_, schema, key, exp, val)) in scopes.iter().zip(owned) {
         ops.push(op_cond(sc, schema, key, exp.as_deref()));
-        ops.push(match val {
-            Some(v) => op_put(sc, schema, key, v),
-            None => op_del(sc, schema, key),
-        });
+        ops.push(op_write(sc, schema, key, val.as_deref()));
     }
     Ok(store
         .commit(&ops)
@@ -1513,7 +1509,7 @@ pub async fn host_claim_replay(
     let applied = store
         .commit(&[
             op_cond(&scope, "replay.v1", &digest, prev.as_deref()),
-            op_put(&scope, "replay.v1", &digest, &val),
+            op_write(&scope, "replay.v1", &digest, Some(&val)),
         ])
         .await
         .map_err(|e| format!("store write: {e:?}"))?
@@ -1523,7 +1519,7 @@ pub async fn host_claim_replay(
         let _ = store
             .commit(&[
                 op_cond(&scope, "replay.v1", &old, Some(&exp_bytes)),
-                op_del(&scope, "replay.v1", &old),
+                op_write(&scope, "replay.v1", &old, None),
             ])
             .await;
     }
@@ -1567,16 +1563,16 @@ pub fn commit_principal_cas(
             }
             PendingMode::ClearIfPresent(Some(prev)) => {
                 ops.push(op_cond(&scope, "receipt", b"pending", Some(prev)));
-                ops.push(op_del(&scope, "receipt", b"pending"));
+                ops.push(op_write(&scope, "receipt", b"pending", None));
             }
         }
         if let Some(ref ep) = epoch_bytes {
             ops.push(op_cond(&scope, "epoch", ep, None));
-            ops.push(op_put(&scope, "epoch", ep, &head_bytes));
+            ops.push(op_write(&scope, "epoch", ep, Some(&head_bytes)));
         }
-        ops.push(op_put(&scope, "receipt", b"head", &head_bytes));
+        ops.push(op_write(&scope, "receipt", b"head", Some(&head_bytes)));
         for (schema, key, value) in &extra {
-            ops.push(op_put(&scope, schema, key, value));
+            ops.push(op_write(&scope, schema, key, Some(value)));
         }
         match store.commit(&ops).await {
             Ok(Outcome::Applied) => Ok(()),
@@ -1956,10 +1952,10 @@ impl PluginRecords {
             for ((op, key), value) in ops.iter().zip(&keys).zip(&stored) {
                 match (op, value) {
                     (RecOp::Put { .. }, Some(value)) => {
-                        native.push(op_put(&scope, PLUGIN_RECORDS, key, value));
+                        native.push(op_write(&scope, PLUGIN_RECORDS, key, Some(value)));
                     }
                     (RecOp::Del { .. }, _) => {
-                        native.push(op_del(&scope, PLUGIN_RECORDS, key));
+                        native.push(op_write(&scope, PLUGIN_RECORDS, key, None));
                     }
                     _ => {}
                 }
@@ -2001,87 +1997,64 @@ pub fn commit_ops(raw: &[u8]) -> Result<Vec<RecOp<'_>>, RecordsDenied> {
     Ok(ops)
 }
 
-impl busbar_host::needs::Records for PluginRecords {
+use busbar_host::needs::{Answer, Records as NeedRecords};
+
+impl NeedRecords for PluginRecords {
     fn get<'a>(
         &'a self,
-        plugin: &'a str,
-        name: &'a str,
-        key: &'a [u8],
-        sealed: bool,
-    ) -> busbar_host::needs::Answer<'a, Option<SecureVec>> {
-        Box::pin(PluginRecords::get(self, (plugin, name), None, key, sealed))
+        p: &'a str,
+        n: &'a str,
+        k: &'a [u8],
+        s: bool,
+    ) -> Answer<'a, Option<SecureVec>> {
+        Box::pin(Self::get(self, (p, n), None, k, s))
     }
 
     fn put<'a>(
         &'a self,
-        plugin: &'a str,
-        name: &'a str,
-        key: &'a [u8],
-        value: &'a [u8],
-        ttl_s: u64,
-        sealed: bool,
-    ) -> busbar_host::needs::Answer<'a, ()> {
-        Box::pin(self.write((plugin, name), None, key, Some((value, ttl_s, sealed))))
+        p: &'a str,
+        n: &'a str,
+        k: &'a [u8],
+        v: &'a [u8],
+        ttl: u64,
+        s: bool,
+    ) -> Answer<'a, ()> {
+        Box::pin(self.write((p, n), None, k, Some((v, ttl, s))))
     }
 
-    fn delete<'a>(
-        &'a self,
-        plugin: &'a str,
-        name: &'a str,
-        key: &'a [u8],
-    ) -> busbar_host::needs::Answer<'a, ()> {
-        Box::pin(self.write((plugin, name), None, key, None))
+    fn delete<'a>(&'a self, p: &'a str, n: &'a str, k: &'a [u8]) -> Answer<'a, ()> {
+        Box::pin(self.write((p, n), None, k, None))
     }
 
     fn claim<'a>(
         &'a self,
-        plugin: &'a str,
-        name: &'a str,
-        key: &'a [u8],
-        value: &'a [u8],
-        ttl_s: u64,
-        sealed: bool,
-    ) -> busbar_host::needs::Answer<'a, bool> {
-        Box::pin(PluginRecords::claim(
-            self,
-            (plugin, name),
-            key,
-            value,
-            ttl_s,
-            sealed,
-        ))
+        p: &'a str,
+        n: &'a str,
+        k: &'a [u8],
+        v: &'a [u8],
+        ttl: u64,
+        s: bool,
+    ) -> Answer<'a, bool> {
+        Box::pin(Self::claim(self, (p, n), k, v, ttl, s))
     }
 
     fn list<'a>(
         &'a self,
-        plugin: &'a str,
-        name: &'a str,
-        prefix: &'a [u8],
-        limit: u32,
-    ) -> busbar_host::needs::Answer<'a, Vec<(Vec<u8>, Vec<u8>)>> {
-        Box::pin(PluginRecords::list(
-            self,
-            (plugin, name),
-            None,
-            prefix,
-            limit,
-        ))
+        p: &'a str,
+        n: &'a str,
+        pref: &'a [u8],
+        lim: u32,
+    ) -> Answer<'a, Vec<(Vec<u8>, Vec<u8>)>> {
+        Box::pin(Self::list(self, (p, n), None, pref, lim))
     }
 
-    fn commit<'a>(
-        &'a self,
-        plugin: &'a str,
-        name: &'a str,
-        raw: &'a [u8],
-    ) -> busbar_host::needs::Answer<'a, (bool, u32)> {
+    fn commit<'a>(&'a self, p: &'a str, n: &'a str, raw: &'a [u8]) -> Answer<'a, (bool, u32)> {
         Box::pin(async move {
             let ops = commit_ops(raw)?;
-            Ok(
-                match PluginRecords::commit(self, (plugin, name), None, &ops).await? {
-                    RecOutcome::Applied => (true, 0),
-                    RecOutcome::Conflict(failed) => (false, failed),
-                },
-            )
+            Ok(match Self::commit(self, (p, n), None, &ops).await? {
+                RecOutcome::Applied => (true, 0),
+                RecOutcome::Conflict(failed) => (false, failed),
+            })
         })
     }
 }
