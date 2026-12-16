@@ -938,16 +938,12 @@ fn boot(
         );
     }
     if settled.plugins.enabled && !settled.plugins.fetch.is_empty() {
-        let http = carriers::supplier(&images, "listen")?;
-        let transport = Transport::open(http, "fetch")?;
-        busbar_host::image::fetch::fetch_plugins_sync(
-            std::path::Path::new(&settled.plugins.dir),
-            &settled.plugins,
-            true,
-            &transport,
-            &settled.outbound,
-        )
-        .map_err(Refused::Config)?;
+        let h = carriers::supplier(&images, "listen").ok();
+        let tx = h.map(|h| Transport::open(h, "fetch")).transpose()?;
+        let p = &settled.plugins;
+        let d = std::path::Path::new(&p.dir);
+        busbar_host::image::fetch::fetch_plugins_sync(d, p, true, tx.as_ref(), &settled.outbound)
+            .map_err(Refused::Config)?;
     }
     // The plugin pre-flight `--validate` runs: a module only a dropped-in plugin supplies, the trust block, the
     // directory's tarballs (rc1 runs it before any image is opened).
