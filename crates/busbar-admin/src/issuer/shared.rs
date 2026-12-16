@@ -16,8 +16,10 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use busbar_engine::atrest::Sealer;
 use busbar_engine::store::{Claim, CoreStore, Op, Outcome, Scope};
 use busbar_plugin_sdk::codec;
+use busbar_plugin_sdk::secure::SecureVec;
 use oauth_as::authorization::{AuthorizationCodeRecord, AuthorizationCodeState};
 use oauth_as::client::{Client, ClientId};
 use oauth_as::consent::ConsentRecord;
@@ -86,15 +88,6 @@ pub(super) fn body(value: &[u8]) -> Result<Option<&[u8]>, StorageError> {
         )),
         _ => Ok(Some(value)),
     }
-}
-
-/// A stored cell's live body decoded (`None` for an absent or retired one).
-fn live_of<T: DeserializeOwned>(what: &str, raw: Option<&[u8]>) -> Result<Option<T>, StorageError> {
-    raw.map(body)
-        .transpose()?
-        .flatten()
-        .map(|live| decode(what, live))
-        .transpose()
 }
 
 fn encode<T: Serialize>(what: &str, value: &T) -> Result<Vec<u8>, StorageError> {
@@ -186,9 +179,9 @@ impl Bucket {
     fn holds(&self, ix: &str, key: &str) -> bool {
         let is = |value: &str| digest(value) == key;
         match ix {
-            "tok" => self.tokens.keys().any(|k| is(k.as_str())),
-            "rt" => self.refresh.keys().any(|k| is(k.as_str())),
-            "code" => self.codes.keys().any(|k| is(k.as_str())),
+            "tok" => self.tokens.contains_key(key),
+            "rt" => self.refresh.contains_key(key),
+            "code" => self.codes.contains_key(key),
             "par" => self.pushed.keys().any(|k| is(k.as_str())),
             "dev" => self.devices.keys().any(|k| is(k.as_str())),
             "cons" => self.consents.keys().any(|k| is(k.as_str())),
@@ -315,16 +308,71 @@ enum Row {
     Delete(String, String),
 }
 
-/// The issuer library's storage over the core store.
+/// The issuer library's storage over the core store, sealing every cell body at rest.
 pub(super) struct Kept {
     store: Arc<CoreStore>,
     scope: Scope,
+    sealer: Sealer,
 }
 
 impl Kept {
-    pub(super) fn new(store: Arc<CoreStore>) -> Result<Self, String> {
+    pub(super) fn sealed(store: Arc<CoreStore>, sealer: Sealer) -> Result<Self, String> {
         let scope = Scope::host_private(INSTANCE).map_err(|e| format!("oauth_as store: {e:?}"))?;
-        Ok(Self { store, scope })
+        Ok(Self {
+            store,
+            scope,
+            sealer,
+        })
+    }
+
+    fn open_cell(&self, schema: &str, id: &str, raw: &[u8]) -> Result<SecureVec, StorageError> {
+        let text = std::str::from_utf8(raw)
+            .map_err(|_| StorageError::new("oauth_as store: sealed cell is not utf-8"))?;
+        self.sealer
+            .open_credential([INSTANCE, schema, id, "cell"], text)
+            .ok_or_else(|| StorageError::new("oauth_as store: sealed cell failed authentication"))
+    }
+
+    fn encode_sealed<T: Serialize>(
+        &self,
+        schema: &str,
+        id: &str,
+        what: &str,
+        value: &T,
+    ) -> Result<Vec<u8>, StorageError> {
+        let mut plain = encode(what, value)?;
+        let out = self
+            .sealer
+            .seal_credential([INSTANCE, schema, id, "cell"], &plain)
+            .map(String::into_bytes)
+            .map_err(|e| StorageError::new(format!("oauth_as store: seal failed: {e}")));
+        plain.fill(0);
+        out
+    }
+
+    fn push_guarded(
+        rows: &mut Vec<Row>,
+        schema: String,
+        id: &str,
+        raw: Option<Vec<u8>>,
+        value: Vec<u8>,
+    ) {
+        rows.push(Row::Guard(schema.clone(), id.to_owned(), raw));
+        rows.push(Row::Put(schema, id.to_owned(), value));
+    }
+
+    fn live_of_sealed<T: DeserializeOwned>(
+        &self,
+        schema: &str,
+        id: &str,
+        what: &str,
+        raw: Option<&[u8]>,
+    ) -> Result<Option<T>, StorageError> {
+        let Some(live) = raw.map(body).transpose()?.flatten() else {
+            return Ok(None);
+        };
+        let plain = self.open_cell(schema, id, live)?;
+        decode(what, plain.as_slice()).map(Some)
     }
 
     async fn read(&self, schema: &str, id: &str) -> Result<Option<Vec<u8>>, StorageError> {
@@ -351,26 +399,26 @@ impl Kept {
         let ops: Vec<Op<'_>> = rows
             .iter()
             .map(|row| match row {
-                Row::Guard(schema, k, None) => Op::Absent {
+                Row::Guard(s, k, None) => Op::Absent {
                     scope: &self.scope,
-                    schema,
+                    schema: s,
                     key: k.as_bytes(),
                 },
-                Row::Guard(schema, k, Some(value)) => Op::Exact {
+                Row::Guard(s, k, Some(v)) => Op::Exact {
                     scope: &self.scope,
-                    schema,
+                    schema: s,
                     key: k.as_bytes(),
-                    value,
+                    value: v,
                 },
-                Row::Put(schema, k, value) => Op::Put {
+                Row::Put(s, k, v) => Op::Put {
                     scope: &self.scope,
-                    schema,
+                    schema: s,
                     key: k.as_bytes(),
-                    value,
+                    value: v,
                 },
-                Row::Delete(schema, k) => Op::Delete {
+                Row::Delete(s, k) => Op::Delete {
                     scope: &self.scope,
-                    schema,
+                    schema: s,
                     key: k.as_bytes(),
                 },
             })
@@ -388,8 +436,9 @@ impl Kept {
         name: &str,
         id: &str,
     ) -> Result<(Option<Vec<u8>>, Option<Cell<T>>), StorageError> {
-        let raw = self.read(&atomic(name), id).await?;
-        let cell = live_of(name, raw.as_deref())?;
+        let schema = atomic(name);
+        let raw = self.read(&schema, id).await?;
+        let cell = self.live_of_sealed(&schema, id, name, raw.as_deref())?;
         Ok((raw, cell))
     }
 
@@ -451,26 +500,24 @@ impl Kept {
                 .checked_add(1)
                 .ok_or_else(|| StorageError::new("oauth_as store: cell version exhausted"))?;
             let epoch = if v == 0 { nonce()? } else { epoch };
+            let schema = atomic(name);
+            let cell = Cell {
+                v: next,
+                b: &value,
+                at: now,
+                id: id.to_owned(),
+                e: epoch,
+            };
             let written = if retire {
                 tombstone()?
             } else {
-                encode(
-                    name,
-                    &Cell {
-                        v: next,
-                        b: &value,
-                        at: now,
-                        id: id.to_owned(),
-                        e: epoch,
-                    },
-                )?
+                self.encode_sealed(&schema, id, name, &cell)?
             };
-            let schema = atomic(name);
-            rows.push(Row::Guard(schema.clone(), id.to_owned(), raw.clone()));
-            rows.push(Row::Put(schema, id.to_owned(), written));
+            Self::push_guarded(&mut rows, schema.clone(), id, raw.clone(), written);
             if let Some(bucket) = (&value as &dyn std::any::Any).downcast_ref::<Bucket>() {
-                let previous: Option<Cell<Bucket>> = live_of(name, raw.as_deref())?;
-                self.indexes(&mut rows, bucket, previous.map(|c| c.b), now)
+                let prev: Option<Cell<Bucket>> =
+                    self.live_of_sealed(&schema, id, name, raw.as_deref())?;
+                self.indexes(&mut rows, bucket, prev.map(|c| c.b), now)
                     .await?;
             }
             if self.commit(&rows).await? {
@@ -493,39 +540,42 @@ impl Kept {
         now: u64,
     ) -> Result<(), StorageError> {
         let mut indexes = BTreeMap::new();
-        let keyed = bucket
+        for (ix, k) in bucket
             .tokens
             .keys()
-            .map(|k| ("tok", k.as_str()))
-            .chain(bucket.refresh.keys().map(|k| ("rt", k.as_str())))
-            .chain(bucket.codes.keys().map(|k| ("code", k.as_str())))
-            .chain(bucket.pushed.keys().map(|k| ("par", k.as_str())))
-            .chain(bucket.devices.keys().map(|k| ("dev", k.as_str())))
-            .chain(bucket.consents.keys().map(|k| ("cons", k.as_str())))
+            .map(|k| ("tok", k.clone()))
+            .chain(bucket.refresh.keys().map(|k| ("rt", k.clone())))
+            .chain(bucket.codes.keys().map(|k| ("code", k.clone())))
+            .chain(bucket.pushed.keys().map(|k| ("par", digest(k))))
+            .chain(bucket.devices.keys().map(|k| ("dev", digest(k))))
+            .chain(bucket.consents.keys().map(|k| ("cons", digest(k))))
             .chain(
                 bucket
                     .tokens
                     .values()
                     .filter_map(|t| t.family_id.as_deref())
                     .chain(bucket.refresh.values().map(|r| r.family_id.as_str()))
-                    .map(|f| ("fam", f)),
-            );
-        for (ix, key) in keyed {
-            indexes.insert((ix, digest(key)), ());
+                    .map(|f| ("fam", digest(f))),
+            )
+        {
+            indexes.insert((ix, k), ());
         }
         for ((ix, id), ()) in indexes {
+            let schema = ix_atomic(ix);
             let row = IndexRow {
                 client: bucket.id.clone(),
                 key: id.clone(),
                 at: now,
             };
-            rows.push(Row::Put(ix_atomic(ix), id, encode("index", &row)?));
+            let sealed = self.encode_sealed(&schema, &id, "index", &row)?;
+            rows.push(Row::Put(schema, id, sealed));
         }
         let subjects: BTreeMap<String, ()> = bucket
             .consents
             .values()
             .map(|c| (digest(&c.subject), ()))
             .collect();
+        let subj_schema = atomic(SUBJECTS);
         for (id, ()) in subjects {
             let (raw, cell) = self.cell::<SubjectIndex>(SUBJECTS, &id).await?;
             let mut cell = cell.map_or_else(|| Cell::fresh(SubjectIndex::default()), Ok)?;
@@ -540,8 +590,8 @@ impl Kept {
                     .clients
                     .insert(bucket.id.clone(), Indexed { at: now });
             }
-            rows.push(Row::Guard(atomic(SUBJECTS), id.clone(), raw));
-            rows.push(Row::Put(atomic(SUBJECTS), id, encode(SUBJECTS, &cell)?));
+            let sealed = self.encode_sealed(&subj_schema, &id, SUBJECTS, &cell)?;
+            Self::push_guarded(rows, subj_schema.clone(), &id, raw, sealed);
         }
         let code_of = |d: &DeviceGrant| {
             (
@@ -580,15 +630,15 @@ impl Kept {
                 cell.b = None;
                 None
             };
+            let uc_schema = atomic("uc");
             let value = match value {
                 Some(retired) => retired,
                 None => {
                     cell.next("user-code index", &id, now)?;
-                    encode("uc", &cell)?
+                    self.encode_sealed(&uc_schema, &id, "uc", &cell)?
                 }
             };
-            rows.push(Row::Guard(atomic("uc"), id.clone(), raw));
-            rows.push(Row::Put(atomic("uc"), id, value));
+            Self::push_guarded(rows, uc_schema, &id, raw, value);
         }
         Ok(())
     }
@@ -643,7 +693,11 @@ impl Kept {
             raw.as_deref().map(body).transpose()?;
             let rows = [
                 Row::Guard(schema.clone(), id.clone(), raw),
-                Row::Put(schema.clone(), id.clone(), encode("index", &row)?),
+                Row::Put(
+                    schema.clone(),
+                    id.clone(),
+                    self.encode_sealed(&schema, &id, "index", &row)?,
+                ),
             ];
             if self.commit(&rows).await? {
                 return Ok(());
@@ -655,12 +709,12 @@ impl Kept {
     }
 
     async fn client_of(&self, ix: &str, key: &str) -> Result<Option<String>, StorageError> {
-        let Some(raw) = self.read(&ix_atomic(ix), &digest(key)).await? else {
-            return Ok(None);
-        };
-        body(&raw)?
-            .map(|live| decode::<IndexRow>(ix, live).map(|r| r.client))
-            .transpose()
+        let schema = ix_atomic(ix);
+        let id = digest(key);
+        let raw = self.read(&schema, &id).await?;
+        Ok(self
+            .live_of_sealed::<IndexRow>(&schema, &id, ix, raw.as_deref())?
+            .map(|r| r.client))
     }
 
     async fn lookup<R>(
@@ -740,19 +794,20 @@ impl Kept {
             cell.next("family", &id, now)?;
             cell.b.id.clone_from(&id);
             Times::merge(&mut cell.b.times, window);
-            let mut rows = vec![
-                Row::Guard(atomic("family"), id.clone(), raw),
-                Row::Put(atomic("family"), id.clone(), encode("family", &cell)?),
-            ];
-            let index = self.read(&atomic("ix.fam"), &id).await?;
-            let owner: Option<IndexRow> = live_of("ix.fam", index.as_deref())?;
-            rows.push(Row::Guard(atomic("ix.fam"), id.clone(), index));
+            let (fam_s, ix_s, bkt_s) = (atomic("family"), atomic("ix.fam"), atomic("bucket"));
+            let mut rows = Vec::new();
+            let fam_val = self.encode_sealed(&fam_s, &id, "family", &cell)?;
+            Self::push_guarded(&mut rows, fam_s, &id, raw, fam_val);
+            let index = self.read(&ix_s, &id).await?;
+            let owner: Option<IndexRow> =
+                self.live_of_sealed(&ix_s, &id, "ix.fam", index.as_deref())?;
+            rows.push(Row::Guard(ix_s, id.clone(), index));
             let mut removed = 0;
             if let Some(owner) = owner {
                 let bucket_id = digest(&owner.client);
                 let (bucket_raw, bucket) = self.cell::<Bucket>("bucket", &bucket_id).await?;
                 rows.push(Row::Guard(
-                    atomic("bucket"),
+                    bkt_s.clone(),
                     bucket_id.clone(),
                     bucket_raw.clone(),
                 ));
@@ -767,13 +822,15 @@ impl Kept {
                     removed = count(before - bucket.b.tokens.len() - bucket.b.refresh.len());
                     if removed != 0 {
                         bucket.next("bucket", &bucket_id, now)?;
-                        rows.push(Row::Put(
-                            atomic("bucket"),
-                            bucket_id,
-                            encode("bucket", &bucket)?,
-                        ));
-                        let previous = live_of::<Cell<Bucket>>("bucket", bucket_raw.as_deref())?;
-                        self.indexes(&mut rows, &bucket.b, previous.map(|c| c.b), now)
+                        let sealed = self.encode_sealed(&bkt_s, &bucket_id, "bucket", &bucket)?;
+                        rows.push(Row::Put(bkt_s.clone(), bucket_id.clone(), sealed));
+                        let prev = self.live_of_sealed::<Cell<Bucket>>(
+                            &bkt_s,
+                            &bucket_id,
+                            "bucket",
+                            bucket_raw.as_deref(),
+                        )?;
+                        self.indexes(&mut rows, &bucket.b, prev.map(|c| c.b), now)
                             .await?;
                     }
                 }
@@ -795,7 +852,9 @@ impl Kept {
         id: &str,
         row: &T,
     ) -> Result<(), StorageError> {
-        let rows = [Row::Put(kind(name), id.to_owned(), encode(name, row)?)];
+        let schema = kind(name);
+        let sealed = self.encode_sealed(&schema, id, name, row)?;
+        let rows = [Row::Put(schema, id.to_owned(), sealed)];
         self.commit(&rows).await.map(drop)
     }
 
@@ -804,8 +863,12 @@ impl Kept {
         name: &str,
         id: &str,
     ) -> Result<Option<T>, StorageError> {
-        match self.read(&kind(name), id).await? {
-            Some(raw) => decode(name, &raw).map(Some),
+        let schema = kind(name);
+        match self.read(&schema, id).await? {
+            Some(raw) => {
+                let plain = self.open_cell(&schema, id, &raw)?;
+                decode(name, plain.as_slice()).map(Some)
+            }
             None => Ok(None),
         }
     }
@@ -954,9 +1017,13 @@ impl Kept {
                             break;
                         }
                     };
-                for (_, value) in page.rows {
+                for (key, value) in page.rows {
+                    let Ok(key_str) = std::str::from_utf8(&key) else {
+                        super::say("WARN", &format!("oauth_as: non-utf8 {name} key skipped"));
+                        continue;
+                    };
                     match self
-                        .sweep_row(name, &schema, value.as_slice().to_vec(), now)
+                        .sweep_row(name, &schema, key_str, value.as_slice().to_vec(), now)
                         .await
                     {
                         Ok(n) => removed += n,
@@ -982,13 +1049,15 @@ impl Kept {
         &self,
         name: &str,
         schema: &str,
+        key: &str,
         raw: Vec<u8>,
         now: SystemTime,
     ) -> Result<u64, StorageError> {
         let now_s = secs_of(now);
         if matches!(name, "replay" | "session" | "stake") {
             use busbar_plugin_sdk::json::{self, JsonValueTrait as _};
-            let row = json::parse_value(&raw).map_err(|e| {
+            let plain = self.open_cell(schema, key, &raw)?;
+            let row = json::parse_value(plain.as_slice()).map_err(|e| {
                 StorageError::new(format!("oauth_as store: {name} did not decode: {e}"))
             })?;
             let until = row
@@ -1011,6 +1080,8 @@ impl Kept {
         let Some(live) = body(&raw)? else {
             return Ok(0);
         };
+        let plain = self.open_cell(schema, key, live)?;
+        let live = plain.as_slice();
         match name {
             "bucket" => {
                 let mut cell = decode::<Cell<Bucket>>(name, live)?;
@@ -1119,10 +1190,13 @@ impl Kept {
         if !changed && !retire {
             return Ok(());
         }
+        let subj_schema = atomic(SUBJECTS);
         let value = if retire {
             tombstone()?
         } else {
-            encode(
+            self.encode_sealed(
+                &subj_schema,
+                &cell.id,
                 SUBJECTS,
                 &Cell {
                     v: cell.v.saturating_add(1),
@@ -1133,7 +1207,7 @@ impl Kept {
                 },
             )?
         };
-        rows.push(Row::Put(atomic(SUBJECTS), cell.id.clone(), value));
+        rows.push(Row::Put(subj_schema, cell.id.clone(), value));
         self.commit(&rows).await.map(drop)
     }
 
@@ -1398,8 +1472,9 @@ impl Storage for Kept {
         record: AuthorizationCodeRecord,
     ) -> Result<(), StorageError> {
         let client = record.client_id.as_str().to_owned();
+        let k = digest(&record.code);
         self.put_indexed("code", &record.code, &client, |b, _| {
-            b.codes.insert(record.code.clone(), record.clone());
+            b.codes.insert(k.clone(), record.clone());
             Ok(Swap::Write(()))
         })
         .await
@@ -1413,15 +1488,12 @@ impl Storage for Kept {
         let Some(client) = self.client_of("code", &updated.code).await? else {
             return Ok(false);
         };
+        let k = digest(&updated.code);
         self.update_now(&client, |b, _| {
-            if !b
-                .codes
-                .get(&updated.code)
-                .is_some_and(|c| c.state == *expected)
-            {
+            if !b.codes.get(&k).is_some_and(|c| c.state == *expected) {
                 return Ok(Swap::Keep(false));
             }
-            b.codes.insert(updated.code.clone(), updated.clone());
+            b.codes.insert(k.clone(), updated.clone());
             Ok(Swap::Write(true))
         })
         .await
@@ -1431,7 +1503,8 @@ impl Storage for Kept {
         &self,
         code: &str,
     ) -> Result<Option<AuthorizationCodeRecord>, StorageError> {
-        self.take("code", code, |b| b.codes.remove(code)).await
+        let k = digest(code);
+        self.take("code", code, |b| b.codes.remove(&k)).await
     }
 
     async fn put_pushed_authorization_request(
@@ -1457,11 +1530,11 @@ impl Storage for Kept {
     }
 
     async fn put_token(&self, token: IssuedToken) -> Result<WriteOutcome, StorageError> {
-        let k = token.access_token.clone();
+        let k = digest(&token.access_token);
         let meta = (
             token.client_id.as_str(),
             "tok",
-            k.as_str(),
+            token.access_token.as_str(),
             token.family_id.as_deref(),
             token.subject.as_deref(),
             token.grant_established_at,
@@ -1477,22 +1550,25 @@ impl Storage for Kept {
     }
 
     async fn get_token(&self, tok: &str) -> Result<Option<Arc<IssuedToken>>, StorageError> {
-        self.lookup("tok", tok, |mut b| b.tokens.remove(tok).map(Arc::new))
-            .await
+        self.lookup("tok", tok, |mut b| {
+            b.tokens.remove(&digest(tok)).map(Arc::new)
+        })
+        .await
     }
 
     async fn delete_token(&self, tok: &str) -> Result<(), StorageError> {
-        self.take("tok", tok, |b| b.tokens.remove(tok))
+        let k = digest(tok);
+        self.take("tok", tok, |b| b.tokens.remove(&k))
             .await
             .map(drop)
     }
 
     async fn put_refresh_token(&self, r: RefreshTokenRecord) -> Result<WriteOutcome, StorageError> {
-        let k = r.refresh_token.clone();
+        let k = digest(&r.refresh_token);
         let meta = (
             r.client_id.as_str(),
             "rt",
-            k.as_str(),
+            r.refresh_token.as_str(),
             Some(r.family_id.as_str()),
             r.subject.as_deref(),
             r.grant_established_at,
@@ -1511,8 +1587,10 @@ impl Storage for Kept {
         &self,
         rt: &str,
     ) -> Result<Option<Arc<RefreshTokenRecord>>, StorageError> {
-        self.lookup("rt", rt, |mut b| b.refresh.remove(rt).map(Arc::new))
-            .await
+        self.lookup("rt", rt, |mut b| {
+            b.refresh.remove(&digest(rt)).map(Arc::new)
+        })
+        .await
     }
 
     async fn rotate_refresh_token(
@@ -1539,17 +1617,23 @@ impl Storage for Kept {
         {
             self.index(tag, k, client, now).await?;
         }
+        let (ek, sk, ak, nk) = (
+            digest(&expected.refresh_token),
+            digest(&spent.refresh_token),
+            digest(&access.access_token),
+            next.map(|n| digest(&n.refresh_token)),
+        );
         let rotated = self
             .update(client, Some(&expected.family_id), now, |b, _| {
-                if b.refresh.get(&expected.refresh_token) != Some(expected)
+                if b.refresh.get(&ek) != Some(expected)
                     || b.barred(expected.subject.as_deref(), expected.grant_established_at)
                 {
                     return Ok(Swap::Keep(false));
                 }
-                b.refresh.insert(spent.refresh_token.clone(), spent.clone());
-                b.tokens.insert(access.access_token.clone(), access.clone());
-                if let Some(n) = next {
-                    b.refresh.insert(n.refresh_token.clone(), n.clone());
+                b.refresh.insert(sk.clone(), spent.clone());
+                b.tokens.insert(ak.clone(), access.clone());
+                if let (Some(n), Some(nk)) = (next, nk.as_ref()) {
+                    b.refresh.insert(nk.clone(), n.clone());
                 }
                 Ok(Swap::Write(true))
             })
@@ -1557,9 +1641,9 @@ impl Storage for Kept {
             .unwrap_or(false);
         if rotated && self.family_barred(Some(&expected.family_id)).await? {
             self.update_now(client, |b, _| {
-                b.tokens.remove(&access.access_token);
-                if let Some(n) = next {
-                    b.refresh.remove(&n.refresh_token);
+                b.tokens.remove(&ak);
+                if let Some(nk) = nk.as_ref() {
+                    b.refresh.remove(nk);
                 }
                 Ok(Swap::Write(()))
             })
@@ -1573,7 +1657,8 @@ impl Storage for Kept {
         &self,
         rt: &str,
     ) -> Result<Option<RefreshTokenRecord>, StorageError> {
-        self.take("rt", rt, |b| b.refresh.remove(rt)).await
+        let k = digest(rt);
+        self.take("rt", rt, |b| b.refresh.remove(&k)).await
     }
 
     async fn revoke_token_family(
@@ -1694,15 +1779,17 @@ impl Storage for Kept {
     ) -> Result<bool, StorageError> {
         let key = digest(id);
         let until = secs_of(expires_at);
+        let schema = kind("replay");
         // The replay row is the claim's effect: written in the same commit, by the one caller that wins.
-        let row = encode(
+        let row = self.encode_sealed(
+            &schema,
+            &key,
             "replay",
             &ReplayRow {
                 id: key.clone(),
                 until,
             },
         )?;
-        let schema = kind("replay");
         let effect = [Op::Put {
             scope: &self.scope,
             schema: &schema,

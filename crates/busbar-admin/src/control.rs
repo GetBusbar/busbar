@@ -1302,7 +1302,10 @@ fn restart_required_reason(
         next_doc.get("issuer").unwrap_or(&Value::Null),
     ) {
         Some("issuer changes require a restart")
-    } else if live.store != settled.store() {
+    } else if !yaml::same_tree(
+        live_doc.get("store").unwrap_or(&Value::Null),
+        next_doc.get("store").unwrap_or(&Value::Null),
+    ) {
         Some("store changes require a restart")
     } else if live.listeners.0 != settled.listen || live.listeners.1 != settled.admin_listen {
         Some("listener changes require a restart")
