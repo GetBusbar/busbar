@@ -664,11 +664,7 @@ async fn approve(by: &By<'_>, servings: &[Serving], route: &str, body: &[u8]) ->
             .find(|s| s.snapshot.term == t)
             .map(|s| (t, m, s))
     }) else {
-        return refused(Answer::refuse(
-            404,
-            "unknown_resource",
-            "the path names no member",
-        ));
+        return refused(Answer::unknown("the path names no member"));
     };
     let fingerprint = match fingerprint_of(body) {
         Ok(fp) => fp,

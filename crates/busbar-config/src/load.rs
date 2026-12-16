@@ -306,17 +306,17 @@ pub struct Settled {
     pub source: Source,
     /// The listeners' `tls:` blocks, read once ([`crate::launch`]).
     pub tls: Vec<(&'static str, Result<crate::launch::TlsRefs, String>)>,
-    /// Reserved for compatibility; 1.5.5 upgrades now run via standalone `busbar-migrate`.
-    pub read: Source,
 }
 
 impl Settled {
+    pub(crate) fn document(&self) -> Value {
+        document(&self.source.0).unwrap_or(Value::Null)
+    }
+
     /// Serializes top-level block `term` (minus core words) as JSON, or `"{}"` when absent.
     pub fn block_json(&self, term: &str) -> String {
-        let Ok(doc) = document(&self.source.0) else {
-            return "{}".to_owned();
-        };
-        let mut block: Vec<(Value, Value)> = doc.map_of(term).cloned().unwrap_or_default();
+        let mut block: Vec<(Value, Value)> =
+            self.document().map_of(term).cloned().unwrap_or_default();
         block.retain(|(k, _)| {
             k.as_str()
                 .is_none_or(|k| k == "work" || !CORE_WORDS.split(' ').any(|w| w == k))
@@ -346,22 +346,18 @@ impl Settled {
 
     /// `limits.max_inbound_concurrent`: the data listener's inbound cap, when the document states one.
     pub fn max_inbound(&self) -> Option<usize> {
-        let doc = document(&self.source.0).ok()?;
-        let cap = doc.get("limits")?.get("max_inbound_concurrent")?.as_u64()?;
-        usize::try_from(cap).ok()
+        usize::try_from(self.document().at_u64("limits", "max_inbound_concurrent")?).ok()
     }
 
     /// `limits.request_body_max_bytes`: the data listener's request body size cap, when stated.
     pub fn max_request_body(&self) -> Option<usize> {
-        let doc = document(&self.source.0).ok()?;
-        let cap = doc.get("limits")?.get("request_body_max_bytes")?.as_u64()?;
-        usize::try_from(cap).ok()
+        usize::try_from(self.document().at_u64("limits", "request_body_max_bytes")?).ok()
     }
 
     /// Top-level `public_url` (trimmed, trailing slash stripped), when configured.
     pub fn public_url(&self) -> Option<String> {
-        let doc = document(&self.source.0).ok()?;
-        doc.str_of("public_url")
+        self.document()
+            .str_of("public_url")
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(|s| s.trim_end_matches('/').to_owned())
@@ -370,8 +366,8 @@ impl Settled {
     /// `shutdown.deregister_delay`: how long listeners keep serving after SIGTERM while probes report draining.
     #[must_use]
     pub fn deregister_delay(&self) -> Option<std::time::Duration> {
-        let doc = document(&self.source.0).ok()?;
-        let val = doc.get("shutdown")?.get("deregister_delay")?;
+        let doc = self.document();
+        let val = doc.path("shutdown", "deregister_delay")?;
         let dur = if let Some(secs) = val.as_u64() {
             std::time::Duration::from_secs(secs)
         } else {
@@ -390,9 +386,7 @@ impl Settled {
     /// The transport acceptance (`insecure_transport.accept`) the block at `path` states, as the transport judge
     /// reads it (1 plaintext, 2 unverified TLS); 0 when it states none.
     pub fn accept(&self, path: &[&str]) -> u8 {
-        let Ok(doc) = document(&self.source.0) else {
-            return 0;
-        };
+        let doc = self.document();
         let block = path.iter().try_fold(&doc, |node, key| node.get(*key));
         block
             .and_then(|block| block.get("insecure_transport"))
@@ -404,12 +398,9 @@ impl Settled {
     /// The `store:` section: its module word (`memory` when the section or its `module` is absent) and its `settings`
     /// as JSON (`{}` when absent).
     pub fn store(&self) -> (String, String) {
-        let doc = document(&self.source.0).ok();
-        let section = doc.as_ref().and_then(|doc| doc.get("store"));
-        let module = section
-            .and_then(|s| s.get("module"))
-            .and_then(Value::as_str)
-            .unwrap_or("memory");
+        let doc = self.document();
+        let section = doc.get("store");
+        let module = section.and_then(|s| s.str_of("module")).unwrap_or("memory");
         let settings = section.map_or_else(|| "{}".to_owned(), settings_of);
         (module.to_owned(), settings)
     }
@@ -421,9 +412,7 @@ impl Settled {
 
     /// Configured `secrets.<name>` plugin instances, in document order.
     pub fn secrets(&self) -> Vec<SecretInstanceConfig> {
-        let Ok(doc) = document(&self.source.0) else {
-            return Vec::new();
-        };
+        let doc = self.document();
         let Some(entries) = doc.map_of("secrets") else {
             return Vec::new();
         };
@@ -513,9 +502,7 @@ pub fn load_as(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && !explicit => String::new(),
         Err(_) => read_file(&catalog_path)?,
     };
-    let mut settled = settle(&doc, text, unset, &catalog, catalog_path)?;
-    settled.read = Source(String::new());
-    Ok(settled)
+    settle(&doc, text, unset, &catalog, catalog_path)
 }
 
 /// Settles config text (no catalog file, no overlay).
@@ -643,7 +630,6 @@ fn settle(
         security_headers: crate::outbound::security_headers(doc)?,
         source: Source(text),
         tls: crate::launch::tls_blocks(doc),
-        read: Source::default(),
     })
 }
 
@@ -790,24 +776,31 @@ fn library(
             Some(Value::Text(key)) if key == "none" => provider.api_key = Some(Key::None),
             Some(Value::Text(key)) => provider.api_key = Some(Key::Text(key.clone())),
             Some(other) => {
-                let field = |f: &str| other.str_of(f);
-                provider.api_key = Some(match (field("env"), field("file")) {
-                    (Some(env), _) => Key::Env(env.to_owned()),
-                    (None, Some(file)) => Key::File(PathBuf::from(file)),
-                    (None, None) => {
-                        if let Some(module_key) = parse_module_key(other) {
-                            module_key
-                        } else {
-                            return Err(refuse(format!(
+                provider.api_key = Some(
+                    env_or_file(other)
+                        .or_else(|| parse_module_key(other))
+                        .ok_or_else(|| {
+                            refuse(format!(
                                 "providers.{name}.api_key is a key, `none`, {{env: NAME}}, {{file: PATH}} or {{module: NAME, settings: {{..}}}}"
-                            )));
-                        }
-                    }
-                });
+                            ))
+                        })?,
+                );
             }
         }
     }
     Ok((out, refusals))
+}
+
+/// Extracts `{env: NAME}` or `{file: PATH}` from a YAML mapping value.
+pub(crate) fn env_or_file(value: &Value) -> Option<Key> {
+    value
+        .str_of("env")
+        .map(|env| Key::Env(env.to_owned()))
+        .or_else(|| {
+            value
+                .str_of("file")
+                .map(|file| Key::File(PathBuf::from(file)))
+        })
 }
 
 /// One YAML value as JSON text.

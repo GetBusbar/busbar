@@ -6,7 +6,7 @@
 use crate::load::DocExt as _;
 use busbar_plugin_sdk::yaml::prelude::*;
 
-use crate::load::{document, settings_of, Settled};
+use crate::load::{settings_of, Settled};
 
 /// Failure policy when a hook faults or times out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,9 +144,7 @@ fn parse_stages(def: &Value) -> Vec<HookStage> {
 impl Settled {
     /// Configured top-level `hooks.<name>` definitions, in document order.
     pub fn hooks(&self) -> Vec<HookDef> {
-        let Ok(doc) = document(&self.source.0) else {
-            return Vec::new();
-        };
+        let doc = self.document();
         let Some(entries) = doc.map_of("hooks") else {
             return Vec::new();
         };
@@ -239,18 +237,14 @@ impl Settled {
     /// Whether `telemetry.enabled` is true (default true unless explicitly `false`).
     #[must_use]
     pub fn telemetry_enabled(&self) -> bool {
-        document(&self.source.0)
-            .ok()
-            .and_then(|d| d.at_bool("telemetry", "enabled"))
+        self.document()
+            .at_bool("telemetry", "enabled")
             .unwrap_or(true)
     }
 
     /// Hook names explicitly attached under `<term>.hooks`.
     pub fn plane_hooks(&self, term: &str) -> Vec<String> {
-        let Ok(doc) = document(&self.source.0) else {
-            return Vec::new();
-        };
-        crate::planes::hook_names_of(doc.get(term).and_then(|b| b.get("hooks")))
+        crate::planes::hook_names_of(self.document().path(term, "hooks"))
     }
 }
 

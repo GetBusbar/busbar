@@ -1103,11 +1103,6 @@ impl Snapshot {
             .fold(0, |bits, r| bits | r.methods)
     }
 
-    /// The member named `name`.
-    pub fn member(&self, name: &str) -> Option<&Member> {
-        self.members.iter().find(|m| m.name == name)
-    }
-
     /// The walk `name` names: a member set first (the group the operator named wins), else one member.
     pub fn walk(&self, name: &str) -> Option<Walk<'_>> {
         if let Some(set) = self.sets.iter().find(|s| s.name == name) {
@@ -1373,25 +1368,12 @@ fn project_provider(
     extra: &std::collections::BTreeMap<String, String>,
     schema_keys: &[(String, bool)],
 ) -> String {
-    if schema_keys.is_empty() || extra.is_empty() {
-        return "{}".to_owned();
-    }
-    let mut out = String::from("{");
-    let mut first = true;
-    for (k, v) in extra {
-        if !key_matches(schema_keys, k) {
-            continue;
-        }
-        if !first {
-            out.push(',');
-        }
-        first = false;
-        out.push_str(&busbar_errors::quote(k));
-        out.push(':');
-        out.push_str(v);
-    }
-    out.push('}');
-    out
+    let pairs: Vec<String> = extra
+        .iter()
+        .filter(|(k, _)| key_matches(schema_keys, k))
+        .map(|(k, v)| format!("{}:{v}", busbar_errors::quote(k)))
+        .collect();
+    format!("{{{}}}", pairs.join(","))
 }
 
 /// A minting credential's value, read straight into a buffer wiped on drop (its variable's or file's bytes adopted,
@@ -1474,19 +1456,7 @@ pub fn stdio_refusal(images: &[busbar_host::Image], settled: &Settled) -> Option
 }
 
 /// Each member's minting binding (by member index; `None` for a member that mints nothing), opened over `images` on
-/// `transport` with the outbound store's trust: a binding that does not open refuses the generation.
-pub fn minters(
-    images: &[Image],
-    settled: &Settled,
-    snapshot: &Snapshot,
-    transport: &Arc<busbar_host::kinds::Transport>,
-    records: Option<&Arc<dyn busbar_host::needs::Records>>,
-    audit: Option<&busbar_host::needs::Opening>,
-) -> Result<Vec<Option<Arc<Minter>>>, Refusal> {
-    minters_with(images, settled, snapshot, transport, records, audit, None)
-}
-
-/// [`minters`] with an optional [`crate::secrets::SecretCustody`] for resolving `Key::Module` credentials.
+/// `transport` with the outbound store's trust and optional [`crate::secrets::SecretCustody`].
 pub fn minters_with(
     images: &[Image],
     settled: &Settled,

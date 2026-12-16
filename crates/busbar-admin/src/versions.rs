@@ -93,10 +93,7 @@ impl Versions {
     pub(crate) fn list(&self) -> Answer {
         let kept = crate::lock_of(&self.0);
         let items: Vec<_> = kept.iter().rev().map(|v| v.json("")).collect();
-        Answer::new(
-            200,
-            format!(r#"{{"items":[{}],"next_cursor":null}}"#, items.join(",")),
-        )
+        Answer::page(&items)
     }
 
     pub(crate) fn one(&self, v: &str) -> Answer {
@@ -194,11 +191,9 @@ impl Versions {
 }
 
 fn unknown(version: u64) -> Answer {
-    Answer::refuse(
-        404,
-        "unknown_resource",
-        format!("config version {version} (pruned or never recorded)"),
-    )
+    Answer::unknown(format!(
+        "config version {version} (pruned or never recorded)"
+    ))
 }
 
 impl Admin {
@@ -277,10 +272,7 @@ impl Admin {
             .iter()
             .map(|(n, c)| crate::control::hook_item_json(n, c))
             .collect();
-        Answer::new(
-            200,
-            format!(r#"{{"items":[{}],"next_cursor":null}}"#, items.join(",")),
-        )
+        Answer::page(&items)
     }
 }
 

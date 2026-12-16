@@ -151,10 +151,7 @@ pub(crate) fn list(planes: &[PlaneKind], servings: &[Serving], query: &str) -> A
         let _ = write!(row, r#","etag":{tag}}}"#);
         rows.push(row);
     }
-    Answer::new(
-        200,
-        format!(r#"{{"items":[{}],"next_cursor":null}}"#, rows.join(",")),
-    )
+    Answer::page(&rows)
 }
 
 /// The instance row of `plane` (its id is its instance key).
@@ -224,14 +221,10 @@ pub(crate) fn instances(
         ));
     }
     let Some(serving) = serving.filter(|_| rest.strip_prefix('/') == Some(id)) else {
-        return Some(Answer::refuse(
-            404,
-            "unknown_resource",
-            format!(
-                "instance `{kind}/{}` not found",
-                rest.trim_start_matches('/')
-            ),
-        ));
+        return Some(Answer::unknown(format!(
+            "instance `{kind}/{}` not found",
+            rest.trim_start_matches('/')
+        )));
     };
     let (mut body, bag) = (
         String::from("{"),

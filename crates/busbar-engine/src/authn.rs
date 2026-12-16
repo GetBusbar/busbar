@@ -360,20 +360,23 @@ impl Chain {
                 continue;
             }
             let acceptance = busbar_host::egress::Accept(accept(name));
-            let err = |r: Refusal| {
-                Refusal::new(
-                    BOOT_FATAL,
-                    format!(
-                        "serving auth {index} (identity-providers.{name}): {}",
-                        r.text
-                    ),
-                )
-            };
+            let err = |r: Refusal| Self::serving_refusal(index, name, r);
             let bound = crate::secrets::SecretCustody::bind_check(image, settings).map_err(err)?;
             let checked = Auth::validate(image, name, bound.as_bytes(), acceptance).map_err(err)?;
             lines.extend(checked);
         }
         Ok(lines)
+    }
+
+    /// The boot refusal of serving auth `index` (`identity-providers.<name>`), carrying `r`'s words.
+    fn serving_refusal(index: usize, name: &str, r: Refusal) -> Refusal {
+        Refusal::new(
+            BOOT_FATAL,
+            format!(
+                "serving auth {index} (identity-providers.{name}): {}",
+                r.text
+            ),
+        )
     }
 
     /// [`Self::open`], each identity provider granted the issued kinds `granted` names for it (its `issued_kinds`):
@@ -433,12 +436,7 @@ impl Chain {
                         ));
                     }
                     let acceptance = busbar_host::egress::Accept(accept(name));
-                    let err = |r: Refusal| {
-                        Refusal::new(
-                            BOOT_FATAL,
-                            format!("serving auth {index} (identity-providers.{name}): {}", r.text),
-                        )
-                    };
+                    let err = |r: Refusal| Self::serving_refusal(index, name, r);
                     let (bound, secrets, trust) = match custody {
                         Some(c) => c.bind_config(image, settings).map_err(err)?,
                         None => (settings.to_owned(), Vec::new(), std::collections::HashMap::new()),
@@ -627,13 +625,17 @@ struct ReplayShard {
 }
 
 impl ReplayShard {
-    fn dec(&mut self, scope: &Arc<str>) {
-        if let Some(n) = self.per_scope.get_mut(scope) {
+    fn dec_in(per: &mut HashMap<Arc<str>, usize>, scope: &Arc<str>) {
+        if let Some(n) = per.get_mut(scope) {
             *n = n.saturating_sub(1);
             if *n == 0 {
-                self.per_scope.remove(scope);
+                per.remove(scope);
             }
         }
+    }
+
+    fn dec(&mut self, scope: &Arc<str>) {
+        Self::dec_in(&mut self.per_scope, scope);
     }
 
     fn sweep(&mut self, now: u64, expired: &mut Vec<([u8; 32], u64)>) -> usize {
@@ -643,12 +645,7 @@ impl ReplayShard {
             if *exp > now {
                 return true;
             }
-            if let Some(n) = per.get_mut(scope) {
-                *n = n.saturating_sub(1);
-                if *n == 0 {
-                    per.remove(scope);
-                }
-            }
+            Self::dec_in(per, scope);
             if expired.len() < 16 {
                 expired.push((*digest, *exp));
             }
@@ -1472,28 +1469,6 @@ impl Keys {
         None
     }
 
-    /// Whether `head` presents a stored-key token (`bbk_`) signed by this node whose token or key row is expired.
-    pub fn is_expired_token(&self, head: Records<'_>) -> bool {
-        let Some(token) = head_key_token(head) else {
-            return false;
-        };
-        let now = now_s();
-        let signer_guard = self.signer.load();
-        let Some(signer) = signer_guard.as_deref() else {
-            return false;
-        };
-        if signer.is_expired_key(token, now) {
-            return true;
-        }
-        let Some(claims) = signer.key_claims_any(token, now) else {
-            return false;
-        };
-        self.index
-            .load()
-            .get(&claims.sub)
-            .is_some_and(|e| e.key.expires_at.is_some_and(|at| at <= now))
-    }
-
     /// The root key of a delegated token (`bbd_`) this table's signer signed and the token's claims, while its root
     /// stands at the generation the token names and neither it nor any ancestor was revoked by id.
     pub fn verify_delegate(&self, token: &str) -> Option<(String, crate::tokens::Delegate)> {
@@ -1582,7 +1557,7 @@ impl Keys {
                 };
                 match rows.iter_mut().find(mine) {
                     Some(key) => {
-                        let hold = if key
+                        held = if key
                             .idp
                             .as_ref()
                             .is_some_and(|(p, _)| !p.is_empty() && p != provider)
@@ -1595,8 +1570,7 @@ impl Keys {
                         } else {
                             None
                         };
-                        if let Some(hold) = hold {
-                            held = Some(hold);
+                        if held.is_some() {
                             return Ok((None, false));
                         }
                         if key.idp.as_ref().is_some_and(|(p, _)| p.is_empty()) {
@@ -1862,11 +1836,6 @@ impl Keys {
             Ok::<(), std::convert::Infallible>(())
         })
         .map(|o| o.map(|r| r.unwrap_or_else(|e| match e {})))
-    }
-
-    /// Deletes the key `id`: its token is refused from now on. The key as deleted, when it existed.
-    pub fn delete(&self, id: &str) -> Result<Option<Key>, String> {
-        self.delete_with(id, None)
     }
 
     pub fn delete_with(

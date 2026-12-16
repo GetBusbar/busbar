@@ -352,8 +352,9 @@ pub(crate) fn run(linked: &[Linked], build: Build, args: &[String]) -> ExitCode 
         (_, Some("--print-metadata-blocklist")) => metadata_blocklist(&argv),
         (_, Some("--list-plugins")) => list_plugins(&argv),
         (_, Some("--restore")) => restore_config(&argv),
-        (_, None) if argv.stdio => return ExitCode::from(crate::boot::stdio(linked, build, &argv)),
-        (_, None) => return ExitCode::from(crate::boot::serve(linked, build, &argv)),
+        (_, None) => {
+            return ExitCode::from(crate::boot::serve_with_store(linked, build, &argv, None))
+        }
         (_, Some(word)) => {
             let text = format!("unrecognized argument '{word}'; try 'busbar --help'");
             let text = format!("[error] {}\n", Refusal::new(9101, text));

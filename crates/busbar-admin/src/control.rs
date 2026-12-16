@@ -727,11 +727,7 @@ pub(crate) fn kinds(
     }
     let kind = route.strip_prefix("/kinds/")?.strip_suffix("/instances")?;
     if !matches!(kind, "transport" | "store") {
-        return Some(Answer::refuse(
-            404,
-            "unknown_resource",
-            format!("kind `{kind}` not found"),
-        ));
+        return Some(Answer::unknown(format!("kind `{kind}` not found")));
     }
     let rows: Vec<String> = instances
             .iter()
@@ -747,10 +743,7 @@ pub(crate) fn kinds(
                 )
             })
             .collect();
-    Some(Answer::new(
-        200,
-        format!(r#"{{"items":[{}],"next_cursor":null}}"#, rows.join(",")),
-    ))
+    Some(Answer::page(&rows))
 }
 
 /// rc1's `NO_WRITABLE_OVERLAY_MSG` refusal for `config.locked: true`.
@@ -1077,11 +1070,7 @@ impl Admin {
                 };
                 self.cleared_answer(section, changed, v)
             }
-            _ => Answer::refuse(
-                404,
-                "unknown_resource",
-                format!("overlay section `{section}` not found"),
-            ),
+            _ => Answer::unknown(format!("overlay section `{section}` not found")),
         }
     }
 
@@ -1127,20 +1116,11 @@ impl Admin {
                     settings_keys_json(cfg),
                 ),
             ),
-            Some("schema") => self
-                .hook_schemas
-                .iter()
-                .find(|(n, _)| n == name || (!module.is_empty() && n == module))
-                .map_or_else(
-                    || {
-                        Answer::refuse(
-                            501,
-                            "not_implemented",
-                            format!("hook `{name}` does not expose a configuration schema"),
-                        )
-                    },
-                    |(_, schema)| Answer::new(200, schema.clone()),
-                ),
+            Some("schema") => Answer::refuse(
+                501,
+                "not_implemented",
+                format!("hook `{name}` does not expose a configuration schema"),
+            ),
             _ => return None,
         })
     }

@@ -127,6 +127,17 @@ impl Answer {
         Self::refuse(400, reason, message)
     }
 
+    pub(crate) fn unknown(message: impl Into<String>) -> Self {
+        Self::refuse(404, "unknown_resource", message)
+    }
+
+    pub(crate) fn page(items: &[String]) -> Self {
+        Self::new(
+            200,
+            format!(r#"{{"items":[{}],"next_cursor":null}}"#, items.join(",")),
+        )
+    }
+
     pub(crate) fn conflict(reason: &'static str, message: impl Into<String>) -> Self {
         Self::refuse(409, reason, message)
     }
@@ -336,17 +347,12 @@ pub(crate) struct LoadedPlugin {
     pub(crate) name: String,
     pub(crate) kind: &'static str,
     pub(crate) version: String,
-    pub(crate) archive_sha256: Option<String>,
 }
 
 impl LoadedPlugin {
     pub(crate) fn json(&self) -> String {
-        let sha = self
-            .archive_sha256
-            .as_deref()
-            .map_or_else(|| "null".to_owned(), quote);
         format!(
-            r#"{{"file":{},"name":{},"kind":{},"version":{},"archive_sha256":{sha}}}"#,
+            r#"{{"file":{},"name":{},"kind":{},"version":{},"archive_sha256":null}}"#,
             quote(&self.file),
             quote(&self.name),
             quote(self.kind),
@@ -448,8 +454,6 @@ pub struct Admin {
     pub(crate) hook_plugins: Vec<String>,
     /// Dynamically loaded plugins (`InfoView.build.plugins_loaded` and `GET /plugins`).
     pub(crate) loaded_plugins: Vec<LoadedPlugin>,
-    /// Optional per-hook JSON configuration schemas exposed by loaded hook plugins.
-    pub(crate) hook_schemas: Vec<(String, String)>,
     /// The grant fields a key may state: `allowed_<root term>` of each linked plane, the term as it declares it.
     /// The configuration history (`GET /config/versions`, `POST /config/rollback`).
     versions: versions::Versions,
@@ -534,7 +538,6 @@ impl Admin {
             auth_modules: vec!["keys".to_owned()],
             hook_plugins: Vec::new(),
             loaded_plugins: Vec::new(),
-            hook_schemas: Vec::new(),
             grants: Vec::new(),
             shapes: Vec::new(),
             versions: history,
@@ -607,24 +610,11 @@ impl Admin {
         let mut loaded: Vec<LoadedPlugin> = images
             .iter()
             .filter(|i| !i.bundled)
-            .map(|i| {
-                use busbar_plugin_sdk::ffi::KindCode;
-                let kind = match i.kind {
-                    KindCode::Transport => "transport",
-                    KindCode::Plane => "plane",
-                    KindCode::Auth => "auth",
-                    KindCode::Store => "store",
-                    KindCode::Secret => "secret",
-                    KindCode::Hook => "hook",
-                    KindCode::Export => "export",
-                };
-                LoadedPlugin {
-                    file: i.alias.to_string(),
-                    name: i.name.clone(),
-                    kind,
-                    version: i.version.clone(),
-                    archive_sha256: None,
-                }
+            .map(|i| LoadedPlugin {
+                file: i.alias.to_string(),
+                name: i.name.clone(),
+                kind: busbar_host::image::kind_str(i.kind),
+                version: i.version.clone(),
             })
             .collect();
         loaded.sort_by(|a, b| a.file.cmp(&b.file));
@@ -1685,7 +1675,6 @@ mod tests {
             auth_modules: vec!["keys".into()],
             hook_plugins: Vec::new(),
             loaded_plugins: Vec::new(),
-            hook_schemas: Vec::new(),
             grants: vec!["allowed_pools".to_owned()],
             shapes: Vec::new(),
             versions: versions::Versions::default(),

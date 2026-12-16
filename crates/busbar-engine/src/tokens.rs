@@ -279,30 +279,8 @@ impl Signer {
     /// The claims of a stored key's token one of this signer's secrets signed, unexpired at `now`, carrying whatever
     /// resource audience (`a`) the token was minted for (tickets `t` are always refused).
     pub fn key_claims_any(&self, token: &str, now: u64) -> Option<KeyClaims> {
-        let body = token.strip_prefix(KEY_PREFIX)?;
-        let doc = self
-            .sets
-            .iter()
-            .find_map(|set| signed(body, &set.verifying))?;
-        let text = |name: &str| doc.get(name).and_then(Value::as_str).map(str::to_owned);
-        let exp = doc.get("exp").and_then(Value::as_u64)?;
-        let fresh = exp > now && text("kid").as_deref() == Some(KID);
-        // A ticket (`t`) is never a data-plane key.
-        let not_ticket = doc.get("t").is_none();
-        (fresh && not_ticket).then_some(())?;
-        Some(KeyClaims {
-            sub: text("sub")?,
-            g: text("g"),
-            exp,
-            audience: text("a"),
-        })
-    }
-
-    /// Whether `token` is a stored-key token this signer signed whose `exp` is at or before `now` (expired, not
-    /// forged or malformed).
-    pub fn is_expired_key(&self, token: &str, now: u64) -> bool {
         self.signed_key_claims(token, now)
-            .is_some_and(|(_, expired)| expired)
+            .and_then(|(claims, expired)| (!expired).then_some(claims))
     }
 
     /// Claims of a stored-key token (`bbk_`) signed by this signer (ignoring expiry) plus whether `exp <= now`.
@@ -505,36 +483,13 @@ impl Signer {
 
 /// Parses a 32-byte signing secret (raw 32 bytes or 64 ASCII hex digits, surrounding whitespace ignored).
 fn parse_secret_bytes(bytes: &[u8]) -> Option<[u8; 32]> {
-    let mut secret = [0u8; 32];
     if bytes.len() == 32 {
-        secret.copy_from_slice(bytes);
-        return Some(secret);
+        return bytes.try_into().ok();
     }
     let hex = bytes.trim_ascii();
-    let nibble = |c: u8| {
-        char::from(c)
-            .to_digit(16)
-            .and_then(|d| u8::try_from(d).ok())
-    };
-    let ok = hex.len() == 64
-        && secret.iter_mut().zip(hex.chunks(2)).all(|(out, pair)| {
-            match (
-                pair.first().and_then(|c| nibble(*c)),
-                pair.get(1).and_then(|c| nibble(*c)),
-            ) {
-                (Some(high), Some(low)) => {
-                    *out = (high << 4) | low;
-                    true
-                }
-                _ => false,
-            }
-        });
-    if ok {
-        Some(secret)
-    } else {
-        wipe(&mut secret);
-        None
-    }
+    (hex.len() == 64)
+        .then(|| busbar_plugin_sdk::codec::hex_decode(hex))?
+        .and_then(|v| v.as_slice().try_into().ok())
 }
 
 /// Resolves and decodes `auth.signing_key` into a wiping 32-byte [`busbar_plugin_sdk::secure::SecureVec`]

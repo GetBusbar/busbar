@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::sync::{
     atomic::{AtomicU64, Ordering},
-    {Mutex, PoisonError},
+    Mutex,
 };
 use std::time::{Duration, Instant};
 
@@ -36,7 +36,6 @@ const MAX_IDLE_TOTAL: usize = 256;
 const IDLE_TTL: Duration = Duration::from_secs(60);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const IO_TIMEOUT: Duration = Duration::from_secs(30);
-const MAX_UNIX_PATH: usize = 107;
 
 pub(crate) enum ConnStream {
     Plain(TcpStream),
@@ -243,16 +242,7 @@ fn unix_rules<'a>(
         return None;
     }
     let path = dest.get(5..).unwrap_or_default();
-    let bad_path = !path.starts_with('/')
-        || path.len() < 2
-        || path.len() > MAX_UNIX_PATH
-        || path.contains('\0')
-        || path.contains("//")
-        || path.contains("/./")
-        || path.contains("/../")
-        || path.ends_with("/.")
-        || path.ends_with("/..");
-    if bad_path || !matches!(tls, TlsMode::None) {
+    if crate::egress::bad_unix_path(path) || !matches!(tls, TlsMode::None) {
         return Some(Err(NeedErr::Invalid));
     }
     if class != egress::OPERATOR_INFRASTRUCTURE || !unix_paths.iter().any(|p| p.as_ref() == path) {
@@ -281,13 +271,9 @@ fn map_io_err(e: &std::io::Error) -> NeedErr {
     }
 }
 
-fn lock_m<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 impl ConnCache {
     fn insert_active(&self, instance: u64, chain: u64, held: HeldConn) -> Result<ConnId, NeedErr> {
-        let mut active = lock_m(&self.active);
+        let mut active = crate::lock_of(&self.active);
         let list = active.entry((instance, chain)).or_default();
         if list.len() >= MAX_CONNS_PER_CHAIN {
             return Err(NeedErr::Limit);
@@ -298,7 +284,7 @@ impl ConnCache {
     }
 
     fn take_active(&self, instance: u64, chain: u64, id: ConnId) -> Result<HeldConn, NeedErr> {
-        let mut active = lock_m(&self.active);
+        let mut active = crate::lock_of(&self.active);
         let list = active.get_mut(&(instance, chain)).ok_or(NeedErr::Invalid)?;
         let pos = list
             .iter()
@@ -312,14 +298,14 @@ impl ConnCache {
     }
 
     fn restore_active(&self, instance: u64, chain: u64, id: ConnId, held: HeldConn) {
-        lock_m(&self.active)
+        crate::lock_of(&self.active)
             .entry((instance, chain))
             .or_default()
             .push((id.0, held));
     }
 
     fn pop_idle(&self, key: &CacheKey) -> Option<IdleConn> {
-        let mut idle = lock_m(&self.idle);
+        let mut idle = crate::lock_of(&self.idle);
         let bucket = idle.get_mut(key)?;
         while let Some(mut conn) = bucket.pop() {
             if conn.parked_at.elapsed() < IDLE_TTL && conn.stream.is_healthy() {
@@ -337,7 +323,7 @@ impl ConnCache {
         if held.inband_pending || !held.stream.is_healthy() {
             return;
         }
-        let mut idle = lock_m(&self.idle);
+        let mut idle = crate::lock_of(&self.idle);
         let total: usize = idle.values().map(Vec::len).sum();
         if total >= MAX_IDLE_TOTAL {
             return;
@@ -719,11 +705,11 @@ impl ConnCache {
     }
 
     pub(crate) fn release(&self, cx: &Caller<'_>) {
-        lock_m(&self.active).remove(&(cx.instance, cx.chain));
+        crate::lock_of(&self.active).remove(&(cx.instance, cx.chain));
     }
 
     pub(crate) fn retire(&self, instance: u64) {
-        lock_m(&self.active).retain(|(inst, _), _| *inst != instance);
-        lock_m(&self.idle).retain(|key, _| key.instance != instance);
+        crate::lock_of(&self.active).retain(|(inst, _), _| *inst != instance);
+        crate::lock_of(&self.idle).retain(|key, _| key.instance != instance);
     }
 }

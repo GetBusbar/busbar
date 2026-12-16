@@ -120,6 +120,7 @@ fn header_bytes(c: Class, n: [u64; 6], len: u32, h: [&[u8; 32]; 3]) -> [u8; HEAD
     b
 }
 
+#[cfg(test)]
 impl Frame {
     /// The frame of `class` carrying `body` as node `node`'s `node_seq`th, linked after `prev`, at `wall` seconds.
     pub fn link(
@@ -146,7 +147,9 @@ impl Frame {
         frame.hash = frame.chain_digest();
         frame
     }
+}
 
+impl Frame {
     /// The header, its chain hash field as the frame holds it.
     fn header(&self) -> Option<[u8; HEADER]> {
         let s = self;
@@ -516,6 +519,12 @@ struct Selected {
     originals: Vec<Vec<u8>>,
 }
 
+impl Selected {
+    fn below(&self) -> u64 {
+        self.base.as_ref().map_or(0, |(base, _)| base.head.count)
+    }
+}
+
 /// One node's journal in the store.
 #[derive(Debug)]
 pub struct Journal {
@@ -856,26 +865,13 @@ impl Journal {
 
     /// The journal position of the newest row a cut deleted below (0: never cut).
     pub(crate) fn base(&self) -> u64 {
-        let selected = lock(&self.selected);
-        selected
-            .base
-            .as_ref()
-            .map_or(0, |(base, _)| base.head.count)
+        lock(&self.selected).below()
     }
 
     /// Whether a previous cut moved the base past rows whose delete commits have not finished yet.
     pub(crate) fn has_pending_deletes(&self) -> bool {
         let selected = lock(&self.selected);
-        let below = selected
-            .base
-            .as_ref()
-            .map_or(0, |(base, _)| base.head.count);
-        selected.deleted < below
-    }
-
-    /// Finishes any pending row deletes below the current retention base.
-    pub(crate) async fn finish_deletes(&self) -> Result<(), String> {
-        self.delete_below().await
+        selected.deleted < selected.below()
     }
 
     /// THE CUT of an Ephemeral journal (rc1's `JournalCut`): moves the base to position `through` (whose audit tail
@@ -932,17 +928,11 @@ impl Journal {
     }
 
     /// Deletes the rows still standing at or below the base.
-    async fn delete_below(&self) -> Result<(), String> {
+    pub(crate) async fn delete_below(&self) -> Result<(), String> {
         loop {
             let (base, deleted) = {
                 let selected = lock(&self.selected);
-                (
-                    selected
-                        .base
-                        .as_ref()
-                        .map_or(0, |(base, _)| base.head.count),
-                    selected.deleted,
-                )
+                (selected.below(), selected.deleted)
             };
             if deleted >= base {
                 return Ok(());

@@ -33,9 +33,6 @@ impl SecureString {
     pub fn as_str(&self) -> &str {
         &self.0
     }
-    pub fn as_bytes(&self) -> &[u8] {
-        self.0.as_bytes()
-    }
     pub fn into_string(mut self) -> String {
         std::mem::take(&mut self.0)
     }
@@ -140,7 +137,7 @@ impl Settled {
     /// `auth.signing_keys_verify_only`: the secrets of a signing-key rotation in progress, each read as
     /// [`Self::signing_key`] reads its own.
     pub fn signing_keys_verify_only(&self) -> Vec<crate::Key> {
-        let doc = document(&self.source.0).unwrap_or(Value::Null);
+        let doc = self.document();
         doc.at_seq("auth", "signing_keys_verify_only")
             .into_iter()
             .flatten()
@@ -156,7 +153,7 @@ impl Settled {
     /// The data and admin chains, defaulting an omitted `auth.admin_auth` to `[<operator>, "keys"]`
     /// (or `["keys"]` when no operator module is admitted).
     pub fn chains_with_operators(&self, operator_modules: &[&str]) -> Chains {
-        let doc = document(&self.source.0).unwrap_or(Value::Null);
+        let doc = self.document();
         let auth = doc.get("auth");
         let providers = doc.get("identity-providers");
         let chain = |key: &str| -> Vec<Member> {
@@ -203,7 +200,7 @@ impl Settled {
 
     /// Every `identity-providers.<name>.provisioning` block configured in the document.
     pub fn provisioning(&self) -> Vec<Provisioning> {
-        let doc = document(&self.source.0).unwrap_or(Value::Null);
+        let doc = self.document();
         let mut out = Vec::new();
         let Some(providers) = doc.map_of("identity-providers") else {
             return out;
@@ -243,7 +240,7 @@ impl Settled {
     /// one when it is the operator credential with settings, or another provider with `max_admin_scope: full`; a 1.5
     /// operator `token` is one too. Else one coded refusal.
     pub fn judge_mint_path(&self, operator_modules: &[&str]) -> Vec<String> {
-        let doc = document(&self.source.0).unwrap_or(Value::Null);
+        let doc = self.document();
         let written: Option<Vec<&str>> = doc
             .at_seq("auth", "admin_auth")
             .map(|names| names.iter().filter_map(Value::as_str).collect());
@@ -303,13 +300,13 @@ impl Settled {
 
     /// Whether `auth.require_if_match: true` requires `If-Match` on admin config writes.
     pub fn require_if_match(&self) -> bool {
-        let doc = document(&self.source.0).unwrap_or(Value::Null);
+        let doc = self.document();
         doc.at_bool("auth", "require_if_match") == Some(true)
     }
 
     /// Per-identity-provider `max_admin_scope` ceilings (`"full"` or `"read-only"`, default `"read-only"`).
     pub fn admin_idp_max_scopes(&self) -> Vec<(String, String)> {
-        let doc = document(&self.source.0).unwrap_or(Value::Null);
+        let doc = self.document();
         doc.map_of("identity-providers")
             .into_iter()
             .flatten()
@@ -327,7 +324,7 @@ impl Settled {
     /// `auth.role_bindings`: one entry per role of each chain member, with the plane grants it states (each
     /// `allowed_<term>` field and the names its list holds; a field that is not a list holds none), in config order.
     pub fn bindings(&self) -> Vec<Binding> {
-        let doc = document(&self.source.0).unwrap_or(Value::Null);
+        let doc = self.document();
         let bindings = doc.at_map("auth", "role_bindings");
         let mut out = Vec::new();
         for (member, roles) in bindings.into_iter().flatten() {
@@ -376,7 +373,7 @@ impl Settled {
     /// rc1's role binding rule over plane grants: every `role_bindings.<module>.<role>.allowed_<term>` names the root
     /// term of a loaded plane (`planes`). One coded line per field that names none.
     pub fn judge_bindings(&self, planes: &[Plane]) -> Vec<String> {
-        let doc = document(&self.source.0).unwrap_or(Value::Null);
+        let doc = self.document();
         let bindings = doc.at_map("auth", "role_bindings");
         let mut out = Vec::new();
         for (module, roles) in bindings.into_iter().flatten() {
@@ -550,7 +547,7 @@ impl Settled {
     /// The member sets of plane `term`'s block whose members are `upstream_credentials: passthrough` (the set's own
     /// word, else the block's default): their callers bring their own upstream key.
     pub fn passthrough_sets(&self, term: &str) -> Vec<String> {
-        let doc = document(&self.source.0).unwrap_or(Value::Null);
+        let doc = self.document();
         let Some(block) = doc.get(term) else {
             return Vec::new();
         };
@@ -597,7 +594,7 @@ impl Settled {
 
     /// Each identity provider's `issued_kinds`: the core-issued credential kinds the operator grants it.
     pub fn issued_kinds(&self) -> Vec<(String, Vec<String>)> {
-        let doc = document(&self.source.0).unwrap_or(Value::Null);
+        let doc = self.document();
         let providers = doc.map_of("identity-providers");
         providers
             .into_iter()
@@ -616,7 +613,7 @@ impl Settled {
 
     /// What the self-serve and delegated mints read.
     pub fn minting(&self) -> Minting {
-        let doc = document(&self.source.0).unwrap_or(Value::Null);
+        let doc = self.document();
         let auth = doc.get("auth");
         let policy = auth.and_then(|a| a.get("policy"));
         let secs = |value: Option<&Value>| {
@@ -868,12 +865,9 @@ mod tests {
 /// A signing secret's reference: `{env: NAME}` or `{file: PATH}`; anything else (an inline value, a module form) is
 /// [`crate::Key::None`], which resolves to nothing.
 fn secret_reference(stated: &Value) -> crate::Key {
-    let field = |f: &str| stated.get(f).and_then(Value::as_str);
-    match (field("env"), field("file")) {
-        (Some(env), _) => crate::Key::Env(env.to_owned()),
-        (None, Some(file)) => crate::Key::File(file.into()),
-        (None, None) => crate::load::parse_module_key(stated).unwrap_or(crate::Key::None),
-    }
+    crate::load::env_or_file(stated)
+        .or_else(|| crate::load::parse_module_key(stated))
+        .unwrap_or(crate::Key::None)
 }
 
 #[cfg(test)]

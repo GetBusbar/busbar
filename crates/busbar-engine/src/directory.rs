@@ -141,11 +141,7 @@ fn dir_scope(plugin: &str, name: &str) -> Result<Scope, NeedErr> {
         b"\0".as_slice(),
         name.as_bytes(),
     ]);
-    let mut label = String::with_capacity(32);
-    for b in digest.get(..16).unwrap_or_default() {
-        use std::fmt::Write as _;
-        let _ = write!(label, "{b:02x}");
-    }
+    let label = busbar_plugin_sdk::codec::hex_lower(digest.get(..16).unwrap_or_default());
     Scope::host_private(&label).map_err(|_| NeedErr::Invalid)
 }
 
@@ -289,12 +285,7 @@ fn write_state(res: &mut NeedOut<'_>, code: u32, ver: u64, state: u32) -> Result
 
 fn mint_id() -> Result<String, NeedErr> {
     let bytes = busbar_crypto::random::<16>().map_err(|_| NeedErr::Unavailable)?;
-    let mut id = String::with_capacity(32);
-    for b in bytes {
-        use std::fmt::Write as _;
-        let _ = write!(id, "{b:02x}");
-    }
-    Ok(id)
+    Ok(busbar_plugin_sdk::codec::hex_lower(&bytes))
 }
 
 impl EngineDirectory {
@@ -439,31 +430,18 @@ impl EngineDirectory {
     ) -> Result<(), NeedErr> {
         let cap = usize::try_from(limit.min(dir::MAX_SCAN)).unwrap_or(0);
         let (prefix, start_after) = match kind {
-            dir::SUBJECT => {
-                let p = vec![b'S'];
-                let a = (!after.is_empty())
+            dir::SUBJECT | dir::GROUP => (
+                vec![if kind == dir::SUBJECT { b'S' } else { b'G' }],
+                (!after.is_empty())
                     .then(|| entity_key(kind, after))
-                    .flatten();
-                (p, a)
-            }
-            dir::GROUP => {
-                let p = vec![b'G'];
-                let a = (!after.is_empty())
-                    .then(|| entity_key(kind, after))
-                    .flatten();
-                (p, a)
-            }
-            dir::MEMBER => {
-                let glen = u16::try_from(group_scope.len()).map_err(|_| NeedErr::Invalid)?;
-                let mut p = Vec::with_capacity(3 + group_scope.len());
-                p.push(b'M');
-                p.extend_from_slice(&glen.to_be_bytes());
-                p.extend_from_slice(group_scope.as_bytes());
-                let a = (!after.is_empty())
+                    .flatten(),
+            ),
+            dir::MEMBER => (
+                member_key(group_scope, "").ok_or(NeedErr::Invalid)?,
+                (!after.is_empty())
                     .then(|| member_key(group_scope, after))
-                    .flatten();
-                (p, a)
-            }
+                    .flatten(),
+            ),
             _ => return Err(NeedErr::Invalid),
         };
         let page = self
@@ -679,11 +657,7 @@ impl EngineDirectory {
             let mut m_puts = Vec::new();
             if kind == dir::GROUP {
                 if apply & dir::APPLY_REPLACE_MEMBERS != 0 {
-                    let glen = u16::try_from(id.len()).map_err(|_| NeedErr::Invalid)?;
-                    let mut mp = Vec::with_capacity(3 + id.len());
-                    mp.push(b'M');
-                    mp.extend_from_slice(&glen.to_be_bytes());
-                    mp.extend_from_slice(id.as_bytes());
+                    let mp = member_key(id, "").ok_or(NeedErr::Invalid)?;
                     let mut after: Option<Vec<u8>> = None;
                     loop {
                         let page = self

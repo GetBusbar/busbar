@@ -59,6 +59,21 @@ impl std::fmt::Debug for Store {
     }
 }
 
+macro_rules! store_call {
+    ($self:expr, $op:ident, $req:expr) => {
+        match &$self.bound {
+            Some(bound) => {
+                let mut driver = Driver::new(bound, $self.caller());
+                Self::judged(Box::pin($self.proxy.$op(&mut driver, $req)).await)?
+            }
+            None => {
+                let mut driver = Driver::new(&Host, $self.caller());
+                Self::judged(Box::pin($self.proxy.$op(&mut driver, $req)).await)?
+            }
+        }
+    };
+}
+
 impl Store {
     /// `--validate`'s open of `image` as the store (rc1's DRY_RUN check): its CHECK alone.
     pub fn check(image: &Image, settings: &[u8], accept: Accept) -> Result<Vec<String>, Refusal> {
@@ -196,32 +211,14 @@ impl Store {
         let req = self.request(|w| {
             codec::encode_read(w, dataset, time, addresses.iter().map(|(n, k)| (*n, *k)))
         })?;
-        let owned = match &self.bound {
-            Some(bound) => {
-                let mut driver = Driver::new(bound, self.caller());
-                Self::judged(Box::pin(self.proxy.read(&mut driver, req)).await)?
-            }
-            None => {
-                let mut driver = Driver::new(&Host, self.caller());
-                Self::judged(Box::pin(self.proxy.read(&mut driver, req)).await)?
-            }
-        };
+        let owned = store_call!(self, read, req);
         codec::decode_read(&owned.answer(), addresses.len()).map_err(|_| Failure::Corrupt)
     }
 
     /// One ordered page of a namespace.
     pub async fn scan(&self, request: &ScanRequest<'_>) -> Result<ScanOut, Failure> {
         let req = self.request(|w| codec::encode_scan(w, request))?;
-        let owned = match &self.bound {
-            Some(bound) => {
-                let mut driver = Driver::new(bound, self.caller());
-                Self::judged(Box::pin(self.proxy.scan(&mut driver, req)).await)?
-            }
-            None => {
-                let mut driver = Driver::new(&Host, self.caller());
-                Self::judged(Box::pin(self.proxy.scan(&mut driver, req)).await)?
-            }
-        };
+        let owned = store_call!(self, scan, req);
         codec::decode_scan(&owned.answer(), request).map_err(|_| Failure::Corrupt)
     }
 
@@ -242,16 +239,7 @@ impl Store {
                 &[],
             )
         })?;
-        let owned = match &self.bound {
-            Some(bound) => {
-                let mut driver = Driver::new(bound, self.caller());
-                Self::judged(Box::pin(self.proxy.commit(&mut driver, req)).await)?
-            }
-            None => {
-                let mut driver = Driver::new(&Host, self.caller());
-                Self::judged(Box::pin(self.proxy.commit(&mut driver, req)).await)?
-            }
-        };
+        let owned = store_call!(self, commit, req);
         codec::decode_commit_verdict(&owned.answer()).map_err(|_| Failure::Corrupt)
     }
 
@@ -261,16 +249,7 @@ impl Store {
         let mut req = BufQueues::global().acquire(self.max_out);
         codec::encode_dataset(&mut req, &dataset)
             .map_err(|_| Failure::Refused(busbar_plugin_sdk::fail::refused::R_INVALID))?;
-        let owned = match &self.bound {
-            Some(bound) => {
-                let mut driver = Driver::new(bound, self.caller());
-                Self::judged(Box::pin(self.proxy.clock(&mut driver, req)).await)?
-            }
-            None => {
-                let mut driver = Driver::new(&Host, self.caller());
-                Self::judged(Box::pin(self.proxy.clock(&mut driver, req)).await)?
-            }
-        };
+        let owned = store_call!(self, clock, req);
         let observed = codec::decode_clock(&owned.answer()).map_err(|_| Failure::Corrupt)?;
         if observed.authority != self.info.clock_authority {
             return Err(Failure::Corrupt);
