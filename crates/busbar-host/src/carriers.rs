@@ -14,6 +14,7 @@ use std::net::{SocketAddr, ToSocketAddrs as _};
 use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -1103,6 +1104,53 @@ fn alpn_str(raw: Option<&[u8]>, fallback: &str) -> String {
         .to_owned()
 }
 
+/// A failed server handshake's close: follows tokio-rustls's alert with a FIN and discards the
+/// peer's remaining bytes until EOF (bounded by the listener's handshake timeout), avoiding a
+/// TCP RST that races ahead of the fatal alert.
+async fn linger(mut carrier: TcpStream) {
+    if carrier.shutdown().await.is_ok() {
+        let _ = tokio::io::copy(&mut carrier, &mut tokio::io::sink()).await;
+    }
+}
+
+/// Server TLS stream wrapper that flushes control records rustls queues during reads
+/// (`no_renegotiation` warnings, `KeyUpdate` answers, and fatal alerts).
+struct TlsConn(tokio_rustls::server::TlsStream<TcpStream>);
+
+impl AsyncRead for TlsConn {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let read = Pin::new(&mut self.0).poll_read(cx, buf);
+        busbar_crypto::tls::write_progress::queue_key_update_answer(&mut **self.0.get_mut().1);
+        if !self.0.get_ref().1.wants_write() {
+            return read;
+        }
+        match (read, Pin::new(&mut self.0).poll_flush(cx)) {
+            (Poll::Pending, Poll::Ready(Err(err))) => Poll::Ready(Err(err)),
+            (read, _) => read,
+        }
+    }
+}
+
+impl AsyncWrite for TlsConn {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.0).poll_write(cx, buf)
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.0).poll_flush(cx)
+    }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.0).poll_shutdown(cx)
+    }
+}
+
 /// One accepted connection: secured first when its listener terminates TLS (a handshake that fails, or does not
 /// finish within the bound, ends the connection before any byte reaches the transport), then served.
 async fn conn<E: Exchange>(
@@ -1121,54 +1169,51 @@ async fn conn<E: Exchange>(
 ) {
     let _ = tcp.set_nodelay(true);
     let local = tcp.local_addr().map(|a| a.to_string()).unwrap_or_default();
-    match tls {
-        None => {
-            serve_conn(
-                tcp,
-                ServeConnMeta {
-                    peer,
-                    peer_cert: None,
-                    local: &local,
-                    alpn: "",
-                    is_tls: false,
-                    security: &security,
-                    max_body,
-                },
-                (transport, upgrades),
-                exchange,
-                stopped,
-            )
-            .await
-        }
-        Some(tls) => {
-            if let Ok(Ok(secured)) =
-                tokio::time::timeout(tls.handshake, tls.acceptor.accept(tcp)).await
-            {
-                let alpn = alpn_str(secured.get_ref().1.alpn_protocol(), "");
-                let peer_cert = secured
-                    .get_ref()
-                    .1
-                    .peer_certificates()
-                    .and_then(|certs| certs.first())
-                    .map(|c| Arc::<[u8]>::from(c.as_ref()));
-                serve_conn(
-                    secured,
-                    ServeConnMeta {
-                        peer,
-                        peer_cert,
-                        local: &local,
-                        alpn: &alpn,
-                        is_tls: true,
-                        security: &security,
-                        max_body,
-                    },
-                    (transport, upgrades),
-                    exchange,
-                    stopped,
-                )
-                .await;
+    let meta = |peer_cert, alpn, is_tls| ServeConnMeta {
+        peer,
+        peer_cert,
+        local: &local,
+        alpn,
+        is_tls,
+        security: &security,
+        max_body,
+    };
+    let Some(tls) = tls else {
+        return serve_conn(
+            tcp,
+            meta(None, "", false),
+            (transport, upgrades),
+            exchange,
+            stopped,
+        )
+        .await;
+    };
+    let accepted = tokio::time::timeout(tls.handshake, async {
+        match tls.acceptor.accept(tcp).into_fallible().await {
+            Ok(stream) => Ok(stream),
+            Err((err, carrier)) => {
+                linger(carrier).await;
+                Err(err)
             }
         }
+    })
+    .await;
+    if let Ok(Ok(secured)) = accepted {
+        let alpn = alpn_str(secured.get_ref().1.alpn_protocol(), "");
+        let peer_cert = secured
+            .get_ref()
+            .1
+            .peer_certificates()
+            .and_then(|certs| certs.first())
+            .map(|c| Arc::<[u8]>::from(c.as_ref()));
+        serve_conn(
+            TlsConn(secured),
+            meta(peer_cert, &alpn, true),
+            (transport, upgrades),
+            exchange,
+            stopped,
+        )
+        .await;
     }
 }
 
@@ -2014,52 +2059,48 @@ impl Upstream {
         })
     }
 
-    /// Opens a stream with `E_HEAD` alone (leaving request body / message stream open).
-    pub async fn open(&mut self, head: &[u8]) -> Result<(), String> {
+    fn apply_flow(&mut self, flow: Flow) {
+        self.wake = sooner(self.wake, flow.wake);
+        self.closed |= flow.close || flow.no_new;
+    }
+
+    async fn emit_open(&mut self, bits: u32, parts: &[&[u8]]) -> Result<(), String> {
         self.ended = false;
         self.stream = 0;
         let mut opened = None;
-        let flow = self.session.emit(
-            0,
-            t::E_HEAD,
-            0,
-            &[head],
-            &mut self.out,
-            &mut |event: Event<'_>| {
-                if let Event::Opened(stream) = event {
+        let flow = self
+            .session
+            .emit(0, bits, 0, parts, &mut self.out, &mut |e| {
+                if let Event::Opened(stream) = e {
                     opened = Some(stream);
                 }
-            },
-        )?;
-        self.wake = sooner(self.wake, flow.wake);
-        self.closed |= flow.close || flow.no_new;
+            })?;
+        self.apply_flow(flow);
         self.stream = opened.ok_or("the upstream dial opened no stream")?;
         self.flush_out().await
     }
 
+    async fn emit_on(&mut self, pieces: u32, arg: u32, parts: &[&[u8]]) -> Result<(), String> {
+        let flow =
+            self.session
+                .emit(self.stream, pieces, arg, parts, &mut self.out, &mut |_| {})?;
+        self.apply_flow(flow);
+        self.flush_out().await
+    }
+
+    /// Opens a stream with `E_HEAD` alone (leaving request body / message stream open).
+    pub async fn open(&mut self, head: &[u8]) -> Result<(), String> {
+        self.emit_open(t::E_HEAD, &[head]).await
+    }
+
     /// Sends one body chunk or framed message (`flags` = MSG_* for message transports, 0 for streams).
     pub async fn send_body(&mut self, flags: u32, bytes: &[u8]) -> Result<(), String> {
-        let flow = self.session.emit(
-            self.stream,
-            t::E_BODY,
-            flags,
-            &[bytes],
-            &mut self.out,
-            &mut |_| {},
-        )?;
-        self.wake = sooner(self.wake, flow.wake);
-        self.closed |= flow.close || flow.no_new;
-        self.flush_out().await
+        self.emit_on(t::E_BODY, flags, &[bytes]).await
     }
 
     /// Ends the open request body cleanly (`E_END`).
     pub async fn end_stream(&mut self) -> Result<(), String> {
-        let flow =
-            self.session
-                .emit(self.stream, t::E_END, 0, &[&[]], &mut self.out, &mut |_| {})?;
-        self.wake = sooner(self.wake, flow.wake);
-        self.closed |= flow.close || flow.no_new;
-        self.flush_out().await
+        self.emit_on(t::E_END, 0, &[&[]]).await
     }
 
     /// Whether the upstream transport session declared `S_MULTIPLEX`.
@@ -2090,25 +2131,12 @@ impl Upstream {
 
     /// Sends one request in a single coalesced `emit` (`HEAD | [BODY |] END`).
     pub async fn send(&mut self, head: &[u8], body: &[u8]) -> Result<(), String> {
-        self.ended = false;
-        self.stream = 0;
-        let (bits, parts): (u32, &[&[u8]]) = if body.is_empty() {
-            (t::E_HEAD | t::E_END, &[head, &[]])
+        if body.is_empty() {
+            self.emit_open(t::E_HEAD | t::E_END, &[head, &[]]).await
         } else {
-            (t::E_HEAD | t::E_BODY | t::E_END, &[head, body, &[]])
-        };
-        let mut opened = None;
-        let flow = self
-            .session
-            .emit(0, bits, 0, parts, &mut self.out, &mut |event: Event<'_>| {
-                if let Event::Opened(stream) = event {
-                    opened = Some(stream);
-                }
-            })?;
-        self.wake = sooner(self.wake, flow.wake);
-        self.closed |= flow.close || flow.no_new;
-        self.stream = opened.ok_or("the upstream dial opened no stream")?;
-        self.flush_out().await
+            self.emit_open(t::E_HEAD | t::E_BODY | t::E_END, &[head, body, &[]])
+                .await
+        }
     }
 
     async fn flush_out(&mut self) -> Result<(), String> {

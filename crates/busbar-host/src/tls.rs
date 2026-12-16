@@ -13,7 +13,8 @@
 use std::{
     net::IpAddr,
     sync::atomic::{AtomicU64, Ordering},
-    sync::Arc,
+    sync::{Arc, OnceLock},
+    time::Instant,
 };
 
 use busbar_crypto::tls as crypto_tls;
@@ -210,64 +211,80 @@ pub struct Material<'a> {
     pub optional: bool,
 }
 
+fn parse_pem_certs(
+    pem: &[u8],
+    parse_err: &str,
+    empty_err: &str,
+) -> Result<Vec<CertificateDer<'static>>, String> {
+    let certs = CertificateDer::pem_slice_iter(pem)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("{parse_err}: {e}"))?;
+    if certs.is_empty() {
+        return Err(empty_err.to_owned());
+    }
+    Ok(certs)
+}
+
+/// Reads the first private key section from PEM (wiping each DER buffer as it drops).
+fn parse_pem_key(
+    pem: &[u8],
+) -> Result<rustls::pki_types::PrivateKeyDer<'static>, rustls::pki_types::pem::Error> {
+    use rustls::pki_types::pem::{Error as PemError, SectionKind};
+    use rustls::pki_types::{PrivatePkcs1KeyDer, PrivatePkcs8KeyDer, PrivateSec1KeyDer};
+    type Section = (SectionKind, Vec<u8>);
+    for section in <Section as rustls::pki_types::pem::PemObject>::pem_slice_iter(pem) {
+        let (kind, der) = section?;
+        let der = zeroize::Zeroizing::new(der);
+        if matches!(
+            kind,
+            SectionKind::PrivateKey | SectionKind::RsaPrivateKey | SectionKind::EcPrivateKey
+        ) {
+            let copy = der.to_vec();
+            return Ok(match kind {
+                SectionKind::RsaPrivateKey => PrivatePkcs1KeyDer::from(copy).into(),
+                SectionKind::EcPrivateKey => PrivateSec1KeyDer::from(copy).into(),
+                _ => PrivatePkcs8KeyDer::from(copy).into(),
+            });
+        }
+    }
+    Err(PemError::NoItemsFound)
+}
+
+fn now_ns() -> u64 {
+    static EPOCH: OnceLock<Instant> = OnceLock::new();
+    let epoch = *EPOCH.get_or_init(Instant::now);
+    u64::try_from(Instant::now().saturating_duration_since(epoch).as_nanos())
+        .unwrap_or(u64::MAX)
+        .saturating_add(1)
+}
+
 /// The server config of a listener, as rc1 builds it (through the backend, which approves it): the chain and key
 /// must parse and pair, a client CA must hold certificates, ALPN offers `http/1.1`. The refusals are rc1's words
 /// and name the source of the material, never the material.
 pub fn server(m: &Material<'_>) -> Result<Arc<rustls::ServerConfig>, String> {
-    use rustls::pki_types::pem::{Error as PemError, SectionKind};
-    use rustls::pki_types::{
-        PrivateKeyDer, PrivatePkcs1KeyDer, PrivatePkcs8KeyDer, PrivateSec1KeyDer,
-    };
+    use rustls::pki_types::pem::Error as PemError;
     let ((cert_src, cert), (key_src, key)) = (m.cert, m.key);
-    let certs = CertificateDer::pem_slice_iter(cert.as_bytes())
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| format!("cannot parse TLS cert ({cert_src}): {e}"))?;
-    if certs.is_empty() {
-        return Err(format!(
+    let certs = parse_pem_certs(
+        cert.as_bytes(),
+        &format!("cannot parse TLS cert ({cert_src})"),
+        &format!(
             "TLS cert ({cert_src}) contains no certificates (expected a PEM chain, leaf first)"
-        ));
-    }
-    // The key's DER is held in a wiping buffer (every section read on the way is wiped as it drops); rustls takes
-    // one copy, which its provider wipes.
-    let held = || -> Result<(SectionKind, zeroize::Zeroizing<Vec<u8>>), PemError> {
-        type Section = (SectionKind, Vec<u8>);
-        for section in
-            <Section as rustls::pki_types::pem::PemObject>::pem_slice_iter(key.as_bytes())
-        {
-            let (kind, der) = section?;
-            let der = zeroize::Zeroizing::new(der);
-            if matches!(
-                kind,
-                SectionKind::PrivateKey | SectionKind::RsaPrivateKey | SectionKind::EcPrivateKey
-            ) {
-                return Ok((kind, der));
-            }
-        }
-        Err(PemError::NoItemsFound)
-    };
-    let (kind, der) = held().map_err(|e| match e {
+        ),
+    )?;
+    let key = parse_pem_key(key.as_bytes()).map_err(|e| match e {
         PemError::NoItemsFound => format!(
             "TLS key ({key_src}) contains no private key (expected PKCS#8 / PKCS#1 / SEC1 PEM)"
         ),
         other => format!("cannot parse TLS key ({key_src}): {other}"),
     })?;
-    let copy = || -> PrivateKeyDer<'static> {
-        let der = der.to_vec();
-        match kind {
-            SectionKind::RsaPrivateKey => PrivatePkcs1KeyDer::from(der).into(),
-            SectionKind::EcPrivateKey => PrivateSec1KeyDer::from(der).into(),
-            _ => PrivatePkcs8KeyDer::from(der).into(),
-        }
-    };
     let verifier = match m.client_ca {
         None => None,
         Some((src, pem)) => {
-            let cas = CertificateDer::pem_slice_iter(pem.as_bytes())
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|e| format!("cannot parse TLS client_ca ({src}): {e}"))?;
-            if cas.is_empty() {
-                return Err(format!("TLS client_ca ({src}) contains no CA certificates"));
-            }
+            let cas = parse_pem_certs(
+                pem.as_bytes(),
+                &format!("cannot parse TLS client_ca ({src})"),
+                &format!("TLS client_ca ({src}) contains no CA certificates"),
+            )?;
             let mut roots = RootCertStore::empty();
             for ca in cas {
                 roots
@@ -287,15 +304,18 @@ pub fn server(m: &Material<'_>) -> Result<Arc<rustls::ServerConfig>, String> {
             Some(verifier)
         }
     };
+    let tickets = crypto_tls::ListenerTickets::new("listener", now_ns)
+        .map_err(|e| format!("cannot build the TLS session tickets: {e}"))?;
     crypto_tls::server_config(|builder| {
         let builder = match verifier {
             Some(verifier) => builder.with_client_cert_verifier(verifier),
             None => builder.with_no_client_auth(),
         };
-        let mut config = builder.with_single_cert(certs, copy())?;
+        let mut config = builder.with_single_cert(certs, key)?;
         config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
         config.cert_compressors.clear();
         config.cert_compression_cache = Arc::new(rustls::compress::CompressionCache::Disabled);
+        tickets.install(&mut config);
         let plan = crypto_tls::write_progress::output_plan()?;
         crypto_tls::write_progress::configure_server(&mut config, plan)?;
         Ok(config)
@@ -403,34 +423,18 @@ fn parse_client_identity(
     ),
     String,
 > {
-    use rustls::pki_types::pem::SectionKind;
-    use rustls::pki_types::{
-        PrivateKeyDer, PrivatePkcs1KeyDer, PrivatePkcs8KeyDer, PrivateSec1KeyDer,
-    };
-    let certs = CertificateDer::pem_slice_iter(pem)
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| format!("cannot parse client TLS cert: {e}"))?;
-    if certs.is_empty() {
-        return Err("client TLS cert contains no certificates".into());
-    }
-    type Section = (SectionKind, Vec<u8>);
-    for section in <Section as rustls::pki_types::pem::PemObject>::pem_slice_iter(pem) {
-        let (kind, der) = section.map_err(|e| format!("cannot parse client TLS key: {e}"))?;
-        let der = zeroize::Zeroizing::new(der);
-        if matches!(
-            kind,
-            SectionKind::PrivateKey | SectionKind::RsaPrivateKey | SectionKind::EcPrivateKey
-        ) {
-            let copy = der.to_vec();
-            let key: PrivateKeyDer<'static> = match kind {
-                SectionKind::RsaPrivateKey => PrivatePkcs1KeyDer::from(copy).into(),
-                SectionKind::EcPrivateKey => PrivateSec1KeyDer::from(copy).into(),
-                _ => PrivatePkcs8KeyDer::from(copy).into(),
-            };
-            return Ok((certs, key));
+    let certs = parse_pem_certs(
+        pem,
+        "cannot parse client TLS cert",
+        "client TLS cert contains no certificates",
+    )?;
+    let key = parse_pem_key(pem).map_err(|e| match e {
+        rustls::pki_types::pem::Error::NoItemsFound => {
+            "client TLS cert contains no private key".into()
         }
-    }
-    Err("client TLS cert contains no private key".into())
+        other => format!("cannot parse client TLS key: {other}"),
+    })?;
+    Ok((certs, key))
 }
 
 impl Client {
@@ -493,36 +497,25 @@ impl Client {
             .or_else(|| trust.client_identity.as_ref().map(|s| s.as_bytes()));
         let identity = cert_pem.map(parse_client_identity).transpose()?;
         let alpn = (!opts.alpn.is_empty()).then(|| vec![opts.alpn.as_bytes().to_vec()]);
-        let config = match verifier {
-            Some(verifier) if trust.pins.is_empty() => crypto_tls::client_config(|b| {
-                let wants_auth = b.with_webpki_verifier(verifier);
-                let mut cfg = match identity {
-                    Some((certs, key)) => wants_auth.with_client_auth_cert(certs, key)?,
-                    None => wants_auth.with_no_client_auth(),
-                };
-                if let Some(protos) = alpn {
-                    cfg.alpn_protocols = protos;
-                }
-                Ok(cfg)
-            }),
-            inner => {
-                let pinned = Arc::new(Pinned {
-                    inner,
-                    pins: trust.pins.clone(),
-                });
-                crypto_tls::client_config(|b| {
-                    let wants_auth = b.dangerous().with_custom_certificate_verifier(pinned);
-                    let mut cfg = match identity {
-                        Some((certs, key)) => wants_auth.with_client_auth_cert(certs, key)?,
-                        None => wants_auth.with_no_client_auth(),
-                    };
-                    if let Some(protos) = alpn {
-                        cfg.alpn_protocols = protos;
-                    }
-                    Ok(cfg)
-                })
+        let config = crypto_tls::client_config(|b| {
+            let wants_auth = match verifier {
+                Some(verifier) if trust.pins.is_empty() => b.with_webpki_verifier(verifier),
+                inner => b
+                    .dangerous()
+                    .with_custom_certificate_verifier(Arc::new(Pinned {
+                        inner,
+                        pins: trust.pins.clone(),
+                    })),
+            };
+            let mut cfg = match identity {
+                Some((certs, key)) => wants_auth.with_client_auth_cert(certs, key)?,
+                None => wants_auth.with_no_client_auth(),
+            };
+            if let Some(protos) = alpn {
+                cfg.alpn_protocols = protos;
             }
-        };
+            Ok(cfg)
+        });
         config
             .map(|config| Self {
                 config,
@@ -616,13 +609,9 @@ impl ServerCertVerifier for Pinned {
         now: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
         let verified = match &self.inner {
-            Some(inner) => inner.verify_server_cert(
-                end_entity,
-                intermediates,
-                server_name,
-                ocsp_response,
-                now,
-            )?,
+            Some(i) => {
+                i.verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)?
+            }
             None => ServerCertVerified::assertion(),
         };
         let key = spki(end_entity.as_ref())
@@ -637,42 +626,38 @@ impl ServerCertVerifier for Pinned {
 
     fn verify_tls12_signature(
         &self,
-        message: &[u8],
+        msg: &[u8],
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        match &self.inner {
-            Some(inner) => inner.verify_tls12_signature(message, cert, dss),
-            None => crypto_tls::verify_tls12_signature(message, cert, dss),
-        }
+        self.inner.as_deref().map_or_else(
+            || crypto_tls::verify_tls12_signature(msg, cert, dss),
+            |i| i.verify_tls12_signature(msg, cert, dss),
+        )
     }
 
     fn verify_tls13_signature(
         &self,
-        message: &[u8],
+        msg: &[u8],
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        match &self.inner {
-            Some(inner) => inner.verify_tls13_signature(message, cert, dss),
-            None => crypto_tls::verify_tls13_signature(message, cert, dss),
-        }
+        self.inner.as_deref().map_or_else(
+            || crypto_tls::verify_tls13_signature(msg, cert, dss),
+            |i| i.verify_tls13_signature(msg, cert, dss),
+        )
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        match &self.inner {
-            Some(inner) => inner.supported_verify_schemes(),
-            None => crypto_tls::signature_algorithms().supported_schemes(),
-        }
+        self.inner.as_deref().map_or_else(
+            || crypto_tls::signature_algorithms().supported_schemes(),
+            ServerCertVerifier::supported_verify_schemes,
+        )
     }
 }
 
 /// RFC 5929 §4.1 `tls-server-end-point` channel binding for DER leaf certificate `cert`.
 pub fn end_point_binding(cert: &[u8]) -> EndPointBinding {
-    enum HashKind {
-        Sha384,
-        Sha512,
-    }
     fn alg_oid(id: &[u8]) -> Option<(&[u8], &[u8])> {
         let body = contents(sequence(id)?)?;
         let (tag, oid) = element(body)?;
@@ -683,37 +668,38 @@ pub fn end_point_binding(cert: &[u8]) -> EndPointBinding {
             )
         })
     }
-    fn pick(oid: &[u8]) -> Option<HashKind> {
-        const SHA384_RSA: &[u8] = &[0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x0C];
-        const SHA512_RSA: &[u8] = &[0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x0D];
-        const ECDSA_SHA384: &[u8] = &[0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x04, 0x03, 0x03];
-        const ECDSA_SHA512: &[u8] = &[0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x04, 0x03, 0x04];
-        const SHA384: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x02];
-        const SHA512: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x03];
+    fn hash_cert(oid: &[u8], cert: &[u8]) -> Option<EndPointBinding> {
         match oid {
-            SHA384_RSA | ECDSA_SHA384 | SHA384 => Some(HashKind::Sha384),
-            SHA512_RSA | ECDSA_SHA512 | SHA512 => Some(HashKind::Sha512),
+            [0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x0C]
+            | [0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x04, 0x03, 0x03]
+            | [0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x02] => {
+                Some(EndPointBinding::of(&busbar_crypto::sha384(cert)))
+            }
+            [0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x0D]
+            | [0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x04, 0x03, 0x04]
+            | [0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x03] => {
+                Some(EndPointBinding::of(&busbar_crypto::sha512(cert)))
+            }
             _ => None,
         }
     }
-    let sig_hash = (|| {
-        const RSA_PSS: &[u8] = &[0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x0A];
+    (|| {
         let body = contents(sequence(cert)?)?;
         let (_, tbs) = element(body)?;
         let (oid, params) = alg_oid(body.get(tbs.len()..)?)?;
-        if oid != RSA_PSS {
-            return pick(oid);
+        if oid != [0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x0A] {
+            return hash_cert(oid, cert);
         }
         let (tag, first) = element(contents(sequence(params)?)?)?;
         (tag == 0xA0)
-            .then(|| contents(first).and_then(alg_oid).and_then(|(o, _)| pick(o)))
+            .then(|| {
+                contents(first)
+                    .and_then(alg_oid)
+                    .and_then(|(o, _)| hash_cert(o, cert))
+            })
             .flatten()
-    })();
-    match sig_hash {
-        Some(HashKind::Sha384) => EndPointBinding::of(&busbar_crypto::sha384(cert)),
-        Some(HashKind::Sha512) => EndPointBinding::of(&busbar_crypto::sha512(cert)),
-        None => EndPointBinding::of(&busbar_crypto::sha256(cert)),
-    }
+    })()
+    .unwrap_or_else(|| EndPointBinding::of(&busbar_crypto::sha256(cert)))
 }
 
 /// Loads OS / system root certificates for `outbound.tls.roots: system`, honoring `SSL_CERT_FILE` / `SSL_CERT_DIR`.
