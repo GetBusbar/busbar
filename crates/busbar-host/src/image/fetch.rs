@@ -99,7 +99,7 @@ fn write_atomic(dir: &Path, filename: &str, bytes: &[u8]) -> Result<(), String> 
 async fn fetch_one(
     dir: &Path,
     spec: &FetchSpec,
-    transport: &Transport,
+    transport: Option<&Transport>,
     outbound: &Outbound,
     policy: &sign::TrustPolicy,
 ) -> Result<FetchOutcome, String> {
@@ -117,6 +117,16 @@ async fn fetch_one(
             existing_pin_mismatch = true;
         }
     }
+    let miss = |why: String| {
+        if existing_pin_mismatch {
+            format!("plugins.fetch failed before plugins.dir was scanned: \"{f}\" does not match the pin (refused before its signature is checked); refetch failed ({safe}: {why})")
+        } else {
+            format!(
+                "plugins.fetch failed before plugins.dir was scanned: '{safe}' (\"{f}\"): {why}"
+            )
+        }
+    };
+    let transport = transport.ok_or_else(|| miss("no linked HTTP transport".into()))?;
     let reach = if outbound.allow_private {
         Reach::Private
     } else {
@@ -132,30 +142,16 @@ async fn fetch_one(
         reach,
         plaintext: false,
     };
-    let fetched = fetch(transport, outbound, req).await.map_err(|e| {
-        if existing_pin_mismatch {
-            format!(
-                "plugins.fetch failed before plugins.dir was scanned: \"{f}\" does not match the pin \
-                 (refused before its signature is checked); refetch failed ({safe}: {e:?})"
-            )
-        } else {
-            format!(
-                "plugins.fetch failed before plugins.dir was scanned: '{safe}' (\"{f}\"): download failed ({e:?})"
-            )
-        }
-    })?;
+    let fetched = fetch(transport, outbound, req)
+        .await
+        .map_err(|e| miss(format!("download failed ({e:?})")))?;
     let st = fetched.status;
     if st != 200 {
-        return Err(if existing_pin_mismatch {
-            format!(
-                "plugins.fetch failed before plugins.dir was scanned: \"{f}\" does not match the pin \
-                 (refused before its signature is checked); refetch failed ({safe}: HTTP {st})"
-            )
+        return Err(miss(if existing_pin_mismatch {
+            format!("HTTP {st}")
         } else {
-            format!(
-                "plugins.fetch failed before plugins.dir was scanned: '{safe}' (\"{f}\"): unexpected HTTP status {st}"
-            )
-        });
+            format!("unexpected HTTP status {st}")
+        }));
     }
     let bytes = fetched.body.as_slice();
     if let Some(pin) = spec.sha256.as_deref() {
@@ -187,7 +183,7 @@ pub async fn fetch_plugins(
     dir: &Path,
     plugins: &Plugins,
     fatal_on_miss: bool,
-    transport: &Transport,
+    transport: Option<&Transport>,
     outbound: &Outbound,
 ) -> Result<Vec<FetchOutcome>, Vec<String>> {
     let pol =
@@ -212,7 +208,7 @@ pub fn fetch_plugins_sync(
     dir: &Path,
     plugins: &Plugins,
     fatal: bool,
-    tx: &Transport,
+    tx: Option<&Transport>,
     out: &Outbound,
 ) -> Result<Vec<FetchOutcome>, Vec<String>> {
     let run = || {
