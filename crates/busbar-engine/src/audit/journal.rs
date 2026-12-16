@@ -7,7 +7,7 @@
 
 use std::collections::VecDeque;
 use std::fmt::Write as _;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
 use busbar_plugin_sdk::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
@@ -67,9 +67,31 @@ fn sha256_hex(bytes: &[u8]) -> String {
 #[derive(Debug, Default)]
 pub(super) struct Journal {
     rows: Mutex<(VecDeque<Row>, u64, String)>,
+    write_lock: tokio::sync::Mutex<()>,
     chain: RwLock<String>,
     store: Mutex<Option<Arc<CoreStore>>>,
-    dirty: AtomicBool,
+    dirty_gen: AtomicU64,
+    synced_gen: AtomicU64,
+}
+
+fn fold_resync_row(
+    state: &mut (VecDeque<Row>, u64, String),
+    last_known: u64,
+    kb: &[u8],
+    vb: &[u8],
+) -> Result<(), String> {
+    let seq = <[u8; 8]>::try_from(kb)
+        .map(u64::from_be_bytes)
+        .map_err(|_| format!("corrupt audit journal key length {}", kb.len()))?;
+    if seq <= last_known {
+        return Ok(());
+    }
+    let (row, hash) = parse_stored_row(kb, vb, &state.2)?;
+    if row.seq <= state.1 {
+        return Err(format!("corrupt audit journal: seq {}", row.seq));
+    }
+    push_row(state, row, hash);
+    Ok(())
 }
 
 impl Journal {
@@ -78,44 +100,19 @@ impl Journal {
     }
 
     pub(super) fn mark_dirty(&self) {
-        self.dirty.store(true, Ordering::Release);
+        self.dirty_gen.fetch_add(1, Ordering::AcqRel);
     }
 
-    fn resync_if_dirty(&self) -> Result<(), String> {
-        if !self.dirty.load(Ordering::Acquire) {
-            return Ok(());
-        }
-        let Some(store) = lock(&self.store).clone() else {
-            self.dirty.store(false, Ordering::Release);
-            return Ok(());
-        };
-        let schema = format!("{AUDIT_STORE_SCHEMA}.{}", self.chain_name());
+    fn is_dirty(&self) -> bool {
+        self.dirty_gen.load(Ordering::Acquire) != self.synced_gen.load(Ordering::Acquire)
+    }
+
+    fn apply_resync(&self, added: VecDeque<Row>, gen: u64) -> Result<(), String> {
         let mut guard = self.rows();
-        if !self.dirty.load(Ordering::Acquire) {
-            return Ok(());
-        }
-        let (last_known, head_known) = (guard.1, guard.2.clone());
-        let (added, _, _) = st::host_scan_fold_sync(
-            &store,
-            AUDIT_STORE_INSTANCE,
-            &schema,
-            (VecDeque::new(), last_known, head_known),
-            move |state, kb, vb| {
-                let seq = <[u8; 8]>::try_from(kb)
-                    .map(u64::from_be_bytes)
-                    .map_err(|_| format!("corrupt audit journal key length {}", kb.len()))?;
-                if seq <= last_known {
-                    return Ok(());
-                }
-                let (row, hash) = parse_stored_row(kb, vb, &state.2)?;
-                if row.seq <= state.1 {
-                    return Err(format!("corrupt audit journal: seq {}", row.seq));
-                }
-                push_row(state, row, hash);
-                Ok(())
-            },
-        )?;
         for row in added {
+            if row.seq <= guard.1 {
+                continue;
+            }
             let h = verify_row_body(
                 &row.text,
                 row.seq,
@@ -124,8 +121,40 @@ impl Journal {
             )?;
             push_row(&mut guard, row, h);
         }
-        self.dirty.store(false, Ordering::Release);
+        self.synced_gen.fetch_max(gen, Ordering::Release);
         Ok(())
+    }
+
+    fn resync_prep(&self) -> Option<(u64, Arc<CoreStore>, String, u64, String)> {
+        if !self.is_dirty() {
+            return None;
+        }
+        let gen = self.dirty_gen.load(Ordering::Acquire);
+        let Some(store) = lock(&self.store).clone() else {
+            self.synced_gen.fetch_max(gen, Ordering::Release);
+            return None;
+        };
+        let schema = format!("{AUDIT_STORE_SCHEMA}.{}", self.chain_name());
+        let g = self.rows();
+        Some((gen, store, schema, g.1, g.2.clone()))
+    }
+
+    fn resync_if_dirty(&self) -> Result<(), String> {
+        if !self.is_dirty() {
+            return Ok(());
+        }
+        block_on(move || self.resync_if_dirty_async())
+    }
+
+    async fn resync_if_dirty_async(&self) -> Result<(), String> {
+        let Some((gen, store, schema, last, head)) = self.resync_prep() else {
+            return Ok(());
+        };
+        let init = (VecDeque::new(), last, head);
+        let fold = |st: &mut _, kb: &[u8], vb: &[u8]| fold_resync_row(st, last, kb, vb);
+        let (added, _, _) =
+            st::host_scan_fold(&store, AUDIT_STORE_INSTANCE, &schema, init, fold).await?;
+        self.apply_resync(added, gen)
     }
 
     fn chain_name(&self) -> String {
@@ -150,14 +179,7 @@ impl Journal {
             AUDIT_STORE_INSTANCE,
             &schema,
             (VecDeque::new(), 0u64, String::new()),
-            |state, kb, vb| {
-                let (row, hash) = parse_stored_row(kb, vb, &state.2)?;
-                if row.seq <= state.1 {
-                    return Err(format!("corrupt audit journal: seq {}", row.seq));
-                }
-                push_row(state, row, hash);
-                Ok(())
-            },
+            |state, kb, vb| fold_resync_row(state, 0, kb, vb),
         )?;
         let mut rows = self.rows();
         let (held, last, head) = &mut *rows;
@@ -568,10 +590,11 @@ fn push_row(state: &mut (VecDeque<Row>, u64, String), row: Row, hash: String) {
     state.0.push_back(row);
 }
 
-/// One staged audit row held under the journal lock for atomic multi-record commit with a key mutation.
+/// One staged audit row for atomic multi-record commit with a key mutation; holds no std mutex across store I/O.
 pub(crate) struct PreparedAudit<'a> {
     journal: &'a Journal,
-    guard: MutexGuard<'a, (VecDeque<Row>, u64, String)>,
+    prev_seq: u64,
+    prev_hash: String,
     pub(crate) schema: String,
     pub(crate) key: [u8; 8],
     pub(crate) bytes: Vec<u8>,
@@ -581,24 +604,82 @@ pub(crate) struct PreparedAudit<'a> {
 }
 
 impl PreparedAudit<'_> {
-    pub(crate) fn commit(mut self) {
-        push_row(&mut self.guard, self.row, self.hash);
+    pub(crate) fn commit(self) {
+        let mut guard = self.journal.rows();
+        if guard.1 == self.prev_seq && guard.2 == self.prev_hash {
+            push_row(&mut guard, self.row, self.hash);
+        } else if self.has_store {
+            self.journal.mark_dirty();
+        }
     }
 
     pub(crate) fn mark_dirty(self) {
         self.journal.mark_dirty();
     }
 
-    pub(crate) fn resync_if_present(mut self, store: &Arc<CoreStore>) -> Result<bool, String> {
-        let Some(existing) =
-            st::host_get_sync(store, AUDIT_STORE_INSTANCE, &self.schema, &self.key)?
-        else {
+    fn apply_existing(self, existing: Option<Vec<u8>>) -> Result<bool, String> {
+        let Some(existing) = existing else {
             return Ok(false);
         };
-        let (prior, prior_hash) = parse_stored_row(&self.key, &existing, &self.guard.2)?;
-        push_row(&mut self.guard, prior, prior_hash);
+        let mut guard = self.journal.rows();
+        if guard.1 >= self.row.seq {
+            return Ok(true);
+        }
+        if guard.1 != self.prev_seq || guard.2 != self.prev_hash {
+            self.journal.mark_dirty();
+            return Ok(true);
+        }
+        let (prior, prior_hash) = parse_stored_row(&self.key, &existing, &guard.2)?;
+        push_row(&mut guard, prior, prior_hash);
         Ok(true)
     }
+
+    pub(crate) fn resync_if_present(self, store: &Arc<CoreStore>) -> Result<bool, String> {
+        block_on(move || self.resync_if_present_async(store))
+    }
+
+    async fn resync_if_present_async(self, store: &CoreStore) -> Result<bool, String> {
+        let existing = st::host_get(store, AUDIT_STORE_INSTANCE, &self.schema, &self.key).await?;
+        self.apply_existing(existing)
+    }
+}
+
+/// Runs a journal Store round trip to completion from sync code, on a scoped thread with its own runtime (as
+/// `store::run_sync` does), so the sync and async paths share one implementation.
+fn block_on<T: Send, F: std::future::Future<Output = Result<T, String>>>(
+    task: impl FnOnce() -> F + Send,
+) -> Result<T, String> {
+    let run =
+        || busbar_host::rt::current_thread().map_err(|e| format!("store runtime failed: {e}"));
+    std::thread::scope(|s| s.spawn(|| run()?.block_on(task())).join())
+        .map_err(|_| "store worker panicked".to_owned())?
+}
+
+/// Marks the journal dirty when dropped armed (an async append cancelled or failed after its CAS may have landed).
+struct DirtyOnDrop<'a>(&'a Journal, bool);
+
+impl Drop for DirtyOnDrop<'_> {
+    fn drop(&mut self) {
+        if self.1 {
+            self.0.mark_dirty();
+        }
+    }
+}
+
+fn validate_audit_data(data: &str) -> Result<(), String> {
+    if data.is_empty() {
+        return Ok(());
+    }
+    let raw = data.as_bytes();
+    if json::exceeds_max_depth(raw, 127) {
+        return Err("audit data nesting exceeds limit".into());
+    }
+    let v = json::parse_value(raw).map_err(|e| format!("audit data JSON: {e}"))?;
+    check_no_dup_keys(raw)?;
+    if v.as_object().is_none() {
+        return Err("audit data must be a JSON object".into());
+    }
+    Ok(())
 }
 
 /// One typed admin audit row ([`Ledger::admin_typed`]).
@@ -655,6 +736,11 @@ impl Ledger {
         self.admin_typed(&Self::admin_row(action, resource, outcome, actor));
     }
 
+    pub async fn admin_async(&self, action: &str, resource: &str, outcome: &str, actor: &str) {
+        self.admin_typed_async(&Self::admin_row(action, resource, outcome, actor))
+            .await;
+    }
+
     pub fn try_admin(
         &self,
         action: &str,
@@ -665,12 +751,36 @@ impl Ledger {
         self.try_admin_typed(&Self::admin_row(action, resource, outcome, actor))
     }
 
+    fn log_audit_err(action: &str, res: Result<(), String>) {
+        if let Err(why) = res {
+            eprintln!("busbar: audit journal persist failed for action '{action}': {why}");
+        }
+    }
+
     pub fn admin_typed(&self, row: &AdminRow<'_>) {
-        if let Err(why) = self.try_admin_typed(row) {
-            eprintln!(
-                "busbar: audit journal persist failed for action '{}': {why}",
-                row.action
-            );
+        Self::log_audit_err(row.action, self.try_admin_typed(row));
+    }
+
+    pub async fn admin_typed_async(&self, row: &AdminRow<'_>) {
+        Self::log_audit_err(row.action, self.try_admin_typed_async(row).await);
+    }
+
+    pub(crate) fn journal_has_store(&self) -> bool {
+        lock(&self.journal.store).is_some()
+    }
+
+    fn begin_write(&self, row: &AdminRow<'_>) -> Result<Option<(u64, Arc<CoreStore>)>, String> {
+        validate_audit_data(row.data)?;
+        let (at_ms, store) = (now_ms(), lock(&self.journal.store).clone());
+        match store {
+            Some(store) => Ok(Some((at_ms, store))),
+            None => {
+                let chain = self.journal.chain_name();
+                let mut guard = self.journal.rows();
+                let (r, hash) = build_row(chain, guard.1 + 1, &guard.2, row, at_ms);
+                push_row(&mut guard, r, hash);
+                Ok(None)
+            }
         }
     }
 
@@ -680,43 +790,30 @@ impl Ledger {
         resource: &str,
         actor: &str,
     ) -> Result<PreparedAudit<'_>, String> {
-        self.prepare_audit_row(
-            &Self::admin_row(action, resource, "applied", actor),
-            now_ms(),
-        )
+        let spec = Self::admin_row(action, resource, "applied", actor);
+        validate_audit_data(spec.data)?;
+        self.journal.resync_if_dirty()?;
+        self.stage_audit_row(&spec, now_ms(), self.journal_has_store())
     }
 
-    fn prepare_audit_row(
+    fn stage_audit_row(
         &self,
         spec: &AdminRow<'_>,
         at_ms: u64,
+        has_store: bool,
     ) -> Result<PreparedAudit<'_>, String> {
-        if !spec.data.is_empty() {
-            let raw = spec.data.as_bytes();
-            if json::exceeds_max_depth(raw, 127) {
-                return Err("audit data nesting exceeds limit".into());
-            }
-            let v = json::parse_value(raw).map_err(|e| format!("audit data JSON: {e}"))?;
-            check_no_dup_keys(raw)?;
-            if v.as_object().is_none() {
-                return Err("audit data must be a JSON object".into());
-            }
-        }
-        self.journal.resync_if_dirty()?;
-        let guard = self.journal.rows();
-        let (row, hash) = build_row(
-            self.journal.chain_name(),
-            guard.1 + 1,
-            &guard.2,
-            spec,
-            at_ms,
-        );
+        let chain = self.journal.chain_name();
+        let (prev_seq, prev_hash) = {
+            let guard = self.journal.rows();
+            (guard.1, guard.2.clone())
+        };
+        let (row, hash) = build_row(chain, prev_seq + 1, &prev_hash, spec, at_ms);
         let schema = format!("{AUDIT_STORE_SCHEMA}.{}", row.chain);
         let (key, bytes) = (row.seq.to_be_bytes(), encode_stored_row(&row)?);
-        let has_store = lock(&self.journal.store).is_some();
         Ok(PreparedAudit {
             journal: &self.journal,
-            guard,
+            prev_seq,
+            prev_hash,
             schema,
             key,
             bytes,
@@ -726,30 +823,38 @@ impl Ledger {
         })
     }
 
-    /// Durable-checked [`Ledger::admin_typed`]: create-only CAS append; only advances in-memory state after durable commit.
+    /// Async durable-checked [`Ledger::admin_typed`]: serializes writers on `write_lock`, awaits create-only CAS
+    /// commit without holding std mutexes across I/O, and takes `rows` only for the final `push_row`.
+    pub async fn try_admin_typed_async(&self, row: &AdminRow<'_>) -> Result<(), String> {
+        let _write = self.journal.write_lock.lock().await;
+        self.append(row).await
+    }
+
+    /// Durable-checked [`Ledger::admin_typed`]: create-only CAS append; only advances in-memory state after durable
+    /// commit. It never waits on `write_lock` (a sync caller may block the runtime thread of the task holding it).
     pub fn try_admin_typed(&self, row: &AdminRow<'_>) -> Result<(), String> {
-        let (at_ms, store) = (now_ms(), lock(&self.journal.store).clone());
-        for _ in 0..8 {
-            let staged = self.prepare_audit_row(row, at_ms)?;
-            if let Some(ref store) = store {
-                let cas = st::host_cas_sync(
-                    store,
-                    AUDIT_STORE_INSTANCE,
-                    &staged.schema,
-                    &staged.key,
-                    None,
-                    &staged.bytes,
-                )?;
-                if !cas {
-                    let seq = staged.row.seq;
-                    if !staged.resync_if_present(store)? {
-                        return Err(format!("audit journal seq {seq} conflicted but is missing"));
-                    }
-                    continue;
-                }
-            }
-            staged.commit();
+        block_on(move || self.append(row))
+    }
+
+    async fn append(&self, row: &AdminRow<'_>) -> Result<(), String> {
+        let Some((at_ms, store)) = self.begin_write(row)? else {
             return Ok(());
+        };
+        // Dropped mid-CAS (cancelled), the row may be durable yet unpublished: the journal resyncs on next read.
+        let mut unsure = DirtyOnDrop(&self.journal, true);
+        for _ in 0..8 {
+            self.journal.resync_if_dirty_async().await?;
+            let s = self.stage_audit_row(row, at_ms, true)?;
+            let i = AUDIT_STORE_INSTANCE;
+            if st::host_cas(&store, i, &s.schema, &s.key, None, &s.bytes).await? {
+                s.commit();
+                unsure.1 = false;
+                return Ok(());
+            }
+            let seq = s.row.seq;
+            if !s.resync_if_present_async(&store).await? {
+                return Err(format!("audit journal seq {seq} conflicted but is missing"));
+            }
         }
         Err("audit journal write conflict after retries".to_owned())
     }

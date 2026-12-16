@@ -82,6 +82,8 @@ pub struct Serving {
     pub plane: Arc<Plane>,
     pub transport: Arc<Transport>,
     spent: Vec<AtomicU64>,
+    /// Of `spent`, the slots reserved by attempts still in flight (not carried into the next generation).
+    pending: Vec<AtomicU64>,
     turns: Vec<AtomicUsize>,
     pub(crate) lanes: Vec<LaneStats>,
     /// The instance's records (its LOOKUP, STORE and DELETE intents).
@@ -94,6 +96,8 @@ pub struct Serving {
     pub(crate) route_chains: Vec<(u32, Arc<Chain>)>,
     /// Whether each member (by index) already emitted its plaintext-credential admission audit row.
     plaintext_audited: Vec<AtomicBool>,
+    /// Last millisecond timestamp an `egress.insecure_transport_refused` row was emitted per member (60 s window).
+    plaintext_refused_ms: Vec<AtomicU64>,
     /// Attached `KindCode::Hook` runtime (word hooks, route/send/output gates & taps).
     pub(crate) hooks: Option<Arc<crate::hooks::HookRuntime>>,
     /// Precomputed per-serving hook work flags (avoids rebuilding hook lists per request).
@@ -139,6 +143,16 @@ pub(crate) struct WorkEntry {
 pub(crate) struct WorkBook {
     seq: AtomicU64,
     runs: std::sync::Mutex<std::collections::HashMap<String, WorkEntry>>,
+}
+
+/// Result of claiming single-billed `RunUsage` ownership from [`WorkBook`].
+#[derive(Debug)]
+pub(crate) enum RunClaim {
+    Claimed(WorkEntry),
+    AlreadyClaimed,
+    Missing,
+    Expired,
+    SubjectMismatch,
 }
 
 impl WorkBook {
@@ -222,17 +236,20 @@ impl WorkBook {
         true
     }
 
-    pub(crate) fn claim_run_usage(
-        &self,
-        reference: &str,
-        subject: Option<&str>,
-    ) -> Option<WorkEntry> {
+    pub(crate) fn claim_run_usage(&self, reference: &str, subject: Option<&str>) -> RunClaim {
         let now_s = crate::authn::now_s();
-        let mut runs = self.runs.lock().ok()?;
-        let entry = runs.get_mut(reference)?;
-        if entry.expires_at_s <= now_s || entry.subject.as_deref() != subject || entry.usage_claimed
-        {
-            return None;
+        let mut runs = crate::lock_of(&self.runs);
+        let Some(entry) = runs.get_mut(reference) else {
+            return RunClaim::Missing;
+        };
+        if entry.expires_at_s <= now_s {
+            return RunClaim::Expired;
+        }
+        if entry.subject.as_deref() != subject {
+            return RunClaim::SubjectMismatch;
+        }
+        if entry.usage_claimed {
+            return RunClaim::AlreadyClaimed;
         }
         entry.usage_claimed = true;
         if entry.settled {
@@ -240,7 +257,7 @@ impl WorkBook {
                 .expires_at_s
                 .min(now_s.saturating_add(Self::SETTLED_GRACE_S));
         }
-        Some(entry.clone())
+        RunClaim::Claimed(entry.clone())
     }
 }
 
@@ -264,6 +281,53 @@ fn ticket_permits(ticket: &crate::authn::Ticket, serving: &Serving, path: &str) 
     }
 }
 
+fn allow_plaintext_refusal_audit(slot: &AtomicU64, now_ms: u64) -> bool {
+    let now = now_ms.max(1);
+    slot.fetch_update(Ordering::AcqRel, Ordering::Acquire, |last| {
+        (last == 0 || now.saturating_sub(last) >= 60_000).then_some(now)
+    })
+    .is_ok()
+}
+
+fn reserve_slot<'a>(
+    spent: &'a AtomicU64,
+    pending: &'a AtomicU64,
+    max: u64,
+) -> Option<BudgetGuard<'a>> {
+    spent
+        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+            (n < max).then(|| n + 1)
+        })
+        .ok()?;
+    pending.fetch_add(1, Ordering::AcqRel);
+    Some(BudgetGuard {
+        slot: Some((spent, pending)),
+    })
+}
+
+/// RAII reservation of one `max_requests` slot on a member (counted in `spent` and, until settled, in `pending`);
+/// refunds on drop unless kept.
+pub(crate) struct BudgetGuard<'a> {
+    slot: Option<(&'a AtomicU64, &'a AtomicU64)>,
+}
+
+impl BudgetGuard<'_> {
+    pub(crate) fn keep(mut self) {
+        if let Some((_, pending)) = self.slot.take() {
+            pending.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+}
+
+impl Drop for BudgetGuard<'_> {
+    fn drop(&mut self) {
+        if let Some((spent, pending)) = self.slot.take() {
+            spent.fetch_sub(1, Ordering::AcqRel);
+            pending.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+}
+
 /// Zero-allocation iterator over a walk's ordered member indices for single-member walks and 1-member sets.
 pub(crate) enum Ordered {
     One(Option<usize>),
@@ -284,6 +348,7 @@ impl Iterator for Ordered {
 impl Serving {
     pub fn new(snapshot: Snapshot, plane: Arc<Plane>, transport: Arc<Transport>) -> Self {
         let spent = snapshot.members.iter().map(|_| AtomicU64::new(0)).collect();
+        let pending = snapshot.members.iter().map(|_| AtomicU64::new(0)).collect();
         let turns = snapshot.sets.iter().map(|_| AtomicUsize::new(0)).collect();
         let lanes = snapshot
             .members
@@ -295,6 +360,7 @@ impl Serving {
             .iter()
             .map(|_| AtomicBool::new(false))
             .collect();
+        let plaintext_refused_ms = snapshot.members.iter().map(|_| AtomicU64::new(0)).collect();
         let label = crate::audit::instance_of(&snapshot.term);
         let trust = Arc::new(crate::trust::TrustBook::labelled(label, &snapshot.parties));
         Self {
@@ -302,6 +368,7 @@ impl Serving {
             plane,
             transport,
             spent,
+            pending,
             turns,
             lanes,
             records: crate::records::Records::default(),
@@ -309,6 +376,7 @@ impl Serving {
             minters: Vec::new(),
             route_chains: Vec::new(),
             plaintext_audited,
+            plaintext_refused_ms,
             hooks: None,
             has_output_hooks: false,
             has_project_hooks: false,
@@ -429,13 +497,28 @@ impl Serving {
     /// Marks `member` as having emitted its plaintext-credential admission audit row for this serving;
     /// returns `true` if it was already marked.
     pub(crate) fn mark_plaintext_audited(&self, member: &crate::snapshot::Member) -> bool {
-        let at = self
-            .snapshot
+        self.member_index(member)
+            .and_then(|i| self.plaintext_audited.get(i))
+            .is_some_and(|flag| flag.load(Ordering::Acquire) || flag.swap(true, Ordering::AcqRel))
+    }
+
+    fn member_index(&self, member: &crate::snapshot::Member) -> Option<usize> {
+        self.snapshot
             .members
             .iter()
-            .position(|m| std::ptr::eq(m, member));
-        at.and_then(|i| self.plaintext_audited.get(i))
-            .is_some_and(|flag| flag.load(Ordering::Acquire) || flag.swap(true, Ordering::AcqRel))
+            .position(|m| std::ptr::eq(m, member))
+    }
+
+    /// Rate-limits `egress.insecure_transport_refused` audit rows per member to once per 60 s window;
+    /// returns `true` when this refusal should emit an audit row.
+    pub(crate) fn should_audit_plaintext_refused(
+        &self,
+        member: &crate::snapshot::Member,
+        now_ms: u64,
+    ) -> bool {
+        self.member_index(member)
+            .and_then(|i| self.plaintext_refused_ms.get(i))
+            .is_none_or(|slot| allow_plaintext_refusal_audit(slot, now_ms))
     }
 
     /// This serving keeping its plane instance's records in `records`.
@@ -562,11 +645,14 @@ impl Serving {
         })
     }
 
-    /// Member `at` served one request: its budget is spent by one.
-    pub(crate) fn spend(&self, at: usize) {
-        if let Some(spent) = self.spent.get(at) {
-            spent.fetch_add(1, Ordering::AcqRel);
-        }
+    /// Atomically reserves one `max_requests` slot on member `at` before dispatch.
+    /// Returns `None` when the member's cap is exhausted; otherwise returns a guard that releases
+    /// the slot on drop (failure, non-2xx, or cancellation) unless [`BudgetGuard::keep`] is called.
+    pub(crate) fn reserve_budget(&self, at: usize) -> Option<BudgetGuard<'_>> {
+        let Some(max) = self.snapshot.members.get(at).and_then(|m| m.max_requests) else {
+            return Some(BudgetGuard { slot: None });
+        };
+        reserve_slot(self.spent.get(at)?, self.pending.get(at)?, max)
     }
 
     /// Records the outcome of an active health probe on member `at`.
@@ -1349,9 +1435,13 @@ impl Node {
                     .snapshot
                     .members
                     .iter()
-                    .zip(&old.spent)
-                    .find_map(|(m, used)| {
-                        let left = m.max_requests?.saturating_sub(used.load(Ordering::Acquire));
+                    .zip(old.spent.iter().zip(&old.pending))
+                    .find_map(|(m, (used, held))| {
+                        // An in-flight reservation settles on the old generation: carry only what is spent.
+                        let used = used
+                            .load(Ordering::Acquire)
+                            .saturating_sub(held.load(Ordering::Acquire));
+                        let left = m.max_requests?.saturating_sub(used);
                         (m.name == member.name).then_some(left)
                     });
                 if let Some(left) = prior {
@@ -1534,7 +1624,7 @@ impl Node {
             ..
         } = &principal
         {
-            if self.keys.claim_replay(provider, key, *ttl) != Some(true) {
+            if self.keys.claim_replay_async(provider, key, *ttl).await != Some(true) {
                 return Err(format!(
                     "the credential in {env} was refused by the auth chain."
                 ));
@@ -2044,7 +2134,8 @@ impl Node {
             } = &principal
             {
                 let exchange = method == "POST" && path == crate::token_exchange::PATH;
-                let claimed = exchange || self.keys.claim_replay(provider, key, *ttl) == Some(true);
+                let claimed = exchange
+                    || self.keys.claim_replay_async(provider, key, *ttl).await == Some(true);
                 if !claimed {
                     return refuse_401(matched, (method, path), out, true).await;
                 }
@@ -2083,7 +2174,7 @@ impl Node {
                 if over {
                     answer_core(out, 413, TOO_LARGE, &[]);
                 } else if path == crate::token_exchange::PATH {
-                    crate::token_exchange::exchange(self, &principal, out);
+                    crate::token_exchange::exchange(self, &principal, out).await;
                 } else {
                     crate::token_exchange::delegate(self, &principal, &request.body, out);
                 }

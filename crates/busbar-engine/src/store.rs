@@ -168,13 +168,17 @@ pub fn plugin_key(caller: Option<&[u8; 32]>, key: &[u8]) -> Vec<u8> {
     out
 }
 
+fn pack_envelope(ver: u8, expires_at: u64, body: &[u8]) -> SecureVec {
+    let mut out = SecureVec::default();
+    out.extend_from_slice(&[ver]);
+    out.extend_from_slice(&expires_at.to_be_bytes());
+    out.extend_from_slice(body);
+    out
+}
+
 /// A plugin record's stored value (rc1 `envelope`): `1 ‖ expires_at (u64 BE) ‖ value`.
 pub fn envelope(expires_at: u64, value: &[u8]) -> SecureVec {
-    let mut out = SecureVec::default();
-    out.extend_from_slice(&[1]);
-    out.extend_from_slice(&expires_at.to_be_bytes());
-    out.extend_from_slice(value);
-    out
+    pack_envelope(1, expires_at, value)
 }
 
 /// A stored plugin record opened (rc1 `opened`): `(expires_at, sealed, body)`; `None` for bytes no owner of the
@@ -288,11 +292,7 @@ pub fn plugin_binding(
 
 /// A sealed plugin record's stored value (rc1 `sealed_envelope`): `2 ‖ expires_at (u64 BE) ‖ sealed`.
 pub fn sealed_envelope(expires_at: u64, sealed: &[u8]) -> SecureVec {
-    let mut out = SecureVec::default();
-    out.extend_from_slice(&[2]);
-    out.extend_from_slice(&expires_at.to_be_bytes());
-    out.extend_from_slice(sealed);
-    out
+    pack_envelope(2, expires_at, sealed)
 }
 
 /// One operation of a commit: a condition the store judges, or a write it applies, all together or none.
@@ -1126,6 +1126,10 @@ pub fn read_principal_head(store: &Arc<CoreStore>) -> Result<Option<String>, Str
     }
 }
 
+fn host_scope(instance: &str) -> Result<Scope, String> {
+    Scope::host_private(instance).map_err(|e| format!("scope: {e:?}"))
+}
+
 /// Reads one host-private record asynchronously on the caller's runtime.
 pub async fn host_get(
     store: &CoreStore,
@@ -1133,7 +1137,7 @@ pub async fn host_get(
     schema: &str,
     key: &[u8],
 ) -> Result<Option<Vec<u8>>, String> {
-    let scope = Scope::host_private(instance).map_err(|e| format!("scope: {e:?}"))?;
+    let scope = host_scope(instance)?;
     store
         .get(&scope, schema, key)
         .await
@@ -1169,7 +1173,7 @@ pub fn host_put_sync(
         value.to_vec(),
     );
     run_sync(store, move |store| async move {
-        let scope = Scope::host_private(&instance).map_err(|e| format!("scope: {e:?}"))?;
+        let scope = host_scope(&instance)?;
         let attempt = store
             .commit_attempt(&[op_put(&scope, &schema, &key, &value)])
             .map_err(|e| format!("store commit build failed: {e:?}"))?;
@@ -1202,16 +1206,8 @@ fn op_put<'a>(scope: &'a Scope, schema: &'a str, key: &'a [u8], value: &'a [u8])
     }
 }
 
-/// Conditionally writes one host-private record synchronously (`expected: None` requires absent).
-pub fn host_cas_sync(
-    store: &Arc<CoreStore>,
-    instance: &str,
-    schema: &str,
-    key: &[u8],
-    expected: Option<&[u8]>,
-    value: &[u8],
-) -> Result<bool, String> {
-    host_cas_batch_sync(store, &[(instance, schema, key, expected, value)])
+fn op_del<'a>(scope: &'a Scope, schema: &'a str, key: &'a [u8]) -> Op<'a> {
+    Op::Delete { scope, schema, key }
 }
 
 /// One host-private CAS write: `(instance, schema, key, expected, value)`.
@@ -1246,18 +1242,14 @@ type OwnedCasOp = (String, String, Vec<u8>, Option<Vec<u8>>, Option<Vec<u8>>);
 async fn host_cas_ops_async(store: &CoreStore, owned: &[OwnedCasOp]) -> Result<bool, String> {
     let scopes: Vec<_> = owned
         .iter()
-        .map(|(i, ..)| Scope::host_private(i).map_err(|e| format!("scope: {e:?}")))
+        .map(|(i, ..)| host_scope(i))
         .collect::<Result<_, _>>()?;
     let mut ops = Vec::with_capacity(owned.len() * 2);
     for (sc, (_, schema, key, exp, val)) in scopes.iter().zip(owned) {
         ops.push(op_cond(sc, schema, key, exp.as_deref()));
         ops.push(match val {
             Some(v) => op_put(sc, schema, key, v),
-            None => Op::Delete {
-                scope: sc,
-                schema,
-                key,
-            },
+            None => op_del(sc, schema, key),
         });
     }
     Ok(store
@@ -1304,30 +1296,41 @@ fn host_cas_ops_sync(store: &Arc<CoreStore>, owned: Vec<OwnedCasOp>) -> Result<b
     })
 }
 
+/// Streams all host-private records under `(instance, schema)` asynchronously, folding each row into `state`.
+pub async fn host_scan_fold<T>(
+    store: &CoreStore,
+    instance: &str,
+    schema: &str,
+    mut state: T,
+    mut visit: impl FnMut(&mut T, &[u8], &[u8]) -> Result<(), String>,
+) -> Result<T, String> {
+    let scope = host_scope(instance)?;
+    let mut after: Option<Vec<u8>> = None;
+    loop {
+        let page = store
+            .scan(&scope, schema, b"", after.as_deref())
+            .await
+            .map_err(|e| format!("store scan failed: {e:?}"))?;
+        for (k, v) in page.rows {
+            visit(&mut state, &k, v.as_slice())?;
+        }
+        let Some(next) = page.next else { break };
+        after = Some(next);
+    }
+    Ok(state)
+}
+
 /// Streams all host-private records under `(instance, schema)` synchronously, folding each row into `state`.
 pub fn host_scan_fold_sync<T: Send + 'static>(
     store: &Arc<CoreStore>,
     instance: &str,
     schema: &str,
-    mut state: T,
-    mut visit: impl FnMut(&mut T, &[u8], &[u8]) -> Result<(), String> + Send + 'static,
+    state: T,
+    visit: impl FnMut(&mut T, &[u8], &[u8]) -> Result<(), String> + Send + 'static,
 ) -> Result<T, String> {
-    let (instance, schema) = (instance.to_owned(), schema.to_owned());
-    run_sync(store, move |store| async move {
-        let scope = Scope::host_private(&instance).map_err(|e| format!("scope: {e:?}"))?;
-        let mut after: Option<Vec<u8>> = None;
-        loop {
-            let page = store
-                .scan(&scope, &schema, b"", after.as_deref())
-                .await
-                .map_err(|e| format!("store scan failed: {e:?}"))?;
-            for (k, v) in page.rows {
-                visit(&mut state, &k, v.as_slice())?;
-            }
-            let Some(next) = page.next else { break };
-            after = Some(next);
-        }
-        Ok(state)
+    let (i, s) = (instance.to_owned(), schema.to_owned());
+    run_sync(store, move |st| async move {
+        host_scan_fold(&st, &i, &s, state, visit).await
     })
 }
 
@@ -1344,7 +1347,46 @@ pub fn check_principal_pending(store: &Arc<CoreStore>) -> Result<Option<Vec<u8>>
     host_get_sync(store, "busbar.principal-namespace", "receipt", b"pending")
 }
 
-/// Claims one replay digest in Store and conditionally deletes swept expired digests only if unrenewed.
+/// Claims one replay digest in Store asynchronously and conditionally deletes swept expired digests only if unrenewed.
+pub async fn host_claim_replay(
+    store: &CoreStore,
+    digest: [u8; 32],
+    now: u64,
+    until: u64,
+    expired: Vec<([u8; 32], u64)>,
+) -> Result<bool, String> {
+    let val = until.to_be_bytes();
+    let prev = host_get(store, "busbar.replay", "replay.v1", &digest).await?;
+    if let Some(ref raw) = prev {
+        let held = <[u8; 8]>::try_from(raw.as_slice())
+            .map(u64::from_be_bytes)
+            .unwrap_or(u64::MAX);
+        if held > now {
+            return Ok(false);
+        }
+    }
+    let scope = host_scope("busbar.replay")?;
+    let applied = store
+        .commit(&[
+            op_cond(&scope, "replay.v1", &digest, prev.as_deref()),
+            op_put(&scope, "replay.v1", &digest, &val),
+        ])
+        .await
+        .map_err(|e| format!("store write: {e:?}"))?
+        == Outcome::Applied;
+    for (old, old_exp) in expired.into_iter().filter(|(o, _)| *o != digest) {
+        let exp_bytes = old_exp.to_be_bytes();
+        let _ = store
+            .commit(&[
+                op_cond(&scope, "replay.v1", &old, Some(&exp_bytes)),
+                op_del(&scope, "replay.v1", &old),
+            ])
+            .await;
+    }
+    Ok(applied)
+}
+
+/// Claims one replay digest in Store synchronously and conditionally deletes swept expired digests only if unrenewed.
 pub fn host_claim_replay_sync(
     store: &Arc<CoreStore>,
     digest: [u8; 32],
@@ -1352,40 +1394,8 @@ pub fn host_claim_replay_sync(
     until: u64,
     expired: Vec<([u8; 32], u64)>,
 ) -> Result<bool, String> {
-    let val = until.to_be_bytes();
-    run_sync(store, move |store| async move {
-        let prev = host_get(&store, "busbar.replay", "replay.v1", &digest).await?;
-        if let Some(ref raw) = prev {
-            let held = <[u8; 8]>::try_from(raw.as_slice())
-                .map(u64::from_be_bytes)
-                .unwrap_or(u64::MAX);
-            if held > now {
-                return Ok(false);
-            }
-        }
-        let scope = Scope::host_private("busbar.replay").map_err(|e| format!("scope: {e:?}"))?;
-        let applied = store
-            .commit(&[
-                op_cond(&scope, "replay.v1", &digest, prev.as_deref()),
-                op_put(&scope, "replay.v1", &digest, &val),
-            ])
-            .await
-            .map_err(|e| format!("store write: {e:?}"))?
-            == Outcome::Applied;
-        for (old, old_exp) in expired.into_iter().filter(|(o, _)| *o != digest) {
-            let exp_bytes = old_exp.to_be_bytes();
-            let _ = store
-                .commit(&[
-                    op_cond(&scope, "replay.v1", &old, Some(&exp_bytes)),
-                    Op::Delete {
-                        scope: &scope,
-                        schema: "replay.v1",
-                        key: &old,
-                    },
-                ])
-                .await;
-        }
-        Ok(applied)
+    run_sync(store, move |st| async move {
+        host_claim_replay(&st, digest, now, until, expired).await
     })
 }
 
@@ -1413,11 +1423,7 @@ pub fn commit_principal_cas(
             }
             PendingMode::ClearIfPresent(Some(prev)) => {
                 ops.push(op_cond(&scope, "receipt", b"pending", Some(prev)));
-                ops.push(Op::Delete {
-                    scope: &scope,
-                    schema: "receipt",
-                    key: b"pending",
-                });
+                ops.push(op_del(&scope, "receipt", b"pending"));
             }
         }
         if let Some(ref ep) = epoch_bytes {
@@ -1801,36 +1807,15 @@ impl PluginRecords {
             }
             let mut native: Vec<Op<'_>> = Vec::with_capacity(seen.len() + ops.len());
             for (key, raw) in seen.iter().zip(&observed) {
-                native.push(match raw {
-                    Some(raw) => Op::Exact {
-                        scope: &scope,
-                        schema: PLUGIN_RECORDS,
-                        key,
-                        value: raw,
-                    },
-                    None => Op::Absent {
-                        scope: &scope,
-                        schema: PLUGIN_RECORDS,
-                        key,
-                    },
-                });
+                native.push(op_cond(&scope, PLUGIN_RECORDS, key, raw.as_deref()));
             }
             for ((op, key), value) in ops.iter().zip(&keys).zip(&stored) {
                 match (op, value) {
                     (RecOp::Put { .. }, Some(value)) => {
-                        native.push(Op::Put {
-                            scope: &scope,
-                            schema: PLUGIN_RECORDS,
-                            key,
-                            value,
-                        });
+                        native.push(op_put(&scope, PLUGIN_RECORDS, key, value));
                     }
                     (RecOp::Del { .. }, _) => {
-                        native.push(Op::Delete {
-                            scope: &scope,
-                            schema: PLUGIN_RECORDS,
-                            key,
-                        });
+                        native.push(op_del(&scope, PLUGIN_RECORDS, key));
                     }
                     _ => {}
                 }

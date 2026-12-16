@@ -209,28 +209,15 @@ pub(crate) async fn run<R: Respond>(
         }
     }
     let mut unit = std::mem::take(&mut client.unit);
-    let mut run_to_meter: Option<(Unit, Vec<(String, u64)>)> = None;
-    if let Some(run_ref) = client.run_usage.take() {
-        let mut run_classes = Vec::new();
-        unit.classes.retain(|(class, micros)| {
-            if matches!(class.as_str(), "per_request" | "per_session") {
-                true
-            } else {
-                run_classes.push((class.clone(), *micros));
-                false
-            }
-        });
-        if let Some(entry) = serving.works.claim_run_usage(&run_ref, subject) {
-            if !run_classes.is_empty() {
-                let mut run_unit = unit.clone();
-                run_unit.request_fees = Some(0);
-                run_unit.money = true;
-                run_unit.key = entry.key.or(run_unit.key);
-                run_unit.group = entry.group.or(run_unit.group);
-                run_to_meter = Some((run_unit, run_classes));
-            }
-        }
-    }
+    let run_to_meter = client.run_usage.take().and_then(|run_ref| {
+        apply_run_usage(
+            &serving.works,
+            subject,
+            &run_ref,
+            route.charges.is_some(),
+            &mut unit,
+        )
+    });
     if let Some(allowed) = &route.charges {
         unit.classes
             .retain(|(class, _)| allowed.iter().any(|name| name == class));
@@ -263,6 +250,56 @@ pub(crate) async fn run<R: Respond>(
     }
     meter.ledger.seal(unit);
     drop(hold);
+}
+
+fn apply_run_usage(
+    works: &crate::pipeline::WorkBook,
+    subject: Option<&str>,
+    run_ref: &str,
+    route_has_charges: bool,
+    unit: &mut Unit,
+) -> Option<(Unit, Vec<(String, u64)>)> {
+    let split_for = match works.claim_run_usage(run_ref, subject) {
+        crate::pipeline::RunClaim::AlreadyClaimed => {
+            unit.classes
+                .retain(|(class, _)| matches!(class.as_str(), "per_request" | "per_session"));
+            return None;
+        }
+        crate::pipeline::RunClaim::Claimed(entry) => Some(entry),
+        crate::pipeline::RunClaim::Missing
+        | crate::pipeline::RunClaim::Expired
+        | crate::pipeline::RunClaim::SubjectMismatch => {
+            if !unit.money || route_has_charges {
+                None
+            } else {
+                return None;
+            }
+        }
+    };
+    let mut run_classes = Vec::new();
+    unit.classes.retain(|(class, micros)| {
+        if matches!(class.as_str(), "per_request" | "per_session") {
+            true
+        } else {
+            run_classes.push((class.clone(), *micros));
+            false
+        }
+    });
+    if run_classes.is_empty() {
+        return None;
+    }
+    let mut run_unit = unit.clone();
+    run_unit.request_fees = Some(0);
+    run_unit.money = true;
+    if let Some(entry) = split_for {
+        if entry.key.is_some() {
+            run_unit.key = entry.key;
+        }
+        if entry.group.is_some() {
+            run_unit.group = entry.group;
+        }
+    }
+    Some((run_unit, run_classes))
 }
 
 /// One `I_ISSUE_FOR_RESOURCE` ask stated by a plane.
@@ -2223,6 +2260,9 @@ async fn walk_members<R: Respond>(
             }) {
                 continue;
             }
+            let Some(budget_guard) = serving.reserve_budget(at) else {
+                continue;
+            };
             any_eligible = true;
             n += 1;
             let attempt_no = u32::try_from(n).unwrap_or(u32::MAX);
@@ -2242,7 +2282,9 @@ async fn walk_members<R: Respond>(
                         .trust
                         .unverified(plane, &member.upstream, distrust_word(verdict))
                 {
-                    ledger.admin("destination_unverified", &resource, "rejected", "kernel");
+                    ledger
+                        .admin_async("destination_unverified", &resource, "rejected", "kernel")
+                        .await;
                 }
                 last = (
                     403,
@@ -2277,7 +2319,7 @@ async fn walk_members<R: Respond>(
                 Ok(Tried::Served { status }) => {
                     serving.leave_lane_with(at, (200..500).contains(&status), breaker);
                     if (200..300).contains(&status) {
-                        serving.spend(at);
+                        budget_guard.keep();
                     }
                     return Ok(());
                 }
@@ -2720,23 +2762,17 @@ async fn exchanges<R: Respond>(
         let in_clear = member.credential.is_some() || !lines.is_empty();
         if matches!(member.scheme.as_str(), "http" | "ws") || member.tls.is_none() {
             if let Some((status, text)) = member.plaintext_refusal(in_clear) {
-                let resource = format!("provider:{}", member.provider);
-                ledger.admin(
-                    "egress.insecure_transport_refused",
-                    &resource,
-                    "rejected",
-                    "kernel",
-                );
+                if serving.should_audit_plaintext_refused(member, crate::trust::now_ms()) {
+                    let res = format!("provider:{}", member.provider);
+                    let act = "egress.insecure_transport_refused";
+                    ledger.admin_async(act, &res, "rejected", "kernel").await;
+                }
                 return Ok(Tried::fail(status, refused::R_NO_ROUTE, text));
             }
             if in_clear && !serving.mark_plaintext_audited(member) {
-                let resource = format!("provider:{}", member.provider);
-                ledger.admin(
-                    "egress.credential_in_clear_admitted",
-                    &resource,
-                    "applied",
-                    "kernel",
-                );
+                let res = format!("provider:{}", member.provider);
+                let act = "egress.credential_in_clear_admitted";
+                ledger.admin_async(act, &res, "applied", "kernel").await;
             }
         }
         let reach = member.egress_reach();
