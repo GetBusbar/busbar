@@ -33,7 +33,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 
 use busbar_config::Settled;
-use busbar_engine::pipeline::whole;
+use busbar_engine::pipeline::{whole, TOO_LARGE, UNAVAILABLE};
 use busbar_engine::{Chain, Link, Node, Outcome, Principal, Serving};
 use busbar_errors::quote;
 use busbar_host::carriers::{Exchange, Request, Respond};
@@ -1025,6 +1025,10 @@ impl Exchange for Admin {
             .filter(|rest| rest.is_empty() || rest.starts_with('/'));
         if let Some((status, body)) = self.node.probe(method, path) {
             whole(out, status, TEXT, body, &[]);
+        } else if request.budget_exhausted {
+            whole(out, 503, JSON, UNAVAILABLE, &[("retry-after", b"1")]);
+        } else if request.over {
+            whole(out, 413, JSON, TOO_LARGE, &[]);
         } else if let Some(owner) = self
             .issuer
             .as_deref()

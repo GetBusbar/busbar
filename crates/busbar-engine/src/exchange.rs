@@ -599,6 +599,21 @@ async fn exchange<'m, R: Respond>(
             let Some(datagram) = serving.datagram.as_ref() else {
                 return Err("no datagram transport available for media rendezvous".into());
             };
+            // Global and per-door association caps, reserved before a UDP socket is bound; held by the call.
+            let Some(assoc_permits) = serving.datagram_caps.try_acquire(route.id) else {
+                drop(session);
+                answer_core(
+                    client.out,
+                    503,
+                    crate::pipeline::UNAVAILABLE,
+                    &[("retry-after", RETRY_AFTER)],
+                );
+                client.unit.status = 503;
+                client.unit.body_bytes = crate::pipeline::UNAVAILABLE.len() as u64;
+                client.unit.end = End::Refused("capacity");
+                client.ended = true;
+                return Ok(());
+            };
             let reach =
                 crate::rendezvous::media_reach(listen, serving.snapshot.outbound_allow_private);
             let (caller_leg, local_desc) =
@@ -657,6 +672,7 @@ async fn exchange<'m, R: Respond>(
                         .standing
                         .take()
                         .map(|s| s.into_owned(node.keys_arc())),
+                    _permits: assoc_permits,
                 });
                 *handed_off = true;
                 return Ok(());
