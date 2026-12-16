@@ -179,3 +179,53 @@ fn a_check_answer_holding_settled_records_or_boot_lines_unstated_is_refused() {
         "x: the answer holds boot lines, but the image does not state FMT_NARRATES"
     );
 }
+
+#[test]
+fn private_reach_covers_both_fetch_urls_and_open_authorities() {
+    use crate::egress::private_reach_covers;
+    assert!(!private_reach_covers(&[], "10.0.0.5:6379"));
+    assert!(private_reach_covers(
+        &["10.0.0.5:6379".to_owned()],
+        "10.0.0.5:6379"
+    ));
+    assert!(!private_reach_covers(
+        &["10.0.0.5:6380".to_owned()],
+        "10.0.0.5:6379"
+    ));
+    assert!(private_reach_covers(
+        &["10.0.0.5".to_owned()],
+        "10.0.0.5:6379"
+    ));
+    assert!(private_reach_covers(
+        &["10.0.0.0/8".to_owned()],
+        "10.0.0.5:6379"
+    ));
+    assert!(private_reach_covers(
+        &["[::1]:6379".to_owned()],
+        "[::1]:6379"
+    ));
+    assert!(private_reach_covers(
+        &["https://10.0.0.5:443".to_owned()],
+        "https://10.0.0.5:443"
+    ));
+    assert!(!private_reach_covers(
+        &["http://10.0.0.5:443".to_owned()],
+        "https://10.0.0.5:443"
+    ));
+    assert!(!private_reach_covers(
+        &["https://10.0.0.5:443".to_owned()],
+        "10.0.0.5:443"
+    ));
+    assert!(private_reach_covers(
+        &["tcp://10.0.0.5:6379".to_owned()],
+        "tcp://10.0.0.5:6379"
+    ));
+    assert!(!private_reach_covers(
+        &["tls://10.0.0.5:6379".to_owned()],
+        "tcp://10.0.0.5:6379"
+    ));
+    assert!(!private_reach_covers(
+        &["https://10.0.0.5".to_owned()],
+        "tcp://10.0.0.5:6379"
+    ));
+}
