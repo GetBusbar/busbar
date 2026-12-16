@@ -1159,4 +1159,74 @@ mod tests {
         assert!(missing.contains(r#""items":[]"#), "{missing}");
         assert!(ledger.audit_from("resource=key%3A999", 0, 10).is_empty());
     }
+
+    #[test]
+    fn try_admin_typed_async_releases_rows_lock_during_io_and_recovers_cas_conflict() {
+        let (store, held) = crate::journal::fixture::store("journal-async-cas");
+        let ledger = Arc::new(Ledger::new(Vec::new(), Vec::new()));
+        ledger
+            .attach_journal_store(Arc::clone(&store))
+            .expect("attach");
+        let (arrived, go) = lock(&held).hold();
+        let l2 = Arc::clone(&ledger);
+        let t = std::thread::spawn(move || {
+            crate::journal::fixture::run(l2.try_admin_typed_async(&AdminRow {
+                action: "egress.insecure_transport_refused",
+                resource: "provider:alpha",
+                outcome: "rejected",
+                actor: "kernel",
+                ..AdminRow::default()
+            }))
+        });
+        arrived.recv().expect("commit reached store");
+        assert!(
+            ledger.journal.rows.try_lock().is_ok(),
+            "journal.rows mutex must not be held across store I/O"
+        );
+        assert!(
+            ledger.audit_from("", 0, 10).is_empty(),
+            "uncommitted row must not be exposed before CAS commit completes"
+        );
+        go.send(()).expect("release commit");
+        t.join().expect("join").expect("row 1 committed");
+        assert_eq!(ledger.audit_from("", 0, 10).len(), 1);
+
+        // Simulate a peer node committing seq 2 directly to the shared Store so our local journal hits CAS conflict.
+        let prev_hash = ledger.journal.rows().2.clone();
+        let (peer_row, _) = build_row(
+            "admin".into(),
+            2,
+            &prev_hash,
+            &AdminRow {
+                action: "key.create",
+                resource: "key:peer",
+                outcome: "applied",
+                actor: "peer",
+                ..AdminRow::default()
+            },
+            now_ms(),
+        );
+        let peer_bytes = encode_stored_row(&peer_row).expect("encode peer row");
+        assert!(crate::journal::fixture::run(st::host_cas(
+            &store,
+            AUDIT_STORE_INSTANCE,
+            "journal.v1.admin",
+            &2u64.to_be_bytes(),
+            None,
+            &peer_bytes,
+        ))
+        .expect("peer cas"));
+
+        crate::journal::fixture::run(ledger.try_admin_typed_async(&AdminRow {
+            action: "egress.insecure_transport_refused",
+            resource: "provider:beta",
+            outcome: "rejected",
+            actor: "kernel",
+            ..AdminRow::default()
+        }))
+        .expect("async retry after peer conflict succeeds at seq 3");
+        let rows = ledger.audit_from("", 0, 10);
+        assert_eq!(rows.len(), 3);
+        assert!(ledger.verify().contains(r#""ok":true"#));
+    }
 }
