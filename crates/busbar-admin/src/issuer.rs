@@ -218,11 +218,10 @@ pub fn judge(settled: &Settled) -> Vec<String> {
                     .to_owned(),
             );
         }
-        if cfg.signing_key.is_none()
-            && !doc
-                .get("auth")
-                .and_then(|a| a.get("signing_key"))
-                .is_some_and(|k| !k.is_null())
+        if !doc
+            .get("auth")
+            .and_then(|a| a.get("signing_key"))
+            .is_some_and(|k| !k.is_null())
         {
             refusals.push(NO_CUSTODY.to_owned());
         }
@@ -382,35 +381,25 @@ pub fn build(settled: &Settled, node: &Node) -> Result<Option<Arc<Issuer>>, Stri
         .get("auth")
         .and_then(|auth| auth.get("signing_key"))
         .is_some_and(|key| !key.is_null());
+    let Some(signing) = settled.signing_key().filter(|_| custody) else {
+        return refused(NO_CUSTODY.to_owned());
+    };
+    let mut seed = busbar_engine::tokens::secret_of(&signing, "auth.signing_key")?;
+    let sealer = busbar_engine::atrest::Sealer::of_material(&seed);
+    seed.fill(0);
+    let sealer = sealer.map_err(|e| format!("issuer: the at-rest key: {e}"))?;
     let der = match key_material {
         Some(der) => der.to_vec(),
-        None if !custody => return refused(NO_CUSTODY.to_owned()),
-        None => match (node.store(), settled.signing_key()) {
-            // rc1: generated once for the deployment, kept in the core store sealed under the at-rest key.
-            (Some(store), Some(signing)) => {
-                let mut seed = busbar_engine::tokens::secret_of(&signing, "auth.signing_key")?;
-                let sealer = busbar_engine::atrest::Sealer::of_material(&seed);
-                seed.fill(0);
-                let sealer = sealer.map_err(|e| format!("issuer: the at-rest key: {e}"))?;
-                let kept = keep::signing_key(store, &sealer)?;
-                say(
-                    "WARN",
-                    "no issuer.signing_key configured; signing with the key generated once for the deployment and \
-                     kept in the core store sealed under core's at-rest key. Set `issuer.signing_key` (a secret \
-                     reference) to hold it in your own secret store.",
-                );
-                kept
-            }
-            _ => {
-                say(
-                    "WARN",
-                    "no issuer.signing_key configured and no store is open: signing with a key generated for this \
-                     process and held in its memory only: a restart, or another node, voids every token it signed. \
-                     Set `issuer.signing_key` (a secret reference) to hold the key in your own secret store.",
-                );
-                Es256Key::generate_pkcs8()?
-            }
-        },
+        None => {
+            let kept_key = keep::signing_key(&kept, &sealer)?;
+            say(
+                "WARN",
+                "no issuer.signing_key configured; signing with the key generated once for the deployment and \
+                 kept in the core store sealed under core's at-rest key. Set `issuer.signing_key` (a secret \
+                 reference) to hold it in your own secret store.",
+            );
+            kept_key
+        }
     };
     let key = Es256Key::from_pkcs8_der(&cfg.key_id, &der)?;
     let origin = admin_origin(&doc, settled);

@@ -361,6 +361,7 @@ pub(crate) fn run(linked: &[Linked], build: Build, args: &[String]) -> ExitCode 
             (String::new(), text, USAGE)
         }
     };
+    crate::self_test_passed();
     let _ = std::io::stdout().lock().write_all(stdout.as_bytes());
     let _ = std::io::stderr().lock().write_all(stderr.as_bytes());
     ExitCode::from(code)
