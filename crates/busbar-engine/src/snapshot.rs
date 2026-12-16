@@ -200,9 +200,10 @@ pub struct BearerLease {
     ttl: std::time::Duration,
     fast: arc_swap::ArcSwapOption<(Secret, std::time::Instant)>,
     state: std::sync::Mutex<(Option<Secret>, std::time::Instant, u8)>,
+    refresh: tokio::sync::Mutex<()>,
 }
 
-/// Outcome of resolving a leased registration bearer (`BearerLease::resolve`).
+/// Outcome of resolving a leased registration bearer (`BearerLease::resolve_async`).
 pub enum Lease {
     Value(String),
     Absent,
@@ -224,34 +225,60 @@ impl BearerLease {
             ttl,
             fast,
             state: std::sync::Mutex::new((initial, now, 0)),
+            refresh: tokio::sync::Mutex::new(()),
         }
     }
 
-    /// Current `Bearer <secret>` header value, or [`Lease::Revoked`] once the source lapsed and was dropped.
-    pub fn resolve(&self, member: &str) -> Lease {
+    fn fresh_or_stale(&self) -> (Option<Lease>, Option<String>) {
+        if let Some((s, _)) = self
+            .fast
+            .load()
+            .as_deref()
+            .filter(|(_, at)| at.elapsed() < self.ttl)
         {
-            let hit = self.fast.load();
-            if let Some((secret, checked)) = hit.as_deref() {
-                if checked.elapsed() < self.ttl {
-                    return Lease::Value(secret.0.clone());
-                }
+            return (Some(Lease::Value(s.0.clone())), None);
+        }
+        let guard = crate::lock_of(&self.state);
+        let (cached, checked, misses) = &*guard;
+        if checked.elapsed() < self.ttl {
+            if let Some(s) = cached.as_ref() {
+                return (Some(Lease::Value(s.0.clone())), None);
+            }
+            if *misses > 0 {
+                return (Some(Lease::Revoked), None);
             }
         }
+        (None, cached.as_ref().map(|s| s.0.clone()))
+    }
+
+    /// Current `Bearer <secret>` header value, or [`Lease::Revoked`] once two consecutive scheduled renewals fail.
+    /// Renewals run asynchronously outside any std lock, with single-flight coalescing and stale-while-revalidate.
+    pub async fn resolve_async(&self, member: &str) -> Lease {
+        let (fresh, stale) = self.fresh_or_stale();
+        if let Some(lease) = fresh {
+            return lease;
+        }
+        let _refresh = match self.refresh.try_lock() {
+            Ok(g) => g,
+            Err(_) => match stale {
+                Some(val) => return Lease::Value(val),
+                None => self.refresh.lock().await,
+            },
+        };
+        if let (Some(lease), _) = self.fresh_or_stale() {
+            return lease;
+        }
+        let resolved = resolve_text_async(&self.key, self.custody.as_ref()).await;
+        let now = std::time::Instant::now();
         let mut guard = crate::lock_of(&self.state);
         let (cached, checked, misses) = &mut *guard;
-        if cached.is_some() && checked.elapsed() < self.ttl {
-            return cached
-                .as_ref()
-                .map_or(Lease::Absent, |s| Lease::Value(s.0.clone()));
-        }
-        let now = std::time::Instant::now();
-        match resolve_text(&self.key, self.custody.as_ref()) {
+        *checked = now;
+        match resolved {
             Some(val) => {
                 let header = format!("Bearer {val}");
                 let secret = Secret(header.clone());
                 self.fast.store(Some(Arc::new((secret.clone(), now))));
                 *cached = Some(secret);
-                *checked = now;
                 *misses = 0;
                 Lease::Value(header)
             }
@@ -264,12 +291,12 @@ impl BearerLease {
                         );
                     }
                     self.fast.store(None);
-                    *checked = now;
                     Lease::Revoked
                 } else {
-                    cached
-                        .as_ref()
-                        .map_or(Lease::Absent, |s| Lease::Value(s.0.clone()))
+                    cached.as_ref().map_or(Lease::Absent, |s| {
+                        self.fast.store(Some(Arc::new((s.clone(), now))));
+                        Lease::Value(s.0.clone())
+                    })
                 }
             }
         }
@@ -340,6 +367,10 @@ pub struct Snapshot {
     pub parties: Vec<(String, busbar_config::Approval)>,
     /// Declared head-field entry-span rules (`D_HEAD_SPAN`), in describe order.
     pub head_spans: Vec<HeadSpan>,
+    /// Operator-declared `outbound.block_private_addresses == false` policy.
+    pub outbound_allow_private: bool,
+    /// Lowercase header field names declared via `D_PROTOCOL_CALLER_CARRIER`, stripped before reaching the plane.
+    pub caller_carriers: Vec<String>,
 }
 
 impl std::fmt::Debug for Snapshot {
@@ -377,6 +408,30 @@ impl Snapshot {
         describe: Records<'_>,
     ) -> Result<Self, Refusal> {
         Self::compile_with(settled, spec, describe, None)
+    }
+
+    fn base_inline(
+        entry: &busbar_config::Entry,
+        spec: Option<&busbar_config::Plane>,
+        max_requests: Option<u64>,
+    ) -> Member {
+        let protocol = entry
+            .protocol
+            .clone()
+            .or_else(|| spec.and_then(|s| s.protocols.first()).cloned())
+            .unwrap_or_default();
+        Member {
+            name: entry.name.clone(),
+            provider: entry.name.clone(),
+            protocol,
+            upstream: entry.name.clone(),
+            max_requests,
+            upstream_name: entry.upstream_name.clone(),
+            provider_json: "{}".to_owned(),
+            params: entry.params.clone(),
+            hooks: entry.hooks.clone(),
+            ..Member::default()
+        }
     }
 
     /// Compiles `spec` against `describe`, resolving `Key::Module` secrets via `custody` when present.
@@ -709,66 +764,34 @@ impl Snapshot {
                     ))),
                     _ => None,
                 };
-                let protocol = entry
-                    .protocol
-                    .clone()
-                    .or_else(|| spec.and_then(|s| s.protocols.first()).cloned())
-                    .unwrap_or_default();
                 members.push(Member {
-                    name: entry.name.clone(),
-                    provider: entry.name.clone(),
-                    protocol,
-                    upstream: entry.name.clone(),
                     scheme: origin.scheme,
                     host: origin.host,
                     port: origin.port,
                     authority: origin.authority,
                     prefix: origin.prefix,
-                    credential: if bearer_lease.is_some() {
-                        None
-                    } else {
-                        initial_bearer
-                    },
+                    credential: bearer_lease.is_none().then_some(initial_bearer).flatten(),
                     bearer_lease,
                     mints: entry.style.clone().filter(|s| s != "bearer"),
                     connection: entry.connection.clone(),
                     connect_callback: entry.connect_callback.clone(),
-                    max_requests,
                     tls,
                     accepts_plaintext: entry.accepts_plaintext
                         || plane_plaintext
                         || settled.upgraded,
-                    upstream_name: entry.upstream_name.clone(),
                     private_reach: entry.allow_private
                         || settled.upgraded
                         || settled.outbound.allow_private,
-                    provider_json: "{}".to_owned(),
-                    params: entry.params.clone(),
-                    hooks: entry.hooks.clone(),
-                    ..Member::default()
+                    ..Self::base_inline(entry, spec, max_requests)
                 });
                 continue;
             }
             if let (None, None, Some(command)) = (provider, url, entry.command.as_ref()) {
-                let protocol = entry
-                    .protocol
-                    .clone()
-                    .or_else(|| spec.and_then(|s| s.protocols.first()).cloned())
-                    .unwrap_or_default();
                 members.push(Member {
-                    name: entry.name.clone(),
-                    provider: entry.name.clone(),
-                    protocol,
-                    upstream: entry.name.clone(),
-                    max_requests,
                     accepts_plaintext: true,
-                    upstream_name: entry.upstream_name.clone(),
                     private_reach: true,
-                    provider_json: "{}".to_owned(),
                     command: Some(command.clone()),
-                    params: entry.params.clone(),
-                    hooks: entry.hooks.clone(),
-                    ..Member::default()
+                    ..Self::base_inline(entry, spec, max_requests)
                 });
                 continue;
             }
@@ -1016,6 +1039,12 @@ impl Snapshot {
                     .and_then(|d| d.str_of("public_url").map(str::to_owned))
             })
             .flatten();
+        let mut caller_carriers: Vec<String> = Vec::new();
+        for (_, field, _) in carriers {
+            if !caller_carriers.iter().any(|c| c == &field) {
+                caller_carriers.push(field);
+            }
+        }
         let plane_bag = settled.bag(plane_spec);
         Ok(Self {
             term: term.to_owned(),
@@ -1038,6 +1067,8 @@ impl Snapshot {
             line_route,
             parties,
             head_spans,
+            outbound_allow_private: settled.outbound.allow_private,
+            caller_carriers,
         })
     }
 
@@ -1416,6 +1447,24 @@ fn resolve_text(
         return std::str::from_utf8(sec.as_slice()).ok().map(str::to_owned);
     }
     key.value()
+}
+
+async fn resolve_text_async(
+    key: &busbar_config::Key,
+    custody: Option<&crate::secrets::SecretCustody>,
+) -> Option<String> {
+    let sec = match custody {
+        Some(c) => trim_secret(key, c.resolve_key_coded(key).await.ok()??),
+        None if matches!(key, busbar_config::Key::File(_)) => {
+            let k = key.clone();
+            tokio::task::spawn_blocking(move || secret_of(&k))
+                .await
+                .ok()
+                .flatten()
+        }
+        None => secret_of(key),
+    };
+    sec.and_then(|s| std::str::from_utf8(s.as_slice()).ok().map(str::to_owned))
 }
 
 /// Whether at least one configured plane declares a `ROUTE_LINE` route (`--stdio`).
@@ -2634,8 +2683,8 @@ pools:
         );
     }
 
-    #[test]
-    fn bearer_lease_fast_path_serves_cached_and_refreshes_after_ttl() {
+    #[tokio::test]
+    async fn bearer_lease_fast_path_serves_cached_and_refreshes_after_ttl() {
         let lease = BearerLease::new(
             busbar_config::Key::Text("secret-v2".into()),
             None,
@@ -2643,7 +2692,7 @@ pools:
             Some(Secret("Bearer secret-v1".into())),
         );
         assert!(matches!(
-            lease.resolve("m"),
+            lease.resolve_async("m").await,
             Lease::Value(ref v) if v == "Bearer secret-v1"
         ));
         let expired = BearerLease::new(
@@ -2653,8 +2702,52 @@ pools:
             Some(Secret("Bearer secret-v1".into())),
         );
         assert!(matches!(
-            expired.resolve("m"),
+            expired.resolve_async("m").await,
             Lease::Value(ref v) if v == "Bearer secret-v2"
+        ));
+    }
+
+    #[tokio::test]
+    async fn bearer_lease_first_miss_grants_full_ttl_grace_before_revoking() {
+        let missing = busbar_config::Key::File(std::path::PathBuf::from(
+            "/nonexistent/busbar-lease-grace-test-secret",
+        ));
+        let ttl = std::time::Duration::from_millis(60);
+        let lease = BearerLease::new(missing, None, ttl, Some(Secret("Bearer cached".into())));
+        // Expire initial lease so the next request triggers the 1st renewal miss.
+        tokio::time::sleep(ttl + std::time::Duration::from_millis(10)).await;
+        assert!(matches!(
+            lease.resolve_async("m").await,
+            Lease::Value(ref v) if v == "Bearer cached"
+        ));
+        // Immediate follow-up requests within the grace TTL MUST still serve the cached secret.
+        assert!(matches!(
+            lease.resolve_async("m").await,
+            Lease::Value(ref v) if v == "Bearer cached"
+        ));
+        assert!(matches!(
+            lease.resolve_async("m").await,
+            Lease::Value(ref v) if v == "Bearer cached"
+        ));
+        // After the full grace TTL elapses, the 2nd scheduled miss revokes the credential.
+        tokio::time::sleep(ttl + std::time::Duration::from_millis(10)).await;
+        assert!(matches!(lease.resolve_async("m").await, Lease::Revoked));
+        // Stale-while-revalidate: while a refresh is held, concurrent callers receive stale cached value.
+        let swr = BearerLease::new(
+            busbar_config::Key::Text("new-secret".into()),
+            None,
+            std::time::Duration::ZERO,
+            Some(Secret("Bearer stale".into())),
+        );
+        let hold = swr.refresh.lock().await;
+        assert!(matches!(
+            swr.resolve_async("m").await,
+            Lease::Value(ref v) if v == "Bearer stale"
+        ));
+        drop(hold);
+        assert!(matches!(
+            swr.resolve_async("m").await,
+            Lease::Value(ref v) if v == "Bearer new-secret"
         ));
     }
 }

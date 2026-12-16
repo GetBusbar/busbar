@@ -371,16 +371,14 @@ impl Admin {
                 config: &applied_text,
                 providers: providers_text.as_deref(),
             });
-            let settled = match busbar_config::load::read_with(
-                &applied_text,
-                &catalog,
-                self.providers_path.clone(),
-            ) {
+            let path = self.providers_path.clone();
+            let settled = match busbar_config::load::read_with(&applied_text, &catalog, path) {
                 Ok(s) => s,
                 Err(r) => return invalid(r.to_string()),
             };
-            let fut = self.next_with(settled, false, overlay, Some(catalog), Some(request));
-            match Box::pin(fut).await {
+            match Box::pin(self.next_with(settled, false, overlay, Some(catalog), Some(request)))
+                .await
+            {
                 Ok(v) => v,
                 Err(refused) => return refused,
             }
@@ -1039,16 +1037,14 @@ impl Admin {
                     return self.cleared_answer(section, true, self.groups.publish());
                 }
                 let clear_op = had_overlay.then_some(OverlayOp::Clear);
-                let settled = match busbar_config::load::read_with(
-                    &self.boot_source,
-                    &disk,
-                    self.providers_path.clone(),
-                ) {
+                let path = self.providers_path.clone();
+                let settled = match busbar_config::load::read_with(&self.boot_source, &disk, path) {
                     Ok(s) => s,
                     Err(r) => return invalid(r.to_string()),
                 };
-                let fut = self.next_with(settled, false, clear_op, Some(disk), Some(request));
-                match Box::pin(fut).await {
+                match Box::pin(self.next_with(settled, false, clear_op, Some(disk), Some(request)))
+                    .await
+                {
                     Ok(v) => self.cleared_answer(section, true, v),
                     Err(e) => e,
                 }

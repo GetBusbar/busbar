@@ -40,9 +40,7 @@ pub(crate) struct Judged {
 
 /// Judges `doc` (the interpolated config document) and its provider library.
 pub(crate) fn judge(doc: &Value, providers: &[Provider]) -> Judged {
-    let stamped = doc.get("config_version").is_some();
-    let mut refusals = Vec::new();
-    // Explicit empty admin chain: refused naming `auth.admin_auth` even beside an empty data chain.
+    let (mut refusals, stamped) = (Vec::new(), doc.get("config_version").is_some());
     if doc.at_seq("auth", "admin_auth").is_some_and(Vec::is_empty) {
         refusals.push(coded(3115, "auth.admin_auth is empty: no verifier".into()));
     }
@@ -74,6 +72,7 @@ pub(crate) fn judge(doc: &Value, providers: &[Provider]) -> Judged {
     }
     acceptances(doc, &mut refusals);
     budgets(doc, &mut refusals);
+    crate::money::judge_groups(doc, &mut refusals);
     browser_login(doc, &mut refusals);
     published_names(doc, &mut refusals);
     crate::exports::judge(doc, &mut refusals);
@@ -85,10 +84,8 @@ pub(crate) fn judge(doc: &Value, providers: &[Provider]) -> Judged {
         .at_str("store", "module")
         .is_some_and(|m| m.trim().is_empty())
     {
-        refusals.push(coded(
-            3120,
-            "store.module must be non-empty; name the configured Store plugin".into(),
-        ));
+        let msg = "store.module must be non-empty; name the configured Store plugin".into();
+        refusals.push(coded(3120, msg));
     }
     for provider in providers {
         refusals.extend(provider.acceptance_refused.clone());
@@ -503,31 +500,26 @@ fn storeless(doc: &Value, out: &mut Vec<String>) {
     if doc.get("store").is_some_and(|s| !s.is_null()) {
         return;
     }
-    if let Some(chain) = doc.at_seq("auth", "chain") {
-        for entry in chain {
-            let name = entry
-                .as_str()
-                .or_else(|| entry.str_of("name").or_else(|| entry.str_of("module")));
-            let module = entry.str_of("module").or(name);
-            if let (Some(name), Some("keys")) = (name, module) {
-                out.push(format!(
-                    "auth.chain names `{name}`: keys minted by the admin API are kept in the store, and {REMEDY}, \
-                     or take `{name}` out of auth.chain"
-                ));
-            }
+    for entry in doc.at_seq("auth", "chain").into_iter().flatten() {
+        let name = entry
+            .as_str()
+            .or_else(|| entry.str_of("name").or_else(|| entry.str_of("module")));
+        if let (Some(name), Some("keys")) = (name, entry.str_of("module").or(name)) {
+            out.push(format!(
+                "auth.chain names `{name}`: keys minted by the admin API are kept in the store, and {REMEDY}, \
+                 or take `{name}` out of auth.chain"
+            ));
         }
     }
-    if let Some(groups) = doc.map_of("groups") {
-        for (name, group) in groups {
-            let Some(name) = name.as_str() else {
-                continue;
-            };
-            if group.seq_of("limits").is_some_and(|l| !l.is_empty()) {
-                out.push(format!(
-                    "groups.{name} sets limits: a group's usage and spend are kept in the store, and {REMEDY}, \
-                     or remove groups.{name}.limits"
-                ));
-            }
+    for (name, group) in doc.map_of("groups").into_iter().flatten() {
+        if let Some(name) = name
+            .as_str()
+            .filter(|_| group.seq_of("limits").is_some_and(|l| !l.is_empty()))
+        {
+            out.push(format!(
+                "groups.{name} sets limits: a group's usage and spend are kept in the store, and {REMEDY}, \
+                 or remove groups.{name}.limits"
+            ));
         }
     }
 }
@@ -555,13 +547,10 @@ fn browser_login(doc: &Value, out: &mut Vec<String>) {
             ));
         }
         if !has_public_url {
-            out.push(coded(
-                3113,
-                format!(
-                    "identity-providers.{}.browser_login requires top-level `public_url`",
-                    name.as_str().unwrap_or_default()
-                ),
-            ));
+            let id = name.as_str().unwrap_or_default();
+            let msg =
+                format!("identity-providers.{id}.browser_login requires top-level `public_url`");
+            out.push(coded(3113, msg));
         }
     }
 }
@@ -586,20 +575,13 @@ fn published_names(doc: &Value, out: &mut Vec<String>) {
         };
         let mut seen: Vec<(String, String)> = Vec::new();
         for (server, def) in named(servers) {
-            let Some(def_map) = def.as_mapping() else {
-                continue;
-            };
-            for (family, caps_val) in named(def_map) {
+            for (family, caps_val) in def.as_mapping().map(named).into_iter().flatten() {
                 if !family.ends_with("_allow") {
                     continue;
                 }
-                let Some(caps) = caps_val.as_mapping() else {
-                    continue;
-                };
-                for (capability, allow) in named(caps) {
-                    let renamed = allow.str_of("publish_as");
+                for (capability, allow) in caps_val.as_mapping().map(named).into_iter().flatten() {
                     let at = format!("{term}.{server}.{family}.{capability}");
-                    let (name, claim) = match renamed {
+                    let (name, claim) = match allow.str_of("publish_as") {
                         Some(name) => (name.to_owned(), format!("`{at}.publish_as:`")),
                         None => (
                             format!("{server}_{capability}"),
@@ -625,12 +607,9 @@ fn published_names(doc: &Value, out: &mut Vec<String>) {
 
 /// Whether `value` is a secret reference (`{env: ..}` or `{file: ..}`).
 fn is_reference(value: &Value) -> bool {
-    value.as_mapping().is_some_and(|pairs| {
-        pairs.len() == 1
-            && pairs
-                .first()
-                .is_some_and(|(k, _)| matches!(k.as_str(), Some("env" | "file")))
-    })
+    value
+        .as_mapping()
+        .is_some_and(|p| p.len() == 1 && matches!(p[0].0.as_str(), Some("env" | "file")))
 }
 
 /// The first position under `value` (`.`-joined) holding a secret reference; a `{literal: ..}` is not crossed.
@@ -846,9 +825,7 @@ fn budgets(doc: &Value, out: &mut Vec<String>) {
             ));
         }
         if !b.is_sorted() {
-            out.push(format!(
-                "limits.reasoning_effort_budgets must be ascending (minimal <= low <= medium <= high); got {got}"
-            ));
+            out.push(format!("limits.reasoning_effort_budgets must be ascending (minimal <= low <= medium <= high); got {got}"));
         }
     }
 }
@@ -919,9 +896,7 @@ fn ranges(doc: &Value, out: &mut Vec<String>) {
     let rows = rows.chain(after.iter().map(one));
     for (least, most, text) in rows.chain([(0, u64::MAX >> 3, INBOUND)]) {
         let name = text.split(' ').next().unwrap_or_default();
-        let Some(v) = number(name) else {
-            continue;
-        };
+        let Some(v) = number(name) else { continue };
         let endless = name == "limits.caller_watch_reauth_s"
             && now.checked_add(std::time::Duration::from_secs(v)).is_none();
         if endless || !(least..=most).contains(&v) {
@@ -949,26 +924,23 @@ fn instance_ids(doc: &Value, out: &mut Vec<String>) {
             .map_of(section)
             .into_iter()
             .flatten()
-            .filter_map(|(name, _)| name.as_str())
+            .filter_map(|(n, _)| n.as_str())
             .collect();
         if matches!(section, "hooks" | "providers") {
             names.sort();
             names.dedup();
         }
         for id in names {
-            let position = format!("{section}.{id}");
+            let pos = format!("{section}.{id}");
             if CORE_INSTANCES.split(' ').any(|c| c == id) {
+                out.push(format!("instance id \"{id}\" is reserved for the core instance core/{id}; rename {pos}"));
+            } else if let Some((_, first)) = seen.iter().find(|(n, _)| *n == id) {
                 out.push(format!(
-                    "instance id \"{id}\" is reserved for the core instance core/{id}; rename {position}"
-                ));
-                continue;
-            }
-            match seen.iter().find(|(name, _)| *name == id) {
-                Some((_, first)) => out.push(format!(
-                    "instance id \"{id}\" is used by both {first} and {position}; instance ids are unique across \
+                    "instance id \"{id}\" is used by both {first} and {pos}; instance ids are unique across \
                      the deployment in 1.6, rename one"
-                )),
-                None => seen.push((id, position)),
+                ));
+            } else {
+                seen.push((id, pos));
             }
         }
     }

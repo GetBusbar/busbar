@@ -44,27 +44,61 @@ pub enum Metric {
     Unit,
 }
 
+const METRICS: [(Metric, &str); 5] = [
+    (Metric::Requests, "requests"),
+    (Metric::Tokens, "tokens"),
+    (Metric::Budget, "budget"),
+    (Metric::Concurrent, "concurrent"),
+    (Metric::Unit, "unit"),
+];
+
 impl Metric {
     /// The metric's word.
     pub fn word(self) -> &'static str {
-        match self {
-            Metric::Requests => "requests",
-            Metric::Tokens => "tokens",
-            Metric::Budget => "budget",
-            Metric::Concurrent => "concurrent",
-            Metric::Unit => "unit",
-        }
+        METRICS[self as usize].1
     }
 
     /// The metric a limit's word names.
     pub fn of(word: &str) -> Option<Metric> {
-        match word {
-            "requests" => Some(Metric::Requests),
-            "tokens" => Some(Metric::Tokens),
-            "budget" => Some(Metric::Budget),
-            "concurrent" => Some(Metric::Concurrent),
-            _ => None,
-        }
+        METRICS[..4]
+            .iter()
+            .find(|(_, w)| *w == word)
+            .map(|(m, _)| *m)
+    }
+}
+
+/// A limit's rolling window (`minute`, `hour`, `day`, `month`) or lifetime (`total`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Per {
+    Minute,
+    Hour,
+    Day,
+    Month,
+    Total,
+}
+
+const PER_TABLE: [(Per, &str, Option<u64>); 5] = [
+    (Per::Minute, "minute", Some(60)),
+    (Per::Hour, "hour", Some(3600)),
+    (Per::Day, "day", Some(86_400)),
+    (Per::Month, "month", Some(30 * 86_400)),
+    (Per::Total, "total", None),
+];
+
+impl Per {
+    /// Parses a `per` word; rejects typos or unknown windows.
+    pub fn parse(word: &str) -> Option<Self> {
+        PER_TABLE
+            .iter()
+            .find(|(_, w, _)| *w == word)
+            .map(|(p, _, _)| *p)
+    }
+    pub fn word(self) -> &'static str {
+        PER_TABLE[self as usize].1
+    }
+    /// Window length in seconds (`total`: none).
+    pub fn seconds(self) -> Option<u64> {
+        PER_TABLE[self as usize].2
     }
 }
 
@@ -75,8 +109,8 @@ pub struct Limit {
     /// Declared unit or sum name when `metric == Metric::Unit` (e.g. `unit_points`).
     pub unit: Option<String>,
     pub amount: u128,
-    /// The window's word (`minute`, `hour`, `day`, `month`, `total`); `None` for `concurrent`.
-    pub per: Option<String>,
+    /// The window (`minute`, `hour`, `day`, `month`, `total`); `None` for `concurrent` or omitted.
+    pub per: Option<Per>,
     /// The window's length in seconds; `None` for `total` and `concurrent` (never rolls).
     pub per_s: Option<u64>,
     /// `on_exhaustion: finish`: let an already-admitted live session finish instead of cutting mid-stream.
@@ -85,20 +119,20 @@ pub struct Limit {
 
 impl Limit {
     /// A limit of `amount` on `metric` per the window `per` (`concurrent` has none).
-    pub fn new(metric: Metric, amount: u64, per: Option<&str>) -> Self {
+    pub fn new(metric: Metric, amount: u64, per: Option<Per>) -> Self {
         let per = per.filter(|_| metric != Metric::Concurrent);
         Self {
             metric,
             unit: None,
             amount: u128::from(amount),
-            per: per.map(str::to_owned),
-            per_s: per.and_then(window),
+            per,
+            per_s: per.and_then(Per::seconds),
             finish_on_exhaustion: false,
         }
     }
 
     /// A limit of `amount` on a plane-declared ledger unit or sum `name` per the window `per`.
-    pub fn on_unit(name: &str, amount: u64, per: Option<&str>) -> Self {
+    pub fn on_unit(name: &str, amount: u64, per: Option<Per>) -> Self {
         Self {
             unit: Some(name.to_owned()),
             ..Self::new(Metric::Unit, amount, per)
@@ -110,17 +144,45 @@ impl Limit {
         self.unit.as_deref().unwrap_or_else(|| self.metric.word())
     }
 
-    /// A limit from rc1's explicit `LimitView` text (`{"metric", "amount", "per"}`, as the admin API states it).
+    /// A limit from rc1's explicit `LimitView` text (`{"metric", "amount", "per", ...}`, as the admin API states it).
     pub fn of_view(view: &str) -> Option<Self> {
-        let value = document(view).ok()?;
-        let word = value.get("metric")?.as_str()?;
-        let amount = value.get("amount")?.as_u64()?;
-        let per = value.str_of("per");
-        match Metric::of(word) {
-            Some(metric) => Some(Self::new(metric, amount, per)),
-            None if !word.is_empty() => Some(Self::on_unit(word, amount, per)),
-            None => None,
+        let v = document(view).ok()?;
+        let mut lim = limit_for(
+            v.get("metric")?.as_str()?,
+            v.str_of("of").filter(|s| !s.is_empty()),
+            v.get("amount")?.as_u64()?,
+            parse_per_field(&v)?,
+        )?;
+        lim.finish_on_exhaustion = v.str_of("on_exhaustion") == Some("finish");
+        Some(lim)
+    }
+}
+
+fn parse_per_field(v: &Value) -> Option<Option<Per>> {
+    match v.get("per").filter(|v| !v.is_null()) {
+        Some(v) => Per::parse(v.as_str()?).map(Some),
+        None => Some(None),
+    }
+}
+
+fn limit_for(word: &str, of: Option<&str>, amount: u64, per: Option<Per>) -> Option<Limit> {
+    let by_word = |w: &str| {
+        Metric::of(w)
+            .map(|m| Limit::new(m, amount, per))
+            .or_else(|| (!w.is_empty()).then(|| Limit::on_unit(w, amount, per)))
+    };
+    match (word, of) {
+        ("budget", Some("usd" | "cost")) | ("amount", Some("usd" | "cost")) => {
+            Some(Limit::new(Metric::Budget, amount, per))
         }
+        ("budget", Some("requests")) => Some(Limit::new(Metric::Requests, amount, per)),
+        ("budget", Some(of)) => Some(Limit {
+            unit: Some(of.to_owned()),
+            ..Limit::new(Metric::Budget, amount, per)
+        }),
+        ("amount", Some(of)) => by_word(of),
+        ("amount", None) => None,
+        _ => by_word(word),
     }
 }
 
@@ -144,14 +206,22 @@ fn nanos(value: &Value) -> Option<u128> {
     (rounded.is_finite() && (0.0..u128::MAX as f64).contains(&rounded)).then_some(rounded as u128)
 }
 
-/// The window length of `per`, in seconds (`total`: none).
-fn window(per: &str) -> Option<u64> {
-    match per {
-        "minute" => Some(60),
-        "hour" => Some(3600),
-        "day" => Some(86_400),
-        "month" => Some(30 * 86_400),
-        _ => None,
+/// Validates `groups.<name>.limits` and `child_default.limits` `per` windows during config load.
+pub(crate) fn judge_groups(doc: &Value, out: &mut Vec<String>) {
+    let bad = |v: &Value| !v.is_null() && v.as_str().and_then(Per::parse).is_none();
+    for (name, entry) in doc.map_of("groups").into_iter().flatten() {
+        let Some(name) = name.as_str() else { continue };
+        let child = entry.get("child_default").and_then(|c| c.seq_of("limits"));
+        for limit in entry
+            .seq_of("limits")
+            .into_iter()
+            .flatten()
+            .chain(child.into_iter().flatten())
+        {
+            if limit.get("per").is_some_and(bad) {
+                out.push(format!("groups.{name}.limits: invalid `per` (expected minute, hour, day, month, or total)"));
+            }
+        }
     }
 }
 
@@ -174,7 +244,7 @@ impl Settled {
 
     /// The `groups:` entries, in config order, each with the limits it states.
     pub fn limit_groups(&self) -> Vec<Group> {
-        limit_groups(&self.source.0)
+        parse_limit_groups(&self.source.0)
     }
 
     /// `audit.seal_every`: the notary's stamp cadence in milliseconds, 1 to 1000 (rc1's default, 1).
@@ -186,13 +256,7 @@ impl Settled {
 
     /// The `groups:` entries stating `enabled: false` (frozen: every request through one is refused).
     pub fn frozen_groups(&self) -> Vec<String> {
-        self.document()
-            .map_of("groups")
-            .into_iter()
-            .flatten()
-            .filter(|(_, entry)| entry.bool_of("enabled") == Some(false))
-            .filter_map(|(name, _)| name.as_str().map(str::to_owned))
-            .collect()
+        parse_frozen_groups(&self.source.0)
     }
 }
 
@@ -215,23 +279,27 @@ impl Priced {
     /// (its first walk kind, else its root term).
     pub fn of(declared: &busbar_host::image::Declared) -> Option<Self> {
         let term = declared.term.clone()?;
-        let stated = |slot: &str| {
-            let label = declared.labels.iter().find(|(named, _)| named == slot);
-            label.map(|(_, word)| word.clone())
+        let stated = |s: &str| {
+            declared
+                .labels
+                .iter()
+                .find(|(n, _)| n == s)
+                .map(|(_, w)| w.clone())
         };
         let (member, members) = match stated("noun.member").or_else(|| stated("member_label")) {
-            Some(member) => {
-                let members = stated("noun.members").unwrap_or_else(|| format!("{member}s"));
-                (member, members)
+            Some(m) => {
+                let ms = stated("noun.members").unwrap_or_else(|| format!("{m}s"));
+                (m, ms)
             }
             None => ("member".to_owned(), "members".to_owned()),
         };
+        let subject = declared
+            .kinds
+            .first()
+            .cloned()
+            .unwrap_or_else(|| term.clone());
         Some(Self {
-            subject: declared
-                .kinds
-                .first()
-                .cloned()
-                .unwrap_or_else(|| term.clone()),
+            subject,
             term,
             things: declared.things.clone(),
             sums: declared.sums.clone(),
@@ -247,26 +315,20 @@ fn read_rate_card(text: &str, term: &str, legacy: bool) -> RateCard {
     let Ok(doc) = document(text) else {
         return RateCard::default();
     };
-    let block = doc.get(term);
-    let root = legacy.then_some(&doc);
+    let (block, root) = (doc.get(term), legacy.then_some(&doc));
     let rates = block
         .and_then(|b| b.get("rate_card"))
         .or_else(|| root.and_then(|d| d.get("rate_card")));
     let mut rate_card = RateCard::default();
     for (lane, entry) in rates.and_then(Value::as_mapping).into_iter().flatten() {
-        let Some(lane) = lane.as_str() else {
-            continue;
-        };
+        let Some(lane) = lane.as_str() else { continue };
         let units = entry.get("units").unwrap_or(entry);
         let mut rates: Vec<(String, u128)> = units
             .pairs()
             .iter()
-            .filter_map(|(class, rate)| {
-                let class = class.as_str()?;
-                Some((
-                    class.strip_suffix("_utok").unwrap_or(class).to_owned(),
-                    nanos(rate)?,
-                ))
+            .filter_map(|(c, r)| {
+                let c = c.as_str()?;
+                Some((c.strip_suffix("_utok").unwrap_or(c).to_owned(), nanos(r)?))
             })
             .collect();
         if entry.get("units").is_none() {
@@ -274,14 +336,13 @@ fn read_rate_card(text: &str, term: &str, legacy: bool) -> RateCard {
         }
         rate_card.lanes.push((lane.to_owned(), rates));
     }
-    let fee = block
-        .and_then(|b| b.get("fees"))
-        .and_then(|fees| fees.get("per_request"))
+    let fees = block.and_then(|b| b.get("fees"));
+    let fee = fees
+        .and_then(|f| f.get("per_request"))
         .or_else(|| root.and_then(|d| d.get("per_request_fee")));
     rate_card.fee_minor = fee.and_then(Value::as_u64).map_or(0, u128::from);
-    rate_card.session_fee_minor = block
-        .and_then(|b| b.get("fees"))
-        .and_then(|fees| fees.get("per_session"))
+    rate_card.session_fee_minor = fees
+        .and_then(|f| f.get("per_session"))
         .and_then(Value::as_u64)
         .map_or(0, u128::from);
     rate_card
@@ -290,82 +351,77 @@ fn read_rate_card(text: &str, term: &str, legacy: bool) -> RateCard {
 /// A 1.5.5 lane (`<class>_utok` per token, no `units:`) as 1.5.5 billed it: every cache write it does not price at
 /// its input rate (`cache_write` and its TTL partitions).
 fn lift_1_5_5(rates: &mut Vec<(String, u128)>) {
-    let Some(input) = rates
-        .iter()
-        .find(|(class, _)| class == "input")
-        .map(|(_, rate)| *rate)
-    else {
-        return;
-    };
-    for class in ["cache_write", "cache_write_30m", "cache_write_12h"] {
-        if !rates.iter().any(|(stated, _)| stated == class) {
-            rates.push((class.to_owned(), input));
+    if let Some(input) = rates.iter().find(|(c, _)| c == "input").map(|(_, r)| *r) {
+        for class in ["cache_write", "cache_write_30m", "cache_write_12h"] {
+            if !rates.iter().any(|(stated, _)| stated == class) {
+                rates.push((class.to_owned(), input));
+            }
         }
     }
 }
 
-/// [`Settled::limit_groups`] of the document `text`.
-fn limit_groups(text: &str) -> Vec<Group> {
+/// [`Settled::frozen_groups`] of the config document `text`.
+pub fn parse_frozen_groups(text: &str) -> Vec<String> {
+    let Ok(doc) = document(text) else {
+        return Vec::new();
+    };
+    doc.map_of("groups")
+        .into_iter()
+        .flatten()
+        .filter(|(_, entry)| entry.bool_of("enabled") == Some(false))
+        .filter_map(|(name, _)| name.as_str().map(str::to_owned))
+        .collect()
+}
+
+/// [`Settled::limit_groups`] of the config document `text`.
+pub fn parse_limit_groups(text: &str) -> Vec<Group> {
     let Ok(doc) = document(text) else {
         return Vec::new();
     };
     let mut out = Vec::new();
-    let groups = doc.map_of("groups");
-    for (name, entry) in groups.into_iter().flatten() {
-        let Some(name) = name.as_str() else {
-            continue;
-        };
+    for (name, entry) in doc.map_of("groups").into_iter().flatten() {
+        let Some(name) = name.as_str() else { continue };
         let mut group = Group {
             name: name.to_owned(),
             parent: entry.str_of("parent").map(str::to_owned),
             limits: Vec::new(),
         };
-        let limits = entry.seq_of("limits");
-        for limit in limits.into_iter().flatten() {
-            let per = limit.str_of("per");
+        for limit in entry.seq_of("limits").into_iter().flatten() {
+            let Some(per) = parse_per_field(limit) else {
+                continue;
+            };
             let finish = limit.str_of("on_exhaustion") == Some("finish");
-            if let (Some(of), Some(amount)) = (limit.str_of("of"), limit.u64_of("budget")) {
-                if !of.is_empty() {
-                    let mut entry = Limit::new(Metric::Budget, amount, per);
-                    entry.unit = Some(of.to_owned());
-                    entry.finish_on_exhaustion = finish;
-                    group.limits.push(entry);
-                    continue;
-                }
-            }
-            let stated = [
-                Metric::Requests,
-                Metric::Tokens,
-                Metric::Budget,
-                Metric::Concurrent,
-            ]
-            .into_iter()
-            .find_map(|metric| Some((metric, limit.get(metric.word())?.as_u64()?)));
-            if let Some((metric, amount)) = stated {
-                let mut entry = Limit::new(metric, amount, per);
+            let made = if let (Some(of), Some(amt)) = (
+                limit.str_of("of").filter(|s| !s.is_empty()),
+                limit.u64_of("budget"),
+            ) {
+                limit_for("budget", Some(of), amt, per)
+            } else if let Some((m, amt)) = METRICS[..4]
+                .iter()
+                .find_map(|&(m, w)| Some((m, limit.get(w)?.as_u64()?)))
+            {
+                Some(Limit::new(m, amt, per))
+            } else if let (Some(of), Some(amt)) = (
+                limit.str_of("of").filter(|s| !s.is_empty()),
+                limit.u64_of("amount"),
+            ) {
+                limit_for("amount", Some(of), amt, per)
+            } else {
+                const META: &str = "per action on_exceeded on_exhaust on_exhaustion on_session_exhaust downgrade_to member_set reserve of amount hard soft burst mode window currency";
+                limit.as_mapping().and_then(|map| {
+                    map.iter().find_map(|(k, v)| {
+                        let k = k.as_str()?;
+                        (!META.split(' ').any(|w| w == k)).then_some(Limit::on_unit(
+                            k,
+                            v.as_u64()?,
+                            per,
+                        ))
+                    })
+                })
+            };
+            if let Some(mut entry) = made {
                 entry.finish_on_exhaustion = finish;
                 group.limits.push(entry);
-            } else if let (Some(of), Some(amount)) = (limit.str_of("of"), limit.u64_of("amount")) {
-                let mut made = match Metric::of(of) {
-                    Some(metric) => Some(Limit::new(metric, amount, per)),
-                    None if !of.is_empty() => Some(Limit::on_unit(of, amount, per)),
-                    None => None,
-                };
-                if let Some(entry) = made.as_mut() {
-                    entry.finish_on_exhaustion = finish;
-                    group.limits.push(entry.clone());
-                }
-            } else if let Some(map) = limit.as_mapping() {
-                const META: &str =
-                    "per action on_exceeded on_exhaustion reserve of amount hard soft burst";
-                if let Some((unit, amount)) = map.iter().find_map(|(k, v)| {
-                    let k = k.as_str()?;
-                    (!META.split(' ').any(|w| w == k)).then_some((k, v.as_u64()?))
-                }) {
-                    let mut entry = Limit::on_unit(unit, amount, per);
-                    entry.finish_on_exhaustion = finish;
-                    group.limits.push(entry);
-                }
             }
         }
         out.push(group);
@@ -394,7 +450,7 @@ mod tests {
 
     #[test]
     fn a_group_states_its_parent_and_limits() {
-        let groups = limit_groups(
+        let groups = parse_limit_groups(
             "groups:\n  a:\n    limits:\n      - { budget: 2, per: day }\n      - { concurrent: 1 }\n  b:\n    parent: a\n",
         );
         assert_eq!(groups.len(), 2);
@@ -408,5 +464,120 @@ mod tests {
     fn huge_float_rate_does_not_saturate_to_u128_max() {
         let v: Value = busbar_plugin_sdk::yaml::from_str("1e100").expect("yaml");
         assert_eq!(nanos(&v), None);
+    }
+
+    #[test]
+    fn invalid_per_is_rejected_by_config_load_of_view_and_limit_groups() {
+        for bad in ["week", "daily", "Day", "YEAR", ""] {
+            assert!(Per::parse(bad).is_none(), "should reject `{bad}`");
+            let view = format!(r#"{{"metric":"requests","amount":10,"per":"{bad}"}}"#);
+            assert!(
+                Limit::of_view(&view).is_none(),
+                "of_view should reject `{bad}`"
+            );
+            let yaml = format!(
+                "config_version: \"1.6.0\"\nstore: {{ module: memory }}\nauth: {{ chain: [anonymous] }}\ngroups:\n  g:\n    limits:\n      - {{ requests: 10, per: \"{bad}\" }}\n"
+            );
+            let doc = document(&yaml).expect("yaml");
+            let mut refusals = Vec::new();
+            judge_groups(&doc, &mut refusals);
+            assert!(!refusals.is_empty(), "judge_groups should reject `{bad}`");
+            let settled = crate::load::read(&yaml).expect("parse yaml");
+            assert!(
+                settled.refusals.iter().any(|r| r.contains("invalid `per`")),
+                "config read should refuse `{bad}`: {:?}",
+                settled.refusals
+            );
+            let parsed = parse_limit_groups(&yaml);
+            assert!(
+                parsed[0].limits.is_empty(),
+                "limit_groups must not admit `{bad}`"
+            );
+        }
+        // Non-string per is also rejected.
+        assert!(Limit::of_view(r#"{"metric":"requests","amount":10,"per":60}"#).is_none());
+        let doc_num = document("groups:\n  g:\n    child_default:\n      limits:\n        - { requests: 5, per: 60 }\n").expect("yaml");
+        let mut refusals = Vec::new();
+        judge_groups(&doc_num, &mut refusals);
+        assert!(!refusals.is_empty());
+
+        for good in ["minute", "hour", "day", "month", "total"] {
+            assert!(Per::parse(good).is_some(), "should accept `{good}`");
+            let view = format!(r#"{{"metric":"requests","amount":10,"per":"{good}"}}"#);
+            let lim = Limit::of_view(&view).expect("valid of_view");
+            assert_eq!(lim.per.map(Per::word), Some(good));
+            let yaml =
+                format!("groups:\n  g:\n    limits:\n      - {{ requests: 10, per: {good} }}\n");
+            let doc = document(&yaml).expect("yaml");
+            let mut ok_refusals = Vec::new();
+            judge_groups(&doc, &mut ok_refusals);
+            assert!(
+                ok_refusals.is_empty(),
+                "judge_groups should accept `{good}`"
+            );
+            assert_eq!(parse_limit_groups(&yaml)[0].limits.len(), 1);
+        }
+    }
+
+    #[test]
+    fn of_usd_cost_and_requests_map_to_money_budget_and_requests() {
+        let yaml = "\
+groups:
+  acme:
+    limits:
+      - { budget: 1000, of: usd, per: month }
+      - { budget: 500, of: cost, per: day, on_exhaustion: finish }
+      - { of: cost, amount: 250, per: day }
+      - { of: usd, amount: 125, per: hour }
+      - { of: requests, amount: 60, per: minute }
+      - { budget: 30, of: requests, per: minute }
+      - { budget: 400, of: points, per: day, on_exhaustion: finish }
+";
+        let groups = parse_limit_groups(yaml);
+        assert_eq!(groups.len(), 1);
+        let lims = &groups[0].limits;
+        assert_eq!(lims.len(), 7);
+        assert_eq!(lims[0], Limit::new(Metric::Budget, 1000, Some(Per::Month)));
+        assert_eq!(lims[0].unit, None);
+        assert_eq!(
+            lims[1],
+            Limit {
+                finish_on_exhaustion: true,
+                ..Limit::new(Metric::Budget, 500, Some(Per::Day))
+            }
+        );
+        assert_eq!(lims[2], Limit::new(Metric::Budget, 250, Some(Per::Day)));
+        assert_eq!(lims[3], Limit::new(Metric::Budget, 125, Some(Per::Hour)));
+        assert_eq!(lims[4], Limit::new(Metric::Requests, 60, Some(Per::Minute)));
+        assert_eq!(lims[5], Limit::new(Metric::Requests, 30, Some(Per::Minute)));
+        assert_eq!(lims[6].metric, Metric::Budget);
+        assert_eq!(lims[6].unit.as_deref(), Some("points"));
+        assert!(lims[6].finish_on_exhaustion);
+    }
+
+    #[test]
+    fn of_view_preserves_of_and_on_exhaustion() {
+        let unit_budget = Limit::of_view(
+            r#"{"metric":"budget","of":"points","amount":1000,"per":"day","on_exhaustion":"finish"}"#,
+        )
+        .expect("unit budget view");
+        assert_eq!(unit_budget.metric, Metric::Budget);
+        assert_eq!(unit_budget.unit.as_deref(), Some("points"));
+        assert_eq!(unit_budget.amount, 1000);
+        assert_eq!(unit_budget.per, Some(Per::Day));
+        assert!(unit_budget.finish_on_exhaustion);
+
+        let usd = Limit::of_view(r#"{"metric":"budget","of":"usd","amount":500,"per":"month"}"#)
+            .expect("usd budget view");
+        assert_eq!(usd, Limit::new(Metric::Budget, 500, Some(Per::Month)));
+
+        let cost = Limit::of_view(r#"{"metric":"amount","of":"cost","amount":200,"per":"day"}"#)
+            .expect("cost view");
+        assert_eq!(cost, Limit::new(Metric::Budget, 200, Some(Per::Day)));
+        assert_eq!(
+            Limit::of_view(r#"{"metric":"cost","amount":200,"per":"day"}"#),
+            Some(Limit::on_unit("cost", 200, Some(Per::Day)))
+        );
+        assert!(Limit::of_view(r#"{"metric":"amount","amount":10}"#).is_none());
     }
 }

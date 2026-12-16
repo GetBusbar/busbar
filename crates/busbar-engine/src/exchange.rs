@@ -401,13 +401,7 @@ async fn exchange<'m, R: Respond>(
     let mut headers = Vec::with_capacity(12);
     for rec in head.flatten().filter(|rec| rec.tag == g::PAIR) {
         if let Ok((name, value)) = rec.pair() {
-            let withheld = match name.as_bytes().first().map(u8::to_ascii_lowercase) {
-                Some(b'a' | b'p' | b'c' | b'x') => {
-                    WITHHELD.iter().any(|w| w.eq_ignore_ascii_case(name))
-                }
-                _ => false,
-            };
-            if !withheld {
+            if !is_withheld(name, &serving.snapshot.caller_carriers) {
                 headers.push(Pair {
                     name: Str::new(name),
                     value: Bytes::new(value),
@@ -605,8 +599,11 @@ async fn exchange<'m, R: Respond>(
             let Some(datagram) = serving.datagram.as_ref() else {
                 return Err("no datagram transport available for media rendezvous".into());
             };
+            let reach =
+                crate::rendezvous::media_reach(listen, serving.snapshot.outbound_allow_private);
             let (caller_leg, local_desc) =
-                crate::rendezvous::DatagramLeg::accept(datagram, rv_ex, listen, &offer).await?;
+                crate::rendezvous::DatagramLeg::accept(datagram, rv_ex, listen, reach, &offer)
+                    .await?;
             let answer = Plane::piece_on(
                 &mut session,
                 &mut buf,
@@ -1335,7 +1332,7 @@ async fn answers<R: Respond>(
     if let Some(bytes) = issue_tickets(client, &mut asks.issues)? {
         pieces.push((p::P_ISSUED, bytes));
     }
-    if let Some(bytes) = answer_credentials(serving, route, meter, &mut asks.creds)? {
+    if let Some(bytes) = answer_credentials(serving, route, meter, &mut asks.creds).await? {
         pieces.push((p::P_CREDENTIAL, bytes));
     }
     if let Some(bytes) = answer_works(serving, client, &mut asks.works)? {
@@ -1446,7 +1443,7 @@ fn issue_tickets<R: Respond>(
 }
 
 /// Answers queued `CREDENTIAL` intents (`MINT` / `REVOKE`) into a `P_CREDENTIAL` payload.
-fn answer_credentials(
+async fn answer_credentials(
     serving: &Serving,
     route: &Route,
     meter: Meter<'_>,
@@ -1491,7 +1488,7 @@ fn answer_credentials(
             }
             (Some((node, principal)), credential::REVOKE) => {
                 let st = match std::str::from_utf8(&ask.argument) {
-                    Ok(id) => match node.keys().revoke_delegate(principal, id) {
+                    Ok(id) => match node.keys_arc().revoke_delegate_async(principal, id).await {
                         Ok(true) => need_status::OK,
                         Ok(false) => need_status::ABSENT,
                         Err(_) => need_status::UNAVAILABLE,
@@ -2620,7 +2617,7 @@ async fn exchanges<R: Respond>(
             Err(_) => return Err("a later upstream exchange could not be signed".into()),
         };
         let lease_header = if let Some(lease) = &member.bearer_lease {
-            match lease.resolve(&member.name) {
+            match lease.resolve_async(&member.name).await {
                 crate::snapshot::Lease::Value(val) => Some((
                     Box::<str>::from("authorization"),
                     SecureVec::from(val.as_bytes()),
@@ -2837,6 +2834,7 @@ async fn exchanges<R: Respond>(
             let poll_budget = client.unit.money && client.unit.group.is_some();
             let head_deadline = tokio::time::Instant::now() + client.head_timeout;
             let mut head_timed_out = false;
+            let cur_status = |r: &Relay<'_>| if r.headed { r.status } else { status };
             loop {
                 if (!is_msg || relay.headed)
                     && drain_upstream(
@@ -2864,7 +2862,7 @@ async fn exchanges<R: Respond>(
                         )
                         .await;
                         return Ok(Tried::Served {
-                            status: if relay.headed { relay.status } else { status },
+                            status: cur_status(&relay),
                         });
                     }
                     let wake_at = relay.ups.wake_at;
@@ -2893,13 +2891,12 @@ async fn exchanges<R: Respond>(
                                 End::Failed,
                             )
                             .await;
-                            if let Some(st) = standing.as_ref() {
-                                let status = if relay.headed { relay.status } else { status };
-                                return Ok(revoked(st, why, client, status));
-                            }
-                            return Ok(Tried::Served {
-                                status: if relay.headed { relay.status } else { status },
-                            });
+                            let st = cur_status(&relay);
+                            return Ok(standing
+                                .as_ref()
+                                .map_or(Tried::Served { status: st }, |s| {
+                                    revoked(s, why, client, st)
+                                }));
                         }
                         Step::Timer => {
                             relay.ups.wake_at = None;
@@ -2948,7 +2945,7 @@ async fn exchanges<R: Respond>(
                             .await;
                             up.close(t::CR_NORMAL).await;
                             return Ok(Tried::Served {
-                                status: if relay.headed { relay.status } else { status },
+                                status: cur_status(&relay),
                             });
                         }
                         Step::Client(busbar_host::carriers::Msg::Draining) => {
@@ -2960,7 +2957,7 @@ async fn exchanges<R: Respond>(
                             )
                             .await;
                             return Ok(Tried::Served {
-                                status: if relay.headed { relay.status } else { status },
+                                status: cur_status(&relay),
                             });
                         }
                         Step::Up(Ok((more, events))) => {
@@ -3041,9 +3038,8 @@ async fn exchanges<R: Respond>(
                     ));
                     break;
                 }
-                if let (Some(why), Some(standing)) = (cut, standing.as_ref()) {
-                    let status = if relay.headed { relay.status } else { status };
-                    return Ok(revoked(standing, why, client, status));
+                if let (Some(why), Some(st)) = (cut, standing.as_ref()) {
+                    return Ok(revoked(st, why, client, cur_status(&relay)));
                 }
                 let more = match read {
                     Ok((more, events)) => {
@@ -3073,15 +3069,13 @@ async fn exchanges<R: Respond>(
                     } else {
                         client.out.flush().await
                     };
-                    if let (Some(why), Some(standing)) = (cut, standing.as_ref()) {
-                        let status = if relay.headed { relay.status } else { status };
-                        return Ok(revoked(standing, why, client, status));
+                    if let (Some(why), Some(st)) = (cut, standing.as_ref()) {
+                        return Ok(revoked(st, why, client, cur_status(&relay)));
                     }
                     flushed?;
-                } else if let Some(standing) = standing.as_ref() {
-                    if let Some(why) = standing.now_lost() {
-                        let status = if relay.headed { relay.status } else { status };
-                        return Ok(revoked(standing, why, client, status));
+                } else if let Some(st) = standing.as_ref() {
+                    if let Some(why) = st.now_lost() {
+                        return Ok(revoked(st, why, client, cur_status(&relay)));
                     }
                 }
                 client_upgraded |= client.out.upgrade();
@@ -3225,6 +3219,7 @@ async fn feed_up_events<R: Respond>(
     events: Vec<busbar_host::carriers::UpEvent>,
     ctx: &mut ChanLoop,
 ) -> Result<(), String> {
+    use busbar_host::carriers::UpEvent;
     let (session, buf, member) = state;
     let plane = &serving.plane;
     let mut iter = events.into_iter().peekable();
@@ -3233,16 +3228,27 @@ async fn feed_up_events<R: Respond>(
             break;
         }
         let mut send_end = false;
-        let mapped = match ev {
-            busbar_host::carriers::UpEvent::Head { end, head } => {
+        match ev {
+            UpEvent::Head { end, head } => {
                 send_end = end;
-                Some((head, 0u8, 0u32))
+                let head = Records::new(&head);
+                relay.on(
+                    plane,
+                    session,
+                    buf,
+                    client,
+                    Event::Head {
+                        stream: 0,
+                        end: false,
+                        head,
+                    },
+                );
             }
-            busbar_host::carriers::UpEvent::Body { flags, bytes } => {
+            UpEvent::Body { flags, bytes } => {
                 if flags == 0
                     && !bytes.is_empty()
                     && !relay.ended
-                    && matches!(iter.peek(), Some(busbar_host::carriers::UpEvent::End))
+                    && matches!(iter.peek(), Some(UpEvent::End))
                 {
                     iter.next();
                     relay.ended = true;
@@ -3250,35 +3256,24 @@ async fn feed_up_events<R: Respond>(
                         Ok(retry) => relay.retry |= retry,
                         Err(why) => relay.error = Some(why),
                     }
-                    None
                 } else {
-                    Some((bytes, 1, flags))
+                    let ev = Event::Body {
+                        stream: 0,
+                        flags,
+                        bytes: &bytes,
+                    };
+                    relay.on(plane, session, buf, client, ev);
                 }
             }
-            busbar_host::carriers::UpEvent::Trailers(pairs) => Some((pairs, 2, 0)),
-            busbar_host::carriers::UpEvent::End => Some((Vec::new(), 3, 0)),
-            busbar_host::carriers::UpEvent::Reset => Some((Vec::new(), 4, 0)),
-        };
-        if let Some((bytes, kind, flags)) = mapped {
-            let ev = match kind {
-                0 => Event::Head {
+            UpEvent::Trailers(pairs) => {
+                let ev = Event::Trailers {
                     stream: 0,
-                    end: false,
-                    head: Records::new(&bytes),
-                },
-                1 => Event::Body {
-                    stream: 0,
-                    flags,
-                    bytes: &bytes,
-                },
-                2 => Event::Trailers {
-                    stream: 0,
-                    pairs: Records::new(&bytes),
-                },
-                3 => Event::End(0),
-                _ => Event::Reset(0),
-            };
-            relay.on(plane, session, buf, client, ev);
+                    pairs: Records::new(&pairs),
+                };
+                relay.on(plane, session, buf, client, ev);
+            }
+            UpEvent::End => relay.on(plane, session, buf, client, Event::End(0)),
+            UpEvent::Reset => relay.on(plane, session, buf, client, Event::Reset(0)),
         }
         settle_midstream(serving, (session, buf, member), client, relay, ctx).await?;
         if send_end && relay.error.is_none() && !relay.retry {
@@ -5026,6 +5021,27 @@ enum CallerGrant {
     Failed(u32),
 }
 
+fn is_withheld(name: &str, carriers: &[String]) -> bool {
+    WITHHELD.iter().any(|w| w.eq_ignore_ascii_case(name))
+        || carriers.iter().any(|c| c.eq_ignore_ascii_case(name))
+}
+
+async fn check_grant_op<F: FnMut() -> Fut, Fut: std::future::Future<Output = bool>>(
+    (inst, member, action, reason): (&str, &str, &str, &str),
+    retry: bool,
+    mut op: F,
+) -> bool {
+    if op().await || (retry && op().await) {
+        return true;
+    }
+    warn(&format!(
+        "caller grant {action} failed for instance `{inst}` member `{member}`"
+    ));
+    let labels = [("outcome", "denied"), ("reason", reason)];
+    crate::metrics::count("busbar_credential_issues_total", &labels, 1);
+    false
+}
+
 async fn resolve_caller_grant(
     serving: &Serving,
     member: &Member,
@@ -5044,15 +5060,33 @@ async fn resolve_caller_grant(
             let joined = join_prefix(&member.prefix, ex.path.as_deref().unwrap_or("/"), ex.origin);
             let url = format!("{}://{}{joined}", member.scheme, member.authority);
             let method = ex.method.as_deref().unwrap_or("POST");
+            let fail = CallerGrant::Failed(busbar_plugin_sdk::fail::failed::F_UNAVAILABLE);
             match minter.present_grant((method, &url), &grant).await {
                 Ok(ans) => {
                     if let Some(updated) = ans.grant_update {
-                        let _ = c.put_grant(plugin, inst, sub, &member.name, &updated).await;
+                        let m = (
+                            inst,
+                            member.name.as_str(),
+                            "update (after retry)",
+                            "grant_persist_failed",
+                        );
+                        if !check_grant_op(m, true, || {
+                            c.put_grant(plugin, inst, sub, &member.name, &updated)
+                        })
+                        .await
+                        {
+                            return fail;
+                        }
                     }
                     return CallerGrant::Lines(ans.headers);
                 }
                 Err(code) if code == refused::R_CONNECT_REQUIRED => {
-                    let _ = c.delete_grant(plugin, inst, sub, &member.name).await;
+                    let m = (inst, member.name.as_str(), "delete", "grant_delete_failed");
+                    if !check_grant_op(m, false, || c.delete_grant(plugin, inst, sub, &member.name))
+                        .await
+                    {
+                        return fail;
+                    }
                 }
                 Err(code) => return CallerGrant::Failed(code),
             }
@@ -5137,5 +5171,86 @@ mod tests {
         let given = head(&[("Accept", "*/*")]);
         assert!(has_field(given.as_bytes(), "accept"));
         assert!(!has_field(given.as_bytes(), "authorization"));
+    }
+
+    #[test]
+    fn declared_caller_carriers_are_withheld_from_plane_headers() {
+        let carriers = ["api-key".to_owned(), "custom-token".to_owned()];
+        assert!(is_withheld("Authorization", &carriers));
+        assert!(is_withheld("API-Key", &carriers));
+        assert!(is_withheld("custom-token", &carriers));
+        assert!(!is_withheld("content-type", &carriers));
+    }
+
+    #[tokio::test]
+    async fn persist_and_delete_grant_record_failures() {
+        let fail_metric = |reason: &str| {
+            crate::metrics::registry()
+                .default_families()
+                .into_iter()
+                .find(|f| f.name == "busbar_credential_issues_total")
+                .and_then(|f| {
+                    f.samples.into_iter().find(|s| {
+                        s.labels
+                            .iter()
+                            .any(|(k, v)| k == "outcome" && v == "denied")
+                            && s.labels.iter().any(|(k, v)| k == "reason" && v == reason)
+                    })
+                })
+                .map_or(0.0, |s| s.value)
+        };
+
+        // First attempt fails, retry succeeds: no failure metric increment.
+        let before = fail_metric("grant_persist_failed");
+        let mut tries = 0u32;
+        let ok = check_grant_op(
+            ("tools", "m1", "update", "grant_persist_failed"),
+            true,
+            || {
+                tries += 1;
+                let succeed = tries == 2;
+                async move { succeed }
+            },
+        )
+        .await;
+        assert!(ok);
+        assert_eq!(tries, 2);
+        assert!((fail_metric("grant_persist_failed") - before).abs() < f64::EPSILON);
+
+        // Both attempts fail: returns false, warns, and increments failure counter.
+        let mut tries = 0u32;
+        let ok = check_grant_op(
+            ("tools", "m1", "update", "grant_persist_failed"),
+            true,
+            || {
+                tries += 1;
+                async { false }
+            },
+        )
+        .await;
+        assert!(!ok);
+        assert_eq!(tries, 2);
+        assert!((fail_metric("grant_persist_failed") - (before + 1.0)).abs() < f64::EPSILON);
+
+        // Delete grant failure also records metric and returns false.
+        let del_before = fail_metric("grant_delete_failed");
+        assert!(
+            check_grant_op(
+                ("tools", "m1", "delete", "grant_delete_failed"),
+                false,
+                || async { true }
+            )
+            .await
+        );
+        assert!((fail_metric("grant_delete_failed") - del_before).abs() < f64::EPSILON);
+        assert!(
+            !check_grant_op(
+                ("tools", "m1", "delete", "grant_delete_failed"),
+                false,
+                || async { false }
+            )
+            .await
+        );
+        assert!((fail_metric("grant_delete_failed") - (del_before + 1.0)).abs() < f64::EPSILON);
     }
 }

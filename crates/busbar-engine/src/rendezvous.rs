@@ -317,13 +317,32 @@ pub(crate) struct DatagramLeg {
     session: TransportSession,
     wire: Wire,
     cert: DtlsCert,
-    allow_private: bool,
+    reach: busbar_host::egress::Reach,
     paths: Vec<PathState>,
     next_path_id: u32,
     wake_at: Option<u64>,
     streams: Vec<MediaStreamInfo>,
     opening_pending: bool,
     closed: bool,
+}
+
+/// Computes the egress [`busbar_host::egress::Reach`] for a media datagram leg.
+///
+/// Private reach is granted ONLY from explicit operator policy (`allow_private`); binding to `0.0.0.0`, `::`,
+/// or a private LAN address NEVER unlocks private or loopback candidates. An explicit loopback bind (`127.0.0.1`
+/// or `::1`) permits loopback peers only, and cloud metadata addresses are refused unconditionally by the host guard.
+pub(crate) fn media_reach(listen: IpAddr, allow_private: bool) -> busbar_host::egress::Reach {
+    if allow_private {
+        busbar_host::egress::Reach::Private
+    } else if listen.is_loopback() {
+        busbar_host::egress::Reach::Loopback
+    } else {
+        busbar_host::egress::Reach::Public
+    }
+}
+
+fn path_target_allowed(sa: SocketAddr, reach: busbar_host::egress::Reach) -> bool {
+    sa.port() != 0 && busbar_host::needs::refused_address(sa.ip(), reach).is_none()
 }
 
 macro_rules! dg_call {
@@ -339,13 +358,14 @@ macro_rules! dg_call {
 }
 
 impl DatagramLeg {
-    /// Opens an accepted caller media leg (`CONN_ACCEPT`) and returns `(leg, local_answer)`.
-    pub(crate) async fn accept(
+    async fn open_leg(
         transport: &Transport,
         exchange: u32,
+        role: (u32, u32),
         listen: IpAddr,
-        offer: &str,
-    ) -> Result<(Self, String), String> {
+        reach: busbar_host::egress::Reach,
+        head_bytes: &[u8],
+    ) -> Result<(Self, Option<String>), String> {
         let cert = dtls_self_signed().map_err(|e| format!("dtls cert: {e}"))?;
         let fp = sha256_fingerprint(cert.der());
         let socket = UdpSocket::bind(SocketAddr::new(listen, 0))
@@ -356,20 +376,15 @@ impl DatagramLeg {
             .map_err(|e| format!("media udp local_addr: {e}"))?
             .to_string();
         let (session, wire, begin_actions) =
-            begin_sync(transport, t::CONN_ACCEPT, &local_addr, &fp, &[])?;
+            begin_sync(transport, role.0, &local_addr, &fp, head_bytes)?;
         let mut leg = Self {
             exchange,
-            from_side: p::FROM_CLIENT,
+            from_side: role.1,
             socket,
             session,
             wire,
             cert,
-            allow_private: match listen {
-                IpAddr::V4(v4) => {
-                    v4.is_loopback() || v4.is_private() || v4.is_link_local() || v4.is_unspecified()
-                }
-                IpAddr::V6(v6) => v6.is_loopback() || v6.is_unspecified() || v6.is_unique_local(),
-            },
+            reach,
             paths: Vec::new(),
             next_path_id: 1,
             wake_at: None,
@@ -377,13 +392,33 @@ impl DatagramLeg {
             opening_pending: false,
             closed: false,
         };
-        let mut events = Vec::new();
-        let mut rv = None;
+        let (mut events, mut rv) = (Vec::new(), None);
         leg.apply_actions(begin_actions, &mut rv, &mut events)
             .await?;
+        Ok((leg, rv))
+    }
+
+    /// Opens an accepted caller media leg (`CONN_ACCEPT`) and returns `(leg, local_answer)`.
+    pub(crate) async fn accept(
+        transport: &Transport,
+        exchange: u32,
+        listen: IpAddr,
+        reach: busbar_host::egress::Reach,
+        offer: &str,
+    ) -> Result<(Self, String), String> {
+        let (mut leg, mut rv) = Self::open_leg(
+            transport,
+            exchange,
+            (t::CONN_ACCEPT, p::FROM_CLIENT),
+            listen,
+            reach,
+            &[],
+        )
+        .await?;
         let mut ev_arg = Reply::new();
         encode_rendezvous(&mut ev_arg, offer).map_err(|_| "offer does not fit".to_owned())?;
         let ev_actions = leg.event_sync(t::EV_RENDEZVOUS, ev_arg.as_bytes())?;
+        let mut events = Vec::new();
         leg.apply_actions(ev_actions, &mut rv, &mut events).await?;
         let answer =
             rv.ok_or_else(|| "datagram transport answered no rendezvous description".to_owned())?;
@@ -395,39 +430,18 @@ impl DatagramLeg {
         transport: &Transport,
         exchange: u32,
         listen: IpAddr,
-        allow_private: bool,
+        reach: busbar_host::egress::Reach,
         head_bytes: &[u8],
     ) -> Result<(Self, String), String> {
-        let cert = dtls_self_signed().map_err(|e| format!("dtls cert: {e}"))?;
-        let fp = sha256_fingerprint(cert.der());
-        let socket = UdpSocket::bind(SocketAddr::new(listen, 0))
-            .await
-            .map_err(|e| format!("bind dial media udp on {listen}: {e}"))?;
-        let local_addr = socket
-            .local_addr()
-            .map_err(|e| format!("dial media udp local_addr: {e}"))?
-            .to_string();
-        let (session, wire, begin_actions) =
-            begin_sync(transport, t::CONN_DIAL, &local_addr, &fp, head_bytes)?;
-        let mut leg = Self {
+        let (leg, rv) = Self::open_leg(
+            transport,
             exchange,
-            from_side: p::FROM_UPSTREAM,
-            socket,
-            session,
-            wire,
-            cert,
-            allow_private: allow_private || listen.is_loopback(),
-            paths: Vec::new(),
-            next_path_id: 1,
-            wake_at: None,
-            streams: Vec::new(),
-            opening_pending: false,
-            closed: false,
-        };
-        let mut events = Vec::new();
-        let mut rv = None;
-        leg.apply_actions(begin_actions, &mut rv, &mut events)
-            .await?;
+            (t::CONN_DIAL, p::FROM_UPSTREAM),
+            listen,
+            reach,
+            head_bytes,
+        )
+        .await?;
         let offer =
             rv.ok_or_else(|| "dial datagram transport answered no offer description".to_owned())?;
         Ok((leg, offer))
@@ -476,6 +490,10 @@ impl DatagramLeg {
             p.recvd = true;
             p.id
         } else {
+            // An inbound peer is judged as a PathTarget is: the operator's allowlist, never cloud metadata.
+            if !path_target_allowed(from, self.reach) {
+                return Ok(());
+            }
             let Some(id) = self.add_path(from, true) else {
                 return Ok(());
             };
@@ -735,9 +753,7 @@ impl DatagramLeg {
                 }
                 Action::PathTarget(addr_str) => {
                     let parsed = addr_str.parse::<SocketAddr>().ok();
-                    let allowed = parsed.is_some_and(|sa| {
-                        self.allow_private || (!sa.ip().is_loopback() && !is_private_ip(sa.ip()))
-                    });
+                    let allowed = parsed.is_some_and(|sa| path_target_allowed(sa, self.reach));
                     if let (Some(sa), true) = (parsed, allowed) {
                         let pid = self
                             .paths
@@ -1051,10 +1067,6 @@ fn decode_actions(
     Ok(actions)
 }
 
-fn is_private_ip(ip: IpAddr) -> bool {
-    busbar_plugin_sdk::net::ip_is_internal(&ip)
-}
-
 /// Owned plane handles needed by a spawned held media session.
 pub(crate) struct HeldServing {
     pub snapshot: Snapshot,
@@ -1084,6 +1096,16 @@ pub(crate) struct HeldCall {
     pub forward_member: Option<String>,
     pub finish: bool,
     pub standing: Option<crate::standing::OwnedStanding>,
+}
+
+async fn recv_opt_leg(
+    leg: &mut Option<DatagramLeg>,
+    buf: &mut [u8],
+) -> std::io::Result<(usize, SocketAddr)> {
+    match leg.as_mut() {
+        Some(l) => l.socket.recv_from(buf).await,
+        None => std::future::pending().await,
+    }
 }
 
 async fn wait_standing_lost(standing: &mut Option<crate::standing::OwnedStanding>) -> &'static str {
@@ -1402,7 +1424,8 @@ async fn drive_held_call(mut call: HeldCall) {
                     .members
                     .get(member_idx)
                     .is_some_and(|m| m.private_reach);
-                match DatagramLeg::dial(&datagram, dial_ex, listen, allow_priv, &head_bytes).await {
+                let reach = media_reach(listen, allow_priv);
+                match DatagramLeg::dial(&datagram, dial_ex, listen, reach, &head_bytes).await {
                     Ok((p_leg, local_offer)) => {
                         provider_leg = Some(p_leg);
                         let mut buf = Plane::buffer();
@@ -1468,40 +1491,25 @@ async fn drive_held_call(mut call: HeldCall) {
             call.unit.end = End::Failed;
             break;
         }
-        if let Some(p_leg) = provider_leg.as_mut() {
-            tokio::select! {
-                _ = wait_standing_lost(&mut call.standing) => {
-                    call.unit.end = End::Failed;
-                    break;
-                }
-                res = call.caller_leg.socket.recv_from(&mut udp_c) => {
-                    if let Ok((n, from)) = res {
-                        let _ = call.caller_leg.on_udp(from, &udp_c[..n], &mut leg_events).await;
-                    }
-                }
-                res = p_leg.socket.recv_from(&mut udp_p) => {
-                    if let Ok((n, from)) = res {
-                        let _ = p_leg.on_udp(from, &udp_p[..n], &mut leg_events).await;
-                    }
-                }
-                () = tokio::time::sleep(sleep_dur) => {
-                    let _ = call.caller_leg.on_timer(&mut leg_events).await;
-                    let _ = p_leg.on_timer(&mut leg_events).await;
+        tokio::select! {
+            _ = wait_standing_lost(&mut call.standing) => {
+                call.unit.end = End::Failed;
+                break;
+            }
+            res = call.caller_leg.socket.recv_from(&mut udp_c) => {
+                if let Ok((n, from)) = res {
+                    let _ = call.caller_leg.on_udp(from, &udp_c[..n], &mut leg_events).await;
                 }
             }
-        } else {
-            tokio::select! {
-                _ = wait_standing_lost(&mut call.standing) => {
-                    call.unit.end = End::Failed;
-                    break;
+            res = recv_opt_leg(&mut provider_leg, &mut udp_p) => {
+                if let (Ok((n, from)), Some(p_leg)) = (res, provider_leg.as_mut()) {
+                    let _ = p_leg.on_udp(from, &udp_p[..n], &mut leg_events).await;
                 }
-                res = call.caller_leg.socket.recv_from(&mut udp_c) => {
-                    if let Ok((n, from)) = res {
-                        let _ = call.caller_leg.on_udp(from, &udp_c[..n], &mut leg_events).await;
-                    }
-                }
-                () = tokio::time::sleep(sleep_dur) => {
-                    let _ = call.caller_leg.on_timer(&mut leg_events).await;
+            }
+            () = tokio::time::sleep(sleep_dur) => {
+                let _ = call.caller_leg.on_timer(&mut leg_events).await;
+                if let Some(p_leg) = provider_leg.as_mut() {
+                    let _ = p_leg.on_timer(&mut leg_events).await;
                 }
             }
         }
@@ -1966,20 +1974,77 @@ async fn dial_http_up(
 
 #[cfg(test)]
 mod private_ip_tests {
-    use super::is_private_ip;
-    use std::net::IpAddr;
+    use super::{media_reach, path_target_allowed};
+    use busbar_host::egress::Reach;
+    use std::net::{IpAddr, SocketAddr};
 
     #[test]
-    fn ipv6_link_local_and_ipv4_mapped_private_are_blocked() {
-        for addr in [
-            "fe80::1",
-            "::ffff:127.0.0.1",
-            "::ffff:10.0.0.1",
-            "::ffff:169.254.169.254",
-            "100.64.0.1",
-        ] {
-            let ip: IpAddr = addr.parse().expect("valid ip");
-            assert!(is_private_ip(ip), "{addr} must be treated as private");
+    fn wildcard_or_private_bind_never_grants_private_reach_and_metadata_always_refused() {
+        for bind in ["0.0.0.0", "::", "10.0.0.2", "192.168.1.5", "203.0.113.10"] {
+            let ip: IpAddr = bind.parse().expect("valid ip");
+            assert_eq!(
+                media_reach(ip, false),
+                Reach::Public,
+                "bind {bind} without explicit allow_private must stay Reach::Public"
+            );
+            assert_eq!(media_reach(ip, true), Reach::Private);
         }
+        assert_eq!(
+            media_reach("127.0.0.1".parse().expect("v4"), false),
+            Reach::Loopback
+        );
+        assert_eq!(
+            media_reach("::1".parse().expect("v6"), false),
+            Reach::Loopback
+        );
+
+        let public_reach = media_reach("0.0.0.0".parse().expect("v4"), false);
+        for blocked in [
+            "127.0.0.1:5000",
+            "[::1]:5000",
+            "10.0.0.1:5000",
+            "100.64.0.1:5000",
+            "169.254.169.254:5000",
+            "[fe80::1]:5000",
+            "[::ffff:127.0.0.1]:5000",
+            "[::ffff:10.0.0.1]:5000",
+            "[::ffff:169.254.169.254]:5000",
+        ] {
+            let sa: SocketAddr = blocked.parse().expect("valid sock");
+            assert!(
+                !path_target_allowed(sa, public_reach),
+                "{blocked} must be refused when bound to 0.0.0.0 without allow_private"
+            );
+        }
+        assert!(path_target_allowed(
+            "93.184.216.34:5000".parse().expect("public"),
+            public_reach
+        ));
+
+        // Even with explicit Reach::Private, cloud metadata and link-local remain refused unconditionally.
+        for metadata in [
+            "169.254.169.254:80",
+            "[fe80::1]:5000",
+            "[::ffff:169.254.169.254]:80",
+            "0.0.0.0:5000",
+        ] {
+            let sa: SocketAddr = metadata.parse().expect("valid sock");
+            assert!(
+                !path_target_allowed(sa, Reach::Private),
+                "{metadata} must be refused even under Reach::Private"
+            );
+        }
+        assert!(path_target_allowed(
+            "10.0.0.5:5000".parse().expect("private"),
+            Reach::Private
+        ));
+        assert!(path_target_allowed(
+            "127.0.0.1:5000".parse().expect("loopback"),
+            Reach::Loopback
+        ));
+        assert!(!path_target_allowed(
+            "10.0.0.5:5000".parse().expect("private"),
+            Reach::Loopback
+        ));
     }
 }

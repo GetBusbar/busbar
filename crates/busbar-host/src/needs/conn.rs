@@ -25,7 +25,7 @@ use tokio::{
 };
 use tokio_rustls::client::TlsStream;
 
-use crate::egress::{Endpoint, Reach};
+use crate::egress::{private_reach_covers, Endpoint, Reach};
 use crate::needs::{judged, split_host_port};
 use crate::tls::{self, ClientOpts, Outbound, Trust};
 
@@ -138,6 +138,27 @@ pub(crate) struct OpenPolicy<'a> {
     pub(crate) trust_handles: &'a HashMap<u32, Trust>,
     pub(crate) cert_handles: &'a HashMap<u32, SecureVec>,
     pub(crate) unix_paths: &'a [Box<str>],
+    pub(crate) private_reach: &'a [String],
+}
+
+fn open_reach(p: &OpenPolicy<'_>, class: u32, ep: &Endpoint, tls: bool) -> Result<Reach, NeedErr> {
+    let dest = format!("{}://{}", if tls { "tls" } else { "tcp" }, ep.dest);
+    let c = private_reach_covers(p.private_reach, &dest);
+    let global = p.outbound.allow_private && matches!(class, egress::DEFAULT | egress::PROVIDER);
+    match class {
+        egress::OPERATOR_INFRASTRUCTURE if p.frozen.contains(ep) => {
+            Ok(if c { Reach::Private } else { Reach::Public })
+        }
+        egress::LOOPBACK_ALLOWED if p.frozen.contains(ep) => {
+            Ok(if c { Reach::Private } else { Reach::Loopback })
+        }
+        egress::OPERATOR_INFRASTRUCTURE | egress::LOOPBACK_ALLOWED => Err(NeedErr::Denied),
+        _ => Ok(if c || global {
+            Reach::Private
+        } else {
+            Reach::Public
+        }),
+    }
 }
 
 fn resumed_flag(resumed: bool) -> u64 {
@@ -253,10 +274,9 @@ fn unix_rules<'a>(
 
 fn step_budget(cx: &Caller<'_>, cap: Duration) -> Result<Duration, NeedErr> {
     let left = cx.deadline.saturating_duration_since(Instant::now());
-    if left.is_zero() {
-        return Err(NeedErr::Timeout);
-    }
-    Ok(left.min(cap))
+    (!left.is_zero())
+        .then(|| left.min(cap))
+        .ok_or(NeedErr::Timeout)
 }
 
 fn map_io_err(e: &std::io::Error) -> NeedErr {
@@ -378,22 +398,7 @@ impl ConnCache {
         }
         let flags = bits | (n.egress << need_flag::EGRESS_SHIFT);
         let endpoint = Endpoint::of(op::OPEN, flags, n.dest).ok_or(NeedErr::Invalid)?;
-        let reach = match n.egress {
-            egress::OPERATOR_INFRASTRUCTURE => {
-                if !policy.frozen.contains(&endpoint) {
-                    return Err(NeedErr::Denied);
-                }
-                Reach::Private
-            }
-            egress::LOOPBACK_ALLOWED => {
-                if !policy.frozen.contains(&endpoint) {
-                    return Err(NeedErr::Denied);
-                }
-                Reach::Loopback
-            }
-            egress::DEFAULT | egress::PROVIDER if policy.outbound.allow_private => Reach::Private,
-            _ => Reach::Public,
-        };
+        let reach = open_reach(policy, n.egress, &endpoint, !matches!(n.tls, TlsMode::None))?;
         let (sni, alpn, trust_h, cert_h) = tls_parts(n.tls);
         let effective_sni = if sni.is_empty() { host } else { sni };
         if !matches!(n.tls, TlsMode::None) && !sni.is_empty() {
@@ -428,10 +433,8 @@ impl ConnCache {
             cert_digest: mat.cert_digest,
         };
         if let Some(reused) = self.pop_idle(&key) {
-            let mut fl = open_flag::REUSED;
-            if matches!(n.tls, TlsMode::Inband { .. }) {
-                fl |= open_flag::TLS_DONE;
-            }
+            let fl = open_flag::REUSED
+                | (u64::from(matches!(n.tls, TlsMode::Inband { .. })) * open_flag::TLS_DONE);
             let held = HeldConn {
                 stream: reused.stream,
                 key,
@@ -482,23 +485,23 @@ impl ConnCache {
                     .await
                     .map_err(|_| NeedErr::Timeout)?
                     .map_err(|_| NeedErr::Tls)?;
-                let fl = resumed_flag(up.resumed);
-                (ConnStream::Tls(Box::new(up.stream)), up.alpn, fl, false)
+                (
+                    ConnStream::Tls(Box::new(up.stream)),
+                    up.alpn,
+                    resumed_flag(up.resumed),
+                    false,
+                )
             }
         };
         let socket_id = self.next_socket.fetch_add(1, Ordering::Relaxed) + 1;
-        self.finish_open(
-            cx,
-            HeldConn {
-                stream,
-                key,
-                socket_id,
-                alpn: out_alpn,
-                inband_pending,
-            },
-            out_flags,
-            res,
-        )
+        let held = HeldConn {
+            stream,
+            key,
+            socket_id,
+            alpn: out_alpn,
+            inband_pending,
+        };
+        self.finish_open(cx, held, out_flags, res)
     }
 
     fn finish_open(
@@ -613,14 +616,16 @@ impl ConnCache {
             self.restore_active(cx.instance, cx.chain, id, held);
             return Err(NeedErr::Invalid);
         };
-        let budget = step_budget(cx, CONNECT_TIMEOUT)?;
-        let up = tokio::time::timeout(budget, tls::upgrade(&client, effective_sni, tcp))
+        let left = step_budget(cx, CONNECT_TIMEOUT)?;
+        let up = tokio::time::timeout(left, tls::upgrade(&client, effective_sni, tcp))
             .await
             .map_err(|_| NeedErr::Timeout)?
             .map_err(|_| NeedErr::Tls)?;
-        let alpn_copy = up.alpn.clone();
-        let binding = up.channel_binding;
-        let fl = resumed_flag(up.resumed);
+        let (alpn_copy, binding, fl) = (
+            up.alpn.clone(),
+            up.channel_binding,
+            resumed_flag(up.resumed),
+        );
         let updated = HeldConn {
             stream: ConnStream::Tls(Box::new(up.stream)),
             key: CacheKey {
@@ -638,6 +643,16 @@ impl ConnCache {
         Ok(())
     }
 
+    fn take_for_io(&self, cx: &Caller<'_>, id: ConnId) -> Result<(Duration, HeldConn), NeedErr> {
+        if cx.chain == 0 {
+            return Err(NeedErr::Invalid);
+        }
+        Ok((
+            step_budget(cx, IO_TIMEOUT)?,
+            self.take_active(cx.instance, cx.chain, id)?,
+        ))
+    }
+
     pub(crate) async fn write(
         &self,
         cx: &Caller<'_>,
@@ -645,11 +660,7 @@ impl ConnCache {
         bytes: &[u8],
         res: &mut NeedOut<'_>,
     ) -> Result<(), NeedErr> {
-        if cx.chain == 0 {
-            return Err(NeedErr::Invalid);
-        }
-        let budget = step_budget(cx, IO_TIMEOUT)?;
-        let mut held = self.take_active(cx.instance, cx.chain, id)?;
+        let (budget, mut held) = self.take_for_io(cx, id)?;
         let n = tokio::time::timeout(budget, held.stream.write_chunk(bytes))
             .await
             .map_err(|_| NeedErr::Timeout)?
@@ -666,11 +677,7 @@ impl ConnCache {
         max: u32,
         res: &mut NeedOut<'_>,
     ) -> Result<(), NeedErr> {
-        if cx.chain == 0 {
-            return Err(NeedErr::Invalid);
-        }
-        let budget = step_budget(cx, IO_TIMEOUT)?;
-        let mut held = self.take_active(cx.instance, cx.chain, id)?;
+        let (budget, mut held) = self.take_for_io(cx, id)?;
         let cap = usize::try_from(max.min(MAX_READ_BYTES)).unwrap_or(usize::MAX);
         if cap == 0 {
             self.restore_active(cx.instance, cx.chain, id, held);
@@ -711,5 +718,136 @@ impl ConnCache {
     pub(crate) fn retire(&self, instance: u64) {
         crate::lock_of(&self.active).retain(|(inst, _), _| *inst != instance);
         crate::lock_of(&self.idle).retain(|key, _| key.instance != instance);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn open_ep(egress_class: u32, dest: &str) -> Endpoint {
+        let flags = need_flag::TLS_NONE | (egress_class << need_flag::EGRESS_SHIFT);
+        Endpoint::of(op::OPEN, flags, dest).expect("valid OPEN endpoint")
+    }
+
+    #[tokio::test]
+    async fn open_operator_infrastructure_requires_private_reach_consent() {
+        let outbound = Outbound::default();
+        let trust_handles = HashMap::new();
+        let cert_handles = HashMap::new();
+        let ep = open_ep(egress::OPERATOR_INFRASTRUCTURE, "10.0.0.5:6379");
+        let frozen = [ep.clone()];
+
+        let no_consent = OpenPolicy {
+            outbound: &outbound,
+            frozen: &frozen,
+            accept: Accept(Accept::PLAINTEXT),
+            trust_handles: &trust_handles,
+            cert_handles: &cert_handles,
+            unix_paths: &[],
+            private_reach: &[],
+        };
+        let reach = open_reach(&no_consent, egress::OPERATOR_INFRASTRUCTURE, &ep, false)
+            .expect("frozen endpoint judged");
+        assert_eq!(reach, Reach::Public);
+        assert!(
+            judged("10.0.0.5", 6379, reach)
+                .await
+                .is_err_and(|why| why.contains("is refused")),
+            "private IP must be refused without private_reach consent"
+        );
+
+        let wrong_port = ["10.0.0.5:6380".to_owned()];
+        let wrong_policy = OpenPolicy {
+            private_reach: &wrong_port,
+            ..no_consent
+        };
+        assert_eq!(
+            open_reach(&wrong_policy, egress::OPERATOR_INFRASTRUCTURE, &ep, false),
+            Ok(Reach::Public)
+        );
+        // `tls://` consent must NOT authorize plaintext OPEN, only TLS OPEN.
+        let tls_only = ["tls://10.0.0.5:6379".to_owned()];
+        let tls_policy = OpenPolicy {
+            private_reach: &tls_only,
+            ..no_consent
+        };
+        assert_eq!(
+            open_reach(&tls_policy, egress::OPERATOR_INFRASTRUCTURE, &ep, false),
+            Ok(Reach::Public)
+        );
+        assert_eq!(
+            open_reach(&tls_policy, egress::OPERATOR_INFRASTRUCTURE, &ep, true),
+            Ok(Reach::Private)
+        );
+        // `OPEN_WEB` does NOT inherit global `outbound.allow_private`.
+        let allow_global = Outbound {
+            allow_private: true,
+            ..Default::default()
+        };
+        let global_policy = OpenPolicy {
+            outbound: &allow_global,
+            ..no_consent
+        };
+        assert_eq!(
+            open_reach(&global_policy, egress::OPEN_WEB, &ep, true),
+            Ok(Reach::Public)
+        );
+
+        let consent = ["10.0.0.5:6379".to_owned()];
+        let consented = OpenPolicy {
+            private_reach: &consent,
+            ..no_consent
+        };
+        let reach = open_reach(&consented, egress::OPERATOR_INFRASTRUCTURE, &ep, false)
+            .expect("consented endpoint judged");
+        assert_eq!(reach, Reach::Private);
+        assert!(
+            judged("10.0.0.5", 6379, reach).await.is_ok(),
+            "private IP must be admitted with matching private_reach consent"
+        );
+
+        let unfrozen = open_ep(egress::OPERATOR_INFRASTRUCTURE, "10.0.0.6:6379");
+        assert_eq!(
+            open_reach(
+                &consented,
+                egress::OPERATOR_INFRASTRUCTURE,
+                &unfrozen,
+                false
+            ),
+            Err(NeedErr::Denied)
+        );
+    }
+
+    #[tokio::test]
+    async fn open_loopback_allowed_promotes_only_with_private_reach_consent() {
+        let outbound = Outbound::default();
+        let trust_handles = HashMap::new();
+        let cert_handles = HashMap::new();
+        let ep = open_ep(egress::LOOPBACK_ALLOWED, "10.0.0.5:6379");
+        let frozen = [ep.clone()];
+
+        let no_consent = OpenPolicy {
+            outbound: &outbound,
+            frozen: &frozen,
+            accept: Accept(Accept::PLAINTEXT),
+            trust_handles: &trust_handles,
+            cert_handles: &cert_handles,
+            unix_paths: &[],
+            private_reach: &[],
+        };
+        let reach = open_reach(&no_consent, egress::LOOPBACK_ALLOWED, &ep, false).expect("frozen");
+        assert_eq!(reach, Reach::Loopback);
+        assert!(judged("10.0.0.5", 6379, reach).await.is_err());
+
+        let consent = ["10.0.0.0/8".to_owned()];
+        let consented = OpenPolicy {
+            private_reach: &consent,
+            ..no_consent
+        };
+        let reach =
+            open_reach(&consented, egress::LOOPBACK_ALLOWED, &ep, false).expect("consented");
+        assert_eq!(reach, Reach::Private);
+        assert!(judged("10.0.0.5", 6379, reach).await.is_ok());
     }
 }

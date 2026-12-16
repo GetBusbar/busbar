@@ -1607,19 +1607,10 @@ impl Keys {
         !set.is_empty() && ids.iter().any(|id| set.contains(id))
     }
 
-    /// rc1's revoke of one delegated token by id: a stored key may revoke any id minted for it; a delegate its own id
-    /// or one it minted (never its parent's or a sibling's). An id past its expiry, forged, or not the caller's to
-    /// revoke is no such id (`false`, one answer for all). The revoked token, and every descendant, is refused from
-    /// now on and every live answer on it is cut.
-    pub fn revoke_delegate(&self, caller: &Principal, id: &str) -> Result<bool, String> {
+    fn revoke_check(&self, caller: &Principal, id: &str, now: u64) -> Option<u64> {
         let signer_guard = self.signer.load();
-        let Some(signer) = signer_guard.as_deref() else {
-            return Ok(false);
-        };
-        let now = now_s();
-        let Some(exp) = crate::tokens::id_exp(id).filter(|exp| *exp > now) else {
-            return Ok(false);
-        };
+        let signer = signer_guard.as_deref()?;
+        let exp = crate::tokens::id_exp(id).filter(|exp| *exp > now)?;
         let allowed = match caller {
             Principal::Key { id: root, .. } => signer.id_belongs_to(id, root),
             Principal::Delegate { id: root, ids, .. } => {
@@ -1628,9 +1619,10 @@ impl Keys {
             }
             Principal::Anonymous | Principal::Identity { .. } => false,
         };
-        if !allowed {
-            return Ok(false);
-        }
+        allowed.then_some(exp)
+    }
+
+    fn revoke_commit(&self, id: &str, exp: u64, now: u64) -> Result<bool, String> {
         self.mutate(|_, revoked, _| {
             revoked.retain(|(_, until)| *until > now);
             let added = !revoked.iter().any(|(known, _)| known == id);
@@ -1639,6 +1631,35 @@ impl Keys {
             }
             Ok((true, added))
         })
+    }
+
+    /// rc1's revoke of one delegated token by id: a stored key may revoke any id minted for it; a delegate its own id
+    /// or one it minted (never its parent's or a sibling's). An id past its expiry, forged, or not the caller's to
+    /// revoke is no such id (`false`, one answer for all). The revoked token, and every descendant, is refused from
+    /// now on and every live answer on it is cut.
+    pub fn revoke_delegate(&self, caller: &Principal, id: &str) -> Result<bool, String> {
+        let now = now_s();
+        match self.revoke_check(caller, id, now) {
+            Some(exp) => self.revoke_commit(id, exp, now),
+            None => Ok(false),
+        }
+    }
+
+    /// Async wrapper over [`Self::revoke_delegate`] that runs the store-backed CAS write on Tokio's blocking threads
+    /// so `DELETE /auth/delegate/{id}` never stalls async worker threads.
+    pub async fn revoke_delegate_async(
+        self: &Arc<Self>,
+        caller: &Principal,
+        id: &str,
+    ) -> Result<bool, String> {
+        let now = now_s();
+        let Some(exp) = self.revoke_check(caller, id, now) else {
+            return Ok(false);
+        };
+        let (keys, id) = (Arc::clone(self), id.to_owned());
+        tokio::task::spawn_blocking(move || keys.revoke_commit(&id, exp, now))
+            .await
+            .map_err(|e| format!("delegate revoke task failed: {e}"))?
     }
 
     /// rc1's self-serve mint (`issue_self_scoped`): the ONE key of `subject` as `provider` verified it, its grant
@@ -2560,6 +2581,65 @@ mod review_tests {
         assert!(!keys.revoke_delegate(&Principal::Anonymous, &j).expect("ok"));
         assert!(!keys.revoke_delegate(&caller, "dt_forged").expect("ok"));
         assert!(keys.revoke_delegate(&caller, &j).expect("ok"));
+        assert!(keys.verify_delegate(&bbd).is_none());
+        assert_eq!(keys.lost(&admitted, None, now), Some("revoked"));
+    }
+
+    #[tokio::test]
+    async fn revoke_delegate_async_runs_off_worker_and_revokes() {
+        let secret = [7u8; 32];
+        let keys = Arc::new(signed());
+        let (root, token) = keys.mint(Mint::default()).expect("mints");
+        let (_, _, held) = keys.verified(&token).expect("verifies");
+        let now = now_s();
+        let j = crate::tokens::testing::id(&secret, &root.id, None, now + 600);
+        let bbd = crate::tokens::testing::delegate(
+            &secret,
+            &format!(
+                r#""v":1,"sub":"{}","g":"{}","j":"{j}","sc":{{"pool":["e2e"]}},"iat":{now},"exp":{}"#,
+                root.id,
+                held.g,
+                now + 600
+            ),
+        );
+        let (id, delegate) = keys.verify_delegate(&bbd).expect("verifies");
+        let admitted = keys.admission(&id, &held, &delegate.ids).expect("admitted");
+        let caller = Principal::Key {
+            id: root.id.clone(),
+            admin: None,
+            held,
+        };
+        assert!(!keys
+            .revoke_delegate_async(&Principal::Anonymous, &j)
+            .await
+            .expect("ok"));
+        assert!(!keys
+            .revoke_delegate_async(&caller, "dt_forged")
+            .await
+            .expect("ok"));
+
+        // Hold persist_lock on a background thread briefly and verify the current-thread Tokio
+        // worker stays responsive to sibling tasks while revoke_delegate_async waits off-worker.
+        let holder = Arc::clone(&keys);
+        let (locked_tx, locked_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let guard_thread = std::thread::spawn(move || {
+            let _g = locked(&holder.persist_lock);
+            let _ = locked_tx.send(());
+            let _ = release_rx.recv_timeout(std::time::Duration::from_secs(2));
+        });
+        let _ = locked_rx.await;
+
+        let keys_rev = Arc::clone(&keys);
+        let rev_task =
+            tokio::spawn(async move { keys_rev.revoke_delegate_async(&caller, &j).await });
+        tokio::task::yield_now().await;
+        let sibling = tokio::spawn(async { 42u32 });
+        assert_eq!(sibling.await.expect("sibling ran without stall"), 42);
+        let _ = release_tx.send(());
+        let _ = guard_thread.join();
+
+        assert!(rev_task.await.expect("join").expect("revoked"));
         assert!(keys.verify_delegate(&bbd).is_none());
         assert_eq!(keys.lost(&admitted, None, now), Some("revoked"));
     }
