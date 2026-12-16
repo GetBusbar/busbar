@@ -1772,10 +1772,10 @@ impl Drop for Admitted<'_> {
 impl Exchange for Node {
     async fn serve<R: Respond>(&self, request: &Request, out: &mut R) {
         if self.timing.load(Ordering::Acquire) {
-            let mut timed = Timed {
+            let mut timed = Wrapped {
                 out,
-                start: Instant::now(),
-                upstream: Duration::ZERO,
+                timing: Some((Instant::now(), Duration::ZERO)),
+                stamp: None,
             };
             self.answer(request, &mut timed).await;
         } else {
@@ -1792,6 +1792,46 @@ impl Node {
         if let Some((status, body)) = self.probe(method, path) {
             whole(out, status, TEXT, body, &[]);
         } else if let Some(_admitted) = Admitted::enter(&self.inflight, self.cap()) {
+            // A4: the data chain's responders (`D_RESPONDER`) answer first; their fields stamp every answer's head and
+            // the first `RSP_STATUS` ends the request (a CORS preflight) before anything else is judged.
+            let chain = self.chain.load_full();
+            if chain.first_responder().is_some() {
+                let peer = request.peer.map(|ip| ip.to_string()).unwrap_or_default();
+                let cert = request.tls_peer_cert.as_deref().unwrap_or(&[]);
+                let stamp = chain.respond(Records::new(&request.head), &peer, cert);
+                let short_circuit = stamp.status;
+                let mut wrapped = Wrapped {
+                    out,
+                    timing: None,
+                    stamp: Some(stamp),
+                };
+                if let Some(status) = short_circuit {
+                    bare(&mut wrapped, status);
+                    return flush(&mut wrapped).await;
+                }
+                return self
+                    .answer_admitted(request, &mut wrapped, method, target, path)
+                    .await;
+            }
+            return self
+                .answer_admitted(request, out, method, target, path)
+                .await;
+        } else {
+            answer_core(out, 503, UNAVAILABLE, &[("retry-after", b"1")]);
+        }
+        flush(out).await;
+    }
+
+    /// An admitted request's answer (inside the inbound cap), through the locked steps.
+    async fn answer_admitted<R: Respond>(
+        &self,
+        request: &Request,
+        out: &mut R,
+        method: &str,
+        target: &str,
+        path: &str,
+    ) {
+        {
             let body_cap = self.max_body.load(Ordering::Acquire);
             let over = request.over || (body_cap > 0 && request.body.len() > body_cap);
             // The door's own paths (the issuer's) are public: they answer before Authenticate, under the body cap.
@@ -2254,8 +2294,6 @@ impl Node {
                     );
                 }
             }
-        } else {
-            answer_core(out, 503, UNAVAILABLE, &[("retry-after", b"1")]);
         }
         flush(out).await;
     }
@@ -2461,31 +2499,111 @@ async fn flush<R: Respond>(out: &mut R) {
     }
 }
 
-/// An answer stating `Server-Timing: busbar;dur=<ms>` (rc1's and 1.5.5's meaning): the request's time in busbar
-/// until its head goes out, less the upstream round trip it waited on, in milliseconds at microsecond precision.
-struct Timed<'o, R: Respond> {
+/// An answer whose head (`E_HEAD`) is stamped with the chain responders' (`D_RESPONDER`) fields and/or
+/// `Server-Timing: busbar;dur=<ms>` (rc1's and 1.5.5's meaning): the request's time in busbar until its head goes out,
+/// less the upstream round trip it waited on, in milliseconds at microsecond precision.
+struct Wrapped<'o, R: Respond> {
     out: &'o mut R,
-    start: Instant,
-    upstream: Duration,
+    timing: Option<(Instant, Duration)>,
+    stamp: Option<crate::authn::Stamp>,
 }
 
-impl<R: Respond> Respond for Timed<'_, R> {
+/// Adds each comma-separated token of `raw` to `vary`, once (case-insensitive).
+fn push_vary(vary: &mut Vec<String>, raw: &[u8]) {
+    let Ok(text) = std::str::from_utf8(raw) else {
+        return;
+    };
+    for tok in text.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        if !vary.iter().any(|e| e.eq_ignore_ascii_case(tok)) {
+            vary.push(tok.to_owned());
+        }
+    }
+}
+
+/// `head` restated with the responders' fields: a responder's field replaces the answer's own (every
+/// `access-control-*` field goes), its `vary` merges with the answer's; `None` when there is nothing to stamp or the
+/// answer switches protocols (101).
+fn stamp_head_bytes(head: &[u8], stamp: &crate::authn::Stamp) -> Result<Option<Vec<u8>>, String> {
+    let fields: Vec<(&str, &[u8])> = stamp.fields().collect();
+    if fields.is_empty()
+        || Records::new(head)
+            .flatten()
+            .any(|r| r.tag == g::H_STATUS && r.pod::<U32Rec>().ok().is_some_and(|c| c.value == 101))
+    {
+        return Ok(None);
+    }
+    let (mut vary_add, mut other) = (Vec::new(), Vec::new());
+    for (n, v) in fields {
+        if n.eq_ignore_ascii_case("vary") {
+            vary_add.push(v);
+        } else {
+            other.push((n, v));
+        }
+    }
+    let (mut out_head, mut vary) = (Reply::new(), Vec::new());
+    let fit = |_| "a client head does not fit".to_owned();
+    for rec in Records::new(head).flatten() {
+        if rec.tag != g::PAIR {
+            out_head.put(rec.tag, rec.body).map_err(fit)?;
+            continue;
+        }
+        let Ok((n, v)) = rec.pair() else { continue };
+        if n.eq_ignore_ascii_case("vary") && !vary_add.is_empty() {
+            push_vary(&mut vary, v);
+            continue;
+        }
+        if n.as_bytes()
+            .get(..15)
+            .is_some_and(|p| p.eq_ignore_ascii_case(b"access-control-"))
+            || other.iter().any(|(s, _)| s.eq_ignore_ascii_case(n))
+        {
+            continue;
+        }
+        out_head.put_pair(g::PAIR, n, v).map_err(fit)?;
+    }
+    for v in vary_add {
+        push_vary(&mut vary, v);
+    }
+    if !vary.is_empty() {
+        out_head
+            .put_pair(g::PAIR, "vary", vary.join(", ").as_bytes())
+            .map_err(fit)?;
+    }
+    for (n, v) in other {
+        out_head.put_pair(g::PAIR, n, v).map_err(fit)?;
+    }
+    Ok(Some(out_head.as_bytes().to_vec()))
+}
+
+impl<R: Respond> Respond for Wrapped<'_, R> {
     fn emit(&mut self, pieces: u32, arg: u32, parts: &[&[u8]]) -> Result<(), String> {
         let Some((head, rest)) = parts.split_first().filter(|_| pieces & t::E_HEAD != 0) else {
             return self.out.emit(pieces, arg, parts);
         };
-        let own = self.start.elapsed().saturating_sub(self.upstream);
-        let micros = own.as_micros().max(1);
-        let value = format!("busbar;dur={}.{:03}", micros / 1000, micros % 1000);
-        let mut field = Reply::new();
-        field
-            .put_pair(g::PAIR, "server-timing", value.as_bytes())
-            .map_err(|_| "a client head does not fit".to_owned())?;
-        let mut stamped = Vec::with_capacity(head.len() + field.len());
-        stamped.extend_from_slice(head);
-        stamped.extend_from_slice(field.as_bytes());
-        let mut all: Vec<&[u8]> = Vec::with_capacity(parts.len());
-        all.push(&stamped);
+        let mut buf = match self
+            .stamp
+            .as_ref()
+            .map(|s| stamp_head_bytes(head, s))
+            .transpose()?
+        {
+            Some(Some(b)) => Some(b),
+            _ => None,
+        };
+        if let Some((start, upstream)) = self.timing {
+            let micros = start.elapsed().saturating_sub(upstream).as_micros().max(1);
+            let value = format!("busbar;dur={}.{:03}", micros / 1000, micros % 1000);
+            let mut field = Reply::new();
+            field
+                .put_pair(g::PAIR, "server-timing", value.as_bytes())
+                .map_err(|_| "a client head does not fit".to_owned())?;
+            let target = buf.get_or_insert_with(|| head.to_vec());
+            target.extend_from_slice(field.as_bytes());
+        }
+        let Some(ref stamped) = buf else {
+            return self.out.emit(pieces, arg, parts);
+        };
+        let mut all = Vec::with_capacity(parts.len());
+        all.push(stamped.as_slice());
         all.extend_from_slice(rest);
         self.out.emit(pieces, arg, &all)
     }
@@ -2503,7 +2621,10 @@ impl<R: Respond> Respond for Timed<'_, R> {
     }
 
     fn waited(&mut self, upstream: Duration) {
-        self.upstream += upstream;
+        if let Some((_, u)) = &mut self.timing {
+            *u += upstream;
+        }
+        self.out.waited(upstream);
     }
 
     fn upgrade(&mut self) -> bool {
@@ -2844,5 +2965,80 @@ mod role_binding_tests {
                 .is_some(),
             "settled+claimed entry must be reclaimed to admit new work"
         );
+    }
+
+    #[test]
+    fn stamp_head_replaces_cors_merges_vary_and_skips_101() {
+        use busbar_plugin_sdk::auth::tag as atag;
+        use busbar_plugin_sdk::host_side::codec::auth::decode_respond_ok;
+        let mut resp = Reply::new();
+        resp.put_pair(
+            atag::RSP_FIELD,
+            "access-control-allow-origin",
+            b"https://app.example",
+        )
+        .unwrap();
+        resp.put_pair(atag::RSP_FIELD, "vary", b"origin").unwrap();
+        let responded = decode_respond_ok(Records::new(resp.as_bytes()), false).unwrap();
+        let stamp = crate::authn::Stamp::from_answers(vec![responded]);
+
+        let make_head = |status: u32, pairs: &[(&str, &[u8])]| {
+            let mut h = Reply::new();
+            h.put_pod(
+                g::H_STATUS,
+                &U32Rec {
+                    value: status,
+                    _r: 0,
+                },
+            )
+            .unwrap();
+            for (k, v) in pairs {
+                h.put_pair(g::PAIR, k, v).unwrap();
+            }
+            h.as_bytes().to_vec()
+        };
+        let pairs_of = |bytes: &[u8]| -> Vec<(String, String)> {
+            Records::new(bytes)
+                .flatten()
+                .filter(|r| r.tag == g::PAIR)
+                .filter_map(|r| r.pair().ok())
+                .map(|(k, v)| (k.to_owned(), String::from_utf8_lossy(v).into_owned()))
+                .collect()
+        };
+
+        let head = make_head(
+            403,
+            &[
+                ("content-type", b"application/json"),
+                ("vary", b"accept-encoding"),
+                ("access-control-allow-origin", b"*"),
+                ("access-control-max-age", b"5"),
+            ],
+        );
+        let once = stamp_head_bytes(&head, &stamp).unwrap().unwrap();
+        assert_eq!(
+            pairs_of(&once),
+            vec![
+                ("content-type".to_owned(), "application/json".to_owned()),
+                ("vary".to_owned(), "accept-encoding, origin".to_owned()),
+                (
+                    "access-control-allow-origin".to_owned(),
+                    "https://app.example".to_owned(),
+                ),
+            ]
+        );
+        let twice = stamp_head_bytes(&once, &stamp).unwrap().unwrap();
+        assert_eq!(pairs_of(&twice), pairs_of(&once), "idempotent stamp");
+
+        let stated = make_head(401, &[("vary", b"Origin")]);
+        let merged = stamp_head_bytes(&stated, &stamp).unwrap().unwrap();
+        let vary: Vec<_> = pairs_of(&merged)
+            .into_iter()
+            .filter(|(k, _)| k == "vary")
+            .collect();
+        assert_eq!(vary, vec![("vary".to_owned(), "Origin".to_owned())]);
+
+        let switched = make_head(101, &[("access-control-allow-origin", b"*")]);
+        assert!(stamp_head_bytes(&switched, &stamp).unwrap().is_none());
     }
 }

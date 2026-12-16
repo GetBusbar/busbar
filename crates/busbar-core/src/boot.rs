@@ -456,6 +456,12 @@ fn open_chains(
     )?;
     let (admin, more) =
         busbar_engine::Chain::open(images, &chains.admin, Some(opening), Some(custody), &acc)?;
+    if let Some(name) = admin.first_responder() {
+        return Err(Refusal::new(
+            BOOT_FATAL,
+            format!("auth.admin_auth: '{name}' is a responder (D_RESPONDER): it never identifies anyone"),
+        ));
+    }
     said.extend(more);
     Ok((data, admin, said))
 }

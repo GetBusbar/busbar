@@ -121,10 +121,36 @@ pub enum Outcome {
     Disabled,
 }
 
+/// Response fields and optional short-circuit status collected from a chain's responders (`D_RESPONDER`).
+#[derive(Debug, Default)]
+pub struct Stamp {
+    pub status: Option<u16>,
+    answers: Vec<busbar_plugin_sdk::host_side::codec::auth::Responded>,
+}
+
+impl Stamp {
+    /// Every `RSP_FIELD` pair across responders, in chain order.
+    pub fn fields(&self) -> impl Iterator<Item = (&str, &[u8])> {
+        self.answers.iter().flat_map(|a| a.fields())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_answers(
+        answers: Vec<busbar_plugin_sdk::host_side::codec::auth::Responded>,
+    ) -> Self {
+        Self {
+            status: None,
+            answers,
+        }
+    }
+}
+
 impl Chain {
     /// Whether this auth chain contains any plugin verifier (needing header/peer marshalling).
     pub fn has_plugin(&self) -> bool {
-        self.0.iter().any(|l| matches!(l, Link::Plugin { .. }))
+        self.0
+            .iter()
+            .any(|l| matches!(l, Link::Plugin { auth, .. } if auth.responder().is_none()))
     }
 
     /// Walks the chain over `head` (a request head's records), judging core keys against `keys`.
@@ -150,6 +176,58 @@ impl Chain {
         self.authenticate_for(head, body, peer, tls_peer_cert, keys, None)
     }
 
+    /// The first responder member's name in this chain, if any.
+    pub fn first_responder(&self) -> Option<&str> {
+        self.0.iter().find_map(|l| match l {
+            Link::Plugin { name, auth, .. } if auth.responder().is_some() => Some(name.as_str()),
+            _ => None,
+        })
+    }
+
+    /// Walks the chain's responder members (`D_RESPONDER`) in order over `head`. Fields union in chain order and
+    /// the first `RSP_STATUS` ends the walk (A4 design 3).
+    pub fn respond(&self, head: Records<'_>, peer: &str, tls_peer_cert: &[u8]) -> Stamp {
+        let mut stamp = Stamp::default();
+        if self.first_responder().is_none() {
+            return stamp;
+        }
+        let h = parse_head(head, true);
+        let asked = AuthIn {
+            method: h.method,
+            path: h.path,
+            query: h.query,
+            authority: h.authority,
+            headers: &h.headers,
+            peer,
+            tls_peer_cert,
+            body: &[],
+            now_s: now_s(),
+        };
+        for link in &self.0 {
+            let Link::Plugin { name, auth, .. } = link else {
+                continue;
+            };
+            if auth.responder().is_none() {
+                continue;
+            }
+            match auth.respond(&asked) {
+                Ok(Some(responded)) => {
+                    let status = responded.status();
+                    stamp.answers.push(responded);
+                    if let Some(code) = status {
+                        stamp.status = Some(code);
+                        break;
+                    }
+                }
+                Ok(None) => {}
+                Err(why) => {
+                    crate::pipeline::warn(&format!("auth responder `{name}` failed: {why}"))
+                }
+            }
+        }
+        stamp
+    }
+
     pub fn authenticate_for(
         &self,
         head: Records<'_>,
@@ -162,53 +240,15 @@ impl Chain {
         if matches!(self.0.as_slice(), [Link::Anonymous]) {
             return Outcome::Verified(Principal::Anonymous);
         }
-        let has_plugin = self.0.iter().any(|l| matches!(l, Link::Plugin { .. }));
-        let (mut method, mut target, mut authority) = ("", "", "");
-        let mut headers = Vec::new();
-        let mut presented = false;
-        let mut bearer = None;
-        // rc1's token extraction order on the data plane: `Authorization: Bearer`, then the two
-        // frozen API-key header carriers (a blank value is absent).
-        let mut keyed: [Option<&str>; 2] = [None, None];
-        for rec in head.flatten() {
-            match rec.tag {
-                g::H_METHOD => method = rec.text().unwrap_or_default(),
-                g::H_PATH => target = rec.text().unwrap_or_default(),
-                g::H_AUTHORITY => authority = rec.text().unwrap_or_default(),
-                g::PAIR => {
-                    let Ok((name, value)) = rec.pair() else {
-                        continue;
-                    };
-                    if name.eq_ignore_ascii_case("authorization") {
-                        presented = true;
-                        bearer = bearer.or_else(|| bearer_token(value));
-                    } else if let Some(at) = KEY_FIELDS
-                        .iter()
-                        .position(|field| name.eq_ignore_ascii_case(field))
-                    {
-                        let token = std::str::from_utf8(value).unwrap_or_default().trim();
-                        if let (false, Some(slot)) = (token.is_empty(), keyed.get_mut(at)) {
-                            presented = true;
-                            *slot = slot.or(Some(token));
-                        }
-                    } else if name.eq_ignore_ascii_case("host") && authority.is_empty() {
-                        authority = std::str::from_utf8(value).unwrap_or_default();
-                    }
-                    if has_plugin {
-                        headers.push(Pair {
-                            name: Str::new(name),
-                            value: Bytes::new(value),
-                        });
-                    }
-                }
-                _ => {}
-            }
-        }
-        let [api_key, goog_key] = keyed;
-        let core_key = bearer.or(api_key).or(goog_key).filter(|token| {
-            token.starts_with(TOKEN_PREFIX) || token.starts_with(crate::tokens::DELEGATE_PREFIX)
-        });
-        let (path, query) = target.split_once('?').unwrap_or((target, ""));
+        let HeadInfo {
+            method,
+            path,
+            query,
+            authority,
+            headers,
+            presented,
+            core_key,
+        } = parse_head(head, self.has_plugin());
         let asked = AuthIn {
             method,
             path,
@@ -244,6 +284,7 @@ impl Chain {
                     }
                     return key_outcome(keys, keys.verified_with(token, signer));
                 }
+                Link::Plugin { auth, .. } if auth.responder().is_some() => {}
                 Link::Plugin { .. } if core_key.is_some() => {}
                 Link::Plugin {
                     name,
@@ -460,6 +501,77 @@ impl Chain {
             }
         }
         Ok((Self(links), said))
+    }
+}
+
+/// What [`Chain::authenticate_for`] and [`Chain::respond`] read off a request head.
+struct HeadInfo<'a> {
+    method: &'a str,
+    path: &'a str,
+    query: &'a str,
+    authority: &'a str,
+    headers: Vec<Pair<'a>>,
+    presented: bool,
+    core_key: Option<&'a str>,
+}
+
+/// Reads `head`: its method, path, query and authority, whether a credential was presented and the core key token
+/// it carries; its header lines too when `collect_headers` (a plugin verifier or responder reads them).
+fn parse_head(head: Records<'_>, collect_headers: bool) -> HeadInfo<'_> {
+    let (mut method, mut target, mut authority) = ("", "", "");
+    let mut headers = Vec::new();
+    let mut presented = false;
+    let mut bearer = None;
+    // rc1's token extraction order on the data plane: `Authorization: Bearer`, then the two
+    // frozen API-key header carriers (a blank value is absent).
+    let mut keyed: [Option<&str>; 2] = [None, None];
+    for rec in head.flatten() {
+        match rec.tag {
+            g::H_METHOD => method = rec.text().unwrap_or_default(),
+            g::H_PATH => target = rec.text().unwrap_or_default(),
+            g::H_AUTHORITY => authority = rec.text().unwrap_or_default(),
+            g::PAIR => {
+                let Ok((name, value)) = rec.pair() else {
+                    continue;
+                };
+                if name.eq_ignore_ascii_case("authorization") {
+                    presented = true;
+                    bearer = bearer.or_else(|| bearer_token(value));
+                } else if let Some(at) = KEY_FIELDS
+                    .iter()
+                    .position(|field| name.eq_ignore_ascii_case(field))
+                {
+                    let token = std::str::from_utf8(value).unwrap_or_default().trim();
+                    if let (false, Some(slot)) = (token.is_empty(), keyed.get_mut(at)) {
+                        presented = true;
+                        *slot = slot.or(Some(token));
+                    }
+                } else if name.eq_ignore_ascii_case("host") && authority.is_empty() {
+                    authority = std::str::from_utf8(value).unwrap_or_default();
+                }
+                if collect_headers {
+                    headers.push(Pair {
+                        name: Str::new(name),
+                        value: Bytes::new(value),
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    let [api_key, goog_key] = keyed;
+    let core_key = bearer.or(api_key).or(goog_key).filter(|token| {
+        token.starts_with(TOKEN_PREFIX) || token.starts_with(crate::tokens::DELEGATE_PREFIX)
+    });
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    HeadInfo {
+        method,
+        path,
+        query,
+        authority,
+        headers,
+        presented,
+        core_key,
     }
 }
 
