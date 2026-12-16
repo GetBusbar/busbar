@@ -106,3 +106,116 @@ fn bare_core_verifies_cached_plugins_fetch_without_built_in_listen_transport() {
         "expected boot to pass cached plugins.fetch and reach preflight on cached.tar.gz, got: {msg}"
     );
 }
+
+fn minimal_tar_gz(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut tar = Vec::new();
+    for (name, data) in entries {
+        let mut hdr = [0u8; 512];
+        hdr[..name.len()].copy_from_slice(name.as_bytes());
+        hdr[100..108].copy_from_slice(b"0000644\0");
+        hdr[108..116].copy_from_slice(b"0000000\0");
+        hdr[116..124].copy_from_slice(b"0000000\0");
+        let size = format!("{:011o}\0", data.len());
+        hdr[124..136].copy_from_slice(size.as_bytes());
+        hdr[136..148].copy_from_slice(b"00000000000\0");
+        hdr[148..156].copy_from_slice(b"        ");
+        hdr[156] = b'0';
+        hdr[257..263].copy_from_slice(b"ustar\0");
+        hdr[263..265].copy_from_slice(b"00");
+        let sum: u32 = hdr.iter().map(|&b| u32::from(b)).sum();
+        let chk = format!("{sum:06o}\0 ");
+        hdr[148..156].copy_from_slice(chk.as_bytes());
+        tar.extend_from_slice(&hdr);
+        tar.extend_from_slice(data);
+        let rem = data.len() % 512;
+        if rem != 0 {
+            tar.resize(tar.len() + (512 - rem), 0);
+        }
+    }
+    tar.resize(tar.len() + 1024, 0);
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in &tar {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xEDB8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    crc = !crc;
+    let len = u16::try_from(tar.len()).expect("small test tar");
+    let mut gz = Vec::with_capacity(tar.len() + 23);
+    gz.extend_from_slice(&[0x1f, 0x8b, 0x08, 0, 0, 0, 0, 0, 0, 0xff]);
+    gz.push(0x01);
+    gz.extend_from_slice(&len.to_le_bytes());
+    gz.extend_from_slice(&(!len).to_le_bytes());
+    gz.extend_from_slice(&tar);
+    gz.extend_from_slice(&crc.to_le_bytes());
+    gz.extend_from_slice(&(u32::from(len)).to_le_bytes());
+    gz
+}
+
+/// Bare core with no built-in transport must bootstrap dropped-in `kind: transport` archives
+/// (requiring an exact `plugins.fetch[].sha256` pin) before calling `store::opening_with`,
+/// instead of failing immediately with `BUSBAR-9007: no linked transport serves the \`listen\` listener`.
+#[test]
+fn bare_core_bootstraps_dropped_in_transport_before_opening_store() {
+    use std::fmt::Write as _;
+
+    busbar_host::crypto::install();
+    let root = std::env::temp_dir().join(format!(
+        "busbar-boot-transport-pin-{}-{}",
+        std::process::id(),
+        busbar_crypto::random::<8>()
+            .map(|r| r.iter().fold(String::new(), |mut s, b| {
+                let _ = write!(s, "{b:02x}");
+                s
+            }))
+            .unwrap_or_default()
+    ));
+    let plugins_dir = root.join("plugins");
+    std::fs::create_dir_all(&plugins_dir).unwrap();
+    let lib = b"dummy-transport-lib";
+    let mut lib_sha = String::with_capacity(64);
+    for b in busbar_crypto::sha256(lib) {
+        let _ = write!(lib_sha, "{b:02x}");
+    }
+    let manifest = format!(
+        r#"{{"name":"test-transport-http","alias":"test-http","kind":"transport","version":"1.6.0","publisher":"test-pub","abi_version":1,"sha256":"{lib_sha}","signature":"","description":"","homepage":"","license":"Apache-2.0"}}"#
+    );
+    let archive = minimal_tar_gz(&[("manifest.json", manifest.as_bytes()), ("libtest.so", lib)]);
+    std::fs::write(plugins_dir.join("test-transport-http.tar.gz"), archive).unwrap();
+    let cfg = root.join("config.yaml");
+    std::fs::write(
+        &cfg,
+        format!(
+            "config_version: 1\nlisten: \"127.0.0.1:1\"\nlisten_insecure_transport: {{accept: [plaintext], reason: \"test\"}}\nproviders: {{}}\nauth: {{chain: [anonymous]}}\nplugins:\n  enabled: true\n  dir: {:?}\n  trust: {{allow_untrusted: true}}\n",
+            plugins_dir.to_string_lossy()
+        ),
+    )
+    .unwrap();
+    let argv = crate::cli::Argv {
+        config: Some(cfg.to_string_lossy().into_owned()),
+        ..crate::cli::Argv::default()
+    };
+    let build = crate::Build {
+        info: "test",
+        package: "test",
+        retired_header: None,
+        plane_names: &[],
+    };
+    let err = super::boot(&[], build, &argv, None)
+        .expect_err("unpinned transport bootstrap archive must be refused before store open");
+    let _ = std::fs::remove_dir_all(&root);
+    let msg = match err {
+        super::Refused::One(r) => r.to_string(),
+        super::Refused::Config(v) => v.join("; "),
+    };
+    assert!(
+        !msg.contains("no linked transport serves the `listen` listener")
+            && msg.contains("requires an exact plugins.fetch[].sha256 pin"),
+        "expected transport bootstrap pin enforcement before store::opening_with, got: {msg}"
+    );
+}
