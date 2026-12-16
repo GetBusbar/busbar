@@ -1099,6 +1099,12 @@ async fn run_forward<'m, R: Respond>(
             )?;
         }
         None => {
+            if named
+                .as_deref()
+                .is_some_and(|name| !grants.permits(term, name))
+            {
+                return Ok(true);
+            }
             if let Some(name) = route
                 .money
                 .then_some(named.as_deref())
