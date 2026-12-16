@@ -34,8 +34,10 @@ const WATERMARK: [u8; 16] = *b"busbar.moneywm1\0";
 /// rc1's `PLANE_LANE_SEP`: a metered lane is `<plane instance>\u{1f}<member>`.
 const LANE_SEP: char = '\u{1f}';
 const DAY_S: u64 = 86_400;
-/// The unit a plane fee is counted in on its fee lane (rc1's `per_request`), in micro-units.
+/// The unit a plane request fee is counted in on its fee lane (rc1's `per_request`), in micro-units.
 pub(super) const FEE_UNIT: &str = "per_request";
+/// The unit a plane session fee is counted in on its fee lane (`per_session`), in micro-units.
+pub(super) const SESSION_FEE_UNIT: &str = "per_session";
 /// Sends of the fresh-node take before the open gives up.
 const TAKE_ATTEMPTS: usize = 8;
 /// The most cells one batch carries at first (each a row of the commit), under the store's request bound; a batch
@@ -282,12 +284,13 @@ pub(super) fn cells_of(sealed: &Sealed) -> Vec<(Cell, i128)> {
     if !unit.money {
         return cells;
     }
-    if sealed.fee_count > 0 {
-        let fee = Counter::Unit(FEE_UNIT.to_owned());
-        cells.push((
-            make_cell(unit, key_id, "", &unit.instance, fee),
-            fees(sealed.fee_count),
-        ));
+    let sess = unit.session_fees.min(sealed.fee_count);
+    let req = sealed.fee_count.saturating_sub(sess);
+    for (name, n) in [(FEE_UNIT, req), (SESSION_FEE_UNIT, sess)] {
+        if n > 0 {
+            let fee = Counter::Unit(name.to_owned());
+            cells.push((make_cell(unit, key_id, "", &unit.instance, fee), fees(n)));
+        }
     }
     for (class, micros) in unit.classes.iter().filter(|(_, m)| *m > 0) {
         cells.push((
@@ -443,12 +446,15 @@ fn push_class_uses(
         };
         if let Some(fc) = fee_count {
             cells.push((cell("", Counter::Requests), 1));
-            if fc > 0 {
+            let sess = unit.session_fees.min(fc);
+            let req = fc.saturating_sub(sess);
+            if req > 0 || sess > 0 {
                 let fee_lane = format!("{}{LANE_SEP}", unit.instance);
-                cells.push((
-                    cell(&fee_lane, Counter::Unit(FEE_UNIT.to_owned())),
-                    fees(fc),
-                ));
+                for (name, n) in [(FEE_UNIT, req), (SESSION_FEE_UNIT, sess)] {
+                    if n > 0 {
+                        cells.push((cell(&fee_lane, Counter::Unit(name.to_owned())), fees(n)));
+                    }
+                }
             }
         }
         for (class, micros) in classes.iter().filter(|(_, m)| unit.money && *m > 0) {

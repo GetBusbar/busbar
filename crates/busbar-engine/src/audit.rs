@@ -846,27 +846,39 @@ impl Ledger {
         budget_windows(&self.tree().groups, now)
     }
 
+    /// Whether units are still queued or draining, re-checked under the state lock; bounded to 4 flushes so a
+    /// steady stream of concurrent seals cannot starve the caller (those are concurrent with it anyway).
+    fn intake_pending(&self, flushes: &mut u32) -> bool {
+        *flushes += 1;
+        let queued = self.intake_len.load(Ordering::Acquire) > 0;
+        *flushes <= 4 && (queued || self.intake_draining.load(Ordering::Acquire))
+    }
+
     /// Whether `unit`'s cumulative spend (plus already-settled spend) has reached any hard budget on `group`.
     pub fn budget_dried(&self, group: Option<&str>, unit: &Unit) -> bool {
         if !unit.money || group.is_none() {
             return false;
         }
-        let has_hard_budget = {
+        let mut flushes = 0;
+        let (tree, state) = loop {
             let tree = self.tree();
-            chain(&tree.groups, group).iter().any(|g| {
+            let has_hard = chain(&tree.groups, group).iter().any(|g| {
                 g.limits.iter().any(|l| {
                     !l.finish_on_exhaustion && l.metric == Metric::Budget && l.unit.is_none()
                 })
-            })
+            });
+            if !has_hard {
+                return false;
+            }
+            let state = self.state();
+            if !self.intake_pending(&mut flushes) {
+                break (tree, state);
+            }
+            drop((state, tree));
+            self.flush_intake();
         };
-        if !has_hard_budget {
-            return false;
-        }
-        self.flush_intake();
-        let tree = self.tree();
         let chain = chain(&tree.groups, group);
         let now = now_ms() / 1000;
-        let state = self.state();
         let cards = read(&self.cards);
         let (_, costs) = price_with(&cards, unit);
         let unit_total = costs.map_or(0, |(_, total)| total);
@@ -924,40 +936,43 @@ impl Ledger {
         if group.is_none() {
             return Ok(hold);
         }
-        let needs_usage = {
-            let tree = self.tree();
-            chain(&tree.groups, group).iter().any(|g| {
+        let mut flushes = 0;
+        let (tree, sums, expected, mut state) = loop {
+            let (tree, sums) = (self.tree(), self.sums());
+            let groups = chain(&tree.groups, group);
+            if let Some(missing) = group.filter(|_| groups.is_empty()) {
+                return fail(
+                    Metric::Budget,
+                    format!("Your quota configuration is incomplete (group '{missing}' is not configured). Please contact your administrator."),
+                    false,
+                    false,
+                );
+            }
+            if let Some(g) = groups.iter().find(|g| tree.frozen.contains(&g.name)) {
+                return fail(
+                    Metric::Requests,
+                    format!("Your API key does not currently have access to this resource (group '{}' is disabled).", g.name),
+                    true,
+                    false,
+                );
+            }
+            if groups.iter().all(|g| g.limits.is_empty()) {
+                return Ok(hold);
+            }
+            let needs_usage = groups.iter().any(|g| {
                 g.limits
                     .iter()
                     .any(|l| !matches!(l.metric, Metric::Concurrent | Metric::Requests))
-            })
-        };
-        if needs_usage {
+            });
+            let (expected, state) = (read(&self.expected), self.state());
+            if !needs_usage || !self.intake_pending(&mut flushes) {
+                break (tree, sums, expected, state);
+            }
+            drop((state, expected, sums, tree));
             self.flush_intake();
-        }
-        let (tree, sums) = (self.tree(), self.sums());
+        };
         let chain = chain(&tree.groups, group);
-        if let Some(missing) = group.filter(|_| chain.is_empty()) {
-            return fail(
-                Metric::Budget,
-                format!("Your quota configuration is incomplete (group '{missing}' is not configured). Please contact your administrator."),
-                false,
-                false,
-            );
-        }
-        if let Some(g) = chain.iter().find(|g| tree.frozen.contains(&g.name)) {
-            return fail(
-                Metric::Requests,
-                format!("Your API key does not currently have access to this resource (group '{}' is disabled).", g.name),
-                true,
-                false,
-            );
-        }
-        if chain.iter().all(|g| g.limits.is_empty()) {
-            return Ok(hold);
-        }
         let now = now_ms() / 1000;
-        let expected = read(&self.expected);
         let estimate_of = |word: &str| -> u128 {
             expected
                 .iter()
@@ -970,7 +985,6 @@ impl Ledger {
                 .map(|(_, n)| u128::from(*n) * MICROS)
                 .sum()
         };
-        let mut state = self.state();
         let cards = money.then(|| read(&self.cards));
         let fee_est = cards
             .as_deref()
@@ -2040,6 +2054,8 @@ fn price(
         money::Counter::Requests => 0,
         money::Counter::Billable => n.saturating_mul(base_fee).saturating_mul(NANOS_PER_MINOR),
         money::Counter::Unit(class) if member.is_empty() => {
+            // `per_request` keeps `base_fee`: cells sealed before `per_session` had its own cell carried a session-only
+            // plane's fees there, priced at its session fee.
             let fee = if class == "per_session" {
                 sheet.session_fee_minor
             } else {
