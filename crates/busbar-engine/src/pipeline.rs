@@ -108,6 +108,9 @@ pub struct Serving {
     /// Optional datagram transport instance (`FB_DATAGRAM`) for `ROLE_DATAGRAM` media sessions.
     #[cfg(feature = "dtls")]
     pub(crate) datagram: Option<Arc<Transport>>,
+    /// Global (1,024) and per-door (64) datagram association concurrency caps.
+    #[cfg(feature = "dtls")]
+    pub(crate) datagram_caps: Arc<crate::rendezvous::DatagramCaps>,
     /// Opened client transport instances keyed by their declared `D_PROTOCOL` word.
     pub(crate) protocol_transports: Vec<(String, Arc<Transport>)>,
     /// Instance-local durable work custody (`WORK_OPEN`, `WORK_FIND`, `WORK_SETTLE`, `RUN_USAGE`).
@@ -314,6 +317,8 @@ impl Serving {
             signals: Arc::new(crate::channel::SignalHub::default()),
             #[cfg(feature = "dtls")]
             datagram: None,
+            #[cfg(feature = "dtls")]
+            datagram_caps: Arc::new(crate::rendezvous::DatagramCaps::default()),
             protocol_transports: Vec::new(),
             works: Arc::new(WorkBook::default()),
             plugin_name: String::new(),
@@ -1332,6 +1337,10 @@ impl Node {
                 .readmit_kept(&serving.snapshot.parties, &staged.rows, read_at);
             serving.trust = Arc::clone(&old.trust);
             serving.works = Arc::clone(&old.works);
+            #[cfg(feature = "dtls")]
+            {
+                serving.datagram_caps = Arc::clone(&old.datagram_caps);
+            }
             for (member, spent) in serving.snapshot.members.iter().zip(&serving.spent) {
                 let Some(cap) = member.max_requests else {
                     continue;
@@ -1814,6 +1823,8 @@ impl Node {
         let path = target.split_once('?').map_or(target, |(path, _)| path);
         if let Some((status, body)) = self.probe(method, path) {
             whole(out, status, TEXT, body, &[]);
+        } else if request.budget_exhausted {
+            answer_core(out, 503, UNAVAILABLE, &[("retry-after", b"1")]);
         } else if let Some(_admitted) = Admitted::enter(&self.inflight, self.cap()) {
             // A4: the data chain's responders (`D_RESPONDER`) answer first; their fields stamp every answer's head and
             // the first `RSP_STATUS` ends the request (a CORS preflight) before anything else is judged.
@@ -3041,5 +3052,33 @@ mod role_binding_tests {
 
         let switched = make_head(101, &[("access-control-allow-origin", b"*")]);
         assert!(stamp_head_bytes(&switched, &stamp).unwrap().is_none());
+    }
+
+    #[test]
+    fn budget_exhausted_request_returns_503_distinct_from_413() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("rt");
+        let node = Node::default();
+        let mut head = Reply::new();
+        head.put_text(g::H_METHOD, "POST").expect("m");
+        head.put_text(g::H_PATH, "/v1/test").expect("p");
+        let req = Request {
+            head: head.as_bytes().to_vec(),
+            budget_exhausted: true,
+            ..Request::default()
+        };
+        let mut cap = AdminCapture::default();
+        rt.block_on(node.serve(&req, &mut cap));
+        assert_eq!(cap.status, 503, "body budget exhaustion must answer 503");
+        let head_chunk = &cap.chunks[0].2[0];
+        let retry_after = Records::new(head_chunk).flatten().find_map(|r| {
+            (r.tag == g::PAIR)
+                .then(|| r.pair().ok())
+                .flatten()
+                .filter(|(n, _)| n.eq_ignore_ascii_case("retry-after"))
+                .map(|(_, v)| v.to_vec())
+        });
+        assert_eq!(retry_after.as_deref(), Some(b"1".as_slice()));
     }
 }

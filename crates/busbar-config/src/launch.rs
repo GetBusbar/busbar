@@ -306,6 +306,19 @@ impl Settled {
         std::time::Duration::from_secs(stated.unwrap_or(10))
     }
 
+    /// `limits.request_body_read_timeout_secs`: first-header, idle, and inter-piece read bound (default 30).
+    pub fn request_body_read_timeout(&self) -> std::time::Duration {
+        let stated = self
+            .doc()
+            .and_then(|d| {
+                d.get("limits")?
+                    .get("request_body_read_timeout_secs")?
+                    .as_u64()
+            })
+            .filter(|&s| s > 0);
+        std::time::Duration::from_secs(stated.unwrap_or(30))
+    }
+
     /// `limits.upstream_request_timeout_secs`: how long an upstream head/request may take (default 300).
     pub fn upstream_request_timeout(&self) -> std::time::Duration {
         let stated = self

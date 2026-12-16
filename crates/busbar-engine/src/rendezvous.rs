@@ -9,9 +9,9 @@
 //! task so the caller's HTTP connection stays free for sibling requests.
 
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     net::{IpAddr, SocketAddr},
-    sync::Arc,
+    sync::{Arc, LazyLock, Mutex},
     time::{Duration, Instant},
 };
 
@@ -48,10 +48,75 @@ const MAX_PATHS: usize = 64;
 const MAX_EARLY_DTLS: usize = 8;
 /// Deadline for a held call that has answered `201` without stating `FORWARD` or `FINISH` (SDK §12.13).
 const UNFORWARDED_DEADLINE: Duration = Duration::from_secs(15);
-/// Upper bound on one held media session's lifetime (1 hour).
-const MAX_SESSION_LIFE: Duration = Duration::from_secs(3600);
+/// Upper bound on one held media session's lifetime (300 s, `docs/configuration.md`).
+pub(crate) const MAX_SESSION_LIFE: Duration = Duration::from_secs(300);
+/// Process-wide maximum concurrent datagram associations (`docs/configuration.md`).
+pub(crate) const MAX_DATAGRAM_ASSOCIATIONS_GLOBAL: usize = 1024;
+/// Per-door maximum concurrent datagram associations (`docs/configuration.md`).
+pub(crate) const MAX_DATAGRAM_ASSOCIATIONS_PER_DOOR: usize = 64;
+/// Bound-path silence timeout ending a datagram session (30 s, transport ABI contract).
+pub(crate) const BOUND_SILENCE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Anti-amplification multiplier on unverified paths (at most 3x received bytes).
+const UNPROVEN_AMPLIFICATION_FACTOR: u64 = 3;
+/// Initial plain-send allowance for an admitted `PATH_TARGET` before the far address answers.
+const UNPROVEN_TARGET_GRANT: u64 = 1_200;
+/// Maximum plain datagram size to an unverified path.
+const UNPROVEN_MAX_DATAGRAM: usize = 600;
+/// Maximum plain datagrams per rolling second to one unverified path.
+const UNPROVEN_PER_SECOND: usize = 20;
 /// Periodic budget-cut checkpoint interval on a held call.
 const BUDGET_TICK: Duration = Duration::from_millis(200);
+
+static GLOBAL_DATAGRAM_SEMAPHORE: LazyLock<Arc<tokio::sync::Semaphore>> = LazyLock::new(|| {
+    Arc::new(tokio::sync::Semaphore::new(
+        MAX_DATAGRAM_ASSOCIATIONS_GLOBAL,
+    ))
+});
+
+/// Process-wide (1,024) and per-door (64) datagram association admission caps.
+#[derive(Debug)]
+pub(crate) struct DatagramCaps {
+    global: Arc<tokio::sync::Semaphore>,
+    per_door: usize,
+    doors: Mutex<BTreeMap<u32, Arc<tokio::sync::Semaphore>>>,
+}
+
+/// RAII permits held for the lifetime of one datagram association (global + per-door).
+#[derive(Debug)]
+pub(crate) struct AssociationPermits {
+    _global: tokio::sync::OwnedSemaphorePermit,
+    _door: tokio::sync::OwnedSemaphorePermit,
+}
+
+impl Default for DatagramCaps {
+    fn default() -> Self {
+        Self {
+            global: Arc::clone(&GLOBAL_DATAGRAM_SEMAPHORE),
+            per_door: MAX_DATAGRAM_ASSOCIATIONS_PER_DOOR,
+            doors: Mutex::new(BTreeMap::new()),
+        }
+    }
+}
+
+impl DatagramCaps {
+    /// Reserves one per-door permit and one global permit before binding a UDP socket.
+    pub(crate) fn try_acquire(&self, door_id: u32) -> Option<AssociationPermits> {
+        let door_sem = {
+            let mut doors = self.doors.lock().ok()?;
+            Arc::clone(
+                doors
+                    .entry(door_id)
+                    .or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(self.per_door))),
+            )
+        };
+        let door = door_sem.try_acquire_owned().ok()?;
+        let global = Arc::clone(&self.global).try_acquire_owned().ok()?;
+        Some(AssociationPermits {
+            _global: global,
+            _door: door,
+        })
+    }
+}
 
 /// Opens the admitted datagram transport (`KindCode::Transport` stating `FB_DATAGRAM`), if any.
 pub fn open_datagram(images: &[Image]) -> Option<Arc<Transport>> {
@@ -222,8 +287,109 @@ struct PathState {
     recvd: bool,
     verified: bool,
     bound: bool,
+    bytes_recvd: u64,
+    bytes_sent: u64,
+    target_grant: u64,
+    unproven_sends: VecDeque<Instant>,
     dtls: Option<DtlsState>,
     early_dtls: VecDeque<Vec<u8>>,
+}
+
+impl PathState {
+    fn new(id: u32, addr: SocketAddr, target_grant: u64) -> Self {
+        Self {
+            id,
+            addr,
+            sent: false,
+            recvd: false,
+            verified: false,
+            bound: false,
+            bytes_recvd: 0,
+            bytes_sent: 0,
+            target_grant,
+            unproven_sends: VecDeque::new(),
+            dtls: None,
+            early_dtls: VecDeque::new(),
+        }
+    }
+
+    fn note_recv(&mut self, len: usize) {
+        self.recvd = true;
+        self.bytes_recvd = self.bytes_recvd.saturating_add(len as u64);
+    }
+
+    fn can_secure(&self) -> bool {
+        self.verified
+    }
+
+    fn can_send_secured(&self) -> bool {
+        self.bound
+    }
+
+    /// Anti-amplification + packet-size/rate budget for plain sends to unverified paths.
+    fn allow_plain_send(&mut self, len: usize, now: Instant) -> bool {
+        if self.verified {
+            return true;
+        }
+        if len > UNPROVEN_MAX_DATAGRAM {
+            return false;
+        }
+        while self
+            .unproven_sends
+            .front()
+            .is_some_and(|at| now.saturating_duration_since(*at) >= Duration::from_secs(1))
+        {
+            self.unproven_sends.pop_front();
+        }
+        if self.unproven_sends.len() >= UNPROVEN_PER_SECOND {
+            return false;
+        }
+        let limit = self.target_grant.saturating_add(
+            self.bytes_recvd
+                .saturating_mul(UNPROVEN_AMPLIFICATION_FACTOR),
+        );
+        let next_sent = self.bytes_sent.saturating_add(len as u64);
+        if next_sent > limit {
+            return false;
+        }
+        self.bytes_sent = next_sent;
+        self.unproven_sends.push_back(now);
+        true
+    }
+}
+
+/// Silence clock for the currently bound path (`BOUND_SILENCE_TIMEOUT` = 30 s).
+#[derive(Default)]
+struct BoundSilence {
+    last_heard: Option<Instant>,
+    timeout: Option<Duration>,
+}
+
+impl BoundSilence {
+    fn limit(&self) -> Duration {
+        self.timeout.unwrap_or(BOUND_SILENCE_TIMEOUT)
+    }
+
+    fn on_bind(&mut self, now: Instant) {
+        self.last_heard = Some(now);
+    }
+
+    fn on_heard(&mut self, now: Instant) {
+        if let Some(last) = &mut self.last_heard {
+            if now > *last {
+                *last = now;
+            }
+        }
+    }
+
+    fn expired(&self, now: Instant) -> bool {
+        self.last_heard
+            .is_some_and(|at| now.saturating_duration_since(at) >= self.limit())
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        self.last_heard.and_then(|at| at.checked_add(self.limit()))
+    }
 }
 
 /// One settled stream announced by a datagram transport session.
@@ -323,6 +489,8 @@ pub(crate) struct DatagramLeg {
     wake_at: Option<u64>,
     streams: Vec<MediaStreamInfo>,
     opening_pending: bool,
+    bound_silence: BoundSilence,
+    timed_out: bool,
     closed: bool,
 }
 
@@ -390,6 +558,8 @@ impl DatagramLeg {
             wake_at: None,
             streams: Vec::new(),
             opening_pending: false,
+            bound_silence: BoundSilence::default(),
+            timed_out: false,
             closed: false,
         };
         let (mut events, mut rv) = (Vec::new(), None);
@@ -487,16 +657,22 @@ impl DatagramLeg {
             return Ok(());
         }
         let path_id = if let Some(p) = self.paths.iter_mut().find(|p| p.addr == from) {
-            p.recvd = true;
+            p.note_recv(bytes.len());
+            if p.bound {
+                self.bound_silence.on_heard(Instant::now());
+            }
             p.id
         } else {
             // An inbound peer is judged as a PathTarget is: the operator's allowlist, never cloud metadata.
             if !path_target_allowed(from, self.reach) {
                 return Ok(());
             }
-            let Some(id) = self.add_path(from, true) else {
+            let Some(id) = self.add_path(from, 0) else {
                 return Ok(());
             };
+            if let Some(p) = self.paths.last_mut() {
+                p.note_recv(bytes.len());
+            }
             self.send_path_event(id, t::PATH_NEW, &from.to_string(), events)
                 .await?;
             id
@@ -532,6 +708,12 @@ impl DatagramLeg {
             return Ok(());
         }
         let now = Instant::now();
+        if self.bound_silence.expired(now) {
+            self.timed_out = true;
+            self.closed = true;
+            events.push(LegEvent::Closed);
+            return Ok(());
+        }
         let dtls_due: Vec<u32> = self
             .paths
             .iter()
@@ -614,22 +796,14 @@ impl DatagramLeg {
         }
     }
 
-    fn add_path(&mut self, addr: SocketAddr, recvd: bool) -> Option<u32> {
+    /// A new path to `addr` (none past [`MAX_PATHS`]), allowed `target_grant` plain bytes before it is heard.
+    fn add_path(&mut self, addr: SocketAddr, target_grant: u64) -> Option<u32> {
         if self.paths.len() >= MAX_PATHS {
             return None;
         }
         let id = self.next_path_id;
         self.next_path_id = self.next_path_id.saturating_add(1);
-        self.paths.push(PathState {
-            id,
-            addr,
-            sent: false,
-            recvd,
-            verified: false,
-            bound: false,
-            dtls: None,
-            early_dtls: VecDeque::new(),
-        });
+        self.paths.push(PathState::new(id, addr, target_grant));
         Some(id)
     }
 
@@ -641,6 +815,7 @@ impl DatagramLeg {
             .iter()
             .filter_map(|p| p.dtls.as_ref().and_then(|d| d.next_timeout))
             .chain(wake)
+            .chain(self.bound_silence.deadline())
             .min()
     }
 
@@ -690,8 +865,10 @@ impl DatagramLeg {
                 .map_err(|_| "keying event does not fit".to_owned())?;
             out.extend(self.event_sync(t::EV_KEYING, arg.as_bytes())?);
         }
-        for plain in polled.app_data {
-            out.extend(self.datagram_sync(path_id, t::DG_SECURED, &plain)?);
+        if self.paths.iter().any(|p| p.id == path_id && p.bound) {
+            for plain in polled.app_data {
+                out.extend(self.datagram_sync(path_id, t::DG_SECURED, &plain)?);
+            }
         }
         if polled.closed {
             out.extend(self.path_event_actions(path_id, t::PATH_GONE, &addr.to_string())?);
@@ -760,7 +937,7 @@ impl DatagramLeg {
                             .iter()
                             .find(|p| p.addr == sa)
                             .map(|p| p.id)
-                            .or_else(|| self.add_path(sa, false))
+                            .or_else(|| self.add_path(sa, UNPROVEN_TARGET_GRANT))
                             .unwrap_or(0);
                         if pid > 0 {
                             self.emit_path(&mut queue, pid, t::PATH_NEW, &addr_str);
@@ -797,6 +974,7 @@ impl DatagramLeg {
                             for p in &mut self.paths {
                                 p.bound = p.id == pid;
                             }
+                            self.bound_silence.on_bind(Instant::now());
                         }
                         let flag = if verified {
                             t::PATH_BOUND
@@ -813,10 +991,17 @@ impl DatagramLeg {
                     fp,
                 } => {
                     let setup = self.paths.iter_mut().find(|p| p.id == pid).map(|p| {
+                        if !p.can_secure() {
+                            return (p.addr, None);
+                        }
                         let early: Vec<Vec<u8>> = p.early_dtls.drain(..).collect();
-                        (p.addr, early)
+                        (p.addr, Some(early))
                     });
-                    if let Some((addr, early)) = setup {
+                    if let Some((addr, early_opt)) = setup {
+                        let Some(early) = early_opt else {
+                            self.emit_path(&mut queue, pid, t::PATH_REJECTED, &addr.to_string());
+                            continue;
+                        };
                         let mut st = DtlsState::new(&self.cert, role, alg, fp)?;
                         let first = st.poll();
                         if let Some(p) = self.paths.iter_mut().find(|p| p.id == pid) {
@@ -834,16 +1019,22 @@ impl DatagramLeg {
                     bytes,
                 } => {
                     if secured {
-                        let polled = self.paths.iter_mut().find(|p| p.id == pid).and_then(|p| {
-                            let d = p.dtls.as_mut()?;
-                            Some((p.addr, d.send_app(&bytes)))
-                        });
+                        let polled = self
+                            .paths
+                            .iter_mut()
+                            .find(|p| p.id == pid && p.can_send_secured())
+                            .and_then(|p| {
+                                let d = p.dtls.as_mut()?;
+                                Some((p.addr, d.send_app(&bytes)))
+                            });
                         if let Some((addr, polled)) = polled {
                             queue.extend(self.drain_dtls_polled(pid, addr, polled).await?);
                         }
                     } else if let Some(p) = self.paths.iter_mut().find(|p| p.id == pid) {
-                        let _ = self.socket.send_to(&bytes, p.addr).await;
-                        p.sent = true;
+                        if p.allow_plain_send(bytes.len(), Instant::now()) {
+                            let _ = self.socket.send_to(&bytes, p.addr).await;
+                            p.sent = true;
+                        }
                     }
                 }
                 Action::StreamHead { stream, raw_pairs } => {
@@ -1096,6 +1287,7 @@ pub(crate) struct HeldCall {
     pub forward_member: Option<String>,
     pub finish: bool,
     pub standing: Option<crate::standing::OwnedStanding>,
+    pub _permits: AssociationPermits,
 }
 
 async fn recv_opt_leg(
@@ -1332,8 +1524,10 @@ async fn drive_held_call(mut call: HeldCall) {
             break;
         }
 
-        if finish || call.caller_leg.closed {
-            if call.caller_leg.closed && !finish {
+        if finish || call.caller_leg.closed || provider_leg.as_ref().is_some_and(|p| p.closed) {
+            if call.caller_leg.timed_out || provider_leg.as_ref().is_some_and(|p| p.timed_out) {
+                close_reason = "liveness";
+            } else if !finish {
                 close_reason = "client_gone";
             }
             break;
@@ -1492,9 +1686,18 @@ async fn drive_held_call(mut call: HeldCall) {
             break;
         }
         tokio::select! {
+            // Liveness first: the standing cut and the timer (bound-path silence, deadlines) are never starved by
+            // a flood of datagrams.
+            biased;
             _ = wait_standing_lost(&mut call.standing) => {
                 call.unit.end = End::Failed;
                 break;
+            }
+            () = tokio::time::sleep(sleep_dur) => {
+                let _ = call.caller_leg.on_timer(&mut leg_events).await;
+                if let Some(p_leg) = provider_leg.as_mut() {
+                    let _ = p_leg.on_timer(&mut leg_events).await;
+                }
             }
             res = call.caller_leg.socket.recv_from(&mut udp_c) => {
                 if let Ok((n, from)) = res {
@@ -1504,12 +1707,6 @@ async fn drive_held_call(mut call: HeldCall) {
             res = recv_opt_leg(&mut provider_leg, &mut udp_p) => {
                 if let (Ok((n, from)), Some(p_leg)) = (res, provider_leg.as_mut()) {
                     let _ = p_leg.on_udp(from, &udp_p[..n], &mut leg_events).await;
-                }
-            }
-            () = tokio::time::sleep(sleep_dur) => {
-                let _ = call.caller_leg.on_timer(&mut leg_events).await;
-                if let Some(p_leg) = provider_leg.as_mut() {
-                    let _ = p_leg.on_timer(&mut leg_events).await;
                 }
             }
         }
@@ -2046,5 +2243,148 @@ mod private_ip_tests {
             "10.0.0.5:5000".parse().expect("private"),
             Reach::Loopback
         ));
+    }
+
+    #[test]
+    fn datagram_association_caps_enforce_per_door_64_global_limit_drop_release_and_300s_life() {
+        use super::{
+            DatagramCaps, MAX_DATAGRAM_ASSOCIATIONS_GLOBAL, MAX_DATAGRAM_ASSOCIATIONS_PER_DOOR,
+            MAX_SESSION_LIFE,
+        };
+        use std::collections::BTreeMap;
+        use std::sync::{Arc, Mutex};
+        use std::time::Duration;
+
+        assert_eq!(MAX_SESSION_LIFE, Duration::from_secs(300));
+        assert_eq!(MAX_DATAGRAM_ASSOCIATIONS_GLOBAL, 1024);
+        assert_eq!(MAX_DATAGRAM_ASSOCIATIONS_PER_DOOR, 64);
+
+        // Injectable global cap (100) with real per-door cap (64).
+        let caps = DatagramCaps {
+            global: Arc::new(tokio::sync::Semaphore::new(100)),
+            per_door: MAX_DATAGRAM_ASSOCIATIONS_PER_DOOR,
+            doors: Mutex::new(BTreeMap::new()),
+        };
+
+        // Door 1 admits 64 associations, then refuses the 65th.
+        let mut door1 = Vec::new();
+        for _ in 0..64 {
+            door1.push(caps.try_acquire(1).expect("door 1 slot available"));
+        }
+        assert!(caps.try_acquire(1).is_none(), "door 1 capped at 64");
+
+        // Door 2 can acquire the remaining 36 slots until the global cap (100) is hit.
+        let mut door2 = Vec::new();
+        for _ in 0..36 {
+            door2.push(caps.try_acquire(2).expect("door 2 slot available"));
+        }
+        assert!(caps.try_acquire(2).is_none(), "global cap reached at 100");
+        assert!(
+            caps.try_acquire(3).is_none(),
+            "door 3 also blocked by global"
+        );
+
+        // Dropping one permit from door 1 frees both global and door 1 slots (no permit leak on door 2).
+        door1.pop();
+        let p2 = caps
+            .try_acquire(2)
+            .expect("door 2 acquires freed global slot");
+        assert!(caps.try_acquire(1).is_none(), "global cap full again");
+        drop(p2);
+        let p1 = caps
+            .try_acquire(1)
+            .expect("door 1 acquires freed slot after drop");
+        drop(p1);
+        drop(door1);
+        drop(door2);
+        assert_eq!(caps.global.available_permits(), 100);
+    }
+
+    #[test]
+    fn datagram_path_rules_enforce_secure_amplification_bound_and_30s_silence() {
+        use super::{
+            BoundSilence, PathState, BOUND_SILENCE_TIMEOUT, UNPROVEN_MAX_DATAGRAM,
+            UNPROVEN_PER_SECOND,
+        };
+        use std::net::SocketAddr;
+        use std::time::{Duration, Instant};
+
+        let sa: SocketAddr = "198.51.100.7:40000".parse().expect("sa");
+        let t0 = Instant::now();
+
+        // 1. Unverified path refuses Secure and secured sends.
+        let mut p = PathState::new(1, sa, 0);
+        assert!(
+            !p.can_secure(),
+            "unverified path must refuse Action::Secure"
+        );
+        assert!(
+            !p.can_send_secured(),
+            "unbound path must drop DG_SECURED sends"
+        );
+
+        // 2. Anti-amplification on unverified heard path (target_grant = 0): max 3 * bytes_recvd.
+        assert!(
+            !p.allow_plain_send(1, t0),
+            "unverified heard path with 0 received allows 0 sent"
+        );
+        p.note_recv(100);
+        assert!(p.allow_plain_send(200, t0), "200 <= 3 * 100 allowed");
+        assert!(p.allow_plain_send(100, t0), "300 <= 3 * 100 allowed");
+        assert!(
+            !p.allow_plain_send(1, t0),
+            "301 > 3 * 100 must be blocked by anti-amplification budget"
+        );
+
+        // Max datagram size on unverified path.
+        p.note_recv(10_000);
+        assert!(
+            !p.allow_plain_send(UNPROVEN_MAX_DATAGRAM + 1, t0),
+            "plain datagram over UNPROVEN_MAX_DATAGRAM must be dropped"
+        );
+
+        // Per-path rate cap (UNPROVEN_PER_SECOND in a rolling 1-second window).
+        let mut rate = PathState::new(2, sa, 0);
+        rate.note_recv(100_000);
+        for _ in 0..UNPROVEN_PER_SECOND {
+            assert!(rate.allow_plain_send(10, t0));
+        }
+        assert!(
+            !rate.allow_plain_send(10, t0 + Duration::from_millis(500)),
+            "rate cap blocks excess sends within 1 s window"
+        );
+        assert!(
+            rate.allow_plain_send(10, t0 + Duration::from_secs(1)),
+            "rolling 1 s window reopens after 1 s"
+        );
+
+        // 3. Verified path allows Secure and unbounded plain sends, but DG_SECURED still requires bound.
+        p.verified = true;
+        assert!(p.can_secure(), "verified path allows Action::Secure");
+        assert!(
+            p.allow_plain_send(1400, t0),
+            "verified path not rate-capped"
+        );
+        assert!(
+            !p.can_send_secured(),
+            "verified-but-unbound path must still drop DG_SECURED sends"
+        );
+        p.bound = true;
+        assert!(p.can_send_secured(), "bound path allows DG_SECURED sends");
+
+        // 4. Bound-path 30 s silence timeout.
+        assert_eq!(BOUND_SILENCE_TIMEOUT, Duration::from_secs(30));
+        let mut silence = BoundSilence::default();
+        assert!(
+            !silence.expired(t0),
+            "unbound session has no silence expiry"
+        );
+        silence.on_bind(t0);
+        assert_eq!(silence.deadline(), Some(t0 + BOUND_SILENCE_TIMEOUT));
+        assert!(!silence.expired(t0 + Duration::from_secs(29)));
+        assert!(silence.expired(t0 + Duration::from_secs(30)));
+        silence.on_heard(t0 + Duration::from_secs(25));
+        assert!(!silence.expired(t0 + Duration::from_secs(54)));
+        assert!(silence.expired(t0 + Duration::from_secs(55)));
     }
 }

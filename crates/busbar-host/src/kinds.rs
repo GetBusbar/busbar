@@ -19,19 +19,21 @@ use busbar_plugin_sdk::{
     ffi::{KindCode, Status},
     hook::{self as h, Proxy as HookProxy},
     host_side::{
+        answer::OwnedAnswer,
         codec::{
             auth::{self as acodec, auth_req, decode_verify_ok, VerifyRead},
             export as xcodec, hook as hcodec, secret as scodec,
-            transport::{decode, Call, TransportOut},
+            transport::{decode, decode_declares, Call, TransportOut},
         },
+        driver::Instance,
         needs::Needs,
-        BufQueues, CallStack, Caller, Driver, HostOut,
+        scrub, BufQueues, CallStack, Caller, Driver, HostOut,
     },
     plane::{self as p, PlaneReq, Target},
-    records::{tag as generic, Records},
+    records::{tag as generic, Records, Reply, U64Rec},
     secret::{self as s, Proxy as SecretProxy},
     transport::{self as t, ConnInfo, Proxy, SessionHandle},
-    types::{Bytes, Str},
+    types::{Bytes, Pair, Str},
     versions::{additions_of, Additions},
     wire::Wire,
 };
@@ -49,8 +51,29 @@ fn refused(msg: impl Into<String>) -> Refusal {
     Refusal::new(PLUGIN_REFUSED, msg.into())
 }
 
+fn describe_kind(image: &Image, kind: KindCode, label: &str) -> Result<Vec<u8>, Refusal> {
+    if image.kind != kind {
+        return Err(refused(format!(
+            "plugin `{}` is not a {label}",
+            image.alias
+        )));
+    }
+    image.describe().map_err(|s| {
+        refused(format!(
+            "plugin `{}` did not describe itself: {}",
+            image.alias, s.0
+        ))
+    })
+}
+
+fn check_ok(op: &str, status: Status) -> Result<(), String> {
+    (status == Status::OK)
+        .then_some(())
+        .ok_or_else(|| format!("{op} answered status {}", status.0))
+}
+
 fn make_caller<'a>(
-    inst: &'a busbar_plugin_sdk::host_side::driver::Instance,
+    inst: &'a Instance,
     kind: KindCode,
     deadline: std::time::Instant,
     stack: CallStack,
@@ -151,22 +174,22 @@ impl Transport {
         self.messages
     }
 
+    fn describe_bytes(image: &Image) -> Option<Vec<u8>> {
+        (image.kind == KindCode::Transport)
+            .then(|| image.describe().ok())
+            .flatten()
+    }
+
     /// The `D_SCHEME` scheme names declared by a transport `image`.
     #[must_use]
     pub fn schemes(image: &Image) -> Vec<String> {
-        if image.kind != KindCode::Transport {
-            return Vec::new();
-        }
-        image.describe().map_or_else(
-            |_| Vec::new(),
-            |items| {
-                let pairs = Records::new(&items).flatten().map(|r| (r.tag, r.body));
-                busbar_plugin_sdk::host_side::codec::transport::decode_declares(pairs).map_or_else(
-                    |_| Vec::new(),
-                    |d| d.schemes.iter().map(|s| s.scheme.to_string()).collect(),
-                )
-            },
-        )
+        Self::describe_bytes(image).map_or_else(Vec::new, |items| {
+            let pairs = Records::new(&items).flatten().map(|r| (r.tag, r.body));
+            decode_declares(pairs).map_or_else(
+                |_| Vec::new(),
+                |d| d.schemes.iter().map(|s| s.scheme.to_string()).collect(),
+            )
+        })
     }
 
     /// The first ALPN id this transport offered on `ROLE_CLIENT`, if any.
@@ -178,28 +201,19 @@ impl Transport {
     /// The `D_UPGRADE_WORD` words declared by a transport `image`.
     #[must_use]
     pub fn upgrade_words(image: &Image) -> Vec<String> {
-        if image.kind != KindCode::Transport {
-            return Vec::new();
-        }
-        image.describe().map_or_else(
-            |_| Vec::new(),
-            |items| {
-                Records::new(&items)
-                    .flatten()
-                    .filter(|r| r.tag == t::tag::D_UPGRADE_WORD)
-                    .filter_map(|r| r.text().ok().map(str::to_owned))
-                    .collect()
-            },
-        )
+        Self::describe_bytes(image).map_or_else(Vec::new, |items| {
+            Records::new(&items)
+                .flatten()
+                .filter(|r| r.tag == t::tag::D_UPGRADE_WORD)
+                .filter_map(|r| r.text().ok().map(str::to_owned))
+                .collect()
+        })
     }
 
     /// The `D_PROTOCOL` word declared by a transport `image`, if any.
     #[must_use]
     pub fn protocol(image: &Image) -> Option<String> {
-        if image.kind != KindCode::Transport {
-            return None;
-        }
-        let items = image.describe().ok()?;
+        let items = Self::describe_bytes(image)?;
         Records::new(&items)
             .flatten()
             .find(|r| r.tag == t::tag::D_PROTOCOL)
@@ -355,9 +369,7 @@ impl Session {
             .handle
             .ingest(&mut self.buf, bytes)
             .map_err(|e| format!("ingest: {e:?}"))?;
-        if answer.status != Status::OK {
-            return Err(format!("ingest answered status {}", answer.status.0));
-        }
+        check_ok("ingest", answer.status)?;
         let flow = absorb(
             answer.records(),
             Call::Ingest { input },
@@ -399,9 +411,7 @@ impl Session {
             .handle
             .timer(&mut self.buf)
             .map_err(|e| format!("timer: {e:?}"))?;
-        if answer.status != Status::OK {
-            return Err(format!("timer answered status {}", answer.status.0));
-        }
+        check_ok("timer", answer.status)?;
         absorb(answer.records(), Call::Timer, &mut self.wire, out, on)
     }
 
@@ -427,9 +437,10 @@ impl Session {
         } else {
             &[]
         };
-        let body_at = usize::from(pieces & t::E_HEAD != 0);
         let body = if pieces & t::E_BODY != 0 {
-            parts.get(body_at).map_or(0, |b| b.len())
+            parts
+                .get(usize::from(pieces & t::E_HEAD != 0))
+                .map_or(0, |b| b.len())
         } else {
             0
         };
@@ -439,9 +450,7 @@ impl Session {
             .handle
             .emit(&mut self.buf, stream, pieces, arg, 0, views)
             .map_err(|e| format!("emit: {e:?}"))?;
-        if answer.status != Status::OK {
-            return Err(format!("emit answered status {}", answer.status.0));
-        }
+        check_ok("emit", answer.status)?;
         let call = Call::Emit {
             piece: pieces,
             stream,
@@ -533,18 +542,11 @@ impl Plane {
         let (instance, _) = image.open::<p::Marker>(name, settings, opening, accept)?;
         let proxy = p::Proxy::bind(instance)
             .ok_or_else(|| refused(format!("plugin `{}` is not a plane", image.alias)))?;
-        let describe = image.describe().map_err(|s| {
-            refused(format!(
-                "plugin `{}` did not describe itself: {}",
-                image.alias, s.0
-            ))
-        })?;
+        let describe = describe_kind(image, KindCode::Plane, "plane")?;
         let additions = additions_of(KindCode::Plane, image.revision);
-        let mut want_keys: Vec<Box<str>> = Vec::new();
-        let mut project_keys: Vec<Box<str>> = Vec::new();
-        let mut content_type: Option<Box<str>> = None;
-        let mut output_content_type: Option<Box<str>> = None;
-        let mut label_facts: Vec<(u32, Box<str>)> = Vec::new();
+        let (mut want_keys, mut project_keys, mut label_facts) =
+            (Vec::new(), Vec::new(), Vec::new());
+        let (mut content_type, mut output_content_type) = (None, None);
         for rec in Records::new(&describe).flatten() {
             match rec.tag {
                 p::tag::D_WANT_KEY => want_keys.extend(rec.text().ok().map(Box::from)),
@@ -754,11 +756,7 @@ impl Plane {
     }
 
     /// `admin`: cold administrative call (`ADMIN_TICK`, `ADMIN_CARRIER_END`).
-    pub async fn admin(
-        &self,
-        op: u32,
-        arg: &[u8],
-    ) -> Result<busbar_plugin_sdk::host_side::answer::OwnedAnswer, String> {
+    pub async fn admin(&self, op: u32, arg: &[u8]) -> Result<OwnedAnswer, String> {
         let req = BufQueues::global()
             .acquire_with(OUT_MAX, arg)
             .map_err(|_| format!("admin({op}): arg exceeds buffer limit"))?;
@@ -905,12 +903,7 @@ impl Auth {
         opening: Option<&Opening>,
         accept: Accept,
     ) -> Result<Arc<Self>, Refusal> {
-        let describe = image.describe().map_err(|s| {
-            refused(format!(
-                "plugin `{}` did not describe itself: {}",
-                image.alias, s.0
-            ))
-        })?;
+        let describe = describe_kind(image, KindCode::Auth, "auth plugin")?;
         let issued = acodec::decode_issued_shape(Records::new(&describe)).map_err(|bad| {
             refused(format!(
                 "plugin `{}` declares an issued credential it cannot shape: {bad:?}",
@@ -931,7 +924,7 @@ impl Auth {
         let body_max = Records::new(&describe)
             .flatten()
             .find(|rec| rec.tag == a::tag::D_BODY_MAX)
-            .and_then(|rec| rec.pod::<busbar_plugin_sdk::records::U64Rec>().ok())
+            .and_then(|rec| rec.pod::<U64Rec>().ok())
             .map(|max| max.value)
             .filter(|_| needs_body);
         let granted = issued
@@ -1121,23 +1114,36 @@ impl Auth {
     async fn outbound_raw<N: Needs>(
         &self,
         needs: &N,
-        asked: &acodec::UpstreamIn<'_>,
+        (method, url): (&str, &str),
+        (lines, body_sha256, caller_grant): (&[Pair<'_>], Option<[u8; 32]>, Option<&[u8]>),
+        (min_valid_s, framed): (u32, bool),
         deadline: std::time::Instant,
     ) -> Result<acodec::OutboundAnswer, u32> {
+        let asked = acodec::UpstreamIn {
+            method,
+            url,
+            headers: acodec::Head::Pairs(lines),
+            body_sha256,
+            caller_cred: &[],
+            scope: None,
+            caller_grant,
+            min_valid_s,
+            framed,
+        };
         let mut req = BufQueues::global().acquire(OUT_MAX);
-        acodec::encode_outbound(&mut req, asked).map_err(|_| R_DENIED)?;
+        acodec::encode_outbound(&mut req, &asked).map_err(|_| R_DENIED)?;
         let mut driver = self.auth_driver(needs, deadline);
         let owned = self
             .proxy
             .outbound(&mut driver, req)
             .await
             .map_err(|_| R_DENIED)?;
-        Self::finish_auth(&owned, |r| acodec::decode_outbound(r, asked.framed))
+        Self::finish_auth(&owned, |r| acodec::decode_outbound(r, framed))
     }
 
     fn finish_auth<T, E>(
-        owned: &busbar_plugin_sdk::host_side::OwnedAnswer,
-        decode: impl FnOnce(busbar_plugin_sdk::records::Records<'_>) -> Result<T, E>,
+        owned: &OwnedAnswer,
+        decode: impl FnOnce(Records<'_>) -> Result<T, E>,
     ) -> Result<T, u32> {
         let answer = owned.answer();
         if answer.status != Status::OK {
@@ -1152,23 +1158,19 @@ impl Auth {
         &self,
         needs: &N,
         target: (&str, &str),
-        (lines, body_sha256): (&[busbar_plugin_sdk::types::Pair<'_>], Option<[u8; 32]>),
+        (lines, body_sha256): (&[Pair<'_>], Option<[u8; 32]>),
         min_valid_s: u32,
         framed: bool,
         deadline: std::time::Instant,
     ) -> Result<acodec::OutboundAnswer, u32> {
-        let asked = acodec::UpstreamIn {
-            method: target.0,
-            url: target.1,
-            headers: acodec::Head::Pairs(lines),
-            body_sha256,
-            caller_cred: &[],
-            scope: None,
-            caller_grant: None,
-            min_valid_s,
-            framed,
-        };
-        self.outbound_raw(needs, &asked, deadline).await
+        self.outbound_raw(
+            needs,
+            target,
+            (lines, body_sha256, None),
+            (min_valid_s, framed),
+            deadline,
+        )
+        .await
     }
 
     /// `frame` (auth `M_FRAME`): wrap one message of a held open-body stream under `chain`.
@@ -1214,18 +1216,14 @@ impl Auth {
         min_valid_s: u32,
         deadline: std::time::Instant,
     ) -> Result<acodec::OutboundAnswer, u32> {
-        let asked = acodec::UpstreamIn {
-            method: target.0,
-            url: target.1,
-            headers: acodec::Head::Pairs(&[]),
-            body_sha256: None,
-            caller_cred: &[],
-            scope: None,
-            caller_grant: Some(grant),
-            min_valid_s,
-            framed: false,
-        };
-        self.outbound_raw(needs, &asked, deadline).await
+        self.outbound_raw(
+            needs,
+            target,
+            (&[], None, Some(grant)),
+            (min_valid_s, false),
+            deadline,
+        )
+        .await
     }
 
     /// `login` (`LOGIN_BEGIN` / `LOGIN_COMPLETE`), returning the decoded `LoginRead` or the refusal code.
@@ -1274,12 +1272,7 @@ impl Secret {
                 image.alias
             ))
         };
-        if image.kind != KindCode::Secret {
-            return Err(fail("plugin is not a secret source"));
-        }
-        let items = image
-            .describe()
-            .map_err(|st| fail(&format!("describe answered status {}", st.0)))?;
+        let items = describe_kind(image, KindCode::Secret, "secret source")?;
         let sugars = scodec::decode_sugars(Records::new(&items))
             .map_err(|e| fail(&format!("invalid D_SUGAR: {e:?}")))?;
         let resolves_offline = scodec::decode_resolves_offline(Records::new(&items))
@@ -1383,7 +1376,7 @@ impl Secret {
             let (code, msg) = answer.fail().map_or_else(
                 || (PLUGIN_REFUSED, format!("status {}", answer.status.0)),
                 |(c, text)| {
-                    let text = busbar_plugin_sdk::host_side::scrub::fail_text(&inst.scrub, text);
+                    let text = scrub::fail_text(&inst.scrub, text);
                     (
                         u16::try_from(c).unwrap_or(PLUGIN_REFUSED),
                         text.into_owned(),
@@ -1434,12 +1427,7 @@ impl Hook {
     pub fn describe_meta(image: &Image) -> Result<HookMeta, Refusal> {
         let alias = &image.alias;
         let fail = |why: &str| refused(format!("hook plugin `{alias}` describe refused: {why}"));
-        if image.kind != KindCode::Hook {
-            return Err(fail("plugin is not a hook"));
-        }
-        let items = image
-            .describe()
-            .map_err(|s| fail(&format!("status {}", s.0)))?;
+        let items = describe_kind(image, KindCode::Hook, "hook")?;
         let words = hcodec::decode_words(Records::new(&items))
             .map_err(|e| fail(&format!("invalid D_WORD: {e:?}")))?;
         let mut points = 0u32;
@@ -1506,12 +1494,12 @@ impl Hook {
 
     fn decode_outcome(&self, point: u32, answer: &Answer<'_>) -> Result<HookOutcome, String> {
         let inst = self.proxy.instance();
-        let scrub =
-            |s: &str| busbar_plugin_sdk::host_side::scrub::fail_text(&inst.scrub, s).into_owned();
+        let scrub_text = |s: &str| scrub::fail_text(&inst.scrub, s).into_owned();
         if answer.status != Status::OK {
-            let msg = answer
-                .fail()
-                .map_or_else(|| format!("status {}", answer.status.0), |(_, t)| scrub(t));
+            let msg = answer.fail().map_or_else(
+                || format!("status {}", answer.status.0),
+                |(_, t)| scrub_text(t),
+            );
             return Err(format!("hook '{}' failed: {msg}", inst.name));
         }
         if point == h::POINT_NOTIFY {
@@ -1532,7 +1520,7 @@ impl Hook {
             reject_status,
             order: v.order,
             restrict: v.restrict,
-            message: v.message.map(scrub),
+            message: v.message.map(scrub_text),
             rewrite: v.rewrite,
         })
     }
@@ -1640,12 +1628,7 @@ impl Export {
     pub fn describe_meta(image: &Image) -> Result<ExportMeta, Refusal> {
         let alias = &image.alias;
         let fail = |why: &str| refused(format!("export plugin `{alias}` describe refused: {why}"));
-        if image.kind != KindCode::Export {
-            return Err(fail("plugin is not an exporter"));
-        }
-        let items = image
-            .describe()
-            .map_err(|s| fail(&format!("status {}", s.0)))?;
+        let items = describe_kind(image, KindCode::Export, "exporter")?;
         let (methods, features) = image.masks();
         let recs = Records::new(&items);
         let desc = xcodec::decode_describe_items(recs, methods)
@@ -1741,7 +1724,7 @@ impl Export {
         scope: u32,
         families: &[xcodec::FamilyIn<'_>],
     ) -> Result<(Box<str>, Vec<u8>), Refusal> {
-        let mut snap = busbar_plugin_sdk::records::Reply::new();
+        let mut snap = Reply::new();
         xcodec::encode_snapshot(&mut snap, families)
             .map_err(|_| self.err("snapshot", "exceeds buffer limit"))?;
         let mut buf = BufQueues::global().acquire(OUT_MAX);

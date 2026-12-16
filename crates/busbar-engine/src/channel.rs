@@ -389,7 +389,7 @@ async fn wait_watch<T: Clone>(
 struct HttpReadState {
     framing: u32,
     framer: SseFramer,
-    ndjson_buf: Vec<u8>,
+    ndjson: NdjsonFramer,
     ended: bool,
     failed_msg: Option<String>,
 }
@@ -408,33 +408,19 @@ impl HttpReadState {
                 }
                 self.ended |= end;
             }
-            Event::Body { bytes, .. } if !bytes.is_empty() => match self.framing {
-                p::CH_FRAME_SSE => {
-                    if let Err(msg) = self.framer.push(bytes, delivered) {
-                        (self.failed_msg, self.ended) = (Some(msg.to_owned()), true);
+            Event::Body { bytes, .. } if !bytes.is_empty() => {
+                let res = match self.framing {
+                    p::CH_FRAME_SSE => self.framer.push(bytes, delivered),
+                    p::CH_FRAME_NDJSON => self.ndjson.push(bytes, delivered),
+                    _ => {
+                        delivered.push(bytes.to_vec());
+                        Ok(())
                     }
+                };
+                if let Err(msg) = res {
+                    (self.failed_msg, self.ended) = (Some(msg.to_owned()), true);
                 }
-                p::CH_FRAME_NDJSON => {
-                    if self.ndjson_buf.len().saturating_add(bytes.len()) > MAX_FRAME_BYTES {
-                        self.ndjson_buf.clear();
-                        self.failed_msg =
-                            Some("channel ndjson line exceeded max frame length".to_owned());
-                        self.ended = true;
-                        return;
-                    }
-                    self.ndjson_buf.extend_from_slice(bytes);
-                    while let Some(pos) = self.ndjson_buf.iter().position(|&b| b == b'\n') {
-                        let mut line: Vec<u8> = self.ndjson_buf.drain(..=pos).collect();
-                        while matches!(line.last(), Some(b'\n' | b'\r')) {
-                            line.pop();
-                        }
-                        if !line.is_empty() {
-                            delivered.push(line);
-                        }
-                    }
-                }
-                _ => delivered.push(bytes.to_vec()),
-            },
+            }
             Event::End(_) | Event::Reset(_) => self.ended = true,
             _ => {}
         }
@@ -1199,10 +1185,81 @@ impl ChannelHub {
 /// Maximum single line / event size for stdio, NDJSON, and SSE channel framers (4 MiB).
 const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
 
-/// Incremental WHATWG SSE event framer (`CH_FRAME_SSE`).
+/// Incremental line buffer with `O(n)` `scan_from` tracking shared by NDJSON and SSE framers.
+#[derive(Default)]
+struct LineBuf {
+    buf: Vec<u8>,
+    scan_from: usize,
+}
+
+impl LineBuf {
+    fn clear(&mut self) {
+        self.buf.clear();
+        self.scan_from = 0;
+    }
+
+    fn push_lines(
+        &mut self,
+        bytes: &[u8],
+        overflow_err: &'static str,
+        mut on_line: impl FnMut(&[u8]) -> Result<(), &'static str>,
+    ) -> Result<(), &'static str> {
+        if self.buf.len().saturating_add(bytes.len()) > MAX_FRAME_BYTES {
+            self.clear();
+            return Err(overflow_err);
+        }
+        self.buf.extend_from_slice(bytes);
+        let (mut head, mut scan) = (0usize, self.scan_from);
+        while let Some(rel) = self.buf[scan..].iter().position(|&b| b == b'\n') {
+            let pos = scan + rel;
+            let end = if pos > head && self.buf[pos - 1] == b'\r' {
+                pos - 1
+            } else {
+                pos
+            };
+            if let Err(err) = on_line(&self.buf[head..end]) {
+                self.clear();
+                return Err(err);
+            }
+            head = pos + 1;
+            scan = head;
+        }
+        if head > 0 {
+            self.buf.drain(..head);
+        }
+        self.scan_from = self.buf.len();
+        Ok(())
+    }
+}
+
+/// Incremental NDJSON line framer (`CH_FRAME_NDJSON`) with linear `scan_from` scanning.
+#[derive(Default)]
+struct NdjsonFramer {
+    lines: LineBuf,
+}
+
+impl NdjsonFramer {
+    fn push(&mut self, bytes: &[u8], out: &mut Vec<Vec<u8>>) -> Result<(), &'static str> {
+        self.lines.push_lines(
+            bytes,
+            "channel ndjson line exceeded max frame length",
+            |mut line| {
+                while matches!(line.last(), Some(b'\n' | b'\r')) {
+                    line = &line[..line.len() - 1];
+                }
+                if !line.is_empty() {
+                    out.push(line.to_vec());
+                }
+                Ok(())
+            },
+        )
+    }
+}
+
+/// Incremental WHATWG SSE event framer (`CH_FRAME_SSE`) with linear `scan_from` scanning.
 #[derive(Default)]
 struct SseFramer {
-    buf: Vec<u8>,
+    lines: LineBuf,
     saw_first: bool,
     event: Option<String>,
     data: Vec<String>,
@@ -1210,62 +1267,69 @@ struct SseFramer {
 }
 
 impl SseFramer {
-    fn clear_buf(&mut self) {
-        self.buf.clear();
-        self.data.clear();
-        self.data_bytes = 0;
-    }
-
     fn push(&mut self, bytes: &[u8], out: &mut Vec<Vec<u8>>) -> Result<(), &'static str> {
-        if self.buf.len().saturating_add(bytes.len()) > MAX_FRAME_BYTES {
-            self.clear_buf();
-            return Err("channel sse line exceeded max frame length");
-        }
-        self.buf.extend_from_slice(bytes);
-        while let Some(pos) = self.buf.iter().position(|&b| b == b'\n') {
-            let raw: Vec<u8> = self.buf.drain(..=pos).collect();
-            let text = String::from_utf8_lossy(raw.strip_suffix(b"\n").unwrap_or(&raw));
-            let mut line = text.strip_suffix('\r').unwrap_or(&text);
-            if !self.saw_first {
-                self.saw_first = true;
-                line = line.strip_prefix('\u{FEFF}').unwrap_or(line);
-            }
-            if line.is_empty() {
-                self.flush_event(out);
-            } else if !line.starts_with(':') {
-                let (field, val) = line
-                    .split_once(':')
-                    .map_or((line, ""), |(f, v)| (f, v.strip_prefix(' ').unwrap_or(v)));
-                match field {
-                    "event" => self.event = Some(val.to_owned()),
-                    "data" => {
-                        let next = self.data_bytes.saturating_add(val.len()).saturating_add(1);
-                        if next > MAX_FRAME_BYTES || self.data.len() >= 65_536 {
-                            self.clear_buf();
-                            return Err("channel sse event exceeded max frame length");
-                        }
-                        self.data_bytes = next;
-                        self.data.push(val.to_owned());
-                    }
-                    _ => {}
+        let (saw_first, event, data, data_bytes) = (
+            &mut self.saw_first,
+            &mut self.event,
+            &mut self.data,
+            &mut self.data_bytes,
+        );
+        let res = self.lines.push_lines(
+            bytes,
+            "channel sse line exceeded max frame length",
+            |mut line| {
+                if !*saw_first {
+                    *saw_first = true;
+                    line = line.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(line);
                 }
-            }
+                if line.is_empty() {
+                    flush_sse_event(event, data, data_bytes, out);
+                } else if !line.starts_with(b":") {
+                    let text = String::from_utf8_lossy(line);
+                    let (field, val) =
+                        text.split_once(':').map_or((text.as_ref(), ""), |(f, v)| {
+                            (f, v.strip_prefix(' ').unwrap_or(v))
+                        });
+                    match field {
+                        "event" => *event = Some(val.to_owned()),
+                        "data" => {
+                            let next = data_bytes.saturating_add(val.len()).saturating_add(1);
+                            if next > MAX_FRAME_BYTES || data.len() >= 65_536 {
+                                return Err("channel sse event exceeded max frame length");
+                            }
+                            *data_bytes = next;
+                            data.push(val.to_owned());
+                        }
+                        _ => {}
+                    }
+                }
+                Ok(())
+            },
+        );
+        if res.is_err() {
+            self.data.clear();
+            self.data_bytes = 0;
         }
-        Ok(())
+        res
     }
+}
 
-    fn flush_event(&mut self, out: &mut Vec<Vec<u8>>) {
-        let ev = self.event.take();
-        self.data_bytes = 0;
-        if self.data.is_empty() {
-            return;
-        }
-        let data = std::mem::take(&mut self.data);
-        match ev.as_deref() {
-            None | Some("" | "message") => out.push(data.join("\n").into_bytes()),
-            Some(name) => {
-                out.push(format!("event: {name}\ndata: {}", data.join("\ndata: ")).into_bytes())
-            }
+fn flush_sse_event(
+    event: &mut Option<String>,
+    data: &mut Vec<String>,
+    data_bytes: &mut usize,
+    out: &mut Vec<Vec<u8>>,
+) {
+    let ev = event.take();
+    *data_bytes = 0;
+    if data.is_empty() {
+        return;
+    }
+    let data = std::mem::take(data);
+    match ev.as_deref() {
+        None | Some("" | "message") => out.push(data.join("\n").into_bytes()),
+        Some(name) => {
+            out.push(format!("event: {name}\ndata: {}", data.join("\ndata: ")).into_bytes())
         }
     }
 }
@@ -1304,11 +1368,72 @@ mod tests {
         let mut out = Vec::new();
         let huge = vec![b'a'; MAX_FRAME_BYTES + 1];
         assert!(framer.push(&huge, &mut out).is_err());
+        assert_eq!(framer.lines.scan_from, 0);
         assert!(out.is_empty());
         let mut framer2 = SseFramer::default();
         let empty_flood = "data:\n".repeat(70_000);
         assert!(framer2.push(empty_flood.as_bytes(), &mut out).is_err());
+        assert_eq!(framer2.lines.scan_from, 0);
         assert!(out.is_empty());
+    }
+
+    #[test]
+    fn ndjson_and_sse_framers_advance_scan_from_linearly_across_split_chunks_and_crlf() {
+        // NDJSON: multi-chunk line advances scan_from to buf.len() with zero rescanning.
+        let mut nd = NdjsonFramer::default();
+        let mut out = Vec::new();
+        nd.push(b"{\"part\":1", &mut out).expect("chunk 1");
+        assert!(out.is_empty());
+        assert_eq!(nd.lines.scan_from, nd.lines.buf.len());
+        nd.push(b",\"more\":2}\r", &mut out)
+            .expect("chunk 2 ends with CR");
+        assert!(out.is_empty());
+        assert_eq!(nd.lines.scan_from, nd.lines.buf.len());
+        // Split CRLF + second complete line + trailing partial line.
+        nd.push(b"\n{\"second\":true}\n{\"tail\":", &mut out)
+            .expect("chunk 3");
+        assert_eq!(
+            out,
+            vec![
+                b"{\"part\":1,\"more\":2}".to_vec(),
+                b"{\"second\":true}".to_vec()
+            ]
+        );
+        assert_eq!(nd.lines.buf, b"{\"tail\":");
+        assert_eq!(nd.lines.scan_from, nd.lines.buf.len());
+        nd.push(b"3}\n", &mut out).expect("chunk 4");
+        assert_eq!(
+            out.last().map(Vec::as_slice),
+            Some(b"{\"tail\":3}".as_slice())
+        );
+        assert!(nd.lines.buf.is_empty());
+        assert_eq!(nd.lines.scan_from, 0);
+
+        // Oversized NDJSON line resets scan_from and clears buffer.
+        let huge = vec![b'x'; MAX_FRAME_BYTES + 1];
+        assert!(nd.push(&huge, &mut out).is_err());
+        assert!(nd.lines.buf.is_empty());
+        assert_eq!(nd.lines.scan_from, 0);
+
+        // SSE: multi-chunk data line + split CRLF + event dispatch.
+        let mut sse = SseFramer::default();
+        let mut sse_out = Vec::new();
+        sse.push(b"\xEF\xBB\xBFdata: hel", &mut sse_out)
+            .expect("c1");
+        assert!(sse_out.is_empty());
+        assert_eq!(sse.lines.scan_from, sse.lines.buf.len());
+        sse.push(b"lo\r", &mut sse_out).expect("c2");
+        assert!(sse_out.is_empty());
+        assert_eq!(sse.lines.scan_from, sse.lines.buf.len());
+        sse.push(b"\ndata: world\r\n\r\ndata: next", &mut sse_out)
+            .expect("c3");
+        assert_eq!(sse_out, vec![b"hello\nworld".to_vec()]);
+        assert_eq!(sse.lines.buf, b"data: next");
+        assert_eq!(sse.lines.scan_from, sse.lines.buf.len());
+        sse.push(b"\n\n", &mut sse_out).expect("c4");
+        assert_eq!(sse_out, vec![b"hello\nworld".to_vec(), b"next".to_vec()]);
+        assert!(sse.lines.buf.is_empty());
+        assert_eq!(sse.lines.scan_from, 0);
     }
 
     #[test]

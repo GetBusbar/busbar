@@ -96,6 +96,16 @@ fn boot_fatal(why: impl Into<String>) -> Refusal {
     Refusal::new(BOOT_FATAL, why.into())
 }
 
+fn section_invalid(term: &str, text: &str) -> String {
+    Refusal::new(SECTION_INVALID, format!("`{term}:` {text}")).to_string()
+}
+
+fn settled_chains(images: &[Image], settled: &busbar_config::Settled) -> busbar_config::Chains {
+    let ops = busbar_host::image::dir::operator_modules(images);
+    let op_refs: Vec<&str> = ops.iter().map(String::as_str).collect();
+    settled.chains_with_operators(&op_refs)
+}
+
 /// rc1's refusal list: the coded head line, then one `  - ` line per refusal.
 fn listed(code: u16, items: &[String]) -> String {
     let mut out = format!("[error] {}", Refusal::new(code, "config validation failed"));
@@ -230,11 +240,8 @@ fn open_planes(
             bag.as_bytes(),
             Some(&held),
             Accept(settled.accept(&[plane.term.as_str()])),
-        );
-        let open = open.map_err(|refusal| {
-            let text = format!("`{}:` {}", plane.term, refusal.text);
-            Refusal::new(SECTION_INVALID, text).to_string()
-        });
+        )
+        .map_err(|refusal| section_invalid(&plane.term, &refusal.text));
         opened.push((n, open));
     }
     opened
@@ -339,10 +346,10 @@ fn servings(
                     "anonymous" => Ok(busbar_config::Member::Anonymous),
                     "keys" => Ok(busbar_config::Member::Keys),
                     _ => settled.identity_provider(name).ok_or_else(|| {
-                        Refusal::new(
-                            BOOT_FATAL,
-                            format!("route '{}': unknown auth_instance '{name}'", route.id),
-                        )
+                        boot_fatal(format!(
+                            "route '{}': unknown auth_instance '{name}'",
+                            route.id
+                        ))
                         .to_string()
                     }),
                 })
@@ -439,11 +446,9 @@ fn open_chains(
     opening: &busbar_host::needs::Opening,
     custody: &busbar_engine::secrets::SecretCustody,
 ) -> Result<(busbar_engine::Chain, busbar_engine::Chain, Vec<String>), Refusal> {
-    let ops = busbar_host::image::dir::operator_modules(images);
-    let op_refs: Vec<&str> = ops.iter().map(String::as_str).collect();
-    let chains = settled.chains_with_operators(&op_refs);
+    let chains = settled_chains(images, settled);
     if chains.data.is_empty() {
-        return Err(Refusal::new(BOOT_FATAL, busbar_engine::authn::EMPTY_CHAIN));
+        return Err(boot_fatal(busbar_engine::authn::EMPTY_CHAIN));
     }
     let acc = provider_accept(settled);
     let (data, mut said) = busbar_engine::Chain::open_granting(
@@ -587,9 +592,7 @@ fn validate_inner(built_in: &[Linked], argv: &Argv) -> Result<(), Refused> {
         }
     }
     checked(busbar_engine::store::check(&images, &settled));
-    let ops = busbar_host::image::dir::operator_modules(&images);
-    let op_refs: Vec<&str> = ops.iter().map(String::as_str).collect();
-    let chains = settled.chains_with_operators(&op_refs);
+    let chains = settled_chains(&images, &settled);
     for members in [&chains.data, &chains.admin] {
         checked(busbar_engine::Chain::check(
             &images,
@@ -610,19 +613,16 @@ fn validate_inner(built_in: &[Linked], argv: &Argv) -> Result<(), Refused> {
         let accept = Accept(settled.accept(&[plane.term.as_str()]));
         let public_url_path = image.declared().public_url_path;
         let bag = settled.bag_with_public_url(plane, public_url_path.as_deref());
-        let section_err = |r: Refusal| {
-            Refusal::new(SECTION_INVALID, format!("`{}:` {}", plane.term, r.text)).to_string()
-        };
         let bag = match busbar_engine::secrets::SecretCustody::bind_check(image, &bag) {
             Ok(b) => b,
             Err(r) => {
-                refusals.push(section_err(r));
+                refusals.push(section_invalid(&plane.term, &r.text));
                 continue;
             }
         };
         match Plane::check(image, instance(plane), bag.as_bytes(), accept) {
             Ok(lines) => reach.extend(lines),
-            Err(r) => refusals.push(section_err(r)),
+            Err(r) => refusals.push(section_invalid(&plane.term, &r.text)),
         }
     }
     if !refusals.is_empty() {
@@ -796,12 +796,7 @@ fn secured(
     slot: &str,
     addr: &str,
 ) -> Result<Option<carriers::Tls>, Refusal> {
-    let fail = |why: String| {
-        Refusal::new(
-            BOOT_FATAL,
-            format!("TLS configuration error for '{addr}': {why}"),
-        )
-    };
+    let fail = |why: String| boot_fatal(format!("TLS configuration error for '{addr}': {why}"));
     let Some(refs) = settled.tls(slot) else {
         return Ok(None);
     };
@@ -1110,16 +1105,20 @@ fn boot(
                 }
             };
             // The admin listener is the operator's, off the data path: one socket, one worker.
+            let read_timeout = settled.request_body_read_timeout();
             if slot == ADMIN_SLOT {
                 admin_listeners.push(
                     carriers::bind(addr, transport, 1, tls)?
-                        .with_security_headers(settled.security_headers.clone()),
+                        .with_security_headers(settled.security_headers.clone())
+                        .with_read_timeout(read_timeout),
                 );
             } else {
                 listeners.push(
                     carriers::bind(addr, transport, workers, tls)?
                         .with_security_headers(settled.security_headers.clone())
                         .with_max_body(settled.max_request_body().unwrap_or(carriers::BODY_MAX))
+                        .with_read_timeout(read_timeout)
+                        .with_body_budget_reserve(carriers::BODY_BUDGET_ADMIN_RESERVE)
                         .with_upgrades(upgrade_transports.clone()),
                 );
             }
@@ -1267,7 +1266,7 @@ fn boot(
         .signing_key()
         .map(|k| busbar_engine::tokens::at_rest_signing_key(&k, &custody))
         .transpose()
-        .map_err(|why| Refusal::new(BOOT_FATAL, why))?;
+        .map_err(boot_fatal)?;
     let notary = busbar_engine::audit::Ledger::notarize(&node, settled.seal_every(), at_rest_key)?;
     let admin = if admin_listeners.is_empty() {
         None
@@ -1318,23 +1317,23 @@ fn boot(
                          tasks stay on the control runtime) runtimes={workers}"
                     ),
                 );
-            }
-            if debug {
                 for listener in &listeners {
+                    let line = format!(
+                        "data door listening through the connector listen={}",
+                        listener.addr()
+                    );
                     for _ in 0..workers {
-                        let line = format!(
-                            "data door listening through the connector listen={}",
-                            listener.addr()
-                        );
                         log("DEBUG", &line);
                     }
                 }
                 for listener in &admin_listeners {
-                    let line = format!(
-                        "admin listening through the connector listen={}",
-                        listener.addr()
+                    log(
+                        "DEBUG",
+                        &format!(
+                            "admin listening through the connector listen={}",
+                            listener.addr()
+                        ),
                     );
-                    log("DEBUG", &line);
                 }
             }
             let addrs: Vec<_> = listeners
@@ -1359,17 +1358,11 @@ fn boot(
     if let Some(delay) = settled.deregister_delay() {
         std::thread::sleep(delay);
     }
-    if let Some(ref mut running) = running {
-        running.stop_accepting();
+    for r in [&mut running, &mut admin_running].into_iter().flatten() {
+        r.stop_accepting();
     }
-    if let Some(ref mut running) = admin_running {
-        running.stop_accepting();
-    }
-    if let Some(running) = running {
-        running.stop();
-    }
-    if let Some(running) = admin_running {
-        running.stop();
+    for r in [running, admin_running].into_iter().flatten() {
+        r.stop();
     }
     log("INFO", "shutdown drain: phase=money");
     if let Some(probers) = probers {

@@ -1109,4 +1109,21 @@ mod tests {
         assert_eq!(read_secret_file(&ok).as_deref(), Some("secret-value\n"));
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn request_body_read_timeout_defaults_to_30s_and_reads_configured_value() {
+        let def = read("config_version: 1\nauth: {chain: [anonymous]}\n").expect("default settles");
+        assert_eq!(
+            def.request_body_read_timeout(),
+            std::time::Duration::from_secs(30)
+        );
+        let custom = read(
+            "config_version: 1\nauth: {chain: [anonymous]}\nlimits:\n  request_body_read_timeout_secs: 12\n",
+        )
+        .expect("custom settles");
+        assert_eq!(
+            custom.request_body_read_timeout(),
+            std::time::Duration::from_secs(12)
+        );
+    }
 }
