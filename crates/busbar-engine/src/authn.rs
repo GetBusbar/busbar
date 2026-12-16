@@ -3051,4 +3051,39 @@ mod replay_and_adoption_tests {
             "flush_caches must never clear replay protection"
         );
     }
+
+    #[test]
+    fn claim_replay_async_releases_store_lock_and_fails_closed_on_store_error() {
+        let (store, held) = crate::journal::fixture::store("authn-replay-async");
+        let keys = Arc::new(Keys::default());
+        keys.attach_store(Arc::clone(&store)).expect("attach");
+        let (arrived, go) = crate::audit::lock(&held).hold();
+        let k2 = Arc::clone(&keys);
+        let t = std::thread::spawn(move || {
+            crate::journal::fixture::run(k2.claim_replay_async("oidc", b"jti-async-1", 60))
+        });
+        arrived.recv().expect("commit reached store");
+        assert!(
+            keys.store.try_lock().is_ok(),
+            "claim_replay_async must not hold Keys.store mutex across store I/O"
+        );
+        go.send(()).expect("release commit");
+        assert_eq!(t.join().expect("join"), Some(true));
+        assert_eq!(
+            crate::journal::fixture::run(keys.claim_replay_async("oidc", b"jti-async-1", 60)),
+            Some(false),
+            "replay must be rejected after claim"
+        );
+        // Store read failure must fail closed (None) and release the local claim so retry succeeds.
+        crate::audit::lock(&held).reads.push_back(true);
+        assert_eq!(
+            crate::journal::fixture::run(keys.claim_replay_async("oidc", b"jti-fail-1", 60)),
+            None
+        );
+        assert_eq!(
+            crate::journal::fixture::run(keys.claim_replay_async("oidc", b"jti-fail-1", 60)),
+            Some(true),
+            "failed store claim must release local replay entry"
+        );
+    }
 }

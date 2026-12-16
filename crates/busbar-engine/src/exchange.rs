@@ -5269,4 +5269,50 @@ mod tests {
         );
         assert!((fail_metric("grant_delete_failed") - (del_before + 1.0)).abs() < f64::EPSILON);
     }
+
+    #[test]
+    fn run_usage_only_strips_classes_on_already_claimed_and_bills_caller_otherwise() {
+        let book = crate::pipeline::WorkBook::default();
+        let run_ref = book
+            .open(Some("alice"), Some("k_orig"), Some("g_orig"), "t1")
+            .expect("open");
+        let make_unit = |money: bool| Unit {
+            key: Some("k_poll".into()),
+            group: Some("g_poll".into()),
+            money,
+            classes: vec![("input".into(), 5_000_000)],
+            ..Unit::default()
+        };
+        // First claim bills original opener key/group via meter_run.
+        let mut u1 = make_unit(false);
+        let (ru, rc) =
+            apply_run_usage(&book, Some("alice"), &run_ref, true, &mut u1).expect("claimed");
+        assert_eq!(ru.key.as_deref(), Some("k_orig"));
+        assert_eq!(ru.group.as_deref(), Some("g_orig"));
+        assert!(ru.money);
+        assert_eq!(rc, vec![("input".to_owned(), 5_000_000)]);
+        assert!(u1.classes.is_empty());
+
+        // Second claim (AlreadyClaimed) strips non-fee classes and does NOT emit meter_run.
+        let mut u2 = make_unit(true);
+        assert!(apply_run_usage(&book, Some("alice"), &run_ref, false, &mut u2).is_none());
+        assert!(
+            u2.classes.is_empty(),
+            "AlreadyClaimed must prevent double billing"
+        );
+
+        // Missing run on a money route keeps classes on the caller's own unit (no unbilled leak).
+        let mut u3 = make_unit(true);
+        assert!(apply_run_usage(&book, Some("alice"), "restarted-run", false, &mut u3).is_none());
+        assert_eq!(u3.classes, vec![("input".into(), 5_000_000)]);
+
+        // Missing run on a non-money poll route bills caller's own key/group via meter_run.
+        let mut u4 = make_unit(false);
+        let (ru4, rc4) = apply_run_usage(&book, Some("alice"), "restarted-run", true, &mut u4)
+            .expect("fallback");
+        assert_eq!(ru4.key.as_deref(), Some("k_poll"));
+        assert_eq!(ru4.group.as_deref(), Some("g_poll"));
+        assert!(ru4.money);
+        assert_eq!(rc4, vec![("input".to_owned(), 5_000_000)]);
+    }
 }

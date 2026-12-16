@@ -2971,7 +2971,14 @@ mod role_binding_tests {
             "must refuse instead of silently evicting live unmetered work"
         );
         assert!(book.settle(&refs[0], Some("alice")));
-        assert!(book.claim_run_usage(&refs[0], Some("alice")).is_some());
+        assert!(matches!(
+            book.claim_run_usage(&refs[0], Some("alice")),
+            RunClaim::Claimed(_)
+        ));
+        assert!(matches!(
+            book.claim_run_usage(&refs[0], Some("alice")),
+            RunClaim::AlreadyClaimed
+        ));
         assert!(
             book.open(Some("alice"), Some("k1"), Some("g1"), "reclaimed")
                 .is_some(),
@@ -3080,5 +3087,122 @@ mod role_binding_tests {
                 .map(|(_, v)| v.to_vec())
         });
         assert_eq!(retry_after.as_deref(), Some(b"1".as_slice()));
+    }
+
+    #[test]
+    fn work_book_claim_run_usage_distinguishes_all_outcomes() {
+        let book = WorkBook::default();
+        assert!(matches!(
+            book.claim_run_usage("unknown", Some("alice")),
+            RunClaim::Missing
+        ));
+        let r1 = book
+            .open(Some("alice"), Some("k1"), Some("g1"), "t1")
+            .expect("open r1");
+        assert!(matches!(
+            book.claim_run_usage(&r1, Some("bob")),
+            RunClaim::SubjectMismatch
+        ));
+        assert!(matches!(
+            book.claim_run_usage(&r1, None),
+            RunClaim::SubjectMismatch
+        ));
+        // Subject mismatch must not mark the entry as claimed.
+        match book.claim_run_usage(&r1, Some("alice")) {
+            RunClaim::Claimed(entry) => {
+                assert_eq!(entry.key.as_deref(), Some("k1"));
+                assert_eq!(entry.group.as_deref(), Some("g1"));
+            }
+            other => panic!("expected Claimed, got {other:?}"),
+        }
+        assert!(matches!(
+            book.claim_run_usage(&r1, Some("alice")),
+            RunClaim::AlreadyClaimed
+        ));
+        let r2 = book
+            .open(Some("alice"), Some("k2"), Some("g2"), "t2")
+            .expect("open r2");
+        if let Ok(mut runs) = book.runs.lock() {
+            if let Some(entry) = runs.get_mut(&r2) {
+                entry.expires_at_s = 0;
+            }
+        }
+        assert!(matches!(
+            book.claim_run_usage(&r2, Some("alice")),
+            RunClaim::Expired
+        ));
+    }
+
+    #[test]
+    fn reserve_slot_is_atomic_under_concurrency_and_refunds_on_drop() {
+        let (spent, pending) = (Arc::new(AtomicU64::new(99)), Arc::new(AtomicU64::new(0)));
+        let max = 100u64;
+        let n_threads = 32usize;
+        let barrier = Arc::new(std::sync::Barrier::new(n_threads));
+        let wins = Arc::new(AtomicUsize::new(0));
+        let mut handles = Vec::with_capacity(n_threads);
+        for _ in 0..n_threads {
+            let (s, q, b, w) = (
+                Arc::clone(&spent),
+                Arc::clone(&pending),
+                Arc::clone(&barrier),
+                Arc::clone(&wins),
+            );
+            handles.push(std::thread::spawn(move || {
+                b.wait();
+                if let Some(guard) = reserve_slot(&s, &q, max) {
+                    w.fetch_add(1, Ordering::AcqRel);
+                    guard.keep();
+                }
+            }));
+        }
+        for h in handles {
+            h.join().expect("join");
+        }
+        assert_eq!(
+            wins.load(Ordering::Acquire),
+            1,
+            "at most one caller may take the final slot"
+        );
+        assert_eq!(spent.load(Ordering::Acquire), 100);
+        assert_eq!(
+            pending.load(Ordering::Acquire),
+            0,
+            "kept reservations settle"
+        );
+        assert!(reserve_slot(&spent, &pending, max).is_none());
+
+        // Dropping BudgetGuard without .keep() must refund the slot (dispatch failure / non-2xx / cancel).
+        let (refund_spent, held) = (AtomicU64::new(99), AtomicU64::new(0));
+        {
+            let _guard = reserve_slot(&refund_spent, &held, max).expect("reserved");
+            assert_eq!(refund_spent.load(Ordering::Acquire), 100);
+            assert_eq!(
+                held.load(Ordering::Acquire),
+                1,
+                "an in-flight reservation is pending"
+            );
+            assert!(reserve_slot(&refund_spent, &held, max).is_none());
+        }
+        assert_eq!(refund_spent.load(Ordering::Acquire), 99);
+        assert_eq!(held.load(Ordering::Acquire), 0);
+        let guard = reserve_slot(&refund_spent, &held, max).expect("slot freed after drop");
+        guard.keep();
+        assert_eq!(refund_spent.load(Ordering::Acquire), 100);
+    }
+
+    #[test]
+    fn plaintext_refusal_audit_rate_limits_within_60s_window() {
+        let slot_a = AtomicU64::new(0);
+        let slot_b = AtomicU64::new(0);
+        assert!(allow_plaintext_refusal_audit(&slot_a, 1_000));
+        assert!(!allow_plaintext_refusal_audit(&slot_a, 1_000));
+        assert!(!allow_plaintext_refusal_audit(&slot_a, 60_999));
+        assert!(
+            allow_plaintext_refusal_audit(&slot_b, 1_500),
+            "distinct members must have independent rate-limit windows"
+        );
+        assert!(allow_plaintext_refusal_audit(&slot_a, 61_000));
+        assert!(!allow_plaintext_refusal_audit(&slot_a, 61_001));
     }
 }
