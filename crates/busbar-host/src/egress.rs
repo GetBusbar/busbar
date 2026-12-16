@@ -116,11 +116,9 @@ pub enum Reach {
     Private,
 }
 
-/// Whether an instance's `private_reach` consent list covers canonical endpoint `dest` (`scheme://host:port`).
+/// Whether an instance's `private_reach` consent list covers canonical endpoint `dest`
+/// (`scheme://host:port` for FETCH, or `host:port` for OPEN).
 pub fn private_reach_covers(lifts: &[String], dest: &str) -> bool {
-    let Some((d_scheme, d_auth)) = dest.split_once("://") else {
-        return false;
-    };
     fn split(a: &str) -> (&str, Option<&str>) {
         if let Some((h, r)) = a.strip_prefix('[').and_then(|v| v.split_once(']')) {
             return (h, r.strip_prefix(':'));
@@ -130,30 +128,40 @@ pub fn private_reach_covers(lifts: &[String], dest: &str) -> bool {
             _ => (a, None),
         }
     }
+    let (d_scheme, d_auth) = dest
+        .split_once("://")
+        .map_or((None, dest), |(s, a)| (Some(s), a));
     let (d_host, d_port) = split(d_auth);
-    let def_port = if d_scheme.eq_ignore_ascii_case("https") {
-        "443"
-    } else {
-        "80"
-    };
+    if d_host.is_empty() {
+        return false;
+    }
     lifts
         .iter()
-        .map(|s| s.trim())
+        .map(String::as_str)
+        .map(str::trim)
         .filter(|s| !s.is_empty())
         .any(|e| {
-            let Some((p_scheme, rest)) = e.split_once("://") else {
-                return crate::tls::matches(e, d_host);
+            let (p_scheme, rest) = e.split_once("://").map_or((None, e), |(s, r)| {
+                (Some(s), r.split(['/', '?', '#']).next().unwrap_or_default())
+            });
+            let scheme_ok = match (d_scheme, p_scheme) {
+                (Some(d), Some(p)) => p.eq_ignore_ascii_case(d),
+                (_, None) => true,
+                (None, Some(_)) => false,
             };
-            if !p_scheme.eq_ignore_ascii_case(d_scheme) {
-                return false;
-            }
-            let (p_host, p_port) = split(rest.split(['/', '?', '#']).next().unwrap_or_default());
-            let port_ok = match p_port {
-                Some("*") => true,
-                Some(p) => Some(p) == d_port,
-                None => d_port == Some(def_port),
+            let (p_host, p_port) = split(rest);
+            let port_ok = match (p_scheme, p_port) {
+                (_, Some("*")) | (None, None) => true,
+                (_, Some(p)) => Some(p) == d_port,
+                (Some(ps), None) => {
+                    let def = ps
+                        .eq_ignore_ascii_case("https")
+                        .then_some("443")
+                        .or_else(|| ps.eq_ignore_ascii_case("http").then_some("80"));
+                    d_port.is_some() && d_port == def
+                }
             };
-            port_ok && crate::tls::matches(p_host, d_host)
+            scheme_ok && port_ok && crate::tls::matches(p_host, d_host)
         })
 }
 
@@ -178,37 +186,32 @@ pub fn admitted_with_consent(
     let is_http = plaintext
         && url
             .get(..7)
-            .is_some_and(|scheme| scheme.eq_ignore_ascii_case("http://"));
-    let tls_flag = if is_http { 0 } else { need_flag::TLS_REQUIRED };
-    let flags = tls_flag | (class << need_flag::EGRESS_SHIFT);
-    let endpoint = Endpoint::of(op::FETCH, flags, url)?;
+            .is_some_and(|s| s.eq_ignore_ascii_case("http://"));
+    let class_bits = class << need_flag::EGRESS_SHIFT;
+    let endpoint = Endpoint::of(
+        op::FETCH,
+        if is_http { 0 } else { need_flag::TLS_REQUIRED } | class_bits,
+        url,
+    )?;
     let matches = || {
         frozen.contains(&endpoint)
             || (is_http
-                && Endpoint::of(
-                    op::FETCH,
-                    need_flag::TLS_REQUIRED | (class << need_flag::EGRESS_SHIFT),
-                    url,
-                )
-                .is_some_and(|e| frozen.contains(&e)))
+                && Endpoint::of(op::FETCH, need_flag::TLS_REQUIRED | class_bits, url)
+                    .is_some_and(|e| frozen.contains(&e)))
     };
-    let consented = private_reach_covers(private_reach, &endpoint.dest);
+    let lifted = if private_reach_covers(private_reach, &endpoint.dest) {
+        Reach::Private
+    } else {
+        Reach::Public
+    };
     match class {
-        egress::OPERATOR_INFRASTRUCTURE => matches().then_some(if consented {
-            Reach::Private
-        } else {
-            Reach::Public
-        }),
-        egress::LOOPBACK_ALLOWED => matches().then_some(if consented {
+        egress::OPERATOR_INFRASTRUCTURE => matches().then_some(lifted),
+        egress::LOOPBACK_ALLOWED => matches().then_some(if lifted == Reach::Private {
             Reach::Private
         } else {
             Reach::Loopback
         }),
-        _ => Some(if consented {
-            Reach::Private
-        } else {
-            Reach::Public
-        }),
+        _ => Some(lifted),
     }
 }
 

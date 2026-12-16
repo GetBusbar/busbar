@@ -141,7 +141,7 @@ pub(crate) fn is_extra_blocked(host: &str) -> bool {
 const METADATA: &str = "it is a cloud metadata address";
 const PRIVATE: &str = "it is a private address the operator did not write";
 
-fn refused_address(ip: IpAddr, reach: Reach) -> Option<&'static str> {
+pub fn refused_address(ip: IpAddr, reach: Reach) -> Option<&'static str> {
     let read = match ip {
         IpAddr::V6(v6) if !v6.is_loopback() => net::embedded_ipv4(&v6).map_or(ip, IpAddr::V4),
         _ => ip,
@@ -320,6 +320,7 @@ impl Bound {
             trust_handles: &self.trust_handles,
             cert_handles: &self.cert_handles,
             unix_paths: &self.unix_paths,
+            private_reach: &self.private_reach,
         }
     }
 }

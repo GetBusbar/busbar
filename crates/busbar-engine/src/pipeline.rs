@@ -1176,7 +1176,6 @@ impl Node {
         &self.keys
     }
 
-    #[cfg(feature = "dtls")]
     pub(crate) fn keys_arc(&self) -> Arc<Keys> {
         Arc::clone(&self.keys)
     }
@@ -1403,6 +1402,54 @@ impl Node {
         self.route_headers.load(Ordering::Acquire)
     }
 
+    async fn recover_bearer(
+        &self,
+        token: &str,
+        matched: Option<(&Serving, &Route)>,
+        path: &str,
+        door: Option<&dyn Door>,
+        ticket_auth: &mut Option<crate::authn::Ticket>,
+        minted_via: &mut Option<(String, String)>,
+    ) -> Result<Option<Principal>, ()> {
+        if crate::authn::bare_ticket(token).is_some() {
+            let Some((serving, _)) = matched else {
+                return Ok(None);
+            };
+            let Some(ticket) = self
+                .keys
+                .take_ticket_for(token, |t| ticket_permits(t, serving, path))
+            else {
+                return Ok(None);
+            };
+            let subject = ticket.subject.clone();
+            *ticket_auth = Some(ticket);
+            return Ok(Some(Principal::Identity {
+                provider: "ticket".to_owned(),
+                subject,
+                operator: false,
+                roles: Vec::new(),
+                replay: None,
+            }));
+        }
+        let Some(door) = door else {
+            return Ok(None);
+        };
+        let Some(verified) = door.verify(token).await else {
+            return Ok(None);
+        };
+        if verified.audience.as_deref() != matched.and_then(|(_, r)| r.audience.as_deref()) {
+            return Err(());
+        }
+        *minted_via = Some((verified.issuer, verified.client_id));
+        Ok(Some(Principal::Identity {
+            provider: "issuer".to_owned(),
+            subject: verified.subject,
+            operator: false,
+            roles: verified.scopes,
+            replay: None,
+        }))
+    }
+
     /// Authenticates and resolves grants/group for a `--stdio` line session on `serving`/`route`.
     pub(crate) async fn authenticate_line(
         &self,
@@ -1432,43 +1479,22 @@ impl Node {
         let principal = match auth_outcome {
             Outcome::Verified(principal) => principal,
             Outcome::Unverified { presented: true } => {
-                let mut recovered: Option<Principal> = None;
-                if let Some(token) = credential {
-                    if crate::authn::bare_ticket(token).is_some() {
-                        if let Some(ticket) = self
-                            .keys
-                            .take_ticket_for(token, |t| ticket_permits(t, serving, "/"))
-                        {
-                            let sub = ticket.subject.clone();
-                            ticket_auth = Some(ticket);
-                            recovered = Some(Principal::Identity {
-                                provider: "ticket".to_owned(),
-                                subject: sub,
-                                operator: false,
-                                roles: Vec::new(),
-                                replay: None,
-                            });
-                        }
-                    } else if let Some(verified) = match self.door.as_deref() {
-                        Some(door) => door.verify(token).await,
-                        None => None,
-                    } {
-                        if verified.audience.as_deref() == route.audience.as_deref() {
-                            minted_via = Some((verified.issuer, verified.client_id));
-                            recovered = Some(Principal::Identity {
-                                provider: "issuer".to_owned(),
-                                subject: verified.subject,
-                                operator: false,
-                                roles: verified.scopes,
-                                replay: None,
-                            });
-                        } else {
-                            return Err(format!(
-                                "the credential in {env} carries an audience that does not identify this resource. Request a token whose `resource` (RFC 8707) is this deployment's `{plane}.canonical_uri`."
-                            ));
-                        }
-                    }
-                }
+                let recovered = match credential {
+                    Some(token) => self
+                        .recover_bearer(
+                            token,
+                            Some((serving, route)),
+                            "/",
+                            self.door.as_deref(),
+                            &mut ticket_auth,
+                            &mut minted_via,
+                        )
+                        .await
+                        .map_err(|()| format!(
+                            "the credential in {env} carries an audience that does not identify this resource. Request a token whose `resource` (RFC 8707) is this deployment's `{plane}.canonical_uri`."
+                        ))?,
+                    None => None,
+                };
                 match recovered {
                     Some(p) => p,
                     None => {
@@ -1651,13 +1677,13 @@ impl Node {
         let bindings = self.bindings.load();
         let grants = self.grants(&bindings, principal);
         let servings = self.servings.load();
+        let legacy = servings
+            .iter()
+            .filter(|s| s.snapshot.term == crate::frozen_customer_text::LEGACY_TERM);
         let mut out = String::from(r#"{"lanes":["#);
-        let mut first_lane = true;
-        for serving in servings.iter() {
+        let mut first = true;
+        for serving in legacy.clone() {
             let term = serving.snapshot.term.as_str();
-            if term != crate::frozen_customer_text::LEGACY_TERM {
-                continue;
-            }
             for (at, member) in serving.snapshot.members.iter().enumerate() {
                 if !grants.permits(term, &member.name) {
                     continue;
@@ -1666,28 +1692,29 @@ impl Node {
                 let unhealthy = lane.is_some_and(|l| l.unhealthy.load(Ordering::Acquire));
                 let within = serving.within_budget(at);
                 let usable = within && !unhealthy;
-                let (availability, breaker_state) = if !within {
-                    ("budget_exhausted", "closed")
-                } else if unhealthy {
-                    ("breaker_open", "open")
-                } else {
-                    ("available", "closed")
+                let (availability, breaker_state) = match (within, unhealthy) {
+                    (false, _) => ("budget_exhausted", "closed"),
+                    (true, true) => ("breaker_open", "open"),
+                    (true, false) => ("available", "closed"),
                 };
-                let ok = lane.map_or(0, |l| l.ok.load(Ordering::Relaxed));
-                let err = lane.map_or(0, |l| l.err.load(Ordering::Relaxed));
-                let inflight = lane.map_or(0, |l| l.inflight.load(Ordering::Relaxed));
-                let streak = lane.map_or(0, |l| l.streak.load(Ordering::Relaxed));
-                let budget: i64 = member.max_requests.map_or(-1, |max| {
+                let (ok, err, inflight, streak) = lane.map_or((0, 0, 0, 0), |l| {
+                    (
+                        l.ok.load(Ordering::Relaxed),
+                        l.err.load(Ordering::Relaxed),
+                        l.inflight.load(Ordering::Relaxed),
+                        l.streak.load(Ordering::Relaxed),
+                    )
+                });
+                let budget = member.max_requests.map_or(-1i64, |max| {
                     let used = serving
                         .spent
                         .get(at)
                         .map_or(0, |s| s.load(Ordering::Acquire));
                     i64::try_from(max.saturating_sub(used)).unwrap_or(i64::MAX)
                 });
-                if !first_lane {
+                if !std::mem::replace(&mut first, false) {
                     out.push(',');
                 }
-                first_lane = false;
                 let _ = write!(
                     out,
                     r#"{{"{}":{},"provider":{},"availability":{},"breaker_state":{},"ok":{ok},"err":{err},"client_fault":0,"inflight":{inflight},"usable":{usable},"dead":false,"dead_reason":"","cooldown_remaining_s":0,"streak":{streak},"budget":{budget},"at_capacity":false,"recovery_hint_ms":null,"available":"unbounded"}}"#,
@@ -1700,20 +1727,16 @@ impl Node {
             }
         }
         out.push_str(crate::frozen_customer_text::STATS_GROUPS_OPEN);
-        let mut first_group = true;
-        for serving in servings.iter() {
+        first = true;
+        for serving in legacy {
             let term = serving.snapshot.term.as_str();
-            if term != crate::frozen_customer_text::LEGACY_TERM {
-                continue;
-            }
             for set in &serving.snapshot.sets {
                 if !grants.permits(term, &set.name) {
                     continue;
                 }
-                if !first_group {
+                if !std::mem::replace(&mut first, false) {
                     out.push(',');
                 }
-                first_group = false;
                 let _ = write!(out, "{}:[", busbar_errors::quote(&set.name));
                 for (i, &idx) in set.members.iter().enumerate() {
                     if i > 0 {
@@ -1953,41 +1976,18 @@ impl Node {
                             recovered = Some(Principal::Anonymous);
                         } else if presented {
                             if let Some(token) = bearer_token(Records::new(&request.head)) {
-                                if crate::authn::bare_ticket(token).is_some() {
-                                    if let Some((serving, _)) = matched {
-                                        if let Some(ticket) =
-                                            self.keys.take_ticket_for(token, |t| {
-                                                ticket_permits(t, serving, path)
-                                            })
-                                        {
-                                            let sub = ticket.subject.clone();
-                                            ticket_auth = Some(ticket);
-                                            recovered = Some(Principal::Identity {
-                                                provider: "ticket".to_owned(),
-                                                subject: sub,
-                                                operator: false,
-                                                roles: Vec::new(),
-                                                replay: None,
-                                            });
-                                        }
-                                    }
-                                } else if let Some(verified) = match door {
-                                    Some(door) => door.verify(token).await,
-                                    None => None,
-                                } {
-                                    let expected_aud =
-                                        matched.and_then(|(_, r)| r.audience.as_deref());
-                                    if verified.audience.as_deref() == expected_aud {
-                                        minted_via = Some((verified.issuer, verified.client_id));
-                                        recovered = Some(Principal::Identity {
-                                            provider: "issuer".to_owned(),
-                                            subject: verified.subject,
-                                            operator: false,
-                                            roles: verified.scopes,
-                                            replay: None,
-                                        });
-                                    }
-                                }
+                                recovered = self
+                                    .recover_bearer(
+                                        token,
+                                        matched,
+                                        path,
+                                        door,
+                                        &mut ticket_auth,
+                                        &mut minted_via,
+                                    )
+                                    .await
+                                    .ok()
+                                    .flatten();
                             }
                         }
                         match recovered {
@@ -2049,7 +2049,8 @@ impl Node {
                             .strip_prefix('/')
                             .filter(|id| !id.is_empty() && !id.contains('/'))
                         {
-                            Some(id) => match self.keys.revoke_delegate(&principal, id) {
+                            Some(id) => match self.keys.revoke_delegate_async(&principal, id).await
+                            {
                                 Ok(true) => 204,
                                 Ok(false) => 404,
                                 Err(_) => 503,

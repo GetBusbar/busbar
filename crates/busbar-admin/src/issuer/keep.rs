@@ -66,29 +66,24 @@ fn opened(row: &[u8], sealer: &Sealer) -> Result<Option<Vec<u8>>, String> {
     Ok(Some(der.to_vec()))
 }
 
-/// A row written in the clear by an earlier build, sealed where it lies: whoever wins the swap, the row ends sealed
-/// and holds the same key.
-fn reseal(store: &CoreStore, scope: &Scope, row: &[u8], sealer: &Sealer) -> Result<(), String> {
-    let sealed = sealer.seal_credential(META, row)?;
+fn commit_key(
+    store: &CoreStore,
+    scope: &Scope,
+    guard: Op<'_>,
+    sealed: &[u8],
+) -> Result<Outcome, String> {
     let ops = [
-        Op::Exact {
-            scope,
-            schema: KEY_SCHEMA,
-            key: KEY_ID,
-            value: row,
-        },
+        guard,
         Op::Put {
             scope,
             schema: KEY_SCHEMA,
             key: KEY_ID,
-            value: sealed.as_bytes(),
+            value: sealed,
         },
     ];
-    match now(Box::pin(store.commit(&ops))) {
-        Some(Ok(_)) => Ok(()),
-        Some(Err(e)) => Err(unavailable(&format!("{e:?}"))),
-        None => Err(unavailable("the store did not answer at once")),
-    }
+    now(Box::pin(store.commit(&ops)))
+        .ok_or_else(|| unavailable("the store did not answer at once"))?
+        .map_err(|e| unavailable(&format!("{e:?}")))
 }
 
 /// The deployment's signing key (PKCS#8 DER): the kept one, else one generated now and kept.
@@ -102,9 +97,15 @@ pub(super) fn signing_key(store: &CoreStore, sealer: &Sealer) -> Result<Vec<u8>,
             return Ok(None);
         };
         let kept = opened(&row, sealer)?;
-        let plain = kept.is_some() && !row.starts_with(b"v1:aead:") && row.first() != Some(&b'-');
-        if plain {
-            reseal(store, &scope, &row, sealer)?;
+        if kept.is_some() && !row.starts_with(b"v1:aead:") && row.first() != Some(&b'-') {
+            let sealed = sealer.seal_credential(META, &row)?;
+            let guard = Op::Exact {
+                scope: &scope,
+                schema: KEY_SCHEMA,
+                key: KEY_ID,
+                value: &row,
+            };
+            commit_key(store, &scope, guard, sealed.as_bytes())?;
         }
         Ok(kept)
     };
@@ -116,25 +117,15 @@ pub(super) fn signing_key(store: &CoreStore, sealer: &Sealer) -> Result<Vec<u8>,
     let sealed = sealer.seal_credential(META, &plain);
     plain.fill(0);
     let sealed = sealed?;
-    let ops = [
-        Op::Absent {
-            scope: &scope,
-            schema: KEY_SCHEMA,
-            key: KEY_ID,
-        },
-        Op::Put {
-            scope: &scope,
-            schema: KEY_SCHEMA,
-            key: KEY_ID,
-            value: sealed.as_bytes(),
-        },
-    ];
-    match now(Box::pin(store.commit(&ops))) {
-        Some(Ok(Outcome::Applied)) => Ok(der),
-        Some(Ok(Outcome::Conflict)) => {
+    let guard = Op::Absent {
+        scope: &scope,
+        schema: KEY_SCHEMA,
+        key: KEY_ID,
+    };
+    match commit_key(store, &scope, guard, sealed.as_bytes())? {
+        Outcome::Applied => Ok(der),
+        Outcome::Conflict => {
             read()?.ok_or_else(|| "the store did not keep the signing key".to_owned())
         }
-        Some(Err(e)) => Err(unavailable(&format!("{e:?}"))),
-        None => Err(unavailable("the store did not answer at once")),
     }
 }

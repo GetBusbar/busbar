@@ -619,6 +619,22 @@ pub struct AdminRow<'a> {
     pub message: &'a str,
 }
 
+fn parse_filter(
+    name: &str,
+    value: &str,
+    (action, resource, chain): &mut (Option<String>, Option<String>, Option<String>),
+) -> bool {
+    let slot = match name {
+        "action" => action,
+        "resource" => resource,
+        "chain" => chain,
+        _ => return false,
+    };
+    let bytes = busbar_plugin_sdk::codec::percent_decode_lossy(value.as_bytes(), true);
+    *slot = Some(String::from_utf8_lossy(&bytes).into_owned());
+    true
+}
+
 impl Ledger {
     fn admin_row<'a>(
         action: &'a str,
@@ -775,20 +791,15 @@ impl Ledger {
     }
 
     pub fn audit_from(&self, query: &str, after: u64, max: usize) -> Vec<(u64, String, String)> {
-        let (mut action, mut resource, mut chain) = (None, None, None);
-        for pair in query.split('&') {
-            match pair.split_once('=') {
-                Some(("action", v)) => action = Some(v),
-                Some(("resource", v)) => resource = Some(v),
-                Some(("chain", v)) => chain = Some(v),
-                _ => {}
-            }
+        let mut f = (None, None, None);
+        for (k, v) in query.split('&').filter_map(|p| p.split_once('=')) {
+            parse_filter(k, v, &mut f);
         }
         let _ = self.journal.resync_if_dirty();
         let rows = self.journal.rows();
         rows.0
             .iter()
-            .filter(|r| r.seq > after && r.admitted(action, resource, chain))
+            .filter(|r| r.seq > after && r.admitted(f.0.as_deref(), f.1.as_deref(), f.2.as_deref()))
             .take(max)
             .map(|r| (r.seq, format!("a1.{}", r.seq), format!("{}}}", r.text)))
             .collect()
@@ -798,14 +809,14 @@ impl Ledger {
     /// `key` admits `key.create`; `resource`; `chain`), in `order` (`desc` by default), from its `cursor`, at most its
     /// `limit`. `Err`: the query is refused (rc1's reason, its message).
     pub fn audit(&self, query: &str) -> Result<String, (&'static str, &'static str)> {
-        let (mut action, mut resource, mut chain) = (None, None, None);
+        let mut f = (None, None, None);
         let (mut limit, mut after, mut descending) = (LIMIT_DEFAULT, None, true);
         for pair in query.split('&').filter(|p| !p.is_empty()) {
             let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+            if parse_filter(name, value, &mut f) {
+                continue;
+            }
             match name {
-                "action" => action = Some(value),
-                "resource" => resource = Some(value),
-                "chain" => chain = Some(value),
                 "order" if value == "desc" => descending = true,
                 "order" if value == "asc" => descending = false,
                 "order" => {
@@ -837,7 +848,7 @@ impl Ledger {
         let (mut items, mut count, mut first, mut last, mut more) =
             (String::new(), 0usize, None, None, false);
         let mut take = |row: &Row| {
-            if !past(row) || !row.admitted(action, resource, chain) {
+            if !past(row) || !row.admitted(f.0.as_deref(), f.1.as_deref(), f.2.as_deref()) {
                 return true;
             }
             if count == limit {
@@ -1109,5 +1120,43 @@ mod tests {
                 .1,
             s1_hash
         );
+    }
+
+    #[test]
+    fn audit_and_audit_from_percent_decode_filter_values() {
+        let ledger = Ledger::default();
+        ledger.admin("key.create", "key:1", "applied", "admin");
+        ledger.admin("key.delete", "key:2", "applied", "admin");
+
+        let page = ledger
+            .audit("resource=key%3A1")
+            .expect("percent-encoded resource query");
+        assert!(page.contains(r#""resource":"key:1""#), "{page}");
+        assert!(!page.contains(r#""resource":"key:2""#), "{page}");
+
+        let streamed = ledger.audit_from("resource=key%3A1", 0, 10);
+        assert_eq!(streamed.len(), 1);
+        assert!(streamed[0].2.contains(r#""resource":"key:1""#));
+
+        let by_action = ledger
+            .audit("action=key%2Ecreate&chain=adm%69n")
+            .expect("encoded action and chain");
+        assert!(by_action.contains(r#""resource":"key:1""#), "{by_action}");
+        assert!(!by_action.contains(r#""resource":"key:2""#), "{by_action}");
+
+        let stream_action = ledger.audit_from("action=key%2Ecreate&chain=adm%69n", 0, 10);
+        assert_eq!(stream_action.len(), 1);
+
+        let wrong_chain = ledger
+            .audit("action=key%2Ecreate&chain=other%2Dchain")
+            .expect("wrong chain");
+        assert!(wrong_chain.contains(r#""items":[]"#), "{wrong_chain}");
+        assert!(ledger
+            .audit_from("action=key%2Ecreate&chain=other%2Dchain", 0, 10)
+            .is_empty());
+
+        let missing = ledger.audit("resource=key%3A999").expect("empty");
+        assert!(missing.contains(r#""items":[]"#), "{missing}");
+        assert!(ledger.audit_from("resource=key%3A999", 0, 10).is_empty());
     }
 }
