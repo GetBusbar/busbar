@@ -1413,4 +1413,138 @@ mod tests {
             r#"["a","b\""]"#
         );
     }
+
+    #[test]
+    fn reload_refuses_restart_only_keys_with_409_and_keeps_live_config() {
+        let dir = std::env::temp_dir().join(format!(
+            "busbar-admin-reload-409-{}-{}",
+            std::process::id(),
+            busbar_crypto::u64().unwrap_or(1)
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let cfg = dir.join("config.yaml");
+        let base = concat!(
+            "config_version: 1\n",
+            "listen: \"127.0.0.1:8080\"\n",
+            "admin_listen: \"127.0.0.1:8081\"\n",
+            "admin_require_mtls: true\n",
+            "store:\n  module: memory\n  settings: {}\n",
+            "plugins:\n  enabled: false\n  dir: \"/tmp/busbar-plugins-a\"\n",
+            "auth:\n  chain: [anonymous]\n  admin_auth: [anonymous]\n",
+            "log: info\n",
+        );
+        std::fs::write(&cfg, base).expect("write base config");
+        let settled = busbar_config::load(&cfg, None).expect("base config settles");
+        let node = Arc::new(busbar_engine::Node::default());
+        let admin = Admin::new(
+            Arc::clone(&node),
+            Chain(vec![Link::Anonymous]),
+            &settled,
+            "1.6.0",
+            false,
+        )
+        .reloading(cfg.clone(), None)
+        .rebuilding(|_| {
+            Ok((
+                Vec::new(),
+                Chain(vec![Link::Anonymous]),
+                Chain(vec![Link::Anonymous]),
+            ))
+        });
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+
+        let cases = [
+            (
+                "store module",
+                base.replace(
+                    "store:\n  module: memory\n  settings: {}\n",
+                    "store:\n  module: sqlite\n  settings: {db_path: \"/tmp/a.db\"}\n",
+                ),
+            ),
+            (
+                "store settings",
+                base.replace(
+                    "store:\n  module: memory\n  settings: {}\n",
+                    "store:\n  module: memory\n  settings: {max_keys: 10}\n",
+                ),
+            ),
+            (
+                "listen",
+                base.replace("listen: \"127.0.0.1:8080\"", "listen: \"127.0.0.1:9080\""),
+            ),
+            (
+                "admin_listen",
+                base.replace(
+                    "admin_listen: \"127.0.0.1:8081\"",
+                    "admin_listen: \"127.0.0.1:9081\"",
+                ),
+            ),
+            (
+                "tls",
+                format!(
+                    "{base}tls:\n  cert: {{file: \"/tmp/c.pem\"}}\n  key: {{file: \"/tmp/k.pem\"}}\n"
+                ),
+            ),
+            (
+                "admin_tls",
+                format!(
+                    "{base}admin_tls:\n  cert: {{file: \"/tmp/c.pem\"}}\n  key: {{file: \"/tmp/k.pem\"}}\n  client_ca: {{file: \"/tmp/ca.pem\"}}\n"
+                ),
+            ),
+            (
+                "admin_require_mtls",
+                base.replace("admin_require_mtls: true", "admin_require_mtls: false"),
+            ),
+            (
+                "plugins enabled",
+                base.replace("enabled: false", "enabled: true"),
+            ),
+            (
+                "plugins dir",
+                base.replace("/tmp/busbar-plugins-a", "/tmp/busbar-plugins-b"),
+            ),
+            (
+                "issuer",
+                format!("{base}issuer:\n  access_token_ttl_secs: 300\n"),
+            ),
+        ];
+
+        for (label, candidate) in cases {
+            std::fs::write(&cfg, &candidate).expect("write candidate");
+            let answer = rt.block_on(admin.reload());
+            assert_eq!(
+                answer.status, 409,
+                "changing {label} on reload must return 409 restart_required, got {} {}",
+                answer.status, answer.body
+            );
+            assert_eq!(
+                answer.refusal.as_ref().map(|r| r.0),
+                Some("restart_required"),
+                "changing {label} must return restart_required code, got {:?}",
+                answer.refusal
+            );
+            assert_eq!(
+                admin.live().source.0,
+                base,
+                "failed reload for {label} must leave live config intact"
+            );
+        }
+
+        // Safe hot-reloadable change (log level + groups) still succeeds with 200.
+        let safe = format!("{base}groups:\n  team-a: {{}}\n").replace("log: info", "log: debug");
+        std::fs::write(&cfg, &safe).expect("write safe config");
+        let ok = rt.block_on(admin.reload());
+        assert_eq!(
+            ok.status, 200,
+            "safe reload must succeed, got {} {}",
+            ok.status, ok.body
+        );
+        assert!(admin.live().source.0.contains("team-a"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
