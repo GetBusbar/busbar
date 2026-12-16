@@ -176,7 +176,7 @@ impl SecretCustody {
         let (mut sources, mut ttls) = (HashMap::new(), HashMap::new());
         for img in images
             .iter()
-            .filter(|i| i.kind == KindCode::Secret && i.bundled)
+            .filter(|i| i.kind == KindCode::Secret && (i.bundled || i.first_party))
         {
             let meta = Secret::describe_meta(img)?;
             if !meta.resolves_offline {
