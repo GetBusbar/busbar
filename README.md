@@ -4,7 +4,7 @@
 
 <h1 align="center">Busbar</h1>
 
-<p align="center"><a href="http://www.GetBusbar.com?utm_source=github.com">GetBusbar.com</a></p>
+<p align="center"><a href="https://getbusbar.com">GetBusbar.com</a></p>
 
 <p align="center">
   <strong>The self-hosted execution boundary for AI systems.</strong><br>
@@ -38,27 +38,26 @@ provider credentials at the boundary, preserves supported native SDK
 workflows, and puts policy, budgets, routing, resilience, and execution
 evidence in one enforcement point.
 
-> **Upgrading from 1.5.5?** Read [Migrating to 1.6](https://getbusbar.com/docs/migration-1-6/): your config, keys
-> and data carry over, the first 1.6.0 boot upgrades the config in place, and every change you might notice is listed.
+> **Upgrading from 1.5.5?** Read [Migrating to 1.6](docs/migration-1.6.md): replace any 1.5.5 plugins with 1.6.0 builds (1.6.0 refuses 1.5.5 JSON-contract plugins at boot), run `busbar-migrate <config.yaml>` with `BUSBAR_MIGRATION_RECOVERY_KEY_FILE` set to upgrade your config in place (sealing an authenticated `<config>.1.5.5` rollback copy and stamping `config_version: 1`; roll back with `busbar-migrate --restore <config.yaml>`), then validate and start `busbar` (keep the recovery-key file for rollback and for any inline credentials lifted by migration). Store plugins convert their own data when opened by 1.6.0, and every change you might notice is listed in the guide.
 
 > **What this README demonstrates today:** Busbar's model execution
 > plane—native provider protocols, credential boundary, routing,
 > budgets, resilience, and audit evidence. MCP tool governance and A2A
 > agent trust use the same execution-boundary model.
 
-All 36 ingress-to-upstream protocol pairs are served: [protocol matrix](https://github.com/GetBusbar/busbar-plane-llm/blob/main/docs/protocols.md).
+All 36 ingress-to-upstream model wire-protocol pairs are served (supported operations vary by pair): [protocol matrix](https://getbusbar.com/docs/protocols/).
 
 Six model wire protocols, first class on both sides: OpenAI, OpenAI
 Responses, Anthropic, Gemini, Cohere, and Bedrock Converse.
 
-Same-protocol routes are byte-for-byte identical to calling the provider
-directly, because Busbar forwards the original request bytes rather than
-re-serializing them. Cross-protocol routes translate modelled fields into
-the target provider's native shape.
+Same-protocol passthrough routes forward the original request payload
+without re-serializing it (aside from configured rewrites such as pool
+model aliasing, shim-key cleanup, or hook transforms). Cross-protocol
+routes translate modelled fields into the target provider's native shape.
 
-Self-hosted, always. No hosted service, no signup, and nothing phones
-home. Provider credentials stay in your infrastructure, at the
-enforcement boundary.
+Self-hosted, always. No hosted service, no signup, and no telemetry or
+background phone-home. Provider credentials stay in your infrastructure,
+at the enforcement boundary.
 
 ---
 
@@ -70,15 +69,15 @@ path without becoming the bottleneck.
 
 73 µs added latency p50, 65.1 µs of gateway CPU per request and 67,837 requests per second
 sustained with zero failures; resident memory 7.3 MiB idle and 22.4 MiB under sustained load.
-Figures: [getbusbar.com/performance](https://getbusbar.com/performance/).
+Latest published runs: [getbusbar.com/performance](https://getbusbar.com/performance/).
 
-*Measured on Busbar 1.5.1 (not re-measured for 1.6.0), AWS m7g.4xlarge (Graviton3), 4-core pin, 2026-08-03. Same-protocol OpenAI cell. Across all 36 cells idle stayed between 7.32 and 7.42 MiB.*
+*Dated 2026-08-03 Busbar 1.5.1 snapshot on AWS m7g.4xlarge (Graviton3, 4-core pin, same-protocol OpenAI cell); not yet re-measured for 1.6.0. Across all 36 cells idle stayed between 7.32 and 7.42 MiB.*
 
 ---
 
 ## A boundary, not just a proxy
 
-Comparison figures: [getbusbar.com/performance](https://getbusbar.com/performance/).
+Historical 2026-08-03 snapshot (same-protocol OpenAI cell on AWS m7g.4xlarge, 4-core pin; newer runs and updated gateway matrices are published at [getbusbar.com/performance](https://getbusbar.com/performance/) and [onthebench.ai](https://onthebench.ai)):
 
 | | Busbar | LiteLLM&nbsp;Py | LiteLLM&nbsp;Rust | Kong | Portkey |
 |---|---|---|---|---|---|
@@ -91,10 +90,10 @@ Comparison figures: [getbusbar.com/performance](https://getbusbar.com/performanc
 
 | | Container image | Install |
 |---|---|---|
-| Busbar | 5.74 MiB, 3 layers (1.5.1 scratch-based image; the 1.6.0 image uses a glibc base and is larger) | one 12.39 MiB binary (1.5.1) |
+| Busbar | 5.74 MiB, 3 layers (1.5.1 scratch image; 1.6.0 uses a minimal distroless glibc base so dropped-in plugins can `dlopen`) | one 12.39 MiB binary (1.5.1) |
 | LiteLLM | 360.77 MiB, 21 layers | **558 MiB** across 107 packages |
 
-Measured on 1.5.1, 2026-08-03, on an m7g.4xlarge pinned to 4 cores. Image sizes are compressed registry layers for `getbusbar/busbar:latest` and `ghcr.io/berriai/litellm:main-latest`, linux/amd64.
+Snapshot measured on Busbar 1.5.1 (2026-08-03, AWS m7g.4xlarge pinned to 4 cores, same-protocol OpenAI cell; not yet re-measured for 1.6.0). Later runs on [getbusbar.com/performance](https://getbusbar.com/performance/) and [onthebench.ai](https://onthebench.ai) reflect newer releases of Busbar and other gateways. Image sizes are compressed registry layers for `getbusbar/busbar:latest` and `ghcr.io/berriai/litellm:main-latest`, linux/amd64 at that snapshot.
 
 Busbar overlaps with AI gateways on protocol support, routing, and
 resilience. Its direction is broader: it is the customer-operated
@@ -107,7 +106,7 @@ Three things we will say against ourselves:
 - **LiteLLM Rust is early beta** with a deliberately narrow surface, and its overhead is the same class as ours. The difference there is scope, not speed.
 - **Kong is a general API gateway** with an LLM plugin bolted on. That is why its streaming row reads 106 ms and ours reads 129 µs.
 
-Every cell is published with its own verdict and reason at [onthebench.ai](https://onthebench.ai). The harness is open source, so you can disagree with it in public. &nbsp; [Busbar vs LiteLLM](https://getbusbar.com/docs/vs-litellm/)
+Every cell is published with its own verdict and reason at [onthebench.ai](https://onthebench.ai). The harness is open source, so you can disagree with it in public. &nbsp; [Busbar vs LiteLLM](https://getbusbar.com/vs/litellm/)
 
 ---
 
@@ -121,44 +120,53 @@ credentials, routing, budgets, and execution evidence are controlled.
 - client = OpenAI(api_key=OPENAI_KEY)
 + client = OpenAI(api_key=BUSBAR_TOKEN, base_url="http://localhost:8080/v1")
 
-  # "fast" is a pool you define in config: 80% Claude, 20% GPT, Bedrock on failover
+  # "fast" is a pool you define in config: weighted across Claude, GPT, and Bedrock
   client.chat.completions.create(model="fast", messages=[{"role": "user", "content": "Hi"}])
 ```
 
-That request left as OpenAI, may have been served by Anthropic, and came back as OpenAI. If Anthropic had failed before the first byte, Busbar would have moved to the next lane without your client noticing.
+That request left as OpenAI, may have been served by Anthropic, and came back as OpenAI. If an eligible upstream failure occurs before the first byte reaches your client while healthy lanes and retry budget remain, Busbar moves to the next lane without your client noticing.
 
 <details>
-<summary><strong>The same swap in the other five SDKs</strong></summary>
+<summary><strong>The same swap in the other five protocols</strong></summary>
 
 ```python
+# OpenAI Responses: same OpenAI client and base URL
+from openai import OpenAI
+openai_client = OpenAI(api_key="busbar-token", base_url="http://localhost:8080/v1")
+openai_client.responses.create(model="fast", input="Hi")
+
 # Anthropic: the SDK appends /v1/messages, so the pool name goes in the base URL
 import anthropic
-client = anthropic.Anthropic(api_key="busbar-token", base_url="http://localhost:8080/fast")
-client.messages.create(model="ignored", max_tokens=1024, messages=[{"role": "user", "content": "Hi"}])
-
-# OpenAI Responses: same client as above, same base URL
-client.responses.create(model="fast", input="Hi")
+anthropic_client = anthropic.Anthropic(api_key="busbar-token", base_url="http://localhost:8080/fast")
+anthropic_client.messages.create(model="ignored", max_tokens=1024, messages=[{"role": "user", "content": "Hi"}])
 
 # Gemini
 from google import genai
 from google.genai import types
-client = genai.Client(api_key="busbar-token",
-                      http_options=types.HttpOptions(base_url="http://localhost:8080"))
-client.models.generate_content(model="fast", contents="Hi")
+gemini_client = genai.Client(api_key="busbar-token",
+                             http_options=types.HttpOptions(base_url="http://localhost:8080"))
+gemini_client.models.generate_content(model="fast", contents="Hi")
 
 # Cohere v2
 import cohere
-client = cohere.ClientV2(api_key="busbar-token", base_url="http://localhost:8080")
-client.chat(model="fast", messages=[{"role": "user", "content": "Hi"}])
+cohere_client = cohere.ClientV2(api_key="busbar-token", base_url="http://localhost:8080")
+cohere_client.chat(model="fast", messages=[{"role": "user", "content": "Hi"}])
 
-# Bedrock Converse: a SigV4 boto3 client, load balanced across non-Bedrock backends
+# Bedrock Converse: SigV4 boto3 client routed across any backend in the pool
+# (with auth enabled, configure Busbar's `sigv4` auth module and mint with `issue: ["sigv4"]`,
+# passing `issued[].public_id` and `issued[].secret` below; see docs/configuration.md#auth)
 import boto3
-client = boto3.client("bedrock-runtime", region_name="us-east-1",
-                      endpoint_url="http://localhost:8080")
-client.converse(modelId="fast", messages=[{"role": "user", "content": [{"text": "Hi"}]}])
+bedrock_client = boto3.client(
+    "bedrock-runtime",
+    region_name="us-east-1",
+    endpoint_url="http://localhost:8080",
+    aws_access_key_id="busbar-key-id",
+    aws_secret_access_key="busbar-secret",
+)
+bedrock_client.converse(modelId="fast", messages=[{"role": "user", "content": [{"text": "Hi"}]}])
 ```
 
-Every one of these was run against Busbar 1.6.0 while writing this file. Full route and auth reference: [Protocols](https://github.com/GetBusbar/busbar-plane-llm/blob/main/docs/protocols.md).
+Full route and auth reference: [Protocols](https://getbusbar.com/docs/protocols/) and [auth configuration](docs/configuration.md#auth).
 
 </details>
 
@@ -167,9 +175,10 @@ Every one of these was run against Busbar 1.6.0 while writing this file. Full ro
 ## Model routing and resilience
 
 Model routing is one execution-plane capability. A pool is a weighted
-group of lanes that share a circuit breaker; a lane that fails before
-the first byte is replaced mid-request, and the breaker attributes the
-fault so a bad key benches one lane instead of tripping a healthy one.
+group of lanes governed by a circuit breaker; on an eligible upstream
+failure before the first byte reaches the client—while healthy lanes
+and retry budget remain—Busbar fails over mid-request, and tripped
+lanes cool down while healthy lanes keep serving.
 
 ```yaml
 providers:
@@ -179,29 +188,26 @@ providers:
 
 pools:
   models:
-    claude:      { provider: anthropic, upstream_model: claude-sonnet-4-5, max_concurrent: 40 }
-    gpt:         { provider: openai,    upstream_model: gpt-4o,            max_concurrent: 40 }
-    claude-aws:  { provider: bedrock,   upstream_model: "anthropic.claude-3-5-sonnet-20241022-v2:0" }
+    claude:      { provider: anthropic, upstream_model: claude-sonnet-4-6 }
+    gpt:         { provider: openai,    upstream_model: gpt-4o }
+    claude-aws:  { provider: bedrock,   upstream_model: "us.anthropic.claude-sonnet-4-6" }
   fast:
     members:
-      - { model: claude,     weight: 8 }   # 80 percent of traffic
-      - { model: gpt,        weight: 2 }   # 20 percent
-      - { model: claude-aws, weight: 1 }   # same model, other cloud, picks up load when the others trip
+      - { model: claude,     weight: 8 }   # weighted 8:2:1 (~73% Anthropic, ~18% OpenAI, ~9% Bedrock)
+      - { model: gpt,        weight: 2 }
+      - { model: claude-aws, weight: 1 }   # same model on Bedrock (us-east-1 inference profile), absorbs load when other lanes trip
     breaker:
       trip: { mode: consecutive, consecutive_n: 3 }
       base_cooldown_secs: 15
-    failover:
-      timeout_secs: 20
-      max_hops: 2
 ```
 
-Your client never sees the hop, because the hop happens before the first byte reaches it, even on a streaming request. Once that first byte is out Busbar does not switch providers under your client: it records the fault against that lane and ends the stream with an error event, and the client retries. The state machine, the fault classes and the recovery probe are in [Reliability](https://getbusbar.com/docs/reliability/).
+When failover triggers, your client never sees the hop because it happens before the first byte reaches it, even on a streaming request (caller 4xx faults are returned directly rather than retried). Once the first byte is out Busbar does not switch providers mid-stream: it records the fault and ends the stream, leaving the retry to the client. The state machine, the fault classes and the recovery probe are in [Reliability](https://getbusbar.com/docs/reliability/).
 
 ---
 
 ## Run it
 
-One binary and one YAML file. No interpreter, no database, no sidecar.
+One binary, one config file, and the shipped `providers.yaml` catalog. No interpreter, no database, no sidecar.
 
 ```bash
 curl -fsSL https://getbusbar.com/install.sh | sh      # busbar + providers.yaml into ./
@@ -210,7 +216,7 @@ cat > config.yaml <<'EOF'
 config_version: 1
 listen: "127.0.0.1:8080"                              # loopback: plaintext is accepted here without a TLS block
 store: { module: memory }
-auth:                                              # open local trial; use chain: [keys] before exposing the port
+auth:                                              # open local trial; configure keys, signing_key, and admin auth before exposing the port
   chain: [anonymous]
   role_bindings:
     anonymous:
@@ -219,7 +225,7 @@ providers:
   anthropic: { api_key: { env: ANTHROPIC_KEY } }   # the NAME of the env var, never the key
 pools:
   models:
-    claude: { provider: anthropic, upstream_model: claude-sonnet-4-5 }
+    claude: { provider: anthropic, upstream_model: claude-sonnet-4-6 }
   fast:
     members:
       - { model: claude, weight: 1 }
@@ -227,6 +233,7 @@ EOF
 
 export ANTHROPIC_KEY=sk-ant-...
 BUSBAR_CONFIG=./config.yaml ./busbar &
+until curl -sf localhost:8080/readyz >/dev/null; do sleep 0.2; done
 
 curl -s localhost:8080/v1/chat/completions -H 'content-type: application/json' \
   -d '{"model":"fast","messages":[{"role":"user","content":"Hello!"}]}'
@@ -244,15 +251,7 @@ Runs on x86_64 and 64-bit ARM Linux, macOS (Apple silicon and x86_64), Windows (
 
 ### Persistence
 
-A `store:` block is optional (1.6.0): with none, nothing is kept past the process and features that keep records (admin-minted keys, group limits, priced usage, the OAuth issuer) are refused by name at boot (BUSBAR-3120). The 1.6.0 upgrade of a 1.5.5 config inserts `store: {module: memory}`, and `memory` is in-memory:
-keys, usage counters, ledgers, the audit trail and rate-card history all reset on restart (one WARN at boot says so). The admin-API config overlay is anchored in the base configuration's Store, so it also resets with a memory Store. There is no independent writable overlay file. Durable keys/usage/ledgers/audit, card history and admin config edits need a durable store plugin (a `kind: store` plugin, released and signed on its own) wired up with the `plugins:` and `store:` config keys, not
-just a mounted volume — see [Durable store: giving persistence a writable
-volume](https://getbusbar.com/getting-started/) for the
-complete recipe. Dropped-in plugins, durable stores included, load on Linux, macOS and Windows ([plugins](docs/plugins.md#plugins)).
-
-Plugin repositories build against this engine through one tag, `engine-green`, which CI moves only when the
-engine's full dev pipeline is green; every move retests each plugin, and plugins never repin (CI contract:
-example-private/busbar-ci `docs/PLUGIN-PINNING.md`).
+Features that keep records past a single request—admin-minted virtual `keys`, group limits, priced usage, and the OAuth `issuer:`—require an explicit `store:` block and are refused by name at `--validate` and boot without one. `busbar-migrate` inserts `store: { module: memory }` when upgrading a 1.5.5 config that had no store block, and `memory` is the compiled-in RAM store: keys, usage counters, ledgers, the audit trail and rate-card history all reset on restart (one WARN at boot says so). The admin-API config overlay is anchored in the configured Store, so it also resets with a memory Store; there is no independent writable overlay file. Durable keys, usage, ledgers, audit, rate-card history and admin config edits need a durable store plugin (a `kind: store` plugin, released and signed on its own) wired up with `plugins:` and `store:`, not just a mounted volume — see [store configuration](docs/configuration.md#store) and [enabling plugins](docs/plugins.md#enabling-plugins) for the configuration reference. Dropped-in plugins, durable stores included, load on Linux, macOS and Windows ([plugins](docs/plugins.md#plugins)).
 
 ---
 
@@ -261,8 +260,9 @@ example-private/busbar-ci `docs/PLUGIN-PINNING.md`).
 One container, no sidecar, nothing to run beside it. The 1.5.1 process idled at 7.3 MiB (see the comparison above; not re-measured for 1.6.0), so size requests and limits from your own measurements. The example below uses a 32Mi request and a 128Mi limit.
 
 ```bash
-helm repo add busbar https://getbusbar.com/helm
-helm install busbar busbar/busbar -f my-values.yaml
+helm repo add busbar https://getbusbar.github.io/busbar-deploy-helm
+helm repo update
+helm install busbar busbar/busbar -f my-values.yaml   # match chart version and config_version to your Busbar release
 ```
 
 <details>
@@ -290,8 +290,8 @@ data:
       openai:    { api_key: { env: OPENAI_KEY } }
     pools:
       models:
-        claude: { provider: anthropic, upstream_model: claude-sonnet-4-5, max_concurrent: 20 }
-        gpt:    { provider: openai,    upstream_model: gpt-4o,            max_concurrent: 20 }
+        claude: { provider: anthropic, upstream_model: claude-sonnet-4-6 }
+        gpt:    { provider: openai,    upstream_model: gpt-4o }
       fast:
         members:
           - { model: claude, weight: 8 }
@@ -306,19 +306,19 @@ spec:
   template:
     metadata: { labels: { app: busbar } }
     spec:
-      # Default 5s propagation + 20s drain + 6s exit handover + 9s operator margin.
+      # Default 0s deregister_delay + 20s drain + 6s exit handover + 14s operator margin.
       terminationGracePeriodSeconds: 40
       containers:
         - name: busbar
-          image: getbusbar/busbar@sha256:<index digest>   # the release's signed digest: docs/verify.md
+          image: getbusbar/busbar@sha256:<index digest>   # replace with the release's verified digest: docs/verify.md
           env:
             - { name: BUSBAR_CONFIG, value: /etc/busbar/config.yaml }
           envFrom:
-            - secretRef: { name: busbar-keys }     # ANTHROPIC_KEY, OPENAI_KEY
+            - secretRef: { name: busbar-keys }     # pre-created Secret holding ANTHROPIC_KEY, OPENAI_KEY
           ports: [ { name: http, containerPort: 8080 } ]
           # No listener is bound while a replica waits on another's first start of a shared store:
           # the startup budget must cover it (docs/operations.md "First start with several
-          # replicas"; raise it for the one-time 1.5.5 upgrade boot).
+          # replicas"; raise it for a one-time 1.5.5 shared-store upgrade).
           startupProbe:   { httpGet: { path: /livez, port: http }, periodSeconds: 10, failureThreshold: 100 }
           readinessProbe: { httpGet: { path: /readyz, port: http } }
           livenessProbe:  { httpGet: { path: /livez, port: http } }
@@ -345,7 +345,7 @@ spec:
   ports: [ { name: http, port: 80, targetPort: http } ]
 ```
 
-`config: { locked: true }` declares this deployment immutable through the admin API. Runtime config mutations otherwise use the configured Store; a read-only config directory does not require a writable overlay path. Choose a durable Store if mutations must survive restart; memory Store state is ephemeral. This cluster-internal Service admits anonymous callers to the `fast` pool. Enable TLS and virtual keys before exposing it ([Governance](https://getbusbar.com/docs/guides/governance/)).
+`config: { locked: true }` blocks admin-API config mutations (authorized operators can still call `POST /config/reload` to reload changes from disk; because the example above mounts `config.yaml` via `subPath`, ConfigMap updates apply via a pod rollout rather than in-place refresh). Runtime config mutations otherwise use the configured Store; a read-only config directory does not require a writable overlay path. Choose a durable Store if mutations must survive restart; memory Store state is ephemeral. This cluster-internal Service admits anonymous callers to the `fast` pool. Enable TLS, virtual keys (with `signing_key` and admin auth), and a durable Store before exposing it ([Governance](https://getbusbar.com/docs/guides/governance/)).
 
 </details>
 
@@ -353,27 +353,24 @@ spec:
 
 ## What Busbar governs
 
-Busbar's model execution plane includes native protocol support,
-provider credentials at the boundary, virtual keys, group budgets and
-spend tracking, weighted routing, per-lane concurrency caps,
-fault-attributed circuit breaking, in-flight failover, native TLS and
-mTLS, Prometheus and OTLP telemetry, and per-request log webhooks (the
-request log; the hash-chained audit record is read from the admin API).
+Busbar is a single Rust binary with 7 uniform plugin kinds sharing one memory ABI (`busbar_plugin`). Packaged plugins ship as signed `.tar.gz` archives verified against embedded offline roots (first-party) or configured `plugins.trust.publishers` (third-party), with `busbar --list-plugins` inspecting the plugins directory. All first-party `unsafe` code is confined to the single FFI boundary crate `busbar-ffi` (every other workspace crate inherits `unsafe_code = "forbid"`, and pinned counts and escape tokens are enforced in `unsafe.yaml`). Native TLS and mTLS (with an isolated, loopback-by-default admin listener), a hash-linked audit chain with signed page stamps, and verifiable releases—Cosign-signed `SHA256SUMS`, SLSA v1 provenance, CycloneDX SBOM, and offline verification—are built in ([docs/verify.md](docs/verify.md), [getbusbar.com/security](https://getbusbar.com/security/)).
 
-The broader execution-boundary model spans three planes:
+The execution boundary spans five planes (all five linked into the default distribution):
 
-- **Model control:** Native model traffic, routing, budgets, provider
-  credentials, resilience, and execution evidence.
-- **Tool governance:** Caller grants, approved schemas, budget
-  enforcement, and drift quarantine for MCP tools.
-- **Agent trust:** Verification, pinning, re-verification, egress
-  control, and target-bound credentials for A2A agents.
+- **Models** (`pools`): 36 ingress-to-upstream wire-protocol pairs across OpenAI, OpenAI Responses, Anthropic, Gemini, Cohere, and Bedrock Converse (supported operations vary by pair), provider credentials at the boundary, virtual keys, group budgets, weighted routing, circuit breaking, and in-flight failover.
+- **Tools** (`tools` / MCP): Caller grants, approved schemas, budget enforcement, and drift quarantine for MCP tools.
+- **Agents** (`agents` / A2A): Verification, pinning, re-verification, egress control, and target-bound credentials for A2A agents.
+- **Streams** (`streams`): Voice and realtime sessions (OpenAI Realtime, Gemini Live) over HTTP and WebRTC (and WebSocket when the WebSocket transport plugin is installed).
+- **Decisions** (`decisions`): Decision models and classification/scoring services, invoked directly or via authorized hook child dispatch.
+
+Six more plugin kinds complete the runtime: **Stores** (ephemeral `memory` compiled in; durable `sqlite`, `postgres`, `mysql`, `valkey` as drop-ins), **Transports** (`http` and `webrtc` compiled in; `ws` and `grpc` as separately installed drop-in plugins; TCP, Unix sockets, UDP, and stdio are core carriers), **Auth** (virtual `keys` in core; `admin-tokens`, `header`, `sigv4`, `oauth` compiled in; `oidc`, `github`, `ldap`, `cors`, `webhook-signature` as drop-ins), **Secrets** (`env` and `file` compiled in; HashiCorp `vault` as a drop-in), **Hooks** (`ranking` and `complexity` compiled in; `guardrails` and `webrequest` as drop-ins), and **Exports** (`prometheus`, `otlp`, `request-log-webhook`, `request-log-file` as drop-ins).
 
 The SemVer-protected contract is the runtime: the data-plane HTTP
-surface and supported wire-protocol contracts do not break inside a
-major version. `config.yaml` is an operator artifact outside that
-freeze; changes ship with the first-boot migration and a loud
-fail-closed boot rather than silent behavior changes.
+surface and supported wire-protocol contracts stay compatible within a
+major version, and from 1.6.0 onward the plugin ABI is additive within a
+major line. `config.yaml` is an operator artifact outside that freeze;
+unstamped 1.5.x configs fail closed at boot and direct you to
+`busbar-migrate` rather than silently changing behavior.
 
 Single Rust binary, MSRV 1.97, Apache-2.0. Docs at
 [getbusbar.com](https://getbusbar.com), contributor documentation in
