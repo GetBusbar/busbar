@@ -449,16 +449,8 @@ impl Admin {
             return Err(err);
         }
         let next_doc = yaml::from_str::<Value>(&settled.source.0).unwrap_or(Value::Null);
-        if !self.live().source.0.is_empty()
-            && !yaml::same_tree(
-                self.live_doc().get("issuer").unwrap_or(&Value::Null),
-                next_doc.get("issuer").unwrap_or(&Value::Null),
-            )
-        {
-            return Err(Answer::conflict(
-                "restart_required",
-                "issuer changes require a restart",
-            ));
+        if let Some(reason) = restart_required_reason(&self.live(), &settled, &next_doc) {
+            return Err(Answer::conflict("restart_required", reason));
         }
         // The signing key it names is read before anything is swapped: one that does not resolve refuses it.
         let signer = busbar_engine::tokens::Signer::configured(&settled).map_err(invalid)?;
@@ -1285,6 +1277,44 @@ fn encode_overlay_bundle(cfg: &str, prov: Option<&str>) -> Vec<u8> {
         quote(cfg)
     )
     .into_bytes()
+}
+
+fn restart_required_reason(
+    live: &Live,
+    settled: &busbar_config::Settled,
+    next_doc: &Value,
+) -> Option<&'static str> {
+    if live.source.0.is_empty() {
+        return None;
+    }
+    let live_doc = yaml::from_str::<Value>(&live.source.0).unwrap_or(Value::Null);
+    let next_mtls = !matches!(next_doc.get("admin_require_mtls"), Some(Value::Bool(false)));
+    let (lp, np) = (&live.plugins, &settled.plugins);
+    let same_plugins = lp.enabled == np.enabled
+        && lp.dir == np.dir
+        && lp.allow_untrusted == np.allow_untrusted
+        && lp.fips_strict == np.fips_strict
+        && lp.publishers == np.publishers
+        && lp.min_versions == np.min_versions
+        && lp.fetch == np.fetch;
+    if !yaml::same_tree(
+        live_doc.get("issuer").unwrap_or(&Value::Null),
+        next_doc.get("issuer").unwrap_or(&Value::Null),
+    ) {
+        Some("issuer changes require a restart")
+    } else if live.store != settled.store() {
+        Some("store changes require a restart")
+    } else if live.listeners.0 != settled.listen || live.listeners.1 != settled.admin_listen {
+        Some("listener changes require a restart")
+    } else if live.tls != settled.tls {
+        Some("tls changes require a restart")
+    } else if live.admin_require_mtls != next_mtls {
+        Some("admin_require_mtls changes require a restart")
+    } else if !same_plugins {
+        Some("plugins changes require a restart")
+    } else {
+        None
+    }
 }
 
 fn settled_err(s: &busbar_config::Settled) -> Option<Answer> {

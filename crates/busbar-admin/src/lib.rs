@@ -366,6 +366,11 @@ struct Live {
     require_if_match: bool,
     admin_bindings: Vec<(String, String, String)>,
     idp_max_scope: Vec<(String, String)>,
+    store: (String, String),
+    listeners: (String, Option<String>),
+    tls: Vec<(&'static str, Result<busbar_config::TlsRefs, String>)>,
+    admin_require_mtls: bool,
+    plugins: busbar_host::image::dir::Plugins,
 }
 
 impl Live {
@@ -375,6 +380,7 @@ impl Live {
             .into_iter()
             .filter_map(|b| b.admin_scope.map(|s| (b.member, b.role, s)))
             .collect();
+        let doc = yaml::from_str::<Value>(&settled.source.0).unwrap_or(Value::Null);
         Self {
             source: settled.source.clone(),
             providers: settled.providers.clone(),
@@ -383,6 +389,11 @@ impl Live {
             require_if_match: settled.require_if_match(),
             admin_bindings,
             idp_max_scope: settled.admin_idp_max_scopes(),
+            store: settled.store(),
+            listeners: (settled.listen.clone(), settled.admin_listen.clone()),
+            tls: settled.tls.clone(),
+            admin_require_mtls: !matches!(doc.get("admin_require_mtls"), Some(Value::Bool(false))),
+            plugins: settled.plugins.clone(),
         }
     }
 }

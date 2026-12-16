@@ -471,7 +471,6 @@ fn rebuild(
     settled: &busbar_config::Settled,
     transport: &Arc<Transport>,
     store: Option<&Arc<busbar_engine::store::CoreStore>>,
-    live_store: &(String, String),
     opening: &busbar_host::needs::Opening,
 ) -> Result<
     (
@@ -487,15 +486,6 @@ fn rebuild(
     refusals.extend(busbar_admin::issuer::judge(settled));
     if let Err(refusal) = busbar_engine::store::check(images, settled) {
         refusals.push(refusal.to_string());
-    } else if settled.store() != *live_store {
-        match busbar_engine::store::open_with(images, settled, Some(opening)) {
-            Ok(Some(_)) => {}
-            Ok(None) => refusals.push(format!(
-                "store: module `{}` is not a linked store",
-                settled.store().0
-            )),
-            Err(refusal) => refusals.push(refusal.to_string()),
-        }
     }
     let custody = busbar_engine::secrets::SecretCustody::open(images, settled, opening)
         .map_err(|refusal| vec![refusal.to_string()])?;
@@ -531,6 +521,7 @@ fn rebuild(
 /// `--validate`: rc1's report on stdout and 0, or the refusal on stderr and 1. An unstamped document's upgrade
 /// lines are said first, as rc1 says its plan. The planes judge their blocks as at boot and run their CHECKs.
 pub(crate) fn validate(built_in: &[Linked], argv: &Argv) -> u8 {
+    crate::self_test_passed();
     match validate_inner(built_in, argv) {
         Ok(()) => 0,
         Err(Refused::One(refusal)) => {
@@ -902,6 +893,7 @@ fn boot(
     if !settled.refusals.is_empty() {
         return Err(Refused::Config(settled.refusals));
     }
+    crate::self_test_passed();
     let mut images = crate::admit_all(built_in)?;
     said_at_start(&settled, &images);
     // An explicitly empty data chain names no verifier: refused at load, as rc1 refuses it.
@@ -1299,17 +1291,9 @@ fn boot(
                 let transport = Arc::clone(transport);
                 let images = Arc::clone(&images);
                 let (store, opening) = (store.clone(), opening.clone());
-                let live_store = settled.store();
                 let reload_node = Arc::clone(&node);
                 admin.rebuilding(move |settled| {
-                    let built = rebuild(
-                        &images,
-                        settled,
-                        &transport,
-                        store.as_ref(),
-                        &live_store,
-                        &opening,
-                    )?;
+                    let built = rebuild(&images, settled, &transport, store.as_ref(), &opening)?;
                     audit_hook_private_reach(&reload_node, settled);
                     Ok(built)
                 })

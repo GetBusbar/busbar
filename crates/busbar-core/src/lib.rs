@@ -54,8 +54,23 @@ pub fn admit_all(linked: &[Linked]) -> Result<Vec<busbar_host::Image>, busbar_er
     Ok(images)
 }
 
+fn self_test_failed(error: busbar_crypto::Error) -> ! {
+    eprintln!(
+        "[error] {}",
+        busbar_errors::Refusal::new(9007, error.to_string())
+    );
+    std::process::exit(1)
+}
+
+pub(crate) fn self_test_passed() {
+    if let Err(error) = busbar_crypto::power_on::passed() {
+        self_test_failed(error);
+    }
+}
+
 /// The process: `args` without the program name.
 pub fn main(linked: &[Linked], build: Build, args: &[String]) -> ExitCode {
+    busbar_crypto::power_on::start(self_test_failed);
     busbar_host::crypto::install();
     busbar_engine::audit::register_plane_names(build.plane_names);
     cli::run(linked, build, args)
