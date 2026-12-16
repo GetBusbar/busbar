@@ -8,4 +8,6 @@ The seed manifests (`dev.json`, `index.json`) that used to live here were a 2026
 cited gate tooling and crate paths that no longer exist; they were removed rather than left to be
 read as current build proof.
 
-For what CI proves about a given commit, read that commit's pipeline in GitLab.
+For published release verification (signed checksums, SLSA build provenance, container signatures,
+and artifact contract checks), see [Verifying a busbar release](../verify.md) and published
+certifications at <https://getbusbar.com/security/#certifications>.

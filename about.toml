@@ -1,6 +1,7 @@
 # cargo-about configuration: generates THIRD-PARTY-LICENSES (template: about.hbs), shipped beside LICENSE and
-# NOTICE in every release archive and image. Run by the release build:
-#   cargo about generate --workspace --all-features --locked --fail --config about.toml --output-file THIRD-PARTY-LICENSES about.hbs
+# NOTICE in every release archive and image. Run by the release build against the default distribution
+# (dist/default is excluded from the root workspace so it captures every compiled-in plugin dependency):
+#   cargo about generate --locked --fail --manifest-path dist/default/Cargo.toml --target <triple> --config about.toml --output-file THIRD-PARTY-LICENSES about.hbs
 # The accepted list is deny.toml's [licenses] allow list: cargo-deny gates what may enter the graph, cargo-about
 # reproduces the notices for what did.
 accepted = [
