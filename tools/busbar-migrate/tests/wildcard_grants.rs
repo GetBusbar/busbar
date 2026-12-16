@@ -159,3 +159,41 @@ models:
         "report should note added ldap wildcard binding: {report:?}"
     );
 }
+
+#[test]
+fn existing_wildcard_binding_preserves_explicit_allowed_pools() {
+    let raw = "\
+listen: \"127.0.0.1:8080\"
+auth:
+  chain: [oidc]
+  role_bindings:
+    oidc:
+      \"*\":
+        allowed_pools: [narrow]
+providers:
+  mock:
+    api_key: { env: MOCK_KEY }
+models:
+  m:
+    provider: mock
+";
+    let (doc, report) = migrate_yaml("existing-star", raw);
+    let pools: Vec<&str> = doc
+        .get("auth")
+        .and_then(|a| a.get("role_bindings"))
+        .and_then(|b| b.get("oidc"))
+        .and_then(|p| p.get("*"))
+        .and_then(|b| b.get("allowed_pools"))
+        .and_then(Value::as_sequence)
+        .expect("existing wildcard allowed_pools preserved")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert_eq!(pools, vec!["narrow"]);
+    assert!(
+        !report
+            .iter()
+            .any(|l| l.contains("auth.role_bindings.oidc.\"*\"")),
+        "report should not claim a new wildcard binding was added: {report:?}"
+    );
+}
