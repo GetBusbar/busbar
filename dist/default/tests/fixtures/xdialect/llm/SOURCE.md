@@ -18,3 +18,18 @@ against the product is a translation finding, never quarantined here.
 `docs/protocols.md` is the same revision's `docs/protocols.md`, byte for byte: the cases' `dropped` rows
 name lines of it (`doc: docs/protocols.md`), read from this directory as the plane repository root
 (`busbar_plugin_test::spec::plane_root` stops at a directory holding this file).
+
+## Upstream vendor documents and third-party notices
+
+Every vendored third-party API specification and protocol reference in this directory is listed with
+its upstream source URL, pinned revision/commit, SHA-256 digest, and license/attribution notice in
+[`LICENSES.md`](LICENSES.md):
+
+- `openai-openapi-91cc0564.yaml` — OpenAI OpenAPI specification (`https://github.com/openai/openai-openapi`, revision `91cc0564`, MIT)
+- `anthropic-e50cf35b.yml` — Anthropic API OpenAPI specification (snapshot `e50cf35b`, `https://platform.claude.com/docs/en/api/overview`)
+- `botocore-bedrock-runtime-2023-09-30-service-2.json` — AWS `botocore` Bedrock Runtime service model (`https://github.com/boto/botocore`, commit `e5c8122617a2c5c7e40bd364a835d5e38fd6e038`, Apache-2.0)
+- `cohere-openapi.yaml` — Cohere OpenAPI specification (`https://github.com/cohere-ai/cohere-developer-experience`, commit `b5d0e3bc0b64e5d9ad3c05b5c364641822593c94`)
+- `gemini-interactions-openapi.json` — Google Gemini Interactions OpenAPI specification (`https://ai.google.dev/static/api/interactions.openapi.json`, `v1beta`, Apache-2.0)
+- `gemini-v1beta-discovery-20260923.json` — Google Generative Language API `v1beta` Discovery Document (revision `20260923`, `https://developers.generativeai.google/api`, Apache-2.0)
+- `google-aip-0193.md` — Google AIP-193 ("Errors") (`https://github.com/aip-dev/google.aip.dev`, commit `2739ccfe25b831fb5c67d2815cd8729e495c3738`, CC-BY-4.0)
+- `google-rpc-code.proto.txt` — Google `google/rpc/code.proto` (`https://github.com/googleapis/googleapis`, commit `ebd1d23ac613b177828dad42ad8dfb13ba498279`, Apache-2.0)
