@@ -78,3 +78,446 @@ fn a_claim_commits_verdict_reads_as_rc1s_outcome() {
     ));
     assert!(claim_of(Verdict::Fenced, 10).is_err());
 }
+
+mod admission_and_format {
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex};
+
+    use busbar_plugin_sdk::fail::{failed, Fail};
+    use busbar_plugin_sdk::host::Host;
+    use busbar_plugin_sdk::kinds::store::plumbing::{decode_commit, holds, CommitSlot};
+    use busbar_plugin_sdk::need::ChainBytes;
+    use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+    use busbar_plugin_sdk::records::{Out, Records, Reply, Writer};
+    use busbar_plugin_sdk::store::{self as wire, HostExt as _};
+    use busbar_plugin_sdk::Store;
+
+    use crate::lock_of;
+
+    const AUTHORITY: [u8; 16] = [7; 16];
+    const DATASET: [u8; 16] = [9; 16];
+    const OBSERVED_AT: u64 = 1_800_000_000;
+    const FORMAT_NS: [u8; 16] = *b"busbar.recfmt1\0\0";
+    const RETIRED_NS: [u8; 16] = *b"busbar.format1\0\0";
+    const IMPORT_NS: [u8; 16] = wire::IMPORT_NS;
+
+    #[derive(Default)]
+    struct State {
+        rows: BTreeMap<([u8; 16], Vec<u8>), Vec<u8>>,
+        verdicts: BTreeMap<([u8; 16], u64, u32, u64), u32>,
+        recover: Option<u64>,
+        built: u32,
+    }
+
+    static CASES: Mutex<BTreeMap<String, Arc<Mutex<State>>>> = Mutex::new(BTreeMap::new());
+
+    struct AdmitStore(Arc<Mutex<State>>);
+
+    fn down() -> Fail {
+        Fail::failed_because(failed::F_UNAVAILABLE, "fixture unavailable")
+    }
+
+    impl Open for AdmitStore {
+        async fn open(h: &'static Host, config: ChainBytes) -> Result<Self, Fail> {
+            let state = config.with(|raw| {
+                let text = std::str::from_utf8(raw).ok()?;
+                let id = text.split("\"id\":\"").nth(1)?.split('"').next()?;
+                lock_of(&CASES).get(id).cloned()
+            });
+            let state = state.ok_or_else(down)?;
+            let recover = lock_of(&state).recover;
+            if let Some(count) = recover {
+                h.migrate_admit(count)?;
+            }
+            lock_of(&state).built += 1;
+            Ok(Self(state))
+        }
+
+        fn check(_h: &Host, _config: &[u8], _ends: &mut Endpoints<'_>) -> Result<(), Fail> {
+            Ok(())
+        }
+
+        fn describe(d: &mut Describe<'_>) {
+            d.schema(r#"{"type":"object"}"#);
+            d.facts(wire::FB_EPHEMERAL | wire::FB_ATOMIC_COMMIT);
+        }
+    }
+
+    impl Store for AdmitStore {
+        async fn read(&self, _h: &'static Host, req: ChainBytes) -> Result<Reply, Fail> {
+            let state = lock_of(&self.0);
+            let mut reply = Reply::new();
+            let done = wire::ReadDone {
+                code: wire::READ_VALUES,
+                _r: 0,
+                observed_at: OBSERVED_AT,
+                authority: AUTHORITY,
+            };
+            reply.put_pod(wire::tag::READ_DONE, &done)?;
+            req.with(|request| -> Result<(), Fail> {
+                for rec in Records::new(request).flatten() {
+                    if rec.tag != wire::tag::ADDRESS {
+                        continue;
+                    }
+                    let (at, key) = rec.pod_tail::<wire::AddressRec>()?;
+                    let row = state.rows.get(&(at.namespace, key.to_vec()));
+                    let found = wire::ValueRec {
+                        found: u32::from(row.is_some()),
+                        _r: 0,
+                    };
+                    reply.put_pod_tail(
+                        wire::tag::VALUE,
+                        &found,
+                        row.map_or(&[][..], Vec::as_slice),
+                    )?;
+                }
+                Ok(())
+            })?;
+            Ok(reply)
+        }
+
+        async fn scan(&self, _h: &'static Host, req: ChainBytes) -> Result<Reply, Fail> {
+            let state = lock_of(&self.0);
+            let mut ns = [0u8; 16];
+            let mut prefix: Vec<u8> = Vec::new();
+            let mut after: Option<Vec<u8>> = None;
+            req.with(|request| -> Result<(), Fail> {
+                for rec in Records::new(request).flatten() {
+                    match rec.tag {
+                        wire::tag::SCAN_HEAD => {
+                            let head = rec.pod::<wire::ScanHead>()?;
+                            ns = head.namespace;
+                        }
+                        wire::tag::SCAN_PREFIX => prefix = rec.body.to_vec(),
+                        wire::tag::SCAN_AFTER => after = Some(rec.body.to_vec()),
+                        _ => {}
+                    }
+                }
+                Ok(())
+            })?;
+            let mut reply = Reply::new();
+            let done = wire::ScanDone {
+                code: wire::SCAN_PAGE,
+                continuation: wire::SCAN_EXHAUSTED,
+                generation: 0,
+            };
+            reply.put_pod(wire::tag::SCAN_DONE, &done)?;
+            for ((row_ns, key), value) in &state.rows {
+                if *row_ns != ns || !key.starts_with(&prefix) {
+                    continue;
+                }
+                if after.as_ref().is_some_and(|a| key <= a) {
+                    continue;
+                }
+                let mut payload = Vec::with_capacity(key.len() + value.len());
+                payload.extend_from_slice(key);
+                payload.extend_from_slice(value);
+                let head = wire::RowRec {
+                    key_len: u32::try_from(key.len()).map_err(|_| down())?,
+                    _r: 0,
+                };
+                reply.put_pod_tail(wire::tag::ROW, &head, &payload)?;
+            }
+            Ok(reply)
+        }
+
+        async fn commit(&self, _h: &'static Host, cand: ChainBytes) -> Result<Reply, Fail> {
+            let code = cand.with(|request| -> Result<u32, Fail> {
+                let commit = decode_commit(Records::new(request)).map_err(|_| down())?;
+                let CommitSlot::Slotted { slot, seq } = commit.head.slot else {
+                    return Err(down());
+                };
+                let key = (
+                    commit.head.id.writer,
+                    commit.head.id.writer_epoch,
+                    slot,
+                    seq,
+                );
+                let mut state = lock_of(&self.0);
+                let code = match state.verdicts.get(&key) {
+                    Some(c) => *c,
+                    None => {
+                        let ok = commit.predicates.iter().all(|c| {
+                            let row = state.rows.get(&(c.namespace, c.key.to_vec()));
+                            holds(c.tag, c.expected, row.map(Vec::as_slice))
+                        });
+                        if ok {
+                            for m in &commit.mutations {
+                                let at = (m.namespace, m.key.to_vec());
+                                if m.tag == wire::MUTATION_PUT {
+                                    state.rows.insert(at, m.value.to_vec());
+                                } else {
+                                    state.rows.remove(&at);
+                                }
+                            }
+                            wire::COMMIT_APPLIED
+                        } else {
+                            wire::COMMIT_CONDITION_CONFLICT
+                        }
+                    }
+                };
+                state.verdicts.insert(key, code);
+                Ok(code)
+            })?;
+            let mut reply = Reply::new();
+            let done = wire::Committed {
+                code,
+                _r: 0,
+                observed_at: OBSERVED_AT,
+                authority: AUTHORITY,
+            };
+            reply.put_pod(wire::tag::COMMITTED, &done)?;
+            Ok(reply)
+        }
+
+        async fn clock(&self, _h: &'static Host, _dataset: ChainBytes) -> Result<Reply, Fail> {
+            let mut reply = Reply::new();
+            let clock = wire::ClockRec {
+                observed_at: OBSERVED_AT,
+                authority: AUTHORITY,
+            };
+            reply.put_pod(wire::tag::CLOCK, &clock)?;
+            Ok(reply)
+        }
+
+        fn info(&self, _h: &Host, out: &mut Out<'_>) -> Result<(), Fail> {
+            let info = wire::InfoRec {
+                dataset: DATASET,
+                atomic_domain: [2; 16],
+                clock_authority: AUTHORITY,
+                physical_version: 1,
+                durability: wire::DUR_EPHEMERAL,
+            };
+            out.put_pod(wire::tag::INFO, &info)?;
+            Ok(())
+        }
+    }
+
+    busbar_plugin_sdk::plugin!(Store, AdmitStore, name: "admit-fixture-store");
+
+    fn image() -> busbar_host::Image {
+        let linked = busbar_host::Linked {
+            alias: "admit-fixture-store",
+            plugin: &PLUGIN,
+        };
+        busbar_host::admit(linked, 0).expect("admit fixture store")
+    }
+
+    fn manifest(format: u32, tail: u32) -> Vec<u8> {
+        let mut bytes = vec![0u8; 80];
+        bytes[..8].copy_from_slice(b"BSCFMT1\0");
+        for at in [8, 12, 16, 20] {
+            bytes[at..at + 4].copy_from_slice(&format.to_le_bytes());
+        }
+        bytes[24..40].copy_from_slice(&DATASET);
+        bytes[40..48].copy_from_slice(&1u64.to_le_bytes());
+        bytes[48..64].copy_from_slice(&[5u8; 16]);
+        bytes[64..72].copy_from_slice(&1u64.to_le_bytes());
+        bytes[72..76].copy_from_slice(&tail.to_le_bytes());
+        bytes
+    }
+
+    fn settled_for(id: &str, signing_file: Option<&std::path::Path>) -> busbar_config::Settled {
+        let auth = match signing_file {
+            Some(p) => format!(
+                "auth:\n  chain: [keys]\n  signing_key: {{ file: \"{}\" }}\n",
+                p.display()
+            ),
+            None => "auth:\n  chain: [anonymous]\n".to_owned(),
+        };
+        let yaml = format!(
+            "config_version: 1\nstore:\n  module: admit-fixture-store\n  settings:\n    id: \"{id}\"\n{auth}"
+        );
+        busbar_config::load::read(&yaml).expect("parse test config")
+    }
+
+    #[test]
+    fn store_migration_admission_tracks_signing_key_resolution() {
+        let dir = std::env::temp_dir().join(format!("busbar-store-admit-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let key_path = dir.join("signing.key");
+        std::fs::write(
+            &key_path,
+            "0000000000000000000000000000000000000000000000000000000000000001",
+        )
+        .expect("write signing key");
+
+        let img = image();
+
+        // (a) Recoverable rows > 0 with signing_key resolved -> admitted.
+        let s_keyed = Arc::new(Mutex::new(State {
+            recover: Some(2),
+            ..State::default()
+        }));
+        lock_of(&CASES).insert("admit-keyed".into(), Arc::clone(&s_keyed));
+        let opened = crate::store::open_with(
+            std::slice::from_ref(&img),
+            &settled_for("admit-keyed", Some(&key_path)),
+            None,
+        )
+        .expect("recoverable migration must be admitted when auth.signing_key resolves");
+        assert!(opened.is_some());
+        assert_eq!(lock_of(&s_keyed).built, 1);
+
+        // (b) Recoverable rows > 0 without signing_key -> refused before building.
+        let s_nokey = Arc::new(Mutex::new(State {
+            recover: Some(2),
+            ..State::default()
+        }));
+        lock_of(&CASES).insert("admit-nokey".into(), Arc::clone(&s_nokey));
+        let err = crate::store::open_with(
+            std::slice::from_ref(&img),
+            &settled_for("admit-nokey", None),
+            None,
+        )
+        .expect_err("recoverable migration without auth.signing_key must be refused");
+        assert!(
+            err.to_string().contains("auth.signing_key"),
+            "refusal should guide operator to set auth.signing_key: {err}"
+        );
+        assert_eq!(lock_of(&s_nokey).built, 0);
+
+        // (c) Zero recoverable rows without signing_key -> admitted (count == 0).
+        let s_zero = Arc::new(Mutex::new(State {
+            recover: Some(0),
+            ..State::default()
+        }));
+        lock_of(&CASES).insert("admit-zero".into(), Arc::clone(&s_zero));
+        let opened = crate::store::open_with(
+            std::slice::from_ref(&img),
+            &settled_for("admit-zero", None),
+            None,
+        )
+        .expect("zero recoverable rows must be admitted even without auth.signing_key");
+        assert!(opened.is_some());
+        assert_eq!(lock_of(&s_zero).built, 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn store_format_admission_refuses_prerelease_newer_corrupt_and_1_5_5_import() {
+        let img = image();
+
+        // 1. Fresh empty store stamps format-1 manifest and reopens cleanly.
+        let fresh = Arc::new(Mutex::new(State::default()));
+        lock_of(&CASES).insert("fmt-fresh".into(), Arc::clone(&fresh));
+        assert!(crate::store::open_with(
+            std::slice::from_ref(&img),
+            &settled_for("fmt-fresh", None),
+            None,
+        )
+        .expect("fresh store opens")
+        .is_some());
+        assert!(
+            lock_of(&fresh)
+                .rows
+                .contains_key(&(FORMAT_NS, b"active".to_vec())),
+            "fresh store must stamp format-1 manifest"
+        );
+        assert!(crate::store::open_with(
+            std::slice::from_ref(&img),
+            &settled_for("fmt-fresh", None),
+            None,
+        )
+        .expect("format-1 store reopens cleanly")
+        .is_some());
+
+        // 2. Pre-release manifest under RETIRED_FORMAT_NAMESPACE is refused with BUSBAR-9029.
+        let prerelease = Arc::new(Mutex::new(State::default()));
+        lock_of(&prerelease)
+            .rows
+            .insert((RETIRED_NS, b"active".to_vec()), manifest(1, 0));
+        lock_of(&CASES).insert("fmt-prerelease".into(), Arc::clone(&prerelease));
+        let err = crate::store::open_with(
+            std::slice::from_ref(&img),
+            &settled_for("fmt-prerelease", None),
+            None,
+        )
+        .expect_err("pre-release store must be refused");
+        assert_eq!(err.code, 9029, "unexpected pre-release code: {err}");
+        assert!(
+            err.to_string().contains("pre-release"),
+            "unexpected pre-release refusal: {err}"
+        );
+        assert!(
+            !lock_of(&prerelease)
+                .rows
+                .contains_key(&(FORMAT_NS, b"active".to_vec())),
+            "nothing may be written to a refused pre-release store"
+        );
+
+        // 3. Newer format (format 2) under FORMAT_NAMESPACE is refused with NEWER.
+        let newer = Arc::new(Mutex::new(State::default()));
+        lock_of(&newer)
+            .rows
+            .insert((FORMAT_NS, b"active".to_vec()), manifest(2, 0));
+        lock_of(&CASES).insert("fmt-newer".into(), Arc::clone(&newer));
+        let err = crate::store::open_with(
+            std::slice::from_ref(&img),
+            &settled_for("fmt-newer", None),
+            None,
+        )
+        .expect_err("newer format store must be refused");
+        assert_eq!(err.code, 9007, "unexpected newer code: {err}");
+        assert!(
+            err.to_string().contains("NEWER"),
+            "unexpected newer refusal: {err}"
+        );
+
+        // 4. Corrupt manifest (nonzero reserved byte) is refused with CORRUPT and left untouched.
+        let mut bad_bytes = manifest(1, 0);
+        bad_bytes[76] = 1;
+        let corrupt = Arc::new(Mutex::new(State::default()));
+        lock_of(&corrupt)
+            .rows
+            .insert((FORMAT_NS, b"active".to_vec()), bad_bytes.clone());
+        lock_of(&CASES).insert("fmt-corrupt".into(), Arc::clone(&corrupt));
+        let err = crate::store::open_with(
+            std::slice::from_ref(&img),
+            &settled_for("fmt-corrupt", None),
+            None,
+        )
+        .expect_err("corrupt manifest store must be refused");
+        assert_eq!(err.code, 9007, "unexpected corrupt code: {err}");
+        assert!(
+            err.to_string().contains("CORRUPT"),
+            "unexpected corrupt refusal: {err}"
+        );
+        assert_eq!(
+            lock_of(&corrupt).rows.get(&(FORMAT_NS, b"active".to_vec())),
+            Some(&bad_bytes),
+            "corrupt manifest bytes must stay untouched"
+        );
+
+        // 5. Non-empty 1.5.5 IMPORT_NS dataset is refused loudly and left untouched.
+        let import_state = Arc::new(Mutex::new(State::default()));
+        lock_of(&import_state)
+            .rows
+            .insert((IMPORT_NS, vec![wire::R0_KEY, 1, 2, 3]), vec![4, 5, 6]);
+        lock_of(&CASES).insert("fmt-import".into(), Arc::clone(&import_state));
+        let err = crate::store::open_with(
+            std::slice::from_ref(&img),
+            &settled_for("fmt-import", None),
+            None,
+        )
+        .expect_err("non-empty 1.5.5 IMPORT_NS dataset must be refused loudly");
+        assert_eq!(err.code, 9007, "unexpected 1.5.5 import code: {err}");
+        assert!(
+            err.to_string().contains("1.5.5"),
+            "unexpected 1.5.5 import refusal: {err}"
+        );
+        assert!(
+            lock_of(&import_state)
+                .rows
+                .contains_key(&(IMPORT_NS, vec![wire::R0_KEY, 1, 2, 3])),
+            "IMPORT_NS rows must remain untouched on refusal"
+        );
+        assert!(
+            !lock_of(&import_state)
+                .rows
+                .contains_key(&(FORMAT_NS, b"active".to_vec())),
+            "format manifest must not be stamped over an unimported 1.5.5 dataset"
+        );
+    }
+}
