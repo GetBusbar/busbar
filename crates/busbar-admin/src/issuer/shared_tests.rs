@@ -48,3 +48,24 @@ fn a_bucket_holding_nothing_retires_and_an_empty_one_changes_nothing() {
     let swept = lapse(&mut empty, 0, SystemTime::now());
     assert!(matches!(swept, Swap::Retire(0, false)));
 }
+
+#[test]
+fn issuer_refuses_without_at_rest_key_even_with_issuer_signing_key() {
+    let der = super::sign::Es256Key::generate_pkcs8().expect("es256 key");
+    let b64 = busbar_plugin_sdk::codec::base64_encode(&der);
+    let doc = format!(
+        "config_version: 1\n\
+         public_url: \"http://127.0.0.1:8080\"\n\
+         store: {{module: memory}}\n\
+         auth: {{chain: [anonymous]}}\n\
+         issuer:\n  signing_key: \"{b64}\"\n"
+    );
+    let settled = busbar_config::load::read(&doc).expect("config parses");
+    let refusals = super::judge(&settled);
+    assert!(
+        refusals
+            .iter()
+            .any(|r| r.contains("auth.signing_key") && r.contains("at-rest key")),
+        "issuer without auth.signing_key must fail closed even when issuer.signing_key is set: {refusals:?}"
+    );
+}

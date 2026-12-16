@@ -99,4 +99,66 @@ mod tests {
     fn an_empty_table_admits_nothing() {
         assert!(admit_all(&[]).expect("empty").is_empty());
     }
+
+    #[test]
+    fn main_runs_the_crypto_self_test_before_anything_else() {
+        let strip = |src: &str| -> String {
+            src.lines()
+                .filter(|line| !line.trim_start().starts_with("//"))
+                .flat_map(str::chars)
+                .filter(|c| !c.is_whitespace())
+                .collect()
+        };
+        let lib = strip(include_str!("lib.rs"));
+        let main_at = lib.find("pubfnmain(").expect("busbar_core::main");
+        let body_at = main_at
+            + lib[main_at..]
+                .find("->ExitCode{")
+                .expect("busbar_core::main body");
+        assert!(
+            lib[body_at..]
+                .starts_with("->ExitCode{busbar_crypto::power_on::start(self_test_failed);"),
+            "busbar_core::main must start the crypto power-on self-test first"
+        );
+        assert!(
+            lib.contains("fnself_test_failed(error:busbar_crypto::Error)->!{"),
+            "busbar_core must define a diverging self_test_failed boot refusal"
+        );
+        assert!(
+            lib.contains(
+                "pub(crate)fnself_test_passed(){\
+                 ifletErr(error)=busbar_crypto::power_on::passed(){\
+                 self_test_failed(error);"
+            ),
+            "busbar_core::self_test_passed must join power_on::passed() and refuse on Err"
+        );
+        let cli = strip(include_str!("cli.rs"));
+        let run_at = cli.find("pub(crate)fnrun(").expect("cli::run");
+        let passed_cli = cli[run_at..]
+            .find("crate::self_test_passed();")
+            .expect("cli::run must join self_test_passed before returning");
+        assert!(passed_cli > 0);
+        let boot = strip(include_str!("boot.rs"));
+        let val_at = boot.find("pub(crate)fnvalidate(").expect("boot::validate");
+        let next_at = boot[val_at + 1..]
+            .find("pub(crate)fn")
+            .map(|o| val_at + 1 + o)
+            .unwrap_or(boot.len());
+        assert!(
+            boot[val_at..next_at].contains("crate::self_test_passed();"),
+            "boot::validate must join self_test_passed"
+        );
+        let boot_at = boot.find("fnboot(").expect("boot::boot");
+        let boot_body = &boot[boot_at..];
+        let joined_at = boot_body
+            .find("crate::self_test_passed();")
+            .expect("boot::boot must join self_test_passed");
+        let bind_at = boot_body
+            .find("carriers::bind(")
+            .expect("boot::boot binds listeners");
+        assert!(
+            joined_at < bind_at,
+            "boot::boot must join self_test_passed before binding any listener"
+        );
+    }
 }
