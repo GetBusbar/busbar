@@ -803,6 +803,25 @@ enum Once {
     Wanted(Box<str>),
 }
 
+/// The route method bit (`METHOD_*`) a request method names; 0 for one no route states.
+fn route_method_bit(method: &str) -> u32 {
+    use busbar_plugin_sdk::codes::route as r;
+    const BITS: [(&str, u32); 9] = [
+        ("GET", r::METHOD_GET),
+        ("HEAD", r::METHOD_HEAD),
+        ("POST", r::METHOD_POST),
+        ("PUT", r::METHOD_PUT),
+        ("PATCH", r::METHOD_PATCH),
+        ("DELETE", r::METHOD_DELETE),
+        ("OPTIONS", r::METHOD_OPTIONS),
+        ("CONNECT", r::METHOD_CONNECT),
+        ("TRACE", r::METHOD_TRACE),
+    ];
+    BITS.iter()
+        .find_map(|&(m, b)| (m == method).then_some(b))
+        .unwrap_or(0)
+}
+
 /// An opened auth instance: the SDK's proxy over it. `verify` is the one call this core makes.
 pub struct Auth {
     proxy: a::Proxy,
@@ -821,6 +840,8 @@ pub struct Auth {
     facts: u64,
     /// The endpoints its CHECK froze (what an outbound binding's FETCHes may reach).
     frozen: Box<[Endpoint]>,
+    /// Route method bits on which this auth image may answer `RSP_STATUS` (`D_RESPONDER`), if it is a responder.
+    responder: Option<u32>,
 }
 
 impl Auth {
@@ -896,6 +917,16 @@ impl Auth {
                 image.alias
             ))
         })?;
+        let responder = acodec::decode_responder(
+            Records::new(&describe),
+            busbar_plugin_sdk::codes::route::METHOD_ANY,
+        )
+        .map_err(|bad| {
+            refused(format!(
+                "plugin `{}` declares an invalid D_RESPONDER: {bad:?}",
+                image.alias
+            ))
+        })?;
         let needs_body = image.masks().1 & a::FB_NEEDS_BODY != 0;
         let body_max = Records::new(&describe)
             .flatten()
@@ -917,7 +948,14 @@ impl Auth {
             body_max,
             facts: image.masks().1,
             frozen,
+            responder,
         }))
+    }
+
+    /// The route method bits on which this auth image may answer `RSP_STATUS`, when it declares `D_RESPONDER`.
+    #[must_use]
+    pub fn responder(&self) -> Option<u32> {
+        self.responder
     }
 
     /// The image's declared fact bits (`FB_*`).
@@ -961,7 +999,39 @@ impl Auth {
         }
     }
 
+    /// Calls a responder image (`D_RESPONDER`) on one request head.
+    pub fn respond(&self, asked: &AuthIn<'_>) -> Result<Option<acodec::Responded>, String> {
+        let Some(mask) = self.responder else {
+            return Ok(None);
+        };
+        let mut buf = BufQueues::global().acquire(OUT_MAX);
+        let lent = AuthIn {
+            body: &[],
+            ..*asked
+        };
+        let answer = self
+            .proxy
+            .verify(&mut buf, &auth_req(&lent, &[], 0))
+            .map_err(|e| format!("respond: {e:?}"))?;
+        if answer.status == Status::REFUSED {
+            return if answer.fail().is_some_and(|(c, _)| c == a::NOT_MINE) {
+                Ok(None)
+            } else {
+                Err("responder refused without NOT_MINE".into())
+            };
+        }
+        if answer.status != Status::OK {
+            return Err(format!("responder answered status {}", answer.status.0));
+        }
+        acodec::decode_respond_ok(answer.records(), mask & route_method_bit(asked.method) != 0)
+            .map(Some)
+            .map_err(|bad| format!("responder answer is refused: {bad:?}"))
+    }
+
     fn verify_once(&self, asked: &AuthIn<'_>, issued: &[u8], flags: u32) -> Once {
+        if self.responder.is_some() {
+            return Once::Verdict(Verdict::NotMine);
+        }
         let mut buf = BufQueues::global().acquire(OUT_MAX);
         // The body is lent only to an instance that reads it (FB_NEEDS_BODY), and only within D_BODY_MAX if stated.
         let body = if self.needs_body
