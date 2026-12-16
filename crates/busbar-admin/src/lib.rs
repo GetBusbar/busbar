@@ -2353,6 +2353,302 @@ mod tests {
             info_draining.body
         );
     }
+
+    struct MetricsCapture {
+        head: Vec<u8>,
+        body: Vec<u8>,
+        cut: bool,
+    }
+
+    impl Respond for MetricsCapture {
+        fn emit(&mut self, pieces: u32, _arg: u32, parts: &[&[u8]]) -> Result<(), String> {
+            use busbar_plugin_sdk::transport as t;
+            let mut idx = 0;
+            if pieces & t::E_HEAD != 0 {
+                if let Some(p) = parts.get(idx) {
+                    self.head.extend_from_slice(p);
+                }
+                idx += 1;
+            }
+            if pieces & t::E_BODY != 0 {
+                if let Some(p) = parts.get(idx) {
+                    self.body.extend_from_slice(p);
+                }
+            }
+            Ok(())
+        }
+
+        async fn flush(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn cut(&mut self) {
+            self.cut = true;
+        }
+    }
+
+    fn gunzip_stored_for_test(gz: &[u8]) -> Vec<u8> {
+        assert!(gz.len() >= 18, "gzip stream too short: {}", gz.len());
+        assert_eq!(&gz[..10], &[0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff]);
+        let mut pos = 10usize;
+        let mut out = Vec::new();
+        loop {
+            assert!(pos + 5 <= gz.len() - 8, "truncated deflate block header");
+            let hdr = gz[pos];
+            let bfinal = hdr & 1;
+            let btype = (hdr >> 1) & 3;
+            assert_eq!(btype, 0, "expected stored deflate block");
+            let len = u16::from_le_bytes([gz[pos + 1], gz[pos + 2]]);
+            let nlen = u16::from_le_bytes([gz[pos + 3], gz[pos + 4]]);
+            assert_eq!(len, !nlen, "invalid NLEN complement");
+            pos += 5;
+            let end = pos + usize::from(len);
+            assert!(end <= gz.len() - 8, "stored block exceeds payload");
+            out.extend_from_slice(&gz[pos..end]);
+            pos = end;
+            if bfinal == 1 {
+                break;
+            }
+        }
+        assert_eq!(pos + 8, gz.len(), "trailing bytes after gzip trailer");
+        let mut crc = !0u32;
+        for &b in &out {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                crc = (crc >> 1) ^ (0xedb8_8320 & 0u32.wrapping_sub(crc & 1));
+            }
+        }
+        let got_crc = u32::from_le_bytes([gz[pos], gz[pos + 1], gz[pos + 2], gz[pos + 3]]);
+        let got_isize = u32::from_le_bytes([gz[pos + 4], gz[pos + 5], gz[pos + 6], gz[pos + 7]]);
+        assert_eq!(got_crc, !crc, "CRC32 mismatch");
+        assert_eq!(
+            got_isize,
+            u32::try_from(out.len() & 0xffff_ffff).unwrap_or(0),
+            "ISIZE mismatch"
+        );
+        out
+    }
+
+    #[test]
+    fn metrics_accept_q_negotiation_and_gzip_encoding_parse() {
+        let neg = |accept: Option<&str>| match negotiate_metrics(accept) {
+            MetricsRepr::PlainText => "text",
+            MetricsRepr::OpenMetrics => "om",
+            MetricsRepr::Json => "json",
+        };
+        for (accept, want) in [
+            (
+                "text/plain;version=0.0.4;q=0.5, application/openmetrics-text;version=1.0.0;q=0.9",
+                "om",
+            ),
+            (
+                "application/openmetrics-text;version=1.0.0,application/openmetrics-text;version=0.0.1;q=0.75,text/plain;version=0.0.4;q=0.5,*/*;q=0.1",
+                "om",
+            ),
+            (
+                "application/openmetrics-text;version=1.0.0;q=0.1, text/plain;q=0.9",
+                "text",
+            ),
+            (
+                "application/openmetrics-text;version=1.0.0;q=0, text/plain;q=0.5",
+                "text",
+            ),
+            (
+                "application/openmetrics-text;version=2.0.0;q=1.0, text/plain;q=0.5",
+                "text",
+            ),
+            (
+                "application/openmetrics-text;version=2.0.0;q=1.0, application/openmetrics-text;version=1.0.0;q=0.6, text/plain;q=0.4",
+                "om",
+            ),
+            ("application/openmetrics-text; Q=0.8, text/plain; Q=0.2", "om"),
+            ("application/json;q=0.9, text/plain;q=0.5", "json"),
+            ("*/*", "text"),
+            ("application/json;q=0.5, */*", "text"),
+            ("application/openmetrics-text, */*;q=0.1", "om"),
+            ("application/openmetrics-text, */*", "om"),
+            ("text/plain;q=0, */*;q=0.8", "om"),
+            (
+                "text/plain;q=0, application/openmetrics-text;q=0.8, */*;q=0.9",
+                "json",
+            ),
+            (
+                "text/plain;version=9;q=1, application/openmetrics-text;q=0.9",
+                "om",
+            ),
+            ("application/*;q=0.9, text/plain;q=0.5", "om"),
+        ] {
+            assert_eq!(neg(Some(accept)), want, "{accept}");
+        }
+        assert_eq!(neg(None), "text");
+
+        for (enc, want) in [
+            ("gzip", true),
+            ("deflate, gzip;q=0.8", true),
+            ("GZIP; Q=0.5", true),
+            ("x-gzip", true),
+            ("identity;q=0, *;q=1", true),
+            ("gzip;q=0", false),
+            ("gzip;q=0, *", false),
+            ("*;q=0", false),
+            ("br, deflate", false),
+        ] {
+            assert_eq!(accepts_gzip(Some(enc)), want, "{enc}");
+        }
+        assert!(!accepts_gzip(None));
+    }
+
+    #[test]
+    fn text_to_openmetrics_enforces_abnf_and_gzip_round_trips() {
+        let prom = concat!(
+            "# arbitrary comment should be stripped\r\n",
+            "# HELP busbar_billing_truncated_total Units \"truncated\" by plane\r\n",
+            "# TYPE busbar_billing_truncated_total counter\r\n",
+            "busbar_billing_truncated_total 0\r\n",
+            "\r\n",
+            "# HELP work_items Already \\\"escaped\\\" and \"raw\"\n",
+            "# TYPE work_items counter\n",
+            "work_items{source=\"a\"} 2\n",
+            "\n",
+            "# HELP busbar_misc Misc metric\n",
+            "# TYPE busbar_misc untyped\n",
+            "busbar_misc 1\n",
+            "\n",
+            "  # indented comment\n",
+            "# TYPE jobs_created counter\n",
+            "  jobs_created 1\n",
+        );
+        let om = text_to_openmetrics(prom);
+        assert!(!om.contains('\r'), "must be LF-only: {om:?}");
+        assert!(!om.contains("\n\n"), "must contain no blank lines: {om:?}");
+        assert!(
+            !om.contains("arbitrary comment"),
+            "non-metadata comments forbidden in OM 1.0: {om:?}"
+        );
+        assert!(om.contains("# HELP busbar_billing_truncated Units \\\"truncated\\\" by plane\n"));
+        assert!(om.contains("# TYPE busbar_billing_truncated counter\n"));
+        assert!(om.contains("busbar_billing_truncated_total 0\n"));
+        assert!(om.contains("# HELP work_items Already \\\"escaped\\\" and \\\"raw\\\"\n"));
+        assert!(om.contains("# TYPE work_items counter\n"));
+        assert!(om.contains("work_items_total{source=\"a\"} 2\n"));
+        assert!(om.contains("# TYPE busbar_misc unknown\n"));
+        assert!(om.contains("# TYPE jobs_created counter\njobs_created_total 1\n"));
+        assert!(!om.contains("indented"));
+        assert!(om.ends_with("# EOF\n"));
+        assert_eq!(text_to_openmetrics(""), "# EOF\n");
+
+        // Built-in renderer must format non-finite floats per OpenMetrics ABNF (+Inf/-Inf/NaN).
+        let counter = |name: &str, value: f64| busbar_engine::metrics::Family {
+            name: name.into(),
+            help: "Requests".into(),
+            kind: busbar_plugin_sdk::export::FAMILY_COUNTER,
+            samples: vec![busbar_engine::metrics::Sample {
+                role: busbar_plugin_sdk::export::SAMPLE_VALUE,
+                bound: f64::NAN,
+                value,
+                labels: Vec::new(),
+            }],
+        };
+        let fams = vec![
+            counter("busbar_requests_total", 3.0),
+            counter("busbar_jobs", 1.0),
+            busbar_engine::metrics::Family {
+                name: "busbar_edge_gauge".into(),
+                help: "Edge \"values\"".into(),
+                kind: busbar_plugin_sdk::export::FAMILY_GAUGE,
+                samples: vec![
+                    busbar_engine::metrics::Sample {
+                        role: busbar_plugin_sdk::export::SAMPLE_VALUE,
+                        bound: f64::NAN,
+                        value: f64::INFINITY,
+                        labels: vec![("k".into(), "pos".into())],
+                    },
+                    busbar_engine::metrics::Sample {
+                        role: busbar_plugin_sdk::export::SAMPLE_VALUE,
+                        bound: f64::NAN,
+                        value: f64::NEG_INFINITY,
+                        labels: vec![("k".into(), "neg".into())],
+                    },
+                    busbar_engine::metrics::Sample {
+                        role: busbar_plugin_sdk::export::SAMPLE_VALUE,
+                        bound: f64::NAN,
+                        value: f64::NAN,
+                        labels: vec![("k".into(), "nan".into())],
+                    },
+                ],
+            },
+        ];
+        let (ct, body) = render_builtin_metrics(&fams, MetricsRepr::OpenMetrics);
+        assert_eq!(ct, OPENMETRICS_CT);
+        assert!(body.contains("# HELP busbar_edge_gauge Edge \\\"values\\\"\n"));
+        assert!(body.contains("busbar_edge_gauge{k=\"pos\"} +Inf\n"));
+        assert!(body.contains("busbar_edge_gauge{k=\"neg\"} -Inf\n"));
+        assert!(body.contains("busbar_edge_gauge{k=\"nan\"} NaN\n"));
+        assert!(body.contains("# HELP busbar_requests Requests\n# TYPE busbar_requests counter\n"));
+        assert!(body.contains("\nbusbar_requests_total 3\n"));
+        assert!(body.contains("# TYPE busbar_jobs counter\nbusbar_jobs_total 1\n"));
+        assert!(!body.contains("untyped"));
+        assert!(body.ends_with("# EOF\n"));
+
+        // Verify RFC 1952 gzip round-trip for empty, small, and multi-chunk (>64 KiB) payloads.
+        assert_eq!(gunzip_stored_for_test(&gzip_stored(b"")), b"");
+        assert_eq!(
+            gunzip_stored_for_test(&gzip_stored(om.as_bytes())),
+            om.as_bytes()
+        );
+        let big = vec![b'x'; 70_000];
+        assert_eq!(gunzip_stored_for_test(&gzip_stored(&big)), big);
+    }
+
+    #[test]
+    fn serve_metrics_negotiates_openmetrics_and_gzip_end_to_end() {
+        let admin = admin(Chain(vec![Link::Keys]), false);
+        let (_, token) = mint(&admin, Some("full"));
+        let auth = bearer(&token);
+        let rt = busbar_host::rt::current_thread().expect("test rt");
+
+        let mut h = Reply::new();
+        h.put_text(g::H_METHOD, "GET").expect("m");
+        h.put_text(g::H_PATH, "/metrics").expect("p");
+        h.put_pair(g::PAIR, "Authorization", auth.as_bytes())
+            .expect("a");
+        h.put_pair(
+            g::PAIR,
+            "Accept",
+            b"text/plain;version=0.0.4;q=0.5, application/openmetrics-text;version=1.0.0;q=0.9",
+        )
+        .expect("acc");
+        h.put_pair(g::PAIR, "Accept-Encoding", b"deflate, gzip;q=0.8")
+            .expect("ae");
+        let req = Request {
+            head: h.as_bytes().to_vec(),
+            ..Request::default()
+        };
+        let mut cap = MetricsCapture {
+            head: Vec::new(),
+            body: Vec::new(),
+            cut: false,
+        };
+        rt.block_on(admin.serve(&req, &mut cap));
+        assert!(!cap.cut, "response must not be cut");
+        let recs = Records::new(&cap.head);
+        assert_eq!(
+            header(recs, "content-type").map(str::as_bytes),
+            Some(OPENMETRICS_CT)
+        );
+        assert_eq!(header(recs, "content-encoding"), Some("gzip"));
+        assert_eq!(header(recs, "vary"), Some("Accept, Accept-Encoding"));
+        assert_eq!(
+            header(recs, "content-length"),
+            Some(cap.body.len().to_string().as_str())
+        );
+        let plain = gunzip_stored_for_test(&cap.body);
+        let text = std::str::from_utf8(&plain).expect("valid UTF-8");
+        assert!(!text.is_empty());
+        assert!(!text.contains('\r'));
+        assert!(!text.contains("\n\n"));
+        assert!(text.ends_with("# EOF\n"));
+    }
 }
 #[cfg(test)]
 mod budget_tests;
