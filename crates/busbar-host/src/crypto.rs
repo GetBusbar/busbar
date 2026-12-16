@@ -14,6 +14,14 @@ use busbar_plugin_sdk::host_side::{CryptoOut, HostCrypto, Req, StreamDigest};
 /// PBKDF2 iteration ceiling (§5 `alg::PBKDF2_HMAC_SHA256` and core 2.2 `alg::PBKDF2_HMAC_SHA512`).
 const PBKDF2_ITERATIONS: core::ops::RangeInclusive<u32> = 1..=10_000_000;
 
+/// The linked crypto backend's name and optional root config section (`busbar-config` reads them through host).
+pub const BACKEND: &str = crypto::BACKEND;
+pub const CONFIG_SECTION: Option<&'static str> = crypto::CONFIG_SECTION;
+
+pub fn accept_section(block: Option<&str>) -> Result<(), String> {
+    crypto::accept_section(block).map_err(|e| e.to_string())
+}
+
 /// Whether `raw` is an Ed25519 public key that is a point on the curve (rc1's `signed::root_key` check): config judges a
 /// `trust:` root key with it at load, as the trust book reads it.
 pub fn ed25519_point(raw: &[u8; 32]) -> bool {

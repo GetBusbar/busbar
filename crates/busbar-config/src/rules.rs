@@ -58,6 +58,13 @@ pub(crate) fn judge(doc: &Value, providers: &[Provider]) -> Judged {
     }
     public_url(doc, &mut refusals);
     admin_mtls(doc, &mut refusals);
+    accept_backend_section_with(
+        doc,
+        busbar_host::crypto::CONFIG_SECTION,
+        busbar_host::crypto::BACKEND,
+        busbar_host::crypto::accept_section,
+        &mut refusals,
+    );
     refusals.extend(crate::launch::listeners(doc).0);
     signing_key(doc, &mut refusals);
     inline_credentials(doc, &mut refusals);
@@ -207,6 +214,7 @@ pub(crate) fn acceptance_at(at: &str, value: &Value) -> Result<u8, String> {
 /// rc1's `parse_insecure_transport` over the config's instance blocks (`store`, `secrets.<n>`,
 /// `identity-providers.<n>`, `hooks.<n>`, `export.<n>`, and each plane's block): every malformed acceptance refused.
 fn acceptances(doc: &Value, out: &mut Vec<String>) {
+    const SECTIONS: [&str; 4] = ["secrets", "identity-providers", "hooks", "export"];
     let at = |path: &str, block: &Value, out: &mut Vec<String>| {
         if let Some(value) = block.get("insecure_transport").filter(|v| !v.is_null()) {
             if let Err(why) = acceptance_at(&format!("{path}.insecure_transport"), value) {
@@ -217,27 +225,22 @@ fn acceptances(doc: &Value, out: &mut Vec<String>) {
     if let Some(store) = doc.get("store") {
         at("store", store, out);
     }
-    for section in ["secrets", "identity-providers", "hooks", "export"] {
-        let Some(pairs) = doc.map_of(section) else {
-            continue;
-        };
-        for (name, block) in pairs {
+    for section in SECTIONS {
+        for (name, block) in doc.map_of(section).into_iter().flatten() {
             if let Some(name) = name.as_str() {
                 at(&format!("{section}.{name}"), block, out);
             }
         }
     }
     // A plane's block: any other top-level section holding an acceptance (the listeners' own keys are judged apart).
-    let Some(pairs) = doc.as_mapping() else {
-        return;
-    };
-    for (key, block) in pairs {
-        let Some(key) = key.as_str() else {
-            continue;
-        };
-        let known = ["store", "secrets", "identity-providers", "hooks", "export"];
-        if !known.contains(&key) && block.is_mapping() {
-            at(key, block, out);
+    for (key, block) in doc.pairs() {
+        if let Some(key) = key
+            .as_str()
+            .filter(|k| *k != "store" && !SECTIONS.contains(k))
+        {
+            if block.is_mapping() {
+                at(key, block, out);
+            }
         }
     }
 }
@@ -280,16 +283,20 @@ const AUTH_KEYS: &str = "unknown_key_refresh_s require_if_match signing_key \
     signing_keys_verify_only chain admin_auth role_bindings key_ttl policy login_limits \
     verdict_cache outbound one_time_tokens";
 
+fn unknown_key(keys: &str, name: &str, prefix: &str) -> String {
+    let expected: Vec<String> = keys.split(' ').map(|k| format!("`{k}`")).collect();
+    format!(
+        "{prefix}unknown field `{name}`, expected one of {}",
+        expected.join(", ")
+    )
+}
+
 fn auth_keys(doc: &Value, out: &mut Vec<String>) {
     let pairs = doc.map_of("auth");
     for (key, _) in pairs.into_iter().flatten() {
         let name = key.as_str().unwrap_or_default();
         if !AUTH_KEYS.split(' ').any(|k| k == name) {
-            let expected: Vec<String> = AUTH_KEYS.split(' ').map(|k| format!("`{k}`")).collect();
-            out.push(format!(
-                "auth: unknown field `{name}`, expected one of {}",
-                expected.join(", ")
-            ));
+            out.push(unknown_key(AUTH_KEYS, name, "auth: "));
         }
     }
     let bad = |v: &Value| {
@@ -322,22 +329,47 @@ fn auth_keys(doc: &Value, out: &mut Vec<String>) {
     }
 }
 
+pub(crate) fn accept_backend_section_with(
+    doc: &Value,
+    section: Option<&str>,
+    backend: &str,
+    accept: impl FnOnce(Option<&str>) -> Result<(), String>,
+    out: &mut Vec<String>,
+) {
+    let text = section.and_then(|key| doc.get(key)).map(|v| {
+        let mut s = String::new();
+        crate::load::json(v, &mut s);
+        s
+    });
+    if let Err(refused) = accept(text.as_deref()) {
+        out.push(coded(
+            3129,
+            format!("{}: {refused}", section.unwrap_or(backend)),
+        ));
+    }
+}
+
 /// A top-level key neither core nor any admitted plane (`D_ROOT_TERM` / `D_ADOPTS_ROOT`) owns, in serde's words.
 pub(crate) fn judge_roots(doc: &Value, planes: &[crate::Plane], out: &mut Vec<String>) {
+    judge_roots_with(doc, planes, busbar_host::crypto::CONFIG_SECTION, out);
+}
+
+pub(crate) fn judge_roots_with(
+    doc: &Value,
+    planes: &[crate::Plane],
+    backend_section: Option<&str>,
+    out: &mut Vec<String>,
+) {
     for (key, _) in doc.pairs() {
         let name = key.as_str().unwrap_or_default();
         let known_plane = planes
             .iter()
             .any(|p| p.term == name || p.adopts.iter().any(|k| k == name));
-        if !CORE_ROOT_KEYS.split(' ').any(|k| k == name) && !known_plane {
-            let expected: Vec<String> = CORE_ROOT_KEYS
-                .split(' ')
-                .map(|k| format!("`{k}`"))
-                .collect();
-            out.push(format!(
-                "unknown field `{name}`, expected one of {}",
-                expected.join(", ")
-            ));
+        if !CORE_ROOT_KEYS.split(' ').any(|k| k == name)
+            && !known_plane
+            && backend_section != Some(name)
+        {
+            out.push(unknown_key(CORE_ROOT_KEYS, name, ""));
         }
     }
 }
@@ -989,8 +1021,7 @@ pub fn unmappable(entry: &str) -> Option<(&'static str, &'static str)> {
 fn metadata_lists(doc: &Value, stamped: bool, out: &mut Vec<String>) {
     let security = doc.get("security");
     fn list<'v>(block: Option<&'v Value>, key: &str) -> &'v [Value] {
-        let items = block.and_then(|b| b.get(key)).and_then(Value::as_sequence);
-        items.map_or(&[], Vec::as_slice)
+        block.and_then(|b| b.seq_of(key)).map_or(&[], Vec::as_slice)
     }
     let refused = |entry: &str, why: String| {
         coded(

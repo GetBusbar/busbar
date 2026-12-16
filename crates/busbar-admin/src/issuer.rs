@@ -83,9 +83,9 @@ const NO_RESOURCE: &str =
 /// How often the store's lapsed records are swept (rc1's `sweep_on_clock`).
 const SWEEP_EVERY: Duration = Duration::from_secs(60);
 /// rc1's `AsBuildError::NoCustody`.
-const NO_CUSTODY: &str = "no issuer.signing_key is configured and core holds no at-rest key (it is derived from \
-     auth.signing_key) to seal a generated one, and a private key is never kept in the store in the clear. Set \
-     auth.signing_key, or set issuer.signing_key (a secret reference).";
+const NO_CUSTODY: &str = "core holds no at-rest key (it is derived from auth.signing_key) to seal \
+     issuer credentials and tokens at rest, and issuer state is never kept in the store in the clear. \
+     Set auth.signing_key (a secret reference).";
 
 /// The settings an `issuer:` block states (rc1's `OauthAsCfg`), judged.
 #[derive(Default)]
@@ -206,10 +206,9 @@ fn settings(block: Option<&Value>) -> Result<Settings, String> {
 pub fn judge(settled: &Settled) -> Vec<String> {
     let doc = yaml::from_str::<Value>(&settled.source.0).unwrap_or(Value::Null);
     let block = doc.get("issuer");
-    let cfg = match settings(block) {
-        Ok(cfg) => cfg,
-        Err(why) => return vec![why],
-    };
+    if let Err(why) = settings(block) {
+        return vec![why];
+    }
     let mut refusals = Vec::new();
     if block.is_some_and(|v| !v.is_null()) {
         if doc.get("store").is_none_or(Value::is_null) {
@@ -403,7 +402,7 @@ pub fn build(settled: &Settled, node: &Node) -> Result<Option<Arc<Issuer>>, Stri
     };
     let key = Es256Key::from_pkcs8_der(&cfg.key_id, &der)?;
     let origin = admin_origin(&doc, settled);
-    let mut issuer = Issuer::over(issuer, &cfg, key, resources, origin, kept)?;
+    let mut issuer = Issuer::over(issuer, &cfg, key, resources, origin, kept, sealer)?;
     issuer.egress = node.servings().first().map(|serving| {
         let outbound = Arc::new(settled.outbound.clone());
         (Arc::clone(&serving.transport), outbound)
@@ -425,6 +424,7 @@ impl Issuer {
         resources: Vec<String>,
         admin_origin: Option<String>,
         store: Arc<busbar_engine::store::CoreStore>,
+        sealer: busbar_engine::atrest::Sealer,
     ) -> Result<Self, String> {
         let verification = admin_origin
             .as_deref()
@@ -482,7 +482,7 @@ impl Issuer {
         let registrations = Arc::new(throttle::Registrations::default());
         let server: Server = AuthorizationServer::new_with_crypto(
             config,
-            shared::Kept::new(store)?,
+            shared::Kept::sealed(store, sealer)?,
             Arc::new(Facade),
         )
         .map_err(|e| format!("the issuer's crypto: {e}"))?

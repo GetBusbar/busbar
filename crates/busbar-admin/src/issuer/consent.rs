@@ -476,13 +476,34 @@ impl Issuer {
         opened
     }
 
-    async fn device_submit(&self, request: &Request, admin_origin: &str) -> Opened {
-        let head = Records::new(&request.head);
-        let same_origin = crate::header(head, "sec-fetch-site").map_or_else(
+    fn same_origin(head: Records<'_>, admin_origin: &str) -> bool {
+        crate::header(head, "sec-fetch-site").map_or_else(
             || crate::header(head, "origin").is_some_and(|o| o.eq_ignore_ascii_case(admin_origin)),
             |s| s.eq_ignore_ascii_case("same-origin"),
-        );
-        if !same_origin {
+        )
+    }
+
+    async fn spend_csrf(
+        &self,
+        head: Records<'_>,
+        cookie_name: &str,
+        csrf: Option<String>,
+        key_text: impl FnOnce(&str) -> String,
+    ) -> bool {
+        let store = self.server.store();
+        match (cookie(head, cookie_name), csrf.filter(|t| !t.is_empty())) {
+            (Some(id), Some(csrf)) => {
+                let key = busbar_crypto::sha256(key_text(&csrf).as_bytes());
+                matches!(store.session_subject(id).await, Ok(Some(s)) if s == SUBJECT)
+                    && matches!(store.spend(id, &key).await, Ok(Some(true)))
+            }
+            _ => false,
+        }
+    }
+
+    async fn device_submit(&self, request: &Request, admin_origin: &str) -> Opened {
+        let head = Records::new(&request.head);
+        if !Self::same_origin(head, admin_origin) {
             return page(403, PAGE_FORBIDDEN.to_owned());
         }
         let body = String::from_utf8_lossy(&request.body);
@@ -493,19 +514,12 @@ impl Issuer {
         else {
             return page(400, PAGE_NO_REQUEST.to_owned());
         };
-        let store = self.server.store();
-        let consumed = match (
-            cookie(head, "busbar_as_device"),
-            val("csrf_token").filter(|t| !t.is_empty()),
-        ) {
-            (Some(id), Some(csrf)) => {
-                let key = busbar_crypto::sha256(format!("device:{csrf}:{code}").as_bytes());
-                matches!(store.session_subject(id).await, Ok(Some(s)) if s == SUBJECT)
-                    && matches!(store.spend(id, &key).await, Ok(Some(true)))
-            }
-            _ => false,
-        };
-        if !consumed {
+        if !self
+            .spend_csrf(head, "busbar_as_device", val("csrf_token"), |c| {
+                format!("device:{c}:{code}")
+            })
+            .await
+        {
             return page(403, PAGE_FORBIDDEN.to_owned());
         }
         let res = match val("action").as_deref() {
@@ -603,12 +617,7 @@ impl Issuer {
 
     async fn consent_submit(&self, request: &Request, admin_origin: &str) -> Opened {
         let head = Records::new(&request.head);
-        let field = |name: &str| crate::header(head, name);
-        let same_origin = match field("sec-fetch-site") {
-            Some(site) => site.eq_ignore_ascii_case("same-origin"),
-            None => field("origin").is_some_and(|o| o.eq_ignore_ascii_case(admin_origin)),
-        };
-        if !same_origin {
+        if !Self::same_origin(head, admin_origin) {
             return page(403, PAGE_FORBIDDEN.to_owned());
         }
         let body = String::from_utf8_lossy(&request.body);
@@ -624,21 +633,15 @@ impl Issuer {
             Some("deny") => false,
             _ => return page(400, PAGE_NO_REQUEST.to_owned()),
         };
-        let store = self.server.store();
-        let consumed = match (
-            cookie(head, CONSENT_FORM_COOKIE),
-            value("csrf_token").filter(|t| !t.is_empty()),
-        ) {
-            (Some(id), Some(csrf)) => {
-                let key = busbar_crypto::sha256(form_key(&csrf, &reference, &back).as_bytes());
-                matches!(store.session_subject(id).await, Ok(Some(s)) if s == SUBJECT)
-                    && matches!(store.spend(id, &key).await, Ok(Some(true)))
-            }
-            _ => false,
-        };
-        if !consumed {
+        if !self
+            .spend_csrf(head, CONSENT_FORM_COOKIE, value("csrf_token"), |c| {
+                form_key(c, &reference, &back)
+            })
+            .await
+        {
             return page(403, PAGE_FORBIDDEN.to_owned());
         }
+        let store = self.server.store();
         let Some(handle) = new_handle() else {
             return page(503, PAGE_NO_SESSION.to_owned());
         };
