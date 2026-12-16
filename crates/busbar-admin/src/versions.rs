@@ -217,23 +217,14 @@ impl Admin {
         let Some(doc) = object(body) else {
             return invalid("expected a JSON object");
         };
-        let version = match doc.as_mapping().map(Vec::as_slice) {
-            Some([(k, v)]) if k.as_str() == Some("version") => match v.as_u64() {
-                Some(v) => v,
-                None => {
-                    return invalid("invalid type for `version`: expected a non-negative integer")
-                }
-            },
-            Some(m) => {
-                if let Some((k, _)) = m.iter().find(|(k, _)| k.as_str() != Some("version")) {
-                    return invalid(&format!(
-                        "unknown field `{}`, expected `version`",
-                        k.as_str().unwrap_or_default()
-                    ));
-                }
-                return invalid("missing field `version`");
-            }
-            None => return invalid("missing field `version`"),
+        if let Some(k) = crate::control::unknown_field(&doc, &["version"]) {
+            return invalid(&format!("unknown field `{k}`, expected `version`"));
+        }
+        let Some(v) = doc.get("version") else {
+            return invalid("missing field `version`");
+        };
+        let Some(version) = v.as_u64() else {
+            return invalid("invalid type for `version`: expected a non-negative integer");
         };
         let resource = format!("config:v{version}");
         let audit = |out| {

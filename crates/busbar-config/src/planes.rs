@@ -477,6 +477,15 @@ fn secret_ref(value: &Value) -> Option<crate::Key> {
     crate::load::parse_module_key(value)
 }
 
+fn bad_unit(loc: &str, unit: &str, all_list: &str) -> String {
+    coded(
+        RATE_CARD_INVALID,
+        format!(
+            "{loc}: `{unit}` is not a unit any admitted plane ledgers; the units are: {all_list}"
+        ),
+    )
+}
+
 fn group_pointers(plane: &Plane) -> Vec<&str> {
     if plane.groups.is_empty() {
         vec!["/*"]
@@ -1181,12 +1190,8 @@ impl Settled {
                         let ok = declared.things.iter().any(|t| t == unit)
                             || declared.sums.iter().any(|s| s == unit);
                         if !ok {
-                            out.push(coded(
-                                RATE_CARD_INVALID,
-                                format!(
-                                    "{section}.rate_card.{lane}.units.{unit}: `{unit}` is not a unit any admitted plane ledgers; the units are: {all_list}"
-                                ),
-                            ));
+                            let loc = format!("{section}.rate_card.{lane}.units.{unit}");
+                            out.push(bad_unit(&loc, unit, &all_list));
                         }
                     }
                 }
@@ -1219,17 +1224,13 @@ impl Settled {
                 requests concurrent in_flight cost usd spend usd_micros on_exhaustion";
             for (gk, group) in doc.map_of("groups").into_iter().flatten() {
                 let gname = gk.as_str().unwrap_or("");
+                let loc = format!("groups.{gname}.limits");
                 for entry in group.seq_of("limits").into_iter().flatten() {
                     if let Some(of) = entry.str_of("of") {
                         if !matches!(of, "usd" | "cost" | "requests")
                             && !all_units.iter().any(|u| u == of)
                         {
-                            out.push(coded(
-                                RATE_CARD_INVALID,
-                                format!(
-                                    "groups.{gname}.limits: `{of}` is not a unit any admitted plane ledgers; the units are: {all_list}"
-                                ),
-                            ));
+                            out.push(bad_unit(&loc, of, &all_list));
                         }
                     }
                     for (k, _) in entry.pairs() {
@@ -1237,12 +1238,7 @@ impl Settled {
                             if !LIMIT_KEYS.split(' ').any(|w| w == k)
                                 && !all_units.iter().any(|u| u == k)
                             {
-                                out.push(coded(
-                                    RATE_CARD_INVALID,
-                                    format!(
-                                        "groups.{gname}.limits: `{k}` is not a unit any admitted plane ledgers; the units are: {all_list}"
-                                    ),
-                                ));
+                                out.push(bad_unit(&loc, k, &all_list));
                             }
                         }
                     }

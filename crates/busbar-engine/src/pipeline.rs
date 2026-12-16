@@ -19,6 +19,7 @@ use arc_swap::ArcSwap;
 use busbar_host::carriers::{Exchange, Request, Respond};
 use busbar_host::kinds::{method_and_target, Plane, Transport};
 use busbar_plugin_sdk::{
+    plane as p,
     records::{tag as g, Records, Reply, U32Rec, Writer as _},
     transport as t,
 };
@@ -27,6 +28,7 @@ use crate::authn::{
     Chain, Keys, Outcome, Principal, CHALLENGE, CHALLENGE_REJECTED, UNVERIFIED,
     VERIFIER_UNAVAILABLE,
 };
+use crate::frozen_customer_text as fct;
 use crate::{
     grants::Grants,
     snapshot::{Route, Snapshot, Walk},
@@ -209,9 +211,9 @@ impl WorkBook {
             return None;
         }
         let state = if entry.settled {
-            busbar_plugin_sdk::plane::WORK_SETTLED
+            p::WORK_SETTLED
         } else {
-            busbar_plugin_sdk::plane::WORK_LIVE
+            p::WORK_LIVE
         };
         Some((state, entry.target.clone()))
     }
@@ -959,13 +961,8 @@ impl Node {
     pub fn sweep_unverified(&self, drain: bool) {
         for serving in self.servings.load().iter() {
             for resource in serving.trust.sweep(drain) {
-                self.ledger.admin_typed(&crate::audit::AdminRow {
-                    action: "destination_unverified",
-                    resource: &resource,
-                    outcome: "rejected",
-                    actor: "kernel",
-                    ..crate::audit::AdminRow::default()
-                });
+                self.ledger
+                    .admin("destination_unverified", &resource, "rejected", "kernel");
             }
         }
     }
@@ -1173,25 +1170,25 @@ impl Node {
     #[must_use]
     pub fn metering(mut self, settled: &busbar_config::Settled) -> Self {
         self.node_id = settled.node_id();
-        let ledger = crate::audit::Ledger::new(Vec::new(), Vec::new());
-        let (cards, sums, attributes, things) = self.pricing(settled);
-        ledger.recard(cards, sums, attributes);
-        ledger.declare(things);
-        ledger.set_expected(self.expected_units(settled));
-        ledger.rated(&self.resolved(settled), "boot");
-        ledger.govern(0, settled.limit_groups(), settled.frozen_groups());
-        self.ledger = Arc::new(ledger);
+        self.ledger = Arc::new(crate::audit::Ledger::new(Vec::new(), Vec::new()));
+        self.apply_pricing(settled, "boot");
+        self.ledger
+            .govern(0, settled.limit_groups(), settled.frozen_groups());
         self
     }
 
     /// An apply or reload: units sealed from now on are priced on the rate cards `settled` states for the planes in
     /// force (call after [`Node::swap`]); the sealed units and the counters are kept.
     pub fn remeter(&self, settled: &busbar_config::Settled) {
+        self.apply_pricing(settled, "config");
+    }
+
+    fn apply_pricing(&self, settled: &busbar_config::Settled, who: &str) {
         let (cards, sums, attributes, things) = self.pricing(settled);
         self.ledger.recard(cards, sums, attributes);
         self.ledger.declare(things);
         self.ledger.set_expected(self.expected_units(settled));
-        self.ledger.rated(&self.resolved(settled), "config");
+        self.ledger.rated(&self.resolved(settled), who);
     }
 
     fn expected_units(&self, settled: &busbar_config::Settled) -> Vec<(String, u64)> {
@@ -1224,38 +1221,33 @@ impl Node {
                 instance.to_owned(),
                 settled.rate_card(term, serving.snapshot.legacy),
             ));
-            // The record attributes core fills: the member that served the unit, or the member set it named.
-            let facts = serving.plane.describe().flatten();
-            for rec in facts.filter(|rec| rec.tag == pt::D_FACT_KEY) {
-                let Ok((decl, name)) = rec.pod_tail::<KeyDeclRec>() else {
-                    continue;
-                };
-                if decl.flags & (FK_CORE_SERVED | FK_CORE_NAMED) != 0 {
-                    attributes.push(crate::audit::Attribute {
-                        instance: instance.to_owned(),
-                        name: String::from_utf8_lossy(name).into_owned(),
-                        served: decl.flags & FK_CORE_SERVED != 0,
-                    });
-                }
-            }
-            // The classes it states (D_LEDGER): a correction may price one its rate card does not yet (rc1).
-            let stated = serving.plane.describe().flatten();
-            for rec in stated.filter(|rec| rec.tag == busbar_plugin_sdk::records::tag::D_LEDGER) {
-                things.push((
-                    instance.to_owned(),
-                    String::from_utf8_lossy(rec.body).into_owned(),
-                ));
-            }
-            let declared = serving.plane.describe().flatten();
-            for rec in
-                declared.filter(|rec| rec.tag == busbar_plugin_sdk::records::tag::D_LEDGER_SUM)
-            {
-                if let Ok(sum) = busbar_plugin_sdk::unit_sum::read(rec.body, &|_| true) {
-                    sums.push(crate::audit::UnitSum {
-                        instance: instance.to_owned(),
-                        name: sum.name.to_owned(),
-                        classes: sum.classes.flatten().map(str::to_owned).collect(),
-                    });
+            for rec in serving.plane.describe().flatten() {
+                match rec.tag {
+                    pt::D_FACT_KEY => {
+                        if let Ok((decl, name)) = rec.pod_tail::<KeyDeclRec>() {
+                            if decl.flags & (FK_CORE_SERVED | FK_CORE_NAMED) != 0 {
+                                attributes.push(crate::audit::Attribute {
+                                    instance: instance.to_owned(),
+                                    name: String::from_utf8_lossy(name).into_owned(),
+                                    served: decl.flags & FK_CORE_SERVED != 0,
+                                });
+                            }
+                        }
+                    }
+                    g::D_LEDGER => things.push((
+                        instance.to_owned(),
+                        String::from_utf8_lossy(rec.body).into_owned(),
+                    )),
+                    g::D_LEDGER_SUM => {
+                        if let Ok(sum) = busbar_plugin_sdk::unit_sum::read(rec.body, &|_| true) {
+                            sums.push(crate::audit::UnitSum {
+                                instance: instance.to_owned(),
+                                name: sum.name.to_owned(),
+                                classes: sum.classes.flatten().map(str::to_owned).collect(),
+                            });
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
@@ -1453,7 +1445,7 @@ impl Node {
             eprintln!(
                 " INFO busbar: {} {}, {} {}",
                 legacy.snapshot.members.len(),
-                crate::frozen_customer_text::BOOT_MEMBER_NOUN,
+                fct::BOOT_MEMBER_NOUN,
                 legacy.snapshot.sets.len(),
                 legacy.snapshot.term,
             );
@@ -1630,10 +1622,7 @@ impl Node {
                 ));
             }
         }
-        let key_entry = match &principal {
-            Principal::Key { id, .. } | Principal::Delegate { id, .. } => self.keys.entry(id),
-            _ => None,
-        };
+        let key_entry = self.key_entry_for(&principal);
         if matches!(
             &principal,
             Principal::Key { .. } | Principal::Delegate { .. }
@@ -1676,16 +1665,14 @@ impl Node {
                 Principal::Identity {
                     provider, roles, ..
                 } => {
-                    let Some(g) = granted(&bindings, provider, roles) else {
-                        return Err(crate::lines::no_grant(env, presented));
-                    };
+                    let g = granted(&bindings, provider, roles)
+                        .ok_or_else(|| crate::lines::no_grant(env, presented))?;
                     let grp = bound_group(&binding_groups, provider, roles).map(str::to_owned);
                     (g, None, grp)
                 }
                 Principal::Anonymous => {
-                    let Some(g) = granted(&bindings, "anonymous", &[]) else {
-                        return Err(crate::lines::no_grant(env, presented));
-                    };
+                    let g = granted(&bindings, "anonymous", &[])
+                        .ok_or_else(|| crate::lines::no_grant(env, presented))?;
                     let grp = bound_group(&binding_groups, "anonymous", &[]).map(str::to_owned);
                     (g, None, grp)
                 }
@@ -1709,6 +1696,13 @@ impl Node {
             (Some(holds), Principal::Identity { provider, subject, .. })
                 if holds.holds(provider, subject)
         )
+    }
+
+    fn key_entry_for(&self, principal: &Principal) -> Option<Arc<crate::authn::KeyEntry>> {
+        match principal {
+            Principal::Key { id, .. } | Principal::Delegate { id, .. } => self.keys.entry(id),
+            _ => None,
+        }
     }
 
     /// The grant of a verified principal: the anonymous caller's and an identity's are their role bindings'; a key's
@@ -1817,7 +1811,7 @@ impl Node {
                 let _ = write!(
                     out,
                     r#"{{"{}":{},"provider":{},"availability":{},"breaker_state":{},"ok":{ok},"err":{err},"client_fault":0,"inflight":{inflight},"usable":{usable},"dead":false,"dead_reason":"","cooldown_remaining_s":0,"streak":{streak},"budget":{budget},"at_capacity":false,"recovery_hint_ms":null,"available":"unbounded"}}"#,
-                    crate::frozen_customer_text::STATS_MEMBER_KEY,
+                    fct::STATS_MEMBER_KEY,
                     busbar_errors::quote(&member.name),
                     busbar_errors::quote(&member.provider),
                     busbar_errors::quote(availability),
@@ -2002,13 +1996,11 @@ impl Node {
             // RFC 9728 protected-resource metadata:
             // public before Authenticate, matching any mounted route's audience path suffix.
             if (method == "GET" || method == "HEAD")
-                && (path == crate::frozen_customer_text::WELL_KNOWN_PROTECTED_RESOURCE
-                    || path.starts_with(
-                        crate::frozen_customer_text::WELL_KNOWN_PROTECTED_RESOURCE_PREFIX,
-                    ))
+                && (path == fct::WELL_KNOWN_PROTECTED_RESOURCE
+                    || path.starts_with(fct::WELL_KNOWN_PROTECTED_RESOURCE_PREFIX))
             {
                 let suffix = path
-                    .strip_prefix(crate::frozen_customer_text::WELL_KNOWN_PROTECTED_RESOURCE)
+                    .strip_prefix(fct::WELL_KNOWN_PROTECTED_RESOURCE)
                     .unwrap_or("");
                 let aud = {
                     let servings = self.servings.load();
@@ -2041,9 +2033,7 @@ impl Node {
             }
             let mut minted_via: Option<(String, String)> = None;
             let mut ticket_auth: Option<crate::authn::Ticket> = None;
-            let principal = if matched
-                .is_some_and(|(_, r)| r.caller == busbar_plugin_sdk::plane::CALLER_PUBLIC)
-            {
+            let principal = if matched.is_some_and(|(_, r)| r.caller == p::CALLER_PUBLIC) {
                 Principal::Anonymous
             } else {
                 let peer_cert = request.tls_peer_cert.as_deref().unwrap_or(&[]);
@@ -2069,10 +2059,7 @@ impl Node {
                     Outcome::Verified(principal) => principal,
                     Outcome::Unverified { presented } => {
                         let mut recovered: Option<Principal> = None;
-                        if !presented
-                            && matched.is_some_and(|(_, r)| {
-                                r.caller == busbar_plugin_sdk::plane::CALLER_ANYONE
-                            })
+                        if !presented && matched.is_some_and(|(_, r)| r.caller == p::CALLER_ANYONE)
                         {
                             recovered = Some(Principal::Anonymous);
                         } else if presented {
@@ -2210,12 +2197,7 @@ impl Node {
                 return flush(out).await;
             }
             if let Some((mut serving, mut route)) = matched {
-                let key_entry = match &principal {
-                    Principal::Key { id, .. } | Principal::Delegate { id, .. } => {
-                        self.keys.entry(id)
-                    }
-                    _ => None,
-                };
+                let key_entry = self.key_entry_for(&principal);
                 // RFC 8707 audience binding: a core-signed key's audience must match the route's audience exactly.
                 if matches!(
                     principal,
@@ -2255,8 +2237,8 @@ impl Node {
                 if over || crate::exchange::has_field(&request.head, "trailer") {
                     let term = serving.snapshot.term.as_str();
                     let plane_names = serving.snapshot.names();
-                    let can_reach_plane = route.scope == busbar_plugin_sdk::plane::SCOPE_NONE
-                        || route.flags & busbar_plugin_sdk::plane::ROUTE_CATALOG != 0
+                    let can_reach_plane = route.scope == p::SCOPE_NONE
+                        || route.flags & p::ROUTE_CATALOG != 0
                         || (grants.holds(term)
                             && (plane_names.is_empty()
                                 || plane_names.iter().any(|n| grants.permits(term, n))
@@ -2288,13 +2270,12 @@ impl Node {
                 // Multi-plane catalog listing route (CM-15): pick the granted
                 // plane when only one is granted, or merge all granted planes' visible names onto the first.
                 let mut extra_catalog: Vec<&str> = Vec::new();
-                if route.flags & busbar_plugin_sdk::plane::ROUTE_CATALOG != 0 {
+                if route.flags & p::ROUTE_CATALOG != 0 {
                     let catalog_matches: Vec<(&Serving, &Route)> = servings
                         .iter()
                         .filter_map(|s| {
                             let (_, r) = s.snapshot.matched(method, path)?;
-                            (r.flags & busbar_plugin_sdk::plane::ROUTE_CATALOG != 0)
-                                .then_some((s, r))
+                            (r.flags & p::ROUTE_CATALOG != 0).then_some((s, r))
                         })
                         .collect();
                     if catalog_matches.len() > 1 {
@@ -2402,6 +2383,11 @@ impl Node {
     }
 }
 
+fn strip_http_scheme(url: &str) -> Option<&str> {
+    url.strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+}
+
 /// Finds a mounted route's RFC 8707 audience URL whose path suffix matches `suffix` (for RFC 9728 PRM),
 /// falling back to `<public_url><suffix>` when a serving plane declaring `D_PUBLIC_URL_PATH` serves `suffix`.
 fn protected_resource_audience<'a>(servings: &'a [Serving], suffix: &str) -> Option<Cow<'a, str>> {
@@ -2410,10 +2396,7 @@ fn protected_resource_audience<'a>(servings: &'a [Serving], suffix: &str) -> Opt
             let Some(aud) = route.audience.as_deref() else {
                 continue;
             };
-            let Some(rest) = aud
-                .strip_prefix("https://")
-                .or_else(|| aud.strip_prefix("http://"))
-            else {
+            let Some(rest) = strip_http_scheme(aud) else {
                 continue;
             };
             let path = rest.split_once('/').map_or("", |(_, p)| p);
@@ -2484,10 +2467,7 @@ fn challenge_for(matched: Option<(&Serving, &Route)>, rejected: bool) -> Cow<'st
     let Some(aud) = route.audience.as_deref() else {
         return default();
     };
-    let Some(rest) = aud
-        .strip_prefix("https://")
-        .or_else(|| aud.strip_prefix("http://"))
-    else {
+    let Some(rest) = strip_http_scheme(aud) else {
         return default();
     };
     let scheme_len = aud.len() - rest.len();
@@ -2498,10 +2478,7 @@ fn challenge_for(matched: Option<(&Serving, &Route)>, rejected: bool) -> Cow<'st
     } else {
         format!("/{path}")
     };
-    let meta = format!(
-        "{origin}{}{suffix}",
-        crate::frozen_customer_text::WELL_KNOWN_PROTECTED_RESOURCE
-    );
+    let meta = format!("{origin}{}{suffix}", fct::WELL_KNOWN_PROTECTED_RESOURCE);
     let header = if rejected {
         format!("Bearer error=\"invalid_token\", resource_metadata=\"{meta}\"")
     } else {

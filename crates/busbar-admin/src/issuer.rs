@@ -135,21 +135,18 @@ fn settings(block: Option<&Value>) -> Result<Settings, String> {
     let Some(block) = block.filter(|b| !b.is_null()) else {
         return Ok(out);
     };
-    let Some(pairs) = block.as_mapping() else {
+    if !block.is_mapping() {
         return Err("issuer: invalid type, expected a mapping".to_owned());
-    };
-    for (key, _) in pairs {
-        let name = key.as_str().unwrap_or_default();
-        if !FIELDS.contains(&name) {
-            let expected = FIELDS
-                .iter()
-                .map(|f| format!("`{f}`"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            return Err(format!(
-                "issuer: unknown field `{name}`, expected one of {expected}"
-            ));
-        }
+    }
+    if let Some(name) = crate::control::unknown_field(block, &FIELDS) {
+        let expected = FIELDS
+            .iter()
+            .map(|f| format!("`{f}`"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(format!(
+            "issuer: unknown field `{name}`, expected one of {expected}"
+        ));
     }
     let text = |field: &str| block.get(field).and_then(Value::as_str);
     out.issuer = text("issuer").map(str::to_owned);

@@ -298,12 +298,13 @@ impl Settled {
             .map(|(_, refs)| refs.clone())
     }
 
+    fn limits_u64(&self, key: &str) -> Option<u64> {
+        self.doc()?.get("limits")?.get(key)?.as_u64()
+    }
+
     /// `limits.tls_handshake_timeout_secs`: how long a client has to finish its TLS handshake (default 10).
     pub fn handshake(&self) -> std::time::Duration {
-        let stated = self
-            .doc()
-            .and_then(|d| d.get("limits")?.get("tls_handshake_timeout_secs")?.as_u64());
-        std::time::Duration::from_secs(stated.unwrap_or(10))
+        std::time::Duration::from_secs(self.limits_u64("tls_handshake_timeout_secs").unwrap_or(10))
     }
 
     /// `limits.request_body_read_timeout_secs`: first-header, idle, and inter-piece read bound (default 30).
@@ -321,15 +322,10 @@ impl Settled {
 
     /// `limits.upstream_request_timeout_secs`: how long an upstream head/request may take (default 300).
     pub fn upstream_request_timeout(&self) -> std::time::Duration {
-        let stated = self
-            .doc()
-            .and_then(|d| {
-                d.get("limits")?
-                    .get("upstream_request_timeout_secs")?
-                    .as_u64()
-            })
+        let secs = self
+            .limits_u64("upstream_request_timeout_secs")
             .filter(|&s| s > 0);
-        std::time::Duration::from_secs(stated.unwrap_or(300))
+        std::time::Duration::from_secs(secs.unwrap_or(300))
     }
 
     /// The WARN lines of the listeners that serve in the clear to this host only (loopback, no acceptance).

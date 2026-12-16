@@ -311,6 +311,11 @@ impl EngineDirectory {
             return Err(NeedErr::Denied);
         };
         let scope = dir_scope(plugin, instance)?;
+        let ctx = DirCtx {
+            scope: &scope,
+            instance,
+            policy,
+        };
         match need {
             DirNeed::Get { kind, id } => self.op_get(&scope, kind, id, res).await,
             DirNeed::Lookup { kind, index, value } => {
@@ -333,14 +338,9 @@ impl EngineDirectory {
                 kind,
                 state,
                 pull: _,
-                document,
+                document: doc,
                 indexes,
-            } => {
-                self.op_create(
-                    &scope, instance, policy, kind, state, document, indexes, res,
-                )
-                .await
-            }
+            } => self.op_create(ctx, kind, state, doc, indexes, res).await,
             DirNeed::Apply {
                 kind,
                 id,
@@ -352,17 +352,9 @@ impl EngineDirectory {
                 members,
             } => {
                 self.op_apply(
-                    &scope,
-                    instance,
-                    policy,
-                    kind,
-                    id,
-                    expected_version,
-                    apply,
-                    state,
-                    document,
-                    indexes,
-                    members,
+                    ctx,
+                    (kind, id, expected_version, apply, state),
+                    (document, indexes, members),
                     res,
                 )
                 .await
@@ -371,10 +363,7 @@ impl EngineDirectory {
                 kind,
                 id,
                 expected_version,
-            } => {
-                self.op_delete(&scope, instance, policy, kind, id, expected_version, res)
-                    .await
-            }
+            } => self.op_delete(ctx, kind, id, expected_version, res).await,
         }
     }
 
@@ -502,15 +491,14 @@ impl EngineDirectory {
 
     async fn op_create(
         &self,
-        scope: &Scope,
-        instance: &str,
-        policy: &ProvisioningPolicy,
+        ctx: DirCtx<'_>,
         kind: u32,
         state: u32,
         document: &[u8],
         indexes: Records<'_>,
         res: &mut NeedOut<'_>,
     ) -> Result<(), NeedErr> {
+        let (scope, instance, policy) = (ctx.scope, ctx.instance, ctx.policy);
         let idxs = parse_indexes(indexes)?;
         let cap = match kind {
             dir::SUBJECT => policy.max_subjects,
@@ -557,15 +545,16 @@ impl EngineDirectory {
             let next_count = (cur_count + 1).to_be_bytes();
             let next_active = (read_u64(cur_active_raw.as_deref()) + 1).to_be_bytes();
             let mut ops: Vec<Op<'_>> = Vec::with_capacity(4 + ikeys.len() * 2);
-            ops.push(op_absent(scope, &ekey));
-            ops.push(op_cas(scope, &ckey, cur_count_raw.as_deref()));
-            ops.extend(ikeys.iter().map(|k| op_absent(scope, k)));
-            ops.push(op_put(scope, &ekey, &encoded));
-            ops.push(op_put(scope, &ckey, &next_count));
-            ops.extend(ikeys.iter().map(|k| op_put(scope, k, id.as_bytes())));
+            ops.push(op_cond(scope, &ekey, None));
+            ops.push(op_cond(scope, &ckey, cur_count_raw.as_deref()));
+            ops.extend(ikeys.iter().map(|k| op_cond(scope, k, None)));
+            ops.push(op_write(scope, &ekey, Some(&encoded)));
+            ops.push(op_write(scope, &ckey, Some(&next_count)));
+            let idb = Some(id.as_bytes());
+            ops.extend(ikeys.iter().map(|k| op_write(scope, k, idb)));
             if kind == dir::SUBJECT && state == dir::STATE_ACTIVE {
-                ops.push(op_cas(scope, &akey, cur_active_raw.as_deref()));
-                ops.push(op_put(scope, &akey, &next_active));
+                ops.push(op_cond(scope, &akey, cur_active_raw.as_deref()));
+                ops.push(op_write(scope, &akey, Some(&next_active)));
             }
             if self.store.commit(&ops).await.map_err(map_store_err)? == Outcome::Applied {
                 if kind == dir::SUBJECT && state == dir::STATE_INACTIVE {
@@ -581,19 +570,12 @@ impl EngineDirectory {
 
     async fn op_apply(
         &self,
-        scope: &Scope,
-        instance: &str,
-        policy: &ProvisioningPolicy,
-        kind: u32,
-        id: &str,
-        expected_version: u64,
-        apply: u32,
-        state: u32,
-        document: &[u8],
-        indexes: Records<'_>,
-        members: Records<'_>,
+        ctx: DirCtx<'_>,
+        (kind, id, expected_version, apply, state): (u32, &str, u64, u32, u32),
+        (document, indexes, members): (&[u8], Records<'_>, Records<'_>),
         res: &mut NeedOut<'_>,
     ) -> Result<(), NeedErr> {
+        let (scope, instance, policy) = (ctx.scope, ctx.instance, ctx.policy);
         let ekey = entity_key(kind, id).ok_or(NeedErr::Invalid)?;
         let new_idxs = (apply & dir::APPLY_INDEXES != 0)
             .then(|| parse_indexes(indexes))
@@ -710,16 +692,17 @@ impl EngineDirectory {
             let mut ops: Vec<Op<'_>> = Vec::with_capacity(
                 4 + old_ikeys.len() + add_ikeys.len() * 2 + m_dels.len() + m_puts.len(),
             );
-            ops.push(op_exact(scope, &ekey, cur_raw.as_slice()));
-            ops.extend(add_ikeys.iter().map(|k| op_absent(scope, k)));
-            ops.push(op_put(scope, &ekey, &encoded));
-            ops.extend(old_ikeys.iter().map(|k| op_del(scope, k)));
-            ops.extend(add_ikeys.iter().map(|k| op_put(scope, k, id.as_bytes())));
-            ops.extend(m_dels.iter().map(|k| op_del(scope, k)));
-            ops.extend(m_puts.iter().map(|k| op_put(scope, k, b"1")));
+            ops.push(op_cond(scope, &ekey, Some(cur_raw.as_slice())));
+            ops.extend(add_ikeys.iter().map(|k| op_cond(scope, k, None)));
+            ops.push(op_write(scope, &ekey, Some(&encoded)));
+            ops.extend(old_ikeys.iter().map(|k| op_write(scope, k, None)));
+            let idb = Some(id.as_bytes());
+            ops.extend(add_ikeys.iter().map(|k| op_write(scope, k, idb)));
+            ops.extend(m_dels.iter().map(|k| op_write(scope, k, None)));
+            ops.extend(m_puts.iter().map(|k| op_write(scope, k, Some(b"1"))));
             if active_delta != 0 {
-                ops.push(op_cas(scope, &akey, cur_active_raw.as_deref()));
-                ops.push(op_put(scope, &akey, &next_active));
+                ops.push(op_cond(scope, &akey, cur_active_raw.as_deref()));
+                ops.push(op_write(scope, &akey, Some(&next_active)));
             }
             push_guard(&mut ops, scope, guard.as_ref());
             if self.store.commit(&ops).await.map_err(map_store_err)? == Outcome::Applied {
@@ -738,14 +721,13 @@ impl EngineDirectory {
 
     async fn op_delete(
         &self,
-        scope: &Scope,
-        instance: &str,
-        policy: &ProvisioningPolicy,
+        ctx: DirCtx<'_>,
         kind: u32,
         id: &str,
         expected_version: u64,
         res: &mut NeedOut<'_>,
     ) -> Result<(), NeedErr> {
+        let (scope, instance, policy) = (ctx.scope, ctx.instance, ctx.policy);
         let ekey = entity_key(kind, id).ok_or(NeedErr::Invalid)?;
         let ckey = count_key(kind);
         let akey = active_key();
@@ -779,17 +761,17 @@ impl EngineDirectory {
                 ikeys.push(index_key(kind, name, val).ok_or(NeedErr::Invalid)?);
             }
             let mut ops: Vec<Op<'_>> = Vec::with_capacity(6 + ikeys.len());
-            ops.push(op_exact(scope, &ekey, cur_raw.as_slice()));
-            ops.push(op_del(scope, &ekey));
-            ops.extend(ikeys.iter().map(|k| op_del(scope, k)));
+            ops.push(op_cond(scope, &ekey, Some(cur_raw.as_slice())));
+            ops.push(op_write(scope, &ekey, None));
+            ops.extend(ikeys.iter().map(|k| op_write(scope, k, None)));
             if let Some(raw) = cur_count_raw.as_deref() {
-                ops.push(op_exact(scope, &ckey, raw));
-                ops.push(op_put(scope, &ckey, &next_count));
+                ops.push(op_cond(scope, &ckey, Some(raw)));
+                ops.push(op_write(scope, &ckey, Some(&next_count)));
             }
             if was_active {
                 if let Some(raw) = cur_active_raw.as_deref() {
-                    ops.push(op_exact(scope, &akey, raw));
-                    ops.push(op_put(scope, &akey, &next_active));
+                    ops.push(op_cond(scope, &akey, Some(raw)));
+                    ops.push(op_write(scope, &akey, Some(&next_active)));
                 }
             }
             push_guard(&mut ops, scope, guard.as_ref());
@@ -822,50 +804,51 @@ impl EngineDirectory {
     }
 }
 
+#[derive(Clone, Copy)]
+struct DirCtx<'a> {
+    scope: &'a Scope,
+    instance: &'a str,
+    policy: &'a ProvisioningPolicy,
+}
+
 type GuardPlan = (Option<busbar_plugin_sdk::secure::SecureVec>, Vec<u8>);
 
-fn op_absent<'a>(scope: &'a Scope, key: &'a [u8]) -> Op<'a> {
-    Op::Absent {
-        scope,
-        schema: DIR_SCHEMA,
-        key,
+fn op_cond<'a>(scope: &'a Scope, key: &'a [u8], val: Option<&'a [u8]>) -> Op<'a> {
+    match val {
+        Some(value) => Op::Exact {
+            scope,
+            schema: DIR_SCHEMA,
+            key,
+            value,
+        },
+        None => Op::Absent {
+            scope,
+            schema: DIR_SCHEMA,
+            key,
+        },
     }
 }
 
-fn op_exact<'a>(scope: &'a Scope, key: &'a [u8], value: &'a [u8]) -> Op<'a> {
-    Op::Exact {
-        scope,
-        schema: DIR_SCHEMA,
-        key,
-        value,
+fn op_write<'a>(scope: &'a Scope, key: &'a [u8], val: Option<&'a [u8]>) -> Op<'a> {
+    match val {
+        Some(value) => Op::Put {
+            scope,
+            schema: DIR_SCHEMA,
+            key,
+            value,
+        },
+        None => Op::Delete {
+            scope,
+            schema: DIR_SCHEMA,
+            key,
+        },
     }
-}
-
-fn op_put<'a>(scope: &'a Scope, key: &'a [u8], value: &'a [u8]) -> Op<'a> {
-    Op::Put {
-        scope,
-        schema: DIR_SCHEMA,
-        key,
-        value,
-    }
-}
-
-fn op_del<'a>(scope: &'a Scope, key: &'a [u8]) -> Op<'a> {
-    Op::Delete {
-        scope,
-        schema: DIR_SCHEMA,
-        key,
-    }
-}
-
-fn op_cas<'a>(scope: &'a Scope, key: &'a [u8], cur: Option<&'a [u8]>) -> Op<'a> {
-    cur.map_or_else(|| op_absent(scope, key), |v| op_exact(scope, key, v))
 }
 
 fn push_guard<'a>(ops: &mut Vec<Op<'a>>, scope: &'a Scope, guard: Option<&'a GuardPlan>) {
     let Some((cur, nw)) = guard else { return };
-    ops.push(op_cas(scope, b"W", cur.as_deref()));
-    ops.push(op_put(scope, b"W", nw));
+    ops.push(op_cond(scope, b"W", cur.as_deref()));
+    ops.push(op_write(scope, b"W", Some(nw)));
 }
 
 fn guard_window_next(raw: Option<&[u8]>, now: u64, policy: &ProvisioningPolicy) -> Option<Vec<u8>> {

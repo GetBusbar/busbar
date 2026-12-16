@@ -938,27 +938,22 @@ impl Needs for Bound {
         };
         let (plugin, name) = (cx.plugin, cx.name);
         let got = match n {
-            RecordNeed::Get(key) => Some(records.get(plugin, name, key, false).await?),
-            RecordNeed::GetSealed(key) => Some(records.get(plugin, name, key, true).await?),
-            RecordNeed::Put(key, value, ttl) => {
-                records.put(plugin, name, key, value, ttl, false).await?;
-                None
+            RecordNeed::Get(k) | RecordNeed::GetSealed(k) => {
+                let sealed = matches!(n, RecordNeed::GetSealed(_));
+                Some(records.get(plugin, name, k, sealed).await?)
             }
-            RecordNeed::PutSealed(key, value, ttl) => {
-                records.put(plugin, name, key, value, ttl, true).await?;
+            RecordNeed::Put(k, v, ttl) | RecordNeed::PutSealed(k, v, ttl) => {
+                let sealed = matches!(n, RecordNeed::PutSealed(..));
+                records.put(plugin, name, k, v, ttl, sealed).await?;
                 None
             }
             RecordNeed::Del(key) => {
                 records.delete(plugin, name, key).await?;
                 None
             }
-            RecordNeed::Claim(key, value, ttl) => {
-                let won = records.claim(plugin, name, key, value, ttl, false).await?;
-                res.set(u64::from(won), 0);
-                None
-            }
-            RecordNeed::ClaimSealed(key, value, ttl) => {
-                let won = records.claim(plugin, name, key, value, ttl, true).await?;
+            RecordNeed::Claim(k, v, ttl) | RecordNeed::ClaimSealed(k, v, ttl) => {
+                let sealed = matches!(n, RecordNeed::ClaimSealed(..));
+                let won = records.claim(plugin, name, k, v, ttl, sealed).await?;
                 res.set(u64::from(won), 0);
                 None
             }
@@ -973,12 +968,12 @@ impl Needs for Bound {
             }
             RecordNeed::Commit(recs) => {
                 let (applied, failed) = records.commit(plugin, name, recs.rest()).await?;
-                let commit = busbar_plugin_sdk::records::commit::APPLIED;
-                let conflict = busbar_plugin_sdk::records::commit::CONFLICT;
-                res.set(
-                    u64::from(if applied { commit } else { conflict }),
-                    u64::from(failed),
-                );
+                let code = if applied {
+                    busbar_plugin_sdk::records::commit::APPLIED
+                } else {
+                    busbar_plugin_sdk::records::commit::CONFLICT
+                };
+                res.set(u64::from(code), u64::from(failed));
                 None
             }
         };

@@ -75,6 +75,19 @@ pub(crate) struct Answer {
     fields: Vec<(&'static str, String)>,
 }
 
+pub(crate) fn query_of(head: Records<'_>) -> &str {
+    method_and_target(head)
+        .1
+        .split_once('?')
+        .map_or("", |(_, q)| q)
+}
+
+pub(crate) fn query_param<'a>(query: &'a str, name: &str) -> Option<&'a str> {
+    query
+        .split('&')
+        .find_map(|p| p.strip_prefix(name)?.strip_prefix('='))
+}
+
 impl Answer {
     pub(crate) fn new(status: u16, body: impl Into<Cow<'static, str>>) -> Self {
         Self {
@@ -1501,6 +1514,11 @@ fn refusal(answer: &Answer, id: &str) -> String {
 
 fn opt_quote(s: Option<&str>) -> String {
     s.map_or_else(|| "null".to_owned(), quote)
+}
+
+/// Each item quoted, comma-joined (a JSON array body without its brackets).
+fn quoted_join(items: &[String]) -> String {
+    items.iter().map(|s| quote(s)).collect::<Vec<_>>().join(",")
 }
 
 /// rc1's admin error envelope: the catalog code beside the error object.

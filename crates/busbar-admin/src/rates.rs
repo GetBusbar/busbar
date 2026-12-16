@@ -9,7 +9,6 @@
 use busbar_engine::audit::Correction;
 use busbar_engine::Node;
 use busbar_host::carriers::Request;
-use busbar_host::kinds::method_and_target;
 use busbar_plugin_sdk::records::Records;
 use busbar_plugin_sdk::yaml::prelude::*;
 
@@ -183,14 +182,8 @@ pub(crate) async fn route(
     let head = Records::new(&request.head);
     match (method, route) {
         ("GET" | "HEAD", "/ledger/rate-history") => {
-            let (_, target) = method_and_target(head);
-            let query = target.split_once('?').map_or("", |(_, query)| query);
-            let param = |name: &str| {
-                query
-                    .split('&')
-                    .find_map(|p| p.strip_prefix(name)?.strip_prefix('='))
-            };
-            let limit = match param("limit") {
+            let query = crate::query_of(head);
+            let limit = match crate::query_param(query, "limit") {
                 None => LIMIT_DEFAULT,
                 Some(raw) if !raw.is_empty() && raw.bytes().all(|b| b.is_ascii_digit()) => raw
                     .parse::<usize>()
@@ -209,7 +202,7 @@ pub(crate) async fn route(
             Some(
                 match node
                     .ledger()
-                    .price_history_page(store, param("cursor"), limit)
+                    .price_history_page(store, crate::query_param(query, "cursor"), limit)
                     .await
                 {
                     Ok(page) => Answer::new(200, page),
