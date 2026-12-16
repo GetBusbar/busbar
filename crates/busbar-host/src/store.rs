@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use busbar_errors::Refusal;
 use busbar_plugin_sdk::ffi::{KindCode, Status};
 use busbar_plugin_sdk::host_side::codec::store as codec;
+use busbar_plugin_sdk::host_side::entry::StoreMigrationAdmission;
 use busbar_plugin_sdk::host_side::{BufQueues, CallStack, Caller, Driver, HostOut, OwnedAnswer};
 use busbar_plugin_sdk::store as s;
 
@@ -83,15 +84,16 @@ impl Store {
     /// Opens `image` as the store instance `store` with `settings` (the `store:` section's settings, JSON) and reads
     /// its facts; its declared endpoints are judged under `accept` (`store.insecure_transport`).
     pub fn open(image: &Image, settings: &[u8], accept: Accept) -> Result<Arc<Self>, Refusal> {
-        Self::open_with(image, settings, None, accept)
+        Self::open_with(image, settings, None, accept, false)
     }
 
-    /// Like [`Store::open`], answering OPEN/STARTTLS/WRITE/READ/CLOSE NEEDs through `opening` when present.
+    /// Like [`Store::open`], answering NEEDs through `opening` and wiring `StoreMigrationAdmission`.
     pub fn open_with(
         image: &Image,
         settings: &[u8],
         opening: Option<&Opening>,
         accept: Accept,
+        recoverable_allowed: bool,
     ) -> Result<Arc<Self>, Refusal> {
         let refuse = |why: String| Refusal::new(PLUGIN_REFUSED, why);
         let (_, facts) = image.masks();
@@ -104,8 +106,9 @@ impl Store {
                 image.name
             )));
         }
+        let admission = Arc::new(StoreMigrationAdmission::new(recoverable_allowed));
         let (instance, frozen, settled_config) =
-            image.open_settled::<s::Marker>("store", settings, opening, accept)?;
+            image.open_store_settled::<s::Marker>("store", settings, opening, accept, admission)?;
         let bound = opening.map(|op| op.bound("store", frozen).accepting(accept));
         let proxy = s::Proxy::bind(instance)
             .ok_or_else(|| refuse(format!("plugin `{}` is not a store plugin", image.alias)))?;

@@ -190,6 +190,7 @@ dependencies = [
  "busbar-core",
  "busbar-crypto",
  "busbar-host",
+ "busbar-migrate",
  "tikv-jemallocator",
 ]
 

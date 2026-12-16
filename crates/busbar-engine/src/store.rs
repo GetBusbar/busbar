@@ -1080,6 +1080,139 @@ pub fn check(
     })
 }
 
+/// Core record-format manifest namespaces and 1.5.5 R0 import namespace.
+const FORMAT_NAMESPACE: [u8; 16] = *b"busbar.recfmt1\0\0";
+const RETIRED_FORMAT_NAMESPACE: [u8; 16] = *b"busbar.format1\0\0";
+const IMPORT_NS: [u8; 16] = busbar_plugin_sdk::store::IMPORT_NS;
+const FORMAT_KEY: &[u8] = b"active";
+const STEP_KEY: &[u8] = b"step";
+const RECORD_FORMAT: u32 = 1;
+
+fn check_manifest(bytes: &[u8], dataset: [u8; 16]) -> Result<(), busbar_errors::Refusal> {
+    let bad = |k: &str| {
+        Err(busbar_errors::Refusal::new(
+            9007,
+            format!("Store format admission refused: {k}; core did not write a format manifest"),
+        ))
+    };
+    let u32_at = |at: usize| {
+        bytes
+            .get(at..at + 4)
+            .and_then(|s| s.try_into().ok())
+            .map(u32::from_le_bytes)
+    };
+    let u64_at = |at: usize| {
+        bytes
+            .get(at..at + 8)
+            .and_then(|s| s.try_into().ok())
+            .map(u64::from_le_bytes)
+    };
+    if bytes.len() != 80 {
+        return bad("CORRUPT format manifest");
+    }
+    if bytes.get(..8) != Some(b"BSCFMT1\0".as_slice()) {
+        return bad("UNSUPPORTED format manifest");
+    }
+    let Some(fmt) = u32_at(8) else {
+        return bad("CORRUPT format manifest");
+    };
+    if ![12, 16, 20].into_iter().all(|a| u32_at(a) == Some(fmt))
+        || bytes.get(76..80) != Some(&[0; 4][..])
+    {
+        return bad("CORRUPT format manifest");
+    }
+    let tail = u32_at(72).unwrap_or(u32::MAX);
+    if fmt > RECORD_FORMAT || tail > RECORD_FORMAT {
+        return bad(&format!(
+            "NEWER record format ({fmt}); a newer busbar release wrote this store"
+        ));
+    }
+    if tail != 0
+        || bytes.get(24..40) != Some(dataset.as_slice())
+        || bytes.get(48..64) == Some(&[0; 16][..])
+        || u64_at(40) == Some(0)
+        || u64_at(64) == Some(0)
+    {
+        return bad("CORRUPT format manifest");
+    }
+    if fmt != RECORD_FORMAT {
+        return bad(&format!("UNSUPPORTED record format ({fmt})"));
+    }
+    Ok(())
+}
+
+fn failed(what: &str, e: &StoreError) -> busbar_errors::Refusal {
+    busbar_errors::Refusal::new(9007, format!("{what}: {e:?}"))
+}
+
+async fn admit_format(store: &CoreStore) -> Result<(), busbar_errors::Refusal> {
+    let (key, step) = (FORMAT_KEY.to_vec(), STEP_KEY.to_vec());
+    for _ in 0..3 {
+        let rows = store
+            .read_raw(&[
+                (FORMAT_NAMESPACE, FORMAT_KEY),
+                (RETIRED_FORMAT_NAMESPACE, FORMAT_KEY),
+                (FORMAT_NAMESPACE, STEP_KEY),
+            ])
+            .await
+            .map_err(|e| failed("Store format admission failed", &e))?;
+        if rows.get(1).and_then(Option::as_deref).is_some() {
+            return Err(busbar_errors::Refusal::new(
+                9029,
+                "Store format admission refused: one of the 1.6.0 pre-release builds wrote this \
+                 store; its records are not a format this release reads. Recreate the store and \
+                 import the 1.5.5 data, or run the development build that wrote it; core did not \
+                 stamp a format manifest",
+            ));
+        }
+        if rows.get(2).and_then(Option::as_deref).is_some() {
+            return Err(busbar_errors::Refusal::new(
+                9025,
+                "Store format migration is in progress (`busbar.recfmt1/step` present); wait for \
+                 the active migrator to finish",
+            ));
+        }
+        let imp = store.scan_raw(IMPORT_NS, b"", None).await;
+        let imp = imp.map_err(|e| failed("Store 1.5.5 import check failed", &e))?;
+        if !imp.rows.is_empty() {
+            return Err(busbar_errors::Refusal::new(
+                9007,
+                format!(
+                    "Store contains {} unimported 1.5.5 record(s) in `busbar.import.r0`; refusing \
+                     to open over a 1.5.5 dataset so keys, ledger, usage, and audit history are \
+                     not silently lost; core did not stamp a format manifest or consume 1.5.5 rows",
+                    imp.rows.len()
+                ),
+            ));
+        }
+        if let Some(bytes) = rows.first().and_then(Option::as_deref) {
+            return check_manifest(bytes, store.store().info().dataset);
+        }
+        let mut b = b"BSCFMT1\0".to_vec();
+        b.extend(RECORD_FORMAT.to_le_bytes().repeat(4));
+        b.extend(store.store().info().dataset);
+        b.extend(1u64.to_le_bytes());
+        b.extend(store.writer().1);
+        b.extend(1u64.to_le_bytes());
+        b.extend([0u8; 8]);
+        let cond = [
+            (FORMAT_NAMESPACE, key.clone(), None),
+            (FORMAT_NAMESPACE, step.clone(), None),
+            (RETIRED_FORMAT_NAMESPACE, key.clone(), None),
+        ];
+        let write = [(FORMAT_NAMESPACE, key.clone(), Some(b.as_slice()))];
+        match store.commit_raw(&cond, &write).await {
+            Ok(Outcome::Applied) => return Ok(()),
+            Ok(Outcome::Conflict) => continue,
+            Err(e) => return Err(failed("Store format init failed", &e)),
+        }
+    }
+    Err(busbar_errors::Refusal::new(
+        9007,
+        "Store format admission conflicted after retries",
+    ))
+}
+
 /// Opens the node's store image from `settled`'s `store:` section, passing `opening` so network store plugins can use connection NEEDs.
 pub fn open_with(
     images: &[busbar_host::Image],
@@ -1094,10 +1227,21 @@ pub fn open_with(
         return Ok(None);
     };
     let accept = busbar_host::egress::Accept(settled.accept(&["store"]));
-    let store = Store::open_with(image, settings.as_bytes(), opening, accept)?;
-    let core = CoreStore::new(store)
-        .map_err(|e| busbar_errors::Refusal::new(9007, format!("store: {e:?}")))?;
-    Ok(Some(Arc::new(core)))
+    let recoverable = at_rest_key(settled).is_some();
+    let store = Store::open_with(image, settings.as_bytes(), opening, accept, recoverable)?;
+    let core = Arc::new(
+        CoreStore::new(store)
+            .map_err(|e| busbar_errors::Refusal::new(9007, format!("store: {e:?}")))?,
+    );
+    let core_c = Arc::clone(&core);
+    std::thread::spawn(move || {
+        let rt = busbar_host::rt::current_thread()
+            .map_err(|e| busbar_errors::Refusal::new(9007, format!("store runtime failed: {e}")))?;
+        rt.block_on(admit_format(&core_c))
+    })
+    .join()
+    .map_err(|_| busbar_errors::Refusal::new(9007, "store worker panicked"))??;
+    Ok(Some(core))
 }
 
 fn run_sync<T, F, Fut>(store: &Arc<CoreStore>, f: F) -> Result<T, String>

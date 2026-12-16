@@ -306,6 +306,8 @@ pub struct Settled {
     pub source: Source,
     /// The listeners' `tls:` blocks, read once ([`crate::launch`]).
     pub tls: Vec<(&'static str, Result<crate::launch::TlsRefs, String>)>,
+    /// The pre-migration config source read from disk (empty unless upgraded in memory).
+    pub read: Source,
 }
 
 impl Settled {
@@ -489,6 +491,32 @@ pub fn load_as(
             ),
         ));
     }
+    settle_at(path, &doc, text, unset, providers)
+}
+
+/// Settles an in-memory planned 1.5.5 -> 1.6.0 config document for `path` without writing to disk.
+pub fn load_planned(
+    path: &Path,
+    text: String,
+    unset: Vec<String>,
+    mut report: Vec<String>,
+    read: String,
+) -> Result<Settled, Refusal> {
+    let doc = document(&text)?;
+    let mut settled = settle_at(path, &doc, text, unset, None)?;
+    settled.migration.append(&mut report);
+    settled.read = Source(read);
+    settled.upgraded = true;
+    Ok(settled)
+}
+
+fn settle_at(
+    path: &Path,
+    doc: &Value,
+    text: String,
+    unset: Vec<String>,
+    providers: Option<&str>,
+) -> Result<Settled, Refusal> {
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
     let env_providers = crate::retired::providers_path();
     let named = doc.str_of("providers_file");
@@ -502,7 +530,7 @@ pub fn load_as(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && !explicit => String::new(),
         Err(_) => read_file(&catalog_path)?,
     };
-    settle(&doc, text, unset, &catalog, catalog_path)
+    settle(doc, text, unset, &catalog, catalog_path)
 }
 
 /// Settles config text (no catalog file, no overlay).
@@ -630,6 +658,7 @@ fn settle(
         security_headers: crate::outbound::security_headers(doc)?,
         source: Source(text),
         tls: crate::launch::tls_blocks(doc),
+        read: Source::default(),
     })
 }
 

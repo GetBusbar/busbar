@@ -71,9 +71,17 @@ fn valid_log_filter(raw: &str) -> bool {
     })
 }
 
-fn settle(argv: &Argv) -> Result<(std::path::PathBuf, busbar_config::Settled), Refusal> {
+fn settle(
+    argv: &Argv,
+    hooks: crate::MigrationHooks,
+) -> Result<(std::path::PathBuf, busbar_config::Settled), Refusal> {
     let path = busbar_config::locate(argv.config.as_deref());
-    let settled = busbar_config::load_as(&path, argv.providers.as_deref(), argv.config_only)?;
+    let settled = match (hooks.plan)(&path, argv.providers.as_deref(), argv.config_only)? {
+        Some((text, unset, report, read)) => {
+            busbar_config::load::load_planned(&path, text, unset, report, read)?
+        }
+        None => busbar_config::load_as(&path, argv.providers.as_deref(), argv.config_only)?,
+    };
     Ok((path, settled))
 }
 
@@ -525,9 +533,9 @@ fn rebuild(
 
 /// `--validate`: rc1's report on stdout and 0, or the refusal on stderr and 1. An unstamped document's upgrade
 /// lines are said first, as rc1 says its plan. The planes judge their blocks as at boot and run their CHECKs.
-pub(crate) fn validate(built_in: &[Linked], argv: &Argv) -> u8 {
+pub(crate) fn validate(built_in: &[Linked], argv: &Argv, hooks: crate::MigrationHooks) -> u8 {
     crate::self_test_passed();
-    match validate_inner(built_in, argv) {
+    match validate_inner(built_in, argv, hooks) {
         Ok(()) => 0,
         Err(Refused::One(refusal)) => {
             eprintln!("[error] {refusal}");
@@ -540,11 +548,18 @@ pub(crate) fn validate(built_in: &[Linked], argv: &Argv) -> u8 {
     }
 }
 
-fn validate_inner(built_in: &[Linked], argv: &Argv) -> Result<(), Refused> {
+fn validate_inner(
+    built_in: &[Linked],
+    argv: &Argv,
+    hooks: crate::MigrationHooks,
+) -> Result<(), Refused> {
     retired_notices();
-    let (path, settled) = settle(argv)?;
+    let (path, settled) = settle(argv, hooks)?;
     for line in &settled.migration {
         println!("migration: {line}");
+    }
+    if settled.upgraded {
+        println!("migration: {} predates 1.6.0 (in memory)", path.display());
     }
     let mut images = crate::admit_all(built_in)?;
     let preflight = busbar_host::image::dir::preflight(&settled.plugins, &images);
@@ -659,8 +674,9 @@ pub(crate) fn serve_with_store(
     build: crate::Build,
     argv: &Argv,
     preopened: Option<Arc<busbar_engine::store::CoreStore>>,
+    hooks: crate::MigrationHooks,
 ) -> u8 {
-    match boot(built_in, build, argv, preopened) {
+    match boot_with(built_in, build, argv, preopened, hooks) {
         Ok(code) => code,
         Err(Refused::One(refusal)) => {
             eprintln!("[error] {refusal}");
@@ -839,18 +855,35 @@ fn audit_hook_private_reach(node: &busbar_engine::Node, settled: &busbar_config:
     }
 }
 
+#[cfg(test)]
 fn boot(
     built_in: &[Linked],
     build: crate::Build,
     argv: &Argv,
+    preopened: Option<Arc<busbar_engine::store::CoreStore>>,
+) -> Result<u8, Refused> {
+    boot_with(
+        built_in,
+        build,
+        argv,
+        preopened,
+        crate::MigrationHooks::default(),
+    )
+}
+
+fn boot_with(
+    built_in: &[Linked],
+    build: crate::Build,
+    argv: &Argv,
     mut preopened: Option<Arc<busbar_engine::store::CoreStore>>,
+    hooks: crate::MigrationHooks,
 ) -> Result<u8, Refused> {
     retired_notices();
     let release = busbar_artifact_metadata::release::RELEASE;
     if argv.config_only {
         log("WARN", OVERLAY_IGNORED);
     }
-    let (config_path, mut settled) = settle(argv)?;
+    let (config_path, mut settled) = settle(argv, hooks)?;
     // The effective `log:` is the console filter unless `--log` names one.
     if std::env::var_os("RUST_LOG").is_some_and(|v| !v.is_empty()) {
         log(
@@ -984,6 +1017,7 @@ fn boot(
     };
     publish_deployment_id(store.as_ref())?;
     let disk_boot_source = settled.source.0.clone();
+    let disk_read = settled.read.0.clone();
     let mut live_overlay_providers: Option<String> = None;
     if let Some(ref core_store) = store {
         busbar_engine::transition::check_boot_fence(core_store).map_err(boot_fatal)?;
@@ -1231,6 +1265,11 @@ fn boot(
                 .admin("egress.dial_refused", &resource, "rejected", "system");
         }
     }));
+    if (hooks.write_back)(&config_path, argv.config_only, &disk_read)? {
+        for line in &settled.migration {
+            log("WARN", line);
+        }
+    }
     if !argv.config_only {
         if let Some(settled_bag) = store.as_ref().and_then(|s| s.store().settled_config()) {
             busbar_config::stamp::write_back_store_settings(&config_path, settled_bag)?;

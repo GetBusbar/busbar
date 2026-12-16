@@ -69,6 +69,13 @@ pub fn providers_path() -> Option<String> {
         .map(|v| v.to_string_lossy().into_owned())
 }
 
+/// The retired providers catalog env var name (for 1.5.5 migration messages).
+pub fn providers_name() -> &'static str {
+    table()
+        .find(|row| row.carry == "providers")
+        .map_or("", |row| row.name)
+}
+
 /// The positive integer worker count from the `index`-th retired worker variable (`carry == "workers"`).
 pub fn worker_count(index: usize) -> Option<usize> {
     let row = table().filter(|r| r.carry == "workers").nth(index)?;
