@@ -2492,4 +2492,116 @@ mod tests {
         assert_eq!(use_sum(&state, "team-a:hour", 3600, true, &requests_of), 7);
         assert_eq!(use_sum(&state, "team-a:hour", 7200, true, &requests_of), 0);
     }
+
+    #[test]
+    fn session_fee_is_priced_at_session_fee_minor_in_usage_and_budget() {
+        let sheet = RateCard {
+            lanes: vec![("m".to_owned(), Vec::new())],
+            fee_minor: 1,
+            session_fee_minor: 25,
+        };
+        let group = Group {
+            name: "g".into(),
+            parent: None,
+            limits: vec![Limit::new(Metric::Budget, 26, None)],
+        };
+        let ledger = Ledger::new(vec![("llm".into(), sheet)], vec![group]);
+        let mut u = Unit {
+            instance: "llm".into(),
+            member: Some("m".into()),
+            key: Some("vk_a".into()),
+            group: Some("g".into()),
+            money: true,
+            status: 200,
+            arrived_ms: now_ms(),
+            ..Unit::default()
+        };
+        u.ledger("per_request", MICROS as u64);
+        u.ledger("per_session", MICROS as u64);
+        ledger.seal(u);
+        let usage = ledger.group_usage("g").expect("group usage");
+        assert!(
+            usage.contains(r#""spend_cents":26"#),
+            "expected 1 + 25 = 26 cents, got: {usage}"
+        );
+        assert!(
+            ledger.admit(Some("g"), true).is_err(),
+            "26-cent budget must be exhausted after 1 req fee (1c) + 1 session fee (25c)"
+        );
+    }
+
+    #[test]
+    fn admit_and_budget_dried_flush_and_recheck_pending_intake_when_notary_live() {
+        let sheet = RateCard {
+            lanes: vec![("m".to_owned(), Vec::new())],
+            fee_minor: 10,
+            session_fee_minor: 0,
+        };
+        let group = Group {
+            name: "g".into(),
+            parent: None,
+            limits: vec![Limit::new(Metric::Budget, 10, None)],
+        };
+        let ledger = Arc::new(Ledger::new(vec![("llm".into(), sheet)], vec![group]));
+        ledger.notary_live.store(true, Ordering::Release);
+        let make_unit = || Unit {
+            instance: "llm".into(),
+            member: Some("m".into()),
+            key: Some("vk_a".into()),
+            group: Some("g".into()),
+            money: true,
+            status: 200,
+            arrived_ms: now_ms(),
+            ..Unit::default()
+        };
+        // With notary_live=true, seal() queues into intake without draining synchronously.
+        ledger.seal(make_unit());
+        assert_eq!(ledger.intake_len.load(Ordering::Acquire), 1);
+        // A zero-fee probe: only the drained, already-sealed unit can exhaust the budget.
+        let probe = Unit {
+            request_fees: Some(0),
+            ..make_unit()
+        };
+        assert!(
+            ledger.budget_dried(Some("g"), &probe),
+            "budget_dried must drain pending intake and observe exhausted budget"
+        );
+        assert_eq!(ledger.intake_len.load(Ordering::Acquire), 0);
+        assert!(
+            ledger.admit(Some("g"), true).is_err(),
+            "admit must drain pending intake and refuse once budget is exhausted"
+        );
+
+        // Concurrent completion pushing to intake AFTER admit()'s initial check while state is locked
+        // must be caught by the post-lock re-check (failing on the old code that only flushed once before locking).
+        let ledger2 = Arc::new(Ledger::new(
+            vec![(
+                "llm".into(),
+                RateCard {
+                    lanes: vec![("m".to_owned(), Vec::new())],
+                    fee_minor: 10,
+                    session_fee_minor: 0,
+                },
+            )],
+            vec![Group {
+                name: "g".into(),
+                parent: None,
+                limits: vec![Limit::new(Metric::Budget, 10, None)],
+            }],
+        ));
+        ledger2.notary_live.store(true, Ordering::Release);
+        let state_guard = ledger2.state();
+        let l_bg = Arc::clone(&ledger2);
+        let handle = std::thread::spawn(move || l_bg.admit(Some("g"), true).is_err());
+        // Give admit() time to pass its initial check (when intake is empty) and block on self.state().
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        // Now push a budget-exhausting completion into intake while state_guard is still held.
+        ledger2.seal(make_unit());
+        assert_eq!(ledger2.intake_len.load(Ordering::Acquire), 1);
+        drop(state_guard);
+        assert!(
+            handle.join().expect("join"),
+            "admit waiting on state must re-check intake and refuse exhausted budget"
+        );
+    }
 }
