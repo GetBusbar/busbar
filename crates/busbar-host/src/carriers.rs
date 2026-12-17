@@ -336,9 +336,6 @@ impl Listener {
         /// Reserves `reserve` bytes of the process-wide body budget for higher-priority listeners.
         #[must_use]
         pub fn with_body_budget_reserve(mut self, reserve: usize) -> Self { self.limits.budget_reserve = reserve; self }
-        /// Overrides the shared body buffer budget (useful for isolated capacity tests).
-        #[must_use]
-        pub fn with_body_budget(mut self, budget: Arc<BodyBudget>) -> Self { self.limits.body_budget = budget; self.limits.budget_reserve = 0; self }
         /// The address it is bound to.
         pub fn addr(&self) -> SocketAddr { self.addr }
     }
@@ -1062,10 +1059,7 @@ fn feed_chunks(
             return Ok(());
         }
         let taken = step(slice)?.min(slice.len());
-        if input
-            .record_taken(taken, buf, &mut off)
-            .map_err(str::to_owned)?
-        {
+        if input.record_taken(taken, buf, &mut off)? {
             return Ok(());
         }
     }
@@ -1192,20 +1186,14 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Respond for Answer<'_, S> {
         Ok(())
     }
 
-    fn has_pending(&self) -> bool {
-        !self.out.is_empty()
-    }
-
     async fn flush(&mut self) -> Result<(), String> {
         write(&mut *self.tcp, &mut *self.out).await
     }
 
-    fn cut(&mut self) {
-        self.close = true;
-    }
-
-    fn upgrade(&mut self) -> bool {
-        self.upgraded
+    impl_one! {
+        fn has_pending(&self) -> bool { !self.out.is_empty() }
+        fn cut(&mut self) { self.close = true; }
+        fn upgrade(&mut self) -> bool { self.upgraded }
     }
 
     async fn message(&mut self) -> Msg {
@@ -1319,6 +1307,13 @@ async fn write<S: AsyncWrite + Unpin + ?Sized>(
     Ok(())
 }
 
+fn cleartext_alpn(proto: &str) -> &'static str {
+    match proto {
+        "h2c" => "h2",
+        _ => "",
+    }
+}
+
 fn alpn_str(raw: Option<&[u8]>, fallback: &str) -> String {
     raw.and_then(|p| std::str::from_utf8(p).ok())
         .unwrap_or(fallback)
@@ -1364,11 +1359,9 @@ impl AsyncWrite for TlsConn {
     ) -> Poll<std::io::Result<usize>> {
         Pin::new(&mut self.0).poll_write(cx, buf)
     }
-    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        Pin::new(&mut self.0).poll_flush(cx)
-    }
-    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        Pin::new(&mut self.0).poll_shutdown(cx)
+    impl_one! {
+        fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> { Pin::new(&mut self.0).poll_flush(cx) }
+        fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> { Pin::new(&mut self.0).poll_shutdown(cx) }
     }
 }
 
@@ -1505,14 +1498,7 @@ async fn serve_conn<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
         return;
     }
     let mut sleep = new_timer();
-    let meta = (
-        &*upgrades,
-        peer_text.as_str(),
-        local,
-        alpn,
-        is_tls,
-        security,
-    );
+    let meta = (&*upgrades, &*peer_text, local, alpn, is_tls, security);
     macro_rules! run_settle {
         ($flow:expr) => {{
             let Some((next, answered)) = settle(
@@ -2315,10 +2301,7 @@ impl Upstream {
                     Err(f) => return Err(DialError::Unreachable(f.why)),
                 }
             }
-            None => (
-                if p == "h2c" { "h2" } else { p }.to_owned(),
-                Box::new(socket),
-            ),
+            None => (cleartext_alpn(p).to_owned(), Box::new(socket)),
         };
         let mut out = Vec::with_capacity(1024);
         let conn = Conn {

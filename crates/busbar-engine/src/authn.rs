@@ -943,13 +943,7 @@ impl Drop for LocalClaim<'_> {
     }
 }
 
-type ReplayPrep = (
-    Arc<crate::store::CoreStore>,
-    [u8; 32],
-    u64,
-    u64,
-    Vec<([u8; 32], u64)>,
-);
+type ReplayPrep = (Arc<st::CoreStore>, [u8; 32], u64, u64, Vec<([u8; 32], u64)>);
 
 impl Keys {
     /// An empty table whose tokens `signer` signs.
@@ -1913,9 +1907,7 @@ impl Keys {
         let signer = self.signer.load();
         let stmt =
             format!("busbar-engine-identity/v1\n{deployment_id}\n{node_id}\n{incarnation}\n{observed_at_ms}");
-        signer
-            .as_deref()
-            .map(|s| s.sign_engine_identity(stmt.as_bytes()))
+        Some(signer.as_deref()?.sign_engine_identity(stmt.as_bytes()))
     }
 
     pub fn revoke_with(

@@ -76,6 +76,8 @@ pub struct Minter {
     body_hash: bool,
     /// The style presents a per-caller connection grant (`STYLE_CALLER`).
     caller: bool,
+    /// A caller style that connects after the member's challenge (`STYLE_CHALLENGE`, IF §12.12 C1-C6).
+    challenge: bool,
 }
 
 impl std::fmt::Debug for Minter {
@@ -161,6 +163,7 @@ impl Minter {
         let per_request = style_flags & busbar_plugin_sdk::auth::STYLE_PER_REQUEST != 0;
         let framed = style_flags & busbar_plugin_sdk::auth::STYLE_FRAME != 0;
         let caller = style_flags & busbar_plugin_sdk::auth::STYLE_CALLER != 0;
+        let challenge = caller && style_flags & busbar_plugin_sdk::auth::STYLE_CHALLENGE != 0;
         let body_hash = image.masks().1 & busbar_plugin_sdk::auth::FB_NEEDS_BODY_HASH != 0;
         Ok(Self {
             auth,
@@ -172,6 +175,7 @@ impl Minter {
             framed,
             body_hash,
             caller,
+            challenge,
         })
     }
 
@@ -245,19 +249,29 @@ impl Minter {
         self.caller
     }
 
+    /// Whether the caller style connects after the member's challenge (`STYLE_CHALLENGE`): it dials a caller with no
+    /// grant uncredentialed, and BEGIN is handed the challenge and the prior grant.
+    #[must_use]
+    pub fn challenge(&self) -> bool {
+        self.challenge
+    }
+
     /// The underlying auth image's declared fact bits (`FB_*`).
     #[must_use]
     pub fn facts(&self) -> u64 {
         self.auth.facts()
     }
 
-    /// Presents a caller's stored connection grant (`O_CALLER_GRANT`) for one upstream request.
+    /// Presents a caller's stored connection grant (`O_CALLER_GRANT`) for one upstream request; `forced` asks a
+    /// refresh whatever the grant's lifetime (`min_valid_s = u32::MAX`, IF §12.12 C2).
     pub async fn present_grant(
         &self,
         target: (&str, &str),
         grant: &[u8],
+        forced: bool,
     ) -> Result<busbar_plugin_sdk::host_side::codec::auth::OutboundAnswer, u32> {
         let ahead = u32::try_from(REFRESH_AHEAD.as_secs()).unwrap_or(u32::MAX);
+        let ahead = if forced { u32::MAX } else { ahead };
         self.auth
             .outbound_grant(
                 &self.bound,

@@ -562,8 +562,8 @@ impl DatagramLeg {
             timed_out: false,
             closed: false,
         };
-        let (mut events, mut rv) = (Vec::new(), None);
-        leg.apply_actions(begin_actions, &mut rv, &mut events)
+        let mut rv = None;
+        leg.apply_actions(begin_actions, &mut rv, &mut Vec::new())
             .await?;
         Ok((leg, rv))
     }
@@ -627,8 +627,7 @@ impl DatagramLeg {
         encode_rendezvous(&mut ev_arg, remote_desc)
             .map_err(|_| "remote description does not fit".to_owned())?;
         let actions = self.event_sync(t::EV_RENDEZVOUS, ev_arg.as_bytes())?;
-        let mut rv = None;
-        self.apply_actions(actions, &mut rv, events).await
+        self.apply_actions(actions, &mut None, events).await
     }
 
     /// Encodes `PAIR("media", kind)` then `PAIR("channel", label)` once this leg's opening has settled.
@@ -686,8 +685,7 @@ impl DatagramLeg {
                 .is_some_and(|p| p.dtls.is_some());
             if has_dtls {
                 let more = self.drive_dtls_packet_actions(path_id, bytes).await?;
-                let mut rv = None;
-                self.apply_actions(more, &mut rv, events).await?;
+                self.apply_actions(more, &mut None, events).await?;
                 return Ok(());
             }
             if let Some(p) = self.paths.iter_mut().find(|p| p.id == path_id) {
@@ -698,8 +696,7 @@ impl DatagramLeg {
             return Ok(());
         }
         let actions = self.datagram_sync(path_id, 0, bytes)?;
-        let mut rv = None;
-        self.apply_actions(actions, &mut rv, events).await
+        self.apply_actions(actions, &mut None, events).await
     }
 
     /// Drives transport `WAKE_AT` and per-path DTLS retransmit timers.
@@ -733,16 +730,14 @@ impl DatagramLeg {
             });
             if let Some((addr, polled)) = polled {
                 let more = self.drain_dtls_polled(pid, addr, polled).await?;
-                let mut rv = None;
-                self.apply_actions(more, &mut rv, events).await?;
+                self.apply_actions(more, &mut None, events).await?;
             }
         }
         if let Some(wake) = self.wake_at {
             if vt::mono() >= wake {
                 self.wake_at = None;
                 let actions = self.timer_sync()?;
-                let mut rv = None;
-                self.apply_actions(actions, &mut rv, events).await?;
+                self.apply_actions(actions, &mut None, events).await?;
             }
         }
         Ok(())
@@ -779,8 +774,7 @@ impl DatagramLeg {
             };
             self.emit_sync(stream, pieces, arg, bytes)?
         };
-        let mut rv = None;
-        self.apply_actions(actions, &mut rv, events).await
+        self.apply_actions(actions, &mut None, events).await
     }
 
     /// Sends `E_CLOSE` and flushes any final goodbye datagrams.
@@ -790,9 +784,9 @@ impl DatagramLeg {
         }
         self.closed = true;
         if let Ok(actions) = self.emit_sync(0, t::E_CLOSE, reason, &[]) {
-            let mut rv = None;
-            let mut events = Vec::new();
-            let _ = self.apply_actions(actions, &mut rv, &mut events).await;
+            let _ = self
+                .apply_actions(actions, &mut None, &mut Vec::new())
+                .await;
         }
         for p in &mut self.paths {
             if let Some(d) = p.dtls.as_mut() {
@@ -906,8 +900,7 @@ impl DatagramLeg {
         events: &mut Vec<LegEvent>,
     ) -> Result<(), String> {
         let actions = self.path_event_actions(path, flags, addr)?;
-        let mut rv = None;
-        self.apply_actions(actions, &mut rv, events).await
+        self.apply_actions(actions, &mut None, events).await
     }
 
     fn emit_path(&mut self, queue: &mut VecDeque<Action>, pid: u32, flag: u32, addr: &str) {

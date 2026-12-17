@@ -161,12 +161,8 @@ fn open_reach(p: &OpenPolicy<'_>, class: u32, ep: &Endpoint, tls: bool) -> Resul
     }
 }
 
-fn resumed_flag(resumed: bool) -> u64 {
-    if resumed {
-        open_flag::TLS_RESUMED
-    } else {
-        0
-    }
+impl_one! {
+    fn resumed_flag(resumed: bool) -> u64 { if resumed { open_flag::TLS_RESUMED } else { 0 } }
 }
 
 fn tls_bits(tls: TlsMode<'_>) -> u32 {
@@ -317,11 +313,10 @@ impl ConnCache {
         Ok(held)
     }
 
-    fn restore_active(&self, instance: u64, chain: u64, id: ConnId, held: HeldConn) {
-        crate::lock_of(&self.active)
-            .entry((instance, chain))
-            .or_default()
-            .push((id.0, held));
+    impl_one! {
+        fn restore_active(&self, instance: u64, chain: u64, id: ConnId, held: HeldConn) { crate::lock_of(&self.active).entry((instance, chain)).or_default().push((id.0, held)); }
+        /// `held` back among the active, then `err`.
+        fn back(&self, cx: &Caller<'_>, id: ConnId, held: HeldConn, err: NeedErr) -> Result<(), NeedErr> { self.restore_active(cx.instance, cx.chain, id, held); Err(err) }
     }
 
     fn pop_idle(&self, key: &CacheKey) -> Option<IdleConn> {
@@ -585,26 +580,21 @@ impl ConnCache {
             || held.key.dest.starts_with("unix:")
             || matches!(tls, TlsMode::None)
         {
-            self.restore_active(cx.instance, cx.chain, id, held);
-            return Err(NeedErr::Invalid);
+            return self.back(cx, id, held, NeedErr::Invalid);
         }
         let (host, _) = split_host_port(&held.key.dest).unwrap_or(("", None));
         let (sni, alpn, trust_h, cert_h) = tls_parts(tls);
         let effective_sni = if sni.is_empty() { host } else { sni };
         let mat = match resolve_tls_materials(policy, host, trust_h, cert_h) {
             Ok(m) => m,
-            Err(err) => {
-                self.restore_active(cx.instance, cx.chain, id, held);
-                return Err(err);
-            }
+            Err(err) => return self.back(cx, id, held, err),
         };
         let params_match = effective_sni.eq_ignore_ascii_case(&held.key.sni)
             && alpn == held.key.alpn.as_ref()
             && mat.trust_digest == held.key.trust_digest
             && mat.cert_digest == held.key.cert_digest;
         if !params_match {
-            self.restore_active(cx.instance, cx.chain, id, held);
-            return Err(NeedErr::Invalid);
+            return self.back(cx, id, held, NeedErr::Invalid);
         }
         let client = tls::Client::with_opts(&ClientOpts {
             trust: &mat.trust,
@@ -613,8 +603,7 @@ impl ConnCache {
         })
         .map_err(|_| NeedErr::Tls)?;
         let ConnStream::Plain(tcp) = held.stream else {
-            self.restore_active(cx.instance, cx.chain, id, held);
-            return Err(NeedErr::Invalid);
+            return self.back(cx, id, held, NeedErr::Invalid);
         };
         let left = step_budget(cx, CONNECT_TIMEOUT)?;
         let up = tokio::time::timeout(left, tls::upgrade(&client, effective_sni, tcp))
@@ -680,13 +669,11 @@ impl ConnCache {
         let (budget, mut held) = self.take_for_io(cx, id)?;
         let cap = usize::try_from(max.min(MAX_READ_BYTES)).unwrap_or(usize::MAX);
         if cap == 0 {
-            self.restore_active(cx.instance, cx.chain, id, held);
-            return Err(NeedErr::Invalid);
+            return self.back(cx, id, held, NeedErr::Invalid);
         }
         let dst = res.spare0(cap);
         if dst.is_empty() {
-            self.restore_active(cx.instance, cx.chain, id, held);
-            return Err(NeedErr::Limit);
+            return self.back(cx, id, held, NeedErr::Limit);
         }
         let n = tokio::time::timeout(budget, held.stream.read_chunk(dst))
             .await

@@ -22,10 +22,7 @@ const fn pin_has_line(text: &str, first: u32, second: u32, wire: u64) -> bool {
     while i < b.len() {
         let mut f: u32 = 0;
         let f_start = i;
-        while i < b.len() && b[i] != b'.' && b[i] != b'\n' {
-            if !b[i].is_ascii_digit() {
-                break;
-            }
+        while i < b.len() && b[i].is_ascii_digit() {
             f = f.wrapping_mul(10).wrapping_add((b[i] - b'0') as u32);
             i += 1;
         }
@@ -39,10 +36,7 @@ const fn pin_has_line(text: &str, first: u32, second: u32, wire: u64) -> bool {
         i += 1;
         let mut s: u32 = 0;
         let s_start = i;
-        while i < b.len() && b[i] != b' ' && b[i] != b'\n' {
-            if !b[i].is_ascii_digit() {
-                break;
-            }
+        while i < b.len() && b[i].is_ascii_digit() {
             s = s.wrapping_mul(10).wrapping_add((b[i] - b'0') as u32);
             i += 1;
         }
@@ -51,13 +45,11 @@ const fn pin_has_line(text: &str, first: u32, second: u32, wire: u64) -> bool {
             let (mut w, mut ok, mut k) = (0u64, true, 0);
             while k < 16 {
                 let c = b[i + 3 + k];
+                ok &= matches!(c, b'0'..=b'9' | b'a'..=b'f');
                 let nib = match c {
                     b'0'..=b'9' => (c - b'0') as u64,
                     b'a'..=b'f' => (c - b'a' + 10) as u64,
-                    _ => {
-                        ok = false;
-                        0
-                    }
+                    _ => 0,
                 };
                 w = (w << 4) | nib;
                 k += 1;
@@ -78,16 +70,7 @@ const fn pin_has_line(text: &str, first: u32, second: u32, wire: u64) -> bool {
 #[cfg(feature = "release-engine")]
 const fn is_bound_release() -> bool {
     match option_env!("RELEASE_KIND") {
-        Some(k) => {
-            let b = k.as_bytes();
-            (b.len() == 2 && b[0] == b'r' && b[1] == b'c')
-                || (b.len() == 5
-                    && b[0] == b'f'
-                    && b[1] == b'i'
-                    && b[2] == b'n'
-                    && b[3] == b'a'
-                    && b[4] == b'l')
-        }
+        Some(k) => matches!(k.as_bytes(), b"rc" | b"final"),
         None => false,
     }
 }
@@ -257,10 +240,7 @@ fn read_json_object(path: &str, what: &str) -> Result<(String, Value), String> {
 
 fn doc_store_sha(doc: &Value) -> Option<&str> {
     doc.get("store_config_sha256")
-        .or_else(|| {
-            doc.get("specification")
-                .and_then(|s| s.get("store_config_sha256"))
-        })
+        .or_else(|| doc.get("specification")?.get("store_config_sha256"))
         .and_then(Value::as_str)
 }
 
@@ -381,10 +361,7 @@ fn run_inner(
                 }
             }
             if reqs.is_empty() {
-                reqs.push(
-                    "{\"provider\":\"keys\",\"module\":\"keys\",\"format\":\"canonical_v2\"}"
-                        .into(),
-                );
+                reqs.push(r#"{"provider":"keys","module":"keys","format":"canonical_v2"}"#.into());
             }
             reqs.sort();
             let reqs_json = format!("[{}]", reqs.join(","));

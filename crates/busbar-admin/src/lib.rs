@@ -202,15 +202,8 @@ impl Who {
         let Some(verbs) = &self.verbs else {
             return true;
         };
-        const AUDIT: &[&str] = &[
-            "/audit",
-            "/audit/stream",
-            "/audit/range",
-            "/audit/head",
-            "/audit/keys",
-            "/verify",
-            "/ledger/checkpoints",
-        ];
+        const AUDIT: &str =
+            "/audit /audit/stream /audit/range /audit/head /audit/keys /verify /ledger/checkpoints";
         let needed = if matches!(method, "GET" | "HEAD") {
             match route {
                 "/whoami" | "/openapi.json" => None,
@@ -219,7 +212,7 @@ impl Who {
                     Some("get_config")
                 }
                 p if p.starts_with("/config/versions/") => Some("get_config"),
-                p if AUDIT.contains(&p) => Some("get_audit"),
+                p if AUDIT.split(' ').any(|a| a == p) => Some("get_audit"),
                 "/records" | "/records/stream" => Some("get_records"),
                 "/usage" => Some("get_usage"),
                 "/keys" => Some("get_keys"),
@@ -248,8 +241,8 @@ impl Who {
                 roles,
                 ..
             }) => {
-                let scope = if operator {
-                    "full"
+                let (scope, kind) = if operator {
+                    ("full", "operator")
                 } else {
                     let ceil = live.idp_max_scope.iter().find(|(p, _)| *p == provider);
                     let ceil = ceil.map_or("read-only", |(_, s)| s.as_str());
@@ -263,16 +256,8 @@ impl Who {
                             }
                         }
                     }
-                    if got? == "full" && ceil == "full" {
-                        "full"
-                    } else {
-                        "read-only"
-                    }
-                };
-                let kind = if operator {
-                    "operator"
-                } else {
-                    "identity_provider"
+                    let f = got? == "full" && ceil == "full";
+                    (if f { "full" } else { "read-only" }, "identity_provider")
                 };
                 Some(Self {
                     principal: subject,
@@ -307,12 +292,8 @@ impl Who {
             "operator" => ("null".to_owned(), quote(&self.id)),
             _ => (quote(&self.principal), quote(&self.id)),
         };
-        let (p, k, s, va) = (
-            quote(&self.principal),
-            quote(self.kind),
-            quote(&self.scope),
-            self.verbs.is_none(),
-        );
+        let (p, k) = (quote(&self.principal), quote(self.kind));
+        let (s, va) = (quote(&self.scope), self.verbs.is_none());
         format!(
             r#"{{"principal":{p},"credential":{{"kind":{k},"id":{id},"provider":{prov},"expires_at":null}},"scope":{s},"verbs_all":{va},"require_if_match":{req_im}}}"#
         )
@@ -562,13 +543,8 @@ impl Admin {
         let instances = control::instances(images, &self.live().source.0);
         self.instances = instances;
         self.planes = planes::kinds_of(images);
-        let (mut grants, mut shapes, mut auth, mut hooks, mut loaded) = (
-            Vec::new(),
-            Vec::new(),
-            vec!["keys".to_owned()],
-            Vec::new(),
-            Vec::new(),
-        );
+        let (mut grants, mut shapes, mut hooks, mut loaded) = (vec![], vec![], vec![], vec![]);
+        let mut auth = vec!["keys".to_owned()];
         for i in images {
             if i.is_plane() {
                 if let Some(term) = i.declared().term {
@@ -772,18 +748,12 @@ impl Admin {
     /// config digest, build surface, and readiness invariant (`ready == reasons.is_empty()`).
     fn info(&self) -> String {
         let reasons = self.node.readiness_reasons();
-        let (ready, dep, digest, ts) = (
-            reasons.is_empty(),
-            busbar_host::deployment_id(),
-            self.config_digest(),
-            now_ms(),
-        );
+        let (ready, dep) = (reasons.is_empty(), busbar_host::deployment_id());
+        let (digest, ts) = (self.config_digest(), now_ms());
         let reasons_j: Vec<String> = reasons.into_iter().map(quote).collect();
         let proof = self.incarnation.as_deref().and_then(|inc| {
-            let (d, n) = (
-                dep.as_deref().unwrap_or(""),
-                self.node_id.as_deref().unwrap_or(""),
-            );
+            let d = dep.as_deref().unwrap_or("");
+            let n = self.node_id.as_deref().unwrap_or("");
             self.node.keys().engine_identity_proof(d, n, inc, ts)
         });
         let id_j = proof.map_or_else(
@@ -793,30 +763,17 @@ impl Admin {
                 format!(r#"{{"identity":{qi},"public_key":{qp},"observed_at_ms":{ts},"signature":{qs}}}"#)
             },
         );
-        let qj = |xs: &[String]| xs.iter().map(|s| quote(s)).collect::<Vec<_>>().join(",");
         let pl: Vec<String> = self.loaded_plugins.iter().map(LoadedPlugin::json).collect();
-        let (ver, dep_q, nid_q) = (
-            quote(self.release),
-            opt_quote(dep.as_deref()),
-            opt_quote(self.node_id.as_deref()),
-        );
-        let (arch, am, hp) = (
-            quote(std::env::consts::ARCH),
-            qj(&self.auth_modules),
-            qj(&self.hook_plugins),
-        );
-        let (pl_j, inc_q, gen, dig_q) = (
-            pl.join(","),
-            opt_quote(self.incarnation.as_deref()),
-            self.groups.generation(),
-            quote(&digest),
-        );
-        let (st, r_j, vm, val) = (
-            self.started_at_ms,
-            reasons_j.join(","),
-            busbar_crypto::VALIDATED_MODE,
-            opt_quote(busbar_crypto::VALIDATION),
-        );
+        let (ver, dep_q) = (quote(self.release), opt_quote(dep.as_deref()));
+        let nid_q = opt_quote(self.node_id.as_deref());
+        let arch = quote(std::env::consts::ARCH);
+        let am = quoted_join(&self.auth_modules);
+        let hp = quoted_join(&self.hook_plugins);
+        let (pl_j, inc_q) = (pl.join(","), opt_quote(self.incarnation.as_deref()));
+        let (gen, dig_q) = (self.groups.generation(), quote(&digest));
+        let (st, r_j) = (self.started_at_ms, reasons_j.join(","));
+        let vm = busbar_crypto::VALIDATED_MODE;
+        let val = opt_quote(busbar_crypto::VALIDATION);
         let warn = if self.config_only {
             format!(
                 r#"{{"code":"overlay_ignored","message":"booted with --config-only: the persisted config overlay was not merged; a later reload or apply re-merges it","since_ms":{st}}}"#
@@ -830,11 +787,8 @@ impl Admin {
     }
 
     fn config(&self) -> String {
-        let (gen, dig, cfg) = (
-            self.groups.generation(),
-            quote(&self.config_digest()),
-            &self.live().configured,
-        );
+        let (gen, dig) = (self.groups.generation(), quote(&self.config_digest()));
+        let cfg = &self.live().configured;
         format!(r#"{{"version":1,"config_generation":{gen},"config_digest":{dig},{cfg}}}"#)
     }
 
@@ -1194,10 +1148,8 @@ impl Admin {
                     }
                     Ok((ct, b)) => write_metrics_response(out, ct.as_bytes(), &b, gzip),
                     Err(why) => {
-                        let m = format!(
-                            r#"{{"error":{{"code":"export_failed","message":{}}}}}"#,
-                            quote(&why)
-                        );
+                        let q = quote(&why);
+                        let m = format!(r#"{{"error":{{"code":"export_failed","message":{q}}}}}"#);
                         whole(out, 500, JSON, &m, &[]);
                     }
                 };
@@ -1432,11 +1384,8 @@ fn render_builtin_metrics(
                     .iter()
                     .map(|(k, v)| format!("{}:{}", quote(k), quote(v)))
                     .collect();
-                ss.push(format!(
-                    r#"{{"labels":{{{}}},"value":{}}}"#,
-                    ls.join(","),
-                    s.value
-                ));
+                let (l, v) = (ls.join(","), s.value);
+                ss.push(format!(r#"{{"labels":{{{l}}},"value":{v}}}"#));
             }
             let (n, k, h) = (quote(&f.name), quote(kind(f.kind)), quote(&f.help));
             fams.push(format!(
@@ -1528,11 +1477,8 @@ fn quoted_join<S: AsRef<str>>(items: &[S]) -> String {
 /// rc1's admin error envelope: the catalog code beside the error object.
 fn envelope(cat: &str, code: &str, rsn: &str, msg: &str, id: &str, det: Option<&str>) -> String {
     let retry = matches!(code, "unavailable" | "rate_limited");
-    let (r, m, d) = (
-        opt_quote((!rsn.is_empty()).then_some(rsn)),
-        quote(msg),
-        det.unwrap_or("{}"),
-    );
+    let r = opt_quote((!rsn.is_empty()).then_some(rsn));
+    let (m, d) = (quote(msg), det.unwrap_or("{}"));
     format!(
         r#"{{"code":"{cat}","error":{{"code":"{code}","reason":{r},"message":{m},"request_id":"{id}","retryable":{retry},"details":{d}}}}}"#
     )

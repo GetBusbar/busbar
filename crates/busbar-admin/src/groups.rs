@@ -25,6 +25,8 @@ const QUALIFIERS: &str =
     "per of member_set on_exhaust on_exhaustion downgrade_to on_session_exhaust";
 /// Non-metric tuning keys ignored when locating a limit's metric key.
 const LIMIT_META: &str = "hard soft burst reserve action on_exceeded mode window currency";
+/// The locked group table.
+type Rows<'a> = MutexGuard<'a, BTreeMap<String, Group>>;
 
 /// One group definition.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -244,12 +246,8 @@ impl Groups {
     pub(crate) fn from_config(source: &str) -> Self {
         let doc = yaml::from_str::<Value>(source).unwrap_or(Value::Null);
         let (mut rows, mut names) = (BTreeMap::new(), Vec::new());
-        for (name, cfg) in doc
-            .get("groups")
-            .and_then(Value::as_mapping)
-            .into_iter()
-            .flatten()
-        {
+        let groups = doc.get("groups").and_then(Value::as_mapping);
+        for (name, cfg) in groups.into_iter().flatten() {
             if let Some(name) = name.as_str() {
                 names.push(name.to_owned());
                 if let Ok(group) = Group::read(cfg) {
@@ -269,7 +267,7 @@ impl Groups {
         }
     }
 
-    fn rows(&self) -> MutexGuard<'_, BTreeMap<String, Group>> {
+    fn rows(&self) -> Rows<'_> {
         crate::lock_of(&self.rows)
     }
 
@@ -349,9 +347,9 @@ impl Groups {
                 || not_found(name),
                 |group| Answer::new(200, group.view(name)),
             )),
-            "PUT" => Some(self.replace(name, body)),
-            "PATCH" => Some(self.patch(name, body)),
-            "DELETE" => Some(self.delete(keys, name)),
+            "PUT" => Some(self.write(name, |rows| self.replace(rows, name, body))),
+            "PATCH" => Some(self.write(name, |rows| self.patch(rows, name, body))),
+            "DELETE" => Some(self.write(name, |rows| self.delete(rows, keys, name))),
             _ => None,
         }
     }
@@ -401,22 +399,20 @@ impl Groups {
         self.install(&mut rows, name, group, status)
     }
 
-    fn writable(&self, rows: &BTreeMap<String, Group>, name: &str) -> Result<(), Answer> {
+    /// `op` on the locked table when `name` is an API group; else its refusal.
+    fn write(&self, name: &str, op: impl FnOnce(Rows<'_>) -> Answer) -> Answer {
+        let rows = self.rows();
         if !rows.contains_key(name) {
-            return Err(not_found(name));
+            return not_found(name);
         }
         if self.base(name) {
-            return Err(base_owned(name));
+            return base_owned(name);
         }
-        Ok(())
+        op(rows)
     }
 
     /// `PUT /groups/{name}`: `{config}`, the whole replacement definition.
-    fn replace(&self, name: &str, body: &[u8]) -> Answer {
-        let mut rows = self.rows();
-        if let Err(err) = self.writable(&rows, name) {
-            return err;
-        }
+    fn replace(&self, mut rows: Rows<'_>, name: &str, body: &[u8]) -> Answer {
         let Some(doc) = object(body) else {
             return malformed("group", "expected a JSON object");
         };
@@ -433,11 +429,7 @@ impl Groups {
 
     /// `PATCH /groups/{name}`: the fields present replace their current values; `clear` names `parent` or
     /// `child_default` to remove.
-    fn patch(&self, name: &str, body: &[u8]) -> Answer {
-        let mut rows = self.rows();
-        if let Err(err) = self.writable(&rows, name) {
-            return err;
-        }
+    fn patch(&self, mut rows: Rows<'_>, name: &str, body: &[u8]) -> Answer {
         let Some(mut merged) = rows.get(name).cloned() else {
             return not_found(name);
         };
@@ -486,11 +478,7 @@ impl Groups {
     }
 
     /// `DELETE /groups/{name}`: 204; refused while a live key is bound to it or another group names it as parent.
-    fn delete(&self, keys: &Keys, name: &str) -> Answer {
-        let mut rows = self.rows();
-        if let Err(err) = self.writable(&rows, name) {
-            return err;
-        }
+    fn delete(&self, mut rows: Rows<'_>, keys: &Keys, name: &str) -> Answer {
         let pins = crate::lock_of(&self.pins).get(name).map_or(0, |&(n, _)| n);
         let bound = pins
             + keys

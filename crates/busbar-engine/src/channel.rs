@@ -367,10 +367,21 @@ pub(crate) fn watch_upstream(head: &[u8]) -> Option<String> {
 
 async fn wait_watch<T: Clone>(
     rx: &mut watch::Receiver<Option<Result<T, String>>>,
-    secs: u64,
-    closed: &str,
-    timed_out: &str,
+    first: bool,
 ) -> Result<T, String> {
+    let (secs, closed, timed_out) = if first {
+        (
+            10,
+            "channel closed before first message",
+            "channel open timed out",
+        )
+    } else {
+        (
+            15,
+            "channel closed while greeting",
+            "channel greeting timed out",
+        )
+    };
     tokio::time::timeout(std::time::Duration::from_secs(secs), async {
         loop {
             if let Some(res) = rx.borrow().clone() {
@@ -622,13 +633,7 @@ impl ChannelHub {
                             return Ok(att);
                         }
                         // CH_WATCH opener: wait for first message (bounded); Drop cleans up on error/cancel.
-                        wait_watch(
-                            &mut first_rx,
-                            10,
-                            "channel closed before first message",
-                            "channel open timed out",
-                        )
-                        .await?;
+                        wait_watch(&mut first_rx, true).await?;
                         Ok(att)
                     }
                     Err(why) => {
@@ -649,22 +654,10 @@ impl ChannelHub {
                     active: true,
                 };
                 let tail = if watch_only {
-                    wait_watch(
-                        &mut first_rx,
-                        10,
-                        "channel closed before first message",
-                        "channel open timed out",
-                    )
-                    .await?;
+                    wait_watch(&mut first_rx, true).await?;
                     Vec::new()
                 } else {
-                    wait_watch(
-                        &mut ready_rx,
-                        15,
-                        "channel closed while greeting",
-                        "channel greeting timed out",
-                    )
-                    .await?
+                    wait_watch(&mut ready_rx, false).await?
                 };
                 let mut map = self
                     .entries
@@ -993,13 +986,7 @@ impl ChannelHub {
         msg: Vec<u8>,
     ) {
         // Check greeting state first.
-        let greet_tx = {
-            let Ok(mut map) = self.entries.lock() else {
-                return;
-            };
-            let Some(entry) = map.get_mut(chan_key).filter(|e| e.generation == generation) else {
-                return;
-            };
+        let Some(greet_tx) = self.with_entry(chan_key, generation, |entry| {
             if !entry.heard_first {
                 entry.heard_first = true;
                 let _ = entry.first_tx.send(Some(Ok(())));
@@ -1007,6 +994,8 @@ impl ChannelHub {
             entry
                 .greet_slot
                 .and_then(|gs| entry.slots.get(&gs).cloned().map(|tx| (gs, tx)))
+        }) else {
+            return;
         };
         if let Some((gs, tx)) = greet_tx {
             self.deliver_slot(chan_key, generation, gs, &tx, msg, false);
@@ -1039,14 +1028,7 @@ impl ChannelHub {
         };
         if slot != 0 {
             let final_ask = flags & p::DX_FINAL != 0;
-            let tx = {
-                let Ok(mut map) = self.entries.lock() else {
-                    return;
-                };
-                let Some(entry) = map.get_mut(chan_key).filter(|e| e.generation == generation)
-                else {
-                    return;
-                };
+            let tx = self.with_entry(chan_key, generation, |entry| {
                 if let Some(pos) = final_ask
                     .then(|| entry.ask_line.iter().position(|&s| s == slot))
                     .flatten()
@@ -1054,24 +1036,20 @@ impl ChannelHub {
                     entry.ask_line.remove(pos);
                 }
                 entry.slots.get(&slot).cloned()
-            };
-            if let Some(tx) = tx {
+            });
+            if let Some(tx) = tx.flatten() {
                 self.deliver_slot(chan_key, generation, slot, &tx, msg, final_ask);
             }
         } else if flags & p::DX_OUTSTANDING != 0 {
-            let (tx, fallback_writer) = {
-                let Ok(map) = self.entries.lock() else {
-                    return;
-                };
-                let Some(entry) = map.get(chan_key).filter(|e| e.generation == generation) else {
-                    return;
-                };
+            let Some((tx, fallback_writer)) = self.with_entry(chan_key, generation, |entry| {
                 let first = entry
                     .ask_line
                     .front()
                     .copied()
                     .and_then(|s| entry.slots.get(&s).cloned().map(|tx| (s, tx)));
                 (first, entry.writer.clone())
+            }) else {
+                return;
             };
             if let Some((s, tx)) = tx {
                 self.deliver_slot(chan_key, generation, s, &tx, msg, false);
@@ -1102,12 +1080,16 @@ impl ChannelHub {
         }
     }
 
-    fn with_entry(&self, chan_key: &ChanKey, generation: u64, f: impl FnOnce(&mut ChannelEntry)) {
-        if let Ok(mut map) = self.entries.lock() {
-            if let Some(entry) = map.get_mut(chan_key).filter(|e| e.generation == generation) {
-                f(entry);
-            }
-        }
+    fn with_entry<R>(
+        &self,
+        chan_key: &ChanKey,
+        generation: u64,
+        f: impl FnOnce(&mut ChannelEntry) -> R,
+    ) -> Option<R> {
+        let mut map = self.entries.lock().ok()?;
+        map.get_mut(chan_key)
+            .filter(|e| e.generation == generation)
+            .map(f)
     }
 
     fn mark_ready(&self, chan_key: &ChanKey, generation: u64, tail: Vec<u8>) {

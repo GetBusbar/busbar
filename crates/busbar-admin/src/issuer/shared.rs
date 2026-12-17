@@ -975,14 +975,38 @@ impl Kept {
             .then_some(row.approve))
     }
 
+    /// A PENDING pushed request, read without spending it (rc1's `pushed`): live, and not the spent marker oauth-as
+    /// leaves under a used handle. Anything else has nothing to consent to; the library refuses it (RFC 9126 s4).
+    pub(super) async fn pushed(
+        &self,
+        uri: &str,
+    ) -> Result<Option<PushedAuthorizationRequest>, StorageError> {
+        // The library's own clock judges a pushed request's expiry, so this read does too.
+        let now = SystemTime::now();
+        let live = |p: &PushedAuthorizationRequest| p.expires_at > now && !p.is_spent();
+        self.lookup("par", uri, |mut b| b.pushed.remove(uri).filter(live))
+            .await
+    }
+
+    /// rc1's PAR revisit marker: `true` when the consent page showed this pushed request before (its `shown` claim on
+    /// the handle's digest, held until the request expires).
+    pub(super) async fn mark_pushed_shown(
+        &self,
+        uri: &str,
+        until: SystemTime,
+    ) -> Result<bool, StorageError> {
+        let token = digest(uri);
+        let fresh = self.claim("shown", &token, secs_of(until), &[]);
+        Ok(!fresh.await?)
+    }
+
     /// The sweep (rc1's `sweep_expired`): every bucket's lapsed records and a registered client idle for a day,
     /// lapsed family barriers, lapsed claims, replay, session and stake rows, released user codes, orphan index rows
     /// and subject entries. Each table is walked page by page (rc1's `next_page`); a row that does not read or does
     /// not swap, and a table whose scan fails, are said and left for the next tick. The count is what was removed.
     async fn sweep(&self, now: SystemTime) -> Result<u64, StorageError> {
         let mut removed = 0u64;
-        // `shown` is rc1's PAR revisit marker, which this build does not write: only its own two claim kinds.
-        for name in ["replay", "spent"] {
+        for name in ["replay", "spent", "shown"] {
             if let Err(e) = Box::pin(self.store.sweep_claims(INSTANCE, &kind(name))).await {
                 super::say(
                     "WARN",

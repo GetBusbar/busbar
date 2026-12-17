@@ -534,12 +534,8 @@ impl TrustBook {
             .map(|name| {
                 let approved = s.approval(name).and_then(digest);
                 let sighted = s.items.get(name).and_then(|seen| digest(seen));
-                (
-                    name.to_owned(),
-                    Self::judge(s, Some(name), None),
-                    approved,
-                    sighted,
-                )
+                let verdict = Self::judge(s, Some(name), None);
+                (name.to_owned(), verdict, approved, sighted)
             })
             .collect();
         let catalog = s.last_seen.as_deref().and_then(digest);
