@@ -126,9 +126,7 @@ fn opened<'s>(plane: &PlaneKind, servings: &'s [Serving]) -> Option<&'s Serving>
 
 /// `GET /kinds[?category=plane]`: one row per linked plane kind. Another category lists no plane.
 pub(crate) fn list(planes: &[PlaneKind], servings: &[Serving], query: &str) -> Answer {
-    let category = query
-        .split('&')
-        .find_map(|pair| pair.strip_prefix("category="));
+    let category = crate::query_param(query, "category");
     let mut rows = Vec::new();
     for plane in planes
         .iter()
@@ -151,10 +149,7 @@ pub(crate) fn list(planes: &[PlaneKind], servings: &[Serving], query: &str) -> A
         let _ = write!(row, r#","etag":{tag}}}"#);
         rows.push(row);
     }
-    Answer::new(
-        200,
-        format!(r#"{{"items":[{}],"next_cursor":null}}"#, rows.join(",")),
-    )
+    Answer::page(&rows)
 }
 
 /// The instance row of `plane` (its id is its instance key).
@@ -217,21 +212,14 @@ pub(crate) fn instances(
             let tag = etag(&row);
             let _ = write!(row, r#","etag":{tag}}}"#);
         }
-        let items = if serving.is_some() { row.as_str() } else { "" };
-        return Some(Answer::new(
-            200,
-            format!(r#"{{"items":[{items}],"next_cursor":null}}"#),
-        ));
+        let items: Vec<String> = serving.is_some().then_some(row).into_iter().collect();
+        return Some(Answer::page(&items));
     }
     let Some(serving) = serving.filter(|_| rest.strip_prefix('/') == Some(id)) else {
-        return Some(Answer::refuse(
-            404,
-            "unknown_resource",
-            format!(
-                "instance `{kind}/{}` not found",
-                rest.trim_start_matches('/')
-            ),
-        ));
+        return Some(Answer::unknown(format!(
+            "instance `{kind}/{}` not found",
+            rest.trim_start_matches('/')
+        )));
     };
     let (mut body, bag) = (
         String::from("{"),

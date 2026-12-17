@@ -7,15 +7,16 @@
 //! deleted, disabled, rotated, expired, regrouped, or narrowed off the walk) the answer ends at once, as revoked
 //! (CR_REVOKED), and the engine says so with the key and the reason.
 
+use std::ops::Deref;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tokio::sync::watch;
 
 use crate::authn::{now_s, Admission, Held, Keys};
 
-/// What one live answer stands on.
-pub(crate) struct Standing<'k> {
-    keys: &'k Keys,
+/// What one live answer stands on (borrowed as [`Standing`] or `'static` as `OwnedStanding` with `dtls`).
+pub(crate) struct Stand<K> {
+    keys: K,
     admitted: Admission,
     /// The credential's own expiry (a key's token's, or a delegated token's).
     exp: Option<u64>,
@@ -24,19 +25,11 @@ pub(crate) struct Standing<'k> {
     pub(crate) walked: Option<(String, String)>,
 }
 
-impl<'k> Standing<'k> {
-    /// What an answer admitted on the key `id` stands on: what its credential was verified at (`held`) and the
-    /// delegated token ids it came through; `None` for a key the table does not hold.
-    pub(crate) fn admit(keys: &'k Keys, id: &str, held: &Held, ids: &[String]) -> Option<Self> {
-        Some(Self {
-            admitted: keys.admission(id, held, ids)?,
-            changes: keys.changes(),
-            keys,
-            exp: Some(held.exp),
-            walked: None,
-        })
-    }
+pub(crate) type Standing<'k> = Stand<&'k Keys>;
+#[cfg(feature = "dtls")]
+pub(crate) type OwnedStanding = Stand<std::sync::Arc<Keys>>;
 
+impl<K: Deref<Target = Keys>> Stand<K> {
     /// Why the answer no longer stands now, if it does not: judged before every dial and send.
     pub(crate) fn now_lost(&self) -> Option<&'static str> {
         self.judged(now_s())
@@ -82,8 +75,23 @@ impl<'k> Standing<'k> {
             }
         }
     }
+}
+
+impl<'k> Standing<'k> {
+    /// What an answer admitted on the key `id` stands on: what its credential was verified at (`held`) and the
+    /// delegated token ids it came through; `None` for a key the table does not hold.
+    pub(crate) fn admit(keys: &'k Keys, id: &str, held: &Held, ids: &[String]) -> Option<Self> {
+        Some(Self {
+            admitted: keys.admission(id, held, ids)?,
+            changes: keys.changes(),
+            keys,
+            exp: Some(held.exp),
+            walked: None,
+        })
+    }
 
     /// Converts this borrowed standing handle into a `'static` [`OwnedStanding`] for detached/held tasks.
+    #[cfg(feature = "dtls")]
     pub(crate) fn into_owned(self, keys: std::sync::Arc<Keys>) -> OwnedStanding {
         OwnedStanding {
             keys,
@@ -101,54 +109,6 @@ impl<'k> Standing<'k> {
              (CR_REVOKED) key={} reason={why}",
             self.admitted.id
         ));
-    }
-}
-
-/// `'static` version of [`Standing`] carried into detached held-call tasks so key revocation cuts them immediately.
-pub(crate) struct OwnedStanding {
-    keys: std::sync::Arc<Keys>,
-    admitted: Admission,
-    exp: Option<u64>,
-    changes: watch::Receiver<u64>,
-    walked: Option<(String, String)>,
-}
-
-impl OwnedStanding {
-    pub(crate) fn now_lost(&self) -> Option<&'static str> {
-        if self.exp.is_some_and(|exp| exp <= now_s()) {
-            return Some("expired");
-        }
-        let walked = self
-            .walked
-            .as_ref()
-            .map(|(term, name)| (term.as_str(), name.as_str()));
-        self.keys.lost(&self.admitted, walked, now_s())
-    }
-
-    pub(crate) async fn lost(&mut self) -> &'static str {
-        loop {
-            if let Some(why) = self.now_lost() {
-                return why;
-            }
-            let deadline = [self.exp, self.keys.deadline(&self.admitted.id)]
-                .into_iter()
-                .flatten()
-                .min();
-            let wait = deadline.and_then(|at| {
-                UNIX_EPOCH.checked_add(Duration::from_secs(at)).map(|at| {
-                    at.duration_since(SystemTime::now())
-                        .unwrap_or(Duration::ZERO)
-                })
-            });
-            tokio::select! {
-                changed = self.changes.changed() => {
-                    if changed.is_err() {
-                        until(wait).await;
-                    }
-                }
-                () = until(wait) => {}
-            }
-        }
     }
 }
 

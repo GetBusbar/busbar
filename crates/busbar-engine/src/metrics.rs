@@ -2,8 +2,8 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! The process's metric registry (rc1's `snapshot`): counters, gauges and distributions recorded by name and
-//! labels from any thread ([`count`], [`total`], [`set`], [`observe`]), read as families in rc1's order (counters,
-//! gauges, distributions, each by name, then labels). A hit allocates nothing; a series is made on its first
+//! labels from any thread ([`count`], [`Registry::total`], [`Registry::set`], [`Registry::observe`]), read as
+//! families in rc1's order (counters, gauges, distributions, each by name, then labels). A hit allocates nothing; a series is made on its first
 //! recording. Help texts are the catalogue's (`metrics/catalogue.tsv`: name, type, labels, help), in the fallback
 //! plane's words. A label whose key is empty (a slot the plane states no word for) is left out.
 
@@ -265,47 +265,34 @@ impl Registry {
         self.series(kind, name, labels).map(SeriesHandle)
     }
 
-    /// `act` on the series `kind`, `name` and `labels` name, made when it is new; `None` while nothing is recorded.
-    fn on<T>(
-        &self,
-        kind: u32,
-        name: &'static str,
-        labels: Labels<'_>,
-        act: impl FnOnce(&Series) -> T,
-    ) -> Option<T> {
-        self.series(kind, name, labels).map(|series| act(&series))
-    }
-
     /// Adds `by` to a counter (0 only makes its series); what it held before.
     pub fn count(&self, name: &'static str, labels: Labels<'_>, by: u64) -> Option<u64> {
-        self.on(FAMILY_COUNTER, name, labels, |series| {
-            series.value.fetch_add(by, Ordering::AcqRel)
-        })
+        self.series(FAMILY_COUNTER, name, labels)
+            .map(|s| s.value.fetch_add(by, Ordering::AcqRel))
     }
 
     /// A counter kept elsewhere stands at `value` (it never goes down).
     pub fn total(&self, name: &'static str, labels: Labels<'_>, value: u64) {
-        self.on(FAMILY_COUNTER, name, labels, |series| {
-            series.value.fetch_max(value, Ordering::AcqRel)
-        });
+        if let Some(s) = self.series(FAMILY_COUNTER, name, labels) {
+            s.value.fetch_max(value, Ordering::AcqRel);
+        }
     }
 
     /// Sets a gauge.
     pub fn set(&self, name: &'static str, labels: Labels<'_>, value: f64) {
-        self.on(FAMILY_GAUGE, name, labels, |series| {
-            series.value.store(value.to_bits(), Ordering::Release);
-            let now = self.began.elapsed().as_secs();
-            series.set_at.store(now, Ordering::Release);
-        });
+        if let Some(s) = self.series(FAMILY_GAUGE, name, labels) {
+            s.value.store(value.to_bits(), Ordering::Release);
+            s.set_at
+                .store(self.began.elapsed().as_secs(), Ordering::Release);
+        }
     }
 
     /// Adds one sample to a distribution.
     pub fn observe(&self, name: &'static str, labels: Labels<'_>, value: f64) {
         let width = self.width();
-        self.on(FAMILY_SUMMARY, name, labels, |series| {
-            let mut rolling = crate::lock_of(&series.rolling);
-            rolling.add(value, Instant::now(), width);
-        });
+        if let Some(s) = self.series(FAMILY_SUMMARY, name, labels) {
+            crate::lock_of(&s.rolling).add(value, Instant::now(), width);
+        }
     }
 
     /// Every family rendered with the engine's frozen customer label words.
@@ -374,19 +361,4 @@ pub fn registry() -> &'static Registry {
 /// Adds `by` to the counter `name`.
 pub fn count(name: &'static str, labels: Labels<'_>, by: u64) {
     registry().count(name, labels, by);
-}
-
-/// The counter `name`, kept elsewhere, stands at `value`.
-pub fn total(name: &'static str, labels: Labels<'_>, value: u64) {
-    registry().total(name, labels, value);
-}
-
-/// Sets the gauge `name`.
-pub fn set(name: &'static str, labels: Labels<'_>, value: f64) {
-    registry().set(name, labels, value);
-}
-
-/// Adds one sample to the distribution `name`.
-pub fn observe(name: &'static str, labels: Labels<'_>, value: f64) {
-    registry().observe(name, labels, value);
 }

@@ -10,8 +10,10 @@
 mod boot;
 pub mod cli;
 
+use std::path::Path;
 use std::process::ExitCode;
 
+use busbar_errors::Refusal;
 use busbar_host::Linked;
 
 /// What the build script knows: the build-provenance stamp and the distribution package.
@@ -54,11 +56,53 @@ pub fn admit_all(linked: &[Linked]) -> Result<Vec<busbar_host::Image>, busbar_er
     Ok(images)
 }
 
-/// The process: `args` without the program name.
-pub fn main(linked: &[Linked], build: Build, args: &[String]) -> ExitCode {
+fn self_test_failed(error: busbar_crypto::Error) -> ! {
+    eprintln!(
+        "[error] {}",
+        busbar_errors::Refusal::new(9007, error.to_string())
+    );
+    std::process::exit(1)
+}
+
+pub(crate) fn self_test_passed() {
+    if let Err(error) = busbar_crypto::power_on::passed() {
+        self_test_failed(error);
+    }
+}
+
+pub type PlannedUpgrade = (String, Vec<String>, Vec<String>, String);
+pub type PlanUpgradeFn = fn(&Path, Option<&str>, bool) -> Result<Option<PlannedUpgrade>, Refusal>;
+
+/// 1.5.5 -> 1.6.0 config migration hooks supplied by the `busbar` binary entrypoints.
+#[derive(Clone, Copy)]
+pub struct MigrationHooks {
+    pub plan: PlanUpgradeFn,
+    pub write_back: fn(&Path, bool, &str) -> Result<bool, Refusal>,
+    pub restore: fn(&Path) -> Result<(), Refusal>,
+}
+
+#[cfg(test)]
+impl Default for MigrationHooks {
+    fn default() -> Self {
+        Self {
+            plan: |_, _, _| Ok(None),
+            write_back: |_, _, _| Ok(false),
+            restore: |p| {
+                Err(busbar_errors::Refusal::new(
+                    9102,
+                    format!("run `busbar-migrate --restore {}`", p.display()),
+                ))
+            },
+        }
+    }
+}
+
+/// The process: `args` without the program name, with 1.5.5 migration hooks supplied by the binary.
+pub fn main(linked: &[Linked], build: Build, args: &[String], hooks: MigrationHooks) -> ExitCode {
+    busbar_crypto::power_on::start(self_test_failed);
     busbar_host::crypto::install();
     busbar_engine::audit::register_plane_names(build.plane_names);
-    cli::run(linked, build, args)
+    cli::run(linked, build, args, hooks)
 }
 
 #[cfg(test)]
@@ -98,5 +142,67 @@ mod tests {
     #[test]
     fn an_empty_table_admits_nothing() {
         assert!(admit_all(&[]).expect("empty").is_empty());
+    }
+
+    #[test]
+    fn main_runs_the_crypto_self_test_before_anything_else() {
+        let strip = |src: &str| -> String {
+            src.lines()
+                .filter(|line| !line.trim_start().starts_with("//"))
+                .flat_map(str::chars)
+                .filter(|c| !c.is_whitespace())
+                .collect()
+        };
+        let lib = strip(include_str!("lib.rs"));
+        let main_at = lib.find("pubfnmain(").expect("busbar_core::main");
+        let body_at = main_at
+            + lib[main_at..]
+                .find("->ExitCode{")
+                .expect("busbar_core::main body");
+        assert!(
+            lib[body_at..]
+                .starts_with("->ExitCode{busbar_crypto::power_on::start(self_test_failed);"),
+            "busbar_core::main must start the crypto power-on self-test first"
+        );
+        assert!(
+            lib.contains("fnself_test_failed(error:busbar_crypto::Error)->!{"),
+            "busbar_core must define a diverging self_test_failed boot refusal"
+        );
+        assert!(
+            lib.contains(
+                "pub(crate)fnself_test_passed(){\
+                 ifletErr(error)=busbar_crypto::power_on::passed(){\
+                 self_test_failed(error);"
+            ),
+            "busbar_core::self_test_passed must join power_on::passed() and refuse on Err"
+        );
+        let cli = strip(include_str!("cli.rs"));
+        let run_at = cli.find("pub(crate)fnrun(").expect("cli::run");
+        let passed_cli = cli[run_at..]
+            .find("crate::self_test_passed();")
+            .expect("cli::run must join self_test_passed before returning");
+        assert!(passed_cli > 0);
+        let boot = strip(include_str!("boot.rs"));
+        let val_at = boot.find("pub(crate)fnvalidate(").expect("boot::validate");
+        let next_at = boot[val_at + 1..]
+            .find("pub(crate)fn")
+            .map(|o| val_at + 1 + o)
+            .unwrap_or(boot.len());
+        assert!(
+            boot[val_at..next_at].contains("crate::self_test_passed();"),
+            "boot::validate must join self_test_passed"
+        );
+        let boot_at = boot.find("fnboot(").expect("boot::boot");
+        let boot_body = &boot[boot_at..];
+        let joined_at = boot_body
+            .find("crate::self_test_passed();")
+            .expect("boot::boot must join self_test_passed");
+        let bind_at = boot_body
+            .find("carriers::bind(")
+            .expect("boot::boot binds listeners");
+        assert!(
+            joined_at < bind_at,
+            "boot::boot must join self_test_passed before binding any listener"
+        );
     }
 }

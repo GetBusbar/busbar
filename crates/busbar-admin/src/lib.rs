@@ -33,7 +33,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 
 use busbar_config::Settled;
-use busbar_engine::pipeline::whole;
+use busbar_engine::pipeline::{whole, TOO_LARGE, UNAVAILABLE};
 use busbar_engine::{Chain, Link, Node, Outcome, Principal, Serving};
 use busbar_errors::quote;
 use busbar_host::carriers::{Exchange, Request, Respond};
@@ -63,7 +63,7 @@ const TEXT: &[u8] = b"text/plain; charset=utf-8";
 
 /// One answer of the admin API: its status and body, or a refusal's reason and message (the envelope is written
 /// with the request id), and the config ETag it states.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(crate) struct Answer {
     status: u16,
     body: Cow<'static, str>,
@@ -75,20 +75,28 @@ pub(crate) struct Answer {
     fields: Vec<(&'static str, String)>,
 }
 
+pub(crate) fn query_of(head: Records<'_>) -> &str {
+    method_and_target(head)
+        .1
+        .split_once('?')
+        .map_or("", |(_, q)| q)
+}
+
+pub(crate) fn query_param<'a>(query: &'a str, name: &str) -> Option<&'a str> {
+    query
+        .split('&')
+        .find_map(|p| p.strip_prefix(name)?.strip_prefix('='))
+}
+
 impl Answer {
-    /// `status` with `body` (a refusal status with an empty body: rc1's default reason and message for it).
     pub(crate) fn new(status: u16, body: impl Into<Cow<'static, str>>) -> Self {
         Self {
             status,
             body: body.into(),
-            refusal: None,
-            etag: None,
-            stream: None,
-            fields: Vec::new(),
+            ..Self::default()
         }
     }
 
-    /// The event stream `feed`, served once the caller is admitted.
     pub(crate) fn streamed(feed: streams::Feed) -> Self {
         Self {
             stream: Some(Box::new(feed)),
@@ -96,21 +104,15 @@ impl Answer {
         }
     }
 
-    /// This answer stating the field `name: value`.
     pub(crate) fn with(mut self, name: &'static str, value: impl Into<String>) -> Self {
         self.fields.push((name, value.into()));
         self
     }
 
-    /// A refusal: `status`, rc1's `reason` and `message`.
     pub(crate) fn refuse(status: u16, reason: &'static str, message: impl Into<String>) -> Self {
-        Self {
-            refusal: Some((reason, message.into())),
-            ..Self::new(status, "")
-        }
+        Self::refuse_details(status, reason, message, String::new())
     }
 
-    /// A refusal carrying a JSON object `details` payload inside `error.details`.
     pub(crate) fn refuse_details(
         status: u16,
         reason: &'static str,
@@ -127,11 +129,21 @@ impl Answer {
         Self::refuse(400, reason, message)
     }
 
+    pub(crate) fn unknown(message: impl Into<String>) -> Self {
+        Self::refuse(404, "unknown_resource", message)
+    }
+
+    pub(crate) fn page(items: &[String]) -> Self {
+        Self::new(
+            200,
+            format!(r#"{{"items":[{}],"next_cursor":null}}"#, items.join(",")),
+        )
+    }
+
     pub(crate) fn conflict(reason: &'static str, message: impl Into<String>) -> Self {
         Self::refuse(409, reason, message)
     }
 
-    /// This answer stating `etag`.
     pub(crate) fn tagged(mut self, etag: String) -> Self {
         self.etag = Some(etag.into_boxed_str());
         self
@@ -190,45 +202,43 @@ impl Who {
         let Some(verbs) = &self.verbs else {
             return true;
         };
-        let read = matches!(method, "GET" | "HEAD");
-        let needed = match route {
-            "/whoami" | "/openapi.json" if read => None,
-            "/info" | "/plugins" if read => Some("get_info"),
-            "/config" | "/config/versions" | "/config/diff" | "/config/settings" if read => {
-                Some("get_config")
+        const AUDIT: &[&str] = &[
+            "/audit",
+            "/audit/stream",
+            "/audit/range",
+            "/audit/head",
+            "/audit/keys",
+            "/verify",
+            "/ledger/checkpoints",
+        ];
+        let needed = if matches!(method, "GET" | "HEAD") {
+            match route {
+                "/whoami" | "/openapi.json" => None,
+                "/info" | "/plugins" => Some("get_info"),
+                "/config" | "/config/versions" | "/config/diff" | "/config/settings" => {
+                    Some("get_config")
+                }
+                p if p.starts_with("/config/versions/") => Some("get_config"),
+                p if AUDIT.contains(&p) => Some("get_audit"),
+                "/records" | "/records/stream" => Some("get_records"),
+                "/usage" => Some("get_usage"),
+                "/keys" => Some("get_keys"),
+                "/groups" => Some("get_groups"),
+                p if p == "/kinds" || p.starts_with("/kinds/") => Some("get_kinds"),
+                p if p == "/hooks" || p.starts_with("/hooks/") => Some("get_hooks"),
+                "/trust" => Some("get_trust"),
+                "/metrics" | "/metrics/hooks" => Some("get_metrics"),
+                "/admin-auth" | "/auth" => Some("get_admin_auth"),
+                _ => Some(""),
             }
-            r if read && r.starts_with("/config/versions/") => Some("get_config"),
-            "/audit"
-            | "/audit/stream"
-            | "/audit/range"
-            | "/audit/head"
-            | "/audit/keys"
-            | "/verify"
-            | "/ledger/checkpoints"
-                if read =>
-            {
-                Some("get_audit")
-            }
-            "/records" | "/records/stream" if read => Some("get_records"),
-            "/usage" if read => Some("get_usage"),
-            "/keys" if read => Some("get_keys"),
-            "/keys" if method == "POST" => Some("post_keys"),
-            "/groups" if read => Some("get_groups"),
-            "/kinds" if read => Some("get_kinds"),
-            r if read && r.starts_with("/kinds/") => Some("get_kinds"),
-            "/hooks" if read => Some("get_hooks"),
-            r if read && r.starts_with("/hooks/") => Some("get_hooks"),
-            "/trust" if read => Some("get_trust"),
-            "/metrics" | "/metrics/hooks" if read => Some("get_metrics"),
-            "/admin-auth" | "/auth" if read => Some("get_admin_auth"),
-            _ => Some(""),
+        } else if method == "POST" && route == "/keys" {
+            Some("post_keys")
+        } else {
+            Some("")
         };
-        needed.is_none_or(|verb| !verb.is_empty() && verbs.iter().any(|held| held == verb))
+        needed.is_none_or(|v| !v.is_empty() && verbs.iter().any(|h| h == v))
     }
-    /// The caller the admin chain verified, when it may use the admin API: an operator credential holds full scope;
-    /// a non-operator identity provider is governed by `role_bindings.<idp>.<role>.admin_scope` capped by
-    /// `identity-providers.<idp>.max_admin_scope` (refused if no binding grants an `admin_scope`); a key requires
-    /// an admin grant.
+
     fn of(outcome: Outcome, keys: &busbar_engine::Keys, live: &Live) -> Option<Self> {
         match outcome {
             Outcome::Verified(Principal::Identity {
@@ -239,37 +249,36 @@ impl Who {
                 ..
             }) => {
                 let scope = if operator {
-                    "full".to_owned()
+                    "full"
                 } else {
-                    let ceiling = live
-                        .idp_max_scope
-                        .iter()
-                        .find(|(p, _)| *p == provider)
-                        .map_or("read-only", |(_, s)| s.as_str());
-                    let mut granted: Option<&str> = None;
+                    let ceil = live.idp_max_scope.iter().find(|(p, _)| *p == provider);
+                    let ceil = ceil.map_or("read-only", |(_, s)| s.as_str());
+                    let mut got = None;
                     for (m, r, s) in &live.admin_bindings {
-                        if *m == provider && (r == "*" || roles.iter().any(|held| held == r)) {
+                        if *m == provider && (r == "*" || roles.iter().any(|h| h == r)) {
                             if s == "full" {
-                                granted = Some("full");
-                            } else if granted.is_none() && s == "read-only" {
-                                granted = Some("read-only");
+                                got = Some("full");
+                            } else if got.is_none() && s == "read-only" {
+                                got = Some("read-only");
                             }
                         }
                     }
-                    match granted? {
-                        "full" if ceiling == "full" => "full".to_owned(),
-                        _ => "read-only".to_owned(),
+                    if got? == "full" && ceil == "full" {
+                        "full"
+                    } else {
+                        "read-only"
                     }
+                };
+                let kind = if operator {
+                    "operator"
+                } else {
+                    "identity_provider"
                 };
                 Some(Self {
                     principal: subject,
-                    kind: if operator {
-                        "operator"
-                    } else {
-                        "identity_provider"
-                    },
+                    kind,
                     id: provider,
-                    scope,
+                    scope: scope.into(),
                     verbs: None,
                 })
             }
@@ -278,10 +287,7 @@ impl Who {
                 admin: Some(scope),
                 ..
             }) => {
-                let key = keys.get(&id)?;
-                if key.audience.is_some() {
-                    return None;
-                }
+                let key = keys.get(&id).filter(|k| k.audience.is_none())?;
                 Some(Self {
                     principal: format!("key:{id}"),
                     kind: "key",
@@ -295,18 +301,20 @@ impl Who {
     }
 
     /// `GET /whoami`: the principal, its credential and its scope.
-    fn view(&self, require_if_match: bool) -> String {
-        let (id, provider) = match self.kind {
+    fn view(&self, req_im: bool) -> String {
+        let (id, prov) = match self.kind {
             "key" => (quote(&self.id), "null".to_owned()),
             "operator" => ("null".to_owned(), quote(&self.id)),
             _ => (quote(&self.principal), quote(&self.id)),
         };
-        let verbs_all = self.verbs.is_none();
-        format!(
-            r#"{{"principal":{},"credential":{{"kind":{},"id":{id},"provider":{provider},"expires_at":null}},"scope":{},"verbs_all":{verbs_all},"require_if_match":{require_if_match}}}"#,
+        let (p, k, s, va) = (
             quote(&self.principal),
             quote(self.kind),
             quote(&self.scope),
+            self.verbs.is_none(),
+        );
+        format!(
+            r#"{{"principal":{p},"credential":{{"kind":{k},"id":{id},"provider":{prov},"expires_at":null}},"scope":{s},"verbs_all":{va},"require_if_match":{req_im}}}"#
         )
     }
 }
@@ -336,22 +344,13 @@ pub(crate) struct LoadedPlugin {
     pub(crate) name: String,
     pub(crate) kind: &'static str,
     pub(crate) version: String,
-    pub(crate) archive_sha256: Option<String>,
 }
 
 impl LoadedPlugin {
     pub(crate) fn json(&self) -> String {
-        let sha = self
-            .archive_sha256
-            .as_deref()
-            .map_or_else(|| "null".to_owned(), quote);
-        format!(
-            r#"{{"file":{},"name":{},"kind":{},"version":{},"archive_sha256":{sha}}}"#,
-            quote(&self.file),
-            quote(&self.name),
-            quote(self.kind),
-            quote(&self.version),
-        )
+        let (f, n, k) = (quote(&self.file), quote(&self.name), quote(self.kind));
+        let v = quote(&self.version);
+        format!(r#"{{"file":{f},"name":{n},"kind":{k},"version":{v},"archive_sha256":null}}"#)
     }
 }
 
@@ -380,6 +379,10 @@ struct Live {
     require_if_match: bool,
     admin_bindings: Vec<(String, String, String)>,
     idp_max_scope: Vec<(String, String)>,
+    listeners: (String, Option<String>),
+    tls: Vec<(&'static str, Result<busbar_config::TlsRefs, String>)>,
+    admin_require_mtls: bool,
+    plugins: busbar_host::image::dir::Plugins,
 }
 
 impl Live {
@@ -389,6 +392,7 @@ impl Live {
             .into_iter()
             .filter_map(|b| b.admin_scope.map(|s| (b.member, b.role, s)))
             .collect();
+        let doc = yaml::from_str::<Value>(&settled.source.0).unwrap_or(Value::Null);
         Self {
             source: settled.source.clone(),
             providers: settled.providers.clone(),
@@ -397,6 +401,10 @@ impl Live {
             require_if_match: settled.require_if_match(),
             admin_bindings,
             idp_max_scope: settled.admin_idp_max_scopes(),
+            listeners: (settled.listen.clone(), settled.admin_listen.clone()),
+            tls: settled.tls.clone(),
+            admin_require_mtls: !matches!(doc.get("admin_require_mtls"), Some(Value::Bool(false))),
+            plugins: settled.plugins.clone(),
         }
     }
 }
@@ -448,8 +456,6 @@ pub struct Admin {
     pub(crate) hook_plugins: Vec<String>,
     /// Dynamically loaded plugins (`InfoView.build.plugins_loaded` and `GET /plugins`).
     pub(crate) loaded_plugins: Vec<LoadedPlugin>,
-    /// Optional per-hook JSON configuration schemas exposed by loaded hook plugins.
-    pub(crate) hook_schemas: Vec<(String, String)>,
     /// The grant fields a key may state: `allowed_<root term>` of each linked plane, the term as it declares it.
     /// The configuration history (`GET /config/versions`, `POST /config/rollback`).
     versions: versions::Versions,
@@ -481,40 +487,32 @@ impl Admin {
         release: &'static str,
         config_only: bool,
     ) -> Self {
-        let started_at_ms = now_ms();
-        let incarnation = busbar_crypto::random::<16>().ok().map(|bytes| hex(&bytes));
-        let verifiers = chain_verifiers(&chain);
-        let parsed_doc = yaml::from_str::<Value>(&settled.source.0).unwrap_or(Value::Null);
-        let locked = parsed_doc.at_bool("config", "locked") == Some(true);
-        let (init_settings, init_hooks) = control::overlay_caches(&parsed_doc, &["security"]);
-        // The boot's generation is version 0 of the history, capturing initial hooks.
+        let (started_at_ms, verifiers) = (now_ms(), chain_verifiers(&chain));
+        let incarnation = busbar_crypto::random::<16>().ok().map(|b| hex(&b));
+        let parsed = yaml::from_str::<Value>(&settled.source.0).unwrap_or(Value::Null);
+        let locked = parsed.at_bool("config", "locked") == Some(true);
+        let (init_settings, init_hooks) = control::overlay_caches(&parsed, &["security"]);
         let history = versions::Versions::default();
-        history.record_with(
-            0,
-            "system",
-            "boot",
-            init_hooks.clone(),
-            control::global_hooks_of(&settled.source.0),
-        );
-        let node_id = settled.node_id().or_else(|| {
+        let gh = control::global_hooks_of(&settled.source.0);
+        history.record_with(0, "system", "boot", init_hooks.clone(), gh);
+        let rnd_nid = || {
             busbar_crypto::random::<8>()
                 .ok()
                 .map(|b| format!("node_{}", hex(&b)))
-        });
-        let initial_chain = Arc::new(chain);
-        let active_chain = control::load_persisted_admin_auth(&node, &verifiers)
-            .map(Arc::new)
-            .unwrap_or_else(|| Arc::clone(&initial_chain));
+        };
+        let node_id = settled.node_id().or_else(rnd_nid);
+        let init_chain = Arc::new(chain);
+        let persisted = control::load_persisted_admin_auth(&node, &verifiers).map(Arc::new);
+        let active = persisted.unwrap_or_else(|| Arc::clone(&init_chain));
+        let prov = std::fs::read_to_string(&settled.providers_path).unwrap_or_default();
         Self {
             node,
-            chain: RwLock::new(active_chain),
+            chain: RwLock::new(active),
             admin_auth_lock: tokio::sync::Mutex::new(()),
             key_write_lock: std::sync::Mutex::new(()),
-            boot_chain: RwLock::new(initial_chain),
+            boot_chain: RwLock::new(init_chain),
             boot_source: settled.source.0.clone(),
-            live_providers: RwLock::new(
-                std::fs::read_to_string(&settled.providers_path).unwrap_or_default(),
-            ),
+            live_providers: RwLock::new(prov),
             verifiers: RwLock::new(verifiers),
             groups: Groups::from_config(&settled.source.0),
             live: RwLock::new(Live::from_settled(settled)),
@@ -534,7 +532,6 @@ impl Admin {
             auth_modules: vec!["keys".to_owned()],
             hook_plugins: Vec::new(),
             loaded_plugins: Vec::new(),
-            hook_schemas: Vec::new(),
             grants: Vec::new(),
             shapes: Vec::new(),
             versions: history,
@@ -549,10 +546,8 @@ impl Admin {
     /// Preserves the disk config source (deriving `locked` from disk, never an overlay) and live overlay catalog.
     #[must_use]
     pub fn with_boot_source(mut self, source: String, live_providers: Option<String>) -> Self {
-        self.locked = yaml::from_str::<Value>(&source)
-            .ok()
-            .and_then(|d| d.get("config")?.get("locked")?.as_bool())
-            == Some(true);
+        let d = yaml::from_str::<Value>(&source).ok();
+        self.locked = d.and_then(|v| v.at_bool("config", "locked")) == Some(true);
         self.boot_source = source;
         if let Some(p) = live_providers {
             *wlock(&self.live_providers) = p;
@@ -560,74 +555,55 @@ impl Admin {
         self
     }
 
-    /// This admin side listing the instances of the linked `images` (rc1: every linked transport image is an opened
-    /// instance named by its identity; the `store:` section is the one store instance, its plugin the linked image
-    /// its module names).
     #[must_use]
     pub fn with_images(mut self, images: &[Image]) -> Self {
+        use busbar_plugin_sdk::ffi::KindCode as K;
+        use busbar_plugin_sdk::host_side::codec::auth::decode_issued_shape;
         let instances = control::instances(images, &self.live().source.0);
         self.instances = instances;
         self.planes = planes::kinds_of(images);
-        self.grants = images
-            .iter()
-            .filter(|image| image.is_plane())
-            .filter_map(|image| image.declared().term)
-            .map(|term| format!("allowed_{term}"))
-            .collect();
-        self.shapes = images
-            .iter()
-            .filter(|i| i.kind == busbar_plugin_sdk::ffi::KindCode::Auth)
-            .filter_map(|i| {
-                let d = i.describe().ok()?;
-                busbar_plugin_sdk::host_side::codec::auth::decode_issued_shape(Records::new(&d))
-                    .ok()
-                    .flatten()
-                    .map(|(k, s)| (k.into_string(), s))
-            })
-            .collect();
-        let mut auth_mods = vec!["keys".to_owned()];
-        for i in images
-            .iter()
-            .filter(|i| i.kind == busbar_plugin_sdk::ffi::KindCode::Auth)
-        {
-            let name = i.alias.to_string();
-            if !auth_mods.iter().any(|m| m == &name) {
-                auth_mods.push(name);
+        let (mut grants, mut shapes, mut auth, mut hooks, mut loaded) = (
+            Vec::new(),
+            Vec::new(),
+            vec!["keys".to_owned()],
+            Vec::new(),
+            Vec::new(),
+        );
+        for i in images {
+            if i.is_plane() {
+                if let Some(term) = i.declared().term {
+                    grants.push(format!("allowed_{term}"));
+                }
             }
-        }
-        self.auth_modules = auth_mods;
-        let mut hooks: Vec<String> = images
-            .iter()
-            .filter(|i| i.kind == busbar_plugin_sdk::ffi::KindCode::Hook)
-            .map(|i| i.name.clone())
-            .collect();
-        hooks.sort();
-        hooks.dedup();
-        self.hook_plugins = hooks;
-        let mut loaded: Vec<LoadedPlugin> = images
-            .iter()
-            .filter(|i| !i.bundled)
-            .map(|i| {
-                use busbar_plugin_sdk::ffi::KindCode;
-                let kind = match i.kind {
-                    KindCode::Transport => "transport",
-                    KindCode::Plane => "plane",
-                    KindCode::Auth => "auth",
-                    KindCode::Store => "store",
-                    KindCode::Secret => "secret",
-                    KindCode::Hook => "hook",
-                    KindCode::Export => "export",
-                };
-                LoadedPlugin {
+            if i.kind == K::Auth {
+                if let Ok(d) = i.describe() {
+                    if let Ok(Some((k, s))) = decode_issued_shape(Records::new(&d)) {
+                        shapes.push((k.into_string(), s));
+                    }
+                }
+                let name = i.alias.to_string();
+                if !auth.contains(&name) {
+                    auth.push(name);
+                }
+            } else if i.kind == K::Hook {
+                hooks.push(i.name.clone());
+            }
+            if !i.bundled {
+                loaded.push(LoadedPlugin {
                     file: i.alias.to_string(),
                     name: i.name.clone(),
-                    kind,
+                    kind: busbar_host::image::kind_str(i.kind),
                     version: i.version.clone(),
-                    archive_sha256: None,
-                }
-            })
-            .collect();
+                });
+            }
+        }
+        hooks.sort();
+        hooks.dedup();
         loaded.sort_by(|a, b| a.file.cmp(&b.file));
+        self.grants = grants;
+        self.shapes = shapes;
+        self.auth_modules = auth;
+        self.hook_plugins = hooks;
         self.loaded_plugins = loaded;
         self
     }
@@ -728,10 +704,8 @@ impl Admin {
     /// Audits a rejected non-read key route attempt (`key.create`, `key.update`, `key.delete`, `key.rotate`, `key.revoke`).
     /// Applied mutations commit their audit row atomically inside `Keys` in the same store transaction.
     fn audit_key_rejected(&self, who: &Who, method: &str, route: &str) {
-        let (act, res) = match (
-            method,
-            route.strip_prefix("/keys/").map(|r| (r, r.split_once('/'))),
-        ) {
+        let rest = route.strip_prefix("/keys/").map(|r| (r, r.split_once('/')));
+        let (act, res) = match (method, rest) {
             ("POST", None) if route == "/keys" => ("key.create", "key".to_owned()),
             ("PATCH", Some((r, None))) => ("key.update", format!("key:{r}")),
             ("DELETE", Some((r, None))) => ("key.delete", format!("key:{r}")),
@@ -740,34 +714,30 @@ impl Admin {
             (_, Some((r, _))) => ("key.mutate", format!("key:{r}")),
             _ => ("key.mutate", "key".to_owned()),
         };
-        if let Err(why) = self
+        let r = self
             .node
             .ledger()
-            .try_admin(act, &res, "rejected", &who.principal)
-        {
+            .try_admin(act, &res, "rejected", &who.principal);
+        if let Err(why) = r {
             eprintln!("ERROR busbar: audit persist failed action={act} resource={res} error={why}");
         }
     }
 
     fn denied(&self, who: &Who, method: &str, route: &str) -> Option<Answer> {
-        let forbidden = (!matches!(method, "GET" | "HEAD") && who.scope != "full")
+        let deny = (!matches!(method, "GET" | "HEAD") && who.scope != "full")
             || !who.permits(method, route);
-        if !forbidden {
+        if !deny {
             return None;
         }
+        let c = budget::Class::Forbidden;
         if is_key_mutation(method, route)
-            && self
-                .budget
-                .check(&who.principal, budget::Class::Forbidden, now_secs())
+            && self.budget.check(&who.principal, c, now_secs())
                 == (budget::Check::Denied { first: true })
         {
             self.audit_key_rejected(who, method, route);
         }
-        Some(Answer::refuse(
-            403,
-            "forbidden",
-            "admin credential does not hold the required permission",
-        ))
+        let msg = "admin credential does not hold the required permission";
+        Some(Answer::refuse(403, "forbidden", msg))
     }
 
     /// The engine's ledger judges the group tree in force: taken again after a write published a generation.
@@ -792,93 +762,82 @@ impl Admin {
     /// rc1's `If-Match` precondition on a config write: absent or `*` passes; anything but the quoted config ETag in
     /// force is refused.
     fn precondition(&self, head: Records<'_>) -> Result<(), Answer> {
-        check_etag(
-            header(head, "if-match"),
-            self.live().require_if_match,
-            "config",
-            || Some(self.etag()),
-        )
+        let req = self.live().require_if_match;
+        check_etag(header(head, "if-match"), req, "config", || {
+            Some(self.etag())
+        })
     }
 
     /// `GET /info`: live `InfoView` with real deployment/node identity, Ed25519 engine identity proof,
     /// config digest, build surface, and readiness invariant (`ready == reasons.is_empty()`).
     fn info(&self) -> String {
         let reasons = self.node.readiness_reasons();
-        let ready = reasons.is_empty();
-        let reasons_json: Vec<String> = reasons.into_iter().map(quote).collect();
-        let dep = busbar_host::deployment_id();
-        let digest = self.config_digest();
-        let observed_at_ms = now_ms();
-        let identity_json = self
-            .incarnation
-            .as_deref()
-            .and_then(|inc| {
-                self.node.keys().engine_identity_proof(
-                    dep.as_deref().unwrap_or(""),
-                    self.node_id.as_deref().unwrap_or(""),
-                    inc,
-                    observed_at_ms,
-                )
-            })
-            .map_or_else(
-                || "null".to_owned(),
-                |(identity, pk, sig)| {
-                    format!(
-                        r#"{{"identity":{},"public_key":{},"observed_at_ms":{observed_at_ms},"signature":{}}}"#,
-                        quote(&identity),
-                        quote(&pk),
-                        quote(&sig),
-                    )
-                },
+        let (ready, dep, digest, ts) = (
+            reasons.is_empty(),
+            busbar_host::deployment_id(),
+            self.config_digest(),
+            now_ms(),
+        );
+        let reasons_j: Vec<String> = reasons.into_iter().map(quote).collect();
+        let proof = self.incarnation.as_deref().and_then(|inc| {
+            let (d, n) = (
+                dep.as_deref().unwrap_or(""),
+                self.node_id.as_deref().unwrap_or(""),
             );
-        let opt_q = |s: Option<&str>| s.map_or_else(|| "null".to_owned(), quote);
-        let q_join = |xs: &[String]| xs.iter().map(|s| quote(s)).collect::<Vec<_>>().join(",");
-        let loaded: Vec<String> = self.loaded_plugins.iter().map(LoadedPlugin::json).collect();
-        let mut body = String::with_capacity(1024);
-        let _ = write!(
-            body,
-            r#"{{"version":{},"api_revision":{API_REVISION},"deployment_id":{},"node_id":{},"engine_identity":{identity_json},"build":{{"arch":{},"auth_modules":[{}],"hook_plugins":[{}],"plugins_loaded":[{}],"weighted_floor":true}},"incarnation":{},"started_at_ms":{},"config_generation":{},"config_digest":{},"warnings":["#,
+            self.node.keys().engine_identity_proof(d, n, inc, ts)
+        });
+        let id_j = proof.map_or_else(
+            || "null".to_owned(),
+            |(id, pk, sig)| {
+                let (qi, qp, qs) = (quote(&id), quote(&pk), quote(&sig));
+                format!(r#"{{"identity":{qi},"public_key":{qp},"observed_at_ms":{ts},"signature":{qs}}}"#)
+            },
+        );
+        let qj = |xs: &[String]| xs.iter().map(|s| quote(s)).collect::<Vec<_>>().join(",");
+        let pl: Vec<String> = self.loaded_plugins.iter().map(LoadedPlugin::json).collect();
+        let (ver, dep_q, nid_q) = (
             quote(self.release),
-            opt_q(dep.as_deref()),
-            opt_q(self.node_id.as_deref()),
+            opt_quote(dep.as_deref()),
+            opt_quote(self.node_id.as_deref()),
+        );
+        let (arch, am, hp) = (
             quote(std::env::consts::ARCH),
-            q_join(&self.auth_modules),
-            q_join(&self.hook_plugins),
-            loaded.join(","),
-            opt_q(self.incarnation.as_deref()),
+            qj(&self.auth_modules),
+            qj(&self.hook_plugins),
+        );
+        let (pl_j, inc_q, gen, dig_q) = (
+            pl.join(","),
+            opt_quote(self.incarnation.as_deref()),
+            self.groups.generation(),
+            quote(&digest),
+        );
+        let (st, r_j, vm, val) = (
             self.started_at_ms,
-            self.groups.generation(),
-            quote(&digest),
-        );
-        if self.config_only {
-            let _ = write!(
-                body,
-                r#"{{"code":"overlay_ignored","message":"booted with --config-only: the persisted config overlay was not merged; a later reload or apply re-merges it","since_ms":{}}}"#,
-                self.started_at_ms
-            );
-        }
-        let _ = write!(
-            body,
-            r#"],"readiness":{{"ready":{ready},"reasons":[{}]}},"crypto":{{"validated_mode":{},"validation":{}}}}}"#,
-            reasons_json.join(","),
+            reasons_j.join(","),
             busbar_crypto::VALIDATED_MODE,
-            busbar_crypto::VALIDATION.map_or_else(|| "null".to_owned(), quote),
+            opt_quote(busbar_crypto::VALIDATION),
         );
-        body
-    }
-
-    /// `GET /config`: the effective configuration this core runs.
-    fn config(&self) -> String {
-        let digest = self.config_digest();
+        let warn = if self.config_only {
+            format!(
+                r#"{{"code":"overlay_ignored","message":"booted with --config-only: the persisted config overlay was not merged; a later reload or apply re-merges it","since_ms":{st}}}"#
+            )
+        } else {
+            String::new()
+        };
         format!(
-            r#"{{"version":1,"config_generation":{},"config_digest":{},{}}}"#,
-            self.groups.generation(),
-            quote(&digest),
-            self.live().configured
+            r#"{{"version":{ver},"api_revision":{API_REVISION},"deployment_id":{dep_q},"node_id":{nid_q},"engine_identity":{id_j},"build":{{"arch":{arch},"auth_modules":[{am}],"hook_plugins":[{hp}],"plugins_loaded":[{pl_j}],"weighted_floor":true}},"incarnation":{inc_q},"started_at_ms":{st},"config_generation":{gen},"config_digest":{dig_q},"warnings":[{warn}],"readiness":{{"ready":{ready},"reasons":[{r_j}]}},"crypto":{{"validated_mode":{vm},"validation":{val}}}}}"#
         )
     }
 
-    /// `POST /auth/cache/flush`: flushes auth caches (replay window + key store snapshot) and reports outcome.
+    fn config(&self) -> String {
+        let (gen, dig, cfg) = (
+            self.groups.generation(),
+            quote(&self.config_digest()),
+            &self.live().configured,
+        );
+        format!(r#"{{"version":1,"config_generation":{gen},"config_digest":{dig},{cfg}}}"#)
+    }
+
     fn flush_auth_cache(&self, body: &[u8]) -> Answer {
         let module = if body.is_empty() {
             None
@@ -898,16 +857,10 @@ impl Admin {
             }
         };
         self.node.keys().flush_caches();
-        Answer::new(
-            200,
-            format!(
-                r#"{{"flushed":true,"module":{}}}"#,
-                module.as_deref().map_or_else(|| "null".to_owned(), quote)
-            ),
-        )
+        let m = opt_quote(module.as_deref());
+        Answer::new(200, format!(r#"{{"flushed":true,"module":{m}}}"#))
     }
 
-    /// `POST /restart`: drains the node and signals graceful exit when `confirm: true` or a supervisor is detected.
     fn restart(&self, body: &[u8]) -> Answer {
         let mut confirm = false;
         if !body.is_empty() {
@@ -922,19 +875,17 @@ impl Admin {
                             return Answer::bad("malformed_body", "`confirm` must be a boolean")
                         }
                     },
-                    other => {
+                    o => {
                         return Answer::bad(
                             "malformed_body",
-                            format!("unknown field `{other}`, expected `confirm`"),
+                            format!("unknown field `{o}`, expected `confirm`"),
                         )
                     }
                 }
             }
         }
-        let supervised = std::env::var_os("NOTIFY_SOCKET").is_some()
-            || std::env::var_os("INVOCATION_ID").is_some()
-            || std::env::var_os("KUBERNETES_SERVICE_HOST").is_some();
-        if !confirm && !supervised {
+        let env = ["NOTIFY_SOCKET", "INVOCATION_ID", "KUBERNETES_SERVICE_HOST"];
+        if !confirm && !env.iter().any(|k| std::env::var_os(k).is_some()) {
             return Answer::conflict(
                 "supervisor_not_detected",
                 "no process supervisor detected; pass {\"confirm\":true} to confirm draining and exiting",
@@ -942,13 +893,11 @@ impl Admin {
         }
         self.node.stop();
         busbar_host::carriers::request_shutdown();
+        let inc = opt_quote(self.incarnation.as_deref());
         Answer::new(
             200,
             format!(
-                r#"{{"restarting":true,"incarnation_before":{},"note":"draining live requests and exiting for supervisor restart"}}"#,
-                self.incarnation
-                    .as_deref()
-                    .map_or_else(|| "null".to_owned(), quote),
+                r#"{{"restarting":true,"incarnation_before":{inc},"note":"draining live requests and exiting for supervisor restart"}}"#
             ),
         )
     }
@@ -966,25 +915,28 @@ impl Admin {
                 || (route.starts_with("/config/") && route != "/config/validate")
                 || route.starts_with("/hooks")
                 || route.starts_with("/overlay/"));
+        let head = Records::new(&request.head);
         if config_write {
             if self.locked {
                 return control::locked_refusal();
             }
-            if let Err(refused) = self.precondition(Records::new(&request.head)) {
+            if let Err(refused) = self.precondition(head) {
                 return refused;
             }
         }
         let body = request.body.as_slice();
-        let query = method_and_target(Records::new(&request.head))
+        let query = method_and_target(head)
             .1
             .split_once('?')
             .map_or("", |(_, q)| q);
         let tagged = |answer: Answer| answer.tagged(self.etag());
-        match (method, route) {
+        let (m, r, q) = (method, route, query);
+        let (k, g) = (self.node.keys(), &self.groups);
+        match (m, r) {
             ("GET" | "HEAD", "/openapi.json") => Answer::new(200, OPENAPI),
             ("GET" | "HEAD", "/info") => Answer::new(200, self.info()),
             ("GET" | "HEAD", "/config") => tagged(Answer::new(200, self.config())),
-            ("GET" | "HEAD", "/config/diff") => tagged(self.versions.diff(query)),
+            ("GET" | "HEAD", "/config/diff") => tagged(self.versions.diff(q)),
             ("GET" | "HEAD", "/config/settings") => tagged(self.get_settings()),
             ("POST", "/config/validate") => self.validate_config(body),
             ("GET" | "HEAD", "/auth" | "/admin-auth") => tagged(self.admin_auth()),
@@ -993,119 +945,81 @@ impl Admin {
             ("GET" | "HEAD", "/whoami") => Answer::new(200, who.view(self.live().require_if_match)),
             ("GET" | "HEAD", "/config/versions") => self.versions.list(),
             ("GET" | "HEAD", "/hooks") => self.hooks(),
-            ("GET" | "HEAD", "/kinds") => planes::list(&self.planes, &self.node.servings(), query),
+            ("GET" | "HEAD", "/kinds") => planes::list(&self.planes, &self.node.servings(), q),
             _ => {
-                if let Some(answer) = route
+                let lei = header(head, "last-event-id");
+                if let Some(a) = r
                     .strip_prefix("/config/versions/")
                     .filter(|_| read)
                     .map(|v| self.versions.one(v))
-                    .or_else(|| self.route_hooks(method, route, body))
-                    .or_else(|| self.route_overlay_and_plugins(method, route, body))
-                    .or_else(|| {
-                        planes::instances(&self.planes, &self.node.servings(), method, route)
-                    })
+                    .or_else(|| self.route_hooks(m, r, body))
+                    .or_else(|| self.route_overlay_and_plugins(m, r, body))
+                    .or_else(|| planes::instances(&self.planes, &self.node.servings(), m, r))
+                    .or_else(|| control::kinds(&self.instances, self.started_at_ms, m, r))
+                    .or_else(|| streams::open(r, q, lei).filter(|_| read))
+                    .or_else(|| usage::route(&self.node, r, request).filter(|_| read))
                 {
-                    return answer;
+                    return a;
                 }
-                if let Some(answer) = self.groups.route(self.node.keys(), method, route, body) {
+                if let Some(answer) = g.route(k, m, r, body) {
                     let ok = answer.status < 300;
                     if !read {
-                        let action = match method {
+                        let act = match m {
                             "POST" => "group.create",
                             "DELETE" => "group.delete",
                             _ => "group.update",
                         };
-                        let outcome = if ok { "applied" } else { "rejected" };
-                        self.node
-                            .ledger()
-                            .admin(action, route, outcome, &who.principal);
+                        let out = if ok { "applied" } else { "rejected" };
+                        self.node.ledger().admin(act, r, out, &who.principal);
                         if ok {
-                            if let Some(summary) = versions::group_write(method, route, body) {
-                                self.versions.record(
-                                    self.groups.generation(),
-                                    &who.principal,
-                                    &summary,
-                                );
+                            if let Some(s) = versions::group_write(m, r, body) {
+                                self.versions.record(g.generation(), &who.principal, &s);
                             }
                         }
                     }
                     return if ok || read { tagged(answer) } else { answer };
                 }
-                let resume = header(Records::new(&request.head), "last-event-id");
-                if let Some(answer) =
-                    control::kinds(&self.instances, self.started_at_ms, method, route)
-                        .or_else(|| streams::open(route, query, resume).filter(|_| read))
-                        .or_else(|| usage::route(&self.node, route, request).filter(|_| read))
-                {
-                    return answer;
-                }
                 let audit = Some((self.node.ledger(), who.principal.as_str()));
-                let is_mint = (method, route) == ("POST", "/keys");
-                let is_rotate =
-                    method == "POST" && route.starts_with("/keys/") && route.ends_with("/rotate");
+                let is_mint = (m, r) == ("POST", "/keys");
+                let is_rot = m == "POST" && r.starts_with("/keys/") && r.ends_with("/rotate");
                 let run_keys = || {
-                    if (is_mint || (method == "PATCH" && route.starts_with("/keys/")))
+                    if (is_mint || (m == "PATCH" && r.starts_with("/keys/")))
                         && keys::misnamed_grant(&self.grants, body)
                     {
                         Answer::new(400, "")
                     } else if is_mint {
-                        keys::mint_issuing_audited(
-                            self.node.keys(),
-                            &self.groups,
-                            body,
-                            &self.shapes,
-                            (who.scope.as_str(), who.verbs.as_deref()),
-                            audit,
-                        )
+                        let caller = (who.scope.as_str(), who.verbs.as_deref());
+                        keys::mint_issuing_audited(k, g, body, &self.shapes, caller, audit)
                     } else {
-                        keys::route_query(
-                            self.node.keys(),
-                            &self.groups,
-                            method,
-                            route,
-                            query,
-                            body,
-                            audit,
-                        )
-                        .unwrap_or_else(|| Answer::new(404, ""))
+                        keys::route_query(k, g, m, r, q, body, audit)
+                            .unwrap_or_else(|| Answer::new(404, ""))
                     }
                 };
-                let (answer, replayed) = if is_mint || is_rotate {
-                    keys::with_idempotency(
-                        self.node.store(),
-                        &who.principal,
-                        method,
-                        route,
-                        raw_header(Records::new(&request.head), "idempotency-key"),
-                        body,
-                        run_keys,
-                    )
-                    .await
+                let (answer, replayed) = if is_mint || is_rot {
+                    let (st, ik) = (self.node.store(), raw_header(head, "idempotency-key"));
+                    keys::with_idempotency(st, &who.principal, m, r, ik, body, run_keys).await
                 } else {
-                    let _key_guard =
-                        is_key_mutation(method, route).then(|| lock_of(&self.key_write_lock));
-                    if matches!(method, "PATCH" | "DELETE") {
-                        if let Some(key_id) = route
+                    let _g = is_key_mutation(m, r).then(|| lock_of(&self.key_write_lock));
+                    if matches!(m, "PATCH" | "DELETE") {
+                        let kid = r
                             .strip_prefix("/keys/")
-                            .filter(|r| !r.is_empty() && !r.contains('/'))
-                        {
-                            if let Err(refused) = keys::check_key_if_match(
-                                self.node.keys(),
-                                key_id,
-                                header(Records::new(&request.head), "if-match"),
-                                self.live().require_if_match,
-                            ) {
-                                return refused;
+                            .filter(|x| !x.is_empty() && !x.contains('/'));
+                        if let Some(id) = kid {
+                            let im = header(head, "if-match");
+                            if let Err(e) =
+                                keys::check_key_if_match(k, id, im, self.live().require_if_match)
+                            {
+                                return e;
                             }
                         }
                     }
                     (run_keys(), false)
                 };
-                if !replayed && is_key_mutation(method, route) {
+                if !replayed && is_key_mutation(m, r) {
                     if answer.status < 300 {
                         self.node.ledger().seal_admin(answer.status);
                     } else if !keys::is_indeterminate(&answer) {
-                        self.audit_key_rejected(who, method, route);
+                        self.audit_key_rejected(who, m, r);
                     }
                 }
                 answer
@@ -1124,6 +1038,10 @@ impl Exchange for Admin {
             .filter(|rest| rest.is_empty() || rest.starts_with('/'));
         if let Some((status, body)) = self.node.probe(method, path) {
             whole(out, status, TEXT, body, &[]);
+        } else if request.budget_exhausted {
+            whole(out, 503, JSON, UNAVAILABLE, &[("retry-after", b"1")]);
+        } else if request.over {
+            whole(out, 413, JSON, TOO_LARGE, &[]);
         } else if let Some(owner) = self
             .issuer
             .as_deref()
@@ -1134,18 +1052,19 @@ impl Exchange for Admin {
                 Some(who) if who.scope == "full" && who.permits(method, path) => {
                     let opened = owner.operator(method, target, request).await;
                     let opened = opened.unwrap_or_else(issuer::not_found);
-                    let fields: Vec<(&str, &[u8])> = opened
+                    let f: Vec<_> = opened
                         .fields
                         .iter()
-                        .map(|(name, value)| (name.as_str(), value.as_slice()))
+                        .map(|(n, v)| (n.as_str(), v.as_slice()))
                         .collect();
-                    whole(out, opened.status, &opened.kind, &opened.body, &fields);
+                    whole(out, opened.status, &opened.kind, &opened.body, &f);
                 }
                 who => self.write_refusal(out, if who.is_some() { 403 } else { 401 }),
             }
         } else if let Some(route) = route {
             let who = self.who_req(request);
             let id = format!("r_{:016x}", self.next_id.fetch_add(1, Ordering::Relaxed));
+            let n = &self.node;
             let mut answer = match &who {
                 Some(who) => {
                     if let Some(refused) = self.denied(who, method, route) {
@@ -1157,62 +1076,46 @@ impl Exchange for Admin {
                         refused
                     } else {
                         let p = (who.principal.as_str(), who.scope == "full");
-                        let answer = if let Some(a) =
-                            Box::pin(trust::route(&self.node, p, method, route, request)).await
-                        {
-                            a
-                        } else if let Some(a) =
-                            Box::pin(rates::route(&self.node, p, method, route, request)).await
-                        {
-                            a
-                        } else if let Some(a) =
-                            Box::pin(self.config_write(who, method, route, request)).await
-                        {
-                            a
-                        } else {
-                            Box::pin(self.route_async(who, method, route, request)).await
+                        let (m, r, q) = (method, route, request);
+                        let mut a = Box::pin(trust::route(n, p, m, r, q)).await;
+                        if a.is_none() {
+                            a = Box::pin(rates::route(n, p, m, r, q)).await;
+                        }
+                        if a.is_none() {
+                            a = Box::pin(self.config_write(who, m, r, q)).await;
+                        }
+                        let answer = match a {
+                            Some(x) => x,
+                            None => Box::pin(self.route_async(who, m, r, q)).await,
                         };
                         self.meter_groups();
                         answer
                     }
                 }
                 None => {
-                    let retired_reject = self.retired_header.and_then(|retired| {
-                        let has = header(head, retired).is_some();
+                    let retired = self.retired_header.and_then(|r| {
+                        let has = header(head, r).is_some();
                         if has {
-                            eprintln!(
-                                " WARN busbar: admin request presented retired header {retired}"
-                            );
+                            eprintln!(" WARN busbar: admin request presented retired header {r}");
                         }
-                        (has && header(head, "authorization").is_none()).then_some(retired)
+                        (has && header(head, "authorization").is_none()).then_some(r)
                     });
-                    if let Some(retired) = retired_reject {
-                        self.node.ledger().admin(
-                            "admin.retired_header",
-                            retired,
-                            "rejected",
-                            "anonymous",
-                        );
-                        Answer::refuse(
-                            401,
-                            "credential_invalid",
-                            format!(
-                                "{retired} is retired; send the operator credential in Authorization: Bearer <token>"
-                            ),
-                        )
-                    } else if let Some(reason) = self.node.keys().admin_cred_reason(head) {
+                    if let Some(r) = retired {
+                        n.ledger()
+                            .admin("admin.retired_header", r, "rejected", "anonymous");
+                        let msg = format!("{r} is retired; send the operator credential in Authorization: Bearer <token>");
+                        Answer::refuse(401, "credential_invalid", msg)
+                    } else if let Some(reason) = n.keys().admin_cred_reason(head) {
                         Answer::refuse(401, reason, "missing or invalid admin credential (Bearer)")
                     } else {
                         Answer::new(401, "")
                     }
                 }
             };
-            // Core's own routes first: only a path core does not serve may be a plane's admin verb (its `connect`), which
-            // answers in the plane's own words, for a caller of full scope.
             let unserved =
                 answer.status == 404 && answer.refusal.is_none() && answer.body.is_empty();
             if unserved
-                && who.as_ref().is_some_and(|who| who.scope == "full")
+                && who.as_ref().is_some_and(|w| w.scope == "full")
                 && Box::pin(self.node.admin_verb(method, route, request, out)).await
             {
                 if let Err(why) = out.flush().await {
@@ -1220,24 +1123,23 @@ impl Exchange for Admin {
                 }
                 return;
             }
-            // An asynchronous read answered whole (it may scan the journal or long-poll), not a stream.
             match answer.stream.as_deref() {
                 Some(streams::Feed::Range { query }) => {
-                    let query = query.clone();
-                    answer = usage::range(&self.node, &query).await;
+                    answer = usage::range(&self.node, &query.clone()).await
                 }
                 Some(streams::Feed::RecordsWait { query, wait_secs }) => {
-                    let (query, wait_secs) = (query.clone(), *wait_secs);
-                    answer = usage::records_wait(&self.node, &query, wait_secs).await;
+                    let (q, w) = (query.clone(), *wait_secs);
+                    answer = usage::records_wait(&self.node, &q, w).await;
                 }
                 _ => {}
             }
             if let Some(feed) = answer.stream.take() {
                 return streams::serve(&self.node, *feed, &id, out).await;
             }
-            let body = match answer.status {
-                400.. => Cow::Owned(refusal(&answer, &id)),
-                _ => answer.body,
+            let body = if answer.status >= 400 {
+                Cow::Owned(refusal(&answer, &id))
+            } else {
+                answer.body
             };
             let mut extra = vec![("x-request-id", id.as_bytes())];
             if answer.status == 401 {
@@ -1246,25 +1148,18 @@ impl Exchange for Admin {
             if let Some(etag) = &answer.etag {
                 extra.push(("etag", etag.as_bytes()));
             }
-            for (name, value) in &answer.fields {
-                extra.push((*name, value.as_bytes()));
-            }
+            extra.extend(answer.fields.iter().map(|(n, v)| (*n, v.as_bytes())));
             whole(out, answer.status, JSON, &body, &extra);
-        } else if method == "GET" {
-            if path == "/metrics"
+        } else if method == "GET"
+            && (path == "/metrics"
                 || path == "/metrics/hooks"
-                || self.exports.as_deref().is_some_and(|h| h.has_scope(path))
-            {
-                self.serve_metrics(request, path, out);
-            } else if path.starts_with("/metrics/")
-                || issuer::owns_path(path)
-                || path.starts_with("/.well-known/")
-            {
-                self.write_refusal(out, 404);
-            } else {
-                self.write_refusal(out, 401);
-            }
-        } else if issuer::owns_path(path) || path.starts_with("/.well-known/") {
+                || self.exports.as_deref().is_some_and(|h| h.has_scope(path)))
+        {
+            self.serve_metrics(request, path, out);
+        } else if (method == "GET" && path.starts_with("/metrics/"))
+            || issuer::owns_path(path)
+            || path.starts_with("/.well-known/")
+        {
             self.write_refusal(out, 404);
         } else {
             self.write_refusal(out, 401);
@@ -1285,53 +1180,54 @@ impl Admin {
             return self.write_refusal(out, 403);
         }
         if rlock(&self.live).telemetry_disabled {
-            return self.write_answer(
-                out,
-                &Answer::refuse(503, "telemetry_disabled", "telemetry is disabled"),
-            );
+            let a = Answer::refuse(503, "telemetry_disabled", "telemetry is disabled");
+            return self.write_answer(out, &a);
         }
         let repr = negotiate_metrics(header(head, "accept"));
+        let gzip = accepts_gzip(header(head, "accept-encoding"));
         if repr != MetricsRepr::Json {
             if let Some(res) = self.exports.as_deref().and_then(|h| h.render_scope(path)) {
                 return match res {
-                    Ok((ct, b)) => {
-                        whole(out, 200, ct.as_bytes(), &String::from_utf8_lossy(&b), &[])
+                    Ok((ct, b)) if repr == MetricsRepr::OpenMetrics && !ct.contains("json") => {
+                        let om = text_to_openmetrics(&String::from_utf8_lossy(&b));
+                        write_metrics_response(out, OPENMETRICS_CT, om.as_bytes(), gzip);
                     }
-                    Err(why) => whole(
-                        out,
-                        500,
-                        JSON,
-                        &format!(
+                    Ok((ct, b)) => write_metrics_response(out, ct.as_bytes(), &b, gzip),
+                    Err(why) => {
+                        let m = format!(
                             r#"{{"error":{{"code":"export_failed","message":{}}}}}"#,
                             quote(&why)
-                        ),
-                        &[],
-                    ),
+                        );
+                        whole(out, 500, JSON, &m, &[]);
+                    }
                 };
             }
         }
-        let mut families = busbar_engine::metrics::registry().default_families();
+        let mut fams = busbar_engine::metrics::registry().default_families();
         if path == "/metrics/hooks" {
-            families.retain(|f| f.name.starts_with("busbar_hook_"));
+            fams.retain(|f| f.name.starts_with("busbar_hook_"));
         }
-        let (ct, body) = render_builtin_metrics(&families, repr);
-        whole(out, 200, ct, &body, &[]);
+        let (ct, body) = render_builtin_metrics(&fams, repr);
+        write_metrics_response(out, ct, body.as_bytes(), gzip);
     }
 
     fn write_answer<R: Respond>(&self, out: &mut R, answer: &Answer) {
         let id = format!("r_{:016x}", self.next_id.fetch_add(1, Ordering::Relaxed));
         let body = refusal(answer, &id);
-        let mut extra = vec![("x-request-id", id.as_bytes())];
-        if answer.status == 401 {
-            extra.push(("www-authenticate", CHALLENGE));
-        }
-        whole(out, answer.status, JSON, &body, &extra);
+        let all = [
+            ("x-request-id", id.as_bytes()),
+            ("www-authenticate", CHALLENGE),
+        ];
+        let n = usize::from(answer.status == 401) + 1;
+        whole(out, answer.status, JSON, &body, &all[..n]);
     }
 
     fn write_refusal<R: Respond>(&self, out: &mut R, status: u16) {
         self.write_answer(out, &Answer::new(status, ""));
     }
 }
+
+const OPENMETRICS_CT: &[u8] = b"application/openmetrics-text; version=1.0.0; charset=utf-8";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MetricsRepr {
@@ -1340,25 +1236,176 @@ enum MetricsRepr {
     Json,
 }
 
-fn negotiate_metrics(accept: Option<&str>) -> MetricsRepr {
-    for item in accept.unwrap_or("").split(',') {
-        let mut p = item.split(';');
-        let media = p.next().unwrap_or("").trim();
-        if p.any(|x| {
-            x.trim()
-                .strip_prefix("q=")
-                .is_some_and(|q| q.trim().parse::<f64>().is_ok_and(|v| v <= 0.0))
-        }) {
-            continue;
+fn parse_q<'a>(params: impl Iterator<Item = &'a str>) -> Option<f64> {
+    let mut q = 1.0_f64;
+    for (k, v) in params.filter_map(|p| p.split_once('=')) {
+        if k.trim().eq_ignore_ascii_case("q") {
+            let x: f64 = v.trim().parse().ok()?;
+            q = (0.0..=1.0).contains(&x).then_some(x)?;
         }
-        match media.to_ascii_lowercase().as_str() {
-            "application/json" => return MetricsRepr::Json,
-            "application/openmetrics-text" => return MetricsRepr::OpenMetrics,
-            "text/plain" => return MetricsRepr::PlainText,
+    }
+    Some(q)
+}
+
+fn ver_ok(p: std::str::Split<'_, char>, ok: &[&str]) -> bool {
+    p.filter_map(|x| x.split_once('=')).all(|(k, v)| {
+        !k.trim().eq_ignore_ascii_case("version") || ok.contains(&v.trim().trim_matches('"'))
+    })
+}
+
+/// RFC 9110 §12.5.1: each representation takes the q of its most specific matching range; the highest q wins,
+/// then the more specific range, then the earlier one. No acceptable match serves the 0.0.4 text default.
+fn negotiate_metrics(accept: Option<&str>) -> MetricsRepr {
+    use MetricsRepr::{Json, OpenMetrics as Om, PlainText as Pt};
+    let mut got = [(0u8, 0.0_f64, usize::MAX); 3];
+    for (pos, item) in accept.unwrap_or("").split(',').enumerate() {
+        let mut p = item.split(';');
+        let media = p.next().unwrap_or("").trim().to_ascii_lowercase();
+        let Some(q) = parse_q(p.clone()) else {
+            continue;
+        };
+        let hits: &[(usize, u8)] = match media.as_str() {
+            "*/*" => &[(0, 1), (1, 1), (2, 1)],
+            "text/*" => &[(0, 2)],
+            "application/*" => &[(1, 2), (2, 2)],
+            "text/plain" if ver_ok(p.clone(), &["0.0.4", "1.0.0"]) => &[(0, 3)],
+            "application/openmetrics-text" if ver_ok(p.clone(), &["1.0.0", "0.0.1"]) => &[(1, 3)],
+            "application/json" => &[(2, 3)],
+            _ => continue,
+        };
+        for &(i, s) in hits {
+            if (s, q) > (got[i].0, got[i].1) {
+                got[i] = (s, q, pos);
+            }
+        }
+    }
+    let mut best = ((0.0, 0u8, 0usize), Pt);
+    for (i, r) in [Pt, Om, Json].into_iter().enumerate() {
+        let key = (got[i].1, got[i].0, usize::MAX - got[i].2);
+        if key > best.0 {
+            best = (key, r);
+        }
+    }
+    best.1
+}
+
+fn accepts_gzip(enc: Option<&str>) -> bool {
+    let (mut gz, mut any) = (None, None);
+    for i in enc.unwrap_or("").split(',') {
+        let mut p = i.split(';');
+        match p.next().unwrap_or("").trim().to_ascii_lowercase().as_str() {
+            "gzip" | "x-gzip" => gz = gz.or(parse_q(p)),
+            "*" => any = any.or(parse_q(p)),
             _ => {}
         }
     }
-    MetricsRepr::PlainText
+    gz.or(any).is_some_and(|q| q > 0.0)
+}
+
+/// Convert 0.0.4 text exposition into OpenMetrics 1.0.0 ABNF text exposition.
+fn text_to_openmetrics<'b>(body: &'b str) -> String {
+    let counters: std::collections::BTreeSet<&str> = body
+        .lines()
+        .filter_map(|l| l.strip_prefix("# TYPE ")?.split_once(' '))
+        .filter_map(|(n, t)| (t.trim() == "counter").then_some(n))
+        .collect();
+    let base = |n: &'b str| match n.strip_suffix("_total") {
+        Some(b) if counters.contains(n) => b,
+        _ => n,
+    };
+    let mut out = String::with_capacity(body.len() + 16);
+    for line in body.lines().map(str::trim) {
+        if let Some(rest) = line.strip_prefix("# TYPE ") {
+            let mut p = rest.split_whitespace();
+            let _ = match (p.next(), p.next()) {
+                (Some(n), Some("counter")) => writeln!(out, "# TYPE {} counter", base(n)),
+                (Some(n), Some("untyped")) => writeln!(out, "# TYPE {n} unknown"),
+                (Some(n), Some(t)) => writeln!(out, "# TYPE {n} {t}"),
+                _ => Ok(()),
+            };
+        } else if let Some((n, h)) = line.strip_prefix("# HELP ").and_then(|r| r.split_once(' ')) {
+            let _ = write!(out, "# HELP {} ", base(n));
+            let mut bs = false;
+            for ch in h.chars() {
+                if ch == '"' && !bs {
+                    out.push('\\');
+                }
+                bs = ch == '\\' && !bs;
+                out.push(ch);
+            }
+            out.push('\n');
+        } else if let Some((n, u)) = line.strip_prefix("# UNIT ").and_then(|r| r.split_once(' ')) {
+            let _ = writeln!(out, "# UNIT {} {u}", base(n));
+        } else if !line.is_empty() && !line.starts_with('#') {
+            let i = line.find(['{', ' ', '\t']).unwrap_or(line.len());
+            let (m, r) = line.split_at(i);
+            let add = counters.contains(m) && !m.ends_with("_total");
+            let s = if add { "_total" } else { "" };
+            let _ = writeln!(out, "{m}{s}{r}");
+        }
+    }
+    out.push_str("# EOF\n");
+    out
+}
+
+/// Pure-std RFC 1952 gzip over RFC 1951 stored blocks (outbound only; zero decompression crate).
+fn gzip_stored(input: &[u8]) -> Vec<u8> {
+    let mut crc = !0u32;
+    for &b in input {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xedb8_8320 & 0u32.wrapping_sub(crc & 1));
+        }
+    }
+    let mut out = Vec::with_capacity(input.len() + 32);
+    out.extend_from_slice(&[0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff]);
+    let n = input.len().div_ceil(0xffff).max(1);
+    for i in 0..n {
+        let c = &input[i * 0xffff..input.len().min((i + 1) * 0xffff)];
+        let len = u16::try_from(c.len()).unwrap_or(u16::MAX);
+        out.push(u8::from(i + 1 == n));
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&(!len).to_le_bytes());
+        out.extend_from_slice(c);
+    }
+    let isize_u32 = u32::try_from(input.len() & 0xffff_ffff).unwrap_or(0);
+    out.extend_from_slice(&(!crc).to_le_bytes());
+    out.extend_from_slice(&isize_u32.to_le_bytes());
+    out
+}
+
+fn write_metrics_response<R: Respond>(out: &mut R, ct: &[u8], body: &[u8], gzip: bool) {
+    use busbar_plugin_sdk::records::{Reply, U32Rec, Writer as _};
+    use busbar_plugin_sdk::transport as t;
+    let gz = gzip.then(|| gzip_stored(body));
+    let payload = gz.as_deref().unwrap_or(body);
+    let (len, mut head) = (payload.len().to_string(), Reply::new());
+    let mut wrote = head
+        .put_pod(g::H_STATUS, &U32Rec { value: 200, _r: 0 })
+        .and_then(|()| head.put_pair(g::PAIR, "content-type", ct))
+        .and_then(|()| head.put_pair(g::PAIR, "content-length", len.as_bytes()))
+        .and_then(|()| head.put_pair(g::PAIR, "vary", b"Accept, Accept-Encoding"));
+    if gzip {
+        wrote = wrote.and_then(|()| head.put_pair(g::PAIR, "content-encoding", b"gzip"));
+    }
+    let sent = wrote
+        .map_err(|_| "metrics head overflow".to_owned())
+        .and_then(|()| {
+            out.emit(t::E_HEAD, 0, &[head.as_bytes()])?;
+            for piece in payload.chunks(64 * 1024) {
+                out.emit(t::E_BODY, 0, &[piece])?;
+            }
+            out.emit(t::E_END, 0, &[&[]])
+        });
+    if let Err(why) = sent {
+        eprintln!(" WARN busbar: {why}");
+        out.cut();
+    }
+}
+
+fn fmt_f64(v: f64) -> String {
+    let s = v.to_string().replace("inf", "Inf");
+    s.replacen("Inf", "+Inf", usize::from(v > 0.0))
 }
 
 fn render_builtin_metrics(
@@ -1376,31 +1423,27 @@ fn render_builtin_metrics(
     };
     let mut out = String::new();
     if repr == MetricsRepr::Json {
-        let fams: Vec<String> = families
-            .iter()
-            .map(|f| {
-                let samples: Vec<String> = f
-                    .samples
+        let mut fams = Vec::with_capacity(families.len());
+        for f in families {
+            let mut ss = Vec::with_capacity(f.samples.len());
+            for s in &f.samples {
+                let ls: Vec<_> = s
+                    .labels
                     .iter()
-                    .map(|s| {
-                        let lbls = s
-                            .labels
-                            .iter()
-                            .map(|(k, v)| format!("{}:{}", quote(k), quote(v)))
-                            .collect::<Vec<_>>()
-                            .join(",");
-                        format!(r#"{{"labels":{{{lbls}}},"value":{}}}"#, s.value)
-                    })
+                    .map(|(k, v)| format!("{}:{}", quote(k), quote(v)))
                     .collect();
-                format!(
-                    r#"{{"name":{},"type":{},"help":{},"samples":[{}]}}"#,
-                    quote(&f.name),
-                    quote(kind(f.kind)),
-                    quote(&f.help),
-                    samples.join(",")
-                )
-            })
-            .collect();
+                ss.push(format!(
+                    r#"{{"labels":{{{}}},"value":{}}}"#,
+                    ls.join(","),
+                    s.value
+                ));
+            }
+            let (n, k, h) = (quote(&f.name), quote(kind(f.kind)), quote(&f.help));
+            fams.push(format!(
+                r#"{{"name":{n},"type":{k},"help":{h},"samples":[{}]}}"#,
+                ss.join(",")
+            ));
+        }
         return (JSON, format!(r#"{{"families":[{}]}}"#, fams.join(",")));
     }
     let esc = |s: &str| {
@@ -1409,41 +1452,33 @@ fn render_builtin_metrics(
             .replace('\n', "\\n")
     };
     for f in families {
+        let (n, k) = (&f.name, kind(f.kind));
         let help = f.help.replace('\\', "\\\\").replace('\n', "\\n");
-        let _ = write!(
-            out,
-            "# HELP {} {help}\n# TYPE {} {}\n",
-            f.name,
-            f.name,
-            kind(f.kind)
-        );
+        let _ = write!(out, "# HELP {n} {help}\n# TYPE {n} {k}\n");
         for s in &f.samples {
             let suf = match s.role {
                 SAMPLE_SUM => "_sum",
                 SAMPLE_COUNT => "_count",
                 _ => "",
             };
-            let mut lbls: Vec<String> = s
+            let mut ls: Vec<_> = s
                 .labels
                 .iter()
-                .map(|(k, v)| format!("{k}=\"{}\"", esc(v)))
+                .map(|(lk, lv)| format!("{lk}=\"{}\"", esc(lv)))
                 .collect();
             if s.role == SAMPLE_QUANTILE {
-                lbls.push(format!("quantile=\"{}\"", s.bound));
+                ls.push(format!("quantile=\"{}\"", fmt_f64(s.bound)));
             }
-            if lbls.is_empty() {
-                let _ = writeln!(out, "{}{suf} {}", f.name, s.value);
+            let val = fmt_f64(s.value);
+            if ls.is_empty() {
+                let _ = writeln!(out, "{n}{suf} {val}");
             } else {
-                let _ = writeln!(out, "{}{suf}{{{}}} {}", f.name, lbls.join(","), s.value);
+                let _ = writeln!(out, "{n}{suf}{{{}}} {val}", ls.join(","));
             }
         }
     }
     if repr == MetricsRepr::OpenMetrics {
-        out.push_str("# EOF\n");
-        (
-            b"application/openmetrics-text; version=1.0.0; charset=utf-8",
-            out,
-        )
+        (OPENMETRICS_CT, text_to_openmetrics(&out))
     } else {
         (b"text/plain; version=0.0.4; charset=utf-8", out)
     }
@@ -1477,51 +1512,49 @@ fn refusal(answer: &Answer, id: &str) -> String {
     envelope(catalog, code, reason, message, id, details)
 }
 
+fn opt_quote(s: Option<&str>) -> String {
+    s.map_or_else(|| "null".to_owned(), quote)
+}
+
+/// Each item quoted, comma-joined (a JSON array body without its brackets).
+fn quoted_join<S: AsRef<str>>(items: &[S]) -> String {
+    items
+        .iter()
+        .map(|s| quote(s.as_ref()))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
 /// rc1's admin error envelope: the catalog code beside the error object.
-fn envelope(
-    catalog: &str,
-    code: &str,
-    reason: &str,
-    message: &str,
-    id: &str,
-    details: Option<&str>,
-) -> String {
-    let retryable = matches!(code, "unavailable" | "rate_limited");
-    let reason = if reason.is_empty() {
-        "null".to_owned()
-    } else {
-        quote(reason)
-    };
-    let details = details.unwrap_or("{}");
+fn envelope(cat: &str, code: &str, rsn: &str, msg: &str, id: &str, det: Option<&str>) -> String {
+    let retry = matches!(code, "unavailable" | "rate_limited");
+    let (r, m, d) = (
+        opt_quote((!rsn.is_empty()).then_some(rsn)),
+        quote(msg),
+        det.unwrap_or("{}"),
+    );
     format!(
-        r#"{{"code":"{catalog}","error":{{"code":"{code}","reason":{reason},"message":{},"request_id":"{id}","retryable":{retryable},"details":{details}}}}}"#,
-        quote(message)
+        r#"{{"code":"{cat}","error":{{"code":"{code}","reason":{r},"message":{m},"request_id":"{id}","retryable":{retry},"details":{d}}}}}"#
     )
 }
 
 /// The raw bytes of the first `name` header (any case) of `head`.
 fn raw_header<'h>(head: Records<'h>, name: &str) -> Option<&'h [u8]> {
-    head.flatten()
-        .filter(|rec| rec.tag == g::PAIR)
-        .find_map(|rec| {
-            rec.pair()
-                .ok()
-                .filter(|(k, _)| k.eq_ignore_ascii_case(name))
-                .map(|(_, v)| v)
-        })
+    head.flatten().find_map(|rec| {
+        let (k, v) = (rec.tag == g::PAIR).then(|| rec.pair().ok())??;
+        k.eq_ignore_ascii_case(name).then_some(v)
+    })
 }
 
 /// The value of the first `name` header (any case) of `head`.
 fn header<'h>(head: Records<'h>, name: &str) -> Option<&'h str> {
-    raw_header(head, name).and_then(|value| std::str::from_utf8(value).ok())
+    raw_header(head, name).and_then(|v| std::str::from_utf8(v).ok())
 }
 
 /// A request body as one JSON object.
 pub(crate) fn object(body: &[u8]) -> Option<Value> {
-    std::str::from_utf8(body)
-        .ok()
-        .and_then(|text| yaml::from_str::<Value>(text).ok())
-        .filter(Value::is_mapping)
+    let t = std::str::from_utf8(body).ok()?;
+    yaml::from_str::<Value>(t).ok().filter(Value::is_mapping)
 }
 
 /// `GET /config`'s members after `config_digest`: the plane instances and settings, the provider library and
@@ -1535,28 +1568,25 @@ fn configured(settled: &Settled) -> String {
         }
     }
     out.push_str(r#"],"providers":["#);
-    for (n, provider) in settled.providers.iter().enumerate() {
+    for (n, p) in settled.providers.iter().enumerate() {
+        let sep = if n == 0 { "" } else { "," };
+        let (pn, pp, pu) = (quote(&p.name), quote(&p.protocol), quote(&p.base_url));
         let _ = write!(
             out,
-            r#"{}{{"name":{},"protocol":{},"base_url":{}}}"#,
-            if n == 0 { "" } else { "," },
-            quote(&provider.name),
-            quote(&provider.protocol),
-            quote(&provider.base_url),
+            r#"{sep}{{"name":{pn},"protocol":{pp},"base_url":{pu}}}"#
         );
     }
     let hooks = settled.hooks();
-    let hook_names: Vec<String> = hooks.iter().map(|h| quote(&h.name)).collect();
-    let global_names: Vec<String> = hooks
+    let hn: Vec<_> = hooks.iter().map(|h| quote(&h.name)).collect();
+    let gn: Vec<_> = hooks
         .iter()
         .filter(|h| h.global)
         .map(|h| quote(&h.name))
         .collect();
+    let (h, g) = (hn.join(","), gn.join(","));
     let _ = write!(
         out,
-        r#"],"library":[],"hooks":[{}],"global_hooks":[{}],"reload_to_apply":[]"#,
-        hook_names.join(","),
-        global_names.join(","),
+        r#"],"library":[],"hooks":[{h}],"global_hooks":[{g}],"reload_to_apply":[]"#
     );
     out
 }
@@ -1585,33 +1615,23 @@ pub(crate) fn check_etag(
     current: impl FnOnce() -> Option<String>,
 ) -> Result<(), Answer> {
     let Some(raw) = if_match.map(str::trim) else {
-        return if require {
-            Err(Answer::refuse(
-                428,
-                "precondition_required",
-                "If-Match header is required when auth.require_if_match is true",
-            ))
-        } else {
-            Ok(())
-        };
+        if require {
+            let msg = "If-Match header is required when auth.require_if_match is true";
+            return Err(Answer::refuse(428, "precondition_required", msg));
+        }
+        return Ok(());
     };
     if raw == "*" {
         return Ok(());
     }
     let bare = raw.strip_prefix("W/").unwrap_or(raw);
     if !(bare.len() >= 2 && bare.starts_with('"') && bare.ends_with('"')) {
-        return Err(Answer::bad(
-            "malformed_if_match",
-            format!("malformed If-Match: expected the quoted {kind} ETag or *"),
-        ));
+        let msg = format!("malformed If-Match: expected the quoted {kind} ETag or *");
+        return Err(Answer::bad("malformed_if_match", msg));
     }
-    if let Some(cur) = current() {
-        if bare != cur {
-            return Err(Answer::conflict(
-                "stale_if_match",
-                format!("If-Match {bare} is stale (current is {cur})"),
-            ));
-        }
+    if let Some(cur) = current().filter(|c| bare != c) {
+        let msg = format!("If-Match {bare} is stale (current is {cur})");
+        return Err(Answer::conflict("stale_if_match", msg));
     }
     Ok(())
 }
@@ -1633,12 +1653,10 @@ impl busbar_engine::pipeline::GroupTree for Admin {
     /// A self-serve mint's personal group, provisioned as an admin mint provisions one (rc1's `plan_mint_group`):
     /// kept when it is there already under `parent`, refused when it is under another; the ledger judges it at once.
     fn ensure_leaf(&self, leaf: &str, parent: &str) -> Result<(), String> {
-        self.groups.provision(leaf, parent).map_err(|refused| {
-            refused.refusal.map_or_else(
-                || "the group cannot be provisioned".to_owned(),
-                |(_, why)| why,
-            )
-        })?;
+        let fb = || "the group cannot be provisioned".to_owned();
+        self.groups
+            .provision(leaf, parent)
+            .map_err(|r| r.refusal.map_or_else(fb, |(_, w)| w))?;
         self.meter_groups();
         Ok(())
     }
@@ -1685,7 +1703,6 @@ mod tests {
             auth_modules: vec!["keys".into()],
             hook_plugins: Vec::new(),
             loaded_plugins: Vec::new(),
-            hook_schemas: Vec::new(),
             grants: vec!["allowed_pools".to_owned()],
             shapes: Vec::new(),
             versions: versions::Versions::default(),
@@ -2363,6 +2380,302 @@ mod tests {
             "draining node must report ready:false with draining reason: {}",
             info_draining.body
         );
+    }
+
+    struct MetricsCapture {
+        head: Vec<u8>,
+        body: Vec<u8>,
+        cut: bool,
+    }
+
+    impl Respond for MetricsCapture {
+        fn emit(&mut self, pieces: u32, _arg: u32, parts: &[&[u8]]) -> Result<(), String> {
+            use busbar_plugin_sdk::transport as t;
+            let mut idx = 0;
+            if pieces & t::E_HEAD != 0 {
+                if let Some(p) = parts.get(idx) {
+                    self.head.extend_from_slice(p);
+                }
+                idx += 1;
+            }
+            if pieces & t::E_BODY != 0 {
+                if let Some(p) = parts.get(idx) {
+                    self.body.extend_from_slice(p);
+                }
+            }
+            Ok(())
+        }
+
+        async fn flush(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn cut(&mut self) {
+            self.cut = true;
+        }
+    }
+
+    fn gunzip_stored_for_test(gz: &[u8]) -> Vec<u8> {
+        assert!(gz.len() >= 18, "gzip stream too short: {}", gz.len());
+        assert_eq!(&gz[..10], &[0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff]);
+        let mut pos = 10usize;
+        let mut out = Vec::new();
+        loop {
+            assert!(pos + 5 <= gz.len() - 8, "truncated deflate block header");
+            let hdr = gz[pos];
+            let bfinal = hdr & 1;
+            let btype = (hdr >> 1) & 3;
+            assert_eq!(btype, 0, "expected stored deflate block");
+            let len = u16::from_le_bytes([gz[pos + 1], gz[pos + 2]]);
+            let nlen = u16::from_le_bytes([gz[pos + 3], gz[pos + 4]]);
+            assert_eq!(len, !nlen, "invalid NLEN complement");
+            pos += 5;
+            let end = pos + usize::from(len);
+            assert!(end <= gz.len() - 8, "stored block exceeds payload");
+            out.extend_from_slice(&gz[pos..end]);
+            pos = end;
+            if bfinal == 1 {
+                break;
+            }
+        }
+        assert_eq!(pos + 8, gz.len(), "trailing bytes after gzip trailer");
+        let mut crc = !0u32;
+        for &b in &out {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                crc = (crc >> 1) ^ (0xedb8_8320 & 0u32.wrapping_sub(crc & 1));
+            }
+        }
+        let got_crc = u32::from_le_bytes([gz[pos], gz[pos + 1], gz[pos + 2], gz[pos + 3]]);
+        let got_isize = u32::from_le_bytes([gz[pos + 4], gz[pos + 5], gz[pos + 6], gz[pos + 7]]);
+        assert_eq!(got_crc, !crc, "CRC32 mismatch");
+        assert_eq!(
+            got_isize,
+            u32::try_from(out.len() & 0xffff_ffff).unwrap_or(0),
+            "ISIZE mismatch"
+        );
+        out
+    }
+
+    #[test]
+    fn metrics_accept_q_negotiation_and_gzip_encoding_parse() {
+        let neg = |accept: Option<&str>| match negotiate_metrics(accept) {
+            MetricsRepr::PlainText => "text",
+            MetricsRepr::OpenMetrics => "om",
+            MetricsRepr::Json => "json",
+        };
+        for (accept, want) in [
+            (
+                "text/plain;version=0.0.4;q=0.5, application/openmetrics-text;version=1.0.0;q=0.9",
+                "om",
+            ),
+            (
+                "application/openmetrics-text;version=1.0.0,application/openmetrics-text;version=0.0.1;q=0.75,text/plain;version=0.0.4;q=0.5,*/*;q=0.1",
+                "om",
+            ),
+            (
+                "application/openmetrics-text;version=1.0.0;q=0.1, text/plain;q=0.9",
+                "text",
+            ),
+            (
+                "application/openmetrics-text;version=1.0.0;q=0, text/plain;q=0.5",
+                "text",
+            ),
+            (
+                "application/openmetrics-text;version=2.0.0;q=1.0, text/plain;q=0.5",
+                "text",
+            ),
+            (
+                "application/openmetrics-text;version=2.0.0;q=1.0, application/openmetrics-text;version=1.0.0;q=0.6, text/plain;q=0.4",
+                "om",
+            ),
+            ("application/openmetrics-text; Q=0.8, text/plain; Q=0.2", "om"),
+            ("application/json;q=0.9, text/plain;q=0.5", "json"),
+            ("*/*", "text"),
+            ("application/json;q=0.5, */*", "text"),
+            ("application/openmetrics-text, */*;q=0.1", "om"),
+            ("application/openmetrics-text, */*", "om"),
+            ("text/plain;q=0, */*;q=0.8", "om"),
+            (
+                "text/plain;q=0, application/openmetrics-text;q=0.8, */*;q=0.9",
+                "json",
+            ),
+            (
+                "text/plain;version=9;q=1, application/openmetrics-text;q=0.9",
+                "om",
+            ),
+            ("application/*;q=0.9, text/plain;q=0.5", "om"),
+        ] {
+            assert_eq!(neg(Some(accept)), want, "{accept}");
+        }
+        assert_eq!(neg(None), "text");
+
+        for (enc, want) in [
+            ("gzip", true),
+            ("deflate, gzip;q=0.8", true),
+            ("GZIP; Q=0.5", true),
+            ("x-gzip", true),
+            ("identity;q=0, *;q=1", true),
+            ("gzip;q=0", false),
+            ("gzip;q=0, *", false),
+            ("*;q=0", false),
+            ("br, deflate", false),
+        ] {
+            assert_eq!(accepts_gzip(Some(enc)), want, "{enc}");
+        }
+        assert!(!accepts_gzip(None));
+    }
+
+    #[test]
+    fn text_to_openmetrics_enforces_abnf_and_gzip_round_trips() {
+        let prom = concat!(
+            "# arbitrary comment should be stripped\r\n",
+            "# HELP busbar_billing_truncated_total Units \"truncated\" by plane\r\n",
+            "# TYPE busbar_billing_truncated_total counter\r\n",
+            "busbar_billing_truncated_total 0\r\n",
+            "\r\n",
+            "# HELP work_items Already \\\"escaped\\\" and \"raw\"\n",
+            "# TYPE work_items counter\n",
+            "work_items{source=\"a\"} 2\n",
+            "\n",
+            "# HELP busbar_misc Misc metric\n",
+            "# TYPE busbar_misc untyped\n",
+            "busbar_misc 1\n",
+            "\n",
+            "  # indented comment\n",
+            "# TYPE jobs_created counter\n",
+            "  jobs_created 1\n",
+        );
+        let om = text_to_openmetrics(prom);
+        assert!(!om.contains('\r'), "must be LF-only: {om:?}");
+        assert!(!om.contains("\n\n"), "must contain no blank lines: {om:?}");
+        assert!(
+            !om.contains("arbitrary comment"),
+            "non-metadata comments forbidden in OM 1.0: {om:?}"
+        );
+        assert!(om.contains("# HELP busbar_billing_truncated Units \\\"truncated\\\" by plane\n"));
+        assert!(om.contains("# TYPE busbar_billing_truncated counter\n"));
+        assert!(om.contains("busbar_billing_truncated_total 0\n"));
+        assert!(om.contains("# HELP work_items Already \\\"escaped\\\" and \\\"raw\\\"\n"));
+        assert!(om.contains("# TYPE work_items counter\n"));
+        assert!(om.contains("work_items_total{source=\"a\"} 2\n"));
+        assert!(om.contains("# TYPE busbar_misc unknown\n"));
+        assert!(om.contains("# TYPE jobs_created counter\njobs_created_total 1\n"));
+        assert!(!om.contains("indented"));
+        assert!(om.ends_with("# EOF\n"));
+        assert_eq!(text_to_openmetrics(""), "# EOF\n");
+
+        // Built-in renderer must format non-finite floats per OpenMetrics ABNF (+Inf/-Inf/NaN).
+        let counter = |name: &str, value: f64| busbar_engine::metrics::Family {
+            name: name.into(),
+            help: "Requests".into(),
+            kind: busbar_plugin_sdk::export::FAMILY_COUNTER,
+            samples: vec![busbar_engine::metrics::Sample {
+                role: busbar_plugin_sdk::export::SAMPLE_VALUE,
+                bound: f64::NAN,
+                value,
+                labels: Vec::new(),
+            }],
+        };
+        let fams = vec![
+            counter("busbar_requests_total", 3.0),
+            counter("busbar_jobs", 1.0),
+            busbar_engine::metrics::Family {
+                name: "busbar_edge_gauge".into(),
+                help: "Edge \"values\"".into(),
+                kind: busbar_plugin_sdk::export::FAMILY_GAUGE,
+                samples: vec![
+                    busbar_engine::metrics::Sample {
+                        role: busbar_plugin_sdk::export::SAMPLE_VALUE,
+                        bound: f64::NAN,
+                        value: f64::INFINITY,
+                        labels: vec![("k".into(), "pos".into())],
+                    },
+                    busbar_engine::metrics::Sample {
+                        role: busbar_plugin_sdk::export::SAMPLE_VALUE,
+                        bound: f64::NAN,
+                        value: f64::NEG_INFINITY,
+                        labels: vec![("k".into(), "neg".into())],
+                    },
+                    busbar_engine::metrics::Sample {
+                        role: busbar_plugin_sdk::export::SAMPLE_VALUE,
+                        bound: f64::NAN,
+                        value: f64::NAN,
+                        labels: vec![("k".into(), "nan".into())],
+                    },
+                ],
+            },
+        ];
+        let (ct, body) = render_builtin_metrics(&fams, MetricsRepr::OpenMetrics);
+        assert_eq!(ct, OPENMETRICS_CT);
+        assert!(body.contains("# HELP busbar_edge_gauge Edge \\\"values\\\"\n"));
+        assert!(body.contains("busbar_edge_gauge{k=\"pos\"} +Inf\n"));
+        assert!(body.contains("busbar_edge_gauge{k=\"neg\"} -Inf\n"));
+        assert!(body.contains("busbar_edge_gauge{k=\"nan\"} NaN\n"));
+        assert!(body.contains("# HELP busbar_requests Requests\n# TYPE busbar_requests counter\n"));
+        assert!(body.contains("\nbusbar_requests_total 3\n"));
+        assert!(body.contains("# TYPE busbar_jobs counter\nbusbar_jobs_total 1\n"));
+        assert!(!body.contains("untyped"));
+        assert!(body.ends_with("# EOF\n"));
+
+        // Verify RFC 1952 gzip round-trip for empty, small, and multi-chunk (>64 KiB) payloads.
+        assert_eq!(gunzip_stored_for_test(&gzip_stored(b"")), b"");
+        assert_eq!(
+            gunzip_stored_for_test(&gzip_stored(om.as_bytes())),
+            om.as_bytes()
+        );
+        let big = vec![b'x'; 70_000];
+        assert_eq!(gunzip_stored_for_test(&gzip_stored(&big)), big);
+    }
+
+    #[test]
+    fn serve_metrics_negotiates_openmetrics_and_gzip_end_to_end() {
+        let admin = admin(Chain(vec![Link::Keys]), false);
+        let (_, token) = mint(&admin, Some("full"));
+        let auth = bearer(&token);
+        let rt = busbar_host::rt::current_thread().expect("test rt");
+
+        let mut h = Reply::new();
+        h.put_text(g::H_METHOD, "GET").expect("m");
+        h.put_text(g::H_PATH, "/metrics").expect("p");
+        h.put_pair(g::PAIR, "Authorization", auth.as_bytes())
+            .expect("a");
+        h.put_pair(
+            g::PAIR,
+            "Accept",
+            b"text/plain;version=0.0.4;q=0.5, application/openmetrics-text;version=1.0.0;q=0.9",
+        )
+        .expect("acc");
+        h.put_pair(g::PAIR, "Accept-Encoding", b"deflate, gzip;q=0.8")
+            .expect("ae");
+        let req = Request {
+            head: h.as_bytes().to_vec(),
+            ..Request::default()
+        };
+        let mut cap = MetricsCapture {
+            head: Vec::new(),
+            body: Vec::new(),
+            cut: false,
+        };
+        rt.block_on(admin.serve(&req, &mut cap));
+        assert!(!cap.cut, "response must not be cut");
+        let recs = Records::new(&cap.head);
+        assert_eq!(
+            header(recs, "content-type").map(str::as_bytes),
+            Some(OPENMETRICS_CT)
+        );
+        assert_eq!(header(recs, "content-encoding"), Some("gzip"));
+        assert_eq!(header(recs, "vary"), Some("Accept, Accept-Encoding"));
+        assert_eq!(
+            header(recs, "content-length"),
+            Some(cap.body.len().to_string().as_str())
+        );
+        let plain = gunzip_stored_for_test(&cap.body);
+        let text = std::str::from_utf8(&plain).expect("valid UTF-8");
+        assert!(!text.is_empty());
+        assert!(!text.contains('\r'));
+        assert!(!text.contains("\n\n"));
+        assert!(text.ends_with("# EOF\n"));
     }
 }
 #[cfg(test)]

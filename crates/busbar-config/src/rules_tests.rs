@@ -125,3 +125,69 @@ fn a_blank_store_module_is_refused() {
         "BUSBAR-3120: store.module must be non-empty; name the configured Store plugin",
     );
 }
+
+#[test]
+fn backend_config_section_is_admitted_and_refusal_stops_config() {
+    use super::accept_backend_section_with;
+    use super::judge_roots_with;
+
+    let with_section = crate::load::document(
+        "config_version: 1\nauth: {chain: [anonymous]}\nfips: {mode: strict}\n",
+    )
+    .expect("parses");
+    let mut seen = None;
+    let mut out = Vec::new();
+    accept_backend_section_with(
+        &with_section,
+        Some("fips"),
+        "fips",
+        |block| {
+            seen = block.map(str::to_owned);
+            Ok(())
+        },
+        &mut out,
+    );
+    assert!(out.is_empty(), "{out:?}");
+    assert_eq!(seen.as_deref(), Some(r#"{"mode":"strict"}"#));
+
+    let mut roots_ok = Vec::new();
+    judge_roots_with(&with_section, &[], Some("fips"), &mut roots_ok);
+    assert!(
+        roots_ok.is_empty(),
+        "declared backend section must be admitted: {roots_ok:?}"
+    );
+    let mut roots_bad = Vec::new();
+    judge_roots_with(&with_section, &[], None, &mut roots_bad);
+    assert!(
+        roots_bad.iter().any(|r| r.contains("unknown field `fips`")),
+        "undeclared section must be refused: {roots_bad:?}"
+    );
+
+    let without_section =
+        crate::load::document("config_version: 1\nauth: {chain: [anonymous]}\n").expect("parses");
+    let mut absent_seen = Some(String::new());
+    let mut refused = Vec::new();
+    accept_backend_section_with(
+        &without_section,
+        Some("fips"),
+        "fips",
+        |block| {
+            absent_seen = block.map(str::to_owned);
+            Err("crypto self-test failed: entitlement missing".to_owned())
+        },
+        &mut refused,
+    );
+    assert_eq!(absent_seen, None);
+    assert!(
+        refused.iter().any(|r| r.contains("BUSBAR-3129")
+            && r.contains("fips: crypto self-test failed: entitlement missing")),
+        "{refused:?}"
+    );
+
+    let src = include_str!("rules.rs");
+    assert!(
+        src.contains("busbar_host::crypto::CONFIG_SECTION")
+            && src.contains("busbar_host::crypto::accept_section"),
+        "rules.rs must call busbar_host::crypto::accept_section with CONFIG_SECTION"
+    );
+}

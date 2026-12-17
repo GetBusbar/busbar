@@ -4,6 +4,7 @@
 //! A `trust:` approval's root key is judged at load as rc1's `root_key` judges it: a point on the curve.
 
 use super::*;
+use crate::load::document;
 
 #[test]
 fn a_root_key_off_the_curve_is_refused_at_load() {

@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::{Arc, LazyLock, Mutex};
 
-use busbar_engine::authn::{Key, KeyAudit, Mint};
+use busbar_engine::authn::{now_s, Key, KeyAudit, Mint};
 use busbar_engine::store::CoreStore;
 use busbar_engine::Keys;
 use busbar_plugin_sdk::host_side::codec::auth::IssuedShape;
@@ -129,6 +129,20 @@ pub(crate) async fn with_idempotency(
     (ans, replayed.is_some())
 }
 
+fn key_not_found(id: &str) -> Answer {
+    Answer::refuse(404, "unknown_resource", format!("key `{id}` not found"))
+}
+
+fn finish_pin(pin: Option<crate::groups::GroupPin<'_>>, keys: &Keys, commit: bool) {
+    if let Some(p) = pin {
+        if commit {
+            p.commit();
+        } else {
+            p.rollback(keys);
+        }
+    }
+}
+
 /// The answer to `method` on `route` (below the mount) with raw URL `query` when it is a key route.
 pub(crate) fn route_query(
     keys: &Keys,
@@ -154,27 +168,25 @@ pub(crate) fn route_query(
         };
     }
     let rest = route.strip_prefix("/keys/")?;
-    let not_found =
-        |id: &str| Answer::refuse(404, "unknown_resource", format!("key `{id}` not found"));
     match (method, rest.split_once('/')) {
         ("GET" | "HEAD", None) => Some(keys.get(rest).map_or_else(
-            || not_found(rest),
+            || key_not_found(rest),
             |key| Answer::new(200, view(&key, None)).tagged(key_etag(&key)),
         )),
         ("PATCH", None) => Some(patch(keys, groups, rest, body, audit)),
         ("DELETE", None) => Some(match keys.delete_with(rest, audit) {
             Ok(Some(_)) => Answer::new(204, ""),
-            Ok(None) => not_found(rest),
+            Ok(None) => key_not_found(rest),
             Err(why) => store_err("delete_key", &why),
         }),
         ("POST", Some((id, "rotate"))) => Some(match keys.rotate_with(id, audit) {
             Ok(Some((key, token))) => Answer::new(200, view(&key, Some(&token))),
-            Ok(None) => not_found(id),
+            Ok(None) => key_not_found(id),
             Err(why) => store_err("rotate_key", &why),
         }),
         ("POST", Some((id, "revoke"))) => Some(match keys.revoke_with(id, audit) {
             Ok(Some(key)) => Answer::new(200, format!(r#"{{"revoked":{}}}"#, quote(&key.id))),
-            Ok(None) => not_found(id),
+            Ok(None) => key_not_found(id),
             Err(why) => store_err("revoke_key", &why),
         }),
         _ => None,
@@ -273,9 +285,7 @@ pub(crate) fn mint_issuing_audited(
             if !is_str_list(list) {
                 return Answer::new(400, "");
             }
-            let mut json = String::new();
-            busbar_config::load::json(list, &mut json);
-            grants.push((field.to_owned(), json));
+            grants.push((field.to_owned(), crate::control::to_json(list)));
         } else if !KNOWN_FIELDS.split(' ').any(|k| k == field) {
             return Answer::new(400, "");
         }
@@ -314,12 +324,12 @@ pub(crate) fn mint_issuing_audited(
     let exp = match (doc.get("expires_at").filter(|v| !v.is_null()), expires_in) {
         (None, None) => None,
         (Some(at), None) => match at.as_u64() {
-            Some(at) if at <= busbar_engine::authn::now_s() => return past(),
+            Some(at) if at <= now_s() => return past(),
             Some(at) => Some(at),
             None => return Answer::new(400, ""),
         },
         (None, Some(span)) => match lifetime(&span) {
-            Some(secs) => Some(busbar_engine::authn::now_s().saturating_add(secs)),
+            Some(secs) => Some(now_s().saturating_add(secs)),
             None => return Answer::new(400, ""),
         },
         (Some(_), Some(_)) => return Answer::new(400, ""),
@@ -346,9 +356,7 @@ pub(crate) fn mint_issuing_audited(
     let minted = keys.mint_audited(asked, issued, audit);
     match minted {
         Ok((key, token, credential)) => {
-            if let Some(pin) = pin {
-                pin.commit();
-            }
+            finish_pin(pin, keys, true);
             let mut body = view(&key, Some(&token));
             body.pop();
             if let (Some((kind, _)), Some((public_id, secret))) = (issued, credential) {
@@ -364,13 +372,7 @@ pub(crate) fn mint_issuing_audited(
             Answer::new(201, body)
         }
         Err(why) => {
-            if let Some(pin) = pin {
-                if why.starts_with("indeterminate:") {
-                    pin.commit();
-                } else {
-                    pin.rollback(keys);
-                }
-            }
+            finish_pin(pin, keys, why.starts_with("indeterminate:"));
             store_err("create_key", &why)
         }
     }
@@ -421,10 +423,7 @@ fn patch(
             },
             ("expires_at", value) if value.is_null() => expires_at = Some(None),
             ("expires_at", value) if value.as_u64().is_some() => {
-                if value
-                    .as_u64()
-                    .is_some_and(|at| at <= busbar_engine::authn::now_s())
-                {
+                if value.as_u64().is_some_and(|at| at <= now_s()) {
                     return past();
                 }
                 expires_at = Some(value.as_u64());
@@ -434,9 +433,7 @@ fn patch(
                 Err(()) => return Answer::new(400, ""),
             },
             (field, list) if field.starts_with("allowed_") && is_str_list(list) => {
-                let mut json = String::new();
-                busbar_config::load::json(list, &mut json);
-                grants.push((field.to_owned(), json));
+                grants.push((field.to_owned(), crate::control::to_json(list)));
             }
             _ => return Answer::new(400, ""),
         }
@@ -472,31 +469,22 @@ fn patch(
         }
         Ok(())
     });
-    let finish_pin = |pin: Option<crate::groups::GroupPin<'_>>, commit: bool| {
-        if let Some(p) = pin {
-            if commit {
-                p.commit();
-            } else {
-                p.rollback(keys);
-            }
-        }
-    };
     match changed {
         Ok(Some(Ok(key))) => {
-            finish_pin(group_pin, true);
+            finish_pin(group_pin, keys, true);
             let etag = key_etag(&key);
             Answer::new(200, view(&key, None)).tagged(etag)
         }
         Ok(Some(Err(why))) => {
-            finish_pin(group_pin, false);
+            finish_pin(group_pin, keys, false);
             Answer::conflict("state_conflict", why)
         }
         Ok(None) => {
-            finish_pin(group_pin, false);
-            Answer::refuse(404, "unknown_resource", format!("key `{id}` not found"))
+            finish_pin(group_pin, keys, false);
+            key_not_found(id)
         }
         Err(why) => {
-            finish_pin(group_pin, why.starts_with("indeterminate:"));
+            finish_pin(group_pin, keys, why.starts_with("indeterminate:"));
             store_err("patch_key", &why)
         }
     }
@@ -584,9 +572,23 @@ fn list(keys: &Keys, query: &str) -> String {
     out
 }
 
+/// `KeyView.state`: tombstoned, revoked, disabled, expired or active, the first that holds.
+fn state(key: &Key) -> &'static str {
+    if key.deleted_at.is_some() {
+        "tombstoned"
+    } else if key.revoked {
+        "revoked"
+    } else if !key.enabled {
+        "disabled"
+    } else if key.expires_at.is_some_and(|exp| exp <= now_s()) {
+        "expired"
+    } else {
+        "active"
+    }
+}
+
 /// One key's view; a mint's adds the token, once.
 fn view(key: &Key, token: Option<&str>) -> String {
-    let opt = |value: Option<&str>| value.map_or_else(|| "null".to_owned(), quote);
     let secs = |value: Option<u64>| value.map_or_else(|| "null".to_owned(), |at| at.to_string());
     let mut out = String::with_capacity(512);
     let _ = write!(
@@ -594,7 +596,7 @@ fn view(key: &Key, token: Option<&str>) -> String {
         r#"{{"id":{},"name":{},"group":{},"enabled":{},"created_at":{},"labels":{{"#,
         quote(&key.id),
         quote(&key.name),
-        opt(key.group.as_deref()),
+        crate::opt_quote(key.group.as_deref()),
         key.enabled,
         key.created_at,
     );
@@ -614,12 +616,7 @@ fn view(key: &Key, token: Option<&str>) -> String {
             let (verbs, all) = key
                 .admin_verbs
                 .as_deref()
-                .map_or((String::new(), true), |v| {
-                    (
-                        v.iter().map(|s| quote(s)).collect::<Vec<_>>().join(","),
-                        false,
-                    )
-                });
+                .map_or((String::new(), true), |v| (crate::quoted_join(v), false));
             format!(
                 r#"{{"scope":{},"verbs":[{verbs}],"verbs_all":{all}}}"#,
                 quote(scope)
@@ -632,9 +629,9 @@ fn view(key: &Key, token: Option<&str>) -> String {
         r#","expires_at":{},"deleted_at":{},"minted_by":null,"minted_via":null,"idp_subject":{},"binding_mode":null,"admin":{admin},"rotation":{{"generation":"1","rotated_at":null,"count":"0"}},"origin":"created","etag":{},"state":{}"#,
         secs(key.expires_at),
         secs(key.deleted_at),
-        opt(key.idp.as_ref().map(|(_, subject)| subject.as_str())),
+        crate::opt_quote(key.idp.as_ref().map(|(_, subject)| subject.as_str())),
         quote(&etag),
-        quote(if key.revoked { "revoked" } else { "active" }),
+        quote(state(key)),
     );
     if let Some(token) = token {
         let _ = write!(out, r#","token":{}"#, quote(token));

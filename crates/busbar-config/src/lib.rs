@@ -26,7 +26,9 @@ pub use exports::{ExportConfig, ExportDest};
 pub use hooks::{HookChildDispatch, HookDef, HookGrant, HookOnError, HookStage};
 pub use launch::TlsRefs;
 pub use load::{load, load_as, locate, Key, Provider, SecretInstanceConfig, Settled, Source};
-pub use money::{Group, Limit, Metric, Priced, RateCard};
+pub use money::{
+    parse_frozen_groups, parse_limit_groups, Group, Limit, Metric, Per, Priced, RateCard,
+};
 pub use planes::{Approval, Entry, Plane, StdioCommand, Walks};
 pub use rules::unmappable;
 

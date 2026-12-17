@@ -10,22 +10,20 @@ use std::{collections::BTreeMap, fmt::Write as _};
 
 use busbar_plugin_sdk::yaml::prelude::*;
 
-use crate::Settled;
+use crate::{load::DocExt as _, Settled};
 
 impl Settled {
     /// The canonical bytes of the rate cards the planes `terms` (their root terms) resolve: a JSON object keyed by term,
     /// each `{"fees":{"per_request":N,"per_session":N},"rate_card":{<lane>:{<unit>:<nanos>}}}`, every map ordered.
     pub fn rate_card_bytes(&self, terms: &[&str]) -> Vec<u8> {
-        let doc = crate::load::document(&self.source.0).unwrap_or(Value::Null);
+        let doc = self.document();
         let planes: BTreeMap<&str, ()> = terms.iter().map(|term| (*term, ())).collect();
         let mut out = String::from("{");
         for (n, term) in planes.keys().enumerate() {
             let rate_card = self.rate_card(term, false);
             let per_session = doc
-                .get(term)
-                .and_then(|block| block.get("fees"))
-                .and_then(|fees| fees.get("per_session"))
-                .and_then(Value::as_u64)
+                .path(term, "fees")
+                .and_then(|fees| fees.u64_of("per_session"))
                 .unwrap_or(0);
             let _ = write!(
                 out,

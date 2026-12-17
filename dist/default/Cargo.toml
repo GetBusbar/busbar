@@ -24,6 +24,7 @@ path = "../../crates/busbar-core/src/main.rs"
 busbar-core = { path = "../../crates/busbar-core" }
 busbar-host = { path = "../../crates/busbar-host" }
 busbar-engine = { path = "../../crates/busbar-engine" }
+busbar-migrate = { path = "../../tools/busbar-migrate" }
 busbar-plugin-sdk = { path = "../../crates/busbar-plugin-sdk", features = ["host"] }
 busbar-crypto = { path = "../../crates/busbar-crypto" }
 # The 15 linked plugins declared in [package.metadata.busbar.rc3] linked.
@@ -55,7 +56,7 @@ tikv-jemallocator = { workspace = true, features = ["disable_initial_exec_tls"] 
 # DTLS (busbar-crypto `dtls`): the root crates turn it on, never a library crate. A private backend
 # without DTLS items builds with `--no-default-features`.
 default = ["dtls"]
-dtls = ["busbar-crypto/dtls"]
+dtls = ["busbar-core/dtls", "busbar-crypto/dtls"]
 # The harness build (never shipped): HARNESS-SIGN's first-party key hook and `--store-kit`.
 test-harness = ["busbar-core/test-harness"]
 # An engine built for release (opt-in; RELEASE-ENGINE): admits only released contract lines from pins/.
@@ -368,7 +369,6 @@ mysql = "MySQL store uses native client authentication and TLS that cannot use a
 
 [dev-dependencies]
 busbar-config = { path = "../../crates/busbar-config" }
-busbar-migrate = { path = "../../tools/busbar-migrate" }
 busbar-hook-ranking = { workspace = true }
 busbar-plugin-loader = { path = "../../crates/plugin-loader", features = ["test-support"] }
 busbar-ports = { path = "../../crates/busbar-ports" }

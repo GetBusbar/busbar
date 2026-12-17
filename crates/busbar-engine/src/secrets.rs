@@ -15,7 +15,9 @@ use busbar_errors::Refusal;
 use busbar_host::egress::Accept;
 use busbar_host::kinds::Secret;
 use busbar_host::needs::Opening;
+use busbar_host::tls;
 use busbar_host::Image;
+use busbar_plugin_sdk::fail::refused;
 use busbar_plugin_sdk::ffi::KindCode;
 use busbar_plugin_sdk::host_side::CallStack;
 use busbar_plugin_sdk::records::{tag as g, Records};
@@ -27,11 +29,7 @@ const BOOT_FATAL: u16 = 9007;
 const DEFAULT_TTL_SECS: u64 = 300;
 
 /// Rewritten config JSON, held secret slots, and bound trust-anchor handles for one plugin instance.
-pub type BoundConfig = (
-    String,
-    Vec<SecureVec>,
-    HashMap<u32, busbar_host::tls::Trust>,
-);
+pub type BoundConfig = (String, Vec<SecureVec>, HashMap<u32, tls::Trust>);
 
 type CacheKey = (Box<str>, [u8; 32]);
 
@@ -305,18 +303,14 @@ impl SecretCustody {
 
     /// Resolves a [`Key`] through the real `KindCode::Secret` ABI, returning `(refusal_code, text)` on failure.
     pub async fn resolve_key_coded(&self, key: &Key) -> Result<Option<SecureVec>, (u16, String)> {
-        match key {
-            Key::None => Ok(None),
-            Key::Text(text) => Ok(Some(SecureVec::from(text.as_bytes()))),
-            Key::Env(var) => self
-                .resolve(
-                    "env",
-                    format!(r#"{{"key":{}}}"#, busbar_errors::quote(var)).as_bytes(),
-                    CallStack::default(),
-                )
-                .await
-                .map(Some)
-                .map_err(|r| (r.code, r.text)),
+        let (src, body): (&str, String) = match key {
+            Key::None => return Ok(None),
+            Key::Text(text) => return Ok(Some(SecureVec::from(text.as_bytes()))),
+            Key::Env(var) => ("env", format!(r#"{{"key":{}}}"#, busbar_errors::quote(var))),
+            Key::Module {
+                module,
+                settings_json,
+            } => (module.as_str(), settings_json.clone()),
             Key::File(path) => {
                 let path_str = path.to_string_lossy();
                 let settings = format!(r#"{{"path":{}}}"#, busbar_errors::quote(&path_str));
@@ -324,10 +318,8 @@ impl SecretCustody {
                     .resolve("file", settings.as_bytes(), CallStack::default())
                     .await
                     .map_err(|r| (r.code, r.text))?;
-                if let Some(rest) = raw
-                    .as_slice()
-                    .strip_prefix(busbar_config::stamp::LIFTED.marker)
-                {
+                let lifted = busbar_config::stamp::LIFTED;
+                if let Some(rest) = raw.as_slice().strip_prefix(lifted.marker) {
                     let bad = || (0u16, "lifted secret failed authentication".to_owned());
                     let env = std::str::from_utf8(rest).map_err(|_| bad())?;
                     let key_path = std::env::var_os(busbar_config::stamp::RECOVERY_KEY_ENV)
@@ -336,25 +328,16 @@ impl SecretCustody {
                         })?;
                     let sealer = crate::atrest::Sealer::load(path, std::path::Path::new(&key_path))
                         .map_err(|r| (r.code, r.text))?;
-                    let ctx = [
-                        "config-migration",
-                        busbar_config::stamp::LIFTED.key_id,
-                        busbar_config::stamp::LIFTED.kind,
-                        &path_str,
-                    ];
+                    let ctx = ["config-migration", lifted.key_id, lifted.kind, &path_str];
                     return Ok(Some(sealer.open_credential(ctx, env).ok_or_else(bad)?));
                 }
-                Ok(Some(raw))
+                return Ok(Some(raw));
             }
-            Key::Module {
-                module,
-                settings_json,
-            } => self
-                .resolve(module, settings_json.as_bytes(), CallStack::default())
-                .await
-                .map(Some)
-                .map_err(|r| (r.code, r.text)),
-        }
+        };
+        self.resolve(src, body.as_bytes(), CallStack::default())
+            .await
+            .map(Some)
+            .map_err(|r| (r.code, r.text))
     }
 
     /// Shares the opened secret sources with caching disabled, for lease-managed renewal (`BearerLease`).
@@ -370,19 +353,11 @@ impl SecretCustody {
     /// Fixed core class text for a secret refusal code (SA-14: never relays plugin refusal text).
     pub fn class_text(code: u16) -> &'static str {
         match u32::from(code) {
-            busbar_plugin_sdk::fail::refused::R_NOT_FOUND => {
-                "not found (the source cannot resolve it)"
-            }
-            busbar_plugin_sdk::fail::refused::R_DENIED => "not entitled",
-            busbar_plugin_sdk::fail::refused::R_INVALID => "invalid settings or value",
+            refused::R_NOT_FOUND => "not found (the source cannot resolve it)",
+            refused::R_DENIED => "not entitled",
+            refused::R_INVALID => "invalid settings or value",
             _ => "internal fault in the source",
         }
-    }
-
-    /// Resolves a [`Key`] through the real `KindCode::Secret` ABI (`secret-env`, `secret-file`, or
-    /// any configured `secrets.<name>` source).
-    pub async fn resolve_key(&self, key: &Key) -> Result<Option<SecureVec>, String> {
-        self.resolve_key_coded(key).await.map_err(|(_, msg)| msg)
     }
 
     /// Synchronous coded helper for boot-time provider credential resolution through `SecretCustody`.
@@ -460,8 +435,8 @@ impl SecretCustody {
         image: &Image,
         term: &str,
         bag: &str,
-        opening: &busbar_host::needs::Opening,
-    ) -> Result<(String, busbar_host::needs::Opening), String> {
+        opening: &Opening,
+    ) -> Result<(String, Opening), String> {
         let (bag, secrets, trust) = self.bind_config(image, bag).map_err(|refusal| {
             Refusal::new(3129, format!("`{term}:` {}", refusal.text)).to_string()
         })?;
@@ -535,14 +510,14 @@ fn bind_config_with(
                         "D_TRUST_PATH `{pointer}` resolved to non-UTF-8 bytes"
                     ))
                 })?;
-                let trust = busbar_host::tls::Trust {
-                    roots: busbar_host::tls::Roots::None,
+                let trust = tls::Trust {
+                    roots: tls::Roots::None,
                     anchors: vec![pem],
                     pins: Vec::new(),
                     pin_only: false,
                     client_identity: None,
                 };
-                busbar_host::tls::Client::new(&trust).map_err(|w| {
+                tls::Client::new(&trust).map_err(|w| {
                     fatal(format!(
                         "D_TRUST_PATH `{pointer}`: invalid trust anchor: {w}"
                     ))

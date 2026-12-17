@@ -19,9 +19,13 @@ use busbar_host::kinds::{AuditDeliverOut, DeliverOut, Export};
 use busbar_host::needs::Opening;
 use busbar_host::Image;
 use busbar_plugin_sdk::export as x;
-use busbar_plugin_sdk::ffi::KindCode;
+use busbar_plugin_sdk::ffi::{KindCode, Status};
 use busbar_plugin_sdk::host_side::codec::export as xcodec;
 use busbar_plugin_sdk::json::{self, JsonValueMutTrait as _};
+use tokio::sync::{
+    mpsc::{self, error::TrySendError, Receiver, Sender},
+    watch,
+};
 
 const EXPORT_INVALID: u16 = 3131;
 const STREAM_QUEUE_CAP: usize = 4096;
@@ -41,19 +45,73 @@ pub struct AuditEvent {
     pub line: Arc<str>,
 }
 
-type PullScopes = HashMap<Box<str>, (Arc<Export>, u32)>;
-type StreamSenders = Vec<(u32, tokio::sync::mpsc::Sender<Vec<u8>>)>;
-type TraceSenders = Vec<(tokio::sync::mpsc::Sender<Vec<u8>>, bool)>;
+/// Bounded exporter channel sink that counts and logs export loss episodes.
+#[derive(Debug)]
+pub struct Sink<T> {
+    instance: Box<str>,
+    tx: Sender<T>,
+    dropping: AtomicBool,
+}
+
+pub type AuditSink = Sink<AuditEvent>;
+
+impl<T> Sink<T> {
+    pub fn new(instance: impl Into<Box<str>>, tx: Sender<T>) -> Self {
+        Self {
+            instance: instance.into(),
+            tx,
+            dropping: AtomicBool::new(false),
+        }
+    }
+
+    pub fn send(&self, item: T) {
+        match self.tx.try_send(item) {
+            Ok(()) => self.dropping.store(false, Ordering::Relaxed),
+            Err(e) => {
+                let reason = if matches!(e, TrySendError::Full(_)) {
+                    "queue_full"
+                } else {
+                    "stopped"
+                };
+                record_drop(&self.instance, reason, 1, Some(&self.dropping));
+            }
+        }
+    }
+}
+
+fn record_drop(instance: &str, reason: &str, count: u64, episode: Option<&AtomicBool>) {
+    let labels = [("instance", instance), ("reason", reason)];
+    crate::metrics::count("busbar_export_dropped_total", &labels, count);
+    if episode.is_some_and(|flag| !flag.swap(true, Ordering::Relaxed)) {
+        crate::pipeline::warn(&format!(
+            "export '{instance}': dropping export lines ({reason})"
+        ));
+    }
+}
+
+fn find_dest(dest: u32, destinations: &[ExportDest]) -> Option<&ExportDest> {
+    destinations.get(usize::try_from(dest).ok()?.checked_sub(1)?)
+}
+
+fn ignore_not_found(res: std::io::Result<()>) -> std::io::Result<()> {
+    match res {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
+}
+
+type StreamSenders = Vec<(u32, Sink<Vec<u8>>)>;
+type TraceSenders = Vec<(Sink<Vec<u8>>, bool)>;
 type LabelGroup<'a> = Vec<(&'a str, &'a str)>;
 
 /// Process-level hub owning all opened `KindCode::Export` plugins and background shippers.
 pub struct ExportHub {
-    pull_scopes: PullScopes,
-    audit_tx: Mutex<Option<tokio::sync::mpsc::Sender<AuditEvent>>>,
+    pull_scopes: HashMap<Box<str>, (Arc<Export>, u32)>,
+    audit_tx: Mutex<Option<Arc<AuditSink>>>,
     stream_txs: Mutex<StreamSenders>,
     trace_txs: Mutex<TraceSenders>,
     has_traces: AtomicBool,
-    shutdown: tokio::sync::watch::Sender<bool>,
+    shutdown: watch::Sender<bool>,
     workers: Mutex<Vec<std::thread::JoinHandle<()>>>,
 }
 
@@ -68,7 +126,7 @@ impl std::fmt::Debug for ExportHub {
 fn find_export_image<'a>(images: &'a [Image], module: &str) -> Option<&'a Image> {
     images
         .iter()
-        .find(|img| img.kind == KindCode::Export && img.answers_to(module))
+        .find(|i| i.kind == KindCode::Export && i.answers_to(module))
 }
 
 fn installed_list(images: &[Image]) -> String {
@@ -78,17 +136,15 @@ fn installed_list(images: &[Image]) -> String {
         .map(|i| i.alias.as_ref())
         .collect();
     if names.is_empty() {
-        "none".to_owned()
+        "none".into()
     } else {
         names.join(", ")
     }
 }
 
 fn append_to_dest(dest: &ExportDest, bytes: &[u8], durable: bool) -> std::io::Result<()> {
-    if let Some(parent) = dest.path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)?;
-        }
+    if let Some(p) = dest.path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(p)?;
     }
     let mut file = OpenOptions::new()
         .create(true)
@@ -102,23 +158,16 @@ fn append_to_dest(dest: &ExportDest, bytes: &[u8], durable: bool) -> std::io::Re
         file.sync_all()?;
     }
     let max_bytes = dest.rotate_mb.saturating_mul(1024 * 1024);
-    if max_bytes > 0 {
-        if let Ok(meta) = file.metadata() {
-            if meta.len() >= max_bytes {
-                drop(file);
-                if let Err(e) = rotate_dest(dest) {
-                    // The batch is already written and fsynced; report rotation fault without re-appending duplicates.
-                    crate::metrics::count(
-                        "busbar_export_disk_faults_total",
-                        &[("instance", "disk"), ("fault", "rename")],
-                        1,
-                    );
-                    eprintln!(
-                        "busbar: export disk rotation failed for '{}': {e}",
-                        dest.path.display()
-                    );
-                }
-            }
+    if max_bytes > 0 && file.metadata().is_ok_and(|m| m.len() >= max_bytes) {
+        drop(file);
+        if let Err(e) = rotate_dest(dest) {
+            // The batch is already written and fsynced; report rotation fault without re-appending duplicates.
+            let labels = [("instance", "disk"), ("fault", "rename")];
+            crate::metrics::count("busbar_export_disk_faults_total", &labels, 1);
+            eprintln!(
+                "busbar: export disk rotation failed for '{}': {e}",
+                dest.path.display()
+            );
         }
     }
     Ok(())
@@ -127,23 +176,14 @@ fn append_to_dest(dest: &ExportDest, bytes: &[u8], durable: bool) -> std::io::Re
 fn rotate_dest(dest: &ExportDest) -> std::io::Result<()> {
     let keep = dest.keep_files.max(1);
     let base = dest.path.to_string_lossy();
-    let oldest = format!("{base}.{keep}");
-    match std::fs::remove_file(&oldest) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e),
-    }
+    ignore_not_found(std::fs::remove_file(format!("{base}.{keep}")))?;
     for idx in (1..keep).rev() {
-        let from = format!("{base}.{idx}");
-        let to = format!("{base}.{}", idx + 1);
-        match std::fs::rename(&from, &to) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e),
-        }
+        ignore_not_found(std::fs::rename(
+            format!("{base}.{idx}"),
+            format!("{base}.{}", idx + 1),
+        ))?;
     }
-    let first = format!("{base}.1");
-    std::fs::rename(&dest.path, &first)
+    std::fs::rename(&dest.path, format!("{base}.1"))
 }
 
 fn bind_dest_paths(
@@ -172,16 +212,13 @@ fn bind_dest_paths(
             .split(['/', '.'])
             .filter(|s| !s.is_empty())
             .collect();
-        let mut cursor = &mut doc;
-        for (pos, seg) in segs.iter().enumerate() {
-            if pos + 1 == segs.len() {
-                if let Some(slot) = cursor.as_object_mut().and_then(|o| o.get_mut(seg)) {
-                    *slot = token.clone();
-                }
-            } else if let Some(next) = cursor.as_object_mut().and_then(|o| o.get_mut(seg)) {
-                cursor = next;
-            } else {
-                break;
+        if let Some((last, prefix)) = segs.split_last() {
+            let slot = prefix
+                .iter()
+                .try_fold(&mut doc, |c, s| c.as_object_mut()?.get_mut(s))
+                .and_then(|c| c.as_object_mut()?.get_mut(last));
+            if let Some(slot) = slot {
+                *slot = token;
             }
         }
     }
@@ -189,8 +226,7 @@ fn bind_dest_paths(
 }
 
 fn join_ndjson(lines: &[Vec<u8>]) -> Vec<u8> {
-    let total: usize = lines.iter().map(|l| l.len() + 1).sum();
-    let mut out = Vec::with_capacity(total);
+    let mut out = Vec::with_capacity(lines.iter().map(|l| l.len() + 1).sum());
     for l in lines {
         out.extend_from_slice(l);
         if !l.ends_with(b"\n") {
@@ -222,20 +258,19 @@ pub(crate) fn spawn_rt<F: std::future::Future<Output = ()> + Send + 'static>(
         .map_err(|e| format!("worker '{name}' spawn failed: {e}"))?;
     match ready_rx.recv() {
         Ok(Ok(())) => Ok(handle),
-        Ok(Err(why)) => {
+        res => {
             let _ = handle.join();
-            Err(why)
-        }
-        Err(_) => {
-            let _ = handle.join();
-            Err(format!("worker '{name}' exited during runtime init"))
+            Err(res
+                .ok()
+                .and_then(Result::err)
+                .unwrap_or_else(|| format!("worker '{name}' exited during runtime init")))
         }
     }
 }
 
 async fn recv_or_tick<T>(
-    rx: &mut tokio::sync::mpsc::Receiver<T>,
-    shutdown: &mut tokio::sync::watch::Receiver<bool>,
+    rx: &mut Receiver<T>,
+    shutdown: &mut watch::Receiver<bool>,
     tick: Option<Duration>,
 ) -> Option<Option<T>> {
     if *shutdown.borrow() {
@@ -260,8 +295,8 @@ fn spawn_stream_worker(
     export: Arc<Export>,
     stream: u32,
     destinations: Vec<ExportDest>,
-    mut rx: tokio::sync::mpsc::Receiver<Vec<u8>>,
-    mut shutdown: tokio::sync::watch::Receiver<bool>,
+    mut rx: Receiver<Vec<u8>>,
+    mut shutdown: watch::Receiver<bool>,
 ) -> Result<std::thread::JoinHandle<()>, String> {
     static NEXT_DELIVERY: AtomicU64 = AtomicU64::new(1);
     spawn_rt(format!("busbar-export-{stream}"), async move {
@@ -303,22 +338,50 @@ async fn flush_stream_batch(
     batch: &mut Vec<Vec<u8>>,
 ) {
     let refs: Vec<&[u8]> = batch.iter().map(Vec::as_slice).collect();
+    let count = u64::try_from(batch.len()).unwrap_or(u64::MAX);
     let delivery = next_delivery.fetch_add(1, Ordering::Relaxed);
     match export.deliver(stream, delivery, 1, &refs).await {
-        Ok(DeliverOut::Append { dest, payload, .. }) => {
-            if let Some(target) = usize::try_from(dest)
-                .ok()
-                .and_then(|i| i.checked_sub(1))
-                .and_then(|i| destinations.get(i))
-            {
+        Ok(DeliverOut::Append {
+            dest,
+            payload,
+            accepted,
+        }) => match find_dest(dest, destinations) {
+            Some(target) => {
+                let written = if payload.is_some() {
+                    accepted.min(count)
+                } else {
+                    count
+                };
                 let bytes = payload.unwrap_or_else(|| join_ndjson(batch));
                 if let Err(e) = append_to_dest(target, &bytes, false) {
+                    record_drop(export.name(), "attempts_exhausted", count, None);
                     eprintln!("busbar: export '{}' disk append failed: {e}", export.name());
+                } else if written < count {
+                    record_drop(export.name(), "refused", count - written, None);
                 }
             }
+            None => {
+                record_drop(export.name(), "refused", count, None);
+                eprintln!(
+                    "busbar: export '{}' stream {stream} referenced unknown dest {dest}",
+                    export.name()
+                );
+            }
+        },
+        Ok(DeliverOut::Ack { accepted, .. }) if accepted < count => {
+            record_drop(export.name(), "refused", count - accepted, None);
         }
         Ok(DeliverOut::Ack { .. }) => {}
         Err(why) => {
+            let reason = if why
+                .text
+                .ends_with(&format!("deliver answered status: {}", Status::REFUSED.0))
+            {
+                "refused"
+            } else {
+                "attempts_exhausted"
+            };
+            record_drop(export.name(), reason, count, None);
             eprintln!(
                 "busbar: export '{}' stream {stream} deliver failed: {why}",
                 export.name()
@@ -331,73 +394,41 @@ async fn flush_stream_batch(
 fn spawn_audit_worker(
     export: Arc<Export>,
     bounds: xcodec::AuditBounds,
-    destinations: Vec<ExportDest>,
-    mut rx: tokio::sync::mpsc::Receiver<AuditEvent>,
-    mut shutdown: tokio::sync::watch::Receiver<bool>,
+    dests: Vec<ExportDest>,
+    mut rx: Receiver<AuditEvent>,
+    mut shutdown: watch::Receiver<bool>,
 ) -> Result<std::thread::JoinHandle<()>, String> {
     spawn_rt("busbar-export-audit".into(), async move {
         let max_lines = usize::try_from(bounds.max_lines).unwrap_or(64).max(2);
         let max_bytes = usize::try_from(bounds.max_bytes).unwrap_or(64 * 1024);
-        let mut buf: Vec<AuditEvent> = Vec::with_capacity(max_lines.min(256));
-        let mut pending_bytes: usize = 0;
+        let mut buf: (Vec<AuditEvent>, usize) = (Vec::with_capacity(max_lines.min(256)), 0);
         let tick = Duration::from_millis(250);
         loop {
             let Some(next) =
-                recv_or_tick(&mut rx, &mut shutdown, (!buf.is_empty()).then_some(tick)).await
+                recv_or_tick(&mut rx, &mut shutdown, (!buf.0.is_empty()).then_some(tick)).await
             else {
-                ship_audit_batch(
-                    &export,
-                    &destinations,
-                    &mut buf,
-                    &mut pending_bytes,
-                    &mut shutdown,
-                )
-                .await;
+                ship_audit_batch(&export, &dests, &mut buf, &mut shutdown).await;
                 continue;
             };
             let Some(ev) = next else {
-                if !buf.is_empty() {
-                    ship_audit_batch(
-                        &export,
-                        &destinations,
-                        &mut buf,
-                        &mut pending_bytes,
-                        &mut shutdown,
-                    )
-                    .await;
+                if !buf.0.is_empty() {
+                    ship_audit_batch(&export, &dests, &mut buf, &mut shutdown).await;
                 }
                 break;
             };
             let ev_len = ev.line.len();
-            if !buf.is_empty()
-                && (buf.len() >= max_lines || pending_bytes.saturating_add(ev_len) > max_bytes)
+            if !buf.0.is_empty()
+                && (buf.0.len() >= max_lines || buf.1.saturating_add(ev_len) > max_bytes)
             {
-                ship_audit_batch(
-                    &export,
-                    &destinations,
-                    &mut buf,
-                    &mut pending_bytes,
-                    &mut shutdown,
-                )
-                .await;
+                ship_audit_batch(&export, &dests, &mut buf, &mut shutdown).await;
             }
             if ev_len > max_bytes {
-                eprintln!(
-                    "busbar: export '{}' audit line ({ev_len} bytes) exceeds exporter max_bytes ({max_bytes}); shipping solo",
-                    export.name()
-                );
+                eprintln!("busbar: export '{}' audit line ({ev_len} bytes) exceeds exporter max_bytes ({max_bytes}); shipping solo", export.name());
             }
-            pending_bytes = pending_bytes.saturating_add(ev_len);
-            buf.push(ev);
-            if buf.len() >= max_lines || pending_bytes >= max_bytes {
-                ship_audit_batch(
-                    &export,
-                    &destinations,
-                    &mut buf,
-                    &mut pending_bytes,
-                    &mut shutdown,
-                )
-                .await;
+            buf.1 = buf.1.saturating_add(ev_len);
+            buf.0.push(ev);
+            if buf.0.len() >= max_lines || buf.1 >= max_bytes {
+                ship_audit_batch(&export, &dests, &mut buf, &mut shutdown).await;
             }
         }
     })
@@ -406,14 +437,14 @@ fn spawn_audit_worker(
 async fn ship_audit_batch(
     export: &Export,
     destinations: &[ExportDest],
-    buf: &mut Vec<AuditEvent>,
-    pending_bytes: &mut usize,
-    shutdown: &mut tokio::sync::watch::Receiver<bool>,
+    (buf, pending_bytes): &mut (Vec<AuditEvent>, usize),
+    shutdown: &mut watch::Receiver<bool>,
 ) {
     let (Some(first), Some(last)) = (buf.first(), buf.last()) else {
         *pending_bytes = 0;
         return;
     };
+    let count = u64::try_from(buf.len()).unwrap_or(u64::MAX);
     let line_refs: Vec<&[u8]> = buf.iter().map(|e| e.line.as_bytes()).collect();
     let batch = xcodec::AuditBatch {
         node: first.node,
@@ -429,11 +460,8 @@ async fn ship_audit_batch(
         match export.deliver_audit(&batch).await {
             Ok(AuditDeliverOut::Durable(_)) => break,
             Ok(AuditDeliverOut::Append { dest, .. }) => {
-                let Some(target) = usize::try_from(dest)
-                    .ok()
-                    .and_then(|idx| idx.checked_sub(1))
-                    .and_then(|idx| destinations.get(idx))
-                else {
+                let Some(target) = find_dest(dest, destinations) else {
+                    record_drop(export.name(), "refused", count, None);
                     eprintln!(
                         "busbar: export '{}' audit append referenced unknown dest {dest}",
                         export.name()
@@ -441,37 +469,25 @@ async fn ship_audit_batch(
                     break;
                 };
                 let owned: Vec<Vec<u8>> = buf.iter().map(|e| e.line.as_bytes().to_vec()).collect();
-                let bytes = join_ndjson(&owned);
-                match append_to_dest(target, &bytes, true) {
+                match append_to_dest(target, &join_ndjson(&owned), true) {
                     Ok(()) => break,
-                    Err(e) => {
-                        eprintln!(
-                            "busbar: export '{}' durable audit append failed (retrying): {e}",
-                            export.name()
-                        );
-                    }
+                    Err(e) => eprintln!(
+                        "busbar: export '{}' durable audit append failed (retrying): {e}",
+                        export.name()
+                    ),
                 }
             }
             Ok(AuditDeliverOut::Gap(mark)) => {
-                eprintln!(
-                    "busbar: export '{}' audit exporter reported sequence gap at {:?} while shipping {}..={}",
-                    export.name(),
-                    mark,
-                    first.seq,
-                    last.seq
-                );
+                record_drop(export.name(), "refused", count, None);
+                eprintln!("busbar: export '{}' audit exporter reported sequence gap at {:?} while shipping {}..={}", export.name(), mark, first.seq, last.seq);
                 break;
             }
             Ok(AuditDeliverOut::Retry) | Err(_) => {}
         }
         attempts = attempts.saturating_add(1);
         if *shutdown.borrow() && attempts >= 3 {
-            eprintln!(
-                "busbar: export '{}' audit batch {}..={} undelivered at shutdown after {attempts} attempts",
-                export.name(),
-                first.seq,
-                last.seq
-            );
+            record_drop(export.name(), "attempts_exhausted", count, None);
+            eprintln!("busbar: export '{}' audit batch {}..={} undelivered at shutdown after {attempts} attempts", export.name(), first.seq, last.seq);
             break;
         }
         tokio::select! {
@@ -501,14 +517,21 @@ fn export_err(name: &str, text: &str) -> Refusal {
 
 use crate::lock_of as lock;
 
+fn dup_scope(name: &str, path: &str) -> Refusal {
+    let msg = format!("duplicate scrape path `{path}` already mounted");
+    export_err(name, &msg)
+}
+
 fn check_metrics_gate(
     name: &str,
     module: &str,
     meta: &busbar_host::kinds::ExportMeta,
 ) -> Result<(), Refusal> {
     if !meta.first_party && meta.scopes.iter().any(|(_, p)| p.as_ref() == "/metrics") {
-        let msg = format!("third-party exporter `{module}` may not mount `/metrics`");
-        return Err(export_err(name, &msg));
+        return Err(export_err(
+            name,
+            &format!("third-party exporter `{module}` may not mount `/metrics`"),
+        ));
     }
     Ok(())
 }
@@ -532,10 +555,7 @@ impl ExportHub {
                     check_metrics_gate(&cfg.name, &cfg.module, &meta)?;
                     for (_, path) in &meta.scopes {
                         if !seen_scopes.insert(path.clone()) {
-                            return Err(export_err(
-                                &cfg.name,
-                                &format!("duplicate scrape path `{path}` already mounted"),
-                            ));
+                            return Err(dup_scope(&cfg.name, path));
                         }
                     }
                     let bound_dest =
@@ -565,7 +585,7 @@ impl ExportHub {
         custody: Option<&crate::secrets::SecretCustody>,
     ) -> Result<Self, Refusal> {
         let mut pull_scopes: HashMap<Box<str>, (Arc<Export>, u32)> = HashMap::new();
-        let (shutdown, _) = tokio::sync::watch::channel(false);
+        let (shutdown, _) = watch::channel(false);
         let (mut audit_tx, mut stream_txs, mut trace_txs, mut workers) =
             (None, Vec::new(), Vec::new(), Vec::new());
         let (audit_target, installed) = (settled.audit_export(), installed_list(images));
@@ -581,10 +601,10 @@ impl ExportHub {
                 bind_dest_paths(&cfg.settings_json, &pre_meta.dest_paths, &cfg.destinations)
                     .map_err(|why| export_err(&cfg.name, &why))?;
             let (bound, secrets, trust) = match custody {
-                Some(c) => c.bind_config(img, &with_dest).map_err(|r| {
-                    Refusal::new(EXPORT_INVALID, format!("export.{}: {}", cfg.name, r.text))
-                })?,
-                None => (with_dest, Vec::new(), std::collections::HashMap::new()),
+                Some(c) => c
+                    .bind_config(img, &with_dest)
+                    .map_err(|r| export_err(&cfg.name, &r.text))?,
+                None => (with_dest, Vec::new(), HashMap::new()),
             };
             let held = opening.clone().holding_all(secrets).trusting(trust);
             let opened = Arc::new(Export::open(
@@ -598,16 +618,13 @@ impl ExportHub {
             check_metrics_gate(&cfg.name, &cfg.module, meta)?;
             for (scope_id, path) in &meta.scopes {
                 if pull_scopes.contains_key(path) {
-                    return Err(export_err(
-                        &cfg.name,
-                        &format!("duplicate scrape path `{path}` already mounted"),
-                    ));
+                    return Err(dup_scope(&cfg.name, path));
                 }
                 pull_scopes.insert(path.clone(), (Arc::clone(&opened), *scope_id));
             }
             if audit_target.as_deref() == Some(cfg.name.as_str()) {
                 if let Some(bounds) = meta.audit {
-                    let (tx, rx) = tokio::sync::mpsc::channel::<AuditEvent>(AUDIT_QUEUE_CAP);
+                    let (tx, rx) = mpsc::channel::<AuditEvent>(AUDIT_QUEUE_CAP);
                     let handle = spawn_audit_worker(
                         Arc::clone(&opened),
                         bounds,
@@ -617,33 +634,32 @@ impl ExportHub {
                     )
                     .map_err(|why| export_err(&cfg.name, &why))?;
                     workers.push(handle);
-                    audit_tx = Some(tx);
+                    audit_tx = Some(Arc::new(AuditSink::new(cfg.name.clone(), tx)));
                 }
             }
             let streams: Vec<u32> = if cfg.streams.is_empty() {
                 (0..x::STREAM_COUNT)
                     .filter(|&s| {
-                        s != x::STREAM_CONTENT
-                            && s != x::STREAM_IDENTITY
+                        !matches!(s, x::STREAM_CONTENT | x::STREAM_IDENTITY)
                             && meta.streams & (1u32 << s) != 0
                     })
                     .collect()
             } else {
-                for &s in &cfg.streams {
-                    if meta.streams & (1u32 << s) == 0 {
-                        return Err(export_err(
-                            &cfg.name,
-                            &format!(
-                                "plugin `{}` does not support requested stream id {s}",
-                                cfg.module
-                            ),
-                        ));
-                    }
+                if let Some(&s) = cfg
+                    .streams
+                    .iter()
+                    .find(|&&s| meta.streams & (1u32 << s) == 0)
+                {
+                    let msg = format!(
+                        "plugin `{}` does not support requested stream id {s}",
+                        cfg.module
+                    );
+                    return Err(export_err(&cfg.name, &msg));
                 }
                 cfg.streams.clone()
             };
             for stream in streams {
-                let (tx, rx) = tokio::sync::mpsc::channel::<Vec<u8>>(STREAM_QUEUE_CAP);
+                let (tx, rx) = mpsc::channel::<Vec<u8>>(STREAM_QUEUE_CAP);
                 let handle = spawn_stream_worker(
                     Arc::clone(&opened),
                     stream,
@@ -653,10 +669,11 @@ impl ExportHub {
                 )
                 .map_err(|why| export_err(&cfg.name, &why))?;
                 workers.push(handle);
+                let sink = Sink::new(cfg.name.clone(), tx);
                 if stream == x::STREAM_TRACES {
-                    trace_txs.push((tx, meta.span_records));
+                    trace_txs.push((sink, meta.span_records));
                 } else {
-                    stream_txs.push((stream, tx));
+                    stream_txs.push((stream, sink));
                 }
             }
         }
@@ -674,7 +691,7 @@ impl ExportHub {
     }
 
     /// Returns a cloned sender for `STREAM_AUDIT` if an audit exporter is active.
-    pub fn audit_sender(&self) -> Option<tokio::sync::mpsc::Sender<AuditEvent>> {
+    pub fn audit_sender(&self) -> Option<Arc<AuditSink>> {
         lock(&self.audit_tx).clone()
     }
 
@@ -689,21 +706,16 @@ impl ExportHub {
         if !self.has_traces() {
             return;
         }
-        for (tx, wants_span_record) in lock(&self.trace_txs).iter() {
-            let bytes = if *wants_span_record {
-                span_record.to_vec()
-            } else {
-                plain.to_vec()
-            };
-            let _ = tx.try_send(bytes);
+        for (sink, wants) in lock(&self.trace_txs).iter() {
+            sink.send(if *wants { span_record } else { plain }.to_vec());
         }
     }
 
     /// Non-blocking enqueue onto all telemetry exporters subscribed to `stream`.
     pub fn emit_stream(&self, stream: u32, line: Vec<u8>) {
-        for (s, tx) in lock(&self.stream_txs).iter() {
+        for (s, sink) in lock(&self.stream_txs).iter() {
             if *s == stream {
-                let _ = tx.try_send(line.clone());
+                sink.send(line.clone());
             }
         }
     }
@@ -739,27 +751,27 @@ impl ExportHub {
                 f.samples
                     .iter()
                     .zip(lvs)
-                    .map(|(s, labels)| xcodec::SampleIn {
+                    .map(|(s, l)| xcodec::SampleIn {
                         value: s.value,
                         bound: s.bound,
                         ts_ms: 0,
                         role: s.role,
-                        labels: labels.as_slice(),
+                        labels: l,
                     })
                     .collect()
             })
             .collect();
-        let family_ins: Vec<xcodec::FamilyIn<'_>> = families
+        let ins: Vec<xcodec::FamilyIn<'_>> = families
             .iter()
             .zip(&sample_vecs)
-            .map(|(f, samples)| xcodec::FamilyIn {
+            .map(|(f, s)| xcodec::FamilyIn {
                 kind: f.kind,
                 name: &f.name,
                 help: &f.help,
-                samples: samples.as_slice(),
+                samples: s,
             })
             .collect();
-        Some(export.render(*scope, &family_ins).map_err(|r| r.text))
+        Some(export.render(*scope, &ins).map_err(|r| r.text))
     }
 
     /// Closes exporter queues and joins background flushers cleanly during shutdown.
@@ -772,5 +784,66 @@ impl ExportHub {
         for handle in std::mem::take(&mut *lock(&self.workers)) {
             let _ = handle.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dropped_count(instance: &str, reason: &str) -> f64 {
+        crate::metrics::registry()
+            .default_families()
+            .into_iter()
+            .find(|f| f.name == "busbar_export_dropped_total")
+            .and_then(|f| {
+                f.samples.into_iter().find(|s| {
+                    s.labels
+                        .iter()
+                        .any(|(k, v)| k == "instance" && v == instance)
+                        && s.labels.iter().any(|(k, v)| k == "reason" && v == reason)
+                })
+            })
+            .map_or(0.0, |s| s.value)
+    }
+
+    #[test]
+    fn audit_sink_and_stream_send_count_queue_full_and_stopped_drops() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<AuditEvent>(1);
+        let sink = AuditSink::new("siem_qfull_test", tx);
+        let ev = |seq| AuditEvent {
+            node: [0; 16],
+            seq,
+            prev_hash: [0; 32],
+            hash: [0; 32],
+            line: Arc::from("{}"),
+        };
+        sink.send(ev(1));
+        assert!((dropped_count("siem_qfull_test", "queue_full") - 0.0).abs() < f64::EPSILON);
+        assert!(!sink.dropping.load(Ordering::Relaxed));
+
+        sink.send(ev(2));
+        sink.send(ev(3));
+        sink.send(ev(4));
+        assert!((dropped_count("siem_qfull_test", "queue_full") - 3.0).abs() < f64::EPSILON);
+        assert!(sink.dropping.load(Ordering::Relaxed));
+
+        // Draining and succeeding clears the episode flag.
+        assert_eq!(rx.try_recv().expect("buffered").seq, 1);
+        sink.send(ev(5));
+        assert!(!sink.dropping.load(Ordering::Relaxed));
+
+        // Dropping the receiver counts `stopped`.
+        drop(rx);
+        sink.send(ev(6));
+        assert!((dropped_count("siem_qfull_test", "stopped") - 1.0).abs() < f64::EPSILON);
+
+        // Telemetry/trace queue-full path shares `Sink::send`.
+        let (stx, _srx) = mpsc::channel::<Vec<u8>>(1);
+        let stream_sink = Sink::new("otlp_qfull_test", stx);
+        stream_sink.send(b"a".to_vec());
+        stream_sink.send(b"b".to_vec());
+        assert!((dropped_count("otlp_qfull_test", "queue_full") - 1.0).abs() < f64::EPSILON);
+        assert!(stream_sink.dropping.load(Ordering::Relaxed));
     }
 }

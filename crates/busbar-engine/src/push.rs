@@ -19,6 +19,7 @@ use busbar_host::tls::Outbound;
 use busbar_plugin_sdk::fail::refused;
 use busbar_plugin_sdk::host_side::codec::plane::push::{self, TrustStep};
 use busbar_plugin_sdk::host_side::needs::NeedErr;
+use busbar_plugin_sdk::net;
 use busbar_plugin_sdk::plane as p;
 use busbar_plugin_sdk::records::{Records, Reply, Writer as _};
 
@@ -94,7 +95,7 @@ const EXTRA_METADATA_HOSTS: &[&str] = &[
 ];
 
 fn is_metadata_host(lower: &str) -> bool {
-    busbar_plugin_sdk::net::METADATA_HOSTS
+    net::METADATA_HOSTS
         .iter()
         .chain(EXTRA_METADATA_HOSTS)
         .any(|m| lower.eq_ignore_ascii_case(m))
@@ -102,18 +103,12 @@ fn is_metadata_host(lower: &str) -> bool {
 
 fn is_metadata_ip(ip: IpAddr) -> bool {
     let read = match ip {
-        IpAddr::V6(v6) if !v6.is_loopback() => {
-            busbar_plugin_sdk::net::embedded_ipv4(&v6).map_or(ip, IpAddr::V4)
-        }
+        IpAddr::V6(v6) if !v6.is_loopback() => net::embedded_ipv4(&v6).map_or(ip, IpAddr::V4),
         _ => ip,
     };
-    matches!(read, IpAddr::V6(v6) if busbar_plugin_sdk::net::is_link_local_v6(&v6))
-        || busbar_plugin_sdk::net::ip_is_cloud_metadata(&ip)
-        || busbar_plugin_sdk::net::ip_is_cloud_metadata(&read)
-}
-
-fn is_obfuscated_ipv4(host: &str) -> bool {
-    busbar_plugin_sdk::net::is_alternate_ipv4_encoding(host)
+    matches!(read, IpAddr::V6(v6) if net::is_link_local_v6(&v6))
+        || net::ip_is_cloud_metadata(&ip)
+        || net::ip_is_cloud_metadata(&read)
 }
 
 fn split_authority(rest: &str) -> Option<(&str, Option<&str>)> {
@@ -184,7 +179,7 @@ async fn judge_destination(dest: &str, flags: u32) -> u32 {
     if is_metadata_host(&lower) {
         return p::DEST_METADATA;
     }
-    if is_obfuscated_ipv4(&lower) {
+    if net::is_alternate_ipv4_encoding(&lower) {
         return p::DEST_OBFUSCATED;
     }
     let refuse_private = flags & p::JUDGE_REFUSE_PRIVATE != 0;
@@ -262,6 +257,10 @@ impl PushHub {
         }
         let mut out = Reply::new();
         let mut answered = false;
+        let put = |out: &mut Reply, tag, check, status| {
+            out.put_pod(tag, &p::PushAns { check, status })
+                .map_err(|_| "push answer does not fit".to_owned())
+        };
         for ask in asks.drain(..) {
             match ask {
                 PushAsk::SetTarget { check, ttl_s, raw } => {
@@ -274,26 +273,20 @@ impl PushHub {
                                 reference.as_bytes(),
                             )
                             .map_err(|_| "push target answer does not fit".to_owned())?,
-                        Err(status) => out
-                            .put_pod(p::tag::PUSH_TARGET, &p::PushAns { check, status })
-                            .map_err(|_| "push target refusal does not fit".to_owned())?,
+                        Err(status) => put(&mut out, p::tag::PUSH_TARGET, check, status)?,
                     }
                 }
                 PushAsk::DeleteTarget { check, raw } => {
                     answered = true;
                     let status = self.delete_target(instance, subject, &raw);
-                    out.put_pod(p::tag::PUSH_TARGET, &p::PushAns { check, status })
-                        .map_err(|_| "push target delete answer does not fit".to_owned())?;
+                    put(&mut out, p::tag::PUSH_TARGET, check, status)?;
                 }
                 PushAsk::Held { ttl_s, raw } => {
                     answered = true;
                     let status = self.queue_held(instance, ttl_s, &raw);
-                    out.put_pod(p::tag::PUSH, &p::PushAns { check: 0, status })
-                        .map_err(|_| "push held answer does not fit".to_owned())?;
+                    put(&mut out, p::tag::PUSH, 0, status)?;
                 }
-                PushAsk::Addressed { ttl_s, raw } => {
-                    self.queue_addressed(ttl_s, &raw);
-                }
+                PushAsk::Addressed { ttl_s, raw } => self.queue_addressed(ttl_s, &raw),
             }
         }
         Ok(answered.then(|| out.as_bytes().to_vec()))
@@ -471,7 +464,7 @@ fn judge_public_https(url: &str) -> Result<(), u32> {
     let lower = host.trim_end_matches('.').to_ascii_lowercase();
     if is_metadata_host(&lower)
         || is_local_name(&lower)
-        || is_obfuscated_ipv4(&lower)
+        || net::is_alternate_ipv4_encoding(&lower)
         || host.parse::<IpAddr>().is_ok_and(|ip| !is_public_ip(ip))
     {
         return Err(refused::R_DENIED);
@@ -481,17 +474,15 @@ fn judge_public_https(url: &str) -> Result<(), u32> {
 
 fn is_public_ip(ip: IpAddr) -> bool {
     let read = match ip {
-        IpAddr::V6(v6) if !v6.is_loopback() => {
-            busbar_plugin_sdk::net::embedded_ipv4(&v6).map_or(ip, IpAddr::V4)
-        }
+        IpAddr::V6(v6) if !v6.is_loopback() => net::embedded_ipv4(&v6).map_or(ip, IpAddr::V4),
         _ => ip,
     };
     !(read.is_unspecified()
         || read.is_multicast()
         || read == IpAddr::V4(Ipv4Addr::BROADCAST)
         || is_metadata_ip(ip)
-        || busbar_plugin_sdk::net::ip_is_internal(&ip)
-        || busbar_plugin_sdk::net::ip_is_internal(&read))
+        || net::ip_is_internal(&ip)
+        || net::ip_is_internal(&read))
 }
 
 /// Delivers one webhook push with at most 3 attempts (0ms, 250ms, 500ms); 2xx succeeds, 4xx and

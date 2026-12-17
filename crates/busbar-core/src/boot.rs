@@ -71,9 +71,17 @@ fn valid_log_filter(raw: &str) -> bool {
     })
 }
 
-fn settle(argv: &Argv) -> Result<(std::path::PathBuf, busbar_config::Settled), Refusal> {
+fn settle(
+    argv: &Argv,
+    hooks: crate::MigrationHooks,
+) -> Result<(std::path::PathBuf, busbar_config::Settled), Refusal> {
     let path = busbar_config::locate(argv.config.as_deref());
-    let settled = busbar_config::load_as(&path, argv.providers.as_deref(), argv.config_only)?;
+    let settled = match (hooks.plan)(&path, argv.providers.as_deref(), argv.config_only)? {
+        Some((text, unset, report, read)) => {
+            busbar_config::load::load_planned(&path, text, unset, report, read)?
+        }
+        None => busbar_config::load_as(&path, argv.providers.as_deref(), argv.config_only)?,
+    };
     Ok((path, settled))
 }
 
@@ -94,6 +102,16 @@ const SECTION_INVALID: u16 = 3129;
 
 fn boot_fatal(why: impl Into<String>) -> Refusal {
     Refusal::new(BOOT_FATAL, why.into())
+}
+
+fn section_invalid(term: &str, text: &str) -> String {
+    Refusal::new(SECTION_INVALID, format!("`{term}:` {text}")).to_string()
+}
+
+fn settled_chains(images: &[Image], settled: &busbar_config::Settled) -> busbar_config::Chains {
+    let ops = busbar_host::image::dir::operator_modules(images);
+    let op_refs: Vec<&str> = ops.iter().map(String::as_str).collect();
+    settled.chains_with_operators(&op_refs)
 }
 
 /// rc1's refusal list: the coded head line, then one `  - ` line per refusal.
@@ -230,11 +248,8 @@ fn open_planes(
             bag.as_bytes(),
             Some(&held),
             Accept(settled.accept(&[plane.term.as_str()])),
-        );
-        let open = open.map_err(|refusal| {
-            let text = format!("`{}:` {}", plane.term, refusal.text);
-            Refusal::new(SECTION_INVALID, text).to_string()
-        });
+        )
+        .map_err(|refusal| section_invalid(&plane.term, &refusal.text));
         opened.push((n, open));
     }
     opened
@@ -339,10 +354,10 @@ fn servings(
                     "anonymous" => Ok(busbar_config::Member::Anonymous),
                     "keys" => Ok(busbar_config::Member::Keys),
                     _ => settled.identity_provider(name).ok_or_else(|| {
-                        Refusal::new(
-                            BOOT_FATAL,
-                            format!("route '{}': unknown auth_instance '{name}'", route.id),
-                        )
+                        boot_fatal(format!(
+                            "route '{}': unknown auth_instance '{name}'",
+                            route.id
+                        ))
                         .to_string()
                     }),
                 })
@@ -439,11 +454,9 @@ fn open_chains(
     opening: &busbar_host::needs::Opening,
     custody: &busbar_engine::secrets::SecretCustody,
 ) -> Result<(busbar_engine::Chain, busbar_engine::Chain, Vec<String>), Refusal> {
-    let ops = busbar_host::image::dir::operator_modules(images);
-    let op_refs: Vec<&str> = ops.iter().map(String::as_str).collect();
-    let chains = settled.chains_with_operators(&op_refs);
+    let chains = settled_chains(images, settled);
     if chains.data.is_empty() {
-        return Err(Refusal::new(BOOT_FATAL, busbar_engine::authn::EMPTY_CHAIN));
+        return Err(boot_fatal(busbar_engine::authn::EMPTY_CHAIN));
     }
     let acc = provider_accept(settled);
     let (data, mut said) = busbar_engine::Chain::open_granting(
@@ -456,6 +469,12 @@ fn open_chains(
     )?;
     let (admin, more) =
         busbar_engine::Chain::open(images, &chains.admin, Some(opening), Some(custody), &acc)?;
+    if let Some(name) = admin.first_responder() {
+        return Err(Refusal::new(
+            BOOT_FATAL,
+            format!("auth.admin_auth: '{name}' is a responder (D_RESPONDER): it never identifies anyone"),
+        ));
+    }
     said.extend(more);
     Ok((data, admin, said))
 }
@@ -465,7 +484,6 @@ fn rebuild(
     settled: &busbar_config::Settled,
     transport: &Arc<Transport>,
     store: Option<&Arc<busbar_engine::store::CoreStore>>,
-    live_store: &(String, String),
     opening: &busbar_host::needs::Opening,
 ) -> Result<
     (
@@ -481,15 +499,6 @@ fn rebuild(
     refusals.extend(busbar_admin::issuer::judge(settled));
     if let Err(refusal) = busbar_engine::store::check(images, settled) {
         refusals.push(refusal.to_string());
-    } else if settled.store() != *live_store {
-        match busbar_engine::store::open_with(images, settled, Some(opening)) {
-            Ok(Some(_)) => {}
-            Ok(None) => refusals.push(format!(
-                "store: module `{}` is not a linked store",
-                settled.store().0
-            )),
-            Err(refusal) => refusals.push(refusal.to_string()),
-        }
     }
     let custody = busbar_engine::secrets::SecretCustody::open(images, settled, opening)
         .map_err(|refusal| vec![refusal.to_string()])?;
@@ -524,25 +533,35 @@ fn rebuild(
 
 /// `--validate`: rc1's report on stdout and 0, or the refusal on stderr and 1. An unstamped document's upgrade
 /// lines are said first, as rc1 says its plan. The planes judge their blocks as at boot and run their CHECKs.
-pub(crate) fn validate(built_in: &[Linked], argv: &Argv) -> u8 {
-    retired_notices();
-    let (path, settled) = match settle(argv) {
-        Ok(settled) => settled,
-        Err(refusal) => {
+pub(crate) fn validate(built_in: &[Linked], argv: &Argv, hooks: crate::MigrationHooks) -> u8 {
+    crate::self_test_passed();
+    match validate_inner(built_in, argv, hooks) {
+        Ok(()) => 0,
+        Err(Refused::One(refusal)) => {
             eprintln!("[error] {refusal}");
-            return 1;
+            1
         }
-    };
+        Err(Refused::Config(items)) => {
+            eprintln!("{}", listed(VALIDATE_INVALID, &items));
+            1
+        }
+    }
+}
+
+fn validate_inner(
+    built_in: &[Linked],
+    argv: &Argv,
+    hooks: crate::MigrationHooks,
+) -> Result<(), Refused> {
+    retired_notices();
+    let (path, settled) = settle(argv, hooks)?;
     for line in &settled.migration {
         println!("migration: {line}");
     }
-    let mut images = match crate::admit_all(built_in) {
-        Ok(images) => images,
-        Err(refusal) => {
-            eprintln!("[error] {refusal}");
-            return 1;
-        }
-    };
+    if settled.upgraded {
+        println!("migration: {} predates 1.6.0 (in memory)", path.display());
+    }
+    let mut images = crate::admit_all(built_in)?;
     let preflight = busbar_host::image::dir::preflight(&settled.plugins, &images);
     if settled.plugins.enabled {
         let count = u32::try_from(images.len()).unwrap_or(0);
@@ -555,8 +574,7 @@ pub(crate) fn validate(built_in: &[Linked], argv: &Argv) -> u8 {
             images.extend(extra);
         }
         if let Err(why) = &preflight {
-            eprintln!("[error] {}", Refusal::new(PLUGIN_PREFLIGHT, why.clone()));
-            return 1;
+            return Err(Refusal::new(PLUGIN_PREFLIGHT, why.clone()).into());
         }
     }
     let (planes, words) = declared(&images);
@@ -568,17 +586,10 @@ pub(crate) fn validate(built_in: &[Linked], argv: &Argv) -> u8 {
     if !settled.plugins.enabled {
         refusals.extend(busbar_engine::export::ExportHub::check(&images, &settled));
         if !refusals.is_empty() {
-            eprintln!("{}", listed(VALIDATE_INVALID, &refusals));
-            return 1;
+            return Err(Refused::Config(refusals));
         }
     }
-    let plugins = match preflight {
-        Ok(lines) => lines,
-        Err(why) => {
-            eprintln!("[error] {}", Refusal::new(PLUGIN_PREFLIGHT, why));
-            return 1;
-        }
-    };
+    let plugins = preflight.map_err(|why| Refusal::new(PLUGIN_PREFLIGHT, why))?;
     let mut reach = Vec::new();
     let mut checked = |done: Result<Vec<String>, Refusal>| match done {
         Ok(lines) => reach.extend(lines),
@@ -596,9 +607,7 @@ pub(crate) fn validate(built_in: &[Linked], argv: &Argv) -> u8 {
         }
     }
     checked(busbar_engine::store::check(&images, &settled));
-    let ops = busbar_host::image::dir::operator_modules(&images);
-    let op_refs: Vec<&str> = ops.iter().map(String::as_str).collect();
-    let chains = settled.chains_with_operators(&op_refs);
+    let chains = settled_chains(&images, &settled);
     for members in [&chains.data, &chains.admin] {
         checked(busbar_engine::Chain::check(
             &images,
@@ -622,28 +631,19 @@ pub(crate) fn validate(built_in: &[Linked], argv: &Argv) -> u8 {
         let bag = match busbar_engine::secrets::SecretCustody::bind_check(image, &bag) {
             Ok(b) => b,
             Err(r) => {
-                refusals.push(
-                    Refusal::new(SECTION_INVALID, format!("`{}:` {}", plane.term, r.text))
-                        .to_string(),
-                );
+                refusals.push(section_invalid(&plane.term, &r.text));
                 continue;
             }
         };
         match Plane::check(image, instance(plane), bag.as_bytes(), accept) {
             Ok(lines) => reach.extend(lines),
-            Err(r) => refusals.push(
-                Refusal::new(SECTION_INVALID, format!("`{}:` {}", plane.term, r.text)).to_string(),
-            ),
+            Err(r) => refusals.push(section_invalid(&plane.term, &r.text)),
         }
     }
     if !refusals.is_empty() {
-        eprintln!("{}", listed(VALIDATE_INVALID, &refusals));
-        return 1;
+        return Err(Refused::Config(refusals));
     }
-    if let Err(refusal) = busbar_engine::Snapshot::check(&settled) {
-        eprintln!("[error] {refusal}");
-        return 1;
-    }
+    busbar_engine::Snapshot::check(&settled)?;
     println!(
         "ok: config valid \u{2014} {} provider(s), {} member(s), {} member group(s)\n  config:    {}\n  providers: {}",
         settled.providers.len(),
@@ -665,12 +665,7 @@ pub(crate) fn validate(built_in: &[Linked], argv: &Argv) -> u8 {
             settled.unset.join(", ")
         );
     }
-    0
-}
-
-/// Serves until a stop signal; the process's exit code.
-pub(crate) fn serve(built_in: &[Linked], build: crate::Build, argv: &Argv) -> u8 {
-    serve_with_store(built_in, build, argv, None)
+    Ok(())
 }
 
 /// Serves until a stop signal, optionally reusing an already-opened store instance.
@@ -679,8 +674,9 @@ pub(crate) fn serve_with_store(
     build: crate::Build,
     argv: &Argv,
     preopened: Option<Arc<busbar_engine::store::CoreStore>>,
+    hooks: crate::MigrationHooks,
 ) -> u8 {
-    match boot(built_in, build, argv, preopened) {
+    match boot_with(built_in, build, argv, preopened, hooks) {
         Ok(code) => code,
         Err(Refused::One(refusal)) => {
             eprintln!("[error] {refusal}");
@@ -691,11 +687,6 @@ pub(crate) fn serve_with_store(
             1
         }
     }
-}
-
-/// `--stdio`: serves the one configured plane declaring `ROUTE_LINE` over stdin/stdout without binding listeners.
-pub(crate) fn stdio(built_in: &[Linked], build: crate::Build, argv: &Argv) -> u8 {
-    serve_with_store(built_in, build, argv, None)
 }
 
 /// Why boot stopped: one refusal, or the config rules' list.
@@ -821,12 +812,7 @@ fn secured(
     slot: &str,
     addr: &str,
 ) -> Result<Option<carriers::Tls>, Refusal> {
-    let fail = |why: String| {
-        Refusal::new(
-            BOOT_FATAL,
-            format!("TLS configuration error for '{addr}': {why}"),
-        )
-    };
+    let fail = |why: String| boot_fatal(format!("TLS configuration error for '{addr}': {why}"));
     let Some(refs) = settled.tls(slot) else {
         return Ok(None);
     };
@@ -869,18 +855,35 @@ fn audit_hook_private_reach(node: &busbar_engine::Node, settled: &busbar_config:
     }
 }
 
+#[cfg(test)]
 fn boot(
     built_in: &[Linked],
     build: crate::Build,
     argv: &Argv,
+    preopened: Option<Arc<busbar_engine::store::CoreStore>>,
+) -> Result<u8, Refused> {
+    boot_with(
+        built_in,
+        build,
+        argv,
+        preopened,
+        crate::MigrationHooks::default(),
+    )
+}
+
+fn boot_with(
+    built_in: &[Linked],
+    build: crate::Build,
+    argv: &Argv,
     mut preopened: Option<Arc<busbar_engine::store::CoreStore>>,
+    hooks: crate::MigrationHooks,
 ) -> Result<u8, Refused> {
     retired_notices();
     let release = busbar_artifact_metadata::release::RELEASE;
     if argv.config_only {
         log("WARN", OVERLAY_IGNORED);
     }
-    let (config_path, mut settled) = settle(argv)?;
+    let (config_path, mut settled) = settle(argv, hooks)?;
     // The effective `log:` is the console filter unless `--log` names one.
     if std::env::var_os("RUST_LOG").is_some_and(|v| !v.is_empty()) {
         log(
@@ -918,6 +921,7 @@ fn boot(
     if !settled.refusals.is_empty() {
         return Err(Refused::Config(settled.refusals));
     }
+    crate::self_test_passed();
     let mut images = crate::admit_all(built_in)?;
     said_at_start(&settled, &images);
     // An explicitly empty data chain names no verifier: refused at load, as rc1 refuses it.
@@ -1013,6 +1017,7 @@ fn boot(
     };
     publish_deployment_id(store.as_ref())?;
     let disk_boot_source = settled.source.0.clone();
+    let disk_read = settled.read.0.clone();
     let mut live_overlay_providers: Option<String> = None;
     if let Some(ref core_store) = store {
         busbar_engine::transition::check_boot_fence(core_store).map_err(boot_fatal)?;
@@ -1134,16 +1139,20 @@ fn boot(
                 }
             };
             // The admin listener is the operator's, off the data path: one socket, one worker.
+            let read_timeout = settled.request_body_read_timeout();
             if slot == ADMIN_SLOT {
                 admin_listeners.push(
                     carriers::bind(addr, transport, 1, tls)?
-                        .with_security_headers(settled.security_headers.clone()),
+                        .with_security_headers(settled.security_headers.clone())
+                        .with_read_timeout(read_timeout),
                 );
             } else {
                 listeners.push(
                     carriers::bind(addr, transport, workers, tls)?
                         .with_security_headers(settled.security_headers.clone())
                         .with_max_body(settled.max_request_body().unwrap_or(carriers::BODY_MAX))
+                        .with_read_timeout(read_timeout)
+                        .with_body_budget_reserve(carriers::BODY_BUDGET_ADMIN_RESERVE)
                         .with_upgrades(upgrade_transports.clone()),
                 );
             }
@@ -1256,6 +1265,11 @@ fn boot(
                 .admin("egress.dial_refused", &resource, "rejected", "system");
         }
     }));
+    if (hooks.write_back)(&config_path, argv.config_only, &disk_read)? {
+        for line in &settled.migration {
+            log("WARN", line);
+        }
+    }
     if !argv.config_only {
         if let Some(settled_bag) = store.as_ref().and_then(|s| s.store().settled_config()) {
             busbar_config::stamp::write_back_store_settings(&config_path, settled_bag)?;
@@ -1291,7 +1305,7 @@ fn boot(
         .signing_key()
         .map(|k| busbar_engine::tokens::at_rest_signing_key(&k, &custody))
         .transpose()
-        .map_err(|why| Refusal::new(BOOT_FATAL, why))?;
+        .map_err(boot_fatal)?;
     let notary = busbar_engine::audit::Ledger::notarize(&node, settled.seal_every(), at_rest_key)?;
     let admin = if admin_listeners.is_empty() {
         None
@@ -1315,17 +1329,9 @@ fn boot(
                 let transport = Arc::clone(transport);
                 let images = Arc::clone(&images);
                 let (store, opening) = (store.clone(), opening.clone());
-                let live_store = settled.store();
                 let reload_node = Arc::clone(&node);
                 admin.rebuilding(move |settled| {
-                    let built = rebuild(
-                        &images,
-                        settled,
-                        &transport,
-                        store.as_ref(),
-                        &live_store,
-                        &opening,
-                    )?;
+                    let built = rebuild(&images, settled, &transport, store.as_ref(), &opening)?;
                     audit_hook_private_reach(&reload_node, settled);
                     Ok(built)
                 })
@@ -1350,23 +1356,23 @@ fn boot(
                          tasks stay on the control runtime) runtimes={workers}"
                     ),
                 );
-            }
-            if debug {
                 for listener in &listeners {
+                    let line = format!(
+                        "data door listening through the connector listen={}",
+                        listener.addr()
+                    );
                     for _ in 0..workers {
-                        let line = format!(
-                            "data door listening through the connector listen={}",
-                            listener.addr()
-                        );
                         log("DEBUG", &line);
                     }
                 }
                 for listener in &admin_listeners {
-                    let line = format!(
-                        "admin listening through the connector listen={}",
-                        listener.addr()
+                    log(
+                        "DEBUG",
+                        &format!(
+                            "admin listening through the connector listen={}",
+                            listener.addr()
+                        ),
                     );
-                    log("DEBUG", &line);
                 }
             }
             let addrs: Vec<_> = listeners
@@ -1391,17 +1397,11 @@ fn boot(
     if let Some(delay) = settled.deregister_delay() {
         std::thread::sleep(delay);
     }
-    if let Some(ref mut running) = running {
-        running.stop_accepting();
+    for r in [&mut running, &mut admin_running].into_iter().flatten() {
+        r.stop_accepting();
     }
-    if let Some(ref mut running) = admin_running {
-        running.stop_accepting();
-    }
-    if let Some(running) = running {
-        running.stop();
-    }
-    if let Some(running) = admin_running {
-        running.stop();
+    for r in [running, admin_running].into_iter().flatten() {
+        r.stop();
     }
     log("INFO", "shutdown drain: phase=money");
     if let Some(probers) = probers {

@@ -5,6 +5,13 @@
 
 #![forbid(unsafe_code)]
 
+/// Emits each method as written, one line each (plain accessors and builders kept on one line).
+macro_rules! impl_one {
+    ($($(#[$m:meta])* $vis:vis fn $f:ident($($args:tt)*) $(-> $r:ty)? $body:block)*) => {
+        $($(#[$m])* $vis fn $f($($args)*) $(-> $r)? $body)*
+    };
+}
+
 pub mod atrest;
 pub mod audit;
 pub mod authn;
@@ -30,7 +37,16 @@ pub mod pipeline;
 pub mod probe;
 pub mod push;
 pub mod records;
+#[cfg(feature = "dtls")]
 pub mod rendezvous;
+#[cfg(not(feature = "dtls"))]
+pub mod rendezvous {
+    pub fn open_datagram(
+        _: &[busbar_host::Image],
+    ) -> Option<std::sync::Arc<busbar_host::kinds::Transport>> {
+        None
+    }
+}
 pub mod secrets;
 pub mod snapshot;
 mod standing;
@@ -52,3 +68,5 @@ pub(crate) fn lock_of<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T
 }
 #[cfg(test)]
 mod admin_class_tests;
+#[cfg(test)]
+mod responder_tests;

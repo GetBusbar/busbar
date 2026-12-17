@@ -83,9 +83,9 @@ const NO_RESOURCE: &str =
 /// How often the store's lapsed records are swept (rc1's `sweep_on_clock`).
 const SWEEP_EVERY: Duration = Duration::from_secs(60);
 /// rc1's `AsBuildError::NoCustody`.
-const NO_CUSTODY: &str = "no issuer.signing_key is configured and core holds no at-rest key (it is derived from \
-     auth.signing_key) to seal a generated one, and a private key is never kept in the store in the clear. Set \
-     auth.signing_key, or set issuer.signing_key (a secret reference).";
+const NO_CUSTODY: &str = "core holds no at-rest key (it is derived from auth.signing_key) to seal \
+     issuer credentials and tokens at rest, and issuer state is never kept in the store in the clear. \
+     Set auth.signing_key (a secret reference).";
 
 /// The settings an `issuer:` block states (rc1's `OauthAsCfg`), judged.
 #[derive(Default)]
@@ -135,21 +135,18 @@ fn settings(block: Option<&Value>) -> Result<Settings, String> {
     let Some(block) = block.filter(|b| !b.is_null()) else {
         return Ok(out);
     };
-    let Some(pairs) = block.as_mapping() else {
+    if !block.is_mapping() {
         return Err("issuer: invalid type, expected a mapping".to_owned());
-    };
-    for (key, _) in pairs {
-        let name = key.as_str().unwrap_or_default();
-        if !FIELDS.contains(&name) {
-            let expected = FIELDS
-                .iter()
-                .map(|f| format!("`{f}`"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            return Err(format!(
-                "issuer: unknown field `{name}`, expected one of {expected}"
-            ));
-        }
+    }
+    if let Some(name) = crate::control::unknown_field(block, &FIELDS) {
+        let expected = FIELDS
+            .iter()
+            .map(|f| format!("`{f}`"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(format!(
+            "issuer: unknown field `{name}`, expected one of {expected}"
+        ));
     }
     let text = |field: &str| block.get(field).and_then(Value::as_str);
     out.issuer = text("issuer").map(str::to_owned);
@@ -206,10 +203,9 @@ fn settings(block: Option<&Value>) -> Result<Settings, String> {
 pub fn judge(settled: &Settled) -> Vec<String> {
     let doc = yaml::from_str::<Value>(&settled.source.0).unwrap_or(Value::Null);
     let block = doc.get("issuer");
-    let cfg = match settings(block) {
-        Ok(cfg) => cfg,
-        Err(why) => return vec![why],
-    };
+    if let Err(why) = settings(block) {
+        return vec![why];
+    }
     let mut refusals = Vec::new();
     if block.is_some_and(|v| !v.is_null()) {
         if doc.get("store").is_none_or(Value::is_null) {
@@ -218,11 +214,10 @@ pub fn judge(settled: &Settled) -> Vec<String> {
                     .to_owned(),
             );
         }
-        if cfg.signing_key.is_none()
-            && !doc
-                .get("auth")
-                .and_then(|a| a.get("signing_key"))
-                .is_some_and(|k| !k.is_null())
+        if !doc
+            .get("auth")
+            .and_then(|a| a.get("signing_key"))
+            .is_some_and(|k| !k.is_null())
         {
             refusals.push(NO_CUSTODY.to_owned());
         }
@@ -382,39 +377,29 @@ pub fn build(settled: &Settled, node: &Node) -> Result<Option<Arc<Issuer>>, Stri
         .get("auth")
         .and_then(|auth| auth.get("signing_key"))
         .is_some_and(|key| !key.is_null());
+    let Some(signing) = settled.signing_key().filter(|_| custody) else {
+        return refused(NO_CUSTODY.to_owned());
+    };
+    let mut seed = busbar_engine::tokens::secret_of(&signing, "auth.signing_key")?;
+    let sealer = busbar_engine::atrest::Sealer::of_material(&seed);
+    seed.fill(0);
+    let sealer = sealer.map_err(|e| format!("issuer: the at-rest key: {e}"))?;
     let der = match key_material {
         Some(der) => der.to_vec(),
-        None if !custody => return refused(NO_CUSTODY.to_owned()),
-        None => match (node.store(), settled.signing_key()) {
-            // rc1: generated once for the deployment, kept in the core store sealed under the at-rest key.
-            (Some(store), Some(signing)) => {
-                let mut seed = busbar_engine::tokens::secret_of(&signing, "auth.signing_key")?;
-                let sealer = busbar_engine::atrest::Sealer::of_material(&seed);
-                seed.fill(0);
-                let sealer = sealer.map_err(|e| format!("issuer: the at-rest key: {e}"))?;
-                let kept = keep::signing_key(store, &sealer)?;
-                say(
-                    "WARN",
-                    "no issuer.signing_key configured; signing with the key generated once for the deployment and \
-                     kept in the core store sealed under core's at-rest key. Set `issuer.signing_key` (a secret \
-                     reference) to hold it in your own secret store.",
-                );
-                kept
-            }
-            _ => {
-                say(
-                    "WARN",
-                    "no issuer.signing_key configured and no store is open: signing with a key generated for this \
-                     process and held in its memory only: a restart, or another node, voids every token it signed. \
-                     Set `issuer.signing_key` (a secret reference) to hold the key in your own secret store.",
-                );
-                Es256Key::generate_pkcs8()?
-            }
-        },
+        None => {
+            let kept_key = keep::signing_key(&kept, &sealer)?;
+            say(
+                "WARN",
+                "no issuer.signing_key configured; signing with the key generated once for the deployment and \
+                 kept in the core store sealed under core's at-rest key. Set `issuer.signing_key` (a secret \
+                 reference) to hold it in your own secret store.",
+            );
+            kept_key
+        }
     };
     let key = Es256Key::from_pkcs8_der(&cfg.key_id, &der)?;
     let origin = admin_origin(&doc, settled);
-    let mut issuer = Issuer::over(issuer, &cfg, key, resources, origin, kept)?;
+    let mut issuer = Issuer::over(issuer, &cfg, key, resources, origin, kept, sealer)?;
     issuer.egress = node.servings().first().map(|serving| {
         let outbound = Arc::new(settled.outbound.clone());
         (Arc::clone(&serving.transport), outbound)
@@ -436,6 +421,7 @@ impl Issuer {
         resources: Vec<String>,
         admin_origin: Option<String>,
         store: Arc<busbar_engine::store::CoreStore>,
+        sealer: busbar_engine::atrest::Sealer,
     ) -> Result<Self, String> {
         let verification = admin_origin
             .as_deref()
@@ -493,7 +479,7 @@ impl Issuer {
         let registrations = Arc::new(throttle::Registrations::default());
         let server: Server = AuthorizationServer::new_with_crypto(
             config,
-            shared::Kept::new(store)?,
+            shared::Kept::sealed(store, sealer)?,
             Arc::new(Facade),
         )
         .map_err(|e| format!("the issuer's crypto: {e}"))?

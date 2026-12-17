@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The TLS and HTTP/2 suites belong to busbar-transport-http (owner rule R6: core owns listeners, TLS and
-//! ALPN, but the suites that test them run through that plugin, in its pipeline, against `engine-green`).
-//! The engine's catalog registers them under that repository, labels `tls-assert` as ours, and neither
-//! the registry nor the engine's own `testing/conformance/suites.tsv` claims the engine runs them.
+//! Ownership of the TLS and HTTP/2 conformance suites:
+//! - `tls`, `tls-assert` (origin `ours`), and `h2` belong to `GetBusbar/busbar-transport-http`.
+//! - `tlsfuzzer` belongs to `GetBusbar/busbar`, because `busbar-host` owns the production TLS
+//!   listener and carrier (`crates/busbar-host/src/tls.rs` and `carriers.rs`).
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
+const ENGINE: &str = "GetBusbar/busbar";
 const TRANSPORT_HTTP: &str = "GetBusbar/busbar-transport-http";
 
 fn root() -> PathBuf {
@@ -43,8 +44,8 @@ fn suite(id: &str) -> BTreeMap<String, String> {
 }
 
 #[test]
-fn tls_h2_tlsfuzzer_and_tls_assert_are_registered_under_transport_http() {
-    for id in ["tls", "tls-assert", "tlsfuzzer", "h2"] {
+fn tls_h2_and_tls_assert_are_registered_under_transport_http_and_tlsfuzzer_under_engine() {
+    for id in ["tls", "tls-assert", "h2"] {
         let b = suite(id);
         assert_eq!(
             b["repo"], TRANSPORT_HTTP,
@@ -59,7 +60,14 @@ fn tls_h2_tlsfuzzer_and_tls_assert_are_registered_under_transport_http() {
         );
         assert!(b.contains_key("instrument"), "{id}: names no instrument");
     }
-    for id in ["tls", "tlsfuzzer", "h2"] {
+    let tf = suite("tlsfuzzer");
+    assert_eq!(tf["repo"], ENGINE, "tlsfuzzer: must be owned by engine");
+    assert_eq!(tf["origin"], "third-party", "tlsfuzzer");
+    assert!(
+        tf.contains_key("instrument"),
+        "tlsfuzzer: names no instrument"
+    );
+    for id in ["tls", "h2"] {
         assert_eq!(suite(id)["origin"], "third-party", "{id}");
     }
     let ours = suite("tls-assert");
@@ -72,16 +80,16 @@ fn tls_h2_tlsfuzzer_and_tls_assert_are_registered_under_transport_http() {
 }
 
 #[test]
-fn the_engine_claims_to_run_none_of_them() {
+fn the_engine_only_owns_tlsfuzzer_among_tls_and_h2_suites() {
     for b in suites() {
         let id = &b["id"];
         assert_ne!(
             id, "evidence-tls",
             "the engine registry still lists evidence-tls"
         );
-        if b["repo"] == "GetBusbar/busbar" {
+        if b["repo"] == ENGINE {
             assert!(
-                !id.starts_with("tls") && id != "h2",
+                id == "tlsfuzzer" || (!id.starts_with("tls") && id != "h2"),
                 "{id}: registered as run by the engine"
             );
         }
@@ -91,7 +99,7 @@ fn the_engine_claims_to_run_none_of_them() {
     for line in tsv.lines().filter(|l| !l.starts_with('#')) {
         let id = line.split('\t').next().unwrap_or("");
         assert!(
-            !["tls", "tls-assert", "tlsfuzzer", "h2", "evidence-tls"].contains(&id),
+            !["tls", "tls-assert", "h2", "evidence-tls"].contains(&id),
             "engine suites.tsv still runs {id}"
         );
     }

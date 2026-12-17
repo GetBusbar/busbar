@@ -4,7 +4,7 @@
 //! The one NEED driver (RC3-DESIGN §1.1 `needs.rs`): what core does when a plugin chain parks on a NEED (dial,
 //! TLS, read, write, fetch, secret, record, directory). The SDK's `Driver` runs the step loop and decodes every
 //! NEED; this is only the host's answer to each. The request path raises none: the plane's `request`, `upstream`,
-//! `piece` and `end` are sync calls, and core dials the upstream itself through [`dial`]. A CHECK gets
+//! `piece` and `end` are sync calls, and core dials the upstream itself through `judged_dial`. A CHECK gets
 //! [`Host`] (every NEED DENIED); an `open` chain and an outbound auth binding's chains get [`Bound`] ([`Opening`]):
 //! its one credential (SECRET), its RECORDs and its FETCHes, over the shared client transport session; every other
 //! NEED is DENIED.
@@ -141,7 +141,7 @@ pub(crate) fn is_extra_blocked(host: &str) -> bool {
 const METADATA: &str = "it is a cloud metadata address";
 const PRIVATE: &str = "it is a private address the operator did not write";
 
-fn refused_address(ip: IpAddr, reach: Reach) -> Option<&'static str> {
+pub fn refused_address(ip: IpAddr, reach: Reach) -> Option<&'static str> {
     let read = match ip {
         IpAddr::V6(v6) if !v6.is_loopback() => net::embedded_ipv4(&v6).map_or(ip, IpAddr::V4),
         _ => ip,
@@ -195,13 +195,6 @@ fn refused_name(host: &str, reach: Reach) -> Option<&'static str> {
     }
 }
 
-/// Dials `host:port` over TCP: the name is judged, resolved, and the first judged address that answers is the
-/// connection. A configured provider may be on a private address or loopback (rc1 lifts a configured destination
-/// to operator infrastructure).
-pub async fn dial(host: &str, port: u16) -> Result<TcpStream, String> {
-    judged_dial(host, port, Reach::Private).await
-}
-
 /// The addresses `host:port` may be dialled at under `reach`, as rc1's guard judges them: the name before
 /// resolution ([`refused_name`]), then every resolved address ([`refused_address`]), one refused refusing the
 /// destination.
@@ -236,7 +229,7 @@ async fn judged(host: &str, port: u16, reach: Reach) -> Result<Vec<SocketAddr>, 
     }
 }
 
-/// [`dial`] under `reach`: the name is judged before resolution and every resolved address after it.
+/// Dials `host:port` under `reach`: the name is judged before resolution and every resolved address after it.
 pub(crate) async fn judged_dial(host: &str, port: u16, reach: Reach) -> Result<TcpStream, String> {
     let addrs = judged(host, port, reach).await?;
     let mut why = format!("{host} resolves to no address");
@@ -319,20 +312,6 @@ impl Bound {
         self
     }
 
-    /// This binding answering `$trust`, `$cert`, and Unix socket handles.
-    #[must_use]
-    pub fn handles(
-        mut self,
-        trust_handles: Arc<HashMap<u32, Trust>>,
-        cert_handles: Arc<HashMap<u32, SecureVec>>,
-        unix_paths: Arc<[Box<str>]>,
-    ) -> Self {
-        self.trust_handles = trust_handles;
-        self.cert_handles = cert_handles;
-        self.unix_paths = unix_paths;
-        self
-    }
-
     fn open_policy(&self) -> conn::OpenPolicy<'_> {
         conn::OpenPolicy {
             outbound: &self.outbound,
@@ -341,6 +320,7 @@ impl Bound {
             trust_handles: &self.trust_handles,
             cert_handles: &self.cert_handles,
             unix_paths: &self.unix_paths,
+            private_reach: &self.private_reach,
         }
     }
 }
@@ -368,46 +348,36 @@ pub struct WithChild {
     pub child: Option<Arc<dyn ChildDispatch>>,
 }
 
+macro_rules! forward_need {
+    ($($name:ident($($arg:ident: $ty:ty),*)),* $(,)?) => {
+        $(
+            async fn $name(&self, x: &Caller<'_>, $($arg: $ty,)* r: &mut NeedOut<'_>) -> NeedRes {
+                self.inner.$name(x, $($arg,)* r).await
+            }
+        )*
+    };
+}
+
 impl Needs for WithChild {
     fn retire(&self, instance: u64) {
         self.inner.retire(instance);
     }
-    async fn open(&self, x: &Caller<'_>, n: OpenNeed<'_>, r: &mut NeedOut<'_>) -> NeedRes {
-        self.inner.open(x, n, r).await
-    }
-    async fn starttls(
-        &self,
-        x: &Caller<'_>,
-        c: ConnId,
-        t: TlsMode<'_>,
-        r: &mut NeedOut<'_>,
-    ) -> NeedRes {
-        self.inner.starttls(x, c, t, r).await
-    }
-    async fn write(&self, x: &Caller<'_>, c: ConnId, b: &[u8], r: &mut NeedOut<'_>) -> NeedRes {
-        self.inner.write(x, c, b, r).await
-    }
-    async fn read(&self, x: &Caller<'_>, c: ConnId, m: u32, r: &mut NeedOut<'_>) -> NeedRes {
-        self.inner.read(x, c, m, r).await
+    fn release(&self, x: &Caller<'_>) {
+        self.inner.release(x);
     }
     async fn close(&self, x: &Caller<'_>, c: ConnId, reusable: bool) {
         self.inner.close(x, c, reusable).await;
     }
-    async fn directory(&self, x: &Caller<'_>, n: DirNeed<'_>, r: &mut NeedOut<'_>) -> NeedRes {
-        self.inner.directory(x, n, r).await
-    }
-    fn release(&self, x: &Caller<'_>) {
-        self.inner.release(x);
-    }
-    async fn fetch(&self, x: &Caller<'_>, n: FetchNeed<'_>, r: &mut NeedOut<'_>) -> NeedRes {
-        self.inner.fetch(x, n, r).await
-    }
-    async fn secret(&self, x: &Caller<'_>, h: u32, r: &mut NeedOut<'_>) -> NeedRes {
-        self.inner.secret(x, h, r).await
-    }
-    async fn record(&self, x: &Caller<'_>, n: RecordNeed<'_>, r: &mut NeedOut<'_>) -> NeedRes {
-        self.inner.record(x, n, r).await
-    }
+    forward_need!(
+        open(n: OpenNeed<'_>),
+        starttls(c: ConnId, t: TlsMode<'_>),
+        write(c: ConnId, b: &[u8]),
+        read(c: ConnId, m: u32),
+        directory(n: DirNeed<'_>),
+        fetch(n: FetchNeed<'_>),
+        secret(h: u32),
+        record(n: RecordNeed<'_>),
+    );
     async fn child(&self, x: &Caller<'_>, p: &[u8], r: &mut NeedOut<'_>) -> NeedRes {
         let (Some(child), true) = (self.child.as_deref(), *x.name == *self.inner.name) else {
             return Err(NeedErr::Denied);
@@ -854,28 +824,35 @@ impl Bound {
     }
 
     fn audit_dial_refusal(&self, host: &str, reason: &str) {
-        let Some(audit) = self.dial_audit.get() else {
-            return;
-        };
-        let mut audited = crate::lock_of(&self.dial_audited);
-        let now = Instant::now();
-        match audited.iter_mut().find(|(h, _)| &**h == host) {
-            Some((_, at)) if now.saturating_duration_since(*at) < AUDIT_WINDOW => return,
-            Some((_, at)) => *at = now,
-            None => {
-                if audited.len() == AUDIT_REMEMBERED {
-                    audited.remove(0);
-                }
-                audited.push((host.into(), now));
+        if let Some(audit) = self.dial_audit.get() {
+            if audit_due(&self.dial_audited, host) {
+                audit(host, reason);
             }
         }
-        drop(audited);
-        audit(host, reason);
+    }
+}
+
+fn audit_due(audited: &Audited, key: &str) -> bool {
+    let mut table = crate::lock_of(audited);
+    let now = Instant::now();
+    match table.iter_mut().find(|(k, _)| &**k == key) {
+        Some((_, at)) if now.saturating_duration_since(*at) < AUDIT_WINDOW => false,
+        Some((_, at)) => {
+            *at = now;
+            true
+        }
+        None => {
+            if table.len() == AUDIT_REMEMBERED {
+                table.remove(0);
+            }
+            table.push((key.into(), now));
+            true
+        }
     }
 }
 
 impl Bound {
-    fn check_caller(&self, cx: &Caller<'_>) -> Result<(), NeedErr> {
+    fn check_caller(&self, cx: &Caller<'_>) -> NeedRes {
         (*cx.name == *self.name)
             .then_some(())
             .ok_or(NeedErr::Denied)
@@ -887,12 +864,7 @@ impl Needs for Bound {
         self.conns.retire(instance);
     }
 
-    async fn open(
-        &self,
-        cx: &Caller<'_>,
-        n: OpenNeed<'_>,
-        res: &mut NeedOut<'_>,
-    ) -> Result<(), NeedErr> {
+    async fn open(&self, cx: &Caller<'_>, n: OpenNeed<'_>, res: &mut NeedOut<'_>) -> NeedRes {
         self.check_caller(cx)?;
         self.conns.open(cx, n, &self.open_policy(), res).await
     }
@@ -903,31 +875,19 @@ impl Needs for Bound {
         c: ConnId,
         tls: TlsMode<'_>,
         res: &mut NeedOut<'_>,
-    ) -> Result<(), NeedErr> {
+    ) -> NeedRes {
         self.check_caller(cx)?;
         self.conns
             .starttls(cx, c, tls, &self.open_policy(), res)
             .await
     }
 
-    async fn write(
-        &self,
-        cx: &Caller<'_>,
-        c: ConnId,
-        bytes: &[u8],
-        res: &mut NeedOut<'_>,
-    ) -> Result<(), NeedErr> {
+    async fn write(&self, cx: &Caller<'_>, c: ConnId, b: &[u8], res: &mut NeedOut<'_>) -> NeedRes {
         self.check_caller(cx)?;
-        self.conns.write(cx, c, bytes, res).await
+        self.conns.write(cx, c, b, res).await
     }
 
-    async fn read(
-        &self,
-        cx: &Caller<'_>,
-        c: ConnId,
-        max: u32,
-        res: &mut NeedOut<'_>,
-    ) -> Result<(), NeedErr> {
+    async fn read(&self, cx: &Caller<'_>, c: ConnId, max: u32, res: &mut NeedOut<'_>) -> NeedRes {
         self.check_caller(cx)?;
         self.conns.read(cx, c, max, res).await
     }
@@ -938,12 +898,7 @@ impl Needs for Bound {
         }
     }
 
-    async fn directory(
-        &self,
-        cx: &Caller<'_>,
-        n: DirNeed<'_>,
-        res: &mut NeedOut<'_>,
-    ) -> Result<(), NeedErr> {
+    async fn directory(&self, cx: &Caller<'_>, n: DirNeed<'_>, res: &mut NeedOut<'_>) -> NeedRes {
         self.check_caller(cx)?;
         match &self.directory {
             Some(dir) => dir.apply(cx, n, res).await,
@@ -955,12 +910,7 @@ impl Needs for Bound {
         self.conns.release(cx);
     }
 
-    async fn fetch(
-        &self,
-        cx: &Caller<'_>,
-        n: FetchNeed<'_>,
-        res: &mut NeedOut<'_>,
-    ) -> Result<(), NeedErr> {
+    async fn fetch(&self, cx: &Caller<'_>, n: FetchNeed<'_>, res: &mut NeedOut<'_>) -> NeedRes {
         if *cx.name != *self.name || cx.chain == 0 {
             return Err(NeedErr::Denied);
         }
@@ -974,12 +924,7 @@ impl Needs for Bound {
         }
     }
 
-    async fn secret(
-        &self,
-        cx: &Caller<'_>,
-        handle: u32,
-        res: &mut NeedOut<'_>,
-    ) -> Result<(), NeedErr> {
+    async fn secret(&self, cx: &Caller<'_>, handle: u32, res: &mut NeedOut<'_>) -> NeedRes {
         let idx = usize::try_from(handle).ok().and_then(|h| h.checked_sub(1));
         match idx.and_then(|i| self.secrets.get(i)) {
             Some(value) if *cx.name == *self.name => res.put0(value),
@@ -987,38 +932,28 @@ impl Needs for Bound {
         }
     }
 
-    async fn record(
-        &self,
-        cx: &Caller<'_>,
-        n: RecordNeed<'_>,
-        res: &mut NeedOut<'_>,
-    ) -> Result<(), NeedErr> {
+    async fn record(&self, cx: &Caller<'_>, n: RecordNeed<'_>, res: &mut NeedOut<'_>) -> NeedRes {
         let (Some(records), true) = (&self.records, *cx.name == *self.name) else {
             return Err(NeedErr::Denied);
         };
         let (plugin, name) = (cx.plugin, cx.name);
         let got = match n {
-            RecordNeed::Get(key) => Some(records.get(plugin, name, key, false).await?),
-            RecordNeed::GetSealed(key) => Some(records.get(plugin, name, key, true).await?),
-            RecordNeed::Put(key, value, ttl) => {
-                records.put(plugin, name, key, value, ttl, false).await?;
-                None
+            RecordNeed::Get(k) | RecordNeed::GetSealed(k) => {
+                let sealed = matches!(n, RecordNeed::GetSealed(_));
+                Some(records.get(plugin, name, k, sealed).await?)
             }
-            RecordNeed::PutSealed(key, value, ttl) => {
-                records.put(plugin, name, key, value, ttl, true).await?;
+            RecordNeed::Put(k, v, ttl) | RecordNeed::PutSealed(k, v, ttl) => {
+                let sealed = matches!(n, RecordNeed::PutSealed(..));
+                records.put(plugin, name, k, v, ttl, sealed).await?;
                 None
             }
             RecordNeed::Del(key) => {
                 records.delete(plugin, name, key).await?;
                 None
             }
-            RecordNeed::Claim(key, value, ttl) => {
-                let won = records.claim(plugin, name, key, value, ttl, false).await?;
-                res.set(u64::from(won), 0);
-                None
-            }
-            RecordNeed::ClaimSealed(key, value, ttl) => {
-                let won = records.claim(plugin, name, key, value, ttl, true).await?;
+            RecordNeed::Claim(k, v, ttl) | RecordNeed::ClaimSealed(k, v, ttl) => {
+                let sealed = matches!(n, RecordNeed::ClaimSealed(..));
+                let won = records.claim(plugin, name, k, v, ttl, sealed).await?;
                 res.set(u64::from(won), 0);
                 None
             }
@@ -1033,12 +968,12 @@ impl Needs for Bound {
             }
             RecordNeed::Commit(recs) => {
                 let (applied, failed) = records.commit(plugin, name, recs.rest()).await?;
-                let commit = busbar_plugin_sdk::records::commit::APPLIED;
-                let conflict = busbar_plugin_sdk::records::commit::CONFLICT;
-                res.set(
-                    u64::from(if applied { commit } else { conflict }),
-                    u64::from(failed),
-                );
+                let code = if applied {
+                    busbar_plugin_sdk::records::commit::APPLIED
+                } else {
+                    busbar_plugin_sdk::records::commit::CONFLICT
+                };
+                res.set(u64::from(code), u64::from(failed));
                 None
             }
         };
@@ -1143,29 +1078,10 @@ impl Opening {
 
     /// rc1's point 7: the refusal of `instance` (module `module`) audited, the first in [`AUDIT_WINDOW`] only.
     pub(crate) fn reach_refused(&self, instance: &str, module: &str) {
-        let Some(audit) = self.audit.get() else {
-            return;
-        };
-        let due = {
-            let mut audited = crate::lock_of(&self.audited);
-            let now = Instant::now();
-            match audited.iter_mut().find(|(i, _)| &**i == instance) {
-                Some((_, at)) if now.saturating_duration_since(*at) < AUDIT_WINDOW => false,
-                Some((_, at)) => {
-                    *at = now;
-                    true
-                }
-                None => {
-                    if audited.len() == AUDIT_REMEMBERED {
-                        audited.remove(0);
-                    }
-                    audited.push((instance.into(), now));
-                    true
-                }
+        if let Some(audit) = self.audit.get() {
+            if audit_due(&self.audited, instance) {
+                audit(instance, module);
             }
-        };
-        if due {
-            audit(instance, module);
         }
     }
 

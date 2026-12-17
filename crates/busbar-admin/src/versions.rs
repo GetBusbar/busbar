@@ -93,10 +93,7 @@ impl Versions {
     pub(crate) fn list(&self) -> Answer {
         let kept = crate::lock_of(&self.0);
         let items: Vec<_> = kept.iter().rev().map(|v| v.json("")).collect();
-        Answer::new(
-            200,
-            format!(r#"{{"items":[{}],"next_cursor":null}}"#, items.join(",")),
-        )
+        Answer::page(&items)
     }
 
     pub(crate) fn one(&self, v: &str) -> Answer {
@@ -194,11 +191,9 @@ impl Versions {
 }
 
 fn unknown(version: u64) -> Answer {
-    Answer::refuse(
-        404,
-        "unknown_resource",
-        format!("config version {version} (pruned or never recorded)"),
-    )
+    Answer::unknown(format!(
+        "config version {version} (pruned or never recorded)"
+    ))
 }
 
 impl Admin {
@@ -222,23 +217,14 @@ impl Admin {
         let Some(doc) = object(body) else {
             return invalid("expected a JSON object");
         };
-        let version = match doc.as_mapping().map(Vec::as_slice) {
-            Some([(k, v)]) if k.as_str() == Some("version") => match v.as_u64() {
-                Some(v) => v,
-                None => {
-                    return invalid("invalid type for `version`: expected a non-negative integer")
-                }
-            },
-            Some(m) => {
-                if let Some((k, _)) = m.iter().find(|(k, _)| k.as_str() != Some("version")) {
-                    return invalid(&format!(
-                        "unknown field `{}`, expected `version`",
-                        k.as_str().unwrap_or_default()
-                    ));
-                }
-                return invalid("missing field `version`");
-            }
-            None => return invalid("missing field `version`"),
+        if let Some(k) = crate::control::unknown_field(&doc, &["version"]) {
+            return invalid(&format!("unknown field `{k}`, expected `version`"));
+        }
+        let Some(v) = doc.get("version") else {
+            return invalid("missing field `version`");
+        };
+        let Some(version) = v.as_u64() else {
+            return invalid("invalid type for `version`: expected a non-negative integer");
         };
         let resource = format!("config:v{version}");
         let audit = |out| {
@@ -277,10 +263,7 @@ impl Admin {
             .iter()
             .map(|(n, c)| crate::control::hook_item_json(n, c))
             .collect();
-        Answer::new(
-            200,
-            format!(r#"{{"items":[{}],"next_cursor":null}}"#, items.join(",")),
-        )
+        Answer::page(&items)
     }
 }
 

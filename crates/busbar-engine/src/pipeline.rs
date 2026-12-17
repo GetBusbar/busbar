@@ -19,6 +19,7 @@ use arc_swap::ArcSwap;
 use busbar_host::carriers::{Exchange, Request, Respond};
 use busbar_host::kinds::{method_and_target, Plane, Transport};
 use busbar_plugin_sdk::{
+    plane as p,
     records::{tag as g, Records, Reply, U32Rec, Writer as _},
     transport as t,
 };
@@ -27,6 +28,7 @@ use crate::authn::{
     Chain, Keys, Outcome, Principal, CHALLENGE, CHALLENGE_REJECTED, UNVERIFIED,
     VERIFIER_UNAVAILABLE,
 };
+use crate::frozen_customer_text as fct;
 use crate::{
     grants::Grants,
     snapshot::{Route, Snapshot, Walk},
@@ -60,12 +62,7 @@ const TEXT: &[u8] = b"text/plain; charset=utf-8";
 /// The most body bytes one `emit` of a core answer carries.
 const PIECE: usize = 64 * 1024;
 
-/// Current unix timestamp in milliseconds for lane breaker cooldowns.
-fn lane_now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-}
+use crate::trust::now_ms as lane_now_ms;
 
 /// Lock-free runtime state of one member lane (health probe verdict, breaker cooldown, live counters).
 #[derive(Debug, Default)]
@@ -87,6 +84,8 @@ pub struct Serving {
     pub plane: Arc<Plane>,
     pub transport: Arc<Transport>,
     spent: Vec<AtomicU64>,
+    /// Of `spent`, the slots reserved by attempts still in flight (not carried into the next generation).
+    pending: Vec<AtomicU64>,
     turns: Vec<AtomicUsize>,
     pub(crate) lanes: Vec<LaneStats>,
     /// The instance's records (its LOOKUP, STORE and DELETE intents).
@@ -99,6 +98,8 @@ pub struct Serving {
     pub(crate) route_chains: Vec<(u32, Arc<Chain>)>,
     /// Whether each member (by index) already emitted its plaintext-credential admission audit row.
     plaintext_audited: Vec<AtomicBool>,
+    /// Last millisecond timestamp an `egress.insecure_transport_refused` row was emitted per member (60 s window).
+    plaintext_refused_ms: Vec<AtomicU64>,
     /// Attached `KindCode::Hook` runtime (word hooks, route/send/output gates & taps).
     pub(crate) hooks: Option<Arc<crate::hooks::HookRuntime>>,
     /// Precomputed per-serving hook work flags (avoids rebuilding hook lists per request).
@@ -111,7 +112,11 @@ pub struct Serving {
     /// Instance-local detached session signal registry (`DETACH` / `SIGNAL` / `DX_BROADCAST`).
     pub(crate) signals: Arc<crate::channel::SignalHub>,
     /// Optional datagram transport instance (`FB_DATAGRAM`) for `ROLE_DATAGRAM` media sessions.
+    #[cfg(feature = "dtls")]
     pub(crate) datagram: Option<Arc<Transport>>,
+    /// Global (1,024) and per-door (64) datagram association concurrency caps.
+    #[cfg(feature = "dtls")]
+    pub(crate) datagram_caps: Arc<crate::rendezvous::DatagramCaps>,
     /// Opened client transport instances keyed by their declared `D_PROTOCOL` word.
     pub(crate) protocol_transports: Vec<(String, Arc<Transport>)>,
     /// Instance-local durable work custody (`WORK_OPEN`, `WORK_FIND`, `WORK_SETTLE`, `RUN_USAGE`).
@@ -140,6 +145,16 @@ pub(crate) struct WorkEntry {
 pub(crate) struct WorkBook {
     seq: AtomicU64,
     runs: std::sync::Mutex<std::collections::HashMap<String, WorkEntry>>,
+}
+
+/// Result of claiming single-billed `RunUsage` ownership from [`WorkBook`].
+#[derive(Debug)]
+pub(crate) enum RunClaim {
+    Claimed(WorkEntry),
+    AlreadyClaimed,
+    Missing,
+    Expired,
+    SubjectMismatch,
 }
 
 impl WorkBook {
@@ -196,9 +211,9 @@ impl WorkBook {
             return None;
         }
         let state = if entry.settled {
-            busbar_plugin_sdk::plane::WORK_SETTLED
+            p::WORK_SETTLED
         } else {
-            busbar_plugin_sdk::plane::WORK_LIVE
+            p::WORK_LIVE
         };
         Some((state, entry.target.clone()))
     }
@@ -223,17 +238,20 @@ impl WorkBook {
         true
     }
 
-    pub(crate) fn claim_run_usage(
-        &self,
-        reference: &str,
-        subject: Option<&str>,
-    ) -> Option<WorkEntry> {
+    pub(crate) fn claim_run_usage(&self, reference: &str, subject: Option<&str>) -> RunClaim {
         let now_s = crate::authn::now_s();
-        let mut runs = self.runs.lock().ok()?;
-        let entry = runs.get_mut(reference)?;
-        if entry.expires_at_s <= now_s || entry.subject.as_deref() != subject || entry.usage_claimed
-        {
-            return None;
+        let mut runs = crate::lock_of(&self.runs);
+        let Some(entry) = runs.get_mut(reference) else {
+            return RunClaim::Missing;
+        };
+        if entry.expires_at_s <= now_s {
+            return RunClaim::Expired;
+        }
+        if entry.subject.as_deref() != subject {
+            return RunClaim::SubjectMismatch;
+        }
+        if entry.usage_claimed {
+            return RunClaim::AlreadyClaimed;
         }
         entry.usage_claimed = true;
         if entry.settled {
@@ -241,7 +259,7 @@ impl WorkBook {
                 .expires_at_s
                 .min(now_s.saturating_add(Self::SETTLED_GRACE_S));
         }
-        Some(entry.clone())
+        RunClaim::Claimed(entry.clone())
     }
 }
 
@@ -265,6 +283,53 @@ fn ticket_permits(ticket: &crate::authn::Ticket, serving: &Serving, path: &str) 
     }
 }
 
+fn allow_plaintext_refusal_audit(slot: &AtomicU64, now_ms: u64) -> bool {
+    let now = now_ms.max(1);
+    slot.fetch_update(Ordering::AcqRel, Ordering::Acquire, |last| {
+        (last == 0 || now.saturating_sub(last) >= 60_000).then_some(now)
+    })
+    .is_ok()
+}
+
+fn reserve_slot<'a>(
+    spent: &'a AtomicU64,
+    pending: &'a AtomicU64,
+    max: u64,
+) -> Option<BudgetGuard<'a>> {
+    spent
+        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+            (n < max).then(|| n + 1)
+        })
+        .ok()?;
+    pending.fetch_add(1, Ordering::AcqRel);
+    Some(BudgetGuard {
+        slot: Some((spent, pending)),
+    })
+}
+
+/// RAII reservation of one `max_requests` slot on a member (counted in `spent` and, until settled, in `pending`);
+/// refunds on drop unless kept.
+pub(crate) struct BudgetGuard<'a> {
+    slot: Option<(&'a AtomicU64, &'a AtomicU64)>,
+}
+
+impl BudgetGuard<'_> {
+    pub(crate) fn keep(mut self) {
+        if let Some((_, pending)) = self.slot.take() {
+            pending.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+}
+
+impl Drop for BudgetGuard<'_> {
+    fn drop(&mut self) {
+        if let Some((spent, pending)) = self.slot.take() {
+            spent.fetch_sub(1, Ordering::AcqRel);
+            pending.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+}
+
 /// Zero-allocation iterator over a walk's ordered member indices for single-member walks and 1-member sets.
 pub(crate) enum Ordered {
     One(Option<usize>),
@@ -285,6 +350,7 @@ impl Iterator for Ordered {
 impl Serving {
     pub fn new(snapshot: Snapshot, plane: Arc<Plane>, transport: Arc<Transport>) -> Self {
         let spent = snapshot.members.iter().map(|_| AtomicU64::new(0)).collect();
+        let pending = snapshot.members.iter().map(|_| AtomicU64::new(0)).collect();
         let turns = snapshot.sets.iter().map(|_| AtomicUsize::new(0)).collect();
         let lanes = snapshot
             .members
@@ -296,6 +362,7 @@ impl Serving {
             .iter()
             .map(|_| AtomicBool::new(false))
             .collect();
+        let plaintext_refused_ms = snapshot.members.iter().map(|_| AtomicU64::new(0)).collect();
         let label = crate::audit::instance_of(&snapshot.term);
         let trust = Arc::new(crate::trust::TrustBook::labelled(label, &snapshot.parties));
         Self {
@@ -303,6 +370,7 @@ impl Serving {
             plane,
             transport,
             spent,
+            pending,
             turns,
             lanes,
             records: crate::records::Records::default(),
@@ -310,13 +378,17 @@ impl Serving {
             minters: Vec::new(),
             route_chains: Vec::new(),
             plaintext_audited,
+            plaintext_refused_ms,
             hooks: None,
             has_output_hooks: false,
             has_project_hooks: false,
             push: None,
-            channels: Arc::new(crate::channel::ChannelHub::new()),
-            signals: Arc::new(crate::channel::SignalHub::new()),
+            channels: Arc::new(crate::channel::ChannelHub::default()),
+            signals: Arc::new(crate::channel::SignalHub::default()),
+            #[cfg(feature = "dtls")]
             datagram: None,
+            #[cfg(feature = "dtls")]
+            datagram_caps: Arc::new(crate::rendezvous::DatagramCaps::default()),
             protocol_transports: Vec::new(),
             works: Arc::new(WorkBook::default()),
             plugin_name: String::new(),
@@ -325,42 +397,55 @@ impl Serving {
         }
     }
 
-    /// Sets the plugin image name and instance name for this serving.
-    #[must_use]
-    pub fn named(mut self, plugin: &str, instance: &str) -> Self {
-        plugin.clone_into(&mut self.plugin_name);
-        instance.clone_into(&mut self.instance_name);
-        self
-    }
-
-    /// Attaches the node-level caller-connection custody to this serving.
-    #[must_use]
-    pub fn with_connections(
-        mut self,
-        connections: Option<Arc<crate::connections::Connections>>,
-    ) -> Self {
-        self.connections = connections;
-        self
-    }
-
-    /// Replaces the node-level caller-connection custody on this serving.
-    pub fn set_connections(&mut self, connections: Option<Arc<crate::connections::Connections>>) {
-        self.connections = connections;
-    }
-
-    /// The serving's plugin image name.
-    pub fn plugin_name(&self) -> &str {
-        &self.plugin_name
-    }
-
-    /// The serving's instance name.
-    pub fn instance_name(&self) -> &str {
-        &self.instance_name
-    }
-
-    /// Each member's minting binding, aligned with `snapshot.members`.
-    pub fn minters(&self) -> &[Option<Arc<busbar_host::mint::Minter>>] {
-        &self.minters
+    impl_one! {
+        /// Sets the plugin image name and instance name for this serving.
+        #[must_use]
+        pub fn named(mut self, plugin: &str, instance: &str) -> Self { plugin.clone_into(&mut self.plugin_name); instance.clone_into(&mut self.instance_name); self }
+        /// Replaces the node-level caller-connection custody on this serving.
+        pub fn set_connections(&mut self, connections: Option<Arc<crate::connections::Connections>>) { self.connections = connections; }
+        /// The serving's plugin image name.
+        pub fn plugin_name(&self) -> &str { &self.plugin_name }
+        /// The serving's instance name.
+        pub fn instance_name(&self) -> &str { &self.instance_name }
+        /// Each member's minting binding, aligned with `snapshot.members`.
+        pub fn minters(&self) -> &[Option<Arc<busbar_host::mint::Minter>>] { &self.minters }
+        /// Attaches a [`crate::push::PushHub`] to this serving.
+        pub fn with_push(mut self, push: Arc<crate::push::PushHub>) -> Self { self.push = Some(push); self }
+        /// Attaches the datagram transport (`FB_DATAGRAM`) for media rendezvous sessions.
+        #[cfg(feature = "dtls")]
+        pub fn with_datagram(mut self, datagram: Option<Arc<Transport>>) -> Self { self.datagram = datagram; self }
+        /// Attaches the datagram transport (`FB_DATAGRAM`) for media rendezvous sessions (no-op without `dtls`).
+        #[cfg(not(feature = "dtls"))]
+        pub fn with_datagram(self, _datagram: Option<Arc<Transport>>) -> Self { self }
+        /// Attaches the data-driven `D_PROTOCOL -> Transport` table derived from admitted transport plugins.
+        #[must_use]
+        pub fn with_protocol_transports(mut self, transports: Vec<(String, Arc<Transport>)>) -> Self { self.protocol_transports = transports; self }
+        fn declared_transport(&self, word: &str) -> Option<(&Transport, Option<&str>)> { self.protocol_transports.iter().find(|(p, _)| p.eq_ignore_ascii_case(word)).map(|(_, tr)| (tr.as_ref(), tr.alpn())) }
+        /// Marks `member` as having emitted its plaintext-credential admission audit row for this serving;
+        /// returns `true` if it was already marked.
+        pub(crate) fn mark_plaintext_audited(&self, member: &crate::snapshot::Member) -> bool { self.member_index(member).and_then(|i| self.plaintext_audited.get(i)).is_some_and(|flag| flag.load(Ordering::Acquire) || flag.swap(true, Ordering::AcqRel)) }
+        fn member_index(&self, member: &crate::snapshot::Member) -> Option<usize> { self.snapshot.members.iter().position(|m| std::ptr::eq(m, member)) }
+        /// This serving keeping its plane instance's records in `records`.
+        #[must_use]
+        pub fn recording(mut self, records: crate::records::Records) -> Self { self.records = records; self }
+        /// This serving minting its members' credentials through `minters` (by member index).
+        #[must_use]
+        pub fn minting(mut self, minters: Vec<Option<Arc<busbar_host::mint::Minter>>>) -> Self { self.minters = minters; self }
+        /// This serving authenticating routes with `routes.<id>.auth_instances` through `chains`.
+        #[must_use]
+        pub fn route_chaining(mut self, chains: Vec<(u32, Arc<Chain>)>) -> Self { self.route_chains = chains; self }
+        /// Whether member `at` is within its lifetime budget (`max_requests`).
+        pub(crate) fn within_budget(&self, at: usize) -> bool { let max = self.snapshot.members.get(at).and_then(|m| m.max_requests); max.is_none_or(|max| { self.spent.get(at).is_some_and(|spent| spent.load(Ordering::Acquire) < max) }) }
+        /// Atomically reserves one `max_requests` slot on member `at` before dispatch.
+        /// Returns `None` when the member's cap is exhausted; otherwise returns a guard that releases
+        /// the slot on drop (failure, non-2xx, or cancellation) unless [`BudgetGuard::keep`] is called.
+        pub(crate) fn reserve_budget(&self, at: usize) -> Option<BudgetGuard<'_>> { let Some(max) = self.snapshot.members.get(at).and_then(|m| m.max_requests) else { return Some(BudgetGuard { slot: None }); }; reserve_slot(self.spent.get(at)?, self.pending.get(at)?, max) }
+        /// Whether member `at` is currently usable (within lifetime budget and not marked unhealthy by active probe).
+        pub(crate) fn lane_usable(&self, at: usize) -> bool { self.within_budget(at) && self.lanes.get(at).is_none_or(|lane| !lane.unhealthy.load(Ordering::Acquire)) }
+        /// Whether member `at`'s circuit breaker is closed or past its cooldown (ready for a half-open trial).
+        pub(crate) fn lane_open(&self, at: usize) -> bool { let Some(lane) = self.lanes.get(at) else { return true; }; let until = lane.cooldown_until_ms.load(Ordering::Acquire); until == 0 || lane_now_ms() >= until }
+        /// Marks one in-flight attempt on member `at`.
+        pub(crate) fn enter_lane(&self, at: usize) { if let Some(lane) = self.lanes.get(at) { lane.inflight.fetch_add(1, Ordering::Relaxed); } }
     }
 
     /// Attaches a [`crate::hooks::HookRuntime`] to this serving.
@@ -379,39 +464,15 @@ impl Serving {
         self
     }
 
-    /// Attaches a [`crate::push::PushHub`] to this serving.
-    pub fn with_push(mut self, push: Arc<crate::push::PushHub>) -> Self {
-        self.push = Some(push);
-        self
-    }
-
-    /// Attaches the datagram transport (`FB_DATAGRAM`) for media rendezvous sessions.
-    pub fn with_datagram(mut self, datagram: Option<Arc<Transport>>) -> Self {
-        self.datagram = datagram;
-        self
-    }
-
-    /// Attaches the data-driven `D_PROTOCOL -> Transport` table derived from admitted transport plugins.
-    #[must_use]
-    pub fn with_protocol_transports(mut self, transports: Vec<(String, Arc<Transport>)>) -> Self {
-        self.protocol_transports = transports;
-        self
-    }
-
     /// Selects the client transport and wire ALPN token for an exchange's `UP_PROTOCOL` word.
     pub(crate) fn transport_for<'a>(
         &'a self,
         proto: Option<&'a str>,
     ) -> (&'a Transport, Option<&'a str>) {
         if let Some(word) = proto {
-            if let Some((_, tr)) = self
-                .protocol_transports
-                .iter()
-                .find(|(p, _)| p.eq_ignore_ascii_case(word))
-            {
-                return (tr.as_ref(), tr.alpn());
-            }
-            return (self.transport.as_ref(), Some(word));
+            return self
+                .declared_transport(word)
+                .unwrap_or((self.transport.as_ref(), Some(word)));
         }
         (self.transport.as_ref(), None)
     }
@@ -421,47 +482,20 @@ impl Serving {
         &'a self,
         scheme: &str,
     ) -> (&'a Transport, Option<&'a str>) {
-        if let Some((_, tr)) = self
-            .protocol_transports
-            .iter()
-            .find(|(p, _)| p.eq_ignore_ascii_case(scheme))
-        {
-            return (tr.as_ref(), tr.alpn());
-        }
-        (self.transport.as_ref(), None)
+        self.declared_transport(scheme)
+            .unwrap_or((self.transport.as_ref(), None))
     }
 
-    /// Marks `member` as having emitted its plaintext-credential admission audit row for this serving;
-    /// returns `true` if it was already marked.
-    pub(crate) fn mark_plaintext_audited(&self, member: &crate::snapshot::Member) -> bool {
-        let at = self
-            .snapshot
-            .members
-            .iter()
-            .position(|m| std::ptr::eq(m, member));
-        at.and_then(|i| self.plaintext_audited.get(i))
-            .is_some_and(|flag| flag.load(Ordering::Acquire) || flag.swap(true, Ordering::AcqRel))
-    }
-
-    /// This serving keeping its plane instance's records in `records`.
-    #[must_use]
-    pub fn recording(mut self, records: crate::records::Records) -> Self {
-        self.records = records;
-        self
-    }
-
-    /// This serving minting its members' credentials through `minters` (by member index).
-    #[must_use]
-    pub fn minting(mut self, minters: Vec<Option<Arc<busbar_host::mint::Minter>>>) -> Self {
-        self.minters = minters;
-        self
-    }
-
-    /// This serving authenticating routes with `routes.<id>.auth_instances` through `chains`.
-    #[must_use]
-    pub fn route_chaining(mut self, chains: Vec<(u32, Arc<Chain>)>) -> Self {
-        self.route_chains = chains;
-        self
+    /// Rate-limits `egress.insecure_transport_refused` audit rows per member to once per 60 s window;
+    /// returns `true` when this refusal should emit an audit row.
+    pub(crate) fn should_audit_plaintext_refused(
+        &self,
+        member: &crate::snapshot::Member,
+        now_ms: u64,
+    ) -> bool {
+        self.member_index(member)
+            .and_then(|i| self.plaintext_refused_ms.get(i))
+            .is_none_or(|slot| allow_plaintext_refusal_audit(slot, now_ms))
     }
 
     /// Like [`Self::order`], placing the deterministic sticky-affinity member first when `sticky` is `Some`.
@@ -557,23 +591,6 @@ impl Serving {
         Ordered::Many(out.into_iter())
     }
 
-    /// Whether member `at` is within its lifetime budget (`max_requests`).
-    pub(crate) fn within_budget(&self, at: usize) -> bool {
-        let max = self.snapshot.members.get(at).and_then(|m| m.max_requests);
-        max.is_none_or(|max| {
-            self.spent
-                .get(at)
-                .is_some_and(|spent| spent.load(Ordering::Acquire) < max)
-        })
-    }
-
-    /// Member `at` served one request: its budget is spent by one.
-    pub(crate) fn spend(&self, at: usize) {
-        if let Some(spent) = self.spent.get(at) {
-            spent.fetch_add(1, Ordering::AcqRel);
-        }
-    }
-
     /// Records the outcome of an active health probe on member `at`.
     pub(crate) fn set_probe(&self, at: usize, ok: bool) {
         if let Some(lane) = self.lanes.get(at) {
@@ -583,31 +600,6 @@ impl Serving {
             } else {
                 lane.streak.fetch_add(1, Ordering::Relaxed);
             }
-        }
-    }
-
-    /// Whether member `at` is currently usable (within lifetime budget and not marked unhealthy by active probe).
-    pub(crate) fn lane_usable(&self, at: usize) -> bool {
-        self.within_budget(at)
-            && self
-                .lanes
-                .get(at)
-                .is_none_or(|lane| !lane.unhealthy.load(Ordering::Acquire))
-    }
-
-    /// Whether member `at`'s circuit breaker is closed or past its cooldown (ready for a half-open trial).
-    pub(crate) fn lane_open(&self, at: usize) -> bool {
-        let Some(lane) = self.lanes.get(at) else {
-            return true;
-        };
-        let until = lane.cooldown_until_ms.load(Ordering::Acquire);
-        until == 0 || lane_now_ms() >= until
-    }
-
-    /// Marks one in-flight attempt on member `at`.
-    pub(crate) fn enter_lane(&self, at: usize) {
-        if let Some(lane) = self.lanes.get(at) {
-            lane.inflight.fetch_add(1, Ordering::Relaxed);
         }
     }
 
@@ -785,33 +777,108 @@ impl Node {
         })
     }
 
-    /// A node serving the plane routes of `servings`.
-    pub fn new(servings: Vec<Serving>) -> Self {
-        let connections = servings.iter().find_map(|s| s.connections.clone());
-        Self {
-            servings: ArcSwap::from_pointee(ServingSet(servings)),
-            connections: ArcSwap::from_pointee(connections),
-            ..Self::default()
-        }
-    }
-
-    /// Attaches the directory provisioning hold set (`CA-5`) to reject held subjects on inbound auth.
-    #[must_use]
-    pub fn holding(mut self, holds: Option<Arc<crate::directory::HoldSet>>) -> Self {
-        self.holds = holds;
-        self
-    }
-
-    /// This node authenticating its data requests by `chain`.
-    #[must_use]
-    pub fn authenticating(mut self, chain: Chain) -> Self {
-        self.chain = ArcSwap::from_pointee(chain);
-        self
-    }
-
-    /// The data chain every request is authenticated by from now on (an apply or reload).
-    pub fn rechain(&self, chain: Chain) {
-        self.chain.store(Arc::new(chain));
+    impl_one! {
+        /// A node serving the plane routes of `servings`.
+        pub fn new(servings: Vec<Serving>) -> Self { let connections = servings.iter().find_map(|s| s.connections.clone()); Self { servings: ArcSwap::from_pointee(ServingSet(servings)), connections: ArcSwap::from_pointee(connections),..Self::default() } }
+        /// Attaches the directory provisioning hold set (`CA-5`) to reject held subjects on inbound auth.
+        #[must_use]
+        pub fn holding(mut self, holds: Option<Arc<crate::directory::HoldSet>>) -> Self { self.holds = holds; self }
+        /// This node authenticating its data requests by `chain`.
+        #[must_use]
+        pub fn authenticating(mut self, chain: Chain) -> Self { self.chain = ArcSwap::from_pointee(chain); self }
+        /// The data chain every request is authenticated by from now on (an apply or reload).
+        pub fn rechain(&self, chain: Chain) { self.chain.store(Arc::new(chain)); }
+        /// Replays every trust book's kept rulings and quarantines from the store (rc1's `admit_trust`), before anything
+        /// is served. A plane holding counterparties with no store to read them from refuses the boot: nothing is served
+        /// on trust it cannot read.
+        pub fn admit_trust(&self) -> Result<(), busbar_errors::Refusal> { let servings = self.servings.load_full(); let staged = busbar_host::carriers::complete(self.stage_trust(&servings))?.map_err(|why| busbar_errors::Refusal::new(9007, why))?; self.commit_trust(&staged); Ok(()) }
+        /// Replays `staged` into every trust book in force (rc1's `admit_read_since`), once its generation is published.
+        pub fn commit_trust(&self, staged: &StagedTrust) { for serving in self.servings.load().iter() { let read_at = staged.read_at(&serving.snapshot.term); serving.trust.replay(&staged.rows, read_at); } }
+        /// Writes the destination_unverified rows owed for refusals held back (rc1's once-a-minute sweep; `drain`: its
+        /// last pass, every count left).
+        pub fn sweep_unverified(&self, drain: bool) { for serving in self.servings.load().iter() { for resource in serving.trust.sweep(drain) { self.ledger.admin("destination_unverified", &resource, "rejected", "kernel"); } } }
+        /// The node's store, when one is open.
+        pub fn store(&self) -> Option<&Arc<crate::store::CoreStore>> { self.store.as_ref() }
+        /// Sets `limits.upstream_request_timeout_secs`.
+        #[must_use]
+        pub fn upstream_timeout(self, timeout: std::time::Duration) -> Self { self.upstream_timeout_secs.store(timeout.as_secs().max(1), Ordering::Release); self }
+        /// Configured upstream head/request timeout (default 300 s).
+        pub(crate) fn upstream_timeout_duration(&self) -> std::time::Duration { let secs = self.upstream_timeout_secs.load(Ordering::Acquire); std::time::Duration::from_secs(if secs == 0 { 300 } else { secs }) }
+        /// This node answering `door`'s paths before Authenticate.
+        #[must_use]
+        pub fn opening(mut self, door: Option<Arc<dyn Door>>) -> Self { self.door = door; self }
+        /// This node reading `minting` (an apply or reload replaces it).
+        pub fn remint(&self, minting: busbar_config::Minting) { self.minting.store(Arc::new(minting)); }
+        /// This node's key tokens signed by `signer`, when the configuration names one.
+        #[must_use]
+        pub fn signing_by(self, signer: Option<crate::tokens::Signer>) -> Self { match signer { Some(signer) => self.signing(signer), None => self } }
+        pub(crate) fn minting(&self) -> Arc<busbar_config::Minting> { self.minting.load_full() }
+        pub(crate) fn tree(&self) -> Option<Arc<dyn GroupTree>> { self.tree.get().and_then(std::sync::Weak::upgrade) }
+        /// The grant a chain member's role bindings give a principal holding `roles`, and the roles that grant it, in
+        /// rc1's order (`None` when no binding grants it).
+        pub(crate) fn bound(&self, member: &str, roles: &[String]) -> Option<(Grants, Vec<String>)> { let bindings = self.bindings.load(); let granting = granting(&bindings, member, roles); let names = granting.iter().map(|(_, role, _)| role.clone()).collect(); let grants: Vec<Grants> = granting.into_iter().map(|(_, _, g)| g.clone()).collect(); (!grants.is_empty()).then(|| (Grants::union(grants), names)) }
+        /// This node's key tokens signed by `signer` (`auth.signing_key`).
+        #[must_use]
+        pub fn signing(mut self, signer: crate::tokens::Signer) -> Self { self.keys = Arc::new(Keys::signed_by(Some(signer))); self }
+        /// This node stating `Server-Timing: busbar;dur=<ms>` on every answer when `on`.
+        #[must_use]
+        pub fn timed(self, on: bool) -> Self { self.retime(on); self }
+        /// This node stating `x-busbar-route-policy` / `x-busbar-route-target` on served calls when `on`.
+        #[must_use]
+        pub fn route_headers(self, on: bool) -> Self { self.reheader(on); self }
+        /// This node admitting at most `cap` data requests at once (`limits.max_inbound_concurrent`), when stated.
+        #[must_use]
+        pub fn capping(self, cap: Option<usize>) -> Self { self.recap(cap); self }
+        /// This node capping request bodies at `cap` bytes (`limits.request_body_max_bytes`), when stated.
+        #[must_use]
+        pub fn body_capping(self, cap: Option<usize>) -> Self { self.max_body.store(cap.unwrap_or(0), Ordering::Release); self }
+        /// This node granting the principals `bindings` bind (`auth.role_bindings`).
+        #[must_use]
+        pub fn granting(self, bindings: &[busbar_config::Binding]) -> Self { self.rebind(bindings); self }
+        /// `Server-Timing` on every answer from now on, when `on` (an apply or reload).
+        pub fn retime(&self, on: bool) { self.timing.store(on, Ordering::Release); }
+        /// `x-busbar-route-policy` / `x-busbar-route-target` on served calls from now on, when `on`.
+        pub fn reheader(&self, on: bool) { self.route_headers.store(on, Ordering::Release); }
+        /// At most `cap` data requests at once from now on (an apply or reload; [`INBOUND_MAX`] when `None`).
+        pub fn recap(&self, cap: Option<usize>) { self.cap.store(cap.map_or(0, |cap| cap.saturating_add(1)), Ordering::Release); }
+        /// This node pricing its units on each opened plane's rate card in `settled`, holding them to its `groups:`
+        /// limits and sealing them.
+        #[must_use]
+        pub fn metering(mut self, settled: &busbar_config::Settled) -> Self { self.node_id = settled.node_id(); self.ledger = Arc::new(crate::audit::Ledger::new(Vec::new(), Vec::new())); self.apply_pricing(settled, "boot"); self.ledger.govern(0, settled.limit_groups(), settled.frozen_groups()); self }
+        /// An apply or reload: units sealed from now on are priced on the rate cards `settled` states for the planes in
+        /// force (call after [`Node::swap`]); the sealed units and the counters are kept.
+        pub fn remeter(&self, settled: &busbar_config::Settled) { self.apply_pricing(settled, "config"); }
+        fn apply_pricing(&self, settled: &busbar_config::Settled, who: &str) { let (cards, sums, attributes, things) = self.pricing(settled); self.ledger.recard(cards, sums, attributes); self.ledger.declare(things); self.ledger.set_expected(self.expected_units(settled)); self.ledger.rated(&self.resolved(settled), who); }
+        fn expected_units(&self, settled: &busbar_config::Settled) -> Vec<(String, u64)> { let mut out = Vec::new(); for serving in self.servings.load().iter() { out.extend(settled.expected_units(&serving.snapshot.term)); } out }
+        /// The rate cards `settled` resolves for the opened planes' root terms (C's canonical bytes).
+        fn resolved(&self, settled: &busbar_config::Settled) -> Vec<u8> { let servings = self.servings.load(); let terms: Vec<&str> = servings.iter().map(|serving| serving.snapshot.term.as_str()).collect(); settled.rate_card_bytes(&terms) }
+        /// The key table.
+        pub fn keys(&self) -> &Keys { &self.keys }
+        pub(crate) fn keys_arc(&self) -> Arc<Keys> { Arc::clone(&self.keys) }
+        /// The operator's `node.id`, when the config names one.
+        pub fn node_id(&self) -> Option<&str> { self.node_id.as_deref() }
+        /// The money and audit ledger.
+        pub fn ledger(&self) -> &crate::audit::Ledger { &self.ledger }
+        pub(crate) fn ledger_arc(&self) -> Arc<crate::audit::Ledger> { Arc::clone(&self.ledger) }
+        /// Shutdown began: readiness closes and `/healthz` says the node is draining.
+        pub fn stop(&self) { self.stopping.store(true, Ordering::Release); }
+        /// Whether shutdown began.
+        pub(crate) fn stopping(&self) -> bool { self.stopping.load(Ordering::Acquire) }
+        /// The inbound cap in force.
+        fn cap(&self) -> usize { match self.cap.load(Ordering::Acquire) { 0 => INBOUND_MAX, stated => stated - 1 } }
+        /// What every opened plane's routes are served with, in the generation in force.
+        pub fn servings(&self) -> Arc<ServingSet> { self.servings.load_full() }
+        /// Publishes `next` as the generation in force (an apply or reload; requests already admitted finish on the one
+        /// they loaded). A member capped (`max_requests`) under the same plane and name in both carries what was left of
+        /// its budget, bounded by the new cap (1.5.5's and rc1's `min(old remaining, new cap)`); one uncapped in either
+        /// starts a fresh ledger.
+        pub fn swap(&self, next: Vec<Serving>) { self.publish(next, &StagedTrust::default()); }
+        /// Allocates a globally unique request id for a line-carrier session request.
+        pub(crate) fn next_line_request_id(&self) -> u64 { self.next_request_id() }
+        /// Whether `telemetry.response_headers.route_policy` is enabled on this node.
+        pub(crate) fn route_headers_enabled(&self) -> bool { self.route_headers.load(Ordering::Acquire) }
+        fn is_held(&self, principal: &Principal) -> bool { matches!((&self.holds, principal), (Some(holds), Principal::Identity { provider, subject, .. }) if holds.holds(provider, subject)) }
+        fn key_entry_for(&self, principal: &Principal) -> Option<Arc<crate::authn::KeyEntry>> { match principal { Principal::Key { id, .. } | Principal::Delegate { id, .. } => self.keys.entry(id), _ => None } }
     }
 
     /// This node reading and writing its records through `store`.
@@ -824,17 +891,6 @@ impl Node {
         }
         self.store = store;
         self
-    }
-
-    /// Replays every trust book's kept rulings and quarantines from the store (rc1's `admit_trust`), before anything
-    /// is served. A plane holding counterparties with no store to read them from refuses the boot: nothing is served
-    /// on trust it cannot read.
-    pub fn admit_trust(&self) -> Result<(), busbar_errors::Refusal> {
-        let servings = self.servings.load_full();
-        let staged = busbar_host::carriers::complete(self.stage_trust(&servings))?
-            .map_err(|why| busbar_errors::Refusal::new(9007, why))?;
-        self.commit_trust(&staged);
-        Ok(())
     }
 
     /// rc1's `stage`: what a generation's trust books are admitted with, read before it is published (an apply,
@@ -865,93 +921,11 @@ impl Node {
         Ok(StagedTrust { rows, read_at })
     }
 
-    /// Replays `staged` into every trust book in force (rc1's `admit_read_since`), once its generation is published.
-    pub fn commit_trust(&self, staged: &StagedTrust) {
-        for serving in self.servings.load().iter() {
-            let read_at = staged.read_at(&serving.snapshot.term);
-            serving.trust.replay(&staged.rows, read_at);
-        }
-    }
-
-    /// Writes the destination_unverified rows owed for refusals held back (rc1's once-a-minute sweep; `drain`: its
-    /// last pass, every count left).
-    pub fn sweep_unverified(&self, drain: bool) {
-        for serving in self.servings.load().iter() {
-            for resource in serving.trust.sweep(drain) {
-                self.ledger.admin_typed(&crate::audit::AdminRow {
-                    action: "destination_unverified",
-                    resource: &resource,
-                    outcome: "rejected",
-                    actor: "kernel",
-                    ..crate::audit::AdminRow::default()
-                });
-            }
-        }
-    }
-
-    /// The node's store, when one is open.
-    pub fn store(&self) -> Option<&Arc<crate::store::CoreStore>> {
-        self.store.as_ref()
-    }
-
-    /// Sets `limits.upstream_request_timeout_secs`.
-    #[must_use]
-    pub fn upstream_timeout(self, timeout: std::time::Duration) -> Self {
-        self.upstream_timeout_secs
-            .store(timeout.as_secs().max(1), Ordering::Release);
-        self
-    }
-
-    /// Configured upstream head/request timeout (default 300 s).
-    pub(crate) fn upstream_timeout_duration(&self) -> std::time::Duration {
-        let secs = self.upstream_timeout_secs.load(Ordering::Acquire);
-        std::time::Duration::from_secs(if secs == 0 { 300 } else { secs })
-    }
-
-    /// This node answering `door`'s paths before Authenticate.
-    #[must_use]
-    pub fn opening(mut self, door: Option<Arc<dyn Door>>) -> Self {
-        self.door = door;
-        self
-    }
-
-    /// This node reading `minting` (an apply or reload replaces it).
-    pub fn remint(&self, minting: busbar_config::Minting) {
-        self.minting.store(Arc::new(minting));
-    }
-
     /// The group tree self-serve mints provision in, once the admin side is open (set once).
     pub fn grouping<T: GroupTree + 'static>(&self, tree: &Arc<T>) {
         let _ = self
             .tree
             .set(Arc::downgrade(tree) as std::sync::Weak<dyn GroupTree>);
-    }
-
-    /// This node's key tokens signed by `signer`, when the configuration names one.
-    #[must_use]
-    pub fn signing_by(self, signer: Option<crate::tokens::Signer>) -> Self {
-        match signer {
-            Some(signer) => self.signing(signer),
-            None => self,
-        }
-    }
-
-    pub(crate) fn minting(&self) -> Arc<busbar_config::Minting> {
-        self.minting.load_full()
-    }
-
-    pub(crate) fn tree(&self) -> Option<Arc<dyn GroupTree>> {
-        self.tree.get().and_then(std::sync::Weak::upgrade)
-    }
-
-    /// The grant a chain member's role bindings give a principal holding `roles`, and the roles that grant it, in
-    /// rc1's order (`None` when no binding grants it).
-    pub(crate) fn bound(&self, member: &str, roles: &[String]) -> Option<(Grants, Vec<String>)> {
-        let bindings = self.bindings.load();
-        let granting = granting(&bindings, member, roles);
-        let names = granting.iter().map(|(_, role, _)| role.clone()).collect();
-        let grants: Vec<Grants> = granting.into_iter().map(|(_, _, g)| g.clone()).collect();
-        (!grants.is_empty()).then(|| (Grants::union(grants), names))
     }
 
     /// The root term of the plane whose routes walk `kind` (a delegate scope's kind), when a served plane does.
@@ -994,66 +968,6 @@ impl Node {
         true
     }
 
-    /// This node's key tokens signed by `signer` (`auth.signing_key`).
-    #[must_use]
-    pub fn signing(mut self, signer: crate::tokens::Signer) -> Self {
-        self.keys = Arc::new(Keys::signed_by(Some(signer)));
-        self
-    }
-
-    /// This node stating `Server-Timing: busbar;dur=<ms>` on every answer when `on`.
-    #[must_use]
-    pub fn timed(self, on: bool) -> Self {
-        self.retime(on);
-        self
-    }
-
-    /// This node stating `x-busbar-route-policy` / `x-busbar-route-target` on served calls when `on`.
-    #[must_use]
-    pub fn route_headers(self, on: bool) -> Self {
-        self.reheader(on);
-        self
-    }
-
-    /// This node admitting at most `cap` data requests at once (`limits.max_inbound_concurrent`), when stated.
-    #[must_use]
-    pub fn capping(self, cap: Option<usize>) -> Self {
-        self.recap(cap);
-        self
-    }
-
-    /// This node capping request bodies at `cap` bytes (`limits.request_body_max_bytes`), when stated.
-    #[must_use]
-    pub fn body_capping(self, cap: Option<usize>) -> Self {
-        self.max_body.store(cap.unwrap_or(0), Ordering::Release);
-        self
-    }
-
-    /// This node granting the principals `bindings` bind (`auth.role_bindings`).
-    #[must_use]
-    pub fn granting(self, bindings: &[busbar_config::Binding]) -> Self {
-        self.rebind(bindings);
-        self
-    }
-
-    /// `Server-Timing` on every answer from now on, when `on` (an apply or reload).
-    pub fn retime(&self, on: bool) {
-        self.timing.store(on, Ordering::Release);
-    }
-
-    /// `x-busbar-route-policy` / `x-busbar-route-target` on served calls from now on, when `on`.
-    pub fn reheader(&self, on: bool) {
-        self.route_headers.store(on, Ordering::Release);
-    }
-
-    /// At most `cap` data requests at once from now on (an apply or reload; [`INBOUND_MAX`] when `None`).
-    pub fn recap(&self, cap: Option<usize>) {
-        self.cap.store(
-            cap.map_or(0, |cap| cap.saturating_add(1)),
-            Ordering::Release,
-        );
-    }
-
     /// The role bindings `bindings` judge every principal from now on (an apply or reload).
     pub fn rebind(&self, bindings: &[busbar_config::Binding]) {
         let bound: Vec<(String, String, Grants)> = bindings
@@ -1087,50 +1001,6 @@ impl Node {
         }));
     }
 
-    /// This node pricing its units on each opened plane's rate card in `settled`, holding them to its `groups:`
-    /// limits and sealing them.
-    #[must_use]
-    pub fn metering(mut self, settled: &busbar_config::Settled) -> Self {
-        self.node_id = settled.node_id();
-        let ledger = crate::audit::Ledger::new(Vec::new(), Vec::new());
-        let (cards, sums, attributes, things) = self.pricing(settled);
-        ledger.recard(cards, sums, attributes);
-        ledger.declare(things);
-        ledger.set_expected(self.expected_units(settled));
-        ledger.rated(&self.resolved(settled), "boot");
-        ledger.govern(0, settled.limit_groups(), settled.frozen_groups());
-        self.ledger = Arc::new(ledger);
-        self
-    }
-
-    /// An apply or reload: units sealed from now on are priced on the rate cards `settled` states for the planes in
-    /// force (call after [`Node::swap`]); the sealed units and the counters are kept.
-    pub fn remeter(&self, settled: &busbar_config::Settled) {
-        let (cards, sums, attributes, things) = self.pricing(settled);
-        self.ledger.recard(cards, sums, attributes);
-        self.ledger.declare(things);
-        self.ledger.set_expected(self.expected_units(settled));
-        self.ledger.rated(&self.resolved(settled), "config");
-    }
-
-    fn expected_units(&self, settled: &busbar_config::Settled) -> Vec<(String, u64)> {
-        let mut out = Vec::new();
-        for serving in self.servings.load().iter() {
-            out.extend(settled.expected_units(&serving.snapshot.term));
-        }
-        out
-    }
-
-    /// The rate cards `settled` resolves for the opened planes' root terms (C's canonical bytes).
-    fn resolved(&self, settled: &busbar_config::Settled) -> Vec<u8> {
-        let servings = self.servings.load();
-        let terms: Vec<&str> = servings
-            .iter()
-            .map(|serving| serving.snapshot.term.as_str())
-            .collect();
-        settled.rate_card_bytes(&terms)
-    }
-
     /// Each opened plane's rate card in `settled`, and the sums it declared (`D_LEDGER_SUM`), by its instance.
     fn pricing(&self, settled: &busbar_config::Settled) -> Pricing {
         use busbar_plugin_sdk::plane::{tag as pt, KeyDeclRec, FK_CORE_NAMED, FK_CORE_SERVED};
@@ -1143,88 +1013,37 @@ impl Node {
                 instance.to_owned(),
                 settled.rate_card(term, serving.snapshot.legacy),
             ));
-            // The record attributes core fills: the member that served the unit, or the member set it named.
-            let facts = serving.plane.describe().flatten();
-            for rec in facts.filter(|rec| rec.tag == pt::D_FACT_KEY) {
-                let Ok((decl, name)) = rec.pod_tail::<KeyDeclRec>() else {
-                    continue;
-                };
-                if decl.flags & (FK_CORE_SERVED | FK_CORE_NAMED) != 0 {
-                    attributes.push(crate::audit::Attribute {
-                        instance: instance.to_owned(),
-                        name: String::from_utf8_lossy(name).into_owned(),
-                        served: decl.flags & FK_CORE_SERVED != 0,
-                    });
-                }
-            }
-            // The classes it states (D_LEDGER): a correction may price one its rate card does not yet (rc1).
-            let stated = serving.plane.describe().flatten();
-            for rec in stated.filter(|rec| rec.tag == busbar_plugin_sdk::records::tag::D_LEDGER) {
-                things.push((
-                    instance.to_owned(),
-                    String::from_utf8_lossy(rec.body).into_owned(),
-                ));
-            }
-            let declared = serving.plane.describe().flatten();
-            for rec in
-                declared.filter(|rec| rec.tag == busbar_plugin_sdk::records::tag::D_LEDGER_SUM)
-            {
-                if let Ok(sum) = busbar_plugin_sdk::unit_sum::read(rec.body, &|_| true) {
-                    sums.push(crate::audit::UnitSum {
-                        instance: instance.to_owned(),
-                        name: sum.name.to_owned(),
-                        classes: sum.classes.flatten().map(str::to_owned).collect(),
-                    });
+            for rec in serving.plane.describe().flatten() {
+                match rec.tag {
+                    pt::D_FACT_KEY => {
+                        if let Ok((decl, name)) = rec.pod_tail::<KeyDeclRec>() {
+                            if decl.flags & (FK_CORE_SERVED | FK_CORE_NAMED) != 0 {
+                                attributes.push(crate::audit::Attribute {
+                                    instance: instance.to_owned(),
+                                    name: String::from_utf8_lossy(name).into_owned(),
+                                    served: decl.flags & FK_CORE_SERVED != 0,
+                                });
+                            }
+                        }
+                    }
+                    g::D_LEDGER => things.push((
+                        instance.to_owned(),
+                        String::from_utf8_lossy(rec.body).into_owned(),
+                    )),
+                    g::D_LEDGER_SUM => {
+                        if let Ok(sum) = busbar_plugin_sdk::unit_sum::read(rec.body, &|_| true) {
+                            sums.push(crate::audit::UnitSum {
+                                instance: instance.to_owned(),
+                                name: sum.name.to_owned(),
+                                classes: sum.classes.flatten().map(str::to_owned).collect(),
+                            });
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
         (cards, sums, attributes, things)
-    }
-
-    /// The key table.
-    pub fn keys(&self) -> &Keys {
-        &self.keys
-    }
-
-    pub(crate) fn keys_arc(&self) -> Arc<Keys> {
-        Arc::clone(&self.keys)
-    }
-
-    /// The money and audit ledger.
-    /// The operator's `node.id`, when the config names one.
-    pub fn node_id(&self) -> Option<&str> {
-        self.node_id.as_deref()
-    }
-
-    pub fn ledger(&self) -> &crate::audit::Ledger {
-        &self.ledger
-    }
-
-    pub(crate) fn ledger_arc(&self) -> Arc<crate::audit::Ledger> {
-        Arc::clone(&self.ledger)
-    }
-
-    /// Shutdown began: readiness closes and `/healthz` says the node is draining.
-    pub fn stop(&self) {
-        self.stopping.store(true, Ordering::Release);
-    }
-
-    /// Whether shutdown began.
-    pub(crate) fn stopping(&self) -> bool {
-        self.stopping.load(Ordering::Acquire)
-    }
-
-    /// The inbound cap in force.
-    fn cap(&self) -> usize {
-        match self.cap.load(Ordering::Acquire) {
-            0 => INBOUND_MAX,
-            stated => stated - 1,
-        }
-    }
-
-    /// What every opened plane's routes are served with, in the generation in force.
-    pub fn servings(&self) -> Arc<ServingSet> {
-        self.servings.load_full()
     }
 
     /// The admin verb (ROUTE_ADMIN) a linked plane states for `method` on `path` (below the admin mount and below the
@@ -1310,14 +1129,6 @@ impl Node {
         true
     }
 
-    /// Publishes `next` as the generation in force (an apply or reload; requests already admitted finish on the one
-    /// they loaded). A member capped (`max_requests`) under the same plane and name in both carries what was left of
-    /// its budget, bounded by the new cap (1.5.5's and rc1's `min(old remaining, new cap)`); one uncapped in either
-    /// starts a fresh ledger.
-    pub fn swap(&self, next: Vec<Serving>) {
-        self.publish(next, &StagedTrust::default());
-    }
-
     /// [`Node::swap`] with `staged`, the kept trust rows read for `next` ([`Node::stage_trust`]): each book is re-admitted
     /// with the rows replayed into it before the generation is published (rc1's admission), so no request ever reads
     /// a re-admitted book without them.
@@ -1342,6 +1153,10 @@ impl Node {
                 .readmit_kept(&serving.snapshot.parties, &staged.rows, read_at);
             serving.trust = Arc::clone(&old.trust);
             serving.works = Arc::clone(&old.works);
+            #[cfg(feature = "dtls")]
+            {
+                serving.datagram_caps = Arc::clone(&old.datagram_caps);
+            }
             for (member, spent) in serving.snapshot.members.iter().zip(&serving.spent) {
                 let Some(cap) = member.max_requests else {
                     continue;
@@ -1350,9 +1165,13 @@ impl Node {
                     .snapshot
                     .members
                     .iter()
-                    .zip(&old.spent)
-                    .find_map(|(m, used)| {
-                        let left = m.max_requests?.saturating_sub(used.load(Ordering::Acquire));
+                    .zip(old.spent.iter().zip(&old.pending))
+                    .find_map(|(m, (used, held))| {
+                        // An in-flight reservation settles on the old generation: carry only what is spent.
+                        let used = used
+                            .load(Ordering::Acquire)
+                            .saturating_sub(held.load(Ordering::Acquire));
+                        let left = m.max_requests?.saturating_sub(used);
                         (m.name == member.name).then_some(left)
                     });
                 if let Some(left) = prior {
@@ -1364,7 +1183,7 @@ impl Node {
             eprintln!(
                 " INFO busbar: {} {}, {} {}",
                 legacy.snapshot.members.len(),
-                crate::frozen_customer_text::BOOT_MEMBER_NOUN,
+                fct::BOOT_MEMBER_NOUN,
                 legacy.snapshot.sets.len(),
                 legacy.snapshot.term,
             );
@@ -1402,14 +1221,52 @@ impl Node {
         Grants::stated([(field.as_str(), names)])
     }
 
-    /// Allocates a globally unique request id for a line-carrier session request.
-    pub(crate) fn next_line_request_id(&self) -> u64 {
-        self.next_request_id()
-    }
-
-    /// Whether `telemetry.response_headers.route_policy` is enabled on this node.
-    pub(crate) fn route_headers_enabled(&self) -> bool {
-        self.route_headers.load(Ordering::Acquire)
+    async fn recover_bearer(
+        &self,
+        token: &str,
+        matched: Option<(&Serving, &Route)>,
+        path: &str,
+        door: Option<&dyn Door>,
+        ticket_auth: &mut Option<crate::authn::Ticket>,
+        minted_via: &mut Option<(String, String)>,
+    ) -> Result<Option<Principal>, ()> {
+        if crate::authn::bare_ticket(token).is_some() {
+            let Some((serving, _)) = matched else {
+                return Ok(None);
+            };
+            let Some(ticket) = self
+                .keys
+                .take_ticket_for(token, |t| ticket_permits(t, serving, path))
+            else {
+                return Ok(None);
+            };
+            let subject = ticket.subject.clone();
+            *ticket_auth = Some(ticket);
+            return Ok(Some(Principal::Identity {
+                provider: "ticket".to_owned(),
+                subject,
+                operator: false,
+                roles: Vec::new(),
+                replay: None,
+            }));
+        }
+        let Some(door) = door else {
+            return Ok(None);
+        };
+        let Some(verified) = door.verify(token).await else {
+            return Ok(None);
+        };
+        if verified.audience.as_deref() != matched.and_then(|(_, r)| r.audience.as_deref()) {
+            return Err(());
+        }
+        *minted_via = Some((verified.issuer, verified.client_id));
+        Ok(Some(Principal::Identity {
+            provider: "issuer".to_owned(),
+            subject: verified.subject,
+            operator: false,
+            roles: verified.scopes,
+            replay: None,
+        }))
     }
 
     /// Authenticates and resolves grants/group for a `--stdio` line session on `serving`/`route`.
@@ -1441,43 +1298,22 @@ impl Node {
         let principal = match auth_outcome {
             Outcome::Verified(principal) => principal,
             Outcome::Unverified { presented: true } => {
-                let mut recovered: Option<Principal> = None;
-                if let Some(token) = credential {
-                    if crate::authn::bare_ticket(token).is_some() {
-                        if let Some(ticket) = self
-                            .keys
-                            .take_ticket_for(token, |t| ticket_permits(t, serving, "/"))
-                        {
-                            let sub = ticket.subject.clone();
-                            ticket_auth = Some(ticket);
-                            recovered = Some(Principal::Identity {
-                                provider: "ticket".to_owned(),
-                                subject: sub,
-                                operator: false,
-                                roles: Vec::new(),
-                                replay: None,
-                            });
-                        }
-                    } else if let Some(verified) = match self.door.as_deref() {
-                        Some(door) => door.verify(token).await,
-                        None => None,
-                    } {
-                        if verified.audience.as_deref() == route.audience.as_deref() {
-                            minted_via = Some((verified.issuer, verified.client_id));
-                            recovered = Some(Principal::Identity {
-                                provider: "issuer".to_owned(),
-                                subject: verified.subject,
-                                operator: false,
-                                roles: verified.scopes,
-                                replay: None,
-                            });
-                        } else {
-                            return Err(format!(
-                                "the credential in {env} carries an audience that does not identify this resource. Request a token whose `resource` (RFC 8707) is this deployment's `{plane}.canonical_uri`."
-                            ));
-                        }
-                    }
-                }
+                let recovered = match credential {
+                    Some(token) => self
+                        .recover_bearer(
+                            token,
+                            Some((serving, route)),
+                            "/",
+                            self.door.as_deref(),
+                            &mut ticket_auth,
+                            &mut minted_via,
+                        )
+                        .await
+                        .map_err(|()| format!(
+                            "the credential in {env} carries an audience that does not identify this resource. Request a token whose `resource` (RFC 8707) is this deployment's `{plane}.canonical_uri`."
+                        ))?,
+                    None => None,
+                };
                 match recovered {
                     Some(p) => p,
                     None => {
@@ -1499,16 +1335,8 @@ impl Node {
                 return Err("the auth chain is temporarily unavailable.".to_owned());
             }
         };
-        if let (
-            Some(holds),
-            Principal::Identity {
-                provider, subject, ..
-            },
-        ) = (&self.holds, &principal)
-        {
-            if holds.holds(provider, subject) {
-                return Err(format!("the credential in {env} is disabled."));
-            }
+        if self.is_held(&principal) {
+            return Err(format!("the credential in {env} is disabled."));
         }
         if let Principal::Identity {
             provider,
@@ -1516,16 +1344,13 @@ impl Node {
             ..
         } = &principal
         {
-            if self.keys.claim_replay(provider, key, *ttl) != Some(true) {
+            if self.keys.claim_replay_async(provider, key, *ttl).await != Some(true) {
                 return Err(format!(
                     "the credential in {env} was refused by the auth chain."
                 ));
             }
         }
-        let key_entry = match &principal {
-            Principal::Key { id, .. } | Principal::Delegate { id, .. } => self.keys.entry(id),
-            _ => None,
-        };
+        let key_entry = self.key_entry_for(&principal);
         if matches!(
             &principal,
             Principal::Key { .. } | Principal::Delegate { .. }
@@ -1568,16 +1393,14 @@ impl Node {
                 Principal::Identity {
                     provider, roles, ..
                 } => {
-                    let Some(g) = granted(&bindings, provider, roles) else {
-                        return Err(crate::lines::no_grant(env, presented));
-                    };
+                    let g = granted(&bindings, provider, roles)
+                        .ok_or_else(|| crate::lines::no_grant(env, presented))?;
                     let grp = bound_group(&binding_groups, provider, roles).map(str::to_owned);
                     (g, None, grp)
                 }
                 Principal::Anonymous => {
-                    let Some(g) = granted(&bindings, "anonymous", &[]) else {
-                        return Err(crate::lines::no_grant(env, presented));
-                    };
+                    let g = granted(&bindings, "anonymous", &[])
+                        .ok_or_else(|| crate::lines::no_grant(env, presented))?;
                     let grp = bound_group(&binding_groups, "anonymous", &[]).map(str::to_owned);
                     (g, None, grp)
                 }
@@ -1660,13 +1483,13 @@ impl Node {
         let bindings = self.bindings.load();
         let grants = self.grants(&bindings, principal);
         let servings = self.servings.load();
+        let legacy = servings
+            .iter()
+            .filter(|s| s.snapshot.term == crate::frozen_customer_text::LEGACY_TERM);
         let mut out = String::from(r#"{"lanes":["#);
-        let mut first_lane = true;
-        for serving in servings.iter() {
+        let mut first = true;
+        for serving in legacy.clone() {
             let term = serving.snapshot.term.as_str();
-            if term != crate::frozen_customer_text::LEGACY_TERM {
-                continue;
-            }
             for (at, member) in serving.snapshot.members.iter().enumerate() {
                 if !grants.permits(term, &member.name) {
                     continue;
@@ -1675,32 +1498,33 @@ impl Node {
                 let unhealthy = lane.is_some_and(|l| l.unhealthy.load(Ordering::Acquire));
                 let within = serving.within_budget(at);
                 let usable = within && !unhealthy;
-                let (availability, breaker_state) = if !within {
-                    ("budget_exhausted", "closed")
-                } else if unhealthy {
-                    ("breaker_open", "open")
-                } else {
-                    ("available", "closed")
+                let (availability, breaker_state) = match (within, unhealthy) {
+                    (false, _) => ("budget_exhausted", "closed"),
+                    (true, true) => ("breaker_open", "open"),
+                    (true, false) => ("available", "closed"),
                 };
-                let ok = lane.map_or(0, |l| l.ok.load(Ordering::Relaxed));
-                let err = lane.map_or(0, |l| l.err.load(Ordering::Relaxed));
-                let inflight = lane.map_or(0, |l| l.inflight.load(Ordering::Relaxed));
-                let streak = lane.map_or(0, |l| l.streak.load(Ordering::Relaxed));
-                let budget: i64 = member.max_requests.map_or(-1, |max| {
+                let (ok, err, inflight, streak) = lane.map_or((0, 0, 0, 0), |l| {
+                    (
+                        l.ok.load(Ordering::Relaxed),
+                        l.err.load(Ordering::Relaxed),
+                        l.inflight.load(Ordering::Relaxed),
+                        l.streak.load(Ordering::Relaxed),
+                    )
+                });
+                let budget = member.max_requests.map_or(-1i64, |max| {
                     let used = serving
                         .spent
                         .get(at)
                         .map_or(0, |s| s.load(Ordering::Acquire));
                     i64::try_from(max.saturating_sub(used)).unwrap_or(i64::MAX)
                 });
-                if !first_lane {
+                if !std::mem::replace(&mut first, false) {
                     out.push(',');
                 }
-                first_lane = false;
                 let _ = write!(
                     out,
                     r#"{{"{}":{},"provider":{},"availability":{},"breaker_state":{},"ok":{ok},"err":{err},"client_fault":0,"inflight":{inflight},"usable":{usable},"dead":false,"dead_reason":"","cooldown_remaining_s":0,"streak":{streak},"budget":{budget},"at_capacity":false,"recovery_hint_ms":null,"available":"unbounded"}}"#,
-                    crate::frozen_customer_text::STATS_MEMBER_KEY,
+                    fct::STATS_MEMBER_KEY,
                     busbar_errors::quote(&member.name),
                     busbar_errors::quote(&member.provider),
                     busbar_errors::quote(availability),
@@ -1709,20 +1533,16 @@ impl Node {
             }
         }
         out.push_str(crate::frozen_customer_text::STATS_GROUPS_OPEN);
-        let mut first_group = true;
-        for serving in servings.iter() {
+        first = true;
+        for serving in legacy {
             let term = serving.snapshot.term.as_str();
-            if term != crate::frozen_customer_text::LEGACY_TERM {
-                continue;
-            }
             for set in &serving.snapshot.sets {
                 if !grants.permits(term, &set.name) {
                     continue;
                 }
-                if !first_group {
+                if !std::mem::replace(&mut first, false) {
                     out.push(',');
                 }
-                first_group = false;
                 let _ = write!(out, "{}:[", busbar_errors::quote(&set.name));
                 for (i, &idx) in set.members.iter().enumerate() {
                     if i > 0 {
@@ -1781,10 +1601,10 @@ impl Drop for Admitted<'_> {
 impl Exchange for Node {
     async fn serve<R: Respond>(&self, request: &Request, out: &mut R) {
         if self.timing.load(Ordering::Acquire) {
-            let mut timed = Timed {
+            let mut timed = Wrapped {
                 out,
-                start: Instant::now(),
-                upstream: Duration::ZERO,
+                timing: Some((Instant::now(), Duration::ZERO)),
+                stamp: None,
             };
             self.answer(request, &mut timed).await;
         } else {
@@ -1800,7 +1620,49 @@ impl Node {
         let path = target.split_once('?').map_or(target, |(path, _)| path);
         if let Some((status, body)) = self.probe(method, path) {
             whole(out, status, TEXT, body, &[]);
+        } else if request.budget_exhausted {
+            answer_core(out, 503, UNAVAILABLE, &[("retry-after", b"1")]);
         } else if let Some(_admitted) = Admitted::enter(&self.inflight, self.cap()) {
+            // A4: the data chain's responders (`D_RESPONDER`) answer first; their fields stamp every answer's head and
+            // the first `RSP_STATUS` ends the request (a CORS preflight) before anything else is judged.
+            let chain = self.chain.load_full();
+            if chain.first_responder().is_some() {
+                let peer = request.peer.map(|ip| ip.to_string()).unwrap_or_default();
+                let cert = request.tls_peer_cert.as_deref().unwrap_or(&[]);
+                let stamp = chain.respond(Records::new(&request.head), &peer, cert);
+                let short_circuit = stamp.status;
+                let mut wrapped = Wrapped {
+                    out,
+                    timing: None,
+                    stamp: Some(stamp),
+                };
+                if let Some(status) = short_circuit {
+                    bare(&mut wrapped, status);
+                    return flush(&mut wrapped).await;
+                }
+                return self
+                    .answer_admitted(request, &mut wrapped, method, target, path)
+                    .await;
+            }
+            return self
+                .answer_admitted(request, out, method, target, path)
+                .await;
+        } else {
+            answer_core(out, 503, UNAVAILABLE, &[("retry-after", b"1")]);
+        }
+        flush(out).await;
+    }
+
+    /// An admitted request's answer (inside the inbound cap), through the locked steps.
+    async fn answer_admitted<R: Respond>(
+        &self,
+        request: &Request,
+        out: &mut R,
+        method: &str,
+        target: &str,
+        path: &str,
+    ) {
+        {
             let body_cap = self.max_body.load(Ordering::Acquire);
             let over = request.over || (body_cap > 0 && request.body.len() > body_cap);
             // The door's own paths (the issuer's) are public: they answer before Authenticate, under the body cap.
@@ -1847,13 +1709,11 @@ impl Node {
             // RFC 9728 protected-resource metadata:
             // public before Authenticate, matching any mounted route's audience path suffix.
             if (method == "GET" || method == "HEAD")
-                && (path == crate::frozen_customer_text::WELL_KNOWN_PROTECTED_RESOURCE
-                    || path.starts_with(
-                        crate::frozen_customer_text::WELL_KNOWN_PROTECTED_RESOURCE_PREFIX,
-                    ))
+                && (path == fct::WELL_KNOWN_PROTECTED_RESOURCE
+                    || path.starts_with(fct::WELL_KNOWN_PROTECTED_RESOURCE_PREFIX))
             {
                 let suffix = path
-                    .strip_prefix(crate::frozen_customer_text::WELL_KNOWN_PROTECTED_RESOURCE)
+                    .strip_prefix(fct::WELL_KNOWN_PROTECTED_RESOURCE)
                     .unwrap_or("");
                 let aud = {
                     let servings = self.servings.load();
@@ -1886,9 +1746,7 @@ impl Node {
             }
             let mut minted_via: Option<(String, String)> = None;
             let mut ticket_auth: Option<crate::authn::Ticket> = None;
-            let principal = if matched
-                .is_some_and(|(_, r)| r.caller == busbar_plugin_sdk::plane::CALLER_PUBLIC)
-            {
+            let principal = if matched.is_some_and(|(_, r)| r.caller == p::CALLER_PUBLIC) {
                 Principal::Anonymous
             } else {
                 let peer_cert = request.tls_peer_cert.as_deref().unwrap_or(&[]);
@@ -1914,49 +1772,23 @@ impl Node {
                     Outcome::Verified(principal) => principal,
                     Outcome::Unverified { presented } => {
                         let mut recovered: Option<Principal> = None;
-                        if !presented
-                            && matched.is_some_and(|(_, r)| {
-                                r.caller == busbar_plugin_sdk::plane::CALLER_ANYONE
-                            })
+                        if !presented && matched.is_some_and(|(_, r)| r.caller == p::CALLER_ANYONE)
                         {
                             recovered = Some(Principal::Anonymous);
                         } else if presented {
                             if let Some(token) = bearer_token(Records::new(&request.head)) {
-                                if crate::authn::bare_ticket(token).is_some() {
-                                    if let Some((serving, _)) = matched {
-                                        if let Some(ticket) =
-                                            self.keys.take_ticket_for(token, |t| {
-                                                ticket_permits(t, serving, path)
-                                            })
-                                        {
-                                            let sub = ticket.subject.clone();
-                                            ticket_auth = Some(ticket);
-                                            recovered = Some(Principal::Identity {
-                                                provider: "ticket".to_owned(),
-                                                subject: sub,
-                                                operator: false,
-                                                roles: Vec::new(),
-                                                replay: None,
-                                            });
-                                        }
-                                    }
-                                } else if let Some(verified) = match door {
-                                    Some(door) => door.verify(token).await,
-                                    None => None,
-                                } {
-                                    let expected_aud =
-                                        matched.and_then(|(_, r)| r.audience.as_deref());
-                                    if verified.audience.as_deref() == expected_aud {
-                                        minted_via = Some((verified.issuer, verified.client_id));
-                                        recovered = Some(Principal::Identity {
-                                            provider: "issuer".to_owned(),
-                                            subject: verified.subject,
-                                            operator: false,
-                                            roles: verified.scopes,
-                                            replay: None,
-                                        });
-                                    }
-                                }
+                                recovered = self
+                                    .recover_bearer(
+                                        token,
+                                        matched,
+                                        path,
+                                        door,
+                                        &mut ticket_auth,
+                                        &mut minted_via,
+                                    )
+                                    .await
+                                    .ok()
+                                    .flatten();
                             }
                         }
                         match recovered {
@@ -1980,12 +1812,7 @@ impl Node {
                     Outcome::Disabled
                         if method == "POST" && path == crate::token_exchange::PATH =>
                     {
-                        answer_core(
-                            out,
-                            401,
-                            UNVERIFIED,
-                            &[("www-authenticate", CHALLENGE_REJECTED)],
-                        );
+                        answer_core(out, 401, UNVERIFIED, REJECTED_HDR);
                         return flush(out).await;
                     }
                     Outcome::Disabled => {
@@ -1994,17 +1821,9 @@ impl Node {
                     }
                 }
             };
-            if let (
-                Some(holds),
-                Principal::Identity {
-                    provider, subject, ..
-                },
-            ) = (&self.holds, &principal)
-            {
-                if holds.holds(provider, subject) {
-                    answer_core(out, 403, DISABLED, &[]);
-                    return flush(out).await;
-                }
+            if self.is_held(&principal) {
+                answer_core(out, 403, DISABLED, &[]);
+                return flush(out).await;
             }
             // An identity's replay claim (its verdict's REPLAY) is won before it is served, as rc1's chain claims it; the
             // token exchange claims it last, after every refusal of its own.
@@ -2015,7 +1834,8 @@ impl Node {
             } = &principal
             {
                 let exchange = method == "POST" && path == crate::token_exchange::PATH;
-                let claimed = exchange || self.keys.claim_replay(provider, key, *ttl) == Some(true);
+                let claimed = exchange
+                    || self.keys.claim_replay_async(provider, key, *ttl).await == Some(true);
                 if !claimed {
                     return refuse_401(matched, (method, path), out, true).await;
                 }
@@ -2031,7 +1851,8 @@ impl Node {
                             .strip_prefix('/')
                             .filter(|id| !id.is_empty() && !id.contains('/'))
                         {
-                            Some(id) => match self.keys.revoke_delegate(&principal, id) {
+                            Some(id) => match self.keys.revoke_delegate_async(&principal, id).await
+                            {
                                 Ok(true) => 204,
                                 Ok(false) => 404,
                                 Err(_) => 503,
@@ -2040,12 +1861,9 @@ impl Node {
                         };
                         bare(out, status);
                     }
-                    Principal::Anonymous | Principal::Identity { .. } => answer_core(
-                        out,
-                        401,
-                        UNVERIFIED,
-                        &[("www-authenticate", CHALLENGE_REJECTED)],
-                    ),
+                    Principal::Anonymous | Principal::Identity { .. } => {
+                        answer_core(out, 401, UNVERIFIED, REJECTED_HDR);
+                    }
                 }
                 return flush(out).await;
             }
@@ -2056,7 +1874,7 @@ impl Node {
                 if over {
                     answer_core(out, 413, TOO_LARGE, &[]);
                 } else if path == crate::token_exchange::PATH {
-                    crate::token_exchange::exchange(self, &principal, out);
+                    crate::token_exchange::exchange(self, &principal, out).await;
                 } else {
                     crate::token_exchange::delegate(self, &principal, &request.body, out);
                 }
@@ -2073,12 +1891,7 @@ impl Node {
                         None => key_aud.is_none(),
                     };
                     if !admitted {
-                        answer_core(
-                            out,
-                            401,
-                            UNVERIFIED,
-                            &[("www-authenticate", CHALLENGE_REJECTED)],
-                        );
+                        answer_core(out, 401, UNVERIFIED, REJECTED_HDR);
                         return flush(out).await;
                     }
                 }
@@ -2097,12 +1910,7 @@ impl Node {
                 return flush(out).await;
             }
             if let Some((mut serving, mut route)) = matched {
-                let key_entry = match &principal {
-                    Principal::Key { id, .. } | Principal::Delegate { id, .. } => {
-                        self.keys.entry(id)
-                    }
-                    _ => None,
-                };
+                let key_entry = self.key_entry_for(&principal);
                 // RFC 8707 audience binding: a core-signed key's audience must match the route's audience exactly.
                 if matches!(
                     principal,
@@ -2139,11 +1947,11 @@ impl Node {
                 // Approve (GS-1): refuse a caller whose grant reaches nothing on this plane before judging
                 // oversized bodies (413) or HTTP/1.1 trailers (400), while letting normal requests reach the
                 // plane so protocol-native refusal envelopes (e.g. transport status in trailers) are preserved.
-                if over || has_header(Records::new(&request.head), "trailer") {
+                if over || crate::exchange::has_field(&request.head, "trailer") {
                     let term = serving.snapshot.term.as_str();
                     let plane_names = serving.snapshot.names();
-                    let can_reach_plane = route.scope == busbar_plugin_sdk::plane::SCOPE_NONE
-                        || route.flags & busbar_plugin_sdk::plane::ROUTE_CATALOG != 0
+                    let can_reach_plane = route.scope == p::SCOPE_NONE
+                        || route.flags & p::ROUTE_CATALOG != 0
                         || (grants.holds(term)
                             && (plane_names.is_empty()
                                 || plane_names.iter().any(|n| grants.permits(term, n))
@@ -2175,13 +1983,12 @@ impl Node {
                 // Multi-plane catalog listing route (CM-15): pick the granted
                 // plane when only one is granted, or merge all granted planes' visible names onto the first.
                 let mut extra_catalog: Vec<&str> = Vec::new();
-                if route.flags & busbar_plugin_sdk::plane::ROUTE_CATALOG != 0 {
+                if route.flags & p::ROUTE_CATALOG != 0 {
                     let catalog_matches: Vec<(&Serving, &Route)> = servings
                         .iter()
                         .filter_map(|s| {
                             let (_, r) = s.snapshot.matched(method, path)?;
-                            (r.flags & busbar_plugin_sdk::plane::ROUTE_CATALOG != 0)
-                                .then_some((s, r))
+                            (r.flags & p::ROUTE_CATALOG != 0).then_some((s, r))
                         })
                         .collect();
                     if catalog_matches.len() > 1 {
@@ -2284,11 +2091,14 @@ impl Node {
                     );
                 }
             }
-        } else {
-            answer_core(out, 503, UNAVAILABLE, &[("retry-after", b"1")]);
         }
         flush(out).await;
     }
+}
+
+fn strip_http_scheme(url: &str) -> Option<&str> {
+    url.strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
 }
 
 /// Finds a mounted route's RFC 8707 audience URL whose path suffix matches `suffix` (for RFC 9728 PRM),
@@ -2299,10 +2109,7 @@ fn protected_resource_audience<'a>(servings: &'a [Serving], suffix: &str) -> Opt
             let Some(aud) = route.audience.as_deref() else {
                 continue;
             };
-            let Some(rest) = aud
-                .strip_prefix("https://")
-                .or_else(|| aud.strip_prefix("http://"))
-            else {
+            let Some(rest) = strip_http_scheme(aud) else {
                 continue;
             };
             let path = rest.split_once('/').map_or("", |(_, p)| p);
@@ -2338,12 +2145,7 @@ fn protected_resource_audience<'a>(servings: &'a [Serving], suffix: &str) -> Opt
     None
 }
 
-/// Whether `head` contains a header named `name` (case-insensitive).
-fn has_header(head: Records<'_>, name: &str) -> bool {
-    head.flatten()
-        .filter(|rec| rec.tag == g::PAIR)
-        .any(|rec| rec.pair().is_ok_and(|(k, _)| k.eq_ignore_ascii_case(name)))
-}
+const REJECTED_HDR: &[(&str, &[u8])] = &[("www-authenticate", CHALLENGE_REJECTED)];
 
 async fn refuse_401<R: Respond>(
     matched: Option<(&Serving, &Route)>,
@@ -2378,10 +2180,7 @@ fn challenge_for(matched: Option<(&Serving, &Route)>, rejected: bool) -> Cow<'st
     let Some(aud) = route.audience.as_deref() else {
         return default();
     };
-    let Some(rest) = aud
-        .strip_prefix("https://")
-        .or_else(|| aud.strip_prefix("http://"))
-    else {
+    let Some(rest) = strip_http_scheme(aud) else {
         return default();
     };
     let scheme_len = aud.len() - rest.len();
@@ -2392,10 +2191,7 @@ fn challenge_for(matched: Option<(&Serving, &Route)>, rejected: bool) -> Cow<'st
     } else {
         format!("/{path}")
     };
-    let meta = format!(
-        "{origin}{}{suffix}",
-        crate::frozen_customer_text::WELL_KNOWN_PROTECTED_RESOURCE
-    );
+    let meta = format!("{origin}{}{suffix}", fct::WELL_KNOWN_PROTECTED_RESOURCE);
     let header = if rejected {
         format!("Bearer error=\"invalid_token\", resource_metadata=\"{meta}\"")
     } else {
@@ -2496,31 +2292,111 @@ async fn flush<R: Respond>(out: &mut R) {
     }
 }
 
-/// An answer stating `Server-Timing: busbar;dur=<ms>` (rc1's and 1.5.5's meaning): the request's time in busbar
-/// until its head goes out, less the upstream round trip it waited on, in milliseconds at microsecond precision.
-struct Timed<'o, R: Respond> {
+/// An answer whose head (`E_HEAD`) is stamped with the chain responders' (`D_RESPONDER`) fields and/or
+/// `Server-Timing: busbar;dur=<ms>` (rc1's and 1.5.5's meaning): the request's time in busbar until its head goes out,
+/// less the upstream round trip it waited on, in milliseconds at microsecond precision.
+struct Wrapped<'o, R: Respond> {
     out: &'o mut R,
-    start: Instant,
-    upstream: Duration,
+    timing: Option<(Instant, Duration)>,
+    stamp: Option<crate::authn::Stamp>,
 }
 
-impl<R: Respond> Respond for Timed<'_, R> {
+/// Adds each comma-separated token of `raw` to `vary`, once (case-insensitive).
+fn push_vary(vary: &mut Vec<String>, raw: &[u8]) {
+    let Ok(text) = std::str::from_utf8(raw) else {
+        return;
+    };
+    for tok in text.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        if !vary.iter().any(|e| e.eq_ignore_ascii_case(tok)) {
+            vary.push(tok.to_owned());
+        }
+    }
+}
+
+/// `head` restated with the responders' fields: a responder's field replaces the answer's own (every
+/// `access-control-*` field goes), its `vary` merges with the answer's; `None` when there is nothing to stamp or the
+/// answer switches protocols (101).
+fn stamp_head_bytes(head: &[u8], stamp: &crate::authn::Stamp) -> Result<Option<Vec<u8>>, String> {
+    let fields: Vec<(&str, &[u8])> = stamp.fields().collect();
+    if fields.is_empty()
+        || Records::new(head)
+            .flatten()
+            .any(|r| r.tag == g::H_STATUS && r.pod::<U32Rec>().ok().is_some_and(|c| c.value == 101))
+    {
+        return Ok(None);
+    }
+    let (mut vary_add, mut other) = (Vec::new(), Vec::new());
+    for (n, v) in fields {
+        if n.eq_ignore_ascii_case("vary") {
+            vary_add.push(v);
+        } else {
+            other.push((n, v));
+        }
+    }
+    let (mut out_head, mut vary) = (Reply::new(), Vec::new());
+    let fit = |_| "a client head does not fit".to_owned();
+    for rec in Records::new(head).flatten() {
+        if rec.tag != g::PAIR {
+            out_head.put(rec.tag, rec.body).map_err(fit)?;
+            continue;
+        }
+        let Ok((n, v)) = rec.pair() else { continue };
+        if n.eq_ignore_ascii_case("vary") && !vary_add.is_empty() {
+            push_vary(&mut vary, v);
+            continue;
+        }
+        if n.as_bytes()
+            .get(..15)
+            .is_some_and(|p| p.eq_ignore_ascii_case(b"access-control-"))
+            || other.iter().any(|(s, _)| s.eq_ignore_ascii_case(n))
+        {
+            continue;
+        }
+        out_head.put_pair(g::PAIR, n, v).map_err(fit)?;
+    }
+    for v in vary_add {
+        push_vary(&mut vary, v);
+    }
+    if !vary.is_empty() {
+        out_head
+            .put_pair(g::PAIR, "vary", vary.join(", ").as_bytes())
+            .map_err(fit)?;
+    }
+    for (n, v) in other {
+        out_head.put_pair(g::PAIR, n, v).map_err(fit)?;
+    }
+    Ok(Some(out_head.as_bytes().to_vec()))
+}
+
+impl<R: Respond> Respond for Wrapped<'_, R> {
     fn emit(&mut self, pieces: u32, arg: u32, parts: &[&[u8]]) -> Result<(), String> {
         let Some((head, rest)) = parts.split_first().filter(|_| pieces & t::E_HEAD != 0) else {
             return self.out.emit(pieces, arg, parts);
         };
-        let own = self.start.elapsed().saturating_sub(self.upstream);
-        let micros = own.as_micros().max(1);
-        let value = format!("busbar;dur={}.{:03}", micros / 1000, micros % 1000);
-        let mut field = Reply::new();
-        field
-            .put_pair(g::PAIR, "server-timing", value.as_bytes())
-            .map_err(|_| "a client head does not fit".to_owned())?;
-        let mut stamped = Vec::with_capacity(head.len() + field.len());
-        stamped.extend_from_slice(head);
-        stamped.extend_from_slice(field.as_bytes());
-        let mut all: Vec<&[u8]> = Vec::with_capacity(parts.len());
-        all.push(&stamped);
+        let mut buf = match self
+            .stamp
+            .as_ref()
+            .map(|s| stamp_head_bytes(head, s))
+            .transpose()?
+        {
+            Some(Some(b)) => Some(b),
+            _ => None,
+        };
+        if let Some((start, upstream)) = self.timing {
+            let micros = start.elapsed().saturating_sub(upstream).as_micros().max(1);
+            let value = format!("busbar;dur={}.{:03}", micros / 1000, micros % 1000);
+            let mut field = Reply::new();
+            field
+                .put_pair(g::PAIR, "server-timing", value.as_bytes())
+                .map_err(|_| "a client head does not fit".to_owned())?;
+            let target = buf.get_or_insert_with(|| head.to_vec());
+            target.extend_from_slice(field.as_bytes());
+        }
+        let Some(ref stamped) = buf else {
+            return self.out.emit(pieces, arg, parts);
+        };
+        let mut all = Vec::with_capacity(parts.len());
+        all.push(stamped.as_slice());
         all.extend_from_slice(rest);
         self.out.emit(pieces, arg, &all)
     }
@@ -2538,7 +2414,10 @@ impl<R: Respond> Respond for Timed<'_, R> {
     }
 
     fn waited(&mut self, upstream: Duration) {
-        self.upstream += upstream;
+        if let Some((_, u)) = &mut self.timing {
+            *u += upstream;
+        }
+        self.out.waited(upstream);
     }
 
     fn upgrade(&mut self) -> bool {
@@ -2873,11 +2752,238 @@ mod role_binding_tests {
             "must refuse instead of silently evicting live unmetered work"
         );
         assert!(book.settle(&refs[0], Some("alice")));
-        assert!(book.claim_run_usage(&refs[0], Some("alice")).is_some());
+        assert!(matches!(
+            book.claim_run_usage(&refs[0], Some("alice")),
+            RunClaim::Claimed(_)
+        ));
+        assert!(matches!(
+            book.claim_run_usage(&refs[0], Some("alice")),
+            RunClaim::AlreadyClaimed
+        ));
         assert!(
             book.open(Some("alice"), Some("k1"), Some("g1"), "reclaimed")
                 .is_some(),
             "settled+claimed entry must be reclaimed to admit new work"
         );
+    }
+
+    #[test]
+    fn stamp_head_replaces_cors_merges_vary_and_skips_101() {
+        use busbar_plugin_sdk::auth::tag as atag;
+        use busbar_plugin_sdk::host_side::codec::auth::decode_respond_ok;
+        let mut resp = Reply::new();
+        resp.put_pair(
+            atag::RSP_FIELD,
+            "access-control-allow-origin",
+            b"https://app.example",
+        )
+        .unwrap();
+        resp.put_pair(atag::RSP_FIELD, "vary", b"origin").unwrap();
+        let responded = decode_respond_ok(Records::new(resp.as_bytes()), false).unwrap();
+        let stamp = crate::authn::Stamp::from_answers(vec![responded]);
+
+        let make_head = |status: u32, pairs: &[(&str, &[u8])]| {
+            let mut h = Reply::new();
+            h.put_pod(
+                g::H_STATUS,
+                &U32Rec {
+                    value: status,
+                    _r: 0,
+                },
+            )
+            .unwrap();
+            for (k, v) in pairs {
+                h.put_pair(g::PAIR, k, v).unwrap();
+            }
+            h.as_bytes().to_vec()
+        };
+        let pairs_of = |bytes: &[u8]| -> Vec<(String, String)> {
+            Records::new(bytes)
+                .flatten()
+                .filter(|r| r.tag == g::PAIR)
+                .filter_map(|r| r.pair().ok())
+                .map(|(k, v)| (k.to_owned(), String::from_utf8_lossy(v).into_owned()))
+                .collect()
+        };
+
+        let head = make_head(
+            403,
+            &[
+                ("content-type", b"application/json"),
+                ("vary", b"accept-encoding"),
+                ("access-control-allow-origin", b"*"),
+                ("access-control-max-age", b"5"),
+            ],
+        );
+        let once = stamp_head_bytes(&head, &stamp).unwrap().unwrap();
+        assert_eq!(
+            pairs_of(&once),
+            vec![
+                ("content-type".to_owned(), "application/json".to_owned()),
+                ("vary".to_owned(), "accept-encoding, origin".to_owned()),
+                (
+                    "access-control-allow-origin".to_owned(),
+                    "https://app.example".to_owned(),
+                ),
+            ]
+        );
+        let twice = stamp_head_bytes(&once, &stamp).unwrap().unwrap();
+        assert_eq!(pairs_of(&twice), pairs_of(&once), "idempotent stamp");
+
+        let stated = make_head(401, &[("vary", b"Origin")]);
+        let merged = stamp_head_bytes(&stated, &stamp).unwrap().unwrap();
+        let vary: Vec<_> = pairs_of(&merged)
+            .into_iter()
+            .filter(|(k, _)| k == "vary")
+            .collect();
+        assert_eq!(vary, vec![("vary".to_owned(), "Origin".to_owned())]);
+
+        let switched = make_head(101, &[("access-control-allow-origin", b"*")]);
+        assert!(stamp_head_bytes(&switched, &stamp).unwrap().is_none());
+    }
+
+    #[test]
+    fn budget_exhausted_request_returns_503_distinct_from_413() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("rt");
+        let node = Node::default();
+        let mut head = Reply::new();
+        head.put_text(g::H_METHOD, "POST").expect("m");
+        head.put_text(g::H_PATH, "/v1/test").expect("p");
+        let req = Request {
+            head: head.as_bytes().to_vec(),
+            budget_exhausted: true,
+            ..Request::default()
+        };
+        let mut cap = AdminCapture::default();
+        rt.block_on(node.serve(&req, &mut cap));
+        assert_eq!(cap.status, 503, "body budget exhaustion must answer 503");
+        let head_chunk = &cap.chunks[0].2[0];
+        let retry_after = Records::new(head_chunk).flatten().find_map(|r| {
+            (r.tag == g::PAIR)
+                .then(|| r.pair().ok())
+                .flatten()
+                .filter(|(n, _)| n.eq_ignore_ascii_case("retry-after"))
+                .map(|(_, v)| v.to_vec())
+        });
+        assert_eq!(retry_after.as_deref(), Some(b"1".as_slice()));
+    }
+
+    #[test]
+    fn work_book_claim_run_usage_distinguishes_all_outcomes() {
+        let book = WorkBook::default();
+        assert!(matches!(
+            book.claim_run_usage("unknown", Some("alice")),
+            RunClaim::Missing
+        ));
+        let r1 = book
+            .open(Some("alice"), Some("k1"), Some("g1"), "t1")
+            .expect("open r1");
+        assert!(matches!(
+            book.claim_run_usage(&r1, Some("bob")),
+            RunClaim::SubjectMismatch
+        ));
+        assert!(matches!(
+            book.claim_run_usage(&r1, None),
+            RunClaim::SubjectMismatch
+        ));
+        // Subject mismatch must not mark the entry as claimed.
+        match book.claim_run_usage(&r1, Some("alice")) {
+            RunClaim::Claimed(entry) => {
+                assert_eq!(entry.key.as_deref(), Some("k1"));
+                assert_eq!(entry.group.as_deref(), Some("g1"));
+            }
+            other => panic!("expected Claimed, got {other:?}"),
+        }
+        assert!(matches!(
+            book.claim_run_usage(&r1, Some("alice")),
+            RunClaim::AlreadyClaimed
+        ));
+        let r2 = book
+            .open(Some("alice"), Some("k2"), Some("g2"), "t2")
+            .expect("open r2");
+        if let Ok(mut runs) = book.runs.lock() {
+            if let Some(entry) = runs.get_mut(&r2) {
+                entry.expires_at_s = 0;
+            }
+        }
+        assert!(matches!(
+            book.claim_run_usage(&r2, Some("alice")),
+            RunClaim::Expired
+        ));
+    }
+
+    #[test]
+    fn reserve_slot_is_atomic_under_concurrency_and_refunds_on_drop() {
+        let (spent, pending) = (Arc::new(AtomicU64::new(99)), Arc::new(AtomicU64::new(0)));
+        let max = 100u64;
+        let n_threads = 32usize;
+        let barrier = Arc::new(std::sync::Barrier::new(n_threads));
+        let wins = Arc::new(AtomicUsize::new(0));
+        let mut handles = Vec::with_capacity(n_threads);
+        for _ in 0..n_threads {
+            let (s, q, b, w) = (
+                Arc::clone(&spent),
+                Arc::clone(&pending),
+                Arc::clone(&barrier),
+                Arc::clone(&wins),
+            );
+            handles.push(std::thread::spawn(move || {
+                b.wait();
+                if let Some(guard) = reserve_slot(&s, &q, max) {
+                    w.fetch_add(1, Ordering::AcqRel);
+                    guard.keep();
+                }
+            }));
+        }
+        for h in handles {
+            h.join().expect("join");
+        }
+        assert_eq!(
+            wins.load(Ordering::Acquire),
+            1,
+            "at most one caller may take the final slot"
+        );
+        assert_eq!(spent.load(Ordering::Acquire), 100);
+        assert_eq!(
+            pending.load(Ordering::Acquire),
+            0,
+            "kept reservations settle"
+        );
+        assert!(reserve_slot(&spent, &pending, max).is_none());
+
+        // Dropping BudgetGuard without .keep() must refund the slot (dispatch failure / non-2xx / cancel).
+        let (refund_spent, held) = (AtomicU64::new(99), AtomicU64::new(0));
+        {
+            let _guard = reserve_slot(&refund_spent, &held, max).expect("reserved");
+            assert_eq!(refund_spent.load(Ordering::Acquire), 100);
+            assert_eq!(
+                held.load(Ordering::Acquire),
+                1,
+                "an in-flight reservation is pending"
+            );
+            assert!(reserve_slot(&refund_spent, &held, max).is_none());
+        }
+        assert_eq!(refund_spent.load(Ordering::Acquire), 99);
+        assert_eq!(held.load(Ordering::Acquire), 0);
+        let guard = reserve_slot(&refund_spent, &held, max).expect("slot freed after drop");
+        guard.keep();
+        assert_eq!(refund_spent.load(Ordering::Acquire), 100);
+    }
+
+    #[test]
+    fn plaintext_refusal_audit_rate_limits_within_60s_window() {
+        let slot_a = AtomicU64::new(0);
+        let slot_b = AtomicU64::new(0);
+        assert!(allow_plaintext_refusal_audit(&slot_a, 1_000));
+        assert!(!allow_plaintext_refusal_audit(&slot_a, 1_000));
+        assert!(!allow_plaintext_refusal_audit(&slot_a, 60_999));
+        assert!(
+            allow_plaintext_refusal_audit(&slot_b, 1_500),
+            "distinct members must have independent rate-limit windows"
+        );
+        assert!(allow_plaintext_refusal_audit(&slot_a, 61_000));
+        assert!(!allow_plaintext_refusal_audit(&slot_a, 61_001));
     }
 }

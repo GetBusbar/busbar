@@ -290,9 +290,23 @@ fn convert_legacy_rate_card(card: Value) -> Value {
     Value::Map(out)
 }
 
+/// Whether `doc` is a 1.5.5 open relay (`auth` absent/null or `auth.chain` absent/null/empty).
+pub(crate) fn is_open_relay(doc: &Value) -> bool {
+    match doc.get("auth") {
+        None | Some(Value::Null) => true,
+        Some(Value::Map(auth)) => match auth.get_key("chain") {
+            None | Some(Value::Null) => true,
+            Some(Value::Array(members)) => members.is_empty(),
+            Some(_) => false,
+        },
+        Some(_) => false,
+    }
+}
+
 /// The moves only a written document needs. The LLM plane's section: the root `models:` (if any) move into
 /// `pools.models`, `per_request_fee` into `pools.fees.per_request`, and `rate_card` into `pools.rate_card`.
-fn written_moves(doc: &mut Value) {
+pub(crate) fn written_moves(doc: &mut Value) {
+    let open = is_open_relay(doc);
     let Some(root) = doc.as_mapping_mut() else {
         return;
     };
@@ -330,15 +344,6 @@ fn written_moves(doc: &mut Value) {
         store.insert_key(Value::Text("module".into()), Value::Text("memory".into()));
         root.insert_key(Value::Text("store".into()), Value::Map(store));
     }
-    let open = match root.get_key("auth") {
-        None | Some(Value::Null) => true,
-        Some(Value::Map(auth)) => match auth.get_key("chain") {
-            None | Some(Value::Null) => true,
-            Some(Value::Array(members)) => members.is_empty(),
-            Some(_) => false,
-        },
-        Some(_) => false,
-    };
     if !open {
         return;
     }

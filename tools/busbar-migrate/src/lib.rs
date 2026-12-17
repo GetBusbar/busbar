@@ -37,6 +37,69 @@ pub fn migrate_file(
     Ok((wrote, report))
 }
 
+/// In-memory planned 1.5.5 -> 1.6.0 migration: `(upgraded_json, unset_vars, report, read_set)`.
+pub type PlannedMigration = (String, Vec<String>, Vec<String>, String);
+
+/// Plans an in-memory 1.5.5 -> 1.6.0 upgrade for `config_path` without writing anything to disk.
+/// Returns `Ok(None)` when `config_path` is already stamped (`config_version:` present).
+///
+/// # Errors
+/// Returns a coded [`Refusal`] when the file cannot be read/parsed, `--providers` is combined
+/// with an unstamped 1.5.5 document, or the upgrade plan refuses the document.
+pub fn plan_file(
+    config_path: &Path,
+    providers: Option<&str>,
+    config_only: bool,
+) -> Result<Option<PlannedMigration>, Refusal> {
+    let raw = std::fs::read_to_string(config_path).map_err(|e| {
+        Refusal::new(
+            9007,
+            format!(
+                "cannot read config file '{}': {e} (set BUSBAR_CONFIG)",
+                config_path.display()
+            ),
+        )
+    })?;
+    let (text, unset) = busbar_config::load::interpolate(&raw)?;
+    let mut doc = busbar_config::load::document(&text)?;
+    if upgrade::stamped(&doc) {
+        return Ok(None);
+    }
+    if providers.is_some() {
+        return Err(Refusal::new(
+            9007,
+            format!(
+                "1.5.5 had no --providers flag; use {} or run `busbar-migrate {}` first",
+                busbar_config::retired::providers_name(),
+                config_path.display()
+            ),
+        ));
+    }
+    let read = stamp::read_set(config_path, &raw, &doc);
+    let mut report = upgrade::plan(&mut doc, Some(config_path), config_only)?;
+    if stamp::is_open_relay(&doc) {
+        report.push(
+            "BUSBAR-8014: auth.chain is absent/empty: 1.5.5 ran this config as an open relay; \
+             boot upgrades it to `auth: { chain: [anonymous] }` with a wildcard role binding"
+                .to_owned(),
+        );
+    }
+    stamp::written_moves(&mut doc);
+    let mut upgraded_src = String::new();
+    busbar_config::load::json(&doc, &mut upgraded_src);
+    Ok(Some((upgraded_src, unset, report, read)))
+}
+
+/// Runs first-boot atomic write-back for an unstamped `config_path` (or retires any held
+/// folded overlay on a stamped config). Returns `Ok(true)` when `config_path` was stamped.
+///
+/// # Errors
+/// Returns a coded [`Refusal`] when sealing, validation, or atomic replacement fails.
+pub fn write_back_file(config_path: &Path, config_only: bool, read: &str) -> Result<bool, Refusal> {
+    let wrote = stamp::write_back(config_path, config_only, read, sealer::Sealer::load)?;
+    Ok(matches!(wrote, stamp::Wrote::Stamped))
+}
+
 /// Restores the authenticated 1.5.5 rollback copy `<config>.1.5.5` over `config_path`.
 ///
 /// # Errors
