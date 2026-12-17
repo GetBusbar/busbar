@@ -165,7 +165,12 @@ fn the_shipped_sample_validates_boots_and_its_operator_token_reaches_the_admin_a
         "/api/v1/admin/openapi.json",
         "Authorization: Bearer not-the-operator-token\r\n",
     );
-    let log = std::fs::read_to_string(dir.join("out.log")).unwrap_or_default();
+    let mut log = std::fs::read_to_string(dir.join("out.log")).unwrap_or_default();
+    let log_deadline = Instant::now() + Duration::from_secs(2);
+    while !boot::log_shows_data_and_admin_listening(&log) && Instant::now() < log_deadline {
+        std::thread::sleep(Duration::from_millis(10));
+        log = std::fs::read_to_string(dir.join("out.log")).unwrap_or_default();
+    }
     let listening = boot::log_shows_data_and_admin_listening(&log);
     drop(node);
     let _ = std::fs::remove_dir_all(&dir);
