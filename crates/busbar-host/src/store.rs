@@ -5,7 +5,7 @@
 //! node's one store instance, its `info` read once, and its `read`, `scan`, `commit` and `clock` driven through the
 //! SDK's `Driver` and judged by the SDK's own store codec. Only a store whose describe states `FB_ATOMIC_COMMIT` is
 //! opened (rc1's BUSBAR-3180), and its `info` durability must agree with its describe (`FB_EPHEMERAL`). A store
-//! that does blocking file I/O (`F_BLOCKING_FILE`) needs a store lane this host does not run yet: it is refused.
+//! that does blocking file I/O (`F_BLOCKING_FILE`) runs every call on the store lane (`spawn_blocking`).
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -17,10 +17,8 @@ use busbar_plugin_sdk::host_side::entry::StoreMigrationAdmission;
 use busbar_plugin_sdk::host_side::{BufQueues, CallStack, Caller, Driver, HostOut, OwnedAnswer};
 use busbar_plugin_sdk::store as s;
 
-pub use codec::{
-    CandidateHead, Condition, Durability, Info, Mutation, Observed, ReadOut, ScanOut, ScanRequest,
-    TimeGuard, Verdict, Wiping,
-};
+pub use codec::{CandidateHead, Condition, Durability, Info, Mutation, Observed, ReadOut, ScanOut};
+pub use codec::{ScanRequest, TimeGuard, Verdict, Wiping};
 pub use s::{AttemptId, CODEC_VERSION, MAX_SLOTS};
 
 use crate::egress::Accept;
@@ -52,6 +50,8 @@ pub struct Store {
     bound: Option<Bound>,
     /// Migrated/settled settings JSON emitted by `OPEN` (`tag::CONFIG`), if any.
     settled_config: Option<Vec<u8>>,
+    /// F_BLOCKING_FILE: its calls run on the store lane (`spawn_blocking`).
+    blocking: bool,
 }
 
 impl std::fmt::Debug for Store {
@@ -63,6 +63,13 @@ impl std::fmt::Debug for Store {
 macro_rules! store_call {
     ($self:expr, $op:ident, $req:expr) => {
         match &$self.bound {
+            // F_BLOCKING_FILE: the call runs on a blocking-worker thread (the store lane), never a tokio worker.
+            _ if $self.blocking => {
+                let (inst, req, rt) = (Arc::clone($self.proxy.instance()), $req, tokio::runtime::Handle::current());
+                let lane = move || s::Proxy::bind(Arc::clone(&inst)).map(|proxy| rt.block_on(async { proxy.$op(&mut Driver::new(&Host, caller_of(&inst)), req).await }));
+                let ran = tokio::task::spawn_blocking(lane).await.ok().flatten();
+                Self::judged(ran.ok_or_else(|| Failure::Unknown("the store lane failed".into()))?)?
+            }
             Some(bound) => {
                 let mut driver = Driver::new(bound, $self.caller());
                 Self::judged(Box::pin($self.proxy.$op(&mut driver, $req)).await)?
@@ -75,16 +82,30 @@ macro_rules! store_call {
     };
 }
 
-impl Store {
-    /// `--validate`'s open of `image` as the store (rc1's DRY_RUN check): its CHECK alone.
-    pub fn check(image: &Image, settings: &[u8], accept: Accept) -> Result<Vec<String>, Refusal> {
-        image.check::<s::Marker>("store", settings, accept)
+/// The root caller of one store call on `inst`.
+fn caller_of(inst: &busbar_plugin_sdk::host_side::driver::Instance) -> Caller<'_> {
+    Caller {
+        plugin: &inst.identity,
+        kind: KindCode::Store,
+        name: &inst.name,
+        instance: inst.id,
+        slot: inst.slot,
+        chain: 0,
+        deadline: Instant::now() + CALL_DEADLINE,
+        stack: CallStack::default(),
+        out_of_process: false,
+        mono_ns: 0,
+        limits: inst.limits,
     }
+}
 
-    /// Opens `image` as the store instance `store` with `settings` (the `store:` section's settings, JSON) and reads
-    /// its facts; its declared endpoints are judged under `accept` (`store.insecure_transport`).
-    pub fn open(image: &Image, settings: &[u8], accept: Accept) -> Result<Arc<Self>, Refusal> {
-        Self::open_with(image, settings, None, accept, false)
+impl Store {
+    impl_one! {
+        /// `--validate`'s open of `image` as the store (rc1's DRY_RUN check): its CHECK alone.
+        pub fn check(image: &Image, settings: &[u8], accept: Accept) -> Result<Vec<String>, Refusal> { image.check::<s::Marker>("store", settings, accept) }
+        /// Opens `image` as the store instance `store` with `settings` (the `store:` section's settings, JSON) and reads
+        /// its facts; its declared endpoints are judged under `accept` (`store.insecure_transport`).
+        pub fn open(image: &Image, settings: &[u8], accept: Accept) -> Result<Arc<Self>, Refusal> { Self::open_with(image, settings, None, accept, false) }
     }
 
     /// Like [`Store::open`], answering NEEDs through `opening` and wiring `StoreMigrationAdmission`.
@@ -136,40 +157,22 @@ impl Store {
             max_out,
             bound,
             settled_config,
+            blocking: facts & s::F_BLOCKING_FILE != 0,
         }))
     }
 
-    /// The facts `info` answered at open.
-    pub fn info(&self) -> &Info {
-        &self.info
-    }
-
-    /// Migrated/settled settings JSON emitted by the store plugin during `open`, if any.
-    #[must_use]
-    pub fn settled_config(&self) -> Option<&[u8]> {
-        self.settled_config.as_deref()
-    }
-
-    /// The largest request the store accepts.
-    pub fn max_out(&self) -> usize {
-        self.max_out
+    impl_one! {
+        /// The facts `info` answered at open.
+        pub fn info(&self) -> &Info { &self.info }
+        /// Migrated/settled settings JSON emitted by the store plugin during `open`, if any.
+        #[must_use]
+        pub fn settled_config(&self) -> Option<&[u8]> { self.settled_config.as_deref() }
+        /// The largest request the store accepts.
+        pub fn max_out(&self) -> usize { self.max_out }
     }
 
     fn caller(&self) -> Caller<'_> {
-        let inst = self.proxy.instance();
-        Caller {
-            plugin: &inst.identity,
-            kind: KindCode::Store,
-            name: &inst.name,
-            instance: inst.id,
-            slot: inst.slot,
-            chain: 0,
-            deadline: Instant::now() + CALL_DEADLINE,
-            stack: CallStack::default(),
-            out_of_process: false,
-            mono_ns: 0,
-            limits: inst.limits,
-        }
+        caller_of(self.proxy.instance())
     }
 
     /// A request buffer, `encode` written into it.

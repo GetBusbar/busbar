@@ -127,15 +127,46 @@ pub struct BreakerView {
 }
 
 impl BreakerView {
-    /// The state as a gauge: 0 closed, 1 probing, 2 open, 3 stopped (the upstream lane gauge's order, one
-    /// rung added for the latch).
+    /// The state as a gauge: 0 closed, 1 probing, 2 open, 3 stopped, 4 closing (the upstream lane gauge's order,
+    /// one rung added for the latch and one for a released lease). [`SlotTable::breaker`] states only a
+    /// [`BreakerViewState`]'s word; it states a cell it cannot name as open, and so does this.
     #[must_use]
     pub fn gauge(&self) -> u8 {
-        match self.state {
-            "closed" => 0,
-            "probing" => 1,
-            "stopped" => 3,
-            _ => 2,
+        let state = BreakerViewState::ALL
+            .into_iter()
+            .find(|s| s.word_gauge().0 == self.state);
+        state.unwrap_or(BreakerViewState::Open).word_gauge().1
+    }
+}
+
+/// An instance breaker's operator state (`Closing`: the lease is being released).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BreakerViewState {
+    Closed,
+    Probing,
+    Open,
+    Stopped,
+    Closing,
+}
+
+impl BreakerViewState {
+    const ALL: [Self; 5] = [
+        Self::Closed,
+        Self::Probing,
+        Self::Open,
+        Self::Stopped,
+        Self::Closing,
+    ];
+
+    /// The state's word ([`BreakerView::state`]) and its `busbar_plugin_breaker_state` value.
+    #[must_use]
+    pub fn word_gauge(self) -> (&'static str, u8) {
+        match self {
+            Self::Closed => ("closed", 0),
+            Self::Probing => ("probing", 1),
+            Self::Open => ("open", 2),
+            Self::Stopped => ("stopped", 3),
+            Self::Closing => ("closing", 4),
         }
     }
 }
@@ -206,30 +237,6 @@ impl SlotTable {
             Some(cfgs) => cfgs(kind, name),
             None => busbar_kernel_breaker::cfg::plugin_cell_cfg(crate::boot::abi_kind_of(kind)),
         }
-    }
-
-    /// The breaker configuration each running lease of `(kind, name)` is judged by, read from the leased
-    /// instance's own cell (not the source a new lease reads, [`Self::breaker_cfg`]): one per lease. What proves an
-    /// installed `plugins.breakers` block reached the running instance (designer 2A-sec N2). A slot the image
-    /// still owns holds no instance. Cold: takes the table's mutex.
-    pub fn running_breaker_cfgs(&self, kind: KindCode, name: &str) -> Vec<BreakerCfg> {
-        let cold = self.cold.lock().unwrap_or_else(PoisonError::into_inner);
-        let next = cold.1;
-        let mut out = Vec::new();
-        for slot in 0..next {
-            let Some(e) = self.entry(slot) else { continue };
-            if e.image.load(Ordering::Relaxed) {
-                continue;
-            }
-            let (Some(rec), Some(breaker)) = (e.record.load_full(), e.breaker.load_full()) else {
-                continue;
-            };
-            if rec.kind == kind && &*rec.name == name {
-                out.push(BreakerCfg::clone(&breaker.cfg.load()));
-            }
-        }
-        drop(cold);
-        out
     }
 
     /// The breaker a new lease of `(kind, name)` is built with: from `own` when the leasing registry carries
@@ -717,8 +724,9 @@ impl SlotTable {
 
     /// Under the cold mutex, at Unix second `now`: every open store whose cooldown has passed wins its cell's
     /// single-flight probe here (one `probing` transition each) and is handed back with its prober, for the
-    /// caller to run off this lock. Probers of released leases are dropped.
-    pub(crate) fn store_probes_due(&self, now: u64) -> Vec<(u32, u32, StoreProber)> {
+    /// caller to run off this lock, with the probe generation it won (settled by [`Self::settle_probe_won`]).
+    /// Probers of released leases are dropped.
+    pub(crate) fn store_probes_won(&self, now: u64) -> Vec<(u32, u32, u64, StoreProber)> {
         let _cold = self.cold.lock().unwrap_or_else(PoisonError::into_inner);
         let mut probers = self
             .store_probers
@@ -744,7 +752,7 @@ impl SlotTable {
             {
                 continue;
             }
-            if let ProbeAdmit::ProbeWon(_) = breaker.cell.acquire(now) {
+            if let ProbeAdmit::ProbeWon(won) = breaker.cell.acquire(now) {
                 self.moved(
                     &rec,
                     &breaker,
@@ -753,7 +761,7 @@ impl SlotTable {
                     false,
                     now,
                 );
-                due.push((*slot, *epoch, Arc::clone(prober)));
+                due.push((*slot, *epoch, won, Arc::clone(prober)));
             }
         }
         due
@@ -767,8 +775,16 @@ impl SlotTable {
             .map_or(0, |breaker| breaker.cell.probe_epoch())
     }
 
-    /// A recovery probe of the instance leasing `slot` in `epoch`, the one the cell holds now, came to `probed`: the
-    /// store's background probe (it wins its probe on this same lock, `store_probes_due`). Cold.
+    /// [`Self::store_probes_won`] without the generations won.
+    #[cfg(test)]
+    pub(crate) fn store_probes_due(&self, now: u64) -> Vec<(u32, u32, StoreProber)> {
+        let won = self.store_probes_won(now).into_iter();
+        won.map(|(slot, epoch, _, prober)| (slot, epoch, prober))
+            .collect()
+    }
+
+    /// A recovery probe of the instance leasing `slot` in `epoch`, the one the cell holds now, came to `probed`.
+    #[cfg(test)]
     pub(crate) fn settle_probe(&self, slot: u32, epoch: u32, probed: Probed) {
         let won = self.probe_won(slot);
         self.settle_probe_won(slot, epoch, won, probed);

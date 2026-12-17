@@ -195,11 +195,8 @@ fn signing_key() -> (String, String, u8) {
         }
         Err(error) => {
             let text = format!("could not generate a signing key: {error}");
-            (
-                String::new(),
-                format!("[error] {}\n", Refusal::new(9011, text)),
-                FAILURE,
-            )
+            let body = format!("[error] {}\n", Refusal::new(9011, text));
+            (String::new(), body, FAILURE)
         }
     }
 }
@@ -260,11 +257,8 @@ fn list_plugins(argv: &Argv) -> (String, String, u8) {
 /// `--restore <config.yaml>`: restores the authenticated 1.5.5 rollback copy `<config>.1.5.5`.
 fn restore_config(argv: &Argv, hooks: crate::MigrationHooks) -> (String, String, u8) {
     let usage = |msg: &str| {
-        (
-            String::new(),
-            format!("[error] {}\n", Refusal::new(9102, msg)),
-            USAGE,
-        )
+        let body = format!("[error] {}\n", Refusal::new(9102, msg));
+        (String::new(), body, USAGE)
     };
     if argv.words.len() > 2 || (argv.words.len() == 2 && argv.config.is_some()) {
         return usage("--restore accepts exactly one <config.yaml>; try 'busbar --help'");
@@ -367,9 +361,8 @@ pub(crate) fn run(
         (_, Some("--list-plugins")) => list_plugins(&argv),
         (_, Some("--restore")) => restore_config(&argv, hooks),
         (_, None) => {
-            return ExitCode::from(crate::boot::serve_with_store(
-                linked, build, &argv, None, hooks,
-            ))
+            let code = crate::boot::serve_with_store(linked, build, &argv, None, hooks);
+            return ExitCode::from(code);
         }
         (_, Some(word)) => {
             let text = format!("unrecognized argument '{word}'; try 'busbar --help'");

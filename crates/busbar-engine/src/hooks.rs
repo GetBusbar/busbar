@@ -135,14 +135,16 @@ fn find_hook_image<'a>(images: &'a [Image], module: &str) -> Option<&'a Image> {
         .find(|img| img.kind == KindCode::Hook && img.answers_to(module))
 }
 
-fn spawn_tap_worker() -> tokio::sync::mpsc::Sender<TapJob> {
+/// The tap worker's queue; a worker that cannot start refuses the boot, so no tap is installed dead.
+fn spawn_tap_worker() -> Result<tokio::sync::mpsc::Sender<TapJob>, Refusal> {
     let (tx, mut rx) = tokio::sync::mpsc::channel::<TapJob>(TAP_QUEUE_CAP);
-    let _ = crate::export::spawn_rt("busbar-hook-taps".into(), async move {
+    crate::export::spawn_rt("busbar-hook-taps".into(), async move {
         while let Some(job) = rx.recv().await {
             let _ = job.hook.call(job.point, &job.view, job.timeout).await;
         }
-    });
-    tx
+    })
+    .map_err(|why| Refusal::new(BOOT_FATAL, format!("hooks: the tap worker: {why}")))?;
+    Ok(tx)
 }
 
 fn grant_u64(grant: HookGrant) -> u64 {
@@ -153,7 +155,10 @@ fn grant_u64(grant: HookGrant) -> u64 {
 }
 
 fn encode_view_bytes(hv: &hcodec::HookView<'_>, prior_tail: Option<&[u8]>) -> Option<Vec<u8>> {
-    let mut view = Reply::new();
+    // Sized once for the content it carries (and the records around it): it never regrows per chunk.
+    let content = [hv.conversation, hv.body, hv.identity, prior_tail];
+    let mut view =
+        Reply::with_capacity(content.iter().flatten().map(|b| b.len()).sum::<usize>() + 512);
     hcodec::encode_view(&mut view, hv).ok()?;
     if let Some(tail) = prior_tail {
         hcodec::encode_prior_tail(&mut view, tail).ok()?;
@@ -285,7 +290,7 @@ impl HookRuntime {
 
         let has_taps =
             !rt.send_taps.is_empty() || !rt.output_taps.is_empty() || !rt.notify_taps.is_empty();
-        rt.tap_tx = has_taps.then(spawn_tap_worker);
+        rt.tap_tx = has_taps.then(spawn_tap_worker).transpose()?;
         Ok(rt)
     }
 
@@ -800,12 +805,15 @@ fn emit_taps(
 
 fn send_tap(tx: &tokio::sync::mpsc::Sender<TapJob>, bound: &BoundHook, hv: &hcodec::HookView<'_>) {
     if let Some(view) = encode_view_bytes(hv, None) {
-        let _ = tx.try_send(TapJob {
+        let job = TapJob {
             hook: Arc::clone(&bound.hook),
             point: h::POINT_NOTIFY,
             view,
             timeout: bound.timeout,
-        });
+        };
+        if tx.try_send(job).is_err() {
+            crate::metrics::count("busbar_tap_notifications_dropped_total", &[], 1);
+        }
     }
 }
 

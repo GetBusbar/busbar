@@ -63,6 +63,16 @@ fn fail(what: &str, f: impl std::fmt::Debug) -> StorageError {
     StorageError::new(format!("oauth_as store: {what}: {f:?}"))
 }
 
+/// A store error, in the store's words.
+fn err(why: &str) -> StorageError {
+    StorageError::new(format!("oauth_as store: {why}"))
+}
+
+/// A user code already held by another device grant.
+fn taken() -> StorageError {
+    StorageError::new("user code is already indexed for a different device_code")
+}
+
 /// rc1's `digest`: SHA-256, 64 lowercase hex digits.
 pub(super) fn digest(value: &str) -> String {
     codec::hex_lower(&busbar_crypto::sha256(value.as_bytes()))
@@ -83,9 +93,7 @@ pub(super) fn tombstone() -> Result<Vec<u8>, StorageError> {
 pub(super) fn body(value: &[u8]) -> Result<Option<&[u8]>, StorageError> {
     match value.split_first() {
         Some((b'-', nonce)) if nonce.len() == 32 => Ok(None),
-        Some((b'-', _)) | None => Err(StorageError::new(
-            "oauth_as store: invalid authoritative record",
-        )),
+        Some((b'-', _)) | None => Err(err("invalid authoritative record")),
         _ => Ok(Some(value)),
     }
 }
@@ -263,6 +271,18 @@ struct SubjectIndex {
     clients: BTreeMap<String, Indexed>,
 }
 
+impl SubjectIndex {
+    /// Records `client` at `now` unless it was recorded within half the grace: whether it wrote.
+    fn touch(&mut self, client: &str, now: u64) -> bool {
+        let fresh = |i: &Indexed| now.saturating_sub(i.at) <= INDEX_GRACE_SECS / 2;
+        if self.clients.get(client).is_some_and(fresh) {
+            return false;
+        }
+        self.clients.insert(client.to_owned(), Indexed { at: now });
+        true
+    }
+}
+
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 struct Indexed {
     at: u64,
@@ -392,9 +412,7 @@ impl Kept {
             _ => false,
         });
         if oversized {
-            return Err(StorageError::new(
-                "oauth_as store: logical cell exceeds byte budget",
-            ));
+            return Err(err("logical cell exceeds byte budget"));
         }
         let ops: Vec<Op<'_>> = rows
             .iter()
@@ -498,7 +516,7 @@ impl Kept {
             };
             let next = v
                 .checked_add(1)
-                .ok_or_else(|| StorageError::new("oauth_as store: cell version exhausted"))?;
+                .ok_or_else(|| err("cell version exhausted"))?;
             let epoch = if v == 0 { nonce()? } else { epoch };
             let schema = atomic(name);
             let cell = Cell {
@@ -580,16 +598,7 @@ impl Kept {
             let (raw, cell) = self.cell::<SubjectIndex>(SUBJECTS, &id).await?;
             let mut cell = cell.map_or_else(|| Cell::fresh(SubjectIndex::default()), Ok)?;
             cell.next("subject index", &id, now)?;
-            if cell
-                .b
-                .clients
-                .get(&bucket.id)
-                .is_none_or(|i| now.saturating_sub(i.at) > INDEX_GRACE_SECS / 2)
-            {
-                cell.b
-                    .clients
-                    .insert(bucket.id.clone(), Indexed { at: now });
-            }
+            cell.b.touch(&bucket.id, now);
             let sealed = self.encode_sealed(&subj_schema, &id, SUBJECTS, &cell)?;
             Self::push_guarded(rows, subj_schema.clone(), &id, raw, sealed);
         }
@@ -616,9 +625,7 @@ impl Kept {
             };
             let value = if hold {
                 if cell.b.as_deref().is_some_and(|held| held != owner) {
-                    return Err(StorageError::new(
-                        "user code is already indexed for a different device_code",
-                    ));
+                    return Err(taken());
                 }
                 cell.b = Some(owner);
                 None
@@ -691,21 +698,16 @@ impl Kept {
         for _ in 0..SWAP_ATTEMPTS {
             let raw = self.read(&schema, &id).await?;
             raw.as_deref().map(body).transpose()?;
+            let sealed = self.encode_sealed(&schema, &id, "index", &row)?;
             let rows = [
                 Row::Guard(schema.clone(), id.clone(), raw),
-                Row::Put(
-                    schema.clone(),
-                    id.clone(),
-                    self.encode_sealed(&schema, &id, "index", &row)?,
-                ),
+                Row::Put(schema.clone(), id.clone(), sealed),
             ];
             if self.commit(&rows).await? {
                 return Ok(());
             }
         }
-        Err(StorageError::new(
-            "oauth_as store: index repeatedly conflicted",
-        ))
+        Err(err("index repeatedly conflicted"))
     }
 
     async fn client_of(&self, ix: &str, key: &str) -> Result<Option<String>, StorageError> {
@@ -752,29 +754,16 @@ impl Kept {
         now: u64,
     ) -> Result<(), StorageError> {
         self.cas::<SubjectIndex, ()>(SUBJECTS, &digest(subject), None, now, |ix, _| {
-            if ix
-                .clients
-                .get(client)
-                .is_some_and(|i| now.saturating_sub(i.at) <= INDEX_GRACE_SECS / 2)
-            {
-                return Ok(Swap::Keep(()));
-            }
-            ix.clients.insert(client.to_owned(), Indexed { at: now });
-            Ok(Swap::Write(()))
+            Ok(Swap::when(ix.touch(client, now), ()))
         })
         .await
         .map(drop)
     }
 
     async fn family_barred(&self, family: Option<&str>) -> Result<bool, StorageError> {
-        match family {
-            Some(f) => Ok(self
-                .read_cell::<FamilyBar>("family", &digest(f))
-                .await?
-                .times
-                .is_some()),
-            None => Ok(false),
-        }
+        let Some(f) = family else { return Ok(false) };
+        let bar = self.read_cell::<FamilyBar>("family", &digest(f)).await?;
+        Ok(bar.times.is_some())
     }
 
     /// rc1's `revoke_family`: the barrier recorded and the family's credentials removed from its client, at once.
@@ -787,10 +776,7 @@ impl Kept {
         let now = self.now().await?;
         for attempt in 0..SWAP_ATTEMPTS {
             let (raw, cell) = self.cell::<FamilyBar>("family", &id).await?;
-            let mut cell = match cell {
-                Some(cell) => cell,
-                None => Cell::fresh(FamilyBar::default())?,
-            };
+            let mut cell = cell.map_or_else(|| Cell::fresh(FamilyBar::default()), Ok)?;
             cell.next("family", &id, now)?;
             cell.b.id.clone_from(&id);
             Times::merge(&mut cell.b.times, window);
@@ -840,9 +826,7 @@ impl Kept {
             }
             tokio::time::sleep(Duration::from_millis(u64::from(attempt.min(20)))).await;
         }
-        Err(StorageError::new(
-            "oauth_as store: family revocation repeatedly conflicted",
-        ))
+        Err(err("family revocation repeatedly conflicted"))
     }
 
     /// A row written whole (rc1's non-atomic `put`).
@@ -864,13 +848,11 @@ impl Kept {
         id: &str,
     ) -> Result<Option<T>, StorageError> {
         let schema = kind(name);
-        match self.read(&schema, id).await? {
-            Some(raw) => {
-                let plain = self.open_cell(&schema, id, &raw)?;
-                decode(name, plain.as_slice()).map(Some)
-            }
-            None => Ok(None),
-        }
+        let Some(raw) = self.read(&schema, id).await? else {
+            return Ok(None);
+        };
+        let plain = self.open_cell(&schema, id, &raw)?;
+        decode(name, plain.as_slice()).map(Some)
     }
 
     /// rc1's one-time claim of `token` under kind `name` until `until` (store seconds), in rc1's claim rows and
@@ -1006,12 +988,12 @@ impl Kept {
     /// not swap, and a table whose scan fails, are said and left for the next tick. The count is what was removed.
     async fn sweep(&self, now: SystemTime) -> Result<u64, StorageError> {
         let mut removed = 0u64;
+        let warn = |line: String| super::say("WARN", &line);
         for name in ["replay", "spent", "shown"] {
             if let Err(e) = Box::pin(self.store.sweep_claims(INSTANCE, &kind(name))).await {
-                super::say(
-                    "WARN",
-                    &format!("oauth_as: lapsed {name} claims were not reclaimed this tick: {e:?}"),
-                );
+                warn(format!(
+                    "oauth_as: lapsed {name} claims were not reclaimed this tick: {e:?}"
+                ));
             }
         }
         let tables = [
@@ -1026,43 +1008,31 @@ impl Kept {
             };
             let mut after: Option<Vec<u8>> = None;
             loop {
-                let page =
-                    match Box::pin(self.store.scan(&self.scope, &schema, b"", after.as_deref()))
-                        .await
-                    {
-                        Ok(page) => page,
-                        Err(e) => {
-                            super::say(
-                                "WARN",
-                                &format!(
-                                    "oauth_as: the {name} rows were not swept this tick: {e:?}"
-                                ),
-                            );
-                            break;
-                        }
-                    };
+                let scan = self.store.scan(&self.scope, &schema, b"", after.as_deref());
+                let page = match Box::pin(scan).await {
+                    Ok(page) => page,
+                    Err(e) => {
+                        warn(format!(
+                            "oauth_as: the {name} rows were not swept this tick: {e:?}"
+                        ));
+                        break;
+                    }
+                };
                 for (key, value) in page.rows {
                     let Ok(key_str) = std::str::from_utf8(&key) else {
                         super::say("WARN", &format!("oauth_as: non-utf8 {name} key skipped"));
                         continue;
                     };
-                    match self
-                        .sweep_row(name, &schema, key_str, value.as_slice().to_vec(), now)
-                        .await
-                    {
+                    let raw = value.as_slice().to_vec();
+                    match self.sweep_row(name, &schema, key_str, raw, now).await {
                         Ok(n) => removed += n,
-                        Err(e) => super::say(
-                            "WARN",
-                            &format!(
-                                "oauth_as: a lapsed {name} row was not reclaimed this tick: {e}"
-                            ),
-                        ),
+                        Err(e) => warn(format!(
+                            "oauth_as: a lapsed {name} row was not reclaimed this tick: {e}"
+                        )),
                     }
                 }
-                match page.next {
-                    Some(next) => after = Some(next),
-                    None => break,
-                }
+                let Some(next) = page.next else { break };
+                after = Some(next);
             }
         }
         Ok(removed)
@@ -1218,18 +1188,14 @@ impl Kept {
         let value = if retire {
             tombstone()?
         } else {
-            self.encode_sealed(
-                &subj_schema,
-                &cell.id,
-                SUBJECTS,
-                &Cell {
-                    v: cell.v.saturating_add(1),
-                    b: next,
-                    at: now,
-                    id: cell.id.clone(),
-                    e: cell.e.clone(),
-                },
-            )?
+            let next = Cell {
+                v: cell.v.saturating_add(1),
+                b: next,
+                at: now,
+                id: cell.id.clone(),
+                e: cell.e.clone(),
+            };
+            self.encode_sealed(&subj_schema, &cell.id, SUBJECTS, &next)?
         };
         rows.push(Row::Put(subj_schema, cell.id.clone(), value));
         self.commit(&rows).await.map(drop)
@@ -1268,7 +1234,7 @@ impl Kept {
 
     /// A credential written with its index rows, refused when its client, consent or family is barred (rc1's
     /// `put_guarded`).
-    async fn guarded(
+    async fn guarded<I>(
         &self,
         (client, ix, key, family, subject, established): (
             &str,
@@ -1278,7 +1244,7 @@ impl Kept {
             Option<&str>,
             SystemTime,
         ),
-        insert: impl Fn(&mut Bucket) + Send + Sync,
+        insert: impl Fn(&mut Bucket) -> I + Send + Sync,
         remove: impl Fn(&mut Bucket) -> bool + Send + Sync,
     ) -> Result<WriteOutcome, StorageError> {
         let now = self.now().await?;
@@ -1414,9 +1380,7 @@ impl Storage for Kept {
             None,
             now,
             |held, _| match held.as_deref() {
-                Some(owner) if owner != device => Err(StorageError::new(
-                    "user code is already indexed for a different device_code",
-                )),
+                Some(owner) if owner != device => Err(taken()),
                 Some(_) => Ok(Swap::Keep(())),
                 None => {
                     *held = Some(device.clone());
@@ -1442,13 +1406,11 @@ impl Storage for Kept {
         &self,
         code: &str,
     ) -> Result<Option<DeviceGrant>, StorageError> {
-        match self
-            .read_cell::<Option<String>>("uc", &digest(code))
-            .await?
-        {
-            Some(dc) => self.get_device_grant(&dc).await,
-            None => Ok(None),
-        }
+        let uc = digest(code);
+        let Some(dc) = self.read_cell::<Option<String>>("uc", &uc).await? else {
+            return Ok(None);
+        };
+        self.get_device_grant(&dc).await
     }
 
     async fn take_device_grant(&self, code: &str) -> Result<Option<DeviceGrant>, StorageError> {
@@ -1471,14 +1433,10 @@ impl Storage for Kept {
         if !is_expected(&self.bucket(&client).await?) {
             return Ok(false);
         }
-        if self
-            .read_cell::<Option<String>>("uc", &digest(&normalize_user_code(&updated.user_code)))
-            .await?
-            .is_some_and(|o| o != updated.device_code)
-        {
-            return Err(StorageError::new(
-                "user code is already indexed for a different device_code",
-            ));
+        let uc = digest(&normalize_user_code(&updated.user_code));
+        let held = self.read_cell::<Option<String>>("uc", &uc).await?;
+        if held.is_some_and(|o| o != updated.device_code) {
+            return Err(taken());
         }
         self.update_now(&client, |b, _| {
             if !is_expected(b) {
@@ -1565,19 +1523,16 @@ impl Storage for Kept {
         );
         self.guarded(
             meta,
-            |b| {
-                b.tokens.insert(k.clone(), token.clone());
-            },
+            |b| b.tokens.insert(k.clone(), token.clone()),
             |b| b.tokens.remove(&k).is_some(),
         )
         .await
     }
 
     async fn get_token(&self, tok: &str) -> Result<Option<Arc<IssuedToken>>, StorageError> {
-        self.lookup("tok", tok, |mut b| {
-            b.tokens.remove(&digest(tok)).map(Arc::new)
-        })
-        .await
+        let k = digest(tok);
+        self.lookup("tok", tok, |mut b| b.tokens.remove(&k).map(Arc::new))
+            .await
     }
 
     async fn delete_token(&self, tok: &str) -> Result<(), StorageError> {
@@ -1599,9 +1554,7 @@ impl Storage for Kept {
         );
         self.guarded(
             meta,
-            |b| {
-                b.refresh.insert(k.clone(), r.clone());
-            },
+            |b| b.refresh.insert(k.clone(), r.clone()),
             |b| b.refresh.remove(&k).is_some(),
         )
         .await
@@ -1611,10 +1564,9 @@ impl Storage for Kept {
         &self,
         rt: &str,
     ) -> Result<Option<Arc<RefreshTokenRecord>>, StorageError> {
-        self.lookup("rt", rt, |mut b| {
-            b.refresh.remove(&digest(rt)).map(Arc::new)
-        })
-        .await
+        let k = digest(rt);
+        self.lookup("rt", rt, |mut b| b.refresh.remove(&k).map(Arc::new))
+            .await
     }
 
     async fn rotate_refresh_token(
@@ -1805,15 +1757,11 @@ impl Storage for Kept {
         let until = secs_of(expires_at);
         let schema = kind("replay");
         // The replay row is the claim's effect: written in the same commit, by the one caller that wins.
-        let row = self.encode_sealed(
-            &schema,
-            &key,
-            "replay",
-            &ReplayRow {
-                id: key.clone(),
-                until,
-            },
-        )?;
+        let replay = ReplayRow {
+            id: key.clone(),
+            until,
+        };
+        let row = self.encode_sealed(&schema, &key, "replay", &replay)?;
         let effect = [Op::Put {
             scope: &self.scope,
             schema: &schema,

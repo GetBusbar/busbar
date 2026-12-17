@@ -54,13 +54,17 @@ pub(super) fn framed(tag: u8, parts: &[&[u8]]) -> Vec<u8> {
     key
 }
 
-/// A key part read as text, or as a big-endian number.
-fn text(bytes: &[u8]) -> Option<String> {
-    std::str::from_utf8(bytes).ok().map(str::to_owned)
-}
-
-fn number(bytes: &[u8]) -> Option<u64> {
-    Some(u64::from_be_bytes(bytes.try_into().ok()?))
+impl_one! {
+    /// A key part read as text, or as a big-endian number.
+    fn text(bytes: &[u8]) -> Option<String> { std::str::from_utf8(bytes).ok().map(str::to_owned) }
+    fn number(bytes: &[u8]) -> Option<u64> { Some(u64::from_be_bytes(bytes.try_into().ok()?)) }
+    /// A row's value: `0x01 ‖ scale ‖ total (i128 BE)`.
+    pub(super) fn encode_total(counter: &Counter, total: i128) -> Vec<u8> { [[1, counter.scale()].as_slice(), &total.to_be_bytes()].concat() }
+    /// `count` fees as `per_request` micro-units.
+    fn fees(count: u32) -> i128 { i128::from(count) * 1_000_000 }
+    fn whole(at: &json::Value, name: &str) -> Option<i128> { at.get(name).map_or(Some(0), |n| n.as_u64().map(i128::from)) }
+    /// rc1's horizon rule: the lifetime window 0 is never pruned; any other window strictly before `before` is.
+    pub(super) fn expired(window: u64, before: u64) -> bool { window != 0 && window < before }
 }
 
 fn components(key: &[u8], tag: u8) -> Option<Vec<&[u8]>> {
@@ -106,11 +110,7 @@ impl Counter {
     }
 
     fn scale(&self) -> u8 {
-        if matches!(self, Self::Unit(_)) {
-            6
-        } else {
-            0
-        }
+        6 * u8::from(matches!(self, Self::Unit(_)))
     }
 }
 
@@ -178,11 +178,6 @@ impl Cell {
     }
 }
 
-/// A row's value: `0x01 ‖ scale ‖ total (i128 BE)`.
-pub(super) fn encode_total(counter: &Counter, total: i128) -> Vec<u8> {
-    [[1, counter.scale()].as_slice(), &total.to_be_bytes()].concat()
-}
-
 pub(super) fn decode_total(counter: &Counter, bytes: &[u8]) -> Option<i128> {
     let [1, scale, rest @ ..] = bytes else {
         return None;
@@ -192,12 +187,9 @@ pub(super) fn decode_total(counter: &Counter, bytes: &[u8]) -> Option<i128> {
         .flatten()
 }
 
-fn index_key(day: u64) -> Vec<u8> {
-    framed(b'P', &[&day.to_be_bytes()])
-}
-
-fn index_value(day: u64) -> Vec<u8> {
-    [[1].as_slice(), &day.to_be_bytes()].concat()
+impl_one! {
+    fn index_key(day: u64) -> Vec<u8> { framed(b'P', &[&day.to_be_bytes()]) }
+    fn index_value(day: u64) -> Vec<u8> { [[1].as_slice(), &day.to_be_bytes()].concat() }
 }
 
 /// A node's money watermark (rc1's `Watermark`): how many batches it committed, and the last one's digest.
@@ -228,14 +220,11 @@ impl Watermark {
     }
 }
 
-fn watermark_key(node: u64) -> Vec<u8> {
-    framed(b'W', &[&node.to_be_bytes()])
-}
-
-/// Shared eligibility rule for metering and budgets: an unattempted refusal moves nothing;
-/// a mid-session refusal (`attempts > 0`, e.g. budget cut) keeps the upstream cost already incurred.
-fn refused_unbilled(unit: &super::Unit) -> bool {
-    matches!(unit.end, End::Refused(_)) && unit.attempts == 0
+impl_one! {
+    fn watermark_key(node: u64) -> Vec<u8> { framed(b'W', &[&node.to_be_bytes()]) }
+    /// Shared eligibility rule for metering and budgets: an unattempted refusal moves nothing;
+    /// a mid-session refusal (`attempts > 0`, e.g. budget cut) keeps the upstream cost already incurred.
+    fn refused_unbilled(unit: &super::Unit) -> bool { matches!(unit.end, End::Refused(_)) && unit.attempts == 0 }
 }
 
 fn unit_lane_provider(unit: &super::Unit) -> (String, String) {
@@ -317,11 +306,6 @@ pub(super) fn run_cells_of(unit: &super::Unit, classes: &[(String, u64)]) -> Vec
             )
         })
         .collect()
-}
-
-/// `count` fees as `per_request` micro-units.
-fn fees(count: u32) -> i128 {
-    i128::from(count) * 1_000_000
 }
 
 /// The budget bucket of group `name` at window word `per` (rc1's `group_bucket_id`), of the member set `scope` (kind, name)
@@ -543,25 +527,14 @@ impl Latch {
         self.live.store(true, Ordering::Release);
     }
 
-    /// THE REQUEST PATH sealed money at `now` (ms), unless an older unsaved stamp stands.
-    pub(super) fn stamp(&self, now: u64) {
-        let _ = self
-            .unsaved
-            .compare_exchange(0, now.max(1), Ordering::AcqRel, Ordering::Acquire);
-    }
-
-    /// The request path's oldest unsaved stamp (0: none).
-    pub(super) fn unsaved(&self) -> u64 {
-        self.unsaved.load(Ordering::Acquire)
-    }
-
-    /// THE WRITER takes the request path's unsaved money: its stamp moves to the writer's.
-    pub(super) fn take(&self) {
-        self.holding(self.unsaved.swap(0, Ordering::AcqRel));
-    }
-
-    pub(super) fn live(&self) -> bool {
-        self.live.load(Ordering::Acquire)
+    impl_one! {
+        /// The request path's oldest unsaved stamp (0: none).
+        pub(super) fn unsaved(&self) -> u64 { self.unsaved.load(Ordering::Acquire) }
+        /// THE WRITER takes the request path's unsaved money: its stamp moves to the writer's.
+        pub(super) fn take(&self) { self.holding(self.unsaved.swap(0, Ordering::AcqRel)); }
+        pub(super) fn live(&self) -> bool { self.live.load(Ordering::Acquire) }
+        /// THE REQUEST PATH sealed money at `now` (ms), unless an older unsaved stamp stands.
+        pub(super) fn stamp(&self, now: u64) { let _ = self.unsaved.compare_exchange(0, now.max(1), Ordering::AcqRel, Ordering::Acquire); }
     }
 
     /// THE WRITER took cells unsaved since `since` (ms; 0: none), unless an older stamp stands.
@@ -604,13 +577,10 @@ impl Latch {
     }
 }
 
-/// rc1's `stall_limit`: no committed money batch for max(2 s, 3 × the tick) while money is unsaved stalls the latch.
-pub(super) fn stall_limit(tick_ms: u64) -> u64 {
-    tick_ms.saturating_mul(3).max(2_000)
-}
-
-fn store_error(e: StoreError) -> String {
-    format!("the money store answered {e:?}")
+impl_one! {
+    /// rc1's `stall_limit`: no committed money batch for max(2 s, 3 × the tick) while money is unsaved stalls the latch.
+    pub(super) fn stall_limit(tick_ms: u64) -> u64 { tick_ms.saturating_mul(3).max(2_000) }
+    fn store_error(e: StoreError) -> String { format!("the money store answered {e:?}") }
 }
 
 /// Every row in `namespace` whose key starts with `prefix`, every page.
@@ -619,22 +589,15 @@ async fn scan(
     namespace: [u8; 16],
     prefix: &[u8],
 ) -> Result<Vec<(Vec<u8>, Vec<u8>)>, String> {
-    let (mut rows, mut after) = (Vec::new(), None::<Vec<u8>>);
-    loop {
-        let page = store
-            .scan_raw(namespace, prefix, after.as_deref())
-            .await
-            .map_err(store_error)?;
-        rows.extend(
-            page.rows
-                .into_iter()
-                .map(|(key, value)| (key, value.as_slice().to_vec())),
-        );
-        match page.next {
-            Some(next) => after = Some(next),
-            None => return Ok(rows),
-        }
-    }
+    let page = store
+        .scan_all_raw(namespace, prefix)
+        .await
+        .map_err(store_error)?;
+    Ok(page
+        .rows
+        .into_iter()
+        .map(|(key, value)| (key, value.as_slice().to_vec()))
+        .collect())
 }
 
 /// The frozen shared rows of a store from before rc1's switch (`busbar.meter.v1`, `busbar.usage.v1`): a JSON record
@@ -671,10 +634,6 @@ fn units(at: &json::Value) -> Option<Vec<(String, i128)>> {
             ))
         })
         .collect()
-}
-
-fn whole(at: &json::Value, name: &str) -> Option<i128> {
-    at.get(name).map_or(Some(0), |n| n.as_u64().map(i128::from))
 }
 
 /// One frozen shared metering row (rc1's `MeteringRow`, key `framed(M, [busbar.meter.v1, day, key, lane, provider,
@@ -748,11 +707,6 @@ pub(super) fn shared_use(key: &[u8], value: &[u8]) -> Option<Vec<(Use, i128)>> {
         }
     }
     Some(cells.into_iter().filter(|(_, n)| *n != 0).collect())
-}
-
-/// rc1's horizon rule: the lifetime window 0 is never pruned; any other window strictly before `before` is.
-pub(super) fn expired(window: u64, before: u64) -> bool {
-    window != 0 && window < before
 }
 
 /// rc1's hourly retention sweep (`purge_usage_windows`): every frozen shared usage row of a window past the horizon

@@ -23,9 +23,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use busbar_host::store::{
-    AttemptId, CandidateHead, Condition, Failure, Mutation, ReadOut, ScanOut, ScanRequest, Store,
-    TimeGuard, Verdict, CODEC_VERSION,
+    AttemptId, CandidateHead, Condition, Failure, Mutation, ReadOut, ScanOut,
 };
+use busbar_host::store::{ScanRequest, Store, TimeGuard, Verdict, CODEC_VERSION};
 use busbar_plugin_sdk::secure::SecureVec;
 
 /// Core's host-private record namespace (rc1 `host_records::HOST_RECORDS`).
@@ -117,14 +117,11 @@ impl Scope {
         Ok(Self { owner, scope })
     }
 
-    /// `instance`'s scope in core's host-private namespace (rc1 `ScopedStore::host_private`).
-    pub fn host_private(instance: &str) -> Result<Self, StoreError> {
-        Self::new(HOST_RECORDS, instance)
-    }
-
-    /// A plugin instance's records (rc1 `plugin_records::store::label`): `<len>:<stamp name>/<instance name>`.
-    pub fn plugin(stamp: &str, instance: &str) -> Result<Self, StoreError> {
-        Self::host_private(&format!("{}:{stamp}/{instance}", stamp.len()))
+    impl_one! {
+        /// `instance`'s scope in core's host-private namespace (rc1 `ScopedStore::host_private`).
+        pub fn host_private(instance: &str) -> Result<Self, StoreError> { Self::new(HOST_RECORDS, instance) }
+        /// A plugin instance's records (rc1 `plugin_records::store::label`): `<len>:<stamp name>/<instance name>`.
+        pub fn plugin(stamp: &str, instance: &str) -> Result<Self, StoreError> { Self::host_private(&format!("{}:{stamp}/{instance}", stamp.len())) }
     }
 
     /// The native namespace and the key prefix every record of `schema` here has.
@@ -143,14 +140,19 @@ impl Scope {
     }
 }
 
-/// A verified caller's record scope (rc1 `subject_scope`): SHA-256 of its ID_SUBJECT text.
-pub fn subject_scope(subject: &str) -> [u8; 32] {
-    busbar_crypto::sha256(subject.as_bytes())
-}
-
-/// The anonymous caller's record scope, bound by the session's HANDLE (rc1 `handle_scope`).
-pub fn handle_scope(handle: &[u8]) -> [u8; 32] {
-    busbar_crypto::sha256_parts(&[b"\xffbusbar.anonymous-handle\x00".as_slice(), handle])
+impl_one! {
+    /// A verified caller's record scope (rc1 `subject_scope`): SHA-256 of its ID_SUBJECT text.
+    pub fn subject_scope(subject: &str) -> [u8; 32] { busbar_crypto::sha256(subject.as_bytes()) }
+    /// The anonymous caller's record scope, bound by the session's HANDLE (rc1 `handle_scope`).
+    pub fn handle_scope(handle: &[u8]) -> [u8; 32] { busbar_crypto::sha256_parts(&[b"\xffbusbar.anonymous-handle\x00".as_slice(), handle]) }
+    /// A plugin record's stored value (rc1 `envelope`): `1 ‖ expires_at (u64 BE) ‖ value`.
+    pub fn envelope(expires_at: u64, value: &[u8]) -> SecureVec { pack_envelope(1, expires_at, value) }
+    /// A sealed plugin record's stored value (rc1 `sealed_envelope`): `2 ‖ expires_at (u64 BE) ‖ sealed`.
+    pub fn sealed_envelope(expires_at: u64, sealed: &[u8]) -> SecureVec { pack_envelope(2, expires_at, sealed) }
+    /// rc1's `claim_value`: `1 ‖ expires_at BE`.
+    pub fn claim_value(expires_at: u64) -> Vec<u8> { let mut value = vec![1]; value.extend_from_slice(&expires_at.to_be_bytes()); value }
+    fn failed(what: &str, e: &StoreError) -> busbar_errors::Refusal { busbar_errors::Refusal::new(9007, format!("{what}: {e:?}")) }
+    fn host_scope(instance: &str) -> Result<Scope, String> { Scope::host_private(instance).map_err(|e| format!("scope: {e:?}")) }
 }
 
 /// A plugin record's key in its scope (rc1 `plugin_records::store::scoped_key`): `0 ‖ key`, or `1 ‖ scope ‖ key` for one
@@ -174,11 +176,6 @@ fn pack_envelope(ver: u8, expires_at: u64, body: &[u8]) -> SecureVec {
     out.extend_from_slice(&expires_at.to_be_bytes());
     out.extend_from_slice(body);
     out
-}
-
-/// A plugin record's stored value (rc1 `envelope`): `1 ‖ expires_at (u64 BE) ‖ value`.
-pub fn envelope(expires_at: u64, value: &[u8]) -> SecureVec {
-    pack_envelope(1, expires_at, value)
 }
 
 /// A stored plugin record opened (rc1 `opened`): `(expires_at, sealed, body)`; `None` for bytes no owner of the
@@ -290,11 +287,6 @@ pub fn plugin_binding(
     Some(out)
 }
 
-/// A sealed plugin record's stored value (rc1 `sealed_envelope`): `2 ‖ expires_at (u64 BE) ‖ sealed`.
-pub fn sealed_envelope(expires_at: u64, sealed: &[u8]) -> SecureVec {
-    pack_envelope(2, expires_at, sealed)
-}
-
 /// One operation of a commit: a condition the store judges, or a write it applies, all together or none.
 #[derive(Clone, Copy, Debug)]
 pub enum Op<'a> {
@@ -381,14 +373,11 @@ impl CoreStore {
         })
     }
 
-    /// The store instance's facts.
-    pub fn store(&self) -> &Store {
-        &self.store
-    }
-
-    /// This process's writer: its epoch and identity (the journal's owner, rc1's `WriterAuthority`).
-    pub(crate) fn writer(&self) -> (u64, [u8; 16]) {
-        (1, self.writer)
+    impl_one! {
+        /// The store instance's facts.
+        pub fn store(&self) -> &Store { &self.store }
+        /// This process's writer: its epoch and identity (the journal's owner, rc1's `WriterAuthority`).
+        pub(crate) fn writer(&self) -> (u64, [u8; 16]) { (1, self.writer) }
     }
 
     /// The store's authoritative UTC seconds (every record's clock).
@@ -474,6 +463,21 @@ impl CoreStore {
             next: raw.next.as_deref().map(own).transpose()?,
             generation: raw.generation,
         })
+    }
+
+    /// Every page of [`Self::scan_raw`] from the start, as one: all their rows, at the first page's generation.
+    pub(crate) async fn scan_all_raw(
+        &self,
+        namespace: [u8; 16],
+        prefix: &[u8],
+    ) -> Result<Page, StoreError> {
+        let mut all = self.scan_raw(namespace, prefix, None).await?;
+        while let Some(after) = all.next.take() {
+            let page = self.scan_raw(namespace, prefix, Some(&after)).await?;
+            all.rows.extend(page.rows);
+            all.next = page.next;
+        }
+        Ok(all)
     }
 
     /// One page of the rows at native keys in `namespace` starting with `prefix`, after the native key `after`, in
@@ -985,13 +989,6 @@ pub fn claim_address(
     ))
 }
 
-/// rc1's `claim_value`: `1 ‖ expires_at BE`.
-pub fn claim_value(expires_at: u64) -> Vec<u8> {
-    let mut value = vec![1];
-    value.extend_from_slice(&expires_at.to_be_bytes());
-    value
-}
-
 /// A claim value's expiry; `None` for anything but `1 ‖ 8 bytes`.
 pub fn claim_expiry(value: &[u8]) -> Option<u64> {
     match value.split_first() {
@@ -1139,10 +1136,6 @@ fn check_manifest(bytes: &[u8], dataset: [u8; 16]) -> Result<(), busbar_errors::
     Ok(())
 }
 
-fn failed(what: &str, e: &StoreError) -> busbar_errors::Refusal {
-    busbar_errors::Refusal::new(9007, format!("{what}: {e:?}"))
-}
-
 async fn admit_format(store: &CoreStore) -> Result<(), busbar_errors::Refusal> {
     let (key, step) = (FORMAT_KEY.to_vec(), STEP_KEY.to_vec());
     for _ in 0..3 {
@@ -1266,10 +1259,6 @@ pub fn read_principal_head(store: &Arc<CoreStore>) -> Result<Option<String>, Str
             .map_err(|_| "stored principal receipt head is not valid UTF-8".to_owned()),
         None => Ok(None),
     }
-}
-
-fn host_scope(instance: &str) -> Result<Scope, String> {
-    Scope::host_private(instance).map_err(|e| format!("scope: {e:?}"))
 }
 
 /// Reads one host-private record asynchronously on the caller's runtime.

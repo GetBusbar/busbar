@@ -22,21 +22,16 @@ pub fn port_error(
         return None;
     }
     let (code, text) = answer.fail()?;
-    let text: Box<str> = busbar_plugin_sdk::host_side::scrub::fail_text(scrub, text)
-        .as_ref()
-        .into();
     let error = errors.resolve(answer.fail_error(), latch);
-    Some(if refused {
-        PortError::Refused { code, text, error }
-    } else {
-        PortError::Failed {
-            code,
-            text,
-            retry_after_s: answer.fail_fact(FACT_RETRY_AFTER_S),
-            backend_status: answer.fail_fact(FACT_BACKEND_STATUS),
-            error,
-        }
-    })
+    Some(crate::adapters::hook::port_error(
+        scrub,
+        !refused,
+        code,
+        text,
+        answer.fail_fact(FACT_RETRY_AFTER_S),
+        answer.fail_fact(FACT_BACKEND_STATUS),
+        error,
+    ))
 }
 
 /// A refused or failed port answer as the open's error: REFUSED is `Config` (the instance's own settings were

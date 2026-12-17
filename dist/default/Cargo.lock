@@ -491,6 +491,7 @@ dependencies = [
 name = "busbar-host"
 version = "1.6.0"
 dependencies = [
+ "arc-swap",
  "busbar-artifact-verifier",
  "busbar-crypto",
  "busbar-errors",

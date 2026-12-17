@@ -44,10 +44,9 @@ pub fn fatal(text: String) -> Refusal {
 /// Refusal of a file step: `CONFIG: <what> <path>: <error>; nothing was written`.
 #[must_use]
 pub fn io_refusal(path: &Path, what: &str, error: &std::io::Error) -> Refusal {
-    fatal(format!(
-        "CONFIG: {what} {}: {error}; nothing was written",
-        path.display()
-    ))
+    let path = path.display();
+    let why = format!("CONFIG: {what} {path}: {error}; nothing was written");
+    fatal(why)
 }
 
 fn sibling(file: &Path, suffix: &str) -> PathBuf {

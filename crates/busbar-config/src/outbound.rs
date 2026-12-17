@@ -10,10 +10,8 @@ use crate::load::{refuse, DocExt as _};
 use std::sync::Arc;
 
 use busbar_errors::Refusal;
-use busbar_host::{
-    carriers::SecurityHeaders,
-    tls::{Destination, Outbound, Roots, Trust, Wiped},
-};
+use busbar_host::carriers::SecurityHeaders;
+use busbar_host::tls::{Destination, Outbound, Roots, Trust, Wiped};
 use busbar_plugin_sdk::yaml::prelude::*;
 
 /// One PEM source: inline text, `{file: PATH}` (read once, here) or `{env: NAME}`.
@@ -29,9 +27,8 @@ fn source(at: &str, value: &Value) -> Result<String, Refusal> {
         return std::env::var(name)
             .map_err(|_| refuse(format!("{at}: the environment variable {name} is not set")));
     }
-    Err(refuse(format!(
-        "{at}: a PEM source is inline text, {{file: PATH}} or {{env: NAME}}"
-    )))
+    let why = format!("{at}: a PEM source is inline text, {{file: PATH}} or {{env: NAME}}");
+    Err(refuse(why))
 }
 
 /// The items of a one-or-many value (absent and null: none).
@@ -66,6 +63,21 @@ fn pins(at: &str, value: Option<&Value>) -> Result<Vec<[u8; 32]>, Refusal> {
             out.push(pin);
         }
     }
+    Ok(out)
+}
+
+/// A TLS block's key pins under either spelling (`pin_spki_sha256`, `pin_spki`), once no key outside `keys` is in it.
+fn pins_of(at: &str, block: &Value, keys: &str) -> Result<Vec<[u8; 32]>, Refusal> {
+    let mut unknown = Vec::new();
+    crate::rules::unknown_keys(Some(block), keys, at, &mut unknown);
+    if let Some(why) = unknown.pop() {
+        return Err(refuse(why));
+    }
+    let mut out = pins(
+        &format!("{at}.pin_spki_sha256"),
+        block.get("pin_spki_sha256"),
+    )?;
+    out.extend(pins(&format!("{at}.pin_spki"), block.get("pin_spki"))?);
     Ok(out)
 }
 
@@ -115,9 +127,8 @@ pub(crate) fn read(doc: &Value) -> Result<Outbound, Refusal> {
     for (i, entry) in entries.into_iter().flatten().enumerate() {
         let at = format!("outbound.tls.destinations[{i}]");
         let Some(matches) = entry.str_of("match").filter(|s| !s.trim().is_empty()) else {
-            return Err(refuse(format!(
-                "{at}: `match` names a host, a *.domain, an IP or a CIDR"
-            )));
+            let why = format!("{at}: `match` names a host, a *.domain, an IP or a CIDR");
+            return Err(refuse(why));
         };
         if let Some(domain) = matches.trim().strip_prefix("*.") {
             let domain = domain.trim_end_matches('.');
@@ -140,10 +151,8 @@ pub(crate) fn read(doc: &Value) -> Result<Outbound, Refusal> {
             Some(v) if v.as_str() == Some("chain") => false,
             Some(_) => return Err(refuse(format!("{at}.verify: must be `pin` or `chain`"))),
         };
-        let pins = pins(
-            &format!("{at}.pin_spki_sha256"),
-            entry.get("pin_spki_sha256"),
-        )?;
+        const KEYS: &str = "match plaintext verify pin_spki_sha256 pin_spki trust_anchors client_identity include_roots";
+        let pins = pins_of(&at, entry, KEYS)?;
         if pin_only && pins.is_empty() {
             return Err(refuse(format!(
                 "outbound.tls.destinations entry `{matches}` sets `verify: pin` but lists no `pin_spki_sha256` pin"
@@ -177,7 +186,7 @@ pub(crate) fn provider(name: &str, entry: &Value) -> Result<Option<Trust>, Refus
     Ok(Some(Trust {
         roots: Roots::Bundled,
         anchors: sources(&format!("{at}.trust"), tls.get("trust"))?,
-        pins: pins(&format!("{at}.pin_spki"), tls.get("pin_spki"))?,
+        pins: pins_of(&at, tls, "trust pin_spki pin_spki_sha256 client_identity")?,
         pin_only: false,
         client_identity: client_identity(
             &format!("{at}.client_identity"),
@@ -186,16 +195,13 @@ pub(crate) fn provider(name: &str, entry: &Value) -> Result<Option<Trust>, Refus
     }))
 }
 
-/// Whether `Server-Timing` is on: `telemetry.response_headers.server_timing` (or its 1.5.x home under
-/// `advanced:`); off by default, as rc1's.
-pub(crate) fn server_timing(doc: &Value) -> bool {
-    response_header(doc, "server_timing")
-}
-
-/// Whether `x-busbar-route-policy` / `x-busbar-route-target` are on: `telemetry.response_headers.route_policy`
-/// (or its 1.5.x home under `advanced:`); off by default, as rc1's.
-pub(crate) fn route_policy(doc: &Value) -> bool {
-    response_header(doc, "route_policy")
+impl_one! {
+    /// Whether `Server-Timing` is on: `telemetry.response_headers.server_timing` (or its 1.5.x home under
+    /// `advanced:`); off by default, as rc1's.
+    pub(crate) fn server_timing(doc: &Value) -> bool { response_header(doc, "server_timing") }
+    /// Whether `x-busbar-route-policy` / `x-busbar-route-target` are on: `telemetry.response_headers.route_policy`
+    /// (or its 1.5.x home under `advanced:`); off by default, as rc1's.
+    pub(crate) fn route_policy(doc: &Value) -> bool { response_header(doc, "route_policy") }
 }
 
 /// `telemetry.response_headers.strict_transport_security` and `content_type_options` (with 1.5.x fallback

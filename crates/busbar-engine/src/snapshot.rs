@@ -18,11 +18,12 @@ use busbar_host::mint::{self, declares, Minter};
 use busbar_host::Image;
 use busbar_plugin_sdk::auth::tag::D_OUTBOUND_STYLE as OUTBOUND_STYLE;
 use busbar_plugin_sdk::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
+use busbar_plugin_sdk::plane::{tag as pt, HeadRouteRec, RouteAdmissionRec, RouteCallerRec};
 use busbar_plugin_sdk::plane::{
-    tag as pt, HeadRouteRec, RouteAdmissionRec, RouteCallerRec, RouteHeaderRec, RouteMediaRec,
-    RouteRec, CALLER_SIGNED, MONEY_UNIT, ROUTE_ADMIN, ROUTE_LINE, ROUTE_RECOVERY, SCOPE_WALK,
+    RouteHeaderRec, RouteMediaRec, RouteRec, CALLER_SIGNED, MONEY_UNIT,
 };
-use busbar_plugin_sdk::records::{tag as g, Records, U32Rec};
+use busbar_plugin_sdk::plane::{ROUTE_ADMIN, ROUTE_LINE, ROUTE_RECOVERY, SCOPE_WALK};
+use busbar_plugin_sdk::records::{tag as g, Records, U32Rec, U64Rec};
 use busbar_plugin_sdk::secure::SecureVec;
 use busbar_plugin_sdk::yaml::{self, prelude::*};
 
@@ -334,6 +335,8 @@ pub struct Snapshot {
     pub legacy: bool,
     /// Configured top-level `public_url` when the plane declared `D_PUBLIC_URL_PATH` (for RFC 9728 PRM).
     pub public_url: Option<String>,
+    /// The block's `resource.authorization_servers` (or an adopted root block's): the RFC 9728 document names them.
+    pub authorization_servers: Vec<String>,
     /// Scrubbed plane-visible settings JSON (no connection URLs, credentials, or TLS keys).
     pub plane_bag: String,
     pub routes: Vec<Route>,
@@ -371,6 +374,12 @@ pub struct Snapshot {
     pub outbound_allow_private: bool,
     /// Lowercase header field names declared via `D_PROTOCOL_CALLER_CARRIER`, stripped before reaching the plane.
     pub caller_carriers: Vec<String>,
+    /// The client head fields the plane reads (`D_HEAD_READ`: an exact lowercase name, or a `prefix*`).
+    pub head_read: Vec<String>,
+    /// `D_TICK_S`: the period of its `admin(ADMIN_TICK)` (0: never), `D_SESSION_CEILING_S` and `D_RETAIN_MAX`.
+    pub tick_s: u64,
+    pub session_ceiling_s: Option<u64>,
+    pub retain_max: Option<u64>,
 }
 
 impl std::fmt::Debug for Snapshot {
@@ -456,6 +465,8 @@ impl Snapshot {
         let mut enveloped = Vec::new();
         let mut kinds = Vec::new();
         let mut carriers: Vec<(String, String, Option<String>)> = Vec::new();
+        let (mut head_read, mut tick_s, mut session_ceiling_s, mut retain_max) =
+            (Vec::new(), 0, None, None);
         let mut openapi: Option<String> = None;
         let mut schema_keys: Vec<(String, bool)> = Vec::new();
         // Whether the plane described itself (`--validate`'s check compiles with no describe: no binding is judged).
@@ -464,6 +475,12 @@ impl Snapshot {
             described = true;
             match rec.tag {
                 pt::D_ADMIN_OPENAPI => openapi = rec.text().ok().map(str::to_owned),
+                pt::D_HEAD_READ => head_read.extend(rec.text().ok().map(str::to_owned)),
+                pt::D_TICK_S => tick_s = rec.pod::<U64Rec>().map_or(0, |r| r.value),
+                pt::D_SESSION_CEILING_S => {
+                    session_ceiling_s = rec.pod::<U64Rec>().ok().map(|r| r.value)
+                }
+                pt::D_RETAIN_MAX => retain_max = rec.pod::<U64Rec>().ok().map(|r| r.value),
                 pt::D_PROVIDER_SCHEMA => {
                     if let Ok(text) = rec.text() {
                         schema_keys.extend(provider_schema_keys(text).0);
@@ -1010,6 +1027,15 @@ impl Snapshot {
                 authored.push((name, module, settings.into_string(), style));
             }
         }
+        for member in &mut members {
+            if member.connect_callback.is_none() {
+                member.connect_callback = member
+                    .mints
+                    .as_deref()
+                    .and_then(|word| authored.iter().find(|(n, _, _, _)| n == word))
+                    .and_then(|(_, _, settings, _)| callback_path_of(settings));
+            }
+        }
         let mut unmounted = Vec::new();
         if spec.is_some_and(|spec| !spec.protocols.is_empty()) && members.is_empty() {
             routes.retain(|route: &Route| {
@@ -1049,6 +1075,7 @@ impl Snapshot {
             catalog,
             legacy: spec.is_some_and(|s| s.legacy),
             public_url,
+            authorization_servers: authorization_servers(settled, term, adopts),
             plane_bag,
             routes,
             members,
@@ -1067,7 +1094,24 @@ impl Snapshot {
             head_spans,
             outbound_allow_private: settled.outbound.allow_private,
             caller_carriers,
+            head_read,
+            tick_s,
+            session_ceiling_s,
+            retain_max,
         })
+    }
+
+    /// Whether the plane is lent client head field `name`: one its `D_HEAD_READ` names (exact, or by a `prefix*`); a
+    /// plane that states none is lent every field core does not withhold (planes written before `D_HEAD_READ`).
+    #[must_use]
+    pub fn lends(&self, name: &str) -> bool {
+        let named = |p: &String| match p.strip_suffix('*') {
+            Some(stem) => name
+                .get(..stem.len())
+                .is_some_and(|h| h.eq_ignore_ascii_case(stem)),
+            None => p.eq_ignore_ascii_case(name),
+        };
+        self.head_read.is_empty() || self.head_read.iter().any(named)
     }
 
     /// Resolves the entry span name for `route` and incoming request head records (`D_HEAD_SPAN` first,
@@ -1103,25 +1147,16 @@ impl Snapshot {
         route.span.as_deref()
     }
 
-    /// Resolves every member of `settled` (its provider entry and origin) with no plane: `--validate`'s check.
-    pub fn check(settled: &Settled) -> Result<Self, Refusal> {
-        Self::compile(settled, None, Records::new(&[]))
-    }
-
-    /// The route `method` and `path` (no query) match: the one with the most literal segments, and how many.
-    pub fn route(&self, method: &str, path: &str) -> Option<&Route> {
-        self.matched(method, path).map(|(_, route)| route)
-    }
-
-    /// The admin verb `method` and `path` (below the admin mount) match.
-    pub fn admin_route(&self, method: &str, path: &str) -> Option<&Route> {
-        best(&self.admin, method, path).map(|(_, route)| route)
-    }
-
-    /// [`Snapshot::route`] with its count of literal segments (the node picks the plane whose route is the most
-    /// literal).
-    pub fn matched(&self, method: &str, path: &str) -> Option<(usize, &Route)> {
-        best(&self.routes, method, path)
+    impl_one! {
+        /// Resolves every member of `settled` (its provider entry and origin) with no plane: `--validate`'s check.
+        pub fn check(settled: &Settled) -> Result<Self, Refusal> { Self::compile(settled, None, Records::new(&[])) }
+        /// The route `method` and `path` (no query) match: the one with the most literal segments, and how many.
+        pub fn route(&self, method: &str, path: &str) -> Option<&Route> { self.matched(method, path).map(|(_, route)| route) }
+        /// The admin verb `method` and `path` (below the admin mount) match.
+        pub fn admin_route(&self, method: &str, path: &str) -> Option<&Route> { best(&self.admin, method, path).map(|(_, route)| route) }
+        /// [`Snapshot::route`] with its count of literal segments (the node picks the plane whose route is the most
+        /// literal).
+        pub fn matched(&self, method: &str, path: &str) -> Option<(usize, &Route)> { best(&self.routes, method, path) }
     }
 
     /// The METHOD_* bits of every route whose pattern `path` matches, whatever its method.
@@ -2271,6 +2306,16 @@ fn plane_audience(
     Some(format!("{}{mount}", base.trim_end_matches('/')))
 }
 
+/// The plane block's `resource.authorization_servers`, else an adopted root block's, as written.
+fn authorization_servers(settled: &Settled, term: &str, adopts: &[String]) -> Vec<String> {
+    let doc: Option<Value> = yaml::from_str(&settled.source.0).ok();
+    let block = |t: &str| doc.as_ref()?.get(t)?.get("resource");
+    let of = |t: &str| block(t)?.seq_of("authorization_servers");
+    let servers = of(term).or_else(|| adopts.iter().map(String::as_str).find_map(of));
+    let words = servers.into_iter().flatten().filter_map(Value::as_str);
+    words.map(str::to_owned).collect()
+}
+
 /// An explicit per-route audience (`<term>.routes.<id>.audience`), when written.
 fn route_audience(settled: &Settled, term: &str, id: u32) -> Option<String> {
     let doc: Value = yaml::from_str(&settled.source.0).ok()?;
@@ -2290,9 +2335,56 @@ fn route_audience(settled: &Settled, term: &str, id: u32) -> Option<String> {
     None
 }
 
+/// Path component of `settings.redirect_uri` (or top-level `redirect_uri`) on an authored identity-provider JSON bag.
+fn callback_path_of(settings: &str) -> Option<String> {
+    use busbar_plugin_sdk::json::JsonValueTrait as _;
+    let doc = busbar_plugin_sdk::json::parse_value(settings.as_bytes()).ok()?;
+    let uri = doc
+        .get("settings")
+        .and_then(|s| s.get("redirect_uri"))
+        .or_else(|| doc.get("redirect_uri"))
+        .and_then(|v| v.as_str())?;
+    let rest = uri
+        .strip_prefix("https://")
+        .or_else(|| uri.strip_prefix("http://"))?;
+    let tail = &rest[rest.find('/')?..];
+    let path = &tail[..tail.find(['?', '#']).unwrap_or(tail.len())];
+    (!path.is_empty()).then(|| path.to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn authored_provider_redirect_uri_yields_its_callback_path() {
+        assert_eq!(
+            callback_path_of(r#"{"style":"caller-connection","settings":{"redirect_uri":"https://gw.example/auth/callback/tools?x=1"}}"#).as_deref(),
+            Some("/auth/callback/tools")
+        );
+        assert_eq!(
+            callback_path_of(r#"{"redirect_uri":"http://127.0.0.1:8080/auth/callback/pre#f"}"#)
+                .as_deref(),
+            Some("/auth/callback/pre")
+        );
+        assert_eq!(callback_path_of(r#"{"settings":{}}"#), None);
+    }
+
+    #[test]
+    fn a_plane_is_lent_only_the_head_fields_its_head_read_names() {
+        let plane = Snapshot {
+            head_read: vec!["accept".to_owned(), "x-trace-*".to_owned()],
+            ..Snapshot::default()
+        };
+        assert!(plane.lends("Accept"));
+        assert!(plane.lends("x-trace-id"));
+        assert!(!plane.lends("x-trace"), "a prefix needs its whole stem");
+        assert!(!plane.lends("user-agent"));
+        assert!(
+            Snapshot::default().lends("user-agent"),
+            "a plane written before D_HEAD_READ"
+        );
+    }
 
     #[test]
     fn a_route_pattern_matches_literals_params_and_a_terminal_rest() {

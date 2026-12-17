@@ -86,6 +86,31 @@ impl Held {
 /// The replay window: by (principal, `<verb>:<Idempotency-Key>`). Held across a decision, so one key decides once.
 static REPLAYS: Mutex<BTreeMap<(String, String), Held>> = Mutex::new(BTreeMap::new());
 
+/// `GET /operations/{key}` (`OperationView`): the caller's own idempotent operation under `key`, read from the replay
+/// windows; a `principal` naming another is refused `403 foreign_principal`, for a known key and an unknown alike.
+pub(crate) fn operation(actor: &str, route: &str, query: &str) -> Option<Answer> {
+    let key = route.strip_prefix("/operations/")?;
+    if crate::query_param(query, "principal").is_some_and(|p| p != actor) {
+        let msg = "GET /operations/{key} refused: `principal` names another principal";
+        return Some(Answer::refuse(403, "foreign_principal", msg));
+    }
+    let tail = format!(":{key}");
+    let found = [&REPLAYS, &*crate::keys::KEY_REPLAYS].into_iter().find_map(|table| {
+        let held = crate::lock_of(table);
+        let (_, h) = held.iter().find(|((a, s), _)| a == actor && s.ends_with(&tail))?;
+        let state = ["in_flight", "rejected"].get(usize::from(h.status)).unwrap_or(&"applied");
+        let done = (h.status > 1).then(|| (h.status.to_string(), h.at.to_string()));
+        let (status, at) = done.unwrap_or_else(|| ("null".into(), "null".into()));
+        let resp = ["null", h.body.as_str()][usize::from(h.status > 1 && !h.body.is_empty())];
+        let (k, a, d, got) = (quote(key), quote(actor), crate::hex(&h.digest), h.at);
+        Some(format!(
+            r#"{{"idempotency_key":{k},"principal":{a},"operation_id":"op_{d}","state":"{state}","status":{status},"request_sha256":"{d}","received_at":{got},"completed_at":{at},"config_generation":null,"audit_seq":null,"response":{resp},"result":null}}"#
+        ))
+    });
+    let missing = || Answer::unknown(format!("operation `{key}` not found"));
+    Some(found.map_or_else(missing, |body| Answer::new(200, body)))
+}
+
 /// The answer to `method` on `route` (with `request`) when it is a trust verb, decided for the admin principal
 /// `actor` (`full`: of full admin scope; a read-only caller is refused every decision).
 pub(crate) async fn route(
@@ -119,12 +144,7 @@ pub(crate) async fn route(
         bound.push(0);
     }
     bound.extend_from_slice(body);
-    let key = header(head, "idempotency-key").filter(|key| !key.is_empty());
-    let by = By {
-        node,
-        actor,
-        operation: key,
-    };
+    let by = By::of(node, actor, request);
     let decision = async {
         match ruling {
             Some(ruling) => decide(&by, &servings, ruling, body).await,
@@ -150,6 +170,9 @@ pub(crate) async fn idemp_guard(
     run: impl std::future::Future<Output = (Answer, bool, bool)>,
 ) -> (Answer, Option<Held>) {
     const INST: &str = "busbar.idemp";
+    const MISMATCH: &str = "this Idempotency-Key was already used with a different request body";
+    const IN_FLIGHT: &str = "a request with this Idempotency-Key is already in flight";
+    const INDET: &str = "previous attempt with this Idempotency-Key had an indeterminate outcome; inspect state before retrying with a new key";
     use busbar_engine::store::{host_cas, host_del_if, host_get};
     let not_applied = |answer: Answer| answer.with(EFFECT, "not_applied");
     let (dh, now) = (crate::hex(&digest), crate::now_secs());
@@ -159,30 +182,11 @@ pub(crate) async fn idemp_guard(
         format!("not_applied|{dh}").into_bytes(),
     );
     let conflict = |code, msg| (not_applied(Answer::conflict(code, msg)), None);
-    let mismatch = || {
-        conflict(
-            "idempotency_mismatch",
-            "this Idempotency-Key was already used with a different request body",
-        )
-    };
-    let in_flight = || {
-        conflict(
-            "idempotency_in_flight",
-            "a request with this Idempotency-Key is already in flight",
-        )
-    };
-    let indet = || {
-        conflict(
-            "outcome_not_applied",
-            "previous attempt with this Idempotency-Key had an indeterminate outcome; inspect state before retrying with a new key",
-        )
-    };
-    struct IdempGuard<'a>(
-        &'a Mutex<BTreeMap<(String, String), Held>>,
-        (String, String),
-        [u8; 32],
-        u8,
-    );
+    let mismatch = || conflict("idempotency_mismatch", MISMATCH);
+    let in_flight = || conflict("idempotency_in_flight", IN_FLIGHT);
+    let indet = || conflict("outcome_not_applied", INDET);
+    type Slot = (String, String);
+    struct IdempGuard<'a>(&'a Mutex<BTreeMap<Slot, Held>>, Slot, [u8; 32], u8);
     impl Drop for IdempGuard<'_> {
         fn drop(&mut self) {
             if self.3 == 2 {
@@ -192,10 +196,8 @@ pub(crate) async fn idemp_guard(
             if self.3 == 0 {
                 held.remove(&self.1);
             } else {
-                held.insert(
-                    self.1.clone(),
-                    Held::indeterminate(crate::now_secs(), self.2),
-                );
+                let row = Held::indeterminate(crate::now_secs(), self.2);
+                held.insert(self.1.clone(), row);
             }
         }
     }
@@ -215,10 +217,8 @@ pub(crate) async fn idemp_guard(
     let mut guard = IdempGuard(cfg.table, slot.clone(), digest, 0);
     if let Some(s) = store {
         let unavail = |m: &str| {
-            (
-                not_applied(Answer::refuse(503, "store_unavailable", m)),
-                None,
-            )
+            let answer = Answer::refuse(503, "store_unavailable", m);
+            (not_applied(answer), None)
         };
         match host_get(s, INST, cfg.schema, &skey).await {
             Ok(Some(prev)) => {
@@ -327,6 +327,19 @@ pub(crate) struct By<'a> {
     pub(crate) operation: Option<&'a str>,
 }
 
+impl<'a> By<'a> {
+    /// `actor` deciding on `node` under `request`'s `Idempotency-Key` (an empty one is none).
+    pub(crate) fn of(node: &'a Node, actor: &'a str, request: &'a Request) -> Self {
+        let operation = header(Records::new(&request.head), "idempotency-key");
+        let operation = operation.filter(|key| !key.is_empty());
+        Self {
+            node,
+            actor,
+            operation,
+        }
+    }
+}
+
 /// What a decision was asked about, for its audit row (rc1's `DecisionAttempt`): the key, its instance, counterparty
 /// and item as resolved (empty while unresolved), and the digest the operator reviewed (`None`: never sighted).
 struct Asked<'a> {
@@ -417,12 +430,8 @@ fn decided(
         quote(by.actor),
         quote(reason),
     );
-    trust_row(
-        by,
-        approve,
-        if applied { "applied" } else { "rejected" },
-        &data,
-    );
+    let verdict = if applied { "applied" } else { "rejected" };
+    trust_row(by, approve, verdict, &data);
     if applied {
         by.node.ledger().seal_admin(answer.status);
     }
@@ -609,13 +618,9 @@ async fn decide(by: &By<'_>, servings: &[Serving], ruling: Ruling, body: &[u8]) 
         .and_then(|s| Ok((s, s.trust.key(rest)?)));
     let ruled = match &resolved {
         Ok((s, (p, i))) => {
+            let who = (by.actor, by.operation);
             s.trust
-                .decide(
-                    (p, i.as_deref()),
-                    ruling,
-                    reviewed,
-                    (by.actor, by.operation),
-                )
+                .decide((p, i.as_deref()), ruling, reviewed, who)
                 .await
         }
         Err(why) => Err(*why),
@@ -669,10 +674,8 @@ async fn approve(by: &By<'_>, servings: &[Serving], route: &str, body: &[u8]) ->
         Err(_) => return refused(Answer::refuse(404, "unknown_resource", format!("no item of `{term}` member `{member}` has been sighted"))),
     };
     let instance = instance_of(term);
-    let (key, reviewed) = (
-        format!("{instance}/{member}/{item}"),
-        format!("sha256:{fingerprint}"),
-    );
+    let key = format!("{instance}/{member}/{item}");
+    let reviewed = format!("sha256:{fingerprint}");
     let asked = Asked {
         key: &key,
         instance,
@@ -680,14 +683,9 @@ async fn approve(by: &By<'_>, servings: &[Serving], route: &str, body: &[u8]) ->
         item: Some(&item),
         reviewed: Some(&reviewed),
     };
-    match serving
-        .trust
-        .decide(
-            (member, Some(&item)),
-            Ruling::Approve,
-            Some(&reviewed),
-            (by.actor, by.operation),
-        )
+    let (t, who, ruling) = (&serving.trust, (by.actor, by.operation), Ruling::Approve);
+    match t
+        .decide((member, Some(&item)), ruling, Some(&reviewed), who)
         .await
     {
         Ok(row) => {

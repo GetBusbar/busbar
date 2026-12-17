@@ -718,28 +718,18 @@ fn sheet_row(out: &mut String, stored: &[u8]) {
 
 /// Every `busbar.prices1` row, every page.
 pub(super) async fn read(store: &CoreStore) -> Result<Book, String> {
-    let (mut rows, mut after) = (Vec::new(), None::<Vec<u8>>);
-    let mut generation = None;
-    loop {
-        let page = store
-            .scan_raw(PRICES, &[], after.as_deref())
-            .await
-            .map_err(|e| format!("the rate-card history: the store answered {e:?}"))?;
-        generation = generation.or(Some(page.generation));
-        rows.extend(
-            page.rows
-                .into_iter()
-                .map(|(key, value)| (key, value.as_slice().to_vec())),
-        );
-        match page.next {
-            Some(next) => after = Some(next),
-            None => {
-                let mut book = Book::load(&rows)?;
-                book.generation = generation;
-                return Ok(book);
-            }
-        }
-    }
+    let page = store
+        .scan_all_raw(PRICES, &[])
+        .await
+        .map_err(|e| format!("the rate-card history: the store answered {e:?}"))?;
+    let rows: Vec<_> = page
+        .rows
+        .into_iter()
+        .map(|(key, value)| (key, value.as_slice().to_vec()))
+        .collect();
+    let mut book = Book::load(&rows)?;
+    book.generation = Some(page.generation);
+    Ok(book)
 }
 
 /// A fresh entry key (rc1's `next_key`): after every key held, with this boot's random and a counter.

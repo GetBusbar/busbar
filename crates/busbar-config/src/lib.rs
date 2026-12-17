@@ -5,6 +5,13 @@
 
 #![forbid(unsafe_code)]
 
+/// Emits each method as written, one line each (plain accessors and builders kept on one line).
+macro_rules! impl_one {
+    ($($(#[$m:meta])* $vis:vis fn $f:ident($($args:tt)*) $(-> $r:ty)? $body:block)*) => {
+        $($(#[$m])* $vis fn $f($($args)*) $(-> $r)? $body)*
+    };
+}
+
 mod auth;
 mod cards;
 mod exports;
@@ -23,7 +30,7 @@ pub mod stamp;
 
 pub use auth::{Binding, Ceiling, Chains, Delegated, Member, Minting, Provisioning, CALLER_GRANT};
 pub use exports::{ExportConfig, ExportDest};
-pub use hooks::{HookChildDispatch, HookDef, HookGrant, HookOnError, HookStage};
+pub use hooks::{hook_of, HookChildDispatch, HookDef, HookGrant, HookOnError, HookStage};
 pub use launch::TlsRefs;
 pub use load::{load, load_as, locate, Key, Provider, SecretInstanceConfig, Settled, Source};
 pub use money::{
@@ -40,3 +47,5 @@ mod locked_tests;
 mod node_tests;
 #[cfg(test)]
 mod open_refusal_tests;
+#[cfg(test)]
+mod round2_tests;

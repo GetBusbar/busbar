@@ -15,7 +15,7 @@ use busbar_plugin_sdk::host_side::caller::{BoxFut, Caller};
 use busbar_plugin_sdk::host_side::driver::Driver;
 use busbar_plugin_sdk::host_side::needs::Needs;
 use busbar_plugin_sdk::host_side::out_bufs::BufQueues;
-use busbar_plugin_sdk::host_side::scrub::{fail_text, Scrub};
+use busbar_plugin_sdk::host_side::scrub::Scrub;
 use busbar_plugin_sdk::records::{RecErr, Records};
 use busbar_plugin_sdk::types::Status;
 
@@ -182,29 +182,8 @@ pub fn answer_value(recs: Records<'_>) -> Result<SecretAnswer, RecErr> {
 
 /// The one failure shape of a REFUSED or FAILED answer: the plugin's text scrubbed whole, then cut to the shown
 /// bound (`fail_text`, §12.16), and, for FAILED only, the backend's two facts as it stated them. A refusal
-/// carries no facts.
-pub fn port_failure(
-    scrub: &Scrub,
-    failed: bool,
-    code: u32,
-    text: &str,
-    retry_after_s: Option<u64>,
-    backend_status: Option<u64>,
-    error: Option<PluginCode>,
-) -> PortError {
-    let text: Box<str> = fail_text(scrub, text).into_owned().into_boxed_str();
-    if failed {
-        PortError::Failed {
-            code,
-            text,
-            retry_after_s,
-            backend_status,
-            error,
-        }
-    } else {
-        PortError::Refused { code, text, error }
-    }
-}
+/// carries no facts. The hook adapter's builder, shared.
+pub use super::hook::port_error as port_failure;
 
 #[cfg(test)]
 #[path = "secret_tests.rs"]

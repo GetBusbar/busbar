@@ -12,9 +12,8 @@
 use std::{collections::BTreeSet, sync::Arc};
 
 use busbar_host::mint::Minter;
-use busbar_plugin_sdk::auth::{
-    FB_LOGIN_REDIRECT, LOGIN_BEGIN, LOGIN_COMPLETE, L_CHALLENGE_MAX, SECURITY_CHECK,
-};
+use busbar_plugin_sdk::auth::SECURITY_CHECK;
+use busbar_plugin_sdk::auth::{FB_LOGIN_REDIRECT, LOGIN_BEGIN, LOGIN_COMPLETE, L_CHALLENGE_MAX};
 use busbar_plugin_sdk::codec::base64url_encode;
 use busbar_plugin_sdk::host_side::codec::auth::{LoginIn, LoginRead};
 use busbar_plugin_sdk::secure::SecureVec;
@@ -45,31 +44,29 @@ pub struct BrowserAnswer {
     pub status: u16,
     pub location: Option<String>,
     pub body: &'static str,
+    /// 93-auth H1: the `Set-Cookie` binding (or clearing) the connect login to the browser that began it.
+    pub cookie: Option<String>,
 }
 
 impl BrowserAnswer {
-    fn redirect(location: String) -> Self {
+    fn new(status: u16, location: Option<String>, body: &'static str) -> Self {
+        let cookie = None;
         Self {
-            status: 303,
-            location: Some(location),
-            body: "",
+            status,
+            location,
+            body,
+            cookie,
         }
     }
 
-    fn security_check() -> Self {
-        Self {
-            status: 400,
-            location: None,
-            body: "The connection couldn't be verified (the security check didn't match). Start the connection again.",
-        }
+    impl_one! {
+        fn redirect(location: String) -> Self { Self::new(303, Some(location), "") }
+        fn security_check() -> Self { Self::new(400, None, "The connection couldn't be verified (the security check didn't match). Start the connection again.") }
     }
 
     fn failed() -> Self {
-        Self {
-            status: 502,
-            location: None,
-            body: "The connection couldn't be completed. Start the connection again.",
-        }
+        let body = "The connection couldn't be completed. Start the connection again.";
+        Self::new(502, None, body)
     }
 }
 
@@ -148,8 +145,8 @@ impl Connections {
             .filter(|s| s.minter.facts() & FB_LOGIN_REDIRECT != 0)
     }
 
-    /// Reads the stored grant for `(plugin, instance, subject, upstream)`: `Some(None)` when there is none, `None` when
-    /// the store did not answer or the row does not open (never read as "no grant").
+    /// Reads the stored grant for `(plugin, instance, subject, upstream)`: `Some(None)` when there is none or its row
+    /// does not open (kept until a callback's write replaces it), `None` when the store did not answer.
     pub async fn read_grant(
         &self,
         plugin: &str,
@@ -164,8 +161,8 @@ impl Connections {
     }
 
     /// The stored grant of a caller's connection: its row as read and the grant it opens to (as [`Self::read_grant`]).
-    /// Returns `None` only on store failure; an unopenable row (rotated seal key or renamed plugin) is deleted with a
-    /// fresh epoch and treated as no grant so challenge-style callers can self-service reconnect.
+    /// `None` only on store failure; an unopenable row (a rolling deploy's other seal key, a renamed plugin) reads as no
+    /// grant, so the caller can reconnect, but is never deleted here: only a completed callback's write replaces it.
     async fn grant_row(&self, ids: Ids<'_>) -> Option<Option<(SecureVec, SecureVec)>> {
         let (plugin, instance, subject, upstream) = ids;
         let (ns, scope) = (format!("{instance}:connect"), subject_scope(subject));
@@ -173,15 +170,12 @@ impl Connections {
         let Some(raw) = self.records.get(at, Some(&scope), &key, false).await.ok()? else {
             return Some(None);
         };
-        let Some(grant) = grant_binding(plugin, instance, subject, upstream)
-            .and_then(|b| self.seal.open(&b, &raw))
-        else {
-            return self
-                .delete_grant(plugin, instance, subject, upstream)
-                .await
-                .then_some(None);
-        };
-        Some(Some((raw, grant)))
+        let grant = grant_binding(plugin, instance, subject, upstream);
+        Some(
+            grant
+                .and_then(|b| self.seal.open(&b, &raw))
+                .map(|grant| (raw, grant)),
+        )
     }
 
     /// Stores (or deletes if empty) the grant for `(plugin, instance, subject, upstream)`.
@@ -422,9 +416,10 @@ impl Connections {
             return Err(fail());
         }
         let prior = prior.flatten().filter(|_| challenged);
-        let (state_key, nonce) = (
+        let (state_key, nonce, bind) = (
             random_token::<32>().ok_or_else(fail)?,
             random_token::<24>().ok_or_else(fail)?,
+            random_token::<32>().ok_or_else(fail)?,
         );
         let redirect_uri = format!("{}{}", self.public_url, seat.callback);
         let input = LoginIn::Begin {
@@ -457,6 +452,7 @@ impl Connections {
             b"/",
             nonce.as_bytes(),
             state.as_slice(),
+            &busbar_crypto::sha256(bind.as_bytes()),
         ])
         .ok_or_else(fail)?;
         let sealed = self
@@ -472,18 +468,26 @@ impl Connections {
             )
             .await
             .map_err(|_| fail())?;
-        Ok(BrowserAnswer::redirect(url.into_string()))
+        let cookie = bind_cookie(&self.public_url, &state_key, &bind, LOGIN_TTL_S);
+        let answer = BrowserAnswer::redirect(url.into_string());
+        Ok(BrowserAnswer { cookie, ..answer })
     }
 
-    /// Handles the public consent callback `GET <callback_path>?state=...&code=...`.
-    pub async fn callback(&self, path: &str, query: &str) -> BrowserAnswer {
-        self.callback_inner(path, query).await.unwrap_or_else(|e| e)
+    /// Handles the public consent callback `GET <callback_path>?state=...&code=...` from the browser sending
+    /// `cookies` (its `Cookie` header), clearing that login's binding cookie on every outcome.
+    pub async fn callback(&self, path: &str, query: &str, cookies: &str) -> BrowserAnswer {
+        let answer = self.callback_inner(path, query, cookies).await;
+        let state_key = query_field(query, "state").unwrap_or_default();
+        let cookie = bind_cookie(&self.public_url, &state_key, "", 0);
+        let answer = answer.unwrap_or_else(|e| e);
+        BrowserAnswer { cookie, ..answer }
     }
 
     async fn callback_inner(
         &self,
         path: &str,
         query: &str,
+        cookies: &str,
     ) -> Result<BrowserAnswer, BrowserAnswer> {
         let sc = BrowserAnswer::security_check;
         let fail = BrowserAnswer::failed;
@@ -491,15 +495,22 @@ impl Connections {
             .filter(|s| !s.is_empty())
             .ok_or_else(sc)?;
         let binding = login_binding(&state_key).ok_or_else(sc)?;
-        let plain = self
-            .take_sealed(LOGIN_NS, &state_key, &binding)
-            .await
-            .ok_or_else(sc)?;
-        let [p, i, s, u, r, n, state] = unframed::<7>(&plain).ok_or_else(sc)?;
+        // 93-auth H1: only the browser that began the login completes it. The row is read, not spent, until its
+        // cookie and callback path match, so a forged callback from another browser never burns the caller's login.
+        let (at, key) = ((CORE_STAMP, LOGIN_NS), state_key.as_bytes());
+        let row = self.records.get(at, None, key, false).await;
+        let row = row.ok().flatten().ok_or_else(sc)?;
+        let plain = self.seal.open(&binding, &row).ok_or_else(sc)?;
+        let [p, i, s, u, r, n, state, bound] = unframed::<8>(&plain).ok_or_else(sc)?;
+        let presented = presented_cookie(&self.public_url, &state_key, cookies);
+        if !busbar_crypto::ct_eq(&busbar_crypto::sha256(presented.as_bytes()), &bound) {
+            return Err(sc());
+        }
         let [plugin, instance, subject, upstream, return_to, nonce] =
             arr_utf8([p, i, s, u, r, n]).ok_or_else(sc)?;
         let seat = self.seat(&plugin, &instance, &upstream).ok_or_else(fail)?;
-        if &*seat.callback != path {
+        // Then spent atomically: one callback alone ever reaches LOGIN_COMPLETE.
+        if &*seat.callback != path || !self.swap_row(at, None, (key, &*row), None, None).await {
             return Err(sc());
         }
         let redirect_uri = format!("{}{path}", self.public_url);
@@ -563,6 +574,45 @@ impl Connections {
     }
 }
 
+/// 93-auth H1: login `state_key`'s binding cookie, `__Host-busbar_connect_<tag>` (`Secure`) under an `https://`
+/// public URL, else `busbar_connect_<tag>`; `max_age` 0 clears it. `None` for a state naming no cookie.
+fn bind_cookie(public_url: &str, state_key: &str, value: &str, max_age: u64) -> Option<String> {
+    let (name, secure) = cookie_name(public_url, state_key)?;
+    Some(format!(
+        "{name}={value}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}{secure}"
+    ))
+}
+
+/// The cookie's name, tagged with `state_key`'s first 16 (base64url) characters so concurrent connect logins in one
+/// browser never overwrite each other's binding.
+fn cookie_name(public_url: &str, state_key: &str) -> Option<(String, &'static str)> {
+    let url_safe = |t: &&str| {
+        t.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    };
+    let tag = state_key.get(..16).filter(url_safe)?;
+    Some(match public_url.starts_with("https://") {
+        true => (format!("__Host-busbar_connect_{tag}"), "; Secure"),
+        false => (format!("busbar_connect_{tag}"), ""),
+    })
+}
+
+/// Login `state_key`'s binding cookie value in a `Cookie` header (empty when absent).
+fn presented_cookie<'c>(public_url: &str, state_key: &str, cookies: &'c str) -> &'c str {
+    let Some((name, _)) = cookie_name(public_url, state_key) else {
+        return "";
+    };
+    let mut pairs = cookies.split(';').filter_map(|c| c.trim().split_once('='));
+    pairs.find(|(k, _)| *k == name).map_or("", |(_, v)| v)
+}
+
+/// 88-multi-tenant M1: the caller a connection is kept for, a verified identity's `(provider, subject)` length-framed
+/// so two providers naming one subject never share a grant or a connect URL; a key's id as it is.
+#[must_use]
+pub fn caller_id(provider: Option<&str>, subject: &str) -> String {
+    provider.map_or_else(|| subject.into(), |p| format!("{}:{p}:{subject}", p.len()))
+}
+
 fn random_token<const N: usize>() -> Option<String> {
     let raw = busbar_crypto::random::<N>().ok()?;
     Some(base64url_encode(&raw))
@@ -614,20 +664,14 @@ fn grant_binding(plugin: &str, instance: &str, subject: &str, upstream: &str) ->
     ])
 }
 
-fn url_binding(id: &str) -> Option<Vec<u8>> {
-    framed_fields(&[b"connect-url", id.as_bytes()])
-}
-
-fn login_binding(state_key: &str) -> Option<Vec<u8>> {
-    framed_fields(&[b"login", state_key.as_bytes()])
-}
-
-/// rc1's `Bearer::parse`: whether a member's `Bearer` challenge names `error="insufficient_scope"` (the 403 step-up);
-/// `None` for any other scheme or past `L_CHALLENGE_MAX`. Core reads only its `error` (RFC 9110 s11.2 auth-params,
-/// a malformed tail ends the walk); the plugin's BEGIN reads the rest (L_CHALLENGE). Never logged.
-#[must_use]
-pub fn bearer_step_up(challenge: &str) -> Option<bool> {
-    Some(bearer_param(challenge, "error")?.as_deref() == Some("insufficient_scope"))
+impl_one! {
+    fn url_binding(id: &str) -> Option<Vec<u8>> { framed_fields(&[b"connect-url", id.as_bytes()]) }
+    fn login_binding(state_key: &str) -> Option<Vec<u8>> { framed_fields(&[b"login", state_key.as_bytes()]) }
+    /// rc1's `Bearer::parse`: whether a member's `Bearer` challenge names `error="insufficient_scope"` (the 403 step-up);
+    /// `None` for any other scheme or past `L_CHALLENGE_MAX`. Core reads only its `error` (RFC 9110 s11.2 auth-params,
+    /// a malformed tail ends the walk); the plugin's BEGIN reads the rest (L_CHALLENGE). Never logged.
+    #[must_use]
+    pub fn bearer_step_up(challenge: &str) -> Option<bool> { Some(bearer_param(challenge, "error")?.as_deref() == Some("insufficient_scope")) }
 }
 
 /// The first value of auth-param `name` in a member's `Bearer` challenge, a quoted one with its quoted-pairs undone
@@ -781,7 +825,8 @@ fn percent_decode(input: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{bearer_step_up, challenged, connect_fields, connect_row, framed_fields};
+    use super::{bearer_step_up, bind_cookie, caller_id, challenged, connect_fields, connect_row};
+    use super::{framed_fields, presented_cookie};
 
     #[test]
     fn a_bearer_challenge_and_connect_row_follow_rc1s_rules() {
@@ -832,5 +877,189 @@ mod tests {
         assert!(connect_fields(b"\0\0\0\x09short").is_none());
         let long = "a".repeat(1025);
         assert!(connect_row(["p", "i", "s", "u", &long]).is_none());
+    }
+
+    use std::{collections::BTreeSet, sync::Arc};
+
+    use super::{Connections, Ids};
+    use crate::journal::fixture::{run, store, Held};
+    use crate::store::{opened, CoreStore, PluginRecords};
+
+    const IDS: Ids<'static> = ("plane", "inst", "alice", "up");
+
+    /// Connection custody over the fixture store `id`, its grants sealed under `seal_key`.
+    fn custody(id: &str, seal_key: u8) -> (Connections, Arc<PluginRecords>, Arc<CoreStore>, Held) {
+        let (core, held) = store(id);
+        let records = Arc::new(PluginRecords::new(Arc::clone(&core), Some(&[7; 32])));
+        let c = Connections::new(
+            Arc::clone(&records),
+            &[seal_key; 32],
+            "https://busbar.example",
+            Vec::new(),
+            BTreeSet::new(),
+        );
+        (c.expect("custody"), records, core, held)
+    }
+
+    async fn grant(c: &Connections) -> Option<Option<Vec<u8>>> {
+        let (plugin, instance, subject, upstream) = IDS;
+        let read = c.read_grant(plugin, instance, subject, upstream).await;
+        read.map(|g| g.map(|g| g.to_vec()))
+    }
+
+    #[test]
+    fn a_forced_refresh_is_claimed_for_30_s_and_settles_to_a_d_marker_a_stale_one_drops() {
+        let (c, _, core, held) = custody("conn-refresh-claim", 9);
+        run(async {
+            let token = c.refresh_claim(IDS).await.expect("store").expect("claimed");
+            assert_eq!((token.first(), token.len()), (Some(&b'p'), 17));
+            // A second replica finds the in-flight `p…` claim, which stands 30 s (not the 15 min of a `d` marker).
+            assert_eq!(c.refresh_claim(IDS).await, Some(Err(token.clone())));
+            let now = core.now().await.expect("clock");
+            let rows: Vec<u64> = crate::audit::lock(&held)
+                .rows
+                .values()
+                .filter_map(|raw| opened(raw).filter(|(_, _, body)| *body == &token[..]))
+                .map(|(at, _, _)| at)
+                .collect();
+            assert_eq!(rows, [now + 30]);
+            // The refresh completed with grant `digest`: a second 401 on that grant finds `d<sha256>`.
+            let digest = busbar_crypto::sha256(b"grant-after-refresh");
+            assert!(c.refresh_swap(IDS, &token, Some(&digest)).await);
+            let marker = [&b"d"[..], &digest[..]].concat();
+            assert_eq!(c.refresh_claim(IDS).await, Some(Err(marker.clone())));
+            // A settlement holding the spent `p…` token neither releases nor overwrites the `d` marker.
+            assert!(!c.refresh_swap(IDS, &token, None).await);
+            assert_eq!(c.refresh_claim(IDS).await, Some(Err(marker.clone())));
+            // A stale `d` (another grant's) is dropped, so the next 401 refreshes again.
+            assert!(c.refresh_swap(IDS, &marker, None).await);
+            let again = c
+                .refresh_claim(IDS)
+                .await
+                .expect("store")
+                .expect("claimed again");
+            assert_ne!(again, token);
+        });
+    }
+
+    #[test]
+    fn a_grant_swap_holds_only_on_the_grant_it_saw_and_an_unopenable_row_is_kept() {
+        let (c, records, _, held) = custody("conn-swap-grant", 9);
+        let (plugin, instance, subject, upstream) = IDS;
+        run(async {
+            assert_eq!(grant(&c).await, Some(None));
+            assert!(
+                c.put_grant(plugin, instance, subject, upstream, b"g1")
+                    .await
+            );
+            // A settlement that saw another grant (a concurrent refresh or callback stored g1) changes nothing.
+            assert!(!c.swap_grant(IDS, b"other", b"g2").await);
+            assert!(!c.swap_grant(IDS, b"other", b"").await);
+            assert_eq!(grant(&c).await, Some(Some(b"g1".to_vec())));
+            assert!(c.swap_grant(IDS, b"g1", b"g2").await);
+            assert_eq!(grant(&c).await, Some(Some(b"g2".to_vec())));
+            // The stale settlement still holding g1 neither deletes nor overwrites g2.
+            assert!(!c.swap_grant(IDS, b"g1", b"").await);
+            assert!(!c.swap_grant(IDS, b"g1", b"g3").await);
+            assert_eq!(grant(&c).await, Some(Some(b"g2".to_vec())));
+
+            // A replica on the other side of a rolling deploy (another seal key) reads no grant, and neither deletes
+            // the row nor lets a swap touch it.
+            let rows = crate::audit::lock(&held).rows.clone();
+            let other = Connections::new(
+                records,
+                &[8; 32],
+                "https://busbar.example",
+                Vec::new(),
+                BTreeSet::new(),
+            );
+            let other = other.expect("custody");
+            assert_eq!(grant(&other).await, Some(None));
+            assert!(!other.swap_grant(IDS, b"g2", b"").await);
+            assert_eq!(crate::audit::lock(&held).rows, rows);
+            assert_eq!(grant(&c).await, Some(Some(b"g2".to_vec())));
+        });
+    }
+
+    #[test]
+    fn a_challenged_reauthorization_is_counted_three_times_and_the_fourth_is_capped() {
+        let (c, _, _, _) = custody("conn-challenges-spent", 9);
+        let challenge = "Bearer error=\"insufficient_scope\", scope=\"tools:write\"";
+        run(async {
+            assert_eq!(c.challenges_spent(IDS, challenge, false).await, Some(false));
+            for _ in 0..3 {
+                assert_eq!(c.challenges_spent(IDS, challenge, true).await, Some(false));
+            }
+            assert_eq!(c.challenges_spent(IDS, challenge, true).await, Some(true));
+            assert_eq!(c.challenges_spent(IDS, challenge, false).await, Some(true));
+            // Another scope set is counted apart.
+            let other = "Bearer error=\"insufficient_scope\", scope=\"tools:admin\"";
+            assert_eq!(c.challenges_spent(IDS, other, false).await, Some(false));
+        });
+    }
+
+    const STATE: &str = "AbCdEfGh-_123456rest-of-the-state-key";
+
+    #[test]
+    fn a_connect_login_is_bound_to_its_browser_by_a_cookie() {
+        assert_eq!(
+            bind_cookie("https://gw.example", STATE, "v", 600).as_deref(),
+            Some("__Host-busbar_connect_AbCdEfGh-_123456=v; Path=/; HttpOnly; SameSite=Lax; Max-Age=600; Secure")
+        );
+        assert_eq!(
+            bind_cookie("http://127.0.0.1:8080", STATE, "", 0).as_deref(),
+            Some("busbar_connect_AbCdEfGh-_123456=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0")
+        );
+        let jar = "a=1; __Host-busbar_connect_AbCdEfGh-_123456=tok; b=2";
+        assert_eq!(presented_cookie("https://gw.example", STATE, jar), "tok");
+        assert_eq!(
+            presented_cookie(
+                "https://gw.example",
+                STATE,
+                "busbar_connect_AbCdEfGh-_123456=tok"
+            ),
+            ""
+        );
+        assert_eq!(
+            presented_cookie(
+                "http://127.0.0.1",
+                STATE,
+                "busbar_connect_AbCdEfGh-_123456=tok"
+            ),
+            "tok"
+        );
+        assert_eq!(presented_cookie("http://127.0.0.1", STATE, ""), "");
+    }
+
+    #[test]
+    fn concurrent_connect_logins_in_one_browser_keep_their_own_cookies() {
+        let other = "ZyXwVuTs98765432rest";
+        let jar = "busbar_connect_AbCdEfGh-_123456=one; busbar_connect_ZyXwVuTs98765432=two";
+        assert_eq!(presented_cookie("http://127.0.0.1", STATE, jar), "one");
+        assert_eq!(presented_cookie("http://127.0.0.1", other, jar), "two");
+        // A state too short or carrying characters outside base64url names no cookie (nothing reaches Set-Cookie).
+        for bad in ["short", "AbCdEfGh;Path=/x", "AbCdEfGh\r\n123456"] {
+            assert_eq!(bind_cookie("http://127.0.0.1", bad, "", 0), None, "{bad:?}");
+            assert_eq!(presented_cookie("http://127.0.0.1", bad, jar), "");
+        }
+    }
+
+    #[test]
+    fn a_callers_connection_is_kept_under_its_provider_framed_identity() {
+        assert_eq!(caller_id(None, "vk_1"), "vk_1");
+        assert_eq!(caller_id(Some("corp"), "alice"), "4:corp:alice");
+        assert_ne!(
+            caller_id(Some("corp"), "alice"),
+            caller_id(Some("okta"), "alice")
+        );
+        assert_ne!(caller_id(Some("a:b"), "c"), caller_id(Some("a"), "b:c"));
+        assert_ne!(caller_id(Some("corp"), "vk_1"), caller_id(None, "vk_1"));
+        for reserved in ["vk_1", "user:bob", "group:eng"] {
+            assert!(
+                crate::token_exchange::reserved_subject(reserved),
+                "{reserved}"
+            );
+        }
+        assert!(!crate::token_exchange::reserved_subject("alice"));
     }
 }

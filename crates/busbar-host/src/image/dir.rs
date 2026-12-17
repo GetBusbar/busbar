@@ -7,10 +7,8 @@
 //! its digest and the trust evaluation are busbar-artifact-verifier's, reused byte-identical; every text here is
 //! rc1's.
 
-use std::{
-    collections::BTreeMap,
-    path::{Path, PathBuf},
-};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 use busbar_artifact_verifier::release_trust::wire::read_seal;
 use busbar_artifact_verifier::sign::{
@@ -33,12 +31,11 @@ use busbar_plugin_sdk::ffi::KindCode;
 /// Built-in non-plugin auth chain words owned by core (`anonymous` open relay, `keys` virtual keys).
 const CORE_CHAIN_WORDS: [&str; 2] = ["anonymous", "keys"];
 
-fn has_linked(linked: &[Image], kind: KindCode, word: &str) -> bool {
-    linked.iter().any(|i| i.kind == kind && i.answers_to(word))
-}
-
-fn is_operator(i: &Image) -> bool {
-    i.kind == KindCode::Auth && i.masks().1 & busbar_plugin_sdk::auth::FB_OPERATOR != 0
+impl_one! {
+    fn has_linked(linked: &[Image], kind: KindCode, word: &str) -> bool { linked.iter().any(|i| i.kind == kind && i.answers_to(word)) }
+    fn is_operator(i: &Image) -> bool { i.kind == KindCode::Auth && i.masks().1 & busbar_plugin_sdk::auth::FB_OPERATOR != 0 }
+    /// The trust policy the block states (rc1's `TrustPolicy::from_config` with no rollback pin).
+    fn policy(p: &Plugins) -> Result<TrustPolicy, String> { policy_with(p, &BTreeMap::new(), 0, false) }
 }
 
 fn builtin_identity_words(linked: &[Image]) -> Vec<String> {
@@ -125,21 +122,20 @@ struct Found {
     manifest: Option<Manifest>,
     lib: Vec<u8>,
     verdict: Result<Verdict, Refused>,
+    /// The FIPS backend's tier for a ready tarball (none off a FIPS backend).
+    fips: Option<crate::image::FipsTier>,
 }
 
 impl Found {
-    /// The manifest of a ready tarball.
-    fn ready(&self) -> Option<&Manifest> {
-        self.manifest.as_ref().filter(|_| self.verdict.is_ok())
-    }
-    fn invalid(file: String, why: String) -> Self {
-        Self {
-            file,
-            archive_sha256: String::new(),
-            manifest: None,
-            lib: Vec::new(),
-            verdict: Err(Refused::Invalid(why)),
-        }
+    impl_one! {
+        /// The manifest of a ready tarball.
+        fn ready(&self) -> Option<&Manifest> { self.manifest.as_ref().filter(|_| self.verdict.is_ok()) }
+        fn invalid(file: String, why: String) -> Self { Self { file, archive_sha256: String::new(), manifest: None, lib: Vec::new(), verdict: Err(Refused::Invalid(why)), fips: None } }
+        /// BUSBAR-6022: a ready tarball a FIPS backend does not verify still loads under `plugins.trust.fips_strict:
+        /// false`, called out (indented as `--validate` lists it) in `--validate`, `--list-plugins` and the boot log.
+        fn callout(&self) -> Option<String> { let (m, (s, why)) = (self.ready()?, self.fips.as_ref().filter(|t| t.0 != "fips_verified")?); Some(format!("    BUSBAR-6022: plugin '{}' (alias '{}', file '{}', status={s}): {}", m.name, m.alias, self.file, why.as_deref().unwrap_or("not verified as FIPS-compliant"))) }
+        /// A ready tarball just admitted: its BUSBAR-6022 warning in the boot log, and its tier for the admin answers.
+        fn admitted(&self, name: &str) { if let Some(c) = self.callout() { eprintln!(" WARN busbar: {}", c.trim_start()); } crate::image::note_fips(name, self.fips.clone()); }
     }
 }
 
@@ -183,11 +179,6 @@ pub(crate) fn policy_with(
     Ok(pol)
 }
 
-/// The trust policy the block states (rc1's `TrustPolicy::from_config` with no rollback pin).
-fn policy(p: &Plugins) -> Result<TrustPolicy, String> {
-    policy_with(p, &BTreeMap::new(), 0, false)
-}
-
 #[cfg(feature = "test-harness")]
 fn harness_key(mut pol: TrustPolicy) -> Result<TrustPolicy, String> {
     let Ok(hex) = std::env::var("BUSBAR_TEST_HARNESS_FIRST_PARTY_KEY") else {
@@ -213,10 +204,8 @@ fn discover(dir: &Path) -> Result<Vec<PathBuf>, String> {
         let path = entry
             .map_err(|e| format!("error reading plugins dir {}: {e}", dir.display()))?
             .path();
-        let named = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(tarball::is_plugin_tarball);
+        let leaf = path.file_name().and_then(|n| n.to_str());
+        let named = leaf.is_some_and(tarball::is_plugin_tarball);
         if named && path.is_file() {
             out.push(path);
         }
@@ -241,11 +230,8 @@ fn read_capped(path: &Path) -> Result<Vec<u8>, String> {
 
 /// Phases 1 and 2 over one tarball, in memory: nothing is opened.
 fn examine(path: &Path, policy: &TrustPolicy) -> Found {
-    let file = path
-        .file_name()
-        .and_then(|f| f.to_str())
-        .unwrap_or("plugin")
-        .to_owned();
+    let leaf = path.file_name().and_then(|f| f.to_str());
+    let file = leaf.unwrap_or("plugin").to_owned();
     let raw = match read_capped(path) {
         Ok(b) => b,
         Err(reason) => return Found::invalid(file, reason),
@@ -256,12 +242,14 @@ fn examine(path: &Path, policy: &TrustPolicy) -> Found {
         Err(reason) => return Found::invalid(file, reason),
     };
     let (manifest, lib) = (unpacked.manifest, unpacked.lib_bytes);
-    let verdict =
+    let (verdict, fips) =
         match sign::validate_structure(&manifest, &lib, &supported_abi, sign::HOST_IDENTITY) {
-            Err(r) if digest_mismatch(&manifest, &lib) => Err(Refused::Tampered(r)),
-            Err(r) => Err(Refused::Invalid(r)),
-            Ok(()) => sign::evaluate(&lib, &manifest, policy)
-                .map_err(|rej| Refused::Skipped(rej.kind, rej.reason)),
+            Err(r) if digest_mismatch(&manifest, &lib) => (Err(Refused::Tampered(r)), None),
+            Err(r) => (Err(Refused::Invalid(r)), None),
+            Ok(()) => match sign::evaluate_with_fips(&lib, &manifest, policy, false) {
+                Ok((v, _, f)) => (Ok(v), f.map(|f| (f.status.as_str(), f.reason))),
+                Err(rej) => (Err(Refused::Skipped(rej.kind, rej.reason)), None),
+            },
         };
     Found {
         file,
@@ -269,6 +257,7 @@ fn examine(path: &Path, policy: &TrustPolicy) -> Found {
         manifest: Some(manifest),
         lib,
         verdict,
+        fips,
     }
 }
 
@@ -289,13 +278,9 @@ fn claimed_words(m: &Manifest) -> Vec<&str> {
     let mut words = Vec::new();
     for cand in m.identities() {
         words.push(cand);
-        if let Some(s) = cand.strip_prefix("busbar-").filter(|s| !s.is_empty()) {
-            words.push(s);
-        }
+        words.extend(cand.strip_prefix("busbar-").filter(|s| !s.is_empty()));
         for p in prefixes {
-            if let Some(s) = cand.strip_prefix(p).filter(|s| !s.is_empty()) {
-                words.push(s);
-            }
+            words.extend(cand.strip_prefix(p).filter(|s| !s.is_empty()));
         }
     }
     words
@@ -382,10 +367,8 @@ fn require(
             m.name, f.file
         ));
     }
-    let loadable: Vec<&str> = found
-        .iter()
-        .filter_map(|f| f.ready().map(|m| m.name.as_str()))
-        .collect();
+    let ready = found.iter().filter_map(|f| f.ready());
+    let loadable: Vec<&str> = ready.map(|m| m.name.as_str()).collect();
     Err(format!(
         "no plugin matching {subject} is installed in '{dir}' (plugins ARE enabled; loadable: [{}]). Two things \
          to check: is the plugin subsystem enabled? (it is) \u{2014} and is the signed {label}tarball actually IN the \
@@ -404,12 +387,8 @@ pub fn preflight(p: &Plugins, linked: &[Image]) -> Result<Vec<String>, String> {
         .as_deref()
         .filter(|s| !has_linked(linked, KindCode::Store, s));
     let is_auth = |m: &str| CORE_CHAIN_WORDS.contains(&m) || has_linked(linked, KindCode::Auth, m);
-    let chain: Vec<&str> = p
-        .chain
-        .iter()
-        .map(String::as_str)
-        .filter(|m| !is_auth(m))
-        .collect();
+    let words = p.chain.iter().map(String::as_str);
+    let chain: Vec<&str> = words.filter(|m| !is_auth(m)).collect();
     let mut hooks: Vec<&str> = p
         .hooks
         .iter()
@@ -481,19 +460,13 @@ pub fn preflight(p: &Plugins, linked: &[Image]) -> Result<Vec<String>, String> {
         .collect();
     errors.extend(conflicts(&found).into_iter().map(|(text, _)| text));
     if !errors.is_empty() {
-        return Err(format!(
-            "plugin validation failed:\n  - {}",
-            errors.join("\n  - ")
-        ));
+        let tail = errors.join("\n  - ");
+        return Err(format!("plugin validation failed:\n  - {tail}"));
     }
     if let Some(s) = store {
         let subj = format!("store.module: '{s}'");
-        require(
-            &found,
-            dir,
-            s,
-            ("store", &subj, "a store plugin", "", STORE_REMEDY),
-        )?;
+        let what = ("store", subj.as_str(), "a store plugin", "", STORE_REMEDY);
+        require(&found, dir, s, what)?;
     }
     for a in &chain {
         let subj = format!("auth.chain module '{a}'");
@@ -530,6 +503,7 @@ pub fn preflight(p: &Plugins, linked: &[Image]) -> Result<Vec<String>, String> {
         skipped.len()
     )];
     lines.extend(skipped);
+    lines.extend(found.iter().filter_map(Found::callout));
     Ok(lines)
 }
 
@@ -634,10 +608,10 @@ pub fn inventory(p: &Plugins) -> Result<String, String> {
             None if !p.enabled && ok => "ready (inert: plugins.enabled is false)".into(),
             None => status,
         };
-        out.push_str(&format!(
-            "{:<34} {n:<24} {a:<12} {k:<6} {v:<9} {sig:<24} {st}\n",
-            f.file
-        ));
+        let file = &f.file;
+        let line = format!("{file:<34} {n:<24} {a:<12} {k:<6} {v:<9} {sig:<24} {st}\n");
+        out.push_str(&line);
+        out.extend(f.callout().map(|c| c + "\n"));
     }
     Ok(out)
 }
@@ -789,8 +763,68 @@ pub fn load_ready(
             trusted,
             keys_version,
         )?;
+        f.admitted(&manifest.name);
         loaded.push(img);
         slot = slot.saturating_add(1);
     }
     Ok(loaded)
+}
+
+#[cfg(test)]
+mod fips_callout_tests {
+    use super::{Found, Manifest, Verdict};
+    use busbar_artifact_verifier::sign::AllowReason;
+
+    fn found(fips: Option<crate::image::FipsTier>) -> Found {
+        let manifest = Manifest {
+            name: "acme-store-x".into(),
+            alias: "x".into(),
+            ..Manifest::default()
+        };
+        let allow = AllowReason::Untrusted;
+        Found {
+            file: "acme-store-x.tar.gz".into(),
+            archive_sha256: String::new(),
+            manifest: Some(manifest),
+            lib: Vec::new(),
+            verdict: Ok(Verdict::Allowed {
+                reason: "unsigned".into(),
+                allow,
+            }),
+            fips,
+        }
+    }
+
+    /// BUSBAR-6022: a ready tarball a FIPS backend does not verify (admitted under `fips_strict: false`) is called
+    /// out by name, alias, file and tier in `--validate`'s indentation; a verified one, one off a FIPS backend and
+    /// a refused one are not. Admitting it records its tier for the admin answers and the audit rows.
+    #[test]
+    fn an_unverified_ready_tarball_is_called_out_and_its_tier_recorded_when_admitted() {
+        let why = Some("cannot be verified as FIPS-compliant".to_owned());
+        let unverified = found(Some(("unverified", why)));
+        assert_eq!(
+            unverified.callout().as_deref(),
+            Some(
+                "    BUSBAR-6022: plugin 'acme-store-x' (alias 'x', file 'acme-store-x.tar.gz', \
+                 status=unverified): cannot be verified as FIPS-compliant"
+            )
+        );
+        let known = found(Some(("known_non_fips", None))).callout();
+        assert!(
+            known.is_some_and(
+                |c| c.ends_with("status=known_non_fips): not verified as FIPS-compliant")
+            ),
+            "a tier without a notice still names why"
+        );
+        assert_eq!(found(Some(("fips_verified", None))).callout(), None);
+        assert_eq!(found(None).callout(), None, "off a FIPS backend");
+        let refused = Found::invalid("bad.tar.gz".into(), "no manifest".into());
+        assert_eq!(refused.callout(), None, "a refused tarball never loads");
+
+        unverified.admitted("acme-store-x-admitted");
+        assert_eq!(
+            crate::image::fips_of("acme-store-x-admitted").map(|t| t.0),
+            Some("unverified")
+        );
+    }
 }

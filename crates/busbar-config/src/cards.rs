@@ -43,12 +43,8 @@ impl Settled {
             for (m, (lane, units)) in lanes.iter().enumerate() {
                 let _ = write!(out, "{}{}:{{", if m == 0 { "" } else { "," }, quoted(lane));
                 for (u, (unit, rate)) in units.iter().enumerate() {
-                    let _ = write!(
-                        out,
-                        "{}{}:{rate}",
-                        if u == 0 { "" } else { "," },
-                        quoted(unit)
-                    );
+                    let comma = if u == 0 { "" } else { "," };
+                    let _ = write!(out, "{comma}{}:{rate}", quoted(unit));
                 }
                 out.push('}');
             }

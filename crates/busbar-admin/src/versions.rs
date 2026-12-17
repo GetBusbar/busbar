@@ -191,9 +191,8 @@ impl Versions {
 }
 
 fn unknown(version: u64) -> Answer {
-    Answer::unknown(format!(
-        "config version {version} (pruned or never recorded)"
-    ))
+    let what = format!("config version {version} (pruned or never recorded)");
+    Answer::unknown(what)
 }
 
 impl Admin {
@@ -251,11 +250,8 @@ impl Admin {
             target.hooks,
             target.global_hooks,
         );
-        Answer::new(
-            200,
-            format!(r#"{{"restored_version":{version},"config_version":{next}}}"#),
-        )
-        .tagged(self.etag())
+        let body = format!(r#"{{"restored_version":{version},"config_version":{next}}}"#);
+        Answer::new(200, body).tagged(self.etag())
     }
 
     pub(crate) fn hooks(&self) -> Answer {

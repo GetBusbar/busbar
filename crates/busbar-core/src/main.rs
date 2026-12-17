@@ -16,10 +16,8 @@ use std::process::ExitCode;
 include!(concat!(env!("OUT_DIR"), "/linked.rs"));
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args_os()
-        .skip(1)
-        .map(|a| a.to_string_lossy().into_owned())
-        .collect();
+    let rest = std::env::args_os().skip(1);
+    let args: Vec<String> = rest.map(|a| a.to_string_lossy().into_owned()).collect();
     let hooks = busbar_core::MigrationHooks {
         plan: busbar_migrate::plan_file,
         write_back: busbar_migrate::write_back_file,

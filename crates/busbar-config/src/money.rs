@@ -5,10 +5,8 @@
 //! (lifted off the block before the plane opens; 1.5.5's root `rate_card` and `per_request_fee` for the legacy
 //! plane), and the `groups:` limits Admit holds a key's group and its ancestors to.
 
-use crate::load::DocExt as _;
+use crate::load::{document, DocExt as _, Settled};
 use busbar_plugin_sdk::yaml::prelude::*;
-
-use crate::load::{document, Settled};
 
 /// A plane's rate card: each lane's (member's) per-unit rate of each usage class, in nano-units of the cost unit
 /// (the rate card's micro-unit figure times 1,000), and the flat fee per billable request in minor units.
@@ -93,12 +91,10 @@ impl Per {
             .find(|(_, w, _)| *w == word)
             .map(|(p, _, _)| *p)
     }
-    pub fn word(self) -> &'static str {
-        PER_TABLE[self as usize].1
-    }
-    /// Window length in seconds (`total`: none).
-    pub fn seconds(self) -> Option<u64> {
-        PER_TABLE[self as usize].2
+    impl_one! {
+        pub fn word(self) -> &'static str { PER_TABLE[self as usize].1 }
+        /// Window length in seconds (`total`: none).
+        pub fn seconds(self) -> Option<u64> { PER_TABLE[self as usize].2 }
     }
 }
 
@@ -216,6 +212,15 @@ pub(crate) fn judge_groups(doc: &Value, out: &mut Vec<String>) {
         for limit in own.chain(child.into_iter().flatten()) {
             if limit.get("per").is_some_and(bad) {
                 out.push(format!("groups.{name}.limits: invalid `per` (expected minute, hour, day, month, or total)"));
+            }
+            // One entry is one limit: a second metric on it would be dropped, so it is refused.
+            if METRICS[..4]
+                .iter()
+                .filter(|(_, w)| limit.get(*w).is_some())
+                .count()
+                > 1
+            {
+                out.push(format!("groups.{name}.limits: an entry names more than one of requests, tokens, budget and concurrent; write one entry per limit"));
             }
         }
     }
@@ -369,6 +374,14 @@ pub fn parse_frozen_groups(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// The `groups.*.limits` keys [`parse_limit_groups`] reads as a limit's shape, never as a unit name.
+const LIMIT_META: &str = "per action on_exceeded on_exhaust on_exhaustion on_session_exhaust downgrade_to member_set reserve of amount hard soft burst mode window currency";
+
+/// Whether [`parse_limit_groups`] reads `key` itself (a metric word or [`LIMIT_META`]); any other key names a unit.
+pub fn limit_word(key: &str) -> bool {
+    Metric::of(key).is_some() || LIMIT_META.split(' ').any(|w| w == key)
+}
+
 /// [`Settled::limit_groups`] of the config document `text`.
 pub fn parse_limit_groups(text: &str) -> Vec<Group> {
     let Ok(doc) = document(text) else {
@@ -403,11 +416,10 @@ pub fn parse_limit_groups(text: &str) -> Vec<Group> {
             ) {
                 limit_for("amount", Some(of), amt, per)
             } else {
-                const META: &str = "per action on_exceeded on_exhaust on_exhaustion on_session_exhaust downgrade_to member_set reserve of amount hard soft burst mode window currency";
                 limit.as_mapping().and_then(|map| {
                     map.iter().find_map(|(k, v)| {
                         let k = k.as_str()?;
-                        (!META.split(' ').any(|w| w == k)).then_some(Limit::on_unit(
+                        (!LIMIT_META.split(' ').any(|w| w == k)).then_some(Limit::on_unit(
                             k,
                             v.as_u64()?,
                             per,

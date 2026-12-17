@@ -90,25 +90,26 @@ const ADMIN: &str = "admin";
 
 static PLANE_NAMES: OnceLock<&'static [(&'static str, &'static str)]> = OnceLock::new();
 
-/// Registers the distribution's plane root terms and instance names.
-pub fn register_plane_names(names: &'static [(&'static str, &'static str)]) {
-    if !names.is_empty() {
-        let _ = PLANE_NAMES.set(names);
-    }
-}
-
-/// The first plane root term in the distribution's linked table.
-pub fn first_plane_term() -> Option<&'static str> {
-    PLANE_NAMES.get()?.first().map(|&(term, _)| term)
+impl_one! {
+    /// Registers the distribution's plane root terms and instance names.
+    pub fn register_plane_names(names: &'static [(&'static str, &'static str)]) { if !names.is_empty() { let _ = PLANE_NAMES.set(names); } }
+    /// The first plane root term in the distribution's linked table.
+    pub fn first_plane_term() -> Option<&'static str> { PLANE_NAMES.get()?.first().map(|&(term, _)| term) }
+    /// A budget cell's requests.
+    fn requests_of(cell: &money::Use, n: u128) -> u128 { n * u128::from(cell.counter == money::Counter::Requests) }
+    /// The bucket `limit` of `group` counts in (a limit with no window word counts for all time).
+    fn bucket_of(group: &Group, limit: &Limit) -> String { bucket_id(&group.name, limit.per.unwrap_or(Per::Total).word(), None) }
+    /// The position a `/records` cursor (or a records stream's `Last-Event-ID`) names: the next record's sequence.
+    pub fn record_position(cursor: &str) -> Option<u64> { let (_, next) = cursor.strip_prefix("rc1.")?.split_once('.')?; next.parse().ok() }
+    /// A JSON string, or `null`.
+    fn opt(text: Option<&str>) -> String { text.map_or_else(|| "null".to_owned(), quote) }
 }
 
 /// The instance name for the plane whose root term is `term` (the plane's key: the lane's prefix).
 pub fn instance_of(term: &str) -> &str {
     if let Some(names) = PLANE_NAMES.get() {
-        return names
-            .iter()
-            .find_map(|&(root, name)| (root == term).then_some(name))
-            .unwrap_or(term);
+        let hit = names.iter().find_map(|&(r, n)| (r == term).then_some(n));
+        return hit.unwrap_or(term);
     }
     use crate::frozen_customer_text as f;
     match term {
@@ -248,6 +249,22 @@ pub struct Refused {
     pub unit_budget: bool,
 }
 
+/// One plane-emitted audit row: outcome, action, resource, actor, the unit's id and its plane instance.
+type PlaneRow = (&'static str, String, String, String, String, String);
+
+fn plane_row(r: &PlaneRow) -> AdminRow<'_> {
+    AdminRow {
+        outcome: r.0,
+        action: &r.1,
+        resource: &r.2,
+        actor: &r.3,
+        request_id: Some(&r.4),
+        kind: Some("plane"),
+        instance: Some(&r.5),
+        ..AdminRow::default()
+    }
+}
+
 /// Two-level budget index `(bucket -> window_start -> Use -> total)` for O(1)-ish zero-alloc `use_sum`.
 type UseIndex = BTreeMap<String, BTreeMap<u64, BTreeMap<money::Use, u128>>>;
 
@@ -255,7 +272,7 @@ type UseIndex = BTreeMap<String, BTreeMap<u64, BTreeMap<money::Use, u128>>>;
 #[derive(Debug, Default)]
 struct State {
     seq: u64,
-    sealed: VecDeque<Sealed>,
+    sealed: VecDeque<Arc<Sealed>>,
     /// Each `requests` limit's window start and count, indexed by group name then limit position.
     admitted: BTreeMap<String, Vec<(u64, u128)>>,
     /// Each group's requests in flight.
@@ -337,6 +354,8 @@ pub struct Ledger {
     drained: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
     /// Units queued on the request path awaiting batched linking and sealing.
     intake: Mutex<Vec<(Unit, u64)>>,
+    /// The plane audit rows sealed units carried, awaiting the notary's journal write ([`PlaneRow`]).
+    plane_rows: Mutex<Vec<PlaneRow>>,
     /// Count of units currently waiting in `intake`.
     intake_len: AtomicUsize,
     /// True while a drain is committing an intake batch into `state`.
@@ -454,12 +473,7 @@ fn next_trace_id() -> u64 {
     });
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let seq = NEXT.fetch_add(1, Ordering::Relaxed);
-    let id = *SEED ^ seq.wrapping_mul(0x517c_c1b7_2722_0a95);
-    if id == 0 {
-        1
-    } else {
-        id
-    }
+    (*SEED ^ seq.wrapping_mul(0x517c_c1b7_2722_0a95)).max(1)
 }
 
 fn emit_one_span(
@@ -471,10 +485,8 @@ fn emit_one_span(
     (set_name, req_id, extra_attrs): (&str, &str, &[(String, String)]),
 ) {
     let (trace_id, span_id, parent_span_id) = ids;
-    let (start_ns, busy_ns) = (
-        start_us.saturating_mul(1_000),
-        duration_us.saturating_mul(1_000),
-    );
+    let start_ns = start_us.saturating_mul(1_000);
+    let busy_ns = duration_us.saturating_mul(1_000);
     let end_ns = start_ns.saturating_add(busy_ns);
     let parent_kv = parent_span_id
         .map(|p| format!(r#","parent_span_id":"{p:016x}""#))
@@ -603,32 +615,25 @@ impl Ledger {
         }
     }
 
-    /// Attaches or clears the `STREAM_AUDIT` exporter sink (`ExportHub`).
-    pub fn set_audit_sink(&self, sink: Option<Arc<crate::export::AuditSink>>) {
-        self.audit_sink.store(sink);
-    }
-
-    /// Attaches or clears the telemetry [`crate::export::ExportHub`] (`STREAM_LOGS` / `STREAM_TRACES`).
-    pub fn set_exports(&self, hub: Option<Arc<crate::export::ExportHub>>) {
-        self.exports.store(hub);
-    }
-
-    /// Sets the node's audit chain name (configured `node.id`, default `"admin"`).
-    pub fn set_chain_name(&self, name: &str) {
-        self.journal.set_chain_name(name);
-    }
-
-    /// Hydrates and persists the admin/node audit journal in `store`.
-    pub fn attach_journal_store(&self, store: Arc<crate::store::CoreStore>) -> Result<(), String> {
-        self.journal.attach_store(store)
-    }
-
-    fn state(&self) -> MutexGuard<'_, State> {
-        lock(&self.state)
-    }
-
-    fn tree(&self) -> RwLockReadGuard<'_, Tree> {
-        read(&self.tree)
+    impl_one! {
+        /// Attaches or clears the `STREAM_AUDIT` exporter sink (`ExportHub`).
+        pub fn set_audit_sink(&self, sink: Option<Arc<crate::export::AuditSink>>) { self.audit_sink.store(sink); }
+        /// Attaches or clears the telemetry [`crate::export::ExportHub`] (`STREAM_LOGS` / `STREAM_TRACES`).
+        pub fn set_exports(&self, hub: Option<Arc<crate::export::ExportHub>>) { self.exports.store(hub); }
+        /// Sets the node's audit chain name (configured `node.id`, default `"admin"`).
+        pub fn set_chain_name(&self, name: &str) { self.journal.set_chain_name(name); }
+        /// Hydrates and persists the admin/node audit journal in `store`.
+        pub fn attach_journal_store(&self, store: Arc<crate::store::CoreStore>) -> Result<(), String> { self.journal.attach_store(store) }
+        fn state(&self) -> MutexGuard<'_, State> { lock(&self.state) }
+        fn tree(&self) -> RwLockReadGuard<'_, Tree> { read(&self.tree) }
+        /// The rate era in force at `at_ms` (rc1's `RawRateEra`): its effective start and the version metering rows name it
+        /// by (`busbar.rate_card.entry.v1:<id>`). `None` before the history is read.
+        pub fn era(&self, at_ms: u64) -> Option<(u64, String)> { Self::era_at(&lock(&self.staged), &read(&self.prices), at_ms) }
+        /// The budget windows current at `now` (seconds), for boot's read of every node's usage.
+        fn budget_windows(&self, now: u64) -> Vec<u64> { budget_windows(&self.tree().groups, now) }
+        /// The held chain line at `seq` as the exporter reads it, for a gap's resend
+        /// ([`crate::export::ExportHub::replay_audit`]).
+        pub fn audit_event(&self, seq: u64) -> Option<crate::export::AuditEvent> { self.state().chain.event(seq, self.boot_nonce.to_be_bytes()) }
     }
 
     /// Units sealed from now on are priced on `cards` and counted by `sums` (boot, an apply or a reload); the sealed
@@ -646,14 +651,11 @@ impl Ledger {
         *write(&self.attributes) = attributes;
     }
 
-    /// The ledger things (`instance`, class) the opened planes state (D_LEDGER).
-    pub fn declare(&self, things: Vec<(String, String)>) {
-        *write(&self.things) = things;
-    }
-
-    /// The per-call unit estimates (`expected_units`) configured across planes.
-    pub fn set_expected(&self, expected: Vec<(String, u64)>) {
-        *write(&self.expected) = expected;
+    impl_one! {
+        /// The ledger things (`instance`, class) the opened planes state (D_LEDGER).
+        pub fn declare(&self, things: Vec<(String, String)>) { *write(&self.things) = things; }
+        /// The per-call unit estimates (`expected_units`) configured across planes.
+        pub fn set_expected(&self, expected: Vec<(String, u64)>) { *write(&self.expected) = expected; }
     }
 
     /// The rate cards the configuration resolved (`Settled::rate_card_bytes` of the opened planes' terms; boot, an apply or a
@@ -670,12 +672,6 @@ impl Ledger {
             return;
         }
         self.stage(&book, sheet, actor);
-    }
-
-    /// The rate era in force at `at_ms` (rc1's `RawRateEra`): its effective start and the version metering rows name it
-    /// by (`busbar.rate_card.entry.v1:<id>`). `None` before the history is read.
-    pub fn era(&self, at_ms: u64) -> Option<(u64, String)> {
-        Self::era_at(&lock(&self.staged), &read(&self.prices), at_ms)
     }
 
     /// `GET /ledger/rate-history` (rc1's `rate_history_page`): one page of the history as the store holds it, read
@@ -822,13 +818,10 @@ impl Ledger {
         }
     }
 
-    fn sums(&self) -> RwLockReadGuard<'_, Vec<UnitSum>> {
-        read(&self.sums)
-    }
-
-    /// The admin generation the group tree was last taken at.
-    pub fn generation(&self) -> u64 {
-        self.tree().generation
+    impl_one! {
+        fn sums(&self) -> RwLockReadGuard<'_, Vec<UnitSum>> { read(&self.sums) }
+        /// The admin generation the group tree was last taken at.
+        pub fn generation(&self) -> u64 { self.tree().generation }
     }
 
     /// Admit judges against `groups` from now on, `frozen` refused outright (taken at admin `generation`).
@@ -839,11 +832,6 @@ impl Ledger {
             groups,
             frozen,
         };
-    }
-
-    /// The budget windows current at `now` (seconds), for boot's read of every node's usage.
-    fn budget_windows(&self, now: u64) -> Vec<u64> {
-        budget_windows(&self.tree().groups, now)
     }
 
     /// Whether units are still queued or draining, re-checked under the state lock; bounded to 4 flushes so a
@@ -1096,10 +1084,8 @@ impl Ledger {
             }
         }
         let enabled = !tree.frozen.iter().any(|frozen| frozen == name);
-        let mut out = format!(
-            r#"{{"group":{},"enabled":{enabled},"buckets":["#,
-            quote(name)
-        );
+        let named = quote(name);
+        let mut out = format!(r#"{{"group":{named},"enabled":{enabled},"buckets":["#);
         // Lock order everywhere: tree, sums, then state.
         let (sums, state, cards) = (self.sums(), self.state(), read(&self.cards));
         for (n, window) in windows.into_iter().enumerate() {
@@ -1112,11 +1098,11 @@ impl Ledger {
             let requests = u64::try_from(use_sum(&state, &bucket, start, true, &requests_of))
                 .unwrap_or(u64::MAX);
             let cents = spent / NANOS_PER_MINOR;
+            // A unit limit (`{budget: 400, of: points}`) is no money, request or token cap.
             let cap_of = |metric: Metric| {
-                group
-                    .limits
-                    .iter()
-                    .find(|l| l.metric == metric && l.per.unwrap_or(Per::Total) == window)
+                let cap = |l: &&Limit| l.metric == metric && l.unit.is_none();
+                let mut caps = group.limits.iter().filter(cap);
+                caps.find(|l| l.per.unwrap_or(Per::Total) == window)
                     .map(|l| l.amount)
             };
             let _ = write!(
@@ -1225,6 +1211,25 @@ impl Ledger {
         self.intake_draining.store(false, Ordering::Release);
     }
 
+    /// The notary's drain: the queued units sealed, then the plane audit rows they carried journaled, off the
+    /// request path (a sync journal write blocks the serving runtime's thread on its store round trips).
+    pub(super) async fn drain_intake(&self) {
+        self.flush_intake();
+        let rows = std::mem::take(&mut *lock(&self.plane_rows));
+        for row in &rows {
+            self.admin_typed_async(&plane_row(row)).await;
+        }
+    }
+
+    /// Sends the chain's tip line to the `STREAM_AUDIT` exporter, when one is attached.
+    fn export_tip(&self, chain: &chain::Chain) {
+        if let Some(sink) = self.audit_sink.load().as_deref() {
+            if let Some(ev) = chain.event(chain.seq, self.boot_nonce.to_be_bytes()) {
+                sink.send(ev);
+            }
+        }
+    }
+
     fn era_at(staged: &[prices::Entry], book: &prices::Book, at_ms: u64) -> Option<(u64, String)> {
         if staged.is_empty() && book.entries.is_empty() {
             return None;
@@ -1234,10 +1239,8 @@ impl Ledger {
             .rev()
             .find(|e| e.from <= at_ms)
             .map(|e| {
-                (
-                    e.from,
-                    format!("{}{}", prices::VERSION_PREFIX, prices::id(&e.key)),
-                )
+                let id = format!("{}{}", prices::VERSION_PREFIX, prices::id(&e.key));
+                (e.from, id)
             })
             .or_else(|| book.era(at_ms))
     }
@@ -1264,14 +1267,9 @@ impl Ledger {
             }
         }
         for (c, d) in uses {
-            let live = state
-                .live_use
-                .entry(c.bucket.clone())
-                .or_default()
-                .entry(c.window)
-                .or_default()
-                .entry(c.clone())
-                .or_default();
+            let by_bucket = state.live_use.entry(c.bucket.clone()).or_default();
+            let by_window = by_bucket.entry(c.window).or_default();
+            let live = by_window.entry(c.clone()).or_default();
             *live = live.saturating_add(d.unsigned_abs());
             if store {
                 let slot = state.pending.entry(money::Row::Use(c)).or_default();
@@ -1334,11 +1332,10 @@ impl Ledger {
             prepared.push((unit, linked_ms, fee_count, costs, era, buckets));
         }
         drop((prices_book, staged, tree, declared, cards));
-        // PERF-1-AUDIT C.2: a unit's plane-emitted audit evidence precedes its sealed record.
-        for (unit, ..) in &prepared {
-            if unit.plane_audits.is_empty() {
-                continue;
-            }
+        // PERF-1-AUDIT C.2: a unit's plane-emitted audit evidence is queued before its sealed record, and journaled by
+        // the notary ([`Ledger::drain_intake`]); with no notary running, here.
+        let mut rows = Vec::new();
+        for (unit, ..) in prepared.iter().filter(|(u, ..)| !u.plane_audits.is_empty()) {
             let unit_id = format!(
                 "node_{:016x}.{:032x}.{}",
                 self.node, self.boot_nonce, unit.request_id
@@ -1350,23 +1347,21 @@ impl Ledger {
                     busbar_plugin_sdk::plane::AUDIT_DEGRADED => "degraded",
                     _ => "rejected",
                 };
-                self.admin_typed(&AdminRow {
-                    action,
-                    resource,
-                    outcome,
-                    actor,
-                    request_id: Some(&unit_id),
-                    kind: Some("plane"),
-                    instance: Some(&unit.instance),
-                    ..AdminRow::default()
-                });
+                let (who, id, at) = (actor.to_owned(), unit_id.clone(), unit.instance.clone());
+                rows.push((outcome, action.clone(), resource.clone(), who, id, at));
             }
         }
+        if self.notary_live.load(Ordering::Acquire) {
+            lock(&self.plane_rows).append(&mut rows);
+        }
+        rows.iter()
+            .for_each(|row| self.admin_typed(&plane_row(row)));
         let store = self.latch.live();
         let reg = crate::metrics::registry();
         let record_metrics = !reg.is_off();
+        let (hub, mut emitted) = (self.exports.load_full(), Vec::new());
         let mut state = self.state();
-        for (unit, linked_ms, fee_count, costs, era, buckets) in prepared {
+        for (unit, chained_ms, fee_count, costs, era, buckets) in prepared {
             state.seq += 1;
             let sealed = Sealed {
                 seq: state.seq,
@@ -1374,14 +1369,11 @@ impl Ledger {
                 fee_count,
                 costs,
             };
-            state.chain.link_unit(&sealed, self.node, linked_ms);
-            if let Some(sink) = self.audit_sink.load().as_deref() {
-                if let Some(ev) = state.chain.last_event(self.boot_nonce.to_be_bytes()) {
-                    sink.send(ev);
-                }
+            if state.chain.link_unit(&sealed, self.node, chained_ms) {
+                self.export_tip(&state.chain);
             }
             let (cells, uses) = (money::cells_of(&sealed), money::uses_of(&sealed, &buckets));
-            self.record_money_rows(&mut state, cells, uses, &era, linked_ms, store);
+            self.record_money_rows(&mut state, cells, uses, &era, chained_ms, store);
             if record_metrics && sealed.unit.instance != ADMIN {
                 let outcome = match sealed.unit.end {
                     End::Completed => "ok",
@@ -1447,24 +1439,9 @@ impl Ledger {
                     }
                 }
             }
-            if let Some(hub) = self.exports.load().as_deref() {
-                if sealed.unit.instance != ADMIN {
-                    let mut line = String::with_capacity(800);
-                    self.record(&mut line, &sealed);
-                    if let Some(rest) = line.strip_prefix('{') {
-                        let tagged = format!(
-                            r#"{{"correlation_id":"r_{:016x}",{rest}"#,
-                            sealed.unit.request_id
-                        );
-                        hub.emit_stream(
-                            busbar_plugin_sdk::export::STREAM_LOGS,
-                            tagged.into_bytes(),
-                        );
-                    }
-                    if hub.has_traces() {
-                        emit_unit_traces(hub, &sealed.unit);
-                    }
-                }
+            let sealed = Arc::new(sealed);
+            if hub.is_some() && sealed.unit.instance != ADMIN {
+                emitted.push(Arc::clone(&sealed));
             }
             if state.sealed.len() >= RECORDS_MAX {
                 state.sealed.pop_front();
@@ -1482,6 +1459,27 @@ impl Ledger {
             }
         }
         drop(state);
+        // Rendered off the ledger lock: the correlation id written first, then the record (its opening brace cut).
+        for (hub, sealed) in emitted
+            .iter()
+            .filter_map(|s| hub.as_deref().map(|h| (h, s)))
+        {
+            let mut line = String::with_capacity(832);
+            let _ = write!(
+                line,
+                r#"{{"correlation_id":"r_{:016x}","#,
+                sealed.unit.request_id
+            );
+            let at = line.len();
+            self.record(&mut line, sealed);
+            if line.as_bytes().get(at) == Some(&b'{') {
+                line.remove(at);
+                hub.emit_stream(busbar_plugin_sdk::export::STREAM_LOGS, line.into_bytes());
+            }
+            if hub.has_traces() {
+                emit_unit_traces(hub, &sealed.unit);
+            }
+        }
         self.records_notify.notify_waiters();
     }
 
@@ -1836,10 +1834,8 @@ fn price_with(cards: &[(String, RateCard)], unit: &Unit) -> (u32, Option<(Vec<u1
     if !unit.money {
         return (0, Some((vec![0; unit.classes.len()], 0)));
     }
-    let sheet = cards
-        .iter()
-        .find(|(instance, _)| *instance == unit.instance)
-        .map(|(_, sheet)| sheet);
+    let hit = cards.iter().find(|(i, _)| *i == unit.instance);
+    let sheet = hit.map(|(_, s)| s);
     let req_fee = unit.request_fees.unwrap_or_else(|| {
         u32::from(
             matches!(unit.end, End::Completed | End::CallerGone)
@@ -1861,10 +1857,8 @@ fn price_with(cards: &[(String, RateCard)], unit: &Unit) -> (u32, Option<(Vec<u1
         .zip(unit.member.as_deref())
         .and_then(|(sheet, member)| sheet.lane(member));
     let Some(lane) = lane else {
-        return (
-            fee_count,
-            (fee_total > 0).then(|| (vec![0; unit.classes.len()], fee_total)),
-        );
+        let fee = (fee_total > 0).then(|| (vec![0; unit.classes.len()], fee_total));
+        return (fee_count, fee);
     };
     let costs: Vec<u128> = unit
         .classes
@@ -1995,15 +1989,6 @@ fn meter_cells(state: &State) -> impl Iterator<Item = (&money::Cell, u128)> {
         .map(|(cell, n)| (cell, *n))
 }
 
-/// A budget cell's requests.
-fn requests_of(cell: &money::Use, n: u128) -> u128 {
-    if cell.counter == money::Counter::Requests {
-        n
-    } else {
-        0
-    }
-}
-
 /// A budget cell's micro-units of the unit `name` (a class its plane sums under it), never a fee.
 fn units_in(sums: &[UnitSum], cell: &money::Use, n: u128, name: &str) -> u128 {
     match (&cell.counter, cell.member()) {
@@ -2064,12 +2049,8 @@ fn price(
             n.saturating_mul(fee).saturating_mul(NANOS_PER_MINOR) / MICROS
         }
         money::Counter::Unit(class) => {
-            let rate = sheet
-                .lane(member)
-                .unwrap_or_default()
-                .iter()
-                .find(|(c, _)| c == class)
-                .map_or(0, |(_, r)| *r);
+            let lane = sheet.lane(member).unwrap_or_default();
+            let rate = lane.iter().find(|(c, _)| c == class).map_or(0, |(_, r)| *r);
             n.saturating_mul(rate) / MICROS
         }
     }
@@ -2109,11 +2090,6 @@ fn budget_windows(groups: &[Group], now: u64) -> Vec<u64> {
     out
 }
 
-/// The bucket `limit` of `group` counts in (a limit with no window word counts for all time).
-fn bucket_of(group: &Group, limit: &Limit) -> String {
-    bucket_id(&group.name, limit.per.unwrap_or(Per::Total).word(), None)
-}
-
 /// The budget buckets a unit of `key` in `group` charges at `now` (seconds): the key's own (its lifetime window 0, rc1's
 /// key bucket), and each group of its chain at each window its limits count, once.
 fn budget_buckets(
@@ -2125,10 +2101,8 @@ fn budget_buckets(
     let mut out: Vec<(String, u64)> = key.map(|key| (key.to_owned(), 0)).into_iter().collect();
     for g in chain(groups, group) {
         for limit in g.limits.iter().filter(|l| l.metric != Metric::Concurrent) {
-            let at = (
-                bucket_of(g, limit),
-                bounds(limit.per, now).map_or(0, |(start, _)| start),
-            );
+            let start = bounds(limit.per, now).map_or(0, |(start, _)| start);
+            let at = (bucket_of(g, limit), start);
             if !out.contains(&at) {
                 out.push(at);
             }
@@ -2200,12 +2174,6 @@ fn refused(group: &Group, limit: &Limit, now: u64) -> Refused {
     }
 }
 
-/// The position a `/records` cursor (or a records stream's `Last-Event-ID`) names: the next record's sequence.
-pub fn record_position(cursor: &str) -> Option<u64> {
-    let (_, next) = cursor.strip_prefix("rc1.")?.split_once('.')?;
-    next.parse().ok()
-}
-
 /// A unit's record attributes as one JSON object, in declared order.
 fn attributes(unit: &Unit) -> String {
     let mut out = String::from("{");
@@ -2269,11 +2237,6 @@ fn decimal(value: u128, scale: u128) -> String {
         unit /= 10;
     }
     format!("{whole}.{digits}")
-}
-
-/// A JSON string, or `null`.
-fn opt(text: Option<&str>) -> String {
-    text.map_or_else(|| "null".to_owned(), quote)
 }
 
 #[cfg(test)]
@@ -2502,6 +2465,29 @@ mod tests {
         assert_eq!(use_sum(&state, "team-a:hour", 3600, false, &requests_of), 4);
         assert_eq!(use_sum(&state, "team-a:hour", 3600, true, &requests_of), 7);
         assert_eq!(use_sum(&state, "team-a:hour", 7200, true, &requests_of), 0);
+    }
+
+    #[test]
+    fn a_unit_budget_is_never_reported_as_the_groups_money_budget_cap() {
+        let points = Limit {
+            unit: Some("points".into()),
+            ..Limit::new(Metric::Budget, 400, Some(Per::Day))
+        };
+        let group = Group {
+            name: "g".into(),
+            parent: None,
+            limits: vec![points, Limit::new(Metric::Budget, 1000, Some(Per::Day))],
+        };
+        let ledger = Ledger::new(Vec::new(), vec![group]);
+        let usage = ledger.group_usage("g").expect("group usage");
+        assert!(
+            usage.contains(r#""budget_cap":1000,"budget_remaining_cents":1000"#),
+            "the money cap is the unit-less budget: {usage}"
+        );
+        assert!(
+            !usage.contains(r#""budget_cap":400"#),
+            "a `{{budget: 400, of: points}}` limit is no money cap: {usage}"
+        );
     }
 
     #[test]

@@ -35,6 +35,7 @@ mod cimd;
 mod consent;
 mod keep;
 mod policy;
+mod sender;
 mod shared;
 #[cfg(test)]
 #[path = "issuer/shared_tests.rs"]
@@ -43,6 +44,7 @@ mod sign;
 mod throttle;
 
 pub use consent::CONSENT_PATH;
+pub use sender::door;
 
 /// Whether `path` belongs to the authorization-server mount (`/oauth/`).
 pub(crate) fn owns_path(path: &str) -> bool {
@@ -686,24 +688,21 @@ impl Door for Issuer {
         Some(Box::pin(self.through(method, target, request, None)))
     }
 
+    fn issues_for(&self, audience: &str) -> Option<&str> {
+        let resources = self.server.config().protected_resources.as_deref()?;
+        let served = resources.iter().any(|r| r == audience);
+        served.then_some(self.origin.as_str())
+    }
+
     fn verify<'a>(
         &'a self,
         token: &'a str,
     ) -> Pin<Box<dyn Future<Output = Option<busbar_engine::pipeline::VerifiedToken>> + 'a>> {
         Box::pin(async move {
-            let issued = self.server.introspect(token).await.ok().flatten()?;
-            let cid = issued.client_id.as_str().to_owned();
-            Some(busbar_engine::pipeline::VerifiedToken {
-                subject: issued.subject.clone().unwrap_or_else(|| cid.clone()),
-                client_id: cid,
-                scopes: issued.scope.iter().map(|s| s.as_str().to_owned()).collect(),
-                audience: issued.resource.first().cloned().or_else(|| {
-                    oauth_as::jwt::CompactJws::parse(token)
-                        .ok()
-                        .and_then(|jws| jws.claim_str("aud").map(str::to_owned))
-                }),
-                issuer: self.origin.clone(),
-            })
+            // A key-bound token is never admitted as a bearer (RFC 9449 s7.2), only proven (`sender`).
+            let held = self.server.introspect(token).await.ok().flatten();
+            let issued = held.filter(|issued| issued.jkt.is_none())?;
+            Some(self.verified(&issued, token, false))
         })
     }
 }
