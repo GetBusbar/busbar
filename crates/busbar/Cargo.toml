@@ -24,7 +24,7 @@ busbar-crypto = { path = "../busbar-crypto", default-features = false }
 busbar-host = { path = "../busbar-host" }
 
 [target.'cfg(not(target_env = "msvc"))'.dependencies]
-tikv-jemallocator = "0.6"
+tikv-jemallocator = { workspace = true }
 
 [features]
 default = ["dtls"]

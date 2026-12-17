@@ -61,10 +61,6 @@ notes = "Exact-revision Git fork of sonic-rs 0.5.11; see its exemption."
 audit-as-crates-io = true
 notes = "Unchanged sonic-simd 0.1.4 from the sonic-rs fork repository; see the sonic-rs exemption."
 
-[policy.tikv-jemalloc-ctl]
-audit-as-crates-io = true
-notes = "MattJackson/jemallocator fork at e4192f2 (branch busbar/pin-jemalloc-ctl, [patch.crates-io] at the root): the tikv-jemalloc-ctl 0.6.1 release commit df5934f (src byte-identical to the crates.io source, checksum 661f1f6a) plus one change, its paste dependency renamed to the maintained drop-in pastey 0.2.3 (paste is unmaintained, RUSTSEC-2024-0436; busbar#474). Upstream dropped paste in tikv/jemallocator#189, unreleased. Test-only (dev-dependencies of busbar and busbar-kernel)."
-
 [policy.tungstenite]
 audit-as-crates-io = true
 
@@ -532,10 +528,6 @@ criteria = "safe-to-deploy"
 version = "0.9.12"
 criteria = "safe-to-deploy"
 
-[[exemptions.pastey]]
-version = "0.2.3"
-criteria = "safe-to-deploy"
-
 [[exemptions.pin-project-lite]]
 version = "0.2.17"
 criteria = "safe-to-deploy"
@@ -815,16 +807,16 @@ version = "1.1.10"
 criteria = "safe-to-deploy"
 
 [[exemptions.tikv-jemalloc-ctl]]
-version = "0.6.1@git:e4192f28934715ffc931ec012a91c782d8f66293"
+version = "0.8.0"
 criteria = "safe-to-deploy"
-notes = "Allow-listed MattJackson/jemallocator fork revision e4192f2: tikv-jemalloc-ctl 0.6.1 with paste renamed to pastey and tikv-jemalloc-sys version-only (tikv/jemallocator#189 removed paste, merged after 0.7.0, unreleased). No imported audit covers a Git revision and busbar writes no audits of its own (DEP-5): exempted until upstream releases the change or an imported audit covers it."
+notes = "Published crates.io release (upstream removed paste in tikv/jemallocator#189; fork retired). Test-only dev-dependency (busbar#474). No self-audit is claimed."
 
 [[exemptions.tikv-jemalloc-sys]]
-version = "0.6.1+5.3.0-1-ge13ca993e8ccb9ba9847cc330696e02839f328f7"
+version = "0.8.0+5.4.0-1-g27ab18cd0c6e61b78bd38b900d106509f257fd72"
 criteria = "safe-to-deploy"
 
 [[exemptions.tikv-jemallocator]]
-version = "0.6.1"
+version = "0.8.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.time]]
