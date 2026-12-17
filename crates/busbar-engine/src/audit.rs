@@ -2601,4 +2601,26 @@ mod tests {
             "admit waiting on state must re-check intake and refuse exhausted budget"
         );
     }
+
+    #[test]
+    fn audit_query_drains_queued_plane_rows_when_notary_is_live() {
+        let ledger = Ledger::new(Vec::new(), Vec::new());
+        ledger.notary_live.store(true, Ordering::Release);
+        ledger.seal(Unit {
+            instance: "plane-a".into(),
+            status: 200,
+            arrived_ms: now_ms(),
+            plane_audits: vec![(
+                busbar_plugin_sdk::plane::AUDIT_DEGRADED,
+                "plane-usage-unread".into(),
+                "plane-a".into(),
+            )],
+            ..Unit::default()
+        });
+        let page = ledger.audit("limit=100").expect("audit");
+        assert!(
+            page.contains("plane-usage-unread"),
+            "GET /audit must drain queued plane audit rows: {page}"
+        );
+    }
 }
