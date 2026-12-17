@@ -10,20 +10,15 @@
 //! provider entry's own `tls.trust` on top, and every key pin (`pin_spki_sha256`, `tls.pin_spki`) checked on top
 //! of the chain and the name. There is no way to switch verification off.
 
-use std::{
-    net::IpAddr,
-    sync::atomic::{AtomicU64, Ordering},
-    sync::{Arc, OnceLock},
-    time::Instant,
-};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::{net::IpAddr, time::Instant};
 
 use busbar_crypto::tls as crypto_tls;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::client::WebPkiServerVerifier;
-use rustls::pki_types::{
-    pem::PemObject as _,
-    {CertificateDer, ServerName, UnixTime},
-};
+use rustls::pki_types::pem::PemObject as _;
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme};
 use tokio::net::TcpStream;
 
@@ -85,11 +80,8 @@ pub struct Destination {
 impl Outbound {
     /// The trust a dial of `host` is verified against: the union of every matching destination rule.
     pub fn trust(&self, host: &str) -> Trust {
-        let matched: Vec<&Destination> = self
-            .destinations
-            .iter()
-            .filter(|d| matches(&d.matches, host))
-            .collect();
+        let all = self.destinations.iter();
+        let matched: Vec<&Destination> = all.filter(|d| matches(&d.matches, host)).collect();
         if matched.is_empty() {
             return self.base.clone();
         }
@@ -426,13 +418,10 @@ fn parse_client_identity(
 }
 
 impl Client {
-    /// Stable process-unique identifier for idle-connection keying.
-    pub fn id(&self) -> u64 {
-        self.id
-    }
-
-    pub fn client_config(&self) -> Arc<ClientConfig> {
-        Arc::clone(&self.config)
+    impl_one! {
+        /// Stable process-unique identifier for idle-connection keying.
+        pub fn id(&self) -> u64 { self.id }
+        pub fn client_config(&self) -> Arc<ClientConfig> { Arc::clone(&self.config) }
     }
 
     /// The config `trust` states: its anchors parsed, its verifier built and the backend's approval had.
@@ -442,6 +431,30 @@ impl Client {
             alpn: "",
             client_cert: None,
         })
+    }
+
+    /// [`Client::new`] of `trust` (`digest` its digest), built once a minute: a FETCH neither reads the system CA
+    /// bundles nor parses its anchors per call, and its dials share one config (and its TLS session resumption).
+    pub(crate) fn cached(trust: &Trust, digest: [u8; 32]) -> Result<Self, String> {
+        type Clients = std::collections::BTreeMap<[u8; 32], (Instant, Client)>;
+        static CLIENTS: std::sync::LazyLock<std::sync::Mutex<Clients>> =
+            std::sync::LazyLock::new(Default::default);
+        let fresh =
+            |(at, _): &&(Instant, Client)| at.elapsed() < std::time::Duration::from_secs(60);
+        let held = crate::lock_of(&CLIENTS)
+            .get(&digest)
+            .filter(fresh)
+            .map(|(_, c)| c.clone());
+        if let Some(client) = held {
+            return Ok(client);
+        }
+        let client = Self::new(trust)?;
+        let mut clients = crate::lock_of(&CLIENTS);
+        if clients.len() >= 64 {
+            clients.clear();
+        }
+        clients.insert(digest, (Instant::now(), client.clone()));
+        Ok(client)
     }
 
     /// Builds a verified client config with optional ALPN and optional PEM client identity.
@@ -650,10 +663,8 @@ pub fn end_point_binding(cert: &[u8]) -> EndPointBinding {
         let body = contents(sequence(id)?)?;
         let (tag, oid) = element(body)?;
         (tag == 0x06).then(|| {
-            (
-                contents(oid).unwrap_or_default(),
-                body.get(oid.len()..).unwrap_or_default(),
-            )
+            let head = contents(oid).unwrap_or_default();
+            (head, body.get(oid.len()..).unwrap_or_default())
         })
     }
     fn hash_cert(oid: &[u8], cert: &[u8]) -> Option<EndPointBinding> {
@@ -711,19 +722,12 @@ fn load_system_roots(store: &mut RootCertStore) -> Result<(), String> {
     let mut raw_files: Vec<(std::path::PathBuf, Vec<u8>)> = Vec::new();
     if let Some(ref f) = file_env {
         let p: std::path::PathBuf = f.into();
-        raw_files.push((
-            p.clone(),
-            std::fs::read(&p).map_err(|e| format!("SSL_CERT_FILE: {e}"))?,
-        ));
+        let bytes = std::fs::read(&p).map_err(|e| format!("SSL_CERT_FILE: {e}"))?;
+        raw_files.push((p.clone(), bytes));
     }
     if let Some(ref d) = dir_env {
-        let mut entries: Vec<_> = std::fs::read_dir(d)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.is_file())
-            .collect();
+        let listed = std::fs::read_dir(d).into_iter().flatten().flatten();
+        let mut entries: Vec<_> = listed.map(|e| e.path()).filter(|p| p.is_file()).collect();
         entries.sort();
         raw_files.extend(
             entries

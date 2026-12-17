@@ -373,10 +373,8 @@ impl Groups {
             .filter_map(|(k, _)| k.as_str())
             .find(|&k| k != "name" && k != "config")
         {
-            return malformed(
-                "group",
-                &format!("unknown field `{k}`, expected `name` or `config`"),
-            );
+            let why = format!("unknown field `{k}`, expected `name` or `config`");
+            return malformed("group", &why);
         }
         let Some(name) = doc.get("name").and_then(Value::as_str) else {
             return malformed("group", "missing field `name`");
@@ -635,13 +633,9 @@ fn plan_in(
         return Err(Answer::bad("malformed_body", format!("group '{group}' does not exist in the top-level groups block; either configure it first, or pass `parent: <existing-group>` to auto-provision it as a leaf (e.g. `parent: team-payments` creates {group} under team-payments and binds the key)")));
     };
     if parent.len() > MAX_NAME {
-        return Err(Answer::bad(
-            "malformed_body",
-            format!(
-                "parent name is {} chars; must be <= {MAX_NAME}",
-                parent.len()
-            ),
-        ));
+        let len = parent.len();
+        let why = format!("parent name is {len} chars; must be <= {MAX_NAME}");
+        return Err(Answer::bad("malformed_body", why));
     }
     if !rows.contains_key(parent) {
         return Err(Answer::bad("invalid_tree", format!("cannot auto-provision `{group}`: its `parent: {parent}` does not exist in the top-level groups block; name an existing team/org group")));
@@ -662,9 +656,8 @@ fn tree_error(rows: &BTreeMap<String, Group>, name: &str, group: &Group) -> Opti
     for _ in 0..=rows.len() {
         let cur = at?;
         if cur == name {
-            return Some(format!(
-                "group `{name}`: its parent chain loops back to itself"
-            ));
+            let why = format!("group `{name}`: its parent chain loops back to itself");
+            return Some(why);
         }
         at = rows.get(cur).and_then(|g| g.parent.as_deref());
     }

@@ -8,19 +8,14 @@
 
 #[cfg(target_os = "linux")]
 use std::path::PathBuf;
+use std::sync::mpsc::{self, SyncSender};
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::{borrow::Cow, fs::OpenOptions, io::Write as _};
-use std::{
-    sync::mpsc::{self, SyncSender},
-    sync::{Mutex, OnceLock, PoisonError},
-};
 
 use busbar_artifact_verifier::sign::{self, Manifest};
 use busbar_errors::Refusal;
-use busbar_plugin_sdk::ffi::{
-    image::ImageError,
-    loader::Opened,
-    os::worker::{run_on, Job},
-};
+use busbar_plugin_sdk::ffi::os::worker::{run_on, Job};
+use busbar_plugin_sdk::ffi::{image::ImageError, loader::Opened};
 use busbar_plugin_sdk::stamp::Stamp;
 use zerocopy::{FromBytes as _, IntoBytes as _};
 
@@ -88,11 +83,9 @@ fn hash_file(file: &mut std::fs::File) -> Result<[u8; 32], String> {
 fn try_open_memfd(bytes: &[u8]) -> Result<(Opened, Staged), String> {
     use rustix::fs::{fcntl_add_seals, memfd_create, MemfdFlags, SealFlags};
     use std::os::fd::AsRawFd as _;
-    let fd = memfd_create(
-        c"busbar-plugin",
-        MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
-    )
-    .map_err(|e| format!("memfd_create: {}", std::io::Error::from(e)))?;
+    let flags = MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING;
+    let fd = memfd_create(c"busbar-plugin", flags)
+        .map_err(|e| format!("memfd_create: {}", std::io::Error::from(e)))?;
     {
         use std::io::Seek as _;
         let mut f = std::fs::File::from(fd.try_clone().map_err(|e| format!("memfd dup: {e}"))?);
@@ -101,11 +94,8 @@ fn try_open_memfd(bytes: &[u8]) -> Result<(Opened, Staged), String> {
             .and_then(|()| f.rewind())
             .map_err(|e| format!("memfd write: {e}"))?;
     }
-    fcntl_add_seals(
-        &fd,
-        SealFlags::WRITE | SealFlags::GROW | SealFlags::SHRINK | SealFlags::SEAL,
-    )
-    .map_err(|e| format!("memfd seal: {}", std::io::Error::from(e)))?;
+    let seals = SealFlags::WRITE | SealFlags::GROW | SealFlags::SHRINK | SealFlags::SEAL;
+    fcntl_add_seals(&fd, seals).map_err(|e| format!("memfd seal: {}", std::io::Error::from(e)))?;
     let path = PathBuf::from(format!("/proc/self/fd/{}", fd.as_raw_fd()));
     let opened =
         on_worker(|| Opened::open(path.as_os_str(), bytes))?.map_err(|e| format_image_error(&e))?;
@@ -113,10 +103,9 @@ fn try_open_memfd(bytes: &[u8]) -> Result<(Opened, Staged), String> {
 }
 
 fn open_staged_file(bytes: &[u8]) -> Result<(Opened, Staged), String> {
+    use std::os::unix::fs::PermissionsExt as _;
     #[cfg(unix)]
-    use std::os::unix::fs::{
-        DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _,
-    };
+    use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _};
     #[cfg(windows)]
     use std::os::windows::fs::OpenOptionsExt as _;
     #[cfg(unix)]
@@ -165,10 +154,8 @@ fn open_staged_file(bytes: &[u8]) -> Result<(Opened, Staged), String> {
         }
         #[cfg(unix)]
         if let Err(e) = wf.set_permissions(std::fs::Permissions::from_mode(0o400)) {
-            return drop_fail(
-                Some(wf),
-                format!("cannot set 0400 mode on staging file: {e}"),
-            );
+            let why = format!("cannot set 0400 mode on staging file: {e}");
+            return drop_fail(Some(wf), why);
         }
     }
     let mut ro = OpenOptions::new();
@@ -244,10 +231,8 @@ pub(crate) fn open_and_admit(
     keys_version: Option<u64>,
 ) -> Result<Image, Refusal> {
     let refuse = |why: String| {
-        Refusal::new(
-            PLUGIN_REFUSED,
-            format!("plugin `{}` was refused: {why}", manifest.name),
-        )
+        let said = format!("plugin `{}` was refused: {why}", manifest.name);
+        Refusal::new(PLUGIN_REFUSED, said)
     };
     let scanned = sign::native_stamp(bytes)
         .map_err(&refuse)?
@@ -269,10 +254,8 @@ pub(crate) fn open_and_admit(
         ));
     }
     if let Some(field) = opened.null_field() {
-        return Err(abort(
-            opened,
-            format!("header or entry table has null `{field}`"),
-        ));
+        let why = format!("header or entry table has null `{field}`");
+        return Err(abort(opened, why));
     }
     let (kind, name, version, revision) = {
         let Ok(s) = Stamp::ref_from_bytes(&opened.stamp().0[..]) else {

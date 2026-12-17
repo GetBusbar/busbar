@@ -4,11 +4,8 @@
 //! At-rest AES-256-GCM sealing for issued credentials, deployment keysets, and credentials lifted
 //! by standalone `busbar-migrate` (`v1:aead:<kid>:<nonce>:<ciphertext and tag>`, HKDF-SHA256).
 
-use std::{
-    fs::File,
-    io::{ErrorKind, Read},
-    path::Path,
-};
+use std::io::{ErrorKind, Read};
+use std::{fs::File, path::Path};
 
 use busbar_config::stamp::{directory, fatal, io_refusal};
 use busbar_errors::Refusal;
@@ -105,12 +102,8 @@ impl Sealer {
             .seal_random_nonce(&Self::credential_aad(meta), &mut buf)
             .map_err(|e| format!("{e:?}"))?;
         buf.extend_from_slice(&tag);
-        Ok(format!(
-            "{AEAD}{}:{}:{}",
-            self.kid,
-            base64url_encode(&nonce),
-            base64url_encode(&buf)
-        ))
+        let (n, b) = (base64url_encode(&nonce), base64url_encode(&buf));
+        Ok(format!("{AEAD}{}:{n}:{b}", self.kid))
     }
 
     /// The plaintext of an envelope [`Self::seal_credential`] wrote under this key and `meta`; `None` otherwise.

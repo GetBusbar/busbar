@@ -4,7 +4,7 @@
 //! Authenticate (RC3-DESIGN §1.6 step 4): a chain walked in order over one request head. Its members are the
 //! built-in `anonymous` (every caller who reaches it), the built-in `keys` (the key table: virtual keys the admin
 //! API mints) and auth plugin instances, asked through the auth kind's `verify`. A member whose credential was not
-//! presented passes the request on (NOT_MINE); one that refuses a presented credential ends the walk (rc1: a
+//! presented passes the request on (NOTMINE); one that refuses a presented credential ends the walk (rc1: a
 //! presented and rejected credential is never handed on). A core key (`bbk_`) is judged by `keys` alone and never
 //! shown to a plugin. A walk that ends with no identity is the one unverified answer ([`UNVERIFIED`]).
 
@@ -13,11 +13,11 @@ use crate::lock_of as locked;
 use crate::store as st;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use busbar_config::Member;
 use busbar_errors::Refusal;
-use busbar_host::kinds::{Auth, AuthIn, Verdict};
+use busbar_host::kinds::{Auth, AuthIn, Facts, Verdict};
 use busbar_host::Image;
 use busbar_plugin_sdk::codec::hex_lower;
 use busbar_plugin_sdk::ffi::KindCode;
@@ -69,9 +69,7 @@ pub enum Link {
 pub struct Chain(pub Vec<Link>);
 
 impl Default for Chain {
-    fn default() -> Self {
-        Self(vec![Link::Anonymous])
-    }
+    impl_one! { fn default() -> Self { Self(vec![Link::Anonymous]) } }
 }
 
 /// Who a verified caller is.
@@ -106,6 +104,8 @@ pub enum Principal {
         /// The replay claim its verdict states (the claim key, the seconds a replay is refused), claimed once the
         /// request is past every other refusal.
         replay: Option<(Vec<u8>, u64)>,
+        /// Its verdict facts (VF_AUDIENCE, VF_BOUND, VF_LIVE_UNTIL, STRIP), judged against each route it reaches.
+        facts: Facts,
     },
 }
 
@@ -123,6 +123,30 @@ pub enum Outcome {
     Disabled,
 }
 
+/// A head's sender constraint (a token bound to a key is admitted only with a proof of possession of that key), as
+/// the door that binds its tokens reads it before any verifier runs. Core names no scheme and no proof field: they
+/// are the door's ([`SenderConstraint`]).
+pub enum Constraint {
+    /// No key-bound token and no proof-of-possession presentation: the chain judges the head as it always did.
+    Unbound,
+    /// A bound token whose proof was proven for this request, its proof spent: core alone admits it as the door's
+    /// verified token, on a route bound to exactly its audience. No chain member is handed it.
+    Proven(crate::pipeline::VerifiedToken),
+    /// Never admitted (a bound token presented without its proof, a proof that did not verify): the one 401, with
+    /// the door's `WWW-Authenticate` challenge.
+    Refused(&'static [u8]),
+}
+
+/// What reads a head's sender constraint ([`Constraint`]) before Authenticate: the door that binds the tokens it
+/// issues to a key, or, where none is served, the door that refuses every head it cannot verify.
+pub trait SenderConstraint {
+    /// `head`'s constraint for `method` at `path` (as received: no query, no fragment).
+    fn constraint<'a>(&'a self, method: &'a str, path: &'a str, head: Records<'a>) -> Reading<'a>;
+}
+
+/// A door's reading of one head's sender constraint ([`SenderConstraint::constraint`]), awaited before Authenticate.
+pub type Reading<'a> = std::pin::Pin<Box<dyn std::future::Future<Output = Constraint> + 'a>>;
+
 /// Response fields and optional short-circuit status collected from a chain's responders (`D_RESPONDER`).
 #[derive(Debug, Default)]
 pub struct Stamp {
@@ -131,9 +155,9 @@ pub struct Stamp {
 }
 
 impl Stamp {
-    /// Every `RSP_FIELD` pair across responders, in chain order.
-    pub fn fields(&self) -> impl Iterator<Item = (&str, &[u8])> {
-        self.answers.iter().flat_map(|a| a.fields())
+    impl_one! {
+        /// Every `RSP_FIELD` pair across responders, in chain order.
+        pub fn fields(&self) -> impl Iterator<Item = (&str, &[u8])> { self.answers.iter().flat_map(|a| a.fields()) }
     }
 
     #[cfg(test)]
@@ -152,24 +176,9 @@ impl Chain {
         /// Whether this auth chain contains any plugin verifier (needing header/peer marshalling).
         pub fn has_plugin(&self) -> bool { self.0.iter().any(|l| matches!(l, Link::Plugin { auth, .. } if auth.responder().is_none())) }
         /// Walks the chain over `head` (a request head's records), judging core keys against `keys`.
-        pub fn authenticate(&self, head: Records<'_>, keys: &Keys) -> Outcome { self.authenticate_body(head, &[], keys) }
-        /// [`Self::authenticate`] with the request's `body` (as read, within the body cap): lent only to an auth instance
-        /// whose credential covers the body (rc1's HeadBody verify), within the bound it states.
-        pub fn authenticate_body(&self, head: Records<'_>, body: &[u8], keys: &Keys) -> Outcome { self.authenticate_with_peer(head, body, "", &[], keys) }
+        pub fn authenticate(&self, head: Records<'_>, keys: &Keys) -> Outcome { self.authenticate_for(head, &[], "", &[], keys, None) }
         /// The first responder member's name in this chain, if any.
         pub fn first_responder(&self) -> Option<&str> { self.0.iter().find_map(|l| match l { Link::Plugin { name, auth, .. } if auth.responder().is_some() => Some(name.as_str()), _ => None }) }
-    }
-
-    /// [`Self::authenticate_body`] with the live connection's `peer` address and mTLS `tls_peer_cert` DER bytes.
-    pub fn authenticate_with_peer(
-        &self,
-        head: Records<'_>,
-        body: &[u8],
-        peer: &str,
-        tls_peer_cert: &[u8],
-        keys: &Keys,
-    ) -> Outcome {
-        self.authenticate_for(head, body, peer, tls_peer_cert, keys, None)
     }
 
     /// Walks the chain's responder members (`D_RESPONDER`) in order over `head`. Fields union in chain order and
@@ -179,7 +188,10 @@ impl Chain {
         if self.first_responder().is_none() {
             return stamp;
         }
-        let h = parse_head(head, true);
+        let mut h = parse_head(head, true);
+        // A responder never sees a credential (auth D_RESPONDER): every credential field and declared carrier is withheld.
+        h.headers
+            .retain(|p| !crate::exchange::is_withheld(p.name.get(), &[]));
         let asked = AuthIn {
             method: h.method,
             path: h.path,
@@ -216,6 +228,7 @@ impl Chain {
         stamp
     }
 
+    /// The admin door's walk: an issued credential's replay claim is won on this thread.
     pub fn authenticate_for(
         &self,
         head: Records<'_>,
@@ -224,6 +237,50 @@ impl Chain {
         tls_peer_cert: &[u8],
         keys: &Keys,
         signer: Option<&Option<crate::tokens::Signer>>,
+    ) -> Outcome {
+        let mut claim = None;
+        let outcome = self.walk(head, body, peer, tls_peer_cert, keys, signer, &mut claim);
+        match claim {
+            Some((scope, key, ttl, kind, subject)) => {
+                claimed(keys, keys.claim_replay(scope, &key, ttl), kind, &subject)
+            }
+            None => outcome,
+        }
+    }
+
+    /// The data path's walk: an issued credential's replay claim awaits the Store, never blocking a worker.
+    pub async fn authenticate_async(
+        &self,
+        head: Records<'_>,
+        body: &[u8],
+        peer: &str,
+        tls_peer_cert: &[u8],
+        keys: &Keys,
+    ) -> Outcome {
+        let mut claim = None;
+        let outcome = self.walk(head, body, peer, tls_peer_cert, keys, None, &mut claim);
+        match claim {
+            Some((scope, key, ttl, kind, subject)) => claimed(
+                keys,
+                keys.claim_replay_async(scope, &key, ttl).await,
+                kind,
+                &subject,
+            ),
+            None => outcome,
+        }
+    }
+
+    /// Walks the chain; an issued credential's verdict leaves the replay claim it waits on in `claim`, with the
+    /// `(kind, subject)` whose owning key is resolved only once that claim is won.
+    fn walk<'c>(
+        &'c self,
+        head: Records<'_>,
+        body: &[u8],
+        peer: &str,
+        tls_peer_cert: &[u8],
+        keys: &Keys,
+        signer: Option<&Option<crate::tokens::Signer>>,
+        claim: &mut Option<(&'c str, Vec<u8>, u64, &'c str, String)>,
     ) -> Outcome {
         if matches!(self.0.as_slice(), [Link::Anonymous]) {
             return Outcome::Verified(Principal::Anonymous);
@@ -280,14 +337,18 @@ impl Chain {
                     operator,
                 } => {
                     let resync_failed = std::cell::Cell::new(false);
-                    let verdict =
-                        auth.verify(&asked, &|kind, id| match keys.try_issued_secret(kind, id) {
-                            Ok(secret) => secret,
-                            Err(()) => {
-                                resync_failed.set(true);
-                                Vec::new()
-                            }
-                        });
+                    let lookup = |kind: &str, id: &str| match keys.try_issued_secret(kind, id) {
+                        Ok(secret) => secret,
+                        Err(()) => {
+                            resync_failed.set(true);
+                            Vec::new()
+                        }
+                    };
+                    let mut verdict = auth.verify(&asked, &lookup);
+                    // KEYS_STALE: one rate-limited refresh, then the same verify once more.
+                    if verdict == Verdict::KeysStale && refresh_stale(auth) {
+                        verdict = auth.verify(&asked, &lookup);
+                    }
                     if resync_failed.get() {
                         crate::pipeline::warn(&format!(
                             "auth `{name}` failed closed: key store resync unavailable"
@@ -301,20 +362,25 @@ impl Chain {
                             subject, replay, ..
                         } if auth.granted_kind().is_some() => {
                             let kind = auth.granted_kind().unwrap_or_default();
-                            // A replay of the signed request is refused, as rc1's chain claims it.
-                            if let Some((key, ttl)) = &replay {
-                                match keys.claim_replay(name, key, *ttl) {
-                                    Some(true) => {}
-                                    Some(false) => return Outcome::Unverified { presented: true },
-                                    None => return Outcome::Unavailable,
-                                }
-                            }
-                            return key_outcome(keys, keys.issued_owner(kind, &subject));
+                            // A replay of the signed request is refused, as rc1's chain claims it (by the caller,
+                            // which resolves the owning key after the claim: a key disabled meanwhile never verifies).
+                            let Some((key, ttl)) = replay else {
+                                return key_outcome(keys, keys.issued_owner(kind, &subject));
+                            };
+                            *claim = Some((name.as_str(), key, ttl, kind, subject));
+                            return Outcome::Unavailable;
+                        }
+                        // 88-multi-tenant M1: a plugin never names a subject in core's reserved namespaces.
+                        Verdict::Identity { subject, .. }
+                            if crate::token_exchange::reserved_subject(&subject) =>
+                        {
+                            return Outcome::Unverified { presented: true }
                         }
                         Verdict::Identity {
                             subject,
                             groups,
                             replay,
+                            facts,
                         } => {
                             return Outcome::Verified(Principal::Identity {
                                 provider: name.clone(),
@@ -322,10 +388,13 @@ impl Chain {
                                 operator: *operator,
                                 roles: groups,
                                 replay,
+                                facts,
                             })
                         }
                         Verdict::NotMine => {}
-                        Verdict::Rejected => return Outcome::Unverified { presented: true },
+                        Verdict::Rejected | Verdict::KeysStale => {
+                            return Outcome::Unverified { presented: true }
+                        }
                         Verdict::Unavailable(why) => {
                             crate::pipeline::warn(&format!("auth `{name}` could not judge: {why}"));
                             return Outcome::Unavailable;
@@ -480,6 +549,9 @@ impl Chain {
                         acceptance,
                     )
                     .map_err(err)?;
+                    let mut withheld = CARRIERS.write().unwrap_or_else(PoisonError::into_inner);
+                    let fresh: Vec<String> = auth.carriers().iter().filter(|c| !withheld.contains(c)).cloned().collect();
+                    withheld.extend(fresh);
                     links.push(Link::Plugin {
                         name: name.clone(),
                         auth,
@@ -490,6 +562,38 @@ impl Chain {
         }
         Ok((Self(links), said))
     }
+}
+
+/// `auth.unknown_key_refresh_s`: the least seconds between two KEYS_STALE refreshes of one auth instance.
+pub static UNKNOWN_KEY_REFRESH_S: AtomicU64 = AtomicU64::new(30);
+/// Every admitted auth instance's D_CARRIER header names: withheld from every plane, upstream and responder.
+pub static CARRIERS: std::sync::RwLock<Vec<String>> = std::sync::RwLock::new(Vec::new());
+
+/// One `refresh` of `auth` after a KEYS_STALE verify: single-flight per instance and at most once per
+/// [`UNKNOWN_KEY_REFRESH_S`]; whether it ran and answered OK (a declined one leaves the verdict a rejection).
+fn refresh_stale(auth: &Auth) -> bool {
+    let (now, last) = (now_s(), auth.refreshed_at.load(Ordering::Acquire));
+    let cooling =
+        last != 0 && now < last.saturating_add(UNKNOWN_KEY_REFRESH_S.load(Ordering::Relaxed));
+    if cooling
+        || auth
+            .refreshed_at
+            .compare_exchange(last, now, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+    {
+        return false;
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    std::thread::scope(|s| {
+        s.spawn(move || {
+            busbar_host::rt::current_thread().is_ok_and(|rt| {
+                rt.block_on(auth.refresh(&busbar_host::needs::Host, deadline))
+                    .is_ok()
+            })
+        })
+        .join()
+        .unwrap_or(false)
+    })
 }
 
 /// What [`Chain::authenticate_for`] and [`Chain::respond`] read off a request head.
@@ -560,6 +664,16 @@ fn parse_head(head: Records<'_>, collect_headers: bool) -> HeadInfo<'_> {
         headers,
         presented,
         core_key,
+    }
+}
+
+/// An issued credential once its replay claim is judged: a won claim resolves the owning key only now, a replay
+/// verifies no one, an unjudgeable claim fails closed.
+fn claimed(keys: &Keys, won: Option<bool>, kind: &str, subject: &str) -> Outcome {
+    match won {
+        Some(true) => key_outcome(keys, keys.issued_owner(kind, subject)),
+        Some(false) => Outcome::Unverified { presented: true },
+        None => Outcome::Unavailable,
     }
 }
 
@@ -639,9 +753,9 @@ pub struct Key {
 }
 
 impl Key {
-    /// Whether a token of this key stands at `now`: not revoked, deleted or past the row's expiry.
-    fn stands(&self, now: u64) -> bool {
-        !self.revoked && self.deleted_at.is_none() && self.expires_at.is_none_or(|at| now < at)
+    impl_one! {
+        /// Whether a token of this key stands at `now`: not revoked, deleted or past the row's expiry.
+        fn stands(&self, now: u64) -> bool { !self.revoked && self.deleted_at.is_none() && self.expires_at.is_none_or(|at| now < at) }
     }
 
     /// The key's data-plane grant: its own lists; an admin key carries none (rc1's `plane_grants::grant`).
@@ -734,9 +848,7 @@ impl ReplayShard {
         }
     }
 
-    fn dec(&mut self, scope: &Arc<str>) {
-        Self::dec_in(&mut self.per_scope, scope);
-    }
+    impl_one! { fn dec(&mut self, scope: &Arc<str>) { Self::dec_in(&mut self.per_scope, scope); } }
 
     fn sweep(&mut self, now: u64, expired: &mut Vec<([u8; 32], u64)>) -> usize {
         let mut removed = 0usize;
@@ -897,11 +1009,9 @@ pub struct Keys {
 }
 
 impl Default for Keys {
-    /// A table with no signing key (a node that names no `auth.signing_key`): as in rc1, it mints and rotates no
-    /// key and verifies no key token.
-    fn default() -> Self {
-        Self::signed_by(None)
-    }
+    // A table with no signing key (a node that names no `auth.signing_key`): as in rc1, it mints and rotates no
+    // key and verifies no key token.
+    impl_one! { fn default() -> Self { Self::signed_by(None) } }
 }
 
 /// Extracts the bare `bbt1.` ticket, allowing a short vendor prefix like `ek_` (ephemeral client secret).
@@ -985,10 +1095,12 @@ impl Keys {
         pub fn verified(&self, token: &str) -> Option<(String, Option<String>, Held)> { self.verified_with(token, None) }
         /// The root key of a delegated token (`bbd_`) this table's signer signed and the token's claims, while its root
         /// stands at the generation the token names and neither it nor any ancestor was revoked by id.
+        #[cfg(test)]
         pub fn verify_delegate(&self, token: &str) -> Option<(String, crate::tokens::Delegate)> { self.verify_delegate_with(token, None) }
         fn any_revoked(&self, ids: &[String]) -> bool { let set = self.revoked_set.load(); !set.is_empty() && ids.iter().any(|id| set.contains(id)) }
         /// The secret of the live credential of `kind` with public id `id` (rc1's ISSUED_WANTED lookup): empty when no
         /// standing key owns one, through the same path.
+        #[cfg(test)]
         pub fn issued_secret(&self, kind: &str, id: &str) -> Vec<u8> { self.try_issued_secret(kind, id).unwrap_or_default() }
         /// Flushes in-memory key table snapshot, resyncing from Store when attached (preserves replay protection).
         pub fn flush_caches(&self) { if locked(&self.store).is_some() { self.mark_dirty(); let _ = self.resync_if_dirty(); } }
@@ -1482,12 +1594,6 @@ impl Keys {
         }
     }
 
-    /// Verifies (and atomically consumes if `once`) a core-issued resource ticket.
-    #[cfg(test)]
-    pub fn take_ticket(&self, token: &str) -> Option<Ticket> {
-        self.take_ticket_for(token, |_| true)
-    }
-
     fn build_key(&self, mint: Mint) -> Result<(Key, String), String> {
         let signer = self.signer("signed-token minting is unavailable")?;
         let id = busbar_crypto::random::<16>().map_err(|e| format!("CSPRNG unavailable: {e:?}"))?;
@@ -1663,6 +1769,7 @@ impl Keys {
     /// or one it minted (never its parent's or a sibling's). An id past its expiry, forged, or not the caller's to
     /// revoke is no such id (`false`, one answer for all). The revoked token, and every descendant, is refused from
     /// now on and every live answer on it is cut.
+    #[cfg(test)]
     pub fn revoke_delegate(&self, caller: &Principal, id: &str) -> Result<bool, String> {
         let now = now_s();
         match self.revoke_check(caller, id, now) {
@@ -1671,7 +1778,7 @@ impl Keys {
         }
     }
 
-    /// Async wrapper over [`Self::revoke_delegate`] that runs the store-backed CAS write on Tokio's blocking threads
+    /// rc1's revoke of one delegated token by id, its store-backed CAS write on Tokio's blocking threads
     /// so `DELETE /auth/delegate/{id}` never stalls async worker threads.
     pub async fn revoke_delegate_async(
         self: &Arc<Self>,
@@ -2120,9 +2227,7 @@ const SELF_OTHER_PROVIDER: &str = "BUSBAR-4043: your self-serve key is on hold: 
 struct SecureVec(Vec<u8>);
 
 impl Drop for SecureVec {
-    fn drop(&mut self) {
-        self.0.fill(0);
-    }
+    impl_one! { fn drop(&mut self) { self.0.fill(0); } }
 }
 
 /// One credential core issued for a key. Its secret is never printed.
@@ -2645,6 +2750,18 @@ mod review_tests {
         assert!(
             matches!(&judged, Outcome::Verified(Principal::Key { id, admin: None, held }) if *id == key.id && held.exp > now_s()),
             "{judged:?}"
+        );
+        // The data path walks the chain without blocking a worker: an issued credential's replay claim is awaited.
+        let walked = crate::journal::fixture::run(chain.authenticate_async(
+            Records::new(head.as_bytes()),
+            &[],
+            "",
+            &[],
+            &keys,
+        ));
+        assert!(
+            matches!(&walked, Outcome::Verified(Principal::Key { id, .. }) if *id == key.id),
+            "{walked:?}"
         );
     }
 }

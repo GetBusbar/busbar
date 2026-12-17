@@ -104,13 +104,14 @@ impl Answer {
         }
     }
 
-    pub(crate) fn with(mut self, name: &'static str, value: impl Into<String>) -> Self {
-        self.fields.push((name, value.into()));
-        self
-    }
-
-    pub(crate) fn refuse(status: u16, reason: &'static str, message: impl Into<String>) -> Self {
-        Self::refuse_details(status, reason, message, String::new())
+    busbar_engine::impl_one! {
+        pub(crate) fn with(mut self, name: &'static str, value: impl Into<String>) -> Self { self.fields.push((name, value.into())); self }
+        pub(crate) fn refuse(status: u16, reason: &'static str, message: impl Into<String>) -> Self { Self::refuse_details(status, reason, message, String::new()) }
+        pub(crate) fn bad(reason: &'static str, message: impl Into<String>) -> Self { Self::refuse(400, reason, message) }
+        pub(crate) fn unknown(message: impl Into<String>) -> Self { Self::refuse(404, "unknown_resource", message) }
+        pub(crate) fn page(items: &[String]) -> Self { let items = items.join(","); Self::new(200, format!(r#"{{"items":[{items}],"next_cursor":null}}"#)) }
+        pub(crate) fn conflict(reason: &'static str, message: impl Into<String>) -> Self { Self::refuse(409, reason, message) }
+        pub(crate) fn tagged(mut self, etag: String) -> Self { self.etag = Some(etag.into_boxed_str()); self }
     }
 
     pub(crate) fn refuse_details(
@@ -123,30 +124,6 @@ impl Answer {
             refusal: Some((reason, message.into())),
             ..Self::new(status, details)
         }
-    }
-
-    pub(crate) fn bad(reason: &'static str, message: impl Into<String>) -> Self {
-        Self::refuse(400, reason, message)
-    }
-
-    pub(crate) fn unknown(message: impl Into<String>) -> Self {
-        Self::refuse(404, "unknown_resource", message)
-    }
-
-    pub(crate) fn page(items: &[String]) -> Self {
-        Self::new(
-            200,
-            format!(r#"{{"items":[{}],"next_cursor":null}}"#, items.join(",")),
-        )
-    }
-
-    pub(crate) fn conflict(reason: &'static str, message: impl Into<String>) -> Self {
-        Self::refuse(409, reason, message)
-    }
-
-    pub(crate) fn tagged(mut self, etag: String) -> Self {
-        self.etag = Some(etag.into_boxed_str());
-        self
     }
 }
 
@@ -207,10 +184,10 @@ impl Who {
         let needed = if matches!(method, "GET" | "HEAD") {
             match route {
                 "/whoami" | "/openapi.json" => None,
+                p if p.starts_with("/operations/") => None,
                 "/info" | "/plugins" => Some("get_info"),
-                "/config" | "/config/versions" | "/config/diff" | "/config/settings" => {
-                    Some("get_config")
-                }
+                "/config" | "/config/versions" | "/config/diff" | "/config/settings"
+                | "/config/tree" => Some("get_config"),
                 p if p.starts_with("/config/versions/") => Some("get_config"),
                 p if AUDIT.split(' ').any(|a| a == p) => Some("get_audit"),
                 "/records" | "/records/stream" => Some("get_records"),
@@ -285,7 +262,8 @@ impl Who {
         }
     }
 
-    /// `GET /whoami`: the principal, its credential and its scope.
+    /// `GET /whoami`: the principal, its credential, its scope, every verb of the API document it may call (sorted)
+    /// (the route states its `rate`).
     fn view(&self, req_im: bool) -> String {
         let (id, prov) = match self.kind {
             "key" => (quote(&self.id), "null".to_owned()),
@@ -294,8 +272,16 @@ impl Who {
         };
         let (p, k) = (quote(&self.principal), quote(self.kind));
         let (s, va) = (quote(&self.scope), self.verbs.is_none());
+        let verbs: std::collections::BTreeSet<&str> = OPENAPI
+            .split(r#""x-busbar-required-scope": ""#)
+            .skip(1)
+            .filter(|op| self.scope == "full" || !op.starts_with("full"))
+            .filter_map(|op| op.split_once(r#""x-busbar-verb": ""#)?.1.split('"').next())
+            .filter(|v| self.verbs.as_ref().is_none_or(|l| l.iter().any(|h| h == v)))
+            .collect();
+        let vs = quoted_join(&verbs.into_iter().collect::<Vec<_>>());
         format!(
-            r#"{{"principal":{p},"credential":{{"kind":{k},"id":{id},"provider":{prov},"expires_at":null}},"scope":{s},"verbs_all":{va},"require_if_match":{req_im}}}"#
+            r#"{{"principal":{p},"credential":{{"kind":{k},"id":{id},"provider":{prov},"expires_at":null}},"scope":{s},"verbs":[{vs}],"verbs_all":{va},"require_if_match":{req_im}}}"#
         )
     }
 }
@@ -318,7 +304,8 @@ struct Instance {
     version: String,
 }
 
-/// One admitted plugin entry for `GET /info` (`build.plugins_loaded`) and `GET /plugins`.
+/// One admitted plugin entry for `GET /plugins` (every image; a compiled-in one has no `file`) and `GET /info`
+/// (`build.plugins_loaded`: the dropped-in ones).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LoadedPlugin {
     pub(crate) file: String,
@@ -328,11 +315,37 @@ pub(crate) struct LoadedPlugin {
 }
 
 impl LoadedPlugin {
+    /// The `PluginView` row, with the `fips` object `{status, compliant, notice}` a FIPS backend classifies it by.
     pub(crate) fn json(&self) -> String {
-        let (f, n, k) = (quote(&self.file), quote(&self.name), quote(self.kind));
-        let v = quote(&self.version);
-        format!(r#"{{"file":{f},"name":{n},"kind":{k},"version":{v},"archive_sha256":null}}"#)
+        let (bundled, n, k) = (self.file.is_empty(), quote(&self.name), quote(self.kind));
+        let (f, v) = (
+            opt_quote((!bundled).then_some(self.file.as_str())),
+            quote(&self.version),
+        );
+        let (loader, fips) = (if bundled { "compiled-in" } else { "plugin" }, self.fips());
+        format!(
+            r#"{{"file":{f},"name":{n},"kind":{k},"version":{v},"archive_sha256":null,"type":{k},"loader":"{loader}","active":null,"target":{n},"has_schema":false{fips}}}"#
+        )
     }
+
+    busbar_engine::impl_one! {
+        /// A dropped-in plugin's row (`/info` `build.plugins_loaded`); none for a compiled-in image.
+        fn dropped_in(&self) -> Option<String> { (!self.file.is_empty()).then(|| self.json()) }
+        /// The row's `,"fips":{..}` member, when a FIPS backend classified the image (none off one).
+        fn fips(&self) -> String { busbar_host::image::fips_of(&self.name).map_or_else(String::new, |(s, why)| format!(r#","fips":{{"status":{},"compliant":{},"notice":{}}}"#, quote(s), s == "fips_verified", opt_quote(why.as_deref()))) }
+        /// `/info`'s `non_fips_plugin_loaded` warning for a loaded plugin a FIPS backend does not verify (BUSBAR-6022).
+        fn fips_warning(&self, since_ms: u64) -> Option<String> { let (s, why) = busbar_host::image::fips_of(&self.name).filter(|t| t.0 != "fips_verified")?; let text = format!("Engine is running in FIPS mode; plugin '{}' ({}) is {s}: {}", self.name, self.version, why.as_deref().unwrap_or("not verified as FIPS-compliant")); Some(format!(r#"{{"code":"non_fips_plugin_loaded","message":{},"since_ms":{since_ms}}}"#, quote(&text))) }
+    }
+}
+
+busbar_engine::impl_one! {
+    /// The `core/process` instance (ADMIN-API-1.6 §10.1, E-17): `state.crypto` and the state schema naming its
+    /// members.
+    fn process_json() -> String { format!(r#"{{"id":"process","name":"process","kind":"core","state":{{"crypto":{}}},"state_schema":{{"type":"object","required":["crypto"],"properties":{{"crypto":{{"type":"object","required":["backend","module","api","validated_mode","validation"],"properties":{{"backend":{{"type":"string"}},"module":{{"type":"string"}},"api":{{"type":"integer"}},"validated_mode":{{"type":"boolean"}},"validation":{{"type":["string","null"]}}}}}}}}}},"views":[]}}"#, crypto_json()) }
+    /// The linked crypto backend as `/info.crypto` and `core/process` `state.crypto` state it, from the one
+    /// computation (CRYPTO-SEAM §2.4, ADMIN-API-1.6 §10.1): its `NAME`, `module_version()`, contract `API` and
+    /// validation (`validated_mode` only from `VALIDATION.is_some()`).
+    fn crypto_json() -> String { format!(r#"{{"backend":{},"module":{},"api":{},"validated_mode":{},"validation":{}}}"#, quote(busbar_crypto::BACKEND), quote(busbar_crypto::module_version()), busbar_crypto::API, busbar_crypto::VALIDATED_MODE, opt_quote(busbar_crypto::VALIDATION)) }
 }
 
 /// An apply's or reload's next generation, judged, opened and compiled as boot does: the plane servings, or every
@@ -564,14 +577,13 @@ impl Admin {
             } else if i.kind == K::Hook {
                 hooks.push(i.name.clone());
             }
-            if !i.bundled {
-                loaded.push(LoadedPlugin {
-                    file: i.alias.to_string(),
-                    name: i.name.clone(),
-                    kind: busbar_host::image::kind_str(i.kind),
-                    version: i.version.clone(),
-                });
-            }
+            let file = if i.bundled { "" } else { i.alias.as_ref() };
+            loaded.push(LoadedPlugin {
+                file: file.to_owned(),
+                name: i.name.clone(),
+                kind: busbar_host::image::kind_str(i.kind),
+                version: i.version.clone(),
+            });
         }
         hooks.sort();
         hooks.dedup();
@@ -660,7 +672,7 @@ impl Admin {
     fn who_with(&self, head: Records<'_>, peer: &str, tls_peer_cert: &[u8]) -> Option<Who> {
         let outcome =
             self.chain()
-                .authenticate_with_peer(head, &[], peer, tls_peer_cert, self.node.keys());
+                .authenticate_for(head, &[], peer, tls_peer_cert, self.node.keys(), None);
         // An identity's replay claim (its verdict's REPLAY) is won once, as rc1's admin door claims it: a replayed
         // admin request is no caller. The admin chain's claims are kept apart from the data chain's.
         if let Outcome::Verified(Principal::Identity {
@@ -690,11 +702,8 @@ impl Admin {
             (_, Some((r, _))) => ("key.mutate", format!("key:{r}")),
             _ => ("key.mutate", "key".to_owned()),
         };
-        let r = self
-            .node
-            .ledger()
-            .try_admin(act, &res, "rejected", &who.principal);
-        if let Err(why) = r {
+        let (ledger, p) = (self.node.ledger(), &who.principal);
+        if let Err(why) = ledger.try_admin(act, &res, "rejected", p) {
             eprintln!("ERROR busbar: audit persist failed action={act} resource={res} error={why}");
         }
     }
@@ -705,12 +714,17 @@ impl Admin {
         if !deny {
             return None;
         }
+        // rc1: a refusal keeps one rejected row a window per caller (a key route's names the key action).
         let c = budget::Class::Forbidden;
-        if is_key_mutation(method, route)
-            && self.budget.check(&who.principal, c, now_secs())
-                == (budget::Check::Denied { first: true })
+        if self.budget.check(&who.principal, c, now_secs())
+            == (budget::Check::Denied { first: true })
         {
-            self.audit_key_rejected(who, method, route);
+            if is_key_mutation(method, route) {
+                self.audit_key_rejected(who, method, route);
+            } else {
+                let ledger = self.node.ledger();
+                ledger.admin("admin.forbidden", route, "rejected", &who.principal);
+            }
         }
         let msg = "admin credential does not hold the required permission";
         Some(Answer::refuse(403, "forbidden", msg))
@@ -763,7 +777,8 @@ impl Admin {
                 format!(r#"{{"identity":{qi},"public_key":{qp},"observed_at_ms":{ts},"signature":{qs}}}"#)
             },
         );
-        let pl: Vec<String> = self.loaded_plugins.iter().map(LoadedPlugin::json).collect();
+        let lp = &self.loaded_plugins;
+        let pl: Vec<String> = lp.iter().filter_map(LoadedPlugin::dropped_in).collect();
         let (ver, dep_q) = (quote(self.release), opt_quote(dep.as_deref()));
         let nid_q = opt_quote(self.node_id.as_deref());
         let arch = quote(std::env::consts::ARCH);
@@ -772,17 +787,14 @@ impl Admin {
         let (pl_j, inc_q) = (pl.join(","), opt_quote(self.incarnation.as_deref()));
         let (gen, dig_q) = (self.groups.generation(), quote(&digest));
         let (st, r_j) = (self.started_at_ms, reasons_j.join(","));
-        let vm = busbar_crypto::VALIDATED_MODE;
-        let val = opt_quote(busbar_crypto::VALIDATION);
-        let warn = if self.config_only {
-            format!(
-                r#"{{"code":"overlay_ignored","message":"booted with --config-only: the persisted config overlay was not merged; a later reload or apply re-merges it","since_ms":{st}}}"#
-            )
-        } else {
-            String::new()
-        };
+        let overlay = format!(
+            r#"{{"code":"overlay_ignored","message":"booted with --config-only: the persisted config overlay was not merged; a later reload or apply re-merges it","since_ms":{st}}}"#
+        );
+        let mut warn: Vec<String> = self.config_only.then_some(overlay).into_iter().collect();
+        warn.extend(lp.iter().filter_map(|p| p.fips_warning(st)));
+        let (warn, crypto) = (warn.join(","), crypto_json());
         format!(
-            r#"{{"version":{ver},"api_revision":{API_REVISION},"deployment_id":{dep_q},"node_id":{nid_q},"engine_identity":{id_j},"build":{{"arch":{arch},"auth_modules":[{am}],"hook_plugins":[{hp}],"plugins_loaded":[{pl_j}],"weighted_floor":true}},"incarnation":{inc_q},"started_at_ms":{st},"config_generation":{gen},"config_digest":{dig_q},"warnings":[{warn}],"readiness":{{"ready":{ready},"reasons":[{r_j}]}},"crypto":{{"validated_mode":{vm},"validation":{val}}}}}"#
+            r#"{{"version":{ver},"api_revision":{API_REVISION},"deployment_id":{dep_q},"node_id":{nid_q},"engine_identity":{id_j},"build":{{"arch":{arch},"auth_modules":[{am}],"hook_plugins":[{hp}],"plugins_loaded":[{pl_j}],"weighted_floor":true}},"incarnation":{inc_q},"started_at_ms":{st},"config_generation":{gen},"config_digest":{dig_q},"warnings":[{warn}],"readiness":{{"ready":{ready},"reasons":[{r_j}]}},"crypto":{crypto}}}"#
         )
     }
 
@@ -792,52 +804,43 @@ impl Admin {
         format!(r#"{{"version":1,"config_generation":{gen},"config_digest":{dig},{cfg}}}"#)
     }
 
-    fn flush_auth_cache(&self, body: &[u8]) -> Answer {
-        let module = if body.is_empty() {
-            None
-        } else {
-            let Some(doc) = object(body) else {
-                return Answer::bad("malformed_body", "expected a JSON object");
-            };
-            match doc.get("module") {
-                None => None,
-                Some(v) if v.is_null() => None,
-                Some(v) => match v.as_str() {
-                    Some(m) => Some(m.to_owned()),
-                    None => {
-                        return Answer::bad("malformed_body", "`module` must be a string or null")
-                    }
-                },
-            }
+    fn flush_auth_cache(&self, who: &Who, body: &[u8]) -> Answer {
+        let empty = || body.is_empty().then(|| Value::Map(Vec::new()));
+        let Some(doc) = object(body).or_else(empty) else {
+            return Answer::bad("malformed_body", "expected a JSON object");
         };
+        let module = doc.get("module").filter(|v| !v.is_null());
+        if module.is_some_and(|v| v.as_str().is_none()) {
+            return Answer::bad("malformed_body", "`module` must be a string or null");
+        }
         self.node.keys().flush_caches();
-        let m = opt_quote(module.as_deref());
+        let ledger = self.node.ledger();
+        ledger.admin(
+            "auth.cache_flush",
+            "/auth/cache/flush",
+            "applied",
+            &who.principal,
+        );
+        let m = opt_quote(module.and_then(Value::as_str));
         Answer::new(200, format!(r#"{{"flushed":true,"module":{m}}}"#))
     }
 
-    fn restart(&self, body: &[u8]) -> Answer {
-        let mut confirm = false;
-        if !body.is_empty() {
-            let Some(doc) = object(body) else {
-                return Answer::bad("malformed_body", "expected a JSON object");
-            };
-            for (k, v) in doc.as_mapping().into_iter().flatten() {
-                match k.as_str().unwrap_or_default() {
-                    "confirm" => match v.as_bool() {
-                        Some(b) => confirm = b,
-                        None => {
-                            return Answer::bad("malformed_body", "`confirm` must be a boolean")
-                        }
-                    },
-                    o => {
-                        return Answer::bad(
-                            "malformed_body",
-                            format!("unknown field `{o}`, expected `confirm`"),
-                        )
-                    }
-                }
-            }
+    /// `POST /restart` (`RestartReq`): held to its `If-Match`, accepted `202` once it drains.
+    fn restart(&self, who: &Who, head: Records<'_>, body: &[u8]) -> Answer {
+        if let Err(refused) = self.precondition(head) {
+            return refused;
         }
+        let empty = || body.is_empty().then(|| Value::Map(Vec::new()));
+        let Some(doc) = object(body).or_else(empty) else {
+            return Answer::bad("malformed_body", "expected a JSON object");
+        };
+        if let Some(o) = control::unknown_field(&doc, &["confirm"]) {
+            let msg = format!("unknown field `{o}`, expected `confirm`");
+            return Answer::bad("malformed_body", msg);
+        }
+        let Some(confirm) = doc.get("confirm").map_or(Some(false), Value::as_bool) else {
+            return Answer::bad("malformed_body", "`confirm` must be a boolean");
+        };
         let env = ["NOTIFY_SOCKET", "INVOCATION_ID", "KUBERNETES_SERVICE_HOST"];
         if !confirm && !env.iter().any(|k| std::env::var_os(k).is_some()) {
             return Answer::conflict(
@@ -845,11 +848,15 @@ impl Admin {
                 "no process supervisor detected; pass {\"confirm\":true} to confirm draining and exiting",
             );
         }
+        // Queued while the notary can still commit it: the node stops next.
+        self.node
+            .ledger()
+            .admin("admin.restart", "/restart", "applied", &who.principal);
         self.node.stop();
         busbar_host::carriers::request_shutdown();
         let inc = opt_quote(self.incarnation.as_deref());
         Answer::new(
-            200,
+            202,
             format!(
                 r#"{{"restarting":true,"incarnation_before":{inc},"note":"draining live requests and exiting for supervisor restart"}}"#
             ),
@@ -894,11 +901,25 @@ impl Admin {
             ("GET" | "HEAD", "/config/settings") => tagged(self.get_settings()),
             ("POST", "/config/validate") => self.validate_config(body),
             ("GET" | "HEAD", "/auth" | "/admin-auth") => tagged(self.admin_auth()),
-            ("POST", "/auth/cache/flush") => self.flush_auth_cache(body),
-            ("POST", "/restart") => self.restart(body),
-            ("GET" | "HEAD", "/whoami") => Answer::new(200, who.view(self.live().require_if_match)),
+            ("POST", "/auth/cache/flush") => self.flush_auth_cache(who, body),
+            ("POST", "/restart") => self.restart(who, head, body),
+            ("GET" | "HEAD", "/whoami") => {
+                let mut view = who.view(self.live().require_if_match);
+                view.pop();
+                let rate = self.budget.rates(&who.principal, now_secs());
+                Answer::new(200, format!(r#"{view},"rate":{rate}}}"#))
+            }
+            ("GET" | "HEAD", "/plugins") => {
+                let t = query_param(q, "type").map(|t| t.trim_end_matches('s'));
+                let of = |p: &&LoadedPlugin| t.is_none_or(|t| p.kind.trim_end_matches('s') == t);
+                let it = self.loaded_plugins.iter().filter(of);
+                Answer::page(&it.map(LoadedPlugin::json).collect::<Vec<_>>())
+            }
+            ("GET" | "HEAD", "/config/tree") => tagged(self.config_tree(q)),
+            ("POST", "/commit-upgrade") => Box::pin(self.commit_upgrade(who, request)).await,
+            ("POST", "/chain-break") => Answer::conflict("state_conflict", control::NO_BREAK),
             ("GET" | "HEAD", "/config/versions") => self.versions.list(),
-            ("GET" | "HEAD", "/hooks") => self.hooks(),
+            ("GET" | "HEAD", "/hooks") => tagged(self.hooks()),
             ("GET" | "HEAD", "/kinds") => planes::list(&self.planes, &self.node.servings(), q),
             _ => {
                 let lei = header(head, "last-event-id");
@@ -906,7 +927,8 @@ impl Admin {
                     .strip_prefix("/config/versions/")
                     .filter(|_| read)
                     .map(|v| self.versions.one(v))
-                    .or_else(|| self.route_hooks(m, r, body))
+                    .or_else(|| self.route_hooks(m, r, body).map(tagged))
+                    .or_else(|| trust::operation(&who.principal, r, q).filter(|_| read))
                     .or_else(|| self.route_overlay_and_plugins(m, r, body))
                     .or_else(|| planes::instances(&self.planes, &self.node.servings(), m, r))
                     .or_else(|| control::kinds(&self.instances, self.started_at_ms, m, r))
@@ -1166,10 +1188,8 @@ impl Admin {
     fn write_answer<R: Respond>(&self, out: &mut R, answer: &Answer) {
         let id = format!("r_{:016x}", self.next_id.fetch_add(1, Ordering::Relaxed));
         let body = refusal(answer, &id);
-        let all = [
-            ("x-request-id", id.as_bytes()),
-            ("www-authenticate", CHALLENGE),
-        ];
+        let rid = ("x-request-id", id.as_bytes());
+        let all = [rid, ("www-authenticate", CHALLENGE)];
         let n = usize::from(answer.status == 401) + 1;
         whole(out, answer.status, JSON, &body, &all[..n]);
     }
@@ -1442,7 +1462,7 @@ fn refusal(answer: &Answer, id: &str) -> String {
         401 => "BUSBAR-8102|unauthorized|credential_invalid|missing or invalid admin credential (Bearer)",
         403 => "BUSBAR-8104|forbidden|insufficient_scope|the credential's admin scope does not allow this request",
         404 => "BUSBAR-8101|not_found|unknown_resource|resource not found",
-        428 => "BUSBAR-8105|invalid_request|reviewed_digest_required|a precondition the request must state is missing",
+        428 => "BUSBAR-8105|invalid_request|precondition_required|a precondition the request must state is missing",
         409 if stale => "BUSBAR-8106|version_conflict|stale_if_match|the resource changed",
         409 => "BUSBAR-8107|conflict|state_conflict|the request conflicts with the current state",
         429 => "BUSBAR-8108|rate_limited|mutation_budget|rate_limited",
@@ -2119,6 +2139,7 @@ mod tests {
                 operator: false,
                 roles: roles.iter().map(|r| (*r).to_owned()).collect(),
                 replay: None,
+                facts: Default::default(),
             })
         };
         let empty = Live::default();

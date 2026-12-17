@@ -6,12 +6,10 @@
 //! provider `protocol` words and member paths) and the hook images' strategy words. Core keeps no list of protocol
 //! words or sections of its own. [`crate::rules`] judges the document itself before any plane is known.
 
-use crate::load::DocExt as _;
+use crate::load::{coded, json_sorted, DocExt as _, Provider, Settled, CORE_WORDS};
 use std::fmt::Write as _;
 
 use busbar_plugin_sdk::yaml::prelude::*;
-
-use crate::load::{coded, json_sorted, Provider, Settled, CORE_WORDS};
 
 /// What one linked plane declares for its block.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -331,9 +329,8 @@ fn approval_shape(at: &str, value: &Value) -> Result<(), String> {
                 .strip_prefix("sha256:")
                 .filter(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()));
             if hex.is_none() {
-                return Err(format!(
-                    "`{at}.items.{item}` must be `sha256:` and 64 hex digits"
-                ));
+                let why = format!("`{at}.items.{item}` must be `sha256:` and 64 hex digits");
+                return Err(why);
             }
         }
     }
@@ -453,28 +450,14 @@ fn trust(doc: &Value, planes: &[Plane], out: &mut Vec<String>) {
 
 /// Parses an inline secret reference (`{ env: NAME }`, `{ file: PATH }`, `{ module: env|file, settings: ... }`, or literal text).
 fn secret_ref(value: &Value) -> Option<crate::Key> {
-    if value.is_null() {
-        return None;
-    }
     if let Some(s) = value.as_str() {
         if s == "none" || s.trim().is_empty() {
             return None;
         }
         return Some(crate::Key::Text(s.to_owned()));
     }
-    let map = value.as_mapping()?;
-    let field = |name: &str| {
-        map.iter()
-            .find(|(k, _)| k.as_str() == Some(name))
-            .and_then(|(_, v)| v.as_str())
-    };
-    if let Some(env) = field("env") {
-        return Some(crate::Key::Env(env.to_owned()));
-    }
-    if let Some(file) = field("file") {
-        return Some(crate::Key::File(std::path::PathBuf::from(file)));
-    }
-    crate::load::parse_module_key(value)
+    value.as_mapping()?;
+    crate::load::env_or_file(value).or_else(|| crate::load::parse_module_key(value))
 }
 
 fn bad_unit(loc: &str, unit: &str, all_list: &str) -> String {
@@ -1160,11 +1143,7 @@ impl Settled {
             };
             let section = plane.term.as_str();
             // The plane carrying 1.5.5's rate sheet also reads one still written at the document's root.
-            let root = if declared.legacy {
-                doc.get("rate_card")
-            } else {
-                None
-            };
+            let root = doc.get("rate_card").filter(|_| declared.legacy);
             let rate_card = doc.get(section).and_then(|block| block.get("rate_card"));
             let Some(rate_card) = rate_card.or(root).and_then(Value::as_mapping) else {
                 continue;
@@ -1187,10 +1166,7 @@ impl Settled {
                     }
                 }
             }
-            let named: Vec<&str> = rate_card
-                .iter()
-                .filter_map(|(lane, _)| lane.as_str())
-                .collect();
+            let named: Vec<&str> = rate_card.iter().filter_map(|(l, _)| l.as_str()).collect();
             if named.is_empty() || named.contains(&"*") {
                 continue;
             }
@@ -1210,30 +1186,18 @@ impl Settled {
                 out.push(coded(RATE_CARD_INVALID, unnamed_lanes(declared, &missing)));
             }
         }
-        if !all_units.is_empty() {
-            const LIMIT_KEYS: &str = "per budget of mode action burst window currency soft hard \
-                requests concurrent in_flight cost usd spend usd_micros on_exhaustion";
-            for (gk, group) in doc.map_of("groups").into_iter().flatten() {
-                let gname = gk.as_str().unwrap_or("");
-                let loc = format!("groups.{gname}.limits");
-                for entry in group.seq_of("limits").into_iter().flatten() {
-                    if let Some(of) = entry.str_of("of") {
-                        if !matches!(of, "usd" | "cost" | "requests")
-                            && !all_units.iter().any(|u| u == of)
-                        {
-                            out.push(bad_unit(&loc, of, &all_list));
-                        }
-                    }
-                    for (k, _) in entry.pairs() {
-                        if let Some(k) = k.as_str() {
-                            if !LIMIT_KEYS.split(' ').any(|w| w == k)
-                                && !all_units.iter().any(|u| u == k)
-                            {
-                                out.push(bad_unit(&loc, k, &all_list));
-                            }
-                        }
-                    }
-                }
+        // A key the parser does not read itself becomes a unit limit, which only a ledgered unit can trip.
+        for (gk, group) in doc.map_of("groups").into_iter().flatten() {
+            let gname = gk.as_str().unwrap_or("");
+            let loc = format!("groups.{gname}.limits");
+            let unit = |word: &str| all_units.iter().any(|u| u == word);
+            for entry in group.seq_of("limits").into_iter().flatten() {
+                let of = entry.str_of("of");
+                let of = of.filter(|of| !matches!(*of, "usd" | "cost" | "requests") && !unit(of));
+                let keys = entry.pairs().iter().filter_map(|(k, _)| k.as_str());
+                let keys = keys.filter(|k| !crate::money::limit_word(k) && !unit(k));
+                let bad = of.into_iter().chain(keys);
+                out.extend(bad.map(|k| bad_unit(&loc, k, &all_list)));
             }
         }
         out
@@ -1241,12 +1205,8 @@ impl Settled {
 
     pub fn judge_planes(&self, planes: &[Plane], words: &[String]) -> Vec<String> {
         let doc = self.document();
-        let defined: Vec<&str> = doc
-            .map_of("hooks")
-            .into_iter()
-            .flatten()
-            .filter_map(|(name, _)| name.as_str())
-            .collect();
+        let hook_rows = doc.map_of("hooks").into_iter().flatten();
+        let defined: Vec<&str> = hook_rows.filter_map(|(n, _)| n.as_str()).collect();
         let mut names: Vec<&str> = self.providers.iter().map(|p| p.name.as_str()).collect();
         names.sort();
         let valid = if names.is_empty() {

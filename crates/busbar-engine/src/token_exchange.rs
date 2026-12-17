@@ -231,9 +231,14 @@ fn safe_subject(sub: &str) -> bool {
     !(sub.is_empty()
         || sub.contains('/')
         || sub.chars().any(char::is_control)
-        || ["vk_", "user:", "group:"]
-            .iter()
-            .any(|prefix| sub.starts_with(prefix)))
+        || reserved_subject(sub))
+}
+
+/// 88-multi-tenant M1: whether `sub` takes a prefix core reserves for its own callers (`vk_` keys, `user:` and
+/// `group:` principals), refused from a self-serve exchange and from an auth plugin's verdict alike.
+pub(crate) fn reserved_subject(sub: &str) -> bool {
+    let reserved = ["vk_", "user:", "group:"];
+    reserved.iter().any(|p| sub.starts_with(p))
 }
 
 /// `{"error":"<words>"}`, rc1's exchange refusal body.

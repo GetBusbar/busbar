@@ -130,12 +130,28 @@ impl Budget {
         entry.0 += 1;
         Check::Admitted
     }
+
+    /// `WhoamiView.rate`: each class's limit, window and what `principal` has left of it now (`read` is unbudgeted).
+    pub(crate) fn rates(&self, principal: &str, now: u64) -> String {
+        use Class::{Config as C, Crud, Forbidden as F, PluginInspect as P};
+        let state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let (live, wins) = (state.latest == now - now % WINDOW_SECS, &state.windows);
+        let rate = |class: Class| {
+            let ((limit, name), at) = (class.info(), wins.get(class as usize));
+            let held = at.and_then(|w| w.get(principal));
+            let used = held.filter(|_| live).map_or(0, |e| e.0);
+            let name = name.replace('-', "_").replace("forbidden", "read");
+            let left = limit.saturating_sub(used);
+            format!(r#""{name}":{{"limit":{limit},"window_s":{WINDOW_SECS},"remaining":{left}}}"#)
+        };
+        format!("{{{}}}", [C, Crud, P, F].map(rate).join(","))
+    }
 }
 
 impl crate::Admin {
     /// rc1's gate charge for `who`'s `method` on `route` (`path`, the whole admin path): a mutation its scope allows
-    /// spends its class's budget, a 429 past it (the first of the window audited); one its scope forbids only keeps
-    /// its `admin.forbidden` row to one a window, and is refused by its route.
+    /// spends its class's budget, a 429 past it (the first of the window audited). One its scope forbids never gets
+    /// here: `denied` refused it first, and keeps its `admin.forbidden` row to one a window.
     pub(crate) fn spend(
         &self,
         who: &crate::Who,
@@ -152,15 +168,6 @@ impl crate::Admin {
         }
         let now = crate::now_secs();
         let principal = who.principal.as_str();
-        let ledger = self.node.ledger();
-        if mutating && who.scope != "full" {
-            if self.budget.check(principal, Class::Forbidden, now)
-                == (Check::Denied { first: true })
-            {
-                ledger.admin("admin.forbidden", path, "rejected", principal);
-            }
-            return None;
-        }
         // rc1's precedence: the class a core verb declares, then the class the plane declares, then the path's.
         let class = match plane {
             Some(true) if !DECLARED.iter().any(|(m, p, _)| *m == method && *p == route) => {
@@ -172,7 +179,7 @@ impl crate::Admin {
             return None;
         };
         if first {
-            ledger.admin(
+            self.node.ledger().admin(
                 "admin.rate_limited",
                 &format!("{}:{path}", class.info().1),
                 "rejected",

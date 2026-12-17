@@ -14,9 +14,8 @@ use busbar_plugin_sdk::json::{self, JsonContainerTrait as _, JsonValueTrait as _
 use busbar_plugin_sdk::need::{egress, need_flag, op};
 use busbar_plugin_sdk::net::{canonical_network_authority, dest_holds_userinfo, IpAddr, Ipv6Addr};
 use busbar_plugin_sdk::plugin::{ENDPOINTS_MAX, ENDPOINT_DEST_MAX};
-use busbar_plugin_sdk::records::{
-    endpoint_purpose, tag, EndpointPathRec, FormatsRec, Records, FMT_CHECK_SETTLES, FMT_NARRATES,
-};
+use busbar_plugin_sdk::records::{endpoint_purpose, tag, EndpointPathRec, FormatsRec, Records};
+use busbar_plugin_sdk::records::{FMT_CHECK_SETTLES, FMT_NARRATES};
 
 /// The operator's transport acceptance of an instance (`insecure_transport.accept`): empty is verified TLS only.
 pub use busbar_plugin_sdk::host_side::Accept;
@@ -699,10 +698,8 @@ pub(crate) fn authority_of(
     if raw.is_empty() || raw.len() > 2048 {
         return None;
     }
-    let literal = raw
-        .strip_prefix('[')
-        .and_then(|r| r.strip_suffix(']'))
-        .unwrap_or(raw);
+    let inner = raw.strip_prefix('[').and_then(|r| r.strip_suffix(']'));
+    let literal = inner.unwrap_or(raw);
     if let Ok(ip) = literal.parse::<IpAddr>() {
         return Some(vec![(Host::Ip(ip), None)]);
     }

@@ -69,17 +69,18 @@ impl Assignment {
     }
 }
 
-fn be8(bytes: &[u8], at: usize) -> Option<u64> {
-    Some(u64::from_be_bytes(bytes.get(at..at + 8)?.try_into().ok()?))
-}
-
-/// A lease row (rc1's `LeaseRow`, `holder ‖ expires_ms` BE): who holds it, until when.
-pub(super) fn lease(holder: [u8; 16], expires_ms: u64) -> Vec<u8> {
-    [holder.as_slice(), &expires_ms.to_be_bytes()].concat()
-}
-
-pub(super) fn lease_expiry(bytes: &[u8]) -> Option<u64> {
-    (bytes.len() == 24).then(|| be8(bytes, 16)).flatten()
+impl_one! {
+    fn be8(bytes: &[u8], at: usize) -> Option<u64> { Some(u64::from_be_bytes(bytes.get(at..at + 8)?.try_into().ok()?)) }
+    /// A lease row (rc1's `LeaseRow`, `holder ‖ expires_ms` BE): who holds it, until when.
+    pub(super) fn lease(holder: [u8; 16], expires_ms: u64) -> Vec<u8> { [holder.as_slice(), &expires_ms.to_be_bytes()].concat() }
+    pub(super) fn lease_expiry(bytes: &[u8]) -> Option<u64> { (bytes.len() == 24).then(|| be8(bytes, 16)).flatten() }
+    /// A node's one seal row (rc1's `SealRow`): `BBSEAL01 ‖ sealer (BE) ‖ 0 ‖ through (BE)` when clean, `‖ 1 ‖` the
+    /// signed `audit.stamp.v1` body, or `‖ 2 ‖` the signed `audit.break.v1` body.
+    pub(super) fn seal_row(sealer: u64, tag: u8, rest: &[u8]) -> Vec<u8> { [SEAL_MAGIC.as_slice(), &sealer.to_be_bytes(), &[tag], rest].concat() }
+    fn checksummed(body: &[u8]) -> Vec<u8> { let check = busbar_crypto::sha256(body); [body, check.get(..8).unwrap_or_default()].concat() }
+    pub(super) fn identity_bytes(id: [u8; 16]) -> Vec<u8> { checksummed(&[IDENTITY_MAGIC.as_slice(), &id].concat()) }
+    /// A row as read, copied out of its custody (node rows hold no secret).
+    fn plain(row: Option<&Option<SecureVec>>) -> Option<Vec<u8>> { row.and_then(Option::as_ref).map(|row| row.as_slice().to_vec()) }
 }
 
 /// A fence mark (rc1's `FenceMark`, `BBFENCE1 ‖ lease expiry ‖ sealed nodes ascending`, BE): the fenced writer's
@@ -103,12 +104,6 @@ pub(super) fn parse_fence(bytes: &[u8]) -> Option<(u64, Vec<u64>)> {
     sane.then_some((be8(bytes, 8)?, sealed))
 }
 
-/// A node's one seal row (rc1's `SealRow`): `BBSEAL01 ‖ sealer (BE) ‖ 0 ‖ through (BE)` when clean, `‖ 1 ‖` the
-/// signed `audit.stamp.v1` body, or `‖ 2 ‖` the signed `audit.break.v1` body.
-pub(super) fn seal_row(sealer: u64, tag: u8, rest: &[u8]) -> Vec<u8> {
-    [SEAL_MAGIC.as_slice(), &sealer.to_be_bytes(), &[tag], rest].concat()
-}
-
 /// The stable identity kept in a data directory's file (rc1's `node_identity`): `BBNID001 ‖ 16 random bytes ‖` the
 /// first 8 bytes of SHA-256 over both; read as `nid_` + hex. `None`: the bytes are not one.
 pub(super) fn parse_identity(bytes: &[u8]) -> Option<String> {
@@ -117,15 +112,6 @@ pub(super) fn parse_identity(bytes: &[u8]) -> Option<String> {
     let sane = bytes.len() == 32 && bytes.get(..8) == Some(IDENTITY_MAGIC.as_slice());
     (sane && id != [0; 16] && bytes.get(24..) == check.get(..8))
         .then(|| format!("nid_{}", super::body::hex(&id)))
-}
-
-fn checksummed(body: &[u8]) -> Vec<u8> {
-    let check = busbar_crypto::sha256(body);
-    [body, check.get(..8).unwrap_or_default()].concat()
-}
-
-pub(super) fn identity_bytes(id: [u8; 16]) -> Vec<u8> {
-    checksummed(&[IDENTITY_MAGIC.as_slice(), &id].concat())
 }
 
 /// A named identity's file (rc1's `named_bytes`): the magic, the id's length and text, then its check.
@@ -213,18 +199,9 @@ fn stable_identity(configured: Option<&str>) -> Result<String, String> {
     }
 }
 
-/// A row as read, copied out of its custody (node rows hold no secret).
-fn plain(row: Option<&Option<SecureVec>>) -> Option<Vec<u8>> {
-    row.and_then(Option::as_ref)
-        .map(|row| row.as_slice().to_vec())
-}
-
-fn store_error(e: crate::store::StoreError) -> String {
-    format!("the node registry: the store answered {e:?}")
-}
-
-fn key(prefix: &str, rest: &[u8]) -> Vec<u8> {
-    [prefix.as_bytes(), rest].concat()
+impl_one! {
+    fn store_error(e: crate::store::StoreError) -> String { format!("the node registry: the store answered {e:?}") }
+    fn key(prefix: &str, rest: &[u8]) -> Vec<u8> { [prefix.as_bytes(), rest].concat() }
 }
 
 fn writer_key(epoch: u64, writer: [u8; 16]) -> Vec<u8> {

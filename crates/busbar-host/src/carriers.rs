@@ -8,13 +8,13 @@
 //! upstream exchange rides an [`Upstream`] (one client session of the same transport). The transport frames.
 
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::net::{SocketAddr, ToSocketAddrs as _};
 use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::task::{Context, Poll};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -98,10 +98,18 @@ impl BodyBudget {
 static GLOBAL_BODY_BUDGET: LazyLock<Arc<BodyBudget>> =
     LazyLock::new(|| Arc::new(BodyBudget::new(BODY_BUDGET_BYTES)));
 
-/// Returns the process-wide 256 MiB request body buffer budget.
-#[must_use]
-pub fn global_body_budget() -> Arc<BodyBudget> {
-    Arc::clone(&GLOBAL_BODY_BUDGET)
+impl_one! {
+    /// Returns the process-wide 256 MiB request body buffer budget.
+    #[must_use]
+    pub fn global_body_budget() -> Arc<BodyBudget> { Arc::clone(&GLOBAL_BODY_BUDGET) }
+    /// The workers the data plane runs: one per core.
+    pub fn workers() -> usize { std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get) }
+    fn alpn_str(raw: Option<&[u8]>, fallback: &str) -> String { raw.and_then(|p| std::str::from_utf8(p).ok()).unwrap_or(fallback).to_owned() }
+    fn new_timer() -> Timer { Box::pin(tokio::time::sleep(Duration::ZERO)) }
+    /// Triggers graceful process shutdown from in-process control paths (such as `POST /api/v1/admin/restart`).
+    pub fn request_shutdown() { SHUTDOWN_TRIGGER.notify_waiters(); }
+    /// A connection the transport could not carry on: one line on stderr, rc1's log shape.
+    fn warn(what: &str, why: &str) { eprintln!(" WARN busbar: connection {what} failed: {why}"); }
 }
 
 /// RAII charge against a [`BodyBudget`], released automatically on drop, reset, drain, or recycle.
@@ -109,13 +117,58 @@ pub fn global_body_budget() -> Arc<BodyBudget> {
 pub struct BodyCharge {
     budget: Option<Arc<BodyBudget>>,
     bytes: usize,
+    /// 87-dos H1: the source ([`peer_key`]) its bytes are also held against.
+    peer: Option<u128>,
+}
+
+/// 87-dos H1: the request body bytes one source (an IPv4 address, an IPv6 /64) holds buffered at once, before any
+/// credential is checked, so a few anonymous chunked POSTs never exhaust the shared body budget for every caller.
+const PEER_BODY_MAX: usize = 64 * 1024 * 1024;
+static PEER_BODY: LazyLock<Mutex<BTreeMap<u128, usize>>> = LazyLock::new(Mutex::default);
+
+/// Holds `add` more and `sub` fewer body bytes against source `key` (`None`: none held); `false`, holding nothing
+/// more, when `add` would take the source past [`PEER_BODY_MAX`].
+fn peer_hold(key: Option<u128>, add: usize, sub: usize) -> bool {
+    let Some(key) = key else { return true };
+    let mut held = PEER_BODY.lock().unwrap_or_else(PoisonError::into_inner);
+    let next = held.get(&key).map_or(0, |n| n.saturating_sub(sub));
+    let next = next.saturating_add(add);
+    if add > 0 && next > PEER_BODY_MAX {
+        return false;
+    }
+    let _ = if next == 0 {
+        held.remove(&key)
+    } else {
+        held.insert(key, next)
+    };
+    true
+}
+
+/// The source a peer address holds body bytes as: an IPv4 address, or an IPv6 address's /64.
+fn peer_key(ip: std::net::IpAddr) -> u128 {
+    match ip.to_canonical() {
+        std::net::IpAddr::V4(v4) => u128::from(v4.to_bits()),
+        std::net::IpAddr::V6(v6) => v6.to_bits() & !u128::from(u64::MAX),
+    }
 }
 
 impl BodyCharge {
-    fn charge(&mut self, budget: &Arc<BodyBudget>, reserve: usize, add: usize) -> bool {
-        if !budget.try_charge(add, reserve) {
+    fn charge(
+        &mut self,
+        budget: &Arc<BodyBudget>,
+        reserve: usize,
+        add: usize,
+        peer: Option<std::net::IpAddr>,
+    ) -> bool {
+        let key = peer.map(peer_key);
+        if !peer_hold(key, add, 0) {
             return false;
         }
+        if !budget.try_charge(add, reserve) {
+            peer_hold(key, 0, add);
+            return false;
+        }
+        self.peer = key;
         if self.budget.is_none() {
             self.budget = Some(Arc::clone(budget));
         }
@@ -125,6 +178,7 @@ impl BodyCharge {
 
     fn release(&mut self) {
         let bytes = std::mem::take(&mut self.bytes);
+        peer_hold(self.peer.take(), 0, bytes);
         if let Some(budget) = self.budget.take() {
             budget.release(bytes);
         }
@@ -160,32 +214,23 @@ pub struct Request {
 pub trait Respond {
     /// Frames `pieces` of the answer (see [`Session::emit`]); the bytes go out at the next [`Respond::flush`].
     fn emit(&mut self, pieces: u32, arg: u32, parts: &[&[u8]]) -> Result<(), String>;
-    /// Whether framed wire bytes are waiting for [`Respond::flush`].
-    fn has_pending(&self) -> bool {
-        true
-    }
     /// Writes what was framed.
     fn flush(&mut self) -> impl Future<Output = Result<(), String>>;
     /// The answer cannot be finished: the connection ends once what was framed is written.
     fn cut(&mut self);
-    /// The answer waited `upstream` on an upstream round trip (from the dial to the upstream's head):
-    /// `Server-Timing` states busbar's own time without it. Ignored by default.
-    fn waited(&mut self, upstream: Duration) {
-        let _ = upstream;
-    }
-    /// The answer's 101 was flushed: the connection now carries the message session the listener's transport
-    /// upgraded it to (true), or it carries none (false, the default).
-    fn upgrade(&mut self) -> bool {
-        false
-    }
-    /// The caller's next message on an upgraded connection ([`Msg::Gone`] where there is none).
-    fn message(&mut self) -> impl Future<Output = Msg> {
-        std::future::ready(Msg::Gone)
-    }
-    /// Core ends the connection itself, for `reason` (CR_*): the transport writes its goodbye (E_CLOSE).
-    fn close(&mut self, reason: u32) {
-        let _ = reason;
-        self.cut();
+    impl_one! {
+        /// The answer waited `upstream` on an upstream round trip (from the dial to the upstream's head):
+        /// `Server-Timing` states busbar's own time without it. Ignored by default.
+        fn waited(&mut self, upstream: Duration) { let _ = upstream; }
+        /// The answer's 101 was flushed: the connection now carries the message session the listener's transport
+        /// upgraded it to (true), or it carries none (false, the default).
+        fn upgrade(&mut self) -> bool { false }
+        /// The caller's next message on an upgraded connection ([`Msg::Gone`] where there is none).
+        fn message(&mut self) -> impl Future<Output = Msg> { std::future::ready(Msg::Gone) }
+        /// Whether framed wire bytes are waiting for [`Respond::flush`].
+        fn has_pending(&self) -> bool { true }
+        /// Core ends the connection itself, for `reason` (CR_*): the transport writes its goodbye (E_CLOSE).
+        fn close(&mut self, reason: u32) { let _ = reason; self.cut(); }
     }
 }
 
@@ -339,11 +384,6 @@ impl Listener {
         /// The address it is bound to.
         pub fn addr(&self) -> SocketAddr { self.addr }
     }
-}
-
-/// The workers the data plane runs: one per core.
-pub fn workers() -> usize {
-    std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get)
 }
 
 /// The one linked transport that declares listener slot `slot` (D_LISTENER_SLOT): exactly one must.
@@ -882,10 +922,12 @@ impl Inbox {
                         || open.req.body.len().saturating_add(bytes.len()) > cap
                         || total_body.saturating_add(bytes.len()) > cap;
                     if !over
-                        && open
-                            .req
-                            .budget_charge
-                            .charge(budget, self.budget_reserve, bytes.len())
+                        && open.req.budget_charge.charge(
+                            budget,
+                            self.budget_reserve,
+                            bytes.len(),
+                            open.req.peer,
+                        )
                     {
                         open.req.body.extend_from_slice(bytes);
                         self.open_body_bytes = self.open_body_bytes.saturating_add(bytes.len());
@@ -1037,8 +1079,6 @@ impl InputBuf {
         self.zero_taken = false;
         if self.buf.is_empty() {
             *off += taken;
-        } else if taken == self.buf.len() {
-            self.buf.clear();
         } else {
             self.buf.drain(..taken);
         }
@@ -1314,12 +1354,6 @@ fn cleartext_alpn(proto: &str) -> &'static str {
     }
 }
 
-fn alpn_str(raw: Option<&[u8]>, fallback: &str) -> String {
-    raw.and_then(|p| std::str::from_utf8(p).ok())
-        .unwrap_or(fallback)
-        .to_owned()
-}
-
 /// A failed server handshake's close: follows tokio-rustls's alert with a FIN and discards the
 /// peer's remaining bytes until EOF (bounded by the listener's handshake timeout), avoiding a
 /// TCP RST that races ahead of the fatal alert.
@@ -1486,7 +1520,7 @@ async fn serve_conn<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
             Err(e) => return warn("session", &e),
         };
     inbox.clear_head_due(&mut head_due);
-    if alpn == "h2" {
+    if flow.multiplex {
         serve_conn_h2(
             tcp,
             (session, out, inbox, flow, None),
@@ -1669,8 +1703,9 @@ impl Respond for H2Answer {
         Ok(())
     }
 
-    fn has_pending(&self) -> bool {
-        !self.shared.borrow().out.is_empty()
+    impl_one! {
+        fn has_pending(&self) -> bool { !self.shared.borrow().out.is_empty() }
+        fn cut(&mut self) { self.shared.borrow_mut().close = true; self.flush_notify.notify_one(); }
     }
 
     async fn flush(&mut self) -> Result<(), String> {
@@ -1693,11 +1728,6 @@ impl Respond for H2Answer {
             self.flush_notify.notify_one();
             wait.await;
         }
-    }
-
-    fn cut(&mut self) {
-        self.shared.borrow_mut().close = true;
-        self.flush_notify.notify_one();
     }
 }
 
@@ -1938,10 +1968,6 @@ type ConnMeta<'a> = (
 
 type Timer = Pin<Box<tokio::time::Sleep>>;
 
-fn new_timer() -> Timer {
-    Box::pin(tokio::time::sleep(Duration::ZERO))
-}
-
 /// After one session call: its bytes are written and the requests it completed answered in order. `None`: the
 /// connection is over (closed here). `Some(wake)`: it waits for its next read or for its WAKE_AT time.
 async fn settle<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
@@ -2115,38 +2141,39 @@ const UPSTREAM_READ: usize = 8 * 1024;
 type CacheKey = (usize, String, u16, u64, crate::egress::Reach);
 type CacheRef<'a> = (usize, &'a str, u16, u64, crate::egress::Reach);
 
-#[derive(Default)]
-struct UpstreamCache {
-    buckets: Vec<(CacheKey, Vec<(Upstream, Instant)>)>,
+/// Idle connections per key, LIFO; `live` judges one still fit to carry a request (`Upstream::idle_alive`).
+struct UpstreamCache<U = Upstream> {
+    buckets: Vec<(CacheKey, Vec<(U, Instant)>)>,
     total: usize,
+    live: fn(&mut U) -> bool,
 }
 
-impl UpstreamCache {
-    fn take(&mut self, key: CacheRef<'_>) -> Option<Upstream> {
+impl<U> UpstreamCache<U> {
+    fn take(&mut self, key: CacheRef<'_>) -> Option<U> {
         let now = Instant::now();
         let (_, list) = self
             .buckets
             .iter_mut()
             .find(|((t, h, p, tid, r), _)| (*t, h.as_str(), *p, *tid, *r) == key)?;
-        while let Some((up, since)) = list.pop() {
+        while let Some((mut up, since)) = list.pop() {
             self.total = self.total.saturating_sub(1);
-            if now.saturating_duration_since(since) <= CACHE_IDLE_TTL && up.reusable() {
+            if now.saturating_duration_since(since) <= CACHE_IDLE_TTL && (self.live)(&mut up) {
                 return Some(up);
             }
         }
         None
     }
 
-    fn put(&mut self, key: CacheRef<'_>, up: Upstream) {
-        if !up.reusable() {
+    fn put(&mut self, key: CacheRef<'_>, mut up: U) {
+        if !(self.live)(&mut up) {
             return;
         }
         let now = Instant::now();
         if self.total >= CACHE_MAX {
             let mut kept = 0usize;
             self.buckets.retain_mut(|(_, list)| {
-                list.retain(|(u, s)| {
-                    now.saturating_duration_since(*s) <= CACHE_IDLE_TTL && u.reusable()
+                list.retain_mut(|(u, s)| {
+                    now.saturating_duration_since(*s) <= CACHE_IDLE_TTL && (self.live)(u)
                 });
                 kept += list.len();
                 !list.is_empty()
@@ -2188,7 +2215,7 @@ impl UpstreamCache {
 }
 
 thread_local! {
-    static UPSTREAM_CACHE: RefCell<UpstreamCache> = RefCell::new(UpstreamCache::default());
+    static UPSTREAM_CACHE: RefCell<UpstreamCache> = RefCell::new(UpstreamCache { buckets: Vec::new(), total: 0, live: Upstream::idle_alive });
 }
 
 fn cache_ref<'a>(
@@ -2252,6 +2279,10 @@ impl Upstream {
     impl_one! {
         /// Whether this connection completed its exchange cleanly and can carry another request.
         pub fn reusable(&self) -> bool { !self.closed && self.ended && self.input.is_empty() && self.out.is_empty() }
+        /// Reusable, and its peer has not closed it while idle (a FIN, a TLS close_notify or a stray byte ends it).
+        fn idle_alive(&mut self) -> bool { self.reusable() && Self::wire_open(&mut *self.tcp) }
+        /// One non-blocking read finds nothing waiting: the peer still holds the connection open.
+        fn wire_open(wire: &mut dyn Wire) -> bool { Pin::new(wire).poll_read(&mut Context::from_waker(std::task::Waker::noop()), &mut tokio::io::ReadBuf::new(&mut [0u8; 1])).is_pending() }
         fn apply_flow(&mut self, flow: Flow) { self.wake = sooner(self.wake, flow.wake); self.closed |= flow.close || flow.no_new; }
         /// Whether the upstream transport session declared `S_MULTIPLEX`.
         #[must_use]
@@ -2267,8 +2298,15 @@ impl Upstream {
         reach: crate::egress::Reach,
         proto: Option<&str>,
     ) -> Result<Self, DialError> {
-        let socket = crate::needs::judged_dial(host, port, reach).await?;
-        Self::over(transport, host, socket, tls, proto).await
+        // 96-chaos H2: a silent upstream (dropped SYN, stalled handshake) never takes the request's whole budget.
+        let dial = async {
+            let socket = crate::needs::judged_dial(host, port, reach).await?;
+            Self::over(transport, host, socket, tls, proto).await
+        };
+        let late = |_| DialError::Unreachable("connect and TLS handshake took over 10 s".into());
+        tokio::time::timeout(Duration::from_secs(10), dial)
+            .await
+            .map_err(late)?
     }
 
     /// A client session over `socket`, secured with `tls` against `host`.
@@ -2527,11 +2565,6 @@ impl Upstream {
 static SHUTDOWN_TRIGGER: std::sync::LazyLock<tokio::sync::Notify> =
     std::sync::LazyLock::new(tokio::sync::Notify::new);
 
-/// Triggers graceful process shutdown from in-process control paths (such as `POST /api/v1/admin/restart`).
-pub fn request_shutdown() {
-    SHUTDOWN_TRIGGER.notify_waiters();
-}
-
 /// Blocks until SIGTERM, SIGINT, or [`request_shutdown`]. `ready` runs once the handlers are installed, so a signal
 /// sent after it has returned is never the default (fatal) action.
 pub fn until_signal(ready: impl FnOnce() -> Result<(), Refusal>) -> Result<(), Refusal> {
@@ -2595,11 +2628,6 @@ impl Signals {
     }
 }
 
-/// A connection the transport could not carry on: one line on stderr, rc1's log shape.
-fn warn(what: &str, why: &str) {
-    eprintln!(" WARN busbar: connection {what} failed: {why}");
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2623,6 +2651,39 @@ mod tests {
         let max_idle = std::hint::black_box(CACHE_MAX);
         assert!(per_key >= 32, "CACHE_PER_KEY must cover c=32 bursts");
         assert!(max_idle >= 64, "CACHE_MAX must cover multi-upstream bursts");
+    }
+
+    #[test]
+    fn upstream_cache_evicts_a_peer_closed_idle_connection_and_returns_a_live_one() {
+        let mut cache: UpstreamCache<Box<dyn Wire>> = UpstreamCache {
+            buckets: Vec::new(),
+            total: 0,
+            live: |w: &mut Box<dyn Wire>| Upstream::wire_open(&mut **w),
+        };
+        let key = (1, "upstream.test", 443, 0, crate::egress::Reach::Public);
+        let (alive, _alive_peer) = tokio::io::duplex(64);
+        let (dying, dying_peer) = tokio::io::duplex(64);
+        cache.put(key, Box::new(alive));
+        cache.put(key, Box::new(dying));
+        assert_eq!(cache.total, 2, "both were open when pooled");
+        drop(dying_peer);
+        let (closed, closed_peer) = tokio::io::duplex(64);
+        drop(closed_peer);
+        cache.put(key, Box::new(closed));
+        assert_eq!(cache.total, 2, "put never pools a peer-closed connection");
+        let mut got = cache.take(key).expect("the live connection is returned");
+        assert!(
+            Upstream::wire_open(&mut *got),
+            "the returned connection is open"
+        );
+        assert_eq!(
+            cache.total, 0,
+            "the peer-closed one (newest) was evicted, not returned"
+        );
+        assert!(
+            cache.take(key).is_none(),
+            "nothing peer-closed is left to hand out"
+        );
     }
 
     #[test]

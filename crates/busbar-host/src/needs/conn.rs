@@ -7,22 +7,18 @@
 
 use std::collections::HashMap;
 use std::io::ErrorKind;
-use std::sync::{
-    atomic::{AtomicU64, Ordering},
-    Mutex,
-};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use busbar_plugin_sdk::host_side::needs::{ConnId, NeedErr, NeedOut, OpenNeed, TlsMode};
 use busbar_plugin_sdk::host_side::{transport_verdict, Accept, Caller, Verdict};
 use busbar_plugin_sdk::need::{egress, need_flag, op, open_flag};
 use busbar_plugin_sdk::secure::SecureVec;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::TcpStream;
 #[cfg(unix)]
 use tokio::net::UnixStream;
-use tokio::{
-    io::{AsyncReadExt as _, AsyncWriteExt as _},
-    net::TcpStream,
-};
 use tokio_rustls::client::TlsStream;
 
 use crate::egress::{private_reach_covers, Endpoint, Reach};
@@ -193,7 +189,7 @@ fn tls_parts(tls: TlsMode<'_>) -> (&str, &str, u32, Option<u32>) {
     }
 }
 
-fn trust_digest(trust: &Trust) -> [u8; 32] {
+pub(super) fn trust_digest(trust: &Trust) -> [u8; 32] {
     let mut parts: Vec<&[u8]> = Vec::with_capacity(trust.anchors.len() + trust.pins.len() + 3);
     parts.push(match trust.roots {
         crate::tls::Roots::Bundled => b"1",
@@ -302,10 +298,8 @@ impl ConnCache {
     fn take_active(&self, instance: u64, chain: u64, id: ConnId) -> Result<HeldConn, NeedErr> {
         let mut active = crate::lock_of(&self.active);
         let list = active.get_mut(&(instance, chain)).ok_or(NeedErr::Invalid)?;
-        let pos = list
-            .iter()
-            .position(|(cid, _)| *cid == id.0)
-            .ok_or(NeedErr::Invalid)?;
+        let at = list.iter().position(|(c, _)| *c == id.0);
+        let pos = at.ok_or(NeedErr::Invalid)?;
         let (_, held) = list.swap_remove(pos);
         if list.is_empty() {
             active.remove(&(instance, chain));
@@ -384,10 +378,8 @@ impl ConnCache {
             return Err(NeedErr::Denied);
         }
         let (host, port_text) = split_host_port(n.dest).ok_or(NeedErr::Invalid)?;
-        let port: u16 = port_text
-            .and_then(|p| p.parse().ok())
-            .filter(|p| *p > 0)
-            .ok_or(NeedErr::Invalid)?;
+        let parsed = port_text.and_then(|p| p.parse::<u16>().ok());
+        let port: u16 = parsed.filter(|p| *p > 0).ok_or(NeedErr::Invalid)?;
         if host.is_empty() {
             return Err(NeedErr::Invalid);
         }
@@ -480,12 +472,8 @@ impl ConnCache {
                     .await
                     .map_err(|_| NeedErr::Timeout)?
                     .map_err(|_| NeedErr::Tls)?;
-                (
-                    ConnStream::Tls(Box::new(up.stream)),
-                    up.alpn,
-                    resumed_flag(up.resumed),
-                    false,
-                )
+                let stream = ConnStream::Tls(Box::new(up.stream));
+                (stream, up.alpn, resumed_flag(up.resumed), false)
             }
         };
         let socket_id = self.next_socket.fetch_add(1, Ordering::Relaxed) + 1;
@@ -636,10 +624,8 @@ impl ConnCache {
         if cx.chain == 0 {
             return Err(NeedErr::Invalid);
         }
-        Ok((
-            step_budget(cx, IO_TIMEOUT)?,
-            self.take_active(cx.instance, cx.chain, id)?,
-        ))
+        let budget = step_budget(cx, IO_TIMEOUT)?;
+        Ok((budget, self.take_active(cx.instance, cx.chain, id)?))
     }
 
     pub(crate) async fn write(

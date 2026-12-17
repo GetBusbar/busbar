@@ -8,15 +8,11 @@
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::process::{Child, Command, Stdio};
-use std::sync::{
-    atomic::{AtomicU64, Ordering},
-    {Arc, Mutex, Weak},
-};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 
-use busbar_host::{
-    carriers::{complete, Upstream},
-    kinds::{Event, Plane, Transport},
-};
+use busbar_host::carriers::{complete, Upstream};
+use busbar_host::kinds::{Event, Plane, Transport};
 use busbar_plugin_sdk::host_side::codec::plane::answer::Call;
 use busbar_plugin_sdk::host_side::codec::plane::encode_chan_attach;
 use busbar_plugin_sdk::host_side::codec::plane::out::PlaneOut;
@@ -25,11 +21,8 @@ use busbar_plugin_sdk::records::{tag as g, Records, Reply, U32Rec, U64Rec, Write
 use busbar_plugin_sdk::secure::SecureVec;
 use tokio::sync::{mpsc, watch, OwnedSemaphorePermit, Semaphore};
 
-use crate::{
-    exchange::{has_field, join_prefix, walk},
-    pipeline::warn,
-    snapshot::Member,
-};
+use crate::exchange::{has_field, join_prefix, walk};
+use crate::{pipeline::warn, snapshot::Member};
 
 type ChanKey = (String, String, Option<String>);
 type MintedLines<'a> = &'a [(Box<str>, SecureVec)];
@@ -252,12 +245,9 @@ pub(crate) struct Attachment {
 }
 
 impl Attachment {
-    pub(crate) fn exchange(&self) -> u32 {
-        self.exchange
-    }
-
-    pub(crate) fn is_watch(&self) -> bool {
-        self.watch_only
+    impl_one! {
+        pub(crate) fn exchange(&self) -> u32 { self.exchange }
+        pub(crate) fn is_watch(&self) -> bool { self.watch_only }
     }
 
     pub(crate) fn attach_bytes(&self) -> Result<Vec<u8>, String> {
@@ -495,11 +485,8 @@ impl ChannelHub {
     ) -> Result<Attachment, String> {
         let (plane, transport, signals) = runtime;
         let watch_only = ask.flags & p::CH_WATCH != 0;
-        let per_caller = if ask.flags & p::CH_PER_CALLER != 0 {
-            Some(subject.unwrap_or_default().to_owned())
-        } else {
-            None
-        };
+        let per_caller =
+            (ask.flags & p::CH_PER_CALLER != 0).then(|| subject.unwrap_or_default().to_owned());
         let chan_key: ChanKey = (member.upstream.clone(), ask.key.clone(), per_caller);
         let serial = ask.flags & p::CH_SERIAL != 0;
 

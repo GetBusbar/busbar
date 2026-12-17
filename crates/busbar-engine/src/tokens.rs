@@ -18,10 +18,8 @@
 
 use std::fmt::Write as _;
 
-use busbar_crypto::{
-    ed25519::{SigningKey, VerifyingKey},
-    HmacSha256Key,
-};
+use busbar_crypto::ed25519::{SigningKey, VerifyingKey};
+use busbar_crypto::HmacSha256Key;
 use busbar_errors::quote_into;
 use busbar_plugin_sdk::codec::{base64url_decode, hex_lower, push_base64url};
 use busbar_plugin_sdk::yaml::{self, prelude::*};
@@ -101,14 +99,10 @@ impl std::fmt::Debug for Signer {
     }
 }
 
-/// `sha256(label || secret)`, a seed derived under its own label.
-fn seed(label: &[u8], secret: &[u8; 32]) -> [u8; 32] {
-    busbar_crypto::sha256_parts(&[label, secret.as_slice()])
-}
-
-fn wipe(bytes: &mut [u8]) {
-    bytes.fill(0);
-    let _ = std::hint::black_box(&bytes);
+impl_one! {
+    /// `sha256(label || secret)`, a seed derived under its own label.
+    fn seed(label: &[u8], secret: &[u8; 32]) -> [u8; 32] { busbar_crypto::sha256_parts(&[label, secret.as_slice()]) }
+    fn wipe(bytes: &mut [u8]) { bytes.fill(0); let _ = std::hint::black_box(&bytes); }
 }
 
 impl Keyset {
@@ -194,14 +188,11 @@ impl Signer {
         (hex_lower(&identity), hex_lower(&pk), hex_lower(&sig))
     }
 
-    /// The at-rest AES-256-GCM sealers derived from `auth.signing_key` (current first, then verify-only).
-    pub(crate) fn sealers(&self) -> &[crate::atrest::Sealer] {
-        &self.sealers
-    }
-
-    /// The keys of one secret alone.
-    pub fn of_secret(secret: &[u8; 32]) -> Result<Self, String> {
-        Self::of_secrets(secret, &[])
+    impl_one! {
+        /// The at-rest AES-256-GCM sealers derived from `auth.signing_key` (current first, then verify-only).
+        pub(crate) fn sealers(&self) -> &[crate::atrest::Sealer] { &self.sealers }
+        /// The keys of one secret alone.
+        pub fn of_secret(secret: &[u8; 32]) -> Result<Self, String> { Self::of_secrets(secret, &[]) }
     }
 
     /// The keys of `auth.signing_key` and `auth.signing_keys_verify_only` as the configuration names them (rc1's
@@ -269,18 +260,13 @@ impl Signer {
         token
     }
 
-    /// The claims of a stored key's token one of this signer's secrets signed, unexpired at `now` and bound to no
-    /// audience.
-    pub fn key_claims(&self, token: &str, now: u64) -> Option<KeyClaims> {
-        self.key_claims_any(token, now)
-            .filter(|claims| claims.audience.is_none())
-    }
-
-    /// The claims of a stored key's token one of this signer's secrets signed, unexpired at `now`, carrying whatever
-    /// resource audience (`a`) the token was minted for (tickets `t` are always refused).
-    pub fn key_claims_any(&self, token: &str, now: u64) -> Option<KeyClaims> {
-        self.signed_key_claims(token, now)
-            .and_then(|(claims, expired)| (!expired).then_some(claims))
+    impl_one! {
+        /// The claims of a stored key's token one of this signer's secrets signed, unexpired at `now` and bound to no
+        /// audience.
+        pub fn key_claims(&self, token: &str, now: u64) -> Option<KeyClaims> { self.key_claims_any(token, now) .filter(|claims| claims.audience.is_none()) }
+        /// The claims of a stored key's token one of this signer's secrets signed, unexpired at `now`, carrying whatever
+        /// resource audience (`a`) the token was minted for (tickets `t` are always refused).
+        pub fn key_claims_any(&self, token: &str, now: u64) -> Option<KeyClaims> { self.signed_key_claims(token, now) .and_then(|(claims, expired)| (!expired).then_some(claims)) }
     }
 
     /// Claims of a stored-key token (`bbk_`) signed by this signer (ignoring expiry) plus whether `exp <= now`.
@@ -445,16 +431,13 @@ impl Signer {
         Ok((id, token))
     }
 
-    /// Whether `id` is a token id one of these secrets made for root `sub`, by any minter in its tree (rc1's
-    /// `token_id_belongs_to`: what a stored key's revoke runs). The tag is compared in constant time.
-    pub fn id_belongs_to(&self, id: &str, sub: &str) -> bool {
-        self.id_tagged(id, sub, None, false)
-    }
-
-    /// Whether `id` is a token id one of these secrets made for root `sub` and minted by `minter` (a delegate's `j`;
-    /// `None` = the stored key itself): rc1's `token_id_minted_by`, what a delegate's revoke runs.
-    pub fn id_minted_by(&self, id: &str, sub: &str, minter: Option<&str>) -> bool {
-        self.id_tagged(id, sub, minter, true)
+    impl_one! {
+        /// Whether `id` is a token id one of these secrets made for root `sub`, by any minter in its tree (rc1's
+        /// `token_id_belongs_to`: what a stored key's revoke runs). The tag is compared in constant time.
+        pub fn id_belongs_to(&self, id: &str, sub: &str) -> bool { self.id_tagged(id, sub, None, false) }
+        /// Whether `id` is a token id one of these secrets made for root `sub` and minted by `minter` (a delegate's `j`;
+        /// `None` = the stored key itself): rc1's `token_id_minted_by`, what a delegate's revoke runs.
+        pub fn id_minted_by(&self, id: &str, sub: &str, minter: Option<&str>) -> bool { self.id_tagged(id, sub, minter, true) }
     }
 
     fn id_tagged(&self, id: &str, sub: &str, minter: Option<&str>, lineage: bool) -> bool {

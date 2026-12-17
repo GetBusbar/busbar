@@ -8,26 +8,21 @@
 //! fingerprints before exporting SRTP keying material (`EV_KEYING`), and runs held calls on a detached
 //! task so the caller's HTTP connection stays free for sibling requests.
 
-use std::{
-    collections::{BTreeMap, VecDeque},
-    net::{IpAddr, SocketAddr},
-    sync::{Arc, LazyLock, Mutex},
-    time::{Duration, Instant},
-};
+use std::collections::{BTreeMap, VecDeque};
+use std::net::{IpAddr, SocketAddr};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 use busbar_crypto::dtls::{dtls_provider, dtls_self_signed, DtlsCert};
-use busbar_host::{
-    kinds::{Answer, Event, Plane, Transport},
-    Image,
-};
+use busbar_host::kinds::{Answer, Event, Plane, Transport};
+use busbar_host::Image;
 use busbar_plugin_sdk::ffi::{KindCode, Status};
 use busbar_plugin_sdk::host_side::codec::plane::answer::Call as PlaneCall;
 use busbar_plugin_sdk::host_side::codec::plane::out::{FactRef, PlaneOut};
 use busbar_plugin_sdk::host_side::codec::plane::{encode_refusal, encode_upstream_head};
-use busbar_plugin_sdk::host_side::codec::transport::{
-    decode as decode_transport, encode_keying, encode_path, encode_rendezvous,
-    Call as TransportCall, TransportOut,
-};
+use busbar_plugin_sdk::host_side::codec::transport::{decode as decode_transport, encode_keying};
+use busbar_plugin_sdk::host_side::codec::transport::{encode_path, encode_rendezvous};
+use busbar_plugin_sdk::host_side::codec::transport::{Call as TransportCall, TransportOut};
 use busbar_plugin_sdk::host_side::{host_vt::vt, BufQueues};
 use busbar_plugin_sdk::plane::{self as p, SessionHandle as PlaneSession};
 use busbar_plugin_sdk::records::{tag as g, Records, Reply, Writer as _};
@@ -46,6 +41,8 @@ const OUT_MAX: usize = 256 * 1024;
 const MAX_PATHS: usize = 64;
 /// Maximum early DTLS datagrams buffered before the transport asks `SECURE`.
 const MAX_EARLY_DTLS: usize = 8;
+/// Secured sends held until the DTLS handshake connects, at most (count, bytes); past it one is dropped and counted.
+const MAX_PENDING_APP: (usize, usize) = (64, 64 * 1024);
 /// Deadline for a held call that has answered `201` without stating `FORWARD` or `FINISH` (SDK §12.13).
 const UNFORWARDED_DEADLINE: Duration = Duration::from_secs(15);
 /// Upper bound on one held media session's lifetime (300 s, `docs/configuration.md`).
@@ -68,9 +65,8 @@ const UNPROVEN_PER_SECOND: usize = 20;
 const BUDGET_TICK: Duration = Duration::from_millis(200);
 
 static GLOBAL_DATAGRAM_SEMAPHORE: LazyLock<Arc<tokio::sync::Semaphore>> = LazyLock::new(|| {
-    Arc::new(tokio::sync::Semaphore::new(
-        MAX_DATAGRAM_ASSOCIATIONS_GLOBAL,
-    ))
+    let sem = tokio::sync::Semaphore::new(MAX_DATAGRAM_ASSOCIATIONS_GLOBAL);
+    Arc::new(sem)
 });
 
 /// Process-wide (1,024) and per-door (64) datagram association admission caps.
@@ -268,13 +264,13 @@ impl DtlsState {
     }
 
     fn send_app(&mut self, bytes: &[u8]) -> DtlsPolled {
-        if self.connected && self.pending_app.is_empty() {
-            match self.dtls.send_application_data(bytes) {
-                Ok(n) if n > 0 => {}
-                _ => self.pending_app.push_back(bytes.to_vec()),
-            }
-        } else {
+        let sent = self.connected && self.pending_app.is_empty();
+        let sent = sent && matches!(self.dtls.send_application_data(bytes), Ok(n) if n > 0);
+        let held = self.pending_app.iter().map(Vec::len).sum::<usize>() + bytes.len();
+        if !sent && self.pending_app.len() < MAX_PENDING_APP.0 && held <= MAX_PENDING_APP.1 {
             self.pending_app.push_back(bytes.to_vec());
+        } else if !sent {
+            crate::metrics::count("busbar_datagram_secured_dropped_total", &[], 1);
         }
         self.poll()
     }
@@ -313,17 +309,10 @@ impl PathState {
         }
     }
 
-    fn note_recv(&mut self, len: usize) {
-        self.recvd = true;
-        self.bytes_recvd = self.bytes_recvd.saturating_add(len as u64);
-    }
-
-    fn can_secure(&self) -> bool {
-        self.verified
-    }
-
-    fn can_send_secured(&self) -> bool {
-        self.bound
+    impl_one! {
+        fn can_secure(&self) -> bool { self.verified }
+        fn can_send_secured(&self) -> bool { self.bound }
+        fn note_recv(&mut self, len: usize) { self.recvd = true; self.bytes_recvd = self.bytes_recvd.saturating_add(len as u64); }
     }
 
     /// Anti-amplification + packet-size/rate budget for plain sends to unverified paths.
@@ -358,6 +347,15 @@ impl PathState {
     }
 }
 
+impl_one! {
+    /// RFC 8842 §6: every verified path of the leg is part of one DTLS association, so a record arriving on `id`
+    /// belongs to its own path's association, else (a verified path the far end moved to before the transport
+    /// rebinds) to the bound path's. A path that is not verified never reaches the association.
+    fn dtls_owner(paths: &[PathState], id: u32) -> Option<u32> { let p = paths.iter().find(|p| p.id == id)?; let bound = paths.iter().find(|b| b.bound && b.dtls.is_some()).map(|b| b.id); p.dtls.is_some().then_some(id).or(bound.filter(|_| p.verified)) }
+    /// Binds `pid`, carrying the association of the path it replaces when `pid` has none of its own (RFC 8842 §6).
+    fn bind_path(paths: &mut [PathState], pid: u32) { let fresh = paths.iter().any(|p| p.id == pid && p.dtls.is_none()); let mut carried = paths.iter_mut().find(|p| fresh && p.bound && p.id != pid).and_then(|p| p.dtls.take()); for p in paths.iter_mut() { p.bound = p.id == pid; if p.bound && carried.is_some() { p.dtls = carried.take(); } } }
+}
+
 /// Silence clock for the currently bound path (`BOUND_SILENCE_TIMEOUT` = 30 s).
 #[derive(Default)]
 struct BoundSilence {
@@ -366,12 +364,11 @@ struct BoundSilence {
 }
 
 impl BoundSilence {
-    fn limit(&self) -> Duration {
-        self.timeout.unwrap_or(BOUND_SILENCE_TIMEOUT)
-    }
-
-    fn on_bind(&mut self, now: Instant) {
-        self.last_heard = Some(now);
+    impl_one! {
+        fn limit(&self) -> Duration { self.timeout.unwrap_or(BOUND_SILENCE_TIMEOUT) }
+        fn on_bind(&mut self, now: Instant) { self.last_heard = Some(now); }
+        fn expired(&self, now: Instant) -> bool { self.last_heard.is_some_and(|at| now.saturating_duration_since(at) >= self.limit()) }
+        fn deadline(&self) -> Option<Instant> { self.last_heard.and_then(|at| at.checked_add(self.limit())) }
     }
 
     fn on_heard(&mut self, now: Instant) {
@@ -380,15 +377,6 @@ impl BoundSilence {
                 *last = now;
             }
         }
-    }
-
-    fn expired(&self, now: Instant) -> bool {
-        self.last_heard
-            .is_some_and(|at| now.saturating_duration_since(at) >= self.limit())
-    }
-
-    fn deadline(&self) -> Option<Instant> {
-        self.last_heard.and_then(|at| at.checked_add(self.limit()))
     }
 }
 
@@ -678,13 +666,8 @@ impl DatagramLeg {
         };
         let is_dtls = (20..=63).contains(&bytes[0]);
         if is_dtls {
-            let has_dtls = self
-                .paths
-                .iter()
-                .find(|p| p.id == path_id)
-                .is_some_and(|p| p.dtls.is_some());
-            if has_dtls {
-                let more = self.drive_dtls_packet_actions(path_id, bytes).await?;
+            if let Some(owner) = dtls_owner(&self.paths, path_id) {
+                let more = self.drive_dtls_packet_actions(owner, bytes).await?;
                 self.apply_actions(more, &mut None, events).await?;
                 return Ok(());
             }
@@ -974,9 +957,7 @@ impl DatagramLeg {
                         .map(|p| (p.verified, p.addr.to_string()));
                     if let Some((verified, addr)) = ok {
                         if verified {
-                            for p in &mut self.paths {
-                                p.bound = p.id == pid;
-                            }
+                            bind_path(&mut self.paths, pid);
                             self.bound_silence.on_bind(Instant::now());
                         }
                         let flag = if verified {
@@ -1565,10 +1546,8 @@ async fn drive_held_call(mut call: HeldCall) {
                 let permitted =
                     call.grants.permits(term, &walk_name) || call.grants.permits(term, &m.name);
                 if !permitted || is_byok {
-                    eprintln!(
-                        " WARN busbar: held media forward denied for member '{}'",
-                        m.name
-                    );
+                    let name = &m.name;
+                    eprintln!(" WARN busbar: held media forward denied for member '{name}'");
                     close_reason = "denied";
                     break;
                 }
@@ -1878,11 +1857,7 @@ async fn drain_turn(
                         has_explicit = true;
                     }
                 }
-                let head_opt = if !is_mirror && has_explicit {
-                    Some(explicit.as_bytes().to_vec())
-                } else {
-                    None
-                };
+                let head_opt = (!is_mirror && has_explicit).then(|| explicit.as_bytes().to_vec());
                 if let Some(idx) = *st.active_member {
                     *st.pending_dial = Some((up.id, head_opt, idx));
                 }
@@ -1965,12 +1940,8 @@ fn emit_up_err(
     unit: &mut Unit,
 ) -> Result<(), String> {
     let mut ref_buf = Reply::new();
-    let _ = encode_refusal(
-        &mut ref_buf,
-        status,
-        busbar_plugin_sdk::fail::refused::R_NO_ROUTE,
-        msg,
-    );
+    let no_route = busbar_plugin_sdk::fail::refused::R_NO_ROUTE;
+    let _ = encode_refusal(&mut ref_buf, status, no_route, msg);
     emit_up_piece(
         plane,
         session,
@@ -2157,15 +2128,8 @@ async fn dial_http_up(
         .collect();
     let mut head_enc = Reply::new();
     let _ = encode_upstream_head(&mut head_enc, status, &pairs, None, None);
-    emit_up_piece(
-        plane,
-        session,
-        up.id,
-        p::P_HEAD,
-        head_enc.as_bytes(),
-        turn,
-        unit,
-    )?;
+    let head = head_enc.as_bytes();
+    emit_up_piece(plane, session, up.id, p::P_HEAD, head, turn, unit)?;
     if !resp_body.is_empty() {
         emit_up_piece(plane, session, up.id, p::P_BODY, &resp_body, turn, unit)?;
     }
@@ -2250,10 +2214,8 @@ mod private_ip_tests {
 
     #[test]
     fn datagram_association_caps_enforce_per_door_64_global_limit_drop_release_and_300s_life() {
-        use super::{
-            DatagramCaps, MAX_DATAGRAM_ASSOCIATIONS_GLOBAL, MAX_DATAGRAM_ASSOCIATIONS_PER_DOOR,
-            MAX_SESSION_LIFE,
-        };
+        use super::{DatagramCaps, MAX_DATAGRAM_ASSOCIATIONS_GLOBAL};
+        use super::{MAX_DATAGRAM_ASSOCIATIONS_PER_DOOR, MAX_SESSION_LIFE};
         use std::collections::BTreeMap;
         use std::sync::{Arc, Mutex};
         use std::time::Duration;
@@ -2305,10 +2267,8 @@ mod private_ip_tests {
 
     #[test]
     fn datagram_path_rules_enforce_secure_amplification_bound_and_30s_silence() {
-        use super::{
-            BoundSilence, PathState, BOUND_SILENCE_TIMEOUT, UNPROVEN_MAX_DATAGRAM,
-            UNPROVEN_PER_SECOND,
-        };
+        use super::UNPROVEN_PER_SECOND;
+        use super::{BoundSilence, PathState, BOUND_SILENCE_TIMEOUT, UNPROVEN_MAX_DATAGRAM};
         use std::net::SocketAddr;
         use std::time::{Duration, Instant};
 
@@ -2417,5 +2377,67 @@ mod dtls_queue_tests {
             held <= 64 * 1024,
             "pending_app is capped by bytes: {held} held"
         );
+    }
+}
+
+#[cfg(test)]
+mod dtls_migration_tests {
+    use super::{bind_path, dtls_owner, dtls_self_signed, DtlsState, PathState};
+    use std::net::SocketAddr;
+
+    /// RFC 8842 §6 (the datagram transport's !141 `chromium/close` run, `pairChanges: 2`): a DTLS record arriving on a
+    /// second verified path is driven through the bound path's association instead of being held as early DTLS,
+    /// and `Action::PathBind` to that path carries the association with it.
+    #[test]
+    fn dtls_on_a_second_verified_path_joins_the_bound_association_and_a_rebind_carries_it() {
+        let cert = dtls_self_signed().expect("a DTLS certificate");
+        let state = || DtlsState::new(&cert, 0, 0, Vec::new()).expect("a passive DTLS state");
+        let addr = |port| SocketAddr::from(([198, 51, 100, 7], port));
+        let mut paths: Vec<PathState> = (1..=3)
+            .map(|id| PathState::new(id, addr(40_000 + id as u16), 0))
+            .collect();
+        paths[0].verified = true;
+        paths[0].bound = true;
+        paths[0].dtls = Some(state());
+        paths[1].verified = true;
+        assert_eq!(
+            dtls_owner(&paths, 1),
+            Some(1),
+            "the bound path owns its association"
+        );
+        assert_eq!(
+            dtls_owner(&paths, 2),
+            Some(1),
+            "a record on a second verified path joins the bound path's association"
+        );
+        assert_eq!(
+            dtls_owner(&paths, 3),
+            None,
+            "an unverified path never reaches it"
+        );
+        assert_eq!(dtls_owner(&paths, 9), None, "no path, no association");
+
+        bind_path(&mut paths, 2);
+        assert!(
+            paths[1].bound && !paths[0].bound,
+            "path 2 is the one bound path"
+        );
+        assert!(
+            paths[1].dtls.is_some() && paths[0].dtls.is_none(),
+            "PathBind moved the association from the old bound path to path 2"
+        );
+        assert_eq!(dtls_owner(&paths, 2), Some(2));
+        assert_eq!(
+            dtls_owner(&paths, 1),
+            Some(2),
+            "the old verified path's late records still reach the moved association"
+        );
+
+        // A rebind to a path that holds its own association moves nothing.
+        paths[2].verified = true;
+        paths[2].dtls = Some(state());
+        bind_path(&mut paths, 3);
+        assert!(paths[2].bound && !paths[1].bound);
+        assert!(paths[1].dtls.is_some() && paths[2].dtls.is_some());
     }
 }

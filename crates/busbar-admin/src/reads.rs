@@ -29,17 +29,11 @@ pub const METADATA: [&str; 17] = [
 ];
 
 pub fn blocked_hosts(text: &str) -> Option<Vec<String>> {
-    Some(
-        yaml::from_str::<Value>(text)
-            .ok()?
-            .get("security")
-            .and_then(|s| s.get("blocked_metadata_hosts"))
-            .and_then(Value::as_sequence)
-            .into_iter()
-            .flatten()
-            .filter_map(|v| v.as_str().map(str::to_owned))
-            .collect(),
-    )
+    let doc = yaml::from_str::<Value>(text).ok()?;
+    let security = doc.get("security");
+    let hosts = security.and_then(|s| s.get("blocked_metadata_hosts"));
+    let items = hosts.and_then(Value::as_sequence).into_iter().flatten();
+    Some(items.filter_map(Value::as_str).map(str::to_owned).collect())
 }
 
 #[cfg(test)]

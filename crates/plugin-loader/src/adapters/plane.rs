@@ -34,7 +34,7 @@ use busbar_plugin_sdk::host_side::codec::plane::walk::{self as wire_walk, class_
 use busbar_plugin_sdk::host_side::driver::Driver;
 use busbar_plugin_sdk::host_side::needs::Needs;
 use busbar_plugin_sdk::host_side::out_bufs::{sync_out, BufQueues};
-use busbar_plugin_sdk::host_side::scrub::{fail_text, Scrub};
+use busbar_plugin_sdk::host_side::scrub::Scrub;
 use busbar_plugin_sdk::plane::{self as p, tag as t, PlaneReq, Target};
 use busbar_plugin_sdk::records::{
     ledger, tag as g, Rec, RecErr, Records, Reply, U32Rec, U64Rec, Writer,
@@ -1375,18 +1375,7 @@ pub fn port_error(
     facts: (Option<u64>, Option<u64>),
     error: Option<PluginCode>,
 ) -> PortError {
-    let text: Box<str> = fail_text(scrub, text).as_ref().into();
-    if failed_answer {
-        PortError::Failed {
-            code,
-            text,
-            retry_after_s: facts.0,
-            backend_status: facts.1,
-            error,
-        }
-    } else {
-        PortError::Refused { code, text, error }
-    }
+    super::hook::port_error(scrub, failed_answer, code, text, facts.0, facts.1, error)
 }
 
 /// The clock reading of a session call. The plane port's session methods carry none today, so none is

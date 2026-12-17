@@ -39,7 +39,7 @@ busbar_bucket_units	gauge	bucket,{member},unit	Per-(bucket, {member}, unit) coun
 busbar_bucket_spend_cents	gauge	bucket,group,window	Derived spend (abstract minor units) per budget-group bucket for its current window, recomputed from the token ledger x the current rate card at scrape time
 busbar_bucket_budget_remaining_cents	gauge	bucket,group,window	Budget-group cap minus derived spend for the current window
 busbar_lane_state	gauge	{set},lane	Per-({set},lane) circuit-breaker health: 0=healthy, 1=half-open, 2=tripped (scrape-time)
-busbar_plugin_breaker_state	gauge	kind,instance	Per-(kind,instance) plugin breaker state: 0=closed, 1=probing, 2=open, 3=stopped (scrape-time)
+busbar_plugin_breaker_state	gauge	kind,instance	Per-(kind,instance) plugin breaker state: 0=closed, 1=probing, 2=open, 3=stopped, 4=closing (scrape-time)
 busbar_plugin_breaker_trips_total	counter	kind,instance	Plugin instance breaker trips (closed to open), by kind and instance (scrape-time)
 busbar_lane_available	gauge	{set},lane	Per-({set},lane) availability from the shared classify taxonomy: 1 = would admit, 0 = unavailable for any reason (breaker/capacity/dead/budget) (scrape-time)
 busbar_lane_recovery_hint_ms	gauge	{set},lane	Per-({set},lane) honest lower bound (ms) on when an unavailable lane could next serve; 0 when available or no self-recovery basis (scrape-time)

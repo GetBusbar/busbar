@@ -7,6 +7,13 @@
 
 #![forbid(unsafe_code)]
 
+/// Emits each function as written, one line each (one-expression helpers kept on one line, as host and engine do).
+macro_rules! impl_one {
+    ($($(#[$m:meta])* $vis:vis fn $f:ident($($args:tt)*) $(-> $r:ty)? $body:block)*) => {
+        $($(#[$m])* $vis fn $f($($args)*) $(-> $r)? $body)*
+    };
+}
+
 mod boot;
 pub mod cli;
 
@@ -57,10 +64,8 @@ pub fn admit_all(linked: &[Linked]) -> Result<Vec<busbar_host::Image>, busbar_er
 }
 
 fn self_test_failed(error: busbar_crypto::Error) -> ! {
-    eprintln!(
-        "[error] {}",
-        busbar_errors::Refusal::new(9007, error.to_string())
-    );
+    let why = busbar_errors::Refusal::new(9007, error.to_string());
+    eprintln!("[error] {why}");
     std::process::exit(1)
 }
 

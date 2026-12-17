@@ -20,7 +20,7 @@ The 1.5 `x-admin-token` header is not accepted: the admin listener never authent
 
 | Scope | May | Notes |
 |---|---|---|
-| `read-only` | Every `GET`, **plus `POST /config/validate`** (a stateless dry-run: a read in POST clothing, so a read-only CI token can lint configs) **and `POST /plugins/inspect`** (a stateless preview of a candidate plugin tarball: it verifies its signature and returns its manifest/schema without ever installing it) | Satisfied by `full` too |
+| `read-only` | Every `GET`, **plus `POST /config/validate`** (a stateless dry-run: a read in POST clothing, so a read-only CI token can lint configs) **and `POST /plugins/inspect`** (plugin staging is disabled in 1.6.0, so it answers `400 plugins_disabled`) | Satisfied by `full` too |
 | `full` | Every mutation: keys (mint + lifecycle), the `groups:` limit tree, hook registration, config apply/reload/rollback, the admin auth chain, cache flush, overlay reset | Satisfies every requirement |
 
 The check is a simple two-level test: `read-only` satisfies every read; every mutation needs `full`. A `max_admin_scope: read-only` ceiling on an identity-provider DEFINITION caps that provider's principals to reads regardless of what `role_bindings` grants. The accepted ceiling tokens are exactly `read-only` and `full`. Anything else (including `none`) fails `--validate`/boot; an OMITTED `max_admin_scope` is the most restrictive default, `read-only`. To deny admin entirely through a provider, grant no `admin_scope` in its `role_bindings`. An unbound role, or a bound role with no `admin_scope`, grants nothing.
@@ -851,8 +851,8 @@ The `core/process` view `nodes` (`GET /kinds/core/instances/process/views/nodes`
 | `GET /tools/{name}/health` | Whether one MCP server currently serves (`serving`), its derived `state`, whether it has ever been `contacted`, the last `failure`, and how many tools the last observation carried |
 | `POST /agents/{name}/connect` | **Fetch a registered A2A agent's card, verify it against the operator's out-of-band trust root, and report what it found.** This is the verb that captures a sighting for a human to approve. Answers the derived trust state, the changes queue, and the **canonical card fingerprint**: the one string the approval below must name. **Grants nothing and writes nothing**: it is a preview, and a preview never reports `approved`. A card that cannot be fetched or cannot be authenticated is still a `200` with `state: error` and the reason in `failure`; the request succeeded, and what it found is that the endpoint cannot be trusted. `full` scope, audited, config-class rate budget |
 | `POST /{term}/{name}/approve` | **Approve the item a running plane sighted at one of its members, at the fingerprint the operator has SEEN.** `{term}` is the root config term the plane declares (`agents` for the agents plane, so an agent is approved at `POST /agents/{name}/approve`); core names no plane and no item. Body: `{"fingerprint": "…"}`, exactly as the plane's sighting (for an agent, `connect`) reported it. The fingerprint must equal the item's current sighting: an item that changed since it was read is `409 reviewed_digest_stale` and nothing is approved, so an approval is always a statement about a document a human actually read. A member with no sighted item under the term is `404`; a name that names more than one sighted item key (two instances of the plane, or two items) is `409 state_conflict`: approve the key through `POST /trust/approve`. A registration whose `pin.mechanism` is `unpinned` has no authenticity root and is refused: registrable, inspectable, never approvable. The approval is the KERNEL's: the verb approves the item's trust key `<instance>/<name>/<item>` on the kernel's trust book, the same decision `POST /trust/approve` makes, and the book keeps it across a config apply and a restart. A fronted member serves only while its key is approved. Idempotent with the optional `Idempotency-Key` header (as `trust_approve`): a retry with the same key, member and bytes is answered the first answer (`idempotent-replayed: true`); another member or other bytes under the key are `409 idempotency_mismatch`. `full` scope, audited (`member_approve`, or `trust_approve` once the book decided), config-class rate budget |
-| `GET /plugins?type=auth\|hooks\|store\|secret\|export\|plane\|transport` | Catalog for one required type. `hooks` retains its configured hook/ranking summaries and adds installed hook artifacts; all seven types include their applicable linked or installed rows. Linked stores come from this distribution, without a hard-coded default. Artifact rows include `file`, optional `archive_sha256`, `version`, `publisher`, `interface_version`, validity/trust, and `schema_url`/`schema_error`. The archive digest identifies the complete current disk file; it does not assert that those bytes are already loaded. `has_schema` tracks a published schema reference, including a malformed legacy schema reported separately. Catalog inspection never executes a dropped artifact. The canonical Statement schema takes precedence over the legacy manifest field |
-| `POST /plugins/inspect` | STATELESS preview of a candidate plugin tarball (`read-only` scope, with its own `plugin-inspect` rate bucket, see above). Body: same shape as `POST /plugins` (`{file, tarball_b64}`; `file` unused, since nothing is written). Verifies the signature, parses the manifest, and returns the SAME response shape as `GET /plugins/{file}/schema` plus `name`/`version`: `{name, version, kind, schema, schema_error, trust, source: "manifest", restart_required_default}`. `trust` may be `"rejected"`. An untrusted candidate is REPORTED, not refused (the point is previewing what a not-yet-trusted plugin would need without ever installing or executing it). Never writes to `plugins.dir`, never conflict-checks against the installed set. Call this before `POST /plugins` to preview, or after downloading a candidate from a third-party release page before deciding whether to trust it |
+| `GET /plugins` | The plugins loaded in this process: `200 {"items":[...]}`. 1.6.0 installs plugins by restart only; see [Plugins](#plugins-list-loaded-plugins-install-by-restart) |
+| `POST /plugins/inspect` | Plugin staging is disabled in 1.6.0: a JSON object body answers `400 plugins_disabled` and nothing is read or written (`read-only` scope, its own `plugin-inspect` rate bucket). See [Plugins](#plugins-list-loaded-plugins-install-by-restart) |
 
 **Hook stages:** write `phase: [response]` to select one stage, or list several stages.
 Admin hook definitions require `module`. Omitting `phase` selects the four core stages: `request`, `candidate`, `routing` and `response`. The `plugin` and `at` keys are refused.
@@ -1162,60 +1162,22 @@ All of these mutations take the config-class rate budget (see above). The plane 
 `POST /agents/{name}/connect`, and core's `POST /{term}/{name}/approve`) are described in the
 [Hooks & plugins](#hooks--plugins) table.
 
-## Dynamic plugins: install, list, remove, reload
+## Plugins: list loaded plugins, install by restart
 
-The admin API can push a signed plugin tarball into `plugins.dir` remotely, the same artifact you
-would otherwise copy by hand (see [plugins.md](plugins.md)). Full scope, audited, and it CANNOT
-bypass the trust model:
+1.6.0 does not stage, remove, reload or roll back plugins over the admin API. To add, replace or remove a
+plugin, put its signed tarball in `plugins.dir` (or take it out) and restart busbar; the boot pipeline runs
+the full trust evaluation on every artifact (see [plugins.md](plugins.md)).
 
-- The upload goes through the SAME gates as a boot-time load: in-memory structural validation
-  (tarball shape, manifest completeness, `sha256` binding, `abi_version`), the SAME trust
-  evaluation (embedded first-party key / `plugins.trust.publishers` and their scoped keys / the
-  explicit `allow_untrusted` opt-in for unverified code / anti-downgrade floors), and a name/alias
-  conflict check against the already-installed loadable set. An untrusted upload is a
-  `409 conflict` naming the exact reason and flag; a malformed one is a `400`; nothing is written in
-  either case.
-- The endpoint is MANIFEST-ONLY: the uploaded code is never executed during install or listing.
-  Loading only ever happens through the boot pipeline (restart / config apply), which re-runs the
-  identical three-phase validation. Pushing over the API therefore grants nothing that dropping a
-  file in the directory would not; both are inert until the trust gates pass at load.
-- Admin-scoped and audited: every attempt (accept AND reject) lands in the hash-chained audit log
-  as `plugin.install` / `plugin.remove` with the acting principal.
-
-| Endpoint | Effect |
+| Endpoint | Answer in 1.6.0 |
 |---|---|
-| `POST /plugins` | Install a signed plugin tarball. Body: `{"file": "<name>.tar.gz", "tarball_b64": "<base64 tarball>"}` (`file` is storage-only; identity comes from the signed manifest inside). `201 Created` with `{file, name, interface_version, trust, version, publisher, note}` |
-| `DELETE /plugins/{file}` | Remove a tarball from `plugins.dir` (`204`; `404` if absent). A currently-loaded store keeps running on its loaded handle; removal affects the NEXT load (folder = source of truth) |
-| `POST /plugins/reload` | **Live hot swap** (no restart): re-runs the fail-closed plugin pipeline from disk+overlay, rebuilds the registry and `kind: hook` transports, and old libraries drain then unmap. Fail-closed: a bad artifact leaves old plugins serving. Full scope, audited |
-| `POST /plugins/rollback` | Explicit, audited, If-Match-guarded rollback. Body: `{"file": "<tarball-filename>"}`. Pins a prior version and lowers the anti-downgrade floor **only for this operator action**. Automatic silent downgrade stays refused. Persists the version pin to the overlay. Full scope, audited |
-| `GET /plugins/{file}/schema` | Schema for a module resolved by name or alias in the current registry, or for a configured hook name. Response: `{name, schema, schema_error, trust, source, kind, restart_required_default}`. Supports every plugin kind. The loaded Statement schema takes precedence over the legacy manifest field; absence is `schema:null, schema_error:null`, while malformed legacy schema text is reported separately. Invalid Statement UTF-8/JSON is refused during admission/loading. `source` is `statement` for a linked row, `manifest` for a dropped row (including its Statement projection), using the current module registry entry when the name identifies a configured hook. `trust` is a `PluginTrustView` object with a verdict and signature verification metadata. Artifact catalog URLs use `?source=installed_archive&expected_archive_sha256=<digest>` with the encoded archive filename. This authenticated read inspects the exact current archive bytes under a shared scan gate, without loading code or falling back to an older loaded schema; it works before reload. The response adds `file`, `archive_sha256`, and `schema_state` (`present`, `absent`, or `invalid` legacy schema), with `source: installed_archive`. Changed or missing guarded bytes return 409; malformed requests/archive metadata return 400. Omit `source` for a current-registry lookup, including linked entries. The `source=linked_statement` selector returns 404. Follow the catalog's relative `schema_url`; use `POST /plugins/inspect` for candidates before installation. Module settings schemas describe lifecycle inputs after host secret resolution; they do not replace the separate user SecretRef checks or the surrounding deployment schema |
-
-Catalog rows with a published schema carry a server-resolved relative `schema_url` under the admin origin. Artifact URLs identify the exact complete archive digest. An unreadable/oversized backing archive omits the URL and reports `schema_error`, instead of suggesting a loaded schema describes those unknown bytes. Linked rows can publish it too. When no Statement or legacy schema exists, the URL is omitted. A malformed legacy schema keeps a URL and reports `schema_error`; clients must display that error rather than infer an empty settings object. Module schema publication does not claim activation or expose hidden settings values.
+| `GET /plugins` | `200 {"items":[...]}`: the plugins loaded in this process |
+| `POST /plugins`, `POST /plugins/inspect` | `400 plugins_disabled` ("plugin staging is disabled"); nothing is written |
+| `POST /plugins/reload`, `POST /plugins/rollback` | `501 not_implemented` ("live plugin reload/rollback is not supported; update the plugins directory and restart busbar") |
+| `DELETE /plugins/{file}`, `GET /plugins/{file}/schema` | `404 not_found` |
 
 ```bash
-# Install a signed plugin tarball (takes effect on the next plugin (re)load).
-# <plugin>-<version>.tar.gz is a placeholder for any signed artifact of any kind.
-curl -s -X POST -H "Authorization: Bearer $TOK" -H 'content-type: application/json' \
-  -d "{\"file\": \"<plugin>-<version>.tar.gz\",
-       \"tarball_b64\": \"$(base64 < <plugin>-<version>.tar.gz | tr -d '\n')\"}" \
-  http://localhost:8081/api/v1/admin/plugins
-# -> 201 {"file":"<plugin>-<version>.tar.gz","name":"<plugin>",
-#         "interface_version":<kind ABI>,"trust":{"verdict":"trusted","signature_present":true,
-#         "key_fingerprint":"<fingerprint>","keys_doc_version":null},"version":"<version>","publisher":"<publisher>",
-#         "note":"installed durably in the plugins directory; ..."}
-
-# An UNSIGNED tarball against the strict default posture is refused, nothing written
-# (the error object is shown trimmed to code and message; see the error contract above):
-# -> 409 {"error":{"code":"conflict","message":"plugin rejected by the trust policy: manifest
-#         carries no signature; set plugins.trust.allow_untrusted=true only to permit
-#         unverified code"}}
-
-# Inspect the store-kind catalog (manifest-only; never executes plugin code)
-curl -s -H "Authorization: Bearer $TOK" 'http://localhost:8081/api/v1/admin/plugins?type=store'
-
-# Remove it
-curl -s -X DELETE -H "Authorization: Bearer $TOK" \
-  http://localhost:8081/api/v1/admin/plugins/<plugin>-<version>.tar.gz
+# Which plugins is this process running?
+curl -s -H "Authorization: Bearer $TOK" http://localhost:8081/api/v1/admin/plugins
 ```
 
 ## Example

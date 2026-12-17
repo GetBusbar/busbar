@@ -7,10 +7,8 @@
 
 use crate::load::refuse;
 use busbar_errors::Refusal;
-use busbar_host::{
-    image::dir::{Plugins, DEFAULT_DIR},
-    image::fetch::FetchSpec,
-};
+use busbar_host::image::dir::{Plugins, DEFAULT_DIR};
+use busbar_host::image::fetch::FetchSpec;
 use busbar_plugin_sdk::yaml::prelude::*;
 
 const DOWNLOAD_HOST: &str = "https://getbusbar.com/download";
@@ -87,14 +85,11 @@ fn parse_fetch_entry(i: usize, entry: &Value) -> Result<FetchSpec, Refusal> {
             .clone()
             .unwrap_or_else(|| format!("{}.tar.gz", repo.rsplit('/').next().unwrap_or(&repo)));
         let pre = if ver.starts_with('v') { "" } else { "v" };
-        (
-            format!("{RELEASE_HOST}/{repo}/releases/download/{pre}{ver}/{f}"),
-            f,
-        )
+        let url = format!("{RELEASE_HOST}/{repo}/releases/download/{pre}{ver}/{f}");
+        (url, f)
     } else {
-        return Err(bad(
-            "entry has no source; write `release: org/repo@tag`, `url:`, or `env:`",
-        ));
+        let why = "entry has no source; write `release: org/repo@tag`, `url:`, or `env:`";
+        return Err(bad(why));
     };
     Ok(FetchSpec {
         url,
@@ -103,12 +98,9 @@ fn parse_fetch_entry(i: usize, entry: &Value) -> Result<FetchSpec, Refusal> {
     })
 }
 
-fn text(value: &Value, key: &str) -> Option<String> {
-    value.get(key).and_then(Value::as_str).map(str::to_owned)
-}
-
-fn flag(value: Option<&Value>, key: &str) -> bool {
-    value.and_then(|v| v.get(key)).and_then(Value::as_bool) == Some(true)
+impl_one! {
+    fn text(value: &Value, key: &str) -> Option<String> { value.get(key).and_then(Value::as_str).map(str::to_owned) }
+    fn flag(value: Option<&Value>, key: &str) -> bool { value.and_then(|v| v.get(key)).and_then(Value::as_bool) == Some(true) }
 }
 
 fn seq(value: Option<&Value>) -> &[Value] {

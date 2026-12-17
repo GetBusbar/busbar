@@ -149,15 +149,6 @@ static HELD: Mutex<Option<(Instant, [u8; 32])>> = Mutex::new(None);
 /// When `plugin.inspect.slot_held` was last logged.
 static SLOT_WARNED: Mutex<Option<Instant>> = Mutex::new(None);
 
-/// How long the slot has been held, in whole seconds (0 when free): the gauge
-/// `busbar_plugin_inspect_slot_held_seconds`.
-#[must_use]
-pub fn slot_held_seconds() -> u64 {
-    HELD.lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .map_or(0, |(since, _)| since.elapsed().as_secs())
-}
-
 struct Slot;
 
 impl Slot {

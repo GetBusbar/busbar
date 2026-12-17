@@ -15,8 +15,7 @@
 
 use std::collections::{BTreeSet, VecDeque};
 use std::fmt::Write as _;
-use std::sync::atomic::Ordering;
-use std::sync::Arc;
+use std::sync::{atomic::Ordering, Arc};
 use std::time::Duration;
 
 use busbar_crypto::{approve_signer, DelegatedSigner, LocalSigner, Signer};
@@ -105,7 +104,7 @@ struct Stamp {
 pub(super) struct Chain {
     lines: VecDeque<Line>,
     stamps: VecDeque<Stamp>,
-    seq: u64,
+    pub(super) seq: u64,
     head: [u8; 32],
     stamped: u64,
     /// Journal position (`node_seq`) of the newest stamped line; independent of `lines` ring eviction.
@@ -122,6 +121,8 @@ pub(super) struct Chain {
     /// Whether the node's journal keeps the lines and stamps: the rings then hold only the newest [`RING`], the rest are
     /// read from the journal.
     durable: bool,
+    /// Whether the journal is refusing lines for a full pending queue (one warning an episode).
+    dropping: bool,
     /// Every stamp's journal position and the lines it vouches for (`at`, `from`, `to`), held or not, in order.
     spans: VecDeque<(u64, u64, u64)>,
     /// The journal position a cut deleted through (`0`: none).
@@ -191,14 +192,11 @@ impl Notary {
         }
     }
 
-    /// What `stamp` of node `node` is signed over (docs/audit-link-v1.md, "Page stamp"; rc1's `Stamp::preimage`).
-    fn preimage(&self, node: u64, stamp: &Stamp) -> Vec<u8> {
-        self.stamp_body(node, stamp).preimage()
-    }
-
-    /// `stamp` as the range read prints it (rc1's `expose::stamp_json`).
-    fn stamp_json(&self, node: u64, stamp: &Stamp) -> String {
-        self.stamp_body(node, stamp).json(stamp.at)
+    impl_one! {
+        /// What `stamp` of node `node` is signed over (docs/audit-link-v1.md, "Page stamp"; rc1's `Stamp::preimage`).
+        fn preimage(&self, node: u64, stamp: &Stamp) -> Vec<u8> { self.stamp_body(node, stamp).preimage() }
+        /// `stamp` as the range read prints it (rc1's `expose::stamp_json`).
+        fn stamp_json(&self, node: u64, stamp: &Stamp) -> String { self.stamp_body(node, stamp).json(stamp.at) }
     }
 }
 
@@ -237,9 +235,11 @@ fn link_text(link: &[u8; 32]) -> String {
     }
 }
 
-/// A byte length as the u64 a frame states.
-fn length(bytes: &[u8]) -> [u8; 8] {
-    u64::try_from(bytes.len()).unwrap_or(u64::MAX).to_be_bytes()
+impl_one! {
+    /// A byte length as the u64 a frame states.
+    fn length(bytes: &[u8]) -> [u8; 8] { u64::try_from(bytes.len()).unwrap_or(u64::MAX).to_be_bytes() }
+    /// Whether a journaled link or certificate body at journal position `at` recomputes to the fingerprint it states.
+    pub(super) fn recomputes(body: &[u8], at: u64) -> bool { line_from_body(body, at).is_some() }
 }
 
 /// A signature preimage: the domain, a NUL, then each field framed by its big-endian u64 length.
@@ -337,23 +337,26 @@ impl Framer {
 }
 
 impl Chain {
-    /// Returns the most recently linked line as an [`crate::export::AuditEvent`].
-    pub(super) fn last_event(&self, node: [u8; 16]) -> Option<crate::export::AuditEvent> {
-        let last = self.lines.back()?;
-        let prev_hash = self.lines.iter().rev().nth(1).map_or([0u8; 32], |l| l.hash);
+    /// The held line at `seq` as an [`crate::export::AuditEvent`] (`prev_hash`: its held predecessor's, else zero).
+    pub(super) fn event(&self, seq: u64, node: [u8; 16]) -> Option<crate::export::AuditEvent> {
+        let (line, prev) = (
+            self.line(seq)?,
+            seq.checked_sub(1).and_then(|p| self.line(p)),
+        );
         Some(crate::export::AuditEvent {
             node,
-            seq: last.seq,
-            prev_hash,
-            hash: last.hash,
-            line: last.rendered_text(),
+            seq,
+            prev_hash: prev.map_or([0u8; 32], |l| l.hash),
+            hash: line.hash,
+            line: line.rendered_text(),
         })
     }
 
-    /// The next journal position.
-    fn row(&mut self) -> u64 {
-        self.rows += 1;
-        self.rows
+    impl_one! {
+        /// The next journal position.
+        fn row(&mut self) -> u64 { self.rows += 1; self.rows }
+        /// The first held stamp whose `to` is at or after `seq` (stamps are contiguous, in order).
+        fn stamp_at(&self, seq: u64) -> usize { self.spans.partition_point(|(_, _, to)| *to < seq) }
     }
 
     fn retained(&self) -> usize {
@@ -386,24 +389,15 @@ impl Chain {
         self.lines.get(at)
     }
 
-    /// The first held stamp whose `to` is at or after `seq` (stamps are contiguous, in order).
-    fn stamp_at(&self, seq: u64) -> usize {
-        self.spans.partition_point(|(_, _, to)| *to < seq)
-    }
-
     /// Links the line of the sealed unit `sealed` of node `node`, at `linked_ms`: encodes the journaled content
     /// (`audit.link_line.v1`) and frames the fingerprint in one pass with reused buffers, matching `publish` byte
-    /// for byte. The frame waits in [`Chain::pending`] for the group commit.
-    pub(super) fn link_unit(&mut self, sealed: &Sealed, node: u64, linked_ms: u64) {
+    /// for byte. The frame waits in [`Chain::pending`] for the group commit. `false`: the journal refused it (full).
+    pub(super) fn link_unit(&mut self, sealed: &Sealed, node: u64, linked_ms: u64) -> bool {
         struct Both<'a>(&'a mut Writer, Framer);
         impl Both<'_> {
-            fn text(&mut self, s: &str) {
-                self.0.text(s);
-                self.1.frame(s.as_bytes());
-            }
-            fn num(&mut self, n: u64) {
-                self.0.num(n);
-                self.1.frame(&n.to_be_bytes());
+            impl_one! {
+                fn text(&mut self, s: &str) { self.0.text(s); self.1.frame(s.as_bytes()); }
+                fn num(&mut self, n: u64) { self.0.num(n); self.1.frame(&n.to_be_bytes()); }
             }
         }
         let unit = &sealed.unit;
@@ -524,12 +518,12 @@ impl Chain {
         self.frame.extend(self.scratch.as_slice());
         let body: Arc<[u8]> = Arc::from(self.frame.as_slice());
         line.body = Arc::clone(&body);
-        let at = self.journal(body, linked_ms);
-        if at == 0 {
-            return;
+        line.at = self.journal(body, linked_ms);
+        let chained = line.at != 0;
+        if chained {
+            self.push(line);
         }
-        line.at = at;
-        self.push(line);
+        chained
     }
 
     /// Queues one Transaction frame (rc1 journals every audit row as one, at its date's seconds), taking the next
@@ -544,8 +538,12 @@ impl Chain {
         }
         if self.durable && over(&self.pending) {
             crate::metrics::count("busbar_audit_pending_dropped_total", &[], 1);
+            if !std::mem::replace(&mut self.dropping, true) {
+                warn("audit: the uncommitted journal is full; audit lines are dropped until it commits");
+            }
             return 0;
         }
+        self.dropping = false;
         self.pending
             .push_back((Class::Transaction, at_ms / 1000, body));
         self.row()
@@ -737,7 +735,7 @@ impl Ledger {
                     (Duration::from_millis(every_ms), std::time::Instant::now());
                 while !node.ledger().finishing.load(Ordering::Acquire) {
                     carriers::sleep(every).await;
-                    node.ledger().flush_intake();
+                    node.ledger().drain_intake().await;
                     node.ledger().stamp();
                     node.ledger().flush().await;
                     node.ledger().cut().await;
@@ -748,7 +746,7 @@ impl Ledger {
                 }
                 // The data plane drained: every line it linked is vouched for by the final page, committed before boot
                 // stops this thread.
-                node.ledger().flush_intake();
+                node.ledger().drain_intake().await;
                 let _ = node.ledger().flush().await;
                 let stamped = node.ledger().stamp_final() || {
                     let _ = node.ledger().flush().await;
@@ -786,10 +784,13 @@ impl Ledger {
         }
     }
 
-    /// Stamps the lines linked since the last stamp as one `live` page. Off the request path: the notary's thread
-    /// and the admin reads call it.
-    pub(super) fn stamp(&self) {
-        let _ = self.seal_page("live");
+    impl_one! {
+        /// Stamps the lines linked since the last stamp as one `live` page. Off the request path: the notary's thread
+        /// and the admin reads call it.
+        pub(super) fn stamp(&self) { let _ = self.seal_page("live"); }
+        /// The final page (rc1's notary at shutdown): every line linked since the last stamp, as one `final` page,
+        /// after which the notary key signs nothing. Called once, after the data plane drained.
+        fn stamp_final(&self) -> bool { self.seal_page("final") }
     }
 
     /// Commits the frames linked and stamped up to now to the node's journal ([`Ledger::confirm`]). A commit that fails
@@ -1009,12 +1010,6 @@ impl Ledger {
                 }
             }
         }
-    }
-
-    /// The final page (rc1's notary at shutdown): every line linked since the last stamp, as one `final` page,
-    /// after which the notary key signs nothing. Called once, after the data plane drained.
-    fn stamp_final(&self) -> bool {
-        self.seal_page("final")
     }
 
     /// Signs one page of `kind` over the lines linked since the last stamp; nothing when none are new, the final
@@ -1923,11 +1918,6 @@ fn cert_published(
     (hash, text)
 }
 
-/// Whether a journaled link or certificate body at journal position `at` recomputes to the fingerprint it states.
-pub(super) fn recomputes(body: &[u8], at: u64) -> bool {
-    line_from_body(body, at).is_some()
-}
-
 /// The chain line a journaled audit body keeps, read at journal position `at`: a unit's line (re-published from its
 /// content, its fingerprint required to be the one the body states) or a certificate line; `None` for any other
 /// body (a stamp, a break) or one that does not decode or recompute.
@@ -2140,6 +2130,8 @@ async fn bind(node: &Node, every_ms: u64, at_rest_key: Option<&[u8]>) -> Result<
             .link_cert(&deployment, &notary, ledger.node, now_ms())
             .map_err(refuse)?;
         state.chain.push(line);
+        // The certificate is the chain's first position: the exporter holds it before any unit line it vouches for.
+        ledger.export_tip(&state.chain);
         cert
     };
     let keys = Notary {

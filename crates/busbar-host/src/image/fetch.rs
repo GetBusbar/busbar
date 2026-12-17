@@ -52,11 +52,8 @@ impl std::fmt::Debug for FetchOutcome {
             Self::Cached { filename } => write!(f, "Cached {{ filename: {filename:?} }}"),
             Self::Fetched { filename } => write!(f, "Fetched {{ filename: {filename:?} }}"),
             Self::Warned { url, error } => {
-                write!(
-                    f,
-                    "Warned {{ url: {:?}, error: {error:?} }}",
-                    printable_url(url)
-                )
+                let shown = printable_url(url);
+                write!(f, "Warned {{ url: {shown:?}, error: {error:?} }}")
             }
         }
     }
@@ -69,10 +66,8 @@ pub fn printable_url(raw: &str) -> String {
         return base.to_owned();
     };
     let (auth, tail) = rest.find('/').map_or((rest, ""), |i| rest.split_at(i));
-    format!(
-        "{scheme}://{}{tail}",
-        auth.rfind('@').map_or(auth, |i| &auth[i + 1..])
-    )
+    let host = auth.rfind('@').map_or(auth, |i| &auth[i + 1..]);
+    format!("{scheme}://{host}{tail}")
 }
 
 fn write_atomic(dir: &Path, filename: &str, bytes: &[u8]) -> Result<(), String> {

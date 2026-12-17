@@ -43,6 +43,31 @@ pub fn start(node: &Arc<Node>) -> Result<Option<Running>, Refusal> {
     .map(Some)
 }
 
+/// The plane ticks (`admin(ADMIN_TICK)`), off the data path: every `D_TICK_S` for each plane of the generation in force
+/// that states one, the PUSHes it answers queued on its serving's push hub.
+pub fn ticks(node: &Arc<Node>) -> Result<Running, Refusal> {
+    let node = Arc::clone(node);
+    carriers::background("busbar-ticks", move || {
+        let ticker = async move {
+            let mut last = BTreeMap::new();
+            loop {
+                carriers::sleep(Duration::from_secs(1)).await;
+                for serving in node.servings().iter().filter(|s| s.snapshot.tick_s > 0) {
+                    let at = last.entry(Arc::as_ptr(&serving.plane).addr());
+                    let at = at.or_insert_with(Instant::now);
+                    if at.elapsed().as_secs() >= serving.snapshot.tick_s {
+                        *at = Instant::now();
+                        if let Err(why) = serving.tick().await {
+                            crate::pipeline::warn(&format!("plane tick: {why}"));
+                        }
+                    }
+                }
+            }
+        };
+        vec![Box::pin(ticker) as Pin<Box<dyn Future<Output = ()>>>]
+    })
+}
+
 /// Active-probe scheduler across the current `node.servings()` generation (tracks live config applies).
 async fn prober_loop(node: &Node) {
     let mut gen_ptr: usize = 0;
@@ -93,14 +118,8 @@ async fn prober_loop(node: &Node) {
             let Some(member) = serving.snapshot.members.get(at) else {
                 continue;
             };
-            let ok = matches!(
-                Box::pin(carriers::within(
-                    PROBE_TIMEOUT,
-                    crate::exchange::probe(serving, member),
-                ))
-                .await,
-                Some(Ok(true))
-            );
+            let call = carriers::within(PROBE_TIMEOUT, crate::exchange::probe(serving, member));
+            let ok = matches!(Box::pin(call).await, Some(Ok(true)));
             serving.set_probe(at, ok);
         }
         carriers::sleep(PROBE_TICK).await;
