@@ -340,13 +340,7 @@ impl Chain {
     /// Returns the most recently linked line as an [`crate::export::AuditEvent`].
     pub(super) fn last_event(&self, node: [u8; 16]) -> Option<crate::export::AuditEvent> {
         let last = self.lines.back()?;
-        let prev_hash = if self.lines.len() >= 2 {
-            self.lines
-                .get(self.lines.len() - 2)
-                .map_or([0u8; 32], |l| l.hash)
-        } else {
-            [0u8; 32]
-        };
+        let prev_hash = self.lines.iter().rev().nth(1).map_or([0u8; 32], |l| l.hash);
         Some(crate::export::AuditEvent {
             node,
             seq: last.seq,

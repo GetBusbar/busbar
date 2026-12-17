@@ -153,6 +153,13 @@ impl Transport {
         pub fn defaults(&self) -> impl Iterator<Item = (&str, &[u8])> { self.defaults.iter().map(|(n, v)| (&**n, &**v)) }
         /// The bound SDK transport proxy (for datagram/media sessions).
         pub fn proxy(&self) -> &Proxy { &self.proxy }
+        /// Registration keys for a non-datagram client transport declaring `D_PROTOCOL` or `FB_CLIENT`.
+        #[must_use]
+        pub fn client_protocol_keys(img: &Image, default_listen: Option<&str>) -> Option<Vec<String>> {
+            let mut keys = select_client_transport(img.kind, img.masks().1, Self::protocol(img), &img.alias, &img.former_names, default_listen)?;
+            if !img.name.is_empty() && !keys.iter().any(|k| k.eq_ignore_ascii_case(&img.name)) { keys.push(img.name.clone()); }
+            Some(keys)
+        }
     }
 
     /// Opens `image` as the transport named `name`, with its default settings.
@@ -217,6 +224,33 @@ impl Transport {
             .find(|r| r.tag == t::tag::D_PROTOCOL)
             .and_then(|r| r.text().ok().map(str::to_owned))
     }
+}
+
+pub(crate) fn select_client_transport(
+    kind: KindCode,
+    facts: u64,
+    proto: Option<String>,
+    alias: &str,
+    former_names: &[String],
+    default_listen: Option<&str>,
+) -> Option<Vec<String>> {
+    if kind != KindCode::Transport
+        || facts & t::FB_DATAGRAM != 0
+        || (proto.is_none() && (facts & t::FB_CLIENT == 0 || default_listen == Some(alias)))
+    {
+        return None;
+    }
+    let mut keys: Vec<String> = Vec::new();
+    for k in proto
+        .into_iter()
+        .chain(std::iter::once(alias.to_owned()))
+        .chain(former_names.iter().cloned())
+    {
+        if !k.is_empty() && !keys.iter().any(|e| e.eq_ignore_ascii_case(&k)) {
+            keys.push(k);
+        }
+    }
+    Some(keys)
 }
 
 /// What one session answer told the connection, in answer order (borrowed from the answer).
