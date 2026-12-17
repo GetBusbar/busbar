@@ -374,9 +374,11 @@ impl Issuer {
         let client_id = pushed?.client_id;
         // A request object beside it (RFC 9126 s4) is refused too: the library would spend the handle ignoring it.
         let named = query_value(target, "client_id");
-        if named.as_deref() != Some(client_id.as_str()) || query_value(target, "request").is_some()
-        {
-            return Some(page(400, PAGE_NO_REQUEST.to_owned()));
+        if named.as_deref() != Some(client_id.as_str()) {
+            return Some(error_page(400, br#"{"error":"invalid_request_uri","error_description":"request_uri does not belong to this client"}"#));
+        }
+        if query_value(target, "request").is_some() {
+            return Some(error_page(400, br#"{"error":"invalid_request","error_description":"request and request_uri may not both be present"}"#));
         }
         let key = |h: &str| handled_key(client_id.as_str(), target, h);
         let answered = handle.is_some_and(|h| self.sessions.staked(session, &key(h)));
@@ -421,12 +423,8 @@ impl Issuer {
             opened = error_page(opened.status, opened.body.as_bytes());
         }
         if minted {
-            opened.fields.push(session_cookie(
-                START_COOKIE,
-                &start,
-                "/authorize",
-                &self.origin,
-            ));
+            let jar = session_cookie(START_COOKIE, &start, "/authorize", &self.origin);
+            opened.fields.push(jar);
         }
         opened
     }
@@ -477,12 +475,8 @@ impl Issuer {
             ));
         };
         let norm = oauth_as::device::normalize_user_code(&code);
-        let grant = match self
-            .server
-            .store()
-            .find_device_grant_by_user_code(&norm)
-            .await
-        {
+        let store = self.server.store();
+        let grant = match store.find_device_grant_by_user_code(&norm).await {
             Ok(Some(g))
                 if g.state == oauth_as::device::DeviceGrantState::Pending
                     && std::time::SystemTime::now() < g.expires_at =>
@@ -506,11 +500,6 @@ impl Issuer {
             return page(503, PAGE_NO_SESSION.to_owned());
         };
         let raw_scope = grant.scope.to_string();
-        let scope_text = if raw_scope.is_empty() {
-            "(default)"
-        } else {
-            &raw_scope
-        };
         let html = format!(
             "<!doctype html><meta charset=utf-8><title>busbar — device sign-in</title><h1>Authorize device?</h1>\
              <p>Client: <code>{client}</code></p><p>Scope: <code>{scope}</code></p><p>Code: <code>{c}</code></p>\
@@ -519,14 +508,13 @@ impl Issuer {
              <button type=submit name=action value=approve>Approve</button>\
              <button type=submit name=action value=deny>Deny</button></form>",
             client = Escaped(grant.client_id.as_str()),
-            scope = Escaped(scope_text),
+            scope = Escaped(if raw_scope.is_empty() { "(default)" } else { &raw_scope }),
             c = Escaped(&code),
             t = Escaped(&csrf),
         );
         let mut opened = page(200, html);
-        opened
-            .fields
-            .push(session_cookie("busbar_as_device", &form, dp, admin_origin));
+        let jar = session_cookie("busbar_as_device", &form, dp, admin_origin);
+        opened.fields.push(jar);
         opened
     }
 
@@ -682,12 +670,8 @@ impl Issuer {
             csrf = Escaped(&csrf),
         );
         let mut opened = page(200, html);
-        opened.fields.push(session_cookie(
-            CONSENT_FORM_COOKIE,
-            &form,
-            CONSENT_PATH,
-            admin_origin,
-        ));
+        let jar = session_cookie(CONSENT_FORM_COOKIE, &form, CONSENT_PATH, admin_origin);
+        opened.fields.push(jar);
         opened
     }
 
@@ -721,38 +705,27 @@ impl Issuer {
         let Some(handle) = new_handle() else {
             return page(503, PAGE_NO_SESSION.to_owned());
         };
-        if store
-            .open_session(&reference, SUBJECT, SESSION_TTL)
-            .await
-            .is_err()
-        {
+        let opened = store.open_session(&reference, SUBJECT, SESSION_TTL).await;
+        if opened.is_err() {
             return page(503, PAGE_NO_SESSION.to_owned());
         }
         self.sessions.open(&reference);
         if let Some(cid) = query_value(&back, "client_id") {
             let key = handled_key(&cid, &back, &handle);
-            if store
-                .stake(&reference, &key, approve, SESSION_TTL)
-                .await
-                .is_err()
-            {
+            let staked = store.stake(&reference, &key, approve, SESSION_TTL).await;
+            if staked.is_err() {
                 return page(503, PAGE_NO_SESSION.to_owned());
             }
         }
         let sep = if back.contains('?') { '&' } else { '?' };
-        found(&format!(
-            "{}{back}{sep}{HANDLE_PARAM}={handle}",
-            self.origin
-        ))
+        let location = format!("{}{back}{sep}{HANDLE_PARAM}={handle}", self.origin);
+        found(&location)
     }
 }
 
 fn session_cookie(name: &str, value: &str, path: &str, origin: &str) -> (String, Vec<u8>) {
-    let secure = if origin.starts_with("https://") {
-        "; Secure"
-    } else {
-        ""
-    };
+    let tls = origin.starts_with("https://");
+    let secure = if tls { "; Secure" } else { "" };
     let v = format!(
         "{name}={value}; Path={path}; HttpOnly{secure}; SameSite=Lax; Max-Age={}",
         SESSION_TTL.as_secs()

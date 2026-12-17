@@ -142,6 +142,7 @@ write_row() {
     --arg recorded_at "$now" \
     --arg rev "$REV" \
     --arg manifest_sha "$MANIFEST_SHA" \
+    --arg subject_sha "$SUBJECT_SHA" \
     --arg verdict "$row_verdict" \
     --argjson passed "$passed" \
     --argjson failed "$failed" \
@@ -161,6 +162,7 @@ write_row() {
       job_url: $job_url,
       recorded_at: $recorded_at,
       engine: { sha: $commit },
+      subject_build: { binary_sha256: $subject_sha },
       suite: {
         name: "tlsfuzzer",
         version: $rev,

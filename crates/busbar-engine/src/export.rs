@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::OpenOptions;
 use std::io::Write as _;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use busbar_config::{ExportDest, Settled};
@@ -22,10 +22,8 @@ use busbar_plugin_sdk::export as x;
 use busbar_plugin_sdk::ffi::{KindCode, Status};
 use busbar_plugin_sdk::host_side::codec::export as xcodec;
 use busbar_plugin_sdk::json::{self, JsonValueMutTrait as _};
-use tokio::sync::{
-    mpsc::{self, error::TrySendError, Receiver, Sender},
-    watch,
-};
+use tokio::sync::mpsc::{self, error::TrySendError, Receiver, Sender};
+use tokio::sync::watch;
 
 const EXPORT_INVALID: u16 = 3131;
 const STREAM_QUEUE_CAP: usize = 4096;
@@ -89,8 +87,12 @@ fn record_drop(instance: &str, reason: &str, count: u64, episode: Option<&Atomic
     }
 }
 
-fn find_dest(dest: u32, destinations: &[ExportDest]) -> Option<&ExportDest> {
-    destinations.get(usize::try_from(dest).ok()?.checked_sub(1)?)
+impl_one! {
+    fn find_dest(dest: u32, destinations: &[ExportDest]) -> Option<&ExportDest> { destinations.get(usize::try_from(dest).ok()?.checked_sub(1)?) }
+    /// Whether `ev` continues `buf`'s run (an empty one takes any position).
+    fn continues((buf, _): &AuditBuf, ev: &AuditEvent) -> bool { buf.last().is_none_or(|l| l.seq.checked_add(1) == Some(ev.seq)) }
+    fn export_err(name: &str, text: &str) -> Refusal { Refusal::new(EXPORT_INVALID, format!("export.{name}: {text}")) }
+    fn dup_scope(name: &str, path: &str) -> Refusal { let msg = format!("duplicate scrape path `{path}` already mounted"); export_err(name, &msg) }
 }
 
 fn ignore_not_found(res: std::io::Result<()>) -> std::io::Result<()> {
@@ -108,6 +110,7 @@ type LabelGroup<'a> = Vec<(&'a str, &'a str)>;
 pub struct ExportHub {
     pull_scopes: HashMap<Box<str>, (Arc<Export>, u32)>,
     audit_tx: Mutex<Option<Arc<AuditSink>>>,
+    audit_replay: Arc<OnceLock<AuditReplay>>,
     stream_txs: Mutex<StreamSenders>,
     trace_txs: Mutex<TraceSenders>,
     has_traces: AtomicBool,
@@ -391,58 +394,113 @@ async fn flush_stream_batch(
     batch.clear();
 }
 
-fn spawn_audit_worker(
+/// Reads a held chain line back by position, for a gap's resend ([`ExportHub::replay_audit`]).
+pub type AuditReplay = Box<dyn Fn(u64) -> Option<AuditEvent> + Send + Sync>;
+
+/// One audit shipper: its exporter, destinations, held-line reader, and batch bounds (lines, bytes).
+struct AuditLane {
     export: Arc<Export>,
-    bounds: xcodec::AuditBounds,
     dests: Vec<ExportDest>,
+    replay: Arc<OnceLock<AuditReplay>>,
+    bounds: (usize, usize),
+}
+
+type AuditBuf = (Vec<AuditEvent>, usize);
+
+fn spawn_audit_worker(
+    lane: AuditLane,
     mut rx: Receiver<AuditEvent>,
     mut shutdown: watch::Receiver<bool>,
 ) -> Result<std::thread::JoinHandle<()>, String> {
     spawn_rt("busbar-export-audit".into(), async move {
-        let max_lines = usize::try_from(bounds.max_lines).unwrap_or(64).max(2);
-        let max_bytes = usize::try_from(bounds.max_bytes).unwrap_or(64 * 1024);
-        let mut buf: (Vec<AuditEvent>, usize) = (Vec::with_capacity(max_lines.min(256)), 0);
+        let (max_lines, max_bytes) = lane.bounds;
+        let mut buf: AuditBuf = (Vec::with_capacity(max_lines.min(256)), 0);
         let tick = Duration::from_millis(250);
         loop {
             let Some(next) =
                 recv_or_tick(&mut rx, &mut shutdown, (!buf.0.is_empty()).then_some(tick)).await
             else {
-                ship_audit_batch(&export, &dests, &mut buf, &mut shutdown).await;
+                ship_audit(&lane, &mut buf, &mut shutdown).await;
                 continue;
             };
             let Some(ev) = next else {
-                if !buf.0.is_empty() {
-                    ship_audit_batch(&export, &dests, &mut buf, &mut shutdown).await;
-                }
+                ship_audit(&lane, &mut buf, &mut shutdown).await;
                 break;
             };
             let ev_len = ev.line.len();
+            // A batch is one contiguous run: a position the queue lost ends it, and the next one starts at `ev`.
+            let broken = !continues(&buf, &ev);
             if !buf.0.is_empty()
-                && (buf.0.len() >= max_lines || buf.1.saturating_add(ev_len) > max_bytes)
+                && (broken || buf.0.len() >= max_lines || buf.1.saturating_add(ev_len) > max_bytes)
             {
-                ship_audit_batch(&export, &dests, &mut buf, &mut shutdown).await;
+                ship_audit(&lane, &mut buf, &mut shutdown).await;
             }
             if ev_len > max_bytes {
-                eprintln!("busbar: export '{}' audit line ({ev_len} bytes) exceeds exporter max_bytes ({max_bytes}); shipping solo", export.name());
+                eprintln!("busbar: export '{}' audit line ({ev_len} bytes) exceeds exporter max_bytes ({max_bytes}); shipping solo", lane.export.name());
             }
             buf.1 = buf.1.saturating_add(ev_len);
             buf.0.push(ev);
             if buf.0.len() >= max_lines || buf.1 >= max_bytes {
-                ship_audit_batch(&export, &dests, &mut buf, &mut shutdown).await;
+                ship_audit(&lane, &mut buf, &mut shutdown).await;
             }
         }
     })
 }
 
+/// The held lines after the exporter's head `held` and before `first`, one bounded batch of them (empty: the line
+/// after `held` is no longer held).
+fn gap_fill(
+    read: Option<&AuditReplay>,
+    (lines, bytes): (usize, usize),
+    held: u64,
+    first: u64,
+) -> AuditBuf {
+    let mut fill: AuditBuf = (Vec::new(), 0);
+    for seq in held.saturating_add(1)..first {
+        let Some(ev) = read.and_then(|read| read(seq)) else {
+            break;
+        };
+        let len = ev.line.len();
+        if !fill.0.is_empty() && (fill.0.len() >= lines || fill.1 + len > bytes) {
+            break;
+        }
+        fill.1 += len;
+        fill.0.push(ev);
+    }
+    fill
+}
+
+/// Ships `buf`. A gap the exporter answers is filled first, from the held lines after its head (a bounded batch at a
+/// time), and `buf` shipped again; a head whose next line is no longer held, or one a fill did not move, loses
+/// `buf` (counted `gap`).
+async fn ship_audit(lane: &AuditLane, buf: &mut AuditBuf, shutdown: &mut watch::Receiver<bool>) {
+    let mut filled = None;
+    while let Some(held) = ship_audit_batch(&lane.export, &lane.dests, buf, shutdown).await {
+        let first = buf.0.first().map_or(0, |e| e.seq);
+        let mut fill = gap_fill(lane.replay.get(), lane.bounds, held, first);
+        if fill.0.is_empty() || filled == Some(held) {
+            let count = u64::try_from(buf.0.len()).unwrap_or(u64::MAX);
+            record_drop(lane.export.name(), "gap", count, None);
+            eprintln!("busbar: export '{}' audit exporter holds position {held}: the lines from {} are no longer held, {count} undelivered", lane.export.name(), held + 1);
+            *buf = (Vec::new(), 0);
+            return;
+        }
+        filled = Some(held);
+        let _ = ship_audit_batch(&lane.export, &lane.dests, &mut fill, shutdown).await;
+    }
+}
+
+/// Ships one batch until it is durable or given up; `Some(head)`: the exporter holds only up to `head` (AUDIT_GAP),
+/// `buf` kept for a resend after the gap is filled.
 async fn ship_audit_batch(
     export: &Export,
     destinations: &[ExportDest],
-    (buf, pending_bytes): &mut (Vec<AuditEvent>, usize),
+    (buf, pending_bytes): &mut AuditBuf,
     shutdown: &mut watch::Receiver<bool>,
-) {
+) -> Option<u64> {
     let (Some(first), Some(last)) = (buf.first(), buf.last()) else {
         *pending_bytes = 0;
-        return;
+        return None;
     };
     let count = u64::try_from(buf.len()).unwrap_or(u64::MAX);
     let line_refs: Vec<&[u8]> = buf.iter().map(|e| e.line.as_bytes()).collect();
@@ -477,11 +535,7 @@ async fn ship_audit_batch(
                     ),
                 }
             }
-            Ok(AuditDeliverOut::Gap(mark)) => {
-                record_drop(export.name(), "refused", count, None);
-                eprintln!("busbar: export '{}' audit exporter reported sequence gap at {:?} while shipping {}..={}", export.name(), mark, first.seq, last.seq);
-                break;
-            }
+            Ok(AuditDeliverOut::Gap(mark)) => return Some(mark.position),
             Ok(AuditDeliverOut::Retry) | Err(_) => {}
         }
         attempts = attempts.saturating_add(1);
@@ -499,6 +553,7 @@ async fn ship_audit_batch(
     }
     buf.clear();
     *pending_bytes = 0;
+    None
 }
 
 fn unknown_exporter(name: &str, module: &str, installed: &str) -> Refusal {
@@ -511,16 +566,7 @@ fn unknown_exporter(name: &str, module: &str, installed: &str) -> Refusal {
     )
 }
 
-fn export_err(name: &str, text: &str) -> Refusal {
-    Refusal::new(EXPORT_INVALID, format!("export.{name}: {text}"))
-}
-
 use crate::lock_of as lock;
-
-fn dup_scope(name: &str, path: &str) -> Refusal {
-    let msg = format!("duplicate scrape path `{path}` already mounted");
-    export_err(name, &msg)
-}
 
 fn check_metrics_gate(
     name: &str,
@@ -586,6 +632,7 @@ impl ExportHub {
     ) -> Result<Self, Refusal> {
         let mut pull_scopes: HashMap<Box<str>, (Arc<Export>, u32)> = HashMap::new();
         let (shutdown, _) = watch::channel(false);
+        let audit_replay = Arc::new(OnceLock::new());
         let (mut audit_tx, mut stream_txs, mut trace_txs, mut workers) =
             (None, Vec::new(), Vec::new(), Vec::new());
         let (audit_target, installed) = (settled.audit_export(), installed_list(images));
@@ -625,14 +672,17 @@ impl ExportHub {
             if audit_target.as_deref() == Some(cfg.name.as_str()) {
                 if let Some(bounds) = meta.audit {
                     let (tx, rx) = mpsc::channel::<AuditEvent>(AUDIT_QUEUE_CAP);
-                    let handle = spawn_audit_worker(
-                        Arc::clone(&opened),
-                        bounds,
-                        cfg.destinations.clone(),
-                        rx,
-                        shutdown.subscribe(),
-                    )
-                    .map_err(|why| export_err(&cfg.name, &why))?;
+                    let lane = AuditLane {
+                        export: Arc::clone(&opened),
+                        dests: cfg.destinations.clone(),
+                        replay: Arc::clone(&audit_replay),
+                        bounds: (
+                            usize::try_from(bounds.max_lines).unwrap_or(64).max(2),
+                            usize::try_from(bounds.max_bytes).unwrap_or(64 * 1024),
+                        ),
+                    };
+                    let handle = spawn_audit_worker(lane, rx, shutdown.subscribe())
+                        .map_err(|why| export_err(&cfg.name, &why))?;
                     workers.push(handle);
                     audit_tx = Some(Arc::new(AuditSink::new(cfg.name.clone(), tx)));
                 }
@@ -682,6 +732,7 @@ impl ExportHub {
         Ok(Self {
             pull_scopes,
             audit_tx: Mutex::new(audit_tx),
+            audit_replay,
             stream_txs: Mutex::new(stream_txs),
             trace_txs: Mutex::new(trace_txs),
             has_traces: AtomicBool::new(has_traces),
@@ -690,15 +741,17 @@ impl ExportHub {
         })
     }
 
-    /// Returns a cloned sender for `STREAM_AUDIT` if an audit exporter is active.
-    pub fn audit_sender(&self) -> Option<Arc<AuditSink>> {
-        lock(&self.audit_tx).clone()
-    }
-
-    /// Whether at least one trace (`STREAM_TRACES`) exporter is active.
-    #[must_use]
-    pub fn has_traces(&self) -> bool {
-        self.has_traces.load(Ordering::Relaxed)
+    impl_one! {
+        /// Returns a cloned sender for `STREAM_AUDIT` if an audit exporter is active.
+        pub fn audit_sender(&self) -> Option<Arc<AuditSink>> { lock(&self.audit_tx).clone() }
+        /// Lets the audit shipper read a held chain line back (set once, at boot), to fill an exporter's gap.
+        pub fn replay_audit(&self, read: AuditReplay) { let _ = self.audit_replay.set(read); }
+        /// Whether at least one trace (`STREAM_TRACES`) exporter is active.
+        #[must_use]
+        pub fn has_traces(&self) -> bool { self.has_traces.load(Ordering::Relaxed) }
+        /// Whether `path` is a mounted pull scrape scope (e.g. `/metrics` or `/metrics/hooks`).
+        #[must_use]
+        pub fn has_scope(&self, path: &str) -> bool { self.pull_scopes.contains_key(path) }
     }
 
     /// Non-blocking enqueue onto all `STREAM_TRACES` exporters (choosing `span_records` vs plain payload).
@@ -713,23 +766,23 @@ impl ExportHub {
 
     /// Non-blocking enqueue onto all telemetry exporters subscribed to `stream`.
     pub fn emit_stream(&self, stream: u32, line: Vec<u8>) {
-        for (s, sink) in lock(&self.stream_txs).iter() {
-            if *s == stream {
-                sink.send(line.clone());
+        let txs = lock(&self.stream_txs);
+        let mut sinks = txs.iter().filter(|(s, _)| *s == stream).peekable();
+        while let Some((_, sink)) = sinks.next() {
+            if sinks.peek().is_none() {
+                sink.send(line);
+                break;
             }
+            sink.send(line.clone());
         }
-    }
-
-    /// Whether `path` is a mounted pull scrape scope (e.g. `/metrics` or `/metrics/hooks`).
-    #[must_use]
-    pub fn has_scope(&self, path: &str) -> bool {
-        self.pull_scopes.contains_key(path)
     }
 
     /// Renders a mounted pull scope (e.g. `/metrics` or `/metrics/hooks`) via its `KindCode::Export` plugin.
     pub fn render_scope(&self, path: &str) -> Option<RenderedScope> {
         let (export, scope) = self.pull_scopes.get(path)?;
-        let families = crate::metrics::registry().default_families();
+        let mut families = crate::metrics::registry().default_families();
+        // `/metrics/hooks` serves the hook families alone, as the built-in scope does.
+        families.retain(|f| path != "/metrics/hooks" || f.name.starts_with("busbar_hook_"));
         let label_vecs: Vec<Vec<LabelGroup<'_>>> = families
             .iter()
             .map(|f| {
@@ -845,5 +898,48 @@ mod tests {
         stream_sink.send(b"b".to_vec());
         assert!((dropped_count("otlp_qfull_test", "queue_full") - 1.0).abs() < f64::EPSILON);
         assert!(stream_sink.dropping.load(Ordering::Relaxed));
+    }
+
+    fn line(seq: u64) -> AuditEvent {
+        AuditEvent {
+            node: [0; 16],
+            seq,
+            prev_hash: [0; 32],
+            hash: [0; 32],
+            line: Arc::from("{}"),
+        }
+    }
+
+    #[test]
+    fn an_audit_batch_is_one_contiguous_run_of_positions() {
+        let run: AuditBuf = (vec![line(4), line(5)], 4);
+        assert!(continues(&(Vec::new(), 0), &line(9)));
+        assert!(continues(&run, &line(6)));
+        assert!(!continues(&run, &line(7)), "a lost position ends the batch");
+        assert!(
+            !continues(&run, &line(5)),
+            "a repeated position ends the batch"
+        );
+    }
+
+    #[test]
+    fn a_gap_is_filled_from_the_held_lines_after_the_exporters_head_in_bounded_batches() {
+        let held: AuditReplay = Box::new(|seq| (seq >= 3).then(|| line(seq)));
+        let seqs = |fill: AuditBuf| fill.0.iter().map(|e| e.seq).collect::<Vec<_>>();
+        assert_eq!(seqs(gap_fill(Some(&held), (8, 1 << 20), 2, 6)), [3, 4, 5]);
+        assert_eq!(seqs(gap_fill(Some(&held), (2, 1 << 20), 2, 6)), [3, 4]);
+        assert_eq!(seqs(gap_fill(Some(&held), (8, 5), 2, 6)), [3, 4]);
+        assert!(
+            gap_fill(Some(&held), (8, 1 << 20), 1, 6).0.is_empty(),
+            "position 2 is no longer held"
+        );
+        assert!(
+            gap_fill(None, (8, 1 << 20), 2, 6).0.is_empty(),
+            "nothing reads lines back"
+        );
+        assert!(
+            gap_fill(Some(&held), (8, 1 << 20), 6, 6).0.is_empty(),
+            "no gap before the batch"
+        );
     }
 }

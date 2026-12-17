@@ -53,10 +53,8 @@ impl<K: Deref<Target = Keys>> Stand<K> {
             if let Some(why) = self.judged(now_s()) {
                 return why;
             }
-            let deadline = [self.exp, self.keys.deadline(&self.admitted.id)]
-                .into_iter()
-                .flatten()
-                .min();
+            let times = [self.exp, self.keys.deadline(&self.admitted.id)];
+            let deadline = times.into_iter().flatten().min();
             // A deadline past what the clock can name waits for ever (only a change ends the answer then).
             let wait = deadline.and_then(|at| {
                 UNIX_EPOCH.checked_add(Duration::from_secs(at)).map(|at| {

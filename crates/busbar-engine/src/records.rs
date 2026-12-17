@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use busbar_plugin_sdk::plane::{LK_CALLER, LK_CHAIN, LK_PREFIX};
+use busbar_plugin_sdk::plane::{LK_CALLER, LK_CHAIN, LK_PREFIX, LK_RETAIN};
 
 use crate::store::{PluginRecords, RecOp, RecOutcome, RecordsDenied};
 
@@ -30,7 +30,11 @@ type Row = (Vec<u8>, Option<Instant>);
 pub struct Records {
     rows: Arc<Mutex<BTreeMap<Vec<u8>, Row>>>,
     store: Option<(Arc<PluginRecords>, String, String)>,
+    /// `D_RETAIN_MAX` and the retained (LK_RETAIN) records, oldest-written first: (scope flag, caller scope, key).
+    retain: Option<(u64, Arc<Mutex<Retained>>)>,
 }
+
+type Retained = std::collections::VecDeque<(u32, Option<[u8; 32]>, Vec<u8>)>;
 
 /// The stored key of `key` under `flags`' scope: the instance's own, or the subject's.
 fn scoped(flags: u32, subject: Option<&str>, key: &[u8]) -> Option<Vec<u8>> {
@@ -161,6 +165,35 @@ impl Records {
         }
     }
 
+    impl_one! {
+        /// Bounds its retained records at the plane's `D_RETAIN_MAX` (none stated: an LK_RETAIN STORE fails).
+        #[must_use]
+        pub fn retaining(mut self, max: Option<u64>) -> Self { self.retain = max.map(|max| (max, Arc::default())); self }
+    }
+
+    /// LK_RETAIN: keeps `key` among the retained records, the oldest-written past `D_RETAIN_MAX` deleted; false
+    /// when the plane states no `D_RETAIN_MAX` or the op's scope is refused (judged before the queue moves).
+    async fn retained(&self, flags: u32, key: &[u8], caller: Option<&[u8; 32]>) -> bool {
+        let scope = Self::scope(flags, caller).filter(|_| flags & LK_CHAIN == 0);
+        let Some(((max, held), scope)) = self.retain.as_ref().zip(scope) else {
+            return false;
+        };
+        let at = (flags & LK_CALLER, scope.copied(), key.to_vec());
+        let gone: Vec<_> = {
+            let mut held = crate::lock_of(held);
+            held.retain(|h| *h != at);
+            held.push_back(at);
+            let over = held
+                .len()
+                .saturating_sub(usize::try_from(*max).unwrap_or(usize::MAX));
+            held.drain(..over).collect()
+        };
+        for (flags, caller, key) in gone {
+            self.remove(flags, &key, caller.as_ref()).await;
+        }
+        true
+    }
+
     /// STORE: whether it was applied.
     pub async fn put(
         &self,
@@ -170,6 +203,9 @@ impl Records {
         value: &[u8],
         caller: Option<&[u8; 32]>,
     ) -> bool {
+        if flags & LK_RETAIN != 0 && !self.retained(flags, key, caller).await {
+            return false;
+        }
         let Some((records, stamp, name)) = &self.store else {
             return self.store(flags, ttl_s, key, value, Self::text(caller).as_deref());
         };
@@ -257,6 +293,29 @@ impl Records {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn retained_records_are_bounded_at_the_planes_retain_max() {
+        use busbar_plugin_sdk::plane::LK_RETAIN;
+        let unbounded = Records::default();
+        assert!(
+            !unbounded.put(LK_RETAIN, 0, b"t1", b"v", None).await,
+            "a plane that states no D_RETAIN_MAX gets P_STORE_FAILED for an LK_RETAIN STORE"
+        );
+        let records = Records::default().retaining(Some(2));
+        for key in [&b"t1"[..], b"t2", b"t3"] {
+            assert!(records.put(LK_RETAIN, 0, key, b"v", None).await);
+        }
+        assert!(
+            records.find(0, 1, b"t1", None).await.is_empty(),
+            "the oldest-written one is deleted"
+        );
+        assert_eq!(records.find(0, 1, b"t3", None).await.len(), 1);
+        assert!(
+            records.put(0, 0, b"plain", b"v", None).await,
+            "a plain STORE is not bounded"
+        );
+    }
 
     #[test]
     fn a_record_is_read_back_by_its_key_or_prefix_until_deleted() {

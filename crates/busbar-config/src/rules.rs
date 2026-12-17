@@ -5,11 +5,9 @@
 //! root rules and the provider credential judgement refuse in a read document, each in rc1's words; and the one
 //! 1.5.5 upgrade line an unstamped document's open relay gets (rc1's `migrate_1_6::write_absent_auth`).
 
-use crate::load::DocExt as _;
+use crate::load::{coded, DocExt as _, Key, Provider};
 use busbar_plugin_sdk::yaml::{self, prelude::*};
 use busbar_plugin_sdk::{codec, net};
-
-use crate::load::{coded, Key, Provider};
 
 /// config.yaml's core-owned top-level keys (`DeployCfg` fields, in order). Plane-owned root sections
 /// (`D_ROOT_TERM` and `D_ADOPTS_ROOT`) are admitted dynamically from the loaded plane plugins.
@@ -51,8 +49,29 @@ pub(crate) fn judge(doc: &Value, providers: &[Provider]) -> Judged {
              that anyone who can reach the listener may use to spend the configured provider credentials; {OPEN_RELAY_REMEDY}"
         ));
     }
+    // A hook's unread keys (`groups:` scoping among them) are refused stamped or not: never silently ignored.
+    crate::hooks::judge(doc, &mut refusals);
     if stamped {
         auth_keys(doc, &mut refusals);
+        crate::auth::judge_durations(doc, &mut refusals);
+        match doc.get("config").filter(|v| !v.is_null()) {
+            Some(c) if c.as_mapping().is_none() => refusals.push("config must be a mapping".into()),
+            config => {
+                unknown_keys(config, "locked overlay", "config", &mut refusals);
+                if doc
+                    .path("config", "locked")
+                    .is_some_and(|v| v.as_bool().is_none())
+                {
+                    refusals.push("config.locked must be true or false".into());
+                }
+            }
+        }
+    }
+    if doc
+        .path("shutdown", "deregister_delay")
+        .is_some_and(|v| crate::load::deregister(v).is_none())
+    {
+        refusals.push("shutdown.deregister_delay must be a duration from 0s to 300s: whole seconds, `<n>ms` or `<n><s|m>`".into());
     }
     public_url(doc, &mut refusals);
     admin_mtls(doc, &mut refusals);
@@ -106,6 +125,10 @@ pub(crate) fn judge(doc: &Value, providers: &[Provider]) -> Judged {
     }
 }
 
+const ACCEPT_MISSING: &str = "is missing: name plaintext, unverified_tls or both";
+const ACCEPT_BAD: &str = "is not plaintext, unverified_tls or a list of them";
+const ACCEPT_EMPTY: &str = "is an empty list: name plaintext, unverified_tls or both";
+
 pub(crate) fn acceptance_words(at: &str, value: &Value) -> Result<Vec<u8>, String> {
     let refuse = |key: &str, why: &str| format!("BUSBAR-3163: {at}{key} {why}");
     let Some(pairs) = value.as_mapping() else {
@@ -137,24 +160,14 @@ pub(crate) fn acceptance_words(at: &str, value: &Value) -> Result<Vec<u8>, Strin
         _ => None,
     };
     let words: Vec<u8> = match value.get("accept") {
-        None => {
-            return Err(refuse(
-                ".accept",
-                "is missing: name plaintext, unverified_tls or both",
-            ))
-        }
+        None => return Err(refuse(".accept", ACCEPT_MISSING)),
         Some(one) if bit(one).is_some() => bit(one).into_iter().collect(),
         Some(list) => match list
             .as_sequence()
             .map(|items| items.iter().map(bit).collect::<Option<Vec<u8>>>())
         {
             Some(Some(bits)) => bits,
-            _ => {
-                return Err(refuse(
-                    ".accept",
-                    "is not plaintext, unverified_tls or a list of them",
-                ))
-            }
+            _ => return Err(refuse(".accept", ACCEPT_BAD)),
         },
     };
     let reason = value.get("reason").filter(|reason| !reason.is_null());
@@ -171,10 +184,7 @@ pub(crate) fn acceptance_at(at: &str, value: &Value) -> Result<u8, String> {
     let refuse = |key: &str, why: &str| format!("BUSBAR-3163: {at}{key} {why}");
     let words = acceptance_words(at, value)?;
     if words.is_empty() {
-        return Err(refuse(
-            ".accept",
-            "is an empty list: name plaintext, unverified_tls or both",
-        ));
+        return Err(refuse(".accept", ACCEPT_EMPTY));
     }
     let mut bits = 0u8;
     for word in words {
@@ -282,26 +292,30 @@ const AUTH_KEYS: &str = "unknown_key_refresh_s require_if_match signing_key \
 
 fn unknown_key(keys: &str, name: &str, prefix: &str) -> String {
     let expected: Vec<String> = keys.split(' ').map(|k| format!("`{k}`")).collect();
-    format!(
-        "{prefix}unknown field `{name}`, expected one of {}",
-        expected.join(", ")
-    )
+    let tail = expected.join(", ");
+    format!("{prefix}unknown field `{name}`, expected one of {tail}")
+}
+
+/// The pairs of the map `v`: none when it is absent or no map.
+fn pairs_of(v: Option<&Value>) -> &[(Value, Value)] {
+    v.and_then(Value::as_mapping).map_or(&[], Vec::as_slice)
+}
+
+/// Each key of the map `block` (written at `at`) that is not one of `keys`, refused in serde's words.
+pub(crate) fn unknown_keys(block: Option<&Value>, keys: &str, at: &str, out: &mut Vec<String>) {
+    for (key, _) in pairs_of(block) {
+        let name = key.as_str().unwrap_or_default();
+        if !keys.split(' ').any(|k| k == name) {
+            out.push(unknown_key(keys, name, &format!("{at}: ")));
+        }
+    }
 }
 
 fn auth_keys(doc: &Value, out: &mut Vec<String>) {
-    let pairs = doc.map_of("auth");
-    for (key, _) in pairs.into_iter().flatten() {
-        let name = key.as_str().unwrap_or_default();
-        if !AUTH_KEYS.split(' ').any(|k| k == name) {
-            out.push(unknown_key(AUTH_KEYS, name, "auth: "));
-        }
-    }
+    unknown_keys(doc.get("auth"), AUTH_KEYS, "auth", out);
     let bad = |v: &Value| {
         !v.is_null() && !matches!(v.as_str().map(str::trim), Some("read-only" | "full"))
     };
-    fn pairs_of(v: Option<&Value>) -> &[(Value, Value)] {
-        v.and_then(Value::as_mapping).map_or(&[], Vec::as_slice)
-    }
     let mut chk = |p: &Value, k: &str, v: Option<&Value>| {
         if v.is_some_and(bad) {
             let n = p.as_str().unwrap_or_default();
@@ -309,19 +323,13 @@ fn auth_keys(doc: &Value, out: &mut Vec<String>) {
         }
     };
     for (p, e) in pairs_of(doc.get("identity-providers")) {
-        chk(
-            p,
-            "identity-providers.max_admin_scope",
-            e.get("max_admin_scope"),
-        );
+        let scope = e.get("max_admin_scope");
+        chk(p, "identity-providers.max_admin_scope", scope);
     }
     for (m, roles) in pairs_of(doc.path("auth", "role_bindings")) {
+        let k = m.as_str().unwrap_or("role_bindings");
         for (r, b) in pairs_of(Some(roles)) {
-            chk(
-                r,
-                m.as_str().unwrap_or("role_bindings"),
-                b.get("admin_scope"),
-            );
+            chk(r, k, b.get("admin_scope"));
         }
     }
 }
@@ -339,10 +347,8 @@ pub(crate) fn accept_backend_section_with(
         s
     });
     if let Err(refused) = accept(text.as_deref()) {
-        out.push(coded(
-            3129,
-            format!("{}: {refused}", section.unwrap_or(backend)),
-        ));
+        let said = format!("{}: {refused}", section.unwrap_or(backend));
+        out.push(coded(3129, said));
     }
 }
 
@@ -407,9 +413,8 @@ fn public_url(doc: &Value, out: &mut Vec<String>) {
     }
     let https = net::scheme_is(url, "https");
     if !https && !net::scheme_is(url, "http") {
-        out.push(format!(
-            "public_url must be an absolute http(s) URL (got '{url}')"
-        ));
+        let why = format!("public_url must be an absolute http(s) URL (got '{url}')");
+        out.push(why);
         return;
     }
     let Some(host) = net::extract_normalized_host(url) else {
@@ -433,9 +438,8 @@ fn public_url(doc: &Value, out: &mut Vec<String>) {
         }
     }
     if net::host_is_cloud_metadata(&host) {
-        out.push(format!(
-            "public_url '{url}' targets a blocked cloud-metadata host '{host}'"
-        ));
+        let why = format!("public_url '{url}' targets a blocked cloud-metadata host '{host}'");
+        out.push(why);
     }
 }
 
@@ -715,9 +719,8 @@ fn credential(provider: &Provider, stamped: bool, out: &mut Vec<String>) {
         _ => Ok(()),
     };
     if let Err(why) = judged {
-        out.push(format!(
-            "provider '{name}' {style} credential (from {from}) is invalid: {why}"
-        ));
+        let said = format!("provider '{name}' {style} credential (from {from}) is invalid: {why}");
+        out.push(said);
     }
 }
 
@@ -729,11 +732,8 @@ fn plaintext_refusal(instance: &str, dest: &str, host: &str) -> String {
         |(s, r)| {
             let r = r.trim_start_matches('/');
             let i = r.find('/').unwrap_or(r.len());
-            format!(
-                "{s}://{}{}",
-                r[..i].rsplit('@').next().unwrap_or(&r[..i]),
-                &r[i..]
-            )
+            let host = r[..i].rsplit('@').next().unwrap_or(&r[..i]);
+            format!("{s}://{host}{}", &r[i..])
         },
     );
     format!(
@@ -820,9 +820,8 @@ fn budgets(doc: &Value, out: &mut Vec<String>) {
         }
         let got = format!("{}/{}/{}/{}", b[0], b[1], b[2], b[3]);
         if b.contains(&0) {
-            out.push(format!(
-                "limits.reasoning_effort_budgets entries must be > 0 (got {got})"
-            ));
+            let why = format!("limits.reasoning_effort_budgets entries must be > 0 (got {got})");
+            out.push(why);
         }
         if !b.is_sorted() {
             out.push(format!("limits.reasoning_effort_budgets must be ascending (minimal <= low <= medium <= high); got {got}"));
@@ -920,12 +919,8 @@ fn instance_ids(doc: &Value, out: &mut Vec<String>) {
         "secrets",
         "providers",
     ] {
-        let mut names: Vec<&str> = doc
-            .map_of(section)
-            .into_iter()
-            .flatten()
-            .filter_map(|(n, _)| n.as_str())
-            .collect();
+        let found = doc.map_of(section).into_iter().flatten();
+        let mut names: Vec<&str> = found.filter_map(|(n, _)| n.as_str()).collect();
         if matches!(section, "hooks" | "providers") {
             names.sort();
             names.dedup();
@@ -996,10 +991,8 @@ fn metadata_lists(doc: &Value, stamped: bool, out: &mut Vec<String>) {
         block.and_then(|b| b.seq_of(key)).map_or(&[], Vec::as_slice)
     }
     let refused = |entry: &str, why: String| {
-        coded(
-            3122,
-            format!("security.blocked_metadata_hosts entry '{entry}' {why}"),
-        )
+        let said = format!("security.blocked_metadata_hosts entry '{entry}' {why}");
+        coded(3122, said)
     };
     let (cidr, hosts): (Vec<&str>, Vec<&str>) = list(security, "blocked_metadata_hosts")
         .iter()

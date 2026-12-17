@@ -18,8 +18,12 @@ const PBKDF2_ITERATIONS: core::ops::RangeInclusive<u32> = 1..=10_000_000;
 pub const BACKEND: &str = crypto::BACKEND;
 pub const CONFIG_SECTION: Option<&'static str> = crypto::CONFIG_SECTION;
 
-pub fn accept_section(block: Option<&str>) -> Result<(), String> {
-    crypto::accept_section(block).map_err(|e| e.to_string())
+impl_one! {
+    pub fn accept_section(block: Option<&str>) -> Result<(), String> { crypto::accept_section(block).map_err(|e| e.to_string()) }
+    /// Gives the SDK's redactor core's SHA-256 for its value digest once per process.
+    pub fn install() { busbar_plugin_sdk::host_side::scrub::set_digest(sha256_feed); }
+    fn sha256_feed(feed: &mut Feed<'_>) -> [u8; 32] { let mut hash = crypto::Sha256::new(); feed(&mut |bytes| hash.update(bytes)); hash.finish() }
+    fn verified(result: Result<(), Error>) -> CryptoOut { CryptoOut::status(result.map_or_else(status, |()| cs::OK)) }
 }
 
 /// Whether `raw` is an Ed25519 public key that is a point on the curve (rc1's `signed::root_key` check): config judges a
@@ -29,18 +33,7 @@ pub fn ed25519_point(raw: &[u8; 32]) -> bool {
         && crypto::ed25519::VerifyingKey::from_bytes(raw).is_ok()
 }
 
-/// Gives the SDK's redactor core's SHA-256 for its value digest once per process.
-pub fn install() {
-    busbar_plugin_sdk::host_side::scrub::set_digest(sha256_feed);
-}
-
 type Feed<'f> = dyn FnMut(&mut dyn FnMut(&[u8])) + 'f;
-
-fn sha256_feed(feed: &mut Feed<'_>) -> [u8; 32] {
-    let mut hash = crypto::Sha256::new();
-    feed(&mut |bytes| hash.update(bytes));
-    hash.finish()
-}
 
 /// rc3's crypto bodies over the `busbar-crypto` facade.
 #[derive(Debug)]
@@ -79,10 +72,6 @@ fn copied(result: Result<Vec<u8>, Error>) -> CryptoOut {
         }),
         Err(e) => CryptoOut::status(status(e)),
     }
-}
-
-fn verified(result: Result<(), Error>) -> CryptoOut {
-    CryptoOut::status(result.map_or_else(status, |()| cs::OK))
 }
 
 enum Stream {
@@ -344,12 +333,9 @@ impl HostCrypto for Core {
         }
     }
 
-    fn random(out: &mut [u8]) -> Result<(), u32> {
-        crypto::fill_checked(out).map_err(status)
-    }
-
-    fn hmac_sha256_parts(key: &[u8], parts: &[&[u8]]) -> Result<[u8; 32], u32> {
-        crypto::hmac_sha256_parts(key, parts).map_err(status)
+    impl_one! {
+        fn random(out: &mut [u8]) -> Result<(), u32> { crypto::fill_checked(out).map_err(status) }
+        fn hmac_sha256_parts(key: &[u8], parts: &[&[u8]]) -> Result<[u8; 32], u32> { crypto::hmac_sha256_parts(key, parts).map_err(status) }
     }
 
     fn digest_stream(digest: u32) -> Result<Box<dyn StreamDigest>, u32> {

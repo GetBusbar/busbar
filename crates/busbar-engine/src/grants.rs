@@ -43,11 +43,8 @@ impl Grants {
 
     /// A minted key's grant: each field with its list as JSON text.
     pub fn of_key(fields: &[(String, String)]) -> Self {
-        Self::stated(
-            fields
-                .iter()
-                .map(|(field, list)| (field.as_str(), names(list))),
-        )
+        let pairs = fields.iter().map(|(f, l)| (f.as_str(), names(l)));
+        Self::stated(pairs)
     }
 
     /// The union of `roles`, per plane: each plane reaches what any role reaches of it (`*` from one role stands
@@ -94,10 +91,7 @@ impl Grants {
         self.0
             .iter()
             .map(|(term, names)| {
-                let quoted: Vec<String> = names
-                    .iter()
-                    .map(|name| busbar_errors::quote(name))
-                    .collect();
+                let quoted: Vec<String> = names.iter().map(|n| busbar_errors::quote(n)).collect();
                 let field = if term == CALLER {
                     busbar_config::CALLER_GRANT.to_owned()
                 } else {
@@ -129,14 +123,11 @@ impl Grants {
         }
     }
 
-    /// Whether the grant reaches `name` of the plane whose root term is `term`.
-    pub fn permits(&self, term: &str, name: &str) -> bool {
-        !term.is_empty() && !name.is_empty() && self.reaches_any(term, |n| n == name)
-    }
-
-    /// Whether the grant reaches any name of the plane `term` at all (judged before the plane is asked).
-    pub fn holds(&self, term: &str) -> bool {
-        !term.is_empty() && !matches!(self.reach(term), Reach::None)
+    impl_one! {
+        /// Whether the grant reaches `name` of the plane whose root term is `term`.
+        pub fn permits(&self, term: &str, name: &str) -> bool { !term.is_empty() && !name.is_empty() && self.reaches_any(term, |n| n == name) }
+        /// Whether the grant reaches any name of the plane `term` at all (judged before the plane is asked).
+        pub fn holds(&self, term: &str) -> bool { !term.is_empty() && !matches!(self.reach(term), Reach::None) }
     }
 
     /// Whether the grant names some name `held` holds (`["*"]` reaches every one): a list naming none of a plane's

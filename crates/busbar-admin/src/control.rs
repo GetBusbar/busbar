@@ -232,22 +232,21 @@ impl Admin {
     /// `PUT /admin-auth`: `{"admin_auth": [names]}` replaces the admin chain. An empty chain, a name no admitted
     /// auth plugin answers (and not `keys`), and a chain that would not grant the caller full scope are refused.
     pub(crate) async fn put_admin_auth(&self, request: &Request) -> Answer {
-        let invalid =
-            |why: &str| Answer::refuse(400, "malformed_body", format!("invalid body: {why}"));
+        let bad = |why: &str| Answer::refuse(400, "malformed_body", format!("invalid body: {why}"));
         let Some(doc) = object(&request.body) else {
-            return invalid("expected a JSON object");
+            return bad("expected a JSON object");
         };
         if let Some(k) = unknown_field(&doc, &["admin_auth"]) {
-            return invalid(&format!("unknown field `{k}`, expected `admin_auth`"));
+            return bad(&format!("unknown field `{k}`, expected `admin_auth`"));
         }
         let Some(val) = doc.get("admin_auth") else {
-            return invalid("missing field `admin_auth`");
+            return bad("missing field `admin_auth`");
         };
         if !val.is_sequence() {
-            return invalid("invalid type for `admin_auth`: expected a sequence");
+            return bad("invalid type for `admin_auth`: expected a sequence");
         }
         let Some(asked) = str_list(val) else {
-            return invalid("invalid type for `admin_auth`: expected a string");
+            return bad("invalid type for `admin_auth`: expected a string");
         };
         if asked.is_empty() {
             return Answer::conflict("state_conflict", "an empty admin_auth chain identifies no one: 1.6.0 has no open admin posture, so it would lock every caller out of the admin API. Name at least one admin provider; nothing was changed");
@@ -265,38 +264,35 @@ impl Admin {
         if !self.allows_full_caller(&candidate, request, &self.live(), None) {
             return Answer::conflict("lockout_self", "the new admin_auth chain would not grant THIS caller full scope — refusing to lock you out. Authenticate with a credential the new chain accepts (at full scope) and retry, or change the chain in config.yaml and restart");
         }
-        let serialized = strings(&asked);
+        let mods = strings(&asked);
         let Some(store) = self.node.store() else {
             let why = "cannot persist admin_auth overlay: no store is configured";
             return Answer::refuse(503, "store_unavailable", why);
         };
-        if let Err(err) =
-            write_overlay(store, &[(b"admin_auth", Some(serialized.as_bytes()))]).await
-        {
+        if let Err(err) = write_overlay(store, &[(b"admin_auth", Some(mods.as_bytes()))]).await {
             return err;
         }
         *wlock(&self.chain) = Arc::new(candidate);
         let version = self.groups.publish();
-        Answer::new(200, format!(r#"{{"configured":true,"modules":{serialized},"applied":true,"config_version":{version},"note":"stored in the config overlay: kept across every config change, reload and restart; DELETE /api/v1/admin/overlay/root returns to config.yaml's auth.admin_auth"}}"#)).tagged(self.etag())
+        Answer::new(200, format!(r#"{{"configured":true,"modules":{mods},"applied":true,"config_version":{version},"note":"stored in the config overlay: kept across every config change, reload and restart; DELETE /api/v1/admin/overlay/root returns to config.yaml's auth.admin_auth"}}"#)).tagged(self.etag())
     }
 
     pub(crate) async fn apply(&self, request: &Request) -> Answer {
-        let malformed =
-            |why: &str| Answer::bad("malformed_body", format!("malformed config body: {why}"));
+        let bad = |w: &str| Answer::bad("malformed_body", format!("malformed config body: {w}"));
         let Some(doc) = object(&request.body) else {
-            return malformed("expected a JSON object");
+            return bad("expected a JSON object");
         };
         if let Some(k) = unknown_field(&doc, &["config", "providers"]) {
-            return malformed(&format!(
+            return bad(&format!(
                 "unknown field `{k}`, expected `config` or `providers`"
             ));
         }
         let Some(config) = doc.get("config") else {
-            return malformed("missing field `config`");
+            return bad("missing field `config`");
         };
         let providers = doc.get("providers");
         if !config.is_mapping() || providers.is_some_and(|p| !p.is_mapping()) {
-            return malformed("`config` and `providers` are JSON objects");
+            return bad("`config` and `providers` are JSON objects");
         }
         if config.u64_of("config_version") != Some(1) {
             return invalid("config.yaml: missing required `config_version: 1`".into());
@@ -366,10 +362,9 @@ impl Admin {
             Err(r) => return invalid(r.to_string()),
         };
         let disk_cat = read_providers_disk(&read.providers_path).unwrap_or_default();
-        let clear_overlay =
-            (!self.locked && self.node.store().is_some()).then_some(OverlayOp::Clear);
+        let clear = (!self.locked && self.node.store().is_some()).then_some(OverlayOp::Clear);
         let skip = self.rebuild.is_none()
-            && clear_overlay.is_none()
+            && clear.is_none()
             && read.unset.is_empty()
             && read.refusals.is_empty()
             && {
@@ -381,7 +376,7 @@ impl Admin {
         let version = if skip {
             self.groups.publish()
         } else {
-            let fut = self.next_with(read, false, clear_overlay, Some(disk_cat), None);
+            let fut = self.next_with(read, false, clear, Some(disk_cat), None);
             match Box::pin(fut).await {
                 Ok(v) => v,
                 Err(refused) => return refused,
@@ -638,7 +633,8 @@ pub(crate) fn instances(images: &[Image], source: &str) -> Vec<Instance> {
     out
 }
 
-/// `GET /kinds/{kind}/instances` and `GET /kinds/core/instances/routing[/views/<term>]`.
+/// `GET /kinds/{kind}/instances`, `GET /kinds/core/instances/routing[/views/<term>]` and
+/// `GET /kinds/core/instances/process` (its `state.crypto`, CRYPTO-SEAM §2.4).
 pub(crate) fn kinds(
     instances: &[Instance],
     started_at_ms: u64,
@@ -661,6 +657,9 @@ pub(crate) fn kinds(
     }
     if route.strip_prefix("/kinds/core/instances/routing/views/") == Some(rv) {
         return Some(Answer::new(200, r#"{"items":[],"next_cursor":null}"#));
+    }
+    if route == "/kinds/core/instances/process" {
+        return Some(Answer::new(200, crate::process_json()));
     }
     let kind = route.strip_prefix("/kinds/")?.strip_suffix("/instances")?;
     if !matches!(kind, "transport" | "store") {
@@ -710,16 +709,68 @@ fn merge_value(target: &mut Value, patch: &Value) {
     }
 }
 
+/// `POST /chain-break`'s refusal: this engine's audit chain is append-only.
+pub(crate) const NO_BREAK: &str = "this engine's audit chain is append-only: no operator break is \
+    recorded or served; nothing was changed";
+
 impl Admin {
-    /// `GET /config/settings`: live root settings JSON.
+    /// `GET /config/settings` (`ConfigSettingsView`): the live root settings, a read (`applied: false`).
     pub(crate) fn get_settings(&self) -> Answer {
-        Answer::new(200, to_json(&rlock(&self.root_config)))
+        let (v, s) = (self.groups.generation(), to_json(&rlock(&self.root_config)));
+        let body = format!(r#"{{"applied":false,"config_version":{v},"settings":{s}}}"#);
+        Answer::new(200, body)
+    }
+
+    /// `GET /config/tree` (`ConfigTreeView`): the effective, merged generation in force, its sections `GET /config`'s
+    /// members; a declared view, another layer or a `section` narrowing is refused.
+    pub(crate) fn config_tree(&self, query: &str) -> Answer {
+        let asked = |k: &str, ok: &str| crate::query_param(query, k).is_none_or(|v| v == ok);
+        if !asked("view", "effective") || !asked("layer", "merged") || !asked("section", "") {
+            let msg = "only `view=effective&layer=merged` of the whole tree is served";
+            return Answer::bad("invalid_query_value", msg);
+        }
+        let (gen, cfg) = (self.groups.generation(), &self.live().configured);
+        let body = format!(
+            r#"{{"view":"effective","layer":"merged","config_version":{gen},"config_generation":{gen},"sections":{{{cfg}}}}}"#
+        );
+        Answer::new(200, body)
+    }
+
+    /// `POST /commit-upgrade` (`CommitUpgradeReq`): commits the fleet to the release this node runs as one audit row,
+    /// whose chain position answers it; any other `version` is refused. Honors `Idempotency-Key`.
+    pub(crate) async fn commit_upgrade(&self, who: &Who, request: &Request) -> Answer {
+        let (ledger, actor) = (self.node.ledger(), who.principal.as_str());
+        let act = "release.commit_upgrade";
+        let decide = async {
+            let doc = object(&request.body).unwrap_or(Value::Null);
+            let Some(v) = doc.str_of("version").filter(|v| *v == self.release) else {
+                let why = format!("this node runs {}: `version` must name it", self.release);
+                return (Answer::conflict("state_conflict", why), false);
+            };
+            if let Err(why) = ledger.try_admin(act, v, "applied", actor) {
+                return (Answer::refuse(503, "unavailable", why), false);
+            }
+            let mut rows = ledger.audit_from(&format!("action={act}"), 0, usize::MAX);
+            let row =
+                yaml::from_str::<Value>(&rows.pop().unwrap_or_default().2).unwrap_or(Value::Null);
+            let n = |k| row.u64_of(k).unwrap_or(0);
+            let (seq, at, v, hash) = (n("seq"), n("at_ms") / 1000, quote(v), row.str_of("hash"));
+            let hash = quote(hash.unwrap_or_default());
+            let body =
+                format!(r#"{{"committed":{v},"committed_at":{at},"seq":{seq},"hash":{hash}}}"#);
+            (Answer::new(200, body), true)
+        };
+        let by = crate::trust::By::of(&self.node, actor, request);
+        crate::trust::replayable(&by, "commit_upgrade", &request.body, decide, |_, _, _| {}).await
     }
 
     pub(crate) async fn put_settings(&self, body: &[u8]) -> Answer {
-        let Some(patch) = object(body) else {
+        let Some(mut patch) = object(body) else {
             return malformed_body();
         };
+        if let Some(map) = patch.as_mapping_mut() {
+            map.retain(|(_, v)| !v.is_null());
+        }
         let mut candidate = self.live_doc();
         ensure_map(&mut candidate);
         merge_value(&mut candidate, &patch);
@@ -760,30 +811,18 @@ impl Admin {
         yaml::from_str::<Value>(&self.live().source.0).unwrap_or(Value::Null)
     }
 
-    async fn apply_hook_change(
-        &self,
-        status: u16,
-        name: &str,
-        deleted: bool,
-        doc: &Value,
-    ) -> Answer {
-        let version = match Box::pin(self.apply_doc(doc, false, None)).await {
-            Ok(v) => v,
-            Err(refused) => {
-                if refused.status == 400 {
-                    if let Some((_, text)) = refused.refusal {
-                        let details = format!(r#"{{"text":{}}}"#, quote(&text));
-                        return Answer::refuse_details(400, "hook_no_ack", text, details);
-                    }
-                }
+    /// Applies a hook write's candidate `doc`: `status` with the hook's `HookView` (no body on a `204`), or the refusal.
+    async fn apply_hook_change(&self, status: u16, name: &str, doc: &Value) -> Answer {
+        if let Err(refused) = Box::pin(self.apply_doc(doc, false, None)).await {
+            let Some((_, text)) = refused.refusal.clone().filter(|_| refused.status == 400) else {
                 return refused;
-            }
-        };
-        if deleted {
-            return Answer::new(204, "").tagged(self.etag());
+            };
+            let details = format!(r#"{{"text":{}}}"#, quote(&text));
+            return Answer::refuse_details(400, "hook_no_ack", text, details);
         }
-        let q = quote(name);
-        let body = format!(r#"{{"name":{q},"applied":true,"config_version":{version}}}"#);
+        let store = rlock(&self.hooks_store);
+        let view = store.iter().find(|(n, _)| n == name && status != 204);
+        let body = view.map(|(n, c)| hook_item_json(n, c)).unwrap_or_default();
         Answer::new(status, body).tagged(self.etag())
     }
 
@@ -803,7 +842,7 @@ impl Admin {
 
     fn cleared_answer(&self, section: &str, changed: bool, version: u64) -> Answer {
         let q = quote(section);
-        Answer::new(200, format!(r#"{{"cleared":{changed},"changed":{changed},"section":{q},"config_version":{version}}}"#)).tagged(self.etag())
+        Answer::new(200, format!(r#"{{"cleared":{changed},"changed":{changed},"reset":{q},"config_version":{version}}}"#)).tagged(self.etag())
     }
 
     fn base_defined_hook(name: &str) -> Answer {
@@ -827,24 +866,21 @@ impl Admin {
         };
         let mut candidate = self.live_doc();
         set_hook_in_doc(&mut candidate, name, cfg.clone());
-        self.apply_hook_change(201, name, false, &candidate).await
+        self.apply_hook_change(201, name, &candidate).await
     }
 
     /// Async mutating hook routes (`PUT /hooks/{name}`, `DELETE /hooks/{name}`, `PATCH /hooks/{name}/settings`).
     async fn mutate_hook(&self, method: &str, route: &str, body: &[u8]) -> Option<Answer> {
         let (name, sub) = split_hook_route(route)?;
-        if matches!(
-            (method, sub),
-            ("PUT" | "DELETE", None) | ("PATCH", Some("settings"))
-        ) && self.is_base_file_hook(name)
-        {
+        let target = sub.and_then(|s| s.strip_prefix("attachments/"));
+        if self.is_base_file_hook(name) {
             return Some(Self::base_defined_hook(name));
         }
         let bad_obj =
             |k: &str| Answer::bad("malformed_body", format!("`{k}` must be a JSON object"));
         let mut candidate = self.live_doc();
-        let (status, deleted) = match (method, sub) {
-            ("PUT", None) => {
+        let status = match (method, sub, target) {
+            ("PUT", None, _) => {
                 let Some(raw) = object(body) else {
                     return Some(malformed_body());
                 };
@@ -854,9 +890,9 @@ impl Admin {
                     None => raw,
                 };
                 set_hook_in_doc(&mut candidate, name, cfg);
-                (200, false)
+                200
             }
-            ("DELETE", None) => {
+            ("DELETE", None, _) => {
                 let removed = hooks_map_mut(&mut candidate).is_some_and(|m| {
                     let before = m.len();
                     m.retain(|(k, _)| k.as_str() != Some(name));
@@ -865,9 +901,9 @@ impl Admin {
                 if !removed {
                     return Some(missing_hook(name));
                 }
-                (204, true)
+                204
             }
-            ("PATCH", Some("settings")) => {
+            ("PATCH", Some("settings"), _) => {
                 let Some(patch) = object(body) else {
                     return Some(malformed_body());
                 };
@@ -879,14 +915,30 @@ impl Admin {
                 if !patch_hook_settings_in_doc(&mut candidate, name, inner, replace) {
                     return Some(missing_hook(name));
                 }
-                (200, false)
+                200
+            }
+            ("PUT", _, Some(target)) if !target.is_empty() => {
+                let asked = object(body).filter(|d| unknown_field(d, &["position"]).is_none());
+                let p = asked.as_ref().and_then(|d| d.get("position"));
+                let last = p.and_then(Value::as_str) == Some("last");
+                let at = p.and_then(|p| p.as_u64()?.try_into().ok());
+                let Some(at) = at.or(last.then_some(usize::MAX)) else {
+                    let why = "`position` must be `last` or a zero-based place";
+                    return Some(Answer::bad("malformed_body", why));
+                };
+                attach_in_doc(&mut candidate, name, target, Some(at));
+                200
+            }
+            ("DELETE", _, Some(target)) if !target.is_empty() => {
+                if !attach_in_doc(&mut candidate, name, target, None) {
+                    let why = format!("hook `{name}` is not attached to `{target}`");
+                    return Some(Answer::unknown(why));
+                }
+                200
             }
             _ => return None,
         };
-        Some(
-            self.apply_hook_change(status, name, deleted, &candidate)
-                .await,
-        )
+        Some(self.apply_hook_change(status, name, &candidate).await)
     }
 
     async fn delete_overlay(&self, section: &str, request: &Request) -> Answer {
@@ -975,6 +1027,9 @@ impl Admin {
                     Err(e) => e,
                 }
             }
+            "plugin_versions" | "identity-providers" | "export" => {
+                self.cleared_answer(section, false, self.groups.generation())
+            }
             "groups" => {
                 let changed = self.groups.clear_overlay(&self.live().source.0);
                 let v = if changed {
@@ -1020,9 +1075,10 @@ impl Admin {
             Some("status") => Answer::new(
                 200,
                 format!(
-                    r#"{{"name":{qn},"module":{qm},"configured":true,"on_error":{},"settings_keys":[{}]}}"#,
-                    quote(cfg.str_of("on_error").unwrap_or("default")),
+                    r#"{{"name":{qn},"module":{qm},"desired":{{"settings_keys":[{}],"settings_version":{}}},"reported":null,"drift":null,"drift_keys":[],"metrics":[],"as_of":{},"source":"config"}}"#,
                     settings_keys_json(cfg),
+                    self.groups.generation(),
+                    crate::now_secs(),
                 ),
             ),
             Some("schema") => Answer::refuse(
@@ -1041,10 +1097,6 @@ impl Admin {
         body: &[u8],
     ) -> Option<Answer> {
         match (method, route) {
-            ("GET" | "HEAD", "/plugins") => {
-                let items: Vec<_> = self.loaded_plugins.iter().map(crate::LoadedPlugin::json).collect();
-                Some(Answer::new(200, format!(r#"{{"items":[{}]}}"#, items.join(","))))
-            }
             ("POST", "/plugins" | "/plugins/inspect") => Some(if object(body).is_none() {
                 malformed_body()
             } else {
@@ -1057,6 +1109,14 @@ impl Admin {
             )),
             _ => {
                 let rest = route.strip_prefix("/plugins/")?;
+                // `POST /plugins/{kind}/{name}/reopen`: no instance this engine opens keeps an OPEN breaker.
+                let reopen = rest.strip_suffix("/reopen").and_then(|r| r.split_once('/'));
+                if let Some((kind, name)) = reopen.filter(|_| method == "POST") {
+                    let found = self.instances.iter().any(|i| i.kind == kind && i.id == name)
+                        || kind == "hook" && rlock(&self.hooks_store).iter().any(|(n, _)| n == name);
+                    let why = format!("{kind} instance `{name}` {}", ["not found", "is not open"][usize::from(found)]);
+                    return Some(if found { Answer::conflict("state_conflict", why) } else { Answer::unknown(why) });
+                }
                 let file = match method {
                     "DELETE" => Some(rest),
                     "GET" | "HEAD" => rest.strip_suffix("/schema"),
@@ -1103,35 +1163,39 @@ impl Admin {
         if let Err(refused) = self.precondition(Records::new(&request.head)) {
             return Some(refused);
         }
-        let before_gen = self.groups.generation();
-        let answer = if let Some(sec) = overlay {
-            Box::pin(self.delete_overlay(sec, request)).await
-        } else {
-            match (method, route) {
-                ("POST", "/config/apply") => Box::pin(self.apply(request)).await,
-                ("POST", "/config/reload") => Box::pin(self.reload()).await,
-                ("POST", "/config/rollback") => {
-                    return Some(Box::pin(self.rollback(who, &request.body)).await)
+        let (before_gen, p) = (self.groups.generation(), who.principal.as_str());
+        let decide = async {
+            let answer = if let Some(sec) = overlay {
+                Box::pin(self.delete_overlay(sec, request)).await
+            } else {
+                match (method, route) {
+                    ("POST", "/config/apply") => Box::pin(self.apply(request)).await,
+                    ("POST", "/config/reload") => Box::pin(self.reload()).await,
+                    ("POST", "/config/rollback") => {
+                        let rolled = Box::pin(self.rollback(who, &request.body)).await;
+                        let ok = rolled.status < 300;
+                        return (rolled, ok);
+                    }
+                    ("PUT", "/admin-auth") => Box::pin(self.put_admin_auth(request)).await,
+                    ("PUT", "/config/settings") => Box::pin(self.put_settings(&request.body)).await,
+                    ("POST", "/hooks") => Box::pin(self.post_hook(&request.body)).await,
+                    _ => match Box::pin(self.mutate_hook(method, route, &request.body)).await {
+                        Some(answer) => answer,
+                        None => return (Answer::new(404, ""), false),
+                    },
                 }
-                ("PUT", "/admin-auth") => Box::pin(self.put_admin_auth(request)).await,
-                ("PUT", "/config/settings") => Box::pin(self.put_settings(&request.body)).await,
-                ("POST", "/hooks") => Box::pin(self.post_hook(&request.body)).await,
-                _ => Box::pin(self.mutate_hook(method, route, &request.body)).await?,
+            };
+            let applied = answer.status < 300;
+            let outcome = ["rejected", "applied"][usize::from(applied)];
+            self.node.ledger().admin(action, route, outcome, p);
+            if self.groups.generation() == before_gen {
+                return (answer, applied);
             }
+            (self.recorded(who, answer, summary), applied)
         };
-        let outcome = if answer.status < 300 {
-            "applied"
-        } else {
-            "rejected"
-        };
-        self.node
-            .ledger()
-            .admin(action, route, outcome, &who.principal);
-        Some(if self.groups.generation() != before_gen {
-            self.recorded(who, answer, summary)
-        } else {
-            answer
-        })
+        let by = crate::trust::By::of(&self.node, p, request);
+        let bound = [route.as_bytes(), b"\0", request.body.as_slice()].concat();
+        Some(crate::trust::replayable(&by, method, &bound, decide, |_, _, _| {}).await)
     }
 }
 
@@ -1259,6 +1323,28 @@ fn set_hook_in_doc(doc: &mut Value, name: &str, cfg: Value) {
     }
 }
 
+/// Puts hook `name` at place `at` (`None`: detaches it) of the `hooks:` list of `target` (dotted: `<section>`,
+/// `<section>.<set>`, `<section>.<instance>`); false when a detach finds it absent.
+fn attach_in_doc(doc: &mut Value, name: &str, target: &str, at: Option<usize>) -> bool {
+    let mut node = doc;
+    for seg in target.split('.') {
+        let Some(map) = ensure_map(node) else {
+            return false;
+        };
+        node = map.entry_or_insert_with(seg, || Value::Map(Vec::new()));
+    }
+    let list = ensure_map(node).map(|m| m.entry_or_insert_with("hooks", || Value::Array(vec![])));
+    let Some(items) = list.and_then(Value::as_sequence_mut) else {
+        return false;
+    };
+    let before = items.len();
+    items.retain(|h| h.as_str() != Some(name));
+    if let Some(at) = at {
+        items.insert(at.min(items.len()), Value::Text(name.to_owned()));
+    }
+    at.is_some() || items.len() != before
+}
+
 fn patch_hook_settings_in_doc(doc: &mut Value, name: &str, patch: &Value, replace: bool) -> bool {
     let Some(map) = hooks_map_mut(doc)
         .and_then(|m| m.get_key_mut(name))
@@ -1284,70 +1370,41 @@ fn settings_keys_json(cfg: &Value) -> String {
     crate::quoted_join(&keys)
 }
 
-/// The hook stages in pipeline order, each with the words a definition may name it by (as busbar-config reads them).
-const STAGES: [(&str, &[&str]); 4] = [
-    ("route", &["route", "request", "routing"]),
-    ("send", &["send", "pre_send"]),
-    ("output", &["output"]),
-    ("notify", &["notify", "response", "tap", "post"]),
-];
-
 /// A definition member's strings: each string of a list, or the member itself when it is one.
 fn strs_of(member: Option<&Value>) -> Vec<&str> {
     let list = member.and_then(Value::as_sequence).into_iter().flatten();
     list.chain(member).filter_map(Value::as_str).collect()
 }
 
-/// Renders one hook as the admin API's flat `HookView`: its definition, never a secret; its `settings` bag as
-/// sorted key names alone.
+/// Renders one hook as the admin API's flat `HookView`: its definition as the runtime reads it
+/// ([`busbar_config::hook_of`]), never a secret; its `settings` bag as sorted key names alone.
 pub(crate) fn hook_item_json(name: &str, cfg: &Value) -> String {
-    let named = ["stages", "stage", "phase", "phases"];
-    let mut phase: Vec<&str> = Vec::new();
-    for word in strs_of(named.into_iter().find_map(|k| cfg.get(k))) {
-        let stage = STAGES.iter().find(|(_, by)| by.contains(&word));
-        if let Some((stage, _)) = stage.filter(|(s, _)| !phase.contains(s)) {
-            phase.push(*stage);
-        }
-    }
-    let mut fires_at = phase.clone();
-    fires_at.sort_by_key(|s| STAGES.iter().position(|(n, _)| n == s));
+    let def = busbar_config::hook_of(name, cfg);
+    let word = |s: &busbar_config::HookStage| ["route", "send", "output", "notify"][*s as usize];
+    let phase: Vec<&str> = def.stages.iter().map(word).collect();
+    let mut fires = def.stages.clone();
+    fires.sort_by_key(|s| *s as usize);
+    let mut fires_at: Vec<&str> = fires.iter().map(word).collect();
     if fires_at.is_empty() {
         fires_at.push("route");
     }
-    let grant = ["grant", "prompt", "content"]
-        .into_iter()
-        .find_map(|k| cfg.str_of(k));
-    let prompt = match grant {
-        Some("rw" | "read_write") => "rw",
-        Some("ro" | "read_only") => "ro",
-        _ => "no",
-    };
+    let (prompt, on_error) = (
+        ["no", "ro", "rw"][def.grant as usize],
+        ["reject", "weighted"][def.on_error as usize],
+    );
     let user = ["no", "ro"][usize::from(matches!(cfg.str_of("user"), Some("ro" | "read_only")))];
-    let mode = cfg.str_of("mode").or_else(|| cfg.str_of("kind"));
-    let tap = cfg
-        .bool_of("tap")
-        .unwrap_or(matches!(mode, Some("tap" | "notify")));
-    let transport = match cfg.str_of("module").or_else(|| cfg.str_of("plugin")) {
-        Some(module) => format!(r#"{{"kind":"plugin","target":{}}}"#, quote(module)),
-        None => r#"{"kind":"none","target":null}"#.to_owned(),
-    };
-    let on_error =
-        cfg.str_of("on_error")
-            .unwrap_or(if prompt == "rw" { "reject" } else { "weighted" });
+    let transport = format!(r#"{{"kind":"plugin","target":{}}}"#, quote(&def.module));
     let priority = cfg.u64_of("priority").and_then(|p| u16::try_from(p).ok());
     format!(
-        r#"{{"name":{},"kind":"{}","transport":{transport},"prompt":"{prompt}","user":"{user}","priority":{},"on_error":{},"on_empty":{},"signals":[{}],"timeout_ms":{},"settings_keys":[{}],"global":{},"default":{},"phase":[{}],"fires_at":[{}],"groups":[{}],"attachments":[]}}"#,
+        r#"{{"name":{},"kind":"{}","transport":{transport},"prompt":"{prompt}","user":"{user}","priority":{},"on_error":"{on_error}","on_empty":{},"signals":[{}],"timeout_ms":{},"settings_keys":[{}],"global":{},"default":{},"phase":[{}],"fires_at":[{}],"groups":[{}],"attachments":[]}}"#,
         quote(name),
-        if tap { "tap" } else { "gate" },
+        if def.tap { "tap" } else { "gate" },
         priority.unwrap_or(0),
-        quote(on_error),
         crate::opt_quote(cfg.str_of("on_empty")),
         crate::quoted_join(&strs_of(cfg.get("signals"))),
-        cfg.u64_of("timeout_ms")
-            .filter(|&ms| ms > 0)
-            .unwrap_or(5_000),
+        def.timeout_ms,
         settings_keys_json(cfg),
-        cfg.bool_of("global").unwrap_or(false),
+        def.global,
         cfg.bool_of("default").unwrap_or(false),
         crate::quoted_join(&phase),
         crate::quoted_join(&fires_at),

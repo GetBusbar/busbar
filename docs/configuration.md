@@ -491,6 +491,7 @@ pools:
   models:
     claude-sonnet:
       provider: anthropic
+      upstream_model: claude-sonnet-4-6   # the provider's model ID (it defaults to the model's name)
       max_concurrent: 20
   balanced:
     members: [{ model: claude-sonnet }]
@@ -1484,7 +1485,6 @@ hooks:                                                 # the DEFINITION map (def
   pii:
     module: <hook-plugin>                              # a `kind: hook` plugin
     settings: { }                                      # the plugin's own settings
-    groups: [engineering]                              # SCOPE: omit or [] = every caller
     kind: gate
     timeout_ms: 5
     prompt: ro
@@ -1544,7 +1544,7 @@ with a pool's own value differently, by TYPE:
 |---|---|---|---|
 | `module` | string | **required** | The `kind: hook` plugin backing this named instance, by signed-manifest name/alias. The same module may back several named hooks. |
 | `settings` | map | `{}` | The plugin's own opaque config, pushed to it via the `configure` wire message. Its keys are the plugin's own documentation; any outbound call it makes goes through the [destination guard](#advanced). |
-| `groups` | list<string> | `[]` (every caller) | SCOPE: the caller groups this hook fires for. A USER is a leaf group (e.g. `user:bob`); membership walks the [`groups:`](#groups) tree, matching the caller's own group or any ancestor. |
+| `groups` | n/a | n/a | Not implemented in this release: a definition naming `groups` is refused at load instead of firing for every caller. Any other key a definition does not take, and a `phase` word that names no stage, are refused too. |
 | `phase` | list<string> | all four stages | The pipeline stages this hook fires at: `request` \| `candidate` \| `routing` \| `response`. A **LIST**. Omitting `phase:` means exactly those four core stages. `output` makes the hook an [output gate](hooks.md#output-gates): a gate whose only phase is `output`; it is never part of the omitted default. |
 | `kind` | `tap` \| `gate` | `gate` | `gate` = fire-and-wait (may rank/reject/restrict/rewrite); `tap` = fire-and-forget observation. |
 | `output_window_bytes` | integer | `4194304` | Output gates only: how many bytes of a streamed answer are held back and screened at a time (1 to 4194304). Several output gates on one request hold the smallest. Stated on any other hook, it is refused at startup. See [output gates](hooks.md#output-gates). |
@@ -2067,6 +2067,7 @@ pools:
   models:
     claude:
       provider: anthropic
+      upstream_model: claude-sonnet-4-6   # the provider's model ID; it defaults to the model name
       max_concurrent: 10
 ```
 
@@ -2164,6 +2165,7 @@ pools:
       max_concurrent: 20
     gemini-1.5-pro:
       provider: gemini
+      upstream_model: gemini-2.5-pro      # the alias keeps its 1.5 name; the provider retired gemini-1.5-pro
       max_concurrent: 15
     gpt-4o-mini:
       provider: openai

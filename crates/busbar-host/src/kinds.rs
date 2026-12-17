@@ -12,39 +12,34 @@
 use std::sync::Arc;
 
 use busbar_errors::Refusal;
-use busbar_plugin_sdk::{
-    auth as a,
-    export::{self as x, Proxy as ExportProxy},
-    fail::refused::R_DENIED,
-    ffi::{KindCode, Status},
-    hook::{self as h, Proxy as HookProxy},
-    host_side::{
-        answer::OwnedAnswer,
-        codec::{
-            auth::{self as acodec, auth_req, decode_verify_ok, VerifyRead},
-            export as xcodec, hook as hcodec, secret as scodec,
-            transport::{decode, decode_declares, Call, TransportOut},
-        },
-        driver::Instance,
-        needs::Needs,
-        scrub, BufQueues, CallStack, Caller, Driver, HostOut,
+use busbar_plugin_sdk::export::{self as x, Proxy as ExportProxy};
+use busbar_plugin_sdk::ffi::{KindCode, Status};
+use busbar_plugin_sdk::hook::{self as h, Proxy as HookProxy};
+use busbar_plugin_sdk::host_side::{
+    answer::OwnedAnswer,
+    codec::{
+        auth::{self as acodec, auth_req, decode_verify_ok, VerifyRead},
+        export as xcodec, hook as hcodec, secret as scodec,
+        transport::{decode, decode_declares, Call, TransportOut},
     },
-    plane::{self as p, PlaneReq, Target},
-    records::{tag as generic, Records, Reply, U64Rec},
-    secret::{self as s, Proxy as SecretProxy},
-    transport::{self as t, ConnInfo, Proxy, SessionHandle},
-    types::{Bytes, Pair, Str},
-    versions::{additions_of, Additions},
-    wire::Wire,
+    driver::Instance,
+    needs::Needs,
+    scrub, BufQueues, CallStack, Caller, Driver, HostOut,
 };
+use busbar_plugin_sdk::plane::{self as p, PlaneReq, Target};
+use busbar_plugin_sdk::records::{tag as generic, FactRec, FactTextRec, Records, Reply, U64Rec};
+use busbar_plugin_sdk::secret::{self as s, Proxy as SecretProxy};
+use busbar_plugin_sdk::transport::{self as t, ConnInfo, Proxy, SessionHandle};
+use busbar_plugin_sdk::types::{Bytes, Pair, Str};
+use busbar_plugin_sdk::versions::{additions_of, Additions};
+use busbar_plugin_sdk::{auth as a, fail::refused::R_DENIED, wire::Wire};
 
 use crate::egress::{Accept, Endpoint};
 use crate::image::{Image, OUT_MAX, PLUGIN_REFUSED};
 pub use crate::instance::Declined;
 use crate::needs::Opening;
 
-pub use busbar_plugin_sdk::host_side::answer::Answer;
-pub use busbar_plugin_sdk::host_side::codec::auth::AuthIn;
+pub use busbar_plugin_sdk::host_side::{answer::Answer, codec::auth::AuthIn};
 pub use busbar_plugin_sdk::transport::{ROLE_CLIENT, ROLE_SERVER};
 
 fn refused(msg: impl Into<String>) -> Refusal {
@@ -698,6 +693,19 @@ impl Plane {
         pub fn end(session: p::SessionHandle, buf: &mut HostOut) -> Result<Answer<'_>, String> { session.end(buf).map_err(|e| format!("end: {e:?}")) }
     }
 
+    /// `admin(ADMIN_TICK)`: the plane's periodic tick (every D_TICK_S it states): the PUSHes it answers
+    /// (ttl_s, nested), read by `codec::plane::read_tick` before any is acted on.
+    pub async fn admin_tick(&self) -> Result<Vec<(u64, Vec<u8>)>, String> {
+        let owned = self.admin(p::ADMIN_TICK, &[]).await?;
+        let answer = owned.answer();
+        let tick = busbar_plugin_sdk::host_side::codec::plane::read_tick(answer.records().rest());
+        let tick = tick.map_err(|e| format!("tick: {e:?}"))?;
+        Ok(tick
+            .pushes()
+            .map(|(ttl_s, raw)| (ttl_s, raw.to_vec()))
+            .collect())
+    }
+
     /// `admin`: cold administrative call (`ADMIN_TICK`, `ADMIN_CARRIER_END`).
     pub async fn admin(&self, op: u32, arg: &[u8]) -> Result<OwnedAnswer, String> {
         let req = BufQueues::global()
@@ -723,7 +731,10 @@ pub enum Verdict {
         subject: String,
         groups: Vec<String>,
         replay: Option<(Vec<u8>, u64)>,
+        facts: Facts,
     },
+    /// The credential names a key the instance has not fetched (KEYS_STALE): core refreshes it once and asks again.
+    KeysStale,
     /// No credential this instance reads was presented (REFUSED NOT_MINE): the chain goes on.
     NotMine,
     /// A credential it reads was presented and refused (BAD_CREDENTIAL, EXPIRED, SECURITY_CHECK, KEYS_STALE, or a
@@ -731,6 +742,15 @@ pub enum Verdict {
     Rejected,
     /// The instance could not judge (FAILED, a fault, a broken answer): the chain fails closed.
     Unavailable(String),
+}
+
+/// The verdict facts of an identity: VF_AUDIENCE, VF_BOUND, VF_LIVE_UNTIL (epoch seconds) and the STRIP header names.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Facts {
+    pub audience: Option<String>,
+    pub bound: bool,
+    pub live_until: Option<u64>,
+    pub strips: Vec<String>,
 }
 
 /// One `verify` call's answer: a verdict, or the id of the core-issued credential it wants looked up.
@@ -778,6 +798,10 @@ pub struct Auth {
     frozen: Box<[Endpoint]>,
     /// Route method bits on which this auth image may answer `RSP_STATUS` (`D_RESPONDER`), if it is a responder.
     responder: Option<u32>,
+    /// The header names of its D_CARRIERs (CF_HEADER): withheld from every plane and upstream.
+    carriers: Vec<String>,
+    /// When core last ran its `refresh` (epoch seconds; the KEYS_STALE rate limit).
+    pub refreshed_at: std::sync::atomic::AtomicU64,
 }
 
 impl Auth {
@@ -825,6 +849,15 @@ impl Auth {
                 image.alias
             ))
         })?;
+        let carriers = acodec::decode_carriers(Records::new(&describe)).map_err(|bad| {
+            refused(format!(
+                "plugin `{}` declares an invalid D_CARRIER: {bad:?}",
+                image.alias
+            ))
+        })?;
+        let header = carriers
+            .iter()
+            .filter(|c| c.place == acodec::CarrierPlace::Header);
         let needs_body = image.masks().1 & a::FB_NEEDS_BODY != 0;
         let body_max = Records::new(&describe)
             .flatten()
@@ -847,6 +880,8 @@ impl Auth {
             facts: image.masks().1,
             frozen,
             responder,
+            carriers: header.map(|c| c.field.to_string()).collect(),
+            refreshed_at: std::sync::atomic::AtomicU64::new(0),
         }))
     }
 
@@ -854,6 +889,8 @@ impl Auth {
         /// The route method bits on which this auth image may answer `RSP_STATUS`, when it declares `D_RESPONDER`.
         #[must_use]
         pub fn responder(&self) -> Option<u32> { self.responder }
+        /// The header names its D_CARRIERs declare (withheld from planes and upstreams, and from responders).
+        pub fn carriers(&self) -> &[String] { &self.carriers }
         /// The image's declared fact bits (`FB_*`).
         #[must_use]
         pub fn facts(&self) -> u64 { self.facts }
@@ -940,6 +977,7 @@ impl Auth {
         if answer.status == Status::REFUSED {
             return Once::Verdict(match answer.fail() {
                 Some((code, _)) if code == a::NOT_MINE => Verdict::NotMine,
+                Some((code, _)) if code == a::KEYS_STALE => Verdict::KeysStale,
                 _ => Verdict::Rejected,
             });
         }
@@ -961,11 +999,25 @@ impl Auth {
                     .replay
                     .as_ref()
                     .map(|(key, ttl)| (key.to_vec(), *ttl));
+                let audience = recs().filter(|rec| rec.tag == generic::FACT_TEXT);
+                let audience = audience.filter_map(|rec| rec.pod_tail::<FactTextRec>().ok());
+                let mut audience = audience.filter(|(f, _)| f.key == a::VF_AUDIENCE);
+                let facts = Facts {
+                    audience: audience
+                        .find_map(|(_, v)| std::str::from_utf8(v).ok().map(str::to_owned)),
+                    bound: identity.bound,
+                    live_until: identity.live_until_s,
+                    strips: recs()
+                        .filter(|rec| rec.tag == a::tag::STRIP)
+                        .filter_map(|rec| rec.text().ok().map(str::to_owned))
+                        .collect(),
+                };
                 match subject {
                     Some(subject) if !subject.is_empty() => Verdict::Identity {
                         subject,
                         groups,
                         replay,
+                        facts,
                     },
                     _ => Verdict::Unavailable("verify named no subject".to_owned()),
                 }
@@ -973,6 +1025,29 @@ impl Auth {
             // A core-issued credential lookup: served by [`Self::verify`], at most once.
             Ok(VerifyRead::IssuedWanted(id)) => return Once::Wanted(id),
             Err(bad) => Verdict::Unavailable(format!("verify's answer is refused: {bad:?}")),
+        })
+    }
+
+    /// `refresh` (cold, on KEYS_STALE): re-fetches the instance's keys; its F_NEXT_REFRESH_S when it states one.
+    pub async fn refresh<N: Needs>(
+        &self,
+        needs: &N,
+        deadline: std::time::Instant,
+    ) -> Result<Option<u64>, u32> {
+        let mut driver = self.auth_driver(needs, deadline);
+        let owned = self
+            .proxy
+            .refresh(&mut driver, BufQueues::global().acquire(OUT_MAX))
+            .await;
+        Self::finish_auth(owned, |r| {
+            let mut facts = r
+                .flatten()
+                .filter_map(|r| r.pod::<FactRec>().ok().filter(|_| r.tag == generic::FACT));
+            Ok::<_, ()>(
+                facts
+                    .find(|f| f.key == a::F_NEXT_REFRESH_S)
+                    .map(|f| f.value),
+            )
         })
     }
 

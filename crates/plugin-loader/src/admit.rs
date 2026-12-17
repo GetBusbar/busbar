@@ -104,19 +104,6 @@ impl Signer {
         self.compiled_in()
     }
 
-    /// Who vouched for the image, as an audit row names it: `linked` for an image this build compiles in,
-    /// else the verdict's publisher (`Trusted`) or its reason (`Allowed`).
-    #[must_use]
-    pub fn vouched_by(&self) -> String {
-        match self {
-            Signer::Linked => "linked".to_owned(),
-            Signer::Dropped { verdict, .. } => match verdict {
-                crate::sign::Verdict::Trusted { publisher, .. } => publisher.clone(),
-                crate::sign::Verdict::Allowed { reason, .. } => reason.clone(),
-            },
-        }
-    }
-
     /// Where the image with this identity came from, as a refusal names it: `linked` for an image this build
     /// compiles in, else its archive's file (`file_of` its identity), None when that is unknown.
     #[must_use]

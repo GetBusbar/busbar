@@ -50,11 +50,8 @@ pub(crate) fn assemble(
         if !unjudged.is_empty() {
             return Err(Refusal::new(CONSUMED, format!("`{at}` is `upstream_credentials: passthrough`, but core holds no carriers for the data chain position(s) {}, so it cannot prove the caller's upstream key is not a credential the chain consumes", unjudged.join(", "))));
         }
-        let of_set: Vec<&Member> = set
-            .members
-            .iter()
-            .filter_map(|at| members.get(*at))
-            .collect();
+        let ats = set.members.iter();
+        let of_set: Vec<&Member> = ats.filter_map(|a| members.get(*a)).collect();
         let Some(first) = of_set.first() else {
             continue;
         };

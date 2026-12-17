@@ -30,7 +30,7 @@ fn route(keys: &Keys, groups: &Groups, method: &str, route: &str, body: &[u8]) -
 
 const KEY_REPLAY_SECS: u64 = 600;
 
-static KEY_REPLAYS: LazyLock<Mutex<BTreeMap<(String, String), crate::trust::Held>>> =
+pub(crate) static KEY_REPLAYS: LazyLock<Mutex<BTreeMap<(String, String), crate::trust::Held>>> =
     LazyLock::new(Mutex::default);
 
 pub(crate) fn is_indeterminate(answer: &Answer) -> bool {
@@ -154,16 +154,10 @@ pub(crate) fn route_query(
     audit: Option<KeyAudit<'_>>,
 ) -> Option<Answer> {
     if route == "/keys" {
+        let full = ("full", None);
         return match method {
-            "GET" | "HEAD" => Some(Answer::new(200, list(keys, query))),
-            "POST" => Some(mint_issuing_audited(
-                keys,
-                groups,
-                body,
-                &[],
-                ("full", None),
-                audit,
-            )),
+            "GET" | "HEAD" => Some(Answer::page(&list(keys, query))),
+            "POST" => Some(mint_issuing_audited(keys, groups, body, &[], full, audit)),
             _ => None,
         };
     }
@@ -225,11 +219,8 @@ pub(crate) fn mint_issuing_audited(
 ) -> Answer {
     let (caller_scope, caller_verbs) = caller;
     if caller_scope != "full" {
-        return Answer::refuse(
-            403,
-            "forbidden",
-            "admin credential does not hold the required permission",
-        );
+        let msg = "admin credential does not hold the required permission";
+        return Answer::refuse(403, "forbidden", msg);
     }
     let Some(doc) = crate::object(body) else {
         return Answer::new(400, "");
@@ -267,11 +258,8 @@ pub(crate) fn mint_issuing_audited(
             .as_ref()
             .is_none_or(|req| req.iter().any(|v| !allowed.iter().any(|h| h == v)))
         {
-            return Answer::refuse(
-                403,
-                "forbidden",
-                "cannot mint an admin key with broader permissions than the caller",
-            );
+            let msg = "cannot mint an admin key with broader permissions than the caller";
+            return Answer::refuse(403, "forbidden", msg);
         }
     }
     const KNOWN_FIELDS: &str =
@@ -281,12 +269,9 @@ pub(crate) fn mint_issuing_audited(
         let Some(field) = field.as_str() else {
             return Answer::new(400, "");
         };
-        if field.starts_with("allowed_") {
-            if !is_str_list(list) {
-                return Answer::new(400, "");
-            }
+        if is_grant(field) && is_str_list(list) {
             grants.push((field.to_owned(), crate::control::to_json(list)));
-        } else if !KNOWN_FIELDS.split(' ').any(|k| k == field) {
+        } else if is_grant(field) || !KNOWN_FIELDS.split(' ').any(|k| k == field) {
             return Answer::new(400, "");
         }
     }
@@ -360,12 +345,10 @@ pub(crate) fn mint_issuing_audited(
             let mut body = view(&key, Some(&token));
             body.pop();
             if let (Some((kind, _)), Some((public_id, secret))) = (issued, credential) {
+                let (k, p, s) = (quote(kind), quote(&public_id), quote(&secret));
                 let _ = write!(
                     body,
-                    r#","issued":[{{"kind":{},"public_id":{},"secret":{}}}]"#,
-                    quote(kind),
-                    quote(&public_id),
-                    quote(&secret)
+                    r#","issued":[{{"kind":{k},"public_id":{p},"secret":{s}}}]"#
                 );
             }
             let _ = write!(body, r#","group_provisioned":{provision}}}"#);
@@ -386,11 +369,8 @@ fn is_str_list(v: &Value) -> bool {
 fn store_err(op: &str, why: &str) -> Answer {
     eprintln!("ERROR busbar: admin store operation failed operation={op} error={why}");
     if why.starts_with("indeterminate:") {
-        Answer::refuse(
-            503,
-            "store_indeterminate",
-            "store commit outcome indeterminate; check resource state before retrying",
-        )
+        let msg = "store commit outcome indeterminate; check resource state before retrying";
+        Answer::refuse(503, "store_indeterminate", msg)
     } else {
         Answer::new(500, "")
     }
@@ -432,7 +412,7 @@ fn patch(
                 Ok(parsed) => labels = Some(parsed),
                 Err(()) => return Answer::new(400, ""),
             },
-            (field, list) if field.starts_with("allowed_") && is_str_list(list) => {
+            (field, list) if is_grant(field) && is_str_list(list) => {
                 grants.push((field.to_owned(), crate::control::to_json(list)));
             }
             _ => return Answer::new(400, ""),
@@ -469,24 +449,17 @@ fn patch(
         }
         Ok(())
     });
+    let ok = matches!(changed, Ok(Some(Ok(_))));
+    let commit = ok
+        || changed
+            .as_ref()
+            .is_err_and(|w| w.starts_with("indeterminate:"));
+    finish_pin(group_pin, keys, commit);
     match changed {
-        Ok(Some(Ok(key))) => {
-            finish_pin(group_pin, keys, true);
-            let etag = key_etag(&key);
-            Answer::new(200, view(&key, None)).tagged(etag)
-        }
-        Ok(Some(Err(why))) => {
-            finish_pin(group_pin, keys, false);
-            Answer::conflict("state_conflict", why)
-        }
-        Ok(None) => {
-            finish_pin(group_pin, keys, false);
-            key_not_found(id)
-        }
-        Err(why) => {
-            finish_pin(group_pin, keys, why.starts_with("indeterminate:"));
-            store_err("patch_key", &why)
-        }
+        Ok(Some(Ok(key))) => Answer::new(200, view(&key, None)).tagged(key_etag(&key)),
+        Ok(Some(Err(why))) => Answer::conflict("state_conflict", why),
+        Ok(None) => key_not_found(id),
+        Err(why) => store_err("patch_key", &why),
     }
 }
 
@@ -506,6 +479,11 @@ fn lifetime(span: &str) -> Option<u64> {
     };
     let count: u64 = span.get(..span.len() - 1)?.parse().ok()?;
     count.checked_mul(unit).filter(|secs| *secs > 0)
+}
+
+/// Whether a key body's `field` is a grant: an `allowed_<term>` list or `allow_caller_credential`.
+fn is_grant(field: &str) -> bool {
+    field.starts_with("allowed_") || field == busbar_config::CALLER_GRANT
 }
 
 /// Whether a mint body states a grant field (`allowed_*`) that is none of `grants` (each linked plane's
@@ -541,7 +519,7 @@ fn decode_query(raw: &str) -> String {
 }
 
 /// `GET /keys`: every matching key, oldest first, as one page (filtered by `?label=k:v` when stated).
-fn list(keys: &Keys, query: &str) -> String {
+fn list(keys: &Keys, query: &str) -> Vec<String> {
     let filters: Vec<(String, String)> = query
         .split('&')
         .filter(|part| !part.is_empty())
@@ -553,23 +531,9 @@ fn list(keys: &Keys, query: &str) -> String {
             Some((lk.to_owned(), lv.to_owned()))
         })
         .collect();
-    let mut out = String::from(r#"{"items":["#);
-    let mut written = 0usize;
-    for key in keys.list() {
-        if !filters
-            .iter()
-            .all(|(k, v)| key.labels.get(k).is_some_and(|have| have == v))
-        {
-            continue;
-        }
-        if written > 0 {
-            out.push(',');
-        }
-        written += 1;
-        out.push_str(&view(&key, None));
-    }
-    out.push_str(r#"],"next_cursor":null}"#);
-    out
+    let held = |key: &&Key| filters.iter().all(|(k, v)| key.labels.get(k) == Some(v));
+    let all = keys.list();
+    all.iter().filter(held).map(|key| view(key, None)).collect()
 }
 
 /// `KeyView.state`: tombstoned, revoked, disabled, expired or active, the first that holds.

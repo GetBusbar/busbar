@@ -226,8 +226,10 @@ impl Fold {
     }
 }
 
-fn namespace(node: u64) -> [u8; 16] {
-    partition(&NAMESPACE, &[&node.to_be_bytes()])
+impl_one! {
+    fn namespace(node: u64) -> [u8; 16] { partition(&NAMESPACE, &[&node.to_be_bytes()]) }
+    fn sample_key(node: u64, seq: u64) -> Vec<u8> { let mut key = key(node, b'S'); key.extend_from_slice(&seq.to_be_bytes()); key }
+    pub(super) fn encode_sample(head: &Anchor) -> Option<Vec<u8>> { let mut out = SAMPLE_MAGIC.to_vec(); put_head(&mut out, head)?; Some(out) }
 }
 
 fn key(node: u64, tag: u8) -> Vec<u8> {
@@ -235,12 +237,6 @@ fn key(node: u64, tag: u8) -> Vec<u8> {
     key.extend_from_slice(SCHEMA.as_bytes());
     key.extend_from_slice(&node.to_be_bytes());
     key.push(tag);
-    key
-}
-
-fn sample_key(node: u64, seq: u64) -> Vec<u8> {
-    let mut key = key(node, b'S');
-    key.extend_from_slice(&seq.to_be_bytes());
     key
 }
 
@@ -265,12 +261,6 @@ fn put_head(out: &mut Vec<u8>, head: &Anchor) -> Option<()> {
     Some(())
 }
 
-pub(super) fn encode_sample(head: &Anchor) -> Option<Vec<u8>> {
-    let mut out = SAMPLE_MAGIC.to_vec();
-    put_head(&mut out, head)?;
-    Some(out)
-}
-
 pub(super) fn encode_checkpoint(checkpoint: &Checkpoint) -> Option<Vec<u8>> {
     let mut out = TIP_MAGIC.to_vec();
     put_head(&mut out, &checkpoint.tip)?;
@@ -288,14 +278,9 @@ pub(super) fn encode_checkpoint(checkpoint: &Checkpoint) -> Option<Vec<u8>> {
 struct Fields<'a>(&'a [u8]);
 
 impl<'a> Fields<'a> {
-    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
-        let (head, rest) = self.0.split_at_checked(n)?;
-        self.0 = rest;
-        Some(head)
-    }
-
-    fn num(&mut self) -> Option<u64> {
-        Some(u64::from_le_bytes(self.take(8)?.try_into().ok()?))
+    impl_one! {
+        fn take(&mut self, n: usize) -> Option<&'a [u8]> { let (head, rest) = self.0.split_at_checked(n)?; self.0 = rest; Some(head) }
+        fn num(&mut self) -> Option<u64> { Some(u64::from_le_bytes(self.take(8)?.try_into().ok()?)) }
     }
 
     fn text(&mut self, most: usize) -> Option<Option<String>> {
@@ -389,22 +374,16 @@ pub(super) async fn reload(store: &CoreStore, node: u64) -> Result<Option<Curren
 /// Every stored sample of `node`, oldest first, each at its own key.
 async fn stored_samples(store: &CoreStore, node: u64) -> Result<Vec<Anchor>, String> {
     let prefix = key(node, b'S');
-    let (mut samples, mut after) = (Vec::new(), None::<Vec<u8>>);
-    loop {
-        let page = store
-            .scan_raw(namespace(node), &prefix, after.as_deref())
-            .await
-            .map_err(|e| format!("the audit heads: the store answered {e:?}"))?;
-        for (at, raw) in &page.rows {
-            let head =
-                decode_sample(raw.as_slice()).filter(|head| *at == sample_key(node, head.seq));
-            samples.push(head.ok_or("the audit heads: a sample row is corrupt")?);
-        }
-        match page.next {
-            Some(next) => after = Some(next),
-            None => return Ok(samples),
-        }
+    let page = store
+        .scan_all_raw(namespace(node), &prefix)
+        .await
+        .map_err(|e| format!("the audit heads: the store answered {e:?}"))?;
+    let mut samples = Vec::with_capacity(page.rows.len());
+    for (at, raw) in &page.rows {
+        let head = decode_sample(raw.as_slice()).filter(|head| *at == sample_key(node, head.seq));
+        samples.push(head.ok_or("the audit heads: a sample row is corrupt")?);
     }
+    Ok(samples)
 }
 
 /// The bind's half (rc1's `audit_heads::open`): `frames` is node `node`'s whole journal. A stored tip must equal its

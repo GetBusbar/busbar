@@ -406,17 +406,13 @@ impl PushHub {
         if judge_public_https(&target.url).is_err() {
             return refused::R_DENIED;
         }
-        self.spawn_push(
-            target.method,
-            target.url,
-            target.headers_raw,
-            body.to_vec(),
-            ttl_s,
-        );
+        let headers = target.headers_raw;
+        let body = body.to_vec();
+        self.spawn_push(target.method, target.url, headers, body, ttl_s);
         0
     }
 
-    fn queue_addressed(&self, ttl_s: u64, raw: &[u8]) {
+    pub(crate) fn queue_addressed(&self, ttl_s: u64, raw: &[u8]) {
         let Ok(stripped) = strip_trust(raw) else {
             return;
         };

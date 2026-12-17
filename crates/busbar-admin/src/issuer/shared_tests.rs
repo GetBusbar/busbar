@@ -730,14 +730,37 @@ fn an_unanswered_pushed_request_goes_to_consent_without_spending_its_request_uri
             .expect("read")
             .expect("still pending");
         assert_eq!(kept.client_id.as_str(), "client-par");
-        // Another client naming the handle never reaches the gate: the library judges it.
+        // Another client naming the handle is refused by the gate (400), never handed to the library's take.
         let other = format!("/authorize?client_id=client-other&request_uri={uri}");
         let refused = issuer.authorize("GET", &other, &bare_request()).await;
+        assert_eq!(refused.status, 400, "{}", refused.body);
+        // ... as the issuer's authorization error page (the OIDF FAPI 2.0 browser waits for it), never a bare one.
+        assert!(
+            refused.body.contains("Authorization error"),
+            "{}",
+            refused.body
+        );
+        assert!(
+            refused.body.contains("invalid_request_uri"),
+            "{}",
+            refused.body
+        );
         assert_ne!(
             field(&refused, "location").map(|l| l.contains("/oauth/consent")),
             Some(true)
         );
         // ... and never spends the rightful client's handle.
+        assert!(store.pushed(uri).await.expect("read").is_some());
+        // A request object beside the handle (RFC 9126 s4) is refused too, as an authorization error, spending nothing.
+        let both = format!("/authorize?client_id=client-par&request_uri={uri}&request=e30");
+        let refused = issuer.authorize("GET", &both, &bare_request()).await;
+        assert_eq!(refused.status, 400, "{}", refused.body);
+        assert!(
+            refused.body.contains("Authorization error"),
+            "{}",
+            refused.body
+        );
+        assert!(refused.body.contains("invalid_request"), "{}", refused.body);
         assert!(store.pushed(uri).await.expect("read").is_some());
     });
 }
@@ -900,6 +923,241 @@ fn a_staked_answer_passes_the_par_gate_and_spends_the_request_uri_once() {
         assert!(
             store.pushed(uri).await.expect("read").is_none(),
             "request_uri must be spent once after passing the PAR gate"
+        );
+    });
+}
+
+/// An access token the fixture issuer holds for `http://127.0.0.1:8080/api`, live by both clocks, bound to `jkt`.
+fn held_token(access: &str, jkt: Option<&str>) -> oauth_as::token::IssuedToken {
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("now")
+        .as_secs();
+    let exp = UNIX_EPOCH + Duration::from_secs(fixture::OBSERVED_AT.max(now) + 600);
+    let scope = oauth_as::scope::ScopeSet::from_tokens(["api:read".to_owned()]).expect("scope");
+    let client = oauth_as::client::ClientId::new("client-dpop");
+    let issued_at = UNIX_EPOCH + Duration::from_secs(now);
+    let sub = Some("sub-1".to_owned());
+    let mut token = oauth_as::token::IssuedToken::new(access, client, sub, scope, issued_at, exp);
+    token.resource = vec!["http://127.0.0.1:8080/api".to_owned()];
+    token.jkt = jkt.map(Box::from);
+    token
+}
+
+/// RFC 9449 s7.2: a token bound to a key (`cnf.jkt`) is never admitted as a bearer; an unbound one still is.
+#[test]
+fn a_dpop_bound_token_is_never_admitted_as_a_bearer() {
+    use busbar_engine::pipeline::Door as _;
+    use oauth_as::store::Storage as _;
+
+    let issuer = fapi_issuer("dpop-bearer");
+    runtime().block_on(async {
+        let store = issuer.server.store();
+        let unbound = held_token("at-unbound", None);
+        let _ = store.put_token(unbound).await.expect("unbound");
+        let bound = held_token("at-bound", Some("jkt-of-the-client-key"));
+        let _ = store.put_token(bound).await.expect("bound");
+        let verified = issuer
+            .verify("at-unbound")
+            .await
+            .expect("an unbound bearer");
+        assert_eq!(verified.subject, "sub-1");
+        assert_eq!(
+            verified.audience.as_deref(),
+            Some("http://127.0.0.1:8080/api")
+        );
+        assert!(
+            issuer.verify("at-bound").await.is_none(),
+            "a DPoP-bound token presented as a bearer must be refused (RFC 9449 s7.2)"
+        );
+    });
+}
+
+/// One client's DPoP key: its RFC 7638 thumbprint, and RFC 9449 proofs it signs.
+struct ProofKey {
+    key: super::sign::Es256Key,
+    jkt: String,
+    jwk: String,
+}
+
+impl ProofKey {
+    fn new() -> Self {
+        use oauth_as::jwt::{Jwk, JwsSigner as _};
+        let der = super::sign::Es256Key::generate_pkcs8().expect("es256 key");
+        let key = super::sign::Es256Key::from_pkcs8_der("dpop", &der).expect("key");
+        let public = key.public_jwk();
+        let jkt = public.thumbprint_with_crypto(&super::sign::Facade);
+        let Jwk::Ec { x, y, .. } = public else {
+            panic!("an EC key");
+        };
+        let jwk = format!(r#"{{"kty":"EC","crv":"P-256","x":"{x}","y":"{y}"}}"#);
+        Self { key, jkt, jwk }
+    }
+
+    /// A proof of `htm` at `htu` for `token` (its `ath`), with `jti`, issued now.
+    fn proof(&self, htm: &str, htu: &str, token: &str, jti: &str) -> String {
+        use oauth_as::jwt::{JwsSignature, JwsSigner as _};
+        let iat = fixture::OBSERVED_AT;
+        let ath =
+            busbar_plugin_sdk::codec::base64url_encode(&busbar_crypto::sha256(token.as_bytes()));
+        let header = format!(r#"{{"typ":"dpop+jwt","alg":"ES256","jwk":{}}}"#, self.jwk);
+        let payload =
+            format!(r#"{{"htm":"{htm}","htu":"{htu}","iat":{iat},"jti":"{jti}","ath":"{ath}"}}"#);
+        oauth_as::jwt::compact_jws(header.as_bytes(), payload.as_bytes(), |input| {
+            let signed = runtime().block_on(self.key.sign(input.as_bytes()));
+            match signed.expect("signed") {
+                JwsSignature::Es256(signature) => signature.to_vec(),
+                _ => panic!("an ES256 signature"),
+            }
+        })
+    }
+}
+
+/// A compact access token naming `iss`, bound to `jkt` (its `cnf`), as the issuer's own tokens are.
+fn access_token(iss: &str, jkt: Option<&str>) -> String {
+    let cnf = jkt.map_or_else(String::new, |jkt| format!(r#","cnf":{{"jkt":"{jkt}"}}"#));
+    let payload = format!(r#"{{"iss":"{iss}","sub":"sub-1"{cnf}}}"#);
+    oauth_as::jwt::compact_jws(br#"{"alg":"ES256"}"#, payload.as_bytes(), |_| vec![7; 64])
+}
+
+/// A request head: `method` on `path`, with `fields`.
+fn head_of(method: &str, path: &str, fields: &[(&str, &str)]) -> busbar_plugin_sdk::records::Reply {
+    use busbar_plugin_sdk::records::{tag as g, Writer as _};
+    let mut head = busbar_plugin_sdk::records::Reply::new();
+    let _ = head.put_text(g::H_METHOD, method);
+    let _ = head.put_text(g::H_PATH, path);
+    for (name, value) in fields {
+        let _ = head.put_pair(g::PAIR, name, value.as_bytes());
+    }
+    head
+}
+
+/// What the issuer's door reads of `head` at `path`.
+async fn read_head<D: busbar_engine::authn::SenderConstraint + ?Sized>(
+    door: &D,
+    method: &str,
+    path: &str,
+    head: &busbar_plugin_sdk::records::Reply,
+) -> busbar_engine::authn::Constraint {
+    let records = busbar_plugin_sdk::records::Records::new(head.as_bytes());
+    door.constraint(method, path, records).await
+}
+
+const ISSUER: &str = "http://127.0.0.1:8080";
+const AT: &str = "http://127.0.0.1:8080/api/x";
+
+/// RFC 9449 s7.1: `Authorization: DPoP <at+jwt>` with a whole proof for this method, URL, token and key is admitted
+/// as the issuer's bound grant, once; its jti is spent, and a wrong htm, htu, ath or key is never admitted.
+#[test]
+fn a_dpop_presentation_is_admitted_once_only_with_its_whole_proof() {
+    use busbar_engine::authn::Constraint;
+    use oauth_as::store::Storage as _;
+
+    let issuer = fapi_issuer("dpop-resource");
+    let client = ProofKey::new();
+    let other = ProofKey::new();
+    let token = access_token(ISSUER, Some(client.jkt.as_str()));
+    let scheme = format!("DPoP {token}");
+    let good = client.proof("GET", AT, &token, "jti-1");
+    let wrong_htm = client.proof("POST", AT, &token, "jti-2");
+    let wrong_htu = client.proof("GET", "http://127.0.0.1:8080/api/y", &token, "jti-3");
+    let wrong_ath = client.proof("GET", AT, "another-token", "jti-4");
+    let wrong_key = other.proof("GET", AT, &token, "jti-5");
+    let fresh = client.proof("GET", AT, &token, "jti-6");
+    runtime().block_on(async {
+        let held = held_token(&token, Some(client.jkt.as_str()));
+        let _ = issuer.server.store().put_token(held).await.expect("held");
+        for refused in [&wrong_htm, &wrong_htu, &wrong_ath, &wrong_key] {
+            let head = head_of(
+                "GET",
+                "/api/x",
+                &[
+                    ("authorization", scheme.as_str()),
+                    ("dpop", refused.as_str()),
+                ],
+            );
+            let read = read_head(&issuer, "GET", "/api/x", &head).await;
+            assert!(
+                matches!(read, Constraint::Refused(_)),
+                "a wrong proof is refused"
+            );
+        }
+        let head = head_of(
+            "GET",
+            "/api/x",
+            &[("authorization", scheme.as_str()), ("dpop", good.as_str())],
+        );
+        let Constraint::Proven(verified) = read_head(&issuer, "GET", "/api/x", &head).await else {
+            panic!("a whole proof is proven");
+        };
+        assert!(verified.bound);
+        assert_eq!(verified.subject, "sub-1");
+        assert_eq!(
+            verified.audience.as_deref(),
+            Some("http://127.0.0.1:8080/api")
+        );
+        let again = read_head(&issuer, "GET", "/api/x", &head).await;
+        let Constraint::Refused(challenge) = again else {
+            panic!("a replayed proof is refused");
+        };
+        assert!(challenge.starts_with(b"DPoP error=\"invalid_dpop_proof\""));
+        // No proof, or two: never admitted.
+        let bare = head_of("GET", "/api/x", &[("authorization", scheme.as_str())]);
+        let read = read_head(&issuer, "GET", "/api/x", &bare).await;
+        assert!(matches!(read, Constraint::Refused(_)));
+        let fields = [
+            ("authorization", scheme.as_str()),
+            ("dpop", fresh.as_str()),
+            ("dpop", fresh.as_str()),
+        ];
+        let read = read_head(&issuer, "GET", "/api/x", &head_of("GET", "/api/x", &fields)).await;
+        assert!(matches!(read, Constraint::Refused(_)));
+    });
+}
+
+/// RFC 9449 s7.2: a cnf.jkt-bound token presented as a bearer is refused before any verifier; an unbound bearer,
+/// a core key and another issuer's DPoP presentation go on to the chain untouched; a dormant door verifies no proof.
+#[test]
+fn a_bound_bearer_is_refused_and_every_other_head_goes_on_untouched() {
+    use busbar_engine::authn::Constraint;
+
+    let issuer = fapi_issuer("dpop-bearer-head");
+    let client = ProofKey::new();
+    let bound = format!("Bearer {}", access_token(ISSUER, Some(client.jkt.as_str())));
+    let unbound = format!("Bearer {}", access_token(ISSUER, None));
+    let foreign = access_token("https://idp.example", Some(client.jkt.as_str()));
+    let foreign_proof = client.proof("GET", AT, &foreign, "jti-f");
+    let foreign = format!("DPoP {foreign}");
+    let dormant = super::door(None);
+    runtime().block_on(async {
+        let head = head_of("GET", "/api/x", &[("authorization", bound.as_str())]);
+        let Constraint::Refused(challenge) = read_head(&issuer, "GET", "/api/x", &head).await
+        else {
+            panic!("a bound bearer is refused");
+        };
+        assert!(challenge.starts_with(b"DPoP error=\"invalid_token\""));
+        let Constraint::Refused(challenge) = read_head(&*dormant, "GET", "/api/x", &head).await
+        else {
+            panic!("a dormant door refuses a bound bearer");
+        };
+        assert!(challenge.starts_with(b"Bearer error=\"invalid_token\""));
+        for value in [unbound.as_str(), "Bearer bbk_not.a.jwt", "Bearer ek_ticket"] {
+            let head = head_of("GET", "/api/x", &[("authorization", value)]);
+            let read = read_head(&issuer, "GET", "/api/x", &head).await;
+            assert!(matches!(read, Constraint::Unbound), "{value}");
+            let read = read_head(&*dormant, "GET", "/api/x", &head).await;
+            assert!(matches!(read, Constraint::Unbound), "{value}");
+        }
+        let fields = [
+            ("authorization", foreign.as_str()),
+            ("dpop", foreign_proof.as_str()),
+        ];
+        let head = head_of("GET", "/api/x", &fields);
+        let read = read_head(&issuer, "GET", "/api/x", &head).await;
+        assert!(
+            matches!(read, Constraint::Unbound),
+            "another issuer's token is the chain's"
         );
     });
 }

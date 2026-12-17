@@ -97,12 +97,9 @@ pub struct Frame {
     pub hash: [u8; 32],
 }
 
-fn le8(bytes: &[u8], at: usize) -> Option<u64> {
-    Some(u64::from_le_bytes(bytes.get(at..at + 8)?.try_into().ok()?))
-}
-
-fn b32(bytes: &[u8], at: usize) -> Option<[u8; 32]> {
-    bytes.get(at..at + 32)?.try_into().ok()
+impl_one! {
+    fn le8(bytes: &[u8], at: usize) -> Option<u64> { Some(u64::from_le_bytes(bytes.get(at..at + 8)?.try_into().ok()?)) }
+    fn b32(bytes: &[u8], at: usize) -> Option<[u8; 32]> { bytes.get(at..at + 32)?.try_into().ok() }
 }
 
 fn header_bytes(c: Class, n: [u64; 6], len: u32, h: [&[u8; 32]; 3]) -> [u8; HEADER] {

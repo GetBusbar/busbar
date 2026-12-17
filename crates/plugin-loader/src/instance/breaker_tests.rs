@@ -183,3 +183,29 @@ fn a_stuck_call_returning_does_not_close_an_instance_reopened_since_its_hang() {
         "the stuck call returned after a failed probe reopened the instance: it stays open"
     );
 }
+
+/// `busbar_plugin_breaker_state` gives every state `breaker()` states its own documented value: `closing` (the
+/// lease is being released) is not exported as `open`.
+#[test]
+fn every_breaker_state_has_its_own_gauge_value() {
+    let view = |state: &'static str| BreakerView {
+        kind: "hook",
+        instance: Arc::from("gauge"),
+        state,
+        since: 0,
+        cooldown_until: 0,
+        ok: 0,
+        err: 0,
+        trips: 0,
+        last_reason: "",
+    };
+    let gauges: Vec<u8> = ["closed", "probing", "open", "stopped", "closing"]
+        .into_iter()
+        .map(|state| view(state).gauge())
+        .collect();
+    assert_eq!(
+        gauges,
+        [0, 1, 2, 3, 4],
+        "closed, probing, open, stopped, closing"
+    );
+}

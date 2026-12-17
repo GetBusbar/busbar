@@ -63,9 +63,18 @@
 # 3a Core Round 1 combined ff-train (!4351, !4343, !4345-!4354, jemalloc crates.io, admin KeyView/HookView): rows re-taken at the
 # exact counted lines (impl_one!/plane_fwd! one-line accessors per !4350): 60,395 / 60,500.
 # 3a follow-up (PAR pushed_request_gate, upstream Bearer OAuth challenge capture, FB_CLIENT former_names protocol transports + cleartext ALPN): 60,489 / 60,500.
+# 2a Engine ff-train (Round-2 harden+lean, Wave-9 admin OpenAPI 1.6.0 parity, Audit #84 ABI seams, Wave-8 core HIGHs, Wave-9 audit export+perf,
+# codeaudit 0H/0M/0L) in one MR: the plane tick worker moved beside the probers (busbar_engine::probe::ticks), impl_one! one-line
+# accessors and flattened imports, the core issuer's RFC 9449 resource seam (busbar_engine::authn::SenderConstraint); every row
+# re-taken at the exact counted lines, none raised: 60,429 / 60,500. Folded in: the RC3 FIPS-parity callouts (core/process
+# state.crypto, /info crypto backend/module/api, --validate refused-crypto line, compiled-in /plugins rows with their fips
+# tier, BUSBAR-6022 non_fips_plugin_loaded warnings and plugin.fips.non_compliant rows under fips_strict: false) and the
+# RFC 8842 s6 DTLS path migration, paid for by impl_one! one-line helpers in core, host and admin: 60,422 / 60,500.
+# Folded in: the idle upstream cache drops a peer-closed connection (a non-blocking read at take and put) and the request head carries
+# the dialled transport's default lines: 60,421 / 60,500.
 busbar-errors	48
-busbar-core	1885
-busbar-admin	9491
-busbar-config	5610
-busbar-host	9842
-busbar-engine	33615
+busbar-core	1877
+busbar-admin	9488
+busbar-config	5563
+busbar-host	9838
+busbar-engine	33608

@@ -83,18 +83,12 @@ impl Party {
         }
     }
 
-    /// Whether it is declared under the pin of `approval` (rc1's `DeclaredPin`: all but the item approvals).
-    fn pinned_as(&self, approval: &Approval) -> bool {
-        declared_json(&self.declared) == declared_json(approval)
-    }
-
-    /// rc1's `is_due` under the zero cadence every approval has: never sighted, or the clock went backwards since.
-    fn due(&self, now_ms: u64) -> bool {
-        self.last_checked_ms.is_none_or(|at| now_ms < at)
-    }
-
-    fn unapproved(&self) -> bool {
-        self.pinned.is_none() || self.revoked || self.pending
+    impl_one! {
+        /// Whether it is declared under the pin of `approval` (rc1's `DeclaredPin`: all but the item approvals).
+        fn pinned_as(&self, approval: &Approval) -> bool { declared_json(&self.declared) == declared_json(approval) }
+        /// rc1's `is_due` under the zero cadence every approval has: never sighted, or the clock went backwards since.
+        fn due(&self, now_ms: u64) -> bool { self.last_checked_ms.is_none_or(|at| now_ms < at) }
+        fn unapproved(&self) -> bool { self.pinned.is_none() || self.revoked || self.pending }
     }
 
     /// The counterparty's state word (rc1's `KeyState`, as `GET /trust` names it).
@@ -114,10 +108,8 @@ impl Party {
 
     /// One item's state word.
     fn item_state(&self, item: &str) -> &'static str {
-        let (approved, seen) = (
-            self.approval(item),
-            self.items.get(item).map(String::as_str),
-        );
+        let approved = self.approval(item);
+        let seen = self.items.get(item).map(String::as_str);
         if self.quarantined {
             return "quarantined";
         }
@@ -165,15 +157,12 @@ impl Party {
     }
 }
 
-/// One trust action of the book (rc1's `TrustAudit`, the `busbar::audit` target): names and verdict numbers only,
-/// never a payload.
-fn audit(action: &str, party: &str, detail: &str) {
-    eprintln!(" INFO busbar::audit: {action} party={party} detail={detail}");
-}
-
-/// `sha256:<hex>` of a digest.
-fn text(digest: &[u8; 32]) -> String {
-    format!("sha256:{}", codec::hex_lower(digest))
+impl_one! {
+    /// One trust action of the book (rc1's `TrustAudit`, the `busbar::audit` target): names and verdict numbers only,
+    /// never a payload.
+    fn audit(action: &str, party: &str, detail: &str) { eprintln!(" INFO busbar::audit: {action} party={party} detail={detail}"); }
+    /// `sha256:<hex>` of a digest.
+    fn text(digest: &[u8; 32]) -> String { format!("sha256:{}", codec::hex_lower(digest)) }
 }
 
 /// The digest of a `sha256:<hex>` text.
@@ -747,11 +736,8 @@ impl TrustBook {
 fn root_key(spki: &str) -> Option<busbar_crypto::ed25519::VerifyingKey> {
     // rc1's `signed::root_key`: the RFC 8410 head, then 32 key bytes that are a point on the curve.
     let der = codec::base64_decode(spki.trim().as_bytes())?;
-    let raw: [u8; 32] = der
-        .as_slice()
-        .strip_prefix(&ED25519_SPKI_HEAD[..])?
-        .try_into()
-        .ok()?;
+    let tail = der.as_slice().strip_prefix(&ED25519_SPKI_HEAD[..])?;
+    let raw: [u8; 32] = tail.try_into().ok()?;
     busbar_crypto::ed25519::validate_public_key(&raw).ok()?;
     busbar_crypto::ed25519::VerifyingKey::from_bytes(&raw).ok()
 }
@@ -793,10 +779,8 @@ fn verified(
         return Err(refused(SIGNED_NONE));
     }
     let doc = json::parse_value(signatures).map_err(|_| refused(SIGNED_MALFORMED_SIGNATURE))?;
-    let list = doc
-        .as_array()
-        .filter(|list| !list.is_empty())
-        .ok_or_else(|| refused(SIGNED_NONE))?;
+    let nonempty = doc.as_array().filter(|list| !list.is_empty());
+    let list = nonempty.ok_or_else(|| refused(SIGNED_NONE))?;
     if list.len() > MAX_SIGNATURES {
         return Err(refused(SIGNED_TOO_MANY));
     }
@@ -813,10 +797,8 @@ fn verified(
             other => return Err((SIGNED_ALGORITHM, other.unwrap_or_default().to_owned())),
         }
         if let Some(crit) = header.get("crit") {
-            let first = crit
-                .as_array()
-                .and_then(|c| c.iter().next())
-                .and_then(|v| v.as_str());
+            let one = crit.as_array().and_then(|c| c.iter().next());
+            let first = one.and_then(|v| v.as_str());
             return Err(match first {
                 Some(name) => (SIGNED_CRITICAL, name.to_owned()),
                 None => refused(SIGNED_MALFORMED_HEADER),
@@ -1040,22 +1022,16 @@ pub(crate) fn now_ms() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
-/// `text` as a JSON string.
-fn string(text: &str) -> String {
-    json::to_string(text).unwrap_or_else(|_| "\"\"".to_owned())
-}
-
-fn opt(text: Option<&str>) -> String {
-    text.map_or_else(|| "null".to_owned(), string)
+impl_one! {
+    /// `text` as a JSON string.
+    fn string(text: &str) -> String { json::to_string(text).unwrap_or_else(|_| "\"\"".to_owned()) }
+    fn opt(text: Option<&str>) -> String { text.map_or_else(|| "null".to_owned(), string) }
 }
 
 /// rc1's kept ruling key: `R` ‖ framed(instance, counterparty[, item]).
 pub(crate) fn ruling_key(instance: &str, party: &str, item: Option<&str>) -> Vec<u8> {
-    let parts: Vec<&[u8]> = [Some(instance), Some(party), item]
-        .into_iter()
-        .flatten()
-        .map(str::as_bytes)
-        .collect();
+    let words = [Some(instance), Some(party), item].into_iter().flatten();
+    let parts: Vec<&[u8]> = words.map(str::as_bytes).collect();
     crate::store::framed(b'R', &parts).unwrap_or_default()
 }
 

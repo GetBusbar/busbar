@@ -440,3 +440,59 @@ fn cleartext_alpn_only_maps_h2c_and_clears_tls_alpn_tokens() {
     assert_eq!(cleartext_alpn("h2"), "");
     assert_eq!(cleartext_alpn(""), "");
 }
+
+/// 87-dos H1: one source (an IPv4 address, an IPv6 /64) holds at most 64 MiB of buffered request bodies across all
+/// its connections, so anonymous chunked POSTs never take the shared body budget from every other caller.
+#[test]
+fn one_source_holds_at_most_64_mib_of_buffered_bodies_across_connections() {
+    let budget = Arc::new(BodyBudget::new(1 << 30));
+    let chunk = vec![b'a'; 1024 * 1024];
+    let from = |ip: &str| Inbox {
+        budget: Some(Arc::clone(&budget)),
+        peer: Some(ip.parse().expect("ip")),
+        ..Inbox::default()
+    };
+    let fill = |inbox: &mut Inbox, mib: usize| {
+        inbox.take(Event::Head {
+            stream: 1,
+            end: false,
+            head: Records::new(&[]),
+        });
+        for _ in 0..mib {
+            inbox.take(Event::Body {
+                stream: 1,
+                flags: 0,
+                bytes: &chunk,
+            });
+        }
+        inbox.take(Event::End(1));
+        inbox.done.pop_front().expect("request read")
+    };
+    let (mut a, mut b, mut c) = (from("192.0.2.71"), from("192.0.2.71"), from("192.0.2.71"));
+    let first = fill(&mut a, 32);
+    let second = fill(&mut b, 32);
+    assert!(!first.budget_exhausted && !second.budget_exhausted);
+    assert!(
+        fill(&mut c, 1).budget_exhausted,
+        "a 65th MiB from one source is refused"
+    );
+    assert!(
+        !fill(&mut from("192.0.2.72"), 1).budget_exhausted,
+        "another source is not"
+    );
+    drop(first);
+    assert!(
+        !fill(&mut c, 1).budget_exhausted,
+        "a released body frees its source's share"
+    );
+}
+
+/// 87-dos H1: a source is an IPv4 address (an IPv4-mapped IPv6 one included) or an IPv6 address's /64.
+#[test]
+fn a_body_source_is_an_ipv4_address_or_an_ipv6_slash_64() {
+    let key = |ip: &str| peer_key(ip.parse().expect("ip"));
+    assert_eq!(key("2001:db8::1"), key("2001:db8::ffff:1"));
+    assert_ne!(key("2001:db8::1"), key("2001:db8:0:1::1"));
+    assert_eq!(key("::ffff:192.0.2.1"), key("192.0.2.1"));
+    assert_ne!(key("192.0.2.1"), key("192.0.2.2"));
+}

@@ -9,30 +9,23 @@
 
 use std::borrow::Cow;
 use std::fmt::Write as _;
-use std::sync::{
-    atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
-    Arc,
-};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
 use busbar_host::carriers::{Exchange, Request, Respond};
-use busbar_host::kinds::{method_and_target, Plane, Transport};
-use busbar_plugin_sdk::{
-    plane as p,
-    records::{tag as g, Records, Reply, U32Rec, Writer as _},
-    transport as t,
-};
+use busbar_host::kinds::{method_and_target, Facts, Plane, Transport};
+use busbar_plugin_sdk::records::{tag as g, Records, Reply, U32Rec, Writer as _};
+use busbar_plugin_sdk::{plane as p, transport as t};
 
+use crate::authn::VERIFIER_UNAVAILABLE;
 use crate::authn::{
-    Chain, Keys, Outcome, Principal, CHALLENGE, CHALLENGE_REJECTED, UNVERIFIED,
-    VERIFIER_UNAVAILABLE,
+    Chain, Constraint, Keys, Outcome, Principal, CHALLENGE, CHALLENGE_REJECTED, UNVERIFIED,
 };
 use crate::frozen_customer_text as fct;
-use crate::{
-    grants::Grants,
-    snapshot::{Route, Snapshot, Walk},
-};
+use crate::grants::Grants;
+use crate::snapshot::{Route, Snapshot, Walk};
 
 /// rc1's inbound concurrency cap (`limits.max_inbound_concurrent` default).
 pub const INBOUND_MAX: usize = 8192;
@@ -475,6 +468,28 @@ impl Serving {
         (self.transport.as_ref(), None)
     }
 
+    /// The client transport an exchange dials: its protocol word's, else its member's scheme's (else the default).
+    pub(crate) fn dial_transport<'a>(
+        &'a self,
+        proto: Option<&'a str>,
+        scheme: &str,
+    ) -> (&'a Transport, Option<&'a str>) {
+        proto.map_or_else(
+            || self.transport_for_scheme(scheme),
+            |_| self.transport_for(proto),
+        )
+    }
+
+    /// One `D_TICK_S` tick (`admin(ADMIN_TICK)`): the PUSHes the plane answers are queued on its push hub.
+    pub async fn tick(&self) -> Result<(), String> {
+        for (ttl_s, raw) in self.plane.admin_tick().await? {
+            if let Some(hub) = &self.push {
+                hub.queue_addressed(ttl_s, &raw);
+            }
+        }
+        Ok(())
+    }
+
     /// Selects a declared scheme transport (e.g. a message-framing transport's schemes), else the default HTTP transport.
     pub(crate) fn transport_for_scheme<'a>(
         &'a self,
@@ -646,19 +661,24 @@ pub struct VerifiedToken {
     pub scopes: Vec<String>,
     pub audience: Option<String>,
     pub issuer: String,
+    /// Bound to a key, and its proof of possession was proven for this request (VF_BOUND).
+    pub bound: bool,
 }
 
 /// A door the data listener answers before Authenticate: the issuer's public endpoints (busbar-admin's issuer). It
 /// takes a path only when it serves it; every other path, and every path of a door that serves nothing, takes the
 /// locked steps as no door were there.
-pub trait Door: Send + Sync + std::fmt::Debug {
-    /// Its answer to `method` on `target` (with its query) of `request`, when the path is its own.
+pub trait Door: crate::authn::SenderConstraint + Send + Sync + std::fmt::Debug {
+    /// Its answer to `method` on `target` (with its query) of `request`, when the path is its own (a door
+    /// that serves no path answers none).
     fn answer<'a>(
         &'a self,
-        method: &'a str,
-        target: &'a str,
-        request: &'a Request,
-    ) -> Option<std::pin::Pin<Box<dyn std::future::Future<Output = Opened> + 'a>>>;
+        _method: &'a str,
+        _target: &'a str,
+        _request: &'a Request,
+    ) -> Option<std::pin::Pin<Box<dyn std::future::Future<Output = Opened> + 'a>>> {
+        None
+    }
 
     /// Verifies a bearer access token issued by this door (RFC 8707 audience, revocation, expiry).
     fn verify<'a>(
@@ -666,6 +686,11 @@ pub trait Door: Send + Sync + std::fmt::Debug {
         _token: &'a str,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<VerifiedToken>> + 'a>> {
         Box::pin(std::future::ready(None))
+    }
+
+    impl_one! {
+        /// Its identity when it issues tokens for `audience` (the RFC 9728 document's authorization server).
+        fn issues_for(&self, _audience: &str) -> Option<&str> { None }
     }
 }
 
@@ -705,9 +730,7 @@ pub struct ServingSet(Vec<Serving>);
 
 impl std::ops::Deref for ServingSet {
     type Target = [Serving];
-    fn deref(&self) -> &[Serving] {
-        &self.0
-    }
+    impl_one! { fn deref(&self) -> &[Serving] { &self.0 } }
 }
 
 /// The serving node's state the pipeline reads.
@@ -885,6 +908,10 @@ impl Node {
         pub(crate) fn route_headers_enabled(&self) -> bool { self.route_headers.load(Ordering::Acquire) }
         fn is_held(&self, principal: &Principal) -> bool { matches!((&self.holds, principal), (Some(holds), Principal::Identity { provider, subject, .. }) if holds.holds(provider, subject)) }
         fn key_entry_for(&self, principal: &Principal) -> Option<Arc<crate::authn::KeyEntry>> { match principal { Principal::Key { id, .. } | Principal::Delegate { id, .. } => self.keys.entry(id), _ => None } }
+        /// RFC 8707: a core-signed key whose audience is not the route's, or a plugin-verified identity whose VF_AUDIENCE is not the audience its route states or whose VF_LIVE_UNTIL has passed, is refused.
+        fn refused_on(principal: &Principal, key: Option<&crate::authn::KeyEntry>, route: &Route) -> bool { match principal { Principal::Key { .. } | Principal::Delegate { .. } => key.and_then(|e| e.key.audience.as_deref()) != route.audience.as_deref(), Principal::Identity { facts, .. } => facts.live_until.is_some_and(|t| t <= crate::authn::now_s()) || (route.audience.is_some() && facts.audience != route.audience), Principal::Anonymous => false } }
+        /// A token the door verified (as a bearer, or proven under its sender constraint), as the caller it names: refused unless it is bound to exactly the matched route's audience.
+        fn issued(verified: VerifiedToken, matched: Option<(&Serving, &Route)>, minted_via: &mut Option<(String, String)>) -> Result<Principal, ()> { if verified.audience.as_deref() != matched.and_then(|(_, r)| r.audience.as_deref()) { return Err(()); } *minted_via = Some((verified.issuer, verified.client_id)); let facts = Facts { audience: verified.audience, bound: verified.bound, ..Facts::default() }; Ok(Principal::Identity { provider: "issuer".to_owned(), subject: verified.subject, operator: false, roles: verified.scopes, replay: None, facts }) }
     }
 
     /// This node reading and writing its records through `store`.
@@ -1254,6 +1281,11 @@ impl Node {
                 operator: false,
                 roles: Vec::new(),
                 replay: None,
+                // A ticket is judged against its route by `ticket_permits`: it stands on the route's audience.
+                facts: Facts {
+                    audience: matched.and_then(|(_, r)| r.audience.clone()),
+                    ..Facts::default()
+                },
             }));
         }
         let Some(door) = door else {
@@ -1262,17 +1294,7 @@ impl Node {
         let Some(verified) = door.verify(token).await else {
             return Ok(None);
         };
-        if verified.audience.as_deref() != matched.and_then(|(_, r)| r.audience.as_deref()) {
-            return Err(());
-        }
-        *minted_via = Some((verified.issuer, verified.client_id));
-        Ok(Some(Principal::Identity {
-            provider: "issuer".to_owned(),
-            subject: verified.subject,
-            operator: false,
-            roles: verified.scopes,
-            replay: None,
-        }))
+        Self::issued(verified, matched, minted_via).map(Some)
     }
 
     /// Authenticates and resolves grants/group for a `--stdio` line session on `serving`/`route`.
@@ -1301,10 +1323,11 @@ impl Node {
         }
         let mut minted_via: Option<(String, String)> = None;
         let mut ticket_auth: Option<crate::authn::Ticket> = None;
-        let auth_outcome =
-            self.chain
-                .load()
-                .authenticate_body(Records::new(head.as_bytes()), &[], &self.keys);
+        let chain = self.chain.load_full();
+        let records = Records::new(head.as_bytes());
+        let auth_outcome = chain
+            .authenticate_async(records, &[], "", &[], &self.keys)
+            .await;
         let principal = match auth_outcome {
             Outcome::Verified(principal) => principal,
             Outcome::Unverified { presented: true } => {
@@ -1337,6 +1360,11 @@ impl Node {
         if self.is_held(&principal) {
             return Err(format!("the credential in {env} is disabled."));
         }
+        // The audience and VF_LIVE_UNTIL are judged before a one-time REPLAY is spent.
+        let key_entry = self.key_entry_for(&principal);
+        if Self::refused_on(&principal, key_entry.as_deref(), route) {
+            return Err(wrong_aud());
+        }
         if let Principal::Identity {
             provider,
             replay: Some((key, ttl)),
@@ -1345,16 +1373,6 @@ impl Node {
         {
             if self.keys.claim_replay_async(provider, key, *ttl).await != Some(true) {
                 return Err(refused());
-            }
-        }
-        let key_entry = self.key_entry_for(&principal);
-        if matches!(
-            &principal,
-            Principal::Key { .. } | Principal::Delegate { .. }
-        ) {
-            let key_aud = key_entry.as_deref().and_then(|e| e.key.audience.as_deref());
-            if key_aud != route.audience.as_deref() {
-                return Err(wrong_aud());
             }
         }
         let bindings = self.bindings.load();
@@ -1580,9 +1598,7 @@ impl<'n> Admitted<'n> {
 }
 
 impl Drop for Admitted<'_> {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::AcqRel);
-    }
+    impl_one! { fn drop(&mut self) { self.0.fetch_sub(1, Ordering::AcqRel); } }
 }
 
 impl Exchange for Node {
@@ -1679,7 +1695,10 @@ impl Node {
                 let conns = self.connections.load_full();
                 if let Some(conns) = conns.as_deref().filter(|c| c.has_callback(path)) {
                     let query = target.split_once('?').map_or("", |(_, q)| q);
-                    return send_conn_answer(out, conns.callback(path, query).await).await;
+                    let cookies = head_texts(Records::new(&request.head), "cookie");
+                    let cookies = cookies.collect::<Vec<_>>().join(";");
+                    let answer = conns.callback(path, query, &cookies).await;
+                    return send_conn_answer(out, answer).await;
                 }
             }
             // Public sign-in page (`GET /auth/token`, inbound table R05 / V71).
@@ -1702,15 +1721,18 @@ impl Node {
                 let suffix = path
                     .strip_prefix(fct::WELL_KNOWN_PROTECTED_RESOURCE)
                     .unwrap_or("");
-                let aud = {
-                    let servings = self.servings.load();
-                    protected_resource_audience(&servings, suffix).map(Cow::into_owned)
-                };
-                if let Some(aud) = aud {
-                    let body = format!(
-                        r#"{{"resource":{},"bearer_methods_supported":["header"]}}"#,
+                // The plane's configured authorization servers, else the core issuer when it issues for the audience.
+                let body = protected_resource_audience(&self.servings.load(), suffix).map(|(aud, servers)| {
+                    let issuer = door.and_then(|d| d.issues_for(&aud)).filter(|_| servers.is_empty());
+                    let named = servers.iter().map(String::as_str).chain(issuer);
+                    let named: Vec<String> = named.map(busbar_errors::quote).collect();
+                    format!(
+                        r#"{{"resource":{},"authorization_servers":[{}],"bearer_methods_supported":["header"]}}"#,
                         busbar_errors::quote(&aud),
-                    );
+                        named.join(","),
+                    )
+                });
+                if let Some(body) = body {
                     whole(out, 200, JSON, &body, &[]);
                     return flush(out).await;
                 }
@@ -1737,23 +1759,49 @@ impl Node {
                 Principal::Anonymous
             } else {
                 let peer_cert = request.tls_peer_cert.as_deref().unwrap_or(&[]);
-                let run_auth = |chain: &Chain| {
-                    let peer_text = if chain.has_plugin() {
-                        request.peer.map(|ip| ip.to_string()).unwrap_or_default()
-                    } else {
-                        String::new()
-                    };
-                    chain.authenticate_with_peer(
-                        Records::new(&request.head),
-                        auth_body,
-                        &peer_text,
-                        peer_cert,
-                        &self.keys,
-                    )
+                let live;
+                let chain = match route_chain {
+                    Some(chain) => chain,
+                    None => {
+                        live = self.chain.load_full();
+                        &live
+                    }
                 };
-                let auth_outcome = match route_chain {
-                    Some(chain) => run_auth(chain),
-                    None => run_auth(&self.chain.load()),
+                let peer_text = if chain.has_plugin() {
+                    request.peer.map(|ip| ip.to_string()).unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                let head = Records::new(&request.head);
+                // The door reads the head's sender constraint before any verifier; an open chain reads no credential.
+                let open = matches!(chain.0.as_slice(), [crate::authn::Link::Anonymous]);
+                let held = match door.filter(|_| !open) {
+                    Some(door) => door.constraint(method, path, head).await,
+                    None => Constraint::Unbound,
+                };
+                let auth_outcome = match held {
+                    Constraint::Unbound => {
+                        let keys = &self.keys;
+                        chain
+                            .authenticate_async(head, auth_body, &peer_text, peer_cert, keys)
+                            .await
+                    }
+                    // A proven token not bound to this route's audience is the one rejected 401 (below).
+                    Constraint::Proven(verified) => {
+                        Self::issued(verified, matched, &mut minted_via)
+                            .map_or(Outcome::Unverified { presented: true }, Outcome::Verified)
+                    }
+                    Constraint::Refused(challenge) => {
+                        let fields = [("www-authenticate", challenge)];
+                        crate::envelope::refuse(
+                            matched,
+                            (method, path),
+                            out,
+                            (401, UNVERIFIED),
+                            &fields,
+                        );
+                        return flush(out).await;
+                    }
                 };
                 match auth_outcome {
                     Outcome::Verified(principal) => principal,
@@ -1885,7 +1933,13 @@ impl Node {
                     return flush(out).await;
                 };
                 let query = target.split_once('?').map_or("", |(_, q)| q);
-                let visitor = subject(&principal).unwrap_or_default();
+                let provider = match &principal {
+                    Principal::Identity { provider, .. } => Some(provider.as_str()),
+                    _ => None,
+                };
+                let visitor =
+                    subject(&principal).map(|s| crate::connections::caller_id(provider, &s));
+                let visitor = visitor.unwrap_or_default();
                 return send_conn_answer(out, conns.visit(query, &visitor).await).await;
             }
             // `GET /stats`: per-lane health snapshot and group membership behind the data auth chain.
@@ -1896,15 +1950,8 @@ impl Node {
             }
             if let Some((mut serving, mut route)) = matched {
                 let key_entry = self.key_entry_for(&principal);
-                // RFC 8707 audience binding: a core-signed key's audience must match the route's audience exactly.
-                if matches!(
-                    principal,
-                    Principal::Key { .. } | Principal::Delegate { .. }
-                ) {
-                    let key_aud = key_entry.as_deref().and_then(|e| e.key.audience.as_deref());
-                    if key_aud != route.audience.as_deref() {
-                        return refuse_401(Some((serving, route)), (method, path), out, true).await;
-                    }
+                if Self::refused_on(&principal, key_entry.as_deref(), route) {
+                    return refuse_401(Some((serving, route)), (method, path), out, true).await;
                 }
                 let id = self.next_request_id();
                 let anon_holder: Option<Arc<AnonState>> = (ticket_auth.is_none()
@@ -2087,8 +2134,12 @@ fn strip_http_scheme(url: &str) -> Option<&str> {
 }
 
 /// Finds a mounted route's RFC 8707 audience URL whose path suffix matches `suffix` (for RFC 9728 PRM),
-/// falling back to `<public_url><suffix>` when a serving plane declaring `D_PUBLIC_URL_PATH` serves `suffix`.
-fn protected_resource_audience<'a>(servings: &'a [Serving], suffix: &str) -> Option<Cow<'a, str>> {
+/// falling back to `<public_url><suffix>` when a serving plane declaring `D_PUBLIC_URL_PATH` serves `suffix`; with
+/// the serving plane's configured authorization servers.
+fn protected_resource_audience<'a>(
+    servings: &'a [Serving],
+    suffix: &str,
+) -> Option<(Cow<'a, str>, &'a [String])> {
     for serving in servings {
         for route in &serving.snapshot.routes {
             let Some(aud) = route.audience.as_deref() else {
@@ -2105,29 +2156,15 @@ fn protected_resource_audience<'a>(servings: &'a [Serving], suffix: &str) -> Opt
                 suffix.strip_prefix('/').unwrap_or(suffix)
             };
             if path == expected && (path.is_empty() == suffix.is_empty()) {
-                return Some(Cow::Borrowed(aud));
+                return Some((Cow::Borrowed(aud), &serving.snapshot.authorization_servers));
             }
         }
     }
-    if !suffix.is_empty() {
-        for serving in servings {
-            let Some(base) = serving.snapshot.public_url.as_deref() else {
-                continue;
-            };
-            if serving
-                .snapshot
-                .routes
-                .iter()
-                .any(|route| route.pattern == suffix)
-            {
-                return Some(Cow::Owned(format!(
-                    "{}{suffix}",
-                    base.trim_end_matches('/')
-                )));
-            }
-        }
-    }
-    None
+    let serves = |s: &&Snapshot| !suffix.is_empty() && s.routes.iter().any(|r| r.pattern == suffix);
+    let mut snapshots = servings.iter().map(|s| &s.snapshot).filter(serves);
+    let (base, s) = snapshots.find_map(|s| Some((s.public_url.as_deref()?, s)))?;
+    let aud = format!("{}{suffix}", base.trim_end_matches('/'));
+    Some((Cow::Owned(aud), &s.authorization_servers))
 }
 
 const REJECTED_HDR: &[(&str, &[u8])] = &[("www-authenticate", CHALLENGE_REJECTED)];
@@ -2190,6 +2227,9 @@ async fn send_conn_answer<R: Respond>(out: &mut R, ans: crate::connections::Brow
     if let Some(loc) = ans.location.as_deref() {
         fields.push(("location", loc.as_bytes()));
     }
+    if let Some(cookie) = ans.cookie.as_deref() {
+        fields.push(("set-cookie", cookie.as_bytes()));
+    }
     whole(out, ans.status, TEXT, ans.body, &fields);
     flush(out).await;
 }
@@ -2207,13 +2247,19 @@ fn subject(principal: &Principal) -> Option<String> {
     }
 }
 
-/// Extracts the raw token from an `Authorization: Bearer <token>` header in `head`.
-fn bearer_token(head: Records<'_>) -> Option<&str> {
+/// The text values of every `name` header in `head`.
+fn head_texts<'h>(head: Records<'h>, name: &'h str) -> impl Iterator<Item = &'h str> + 'h {
     head.flatten()
         .filter(|rec| rec.tag == g::PAIR)
         .filter_map(|rec| rec.pair().ok())
-        .find(|(name, _)| name.eq_ignore_ascii_case("authorization"))
-        .and_then(|(_, value)| std::str::from_utf8(value).ok())
+        .filter(move |(n, _)| n.eq_ignore_ascii_case(name))
+        .filter_map(|(_, value)| std::str::from_utf8(value).ok())
+}
+
+/// Extracts the raw token from an `Authorization: Bearer <token>` header in `head`.
+fn bearer_token(head: Records<'_>) -> Option<&str> {
+    head_texts(head, "authorization")
+        .next()
         .map(str::trim)
         .and_then(|value| {
             let (scheme, rest) = value.split_once(char::is_whitespace)?;
@@ -2330,11 +2376,8 @@ fn stamp_head_bytes(head: &[u8], stamp: &crate::authn::Stamp) -> Result<Option<V
             push_vary(&mut vary, v);
             continue;
         }
-        if n.as_bytes()
-            .get(..15)
-            .is_some_and(|p| p.eq_ignore_ascii_case(b"access-control-"))
-            || other.iter().any(|(s, _)| s.eq_ignore_ascii_case(n))
-        {
+        // Only the fields the responders stamp replace the upstream's own.
+        if other.iter().any(|(s, _)| s.eq_ignore_ascii_case(n)) {
             continue;
         }
         out_head.put_pair(g::PAIR, n, v).map_err(fit)?;
@@ -2386,16 +2429,15 @@ impl<R: Respond> Respond for Wrapped<'_, R> {
         self.out.emit(pieces, arg, &all)
     }
 
-    fn has_pending(&self) -> bool {
-        self.out.has_pending()
+    impl_one! {
+        fn has_pending(&self) -> bool { self.out.has_pending() }
+        fn cut(&mut self) { self.out.cut(); }
+        fn upgrade(&mut self) -> bool { self.out.upgrade() }
+        fn close(&mut self, reason: u32) { self.out.close(reason); }
     }
 
     async fn flush(&mut self) -> Result<(), String> {
         self.out.flush().await
-    }
-
-    fn cut(&mut self) {
-        self.out.cut();
     }
 
     fn waited(&mut self, upstream: Duration) {
@@ -2405,16 +2447,8 @@ impl<R: Respond> Respond for Wrapped<'_, R> {
         self.out.waited(upstream);
     }
 
-    fn upgrade(&mut self) -> bool {
-        self.out.upgrade()
-    }
-
     async fn message(&mut self) -> busbar_host::carriers::Msg {
         self.out.message().await
-    }
-
-    fn close(&mut self, reason: u32) {
-        self.out.close(reason);
     }
 }
 
@@ -2461,9 +2495,7 @@ impl Respond for AdminCapture {
         Ok(())
     }
 
-    fn cut(&mut self) {
-        self.cut = true;
-    }
+    impl_one! { fn cut(&mut self) { self.cut = true; } }
 }
 
 /// One line on stderr in rc1's `LEVEL target: message` shape.
@@ -2547,9 +2579,7 @@ pub fn whole<R: Respond>(
 struct Digits([u8; 20], usize);
 
 impl Digits {
-    fn text(&self) -> &[u8] {
-        self.0.get(self.1..).unwrap_or_default()
-    }
+    impl_one! { fn text(&self) -> &[u8] { self.0.get(self.1..).unwrap_or_default() } }
 }
 
 fn itoa(mut n: usize) -> Digits {
@@ -2752,7 +2782,7 @@ mod role_binding_tests {
     }
 
     #[test]
-    fn stamp_head_replaces_cors_merges_vary_and_skips_101() {
+    fn stamp_head_replaces_only_stamped_fields_merges_vary_and_skips_101() {
         use busbar_plugin_sdk::auth::tag as atag;
         use busbar_plugin_sdk::host_side::codec::auth::decode_respond_ok;
         let mut resp = Reply::new();
@@ -2804,6 +2834,8 @@ mod role_binding_tests {
             pairs_of(&once),
             vec![
                 ("content-type".to_owned(), "application/json".to_owned()),
+                // An upstream field no responder stamps is the upstream's own: it stays.
+                ("access-control-max-age".to_owned(), "5".to_owned()),
                 ("vary".to_owned(), "accept-encoding, origin".to_owned()),
                 (
                     "access-control-allow-origin".to_owned(),

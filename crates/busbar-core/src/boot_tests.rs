@@ -219,3 +219,31 @@ fn bare_core_bootstraps_dropped_in_transport_before_opening_store() {
         "expected transport bootstrap pin enforcement before store::opening_with, got: {msg}"
     );
 }
+
+/// A8, the engine side of D8 (busbar-engine-fips FIPS-EVIDENCE §4, rc1 !3464): `--validate` names every crypto
+/// algorithm the linked backend refuses, by the names its refusals carry, in `alg::ALL` order. A backend that
+/// refuses nothing (the software backend) adds no line, and `EXTERNAL_PLUGINS` is never on it.
+#[test]
+fn validate_names_the_crypto_features_the_linked_backend_refuses() {
+    use busbar_crypto::alg;
+    assert_eq!(super::crypto_line("software", |_| true), None);
+
+    let denied = [alg::MD5, alg::RSA_OAEP_SHA1, alg::DTLS_SRTP];
+    let line = super::crypto_line("fips", |name| !denied.contains(&name))
+        .expect("a backend that refuses features names them");
+    assert_eq!(
+        line,
+        "  crypto:    fips refuses MD5, RSA_OAEP_SHA1, DTLS_SRTP \
+         (a configured feature that needs one is refused when it is used)"
+    );
+    assert!(!line.contains("EXTERNAL_PLUGINS"), "{line}");
+    assert_eq!(
+        super::crypto_line("stub", |name| name != "EXTERNAL_PLUGINS"),
+        None,
+        "a backend that admits no external plugin but refuses no algorithm says nothing"
+    );
+
+    let linked = super::crypto_line(busbar_crypto::BACKEND, busbar_crypto::supports);
+    let refuses_any = alg::ALL.iter().any(|name| !busbar_crypto::supports(name));
+    assert_eq!(linked.is_some(), refuses_any, "{linked:?}");
+}
