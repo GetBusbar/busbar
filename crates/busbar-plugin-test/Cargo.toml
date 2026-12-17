@@ -10,6 +10,14 @@ license = "Apache-2.0"
 # conformance cases add one link step to CI, not one per case (Q22). Each other test target is listed by hand;
 # `cases.rs` fails if a file under `tests/` is wired nowhere.
 autotests = false
+autobins = false
+
+# Standalone TLS protocol conformance subject (testing/conformance/tlsfuzzer.sh): drives busbar-host's
+# production TLS listener and carrier directly with an in-process HTTP/1.x responder transport.
+[[bin]]
+name = "busbar-tls-conformance-subject"
+path = "src/bin/tls_conformance_subject.rs"
+required-features = ["target-sockets"]
 
 # The host's own fixture: a MIN-3 store (plugin!); each test pulls in its linked twin with #[path].
 [[example]]

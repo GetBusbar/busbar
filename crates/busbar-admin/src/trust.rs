@@ -47,25 +47,23 @@ pub(crate) struct Held {
 }
 
 impl Held {
-    pub(crate) fn pending(at: u64, digest: [u8; 32]) -> Self {
+    fn stub(at: u64, digest: [u8; 32], status: u16) -> Self {
         Self {
             at,
             digest,
-            status: 0,
+            status,
             body: String::new(),
             fields: Vec::new(),
         }
     }
 
+    pub(crate) fn pending(at: u64, digest: [u8; 32]) -> Self {
+        Self::stub(at, digest, 0)
+    }
+
     /// Sentinel status for an indeterminate/5xx write whose outcome cannot be proven applied or rolled back.
     pub(crate) fn indeterminate(at: u64, digest: [u8; 32]) -> Self {
-        Self {
-            at,
-            digest,
-            status: 1,
-            body: String::new(),
-            fields: Vec::new(),
-        }
+        Self::stub(at, digest, 1)
     }
 
     pub(crate) fn from_answer(at: u64, digest: [u8; 32], answer: &Answer) -> Self {
@@ -152,6 +150,7 @@ pub(crate) async fn idemp_guard(
     run: impl std::future::Future<Output = (Answer, bool, bool)>,
 ) -> (Answer, Option<Held>) {
     const INST: &str = "busbar.idemp";
+    use busbar_engine::store::{host_cas, host_del_if, host_get};
     let not_applied = |answer: Answer| answer.with(EFFECT, "not_applied");
     let (dh, now) = (crate::hex(&digest), crate::now_secs());
     let (in_val, done_val, indet_val) = (
@@ -221,7 +220,7 @@ pub(crate) async fn idemp_guard(
                 None,
             )
         };
-        match busbar_engine::store::host_get(s, INST, cfg.schema, &skey).await {
+        match host_get(s, INST, cfg.schema, &skey).await {
             Ok(Some(prev)) => {
                 let txt = String::from_utf8_lossy(&prev);
                 let (state, hx) = txt.split_once('|').unwrap_or(("", ""));
@@ -236,15 +235,11 @@ pub(crate) async fn idemp_guard(
                     _ => in_flight(),
                 };
             }
-            Ok(None) => {
-                match busbar_engine::store::host_cas(s, INST, cfg.schema, &skey, None, &in_val)
-                    .await
-                {
-                    Ok(true) => {}
-                    Ok(false) => return in_flight(),
-                    Err(_) => return unavail("cannot claim Idempotency-Key in store"),
-                }
-            }
+            Ok(None) => match host_cas(s, INST, cfg.schema, &skey, None, &in_val).await {
+                Ok(true) => {}
+                Ok(false) => return in_flight(),
+                Err(_) => return unavail("cannot claim Idempotency-Key in store"),
+            },
             Err(_) => return unavail("cannot check Idempotency-Key in store"),
         }
     }
@@ -252,13 +247,11 @@ pub(crate) async fn idemp_guard(
     let (answer, applied, is_indet) = run.await;
     let store_failed = if let Some(s) = store {
         let res = if applied {
-            busbar_engine::store::host_cas(s, INST, cfg.schema, &skey, Some(&in_val), &done_val)
-                .await
+            host_cas(s, INST, cfg.schema, &skey, Some(&in_val), &done_val).await
         } else if is_indet {
-            busbar_engine::store::host_cas(s, INST, cfg.schema, &skey, Some(&in_val), &indet_val)
-                .await
+            host_cas(s, INST, cfg.schema, &skey, Some(&in_val), &indet_val).await
         } else {
-            busbar_engine::store::host_del_if(s, INST, cfg.schema, &skey, &in_val).await
+            host_del_if(s, INST, cfg.schema, &skey, &in_val).await
         };
         if let Err(ref why) = res {
             eprintln!("busbar: warning: failed to finalize Idempotency-Key in store: {why}");
@@ -664,11 +657,7 @@ async fn approve(by: &By<'_>, servings: &[Serving], route: &str, body: &[u8]) ->
             .find(|s| s.snapshot.term == t)
             .map(|s| (t, m, s))
     }) else {
-        return refused(Answer::refuse(
-            404,
-            "unknown_resource",
-            "the path names no member",
-        ));
+        return refused(Answer::unknown("the path names no member"));
     };
     let fingerprint = match fingerprint_of(body) {
         Ok(fp) => fp,

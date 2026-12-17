@@ -73,7 +73,94 @@ pub fn plan(
     exporters(doc, &mut report);
     strip_metadata_carve_outs(doc, &mut report);
     drop_unusable_metadata_hosts(doc, &mut report);
+    migrate_role_bindings(doc, &mut report);
     Ok(report)
+}
+
+/// Preserves 1.5.5 pool reach on non-empty auth chains (MIGRATE-ON-BOOT):
+/// 1. Any existing `auth.role_bindings.<provider>.<role>` missing (or null) `allowed_pools` gets
+///    `allowed_pools: ["*"]` (1.5.5 omitted = all pools; 1.6.0 omitted = none).
+/// 2. Any non-`keys` provider in a non-empty `auth.chain` lacking `auth.role_bindings.<provider>."*"`
+///    gains `"*": { allowed_pools: ["*"] }` so callers without matching role bindings keep 1.5.5 access.
+fn migrate_role_bindings(doc: &mut Value, report: &mut Vec<String>) {
+    let every = || Value::Array(vec![Value::Text("*".into())]);
+    let Some(auth) = doc
+        .as_mapping_mut()
+        .and_then(|root| root.get_key_mut("auth"))
+        .and_then(Value::as_mapping_mut)
+    else {
+        return;
+    };
+    let mut kept = Vec::new();
+    if let Some(bindings) = auth
+        .get_key_mut("role_bindings")
+        .and_then(Value::as_mapping_mut)
+    {
+        for (provider, roles) in bindings.iter_mut() {
+            let (Some(provider), Value::Map(roles)) = (provider.as_str(), roles) else {
+                continue;
+            };
+            for (role, binding) in roles.iter_mut() {
+                let (Some(role), Value::Map(fields)) = (role.as_str(), binding) else {
+                    continue;
+                };
+                if fields.get_key("allowed_pools").is_none_or(Value::is_null) {
+                    fields.insert_key(Value::Text("allowed_pools".into()), every());
+                    kept.push(format!("{}.\"{}\"", shown(provider), shown(role)));
+                }
+            }
+        }
+    }
+    if !kept.is_empty() {
+        report.push(format!(
+            "auth.role_bindings: `allowed_pools: [\"*\"]` written on {} (no `allowed_pools` on \
+             1.5.5 meant every pool, and 1.6.0 grants nothing a binding does not name); review and \
+             narrow them",
+            kept.join(", ")
+        ));
+    }
+    let mut providers: Vec<String> = Vec::new();
+    if let Some(Value::Array(chain)) = auth.get_key("chain") {
+        for entry in chain {
+            if let Some(name) = entry.as_str() {
+                if name != "keys" && !name.contains("${") && !providers.iter().any(|p| p == name) {
+                    providers.push(name.to_owned());
+                }
+            }
+        }
+    }
+    if providers.is_empty() {
+        return;
+    }
+    let bindings = auth.entry_or_insert_with("role_bindings", || Value::Map(Pairs::new()));
+    let Value::Map(bindings) = bindings else {
+        return;
+    };
+    for provider in providers {
+        let table = bindings.entry_or_insert_with(provider.as_str(), || Value::Map(Pairs::new()));
+        let Value::Map(table) = table else {
+            continue;
+        };
+        if table.contains_key("*") {
+            continue;
+        }
+        let had_roles = !table.is_empty();
+        let mut grant = Pairs::new();
+        grant.insert_key(Value::Text("allowed_pools".into()), every());
+        table.insert_key(Value::Text("*".into()), Value::Map(grant));
+        let who = if had_roles {
+            "a principal it identifies that asserts no roles"
+        } else {
+            "every principal it identifies"
+        };
+        report.push(format!(
+            "auth.role_bindings.{}.\"*\": added a binding granting every pool (no group, no \
+             budget). 1.5.5 admitted {who} with no grant; 1.6.0 refuses such a principal (401) \
+             unless a binding grants it, and a binding that names no grant reaches nothing, so \
+             this binding keeps 1.5.5's access",
+            shown(&provider)
+        ));
+    }
 }
 
 /// Removes retired 1.5.5 cloud-metadata carve-out keys (`security.allow_all_metadata`,

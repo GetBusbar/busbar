@@ -69,7 +69,7 @@ pub fn providers_path() -> Option<String> {
         .map(|v| v.to_string_lossy().into_owned())
 }
 
-/// The name of the retired providers catalog variable from the single-source table.
+/// The retired providers catalog env var name (for 1.5.5 migration messages).
 pub fn providers_name() -> &'static str {
     table()
         .find(|row| row.carry == "providers")

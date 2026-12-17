@@ -69,7 +69,7 @@ pub struct Minter {
     held: tokio::sync::Mutex<Held>,
     report: Mutex<(Option<Instant>, u64)>,
     /// The style binds its credential to one request (STYLE_PER_REQUEST: a request-signing scheme): nothing is
-    /// held, each request is signed ([`Minter::sign`]); and whether it signs over the body's SHA-256
+    /// held, each request is signed ([`Minter::sign_for`]); and whether it signs over the body's SHA-256
     /// (FB_NEEDS_BODY_HASH).
     per_request: bool,
     framed: bool,
@@ -228,7 +228,7 @@ impl Minter {
         }
     }
 
-    /// Whether the style signs each request ([`Self::sign`]) rather than minting a held credential.
+    /// Whether the style signs each request ([`Self::sign_for`]) rather than minting a held credential.
     pub fn per_request(&self) -> bool {
         self.per_request
     }
@@ -339,19 +339,6 @@ impl Minter {
                 Instant::now() + MINT_DEADLINE,
             )
             .await
-    }
-
-    /// The credential lines of one request of a request-signing style.
-    pub async fn sign(
-        &self,
-        target: (&str, &str),
-        lines: &[(&str, &[u8])],
-        body: &[u8],
-        who: (&str, &str, &str),
-    ) -> Result<Vec<(Box<str>, SecureVec)>, u32> {
-        self.sign_for(target, lines, body, false, who)
-            .await
-            .map(|(h, _)| h)
     }
 
     /// rc1's BUSBAR-8026 for a failed mint: said once per [`REPORT_WINDOW`] for this source, the rest counted into

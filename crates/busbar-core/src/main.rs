@@ -20,7 +20,12 @@ fn main() -> ExitCode {
         .skip(1)
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
-    busbar_core::main(LINKED, BUILD, &args)
+    let hooks = busbar_core::MigrationHooks {
+        plan: busbar_migrate::plan_file,
+        write_back: busbar_migrate::write_back_file,
+        restore: busbar_migrate::restore_file,
+    };
+    busbar_core::main(LINKED, BUILD, &args, hooks)
 }
 
 #[cfg(test)]

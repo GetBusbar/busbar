@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use busbar_errors::Refusal;
 use busbar_plugin_sdk::ffi::{KindCode, Status};
 use busbar_plugin_sdk::host_side::codec::store as codec;
+use busbar_plugin_sdk::host_side::entry::StoreMigrationAdmission;
 use busbar_plugin_sdk::host_side::{BufQueues, CallStack, Caller, Driver, HostOut, OwnedAnswer};
 use busbar_plugin_sdk::store as s;
 
@@ -59,6 +60,21 @@ impl std::fmt::Debug for Store {
     }
 }
 
+macro_rules! store_call {
+    ($self:expr, $op:ident, $req:expr) => {
+        match &$self.bound {
+            Some(bound) => {
+                let mut driver = Driver::new(bound, $self.caller());
+                Self::judged(Box::pin($self.proxy.$op(&mut driver, $req)).await)?
+            }
+            None => {
+                let mut driver = Driver::new(&Host, $self.caller());
+                Self::judged(Box::pin($self.proxy.$op(&mut driver, $req)).await)?
+            }
+        }
+    };
+}
+
 impl Store {
     /// `--validate`'s open of `image` as the store (rc1's DRY_RUN check): its CHECK alone.
     pub fn check(image: &Image, settings: &[u8], accept: Accept) -> Result<Vec<String>, Refusal> {
@@ -68,15 +84,16 @@ impl Store {
     /// Opens `image` as the store instance `store` with `settings` (the `store:` section's settings, JSON) and reads
     /// its facts; its declared endpoints are judged under `accept` (`store.insecure_transport`).
     pub fn open(image: &Image, settings: &[u8], accept: Accept) -> Result<Arc<Self>, Refusal> {
-        Self::open_with(image, settings, None, accept)
+        Self::open_with(image, settings, None, accept, false)
     }
 
-    /// Like [`Store::open`], answering OPEN/STARTTLS/WRITE/READ/CLOSE NEEDs through `opening` when present.
+    /// Like [`Store::open`], answering NEEDs through `opening` and wiring `StoreMigrationAdmission`.
     pub fn open_with(
         image: &Image,
         settings: &[u8],
         opening: Option<&Opening>,
         accept: Accept,
+        recoverable_allowed: bool,
     ) -> Result<Arc<Self>, Refusal> {
         let refuse = |why: String| Refusal::new(PLUGIN_REFUSED, why);
         let (_, facts) = image.masks();
@@ -89,8 +106,9 @@ impl Store {
                 image.name
             )));
         }
+        let admission = Arc::new(StoreMigrationAdmission::new(recoverable_allowed));
         let (instance, frozen, settled_config) =
-            image.open_settled::<s::Marker>("store", settings, opening, accept)?;
+            image.open_store_settled::<s::Marker>("store", settings, opening, accept, admission)?;
         let bound = opening.map(|op| op.bound("store", frozen).accepting(accept));
         let proxy = s::Proxy::bind(instance)
             .ok_or_else(|| refuse(format!("plugin `{}` is not a store plugin", image.alias)))?;
@@ -196,32 +214,14 @@ impl Store {
         let req = self.request(|w| {
             codec::encode_read(w, dataset, time, addresses.iter().map(|(n, k)| (*n, *k)))
         })?;
-        let owned = match &self.bound {
-            Some(bound) => {
-                let mut driver = Driver::new(bound, self.caller());
-                Self::judged(Box::pin(self.proxy.read(&mut driver, req)).await)?
-            }
-            None => {
-                let mut driver = Driver::new(&Host, self.caller());
-                Self::judged(Box::pin(self.proxy.read(&mut driver, req)).await)?
-            }
-        };
+        let owned = store_call!(self, read, req);
         codec::decode_read(&owned.answer(), addresses.len()).map_err(|_| Failure::Corrupt)
     }
 
     /// One ordered page of a namespace.
     pub async fn scan(&self, request: &ScanRequest<'_>) -> Result<ScanOut, Failure> {
         let req = self.request(|w| codec::encode_scan(w, request))?;
-        let owned = match &self.bound {
-            Some(bound) => {
-                let mut driver = Driver::new(bound, self.caller());
-                Self::judged(Box::pin(self.proxy.scan(&mut driver, req)).await)?
-            }
-            None => {
-                let mut driver = Driver::new(&Host, self.caller());
-                Self::judged(Box::pin(self.proxy.scan(&mut driver, req)).await)?
-            }
-        };
+        let owned = store_call!(self, scan, req);
         codec::decode_scan(&owned.answer(), request).map_err(|_| Failure::Corrupt)
     }
 
@@ -242,16 +242,7 @@ impl Store {
                 &[],
             )
         })?;
-        let owned = match &self.bound {
-            Some(bound) => {
-                let mut driver = Driver::new(bound, self.caller());
-                Self::judged(Box::pin(self.proxy.commit(&mut driver, req)).await)?
-            }
-            None => {
-                let mut driver = Driver::new(&Host, self.caller());
-                Self::judged(Box::pin(self.proxy.commit(&mut driver, req)).await)?
-            }
-        };
+        let owned = store_call!(self, commit, req);
         codec::decode_commit_verdict(&owned.answer()).map_err(|_| Failure::Corrupt)
     }
 
@@ -261,16 +252,7 @@ impl Store {
         let mut req = BufQueues::global().acquire(self.max_out);
         codec::encode_dataset(&mut req, &dataset)
             .map_err(|_| Failure::Refused(busbar_plugin_sdk::fail::refused::R_INVALID))?;
-        let owned = match &self.bound {
-            Some(bound) => {
-                let mut driver = Driver::new(bound, self.caller());
-                Self::judged(Box::pin(self.proxy.clock(&mut driver, req)).await)?
-            }
-            None => {
-                let mut driver = Driver::new(&Host, self.caller());
-                Self::judged(Box::pin(self.proxy.clock(&mut driver, req)).await)?
-            }
-        };
+        let owned = store_call!(self, clock, req);
         let observed = codec::decode_clock(&owned.answer()).map_err(|_| Failure::Corrupt)?;
         if observed.authority != self.info.clock_authority {
             return Err(Failure::Corrupt);

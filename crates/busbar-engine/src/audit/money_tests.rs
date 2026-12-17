@@ -337,14 +337,14 @@ fn a_group_bucket_id_is_rc1s() {
 
 #[test]
 fn a_group_charges_one_bucket_per_window_its_limits_count() {
-    use busbar_config::{Group, Limit, Metric};
+    use busbar_config::{Group, Limit, Metric, Per};
     let group = Group {
         name: "g".to_owned(),
         parent: None,
         limits: vec![
-            Limit::new(Metric::Requests, 5, Some("minute")),
-            Limit::new(Metric::Budget, 9, Some("minute")),
-            Limit::new(Metric::Budget, 100, Some("day")),
+            Limit::new(Metric::Requests, 5, Some(Per::Minute)),
+            Limit::new(Metric::Budget, 9, Some(Per::Minute)),
+            Limit::new(Metric::Budget, 100, Some(Per::Day)),
             Limit::new(Metric::Concurrent, 2, None),
         ],
     };
@@ -357,4 +357,86 @@ fn a_group_charges_one_bucket_per_window_its_limits_count() {
             ("group:g@day".to_owned(), 86_400),
         ]
     );
+}
+
+#[test]
+fn session_fees_write_separate_per_session_cells_and_price_at_session_fee_minor() {
+    let sealed = Sealed {
+        seq: 1,
+        unit: Unit {
+            arrived_ms: 90_000_000,
+            instance: "llm".to_owned(),
+            member: Some("chat".to_owned()),
+            provider: Some("openai".to_owned()),
+            key: Some("vk_1".to_owned()),
+            group: Some("g".to_owned()),
+            money: true,
+            status: 200,
+            session_fees: 1,
+            request_fees: Some(1),
+            classes: vec![("input".to_owned(), 3_000_000)],
+            ..Unit::default()
+        },
+        fee_count: 2,
+        costs: None,
+    };
+    let fee_cell = |unit: &str| Cell {
+        lane: String::new(),
+        provider: "llm".to_owned(),
+        ..cell(Counter::Unit(unit.to_owned()))
+    };
+    let cells = cells_of(&sealed);
+    assert_eq!(
+        cells,
+        vec![
+            (cell(Counter::Requests), 1),
+            (fee_cell("per_request"), 1_000_000),
+            (fee_cell("per_session"), 1_000_000),
+            (cell(Counter::Unit("input".to_owned())), 3_000_000),
+        ]
+    );
+    let use_cell = |lane: &str, counter| Use {
+        bucket: "g".to_owned(),
+        window: 60,
+        lane: lane.to_owned(),
+        counter,
+        era: String::new(),
+    };
+    let uses = uses_of(&sealed, &[("g".to_owned(), 60)]);
+    assert_eq!(
+        uses,
+        vec![
+            (use_cell("", Counter::Requests), 1),
+            (
+                use_cell("llm\u{1f}", Counter::Unit("per_request".to_owned())),
+                1_000_000
+            ),
+            (
+                use_cell("llm\u{1f}", Counter::Unit("per_session".to_owned())),
+                1_000_000
+            ),
+            (
+                use_cell("llm\u{1f}chat", Counter::Unit("input".to_owned())),
+                3_000_000
+            ),
+        ]
+    );
+    let cards = vec![(
+        "llm".to_owned(),
+        busbar_config::RateCard {
+            lanes: vec![("chat".to_owned(), vec![("input".to_owned(), 0)])],
+            fee_minor: 1,
+            session_fee_minor: 25,
+        },
+    )];
+    let meter_total: u128 = cells
+        .iter()
+        .map(|(c, n)| super::super::priced(&cards, c, n.unsigned_abs()))
+        .sum();
+    let use_total: u128 = uses
+        .iter()
+        .map(|(u, n)| super::super::priced_use(&cards, u, n.unsigned_abs()))
+        .sum();
+    assert_eq!(meter_total, 26 * super::super::NANOS_PER_MINOR);
+    assert_eq!(use_total, 26 * super::super::NANOS_PER_MINOR);
 }

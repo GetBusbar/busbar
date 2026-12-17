@@ -24,6 +24,7 @@ busbar-artifact-metadata = { path = "../busbar-artifact-metadata" }
 busbar-crypto = { path = "../busbar-crypto" }
 
 [features]
+dtls = ["busbar-engine/dtls", "busbar-crypto/dtls"]
 test-harness = ["busbar-host/test-harness"]
 release-engine = ["busbar-engine/release-engine"]
 

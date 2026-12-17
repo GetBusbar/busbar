@@ -8,10 +8,10 @@
 //! opened and compiled as boot does (the core's [`crate::Rebuild`]) and its plane servings swapped in whole, or
 //! refused with nothing changed.
 
-use busbar_config::load::DocExt as _;
+use busbar_config::load::{read_with, DocExt as _};
 use std::sync::Arc;
 
-use busbar_engine::store::{CoreStore, Op, Scope};
+use busbar_engine::store::{host_get_sync, CoreStore, Op, Scope};
 use busbar_engine::{Chain, Link};
 use busbar_host::carriers::Request;
 use busbar_host::Image;
@@ -65,19 +65,18 @@ pub(crate) fn global_hooks_of(source: &str) -> Vec<String> {
 /// Loads a persisted `POST /config/apply` overlay `(config, providers)` from `store` when
 /// `base_source` does not set `config.locked: true`. Fails closed on Store read or decode error.
 pub fn load_persisted_config_overlay(
-    store: &Arc<busbar_engine::store::CoreStore>,
+    store: &Arc<CoreStore>,
     base_source: &str,
 ) -> Result<Option<(String, Option<String>)>, String> {
-    let locked = yaml::from_str::<Value>(base_source)
+    if yaml::from_str::<Value>(base_source)
         .ok()
         .and_then(|d| d.get("config")?.get("locked")?.as_bool())
-        == Some(true);
-    if locked {
+        == Some(true)
+    {
         return Ok(None);
     }
-    let Some(raw) =
-        busbar_engine::store::host_get_sync(store, "admin-overlay", "overlay", b"config")
-            .map_err(|why| format!("cannot read persisted config overlay from store: {why}"))?
+    let Some(raw) = host_get_sync(store, "admin-overlay", "overlay", b"config")
+        .map_err(|why| format!("cannot read persisted config overlay from store: {why}"))?
     else {
         return Ok(None);
     };
@@ -99,28 +98,26 @@ pub fn load_persisted_config_overlay(
             return Ok(Some((cfg, prov)));
         }
     }
-    let legacy_prov =
-        busbar_engine::store::host_get_sync(store, "admin-overlay", "overlay", b"providers")
-            .map_err(|w| format!("cannot read legacy providers overlay from store: {w}"))?
-            .map(|b| {
-                String::from_utf8(b)
-                    .map_err(|_| String::from("legacy providers overlay not valid UTF-8"))
-            })
-            .transpose()?;
+    let legacy_prov = host_get_sync(store, "admin-overlay", "overlay", b"providers")
+        .map_err(|w| format!("cannot read legacy providers overlay from store: {w}"))?
+        .map(|b| {
+            String::from_utf8(b)
+                .map_err(|_| String::from("legacy providers overlay not valid UTF-8"))
+        })
+        .transpose()?;
     Ok(Some((text.to_owned(), legacy_prov)))
 }
 
+fn str_list(v: &Value) -> Option<Vec<String>> {
+    v.as_sequence()?
+        .iter()
+        .map(|i| i.as_str().map(str::to_owned))
+        .collect()
+}
+
 fn parse_admin_auth_overlay(bytes: &[u8]) -> Option<Vec<String>> {
-    std::str::from_utf8(bytes)
-        .ok()
-        .and_then(|t| yaml::from_str::<Value>(t).ok())
-        .and_then(|v| v.as_sequence().cloned())
-        .and_then(|s| {
-            s.iter()
-                .map(|i| i.as_str().map(str::to_owned))
-                .collect::<Option<Vec<_>>>()
-        })
-        .filter(|v| !v.is_empty())
+    let text = std::str::from_utf8(bytes).ok()?;
+    str_list(&yaml::from_str::<Value>(text).ok()?).filter(|v| !v.is_empty())
 }
 
 /// Loads a persisted `PUT /admin-auth` overlay from the configured store on boot, rebuilding the admin chain
@@ -133,12 +130,7 @@ pub(crate) fn load_persisted_admin_auth(
         eprintln!("busbar: warning: persisted admin-auth {why}; using config.yaml admin chain");
         None
     };
-    let raw = match busbar_engine::store::host_get_sync(
-        node.store()?,
-        "admin-overlay",
-        "overlay",
-        b"admin_auth",
-    ) {
+    let raw = match host_get_sync(node.store()?, "admin-overlay", "overlay", b"admin_auth") {
         Ok(Some(raw)) => raw,
         Ok(None) => return None,
         Err(why) => return warn(&format!("overlay load failed ({why})")),
@@ -178,10 +170,17 @@ fn same_catalog(a: &str, b: &str) -> bool {
     }
 }
 
-fn to_json(v: &Value) -> String {
+pub(crate) fn to_json(v: &Value) -> String {
     let mut out = String::new();
     busbar_config::load::json(v, &mut out);
     out
+}
+
+pub(crate) fn unknown_field<'a>(doc: &'a Value, allowed: &[&str]) -> Option<&'a str> {
+    doc.as_mapping().into_iter().flatten().find_map(|(k, _)| {
+        let s = k.as_str().unwrap_or_default();
+        (!allowed.contains(&s)).then_some(s)
+    })
 }
 
 /// The chain names of `chain`'s members, in order.
@@ -199,8 +198,7 @@ fn names(chain: &Chain) -> Vec<String> {
 
 /// A JSON array of strings.
 fn strings(items: &[String]) -> String {
-    let quoted: Vec<String> = items.iter().map(|item| quote(item)).collect();
-    format!("[{}]", quoted.join(","))
+    format!("[{}]", crate::quoted_join(items))
 }
 
 impl Admin {
@@ -250,28 +248,16 @@ impl Admin {
         let Some(doc) = object(&request.body) else {
             return invalid("expected a JSON object");
         };
-        if let Some((k, _)) = doc
-            .as_mapping()
-            .into_iter()
-            .flatten()
-            .find(|(k, _)| k.as_str() != Some("admin_auth"))
-        {
-            return invalid(&format!(
-                "unknown field `{}`, expected `admin_auth`",
-                k.as_str().unwrap_or_default()
-            ));
+        if let Some(k) = unknown_field(&doc, &["admin_auth"]) {
+            return invalid(&format!("unknown field `{k}`, expected `admin_auth`"));
         }
         let Some(val) = doc.get("admin_auth") else {
             return invalid("missing field `admin_auth`");
         };
-        let Some(items) = val.as_sequence() else {
+        if !val.is_sequence() {
             return invalid("invalid type for `admin_auth`: expected a sequence");
-        };
-        let Some(asked) = items
-            .iter()
-            .map(|i| i.as_str().map(str::to_owned))
-            .collect::<Option<Vec<_>>>()
-        else {
+        }
+        let Some(asked) = str_list(val) else {
             return invalid("invalid type for `admin_auth`: expected a string");
         };
         if asked.is_empty() {
@@ -316,15 +302,9 @@ impl Admin {
         let Some(doc) = object(&request.body) else {
             return malformed("expected a JSON object");
         };
-        if let Some((k, _)) = doc
-            .as_mapping()
-            .into_iter()
-            .flatten()
-            .find(|(k, _)| !matches!(k.as_str(), Some("config" | "providers")))
-        {
+        if let Some(k) = unknown_field(&doc, &["config", "providers"]) {
             return malformed(&format!(
-                "unknown field `{}`, expected `config` or `providers`",
-                k.as_str().unwrap_or_default()
+                "unknown field `{k}`, expected `config` or `providers`"
             ));
         }
         let Some(config) = doc.get("config") else {
@@ -371,16 +351,14 @@ impl Admin {
                 config: &applied_text,
                 providers: providers_text.as_deref(),
             });
-            let settled = match busbar_config::load::read_with(
-                &applied_text,
-                &catalog,
-                self.providers_path.clone(),
-            ) {
+            let path = self.providers_path.clone();
+            let settled = match busbar_config::load::read_with(&applied_text, &catalog, path) {
                 Ok(s) => s,
                 Err(r) => return invalid(r.to_string()),
             };
-            let fut = self.next_with(settled, false, overlay, Some(catalog), Some(request));
-            match Box::pin(fut).await {
+            match Box::pin(self.next_with(settled, false, overlay, Some(catalog), Some(request)))
+                .await
+            {
                 Ok(v) => v,
                 Err(refused) => return refused,
             }
@@ -449,16 +427,8 @@ impl Admin {
             return Err(err);
         }
         let next_doc = yaml::from_str::<Value>(&settled.source.0).unwrap_or(Value::Null);
-        if !self.live().source.0.is_empty()
-            && !yaml::same_tree(
-                self.live_doc().get("issuer").unwrap_or(&Value::Null),
-                next_doc.get("issuer").unwrap_or(&Value::Null),
-            )
-        {
-            return Err(Answer::conflict(
-                "restart_required",
-                "issuer changes require a restart",
-            ));
+        if let Some(reason) = restart_required_reason(&self.live(), &settled, &next_doc) {
+            return Err(Answer::conflict("restart_required", reason));
         }
         // The signing key it names is read before anything is swapped: one that does not resolve refuses it.
         let signer = busbar_engine::tokens::Signer::configured(&settled).map_err(invalid)?;
@@ -595,12 +565,9 @@ impl Admin {
             config: &text,
             providers: (!disk.is_empty()).then_some(disk.as_str()),
         });
-        match busbar_config::load::read_with(&text, &disk, self.providers_path.clone()) {
-            Ok(settled) => {
-                Box::pin(self.next_with(settled, clear_admin_auth, overlay, None, caller_req)).await
-            }
-            Err(refusal) => Err(invalid(refusal.to_string())),
-        }
+        let settled = read_with(&text, &disk, self.providers_path.clone())
+            .map_err(|r| invalid(r.to_string()))?;
+        Box::pin(self.next_with(settled, clear_admin_auth, overlay, None, caller_req)).await
     }
 
     /// Restores a recorded version's hook map into the live configuration.
@@ -727,11 +694,7 @@ pub(crate) fn kinds(
     }
     let kind = route.strip_prefix("/kinds/")?.strip_suffix("/instances")?;
     if !matches!(kind, "transport" | "store") {
-        return Some(Answer::refuse(
-            404,
-            "unknown_resource",
-            format!("kind `{kind}` not found"),
-        ));
+        return Some(Answer::unknown(format!("kind `{kind}` not found")));
     }
     let rows: Vec<String> = instances
             .iter()
@@ -747,10 +710,7 @@ pub(crate) fn kinds(
                 )
             })
             .collect();
-    Some(Answer::new(
-        200,
-        format!(r#"{{"items":[{}],"next_cursor":null}}"#, rows.join(",")),
-    ))
+    Some(Answer::page(&rows))
 }
 
 /// rc1's `NO_WRITABLE_OVERLAY_MSG` refusal for `config.locked: true`.
@@ -824,11 +784,7 @@ impl Admin {
                 Err(e) => return e,
             },
         };
-        match busbar_config::load::read_with(
-            &to_json(config),
-            &catalog,
-            self.providers_path.clone(),
-        ) {
+        match read_with(&to_json(config), &catalog, self.providers_path.clone()) {
             Ok(s) => settled_err(&s).unwrap_or_else(|| Answer::new(200, r#"{"valid":true}"#)),
             Err(r) => invalid(r.to_string()),
         }
@@ -1054,16 +1010,14 @@ impl Admin {
                     return self.cleared_answer(section, true, self.groups.publish());
                 }
                 let clear_op = had_overlay.then_some(OverlayOp::Clear);
-                let settled = match busbar_config::load::read_with(
-                    &self.boot_source,
-                    &disk,
-                    self.providers_path.clone(),
-                ) {
+                let path = self.providers_path.clone();
+                let settled = match busbar_config::load::read_with(&self.boot_source, &disk, path) {
                     Ok(s) => s,
                     Err(r) => return invalid(r.to_string()),
                 };
-                let fut = self.next_with(settled, false, clear_op, Some(disk), Some(request));
-                match Box::pin(fut).await {
+                match Box::pin(self.next_with(settled, false, clear_op, Some(disk), Some(request)))
+                    .await
+                {
                     Ok(v) => self.cleared_answer(section, true, v),
                     Err(e) => e,
                 }
@@ -1077,11 +1031,7 @@ impl Admin {
                 };
                 self.cleared_answer(section, changed, v)
             }
-            _ => Answer::refuse(
-                404,
-                "unknown_resource",
-                format!("overlay section `{section}` not found"),
-            ),
+            _ => Answer::unknown(format!("overlay section `{section}` not found")),
         }
     }
 
@@ -1127,20 +1077,11 @@ impl Admin {
                     settings_keys_json(cfg),
                 ),
             ),
-            Some("schema") => self
-                .hook_schemas
-                .iter()
-                .find(|(n, _)| n == name || (!module.is_empty() && n == module))
-                .map_or_else(
-                    || {
-                        Answer::refuse(
-                            501,
-                            "not_implemented",
-                            format!("hook `{name}` does not expose a configuration schema"),
-                        )
-                    },
-                    |(_, schema)| Answer::new(200, schema.clone()),
-                ),
+            Some("schema") => Answer::refuse(
+                501,
+                "not_implemented",
+                format!("hook `{name}` does not expose a configuration schema"),
+            ),
             _ => return None,
         })
     }
@@ -1299,12 +1240,53 @@ enum OverlayOp<'a> {
 }
 
 fn encode_overlay_bundle(cfg: &str, prov: Option<&str>) -> Vec<u8> {
-    let p = prov.map_or_else(|| "null".to_owned(), quote);
+    let p = crate::opt_quote(prov);
     format!(
         r#"{{"__busbar_overlay_bundle":1,"config":{},"providers":{p}}}"#,
         quote(cfg)
     )
     .into_bytes()
+}
+
+fn restart_required_reason(
+    live: &Live,
+    settled: &busbar_config::Settled,
+    next_doc: &Value,
+) -> Option<&'static str> {
+    if live.source.0.is_empty() {
+        return None;
+    }
+    let live_doc = yaml::from_str::<Value>(&live.source.0).unwrap_or(Value::Null);
+    let next_mtls = !matches!(next_doc.get("admin_require_mtls"), Some(Value::Bool(false)));
+    let (lp, np) = (&live.plugins, &settled.plugins);
+    let same_plugins = lp.enabled == np.enabled
+        && lp.dir == np.dir
+        && lp.allow_untrusted == np.allow_untrusted
+        && lp.fips_strict == np.fips_strict
+        && lp.publishers == np.publishers
+        && lp.min_versions == np.min_versions
+        && lp.fetch == np.fetch;
+    if !yaml::same_tree(
+        live_doc.get("issuer").unwrap_or(&Value::Null),
+        next_doc.get("issuer").unwrap_or(&Value::Null),
+    ) {
+        Some("issuer changes require a restart")
+    } else if !yaml::same_tree(
+        live_doc.get("store").unwrap_or(&Value::Null),
+        next_doc.get("store").unwrap_or(&Value::Null),
+    ) {
+        Some("store changes require a restart")
+    } else if live.listeners.0 != settled.listen || live.listeners.1 != settled.admin_listen {
+        Some("listener changes require a restart")
+    } else if live.tls != settled.tls {
+        Some("tls changes require a restart")
+    } else if live.admin_require_mtls != next_mtls {
+        Some("admin_require_mtls changes require a restart")
+    } else if !same_plugins {
+        Some("plugins changes require a restart")
+    } else {
+        None
+    }
 }
 
 fn settled_err(s: &busbar_config::Settled) -> Option<Answer> {
@@ -1356,21 +1338,78 @@ fn settings_keys_json(cfg: &Value) -> String {
         .map_of("settings")
         .map(|m| m.iter().filter_map(|(k, _)| k.as_str()).collect())
         .unwrap_or_default();
-    keys.sort_unstable();
-    keys.into_iter().map(quote).collect::<Vec<_>>().join(",")
+    keys.sort();
+    crate::quoted_join(&keys)
 }
 
-/// Renders one hook admin read item, redacting `config.settings` values and listing sorted `settings_keys`.
+/// The hook stages in pipeline order, each with the words a definition may name it by (as busbar-config reads them).
+const STAGES: [(&str, &[&str]); 4] = [
+    ("route", &["route", "request", "routing"]),
+    ("send", &["send", "pre_send"]),
+    ("output", &["output"]),
+    ("notify", &["notify", "response", "tap", "post"]),
+];
+
+/// A definition member's strings: each string of a list, or the member itself when it is one.
+fn strs_of(member: Option<&Value>) -> Vec<&str> {
+    let list = member.and_then(Value::as_sequence).into_iter().flatten();
+    list.chain(member).filter_map(Value::as_str).collect()
+}
+
+/// Renders one hook as the admin API's flat `HookView`: its definition, never a secret; its `settings` bag as
+/// sorted key names alone.
 pub(crate) fn hook_item_json(name: &str, cfg: &Value) -> String {
-    let mut redacted = cfg.clone();
-    if let Some(map) = redacted.as_mapping_mut() {
-        map.retain(|(k, _)| k.as_str() != Some("settings"));
+    let named = ["stages", "stage", "phase", "phases"];
+    let mut phase: Vec<&str> = Vec::new();
+    for word in strs_of(named.into_iter().find_map(|k| cfg.get(k))) {
+        let stage = STAGES.iter().find(|(_, by)| by.contains(&word));
+        if let Some((stage, _)) = stage.filter(|(s, _)| !phase.contains(s)) {
+            phase.push(*stage);
+        }
     }
+    let mut fires_at = phase.clone();
+    fires_at.sort_by_key(|s| STAGES.iter().position(|(n, _)| n == s));
+    if fires_at.is_empty() {
+        fires_at.push("route");
+    }
+    let grant = ["grant", "prompt", "content"]
+        .into_iter()
+        .find_map(|k| cfg.str_of(k));
+    let prompt = match grant {
+        Some("rw" | "read_write") => "rw",
+        Some("ro" | "read_only") => "ro",
+        _ => "no",
+    };
+    let user = ["no", "ro"][usize::from(matches!(cfg.str_of("user"), Some("ro" | "read_only")))];
+    let mode = cfg.str_of("mode").or_else(|| cfg.str_of("kind"));
+    let tap = cfg
+        .bool_of("tap")
+        .unwrap_or(matches!(mode, Some("tap" | "notify")));
+    let transport = match cfg.str_of("module").or_else(|| cfg.str_of("plugin")) {
+        Some(module) => format!(r#"{{"kind":"plugin","target":{}}}"#, quote(module)),
+        None => r#"{"kind":"none","target":null}"#.to_owned(),
+    };
+    let on_error =
+        cfg.str_of("on_error")
+            .unwrap_or(if prompt == "rw" { "reject" } else { "weighted" });
+    let priority = cfg.u64_of("priority").and_then(|p| u16::try_from(p).ok());
     format!(
-        r#"{{"name":{},"settings_keys":[{}],"config":{}}}"#,
+        r#"{{"name":{},"kind":"{}","transport":{transport},"prompt":"{prompt}","user":"{user}","priority":{},"on_error":{},"on_empty":{},"signals":[{}],"timeout_ms":{},"settings_keys":[{}],"global":{},"default":{},"phase":[{}],"fires_at":[{}],"groups":[{}],"attachments":[]}}"#,
         quote(name),
+        if tap { "tap" } else { "gate" },
+        priority.unwrap_or(0),
+        quote(on_error),
+        crate::opt_quote(cfg.str_of("on_empty")),
+        crate::quoted_join(&strs_of(cfg.get("signals"))),
+        cfg.u64_of("timeout_ms")
+            .filter(|&ms| ms > 0)
+            .unwrap_or(5_000),
         settings_keys_json(cfg),
-        to_json(&redacted)
+        cfg.bool_of("global").unwrap_or(false),
+        cfg.bool_of("default").unwrap_or(false),
+        crate::quoted_join(&phase),
+        crate::quoted_join(&fires_at),
+        crate::quoted_join(&strs_of(cfg.get("groups"))),
     )
 }
 
@@ -1432,5 +1471,139 @@ mod tests {
             strings(&[String::from("a"), String::from("b\"")]),
             r#"["a","b\""]"#
         );
+    }
+
+    #[test]
+    fn reload_refuses_restart_only_keys_with_409_and_keeps_live_config() {
+        let dir = std::env::temp_dir().join(format!(
+            "busbar-admin-reload-409-{}-{}",
+            std::process::id(),
+            busbar_crypto::u64().unwrap_or(1)
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let cfg = dir.join("config.yaml");
+        let base = concat!(
+            "config_version: 1\n",
+            "listen: \"127.0.0.1:8080\"\n",
+            "admin_listen: \"127.0.0.1:8081\"\n",
+            "admin_require_mtls: true\n",
+            "store:\n  module: memory\n  settings: {}\n",
+            "plugins:\n  enabled: false\n  dir: \"/tmp/busbar-plugins-a\"\n",
+            "auth:\n  chain: [anonymous]\n  admin_auth: [anonymous]\n",
+            "log: info\n",
+        );
+        std::fs::write(&cfg, base).expect("write base config");
+        let settled = busbar_config::load(&cfg, None).expect("base config settles");
+        let node = Arc::new(busbar_engine::Node::default());
+        let admin = Admin::new(
+            Arc::clone(&node),
+            Chain(vec![Link::Anonymous]),
+            &settled,
+            "1.6.0",
+            false,
+        )
+        .reloading(cfg.clone(), None)
+        .rebuilding(|_| {
+            Ok((
+                Vec::new(),
+                Chain(vec![Link::Anonymous]),
+                Chain(vec![Link::Anonymous]),
+            ))
+        });
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+
+        let cases = [
+            (
+                "store module",
+                base.replace(
+                    "store:\n  module: memory\n  settings: {}\n",
+                    "store:\n  module: sqlite\n  settings: {db_path: \"/tmp/a.db\"}\n",
+                ),
+            ),
+            (
+                "store settings",
+                base.replace(
+                    "store:\n  module: memory\n  settings: {}\n",
+                    "store:\n  module: memory\n  settings: {max_keys: 10}\n",
+                ),
+            ),
+            (
+                "listen",
+                base.replace("listen: \"127.0.0.1:8080\"", "listen: \"127.0.0.1:9080\""),
+            ),
+            (
+                "admin_listen",
+                base.replace(
+                    "admin_listen: \"127.0.0.1:8081\"",
+                    "admin_listen: \"127.0.0.1:9081\"",
+                ),
+            ),
+            (
+                "tls",
+                format!(
+                    "{base}tls:\n  cert: {{file: \"/tmp/c.pem\"}}\n  key: {{file: \"/tmp/k.pem\"}}\n"
+                ),
+            ),
+            (
+                "admin_tls",
+                format!(
+                    "{base}admin_tls:\n  cert: {{file: \"/tmp/c.pem\"}}\n  key: {{file: \"/tmp/k.pem\"}}\n  client_ca: {{file: \"/tmp/ca.pem\"}}\n"
+                ),
+            ),
+            (
+                "admin_require_mtls",
+                base.replace("admin_require_mtls: true", "admin_require_mtls: false"),
+            ),
+            (
+                "plugins enabled",
+                base.replace("enabled: false", "enabled: true"),
+            ),
+            (
+                "plugins dir",
+                base.replace("/tmp/busbar-plugins-a", "/tmp/busbar-plugins-b"),
+            ),
+            (
+                "issuer",
+                format!("{base}issuer:\n  access_token_ttl_secs: 300\n"),
+            ),
+        ];
+
+        for (label, candidate) in cases {
+            std::fs::write(&cfg, &candidate).expect("write candidate");
+            let answer = rt.block_on(admin.reload());
+            assert_eq!(
+                answer.status, 409,
+                "changing {label} on reload must return 409 restart_required, got {} {}",
+                answer.status, answer.body
+            );
+            assert_eq!(
+                answer.refusal.as_ref().map(|r| r.0),
+                Some("restart_required"),
+                "changing {label} must return restart_required code, got {:?}",
+                answer.refusal
+            );
+            assert_eq!(
+                admin.live().source.0,
+                base,
+                "failed reload for {label} must leave live config intact"
+            );
+        }
+
+        // Safe hot-reloadable change (log level + groups) still succeeds with 200.
+        let safe = format!("{base}groups:\n  team-a: {{}}\n").replace("log: info", "log: debug");
+        std::fs::write(&cfg, &safe).expect("write safe config");
+        let ok = rt.block_on(admin.reload());
+        assert_eq!(
+            ok.status, 200,
+            "safe reload must succeed, got {} {}",
+            ok.status, ok.body
+        );
+        assert!(admin.live().source.0.contains("team-a"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -20,7 +20,7 @@
 //! store answers the verdict it recorded, never applying it twice.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use busbar_host::store::{
     AttemptId, CandidateHead, Condition, Failure, Mutation, ReadOut, ScanOut, ScanRequest, Store,
@@ -28,8 +28,6 @@ use busbar_host::store::{
 };
 use busbar_plugin_sdk::secure::SecureVec;
 
-/// The instance record namespace (rc1 `host_records::RECORDS`).
-pub const RECORDS: [u8; 16] = *b"busbar.records1\0";
 /// Core's host-private record namespace (rc1 `host_records::HOST_RECORDS`).
 pub const HOST_RECORDS: [u8; 16] = *b"busbar.hostrec1\0";
 /// The plugin-records schema (rc1 `plugin_records::store::RECORDS`).
@@ -119,11 +117,6 @@ impl Scope {
         Ok(Self { owner, scope })
     }
 
-    /// `instance`'s scope in the instance record namespace (rc1 `ScopedStore::authorized`).
-    pub fn records(instance: &str) -> Result<Self, StoreError> {
-        Self::new(RECORDS, instance)
-    }
-
     /// `instance`'s scope in core's host-private namespace (rc1 `ScopedStore::host_private`).
     pub fn host_private(instance: &str) -> Result<Self, StoreError> {
         Self::new(HOST_RECORDS, instance)
@@ -175,13 +168,17 @@ pub fn plugin_key(caller: Option<&[u8; 32]>, key: &[u8]) -> Vec<u8> {
     out
 }
 
+fn pack_envelope(ver: u8, expires_at: u64, body: &[u8]) -> SecureVec {
+    let mut out = SecureVec::default();
+    out.extend_from_slice(&[ver]);
+    out.extend_from_slice(&expires_at.to_be_bytes());
+    out.extend_from_slice(body);
+    out
+}
+
 /// A plugin record's stored value (rc1 `envelope`): `1 ‖ expires_at (u64 BE) ‖ value`.
 pub fn envelope(expires_at: u64, value: &[u8]) -> SecureVec {
-    let mut out = SecureVec::default();
-    out.extend_from_slice(&[1]);
-    out.extend_from_slice(&expires_at.to_be_bytes());
-    out.extend_from_slice(value);
-    out
+    pack_envelope(1, expires_at, value)
 }
 
 /// A stored plugin record opened (rc1 `opened`): `(expires_at, sealed, body)`; `None` for bytes no owner of the
@@ -295,11 +292,7 @@ pub fn plugin_binding(
 
 /// A sealed plugin record's stored value (rc1 `sealed_envelope`): `2 ‖ expires_at (u64 BE) ‖ sealed`.
 pub fn sealed_envelope(expires_at: u64, sealed: &[u8]) -> SecureVec {
-    let mut out = SecureVec::default();
-    out.extend_from_slice(&[2]);
-    out.extend_from_slice(&expires_at.to_be_bytes());
-    out.extend_from_slice(sealed);
-    out
+    pack_envelope(2, expires_at, sealed)
 }
 
 /// One operation of a commit: a condition the store judges, or a write it applies, all together or none.
@@ -358,8 +351,6 @@ pub struct CoreStore {
     slots: Mutex<Vec<(u32, u64)>>,
     /// The claim attempts kept across a cancelled or uncertain send, by logical claim (rc1's logical custody).
     parked: Mutex<HashMap<[u8; 32], Parked>>,
-    /// The dataset's restore band second (`None`: never restored), read once.
-    restored_at: OnceLock<Option<u64>>,
 }
 
 /// A slot taken from the free list, its sequence spent; given back when dropped.
@@ -387,7 +378,6 @@ impl CoreStore {
             writer,
             slots: Mutex::new((0..SLOTS).rev().map(|slot| (slot, 1)).collect()),
             parked: Mutex::new(HashMap::new()),
-            restored_at: OnceLock::new(),
         })
     }
 
@@ -795,47 +785,6 @@ impl CoreStore {
         ))
     }
 
-    /// [`CoreStore::redeem`] for a SINGLE-USE claim guarding something outside the store (rc1's `redeem_since`):
-    /// `issued_at` (store seconds) is the earliest instant an earlier spend of the token could still bind this one.
-    /// After a detected store restore (the dataset's restore band, rc1's `busbar.restore.v1` `band` row in the
-    /// `busbar.boot` scope, read once), a claim binding back to before the restore was detected may have been spent in
-    /// the window the restore lost: it is `AlreadyClaimed` and nothing is written.
-    pub async fn redeem_since(
-        &self,
-        owner: &str,
-        kind: &str,
-        token: &str,
-        issued_at: u64,
-        expires_at: u64,
-        effect: &[Op<'_>],
-    ) -> Result<Claim, StoreError> {
-        let restored_at = match self.restored_at.get() {
-            Some(at) => *at,
-            None => {
-                let scope = Scope::host_private("busbar.boot")?;
-                let band = self.get(&scope, "busbar.restore.v1", b"band").await?;
-                let at = match band.as_ref().map(SecureVec::as_slice) {
-                    None => None,
-                    Some(row) => match (row.get(..8), row.get(8..)) {
-                        (Some(epoch), Some(at))
-                            if row.len() == 16 && epoch.iter().any(|b| *b != 0) =>
-                        {
-                            Some(u64::from_be_bytes(
-                                at.try_into().map_err(|_| StoreError::Corrupt)?,
-                            ))
-                        }
-                        _ => return Err(StoreError::Corrupt),
-                    },
-                };
-                *self.restored_at.get_or_init(|| at)
-            }
-        };
-        if restored_at.is_some_and(|at| issued_at < at) {
-            return Ok(Claim::AlreadyClaimed);
-        }
-        self.redeem(owner, kind, token, expires_at, effect).await
-    }
-
     /// The logical claim `logical`'s attempt kept: a slot leased and an operation id minted for it.
     fn park(
         &self,
@@ -1131,18 +1080,140 @@ pub fn check(
     })
 }
 
-/// The node's store: the linked store image `settled`'s `store:` section names (its `module`: an image's stamp name,
-/// its alias, or either without its `busbar-store-`/`store-` prefix), opened with its `settings`. `Ok(None)`, said
-/// once, when no linked image is that store (a dropped-in store waits for its loader): what needs a store then
-/// refuses rather than keeping state nowhere.
-pub fn open(
-    images: &[busbar_host::Image],
-    settled: &busbar_config::Settled,
-) -> Result<Option<Arc<CoreStore>>, busbar_errors::Refusal> {
-    open_with(images, settled, None)
+/// Core record-format manifest namespaces and 1.5.5 R0 import namespace.
+const FORMAT_NAMESPACE: [u8; 16] = *b"busbar.recfmt1\0\0";
+const RETIRED_FORMAT_NAMESPACE: [u8; 16] = *b"busbar.format1\0\0";
+const IMPORT_NS: [u8; 16] = busbar_plugin_sdk::store::IMPORT_NS;
+const FORMAT_KEY: &[u8] = b"active";
+const STEP_KEY: &[u8] = b"step";
+const RECORD_FORMAT: u32 = 1;
+
+fn check_manifest(bytes: &[u8], dataset: [u8; 16]) -> Result<(), busbar_errors::Refusal> {
+    let bad = |k: &str| {
+        Err(busbar_errors::Refusal::new(
+            9007,
+            format!("Store format admission refused: {k}; core did not write a format manifest"),
+        ))
+    };
+    let u32_at = |at: usize| {
+        bytes
+            .get(at..at + 4)
+            .and_then(|s| s.try_into().ok())
+            .map(u32::from_le_bytes)
+    };
+    let u64_at = |at: usize| {
+        bytes
+            .get(at..at + 8)
+            .and_then(|s| s.try_into().ok())
+            .map(u64::from_le_bytes)
+    };
+    if bytes.len() != 80 {
+        return bad("CORRUPT format manifest");
+    }
+    if bytes.get(..8) != Some(b"BSCFMT1\0".as_slice()) {
+        return bad("UNSUPPORTED format manifest");
+    }
+    let Some(fmt) = u32_at(8) else {
+        return bad("CORRUPT format manifest");
+    };
+    if ![12, 16, 20].into_iter().all(|a| u32_at(a) == Some(fmt))
+        || bytes.get(76..80) != Some(&[0; 4][..])
+    {
+        return bad("CORRUPT format manifest");
+    }
+    let tail = u32_at(72).unwrap_or(u32::MAX);
+    if fmt > RECORD_FORMAT || tail > RECORD_FORMAT {
+        return bad(&format!(
+            "NEWER record format ({fmt}); a newer busbar release wrote this store"
+        ));
+    }
+    if tail != 0
+        || bytes.get(24..40) != Some(dataset.as_slice())
+        || bytes.get(48..64) == Some(&[0; 16][..])
+        || u64_at(40) == Some(0)
+        || u64_at(64) == Some(0)
+    {
+        return bad("CORRUPT format manifest");
+    }
+    if fmt != RECORD_FORMAT {
+        return bad(&format!("UNSUPPORTED record format ({fmt})"));
+    }
+    Ok(())
 }
 
-/// Like [`open`], passing `opening` so network store plugins can use connection NEEDs.
+fn failed(what: &str, e: &StoreError) -> busbar_errors::Refusal {
+    busbar_errors::Refusal::new(9007, format!("{what}: {e:?}"))
+}
+
+async fn admit_format(store: &CoreStore) -> Result<(), busbar_errors::Refusal> {
+    let (key, step) = (FORMAT_KEY.to_vec(), STEP_KEY.to_vec());
+    for _ in 0..3 {
+        let rows = store
+            .read_raw(&[
+                (FORMAT_NAMESPACE, FORMAT_KEY),
+                (RETIRED_FORMAT_NAMESPACE, FORMAT_KEY),
+                (FORMAT_NAMESPACE, STEP_KEY),
+            ])
+            .await
+            .map_err(|e| failed("Store format admission failed", &e))?;
+        if rows.get(1).and_then(Option::as_deref).is_some() {
+            return Err(busbar_errors::Refusal::new(
+                9029,
+                "Store format admission refused: one of the 1.6.0 pre-release builds wrote this \
+                 store; its records are not a format this release reads. Recreate the store and \
+                 import the 1.5.5 data, or run the development build that wrote it; core did not \
+                 stamp a format manifest",
+            ));
+        }
+        if rows.get(2).and_then(Option::as_deref).is_some() {
+            return Err(busbar_errors::Refusal::new(
+                9025,
+                "Store format migration is in progress (`busbar.recfmt1/step` present); wait for \
+                 the active migrator to finish",
+            ));
+        }
+        let imp = store.scan_raw(IMPORT_NS, b"", None).await;
+        let imp = imp.map_err(|e| failed("Store 1.5.5 import check failed", &e))?;
+        if !imp.rows.is_empty() {
+            return Err(busbar_errors::Refusal::new(
+                9007,
+                format!(
+                    "Store contains {} unimported 1.5.5 record(s) in `busbar.import.r0`; refusing \
+                     to open over a 1.5.5 dataset so keys, ledger, usage, and audit history are \
+                     not silently lost; core did not stamp a format manifest or consume 1.5.5 rows",
+                    imp.rows.len()
+                ),
+            ));
+        }
+        if let Some(bytes) = rows.first().and_then(Option::as_deref) {
+            return check_manifest(bytes, store.store().info().dataset);
+        }
+        let mut b = b"BSCFMT1\0".to_vec();
+        b.extend(RECORD_FORMAT.to_le_bytes().repeat(4));
+        b.extend(store.store().info().dataset);
+        b.extend(1u64.to_le_bytes());
+        b.extend(store.writer().1);
+        b.extend(1u64.to_le_bytes());
+        b.extend([0u8; 8]);
+        let cond = [
+            (FORMAT_NAMESPACE, key.clone(), None),
+            (FORMAT_NAMESPACE, step.clone(), None),
+            (RETIRED_FORMAT_NAMESPACE, key.clone(), None),
+        ];
+        let write = [(FORMAT_NAMESPACE, key.clone(), Some(b.as_slice()))];
+        match store.commit_raw(&cond, &write).await {
+            Ok(Outcome::Applied) => return Ok(()),
+            Ok(Outcome::Conflict) => continue,
+            Err(e) => return Err(failed("Store format init failed", &e)),
+        }
+    }
+    Err(busbar_errors::Refusal::new(
+        9007,
+        "Store format admission conflicted after retries",
+    ))
+}
+
+/// Opens the node's store image from `settled`'s `store:` section, passing `opening` so network store plugins can use connection NEEDs.
 pub fn open_with(
     images: &[busbar_host::Image],
     settled: &busbar_config::Settled,
@@ -1156,10 +1227,21 @@ pub fn open_with(
         return Ok(None);
     };
     let accept = busbar_host::egress::Accept(settled.accept(&["store"]));
-    let store = Store::open_with(image, settings.as_bytes(), opening, accept)?;
-    let core = CoreStore::new(store)
-        .map_err(|e| busbar_errors::Refusal::new(9007, format!("store: {e:?}")))?;
-    Ok(Some(Arc::new(core)))
+    let recoverable = at_rest_key(settled).is_some();
+    let store = Store::open_with(image, settings.as_bytes(), opening, accept, recoverable)?;
+    let core = Arc::new(
+        CoreStore::new(store)
+            .map_err(|e| busbar_errors::Refusal::new(9007, format!("store: {e:?}")))?,
+    );
+    let core_c = Arc::clone(&core);
+    std::thread::spawn(move || {
+        let rt = busbar_host::rt::current_thread()
+            .map_err(|e| busbar_errors::Refusal::new(9007, format!("store runtime failed: {e}")))?;
+        rt.block_on(admit_format(&core_c))
+    })
+    .join()
+    .map_err(|_| busbar_errors::Refusal::new(9007, "store worker panicked"))??;
+    Ok(Some(core))
 }
 
 fn run_sync<T, F, Fut>(store: &Arc<CoreStore>, f: F) -> Result<T, String>
@@ -1188,6 +1270,10 @@ pub fn read_principal_head(store: &Arc<CoreStore>) -> Result<Option<String>, Str
     }
 }
 
+fn host_scope(instance: &str) -> Result<Scope, String> {
+    Scope::host_private(instance).map_err(|e| format!("scope: {e:?}"))
+}
+
 /// Reads one host-private record asynchronously on the caller's runtime.
 pub async fn host_get(
     store: &CoreStore,
@@ -1195,7 +1281,7 @@ pub async fn host_get(
     schema: &str,
     key: &[u8],
 ) -> Result<Option<Vec<u8>>, String> {
-    let scope = Scope::host_private(instance).map_err(|e| format!("scope: {e:?}"))?;
+    let scope = host_scope(instance)?;
     store
         .get(&scope, schema, key)
         .await
@@ -1231,9 +1317,9 @@ pub fn host_put_sync(
         value.to_vec(),
     );
     run_sync(store, move |store| async move {
-        let scope = Scope::host_private(&instance).map_err(|e| format!("scope: {e:?}"))?;
+        let scope = host_scope(&instance)?;
         let attempt = store
-            .commit_attempt(&[op_put(&scope, &schema, &key, &value)])
+            .commit_attempt(&[op_write(&scope, &schema, &key, Some(&value))])
             .map_err(|e| format!("store commit build failed: {e:?}"))?;
         store
             .redrive(&attempt)
@@ -1255,25 +1341,16 @@ fn op_cond<'a>(scope: &'a Scope, schema: &'a str, key: &'a [u8], val: Option<&'a
     }
 }
 
-fn op_put<'a>(scope: &'a Scope, schema: &'a str, key: &'a [u8], value: &'a [u8]) -> Op<'a> {
-    Op::Put {
-        scope,
-        schema,
-        key,
-        value,
+fn op_write<'a>(scope: &'a Scope, schema: &'a str, key: &'a [u8], val: Option<&'a [u8]>) -> Op<'a> {
+    match val {
+        Some(value) => Op::Put {
+            scope,
+            schema,
+            key,
+            value,
+        },
+        None => Op::Delete { scope, schema, key },
     }
-}
-
-/// Conditionally writes one host-private record synchronously (`expected: None` requires absent).
-pub fn host_cas_sync(
-    store: &Arc<CoreStore>,
-    instance: &str,
-    schema: &str,
-    key: &[u8],
-    expected: Option<&[u8]>,
-    value: &[u8],
-) -> Result<bool, String> {
-    host_cas_batch_sync(store, &[(instance, schema, key, expected, value)])
 }
 
 /// One host-private CAS write: `(instance, schema, key, expected, value)`.
@@ -1308,19 +1385,12 @@ type OwnedCasOp = (String, String, Vec<u8>, Option<Vec<u8>>, Option<Vec<u8>>);
 async fn host_cas_ops_async(store: &CoreStore, owned: &[OwnedCasOp]) -> Result<bool, String> {
     let scopes: Vec<_> = owned
         .iter()
-        .map(|(i, ..)| Scope::host_private(i).map_err(|e| format!("scope: {e:?}")))
+        .map(|(i, ..)| host_scope(i))
         .collect::<Result<_, _>>()?;
     let mut ops = Vec::with_capacity(owned.len() * 2);
     for (sc, (_, schema, key, exp, val)) in scopes.iter().zip(owned) {
         ops.push(op_cond(sc, schema, key, exp.as_deref()));
-        ops.push(match val {
-            Some(v) => op_put(sc, schema, key, v),
-            None => Op::Delete {
-                scope: sc,
-                schema,
-                key,
-            },
-        });
+        ops.push(op_write(sc, schema, key, val.as_deref()));
     }
     Ok(store
         .commit(&ops)
@@ -1366,30 +1436,41 @@ fn host_cas_ops_sync(store: &Arc<CoreStore>, owned: Vec<OwnedCasOp>) -> Result<b
     })
 }
 
+/// Streams all host-private records under `(instance, schema)` asynchronously, folding each row into `state`.
+pub async fn host_scan_fold<T>(
+    store: &CoreStore,
+    instance: &str,
+    schema: &str,
+    mut state: T,
+    mut visit: impl FnMut(&mut T, &[u8], &[u8]) -> Result<(), String>,
+) -> Result<T, String> {
+    let scope = host_scope(instance)?;
+    let mut after: Option<Vec<u8>> = None;
+    loop {
+        let page = store
+            .scan(&scope, schema, b"", after.as_deref())
+            .await
+            .map_err(|e| format!("store scan failed: {e:?}"))?;
+        for (k, v) in page.rows {
+            visit(&mut state, &k, v.as_slice())?;
+        }
+        let Some(next) = page.next else { break };
+        after = Some(next);
+    }
+    Ok(state)
+}
+
 /// Streams all host-private records under `(instance, schema)` synchronously, folding each row into `state`.
 pub fn host_scan_fold_sync<T: Send + 'static>(
     store: &Arc<CoreStore>,
     instance: &str,
     schema: &str,
-    mut state: T,
-    mut visit: impl FnMut(&mut T, &[u8], &[u8]) -> Result<(), String> + Send + 'static,
+    state: T,
+    visit: impl FnMut(&mut T, &[u8], &[u8]) -> Result<(), String> + Send + 'static,
 ) -> Result<T, String> {
-    let (instance, schema) = (instance.to_owned(), schema.to_owned());
-    run_sync(store, move |store| async move {
-        let scope = Scope::host_private(&instance).map_err(|e| format!("scope: {e:?}"))?;
-        let mut after: Option<Vec<u8>> = None;
-        loop {
-            let page = store
-                .scan(&scope, &schema, b"", after.as_deref())
-                .await
-                .map_err(|e| format!("store scan failed: {e:?}"))?;
-            for (k, v) in page.rows {
-                visit(&mut state, &k, v.as_slice())?;
-            }
-            let Some(next) = page.next else { break };
-            after = Some(next);
-        }
-        Ok(state)
+    let (i, s) = (instance.to_owned(), schema.to_owned());
+    run_sync(store, move |st| async move {
+        host_scan_fold(&st, &i, &s, state, visit).await
     })
 }
 
@@ -1406,7 +1487,46 @@ pub fn check_principal_pending(store: &Arc<CoreStore>) -> Result<Option<Vec<u8>>
     host_get_sync(store, "busbar.principal-namespace", "receipt", b"pending")
 }
 
-/// Claims one replay digest in Store and conditionally deletes swept expired digests only if unrenewed.
+/// Claims one replay digest in Store asynchronously and conditionally deletes swept expired digests only if unrenewed.
+pub async fn host_claim_replay(
+    store: &CoreStore,
+    digest: [u8; 32],
+    now: u64,
+    until: u64,
+    expired: Vec<([u8; 32], u64)>,
+) -> Result<bool, String> {
+    let val = until.to_be_bytes();
+    let prev = host_get(store, "busbar.replay", "replay.v1", &digest).await?;
+    if let Some(ref raw) = prev {
+        let held = <[u8; 8]>::try_from(raw.as_slice())
+            .map(u64::from_be_bytes)
+            .unwrap_or(u64::MAX);
+        if held > now {
+            return Ok(false);
+        }
+    }
+    let scope = host_scope("busbar.replay")?;
+    let applied = store
+        .commit(&[
+            op_cond(&scope, "replay.v1", &digest, prev.as_deref()),
+            op_write(&scope, "replay.v1", &digest, Some(&val)),
+        ])
+        .await
+        .map_err(|e| format!("store write: {e:?}"))?
+        == Outcome::Applied;
+    for (old, old_exp) in expired.into_iter().filter(|(o, _)| *o != digest) {
+        let exp_bytes = old_exp.to_be_bytes();
+        let _ = store
+            .commit(&[
+                op_cond(&scope, "replay.v1", &old, Some(&exp_bytes)),
+                op_write(&scope, "replay.v1", &old, None),
+            ])
+            .await;
+    }
+    Ok(applied)
+}
+
+/// Claims one replay digest in Store synchronously and conditionally deletes swept expired digests only if unrenewed.
 pub fn host_claim_replay_sync(
     store: &Arc<CoreStore>,
     digest: [u8; 32],
@@ -1414,40 +1534,8 @@ pub fn host_claim_replay_sync(
     until: u64,
     expired: Vec<([u8; 32], u64)>,
 ) -> Result<bool, String> {
-    let val = until.to_be_bytes();
-    run_sync(store, move |store| async move {
-        let prev = host_get(&store, "busbar.replay", "replay.v1", &digest).await?;
-        if let Some(ref raw) = prev {
-            let held = <[u8; 8]>::try_from(raw.as_slice())
-                .map(u64::from_be_bytes)
-                .unwrap_or(u64::MAX);
-            if held > now {
-                return Ok(false);
-            }
-        }
-        let scope = Scope::host_private("busbar.replay").map_err(|e| format!("scope: {e:?}"))?;
-        let applied = store
-            .commit(&[
-                op_cond(&scope, "replay.v1", &digest, prev.as_deref()),
-                op_put(&scope, "replay.v1", &digest, &val),
-            ])
-            .await
-            .map_err(|e| format!("store write: {e:?}"))?
-            == Outcome::Applied;
-        for (old, old_exp) in expired.into_iter().filter(|(o, _)| *o != digest) {
-            let exp_bytes = old_exp.to_be_bytes();
-            let _ = store
-                .commit(&[
-                    op_cond(&scope, "replay.v1", &old, Some(&exp_bytes)),
-                    Op::Delete {
-                        scope: &scope,
-                        schema: "replay.v1",
-                        key: &old,
-                    },
-                ])
-                .await;
-        }
-        Ok(applied)
+    run_sync(store, move |st| async move {
+        host_claim_replay(&st, digest, now, until, expired).await
     })
 }
 
@@ -1475,20 +1563,16 @@ pub fn commit_principal_cas(
             }
             PendingMode::ClearIfPresent(Some(prev)) => {
                 ops.push(op_cond(&scope, "receipt", b"pending", Some(prev)));
-                ops.push(Op::Delete {
-                    scope: &scope,
-                    schema: "receipt",
-                    key: b"pending",
-                });
+                ops.push(op_write(&scope, "receipt", b"pending", None));
             }
         }
         if let Some(ref ep) = epoch_bytes {
             ops.push(op_cond(&scope, "epoch", ep, None));
-            ops.push(op_put(&scope, "epoch", ep, &head_bytes));
+            ops.push(op_write(&scope, "epoch", ep, Some(&head_bytes)));
         }
-        ops.push(op_put(&scope, "receipt", b"head", &head_bytes));
+        ops.push(op_write(&scope, "receipt", b"head", Some(&head_bytes)));
         for (schema, key, value) in &extra {
-            ops.push(op_put(&scope, schema, key, value));
+            ops.push(op_write(&scope, schema, key, Some(value)));
         }
         match store.commit(&ops).await {
             Ok(Outcome::Applied) => Ok(()),
@@ -1863,36 +1947,15 @@ impl PluginRecords {
             }
             let mut native: Vec<Op<'_>> = Vec::with_capacity(seen.len() + ops.len());
             for (key, raw) in seen.iter().zip(&observed) {
-                native.push(match raw {
-                    Some(raw) => Op::Exact {
-                        scope: &scope,
-                        schema: PLUGIN_RECORDS,
-                        key,
-                        value: raw,
-                    },
-                    None => Op::Absent {
-                        scope: &scope,
-                        schema: PLUGIN_RECORDS,
-                        key,
-                    },
-                });
+                native.push(op_cond(&scope, PLUGIN_RECORDS, key, raw.as_deref()));
             }
             for ((op, key), value) in ops.iter().zip(&keys).zip(&stored) {
                 match (op, value) {
                     (RecOp::Put { .. }, Some(value)) => {
-                        native.push(Op::Put {
-                            scope: &scope,
-                            schema: PLUGIN_RECORDS,
-                            key,
-                            value,
-                        });
+                        native.push(op_write(&scope, PLUGIN_RECORDS, key, Some(value)));
                     }
                     (RecOp::Del { .. }, _) => {
-                        native.push(Op::Delete {
-                            scope: &scope,
-                            schema: PLUGIN_RECORDS,
-                            key,
-                        });
+                        native.push(op_write(&scope, PLUGIN_RECORDS, key, None));
                     }
                     _ => {}
                 }
@@ -1934,87 +1997,64 @@ pub fn commit_ops(raw: &[u8]) -> Result<Vec<RecOp<'_>>, RecordsDenied> {
     Ok(ops)
 }
 
-impl busbar_host::needs::Records for PluginRecords {
+use busbar_host::needs::{Answer, Records as NeedRecords};
+
+impl NeedRecords for PluginRecords {
     fn get<'a>(
         &'a self,
-        plugin: &'a str,
-        name: &'a str,
-        key: &'a [u8],
-        sealed: bool,
-    ) -> busbar_host::needs::Answer<'a, Option<SecureVec>> {
-        Box::pin(PluginRecords::get(self, (plugin, name), None, key, sealed))
+        p: &'a str,
+        n: &'a str,
+        k: &'a [u8],
+        s: bool,
+    ) -> Answer<'a, Option<SecureVec>> {
+        Box::pin(Self::get(self, (p, n), None, k, s))
     }
 
     fn put<'a>(
         &'a self,
-        plugin: &'a str,
-        name: &'a str,
-        key: &'a [u8],
-        value: &'a [u8],
-        ttl_s: u64,
-        sealed: bool,
-    ) -> busbar_host::needs::Answer<'a, ()> {
-        Box::pin(self.write((plugin, name), None, key, Some((value, ttl_s, sealed))))
+        p: &'a str,
+        n: &'a str,
+        k: &'a [u8],
+        v: &'a [u8],
+        ttl: u64,
+        s: bool,
+    ) -> Answer<'a, ()> {
+        Box::pin(self.write((p, n), None, k, Some((v, ttl, s))))
     }
 
-    fn delete<'a>(
-        &'a self,
-        plugin: &'a str,
-        name: &'a str,
-        key: &'a [u8],
-    ) -> busbar_host::needs::Answer<'a, ()> {
-        Box::pin(self.write((plugin, name), None, key, None))
+    fn delete<'a>(&'a self, p: &'a str, n: &'a str, k: &'a [u8]) -> Answer<'a, ()> {
+        Box::pin(self.write((p, n), None, k, None))
     }
 
     fn claim<'a>(
         &'a self,
-        plugin: &'a str,
-        name: &'a str,
-        key: &'a [u8],
-        value: &'a [u8],
-        ttl_s: u64,
-        sealed: bool,
-    ) -> busbar_host::needs::Answer<'a, bool> {
-        Box::pin(PluginRecords::claim(
-            self,
-            (plugin, name),
-            key,
-            value,
-            ttl_s,
-            sealed,
-        ))
+        p: &'a str,
+        n: &'a str,
+        k: &'a [u8],
+        v: &'a [u8],
+        ttl: u64,
+        s: bool,
+    ) -> Answer<'a, bool> {
+        Box::pin(Self::claim(self, (p, n), k, v, ttl, s))
     }
 
     fn list<'a>(
         &'a self,
-        plugin: &'a str,
-        name: &'a str,
-        prefix: &'a [u8],
-        limit: u32,
-    ) -> busbar_host::needs::Answer<'a, Vec<(Vec<u8>, Vec<u8>)>> {
-        Box::pin(PluginRecords::list(
-            self,
-            (plugin, name),
-            None,
-            prefix,
-            limit,
-        ))
+        p: &'a str,
+        n: &'a str,
+        pref: &'a [u8],
+        lim: u32,
+    ) -> Answer<'a, Vec<(Vec<u8>, Vec<u8>)>> {
+        Box::pin(Self::list(self, (p, n), None, pref, lim))
     }
 
-    fn commit<'a>(
-        &'a self,
-        plugin: &'a str,
-        name: &'a str,
-        raw: &'a [u8],
-    ) -> busbar_host::needs::Answer<'a, (bool, u32)> {
+    fn commit<'a>(&'a self, p: &'a str, n: &'a str, raw: &'a [u8]) -> Answer<'a, (bool, u32)> {
         Box::pin(async move {
             let ops = commit_ops(raw)?;
-            Ok(
-                match PluginRecords::commit(self, (plugin, name), None, &ops).await? {
-                    RecOutcome::Applied => (true, 0),
-                    RecOutcome::Conflict(failed) => (false, failed),
-                },
-            )
+            Ok(match Self::commit(self, (p, n), None, &ops).await? {
+                RecOutcome::Applied => (true, 0),
+                RecOutcome::Conflict(failed) => (false, failed),
+            })
         })
     }
 }

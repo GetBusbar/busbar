@@ -56,3 +56,7 @@ fn a_principal_spends_its_class_budget_per_minute_and_its_first_denial_is_told_a
         Check::Denied { first: true }
     );
 }
+
+/// The admin read views against their OpenAPI schemas (`KeyView.state`, `HookView`).
+#[path = "views_tests.rs"]
+mod views_tests;

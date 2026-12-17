@@ -6,7 +6,6 @@
 
 use busbar_engine::Node;
 use busbar_host::carriers::Request;
-use busbar_host::kinds::method_and_target;
 use busbar_plugin_sdk::records::Records;
 
 use crate::Answer;
@@ -31,8 +30,7 @@ pub(crate) async fn records_wait(node: &Node, query: &str, wait_secs: u64) -> An
 
 pub(crate) fn route(node: &Node, route: &str, request: &Request) -> Option<Answer> {
     let ledger = node.ledger();
-    let (_, target) = method_and_target(Records::new(&request.head));
-    let query = target.split_once('?').map_or("", |(_, q)| q);
+    let query = crate::query_of(Records::new(&request.head));
     match route {
         "/verify" => return Some(Answer::new(200, ledger.verify())),
         "/ledger/checkpoints" => return Some(Answer::new(200, r#"{"checkpoints":[]}"#)),
@@ -58,11 +56,7 @@ pub(crate) fn route(node: &Node, route: &str, request: &Request) -> Option<Answe
             return Some(page_answer(ledger.audit(&eff)));
         }
         "/records" => {
-            if let Some(raw) = query
-                .split('&')
-                .filter_map(|p| p.split_once('='))
-                .find_map(|(k, v)| (k == "wait").then_some(v))
-            {
+            if let Some(raw) = crate::query_param(query, "wait") {
                 match raw.parse::<u64>() {
                     Ok(n @ 1..=30) => {
                         return Some(Answer::streamed(crate::streams::Feed::RecordsWait {

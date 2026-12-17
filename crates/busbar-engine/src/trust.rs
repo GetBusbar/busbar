@@ -680,7 +680,7 @@ impl TrustBook {
             &self.label,
             &fact,
             Decider::Principal(actor),
-            now_secs(),
+            crate::authn::now_s(),
             operation,
         );
         let scope = Scope::host_private(SCOPE).map_err(|_| Undecided::Unkept)?;
@@ -1044,10 +1044,6 @@ pub(crate) fn now_ms() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
-fn now_secs() -> u64 {
-    crate::authn::now_s()
-}
-
 /// `text` as a JSON string.
 fn string(text: &str) -> String {
     json::to_string(text).unwrap_or_else(|_| "\"\"".to_owned())
@@ -1269,7 +1265,7 @@ impl TrustBook {
     /// The latched Verify refusals whose window has passed (every one, at the drain) with repeats held back: one row
     /// resource each, carrying its count (rc1's once-a-minute sweep and its last pass).
     pub(crate) fn sweep(&self, drain: bool) -> Vec<String> {
-        crate::lock_of(&self.unverified).owed(now_secs(), drain)
+        crate::lock_of(&self.unverified).owed(crate::authn::now_s(), drain)
     }
 }
 
@@ -1368,7 +1364,7 @@ impl TrustBook {
 
     /// The destination_unverified row resource for a Verify refusal of `dest` (`why`), when its latch writes one.
     pub(crate) fn unverified(&self, plane: &str, dest: &str, why: &str) -> Option<String> {
-        crate::lock_of(&self.unverified).admit(now_secs(), plane, dest, why)
+        crate::lock_of(&self.unverified).admit(crate::authn::now_s(), plane, dest, why)
     }
 }
 

@@ -121,9 +121,9 @@ public = "true"
 
 [[suite]]
 id = "tlsfuzzer"
-repo = "GetBusbar/busbar-transport-http"
+repo = "GetBusbar/busbar"
 standard = "TLS 1.2/1.3 protocol behaviour (tlsfuzzer)"
-plan = "upstream tlsfuzzer scripts run as provided against the engine's TLS through busbar-transport-http"
+plan = "upstream tlsfuzzer scripts run as provided directly against busbar-host's production TLS listener and carrier"
 tier = "conformant"
 origin = "third-party"
 instrument = "tlsfuzzer, run as its authors ship it"

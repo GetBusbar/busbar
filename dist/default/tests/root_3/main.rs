@@ -75,6 +75,9 @@ mod e2e_trust_reload_refused;
 #[path = "../e2e_unauthenticated.rs"]
 mod e2e_unauthenticated;
 
+#[path = "../e2e_unknown_grant_403.rs"]
+mod e2e_unknown_grant_403;
+
 #[path = "../e2e_unverified_dialect.rs"]
 mod e2e_unverified_dialect;
 

@@ -63,13 +63,10 @@ impl Grants {
                         out.push((term.clone(), vec![ALL.to_owned()]));
                     }
                     Reach::Listed => {
-                        let at = match out.iter().position(|(t, _)| t == term) {
-                            Some(at) => at,
-                            None => {
-                                out.push((term.clone(), Vec::new()));
-                                out.len() - 1
-                            }
-                        };
+                        let at = out.iter().position(|(t, _)| t == term).unwrap_or_else(|| {
+                            out.push((term.clone(), Vec::new()));
+                            out.len() - 1
+                        });
                         if let Some((_, held)) = out.get_mut(at) {
                             if !held.iter().any(|h| h == ALL) {
                                 for name in names {
@@ -134,14 +131,7 @@ impl Grants {
 
     /// Whether the grant reaches `name` of the plane whose root term is `term`.
     pub fn permits(&self, term: &str, name: &str) -> bool {
-        if term.is_empty() || name.is_empty() {
-            return false;
-        }
-        match self.reach(term) {
-            Reach::All => true,
-            Reach::Listed => self.names(term).any(|n| n == name),
-            Reach::None => false,
-        }
+        !term.is_empty() && !name.is_empty() && self.reaches_any(term, |n| n == name)
     }
 
     /// Whether the grant reaches any name of the plane `term` at all (judged before the plane is asked).

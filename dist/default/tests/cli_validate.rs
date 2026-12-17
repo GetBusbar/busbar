@@ -83,8 +83,8 @@ fn the_published_benchmark_catalog_is_accepted_and_its_open_relay_refused() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// Unstamped 1.5.5 configs are refused by `busbar --validate` with guidance to run `busbar-migrate`
-/// (writing nothing), and validate cleanly once `busbar-migrate` upgrades them.
+/// Unstamped 1.5.5 configs validate in memory as boot migrates them (printing `migration:` lines
+/// and writing nothing to disk), and continue validating after `busbar-migrate` upgrades them.
 #[cfg(linked_section_pools)]
 #[test]
 fn validate_judges_an_unstamped_1_5_5_config_as_boot_migrates_it() {
@@ -101,14 +101,14 @@ fn validate_judges_an_unstamped_1_5_5_config_as_boot_migrates_it() {
         "mock:\n  protocol: anthropic\n  base_url: \"http://127.0.0.1:9\"\n",
     )
     .unwrap();
-    let (code, _stdout, stderr) = run_busbar(&dir, &["--validate"]);
-    assert_ne!(
+    let (code, stdout, stderr) = run_busbar(&dir, &["--validate"]);
+    assert_eq!(
         code, 0,
-        "unstamped 1.5.5 config is refused before busbar-migrate"
+        "unstamped 1.5.5 config validates in memory: stdout={stdout} stderr={stderr}"
     );
     assert!(
-        stderr.contains("BUSBAR-9007") && stderr.contains("busbar-migrate"),
-        "refusal directs operator to busbar-migrate: {stderr}"
+        stdout.contains("migration:") && stdout.contains("ok: config valid"),
+        "validate reports migration plan and ok: stdout={stdout} stderr={stderr}"
     );
     assert_eq!(
         std::fs::read_to_string(dir.join("config.yaml")).unwrap(),
@@ -143,8 +143,15 @@ fn validate_judges_a_1_5_5_network_listener_with_the_acceptance_boot_writes() {
     let authored = "listen: \"0.0.0.0:0\"\nproviders:\n  mock:\n    api_key: { env: MOCK_KEY }\n\
                     models:\n  test-model:\n    provider: mock\nauth: { chain: [anonymous] }\n";
     std::fs::write(dir.join("config.yaml"), authored).unwrap();
-    let (code, _stdout, stderr) = run_busbar(&dir, &["--validate"]);
-    assert_ne!(code, 0, "unstamped 1.5.5 config is refused: {stderr}");
+    let (code, stdout, stderr) = run_busbar(&dir, &["--validate"]);
+    assert_eq!(
+        code, 0,
+        "unstamped 1.5.5 network listener validates in memory: stdout={stdout} stderr={stderr}"
+    );
+    assert!(
+        stdout.contains("listen_insecure_transport") && stdout.contains("ok: config valid"),
+        "expected carried acceptance report and ok: {stdout}"
+    );
     assert_eq!(
         std::fs::read_to_string(dir.join("config.yaml")).unwrap(),
         authored,

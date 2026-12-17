@@ -50,6 +50,21 @@ a release.
 
 ## How a change lands
 
+### External contributions (GitHub mirror)
+
+The public [GitHub repository](https://github.com/GetBusbar/busbar) is a read-only mirror and does
+not accept pull requests. To submit a code or documentation change from outside the project:
+
+1. Develop against `dev` and sign off every commit with `git commit -s` (`Signed-off-by: Name <email>`,
+   certifying the DCO above).
+2. Generate patch files with `git format-patch origin/dev` (or link a public git branch/patch set)
+   and post them in [GitHub Discussions](https://github.com/GetBusbar/busbar/discussions), stating
+   what changed, why, and how it was tested. No AI attribution.
+3. Maintainers review accepted patches and import them into the canonical repository so they run
+   through the full CI and supply-chain gates before landing on `dev`.
+
+### Maintainer workflow (canonical repository)
+
 1. Branch `lane-<name>` from `origin/dev`. `predev` is retired.
 2. Before you ship, format, lint and run the few tests directly covering the change. Full
    behavior suites and supply-chain checks run in CI. Follow the current
@@ -62,9 +77,11 @@ a release.
 
    Final CI evidence binds fmt, clippy/workspace lints, behavior tests,
    and supply-chain checks (both `cargo deny` and `cargo vet`) to the actual final product revision.
-3. When authorized to commit/push, push the lane and open a PR into `dev`. Inspect the CI result
-   and fix actual failures. QA/main promotion and signed publication require the owner's authority.
-4. The PR body says what changed, why, and the ruling or issue it implements. No AI attribution.
+3. When authorized to commit/push, push the lane and open a merge request into `dev`. Inspect the CI
+   result and fix actual failures. QA/main promotion and signed publication require the owner's
+   authority.
+4. The merge request body says what changed, why, and the ruling or issue it implements. No AI
+   attribution.
 
 ## Fixing a defect: the remediation contract and what every PR is held to
 

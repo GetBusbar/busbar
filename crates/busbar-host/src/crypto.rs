@@ -14,6 +14,14 @@ use busbar_plugin_sdk::host_side::{CryptoOut, HostCrypto, Req, StreamDigest};
 /// PBKDF2 iteration ceiling (§5 `alg::PBKDF2_HMAC_SHA256` and core 2.2 `alg::PBKDF2_HMAC_SHA512`).
 const PBKDF2_ITERATIONS: core::ops::RangeInclusive<u32> = 1..=10_000_000;
 
+/// The linked crypto backend's name and optional root config section (`busbar-config` reads them through host).
+pub const BACKEND: &str = crypto::BACKEND;
+pub const CONFIG_SECTION: Option<&'static str> = crypto::CONFIG_SECTION;
+
+pub fn accept_section(block: Option<&str>) -> Result<(), String> {
+    crypto::accept_section(block).map_err(|e| e.to_string())
+}
+
 /// Whether `raw` is an Ed25519 public key that is a point on the curve (rc1's `signed::root_key` check): config judges a
 /// `trust:` root key with it at load, as the trust book reads it.
 pub fn ed25519_point(raw: &[u8; 32]) -> bool {
@@ -242,6 +250,23 @@ fn aead_seal_explicit(r: &Req<'_>) -> CryptoOut {
     })
 }
 
+type Pbkdf2Op = fn(&[u8], &[u8], u32, &mut [u8]) -> Result<(), Error>;
+type AesCbcOp = fn(&[u8; 32], &[u8; 16], &[u8], &mut [u8]) -> Result<(), Error>;
+
+fn pbkdf2(r: &Req<'_>, len: usize, op: Pbkdf2Op) -> CryptoOut {
+    match u32::try_from(r.param) {
+        Ok(n) if PBKDF2_ITERATIONS.contains(&n) => written(len, |out| op(r.key, r.data, n, out)),
+        _ => CryptoOut::status(cs::INVALID),
+    }
+}
+
+fn aes_cbc(r: &Req<'_>, op: AesCbcOp) -> CryptoOut {
+    match (<&[u8; 32]>::try_from(r.key), <&[u8; 16]>::try_from(r.aux)) {
+        (Ok(key), Ok(iv)) => written(r.data.len(), |out| op(key, iv, r.data, out)),
+        _ => CryptoOut::status(cs::INVALID),
+    }
+}
+
 impl HostCrypto for Core {
     fn crypto(r: &Req<'_>) -> CryptoOut {
         use crypto::rsa::Scheme;
@@ -277,18 +302,8 @@ impl HostCrypto for Core {
             alg::HMAC_SHA384 => fixed(|| crypto::hmac_sha384(r.key, r.data)),
             alg::HMAC_SHA512 => fixed(|| crypto::hmac_sha512(r.key, r.data)),
             alg::HMAC_SHA1 => fixed(|| crypto::legacy::hmac_sha1(r.key, r.data)),
-            alg::PBKDF2_HMAC_SHA256 => match u32::try_from(r.param) {
-                Ok(n) if PBKDF2_ITERATIONS.contains(&n) => {
-                    written(32, |out| crypto::pbkdf2_hmac_sha256(r.key, r.data, n, out))
-                }
-                _ => CryptoOut::status(cs::INVALID),
-            },
-            alg::PBKDF2_HMAC_SHA512 => match u32::try_from(r.param) {
-                Ok(n) if PBKDF2_ITERATIONS.contains(&n) => {
-                    written(64, |out| crypto::pbkdf2_hmac_sha512(r.key, r.data, n, out))
-                }
-                _ => CryptoOut::status(cs::INVALID),
-            },
+            alg::PBKDF2_HMAC_SHA256 => pbkdf2(r, 32, crypto::pbkdf2_hmac_sha256),
+            alg::PBKDF2_HMAC_SHA512 => pbkdf2(r, 64, crypto::pbkdf2_hmac_sha512),
             alg::VERIFY_RS256 => rsa_verify(Scheme::Pkcs1Sha256, r),
             alg::VERIFY_RS384 => rsa_verify(Scheme::Pkcs1Sha384, r),
             alg::VERIFY_RS512 => rsa_verify(Scheme::Pkcs1Sha512, r),
@@ -320,22 +335,8 @@ impl HostCrypto for Core {
                 }),
                 Err(_) => CryptoOut::status(cs::INVALID),
             },
-            alg::AES_CBC_ENCRYPT => {
-                match (<&[u8; 32]>::try_from(r.key), <&[u8; 16]>::try_from(r.aux)) {
-                    (Ok(key), Ok(iv)) => written(r.data.len(), |out| {
-                        crypto::aes_cbc::encrypt(key, iv, r.data, out)
-                    }),
-                    _ => CryptoOut::status(cs::INVALID),
-                }
-            }
-            alg::AES_CBC_DECRYPT => {
-                match (<&[u8; 32]>::try_from(r.key), <&[u8; 16]>::try_from(r.aux)) {
-                    (Ok(key), Ok(iv)) => written(r.data.len(), |out| {
-                        crypto::aes_cbc::decrypt(key, iv, r.data, out)
-                    }),
-                    _ => CryptoOut::status(cs::INVALID),
-                }
-            }
+            alg::AES_CBC_ENCRYPT => aes_cbc(r, crypto::aes_cbc::encrypt),
+            alg::AES_CBC_DECRYPT => aes_cbc(r, crypto::aes_cbc::decrypt),
             alg::RSA_OAEP_SHA1_ENCRYPT => {
                 copied(crypto::legacy::rsa_oaep_sha1_encrypt(r.key, r.data))
             }

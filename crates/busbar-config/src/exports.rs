@@ -162,9 +162,7 @@ pub(crate) fn judge(doc: &Value, refusals: &mut Vec<String>) -> Vec<String> {
 impl Settled {
     /// Configured `export.<name>` instances, in document order.
     pub fn exports(&self) -> Vec<ExportConfig> {
-        let Ok(doc) = document(&self.source.0) else {
-            return Vec::new();
-        };
+        let doc = self.document();
         let Some(instances) = doc.map_of("export") else {
             return Vec::new();
         };

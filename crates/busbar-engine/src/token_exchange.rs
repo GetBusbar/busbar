@@ -43,7 +43,7 @@ const OVER_CEILING: &str =
 const SELF_BINDING_MODE: &str = "user-bound";
 
 /// `POST /auth/token`'s answer for the verified `principal`.
-pub(crate) fn exchange<R: Respond>(node: &Node, principal: &Principal, out: &mut R) {
+pub(crate) async fn exchange<R: Respond>(node: &Node, principal: &Principal, out: &mut R) {
     let (provider, subject, roles, replay) = match principal {
         Principal::Key { .. } | Principal::Delegate { .. } => {
             return refused(out, 400, STATIC_KEY);
@@ -86,7 +86,7 @@ pub(crate) fn exchange<R: Respond>(node: &Node, principal: &Principal, out: &mut
     let exp = now_s().saturating_add(ttl);
     // The identity's replay claim is won last, after every decision that could still refuse.
     if let Some((key, ttl)) = replay {
-        if node.keys().claim_replay(provider, key, *ttl) != Some(true) {
+        if node.keys().claim_replay_async(provider, key, *ttl).await != Some(true) {
             return answer_core(
                 out,
                 401,

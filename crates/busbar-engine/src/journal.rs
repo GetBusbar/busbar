@@ -120,6 +120,7 @@ fn header_bytes(c: Class, n: [u64; 6], len: u32, h: [&[u8; 32]; 3]) -> [u8; HEAD
     b
 }
 
+#[cfg(test)]
 impl Frame {
     /// The frame of `class` carrying `body` as node `node`'s `node_seq`th, linked after `prev`, at `wall` seconds.
     pub fn link(
@@ -146,7 +147,9 @@ impl Frame {
         frame.hash = frame.chain_digest();
         frame
     }
+}
 
+impl Frame {
     /// The header, its chain hash field as the frame holds it.
     fn header(&self) -> Option<[u8; HEADER]> {
         let s = self;
@@ -184,17 +187,13 @@ impl Frame {
         Some((hash, out))
     }
 
-    /// The chain hash this frame's header should carry: SHA-256 over every header byte before it.
-    fn chain_digest(&self) -> [u8; 32] {
-        let header = self.header().unwrap_or([0; HEADER]);
-        busbar_crypto::sha256(header.get(..AT_HASH).unwrap_or_default())
-    }
-
-    /// The frame's bytes on the medium.
-    pub fn encode(&self) -> Option<Vec<u8>> {
-        let mut out = self.header()?.to_vec();
-        out.extend_from_slice(&self.body);
-        Some(out)
+    impl_one! {
+        /// The chain hash this frame's header should carry: SHA-256 over every header byte before it.
+        fn chain_digest(&self) -> [u8; 32] { let header = self.header().unwrap_or([0; HEADER]); busbar_crypto::sha256(header.get(..AT_HASH).unwrap_or_default()) }
+        /// The frame's bytes on the medium.
+        pub fn encode(&self) -> Option<Vec<u8>> { let mut out = self.header()?.to_vec(); out.extend_from_slice(&self.body); Some(out) }
+        /// Whether the body hashes to the digest the frame carries and the header to its chain hash.
+        pub fn verified(&self) -> bool { self.body_hash == busbar_crypto::sha256(&self.body) && self.hash == self.chain_digest() }
     }
 
     /// The frame `bytes` encode, when they are one (magic, version, class, length and reserved bytes checked; the
@@ -225,11 +224,6 @@ impl Frame {
             hash: b32(header, AT_HASH)?,
         })
     }
-
-    /// Whether the body hashes to the digest the frame carries and the header to its chain hash.
-    pub fn verified(&self) -> bool {
-        self.body_hash == busbar_crypto::sha256(&self.body) && self.hash == self.chain_digest()
-    }
 }
 
 /// A body built field by field, in one of rc1's two framings: the journal's (`LE`: numbers in 8 little-endian bytes,
@@ -253,8 +247,13 @@ impl<const LE: bool> Framed<LE> {
         self
     }
 
-    pub fn text(&mut self, value: &str) -> &mut Self {
-        self.bytes(value.as_bytes())
+    impl_one! {
+        pub fn text(&mut self, value: &str) -> &mut Self { self.bytes(value.as_bytes()) }
+        pub fn opt_text(&mut self, value: Option<&str>) -> &mut Self { match value { None => self.num(0), Some(value) => self.num(1).text(value) } }
+        pub fn clear(&mut self) { self.0.clear(); }
+        pub fn as_slice(&self) -> &[u8] { &self.0 }
+        pub fn extend(&mut self, raw: &[u8]) { self.0.extend_from_slice(raw); }
+        pub fn finish(self) -> Vec<u8> { self.0 }
     }
 
     pub fn num(&mut self, value: u64) -> &mut Self {
@@ -265,26 +264,6 @@ impl<const LE: bool> Framed<LE> {
         };
         self.0.extend_from_slice(&bytes);
         self
-    }
-
-    pub fn opt_text(&mut self, value: Option<&str>) -> &mut Self {
-        match value {
-            None => self.num(0),
-            Some(value) => self.num(1).text(value),
-        }
-    }
-
-    pub fn clear(&mut self) {
-        self.0.clear();
-    }
-    pub fn as_slice(&self) -> &[u8] {
-        &self.0
-    }
-    pub fn extend(&mut self, raw: &[u8]) {
-        self.0.extend_from_slice(raw);
-    }
-    pub fn finish(self) -> Vec<u8> {
-        self.0
     }
 }
 
@@ -297,14 +276,16 @@ pub struct Fields<'a, const LE: bool>(&'a [u8]);
 pub type Reader<'a> = Fields<'a, true>;
 
 impl<'a, const LE: bool> Fields<'a, LE> {
-    pub fn new(body: &'a [u8]) -> Self {
-        Self(body)
-    }
-
-    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
-        let (head, rest) = self.0.split_at_checked(n)?;
-        self.0 = rest;
-        Some(head)
+    impl_one! {
+        pub fn new(body: &'a [u8]) -> Self { Self(body) }
+        fn take(&mut self, n: usize) -> Option<&'a [u8]> { let (head, rest) = self.0.split_at_checked(n)?; self.0 = rest; Some(head) }
+        pub fn text(&mut self) -> Option<&'a str> { std::str::from_utf8(self.bytes()?).ok() }
+        pub fn bytes32(&mut self) -> Option<[u8; 32]> { self.bytes()?.try_into().ok() }
+        /// The next text, without taking it.
+        pub fn peek_text(&self) -> Option<&'a str> { self.clone().text() }
+        pub fn done(&self) -> bool { self.0.is_empty() }
+        /// What is left to read.
+        pub fn rest(&self) -> &'a [u8] { self.0 }
     }
 
     pub fn num(&mut self) -> Option<u64> {
@@ -325,14 +306,6 @@ impl<'a, const LE: bool> Fields<'a, LE> {
         self.take(len)
     }
 
-    pub fn text(&mut self) -> Option<&'a str> {
-        std::str::from_utf8(self.bytes()?).ok()
-    }
-
-    pub fn bytes32(&mut self) -> Option<[u8; 32]> {
-        self.bytes()?.try_into().ok()
-    }
-
     pub fn opt_text(&mut self) -> Option<Option<&'a str>> {
         match self.num()? {
             0 => Some(None),
@@ -347,20 +320,6 @@ impl<'a, const LE: bool> Fields<'a, LE> {
             1 => Some(Some(self.num()?)),
             _ => None,
         }
-    }
-
-    /// The next text, without taking it.
-    pub fn peek_text(&self) -> Option<&'a str> {
-        self.clone().text()
-    }
-
-    pub fn done(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    /// What is left to read.
-    pub fn rest(&self) -> &'a [u8] {
-        self.0
     }
 }
 
@@ -516,6 +475,12 @@ struct Selected {
     originals: Vec<Vec<u8>>,
 }
 
+impl Selected {
+    fn below(&self) -> u64 {
+        self.base.as_ref().map_or(0, |(base, _)| base.head.count)
+    }
+}
+
 /// One node's journal in the store.
 #[derive(Debug)]
 pub struct Journal {
@@ -597,9 +562,20 @@ impl Journal {
         key
     }
 
-    /// The last frame's node_seq (0 for an empty journal): the journal position the next frame takes is one more.
-    pub fn sequence(&self) -> u64 {
-        lock(&self.selected).head.sequence
+    impl_one! {
+        /// The last frame's node_seq (0 for an empty journal): the journal position the next frame takes is one more.
+        pub fn sequence(&self) -> u64 { lock(&self.selected).head.sequence }
+        /// The store the journal is kept in.
+        pub(crate) fn store(&self) -> &CoreStore { &self.store }
+        /// The most frames, and bytes of them, one append carries under the store's request bound (rc1's
+        /// `within_commit_bound`): 64 KiB for a candidate's fixed parts and 512 bytes a frame for its encoding.
+        pub(crate) fn limits(&self) -> (usize, usize) { let room = self.store.store().max_out().saturating_sub(64 * 1024); let frames = APPEND_MAX.min((room / 1024).max(1)); (frames, room.saturating_sub(frames * 512)) }
+        /// Whether the store's data ends with this process (`Ephemeral`): only such a journal is cut.
+        pub(crate) fn ephemeral(&self) -> bool { self.store.store().info().durability == Durability::Ephemeral }
+        /// The journal position of the newest row a cut deleted below (0: never cut).
+        pub(crate) fn base(&self) -> u64 { lock(&self.selected).below() }
+        /// Whether a previous cut moved the base past rows whose delete commits have not finished yet.
+        pub(crate) fn has_pending_deletes(&self) -> bool { let selected = lock(&self.selected); selected.deleted < selected.below() }
     }
 
     /// The journal's one driver, waited for in turn (a waiter dropped leaves nothing behind).
@@ -836,48 +812,6 @@ impl Journal {
         self.commit(rows, stored, owner).await
     }
 
-    /// The store the journal is kept in.
-    pub(crate) fn store(&self) -> &CoreStore {
-        &self.store
-    }
-
-    /// The most frames, and bytes of them, one append carries under the store's request bound (rc1's
-    /// `within_commit_bound`): 64 KiB for a candidate's fixed parts and 512 bytes a frame for its encoding.
-    pub(crate) fn limits(&self) -> (usize, usize) {
-        let room = self.store.store().max_out().saturating_sub(64 * 1024);
-        let frames = APPEND_MAX.min((room / 1024).max(1));
-        (frames, room.saturating_sub(frames * 512))
-    }
-
-    /// Whether the store's data ends with this process (`Ephemeral`): only such a journal is cut.
-    pub(crate) fn ephemeral(&self) -> bool {
-        self.store.store().info().durability == Durability::Ephemeral
-    }
-
-    /// The journal position of the newest row a cut deleted below (0: never cut).
-    pub(crate) fn base(&self) -> u64 {
-        let selected = lock(&self.selected);
-        selected
-            .base
-            .as_ref()
-            .map_or(0, |(base, _)| base.head.count)
-    }
-
-    /// Whether a previous cut moved the base past rows whose delete commits have not finished yet.
-    pub(crate) fn has_pending_deletes(&self) -> bool {
-        let selected = lock(&self.selected);
-        let below = selected
-            .base
-            .as_ref()
-            .map_or(0, |(base, _)| base.head.count);
-        selected.deleted < below
-    }
-
-    /// Finishes any pending row deletes below the current retention base.
-    pub(crate) async fn finish_deletes(&self) -> Result<(), String> {
-        self.delete_below().await
-    }
-
     /// THE CUT of an Ephemeral journal (rc1's `JournalCut`): moves the base to position `through` (whose audit tail
     /// is `tail`), keeping this process's Bootstrap originals at or below it, then deletes the rows below the base,
     /// [`APPEND_MAX`] a commit. Rows are deleted only once the base has moved past them; a cut interrupted between
@@ -932,17 +866,11 @@ impl Journal {
     }
 
     /// Deletes the rows still standing at or below the base.
-    async fn delete_below(&self) -> Result<(), String> {
+    pub(crate) async fn delete_below(&self) -> Result<(), String> {
         loop {
             let (base, deleted) = {
                 let selected = lock(&self.selected);
-                (
-                    selected
-                        .base
-                        .as_ref()
-                        .map_or(0, |(base, _)| base.head.count),
-                    selected.deleted,
-                )
+                (selected.below(), selected.deleted)
             };
             if deleted >= base {
                 return Ok(());

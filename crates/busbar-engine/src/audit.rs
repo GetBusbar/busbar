@@ -9,13 +9,13 @@
 //! (the memory store's lifetime), newest last, and read by the admin API's `/records`, `/usage` and
 //! `/keys/{id}/usage` in rc1's shapes.
 
+use crate::trust::now_ms;
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock, RwLockReadGuard};
-use std::time::{SystemTime, UNIX_EPOCH};
 
-use busbar_config::{Group, Limit, Metric, RateCard};
+use busbar_config::{Group, Limit, Metric, Per, RateCard};
 use busbar_errors::quote;
 
 mod amend;
@@ -357,7 +357,7 @@ pub struct Ledger {
     /// from a swap on carry the newest one's era.
     staged: Mutex<Vec<prices::Entry>>,
     /// Optional non-blocking `STREAM_AUDIT` sink (`ExportHub`), lock-free on hot path.
-    audit_sink: arc_swap::ArcSwapOption<tokio::sync::mpsc::Sender<crate::export::AuditEvent>>,
+    audit_sink: arc_swap::ArcSwapOption<crate::export::AuditSink>,
     /// Optional telemetry export hub (`STREAM_LOGS` / `STREAM_TRACES`), lock-free on hot path.
     exports: arc_swap::ArcSwapOption<crate::export::ExportHub>,
     /// This boot's entry-key random and counter.
@@ -446,12 +446,6 @@ impl Drop for Hold<'_> {
     fn drop(&mut self) {
         release_hold(self.ledger, &self.held, &self.reserved);
     }
-}
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 fn next_trace_id() -> u64 {
@@ -610,11 +604,8 @@ impl Ledger {
     }
 
     /// Attaches or clears the `STREAM_AUDIT` exporter sink (`ExportHub`).
-    pub fn set_audit_sink(
-        &self,
-        sink: Option<tokio::sync::mpsc::Sender<crate::export::AuditEvent>>,
-    ) {
-        self.audit_sink.store(sink.map(Arc::new));
+    pub fn set_audit_sink(&self, sink: Option<Arc<crate::export::AuditSink>>) {
+        self.audit_sink.store(sink);
     }
 
     /// Attaches or clears the telemetry [`crate::export::ExportHub`] (`STREAM_LOGS` / `STREAM_TRACES`).
@@ -855,27 +846,39 @@ impl Ledger {
         budget_windows(&self.tree().groups, now)
     }
 
+    /// Whether units are still queued or draining, re-checked under the state lock; bounded to 4 flushes so a
+    /// steady stream of concurrent seals cannot starve the caller (those are concurrent with it anyway).
+    fn intake_pending(&self, flushes: &mut u32) -> bool {
+        *flushes += 1;
+        let queued = self.intake_len.load(Ordering::Acquire) > 0;
+        *flushes <= 4 && (queued || self.intake_draining.load(Ordering::Acquire))
+    }
+
     /// Whether `unit`'s cumulative spend (plus already-settled spend) has reached any hard budget on `group`.
     pub fn budget_dried(&self, group: Option<&str>, unit: &Unit) -> bool {
         if !unit.money || group.is_none() {
             return false;
         }
-        let has_hard_budget = {
+        let mut flushes = 0;
+        let (tree, state) = loop {
             let tree = self.tree();
-            chain(&tree.groups, group).iter().any(|g| {
+            let has_hard = chain(&tree.groups, group).iter().any(|g| {
                 g.limits.iter().any(|l| {
                     !l.finish_on_exhaustion && l.metric == Metric::Budget && l.unit.is_none()
                 })
-            })
+            });
+            if !has_hard {
+                return false;
+            }
+            let state = self.state();
+            if !self.intake_pending(&mut flushes) {
+                break (tree, state);
+            }
+            drop((state, tree));
+            self.flush_intake();
         };
-        if !has_hard_budget {
-            return false;
-        }
-        self.flush_intake();
-        let tree = self.tree();
         let chain = chain(&tree.groups, group);
         let now = now_ms() / 1000;
-        let state = self.state();
         let cards = read(&self.cards);
         let (_, costs) = price_with(&cards, unit);
         let unit_total = costs.map_or(0, |(_, total)| total);
@@ -885,7 +888,7 @@ impl Ledger {
                     continue;
                 }
                 if limit.metric == Metric::Budget && limit.unit.is_none() {
-                    let start = bounds(limit.per.as_deref(), now).map_or(0, |(start, _)| start);
+                    let start = bounds(limit.per, now).map_or(0, |(start, _)| start);
                     let bucket = bucket_of(g, limit);
                     let spent = use_sum(&state, &bucket, start, true, &|c, n| {
                         priced_use(&cards, c, n)
@@ -933,40 +936,43 @@ impl Ledger {
         if group.is_none() {
             return Ok(hold);
         }
-        let needs_usage = {
-            let tree = self.tree();
-            chain(&tree.groups, group).iter().any(|g| {
+        let mut flushes = 0;
+        let (tree, sums, expected, mut state) = loop {
+            let (tree, sums) = (self.tree(), self.sums());
+            let groups = chain(&tree.groups, group);
+            if let Some(missing) = group.filter(|_| groups.is_empty()) {
+                return fail(
+                    Metric::Budget,
+                    format!("Your quota configuration is incomplete (group '{missing}' is not configured). Please contact your administrator."),
+                    false,
+                    false,
+                );
+            }
+            if let Some(g) = groups.iter().find(|g| tree.frozen.contains(&g.name)) {
+                return fail(
+                    Metric::Requests,
+                    format!("Your API key does not currently have access to this resource (group '{}' is disabled).", g.name),
+                    true,
+                    false,
+                );
+            }
+            if groups.iter().all(|g| g.limits.is_empty()) {
+                return Ok(hold);
+            }
+            let needs_usage = groups.iter().any(|g| {
                 g.limits
                     .iter()
                     .any(|l| !matches!(l.metric, Metric::Concurrent | Metric::Requests))
-            })
-        };
-        if needs_usage {
+            });
+            let (expected, state) = (read(&self.expected), self.state());
+            if !needs_usage || !self.intake_pending(&mut flushes) {
+                break (tree, sums, expected, state);
+            }
+            drop((state, expected, sums, tree));
             self.flush_intake();
-        }
-        let (tree, sums) = (self.tree(), self.sums());
+        };
         let chain = chain(&tree.groups, group);
-        if let Some(missing) = group.filter(|_| chain.is_empty()) {
-            return fail(
-                Metric::Budget,
-                format!("Your quota configuration is incomplete (group '{missing}' is not configured). Please contact your administrator."),
-                false,
-                false,
-            );
-        }
-        if let Some(g) = chain.iter().find(|g| tree.frozen.contains(&g.name)) {
-            return fail(
-                Metric::Requests,
-                format!("Your API key does not currently have access to this resource (group '{}' is disabled).", g.name),
-                true,
-                false,
-            );
-        }
-        if chain.iter().all(|g| g.limits.is_empty()) {
-            return Ok(hold);
-        }
         let now = now_ms() / 1000;
-        let expected = read(&self.expected);
         let estimate_of = |word: &str| -> u128 {
             expected
                 .iter()
@@ -979,7 +985,6 @@ impl Ledger {
                 .map(|(_, n)| u128::from(*n) * MICROS)
                 .sum()
         };
-        let mut state = self.state();
         let cards = money.then(|| read(&self.cards));
         let fee_est = cards
             .as_deref()
@@ -996,7 +1001,7 @@ impl Ledger {
         };
         for g in &chain {
             for (at, limit) in g.limits.iter().enumerate() {
-                let start = bounds(limit.per.as_deref(), now).map_or(0, |(s, _)| s);
+                let start = bounds(limit.per, now).map_or(0, |(s, _)| s);
                 let bucket = bucket_of(g, limit);
                 let over = match limit.metric {
                     Metric::Concurrent => {
@@ -1047,7 +1052,7 @@ impl Ledger {
         }
         for g in &chain {
             for (at, limit) in g.limits.iter().enumerate() {
-                let start = bounds(limit.per.as_deref(), now).map_or(0, |(s, _)| s);
+                let start = bounds(limit.per, now).map_or(0, |(s, _)| s);
                 if limit.metric == Metric::Requests {
                     win_add(&mut state.admitted, &g.name, at, start, 1);
                     hold.admitted.push((g.name.clone(), at, start));
@@ -1079,13 +1084,13 @@ impl Ledger {
         let now = now_ms() / 1000;
         let tree = self.tree();
         let group = tree.groups.iter().find(|g| g.name == name)?;
-        let mut windows: Vec<&str> = Vec::new();
+        let mut windows: Vec<Per> = Vec::new();
         for limit in group
             .limits
             .iter()
             .filter(|l| l.metric != Metric::Concurrent)
         {
-            let window = limit.per.as_deref().unwrap_or("total");
+            let window = limit.per.unwrap_or(Per::Total);
             if !windows.contains(&window) {
                 windows.push(window);
             }
@@ -1099,7 +1104,7 @@ impl Ledger {
         let (sums, state, cards) = (self.sums(), self.state(), read(&self.cards));
         for (n, window) in windows.into_iter().enumerate() {
             let start = bounds(Some(window), now).map_or(0, |(s, _)| s);
-            let bucket = bucket_id(name, window, None);
+            let bucket = bucket_id(name, window.word(), None);
             // Every node's committed usage of the window and this process's (rc1's budget cells), priced at read.
             let spent = use_sum(&state, &bucket, start, true, &|c, n| {
                 priced_use(&cards, c, n)
@@ -1111,14 +1116,14 @@ impl Ledger {
                 group
                     .limits
                     .iter()
-                    .find(|l| l.metric == metric && l.per.as_deref().unwrap_or("total") == window)
+                    .find(|l| l.metric == metric && l.per.unwrap_or(Per::Total) == window)
                     .map(|l| l.amount)
             };
             let _ = write!(
                 out,
                 r#"{}{{"window":{},"requests":{requests},"units":"#,
                 if n == 0 { "" } else { "," },
-                quote(window)
+                quote(window.word())
             );
             units(&mut out, &sums, |unit| {
                 use_sum(&state, &bucket, start, true, &|c, n| {
@@ -1372,7 +1377,7 @@ impl Ledger {
             state.chain.link_unit(&sealed, self.node, linked_ms);
             if let Some(sink) = self.audit_sink.load().as_deref() {
                 if let Some(ev) = state.chain.last_event(self.boot_nonce.to_be_bytes()) {
-                    let _ = sink.try_send(ev);
+                    sink.send(ev);
                 }
             }
             let (cells, uses) = (money::cells_of(&sealed), money::uses_of(&sealed, &buckets));
@@ -2049,6 +2054,8 @@ fn price(
         money::Counter::Requests => 0,
         money::Counter::Billable => n.saturating_mul(base_fee).saturating_mul(NANOS_PER_MINOR),
         money::Counter::Unit(class) if member.is_empty() => {
+            // `per_request` keeps `base_fee`: cells sealed before `per_session` had its own cell carried a session-only
+            // plane's fees there, priced at its session fee.
             let fee = if class == "per_session" {
                 sheet.session_fee_minor
             } else {
@@ -2094,7 +2101,7 @@ fn budget_windows(groups: &[Group], now: u64) -> Vec<u64> {
         .flat_map(|g| &g.limits)
         .filter(|l| l.metric != Metric::Concurrent)
     {
-        let start = bounds(limit.per.as_deref(), now).map_or(0, |(start, _)| start);
+        let start = bounds(limit.per, now).map_or(0, |(start, _)| start);
         if !out.contains(&start) {
             out.push(start);
         }
@@ -2104,7 +2111,7 @@ fn budget_windows(groups: &[Group], now: u64) -> Vec<u64> {
 
 /// The bucket `limit` of `group` counts in (a limit with no window word counts for all time).
 fn bucket_of(group: &Group, limit: &Limit) -> String {
-    bucket_id(&group.name, limit.per.as_deref().unwrap_or("total"), None)
+    bucket_id(&group.name, limit.per.unwrap_or(Per::Total).word(), None)
 }
 
 /// The budget buckets a unit of `key` in `group` charges at `now` (seconds): the key's own (its lifetime window 0, rc1's
@@ -2120,7 +2127,7 @@ fn budget_buckets(
         for limit in g.limits.iter().filter(|l| l.metric != Metric::Concurrent) {
             let at = (
                 bucket_of(g, limit),
-                bounds(limit.per.as_deref(), now).map_or(0, |(start, _)| start),
+                bounds(limit.per, now).map_or(0, |(start, _)| start),
             );
             if !out.contains(&at) {
                 out.push(at);
@@ -2132,13 +2139,13 @@ fn budget_buckets(
 
 /// The window `per` names around `now` (seconds): its first second and the next window's (`minute`, `hour` and `day`
 /// roll on UTC boundaries, `month` on the UTC calendar month); `None` for `total`, which never rolls.
-fn bounds(per: Option<&str>, now: u64) -> Option<(u64, u64)> {
+fn bounds(per: Option<Per>, now: u64) -> Option<(u64, u64)> {
     let len = match per? {
-        "minute" => 60,
-        "hour" => 3600,
-        "day" => DAY_S,
-        "month" => return Some(month(now)),
-        _ => return None,
+        Per::Minute => 60,
+        Per::Hour => 3600,
+        Per::Day => DAY_S,
+        Per::Month => return Some(month(now)),
+        Per::Total => return None,
     };
     let start = now / len * len;
     Some((start, start + len))
@@ -2160,29 +2167,28 @@ fn month(now: u64) -> (u64, u64) {
 /// rc1's refusal of a unit past `limit` of `group` at `now` (seconds), naming the bucket (rc1's `RefusalText`), with
 /// the wait to the window's roll.
 fn refused(group: &Group, limit: &Limit, now: u64) -> Refused {
-    let (name, per) = (&group.name, limit.per.as_deref().unwrap_or("total"));
+    let (name, per) = (&group.name, limit.per.unwrap_or(Per::Total).word());
     let text = match limit.metric {
         Metric::Concurrent => format!(
             "Too many concurrent requests (group '{name}' is at its in-flight limit). Please retry shortly."
         ),
-        Metric::Budget => match limit.unit.as_deref() {
-            Some(unit) => format!(
-                "You have exceeded your current quota (group '{name}' budget of {unit} per {per} exhausted). Please check \
+        Metric::Budget => {
+            let of = limit.unit.as_deref().map_or(String::new(), |u| format!(" of {u}"));
+            format!(
+                "You have exceeded your current quota (group '{name}' budget{of} per {per} exhausted). Please check \
                  your plan and billing details."
-            ),
-            None => format!(
-                "You have exceeded your current quota (group '{name}' budget per {per} exhausted). Please check \
-                 your plan and billing details."
-            ),
-        },
-        _ => format!(
+            )
+        }
+        Metric::Requests | Metric::Tokens | Metric::Unit => format!(
             "Rate limit exceeded (group '{name}': {} per {per}). Please retry after the indicated time.",
             limit.word()
         ),
     };
     let retry_s = match limit.metric {
         Metric::Concurrent => None,
-        _ => bounds(limit.per.as_deref(), now).map(|(_, end)| (end - now).max(1)),
+        Metric::Requests | Metric::Tokens | Metric::Budget | Metric::Unit => {
+            bounds(limit.per, now).map(|(_, end)| (end - now).max(1))
+        }
     };
     Refused {
         metric: limit.metric,
@@ -2332,7 +2338,7 @@ mod tests {
             metric: Metric::Budget,
             unit: None,
             amount: 2,
-            per: Some("day".into()),
+            per: Some(Per::Day),
             per_s: Some(DAY_S),
             finish_on_exhaustion: false,
         });
@@ -2349,7 +2355,7 @@ mod tests {
             metric: Metric::Requests,
             unit: None,
             amount: 1,
-            per: Some("day".into()),
+            per: Some(Per::Day),
             per_s: Some(DAY_S),
             finish_on_exhaustion: false,
         });
@@ -2501,5 +2507,117 @@ mod tests {
         assert_eq!(use_sum(&state, "team-a:hour", 3600, false, &requests_of), 4);
         assert_eq!(use_sum(&state, "team-a:hour", 3600, true, &requests_of), 7);
         assert_eq!(use_sum(&state, "team-a:hour", 7200, true, &requests_of), 0);
+    }
+
+    #[test]
+    fn session_fee_is_priced_at_session_fee_minor_in_usage_and_budget() {
+        let sheet = RateCard {
+            lanes: vec![("m".to_owned(), Vec::new())],
+            fee_minor: 1,
+            session_fee_minor: 25,
+        };
+        let group = Group {
+            name: "g".into(),
+            parent: None,
+            limits: vec![Limit::new(Metric::Budget, 26, None)],
+        };
+        let ledger = Ledger::new(vec![("llm".into(), sheet)], vec![group]);
+        let mut u = Unit {
+            instance: "llm".into(),
+            member: Some("m".into()),
+            key: Some("vk_a".into()),
+            group: Some("g".into()),
+            money: true,
+            status: 200,
+            arrived_ms: now_ms(),
+            ..Unit::default()
+        };
+        u.ledger("per_request", MICROS as u64);
+        u.ledger("per_session", MICROS as u64);
+        ledger.seal(u);
+        let usage = ledger.group_usage("g").expect("group usage");
+        assert!(
+            usage.contains(r#""spend_cents":26"#),
+            "expected 1 + 25 = 26 cents, got: {usage}"
+        );
+        assert!(
+            ledger.admit(Some("g"), true).is_err(),
+            "26-cent budget must be exhausted after 1 req fee (1c) + 1 session fee (25c)"
+        );
+    }
+
+    #[test]
+    fn admit_and_budget_dried_flush_and_recheck_pending_intake_when_notary_live() {
+        let sheet = RateCard {
+            lanes: vec![("m".to_owned(), Vec::new())],
+            fee_minor: 10,
+            session_fee_minor: 0,
+        };
+        let group = Group {
+            name: "g".into(),
+            parent: None,
+            limits: vec![Limit::new(Metric::Budget, 10, None)],
+        };
+        let ledger = Arc::new(Ledger::new(vec![("llm".into(), sheet)], vec![group]));
+        ledger.notary_live.store(true, Ordering::Release);
+        let make_unit = || Unit {
+            instance: "llm".into(),
+            member: Some("m".into()),
+            key: Some("vk_a".into()),
+            group: Some("g".into()),
+            money: true,
+            status: 200,
+            arrived_ms: now_ms(),
+            ..Unit::default()
+        };
+        // With notary_live=true, seal() queues into intake without draining synchronously.
+        ledger.seal(make_unit());
+        assert_eq!(ledger.intake_len.load(Ordering::Acquire), 1);
+        // A zero-fee probe: only the drained, already-sealed unit can exhaust the budget.
+        let probe = Unit {
+            request_fees: Some(0),
+            ..make_unit()
+        };
+        assert!(
+            ledger.budget_dried(Some("g"), &probe),
+            "budget_dried must drain pending intake and observe exhausted budget"
+        );
+        assert_eq!(ledger.intake_len.load(Ordering::Acquire), 0);
+        assert!(
+            ledger.admit(Some("g"), true).is_err(),
+            "admit must drain pending intake and refuse once budget is exhausted"
+        );
+
+        // Concurrent completion pushing to intake AFTER admit()'s initial check while state is locked
+        // must be caught by the post-lock re-check (failing on the old code that only flushed once before locking).
+        let ledger2 = Arc::new(Ledger::new(
+            vec![(
+                "llm".into(),
+                RateCard {
+                    lanes: vec![("m".to_owned(), Vec::new())],
+                    fee_minor: 10,
+                    session_fee_minor: 0,
+                },
+            )],
+            vec![Group {
+                name: "g".into(),
+                parent: None,
+                limits: vec![Limit::new(Metric::Budget, 10, None)],
+            }],
+        ));
+        ledger2.notary_live.store(true, Ordering::Release);
+        let state_guard = ledger2.state();
+        let l_bg = Arc::clone(&ledger2);
+        let handle = std::thread::spawn(move || l_bg.admit(Some("g"), true).is_err());
+        // Give admit() time to pass its initial check (when intake is empty) and block on self.state().
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        // Now push a budget-exhausting completion into intake while state_guard is still held.
+        ledger2.seal(make_unit());
+        assert_eq!(ledger2.intake_len.load(Ordering::Acquire), 1);
+        drop(state_guard);
+        assert!(
+            handle.join().expect("join"),
+            "admit waiting on state must re-check intake and refuse exhausted budget"
+        );
     }
 }

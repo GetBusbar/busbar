@@ -23,6 +23,8 @@ const FIELDS: &str = "`parent`, `enabled`, `limits`, `child_default`";
 /// The words of a limit that qualify its metric rather than name it.
 const QUALIFIERS: &str =
     "per of member_set on_exhaust on_exhaustion downgrade_to on_session_exhaust";
+/// Non-metric tuning keys ignored when locating a limit's metric key.
+const LIMIT_META: &str = "hard soft burst reserve action on_exceeded mode window currency";
 
 /// One group definition.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,19 +55,17 @@ impl Group {
         if value.is_null() {
             return Ok(group);
         }
-        let Some(pairs) = value.as_mapping() else {
-            return Err("invalid type: expected struct GroupCfg".into());
-        };
+        let pairs = value
+            .as_mapping()
+            .ok_or("invalid type: expected struct GroupCfg")?;
         for (key, value) in pairs {
             match key.as_str().unwrap_or_default() {
                 "parent" if value.is_null() => group.parent = None,
                 "parent" => {
-                    group.parent = Some(
-                        value
-                            .as_str()
-                            .ok_or("invalid type for `parent`: expected a string")?
-                            .to_owned(),
-                    )
+                    let s = value
+                        .as_str()
+                        .ok_or("invalid type for `parent`: expected a string")?;
+                    group.parent = Some(s.to_owned());
                 }
                 "enabled" => {
                     group.enabled = value
@@ -75,11 +75,9 @@ impl Group {
                 "limits" => group.limits = limits(value)?,
                 "child_default" if value.is_null() => group.child_default = None,
                 "child_default" => {
-                    let Some(pairs) = value.as_mapping() else {
-                        return Err(
-                            "invalid type for `child_default`: expected struct ChildDefault".into(),
-                        );
-                    };
+                    let pairs = value
+                        .as_mapping()
+                        .ok_or("invalid type for `child_default`: expected struct ChildDefault")?;
                     let mut template = Vec::new();
                     for (k, v) in pairs {
                         match k.as_str().unwrap_or_default() {
@@ -102,12 +100,8 @@ impl Group {
         if let Some(p) = &self.parent {
             let _ = write!(out, r#","parent":{}"#, quote(p));
         }
-        let _ = write!(
-            out,
-            r#","enabled":{},"limits":[{}]"#,
-            self.enabled,
-            self.limits.join(",")
-        );
+        let lims = self.limits.join(",");
+        let _ = write!(out, r#","enabled":{},"limits":[{lims}]"#, self.enabled);
         if let Some(t) = &self.child_default {
             let _ = write!(out, r#","child_default":[{}]"#, t.join(","));
         }
@@ -130,7 +124,10 @@ fn limits(value: &Value) -> Result<Vec<String>, String> {
             .ok_or("invalid type for a limit: expected a mapping")?;
         let mut metrics = pairs.iter().filter_map(|(k, v)| {
             k.as_str()
-                .filter(|k| !QUALIFIERS.split(' ').any(|q| q == *k))
+                .filter(|k| {
+                    !QUALIFIERS.split(' ').any(|w| w == *k)
+                        && !LIMIT_META.split(' ').any(|w| w == *k)
+                })
                 .map(|k| (k, v))
         });
         let Some((metric, amount)) = metrics.next().and_then(|(k, v)| Some((k, v.as_u64()?)))
@@ -140,14 +137,24 @@ fn limits(value: &Value) -> Result<Vec<String>, String> {
         if metrics.next().is_some() {
             return Err("a limit must name at most one metric".into());
         }
-        let mut view = format!(r#"{{"metric":{}"#, quote(metric));
-        let qualifier = |word: &str| {
+        let field = |w: &str| {
             pairs
                 .iter()
-                .find(|(k, _)| k.as_str() == Some(word))
-                .and_then(|(_, v)| v.as_str())
+                .find(|(k, _)| k.as_str() == Some(w))
+                .map(|(_, v)| v)
         };
-        if let Some(of) = qualifier("of") {
+        if field("per").is_some_and(|v| {
+            !v.is_null() && v.as_str().and_then(busbar_config::Per::parse).is_none()
+        }) {
+            return Err("invalid `per`: expected minute, hour, day, month, or total".into());
+        }
+        let qualifier = |w: &str| field(w).and_then(Value::as_str);
+        let of = qualifier("of").filter(|s| !s.is_empty());
+        if metric == "amount" && of.is_none() {
+            return Err("a limit using `amount` requires a non-empty `of`".into());
+        }
+        let mut view = format!(r#"{{"metric":{}"#, quote(metric));
+        if let Some(of) = of {
             let _ = write!(view, r#","of":{}"#, quote(of));
         }
         let _ = write!(view, r#","amount":{amount}"#);
@@ -162,13 +169,15 @@ fn limits(value: &Value) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
+type BaseGroups = (Vec<String>, Vec<busbar_config::Group>, Vec<String>);
+
 /// The groups, and the configuration generation (rc1's `config_generation`): every config write publishes the next.
 #[derive(Debug, Default)]
 pub(crate) struct Groups {
     generation: AtomicU64,
     rows: Mutex<BTreeMap<String, Group>>,
-    /// The names config.yaml's `groups:` defines.
-    base: Mutex<Vec<String>>,
+    /// Base groups defined by config.yaml's `groups:` (names + boot-identical metered/frozen parse).
+    base: Mutex<BaseGroups>,
     /// In-flight mint/patch references per group name: `(pin_count, pending_auto_provision)`. Always updated under `rows`.
     pins: Mutex<BTreeMap<String, (usize, bool)>>,
 }
@@ -218,11 +227,8 @@ impl Drop for GroupPin<'_> {
 }
 
 fn malformed(what: &str, why: &str) -> Answer {
-    Answer::refuse(
-        400,
-        "malformed_body",
-        format!("malformed {what} body: {why}"),
-    )
+    let msg = format!("malformed {what} body: {why}");
+    Answer::refuse(400, "malformed_body", msg)
 }
 
 fn not_found(name: &str) -> Answer {
@@ -237,20 +243,27 @@ impl Groups {
     /// The groups config.yaml's `groups:` block defines (`source`: the config text).
     pub(crate) fn from_config(source: &str) -> Self {
         let doc = yaml::from_str::<Value>(source).unwrap_or(Value::Null);
-        let mut rows = BTreeMap::new();
+        let (mut rows, mut names) = (BTreeMap::new(), Vec::new());
         for (name, cfg) in doc
             .get("groups")
             .and_then(Value::as_mapping)
             .into_iter()
             .flatten()
         {
-            if let (Some(name), Ok(group)) = (name.as_str(), Group::read(cfg)) {
-                rows.insert(name.to_owned(), group);
+            if let Some(name) = name.as_str() {
+                names.push(name.to_owned());
+                if let Ok(group) = Group::read(cfg) {
+                    rows.insert(name.to_owned(), group);
+                }
             }
         }
         Self {
             generation: AtomicU64::new(0),
-            base: Mutex::new(rows.keys().cloned().collect()),
+            base: Mutex::new((
+                names,
+                busbar_config::parse_limit_groups(source),
+                busbar_config::parse_frozen_groups(source),
+            )),
             rows: Mutex::new(rows),
             pins: Mutex::default(),
         }
@@ -271,17 +284,14 @@ impl Groups {
     }
 
     fn base(&self, name: &str) -> bool {
-        crate::lock_of(&self.base).iter().any(|b| b == name)
+        crate::lock_of(&self.base).0.iter().any(|b| b == name)
     }
 
-    fn into_parts(self) -> (BTreeMap<String, Group>, Vec<String>) {
+    fn into_parts(self) -> (BTreeMap<String, Group>, BaseGroups) {
+        let (rows, base) = (self.rows, self.base);
         (
-            self.rows
-                .into_inner()
-                .unwrap_or_else(PoisonError::into_inner),
-            self.base
-                .into_inner()
-                .unwrap_or_else(PoisonError::into_inner),
+            rows.into_inner().unwrap_or_else(PoisonError::into_inner),
+            base.into_inner().unwrap_or_else(PoisonError::into_inner),
         )
     }
 
@@ -290,7 +300,7 @@ impl Groups {
     pub(crate) fn rebase(&self, source: &str) {
         let (next_rows, next_base) = Self::from_config(source).into_parts();
         let (mut rows, mut base) = (self.rows(), crate::lock_of(&self.base));
-        for name in base.iter() {
+        for name in &base.0 {
             rows.remove(name);
         }
         rows.extend(next_rows);
@@ -304,8 +314,7 @@ impl Groups {
         let (mut rows, mut base) = (self.rows(), crate::lock_of(&self.base));
         let changed = *rows != next_rows || *base != next_base;
         if changed {
-            *rows = next_rows;
-            *base = next_base;
+            (*rows, *base) = (next_rows, next_base);
         }
         changed
     }
@@ -332,10 +341,9 @@ impl Groups {
                 _ => None,
             };
         }
-        let name = route.strip_prefix("/groups/")?;
-        if name.contains('/') {
-            return None;
-        }
+        let name = route
+            .strip_prefix("/groups/")
+            .filter(|n| !n.contains('/'))?;
         match method {
             "GET" | "HEAD" => Some(self.rows().get(name).map_or_else(
                 || not_found(name),
@@ -352,10 +360,7 @@ impl Groups {
     fn list(&self) -> Answer {
         let rows = self.rows();
         let items: Vec<String> = rows.iter().map(|(name, group)| group.view(name)).collect();
-        Answer::new(
-            200,
-            format!(r#"{{"items":[{}],"next_cursor":null}}"#, items.join(",")),
-        )
+        Answer::page(&items)
     }
 
     /// `POST /groups`: `{name, config}`. 201 with the group (200 when it replaced an API group of that name).
@@ -367,7 +372,7 @@ impl Groups {
             .as_mapping()
             .into_iter()
             .flatten()
-            .map(|(k, _)| k.as_str().unwrap_or_default())
+            .filter_map(|(k, _)| k.as_str())
             .find(|&k| k != "name" && k != "config")
         {
             return malformed(
@@ -436,13 +441,7 @@ impl Groups {
         let Some(mut merged) = rows.get(name).cloned() else {
             return not_found(name);
         };
-        let refused = |why: &str| {
-            Answer::refuse(
-                400,
-                "malformed_body",
-                format!("malformed group patch: {why}"),
-            )
-        };
+        let refused = |why: &str| malformed("group patch", why);
         let Some(doc) = object(body) else {
             return refused("expected a JSON object");
         };
@@ -492,14 +491,15 @@ impl Groups {
         if let Err(err) = self.writable(&rows, name) {
             return err;
         }
-        let bound = keys
-            .list()
-            .iter()
-            .filter(|key| {
-                !key.revoked && key.deleted_at.is_none() && key.group.as_deref() == Some(name)
-            })
-            .count()
-            + crate::lock_of(&self.pins).get(name).map_or(0, |&(n, _)| n);
+        let pins = crate::lock_of(&self.pins).get(name).map_or(0, |&(n, _)| n);
+        let bound = pins
+            + keys
+                .list()
+                .iter()
+                .filter(|k| {
+                    !k.revoked && k.deleted_at.is_none() && k.group.as_deref() == Some(name)
+                })
+                .count();
         if bound > 0 {
             return Answer::conflict("bound_keys", format!("cannot delete group `{name}`: {bound} key(s) are still bound to it; rebind those keys to another group (PATCH /api/v1/admin/keys/{{id}} with `group`) or delete them first"));
         }
@@ -536,20 +536,24 @@ impl Groups {
 
     /// The groups as the engine's ledger judges them: each one's parent and limits, and the frozen ones' names.
     pub(crate) fn metered(&self) -> (Vec<busbar_config::Group>, Vec<String>) {
-        let rows = self.rows();
-        let (mut groups, mut frozen) = (Vec::with_capacity(rows.len()), Vec::new());
+        let (rows, base) = (self.rows(), crate::lock_of(&self.base));
+        let (mut groups, mut frozen) = (base.1.clone(), base.2.clone());
         for (name, group) in &*rows {
+            if base.0.iter().any(|b| b == name) {
+                continue;
+            }
             if !group.enabled {
                 frozen.push(name.clone());
             }
+            let limits = group
+                .limits
+                .iter()
+                .filter_map(|v| busbar_config::Limit::of_view(v))
+                .collect();
             groups.push(busbar_config::Group {
                 name: name.clone(),
                 parent: group.parent.clone(),
-                limits: group
-                    .limits
-                    .iter()
-                    .filter_map(|view| busbar_config::Limit::of_view(view.as_str()))
-                    .collect(),
+                limits,
             });
         }
         (groups, frozen)
@@ -970,5 +974,108 @@ mod tests {
             !groups.exists("leaf-2"),
             "unreferenced provisioned leaf rolls back cleanly"
         );
+    }
+
+    #[test]
+    fn groups_api_rejects_invalid_per_and_accepts_valid_windows() {
+        let groups = Groups::default();
+        let keys = Keys::signed_by(busbar_engine::tokens::Signer::of_secret(&[7; 32]).ok());
+        for bad in [r#""week""#, r#""daily""#, r#""Day""#, "60"] {
+            let body = format!(
+                r#"{{"name":"bad-g","config":{{"limits":[{{"requests":10,"per":{bad}}}]}}}}"#
+            );
+            let res = groups
+                .route(&keys, "POST", "/groups", body.as_bytes())
+                .expect("group route");
+            assert_eq!(
+                res.status, 400,
+                "POST /groups must reject per={bad}: {}",
+                res.body
+            );
+            assert!(!groups.exists("bad-g"));
+        }
+        for good in ["minute", "hour", "day", "month", "total"] {
+            let name = format!("ok-{good}");
+            let body = format!(
+                r#"{{"name":"{name}","config":{{"limits":[{{"requests":10,"per":"{good}"}}]}}}}"#
+            );
+            let res = groups
+                .route(&keys, "POST", "/groups", body.as_bytes())
+                .expect("group route");
+            assert_eq!(
+                res.status, 201,
+                "POST /groups must accept per={good}: {}",
+                res.body
+            );
+        }
+        let patch_bad = groups
+            .route(
+                &keys,
+                "PATCH",
+                "/groups/ok-day",
+                br#"{"limits":[{"requests":5,"per":"daily"}]}"#,
+            )
+            .expect("group route");
+        assert_eq!(patch_bad.status, 400, "PATCH must reject invalid per");
+    }
+
+    #[test]
+    fn metered_matches_limit_groups_for_every_limit_shape() {
+        let cfg = "\
+groups:
+  team:
+    limits:
+      - { budget: 1000, of: points, per: day, on_exhaustion: finish }
+      - { budget: 500, of: usd, per: month }
+      - { of: cost, amount: 250, per: hour }
+      - { of: requests, amount: 100, per: minute }
+      - { of: points, amount: 750, per: day }
+      - { requests: 50, per: day, hard: 60, soft: 40, burst: 10 }
+      - { concurrent: 5 }
+      - { widgets: 25, per: total }
+  frozen:
+    enabled: false
+    limits:
+      - { budget: 10, per: day }
+";
+        let groups = Groups::from_config(cfg);
+        let expected_groups = busbar_config::parse_limit_groups(cfg);
+        let expected_frozen = busbar_config::parse_frozen_groups(cfg);
+        assert_eq!(
+            groups.metered(),
+            (expected_groups.clone(), expected_frozen.clone())
+        );
+
+        // An unrelated API group write preserves every base group identically and preserves
+        // `of`, `on_exhaustion`, `{of, amount}`, and `hard`/`soft`/`burst` on API groups too.
+        let keys = Keys::signed_by(busbar_engine::tokens::Signer::of_secret(&[7; 32]).ok());
+        let api_body = br#"{"name":"api-g","config":{"limits":[
+            {"budget":1000,"of":"points","per":"day","on_exhaustion":"finish"},
+            {"of":"points","amount":750,"per":"day"},
+            {"requests":50,"per":"day","hard":60,"soft":40,"burst":10}
+        ]}}"#;
+        let created = groups
+            .route(&keys, "POST", "/groups", api_body)
+            .expect("group route");
+        assert_eq!(created.status, 201, "{}", created.body);
+        let (metered, frozen) = groups.metered();
+        assert_eq!(frozen, expected_frozen);
+        assert_eq!(
+            &metered[..expected_groups.len()],
+            expected_groups.as_slice()
+        );
+        let api_g = metered.iter().find(|g| g.name == "api-g").expect("api-g");
+        assert_eq!(api_g.limits[0], expected_groups[0].limits[0]);
+        assert_eq!(api_g.limits[1], expected_groups[0].limits[4]);
+        assert_eq!(api_g.limits[2], expected_groups[0].limits[5]);
+        let bare_amount = groups
+            .route(
+                &keys,
+                "POST",
+                "/groups",
+                br#"{"name":"bad-amt","config":{"limits":[{"amount":10}]}}"#,
+            )
+            .expect("group route");
+        assert_eq!(bare_amount.status, 400);
     }
 }

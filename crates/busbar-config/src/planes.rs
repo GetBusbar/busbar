@@ -11,7 +11,7 @@ use std::fmt::Write as _;
 
 use busbar_plugin_sdk::yaml::prelude::*;
 
-use crate::load::{coded, document, json_sorted, Provider, Settled, CORE_WORDS};
+use crate::load::{coded, json_sorted, Provider, Settled, CORE_WORDS};
 
 /// What one linked plane declares for its block.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -477,6 +477,15 @@ fn secret_ref(value: &Value) -> Option<crate::Key> {
     crate::load::parse_module_key(value)
 }
 
+fn bad_unit(loc: &str, unit: &str, all_list: &str) -> String {
+    coded(
+        RATE_CARD_INVALID,
+        format!(
+            "{loc}: `{unit}` is not a unit any admitted plane ledgers; the units are: {all_list}"
+        ),
+    )
+}
+
 fn group_pointers(plane: &Plane) -> Vec<&str> {
     if plane.groups.is_empty() {
         vec!["/*"]
@@ -493,18 +502,13 @@ fn parent<'v>(block: &'v Value, pointer: &str) -> Option<&'v Vec<(Value, Value)>
         .split('/')
         .filter(|k| !k.is_empty())
     {
-        let Value::Map(pairs) = at else {
-            return None;
-        };
-        at = pairs
+        at = &at
+            .as_mapping()?
             .iter()
-            .find(|(k, _)| k.as_str() == Some(key))
-            .map(|(_, v)| v)?;
+            .find(|(k, _)| k.as_str() == Some(key))?
+            .1;
     }
-    match at {
-        Value::Map(pairs) => Some(pairs),
-        _ => None,
-    }
+    at.as_mapping()
 }
 
 /// Sets `value` at JSON pointer `pointer` (e.g. `"/public_url"`) inside mapping `root`, creating intermediate maps.
@@ -538,6 +542,18 @@ fn inject_pointer(root: &mut Value, pointer: &str, value: Value) {
     }
 }
 
+/// The upstream registration secret references an `auth:` block may state, with their field paths.
+fn auth_secret_fields(auth: &Value) -> [(&'static str, Option<&Value>); 3] {
+    [
+        ("auth.bearer", auth.get("bearer")),
+        ("auth.api_key.secret", auth.path("api_key", "secret")),
+        (
+            "auth.token_exchange.subject_token",
+            auth.path("token_exchange", "subject_token"),
+        ),
+    ]
+}
+
 /// [`parent`], to change.
 fn parent_mut<'v>(block: &'v mut Value, pointer: &str) -> Option<&'v mut Vec<(Value, Value)>> {
     let mut at = block;
@@ -546,13 +562,8 @@ fn parent_mut<'v>(block: &'v mut Value, pointer: &str) -> Option<&'v mut Vec<(Va
         .split('/')
         .filter(|k| !k.is_empty())
     {
-        let Value::Map(pairs) = at else {
-            return None;
-        };
-        at = pairs
-            .iter_mut()
-            .find(|(k, _)| k.as_str() == Some(key))
-            .map(|(_, v)| v)?;
+        let Value::Map(pairs) = at else { return None };
+        at = &mut pairs.iter_mut().find(|(k, _)| k.as_str() == Some(key))?.1;
     }
     match at {
         Value::Map(pairs) => Some(pairs),
@@ -570,10 +581,6 @@ fn hooks(block: &Value) -> impl Iterator<Item = &str> {
 }
 
 impl Settled {
-    fn document(&self) -> Value {
-        document(&self.source.0).unwrap_or(Value::Null)
-    }
-
     /// Every `{ module, settings }` secret reference authored under any section's member `auth` block
     /// (`<section>.<collection>.<member>.auth.{bearer,api_key.secret,token_exchange.subject_token}`).
     pub fn module_auth_secrets(&self) -> Vec<(String, String, String)> {
@@ -596,14 +603,7 @@ impl Settled {
                         continue;
                     };
                     let at = format!("{section}.{coll}.{name}");
-                    for (field, val) in [
-                        ("auth.bearer", auth.get("bearer")),
-                        ("auth.api_key.secret", auth.path("api_key", "secret")),
-                        (
-                            "auth.token_exchange.subject_token",
-                            auth.path("token_exchange", "subject_token"),
-                        ),
-                    ] {
+                    for (field, val) in auth_secret_fields(auth) {
                         if let Some(crate::Key::Module {
                             module,
                             settings_json,
@@ -1190,12 +1190,8 @@ impl Settled {
                         let ok = declared.things.iter().any(|t| t == unit)
                             || declared.sums.iter().any(|s| s == unit);
                         if !ok {
-                            out.push(coded(
-                                RATE_CARD_INVALID,
-                                format!(
-                                    "{section}.rate_card.{lane}.units.{unit}: `{unit}` is not a unit any admitted plane ledgers; the units are: {all_list}"
-                                ),
-                            ));
+                            let loc = format!("{section}.rate_card.{lane}.units.{unit}");
+                            out.push(bad_unit(&loc, unit, &all_list));
                         }
                     }
                 }
@@ -1228,17 +1224,13 @@ impl Settled {
                 requests concurrent in_flight cost usd spend usd_micros on_exhaustion";
             for (gk, group) in doc.map_of("groups").into_iter().flatten() {
                 let gname = gk.as_str().unwrap_or("");
+                let loc = format!("groups.{gname}.limits");
                 for entry in group.seq_of("limits").into_iter().flatten() {
                     if let Some(of) = entry.str_of("of") {
                         if !matches!(of, "usd" | "cost" | "requests")
                             && !all_units.iter().any(|u| u == of)
                         {
-                            out.push(coded(
-                                RATE_CARD_INVALID,
-                                format!(
-                                    "groups.{gname}.limits: `{of}` is not a unit any admitted plane ledgers; the units are: {all_list}"
-                                ),
-                            ));
+                            out.push(bad_unit(&loc, of, &all_list));
                         }
                     }
                     for (k, _) in entry.pairs() {
@@ -1246,12 +1238,7 @@ impl Settled {
                             if !LIMIT_KEYS.split(' ').any(|w| w == k)
                                 && !all_units.iter().any(|u| u == k)
                             {
-                                out.push(coded(
-                                    RATE_CARD_INVALID,
-                                    format!(
-                                        "groups.{gname}.limits: `{k}` is not a unit any admitted plane ledgers; the units are: {all_list}"
-                                    ),
-                                ));
+                                out.push(bad_unit(&loc, k, &all_list));
                             }
                         }
                     }
@@ -1335,22 +1322,8 @@ impl Settled {
                     // Judge upstream registration secret references (`auth.bearer`, `auth.api_key.secret`,
                     // `auth.token_exchange.subject_token`, `command.env`, `tls.client_identity`) at validate & boot.
                     if let Some(auth) = member.get("auth") {
-                        for (field, val) in [
-                            ("auth.bearer", auth.get("bearer")),
-                            ("auth.api_key.secret", auth.path("api_key", "secret")),
-                            (
-                                "auth.token_exchange.subject_token",
-                                auth.path("token_exchange", "subject_token"),
-                            ),
-                        ] {
-                            let Some(key) = val.and_then(|v| {
-                                v.str_of("env")
-                                    .map(|e| crate::Key::Env(e.to_owned()))
-                                    .or_else(|| {
-                                        v.str_of("file")
-                                            .map(|f| crate::Key::File(std::path::PathBuf::from(f)))
-                                    })
-                            }) else {
+                        for (field, val) in auth_secret_fields(auth) {
+                            let Some(key) = val.and_then(crate::load::env_or_file) else {
                                 continue;
                             };
                             if key.value().is_none() {
@@ -1705,7 +1678,7 @@ mod tests {
             let text = format!(
                 "decisions:\n  models:\n    v: {member_yaml}\ntrust:\n  decisions:\n    v:\n      items:\n        tool: \"sha256:{h}\"\n"
             );
-            let doc = document(&text).expect("doc");
+            let doc = crate::load::document(&text).expect("doc");
             let mut out = Vec::new();
             trust(&doc, &[decisions()], &mut out);
             out
