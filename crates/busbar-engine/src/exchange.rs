@@ -2825,7 +2825,7 @@ async fn exchanges<R: Respond>(
         };
         let is_msg = up_transport.messages();
         if ex.open_body && !is_msg && up_alpn.is_none() {
-            up_alpn = Some("h2");
+            up_alpn = Some(if tls.is_some() { "h2" } else { "h2c" });
         }
         let open_stream = is_msg || ex.open_body;
         let mut fresh_only = ex.protocol.is_some() || open_stream;
@@ -3247,6 +3247,13 @@ impl ChanLoop {
             finished: ups.sess.finish,
         }
     }
+
+    fn is_idle(&self) -> bool {
+        !self.finished
+            && self.extra.is_empty()
+            && self.pending_chans.is_empty()
+            && self.attachments.is_empty()
+    }
 }
 
 /// Settles pending plane store/commit/lookup/entitle asks raised mid-stream before the next upstream piece arrives.
@@ -3374,11 +3381,9 @@ async fn apply_ups<R: Respond>(
             || !ups.sess.entitles.is_empty();
         let mono = busbar_plugin_sdk::host_side::host_vt::vt::mono();
         let mut wake_now = ups.sess.wake_at.is_some_and(|at| at <= mono);
-        if !has_immediate && !wake_now && ctx.extra.is_empty() && !client.ended && !ctx.finished {
+        if !has_immediate && !wake_now && !client.ended && ctx.is_idle() {
             if let Some(at) = ups.sess.wake_at {
-                let delay =
-                    Duration::from_nanos(at.saturating_sub(mono)).min(Duration::from_secs(30));
-                tokio::time::sleep(delay).await;
+                wait_wake(Some(at)).await;
                 wake_now = true;
             }
         }
@@ -5435,5 +5440,26 @@ mod tests {
             "streams",
             Some("other")
         ));
+    }
+
+    #[test]
+    fn chan_loop_is_not_idle_while_channels_or_exchanges_are_pending() {
+        let mut ctx = ChanLoop::from_ups(Ups::default());
+        assert!(ctx.is_idle());
+        ctx.pending_chans.push_back(ChannelAsk {
+            exchange: 1,
+            carrier: 0,
+            flags: 0,
+            framing: 0,
+            key: String::new(),
+            head: Vec::new(),
+        });
+        assert!(!ctx.is_idle());
+        ctx.pending_chans.clear();
+        ctx.extra.push_back(UpEx::default());
+        assert!(!ctx.is_idle());
+        ctx.extra.clear();
+        ctx.finished = true;
+        assert!(!ctx.is_idle());
     }
 }

@@ -336,9 +336,6 @@ impl Listener {
         /// Reserves `reserve` bytes of the process-wide body budget for higher-priority listeners.
         #[must_use]
         pub fn with_body_budget_reserve(mut self, reserve: usize) -> Self { self.limits.budget_reserve = reserve; self }
-        /// Overrides the shared body buffer budget (useful for isolated capacity tests).
-        #[must_use]
-        pub fn with_body_budget(mut self, budget: Arc<BodyBudget>) -> Self { self.limits.body_budget = budget; self.limits.budget_reserve = 0; self }
         /// The address it is bound to.
         pub fn addr(&self) -> SocketAddr { self.addr }
     }
@@ -1308,6 +1305,13 @@ async fn write<S: AsyncWrite + Unpin + ?Sized>(
         tcp.flush().await.map_err(|e| format!("flush: {e}"))?;
     }
     Ok(())
+}
+
+fn cleartext_alpn(proto: &str) -> &'static str {
+    match proto {
+        "h2c" => "h2",
+        _ => "",
+    }
 }
 
 fn alpn_str(raw: Option<&[u8]>, fallback: &str) -> String {
@@ -2297,10 +2301,7 @@ impl Upstream {
                     Err(f) => return Err(DialError::Unreachable(f.why)),
                 }
             }
-            None => (
-                if p == "h2c" { "h2" } else { p }.to_owned(),
-                Box::new(socket),
-            ),
+            None => (cleartext_alpn(p).to_owned(), Box::new(socket)),
         };
         let mut out = Vec::with_capacity(1024);
         let conn = Conn {
