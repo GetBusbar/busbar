@@ -903,3 +903,50 @@ fn a_staked_answer_passes_the_par_gate_and_spends_the_request_uri_once() {
         );
     });
 }
+
+/// An access token the fixture issuer holds for `http://127.0.0.1:8080/api`, live by both clocks, bound to `jkt`.
+fn held_token(access: &str, jkt: Option<&str>) -> oauth_as::token::IssuedToken {
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("now")
+        .as_secs();
+    let exp = UNIX_EPOCH + Duration::from_secs(fixture::OBSERVED_AT.max(now) + 600);
+    let scope = oauth_as::scope::ScopeSet::from_tokens(["api:read".to_owned()]).expect("scope");
+    let client = oauth_as::client::ClientId::new("client-dpop");
+    let issued_at = UNIX_EPOCH + Duration::from_secs(now);
+    let sub = Some("sub-1".to_owned());
+    let mut token = oauth_as::token::IssuedToken::new(access, client, sub, scope, issued_at, exp);
+    token.resource = vec!["http://127.0.0.1:8080/api".to_owned()];
+    token.jkt = jkt.map(Box::from);
+    token
+}
+
+/// RFC 9449 s7.2: a token bound to a key (`cnf.jkt`) is never admitted as a bearer; an unbound one still is.
+#[test]
+fn a_dpop_bound_token_is_never_admitted_as_a_bearer() {
+    use busbar_engine::pipeline::Door as _;
+    use oauth_as::store::Storage as _;
+
+    let issuer = fapi_issuer("dpop-bearer");
+    runtime().block_on(async {
+        let store = issuer.server.store();
+        let unbound = held_token("at-unbound", None);
+        let _ = store.put_token(unbound).await.expect("unbound");
+        let bound = held_token("at-bound", Some("jkt-of-the-client-key"));
+        let _ = store.put_token(bound).await.expect("bound");
+        let verified = issuer
+            .verify("at-unbound")
+            .await
+            .expect("an unbound bearer");
+        assert_eq!(verified.subject, "sub-1");
+        assert_eq!(
+            verified.audience.as_deref(),
+            Some("http://127.0.0.1:8080/api")
+        );
+        assert!(
+            issuer.verify("at-bound").await.is_none(),
+            "a DPoP-bound token presented as a bearer must be refused (RFC 9449 s7.2)"
+        );
+    });
+}

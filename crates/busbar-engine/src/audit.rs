@@ -2505,6 +2505,29 @@ mod tests {
     }
 
     #[test]
+    fn a_unit_budget_is_never_reported_as_the_groups_money_budget_cap() {
+        let points = Limit {
+            unit: Some("points".into()),
+            ..Limit::new(Metric::Budget, 400, Some(Per::Day))
+        };
+        let group = Group {
+            name: "g".into(),
+            parent: None,
+            limits: vec![points, Limit::new(Metric::Budget, 1000, Some(Per::Day))],
+        };
+        let ledger = Ledger::new(Vec::new(), vec![group]);
+        let usage = ledger.group_usage("g").expect("group usage");
+        assert!(
+            usage.contains(r#""budget_cap":1000,"budget_remaining_cents":1000"#),
+            "the money cap is the unit-less budget: {usage}"
+        );
+        assert!(
+            !usage.contains(r#""budget_cap":400"#),
+            "a `{{budget: 400, of: points}}` limit is no money cap: {usage}"
+        );
+    }
+
+    #[test]
     fn session_fee_is_priced_at_session_fee_minor_in_usage_and_budget() {
         let sheet = RateCard {
             lanes: vec![("m".to_owned(), Vec::new())],

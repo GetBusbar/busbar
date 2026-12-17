@@ -2752,7 +2752,7 @@ mod role_binding_tests {
     }
 
     #[test]
-    fn stamp_head_replaces_cors_merges_vary_and_skips_101() {
+    fn stamp_head_replaces_only_stamped_fields_merges_vary_and_skips_101() {
         use busbar_plugin_sdk::auth::tag as atag;
         use busbar_plugin_sdk::host_side::codec::auth::decode_respond_ok;
         let mut resp = Reply::new();
@@ -2804,6 +2804,8 @@ mod role_binding_tests {
             pairs_of(&once),
             vec![
                 ("content-type".to_owned(), "application/json".to_owned()),
+                // An upstream field no responder stamps is the upstream's own: it stays.
+                ("access-control-max-age".to_owned(), "5".to_owned()),
                 ("vary".to_owned(), "accept-encoding, origin".to_owned()),
                 (
                     "access-control-allow-origin".to_owned(),

@@ -147,8 +147,9 @@ fn a_bare_hook_reads_with_the_hook_view_defaults() {
         );
     }
     assert_eq!(view["kind"].as_str(), Some("tap"));
-    assert_eq!(view["transport"]["kind"].as_str(), Some("none"));
-    assert!(view["transport"]["target"].is_null(), "{body}");
+    // No `module`: the runtime runs the plugin named after the hook (busbar-config `hook_of`).
+    assert_eq!(view["transport"]["kind"].as_str(), Some("plugin"));
+    assert_eq!(view["transport"]["target"].as_str(), Some("bare"));
     assert_eq!(view["prompt"].as_str(), Some("no"));
     assert_eq!(view["user"].as_str(), Some("no"));
     assert_eq!(view["priority"].as_u64(), Some(0));
@@ -158,4 +159,26 @@ fn a_bare_hook_reads_with_the_hook_view_defaults() {
     assert!(strs(&view, "settings_keys").is_empty(), "{body}");
     assert!(strs(&view, "phase").is_empty(), "{body}");
     assert_eq!(strs(&view, "fires_at"), ["route"]);
+}
+
+#[test]
+fn an_output_gate_hook_view_reads_fail_closed_as_the_runtime_runs_it() {
+    let cfg =
+        yaml::from_str::<yaml::Value>("module: guard\nphase: [output]\non_error: fail_open\n")
+            .expect("a hook definition");
+    let view = parsed(&hook_item_json("guard", &cfg));
+    assert_eq!(view["kind"].as_str(), Some("gate"));
+    assert_eq!(
+        view["on_error"].as_str(),
+        Some("reject"),
+        "an output gate always fails closed"
+    );
+    let tap = yaml::from_str::<yaml::Value>(
+        "module: t\nphase: [output]\ntap: true\non_error: fail_open\n",
+    )
+    .expect("a hook definition");
+    assert_eq!(
+        parsed(&hook_item_json("t", &tap))["on_error"].as_str(),
+        Some("weighted")
+    );
 }

@@ -1714,6 +1714,50 @@ mod tests {
     }
 
     #[test]
+    fn limit_keys_are_the_parsers_own_words_with_or_without_declared_units() {
+        let judge = |limit: &str, priced: &[crate::Priced]| {
+            let settled =
+                crate::load::read(&format!("groups:\n  acme:\n    limits:\n      - {limit}\n"))
+                    .expect("settles");
+            settled.judge_rate_cards(&[], priced)
+        };
+        let units = [crate::Priced {
+            term: "streams".into(),
+            things: vec!["input".into()],
+            ..crate::Priced::default()
+        }];
+        for silent in [
+            "{ usd: 50, per: day }",
+            "{ cost: 50, per: day }",
+            "{ spend: 50, per: day }",
+            "{ usd_micros: 50, per: day }",
+            "{ in_flight: 4 }",
+        ] {
+            assert!(
+                !judge(silent, &[]).is_empty(),
+                "`{silent}` would be a unit limit nothing ledgers: refused even with no unit-declaring plane"
+            );
+            assert!(
+                !judge(silent, &units).is_empty(),
+                "`{silent}` would be a unit limit nothing ledgers: refused"
+            );
+        }
+        for real in [
+            "{ tokens: 100000, per: day }",
+            "{ of: cost, amount: 250, per: day }",
+            "{ requests: 10, per: minute }",
+            "{ concurrent: 5 }",
+            "{ input: 100, per: day }",
+        ] {
+            assert!(
+                judge(real, &units).is_empty(),
+                "`{real}` is a limit the parser reads: accepted {:?}",
+                judge(real, &units)
+            );
+        }
+    }
+
+    #[test]
     fn on_exhausted_fallback_pool_is_preserved_for_upgraded_configs() {
         let settled = crate::load::read(
             "config_version: 1\npools:\n  primary:\n    on_exhausted: { fallback_pool: backup }\n    members: [{ model: m1 }]\n",

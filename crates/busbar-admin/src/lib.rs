@@ -1946,6 +1946,23 @@ mod tests {
             "repeated 403 key refusals in the same window must be rate-limited: {audit_after_403}"
         );
 
+        // 1b) A read-only caller refused a non-key mutation is audited once per window as `admin.forbidden`.
+        let (_, ro2_token) = mint(&admin, Some("read-only"));
+        for body in [&br#"{}"#[..], b"[]"] {
+            let refused = call("POST", "/api/v1/admin/trust", &ro2_token, body);
+            assert_eq!(refused.status, 403);
+        }
+        let forbidden = admin
+            .node
+            .ledger()
+            .audit("action=admin.forbidden")
+            .expect("audit");
+        assert_eq!(
+            forbidden.matches(r#""outcome":"rejected""#).count(),
+            1,
+            "a refused non-key admin mutation must be audited once per window: {forbidden}"
+        );
+
         // 2) Full caller exhausts Crud mutation budget (60/min) -> 429 and audited once per window as rejected key.delete.
         for _ in 0..60 {
             let r = call("DELETE", "/api/v1/admin/keys/missing", &full_token, b"");
@@ -2254,6 +2271,13 @@ mod tests {
             Some(false),
             "POST /auth/cache/flush must never clear replay protection"
         );
+        let flush_rows = admin.node.ledger().audit("action=auth.cache_flush");
+        assert!(
+            flush_rows
+                .expect("audit")
+                .contains(r#""outcome":"applied""#),
+            "POST /auth/cache/flush must write its audit row"
+        );
 
         // 3) POST /plugins/reload & /plugins/rollback return honest 501 (never fake 200).
         assert_eq!(
@@ -2317,7 +2341,14 @@ mod tests {
             "/restart",
             &request(&[], br#"{"confirm":true}"#),
         );
-        assert_eq!(restarted.status, 200);
+        assert_eq!(restarted.status, 202);
+        let restart_rows = admin.node.ledger().audit("action=admin.restart");
+        assert!(
+            restart_rows
+                .expect("audit")
+                .contains(r#""outcome":"applied""#),
+            "POST /restart must write its audit row before the node stops"
+        );
         let info_draining = admin.route(&who, "GET", "/info", &Request::default());
         assert!(
             info_draining
