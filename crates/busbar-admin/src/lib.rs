@@ -1517,8 +1517,12 @@ fn opt_quote(s: Option<&str>) -> String {
 }
 
 /// Each item quoted, comma-joined (a JSON array body without its brackets).
-fn quoted_join(items: &[String]) -> String {
-    items.iter().map(|s| quote(s)).collect::<Vec<_>>().join(",")
+fn quoted_join<S: AsRef<str>>(items: &[S]) -> String {
+    items
+        .iter()
+        .map(|s| quote(s.as_ref()))
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 /// rc1's admin error envelope: the catalog code beside the error object.

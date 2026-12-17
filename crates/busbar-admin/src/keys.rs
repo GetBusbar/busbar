@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::{Arc, LazyLock, Mutex};
 
-use busbar_engine::authn::{Key, KeyAudit, Mint};
+use busbar_engine::authn::{now_s, Key, KeyAudit, Mint};
 use busbar_engine::store::CoreStore;
 use busbar_engine::Keys;
 use busbar_plugin_sdk::host_side::codec::auth::IssuedShape;
@@ -324,12 +324,12 @@ pub(crate) fn mint_issuing_audited(
     let exp = match (doc.get("expires_at").filter(|v| !v.is_null()), expires_in) {
         (None, None) => None,
         (Some(at), None) => match at.as_u64() {
-            Some(at) if at <= busbar_engine::authn::now_s() => return past(),
+            Some(at) if at <= now_s() => return past(),
             Some(at) => Some(at),
             None => return Answer::new(400, ""),
         },
         (None, Some(span)) => match lifetime(&span) {
-            Some(secs) => Some(busbar_engine::authn::now_s().saturating_add(secs)),
+            Some(secs) => Some(now_s().saturating_add(secs)),
             None => return Answer::new(400, ""),
         },
         (Some(_), Some(_)) => return Answer::new(400, ""),
@@ -423,10 +423,7 @@ fn patch(
             },
             ("expires_at", value) if value.is_null() => expires_at = Some(None),
             ("expires_at", value) if value.as_u64().is_some() => {
-                if value
-                    .as_u64()
-                    .is_some_and(|at| at <= busbar_engine::authn::now_s())
-                {
+                if value.as_u64().is_some_and(|at| at <= now_s()) {
                     return past();
                 }
                 expires_at = Some(value.as_u64());
@@ -575,6 +572,21 @@ fn list(keys: &Keys, query: &str) -> String {
     out
 }
 
+/// `KeyView.state`: tombstoned, revoked, disabled, expired or active, the first that holds.
+fn state(key: &Key) -> &'static str {
+    if key.deleted_at.is_some() {
+        "tombstoned"
+    } else if key.revoked {
+        "revoked"
+    } else if !key.enabled {
+        "disabled"
+    } else if key.expires_at.is_some_and(|exp| exp <= now_s()) {
+        "expired"
+    } else {
+        "active"
+    }
+}
+
 /// One key's view; a mint's adds the token, once.
 fn view(key: &Key, token: Option<&str>) -> String {
     let secs = |value: Option<u64>| value.map_or_else(|| "null".to_owned(), |at| at.to_string());
@@ -619,7 +631,7 @@ fn view(key: &Key, token: Option<&str>) -> String {
         secs(key.deleted_at),
         crate::opt_quote(key.idp.as_ref().map(|(_, subject)| subject.as_str())),
         quote(&etag),
-        quote(if key.revoked { "revoked" } else { "active" }),
+        quote(state(key)),
     );
     if let Some(token) = token {
         let _ = write!(out, r#","token":{}"#, quote(token));
