@@ -1338,21 +1338,78 @@ fn settings_keys_json(cfg: &Value) -> String {
         .map_of("settings")
         .map(|m| m.iter().filter_map(|(k, _)| k.as_str()).collect())
         .unwrap_or_default();
-    keys.sort_unstable();
-    keys.into_iter().map(quote).collect::<Vec<_>>().join(",")
+    keys.sort();
+    crate::quoted_join(&keys)
 }
 
-/// Renders one hook admin read item, redacting `config.settings` values and listing sorted `settings_keys`.
+/// The hook stages in pipeline order, each with the words a definition may name it by (as busbar-config reads them).
+const STAGES: [(&str, &[&str]); 4] = [
+    ("route", &["route", "request", "routing"]),
+    ("send", &["send", "pre_send"]),
+    ("output", &["output"]),
+    ("notify", &["notify", "response", "tap", "post"]),
+];
+
+/// A definition member's strings: each string of a list, or the member itself when it is one.
+fn strs_of(member: Option<&Value>) -> Vec<&str> {
+    let list = member.and_then(Value::as_sequence).into_iter().flatten();
+    list.chain(member).filter_map(Value::as_str).collect()
+}
+
+/// Renders one hook as the admin API's flat `HookView`: its definition, never a secret; its `settings` bag as
+/// sorted key names alone.
 pub(crate) fn hook_item_json(name: &str, cfg: &Value) -> String {
-    let mut redacted = cfg.clone();
-    if let Some(map) = redacted.as_mapping_mut() {
-        map.retain(|(k, _)| k.as_str() != Some("settings"));
+    let named = ["stages", "stage", "phase", "phases"];
+    let mut phase: Vec<&str> = Vec::new();
+    for word in strs_of(named.into_iter().find_map(|k| cfg.get(k))) {
+        let stage = STAGES.iter().find(|(_, by)| by.contains(&word));
+        if let Some((stage, _)) = stage.filter(|(s, _)| !phase.contains(s)) {
+            phase.push(*stage);
+        }
     }
+    let mut fires_at = phase.clone();
+    fires_at.sort_by_key(|s| STAGES.iter().position(|(n, _)| n == s));
+    if fires_at.is_empty() {
+        fires_at.push("route");
+    }
+    let grant = ["grant", "prompt", "content"]
+        .into_iter()
+        .find_map(|k| cfg.str_of(k));
+    let prompt = match grant {
+        Some("rw" | "read_write") => "rw",
+        Some("ro" | "read_only") => "ro",
+        _ => "no",
+    };
+    let user = ["no", "ro"][usize::from(matches!(cfg.str_of("user"), Some("ro" | "read_only")))];
+    let mode = cfg.str_of("mode").or_else(|| cfg.str_of("kind"));
+    let tap = cfg
+        .bool_of("tap")
+        .unwrap_or(matches!(mode, Some("tap" | "notify")));
+    let transport = match cfg.str_of("module").or_else(|| cfg.str_of("plugin")) {
+        Some(module) => format!(r#"{{"kind":"plugin","target":{}}}"#, quote(module)),
+        None => r#"{"kind":"none","target":null}"#.to_owned(),
+    };
+    let on_error =
+        cfg.str_of("on_error")
+            .unwrap_or(if prompt == "rw" { "reject" } else { "weighted" });
+    let priority = cfg.u64_of("priority").and_then(|p| u16::try_from(p).ok());
     format!(
-        r#"{{"name":{},"settings_keys":[{}],"config":{}}}"#,
+        r#"{{"name":{},"kind":"{}","transport":{transport},"prompt":"{prompt}","user":"{user}","priority":{},"on_error":{},"on_empty":{},"signals":[{}],"timeout_ms":{},"settings_keys":[{}],"global":{},"default":{},"phase":[{}],"fires_at":[{}],"groups":[{}],"attachments":[]}}"#,
         quote(name),
+        if tap { "tap" } else { "gate" },
+        priority.unwrap_or(0),
+        quote(on_error),
+        crate::opt_quote(cfg.str_of("on_empty")),
+        crate::quoted_join(&strs_of(cfg.get("signals"))),
+        cfg.u64_of("timeout_ms")
+            .filter(|&ms| ms > 0)
+            .unwrap_or(5_000),
         settings_keys_json(cfg),
-        to_json(&redacted)
+        cfg.bool_of("global").unwrap_or(false),
+        cfg.bool_of("default").unwrap_or(false),
+        crate::quoted_join(&phase),
+        crate::quoted_join(&fires_at),
+        crate::quoted_join(&strs_of(cfg.get("groups"))),
     )
 }
 
