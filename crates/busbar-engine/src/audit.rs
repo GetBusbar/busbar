@@ -2623,4 +2623,39 @@ mod tests {
             "GET /audit must drain queued plane audit rows: {page}"
         );
     }
+
+    #[test]
+    fn audit_query_waits_for_in_flight_notary_plane_row_drain() {
+        let (store, held) = crate::journal::fixture::store("plane-drain-race");
+        let ledger = Arc::new(Ledger::new(Vec::new(), Vec::new()));
+        ledger.attach_journal_store(store).expect("attach");
+        ledger.notary_live.store(true, Ordering::Release);
+        ledger.seal(Unit {
+            instance: "plane-a".into(),
+            status: 200,
+            arrived_ms: now_ms(),
+            plane_audits: vec![(
+                busbar_plugin_sdk::plane::AUDIT_DEGRADED,
+                "egress.control_unrepresentable".into(),
+                "plane-a".into(),
+            )],
+            ..Unit::default()
+        });
+        let (arrived, go) = lock(&held).hold();
+        let l_drain = Arc::clone(&ledger);
+        let drain_t = std::thread::spawn(move || {
+            crate::journal::fixture::run(l_drain.drain_intake());
+        });
+        arrived.recv().expect("notary paused mid-store-write");
+        let l_audit = Arc::clone(&ledger);
+        let audit_t = std::thread::spawn(move || l_audit.audit("limit=100").expect("audit"));
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        go.send(()).expect("release notary write");
+        drain_t.join().expect("drain join");
+        let page = audit_t.join().expect("audit join");
+        assert!(
+            page.contains("egress.control_unrepresentable"),
+            "GET /audit must wait for an in-flight notary plane_rows write: {page}"
+        );
+    }
 }
