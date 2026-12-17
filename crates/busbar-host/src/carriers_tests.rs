@@ -433,3 +433,10 @@ fn input_buf_faults_on_two_consecutive_zero_taken_and_caps_at_1mib() {
         .expect_err("initial tail > 1 MiB must fault");
     assert!(over_err.contains("1 MiB"), "unexpected error: {over_err}");
 }
+
+#[test]
+fn cleartext_alpn_only_maps_h2c_and_clears_tls_alpn_tokens() {
+    assert_eq!(cleartext_alpn("h2c"), "h2");
+    assert_eq!(cleartext_alpn("h2"), "");
+    assert_eq!(cleartext_alpn(""), "");
+}
