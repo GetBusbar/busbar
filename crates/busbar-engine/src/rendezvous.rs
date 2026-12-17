@@ -794,6 +794,16 @@ impl DatagramLeg {
             let mut events = Vec::new();
             let _ = self.apply_actions(actions, &mut rv, &mut events).await;
         }
+        for p in &mut self.paths {
+            if let Some(d) = p.dtls.as_mut() {
+                if d.connected && d.cert_ok && d.dtls.close().is_ok() {
+                    for pkt in d.poll().packets {
+                        let _ = self.socket.send_to(&pkt, p.addr).await;
+                    }
+                }
+            }
+            p.dtls = None;
+        }
     }
 
     /// A new path to `addr` (none past [`MAX_PATHS`]), allowed `target_grant` plain bytes before it is heard.
