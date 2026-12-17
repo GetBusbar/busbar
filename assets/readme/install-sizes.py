@@ -15,7 +15,7 @@ One field cannot be measured this way and says so in the file: the size of a `pi
 clean virtualenv. It needs a real install on a real machine, so it is carried with the command that
 produced it and the date it was run, and `--check` deliberately does not re-derive it.
 """
-import json, os, sys, urllib.request
+import json, os, re, sys, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "install.json")
@@ -43,7 +43,16 @@ def token(host, repo):
         return json.load(r)["token"]
 
 
+REGISTRY_HOSTS = frozenset(h for _, h, _, _, _ in IMAGES)
+REPO_RE = re.compile(r"[a-z0-9]+(?:[._-][a-z0-9]+)*(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)+")
+# A tag, or a sha256 digest (the index hands us the digest, so it is registry-derived).
+REF_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}|sha256:[0-9a-f]{64}")
+
+
 def fetch(host, repo, ref, tok, accept):
+    if (host not in REGISTRY_HOSTS or not REPO_RE.fullmatch(repo)
+            or not isinstance(ref, str) or not REF_RE.fullmatch(ref)):
+        raise ValueError(f"refusing manifest fetch for {host!r} {repo!r} {ref!r}")
     req = urllib.request.Request(
         f"https://{host}/v2/{repo}/manifests/{ref}",
         headers={"Authorization": "Bearer " + tok, "Accept": accept})

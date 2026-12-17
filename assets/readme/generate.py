@@ -479,7 +479,8 @@ def render_numbers_block(data=None):
         "[getbusbar.com/performance](https://getbusbar.com/performance/).*",
         NUMBERS_END,
     ])
-    assert "\u2014" not in block and "\u2013" not in block, "dash in numbers block"
+    if "\u2014" in block or "\u2013" in block:
+        raise ValueError("dash in numbers block")
     return block
 
 
@@ -557,7 +558,8 @@ def render_field_block(data=None, install=None):
         f"{_fmt_ttft_prose(bb['ttft_p50_us'])}.",
         FIELD_END,
     ])
-    assert "\u2014" not in block and "\u2013" not in block, "dash in field block"
+    if "\u2014" in block or "\u2013" in block:
+        raise ValueError("dash in field block")
     return block
 
 
@@ -593,7 +595,8 @@ def run(out_dir=None, do_readme=False, check=False, readme_path=None):
     for fname, fn in FIGS.items():
         for theme, t in THEMES.items():
             body = fn(t) + "\n"
-            assert "\u2014" not in body and "\u2013" not in body, f"dash in {fname}"
+            if "\u2014" in body or "\u2013" in body:
+                raise ValueError(f"dash in {fname}")
             p = os.path.join(target_dir, f"{fname}-{theme}.svg")
             if check:
                 if os.path.exists(p):
