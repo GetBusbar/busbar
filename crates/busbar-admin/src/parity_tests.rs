@@ -667,3 +667,90 @@ fn plugins_lists_a_compiled_in_store_that_info_does_not_count_as_loaded() {
         .collect();
     assert_eq!(names, ["hook-a", "store-b"], "{}", info.body);
 }
+
+/// BUSBAR-6022 (`plugins.trust.fips_strict: false` on a FIPS backend; rc1 `fips_plugins_contract`): every listed
+/// plugin carries the `fips` object `{status, compliant, notice}` its tier states, and each loaded plugin the backend
+/// does not verify is named by one `non_fips_plugin_loaded` warning on `/info`; a verified one by none.
+#[test]
+fn a_fips_backends_tiers_surface_on_the_plugin_rows_and_as_info_warnings() {
+    let notice =
+        "engine is running in FIPS mode; third-party plugin 'acme-store-tier' (publisher 'acme') \
+                  cannot be verified as FIPS-compliant";
+    busbar_host::image::note_fips("acme-store-tier", Some(("unverified", Some(notice.into()))));
+    busbar_host::image::note_fips("busbar-store-tierver", Some(("fips_verified", None)));
+    let mut admin = admin("");
+    for (file, name) in [
+        ("acme-store-tier.tar.gz", "acme-store-tier"),
+        ("", "busbar-store-tierver"),
+    ] {
+        admin.loaded_plugins.push(LoadedPlugin {
+            file: file.into(),
+            name: name.into(),
+            kind: "store",
+            version: "1.6.0".into(),
+        });
+    }
+    let op = who("op", "full", None);
+    let stores = call(&admin, &op, "GET", "/plugins?type=store", &[], b"");
+    assert_eq!(stores.status, 200, "{}", stores.body);
+    let page = parsed(&stores);
+    let row = |name: &str| {
+        page["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .find(|row| row["name"].as_str() == Some(name))
+            .cloned()
+            .unwrap_or_else(|| panic!("{name} is listed: {}", stores.body))
+    };
+    let unverified = row("acme-store-tier");
+    assert_eq!(
+        unverified["fips"]["status"].as_str(),
+        Some("unverified"),
+        "{unverified:?}"
+    );
+    assert_eq!(
+        unverified["fips"]["compliant"].as_bool(),
+        Some(false),
+        "{unverified:?}"
+    );
+    assert_eq!(
+        unverified["fips"]["notice"].as_str(),
+        Some(notice),
+        "{unverified:?}"
+    );
+    let verified = row("busbar-store-tierver");
+    assert_eq!(
+        verified["fips"]["status"].as_str(),
+        Some("fips_verified"),
+        "{verified:?}"
+    );
+    assert_eq!(
+        verified["fips"]["compliant"].as_bool(),
+        Some(true),
+        "{verified:?}"
+    );
+    assert!(verified["fips"]["notice"].is_null(), "{verified:?}");
+    assert!(
+        row("store-b").get("fips").is_none(),
+        "a plugin no FIPS backend classified states no fips object: {}",
+        stores.body
+    );
+
+    let info = call(&admin, &op, "GET", "/info", &[], b"");
+    assert_eq!(info.status, 200, "{}", info.body);
+    let info_view = parsed(&info);
+    let warned: Vec<String> = info_view["warnings"]
+        .as_array()
+        .expect("warnings")
+        .iter()
+        .filter(|w| w["code"].as_str() == Some("non_fips_plugin_loaded"))
+        .map(|w| w["message"].as_str().unwrap_or_default().to_owned())
+        .collect();
+    assert_eq!(warned.len(), 1, "{}", info.body);
+    assert!(
+        warned[0].contains("plugin 'acme-store-tier' (1.6.0) is unverified")
+            && warned[0].contains(notice),
+        "{warned:?}"
+    );
+}

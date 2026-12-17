@@ -486,3 +486,13 @@ fn one_source_holds_at_most_64_mib_of_buffered_bodies_across_connections() {
         "a released body frees its source's share"
     );
 }
+
+/// 87-dos H1: a source is an IPv4 address (an IPv4-mapped IPv6 one included) or an IPv6 address's /64.
+#[test]
+fn a_body_source_is_an_ipv4_address_or_an_ipv6_slash_64() {
+    let key = |ip: &str| peer_key(ip.parse().expect("ip"));
+    assert_eq!(key("2001:db8::1"), key("2001:db8::ffff:1"));
+    assert_ne!(key("2001:db8::1"), key("2001:db8:0:1::1"));
+    assert_eq!(key("::ffff:192.0.2.1"), key("192.0.2.1"));
+    assert_ne!(key("192.0.2.1"), key("192.0.2.2"));
+}
