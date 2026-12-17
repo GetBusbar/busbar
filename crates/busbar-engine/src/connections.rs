@@ -472,3 +472,59 @@ fn percent_decode(input: &str) -> Option<String> {
     }
     String::from_utf8(out).ok()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{bearer_step_up, challenged, connect_fields, connect_row, framed_fields};
+
+    #[test]
+    fn a_bearer_challenge_and_connect_row_follow_rc1s_rules() {
+        let step_up = "Bearer error=\"insufficient_scope\", scope=\"mcp:write mcp:basic\", resource_metadata=\"https://m/.well-known/oauth-protected-resource\"";
+        assert_eq!(bearer_step_up(step_up), Some(true));
+        assert_eq!(bearer_step_up("bearer scope=mcp:basic"), Some(false));
+        assert_eq!(
+            bearer_step_up("Bearer resource_metadata=\"https://m/x\", error=invalid_token"),
+            Some(false)
+        );
+        assert_eq!(
+            bearer_step_up("Bearer error=\"a\\\"insufficient_scope\""),
+            Some(false)
+        );
+        assert_eq!(bearer_step_up("Basic realm=\"x\""), None);
+        assert_eq!(bearer_step_up("Bearerx error=insufficient_scope"), None);
+        let long = format!("Bearer scope=\"{}\"", "a".repeat(1100));
+        assert_eq!(bearer_step_up(&long), None);
+
+        // No fact (a plane below revision 4): uncredentialed first contact connects; presented grant failure stands.
+        assert_eq!(challenged("", false), Some(false));
+        assert_eq!(challenged("", true), None);
+        // C1: nothing presented, the caller connects with the challenge.
+        assert_eq!(challenged("Bearer scope=\"mcp:basic\"", false), Some(false));
+        // C2: a 403 step-up keeps the grant (L_PRIOR_GRANT); a 401 on a presented grant drops it.
+        assert_eq!(
+            challenged(
+                "Bearer error=\"insufficient_scope\", scope=\"mcp:write\"",
+                true
+            ),
+            Some(false)
+        );
+        assert_eq!(
+            challenged("Bearer error=\"invalid_token\"", true),
+            Some(true)
+        );
+        assert_eq!(challenged("Basic realm=\"x\"", false), None);
+
+        let row = connect_row(["p", "i", "s", "u", "Bearer scope=x"]).expect("row");
+        let fields = connect_fields(&row).expect("fields");
+        assert_eq!(
+            fields,
+            ["p", "i", "s", "u", "Bearer scope=x"].map(String::from)
+        );
+        let plain = framed_fields(&["p", "i", "s", "u"].map(str::as_bytes)).expect("plain row");
+        let fields = connect_fields(&plain).expect("a plain row");
+        assert_eq!(fields, ["p", "i", "s", "u", ""].map(String::from));
+        assert!(connect_fields(b"\0\0\0\x09short").is_none());
+        let long = "a".repeat(1025);
+        assert!(connect_row(["p", "i", "s", "u", &long]).is_none());
+    }
+}
