@@ -491,7 +491,8 @@ pub fn load_as(
             ),
         ));
     }
-    settle_at(path, &doc, text, unset, providers)
+    let (catalog, catalog_path) = resolve_catalog(path, &doc, providers)?;
+    settle(&doc, text, unset, &catalog, catalog_path)
 }
 
 /// Settles an in-memory planned 1.5.5 -> 1.6.0 config document for `path` without writing to disk.
@@ -503,20 +504,19 @@ pub fn load_planned(
     read: String,
 ) -> Result<Settled, Refusal> {
     let doc = document(&text)?;
-    let mut settled = settle_at(path, &doc, text, unset, None)?;
+    let (catalog, catalog_path) = resolve_catalog(path, &doc, None)?;
+    let mut settled = settle(&doc, text, unset, &catalog, catalog_path)?;
     settled.migration.append(&mut report);
     settled.read = Source(read);
     settled.upgraded = true;
     Ok(settled)
 }
 
-fn settle_at(
+fn resolve_catalog(
     path: &Path,
     doc: &Value,
-    text: String,
-    unset: Vec<String>,
     providers: Option<&str>,
-) -> Result<Settled, Refusal> {
+) -> Result<(String, PathBuf), Refusal> {
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
     let env_providers = crate::retired::providers_path();
     let named = doc.str_of("providers_file");
@@ -530,7 +530,7 @@ fn settle_at(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && !explicit => String::new(),
         Err(_) => read_file(&catalog_path)?,
     };
-    settle(doc, text, unset, &catalog, catalog_path)
+    Ok((catalog, catalog_path))
 }
 
 /// Settles config text (no catalog file, no overlay).
