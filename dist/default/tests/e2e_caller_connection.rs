@@ -99,6 +99,8 @@ struct Upstream {
     seen: Seen,
     /// Every request that reached the upstream, its head and body as they came on the wire.
     wire: Wire,
+    /// Every bare (uncredentialed) tool-route request answered 401: its JSON-RPC method (`""` when none).
+    probes: Arc<Mutex<Vec<String>>>,
     pin: String,
     ca_pem: String,
     oauth: Arc<Mutex<OAuth>>,
@@ -148,12 +150,15 @@ impl Upstream {
         let state = Arc::clone(&seen);
         let wire: Wire = Arc::default();
         let wired = Arc::clone(&wire);
+        let probes: Arc<Mutex<Vec<String>>> = Arc::default();
+        let probed = Arc::clone(&probes);
         let oauth = Arc::new(Mutex::new(OAuth::default()));
         let auth = Arc::clone(&oauth);
         std::thread::spawn(move || {
             for conn in listener.incoming().flatten() {
                 let state = Arc::clone(&state);
                 let wired = Arc::clone(&wired);
+                let probed = Arc::clone(&probed);
                 let tls = Arc::clone(&tls);
                 let auth = Arc::clone(&auth);
                 std::thread::spawn(move || {
@@ -164,7 +169,7 @@ impl Upstream {
                     let session = rustls::ServerConnection::new(tls).expect("a TLS session");
                     serve_one(
                         rustls::StreamOwned::new(session, conn),
-                        (&state, &wired),
+                        (&state, &wired, &probed),
                         &auth,
                         port,
                     );
@@ -175,6 +180,7 @@ impl Upstream {
             port,
             seen,
             wire,
+            probes,
             pin,
             ca_pem: ca.pem(),
             oauth,
@@ -191,6 +197,13 @@ impl Upstream {
 
     fn seen(&self) -> Vec<(String, Option<String>)> {
         self.seen.lock().expect("the upstream's requests").clone()
+    }
+
+    fn probes(&self) -> Vec<String> {
+        self.probes
+            .lock()
+            .expect("the upstream's bare probes")
+            .clone()
     }
 
     fn issuer(&self) -> String {
@@ -303,7 +316,11 @@ fn query(url: &url::Url, name: &str) -> String {
 #[allow(clippy::type_complexity)] // shape of a one-off test fixture; a named type adds nothing
 fn serve_one(
     mut conn: rustls::StreamOwned<rustls::ServerConnection, TcpStream>,
-    (seen, wire): (&Mutex<Vec<(String, Option<String>)>>, &Mutex<Vec<Vec<u8>>>),
+    (seen, wire, probes): (
+        &Mutex<Vec<(String, Option<String>)>>,
+        &Mutex<Vec<Vec<u8>>>,
+        &Mutex<Vec<String>>,
+    ),
     oauth: &Mutex<OAuth>,
     port: u16,
 ) {
@@ -402,7 +419,7 @@ fn serve_one(
     } else {
         assert_eq!(url.path(), DOOR);
         assert_eq!(request.method, "POST");
-        serve_tool(&mut conn, &issuer, seen, request);
+        serve_tool(&mut conn, &issuer, seen, probes, request);
     }
 }
 
@@ -410,11 +427,19 @@ fn serve_tool(
     conn: &mut impl Write,
     issuer: &str,
     seen: &Mutex<Vec<(String, Option<String>)>>,
+    probes: &Mutex<Vec<String>>,
     request: Request,
 ) {
     // IF §12.12 C1 (STYLE_CALLER | STYLE_CHALLENGE): an unconnected caller makes one bare probe;
-    // the resource server refuses it with 401 and a Bearer challenge without executing any tool.
+    // the resource server records it and refuses it with 401 and a Bearer challenge without
+    // executing any tool.
     if request.authorization.is_none() {
+        let probe: Value = json::parse_value(&request.body).unwrap_or_default();
+        let method = probe.get("method").and_then(Value::as_str).unwrap_or("");
+        probes
+            .lock()
+            .expect("the upstream's bare probes")
+            .push(method.to_owned());
         let _ = write!(
             conn,
             "HTTP/1.1 401 Unauthorized\r\n\
@@ -788,8 +813,9 @@ fn connect_url(node: &Node, status: u16, body: &str) -> String {
     url
 }
 
-/// A visit to `url` as `bearer`: the status and the `location` it answers.
-async fn visit(url: &str, bearer: &str) -> (u16, Option<String>) {
+/// A visit to `url` as `bearer`: the status, the `location` it answers, and the `name=value` of the connect
+/// login cookie it sets (93-auth H1: the browser sends it back on the callback).
+async fn visit(url: &str, bearer: &str) -> (u16, Option<String>, String) {
     let resp = client()
         .get(url)
         .bearer_auth(bearer)
@@ -801,7 +827,14 @@ async fn visit(url: &str, bearer: &str) -> (u16, Option<String>) {
         .get("location")
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
-    (resp.status().as_u16(), location)
+    let jar = resp
+        .headers()
+        .get("set-cookie")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .unwrap_or_default()
+        .to_owned();
+    (resp.status().as_u16(), location, jar)
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -816,36 +849,35 @@ async fn e2e_caller_connection_a_call_with_no_connection_answers_core_s_connect_
     let (status, body) = call(&node, &alice).await;
     let first = connect_url(&node, status, &body);
 
-    // 2. Nothing reached the tool server bare.
-    for (method, authorization) in upstream.seen() {
-        assert!(
-            authorization.is_some(),
-            "`{method}` reached the caller-mode server with no credential"
-        );
-    }
+    // 2. Only the bare C1 probe reached the tool server: no credential rode it, and the server
+    //    refused it (401) before executing any tool. On HTTP the probe is the uncredentialed
+    //    `tools/call` itself, so the proof is that no authenticated request was seen.
+    let probes = upstream.probes();
     assert!(
-        !upstream
-            .seen()
-            .iter()
-            .any(|(method, _)| method == "tools/call"),
-        "the call reached the server though no connection is held"
+        !probes.is_empty(),
+        "the unconnected call made its bare C1 probe"
+    );
+    assert!(
+        upstream.seen().is_empty(),
+        "a credentialed request reached the server though no connection is held: {:?}",
+        upstream.seen()
     );
 
     // 3. Another key visiting the address meets the security check, and the address is spent.
-    let (status, location) = visit(&first, &mallory).await;
+    let (status, location, _) = visit(&first, &mallory).await;
     assert_eq!(
         (status, location.as_deref()),
         (400, None),
         "another subject's visit begins no login"
     );
-    let (status, _) = visit(&first, &alice).await;
+    let (status, _, _) = visit(&first, &alice).await;
     assert_eq!(status, 400, "an address opened by anyone is spent");
 
     // 4. A fresh address, visited by the caller it was minted for, is sent to the upstream's login.
     let (status, body) = call(&node, &alice).await;
     let second = connect_url(&node, status, &body);
     assert_ne!(first, second, "every refusal mints its own address");
-    let (status, location) = visit(&second, &alice).await;
+    let (status, location, jar) = visit(&second, &alice).await;
     let location = location.unwrap_or_default();
     assert_eq!(
         status, 303,
@@ -871,6 +903,7 @@ async fn e2e_caller_connection_a_call_with_no_connection_answers_core_s_connect_
     let callback = upstream.authorize(&location);
     let completed = client()
         .get(&callback)
+        .header("cookie", &jar)
         .send()
         .await
         .expect("public callback");
@@ -887,6 +920,7 @@ async fn e2e_caller_connection_a_call_with_no_connection_answers_core_s_connect_
     assert_eq!(
         client()
             .get(&callback)
+            .header("cookie", &jar)
             .send()
             .await
             .expect("callback replay")
@@ -919,6 +953,7 @@ async fn e2e_caller_connection_a_call_with_no_connection_answers_core_s_connect_
     assert_eq!(
         client()
             .get(&callback)
+            .header("cookie", &jar)
             .send()
             .await
             .expect("replay after restart")
@@ -976,16 +1011,35 @@ async fn e2e_caller_connection_a_key_bound_to_another_audience_cannot_visit_the_
     let address = connect_url(&node, status, &body);
 
     // A key bound to an audience no seat holds is the one 401, and spends nothing.
-    let (status, location) = visit(&address, &stranger).await;
+    let (status, location, _) = visit(&address, &stranger).await;
     assert_eq!(
         (status, location.as_deref()),
         (401, None),
         "a key bound to another audience is not admitted on the connect route"
     );
-    let (status, location) = visit(&address, &alice).await;
+    let (status, location, _) = visit(&address, &alice).await;
     assert_eq!(
         status, 303,
         "the refused visit left the address unspent for its caller: {location:?}"
+    );
+
+    // 93-auth H1: the upstream callback completes only in the browser that began the login. A victim's browser
+    // (no connect cookie) finishing a login the caller began is refused before any code is redeemed.
+    let callback = upstream.authorize(&location.unwrap_or_default());
+    let forged = client()
+        .get(&callback)
+        .send()
+        .await
+        .expect("cookieless callback");
+    assert_eq!(
+        forged.status().as_u16(),
+        400,
+        "a callback without the login's cookie is refused"
+    );
+    assert_eq!(
+        upstream.oauth.lock().expect("OAuth state").exchanges,
+        0,
+        "and redeems no code"
     );
 }
 
@@ -1008,7 +1062,7 @@ async fn e2e_caller_connection_the_upstream_sees_the_connection_grant_and_never_
 
     let (status, body) = call(&node, &alice).await;
     let address = connect_url(&node, status, &body);
-    let (status, location) = visit(&address, &alice).await;
+    let (status, location, jar) = visit(&address, &alice).await;
     let location = location.unwrap_or_default();
     assert_eq!(
         status, 303,
@@ -1017,6 +1071,7 @@ async fn e2e_caller_connection_the_upstream_sees_the_connection_grant_and_never_
     let callback = upstream.authorize(&location);
     let completed = client()
         .get(&callback)
+        .header("cookie", &jar)
         .send()
         .await
         .expect("public callback");
@@ -1088,7 +1143,7 @@ async fn e2e_caller_connection_a_discovered_connection_finds_its_endpoints_from_
 
     let (status, body) = call(&node, &alice).await;
     let address = connect_url(&node, status, &body);
-    let (status, location) = visit(&address, &alice).await;
+    let (status, location, jar) = visit(&address, &alice).await;
     let location = location.unwrap_or_default();
     assert_eq!(
         status, 303,
@@ -1119,6 +1174,7 @@ async fn e2e_caller_connection_a_discovered_connection_finds_its_endpoints_from_
     let callback = upstream.authorize(&location);
     let completed = client()
         .get(&callback)
+        .header("cookie", &jar)
         .send()
         .await
         .expect("public callback");

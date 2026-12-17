@@ -499,6 +499,35 @@ mod e2e_mcp_audience {
         }
     }
 
+    /// RFC 9728 §2: the protected-resource document names the authorization servers the plane's
+    /// `resource.authorization_servers` configures, so a client the 401 challenge sent there can find one.
+    #[test]
+    fn the_protected_resource_document_names_the_configured_authorization_servers() {
+        let node = boot("prm-servers");
+        let metadata = send(
+            node.gateway.data,
+            "GET",
+            "/.well-known/oauth-protected-resource/mcp",
+            &[],
+            b"",
+        );
+        assert_eq!(metadata.status, 200, "{}", metadata.text());
+        let doc = metadata.json();
+        assert_eq!(
+            doc["resource"].as_str(),
+            Some(node.audience().as_str()),
+            "{}",
+            metadata.text()
+        );
+        let admin = format!("http://127.0.0.1:{}", node.gateway.admin);
+        assert_eq!(
+            doc["authorization_servers"][0].as_str(),
+            Some(admin.as_str()),
+            "the configured authorization server is named: {}",
+            metadata.text()
+        );
+    }
+
     #[test]
     fn a_key_minted_for_the_mcp_audience_is_admitted_at_mcp_and_served_a_tool_call() {
         let node = boot("mcp-right");
