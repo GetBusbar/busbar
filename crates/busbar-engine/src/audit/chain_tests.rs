@@ -210,6 +210,7 @@ fn a_run_is_staged_whole_or_refused_whole() {
         .into_iter()
         .map(|(c, w, b)| (c, w, std::sync::Arc::from(b)))
         .collect();
+    chain.pending_bytes = bytes_of(&chain.pending);
     assert_eq!(
         chain.stage(run_of(&[1, 1])),
         None,
@@ -230,7 +231,10 @@ fn a_commit_never_splits_a_staged_run_and_keeps_its_bounds() {
         assert!(chain.stage(run_of(sizes)).is_some());
     }
     assert_eq!(chain.group().len(), 3, "the third run would be split");
-    chain.pending.drain(..3);
+    for _ in 0..3 {
+        chain.unqueue();
+    }
+    assert_eq!(chain.pending_bytes, bytes_of(&chain.pending));
     assert_eq!(chain.group().len(), 3);
     chain.limits = (4, 400);
     assert_eq!(chain.group().len(), 2, "the third frame is over the bytes");
@@ -468,6 +472,7 @@ fn a_line_the_full_journal_refuses_never_resends_the_previous_position() {
         let mut state = ledger.state();
         let full = (0..HELD_MOST.0).map(|_| (Class::Transaction, 0, Arc::clone(&filler)));
         state.chain.pending.extend(full);
+        state.chain.pending_bytes = bytes_of(&state.chain.pending);
     }
     ledger.seal(Unit::default());
     assert!(

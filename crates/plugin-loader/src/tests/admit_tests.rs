@@ -1142,3 +1142,16 @@ fn max_image_bytes_admits_n_and_refuses_n_plus_one() {
     );
     assert_eq!(verdict(268_435_457), Some((RefusalCode::Integrity, "file")));
 }
+
+#[test]
+fn fips_strict_flag_controls_external_crypto_admission() {
+    let mut stamp = scan::stamp(&STAMP.0).expect("registered stamp");
+    stamp.crypto.fill(0);
+    stamp.crypto[..8].copy_from_slice(b"external");
+    let refusal = checked(&stamp, &STUB, true).expect_err("fips_strict=true refuses external");
+    assert_eq!(refusal.code, RefusalCode::Crypto);
+    assert!(
+        checked(&stamp, &STUB, false).is_ok(),
+        "explicit fips_strict=false must admit external crypto even on non-external-plugins backend"
+    );
+}
