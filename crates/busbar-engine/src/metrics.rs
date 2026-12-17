@@ -13,10 +13,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
-use busbar_plugin_sdk::export::{
-    FAMILY_COUNTER, FAMILY_GAUGE, FAMILY_SUMMARY, SAMPLE_COUNT, SAMPLE_QUANTILE, SAMPLE_SUM,
-    SAMPLE_VALUE,
-};
+use busbar_plugin_sdk::export::{FAMILY_COUNTER, FAMILY_GAUGE, FAMILY_SUMMARY, SAMPLE_COUNT};
+use busbar_plugin_sdk::export::{SAMPLE_QUANTILE, SAMPLE_SUM, SAMPLE_VALUE};
 use sketches_ddsketch::{Config, DDSketch};
 
 /// Every host family: `name`, `type`, its label keys (`{set}` and `{member}` the plane's words) and its help.
@@ -149,10 +147,8 @@ impl Series {
                 let rolling = crate::lock_of(&self.rolling);
                 let window = rolling.window(now, width);
                 let at = |q| window.quantile(q).ok().flatten().unwrap_or(0.0);
-                let mut out: Vec<Sample> = QUANTILES
-                    .iter()
-                    .map(|q| sample(SAMPLE_QUANTILE, *q, at(*q)))
-                    .collect();
+                let qs = QUANTILES.iter();
+                let mut out: Vec<Sample> = qs.map(|&q| sample(SAMPLE_QUANTILE, q, at(q))).collect();
                 out.push(sample(SAMPLE_SUM, f64::NAN, rolling.sum));
                 out.push(sample(SAMPLE_COUNT, f64::NAN, rolling.count as f64));
                 out
@@ -216,12 +212,9 @@ impl Registry {
         }
     }
 
-    pub fn is_off(&self) -> bool {
-        self.off.load(Ordering::Acquire)
-    }
-
-    pub fn width(&self) -> Duration {
-        Duration::from_millis(self.width_ms.load(Ordering::Acquire))
+    impl_one! {
+        pub fn is_off(&self) -> bool { self.off.load(Ordering::Acquire) }
+        pub fn width(&self) -> Duration { Duration::from_millis(self.width_ms.load(Ordering::Acquire)) }
     }
 
     fn series(&self, kind: u32, name: &'static str, labels: Labels<'_>) -> Option<Arc<Series>> {

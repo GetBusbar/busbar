@@ -14,10 +14,8 @@ use busbar_host::store::Durability;
 use busbar_plugin_sdk::secure::SecureVec;
 
 use super::{absent, exact, put};
-use crate::{
-    journal::{Body, Class, Frame, Journal, Reader},
-    store::{CoreStore, Outcome, Scope},
-};
+use crate::journal::{Body, Class, Frame, Journal, Reader};
+use crate::store::{CoreStore, Outcome, Scope};
 
 /// rc1's `boot_identity::INSTANCE`, `KEYSET_SCHEMA` and `KEYSET_KEY`.
 const INSTANCE: &str = "busbar.boot";

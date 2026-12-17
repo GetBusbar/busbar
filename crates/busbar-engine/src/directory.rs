@@ -55,10 +55,11 @@ pub struct HoldSet {
 }
 
 impl HoldSet {
-    /// Returns `true` when `(provider, subject)` is currently held/deprovisioned.
-    pub fn holds(&self, provider: &str, subject: &str) -> bool {
-        self.len.load(Ordering::Acquire) != 0
-            && self.set.load().contains(&*format!("{provider}\0{subject}"))
+    impl_one! {
+        /// Returns `true` when `(provider, subject)` is currently held/deprovisioned.
+        pub fn holds(&self, provider: &str, subject: &str) -> bool { self.len.load(Ordering::Acquire) != 0 && self.set.load().contains(&*format!("{provider}\0{subject}")) }
+        /// Inserts `(provider, subject)` into the hold set.
+        pub fn hold(&self, provider: &str, subject: &str) { self.write_with(|s| s.insert(format!("{provider}\0{subject}").into())); }
     }
 
     fn write_with(&self, f: impl FnOnce(&mut HashSet<Box<str>>) -> bool) {
@@ -77,11 +78,6 @@ impl HoldSet {
         let count = u32::try_from(items.len()).unwrap_or(u32::MAX);
         self.set.store(Arc::new(items));
         self.len.store(count, Ordering::Release);
-    }
-
-    /// Inserts `(provider, subject)` into the hold set.
-    pub fn hold(&self, provider: &str, subject: &str) {
-        self.write_with(|s| s.insert(format!("{provider}\0{subject}").into()));
     }
 
     /// Releases `(provider, subject)` from the hold set.
@@ -112,12 +108,9 @@ impl EngineDirectory {
         }
     }
 
-    pub fn holds(&self) -> &Arc<HoldSet> {
-        &self.holds
-    }
-
-    fn policy_for(&self, instance: &str) -> Option<&ProvisioningPolicy> {
-        self.policies.get(instance)
+    impl_one! {
+        pub fn holds(&self) -> &Arc<HoldSet> { &self.holds }
+        fn policy_for(&self, instance: &str) -> Option<&ProvisioningPolicy> { self.policies.get(instance) }
     }
 }
 
@@ -194,18 +187,10 @@ fn member_key(gid: &str, mid: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-fn count_key(kind: u32) -> [u8; 2] {
-    [b'C', u8::try_from(kind).unwrap_or(0)]
-}
-
-fn active_key() -> [u8; 1] {
-    *b"A"
-}
-
-fn read_u64(raw: Option<&[u8]>) -> u64 {
-    raw.and_then(|b| b.get(..8))
-        .and_then(|b| <[u8; 8]>::try_from(b).ok())
-        .map_or(0, u64::from_be_bytes)
+impl_one! {
+    fn count_key(kind: u32) -> [u8; 2] { [b'C', u8::try_from(kind).unwrap_or(0)] }
+    fn active_key() -> [u8; 1] { *b"A" }
+    fn read_u64(raw: Option<&[u8]>) -> u64 { raw.and_then(|b| b.get(..8)).and_then(|b| <[u8; 8]>::try_from(b).ok()).map_or(0, u64::from_be_bytes) }
 }
 
 struct Entry {
@@ -274,18 +259,10 @@ fn parse_indexes(records: Records<'_>) -> Result<Vec<(String, Vec<u8>)>, NeedErr
     Ok(out)
 }
 
-fn write_domain(res: &mut NeedOut<'_>, code: u32, b: u64, facts: [u8; 16]) -> Result<(), NeedErr> {
-    res.set(u64::from(code), b);
-    res.put1(&facts)
-}
-
-fn write_state(res: &mut NeedOut<'_>, code: u32, ver: u64, state: u32) -> Result<(), NeedErr> {
-    write_domain(res, code, ver, facts_bytes(state, 0, 0))
-}
-
-fn mint_id() -> Result<String, NeedErr> {
-    let bytes = busbar_crypto::random::<16>().map_err(|_| NeedErr::Unavailable)?;
-    Ok(busbar_plugin_sdk::codec::hex_lower(&bytes))
+impl_one! {
+    fn write_domain(res: &mut NeedOut<'_>, code: u32, b: u64, facts: [u8; 16]) -> Result<(), NeedErr> { res.set(u64::from(code), b); res.put1(&facts) }
+    fn write_state(res: &mut NeedOut<'_>, code: u32, ver: u64, state: u32) -> Result<(), NeedErr> { write_domain(res, code, ver, facts_bytes(state, 0, 0)) }
+    fn mint_id() -> Result<String, NeedErr> { let bytes = busbar_crypto::random::<16>().map_err(|_| NeedErr::Unavailable)?; Ok(busbar_plugin_sdk::codec::hex_lower(&bytes)) }
 }
 
 impl EngineDirectory {
@@ -653,12 +630,8 @@ impl EngineDirectory {
                     m_puts = adds.iter().map(member).collect::<Result<_, _>>()?;
                 }
             }
-            let active = |s: u32| i64::from(s == dir::STATE_ACTIVE);
-            let active_delta = if kind == dir::SUBJECT {
-                active(next_state) - active(cur.state)
-            } else {
-                0
-            };
+            let active = |s: u32| i64::from(kind == dir::SUBJECT && s == dir::STATE_ACTIVE);
+            let active_delta = active(next_state) - active(cur.state);
             let guard = match self.plan_guard(scope, policy, active_delta < 0).await? {
                 Ok(g) => g,
                 Err(()) => return write_state(res, dir::GUARD, cur.version, cur.state),
@@ -833,15 +806,9 @@ fn push_guard<'a>(ops: &mut Vec<Op<'a>>, scope: &'a Scope, guard: Option<&'a Gua
 
 fn guard_window_next(raw: Option<&[u8]>, now: u64, policy: &ProvisioningPolicy) -> Option<Vec<u8>> {
     let cutoff = now.saturating_sub(policy.guard_window_s.max(1));
-    let mut kept: Vec<u64> = raw
-        .unwrap_or(&[])
-        .as_chunks::<8>()
-        .0
-        .iter()
-        .copied()
-        .map(u64::from_be_bytes)
-        .filter(|&ts| ts > cutoff)
-        .collect();
+    let chunks = raw.unwrap_or(&[]).as_chunks::<8>().0;
+    let stamps = chunks.iter().copied().map(u64::from_be_bytes);
+    let mut kept: Vec<u64> = stamps.filter(|&ts| ts > cutoff).collect();
     if u64::try_from(kept.len()).unwrap_or(u64::MAX) >= policy.guard_max_deprovisions {
         return None;
     }

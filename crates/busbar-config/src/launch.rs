@@ -4,10 +4,9 @@
 //! What boot reads off a settled document before anything starts: the data-plane worker count, the `log:` filter
 //! and the retired cloud-metadata carve-outs it still states (rc1 removes them with one BUSBAR-3411 line).
 
-use crate::load::DocExt as _;
+use crate::load::{document, DocExt as _, Key, Settled};
 use busbar_plugin_sdk::yaml::prelude::*;
 
-use crate::load::{document, Key, Settled};
 use busbar_errors::Refusal;
 
 /// The most data workers run, whatever is stated (rc1's `MAX_WORKER_THREADS`).
@@ -55,10 +54,8 @@ impl Settled {
         let providers = doc.get("providers").and_then(|p| p.as_mapping());
         for (name, entry) in providers.into_iter().flatten() {
             if let (Some(name), Some(_)) = (name.as_str(), entry.get("allow_metadata_hosts")) {
-                paths.push(format!(
-                    "providers.{}.allow_metadata_hosts",
-                    name.escape_debug()
-                ));
+                let shown = name.escape_debug();
+                paths.push(format!("providers.{shown}.allow_metadata_hosts"));
             }
         }
         (!paths.is_empty()).then(|| {
@@ -298,13 +295,10 @@ impl Settled {
             .map(|(_, refs)| refs.clone())
     }
 
-    fn limits_u64(&self, key: &str) -> Option<u64> {
-        self.doc()?.get("limits")?.get(key)?.as_u64()
-    }
-
-    /// `limits.tls_handshake_timeout_secs`: how long a client has to finish its TLS handshake (default 10).
-    pub fn handshake(&self) -> std::time::Duration {
-        std::time::Duration::from_secs(self.limits_u64("tls_handshake_timeout_secs").unwrap_or(10))
+    impl_one! {
+        fn limits_u64(&self, key: &str) -> Option<u64> { self.doc()?.get("limits")?.get(key)?.as_u64() }
+        /// `limits.tls_handshake_timeout_secs`: how long a client has to finish its TLS handshake (default 10).
+        pub fn handshake(&self) -> std::time::Duration { std::time::Duration::from_secs(self.limits_u64("tls_handshake_timeout_secs").unwrap_or(10)) }
     }
 
     /// `limits.request_body_read_timeout_secs`: first-header, idle, and inter-piece read bound (default 30).

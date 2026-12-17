@@ -6,8 +6,9 @@
 //! against the SDK's own contract constants, so rc3 restates no layout and keeps no version table: the frozen
 //! ABI is the only source of every number checked here (RC3-DESIGN §1.3).
 
-use std::borrow::Cow;
+use std::{borrow::Cow, collections::BTreeMap, sync::Mutex, sync::PoisonError};
 
+use busbar_artifact_verifier::sign;
 use busbar_errors::Refusal;
 use busbar_plugin_sdk::ffi::host::OpenAnswer;
 use busbar_plugin_sdk::ffi::image::Admitted;
@@ -31,6 +32,25 @@ pub const OUT_MAX: usize = 256 * 1024;
 
 /// rc1's refusal code for a plugin image the host does not admit. M2 takes it from the generated catalog.
 pub(crate) const PLUGIN_REFUSED: u16 = 9007;
+
+/// A FIPS backend's tier for one admitted image: `fips_verified`, `known_non_fips` or `unverified`, and the
+/// operator notice of a tier that is not verified.
+pub type FipsTier = (&'static str, Option<String>);
+/// The tier of every linked image under a FIPS backend: busbar's own build, verified with the binary.
+const VERIFIED: FipsTier = ("fips_verified", None);
+
+/// Every admitted image's FIPS tier by plugin name, recorded only under a FIPS backend: `GET /plugins` `.fips`, the
+/// `/info` `non_fips_plugin_loaded` warnings and the `plugin.fips.non_compliant` audit rows read it.
+static FIPS: Mutex<BTreeMap<String, FipsTier>> = Mutex::new(BTreeMap::new());
+
+impl_one! {
+    /// Records `name`'s FIPS tier as its image is admitted (none: the backend is not a FIPS one).
+    pub fn note_fips(name: &str, tier: Option<FipsTier>) { if let Some(t) = tier { FIPS.lock().unwrap_or_else(PoisonError::into_inner).insert(name.to_owned(), t); } }
+    /// `name`'s FIPS tier, when a FIPS backend classified its image.
+    pub fn fips_of(name: &str) -> Option<FipsTier> { FIPS.lock().unwrap_or_else(PoisonError::into_inner).get(name).cloned() }
+    /// Every admitted image a FIPS backend does not verify: its plugin name and tier word.
+    pub fn non_fips() -> Vec<(String, &'static str)> { FIPS.lock().unwrap_or_else(PoisonError::into_inner).iter().filter(|(_, t)| t.0 != VERIFIED.0).map(|(n, t)| (n.clone(), t.0)).collect() }
+}
 
 /// A compiled-in plugin as the dist manifest names it.
 #[derive(Clone, Copy)]
@@ -131,19 +151,18 @@ pub(crate) fn judge(s: &Stamp) -> Result<KindCode, &'static str> {
 /// Admits a linked image as host slot `slot`: the null-field check, then the stamp judgment.
 pub fn admit(linked: Linked, slot: u32) -> Result<Image, Refusal> {
     let refuse = |why: String| {
-        Refusal::new(
-            PLUGIN_REFUSED,
-            format!("plugin `{}` was refused: {why}", linked.alias),
-        )
+        let said = format!("plugin `{}` was refused: {why}", linked.alias);
+        Refusal::new(PLUGIN_REFUSED, said)
     };
     let admitted = Admitted::linked(linked.plugin).map_err(|e| refuse(format!("{e:?}")))?;
     let s = Stamp::ref_from_bytes(&admitted.stamp().0[..])
         .map_err(|_| refuse("its stamp cannot be read".into()))?;
     let kind = judge(s).map_err(|why| refuse(why.into()))?;
-    let former_names = parse_former_names(admitted.former_names());
+    let (name, former_names) = (text(&s.name), parse_former_names(admitted.former_names()));
+    note_fips(&name, sign::is_fips_active().then_some(VERIFIED));
     Ok(Image {
         alias: Cow::Borrowed(linked.alias),
-        name: text(&s.name),
+        name,
         version: text(&s.version),
         kind,
         revision: s.kind_revision,
@@ -200,22 +219,11 @@ impl Image {
         check(self.alias.as_ref()) || check(&self.name)
     }
 
-    /// Whether the image is a plane.
-    pub fn is_plane(&self) -> bool {
-        self.kind == KindCode::Plane
-    }
-
-    /// Core and kind contract numbers from this image's stamp.
-    pub fn contract(&self) -> Option<(u32, u32, u64, u32, u32, u64)> {
-        let s = Stamp::ref_from_bytes(&self.admitted.stamp().0[..]).ok()?;
-        Some((
-            s.core_abi,
-            s.core_minor,
-            s.core_layout,
-            s.kind_abi,
-            s.kind_minor,
-            s.layout,
-        ))
+    impl_one! {
+        /// Whether the image is a plane.
+        pub fn is_plane(&self) -> bool { self.kind == KindCode::Plane }
+        /// Core and kind contract numbers from this image's stamp.
+        pub fn contract(&self) -> Option<(u32, u32, u64, u32, u32, u64)> { let s = Stamp::ref_from_bytes(&self.admitted.stamp().0[..]).ok()?; Some((s.core_abi, s.core_minor, s.core_layout, s.kind_abi, s.kind_minor, s.layout)) }
     }
 
     /// The image's describe answer (cold): the bytes it wrote, or the status it returned.
@@ -357,5 +365,34 @@ impl Image {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod fips_tier_tests {
+    /// The tier a FIPS backend states for an admitted image reads back by name; nothing is noted off a FIPS
+    /// backend; only the tiers that are not verified are listed for the `plugin.fips.non_compliant` rows.
+    #[test]
+    fn a_noted_fips_tier_reads_back_and_only_unverified_ones_are_non_fips() {
+        let why = Some("not attested".to_owned());
+        super::note_fips("tier-test-verified", Some(super::VERIFIED));
+        super::note_fips("tier-test-unverified", Some(("unverified", why.clone())));
+        super::note_fips("tier-test-off", None);
+        assert_eq!(
+            super::fips_of("tier-test-verified"),
+            Some(("fips_verified", None))
+        );
+        assert_eq!(
+            super::fips_of("tier-test-unverified"),
+            Some(("unverified", why))
+        );
+        assert_eq!(super::fips_of("tier-test-off"), None, "nothing noted");
+        let listed = super::non_fips();
+        let unverified = ("tier-test-unverified".to_owned(), "unverified");
+        assert!(listed.contains(&unverified), "{listed:?}");
+        assert!(
+            !listed.iter().any(|(name, _)| name == "tier-test-verified"),
+            "{listed:?}"
+        );
     }
 }

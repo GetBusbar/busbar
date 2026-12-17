@@ -270,11 +270,8 @@ impl LineSession {
             line: Some(&ctx),
             head_timeout: self.node.upstream_timeout_duration(),
         };
-        let caller = (
-            &self.admission.grants,
-            self.admission.subject.as_deref(),
-            &[][..],
-        );
+        let adm = &self.admission;
+        let caller = (&adm.grants, adm.subject.as_deref(), &[][..]);
         let mut respond = LineRespond::new(self.out_tx.clone());
         Box::pin(crate::exchange::run(
             serving,
@@ -294,12 +291,9 @@ impl LineSession {
             return;
         };
         if serving.plane.methods() & p::M_ADMIN != 0 {
-            let _ = Box::pin(
-                serving
-                    .plane
-                    .admin(p::ADMIN_CARRIER_END, &self.carrier.to_le_bytes()),
-            )
-            .await;
+            let bytes = self.carrier.to_le_bytes();
+            let end = serving.plane.admin(p::ADMIN_CARRIER_END, &bytes);
+            let _ = Box::pin(end).await;
         }
     }
 }

@@ -48,19 +48,6 @@ pub fn needs_dropped_in_plugins(needs: &str, exit: fn(i32) -> !) {
     end_early(&line, exit)
 }
 
-/// Whether a child test process whose stdout is `output` ended early in [`needs_dropped_in_plugins`]: a parent
-/// that re-runs a test in a child then passes without the child's witness, printing why. Never where the
-/// platform loads dropped-in plugins.
-#[must_use]
-pub fn dropped_in_plugins_skipped(output: &str) -> bool {
-    let skipped =
-        !crate::admit::LOADS_DROPPED_IN_PLUGINS && output.contains(DROPPED_IN_PLUGINS_SKIP);
-    if skipped {
-        println!("{DROPPED_IN_PLUGINS_SKIP}: the child test ended early");
-    }
-    skipped
-}
-
 /// The bytes of the cdylib example `lib_name` (a MIN-3 image for [`admit_bytes`]), found where
 /// a test looks: the variable named for it, `BUSBAR_PLUGIN_CDYLIB`, or the build profile directory.
 ///

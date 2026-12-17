@@ -10,10 +10,8 @@ use crate::load::DocExt as _;
 use busbar_errors::Refusal;
 use busbar_plugin_sdk::yaml::prelude::*;
 
-use crate::{
-    load::{document, json, Settled},
-    Plane,
-};
+use crate::load::{document, json, Settled};
+use crate::Plane;
 
 /// rc1's CONFIG_ROLE_BINDING_INVALID.
 const ROLE_BINDING_INVALID: u16 = 3114;
@@ -30,11 +28,9 @@ const CHAIN_INVALID: u16 = 3115;
 pub struct SecureString(String);
 
 impl SecureString {
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-    pub fn into_string(mut self) -> String {
-        std::mem::take(&mut self.0)
+    impl_one! {
+        pub fn as_str(&self) -> &str { &self.0 }
+        pub fn into_string(mut self) -> String { std::mem::take(&mut self.0) }
     }
 }
 
@@ -289,6 +285,13 @@ impl Settled {
     pub fn require_if_match(&self) -> bool {
         let doc = self.document();
         doc.at_bool("auth", "require_if_match") == Some(true)
+    }
+
+    /// `auth.unknown_key_refresh_s`: the least seconds between two KEYS_STALE refreshes of one auth instance (30).
+    pub fn unknown_key_refresh_s(&self) -> u64 {
+        self.document()
+            .at_u64("auth", "unknown_key_refresh_s")
+            .unwrap_or(30)
     }
 
     /// Per-identity-provider `max_admin_scope` ceilings (`"full"` or `"read-only"`, default `"read-only"`).
@@ -666,6 +669,32 @@ impl Settled {
             ceilings,
             public_url: doc.str_of("public_url").map(str::to_owned),
         }
+    }
+}
+
+/// rc1's load-time rules on `auth.key_ttl`, `auth.policy.max_ttl` and `auth.policy.delegated_mint`: a duration that
+/// does not read, or is out of its range, and a delegation depth outside 1 to 3 are refused, never read as unset.
+pub(crate) fn judge_durations(doc: &Value, out: &mut Vec<String>) {
+    const YEARS: u64 = 10 * 365 * 86_400;
+    let at = |path: &str| path.split('.').try_fold(doc, |v, k| v.get(k));
+    for (key, least, most) in [
+        ("auth.key_ttl", 0, YEARS),
+        ("auth.policy.max_ttl", 0, YEARS),
+        ("auth.policy.delegated_mint.max_ttl", 1, 86_400),
+        ("auth.policy.delegated_mint.rate.window", 1, YEARS),
+    ] {
+        let secs = at(key).map(|v| {
+            busbar_plugin_sdk::duration::parse_duration_secs(v.as_str().unwrap_or_default())
+        });
+        if secs.is_some_and(|s| !s.is_ok_and(|s| (least..=most).contains(&s))) {
+            out.push(format!(
+                "{key} must be a duration such as 1h (<n><s|m|h|d>) from {least}s to {most}s"
+            ));
+        }
+    }
+    let depth = at("auth.policy.delegated_mint.max_depth");
+    if depth.is_some_and(|v| !v.as_u64().is_some_and(|n| (1..=3).contains(&n))) {
+        out.push("auth.policy.delegated_mint.max_depth must be 1 to 3".into());
     }
 }
 

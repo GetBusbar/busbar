@@ -63,27 +63,10 @@ fn prototype(c: char) -> Option<&'static str> {
 
 /// A character that draws nothing (default-ignorable): skipped in a skeleton.
 fn draws_nothing(c: char) -> bool {
-    const RANGES: [(u32, u32); 17] = [
-        (0x00AD, 0x00AD),
-        (0x034F, 0x034F),
-        (0x061C, 0x061C),
-        (0x115F, 0x1160),
-        (0x17B4, 0x17B5),
-        (0x180B, 0x180F),
-        (0x200B, 0x200F),
-        (0x202A, 0x202E),
-        (0x2060, 0x206F),
-        (0x3164, 0x3164),
-        (0xFE00, 0xFE0F),
-        (0xFEFF, 0xFEFF),
-        (0xFFA0, 0xFFA0),
-        (0xFFF0, 0xFFF8),
-        (0x1BCA0, 0x1BCA3),
-        (0x1D173, 0x1D17A),
-        (0xE0000, 0xE0FFF),
-    ];
-    let cp = u32::from(c);
-    RANGES.iter().any(|&(lo, hi)| (lo..=hi).contains(&cp))
+    matches!(u32::from(c), 0x00AD | 0x034F | 0x061C | 0x115F..=0x1160 | 0x17B4..=0x17B5
+        | 0x180B..=0x180F | 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x206F | 0x3164
+        | 0xFE00..=0xFE0F | 0xFEFF | 0xFFA0 | 0xFFF0..=0xFFF8 | 0x1BCA0..=0x1BCA3
+        | 0x1D173..=0x1D17A | 0xE0000..=0xE0FFF)
 }
 
 /// rc1's safe redirect: https anywhere, http only to a loopback IP (RFC 8252), never with userinfo; or a private-use
@@ -92,10 +75,8 @@ pub(super) fn safe_redirect(value: &str) -> bool {
     let Some((scheme, _)) = value.split_once(':') else {
         return false;
     };
-    let (https, plain) = (
-        scheme.eq_ignore_ascii_case("https"),
-        scheme.eq_ignore_ascii_case("http"),
-    );
+    let https = scheme.eq_ignore_ascii_case("https");
+    let plain = scheme.eq_ignore_ascii_case("http");
     if https || plain {
         let Some(authority) = value
             .parse::<http::Uri>()
@@ -156,6 +137,7 @@ pub(super) fn clients(value: Option<&Value>) -> Result<Vec<Provisioned>, String>
         }
         let client_id = entry.str_of("client_id").unwrap_or_default();
         let refuse = |why: &str| format!("issuer.clients entry `{client_id}`: {why}");
+        let no = |why: &str| Err(refuse(why));
         if client_id.is_empty() {
             return Err(refuse("client_id is empty"));
         }
@@ -170,26 +152,21 @@ pub(super) fn clients(value: Option<&Value>) -> Result<Vec<Provisioned>, String>
             .collect();
         let device = entry.bool_of("device_authorization").unwrap_or(false);
         if redirect_uris.is_empty() && !device {
-            return Err(refuse(
-                "redirect_uris is empty; the authorization code has nowhere to go",
-            ));
+            return no("redirect_uris is empty; the authorization code has nowhere to go");
         }
         if redirect_uris
             .iter()
             .any(|u| !absolute(u) || u.contains('#'))
         {
-            return Err(refuse(
-                "every redirect_uri must be an absolute http(s) URL with no fragment",
-            ));
+            return no("every redirect_uri must be an absolute http(s) URL with no fragment");
         }
         let jwks: Vec<&Value> = entry.at_seq("jwks", "keys").into_iter().flatten().collect();
         let Some(&first) = jwks.first() else {
-            return Err(refuse(
-                "jwks.keys is empty; a private_key_jwt client needs a key",
-            ));
+            return no("jwks.keys is empty; a private_key_jwt client needs a key");
         };
         let field = |k: &Value, n: &str| k.str_of(n).map(str::to_owned);
         let kty = field(first, "kty").unwrap_or_default();
+        let rsa = kty == "RSA";
         let mut keys = Vec::new();
         for key in jwks {
             if field(key, "kty").as_deref() != Some(kty.as_str()) {
@@ -206,11 +183,7 @@ pub(super) fn clients(value: Option<&Value>) -> Result<Vec<Provisioned>, String>
             client_id: client_id.to_owned(),
             redirect_uris,
             device,
-            alg: if kty == "RSA" {
-                JwsAlg::Ps256
-            } else {
-                JwsAlg::Es256
-            },
+            alg: if rsa { JwsAlg::Ps256 } else { JwsAlg::Es256 },
             keys,
         });
     }

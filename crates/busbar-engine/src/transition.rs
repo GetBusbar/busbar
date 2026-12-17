@@ -90,6 +90,7 @@ const _: () = {
             ),
             "release-engine rc/final build: spoken core contract is not pinned in pins/core.pin"
         );
+        let transport_pin = include_str!("../../../pins/transport.pin");
         let pairs: [(KindCode, &str); 7] = [
             (KindCode::Store, include_str!("../../../pins/store.pin")),
             (KindCode::Secret, include_str!("../../../pins/secret.pin")),
@@ -97,10 +98,7 @@ const _: () = {
             (KindCode::Hook, include_str!("../../../pins/hook.pin")),
             (KindCode::Export, include_str!("../../../pins/export.pin")),
             (KindCode::Plane, include_str!("../../../pins/plane.pin")),
-            (
-                KindCode::Transport,
-                include_str!("../../../pins/transport.pin"),
-            ),
+            (KindCode::Transport, transport_pin),
         ];
         let mut i = 0;
         while i < pairs.len() {
@@ -184,10 +182,6 @@ pub struct TransitionResult {
     pub store: Option<Arc<CoreStore>>,
 }
 
-fn hex_sha256(bytes: &[u8]) -> String {
-    busbar_plugin_sdk::codec::hex_lower(&busbar_crypto::sha256(bytes))
-}
-
 fn ok_out(stdout: String) -> TransitionResult {
     TransitionResult {
         stdout,
@@ -203,11 +197,11 @@ fn err_res(code: u8, msg: String) -> TransitionResult {
     }
 }
 
-fn fail(msg: String) -> TransitionResult {
-    err_res(FAILURE, msg)
-}
-fn usage(msg: String) -> TransitionResult {
-    err_res(USAGE, msg)
+impl_one! {
+    fn fail(msg: String) -> TransitionResult { err_res(FAILURE, msg) }
+    fn usage(msg: String) -> TransitionResult { err_res(USAGE, msg) }
+    fn hex_sha256(bytes: &[u8]) -> String { busbar_plugin_sdk::codec::hex_lower(&busbar_crypto::sha256(bytes)) }
+    fn valid_epoch(s: &str) -> bool { s.len() == 32 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) && s.bytes().any(|b| b != b'0') }
 }
 
 fn read_json_object(path: &str, what: &str) -> Result<(String, Value), String> {
@@ -266,12 +260,6 @@ fn check_previous_head(
         ),
         (None, _) => Ok(()),
     }
-}
-
-fn valid_epoch(s: &str) -> bool {
-    s.len() == 32
-        && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-        && s.bytes().any(|b| b != b'0')
 }
 
 fn validate_attestation(att: &Value, plan_sha: &str, store_sha: &str) -> Result<String, String> {
@@ -394,11 +382,8 @@ fn run_inner(
             if let Some(boot_path) = bootstrap {
                 let (boot_text, _) =
                     read_json_object(boot_path, "fresh-record-bootstrap").map_err(fail)?;
-                extra.push((
-                    "bootstrap",
-                    b"fresh_records".as_slice(),
-                    boot_text.into_bytes(),
-                ));
+                let bytes = boot_text.into_bytes();
+                extra.push(("bootstrap", b"fresh_records".as_slice(), bytes));
             }
             let head = hex_sha256(text.as_bytes());
             crate::store::commit_principal_cas(
@@ -410,9 +395,8 @@ fn run_inner(
                 None,
             )
             .map_err(|w| {
-                fail(format!(
-                    "failed to initialize fresh principal namespace: {w}"
-                ))
+                let why = format!("failed to initialize fresh principal namespace: {w}");
+                fail(why)
             })?;
             if action == "initialize-fresh-and-serve" {
                 Ok(TransitionResult {

@@ -315,23 +315,6 @@ impl Images {
             })
             .unwrap_or_default()
     }
-    /// The `.`-joined settings paths the admitted image with this identity declares under `wanted`
-    /// (D_SECRET_PATH or D_REF_PATH) in its describe, in describe order, as a Statement's slots read;
-    /// empty for an unknown identity. A linked image has no archive digest the registry rows key its
-    /// declared positions by (`PluginRows::secret_slots`), so they are read here, of the same describe.
-    pub fn declared_paths(&self, identity: &str, wanted: u16) -> Vec<String> {
-        self.entries
-            .iter()
-            .find(|entry| entry.identity.as_ref() == identity)
-            .map(|entry| {
-                entry
-                    .described
-                    .paths(wanted)
-                    .filter_map(crate::cold::rows::settings_path)
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
     /// Create an independent candidate sharing the admitted image leases, never mutating this snapshot.
     pub fn extend(&self) -> ImagesBuilder {
         ImagesBuilder {
@@ -417,12 +400,6 @@ impl Images {
             .collect()
     }
 
-    /// Round 12: per admitted hook image, its identity and its D_WORD words (§8.4), in admission order. Read
-    /// only by the kernel's strategy resolution (§12.25).
-    pub fn hook_words(&self) -> Vec<(&str, Vec<&str>)> {
-        self.texts(KindCode::Hook, busbar_plugin_sdk::hook::tag::D_WORD)
-    }
-
     /// Round 12: per issued-credential kind any admitted auth image declares (D_ISSUED_KIND), the shape its
     /// D_ISSUED_SHAPE item states (§8.3), decoded at `add`. Read only by issued credentials (§12.8).
     pub fn issued_shapes(&self) -> Vec<(&str /* issued kind */, IssuedShape)> {
@@ -430,18 +407,6 @@ impl Images {
             .iter()
             .map(|(kind, shape)| (&**kind, shape.clone()))
             .collect()
-    }
-
-    /// Round 13: per admitted plane image, its identity and its D_PROVIDER_SCHEMA text (§8.6 provider keys),
-    /// decoded at `add`. Read only by the kernel's provider-entry validation at config load.
-    pub fn provider_schemas(&self) -> Vec<(&str, &str)> {
-        self.texts(
-            KindCode::Plane,
-            busbar_plugin_sdk::plane::tag::D_PROVIDER_SCHEMA,
-        )
-        .into_iter()
-        .filter_map(|(identity, texts)| texts.first().map(|schema| (identity, *schema)))
-        .collect()
     }
 
     /// The image entry the generic `module:` match resolves: identity first, then `former_names` words.
@@ -822,18 +787,7 @@ impl Registry {
         &self,
         module: &str,
     ) -> Option<(&str, &'static ErrorBook, &[u32; 64])> {
-        let hit = self
-            .images
-            .entries
-            .iter()
-            .find(|e| &*e.identity == module)
-            .or_else(|| {
-                self.images
-                    .entries
-                    .iter()
-                    .find(|e| e.former_names.iter().any(|w| &**w == module))
-            })?;
-        Some((&hit.identity, hit.errors, &hit.ceilings))
+        self.images.resolve_module(module)
     }
 
     /// Round 31: an `open_<kind>` keeps its decoded settled answer for the caller's write-back.
@@ -879,10 +833,7 @@ impl Registry {
     /// admission order. Read only to build the STYLES frame the helper's `config::resolve_styles` consumes
     /// (round 13, §12.10 item 3, §12.18).
     pub fn outbound_styles(&self) -> Vec<(&str, Vec<&str>)> {
-        self.texts(
-            KindCode::Auth,
-            busbar_plugin_sdk::auth::tag::D_OUTBOUND_STYLE,
-        )
+        self.images.outbound_styles()
     }
 
     /// 1.6 growth (E01, D_STYLE_SCHEMA): see [`Images::style_schema`].
@@ -894,70 +845,20 @@ impl Registry {
     /// (decoded at `add`; 0 when it declared none or the pair is unknown). Read only by K6 when it resolves a
     /// binding's credential mode and O_SCOPE (§12.18 "credential mode").
     pub fn style_flags(&self, identity: &str, style: &str) -> u64 {
-        let Some(entry) = self
-            .images
-            .entries
-            .iter()
-            .find(|e| e.described.kind == KindCode::Auth && &*e.identity == identity)
-        else {
-            return 0;
-        };
-        entry
-            .described
-            .items
-            .iter()
-            .filter(|(t, _)| *t == busbar_plugin_sdk::auth::tag::D_STYLE_FLAGS)
-            .find_map(|(t, b)| {
-                let rec = busbar_plugin_sdk::records::Rec { tag: *t, body: b };
-                let (mask, word) = rec.pod_tail::<busbar_plugin_sdk::records::MaskRec>().ok()?;
-                (word == style.as_bytes()).then_some(mask.mask)
-            })
-            .unwrap_or(0)
-            & challenge_known(entry)
+        self.images.style_flags(identity, style)
     }
 
     /// Round 12: the identities of admitted **first-party** (`Signer::first_party`) store images whose describe
     /// facts carry `store::FB_EPHEMERAL`, in admission order. Read only by K9's absent-store rule (§12.10 item 1;
     /// MIGRATE-ON-BOOT r15 §3 1d); an image busbar does not vouch for is never listed, however it arrived.
     pub fn ephemeral_stores(&self) -> Vec<&str> {
-        self.images
-            .entries
-            .iter()
-            .filter(|e| {
-                e.signer.first_party()
-                    && e.described.kind == KindCode::Store
-                    && e.described.facts & busbar_plugin_sdk::kinds::store::store::FB_EPHEMERAL != 0
-            })
-            .map(|e| &*e.identity)
-            .collect()
-    }
-
-    /// Round 12: per admitted hook image, its identity and its D_WORD words (§8.4), in admission order. Read
-    /// only by the kernel's strategy resolution (§12.25).
-    pub fn hook_words(&self) -> Vec<(&str, Vec<&str>)> {
-        self.texts(KindCode::Hook, busbar_plugin_sdk::hook::tag::D_WORD)
+        self.images.ephemeral_stores()
     }
 
     /// Round 12: per issued-credential kind any admitted auth image declares (D_ISSUED_KIND), the shape its
     /// D_ISSUED_SHAPE item states (§8.3), decoded at `add`. Read only by issued credentials (§12.8).
     pub fn issued_shapes(&self) -> Vec<(&str /* issued kind */, IssuedShape)> {
-        self.images
-            .issued
-            .iter()
-            .map(|(kind, shape)| (&**kind, shape.clone()))
-            .collect()
-    }
-
-    /// Round 13: per admitted plane image, its identity and its D_PROVIDER_SCHEMA text (§8.6 provider keys),
-    /// decoded at `add`. Read only by the kernel's provider-entry validation at config load.
-    pub fn provider_schemas(&self) -> Vec<(&str, &str)> {
-        self.texts(
-            KindCode::Plane,
-            busbar_plugin_sdk::plane::tag::D_PROVIDER_SCHEMA,
-        )
-        .into_iter()
-        .filter_map(|(identity, texts)| texts.first().map(|schema| (identity, *schema)))
-        .collect()
+        self.images.issued_shapes()
     }
 
     /// Allocate the instance id and watchdog slot (the slot record carries (kind, configured name, a fresh
@@ -1861,31 +1762,7 @@ impl Registry {
 
     /// Plugin describe facts for admin/health (never shown to another plugin).
     pub fn described(&self, identity: &str) -> Option<Described> {
-        self.images
-            .entries
-            .iter()
-            .find(|e| &*e.identity == identity)
-            .map(|e| e.described.clone())
-    }
-
-    /// Every admitted image of `kind` with the UTF-8 bodies of its `tag` describe items, in admission order. A
-    /// body that is not UTF-8 is skipped.
-    fn texts(&self, kind: KindCode, tag: u16) -> Vec<(&str, Vec<&str>)> {
-        self.images
-            .entries
-            .iter()
-            .filter(|e| e.described.kind == kind)
-            .map(|e| {
-                let words = e
-                    .described
-                    .items
-                    .iter()
-                    .filter(|(t, _)| *t == tag)
-                    .filter_map(|(_, b)| core::str::from_utf8(b).ok())
-                    .collect();
-                (&*e.identity, words)
-            })
-            .collect()
+        self.images.described(identity)
     }
 }
 
@@ -2005,19 +1882,6 @@ impl Described {
         let walks_members = self.walks_provider_members();
         self.paths(busbar_plugin_sdk::plane::tag::D_UPSTREAM_PATH)
             .filter(move |_| walks_members)
-    }
-
-    /// Where this image keeps its member sets in its block: its D_GROUP_PATH pointers, in image
-    /// order, whatever else it states.
-    pub fn set_paths(&self) -> impl Iterator<Item = &str> {
-        self.paths(busbar_plugin_sdk::plane::tag::D_GROUP_PATH)
-    }
-
-    /// Where this image keeps its members in its block: its D_UPSTREAM_PATH pointers, in image
-    /// order, whatever else it states (unlike [`Self::member_paths`], which asks two more
-    /// statements of it).
-    pub fn all_member_paths(&self) -> impl Iterator<Item = &str> {
-        self.paths(busbar_plugin_sdk::plane::tag::D_UPSTREAM_PATH)
     }
 
     /// The catalog reads this plane's members: it states protocol words (D_PROVIDER_PROTOCOL) and the provider
@@ -2164,47 +2028,6 @@ impl Described {
         facts.insert("token_exchange_upstreams", names(exchanges));
         json::Value::from(facts)
     }
-
-    /// A plane image's describe, decoded under the plane rules its admission already held it to
-    /// (its routes, each with its stated admission and resource kinds), read before any instance
-    /// opens. `None` for an image of another kind, or a describe those rules refuse.
-    pub fn plane_describe(&self) -> Option<crate::adapters::plane::PlaneDescribe> {
-        if self.kind != KindCode::Plane {
-            return None;
-        }
-        let frame = chains::frame(&self.items);
-        crate::adapters::plane::decode_describe(Records::new(&frame), self.methods, self.facts).ok()
-    }
-
-    /// An auth image's stated credential facts, decoded exactly as its adapter decodes them
-    /// (`AuthAdapter::new`), read before any instance opens. `None` for an image of another kind, or a
-    /// describe those decoders refuse.
-    pub fn auth_stated(&self) -> Option<AuthStated> {
-        if self.kind != KindCode::Auth {
-            return None;
-        }
-        let frame = chains::frame(&self.items);
-        let describe = Records::new(&frame);
-        let carriers = crate::adapters::auth::decode_carriers(describe).ok()?;
-        let challenge = crate::adapters::auth::decode_challenge(describe).ok()?;
-        let cred_headers = crate::adapters::auth::header_carriers(&carriers);
-        Some(AuthStated {
-            cred_headers,
-            carriers,
-            challenge,
-        })
-    }
-}
-
-/// What an auth image states about the credentials it reads ([`Described::auth_stated`]).
-pub struct AuthStated {
-    /// The header fields it reads a credential from (`AuthPort::cred_headers`): the DC_FIELD of
-    /// each header D_CARRIER, once each.
-    pub cred_headers: Box<[Box<str>]>,
-    /// D_CARRIER*.
-    pub carriers: Box<[busbar_ports::auth::DeclaredCarrier]>,
-    /// D_CHALLENGE, as the image states it.
-    pub challenge: Option<Box<str>>,
 }
 
 /// The D_SCOPES_PATH value: `[{"scope": n, "path": "/.."}, ..]`, one per producer-declared pull scope.
@@ -3518,59 +3341,6 @@ pub(crate) fn answered(slot: u32, epoch: u32, streak: bool) {
     }
 }
 
-/// The process's instance breakers as the operator view reads them (`/metrics`, the stats view): every leased
-/// instance whose breaker has moved at least once since its lease began (an instance that never faulted has no
-/// series). Cold: read at scrape time.
-pub fn breaker_views() -> Vec<BreakerView> {
-    ACTIVE.get().map_or_else(Vec::new, |table| {
-        table
-            .breakers()
-            .into_iter()
-            .filter(|view| view.since != 0 || view.state != "closed")
-            .collect()
-    })
-}
-
-/// PLUGIN-FAULT-POLICY v3 N10 (designer 2A B3): the operator's reopen of an OPEN instance of this process, by kind
-/// word and configured name ([`SlotTable::reopen_named`]); a stopped instance is refused. None before the process's
-/// plugin resources exist. The admin verb calls it; a restart opens every instance fresh.
-pub fn reopen_instance(kind: &str, name: &str) -> Option<Result<Reopen, UnknownKind>> {
-    Some(ACTIVE.get()?.reopen_named(kind, name))
-}
-
-/// Test support (PLUGIN-FAULT-POLICY v3 N10): lease a synthetic instance `(kind, name)` on the process's slot table and
-/// move it through the real fault path: OPEN (three malformed answers in a row) or, with `stopped`, STOPPED
-/// (integrity evidence). None before the process's plugin resources exist. The lease releases the slot when dropped.
-#[cfg(any(test, feature = "test-support"))]
-pub fn faulted_instance_for_test(kind: KindCode, name: &str, stopped: bool) -> Option<SlotLease> {
-    use busbar_plugin_sdk::fail::FaultReason;
-    let table = ACTIVE.get()?;
-    let lease = table.alloc(
-        SlotRecord {
-            kind,
-            name: Arc::from(name),
-            scrub: Arc::new(Scrub::new()),
-            errors: &ErrorBook::None,
-            undeclared_warned: AtomicBool::new(false),
-        },
-        &[50_000; 64],
-    );
-    if stopped {
-        table.fault(lease.slot(), false, FaultReason::BadToken);
-    } else {
-        for _ in 0..3 {
-            table.fault(lease.slot(), false, FaultReason::MissingFail);
-        }
-    }
-    Some(lease)
-}
-
-/// The process's open instances of `kind`: their remaining cooldown ([`SlotTable::open_cooldown`]). The root
-/// installs it as the auth door's `Retry-After` source. Cold.
-pub fn open_cooldown_remaining(kind: KindCode) -> Option<u64> {
-    ACTIVE.get()?.open_cooldown(kind, unix_now())
-}
-
 /// Whether an instance of `kind` of this process is STOPPED ([`SlotTable::kind_stopped`], designer 2A-sec-B K2): the
 /// root installs it as the admin door's reading of a stopped auth provider. Cold: read only where a refusal is built.
 pub fn kind_stopped(kind: KindCode) -> bool {
@@ -3585,11 +3355,11 @@ pub fn probe_open_stores() {
     let (Some(table), Ok(runtime)) = (ACTIVE.get(), tokio::runtime::Handle::try_current()) else {
         return;
     };
-    for (slot, epoch, prober) in table.store_probes_due(unix_now()) {
+    for (slot, epoch, won, prober) in table.store_probes_won(unix_now()) {
         let table = Arc::clone(table);
         drop(runtime.spawn(async move {
             let probed = prober().await;
-            table.settle_probe(slot, epoch, probed);
+            table.settle_probe_won(slot, epoch, won, probed);
         }));
     }
 }

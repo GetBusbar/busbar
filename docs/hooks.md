@@ -97,7 +97,6 @@ hooks:                                     # THE definition map
     prompt: ro
   pii-eng:
     module: <pii-hook-plugin>
-    groups: [engineering]                  # SCOPE: omit or [] = every caller
     kind: gate
     prompt: ro
     on_error: reject
@@ -128,11 +127,11 @@ name. A hook named in both fires exactly ONCE, at its first position. A pool's `
 carries its ordering strategy (`weighted`/`cheapest`/`fastest`/`least_busy`/`usage`, a bare name, at
 most one) alongside any number of gates. A definition with no `kind:` defaults to `kind: gate`.
 
-**Two scope dimensions on the definition.** `groups:` limits WHICH CALLERS a hook fires for (omit or
-`[]` = all; a user is a leaf group, e.g. `user:bob`, and membership walks the `groups:` tree through
-ancestors). `phase:` limits WHICH STAGES it fires at. Because both live on the definition, running
-one module with two different scopes means two named entries (`pii-eng`, `pii-all`), not one entry
-with a magic flag.
+**Scope on the definition.** `phase:` limits WHICH STAGES a hook fires at; which callers it sees
+follows from the pools it is attached to. Caller-group scoping (`groups:` on a definition) is not
+implemented in this release: a definition naming `groups:` is refused at load rather than silently
+firing for every caller. A key a definition does not take, or a `phase:` word that names no stage,
+is refused the same way.
 
 **Gates fire concurrently.** All of a request's decision gates (the pool's own and every all-pools attach) fire at once against the same candidate set, then reconcile deterministically: any **reject** wins (the lowest-`priority` gate's status surfaces, and its message when that gate sets `expose_message: true`), **restrict**s intersect, and with several **order**s the last in the priority chain wins, re-validated against the post-restrict set. Added latency is the slowest gate, not the sum.
 

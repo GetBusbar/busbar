@@ -19,17 +19,14 @@ use busbar_host::carriers::{DialError, Msg, Request, Respond, UpEvent, Upstream}
 use busbar_host::kinds::{method_and_target, Event, Plane};
 use busbar_plugin_sdk::fail::{failed, refused};
 use busbar_plugin_sdk::ffi::Status;
+use busbar_plugin_sdk::host_side::codec::plane::answer::{decode_answer, Call, Silent};
+use busbar_plugin_sdk::host_side::codec::plane::out::{FactRef, PlaneOut};
 use busbar_plugin_sdk::host_side::codec::plane::{
     core_carrier, encode_catalog, encode_committed, encode_entitle_answers, encode_lookup_hits,
     encode_refusal, encode_set_answers, encode_work_answers, MemberSetAnswer, WorkAnswer,
 };
 use busbar_plugin_sdk::host_side::HostOut;
-use busbar_plugin_sdk::host_side::{
-    answer::Answer,
-    codec::plane::answer::{decode_answer, Call, Silent},
-    codec::plane::out::{FactRef, PlaneOut},
-    codec::plane::usage::Declaration,
-};
+use busbar_plugin_sdk::host_side::{answer::Answer, codec::plane::usage::Declaration};
 use busbar_plugin_sdk::plane::{self as p, PlaneReq, SessionHandle, Target};
 use busbar_plugin_sdk::records::{tag as g, Fixed, Records, Reply, U32Rec, U64Rec, Writer as _};
 use busbar_plugin_sdk::secure::SecureVec;
@@ -522,9 +519,18 @@ async fn exchange<'m, R: Respond>(
     let (method, target) = method_and_target(head);
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     let mut headers = Vec::with_capacity(12);
+    // A verified identity's STRIP fields never reach the plane (nor, through it, the upstream).
+    let strips: &[String] = match meter.principal {
+        Some(crate::authn::Principal::Identity { facts, .. }) => facts.strips.as_slice(),
+        _ => &[],
+    };
     for rec in head.flatten().filter(|rec| rec.tag == g::PAIR) {
         if let Ok((name, value)) = rec.pair() {
-            if !is_withheld(name, &serving.snapshot.caller_carriers) {
+            let stripped = strips.iter().any(|s| s.eq_ignore_ascii_case(name));
+            if !stripped
+                && serving.snapshot.lends(name)
+                && !is_withheld(name, &serving.snapshot.caller_carriers)
+            {
                 headers.push(Pair {
                     name: Str::new(name),
                     value: Bytes::new(value),
@@ -540,14 +546,9 @@ async fn exchange<'m, R: Respond>(
         buf
     });
     let identity_bytes = identity_buf.as_ref().map_or(&[][..], Reply::as_bytes);
-    let project_flags = if serving.has_project_hooks {
-        p::RQ_PROJECT
-    } else {
-        0
-    };
     let req = PlaneReq {
         route: route.id,
-        flags: project_flags,
+        flags: p::RQ_PROJECT * u32::from(serving.has_project_hooks),
         auth: if route.caller == 0 {
             p::CALLER_HOLDER
         } else {
@@ -2379,8 +2380,9 @@ async fn walk_members<R: Respond>(
                     challenge,
                 }) => {
                     // IF §12.12: every challenged binding settles; C4: a caller-mode binding's failure never benches.
+                    let caller = client.conn_caller();
                     let settled =
-                        settle_challenge(serving, member, client.subject, challenge).await;
+                        settle_challenge(serving, member, caller.as_deref(), challenge).await;
                     match settled {
                         Some(_) => serving.leave_lane_neutral(at),
                         None => serving.leave_lane_with(at, unpenalized, breaker),
@@ -2715,7 +2717,8 @@ async fn exchanges<R: Respond>(
         // A caller-connection binding (`STYLE_CALLER`) presents the verified caller's stored grant, or fails the
         // exchange with `R_CONNECT_REQUIRED` + `RF_CONNECT_URL` without dialling the upstream.
         // Resolved before signing: a bare first contact (C1) neither signs nor leases.
-        let resolved = resolve_caller_grant(serving, member, &ex, client.subject).await;
+        let caller = client.conn_caller();
+        let resolved = resolve_caller_grant(serving, member, &ex, caller.as_deref()).await;
         let bare = matches!(resolved, CallerGrant::Bare);
         let (caller_grant, presented) = match resolved {
             CallerGrant::Lines(lines, presented) => (lines, presented),
@@ -2789,7 +2792,10 @@ async fn exchanges<R: Respond>(
             .chain(caller)
             .filter(|_| !bare)
             .collect();
-        let head = head_of(serving, member, &ex, &lines)?;
+        let (up_transport, mut up_alpn) =
+            serving.dial_transport(ex.protocol.as_deref(), &member.scheme);
+        let carriers = &serving.snapshot.caller_carriers;
+        let head = head_of(|| up_transport.defaults(), carriers, member, &ex, &lines)?;
         let mut relay = Relay::new(ex.id, first.then_some(since), (serving, &member.upstream))
             .repeatable(repeatable);
         // A sighting fetch is plain HTTP request and reply (rc1's `sighting_fetch`): a later exchange the plane frames or
@@ -2819,10 +2825,6 @@ async fn exchanges<R: Respond>(
             }
         }
         let reach = member.egress_reach();
-        let (up_transport, mut up_alpn) = match ex.protocol.as_deref() {
-            Some(word) => serving.transport_for(Some(word)),
-            None => serving.transport_for_scheme(&member.scheme),
-        };
         let is_msg = up_transport.messages();
         if ex.open_body && !is_msg && up_alpn.is_none() {
             up_alpn = Some(if tls.is_some() { "h2" } else { "h2c" });
@@ -2929,6 +2931,10 @@ async fn exchanges<R: Respond>(
             let (mut client_upgraded, mut client_closed) = (false, false);
             let poll_budget = client.unit.money && client.unit.group.is_some();
             let head_deadline = tokio::time::Instant::now() + client.head_timeout;
+            // D_SESSION_CEILING_S: the longest an upgraded session of this plane lives, counted from its request.
+            let ceiling = serving.snapshot.session_ceiling_s.and_then(|s| {
+                tokio::time::Instant::from_std(since).checked_add(Duration::from_secs(s))
+            });
             let mut head_timed_out = false;
             let cur_status = |r: &Relay<'_>| if r.headed { r.status } else { status };
             let minter_ref = frame_minter.as_deref();
@@ -2943,6 +2949,18 @@ async fn exchanges<R: Respond>(
                     if client.ended {
                         up.close(t::CR_NORMAL).await;
                         break;
+                    }
+                    if ceiling.is_some_and(|at| tokio::time::Instant::now() >= at) {
+                        let end = (p::END_DEADLINE, t::CR_TIMEOUT);
+                        end_upgraded(
+                            (plane, session, buf),
+                            (client, &mut up),
+                            end,
+                            End::Completed,
+                        )
+                        .await;
+                        let st = cur_status(&relay);
+                        return Ok(Tried::Served { status: st });
                     }
                     if ledger.budget_dried(client.unit.group.as_deref(), &client.unit) {
                         let end = (p::END_BUDGET_EXHAUSTED, t::CR_REVOKED);
@@ -2969,6 +2987,7 @@ async fn exchanges<R: Respond>(
                         biased;
                         why = wait_lost(standing) => Step::Lost(why),
                         () = wait_wake(wake_at) => Step::Timer,
+                        () = tokio::time::sleep_until(ceiling.unwrap_or(head_deadline)), if client_upgraded && ceiling.is_some() => Step::BudgetTick,
                         () = tokio::time::sleep(Duration::from_millis(200)), if poll_budget => Step::BudgetTick,
                         msg = client.out.message(), if !client_closed => Step::Client(msg),
                         more = up.read_events(), if !relay.ended => Step::Up(more),
@@ -3027,7 +3046,7 @@ async fn exchanges<R: Respond>(
                         }
                         Step::Client(Msg::Gone) => {
                             client.unit.end = End::CallerGone;
-                            let p = (p::FROM_CLIENT, p::P_CLIENT_GONE);
+                            let p = (p::FROM_CORE, p::P_CLIENT_GONE);
                             let _ = relay.feed_from(plane, session, buf, client, p, &[]);
                             let _ = drain_upstream(
                                 &mut relay,
@@ -3143,6 +3162,12 @@ async fn exchanges<R: Respond>(
                     };
                     if let (Some(why), Some(st)) = (cut, standing.as_ref()) {
                         return Ok(revoked(st, why, client, cur_status(&relay)));
+                    }
+                    // 89-billing H2: a caller gone mid-stream is told to the plane, which meters what the far end
+                    // already spent (its estimate where the final usage never came) before the exchange ends.
+                    if flushed.is_err() {
+                        let p = (p::FROM_CORE, p::P_CLIENT_GONE);
+                        let _ = relay.feed_from(plane, session, buf, client, p, &[]);
                     }
                     flushed?;
                 } else if let Some(st) = standing.as_ref() {
@@ -3383,7 +3408,19 @@ async fn apply_ups<R: Respond>(
         let mut wake_now = ups.sess.wake_at.is_some_and(|at| at <= mono);
         if !has_immediate && !wake_now && !client.ended && ctx.is_idle() {
             if let Some(at) = ups.sess.wake_at {
-                wait_wake(Some(at)).await;
+                // Sleeps to the plane's deadline in steps of at most 30 s, each step re-checking what is left and
+                // writing what was framed (a caller gone fails it); a lost standing ends the wait.
+                loop {
+                    let left = at.saturating_sub(busbar_plugin_sdk::host_side::host_vt::vt::mono());
+                    let step = Duration::from_nanos(left).min(Duration::from_secs(30));
+                    if left == 0 {
+                        break;
+                    }
+                    tokio::select! {
+                        () = tokio::time::sleep(step) => client.out.flush().await?,
+                        why = wait_lost(&mut client.standing) => return Err(format!("the caller's standing ended: {why}")),
+                    }
+                }
                 wake_now = true;
             }
         }
@@ -3607,9 +3644,10 @@ impl Ups {
     }
 }
 
-/// Whether `carrier` is plain HTTP request and reply (the default carrier, or core's HTTP one).
-fn plain(carrier: u32) -> bool {
-    carrier == p::CARRIER_DEFAULT || carrier == core_carrier::HTTP
+impl_one! {
+    /// Whether `carrier` is plain HTTP request and reply (the default carrier, or core's HTTP one).
+    fn plain(carrier: u32) -> bool { carrier == p::CARRIER_DEFAULT || carrier == core_carrier::HTTP }
+    fn full() -> String { "a client head does not fit".into() }
 }
 
 /// The upstream exchanges a plane's `upstream`, `channel` or `probe` answer states: exchange 0, and each one its UP_NEW opens.
@@ -3651,9 +3689,11 @@ pub(crate) fn join_prefix<'a>(prefix: &'a str, path: &'a str, origin: bool) -> C
 
 /// Exchange `ex`'s request head to `member`: the plane's method and path (under the member's url path unless it
 /// is origin-relative) with the member's authority and scheme, the plane's fields, the member's credential, the
-/// transport's default lines and the body's length.
-fn head_of(
-    serving: &Serving,
+/// `defaults` of the transport the exchange dials (its protocol word's, else its member's scheme's; never the
+/// serving default's when another is dialled) and the body's length. `carriers` are the caller carriers withheld.
+fn head_of<'t, D: Iterator<Item = (&'t str, &'t [u8])>>(
+    defaults: impl Fn() -> D,
+    carriers: &[String],
     member: &Member,
     ex: &UpEx,
     minted: &[(Box<str>, SecureVec)],
@@ -3662,7 +3702,7 @@ fn head_of(
     let mut full = false;
     let mut seen_defaults: u64 = 0;
     let mut mark_default = |name: &str| {
-        for (i, (d, _)) in serving.transport.defaults().enumerate().take(64) {
+        for (i, (d, _)) in defaults().enumerate().take(64) {
             if d.eq_ignore_ascii_case(name) {
                 seen_defaults |= 1u64 << i;
             }
@@ -3706,15 +3746,14 @@ fn head_of(
             .put_pair(g::PAIR, "authorization", credential.0.as_bytes())
             .is_err();
     }
-    for (i, (name, value)) in serving.transport.defaults().enumerate() {
+    for (i, (name, value)) in defaults().enumerate() {
         let present = if i < 64 {
             seen_defaults & (1u64 << i) != 0
         } else {
             has_field(head.as_bytes(), name)
         };
         // No credential default rides an uncredentialed exchange (IF §12.12 C1's bare first contact).
-        let bare =
-            ex.outbound == p::OUTBOUND_NONE && is_withheld(name, &serving.snapshot.caller_carriers);
+        let bare = ex.outbound == p::OUTBOUND_NONE && is_withheld(name, carriers);
         if !present && !bare {
             full |= head.put_pair(g::PAIR, name, value).is_err();
         }
@@ -3777,12 +3816,14 @@ pub(crate) async fn probe(serving: &Serving, member: &Member) -> Result<bool, St
             {
                 break;
             }
-            let Ok(head) = head_of(serving, member, &ex, &minted) else {
+            let (up_transport, up_alpn) = serving.transport_for(ex.protocol.as_deref());
+            let carriers = &serving.snapshot.caller_carriers;
+            let Ok(head) = head_of(|| up_transport.defaults(), carriers, member, &ex, &minted)
+            else {
                 break;
             };
             let tls = member.tls.as_ref();
             let reach = member.egress_reach();
-            let (up_transport, up_alpn) = serving.transport_for(ex.protocol.as_deref());
             if let Ok(mut up) =
                 Upstream::dial_judged(up_transport, &member.host, member.port, tls, reach, up_alpn)
                     .await
@@ -3882,12 +3923,9 @@ pub(crate) async fn probe(serving: &Serving, member: &Member) -> Result<bool, St
 struct Discard;
 
 impl Respond for Discard {
-    fn emit(&mut self, _pieces: u32, _arg: u32, _parts: &[&[u8]]) -> Result<(), String> {
-        Ok(())
-    }
-
-    fn flush(&mut self) -> impl std::future::Future<Output = Result<(), String>> {
-        std::future::ready(Ok(()))
+    impl_one! {
+        fn emit(&mut self, _pieces: u32, _arg: u32, _parts: &[&[u8]]) -> Result<(), String> { Ok(()) }
+        fn flush(&mut self) -> impl std::future::Future<Output = Result<(), String>> { std::future::ready(Ok(())) }
     }
 
     fn cut(&mut self) {}
@@ -4480,6 +4518,12 @@ impl<'a, R: Respond> ToClient<'a, R> {
 }
 
 impl<R: Respond> ToClient<'_, R> {
+    /// The caller its upstream connections are kept for ([`crate::connections::caller_id`]).
+    fn conn_caller(&self) -> Option<String> {
+        let (provider, subject) = (self.provider, self.subject?);
+        Some(crate::connections::caller_id(provider, subject))
+    }
+
     /// Applies the queued STOREs and DELETEs in order (through the store when one is open); the keys of those not
     /// applied are told to the plane at its next answer (P_STORE_FAILED).
     async fn settle(&mut self) {
@@ -4778,20 +4822,10 @@ impl<R: Respond> ToClient<'_, R> {
         }
     }
 
-    fn record_flush(&mut self) {
-        if let Err(why) = self.flush_pending() {
-            self.error.get_or_insert(why);
-        }
+    impl_one! {
+        fn record_flush(&mut self) { if let Err(why) = self.flush_pending() { self.error.get_or_insert(why); } }
+        fn emit(&mut self, pieces: u32, parts: &[&[u8]]) -> Result<(), String> { self.began = true; self.out.emit(pieces, 0, parts) }
     }
-
-    fn emit(&mut self, pieces: u32, parts: &[&[u8]]) -> Result<(), String> {
-        self.began = true;
-        self.out.emit(pieces, 0, parts)
-    }
-}
-
-fn full() -> String {
-    "a client head does not fit".into()
 }
 
 /// The credential lines `member`'s minting binding issues for an attempt (none for a member that mints nothing);
@@ -4830,7 +4864,8 @@ async fn signed(serving: &Serving, member: &Member, ex: &UpEx) -> Result<SignedO
         .iter()
         .map(|(name, value)| (name.as_str(), value.as_slice()))
         .collect();
-    for (name, value) in serving.transport.defaults() {
+    let (dialled, _) = serving.dial_transport(ex.protocol.as_deref(), &member.scheme);
+    for (name, value) in dialled.defaults() {
         if !lines
             .iter()
             .any(|(held, _)| held.eq_ignore_ascii_case(name))
@@ -4996,9 +5031,17 @@ enum CallerGrant {
     Failed(u32),
 }
 
-fn is_withheld(name: &str, carriers: &[String]) -> bool {
+/// Whether `name` is withheld from a plane: a fixed credential field, one of `carriers`, or any admitted auth instance's
+/// declared carrier ([`crate::authn::CARRIERS`]).
+pub(crate) fn is_withheld(name: &str, carriers: &[String]) -> bool {
+    let admitted = crate::authn::CARRIERS
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     WITHHELD.iter().any(|w| w.eq_ignore_ascii_case(name))
-        || carriers.iter().any(|c| c.eq_ignore_ascii_case(name))
+        || carriers
+            .iter()
+            .chain(admitted.iter())
+            .any(|c| c.eq_ignore_ascii_case(name))
 }
 
 async fn check_grant_op<F: FnMut() -> Fut, Fut: std::future::Future<Output = bool>>(
@@ -5254,6 +5297,47 @@ mod tests {
     }
 
     #[test]
+    fn the_request_head_carries_the_dialled_transports_defaults() {
+        let member = Member {
+            scheme: "https".into(),
+            authority: "upstream.test".into(),
+            ..Member::default()
+        };
+        let ex = UpEx {
+            method: Some("POST".into()),
+            path: Some("/v1/call".into()),
+            headers: vec![("content-type".into(), b"application/custom-proto".to_vec())],
+            ..UpEx::default()
+        };
+        // The dialled (custom-proto) transport's defaults; a field the exchange states is never doubled.
+        let dialled = [
+            ("x-proto-default", b"1".as_slice()),
+            ("content-type", b"application/default".as_slice()),
+        ];
+        let head = head_of(|| dialled.iter().copied(), &[], &member, &ex, &[]).expect("fits");
+        let pairs: Vec<(&str, &[u8])> = Records::new(head.as_bytes())
+            .flatten()
+            .filter_map(|rec| rec.pair().ok())
+            .collect();
+        assert!(pairs.contains(&("x-proto-default", b"1".as_slice())));
+        let types: Vec<_> = pairs.iter().filter(|(n, _)| *n == "content-type").collect();
+        assert_eq!(
+            types,
+            [&("content-type", b"application/custom-proto".as_slice())]
+        );
+        // An uncredentialed exchange withholds a default named as a caller carrier.
+        let bare = UpEx {
+            outbound: p::OUTBOUND_NONE,
+            ..UpEx::default()
+        };
+        let carriers = ["x-proto-default".to_owned()];
+        let head =
+            head_of(|| dialled.iter().copied(), &carriers, &member, &bare, &[]).expect("fits");
+        assert!(!has_field(head.as_bytes(), "x-proto-default"));
+        assert!(has_field(head.as_bytes(), "content-type"));
+    }
+
+    #[test]
     fn a_head_states_a_field_whatever_its_case() {
         let given = head(&[("Accept", "*/*")]);
         assert!(has_field(given.as_bytes(), "accept"));
@@ -5267,6 +5351,16 @@ mod tests {
         assert!(is_withheld("API-Key", &carriers));
         assert!(is_withheld("custom-token", &carriers));
         assert!(!is_withheld("content-type", &carriers));
+    }
+
+    #[test]
+    fn every_admitted_auth_carrier_is_withheld_from_plane_headers() {
+        crate::authn::CARRIERS
+            .write()
+            .expect("the carrier registry")
+            .push("x-audit84-session-token".to_owned());
+        assert!(is_withheld("X-Audit84-Session-Token", &[]));
+        assert!(!is_withheld("x-audit84-other", &[]));
     }
 
     #[tokio::test]

@@ -183,11 +183,10 @@ fn materialize(url: &str, body: &[u8], ceiling: &ScopeSet) -> Result<Client, Str
     let listed = listed
         .filter(|list| !list.is_empty())
         .ok_or("the document carries no redirect_uris")?;
-    if listed.len() > oauth_as::registration::MAX_REGISTERED_REDIRECT_URIS {
-        return Err(format!(
-            "the document carries more than {} redirect_uris",
-            oauth_as::registration::MAX_REGISTERED_REDIRECT_URIS
-        ));
+    let max = oauth_as::registration::MAX_REGISTERED_REDIRECT_URIS;
+    if listed.len() > max {
+        let why = format!("the document carries more than {max} redirect_uris");
+        return Err(why);
     }
     let mut redirect_uris = Vec::with_capacity(listed.len());
     for uri in listed.iter() {

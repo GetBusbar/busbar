@@ -6,13 +6,11 @@
 //! refused as an unknown exporter (BUSBAR-3131), unless its `uninstalled: { accept: skip, reason }` acceptance lets
 //! the configuration skip it with one warning (the 1.6.0 upgrade of a 1.5.5 built-in exporter writes one).
 
-use crate::load::DocExt as _;
+use crate::load::{document, settings_of, DocExt as _, Settled};
 use std::path::PathBuf;
 
 use busbar_errors::Refusal;
 use busbar_plugin_sdk::{export as x, yaml::prelude::*};
-
-use crate::load::{document, settings_of, Settled};
 
 /// rc1's CONFIG_EXPORT_INVALID.
 const EXPORT_INVALID: u16 = 3131;
@@ -50,6 +48,27 @@ fn stream_id(word: &str) -> Option<u32> {
         "identity" => Some(x::STREAM_IDENTITY),
         "content" => Some(x::STREAM_CONTENT),
         _ => None,
+    }
+}
+
+/// The destination(s) in effect for `settings`, shared by validation and parsing: its own `path`, else its
+/// `destination`, else its `destinations`.
+fn effective_dests(settings: Option<&Value>) -> Vec<&Value> {
+    let Some(s) = settings.filter(|v| !v.is_null()) else {
+        return Vec::new();
+    };
+    let has = |d: &&Value| d.str_of("path").is_some_and(|p| !p.is_empty());
+    match Some(s)
+        .filter(has)
+        .or_else(|| s.get("destination").filter(has))
+    {
+        Some(d) => vec![d],
+        None => s
+            .seq_of("destinations")
+            .into_iter()
+            .flatten()
+            .filter(has)
+            .collect(),
     }
 }
 
@@ -107,6 +126,23 @@ pub(crate) fn judge(doc: &Value, refusals: &mut Vec<String>) -> Vec<String> {
             refusals.push(refuse(format!(
                 "export.{name}.durable: durable export spooling is not supported in this release"
             )));
+        }
+        // A file destination's rotation (`rotate_mb` 0 would never rotate; past the bounds it is unbounded disk).
+        for dest in effective_dests(def.get("settings")) {
+            for (key, least, most) in [
+                ("rotate_mb", 1, 10_240),
+                ("keep", 0, 100),
+                ("keep_files", 0, 100),
+            ] {
+                if dest
+                    .get(key)
+                    .is_some_and(|v| !v.as_u64().is_some_and(|n| (least..=most).contains(&n)))
+                {
+                    refusals.push(refuse(format!(
+                        "export.{name}.settings.{key} must be {least} to {most}"
+                    )));
+                }
+            }
         }
         if let Some(raw) = def.get("streams").filter(|v| !v.is_null()) {
             let Some(items) = raw.as_sequence() else {
@@ -177,18 +213,8 @@ impl Settled {
                     streams.push(id);
                 }
             }
-            let destinations = match def.get("settings").filter(|v| !v.is_null()) {
-                Some(s) => match parse_dest(s).or_else(|| parse_dest(s.get("destination")?)) {
-                    Some(d) => vec![d],
-                    None => s
-                        .seq_of("destinations")
-                        .into_iter()
-                        .flatten()
-                        .filter_map(parse_dest)
-                        .collect(),
-                },
-                None => Vec::new(),
-            };
+            let dests = effective_dests(def.get("settings")).into_iter();
+            let destinations = dests.filter_map(parse_dest).collect();
             let accept = self.accept(&["export", name]);
             Some(ExportConfig {
                 name: name.to_owned(),

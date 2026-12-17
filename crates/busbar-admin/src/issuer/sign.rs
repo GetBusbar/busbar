@@ -24,9 +24,7 @@ impl CryptoProvider for Facade {
         })
     }
 
-    fn sha256(&self, input: &[u8]) -> [u8; 32] {
-        busbar_crypto::sha256(input)
-    }
+    busbar_engine::impl_one! { fn sha256(&self, input: &[u8]) -> [u8; 32] { busbar_crypto::sha256(input) } }
 
     fn hmac_sha256(&self, key: &[u8], message: &[u8]) -> [u8; 32] {
         match busbar_crypto::hmac_sha256(key, message) {
@@ -42,9 +40,7 @@ impl CryptoProvider for Facade {
         busbar_crypto::fill(output).map_err(|_| CryptoError::EntropyUnavailable)
     }
 
-    fn ct_eq(&self, a: &[u8], b: &[u8]) -> bool {
-        busbar_crypto::ct_eq(a, b)
-    }
+    busbar_engine::impl_one! { fn ct_eq(&self, a: &[u8], b: &[u8]) -> bool { busbar_crypto::ct_eq(a, b) } }
 
     fn verifier(&self, alg: JwsAlg) -> Option<&dyn JwsVerifier> {
         match alg {
@@ -92,9 +88,7 @@ impl Es256Key {
 }
 
 impl JwsSigner for Es256Key {
-    fn alg(&self) -> JwsAlg {
-        JwsAlg::Es256
-    }
+    busbar_engine::impl_one! { fn alg(&self) -> JwsAlg { JwsAlg::Es256 } }
 
     fn sign(
         &self,
@@ -108,9 +102,7 @@ impl JwsSigner for Es256Key {
         async move { signed }
     }
 
-    fn public_jwk(&self) -> Jwk {
-        self.jwk.clone()
-    }
+    busbar_engine::impl_one! { fn public_jwk(&self) -> Jwk { self.jwk.clone() } }
 }
 
 /// ES256 (P-256, fixed-width `r || s`) over the facade.
@@ -118,9 +110,7 @@ impl JwsSigner for Es256Key {
 pub(crate) struct Es256Verifier;
 
 impl JwsVerifier for Es256Verifier {
-    fn alg(&self) -> JwsAlg {
-        JwsAlg::Es256
-    }
+    busbar_engine::impl_one! { fn alg(&self) -> JwsAlg { JwsAlg::Es256 } }
 
     fn verify(&self, key: &Jwk, signing_input: &[u8], signature: &[u8]) -> bool {
         let Jwk::Ec {
@@ -132,10 +122,8 @@ impl JwsVerifier for Es256Verifier {
         else {
             return false;
         };
-        let (Some(x), Some(y)) = (
-            codec::base64url_decode(x.as_bytes()),
-            codec::base64url_decode(y.as_bytes()),
-        ) else {
+        let decode = codec::base64url_decode;
+        let (Some(x), Some(y)) = (decode(x.as_bytes()), decode(y.as_bytes())) else {
             return false;
         };
         if signature.len() != 64 || x.len() != 32 || y.len() != 32 {
@@ -154,18 +142,14 @@ impl JwsVerifier for Es256Verifier {
 pub(crate) struct Ps256Verifier;
 
 impl JwsVerifier for Ps256Verifier {
-    fn alg(&self) -> JwsAlg {
-        JwsAlg::Ps256
-    }
+    busbar_engine::impl_one! { fn alg(&self) -> JwsAlg { JwsAlg::Ps256 } }
 
     fn verify(&self, key: &Jwk, signing_input: &[u8], signature: &[u8]) -> bool {
         let Jwk::Rsa { n, e, .. } = key else {
             return false;
         };
-        let (Some(n), Some(e)) = (
-            codec::base64url_decode(n.as_bytes()),
-            codec::base64url_decode(e.as_bytes()),
-        ) else {
+        let decode = codec::base64url_decode;
+        let (Some(n), Some(e)) = (decode(n.as_bytes()), decode(e.as_bytes())) else {
             return false;
         };
         rsa::verify_components(rsa::Scheme::PssSha256, &n, &e, signing_input, signature).is_ok()

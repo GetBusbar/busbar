@@ -60,12 +60,17 @@ pub struct Spec<'a> {
     pub private_reach: Vec<String>,
 }
 
+type Fresh = (Instant, Vec<(Box<str>, SecureVec)>);
+
 /// One minting binding.
 pub struct Minter {
     auth: Arc<Auth>,
     bound: Bound,
     /// `auth.<provider>-outbound`.
     name: Box<str>,
+    /// The minted lines and until when they hold, read without the mint's lock (a fresh credential never waits).
+    fresh: arc_swap::ArcSwapOption<Fresh>,
+    /// One mint at a time.
     held: tokio::sync::Mutex<Held>,
     report: Mutex<(Option<Instant>, u64)>,
     /// The style binds its credential to one request (STYLE_PER_REQUEST: a request-signing scheme): nothing is
@@ -88,8 +93,6 @@ impl std::fmt::Debug for Minter {
 
 #[derive(Default)]
 struct Held {
-    lines: Vec<(Box<str>, SecureVec)>,
-    until: Option<Instant>,
     /// The last mint's start, and its refusal code while it failed.
     last: Option<(Instant, Option<u32>)>,
     failures: u64,
@@ -169,6 +172,7 @@ impl Minter {
             auth,
             bound,
             name: format!("auth.{name}").into(),
+            fresh: arc_swap::ArcSwapOption::empty(),
             held: tokio::sync::Mutex::new(Held::default()),
             report: Mutex::new((None, 0)),
             per_request,
@@ -193,10 +197,21 @@ impl Minter {
         if self.per_request || self.caller {
             return Ok(Vec::new());
         }
+        let fresh = |now: Instant| {
+            self.fresh
+                .load()
+                .as_deref()
+                .filter(|f| f.0 > now)
+                .map(|f| f.1.clone())
+        };
+        if let Some(lines) = fresh(Instant::now()) {
+            return Ok(lines);
+        }
         let mut held = self.held.lock().await;
         let now = Instant::now();
-        if held.until.is_some_and(|until| until > now) {
-            return Ok(held.lines.clone());
+        // Another request may have minted while this one waited.
+        if let Some(lines) = fresh(now) {
+            return Ok(lines);
         }
         if let Some((at, Some(code))) = held.last {
             if now < at + MIN_INTERVAL {
@@ -215,15 +230,15 @@ impl Minter {
                 let hold = stated
                     .saturating_sub(margin)
                     .max(stated.min(Duration::from_secs(1)));
-                held.lines = answer.headers;
-                held.until = Some(now + hold);
+                let lines = answer.headers.clone();
+                self.fresh
+                    .store(Some(Arc::new((now + hold, answer.headers))));
                 held.last = Some((now, None));
                 held.failures = 0;
-                Ok(held.lines.clone())
+                Ok(lines)
             }
             Err(code) => {
-                held.lines.clear();
-                held.until = None;
+                self.fresh.store(None);
                 held.last = Some((now, Some(code)));
                 held.failures += 1;
                 self.refused(code, held.failures, (plane, member, upstream));
@@ -232,34 +247,22 @@ impl Minter {
         }
     }
 
-    /// Whether the style signs each request ([`Self::sign_for`]) rather than minting a held credential.
-    pub fn per_request(&self) -> bool {
-        self.per_request
-    }
-
-    /// Whether the style frames each message of an open request body (`STYLE_FRAME`).
-    #[must_use]
-    pub fn framed(&self) -> bool {
-        self.framed
-    }
-
-    /// Whether the style presents each caller's own connection grant (`STYLE_CALLER`).
-    #[must_use]
-    pub fn caller(&self) -> bool {
-        self.caller
-    }
-
-    /// Whether the caller style connects after the member's challenge (`STYLE_CHALLENGE`): it dials a caller with no
-    /// grant uncredentialed, and BEGIN is handed the challenge and the prior grant.
-    #[must_use]
-    pub fn challenge(&self) -> bool {
-        self.challenge
-    }
-
-    /// The underlying auth image's declared fact bits (`FB_*`).
-    #[must_use]
-    pub fn facts(&self) -> u64 {
-        self.auth.facts()
+    impl_one! {
+        /// Whether the style signs each request ([`Self::sign_for`]) rather than minting a held credential.
+        pub fn per_request(&self) -> bool { self.per_request }
+        /// Whether the style frames each message of an open request body (`STYLE_FRAME`).
+        #[must_use]
+        pub fn framed(&self) -> bool { self.framed }
+        /// Whether the style presents each caller's own connection grant (`STYLE_CALLER`).
+        #[must_use]
+        pub fn caller(&self) -> bool { self.caller }
+        /// Whether the caller style connects after the member's challenge (`STYLE_CHALLENGE`): it dials a caller with no
+        /// grant uncredentialed, and BEGIN is handed the challenge and the prior grant.
+        #[must_use]
+        pub fn challenge(&self) -> bool { self.challenge }
+        /// The underlying auth image's declared fact bits (`FB_*`).
+        #[must_use]
+        pub fn facts(&self) -> u64 { self.auth.facts() }
     }
 
     /// Presents a caller's stored connection grant (`O_CALLER_GRANT`) for one upstream request; `forced` asks a
@@ -433,10 +436,8 @@ pub fn implicit_config(
         String::new()
     };
     let settings = stated.map_or_else(|| format!("{{{}}}", settings.join(",")), str::to_owned);
-    format!(
-        "{{\"style\":{}{credential},\"settings\":{settings}}}",
-        quote(style)
-    )
+    let style = quote(style);
+    format!("{{\"style\":{style}{credential},\"settings\":{settings}}}")
 }
 
 /// `config` (an implicit binding's, its credential the `$secret` handle) with the handle replaced by the resolved

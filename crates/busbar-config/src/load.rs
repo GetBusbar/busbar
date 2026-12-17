@@ -153,47 +153,25 @@ pub trait DocExt {
     fn pairs(&self) -> &[(Value, Value)];
     fn items(&self) -> &[Value];
     fn path(&self, a: &str, b: &str) -> Option<&Value>;
-    fn at_str(&self, a: &str, b: &str) -> Option<&str> {
-        self.path(a, b).and_then(ValueExt::as_str)
-    }
-    fn at_u64(&self, a: &str, b: &str) -> Option<u64> {
-        self.path(a, b).and_then(ValueExt::as_u64)
-    }
-    fn at_bool(&self, a: &str, b: &str) -> Option<bool> {
-        self.path(a, b).and_then(Value::as_bool)
-    }
-    fn at_map(&self, a: &str, b: &str) -> Option<&Vec<(Value, Value)>> {
-        self.path(a, b).and_then(ValueExt::as_mapping)
-    }
-    fn at_seq(&self, a: &str, b: &str) -> Option<&Vec<Value>> {
-        self.path(a, b).and_then(ValueExt::as_sequence)
+    impl_one! {
+        fn at_str(&self, a: &str, b: &str) -> Option<&str> { self.path(a, b).and_then(ValueExt::as_str) }
+        fn at_u64(&self, a: &str, b: &str) -> Option<u64> { self.path(a, b).and_then(ValueExt::as_u64) }
+        fn at_bool(&self, a: &str, b: &str) -> Option<bool> { self.path(a, b).and_then(Value::as_bool) }
+        fn at_map(&self, a: &str, b: &str) -> Option<&Vec<(Value, Value)>> { self.path(a, b).and_then(ValueExt::as_mapping) }
+        fn at_seq(&self, a: &str, b: &str) -> Option<&Vec<Value>> { self.path(a, b).and_then(ValueExt::as_sequence) }
     }
 }
 
 impl DocExt for Value {
-    fn str_of(&self, k: &str) -> Option<&str> {
-        self.get(k).and_then(ValueExt::as_str)
-    }
-    fn u64_of(&self, k: &str) -> Option<u64> {
-        self.get(k).and_then(ValueExt::as_u64)
-    }
-    fn bool_of(&self, k: &str) -> Option<bool> {
-        self.get(k).and_then(Value::as_bool)
-    }
-    fn seq_of(&self, k: &str) -> Option<&Vec<Value>> {
-        self.get(k).and_then(ValueExt::as_sequence)
-    }
-    fn map_of(&self, k: &str) -> Option<&Vec<(Value, Value)>> {
-        self.get(k).and_then(ValueExt::as_mapping)
-    }
-    fn pairs(&self) -> &[(Value, Value)] {
-        self.as_mapping().map_or(&[], Vec::as_slice)
-    }
-    fn items(&self) -> &[Value] {
-        self.as_sequence().map_or(&[], Vec::as_slice)
-    }
-    fn path(&self, a: &str, b: &str) -> Option<&Value> {
-        self.get(a)?.get(b)
+    impl_one! {
+        fn str_of(&self, k: &str) -> Option<&str> { self.get(k).and_then(ValueExt::as_str) }
+        fn u64_of(&self, k: &str) -> Option<u64> { self.get(k).and_then(ValueExt::as_u64) }
+        fn bool_of(&self, k: &str) -> Option<bool> { self.get(k).and_then(Value::as_bool) }
+        fn seq_of(&self, k: &str) -> Option<&Vec<Value>> { self.get(k).and_then(ValueExt::as_sequence) }
+        fn map_of(&self, k: &str) -> Option<&Vec<(Value, Value)>> { self.get(k).and_then(ValueExt::as_mapping) }
+        fn pairs(&self) -> &[(Value, Value)] { self.as_mapping().map_or(&[], Vec::as_slice) }
+        fn items(&self) -> &[Value] { self.as_sequence().map_or(&[], Vec::as_slice) }
+        fn path(&self, a: &str, b: &str) -> Option<&Value> { self.get(a)?.get(b) }
     }
 }
 
@@ -353,14 +331,11 @@ impl Settled {
         std::iter::once(("listen", self.listen.as_str())).chain(admin)
     }
 
-    /// `limits.max_inbound_concurrent`: the data listener's inbound cap, when the document states one.
-    pub fn max_inbound(&self) -> Option<usize> {
-        usize::try_from(self.document().at_u64("limits", "max_inbound_concurrent")?).ok()
-    }
-
-    /// `limits.request_body_max_bytes`: the data listener's request body size cap, when stated.
-    pub fn max_request_body(&self) -> Option<usize> {
-        usize::try_from(self.document().at_u64("limits", "request_body_max_bytes")?).ok()
+    impl_one! {
+        /// `limits.max_inbound_concurrent`: the data listener's inbound cap, when the document states one.
+        pub fn max_inbound(&self) -> Option<usize> { usize::try_from(self.document().at_u64("limits", "max_inbound_concurrent")?).ok() }
+        /// `limits.request_body_max_bytes`: the data listener's request body size cap, when stated.
+        pub fn max_request_body(&self) -> Option<usize> { usize::try_from(self.document().at_u64("limits", "request_body_max_bytes")?).ok() }
     }
 
     /// Top-level `public_url` (trimmed, trailing slash stripped), when configured.
@@ -375,21 +350,8 @@ impl Settled {
     /// `shutdown.deregister_delay`: how long listeners keep serving after SIGTERM while probes report draining.
     #[must_use]
     pub fn deregister_delay(&self) -> Option<std::time::Duration> {
-        let doc = self.document();
-        let val = doc.path("shutdown", "deregister_delay")?;
-        let dur = if let Some(secs) = val.as_u64() {
-            std::time::Duration::from_secs(secs)
-        } else {
-            let s = val.as_str()?.trim();
-            if let Some(ms) = s.strip_suffix("ms") {
-                std::time::Duration::from_millis(ms.trim().parse().ok()?)
-            } else if let Some(secs) = s.strip_suffix('s') {
-                std::time::Duration::from_secs(secs.trim().parse().ok()?)
-            } else {
-                std::time::Duration::from_secs(s.parse().ok()?)
-            }
-        };
-        (!dur.is_zero()).then(|| dur.min(std::time::Duration::from_secs(600)))
+        let delay = deregister(self.document().path("shutdown", "deregister_delay")?)?;
+        (!delay.is_zero()).then_some(delay)
     }
 
     /// The transport acceptance (`insecure_transport.accept`) the block at `path` states, as the transport judge
@@ -455,10 +417,8 @@ pub fn locate(flag: Option<&str>) -> PathBuf {
 fn read_file(path: &Path) -> Result<String, Refusal> {
     std::fs::read_to_string(path).map_err(|e| {
         let path = path.display();
-        Refusal::new(
-            BOOT_FATAL,
-            format!("cannot read config file '{path}': {e} (set {ENV})"),
-        )
+        let why = format!("cannot read config file '{path}': {e} (set {ENV})");
+        Refusal::new(BOOT_FATAL, why)
     })
 }
 
@@ -543,13 +503,10 @@ pub fn read_with(text: &str, catalog: &str, providers_path: PathBuf) -> Result<S
     settle(&doc, text, unset, catalog, providers_path)
 }
 
-/// `text` under rc1 code `code`, as the operator reads it (`BUSBAR-nnnn: <text>. See …`).
-pub(crate) fn coded(code: u16, text: String) -> String {
-    Refusal::new(code, text).to_string()
-}
-
-pub(crate) fn refuse(why: String) -> Refusal {
-    Refusal::new(BOOT_FATAL, format!("config.yaml: {why}"))
+impl_one! {
+    /// `text` under rc1 code `code`, as the operator reads it (`BUSBAR-nnnn: <text>. See …`).
+    pub(crate) fn coded(code: u16, text: String) -> String { Refusal::new(code, text).to_string() }
+    pub(crate) fn refuse(why: String) -> Refusal { Refusal::new(BOOT_FATAL, format!("config.yaml: {why}")) }
 }
 
 /// rc1's `${VAR}` interpolation of the config text, as `--validate` reads it: an unset variable is replaced by
@@ -562,9 +519,8 @@ pub fn interpolate(text: &str) -> Result<(String, Vec<String>), Refusal> {
         out.push_str(rest.get(..at).unwrap_or_default());
         let tail = rest.get(at + 2..).unwrap_or_default();
         let Some(end) = tail.find('}') else {
-            return Err(refuse(format!(
-                "unclosed variable reference starting at '${{{tail}'"
-            )));
+            let why = format!("unclosed variable reference starting at '${{{tail}'");
+            return Err(refuse(why));
         };
         let name = tail.get(..end).unwrap_or_default();
         if name.is_empty() {
@@ -711,76 +667,37 @@ fn library(
         };
         let provider = out.get_mut(at).ok_or_else(|| refuse("provider".into()))?;
         let text = |field: &str| entry.str_of(field).map(str::to_owned);
-        if let Some(protocol) = text("protocol") {
-            provider.protocol = protocol;
-        }
+        provider.protocol = text("protocol").unwrap_or(std::mem::take(&mut provider.protocol));
         // A registration's library entry states its connection as `url`.
         // Explicit `allow_private: true` is required for private reach (inline `base_url` is never implicit consent).
-        if let Some(base_url) = text("base_url").or_else(|| text("url")) {
-            provider.base_url = base_url;
-        }
-        if from_config && entry.bool_of("allow_private") == Some(true) {
-            provider.private_reach = true;
-        }
-        if from_config {
-            let port_ok = |p: &str| p.parse::<u16>().is_ok_and(|n| n > 0);
-            for item in entry.seq_of("private_reach").into_iter().flatten() {
-                let s = item.as_str().map(str::trim).unwrap_or("");
-                let Some((is_http, rest)) = s
-                    .strip_prefix("https://")
-                    .map(|r| (false, r))
-                    .or_else(|| s.strip_prefix("http://").map(|r| (true, r)))
-                else {
-                    refusals.push(format!("providers.{name}.private_reach: invalid entry `{s}` (must be https:// or loopback-IP http:// origin)"));
-                    continue;
-                };
-                let auth = rest.strip_suffix('/').unwrap_or(rest);
-                let host =
-                    if let Some((h, t)) = auth.strip_prefix('[').and_then(|v| v.split_once(']')) {
-                        (h.parse::<std::net::Ipv6Addr>().is_ok()
-                            && (t.is_empty() || t.strip_prefix(':').is_some_and(port_ok)))
-                        .then_some(h)
-                    } else if auth.contains(['[', ']', '@', '*', '/', '?', '#']) {
-                        None
-                    } else {
-                        match auth.split_once(':') {
-                            Some((h, p)) => (!h.is_empty() && port_ok(p)).then_some(h),
-                            None => (!auth.is_empty()).then_some(auth),
-                        }
-                    };
-                if host.is_some_and(|h| {
-                    !is_http
-                        || h.parse::<std::net::IpAddr>()
-                            .is_ok_and(|ip| ip.is_loopback())
-                }) {
-                    provider.token_private_reach.push(s.to_owned());
-                } else {
-                    refusals.push(format!("providers.{name}.private_reach: invalid entry `{s}` (must be https:// or loopback-IP http:// origin)"));
-                }
+        let base_url = text("base_url").or_else(|| text("url"));
+        provider.base_url = base_url.unwrap_or(std::mem::take(&mut provider.base_url));
+        provider.private_reach |= from_config && entry.bool_of("allow_private") == Some(true);
+        for item in entry
+            .seq_of("private_reach")
+            .filter(|_| from_config)
+            .into_iter()
+            .flatten()
+        {
+            let s = item.as_str().map(str::trim).unwrap_or("");
+            if private_origin(s) {
+                provider.token_private_reach.push(s.to_owned());
+            } else {
+                refusals.push(format!("providers.{name}.private_reach: invalid entry `{s}` (must be https:// or loopback-IP http:// origin)"));
             }
         }
-        if let Some(style) = text("auth") {
-            provider.style = Some(style);
+        provider.style = text("auth").or(provider.style.take());
+        provider.token_url = text("token_url").or(provider.token_url.take());
+        provider.scope = text("scope").or(provider.scope.take());
+        // Only a plaintext acceptance accepts plaintext; a null or malformed one is refused, never read as one.
+        if let Some(value) = entry.get("insecure_transport") {
+            let at = format!("providers.{name}.insecure_transport");
+            let judged = crate::rules::acceptance_at(&at, value);
+            provider.accept = *judged.as_ref().unwrap_or(&0);
+            provider.accepts_plaintext = provider.accept & 1 != 0;
+            provider.acceptance_refused = judged.err();
         }
-        if let Some(token_url) = text("token_url") {
-            provider.token_url = Some(token_url);
-        }
-        if let Some(scope) = text("scope") {
-            provider.scope = Some(scope);
-        }
-        provider.accepts_plaintext |= entry.get("insecure_transport").is_some();
-        if let Some(value) = entry.get("insecure_transport").filter(|v| !v.is_null()) {
-            match crate::rules::acceptance_at(
-                &format!("providers.{name}.insecure_transport"),
-                value,
-            ) {
-                Ok(bits) => provider.accept |= bits,
-                Err(why) => provider.acceptance_refused = Some(why),
-            }
-        }
-        if let Some(tls) = crate::outbound::provider(name, entry)? {
-            provider.tls = Some(tls);
-        }
+        provider.tls = crate::outbound::provider(name, entry)?.or(provider.tls.take());
         if let Some(health) = entry.get("health") {
             let active = health.str_of("mode") == Some("active");
             let secs = health.u64_of("interval_secs");
@@ -789,12 +706,13 @@ fn library(
         const CORE_PROVIDER_KEYS: &str = "protocol base_url url api_key auth token_url scope \
             insecure_transport tls health allow_private private_reach upstream_credentials";
         for (k, v) in entry.pairs() {
-            if let Some(k) = k.as_str() {
-                if !CORE_PROVIDER_KEYS.split(' ').any(|w| w == k) {
-                    let mut encoded = String::new();
-                    json(v, &mut encoded);
-                    provider.extra.insert(k.to_owned(), encoded);
-                }
+            if let Some(k) = k
+                .as_str()
+                .filter(|k| !CORE_PROVIDER_KEYS.split(' ').any(|w| w == *k))
+            {
+                let mut encoded = String::new();
+                json(v, &mut encoded);
+                provider.extra.insert(k.to_owned(), encoded);
             }
         }
         match entry.get("api_key") {
@@ -817,6 +735,49 @@ fn library(
     Ok((out, refusals))
 }
 
+/// A `private_reach` entry: an `https://` origin, or an `http://` one on a loopback IP.
+fn private_origin(s: &str) -> bool {
+    let port_ok = |p: &str| p.parse::<u16>().is_ok_and(|n| n > 0);
+    let https = s.strip_prefix("https://").map(|r| (false, r));
+    let Some((is_http, rest)) = https.or_else(|| s.strip_prefix("http://").map(|r| (true, r)))
+    else {
+        return false;
+    };
+    let auth = rest.strip_suffix('/').unwrap_or(rest);
+    let host = if let Some((h, t)) = auth.strip_prefix('[').and_then(|v| v.split_once(']')) {
+        (h.parse::<std::net::Ipv6Addr>().is_ok()
+            && (t.is_empty() || t.strip_prefix(':').is_some_and(port_ok)))
+        .then_some(h)
+    } else if auth.contains(['[', ']', '@', '*', '/', '?', '#']) {
+        None
+    } else {
+        match auth.split_once(':') {
+            Some((h, p)) => (!h.is_empty() && port_ok(p)).then_some(h),
+            None => (!auth.is_empty()).then_some(auth),
+        }
+    };
+    host.is_some_and(|h| {
+        !is_http
+            || h.parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+    })
+}
+
+/// `shutdown.deregister_delay` as written (whole seconds, `<n>ms` or `<n><s|m|h|d>`), when it reads and is at most 300 s.
+pub(crate) fn deregister(value: &Value) -> Option<std::time::Duration> {
+    let ms: u64 = match (value.as_u64(), value.as_str().map(str::trim)) {
+        (Some(secs), _) => secs.checked_mul(1000)?,
+        (_, Some(s)) => match s.strip_suffix("ms") {
+            Some(ms) => ms.trim().parse().ok()?,
+            None => busbar_plugin_sdk::duration::parse_duration_secs(s)
+                .ok()?
+                .checked_mul(1000)?,
+        },
+        _ => return None,
+    };
+    (ms <= 300_000).then_some(std::time::Duration::from_millis(ms))
+}
+
 /// Extracts `{env: NAME}` or `{file: PATH}` from a YAML mapping value.
 pub(crate) fn env_or_file(value: &Value) -> Option<Key> {
     value
@@ -829,32 +790,24 @@ pub(crate) fn env_or_file(value: &Value) -> Option<Key> {
         })
 }
 
-/// One YAML value as JSON text.
-pub fn json(value: &Value, out: &mut String) {
-    json_inner(value, out, false);
-}
-
-/// One YAML value as JSON text with mapping keys sorted lexicographically (matching `BTreeMap` serialization).
-pub(crate) fn json_sorted(value: &Value, out: &mut String) {
-    json_inner(value, out, true);
+impl_one! {
+    /// One YAML value as JSON text.
+    pub fn json(value: &Value, out: &mut String) { json_inner(value, out, false); }
+    /// One YAML value as JSON text with mapping keys sorted lexicographically (matching `BTreeMap` serialization).
+    pub(crate) fn json_sorted(value: &Value, out: &mut String) { json_inner(value, out, true); }
 }
 
 fn json_inner(value: &Value, out: &mut String, sorted: bool) {
     match value {
-        Value::Null => out.push_str("null"),
         Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
         Value::Integer(i) => out.push_str(&i128::from(*i).to_string()),
         Value::Float(f) if f.is_finite() => out.push_str(&f.to_string()),
-        Value::Float(_) => out.push_str("null"),
-        Value::Text(text) => string(text, out),
-        Value::Bytes(_) => out.push_str("null"),
+        Value::Text(text) => busbar_errors::quote_into(out, text),
         Value::Tag(_, inner) => json_inner(inner, out, sorted),
         Value::Array(items) => {
             out.push('[');
             for (n, item) in items.iter().enumerate() {
-                if n > 0 {
-                    out.push(',');
-                }
+                out.push_str(if n > 0 { "," } else { "" });
                 json_inner(item, out, sorted);
             }
             out.push(']');
@@ -879,10 +832,8 @@ fn json_inner(value: &Value, out: &mut String, sorted: bool) {
                 entries.sort_by(|(a, _), (b, _)| a.cmp(b));
             }
             for (n, (k, v)) in entries.iter().enumerate() {
-                if n > 0 {
-                    out.push(',');
-                }
-                string(k, out);
+                out.push_str(if n > 0 { "," } else { "" });
+                busbar_errors::quote_into(out, k);
                 out.push(':');
                 json_inner(v, out, sorted);
             }
@@ -890,22 +841,6 @@ fn json_inner(value: &Value, out: &mut String, sorted: bool) {
         }
         _ => out.push_str("null"),
     }
-}
-
-fn string(text: &str, out: &mut String) {
-    out.push('"');
-    for c in text.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if u32::from(c) < 0x20 => out.push_str(&format!("\\u{:04x}", u32::from(c))),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
 }
 
 #[cfg(test)]

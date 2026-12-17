@@ -18,9 +18,8 @@ mod conn;
 
 use tokio::net::TcpStream;
 
-use busbar_plugin_sdk::host_side::needs::{
-    ConnId, DirNeed, FetchNeed, NeedErr, NeedOut, Needs, OpenNeed, RecordNeed, TlsMode,
-};
+use busbar_plugin_sdk::host_side::needs::{ConnId, DirNeed, FetchNeed, NeedErr, NeedOut, Needs};
+use busbar_plugin_sdk::host_side::needs::{OpenNeed, RecordNeed, TlsMode};
 use busbar_plugin_sdk::host_side::Caller;
 use busbar_plugin_sdk::net::{self, IpNet};
 use busbar_plugin_sdk::records::{tag as g, Records as Pieces, Reply, U32Rec, U64Rec, Writer as _};
@@ -237,12 +236,23 @@ pub(crate) async fn judged_dial(host: &str, port: u16, reach: Reach) -> Result<T
         match TcpStream::connect(addr).await {
             Ok(tcp) => {
                 let _ = tcp.set_nodelay(true);
+                keepalive(&tcp);
                 return Ok(tcp);
             }
             Err(e) => why = format!("cannot connect to {addr}: {e}"),
         }
     }
     Err(why)
+}
+
+/// 96-chaos H1: a blackholed peer is noticed within about a minute, not Linux's ~15 retransmit minutes: keepalive
+/// probes after 30 s idle, every 10 s, 3 unanswered ending it, and (Linux) `TCP_USER_TIMEOUT` 30 s on unacked writes.
+fn keepalive(tcp: &TcpStream) {
+    let (sock, s) = (socket2::SockRef::from(tcp), Duration::from_secs);
+    let probes = socket2::TcpKeepalive::new().with_time(s(30));
+    let _ = sock.set_tcp_keepalive(&probes.with_interval(s(10)).with_retries(3));
+    #[cfg(target_os = "linux")]
+    let _ = sock.set_tcp_user_timeout(Some(s(30)));
 }
 
 /// The SECRET handle of a bound instance's one credential (its config's `{"$secret": 1}`).
@@ -291,25 +301,16 @@ pub struct Bound {
 }
 
 impl Bound {
-    /// This binding answering its RECORD NEEDs through `records`.
-    #[must_use]
-    pub fn recording(mut self, records: Option<Arc<dyn Records>>) -> Self {
-        self.records = records;
-        self
-    }
-
-    /// This binding answering its DIRECTORY NEEDs through `directory`.
-    #[must_use]
-    pub fn directing(mut self, directory: Option<Arc<dyn Directory>>) -> Self {
-        self.directory = directory;
-        self
-    }
-
-    /// This binding judging its FETCH and OPEN NEEDs under `accept`.
-    #[must_use]
-    pub fn accepting(mut self, accept: Accept) -> Self {
-        self.accept = accept;
-        self
+    impl_one! {
+        /// This binding answering its RECORD NEEDs through `records`.
+        #[must_use]
+        pub fn recording(mut self, records: Option<Arc<dyn Records>>) -> Self { self.records = records; self }
+        /// This binding answering its DIRECTORY NEEDs through `directory`.
+        #[must_use]
+        pub fn directing(mut self, directory: Option<Arc<dyn Directory>>) -> Self { self.directory = directory; self }
+        /// This binding judging its FETCH and OPEN NEEDs under `accept`.
+        #[must_use]
+        pub fn accepting(mut self, accept: Accept) -> Self { self.accept = accept; self }
     }
 
     fn open_policy(&self) -> conn::OpenPolicy<'_> {
@@ -359,11 +360,9 @@ macro_rules! forward_need {
 }
 
 impl Needs for WithChild {
-    fn retire(&self, instance: u64) {
-        self.inner.retire(instance);
-    }
-    fn release(&self, x: &Caller<'_>) {
-        self.inner.release(x);
+    impl_one! {
+        fn retire(&self, instance: u64) { self.inner.retire(instance); }
+        fn release(&self, x: &Caller<'_>) { self.inner.release(x); }
     }
     async fn close(&self, x: &Caller<'_>, c: ConnId, reusable: bool) {
         self.inner.close(x, c, reusable).await;
@@ -675,7 +674,8 @@ async fn fetch_with(
             Some(t) => t.clone(),
             None => outbound.trust(host),
         };
-        let client = crate::tls::Client::new(&trust).map_err(|_| NeedErr::Tls)?;
+        let client = crate::tls::Client::cached(&trust, conn::trust_digest(&trust));
+        let client = client.map_err(|_| NeedErr::Tls)?;
         let proxy = proxy_for(host).map_err(|()| NeedErr::Unavailable)?;
         match &proxy {
             // Through the operator's proxy: the destination is judged here as a direct dial judges it (name, then
@@ -780,7 +780,8 @@ impl Bound {
         let plaintext = self.accept.0 & Accept::PLAINTEXT != 0;
         let (_, host, _, _, _) = parse_fetch_url(n.url, plaintext).ok_or(NeedErr::Denied)?;
         // rc1's admission: the class the plugin states, a private-reach one to a frozen endpoint only;
-        // `outbound.block_private_addresses: false` admits private/loopback destinations for provider egress.
+        // `outbound.block_private_addresses: false` admits private/loopback destinations for provider egress, never for
+        // open-web (88-multi-tenant M2: a request-derived URL reaches a private address only by `private_reach`).
         let reach = effective_reach(
             admitted_with_consent(
                 &self.frozen,
@@ -860,8 +861,9 @@ impl Bound {
 }
 
 impl Needs for Bound {
-    fn retire(&self, instance: u64) {
-        self.conns.retire(instance);
+    impl_one! {
+        fn retire(&self, instance: u64) { self.conns.retire(instance); }
+        fn release(&self, cx: &Caller<'_>) { self.conns.release(cx); }
     }
 
     async fn open(&self, cx: &Caller<'_>, n: OpenNeed<'_>, res: &mut NeedOut<'_>) -> NeedRes {
@@ -904,10 +906,6 @@ impl Needs for Bound {
             Some(dir) => dir.apply(cx, n, res).await,
             None => Err(NeedErr::Denied),
         }
-    }
-
-    fn release(&self, cx: &Caller<'_>) {
-        self.conns.release(cx);
     }
 
     async fn fetch(&self, cx: &Caller<'_>, n: FetchNeed<'_>, res: &mut NeedOut<'_>) -> NeedRes {
@@ -1048,22 +1046,18 @@ impl Opening {
         }
     }
 
-    /// Answers DIRECTORY NEEDs through `directory` on every binding opened from this `Opening`.
-    #[must_use]
-    pub fn directing(mut self, directory: Option<Arc<dyn Directory>>) -> Self {
-        self.directory = directory;
-        self
-    }
-
-    /// A refused private-reach check (BUSBAR-3164) of every open over these answers, and their clones, is audited
-    /// through `audit` from now on (set once: boot sets it when the node holds its ledger).
-    pub fn auditing(&self, audit: ReachAudit) {
-        let _ = self.audit.set(audit);
-    }
-
-    /// A refused outbound dial (`egress.dial_refused`) is audited through `audit` from now on.
-    pub fn auditing_dial(&self, audit: DialAudit) {
-        let _ = self.dial_audit.set(audit);
+    impl_one! {
+        /// Answers DIRECTORY NEEDs through `directory` on every binding opened from this `Opening`.
+        #[must_use]
+        pub fn directing(mut self, directory: Option<Arc<dyn Directory>>) -> Self { self.directory = directory; self }
+        /// A refused private-reach check (BUSBAR-3164) of every open over these answers, and their clones, is audited
+        /// through `audit` from now on (set once: boot sets it when the node holds its ledger).
+        pub fn auditing(&self, audit: ReachAudit) { let _ = self.audit.set(audit); }
+        /// A refused outbound dial (`egress.dial_refused`) is audited through `audit` from now on.
+        pub fn auditing_dial(&self, audit: DialAudit) { let _ = self.dial_audit.set(audit); }
+        /// These answers, operator trust-anchor handles (`{"$trust": n}`) bound for this instance.
+        #[must_use]
+        pub fn trusting(mut self, trust_handles: HashMap<u32, Trust>) -> Self { self.trust_handles = trust_handles; self }
     }
 
     /// These answers, auditing through `from`'s sink and window (an outbound binding's own answers, boot's audit).
@@ -1085,32 +1079,19 @@ impl Opening {
         }
     }
 
-    /// These answers, the SECRET NEED answering `secret` ([`CREDENTIAL`]).
-    #[must_use]
-    pub fn holding(mut self, secret: Option<SecureVec>) -> Self {
-        self.secrets = secret.into_iter().collect();
-        self
+    impl_one! {
+        /// These answers, the SECRET NEED answering `secret` ([`CREDENTIAL`]).
+        #[must_use]
+        pub fn holding(mut self, secret: Option<SecureVec>) -> Self { self.secrets = secret.into_iter().collect(); self }
+        /// These answers, SECRET NEEDs answering 1-based handles `1..=secrets.len()`.
+        #[must_use]
+        pub fn holding_all(mut self, secrets: Vec<SecureVec>) -> Self { self.secrets = secrets; self }
     }
 
-    /// These answers, SECRET NEEDs answering 1-based handles `1..=secrets.len()`.
-    #[must_use]
-    pub fn holding_all(mut self, secrets: Vec<SecureVec>) -> Self {
-        self.secrets = secrets;
-        self
-    }
-
-    /// These answers, operator trust-anchor handles (`{"$trust": n}`) bound for this instance.
-    #[must_use]
-    pub fn trusting(mut self, trust_handles: HashMap<u32, Trust>) -> Self {
-        self.trust_handles = trust_handles;
-        self
-    }
-
-    /// These answers, operator `private_reach` consent entries for this instance.
-    #[must_use]
-    pub fn reaching(mut self, private_reach: Vec<String>) -> Self {
-        self.private_reach = private_reach;
-        self
+    impl_one! {
+        /// These answers, operator `private_reach` consent entries for this instance.
+        #[must_use]
+        pub fn reaching(mut self, private_reach: Vec<String>) -> Self { self.private_reach = private_reach; self }
     }
 
     /// The NEED answers of the instance `name`, whose CHECK froze `frozen`.
@@ -1140,7 +1121,7 @@ fn effective_reach(reach: Reach, allow_private: bool, egress: u32) -> Reach {
     if allow_private
         && matches!(
             egress,
-            eg::DEFAULT | eg::PROVIDER | eg::OPEN_WEB | eg::OPERATOR_INFRASTRUCTURE
+            eg::DEFAULT | eg::PROVIDER | eg::OPERATOR_INFRASTRUCTURE
         )
     {
         Reach::Private

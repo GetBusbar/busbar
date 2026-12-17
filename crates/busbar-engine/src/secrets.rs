@@ -38,12 +38,9 @@ struct CachedSecret {
     expires_at: Instant,
 }
 
-fn fatal(msg: impl Into<String>) -> Refusal {
-    Refusal::new(BOOT_FATAL, msg.into())
-}
-
-fn cfg_err(msg: impl Into<String>) -> Refusal {
-    Refusal::new(3129, msg.into())
+impl_one! {
+    fn fatal(msg: impl Into<String>) -> Refusal { Refusal::new(BOOT_FATAL, msg.into()) }
+    fn cfg_err(msg: impl Into<String>) -> Refusal { Refusal::new(3129, msg.into()) }
 }
 
 /// Core's secret custody layer: owns opened `KindCode::Secret` instances and a zeroizing TTL cache.
@@ -84,9 +81,8 @@ fn validate_secret_images(images: &[Image]) -> Result<(), String> {
     let (mut fill_owner, mut path_owner): (Option<Box<str>>, Option<Box<str>>) = (None, None);
     let claim = |slot: &mut Option<Box<str>>, label: &str, word: &str| {
         if let Some(prev) = slot.as_ref() {
-            return Err(format!(
-                "two secret plugins declare {label}: '{prev}' and '{word}'"
-            ));
+            let why = format!("two secret plugins declare {label}: '{prev}' and '{word}'");
+            return Err(why);
         }
         *slot = Some(Box::from(word));
         Ok(())
@@ -143,9 +139,8 @@ impl SecretCustody {
         }
         for (at, m, _) in settled.module_auth_secrets() {
             if !known(&m) {
-                refusals.push(format!(
-                    "BUSBAR-3129: `{at}`: secret module '{m}' is not admitted"
-                ));
+                let said = format!("BUSBAR-3129: `{at}`: secret module '{m}' is not admitted");
+                refusals.push(said);
             }
         }
         match settled.signing_key() {
@@ -233,9 +228,8 @@ impl SecretCustody {
         };
         for (at, module, settings_json) in settled.module_auth_secrets() {
             let Some(secret) = custody.sources.get(module.as_str()) else {
-                return Err(cfg_err(format!(
-                    "`{at}`: secret module '{module}' is not admitted"
-                )));
+                let why = format!("`{at}`: secret module '{module}' is not admitted");
+                return Err(cfg_err(why));
             };
             if secret.meta().resolves_offline {
                 match custody.resolve_key_coded_sync(&Key::Module {
@@ -270,10 +264,8 @@ impl SecretCustody {
         let Some(secret) = self.sources.get(source).cloned() else {
             return Err(fatal(format!("secret module '{source}' is not admitted")));
         };
-        let cache_key = (
-            Box::<str>::from(source),
-            busbar_crypto::sha256(settings_json),
-        );
+        let named = Box::<str>::from(source);
+        let cache_key = (named, busbar_crypto::sha256(settings_json));
         if !secret.meta().resolves_offline {
             let guard = crate::lock_of(&self.cache);
             if let Some(hit) = guard
@@ -474,9 +466,8 @@ fn bind_config_with(
             if let Some(bytes) = parse_inline_key(node).and_then(|k| resolve(&k, false).transpose())
             {
                 let text = String::from_utf8(bytes?.as_slice().to_vec()).map_err(|_| {
-                    fatal(format!(
-                        "D_REF_PATH `{pointer}` resolved to non-UTF-8 bytes"
-                    ))
+                    let why = format!("D_REF_PATH `{pointer}` resolved to non-UTF-8 bytes");
+                    fatal(why)
                 })?;
                 *node = Value::Text(text);
             }
@@ -506,9 +497,8 @@ fn bind_config_with(
         visit_pointer(&mut doc, &parse_pointer(pointer), &mut |node| {
             if let Some(bytes) = resolve_or_str(node, false)? {
                 let pem = String::from_utf8(bytes.as_slice().to_vec()).map_err(|_| {
-                    fatal(format!(
-                        "D_TRUST_PATH `{pointer}` resolved to non-UTF-8 bytes"
-                    ))
+                    let why = format!("D_TRUST_PATH `{pointer}` resolved to non-UTF-8 bytes");
+                    fatal(why)
                 })?;
                 let trust = tls::Trust {
                     roots: tls::Roots::None,
@@ -518,17 +508,14 @@ fn bind_config_with(
                     client_identity: None,
                 };
                 tls::Client::new(&trust).map_err(|w| {
-                    fatal(format!(
-                        "D_TRUST_PATH `{pointer}`: invalid trust anchor: {w}"
-                    ))
+                    let why = format!("D_TRUST_PATH `{pointer}`: invalid trust anchor: {w}");
+                    fatal(why)
                 })?;
                 let h = u32::try_from(trust_handles.len() + 1)
                     .map_err(|_| fatal("too many trust handles"))?;
                 trust_handles.insert(h, trust);
-                *node = Value::Map(vec![(
-                    Value::Text("$trust".into()),
-                    Value::from(i64::from(h)),
-                )]);
+                let handle = (Value::Text("$trust".into()), Value::from(i64::from(h)));
+                *node = Value::Map(vec![handle]);
             }
             Ok(())
         })?;
@@ -560,9 +547,8 @@ fn reject_reserved_handles(node: &Value) -> Result<(), Refusal> {
                 .iter()
                 .any(|(k, _)| matches!(k.as_str(), Some("$secret" | "$trust")))
             {
-                return Err(cfg_err(
-                    "reserved `$secret`/`$trust` handle is not allowed in config",
-                ));
+                let why = "reserved `$secret`/`$trust` handle is not allowed in config";
+                return Err(cfg_err(why));
             }
             pairs
                 .iter()

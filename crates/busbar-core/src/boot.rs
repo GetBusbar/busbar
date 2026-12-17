@@ -40,11 +40,6 @@ fn stamp() -> String {
     )
 }
 
-/// One log line on stderr, in rc1's `TIMESTAMP LEVEL message fields` shape.
-fn log(level: &str, line: &str) {
-    eprintln!("{} {level:>5} {line}", stamp());
-}
-
 /// Whether `raw` is a valid `--log` directive list (`level` or `target=level`, comma-separated).
 fn valid_log_filter(raw: &str) -> bool {
     let trimmed = raw.trim();
@@ -100,18 +95,18 @@ const PLUGIN_PREFLIGHT: u16 = 6009;
 /// rc1's CONFIG_SECTION_INVALID: a plane refused its block.
 const SECTION_INVALID: u16 = 3129;
 
-fn boot_fatal(why: impl Into<String>) -> Refusal {
-    Refusal::new(BOOT_FATAL, why.into())
-}
-
-fn section_invalid(term: &str, text: &str) -> String {
-    Refusal::new(SECTION_INVALID, format!("`{term}:` {text}")).to_string()
-}
-
-fn settled_chains(images: &[Image], settled: &busbar_config::Settled) -> busbar_config::Chains {
-    let ops = busbar_host::image::dir::operator_modules(images);
-    let op_refs: Vec<&str> = ops.iter().map(String::as_str).collect();
-    settled.chains_with_operators(&op_refs)
+impl_one! {
+    /// One log line on stderr, in rc1's `TIMESTAMP LEVEL message fields` shape.
+    fn log(level: &str, line: &str) { eprintln!("{} {level:>5} {line}", stamp()); }
+    fn boot_fatal(why: impl Into<String>) -> Refusal { Refusal::new(BOOT_FATAL, why.into()) }
+    fn section_invalid(term: &str, text: &str) -> String { Refusal::new(SECTION_INVALID, format!("`{term}:` {text}")).to_string() }
+    fn settled_chains(images: &[Image], settled: &busbar_config::Settled) -> busbar_config::Chains { let ops = busbar_host::image::dir::operator_modules(images); let op_refs: Vec<&str> = ops.iter().map(String::as_str).collect(); settled.chains_with_operators(&op_refs) }
+    /// What each linked plane declares for its rate card (BUSBAR-3118).
+    fn priced(images: &[Image]) -> Vec<busbar_config::Priced> { images.iter().map(Image::declared).filter_map(|d| busbar_config::Priced::of(&d)).collect() }
+    /// The plane's instance name (rc1's `instance_name`, its image's alias): the scope of its stored records and
+    /// RECORD NEEDs, and how its open and CHECK name it.
+    fn instance(plane: &busbar_config::Plane) -> &str { busbar_engine::audit::instance_of(&plane.term) }
+    fn is_written(settled: &busbar_config::Settled, plane: &busbar_config::Plane) -> bool { settled.writes(&plane.term) || plane.adopts.iter().any(|k| settled.writes(k)) || (plane.legacy && settled.upgraded && !settled.providers.is_empty()) }
 }
 
 /// rc1's refusal list: the coded head line, then one `  - ` line per refusal.
@@ -156,29 +151,9 @@ fn declared(images: &[Image]) -> (Vec<(&Image, busbar_config::Plane)>, Vec<Strin
     (planes, words)
 }
 
-/// What each linked plane declares for its rate card (BUSBAR-3118).
-fn priced(images: &[Image]) -> Vec<busbar_config::Priced> {
-    let declared = images.iter().map(Image::declared);
-    declared
-        .filter_map(|d| busbar_config::Priced::of(&d))
-        .collect()
-}
-
 /// The transport acceptance an identity provider's block states (`identity-providers.<name>.insecure_transport`).
 fn provider_accept(settled: &busbar_config::Settled) -> impl Fn(&str) -> u8 + '_ {
     move |name| settled.accept(&["identity-providers", name])
-}
-
-/// The plane's instance name (rc1's `instance_name`, its image's alias): the scope of its stored records and RECORD
-/// NEEDs, and how its open and CHECK name it.
-fn instance(plane: &busbar_config::Plane) -> &str {
-    busbar_engine::audit::instance_of(&plane.term)
-}
-
-fn is_written(settled: &busbar_config::Settled, plane: &busbar_config::Plane) -> bool {
-    settled.writes(&plane.term)
-        || plane.adopts.iter().any(|k| settled.writes(k))
-        || (plane.legacy && settled.upgraded && !settled.providers.is_empty())
 }
 
 fn judge_config(
@@ -299,11 +274,18 @@ fn servings(
         };
         let extra = tr.messages().then(|| Transport::schemes(img));
         for key in keys.into_iter().chain(extra.into_iter().flatten()) {
-            if !protocol_transports
+            // A protocol word, alias or former name two transports claim is refused, never served first-wins.
+            match protocol_transports
                 .iter()
-                .any(|(k, _)| k.eq_ignore_ascii_case(&key))
+                .find(|(k, _)| k.eq_ignore_ascii_case(&key))
             {
-                protocol_transports.push((key, Arc::clone(&tr)));
+                Some((_, held)) if Arc::ptr_eq(held, &tr) => {}
+                Some(_) => {
+                    let alias = &img.alias;
+                    let why = format!("transport `{alias}` claims protocol word `{key}`, which another admitted transport already claims");
+                    return Err(boot_fatal(why).to_string());
+                }
+                None => protocol_transports.push((key, Arc::clone(&tr))),
             }
         }
     }
@@ -346,6 +328,7 @@ fn servings(
             ),
             _ => busbar_engine::records::Records::default(),
         };
+        let records = records.retaining(snapshot.retain_max);
         // Per-route `routes.<id>.auth_instances` chain overrides.
         let mut route_chains = Vec::new();
         let granted = settled.issued_kinds();
@@ -464,6 +447,9 @@ fn open_chains(
     if chains.data.is_empty() {
         return Err(boot_fatal(busbar_engine::authn::EMPTY_CHAIN));
     }
+    let refresh_s = settled.unknown_key_refresh_s();
+    busbar_engine::authn::UNKNOWN_KEY_REFRESH_S
+        .store(refresh_s, std::sync::atomic::Ordering::Relaxed);
     let acc = provider_accept(settled);
     let (data, mut said) = busbar_engine::Chain::open_granting(
         images,
@@ -661,7 +647,8 @@ fn validate_inner(
     for line in reach.into_iter().chain(settled.advisories(&specs)) {
         println!("  {line}");
     }
-    for line in &plugins {
+    let crypto = crypto_line(busbar_crypto::BACKEND, busbar_crypto::supports);
+    for line in plugins.iter().chain(&crypto) {
         println!("{line}");
     }
     if !settled.unset.is_empty() {
@@ -672,6 +659,17 @@ fn validate_inner(
         );
     }
     Ok(())
+}
+
+/// A8, the engine side of D8 (busbar-engine-fips FIPS-EVIDENCE §4, rc1 !3464): `--validate`'s line naming every
+/// crypto algorithm `backend` refuses, by the names its refusals carry, in `alg::ALL` order. A backend that refuses
+/// none (the software backend) states no line; `EXTERNAL_PLUGINS` is no algorithm, so it is never named here.
+fn crypto_line(backend: &str, supports: impl Fn(&str) -> bool) -> Option<String> {
+    let refused = busbar_crypto::alg::ALL.iter().filter(|a| !supports(a));
+    let names = refused.copied().collect::<Vec<_>>().join(", ");
+    let tail = "(a configured feature that needs one is refused when it is used)";
+    let line = format!("  crypto:    {backend} refuses {names} {tail}");
+    (!names.is_empty()).then_some(line)
 }
 
 /// Serves until a stop signal, optionally reusing an already-opened store instance.
@@ -851,12 +849,8 @@ fn audit_hook_private_reach(node: &busbar_engine::Node, settled: &busbar_config:
                 ),
             );
             let resource = format!("hook:{}:reach={reach}", hook.name);
-            node.ledger().admin(
-                "config.private_reach_granted",
-                &resource,
-                "applied",
-                "system",
-            );
+            let granted = "config.private_reach_granted";
+            node.ledger().admin(granted, &resource, "applied", "system");
         }
     }
 }
@@ -1224,8 +1218,7 @@ fn boot_with(
     let door =
         busbar_admin::issuer::build(&settled, &node).map_err(|why| Refused::Config(vec![why]))?;
     let issuer = door.clone();
-    let node =
-        Arc::new(node.opening(door.map(|door| door as Arc<dyn busbar_engine::pipeline::Door>)));
+    let node = Arc::new(node.opening(Some(busbar_admin::issuer::door(door))));
     if let Some(node_id) = settled.node_id() {
         node.ledger().set_chain_name(&node_id);
     }
@@ -1240,6 +1233,10 @@ fn boot_with(
     node.remint(settled.minting());
     node.ledger().set_audit_sink(exports.audit_sender());
     node.ledger().set_exports(Some(Arc::clone(&exports)));
+    let ledger = Arc::downgrade(&node);
+    exports.replay_audit(Box::new(move |seq| {
+        ledger.upgrade()?.ledger().audit_event(seq)
+    }));
     // A refused private-reach check of a later open (BUSBAR-3164): one rejected row per instance per minute (rc1).
     let ledger = Arc::downgrade(&node);
     opening.auditing(Box::new(move |instance, module| {
@@ -1282,30 +1279,30 @@ fn boot_with(
         }
     }
     // A listener served in the clear under its written acceptance: one ERROR banner and one audit row each.
+    let accepted = "config.insecure_transport_accepted";
     for (banner, resource) in settled.plaintext_accepted() {
         log("ERROR", &banner);
-        node.ledger().admin(
-            "config.insecure_transport_accepted",
-            &resource,
-            "applied",
-            "system",
-        );
+        node.ledger()
+            .admin(accepted, &resource, "applied", "system");
     }
     // Each provider entry stating its own `insecure_transport` plaintext acceptance: one audit row at boot.
     for provider in settled.providers.iter().filter(|p| p.accepts_plaintext) {
         let resource = format!("provider:{}:accept=plaintext", provider.name);
-        node.ledger().admin(
-            "config.insecure_transport_accepted",
-            &resource,
-            "applied",
-            "system",
-        );
+        node.ledger()
+            .admin(accepted, &resource, "applied", "system");
     }
     audit_hook_private_reach(&node, &settled);
+    // BUSBAR-6022 (`plugins.trust.fips_strict: false`): one degraded row per loaded plugin a FIPS backend does not verify.
+    let fips = "plugin.fips.non_compliant";
+    for (name, status) in busbar_host::image::non_fips() {
+        let resource = format!("plugin:{name}:{status}");
+        node.ledger().admin(fips, &resource, "degraded", "host");
+    }
     // The images outlive boot: an apply or reload opens the next generation's planes from them.
     let images = Arc::new(images);
     // The health probers: one per member whose provider entry asks for active probing, off the data path.
     let probers = busbar_engine::probe::start(&node)?;
+    let ticks = busbar_engine::probe::ticks(&node)?;
     // The audit notary: this boot's keys bound, the chain stamped every `audit.seal_every` ms, off the data path.
     let at_rest_key = settled
         .signing_key()
@@ -1413,6 +1410,7 @@ fn boot_with(
     if let Some(probers) = probers {
         probers.stop();
     }
+    ticks.stop();
     // The last pass of the destination_unverified sweep: every count held back is written.
     node.sweep_unverified(true);
     // The data plane drained: every line it linked is vouched for by the final page before the notary stops.

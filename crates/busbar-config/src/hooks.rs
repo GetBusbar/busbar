@@ -3,10 +3,8 @@
 
 //! Hook configuration parsing (Stage-2 Subsystem 2b): top-level `hooks:` registry and per-plane attachments.
 
-use crate::load::DocExt as _;
+use crate::load::{settings_of, DocExt as _, Settled};
 use busbar_plugin_sdk::yaml::prelude::*;
-
-use crate::load::{settings_of, Settled};
 
 /// Failure policy when a hook faults or times out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,121 +106,157 @@ fn parse_child_dispatch(v: &Value) -> Option<HookChildDispatch> {
     })
 }
 
+/// The keys a `hooks.<name>` definition takes (`groups` scoping is not implemented: refused, never ignored).
+const HOOK_KEYS: &str = "module plugin settings kind mode tap phase phases stage stages prompt grant content \
+    user on_error on_empty timeout_ms priority signals output_window_bytes output_overlap_bytes expose_message \
+    global private_reach insecure_transport child_dispatch";
+/// The keys naming a hook's stages: one of them, never several.
+const STAGE_KEYS: [&str; 4] = ["stages", "stage", "phase", "phases"];
+/// The stage words a hook's `phase` may name.
+const STAGES: &str =
+    "route request routing candidate send pre_send output response notify tap post";
+
+/// A stage word's stage: the one decoder validation and [`parse_stages`] share.
+fn stage_of(word: &str) -> Option<HookStage> {
+    match word {
+        "route" | "request" | "routing" | "candidate" => Some(HookStage::Route),
+        "send" | "pre_send" => Some(HookStage::Send),
+        "output" => Some(HookStage::Output),
+        "response" | "notify" | "tap" | "post" => Some(HookStage::Notify),
+        _ => None,
+    }
+}
+
+/// The words of a hook's stage key (a sequence, or one word).
+fn stage_words(def: &Value) -> Vec<&Value> {
+    let list = STAGE_KEYS.into_iter().find_map(|k| def.get(k));
+    list.map_or_else(Vec::new, |l| {
+        l.as_sequence()
+            .map_or_else(|| vec![l], |s| s.iter().collect())
+    })
+}
+
+/// Every `hooks.<name>` key core does not read, every stage word it does not know and a second stage key, refused.
+pub(crate) fn judge(doc: &Value, out: &mut Vec<String>) {
+    for (name, def) in doc.map_of("hooks").into_iter().flatten() {
+        let at = format!("hooks.{}", name.as_str().unwrap_or_default());
+        crate::rules::unknown_keys(Some(def), HOOK_KEYS, &at, out);
+        if STAGE_KEYS
+            .into_iter()
+            .filter(|k| def.get(*k).is_some())
+            .count()
+            > 1
+        {
+            out.push(format!("{at}: name only one of {}", STAGE_KEYS.join(", ")));
+        }
+        for word in stage_words(def) {
+            if word.as_str().and_then(stage_of).is_none() {
+                out.push(format!(
+                    "{at}.phase: unknown stage, expected one of {STAGES}"
+                ));
+            }
+        }
+    }
+}
+
 fn parse_stages(def: &Value) -> Vec<HookStage> {
     let mut out = Vec::new();
-    let list = def
-        .get("stages")
-        .or_else(|| def.get("stage"))
-        .or_else(|| def.get("phase"))
-        .or_else(|| def.get("phases"));
-    let push_word = |word: &str, out: &mut Vec<HookStage>| {
-        let stage = match word {
-            "route" | "request" | "routing" => Some(HookStage::Route),
-            "send" | "pre_send" => Some(HookStage::Send),
-            "output" => Some(HookStage::Output),
-            "response" | "notify" | "tap" | "post" => Some(HookStage::Notify),
-            _ => None,
-        };
-        if let Some(s) = stage {
-            if !out.contains(&s) {
-                out.push(s);
-            }
+    for stage in stage_words(def)
+        .into_iter()
+        .filter_map(|w| w.as_str().and_then(stage_of))
+    {
+        if !out.contains(&stage) {
+            out.push(stage);
         }
-    };
-    if let Some(seq) = list.and_then(Value::as_sequence) {
-        for item in seq {
-            if let Some(word) = item.as_str() {
-                push_word(word, &mut out);
-            }
-        }
-    } else if let Some(word) = list.and_then(Value::as_str) {
-        push_word(word, &mut out);
     }
     out
+}
+
+/// One `hooks.<name>` definition `def` as the runtime reads it (module default, output gate fail-closed).
+pub fn hook_of(name: &str, def: &Value) -> HookDef {
+    let module = def
+        .get("module")
+        .or_else(|| def.get("plugin"))
+        .and_then(Value::as_str)
+        .unwrap_or(name)
+        .to_owned();
+    let settings_json = settings_of(def);
+    let grant = match def
+        .get("grant")
+        .or_else(|| def.get("prompt"))
+        .or_else(|| def.get("content"))
+        .and_then(Value::as_str)
+    {
+        Some("rw" | "read_write") => HookGrant::Rw,
+        Some("ro" | "read_only") => HookGrant::Ro,
+        _ => HookGrant::None,
+    };
+    let stages = parse_stages(def);
+    let tap = def.bool_of("tap").unwrap_or_else(|| {
+        def.get("mode")
+            .or_else(|| def.get("kind"))
+            .and_then(Value::as_str)
+            .is_some_and(|m| m == "tap" || m == "notify")
+    });
+    let is_output_gate = stages.contains(&HookStage::Output) && !tap;
+    let on_error = if is_output_gate {
+        HookOnError::FailClosed
+    } else {
+        match def.str_of("on_error") {
+            Some("fail_open" | "open" | "allow" | "weighted" | "nothing") => HookOnError::FailOpen,
+            Some(_) => HookOnError::FailClosed,
+            None => match grant {
+                HookGrant::Rw => HookOnError::FailClosed,
+                HookGrant::None | HookGrant::Ro => HookOnError::FailOpen,
+            },
+        }
+    };
+    let timeout_ms = def
+        .u64_of("timeout_ms")
+        .filter(|&ms| ms > 0)
+        .unwrap_or(5_000);
+    let output_overlap_bytes = def
+        .u64_of("output_overlap_bytes")
+        .and_then(|v| usize::try_from(v).ok())
+        .unwrap_or(256);
+    let global = def.bool_of("global").unwrap_or(false);
+    let expose_message = def.bool_of("expose_message").unwrap_or(false);
+    let private_reach = def
+        .seq_of("private_reach")
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str().map(str::to_owned))
+        .collect();
+    let accept = def.get("insecure_transport").filter(|v| !v.is_null());
+    let accept = accept
+        .and_then(|v| crate::rules::acceptance_at("", v).ok())
+        .unwrap_or(0);
+    let child_dispatch = def
+        .get("child_dispatch")
+        .filter(|v| !v.is_null())
+        .and_then(parse_child_dispatch);
+    HookDef {
+        name: name.to_owned(),
+        module,
+        settings_json,
+        on_error,
+        timeout_ms,
+        grant,
+        output_overlap_bytes,
+        stages,
+        tap,
+        global,
+        expose_message,
+        private_reach,
+        accept,
+        child_dispatch,
+    }
 }
 
 impl Settled {
     /// Configured top-level `hooks.<name>` definitions, in document order.
     pub fn hooks(&self) -> Vec<HookDef> {
-        self.named("hooks", |name, def| {
-            let module = def
-                .get("module")
-                .or_else(|| def.get("plugin"))
-                .and_then(Value::as_str)
-                .unwrap_or(name)
-                .to_owned();
-            let settings_json = settings_of(def);
-            let grant = match def
-                .get("grant")
-                .or_else(|| def.get("prompt"))
-                .or_else(|| def.get("content"))
-                .and_then(Value::as_str)
-            {
-                Some("rw" | "read_write") => HookGrant::Rw,
-                Some("ro" | "read_only") => HookGrant::Ro,
-                _ => HookGrant::None,
-            };
-            let stages = parse_stages(def);
-            let is_output_gate =
-                stages.contains(&HookStage::Output) && !def.bool_of("tap").unwrap_or(false);
-            let on_error = if is_output_gate {
-                HookOnError::FailClosed
-            } else {
-                match def.str_of("on_error") {
-                    Some("fail_open" | "open" | "allow" | "weighted" | "nothing") => {
-                        HookOnError::FailOpen
-                    }
-                    Some(_) => HookOnError::FailClosed,
-                    None => match grant {
-                        HookGrant::Rw => HookOnError::FailClosed,
-                        HookGrant::None | HookGrant::Ro => HookOnError::FailOpen,
-                    },
-                }
-            };
-            let timeout_ms = def
-                .u64_of("timeout_ms")
-                .filter(|&ms| ms > 0)
-                .unwrap_or(5_000);
-            let output_overlap_bytes = def
-                .u64_of("output_overlap_bytes")
-                .and_then(|v| usize::try_from(v).ok())
-                .unwrap_or(256);
-            let tap = def.bool_of("tap").unwrap_or_else(|| {
-                def.get("mode")
-                    .or_else(|| def.get("kind"))
-                    .and_then(Value::as_str)
-                    .is_some_and(|m| m == "tap" || m == "notify")
-            });
-            let global = def.bool_of("global").unwrap_or(false);
-            let expose_message = def.bool_of("expose_message").unwrap_or(false);
-            let private_reach = def
-                .seq_of("private_reach")
-                .into_iter()
-                .flatten()
-                .filter_map(|v| v.as_str().map(str::to_owned))
-                .collect();
-            let accept = self.accept(&["hooks", name]);
-            let child_dispatch = def
-                .get("child_dispatch")
-                .filter(|v| !v.is_null())
-                .and_then(parse_child_dispatch);
-            Some(HookDef {
-                name: name.to_owned(),
-                module,
-                settings_json,
-                on_error,
-                timeout_ms,
-                grant,
-                output_overlap_bytes,
-                stages,
-                tap,
-                global,
-                expose_message,
-                private_reach,
-                accept,
-                child_dispatch,
-            })
-        })
+        self.named("hooks", |name, def| Some(hook_of(name, def)))
     }
 
     /// Whether `telemetry.enabled` is true (default true unless explicitly `false`).
@@ -241,6 +275,23 @@ impl Settled {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn one_hook_definition_reads_as_the_runtime_reads_it() {
+        use busbar_plugin_sdk::yaml::{self, prelude::*};
+        let def =
+            yaml::from_str::<Value>("phase: [output]\non_error: fail_open\n").expect("a hook");
+        let hook = super::hook_of("guard", &def);
+        assert_eq!(
+            hook.module, "guard",
+            "no module: the plugin named after the hook"
+        );
+        assert_eq!(
+            hook.on_error,
+            super::HookOnError::FailClosed,
+            "an output gate fails closed"
+        );
+    }
+
     #[test]
     fn hook_kind_tap_marks_tap_true() {
         let settled = crate::load::read(
