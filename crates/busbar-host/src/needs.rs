@@ -1177,4 +1177,21 @@ mod blocked_host_tests {
             Reach::Public
         );
     }
+
+    #[test]
+    fn allow_private_admits_open_web_fetch_when_configured() {
+        use busbar_plugin_sdk::need::egress::{LOOPBACK_ALLOWED, OPEN_WEB};
+        assert_eq!(
+            effective_reach(Reach::Public, true, OPEN_WEB),
+            Reach::Private
+        );
+        assert_eq!(
+            effective_reach(Reach::Public, false, OPEN_WEB),
+            Reach::Public
+        );
+        assert_eq!(
+            effective_reach(Reach::Public, true, LOOPBACK_ALLOWED),
+            Reach::Public
+        );
+    }
 }

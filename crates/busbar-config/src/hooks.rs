@@ -340,4 +340,28 @@ mod tests {
         assert_eq!(guard.output_overlap_bytes, 256);
         assert_eq!(guard.on_error, HookOnError::FailClosed);
     }
+
+    #[test]
+    fn hook_groups_scope_is_accepted_and_non_list_is_refused() {
+        let settled = crate::load::read(
+            "config_version: 1\nauth: {chain: [anonymous]}\nhooks:\n\
+             \x20 pii: { module: webrequest, groups: [engineering] }\n",
+        )
+        .expect("settles");
+        assert!(
+            !settled.refusals.iter().any(|r| r.contains("hooks.pii")),
+            "hooks.<name>.groups must be accepted: {:?}",
+            settled.refusals
+        );
+        let bad = crate::load::read(
+            "config_version: 1\nauth: {chain: [anonymous]}\nhooks:\n\
+             \x20 pii: { module: webrequest, groups: 123 }\n",
+        )
+        .expect("settles");
+        assert!(
+            bad.refusals.iter().any(|r| r.contains("hooks.pii")),
+            "non-list hooks.<name>.groups must be refused: {:?}",
+            bad.refusals
+        );
+    }
 }
