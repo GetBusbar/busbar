@@ -39,6 +39,8 @@ pub(super) const SESSION_FIELD: &str = "x-busbar-consent-session";
 pub(super) const HANDLE_FIELD: &str = "x-busbar-consent-handle";
 
 const PAGE_NO_REQUEST: &str = "<!doctype html><meta charset=utf-8><title>busbar</title><p>There is no authorization request waiting. Start the login from your client.</p>";
+/// The consent page's notice that this pushed request was shown before (rc1's revisit mark).
+const PAGE_REVISIT: &str = "<p id=\"revisit\">This request was shown before.</p>";
 const PAGE_NO_SESSION: &str = "<!doctype html><meta charset=utf-8><title>busbar</title><p>This server could not start a session. Try again, and tell your operator if it persists.</p>";
 const PAGE_UNRESOLVED_GRANT: &str = "<!doctype html><meta charset=utf-8><title>busbar</title><p>This server could not resolve the requested permissions. Try again, and tell your operator if it persists.</p>";
 const PAGE_FORBIDDEN: &str = "<!doctype html><meta charset=utf-8><title>busbar</title><p>This form has expired or did not come from this page. Go back, reload it and try again.</p>";
@@ -97,6 +99,12 @@ impl Sessions {
                 None => pending.push((key, approve)),
             }
         }
+    }
+
+    fn staked(&self, id: &str, key: &[u8; 32]) -> bool {
+        let inner = self.inner();
+        let answers = inner.staked.get(id);
+        answers.is_some_and(|p| p.iter().any(|(k, _)| k == key))
     }
 
     fn spend(&self, id: &str, key: &[u8; 32]) -> Option<bool> {
@@ -299,14 +307,20 @@ pub(super) fn approval(
                 None => {}
             }
         }
-        let mut location = String::with_capacity(consent_url.len() + target.len() + 96);
-        location.push_str(&consent_url);
-        location.push_str("?return=");
-        codec::push_percent_encoded(&mut location, target.as_bytes(), b"");
-        location.push_str("&ref=");
-        location.push_str(session);
+        let location = consent_location(&consent_url, target, session);
         ApprovalDecision::Respond(Box::new(response(found(&location))))
     }
+}
+
+/// The consent page for `target`, answered under the browser's `session`.
+fn consent_location(consent_url: &str, target: &str, session: &str) -> String {
+    let mut location = String::with_capacity(consent_url.len() + target.len() + 96);
+    location.push_str(consent_url);
+    location.push_str("?return=");
+    codec::push_percent_encoded(&mut location, target.as_bytes(), b"");
+    location.push_str("&ref=");
+    location.push_str(session);
+    location
 }
 
 /// An [`Opened`] as the library's response (what a hook answers with).
@@ -342,6 +356,33 @@ impl Issuer {
         }
     }
 
+    /// rc1's `pushed_request_gate`: a PENDING pushed request of the named client reaches the library only once an
+    /// answer is staked for it under THIS browser's session and the T it came back with; else the library would spend
+    /// the one-time `request_uri` before the operator answered (RFC 9126 s4), so the browser goes to consent first.
+    /// A pending request another client (or none) names, or one beside a request object, is refused here, never handed to the library's take (whose
+    /// restore would race the rightful browser's); a peek the store could not answer is a 503. `None`: not gated.
+    async fn pushed_gate(
+        &self,
+        (url, session): (&str, &str),
+        target: &str,
+        handle: Option<&str>,
+    ) -> Option<Opened> {
+        let uri = query_value(target, "request_uri")?;
+        let Ok(pushed) = self.server.store().pushed(&uri).await else {
+            return Some(page(503, PAGE_UNRESOLVED_GRANT.to_owned()));
+        };
+        let client_id = pushed?.client_id;
+        // A request object beside it (RFC 9126 s4) is refused too: the library would spend the handle ignoring it.
+        let named = query_value(target, "client_id");
+        if named.as_deref() != Some(client_id.as_str()) || query_value(target, "request").is_some()
+        {
+            return Some(page(400, PAGE_NO_REQUEST.to_owned()));
+        }
+        let key = |h: &str| handled_key(client_id.as_str(), target, h);
+        let answered = handle.is_some_and(|h| self.sessions.staked(session, &key(h)));
+        (!answered).then(|| found(&consent_location(url, target, session)))
+    }
+
     /// `/authorize`: the starting browser bound (its start cookie, minted when it has none), the request handed to
     /// the library with its session and T, a JSON refusal shown as rc1's error page.
     pub(super) async fn authorize(&self, method: &str, target: &str, request: &Request) -> Opened {
@@ -359,9 +400,22 @@ impl Issuer {
         let (target, handle) = split_handle(target).map_or((target, None), |(t, h)| (t, Some(h)));
         let session = session_of(&start);
         self.prepare(&session, target, handle).await;
-        let mut opened = self
-            .through(method, target, request, Some((session.as_str(), handle)))
-            .await;
+        // HEAD too: the library answers it through its GET handler, spending the handle alike.
+        let gate = self
+            .consent_url
+            .as_deref()
+            .filter(|_| matches!(method, "GET" | "HEAD"));
+        let gated = match gate {
+            Some(url) => self.pushed_gate((url, &session), target, handle).await,
+            None => None,
+        };
+        let mut opened = match gated {
+            Some(gated) => gated,
+            None => {
+                let browser = Some((session.as_str(), handle));
+                self.through(method, target, request, browser).await
+            }
+        };
         let json = opened.kind.starts_with(b"application/json");
         if (400..500).contains(&opened.status) && json {
             opened = error_page(opened.status, opened.body.as_bytes());
@@ -554,7 +608,28 @@ impl Issuer {
         else {
             return page(503, PAGE_UNRESOLVED_GRANT.to_owned());
         };
-        let scope = match (query_value(&back, "scope"), client.as_deref()) {
+        // rc1's `pending_request`: a pushed request's own scope and redirect URI (read, never spent), its revisit marked.
+        let store = self.server.store();
+        // A named handle that is not this client's pending request has nothing to consent to.
+        let pushed = match query_value(&back, "request_uri") {
+            Some(uri) => match store.pushed(&uri).await {
+                Ok(Some(p)) if p.client_id.as_str() == client_id => Some((uri, p)),
+                Ok(_) => return page(400, PAGE_NO_REQUEST.to_owned()),
+                Err(_) => return page(503, PAGE_UNRESOLVED_GRANT.to_owned()),
+            },
+            None => None,
+        };
+        let (requested, named, revisit) = match pushed {
+            Some((uri, p)) => {
+                let shown = store.mark_pushed_shown(&uri, p.expires_at).await;
+                (p.scope, p.redirect_uri, shown.unwrap_or(false))
+            }
+            None => {
+                let named = query_value(&back, "redirect_uri");
+                (query_value(&back, "scope"), named, false)
+            }
+        };
+        let scope = match (requested, client.as_deref()) {
             (Some(raw), _) => oauth_as::scope::ScopeSet::parse(&raw)
                 .ok()
                 .map_or(raw, |s| s.to_string()),
@@ -570,7 +645,7 @@ impl Issuer {
             }
             (None, None) => return page(503, PAGE_UNRESOLVED_GRANT.to_owned()),
         };
-        let redirect = query_value(&back, "redirect_uri").or_else(|| {
+        let redirect = named.or_else(|| {
             client
                 .as_deref()
                 .and_then(|c| match c.redirect_uris.as_slice() {
@@ -596,11 +671,12 @@ impl Issuer {
         };
         let name = client.as_deref().and_then(|c| c.name.clone());
         let html = format!(
-            "<!doctype html><meta charset=utf-8><title>busbar — authorize</title><h1>Authorize this client?</h1><p>Client: <code>{client}</code></p><p>Name (self-asserted by the client, not verified): <code>{name}</code></p><p>Requesting: <code>{scope}</code></p><p>Sends the credential to: <code>{host}</code></p><form method=post action=\"{CONSENT_PATH}\"><input type=hidden name=return value=\"{back}\"><input type=hidden name=ref value=\"{reference}\"><input type=hidden name=\"csrf_token\" value=\"{csrf}\"><button type=submit id=approve name=answer value=approve>Approve</button><button type=submit id=deny name=answer value=deny>Deny</button></form>",
+            "<!doctype html><meta charset=utf-8><title>busbar — authorize</title><h1>Authorize this client?</h1><p>Client: <code>{client}</code></p><p>Name (self-asserted by the client, not verified): <code>{name}</code></p><p>Requesting: <code>{scope}</code></p><p>Sends the credential to: <code>{host}</code></p>{revisit}<form method=post action=\"{CONSENT_PATH}\"><input type=hidden name=return value=\"{back}\"><input type=hidden name=ref value=\"{reference}\"><input type=hidden name=\"csrf_token\" value=\"{csrf}\"><button type=submit id=approve name=answer value=approve>Approve</button><button type=submit id=deny name=answer value=deny>Deny</button></form>",
             client = Escaped(&client_id),
             name = Escaped(name.as_deref().unwrap_or("(none given)")),
             scope = Escaped(if scope.is_empty() { "no scopes" } else { &scope }),
             host = Escaped(host.as_deref().unwrap_or("(unnamed)")),
+            revisit = if revisit { PAGE_REVISIT } else { "" },
             back = Escaped(&back),
             reference = Escaped(&reference),
             csrf = Escaped(&csrf),

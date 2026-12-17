@@ -64,7 +64,7 @@
 # exact counted lines (impl_one!/plane_fwd! one-line accessors per !4350): 60,395 / 60,500.
 busbar-errors	48
 busbar-core	1879
-busbar-admin	9537
-busbar-config	5677
-busbar-host	9938
-busbar-engine	33380
+busbar-admin	9491
+busbar-config	5610
+busbar-host	9809
+busbar-engine	33611

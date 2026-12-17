@@ -12,7 +12,9 @@
 use std::{collections::BTreeSet, sync::Arc};
 
 use busbar_host::mint::Minter;
-use busbar_plugin_sdk::auth::{FB_LOGIN_REDIRECT, LOGIN_BEGIN, LOGIN_COMPLETE, SECURITY_CHECK};
+use busbar_plugin_sdk::auth::{
+    FB_LOGIN_REDIRECT, LOGIN_BEGIN, LOGIN_COMPLETE, L_CHALLENGE_MAX, SECURITY_CHECK,
+};
 use busbar_plugin_sdk::codec::base64url_encode;
 use busbar_plugin_sdk::host_side::codec::auth::{LoginIn, LoginRead};
 use busbar_plugin_sdk::secure::SecureVec;
@@ -29,6 +31,14 @@ const CORE_STAMP: &str = "\0busbar";
 const URL_NS: &str = "connect-url";
 const LOGIN_NS: &str = "connect-login";
 const SEAL_INFO: &[u8] = b"busbar.connections.v1";
+/// rc1's C3 cap: the challenged re-authorizations one caller makes for one upstream and one demanded scope set within
+/// [`CHALLENGED_TTL_S`] (a core constant), and how long both they and a C2 forced refresh stand.
+const CHALLENGED_MAX: u8 = 3;
+const CHALLENGED_TTL_S: u64 = 900;
+/// Short in-flight TTL for a C2 `p…` refresh claim so a cancelled request does not block recovery for 15 minutes.
+const REFRESH_CLAIM_TTL_S: u64 = 30;
+/// IF §12.12 C5: the v2 connect row's TLV tag of the member's challenge.
+const TLV_CHALLENGE: u16 = 1;
 
 /// HTTP response produced by `/auth/connect` or a callback path.
 pub struct BrowserAnswer {
@@ -138,24 +148,40 @@ impl Connections {
             .filter(|s| s.minter.facts() & FB_LOGIN_REDIRECT != 0)
     }
 
-    /// Reads the stored grant for `(plugin, instance, subject, upstream)`.
+    /// Reads the stored grant for `(plugin, instance, subject, upstream)`: `Some(None)` when there is none, `None` when
+    /// the store did not answer or the row does not open (never read as "no grant").
     pub async fn read_grant(
         &self,
         plugin: &str,
         instance: &str,
         subject: &str,
         upstream: &str,
-    ) -> Option<SecureVec> {
-        let ns = format!("{instance}:connect");
-        let scope = subject_scope(subject);
-        let key = grant_key(upstream);
-        let raw = self
-            .records
-            .get((CORE_STAMP, &ns), Some(&scope), &key, false)
-            .await
-            .ok()??;
-        let binding = grant_binding(plugin, instance, subject, upstream)?;
-        self.seal.open(&binding, &raw)
+    ) -> Option<Option<SecureVec>> {
+        let row = self
+            .grant_row((plugin, instance, subject, upstream))
+            .await?;
+        Some(row.map(|(_, grant)| grant))
+    }
+
+    /// The stored grant of a caller's connection: its row as read and the grant it opens to (as [`Self::read_grant`]).
+    /// Returns `None` only on store failure; an unopenable row (rotated seal key or renamed plugin) is deleted with a
+    /// fresh epoch and treated as no grant so challenge-style callers can self-service reconnect.
+    async fn grant_row(&self, ids: Ids<'_>) -> Option<Option<(SecureVec, SecureVec)>> {
+        let (plugin, instance, subject, upstream) = ids;
+        let (ns, scope) = (format!("{instance}:connect"), subject_scope(subject));
+        let (at, key) = ((CORE_STAMP, ns.as_str()), grant_key(upstream));
+        let Some(raw) = self.records.get(at, Some(&scope), &key, false).await.ok()? else {
+            return Some(None);
+        };
+        let Some(grant) = grant_binding(plugin, instance, subject, upstream)
+            .and_then(|b| self.seal.open(&b, &raw))
+        else {
+            return self
+                .delete_grant(plugin, instance, subject, upstream)
+                .await
+                .then_some(None);
+        };
+        Some(Some((raw, grant)))
     }
 
     /// Stores (or deletes if empty) the grant for `(plugin, instance, subject, upstream)`.
@@ -167,54 +193,166 @@ impl Connections {
         upstream: &str,
         grant: &[u8],
     ) -> bool {
-        if grant.is_empty() {
-            return self.delete_grant(plugin, instance, subject, upstream).await;
-        }
-        let Some(binding) = grant_binding(plugin, instance, subject, upstream) else {
-            return false;
+        let sealed = if grant.is_empty() {
+            None
+        } else {
+            let binding = grant_binding(plugin, instance, subject, upstream);
+            let Some(sealed) = binding.and_then(|b| self.seal.seal(&b, grant)) else {
+                return false;
+            };
+            Some(sealed)
         };
-        let Some(sealed) = self.seal.seal(&binding, grant) else {
-            return false;
-        };
-        let ns = format!("{instance}:connect");
-        let scope = subject_scope(subject);
+        let (ns, scope) = (format!("{instance}:connect"), subject_scope(subject));
+        let row = sealed.as_deref().map(|sealed| (sealed, 0, false));
         let key = grant_key(upstream);
-        self.records
-            .write(
-                (CORE_STAMP, &ns),
-                Some(&scope),
-                &key,
-                Some((&sealed, 0, false)),
-            )
-            .await
-            .is_ok()
+        let written = self
+            .records
+            .write((CORE_STAMP, &ns), Some(&scope), &key, row);
+        written.await.is_ok()
     }
 
     /// Deletes any stored grant for `(plugin, instance, subject, upstream)`.
     pub async fn delete_grant(
         &self,
-        _plugin: &str,
-        instance: &str,
-        subject: &str,
-        upstream: &str,
-    ) -> bool {
-        let ns = format!("{instance}:connect");
-        let scope = subject_scope(subject);
-        let key = grant_key(upstream);
-        self.records
-            .write((CORE_STAMP, &ns), Some(&scope), &key, None)
-            .await
-            .is_ok()
-    }
-
-    /// Mints an opaque, single-use `<public_url>/auth/connect?id=<opaque>` consent URL for `(plugin, instance,
-    /// subject, upstream)`.
-    pub async fn mint_connect_url(
-        &self,
         plugin: &str,
         instance: &str,
         subject: &str,
         upstream: &str,
+    ) -> bool {
+        // C3: one commit with a fresh epoch, so the counts are never left standing past the revoke.
+        let ids = (plugin, instance, subject, upstream);
+        let (ns, scope) = (format!("{instance}:connect"), subject_scope(subject));
+        let (key, Some((ekey, epoch))) = (grant_key(upstream), new_epoch(ids)) else {
+            return false;
+        };
+        let ops = [
+            RecOp::Del {
+                key: &key,
+                caller: true,
+            },
+            epoch_op(&ekey, &epoch),
+        ];
+        let done = self
+            .records
+            .commit((CORE_STAMP, ns.as_str()), Some(&scope), &ops)
+            .await;
+        matches!(done, Ok(RecOutcome::Applied))
+    }
+
+    /// IF §12.12 C2: replaces the stored grant with `to` (empty: deletes it) only while it is still `from`, in one
+    /// commit on the row read; `false` when a concurrent refresh or callback replaced it first or the store did not
+    /// answer, so a settlement never overwrites or deletes a grant it did not see refused.
+    pub async fn swap_grant(&self, ids: Ids<'_>, from: &[u8], to: &[u8]) -> bool {
+        let (plugin, instance, subject, upstream) = ids;
+        let Some((raw, _)) = self
+            .grant_row(ids)
+            .await
+            .flatten()
+            .filter(|(_, g)| **g == *from)
+        else {
+            return false;
+        };
+        let binding = grant_binding(plugin, instance, subject, upstream).unwrap_or_default();
+        // Empty `to`: a delete; a grant that does not seal is never a delete.
+        let sealed = (!to.is_empty()).then(|| self.seal.seal(&binding, to));
+        let Some(sealed) = sealed.map_or(Some(None), |s| s.map(Some)) else {
+            return false;
+        };
+        let (ns, scope) = (format!("{instance}:connect"), subject_scope(subject));
+        let (at, key) = ((CORE_STAMP, ns.as_str()), grant_key(upstream));
+        let Some((ekey, epoch)) = new_epoch(ids) else {
+            return false;
+        };
+        // C3: a delete is REVOKE's, its fresh epoch in the same commit.
+        let also = to.is_empty().then(|| epoch_op(&ekey, &epoch));
+        let then = sealed.as_deref().map(|s| (s, 0));
+        self.swap_row(at, Some(&scope), (&key[..], &*raw), then, also)
+            .await
+    }
+
+    /// C2: claims the forced refresh after a member 401 on the caller's connection to `upstream` (one atomic claim,
+    /// standing [`CHALLENGED_TTL_S`]): `Ok(token)` when this caller is to refresh, the marker its [`Self::refresh_swap`]
+    /// must find; `Err(marker)` when one already stands: `p`-prefixed while it is in flight, else `d` and the SHA-256
+    /// of the grant it completed with. `None`: the store did not answer.
+    pub async fn refresh_claim(&self, ids: Ids<'_>) -> Option<Result<Vec<u8>, Vec<u8>>> {
+        let (ns, key) = challenge_row(ids, b"refreshed", &[])?;
+        let (at, recs) = ((CORE_STAMP, ns.as_str()), &self.records);
+        let token = [&b"p"[..], &busbar_crypto::random::<16>().ok()?].concat();
+        if recs
+            .claim(at, &key, &token, REFRESH_CLAIM_TTL_S, false)
+            .await
+            .ok()?
+        {
+            return Some(Ok(token));
+        }
+        let row = recs.get(at, None, &key, false).await.ok()?;
+        Some(Err(row.map_or_else(|| b"p".to_vec(), |r| r.to_vec())))
+    }
+
+    /// C2: replaces the refresh marker `from` with `to` (the SHA-256 of the grant the refresh completed with; `None`:
+    /// drops it) only while it is still `from`, so no stale settlement releases or overwrites another's claim.
+    pub async fn refresh_swap(&self, ids: Ids<'_>, from: &[u8], to: Option<&[u8; 32]>) -> bool {
+        let Some((ns, key)) = challenge_row(ids, b"refreshed", &[]) else {
+            return false;
+        };
+        let done = to.map(|d| [&b"d"[..], d].concat());
+        let to = done.as_deref().map(|d| (d, CHALLENGED_TTL_S));
+        self.swap_row(
+            (CORE_STAMP, ns.as_str()),
+            None,
+            (key.as_slice(), from),
+            to,
+            None,
+        )
+        .await
+    }
+
+    /// C3: the epoch the caller's challenged re-authorization counts for `upstream` are keyed under (REVOKE's deletion
+    /// replaces it, so every scope set's count is cleared at once). `None`: the store did not answer.
+    async fn epoch(&self, ids: Ids<'_>) -> Option<Vec<u8>> {
+        let (ns, key) = challenge_row(ids, b"epoch", &[])?;
+        let row = self
+            .records
+            .get((CORE_STAMP, &ns), None, &key, true)
+            .await
+            .ok()?;
+        Some(row.map(|r| r.to_vec()).unwrap_or_default())
+    }
+
+    /// C3: whether the caller's challenged re-authorizations for `upstream` and the scope set `challenge` demands are
+    /// at [`CHALLENGED_MAX`] within [`CHALLENGED_TTL_S`]; with `claim`, one more is counted when they are not (one
+    /// atomic claim per slot, exact across replicas). `None`: the store did not answer.
+    pub async fn challenges_spent(
+        &self,
+        ids: Ids<'_>,
+        challenge: &str,
+        claim: bool,
+    ) -> Option<bool> {
+        let (digest, recs) = (scope_digest(challenge), &self.records);
+        let epoch = self.epoch(ids).await?;
+        for slot in 0..CHALLENGED_MAX {
+            let extra = [&epoch[..], &digest[..], &[slot]].concat();
+            let (ns, key) = challenge_row(ids, b"challenged", &extra)?;
+            let at = (CORE_STAMP, ns.as_str());
+            let free = match claim {
+                true => recs.claim(at, &key, b"1", CHALLENGED_TTL_S, true).await,
+                false => recs.get(at, None, &key, true).await.map(|r| r.is_none()),
+            };
+            if free.ok()? {
+                return Some(false);
+            }
+        }
+        Some(true)
+    }
+
+    /// Mints an opaque, single-use `<public_url>/auth/connect?id=<opaque>` consent URL for `(plugin, instance,
+    /// subject, upstream)`, its row carrying the member's `challenge` to the visit's BEGIN (IF §12.12 C5).
+    pub async fn mint_connect_url(
+        &self,
+        (plugin, instance): (&str, &str),
+        subject: &str,
+        upstream: &str,
+        challenge: Option<&str>,
     ) -> Option<String> {
         if self.public_url.is_empty() || subject.is_empty() {
             return None;
@@ -225,19 +363,17 @@ impl Connections {
         if url.len() > CONNECT_URL_MAX {
             return None;
         }
-        let plain = framed_fields(&[
-            plugin.as_bytes(),
-            instance.as_bytes(),
-            subject.as_bytes(),
-            upstream.as_bytes(),
-        ])?;
-        let binding = url_binding(&id)?;
+        let challenge = challenge.unwrap_or_default();
+        let plain = connect_row([plugin, instance, subject, upstream, challenge])?;
+        // C5: a challenged row is a v2 row under `v2/<id>`, which a replica predating the tail never looks up.
+        let key = [if challenge.is_empty() { "" } else { "v2/" }, &id].concat();
+        let binding = url_binding(&key)?;
         let sealed = self.seal.seal(&binding, &plain)?;
         self.records
             .write(
                 (CORE_STAMP, URL_NS),
                 None,
-                id.as_bytes(),
+                key.as_bytes(),
                 Some((&sealed, LOGIN_TTL_S, false)),
             )
             .await
@@ -260,17 +396,32 @@ impl Connections {
         let id = query_field(query, "id")
             .filter(|s| !s.is_empty())
             .ok_or_else(sc)?;
-        let binding = url_binding(&id).ok_or_else(sc)?;
-        // Spend the row BEFORE comparing the visitor so another caller's visit invalidates the URL.
-        let plain = self
-            .take_sealed(URL_NS, &id, &binding)
-            .await
-            .ok_or_else(sc)?;
-        let [plugin, instance, subject, upstream] = unframed_utf8::<4>(&plain).ok_or_else(sc)?;
-        if visitor.is_empty() || visitor != subject {
+        // Spend the row BEFORE comparing the visitor so another caller's visit invalidates the URL; each row is sealed
+        // to its own key, so a v2 row never opens as v1.
+        let v2 = format!("v2/{id}");
+        let sealed_to = |key: &str| url_binding(key).ok_or_else(sc);
+        let mut plain = self.take_sealed(URL_NS, &v2, &sealed_to(&v2)?).await;
+        let v1 = plain.is_none();
+        if v1 {
+            plain = self.take_sealed(URL_NS, &id, &sealed_to(&id)?).await;
+        }
+        let plain = plain.ok_or_else(sc)?;
+        let [plugin, instance, subject, upstream, challenge] =
+            connect_fields(&plain).ok_or_else(sc)?;
+        // A v1 row never carries a challenge tail.
+        if visitor.is_empty() || visitor != subject || (v1 && !challenge.is_empty()) {
             return Err(sc());
         }
         let seat = self.seat(&plugin, &instance, &upstream).ok_or_else(fail)?;
+        // rc1's `begin_connect`: only a STYLE_CHALLENGE style is handed the challenge and the caller's stored grant.
+        let challenged = seat.minter.challenge();
+        let prior = self.read_grant(&plugin, &instance, &subject, &upstream);
+        let prior = prior.await;
+        // A challenged visit never begins without the stored grant it would carry because the store did not answer.
+        if challenged && prior.is_none() {
+            return Err(fail());
+        }
+        let prior = prior.flatten().filter(|_| challenged);
         let (state_key, nonce) = (
             random_token::<32>().ok_or_else(fail)?,
             random_token::<24>().ok_or_else(fail)?,
@@ -283,14 +434,21 @@ impl Connections {
             nonce: &nonce,
             connect: Some(&upstream),
             scope: None,
-            challenge: None,
-            prior_grant: None,
+            challenge: Some(challenge.as_str()).filter(|c| challenged && !c.is_empty()),
+            prior_grant: prior.as_deref(),
         };
         let (url, state) = match seat.minter.login(LOGIN_BEGIN, &input).await {
             Ok(LoginRead::Redirect { url, state }) => (url, state),
             Err(code) if code == SECURITY_CHECK => return Err(sc()),
             _ => return Err(fail()),
         };
+        // C3: claim one challenged re-authorization slot only after LOGIN_BEGIN returns Redirect.
+        if challenged && !challenge.is_empty() {
+            let ids = (&*plugin, &*instance, &*subject, &*upstream);
+            if self.challenges_spent(ids, &challenge, true).await != Some(false) {
+                return Err(fail());
+            }
+        }
         let row = framed_fields(&[
             plugin.as_bytes(),
             instance.as_bytes(),
@@ -369,29 +527,77 @@ impl Connections {
     /// Atomically reads and deletes `key` in core namespace `ns`, opening it with `binding`.
     async fn take_sealed(&self, ns: &str, key: &str, binding: &[u8]) -> Option<SecureVec> {
         let key = key.as_bytes();
-        let row = self
-            .records
-            .get((CORE_STAMP, ns), None, key, false)
+        let row = self.records.get((CORE_STAMP, ns), None, key, false);
+        let row = row.await.ok()??;
+        self.swap_row((CORE_STAMP, ns), None, (key, &*row), None, None)
             .await
-            .ok()??;
-        let ops = [
-            RecOp::Equals {
+            .then_some(())?;
+        self.seal.open(binding, &row)
+    }
+
+    /// One commit replacing the row `value` read at `key` (in `scope`) with `then` and its TTL (`None`: deleting it),
+    /// and applying `also`, only while it is still `value`.
+    async fn swap_row(
+        &self,
+        at: (&str, &str),
+        scope: Option<&[u8; 32]>,
+        (key, value): (&[u8], &[u8]),
+        then: Option<(&[u8], u64)>,
+        also: Option<RecOp<'_>>,
+    ) -> bool {
+        let caller = scope.is_some();
+        let then = match then {
+            Some((value, ttl_s)) => RecOp::Put {
                 key,
-                value: &row,
-                caller: false,
+                value,
+                ttl_s,
+                caller,
+                sealed: false,
             },
-            RecOp::Del { key, caller: false },
-        ];
-        match self.records.commit((CORE_STAMP, ns), None, &ops).await {
-            Ok(RecOutcome::Applied) => self.seal.open(binding, &row),
-            _ => None,
-        }
+            None => RecOp::Del { key, caller },
+        };
+        let held = RecOp::Equals { key, value, caller };
+        let ops: Vec<RecOp<'_>> = [held, then].into_iter().chain(also).collect();
+        let done = self.records.commit(at, scope, &ops).await;
+        matches!(done, Ok(RecOutcome::Applied))
     }
 }
 
 fn random_token<const N: usize>() -> Option<String> {
     let raw = busbar_crypto::random::<N>().ok()?;
     Some(base64url_encode(&raw))
+}
+
+/// The plane plugin, plane instance, subject and upstream of a caller's connection.
+pub type Ids<'a> = (&'a str, &'a str, &'a str, &'a str);
+
+/// A C2/C3 row of the caller's connection (sealed): its namespace and, framed, `word`, the plane plugin, the subject's
+/// scope and the upstream as its key, then the fixed-length `extra` (so the connection's rows share one prefix).
+fn challenge_row(ids: Ids<'_>, word: &[u8], extra: &[u8]) -> Option<(String, Vec<u8>)> {
+    let (plugin, instance, subject, upstream) = ids;
+    let scope = subject_scope(subject);
+    let mut key = framed_fields(&[word, plugin.as_bytes(), &scope, upstream.as_bytes()])?;
+    key.extend_from_slice(extra);
+    Some((format!("{instance}:connect"), key))
+}
+
+/// C3: a fresh epoch for a caller's connection: its row key and value.
+fn new_epoch(ids: Ids<'_>) -> Option<(Vec<u8>, [u8; 16])> {
+    Some((
+        challenge_row(ids, b"epoch", &[])?.1,
+        busbar_crypto::random::<16>().ok()?,
+    ))
+}
+
+/// C3: the sealed instance-scoped PUT of a fresh epoch, for a grant deletion's own commit.
+fn epoch_op<'a>(key: &'a [u8], epoch: &'a [u8]) -> RecOp<'a> {
+    RecOp::Put {
+        key,
+        value: epoch,
+        ttl_s: 0,
+        caller: false,
+        sealed: true,
+    }
 }
 
 fn grant_key(upstream: &str) -> Vec<u8> {
@@ -416,6 +622,107 @@ fn login_binding(state_key: &str) -> Option<Vec<u8>> {
     framed_fields(&[b"login", state_key.as_bytes()])
 }
 
+/// rc1's `Bearer::parse`: whether a member's `Bearer` challenge names `error="insufficient_scope"` (the 403 step-up);
+/// `None` for any other scheme or past `L_CHALLENGE_MAX`. Core reads only its `error` (RFC 9110 s11.2 auth-params,
+/// a malformed tail ends the walk); the plugin's BEGIN reads the rest (L_CHALLENGE). Never logged.
+#[must_use]
+pub fn bearer_step_up(challenge: &str) -> Option<bool> {
+    Some(bearer_param(challenge, "error")?.as_deref() == Some("insufficient_scope"))
+}
+
+/// The first value of auth-param `name` in a member's `Bearer` challenge, a quoted one with its quoted-pairs undone
+/// (`Some(None)`: absent); `None` for any other scheme or past `L_CHALLENGE_MAX`. A malformed tail (an unterminated
+/// quoted value) ends the walk.
+fn bearer_param(challenge: &str, want: &str) -> Option<Option<String>> {
+    let text = challenge.trim_start();
+    let (scheme, mut rest) = text.split_at(text.find(char::is_whitespace).unwrap_or(text.len()));
+    if challenge.len() > L_CHALLENGE_MAX || !scheme.eq_ignore_ascii_case("bearer") {
+        return None;
+    }
+    let stop = |c: char| c == ',' || c.is_ascii_whitespace();
+    while let Some((name, tail)) = rest.trim_start_matches(stop).split_once('=') {
+        let (tail, mut escaped) = (tail.trim_start(), false);
+        let (value, next) = match tail.strip_prefix('"') {
+            Some(quoted) => {
+                let close = |c: char| (c == '"' && !escaped, escaped = c == '\\' && !escaped).0;
+                let Some(end) = quoted.find(close) else {
+                    return Some(None);
+                };
+                let mut pair = false;
+                let unquoted = quoted[..end].chars().filter(|&c| {
+                    let keep = pair || c != '\\';
+                    pair = !pair && c == '\\';
+                    keep
+                });
+                (unquoted.collect(), &quoted[end + 1..])
+            }
+            None => {
+                let (value, next) = tail.split_at(tail.find(stop).unwrap_or(tail.len()));
+                (value.to_owned(), next)
+            }
+        };
+        if name.trim().eq_ignore_ascii_case(want) {
+            return Some(Some(value));
+        }
+        rest = next;
+    }
+    Some(None)
+}
+
+/// C3's key: SHA-256 of the scope set a challenge demands, its tokens sorted and de-duplicated, space-joined.
+fn scope_digest(challenge: &str) -> [u8; 32] {
+    let scope = bearer_param(challenge, "scope")
+        .flatten()
+        .unwrap_or_default();
+    let set: BTreeSet<&str> = scope.split_ascii_whitespace().collect();
+    busbar_crypto::sha256(set.into_iter().collect::<Vec<_>>().join(" ").as_bytes())
+}
+
+/// IF §12.12 C1, C2 (rc1's `challenged`, less its forced refresh and C3 cap): what a member's FC_AUTH refusal and its
+/// `challenge` (F_MEMBER_REFUSAL; empty when its plane stated none) settle for a STYLE_CHALLENGE caller binding that
+/// `presented` the caller's grant. `None`: the member's failure stands. `Some(drop)`: the caller is sent to connect
+/// with the challenge, the stored grant dropped first when `drop` (a 401 on it; a 403 step-up keeps it).
+#[must_use]
+pub fn challenged(challenge: &str, presented: bool) -> Option<bool> {
+    if challenge.is_empty() {
+        return (!presented).then_some(false);
+    }
+    bearer_step_up(challenge).map(|step_up| presented && !step_up)
+}
+
+/// A connect row (IF §12.12 C5): plugin, instance, subject and upstream framed (rc1's four-field v1 row), the member's
+/// challenge, when there is one, as a TLV tail (`tag u16 | len u32 | bytes`, big endian; tag [`TLV_CHALLENGE`]).
+fn connect_row(fields: [&str; 5]) -> Option<Vec<u8>> {
+    let [plugin, instance, subject, upstream, challenge] = fields.map(str::as_bytes);
+    let mut row = framed_fields(&[plugin, instance, subject, upstream])?;
+    if !challenge.is_empty() {
+        (challenge.len() <= L_CHALLENGE_MAX).then_some(())?;
+        let len = u32::try_from(challenge.len()).ok()?;
+        row.extend(TLV_CHALLENGE.to_be_bytes());
+        row.extend(len.to_be_bytes());
+        row.extend(challenge);
+    }
+    Some(row)
+}
+
+/// A connect row's four fields and the challenge its TLV tail carries (none for a v1 row; unknown tags skipped).
+fn connect_fields(row: &[u8]) -> Option<[String; 5]> {
+    let (head, mut tail) = framed_head::<4>(row)?;
+    let [plugin, instance, subject, upstream] = arr_utf8(head)?;
+    let mut challenge = String::new();
+    while let Some((tag, rest)) = tail.split_at_checked(2) {
+        let (len, rest) = rest.split_at_checked(4)?;
+        let len = u32::from_be_bytes([len[0], len[1], len[2], len[3]]) as usize;
+        let (value, rest) = rest.split_at_checked(len)?;
+        if tag == TLV_CHALLENGE.to_be_bytes() {
+            challenge = String::from_utf8(value.to_vec()).ok()?;
+        }
+        tail = rest;
+    }
+    tail.is_empty()
+        .then_some([plugin, instance, subject, upstream, challenge])
+}
+
 fn arr_utf8<const N: usize>(parts: [Vec<u8>; N]) -> Option<[String; N]> {
     parts
         .into_iter()
@@ -426,11 +733,13 @@ fn arr_utf8<const N: usize>(parts: [Vec<u8>; N]) -> Option<[String; N]> {
         .ok()
 }
 
-fn unframed_utf8<const N: usize>(bytes: &[u8]) -> Option<[String; N]> {
-    arr_utf8(unframed::<N>(bytes)?)
+fn unframed<const N: usize>(bytes: &[u8]) -> Option<[Vec<u8>; N]> {
+    let (out, rest) = framed_head::<N>(bytes)?;
+    rest.is_empty().then_some(out)
 }
 
-fn unframed<const N: usize>(mut bytes: &[u8]) -> Option<[Vec<u8>; N]> {
+/// The first `N` length-framed fields of `bytes` and what follows them.
+fn framed_head<const N: usize>(mut bytes: &[u8]) -> Option<([Vec<u8>; N], &[u8])> {
     let mut out: Vec<Vec<u8>> = Vec::with_capacity(N);
     for _ in 0..N {
         let (head, rest) = bytes.split_at_checked(4)?;
@@ -439,10 +748,7 @@ fn unframed<const N: usize>(mut bytes: &[u8]) -> Option<[Vec<u8>; N]> {
         out.push(part.to_vec());
         bytes = tail;
     }
-    if !bytes.is_empty() {
-        return None;
-    }
-    out.try_into().ok()
+    Some((out.try_into().ok()?, bytes))
 }
 
 /// Decodes the first occurrence of query parameter `name` from a raw query string (RFC 3986 / x-www-form-urlencoded).
