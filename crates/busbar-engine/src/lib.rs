@@ -5,6 +5,13 @@
 
 #![forbid(unsafe_code)]
 
+/// Emits each method as written, one line each (plain accessors and builders kept on one line).
+macro_rules! impl_one {
+    ($($(#[$m:meta])* $vis:vis fn $f:ident($($args:tt)*) $(-> $r:ty)? $body:block)*) => {
+        $($(#[$m])* $vis fn $f($($args)*) $(-> $r)? $body)*
+    };
+}
+
 pub mod atrest;
 pub mod audit;
 pub mod authn;

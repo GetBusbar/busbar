@@ -148,22 +148,16 @@ impl Stamp {
 }
 
 impl Chain {
-    /// Whether this auth chain contains any plugin verifier (needing header/peer marshalling).
-    pub fn has_plugin(&self) -> bool {
-        self.0
-            .iter()
-            .any(|l| matches!(l, Link::Plugin { auth, .. } if auth.responder().is_none()))
-    }
-
-    /// Walks the chain over `head` (a request head's records), judging core keys against `keys`.
-    pub fn authenticate(&self, head: Records<'_>, keys: &Keys) -> Outcome {
-        self.authenticate_body(head, &[], keys)
-    }
-
-    /// [`Self::authenticate`] with the request's `body` (as read, within the body cap): lent only to an auth instance
-    /// whose credential covers the body (rc1's HeadBody verify), within the bound it states.
-    pub fn authenticate_body(&self, head: Records<'_>, body: &[u8], keys: &Keys) -> Outcome {
-        self.authenticate_with_peer(head, body, "", &[], keys)
+    impl_one! {
+        /// Whether this auth chain contains any plugin verifier (needing header/peer marshalling).
+        pub fn has_plugin(&self) -> bool { self.0.iter().any(|l| matches!(l, Link::Plugin { auth, .. } if auth.responder().is_none())) }
+        /// Walks the chain over `head` (a request head's records), judging core keys against `keys`.
+        pub fn authenticate(&self, head: Records<'_>, keys: &Keys) -> Outcome { self.authenticate_body(head, &[], keys) }
+        /// [`Self::authenticate`] with the request's `body` (as read, within the body cap): lent only to an auth instance
+        /// whose credential covers the body (rc1's HeadBody verify), within the bound it states.
+        pub fn authenticate_body(&self, head: Records<'_>, body: &[u8], keys: &Keys) -> Outcome { self.authenticate_with_peer(head, body, "", &[], keys) }
+        /// The first responder member's name in this chain, if any.
+        pub fn first_responder(&self) -> Option<&str> { self.0.iter().find_map(|l| match l { Link::Plugin { name, auth, .. } if auth.responder().is_some() => Some(name.as_str()), _ => None }) }
     }
 
     /// [`Self::authenticate_body`] with the live connection's `peer` address and mTLS `tls_peer_cert` DER bytes.
@@ -176,14 +170,6 @@ impl Chain {
         keys: &Keys,
     ) -> Outcome {
         self.authenticate_for(head, body, peer, tls_peer_cert, keys, None)
-    }
-
-    /// The first responder member's name in this chain, if any.
-    pub fn first_responder(&self) -> Option<&str> {
-        self.0.iter().find_map(|l| match l {
-            Link::Plugin { name, auth, .. } if auth.responder().is_some() => Some(name.as_str()),
-            _ => None,
-        })
     }
 
     /// Walks the chain's responder members (`D_RESPONDER`) in order over `head`. Fields union in chain order and
@@ -786,18 +772,9 @@ impl Default for ReplayTable {
 }
 
 impl ReplayTable {
-    fn shard_of(scope: &str) -> usize {
-        let h = scope.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
-            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
-        });
-        usize::from((h & 15) as u8)
-    }
-
-    fn remove_entry(&self, shard: &mut ReplayShard, digest: &[u8; 32]) {
-        if let Some((old_scope, _)) = shard.entries.remove(digest) {
-            shard.dec(&old_scope);
-            self.total.fetch_sub(1, Ordering::Relaxed);
-        }
+    impl_one! {
+        fn shard_of(scope: &str) -> usize { let h = scope.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| { (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3) }); usize::from((h & 15) as u8) }
+        fn remove_entry(&self, shard: &mut ReplayShard, digest: &[u8; 32]) { if let Some((old_scope, _)) = shard.entries.remove(digest) { shard.dec(&old_scope); self.total.fetch_sub(1, Ordering::Relaxed); } }
     }
 
     fn claim(
@@ -998,19 +975,48 @@ impl Keys {
         }
     }
 
-    fn mark_dirty(&self) {
-        self.dirty_gen.fetch_add(1, Ordering::AcqRel);
-    }
-
-    /// Whether an indeterminate store write left the in-memory table needing a store resync.
-    pub fn is_dirty(&self) -> bool {
-        self.dirty_gen.load(Ordering::Acquire) != self.synced_gen.load(Ordering::Acquire)
-    }
-
-    fn marker_fenced(raw: Option<&[u8]>) -> Result<bool, String> {
-        raw.map(crate::atrest::decode_marker)
-            .transpose()
-            .map(|m| m.is_some_and(|kids| !kids.is_empty()))
+    impl_one! {
+        fn mark_dirty(&self) { self.dirty_gen.fetch_add(1, Ordering::AcqRel); }
+        /// Whether an indeterminate store write left the in-memory table needing a store resync.
+        pub fn is_dirty(&self) -> bool { self.dirty_gen.load(Ordering::Acquire) != self.synced_gen.load(Ordering::Acquire) }
+        fn marker_fenced(raw: Option<&[u8]>) -> Result<bool, String> { raw.map(crate::atrest::decode_marker).transpose().map(|m| m.is_some_and(|kids| !kids.is_empty())) }
+        pub(crate) fn entry(&self, id: &str) -> Option<Arc<KeyEntry>> { self.index.load().get(id).cloned() }
+        /// The signer, or rc1's refusal `why` when no signing key is configured.
+        fn signer(&self, why: &str) -> Result<Arc<crate::tokens::Signer>, String> { self.signer.load_full().ok_or_else(|| format!("{why}: no signing key is configured")) }
+        /// Mints a key: its row and its token, shown once. A stated expiry is the token's and the row's.
+        pub fn mint(&self, mint: Mint) -> Result<(Key, String), String> { self.mint_audited(mint, None, None).map(|(k, t, _)| (k, t)) }
+        /// The id and admin scope of the standing key a stored-key token (`bbk_`) this table signed names, at its
+        /// current generation.
+        pub fn verify(&self, token: &str) -> Option<(String, Option<String>)> { self.verified(token).map(|(id, admin, _)| (id, admin)) }
+        pub fn verified(&self, token: &str) -> Option<(String, Option<String>, Held)> { self.verified_with(token, None) }
+        /// The root key of a delegated token (`bbd_`) this table's signer signed and the token's claims, while its root
+        /// stands at the generation the token names and neither it nor any ancestor was revoked by id.
+        pub fn verify_delegate(&self, token: &str) -> Option<(String, crate::tokens::Delegate)> { self.verify_delegate_with(token, None) }
+        fn any_revoked(&self, ids: &[String]) -> bool { let set = self.revoked_set.load(); !set.is_empty() && ids.iter().any(|id| set.contains(id)) }
+        /// The secret of the live credential of `kind` with public id `id` (rc1's ISSUED_WANTED lookup): empty when no
+        /// standing key owns one, through the same path.
+        pub fn issued_secret(&self, kind: &str, id: &str) -> Vec<u8> { self.try_issued_secret(kind, id).unwrap_or_default() }
+        /// Flushes in-memory key table snapshot, resyncing from Store when attached (preserves replay protection).
+        pub fn flush_caches(&self) { if locked(&self.store).is_some() { self.mark_dirty(); let _ = self.resync_if_dirty(); } }
+        /// The key `id`.
+        pub fn get(&self, id: &str) -> Option<Key> { let _ = self.resync_if_dirty(); self.index.load().get(id).map(|e| e.key.clone()) }
+        /// Every key, oldest first.
+        pub fn list(&self) -> Vec<Key> { let _ = self.resync_if_dirty(); locked(&self.rows).clone() }
+        /// Revokes the key `id`: its token is refused from now on. The key as revoked, when it exists.
+        pub fn revoke(&self, id: &str) -> Result<Option<Key>, String> { self.revoke_with(id, None) }
+        /// Rotates the key `id` (not revoked): a new generation and its token, every earlier token (and every delegate of
+        /// one) refused from now on. The key and its new token, shown once; `Ok(None)` when there is no such key.
+        pub fn rotate(&self, id: &str) -> Result<Option<(Key, String)>, String> { self.rotate_with(id, None) }
+        /// Installs the signing key a reloaded or applied configuration names (`None`: it names none), as rc1 installs
+        /// it: tokens the previous key signed verify no more.
+        pub fn resign(&self, signer: Option<crate::tokens::Signer>) { self.signer.store(signer.map(Arc::new)); self.notify(); }
+        /// Tells every live answer a row changed.
+        fn notify(&self) { self.changed.send_modify(|n| *n = n.wrapping_add(1)); }
+        /// A receiver woken on every change to a row.
+        pub(crate) fn changes(&self) -> tokio::sync::watch::Receiver<u64> { self.changed.subscribe() }
+        /// When the key `id`'s row stops standing by time alone (its `expires_at`); a credential's own expiry is the
+        /// answer's to hold.
+        pub(crate) fn deadline(&self, id: &str) -> Option<u64> { self.index.load().get(id).and_then(|e| e.key.expires_at) }
     }
 
     fn finish_resync(&self, raw: Option<Vec<u8>>, fenced: bool, gen: u64) -> Result<bool, String> {
@@ -1112,10 +1118,6 @@ impl Keys {
             );
         }
         self.index.store(Arc::new(map));
-    }
-
-    pub(crate) fn entry(&self, id: &str) -> Option<Arc<KeyEntry>> {
-        self.index.load().get(id).cloned()
     }
 
     fn is_fenced(store: &Arc<st::CoreStore>) -> Result<bool, String> {
@@ -1492,13 +1494,6 @@ impl Keys {
         self.take_ticket_for(token, |_| true)
     }
 
-    /// The signer, or rc1's refusal `why` when no signing key is configured.
-    fn signer(&self, why: &str) -> Result<Arc<crate::tokens::Signer>, String> {
-        self.signer
-            .load_full()
-            .ok_or_else(|| format!("{why}: no signing key is configured"))
-    }
-
     fn build_key(&self, mint: Mint) -> Result<(Key, String), String> {
         let signer = self.signer("signed-token minting is unavailable")?;
         let id = busbar_crypto::random::<16>().map_err(|e| format!("CSPRNG unavailable: {e:?}"))?;
@@ -1525,11 +1520,6 @@ impl Keys {
         };
         let token = signer.mint_for(&key.id, exp, &key.generation, key.audience.as_deref());
         Ok((key, token))
-    }
-
-    /// Mints a key: its row and its token, shown once. A stated expiry is the token's and the row's.
-    pub fn mint(&self, mint: Mint) -> Result<(Key, String), String> {
-        self.mint_audited(mint, None, None).map(|(k, t, _)| (k, t))
     }
 
     /// Mints a key (with optional core-issued credential `issue`) and optional atomic admin audit row.
@@ -1578,12 +1568,6 @@ impl Keys {
         Ok((key, token, drawn.map(|(_, id, sec)| (id, sec))))
     }
 
-    /// The id and admin scope of the standing key a stored-key token (`bbk_`) this table signed names, at its
-    /// current generation.
-    pub fn verify(&self, token: &str) -> Option<(String, Option<String>)> {
-        self.verified(token).map(|(id, admin, _)| (id, admin))
-    }
-
     /// [`Self::verify`], with what the token was verified at.
     fn resolve_signer<T>(
         &self,
@@ -1595,10 +1579,6 @@ impl Keys {
         let held = self.signer.load();
         let signer = override_signer.map_or_else(|| held.as_deref(), Option::as_ref)?;
         Some((now, f(signer, now)?))
-    }
-
-    pub fn verified(&self, token: &str) -> Option<(String, Option<String>, Held)> {
-        self.verified_with(token, None)
     }
 
     pub fn verified_with(
@@ -1644,12 +1624,6 @@ impl Keys {
         None
     }
 
-    /// The root key of a delegated token (`bbd_`) this table's signer signed and the token's claims, while its root
-    /// stands at the generation the token names and neither it nor any ancestor was revoked by id.
-    pub fn verify_delegate(&self, token: &str) -> Option<(String, crate::tokens::Delegate)> {
-        self.verify_delegate_with(token, None)
-    }
-
     pub fn verify_delegate_with(
         &self,
         token: &str,
@@ -1663,11 +1637,6 @@ impl Keys {
         let key = &index.get(&delegate.sub)?.key;
         (key.stands(now) && delegate.g.as_deref() == Some(key.generation.as_str()))
             .then(|| (key.id.clone(), delegate))
-    }
-
-    fn any_revoked(&self, ids: &[String]) -> bool {
-        let set = self.revoked_set.load();
-        !set.is_empty() && ids.iter().any(|id| set.contains(id))
     }
 
     fn revoke_check(&self, caller: &Principal, id: &str, now: u64) -> Option<u64> {
@@ -1867,12 +1836,6 @@ impl Keys {
         }
     }
 
-    /// The secret of the live credential of `kind` with public id `id` (rc1's ISSUED_WANTED lookup): empty when no
-    /// standing key owns one, through the same path.
-    pub fn issued_secret(&self, kind: &str, id: &str) -> Vec<u8> {
-        self.try_issued_secret(kind, id).unwrap_or_default()
-    }
-
     /// The standing key that owns the credential of `kind` with public id `id`: its id, admin scope and what it
     /// stands at.
     pub fn issued_owner(&self, kind: &str, id: &str) -> Option<(String, Option<String>, Held)> {
@@ -1939,14 +1902,6 @@ impl Keys {
         won
     }
 
-    /// Flushes in-memory key table snapshot, resyncing from Store when attached (preserves replay protection).
-    pub fn flush_caches(&self) {
-        if locked(&self.store).is_some() {
-            self.mark_dirty();
-            let _ = self.resync_if_dirty();
-        }
-    }
-
     /// Signs the `/info` `EngineIdentityProof` statement under the `auth.signing_key`-derived Ed25519 key.
     pub fn engine_identity_proof(
         &self,
@@ -1961,23 +1916,6 @@ impl Keys {
         signer
             .as_deref()
             .map(|s| s.sign_engine_identity(stmt.as_bytes()))
-    }
-
-    /// The key `id`.
-    pub fn get(&self, id: &str) -> Option<Key> {
-        let _ = self.resync_if_dirty();
-        self.index.load().get(id).map(|e| e.key.clone())
-    }
-
-    /// Every key, oldest first.
-    pub fn list(&self) -> Vec<Key> {
-        let _ = self.resync_if_dirty();
-        locked(&self.rows).clone()
-    }
-
-    /// Revokes the key `id`: its token is refused from now on. The key as revoked, when it exists.
-    pub fn revoke(&self, id: &str) -> Result<Option<Key>, String> {
-        self.revoke_with(id, None)
     }
 
     pub fn revoke_with(
@@ -2076,12 +2014,6 @@ impl Keys {
         )
     }
 
-    /// Rotates the key `id` (not revoked): a new generation and its token, every earlier token (and every delegate of
-    /// one) refused from now on. The key and its new token, shown once; `Ok(None)` when there is no such key.
-    pub fn rotate(&self, id: &str) -> Result<Option<(Key, String)>, String> {
-        self.rotate_with(id, None)
-    }
-
     pub fn rotate_with(
         &self,
         id: &str,
@@ -2110,23 +2042,6 @@ impl Keys {
                 Ok((Some((key.clone(), token)), true))
             },
         )
-    }
-
-    /// Installs the signing key a reloaded or applied configuration names (`None`: it names none), as rc1 installs
-    /// it: tokens the previous key signed verify no more.
-    pub fn resign(&self, signer: Option<crate::tokens::Signer>) {
-        self.signer.store(signer.map(Arc::new));
-        self.notify();
-    }
-
-    /// Tells every live answer a row changed.
-    fn notify(&self) {
-        self.changed.send_modify(|n| *n = n.wrapping_add(1));
-    }
-
-    /// A receiver woken on every change to a row.
-    pub(crate) fn changes(&self) -> tokio::sync::watch::Receiver<u64> {
-        self.changed.subscribe()
     }
 
     /// What an answer admitted on the key `id` stands on: the generation its credential was verified at (`held`), the
@@ -2177,12 +2092,6 @@ impl Keys {
             return None;
         };
         Some(why)
-    }
-
-    /// When the key `id`'s row stops standing by time alone (its `expires_at`); a credential's own expiry is the
-    /// answer's to hold.
-    pub(crate) fn deadline(&self, id: &str) -> Option<u64> {
-        self.index.load().get(id).and_then(|e| e.key.expires_at)
     }
 }
 

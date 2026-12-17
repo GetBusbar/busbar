@@ -95,16 +95,12 @@ fn fold_resync_row(
 }
 
 impl Journal {
-    fn rows(&self) -> MutexGuard<'_, (VecDeque<Row>, u64, String)> {
-        lock(&self.rows)
-    }
-
-    pub(super) fn mark_dirty(&self) {
-        self.dirty_gen.fetch_add(1, Ordering::AcqRel);
-    }
-
-    fn is_dirty(&self) -> bool {
-        self.dirty_gen.load(Ordering::Acquire) != self.synced_gen.load(Ordering::Acquire)
+    impl_one! {
+        fn rows(&self) -> MutexGuard<'_, (VecDeque<Row>, u64, String)> { lock(&self.rows) }
+        pub(super) fn mark_dirty(&self) { self.dirty_gen.fetch_add(1, Ordering::AcqRel); }
+        fn is_dirty(&self) -> bool { self.dirty_gen.load(Ordering::Acquire) != self.synced_gen.load(Ordering::Acquire) }
+        fn resync_if_dirty(&self) -> Result<(), String> { if !self.is_dirty() { return Ok(()); } block_on(move || self.resync_if_dirty_async()) }
+        pub(super) fn set_chain_name(&self, name: &str) { let mut guard = super::write(&self.chain); guard.clear(); guard.push_str(name); }
     }
 
     fn apply_resync(&self, added: VecDeque<Row>, gen: u64) -> Result<(), String> {
@@ -139,13 +135,6 @@ impl Journal {
         Some((gen, store, schema, g.1, g.2.clone()))
     }
 
-    fn resync_if_dirty(&self) -> Result<(), String> {
-        if !self.is_dirty() {
-            return Ok(());
-        }
-        block_on(move || self.resync_if_dirty_async())
-    }
-
     async fn resync_if_dirty_async(&self) -> Result<(), String> {
         let Some((gen, store, schema, last, head)) = self.resync_prep() else {
             return Ok(());
@@ -164,12 +153,6 @@ impl Journal {
         } else {
             guard.clone()
         }
-    }
-
-    pub(super) fn set_chain_name(&self, name: &str) {
-        let mut guard = super::write(&self.chain);
-        guard.clear();
-        guard.push_str(name);
     }
 
     pub(super) fn attach_store(&self, store: Arc<CoreStore>) -> Result<(), String> {
@@ -613,8 +596,9 @@ impl PreparedAudit<'_> {
         }
     }
 
-    pub(crate) fn mark_dirty(self) {
-        self.journal.mark_dirty();
+    impl_one! {
+        pub(crate) fn mark_dirty(self) { self.journal.mark_dirty(); }
+        pub(crate) fn resync_if_present(self, store: &Arc<CoreStore>) -> Result<bool, String> { block_on(move || self.resync_if_present_async(store)) }
     }
 
     fn apply_existing(self, existing: Option<Vec<u8>>) -> Result<bool, String> {
@@ -632,10 +616,6 @@ impl PreparedAudit<'_> {
         let (prior, prior_hash) = parse_stored_row(&self.key, &existing, &guard.2)?;
         push_row(&mut guard, prior, prior_hash);
         Ok(true)
-    }
-
-    pub(crate) fn resync_if_present(self, store: &Arc<CoreStore>) -> Result<bool, String> {
-        block_on(move || self.resync_if_present_async(store))
     }
 
     async fn resync_if_present_async(self, store: &CoreStore) -> Result<bool, String> {
@@ -732,8 +712,14 @@ impl Ledger {
         }
     }
 
-    pub fn admin(&self, action: &str, resource: &str, outcome: &str, actor: &str) {
-        self.admin_typed(&Self::admin_row(action, resource, outcome, actor));
+    impl_one! {
+        pub fn admin(&self, action: &str, resource: &str, outcome: &str, actor: &str) { self.admin_typed(&Self::admin_row(action, resource, outcome, actor)); }
+        fn log_audit_err(action: &str, res: Result<(), String>) { if let Err(why) = res { eprintln!("busbar: audit journal persist failed for action '{action}': {why}"); } }
+        pub fn admin_typed(&self, row: &AdminRow<'_>) { Self::log_audit_err(row.action, self.try_admin_typed(row)); }
+        pub(crate) fn journal_has_store(&self) -> bool { lock(&self.journal.store).is_some() }
+        /// Durable-checked [`Ledger::admin_typed`]: create-only CAS append; only advances in-memory state after durable
+        /// commit. It never waits on `write_lock` (a sync caller may block the runtime thread of the task holding it).
+        pub fn try_admin_typed(&self, row: &AdminRow<'_>) -> Result<(), String> { block_on(move || self.append(row)) }
     }
 
     pub async fn admin_async(&self, action: &str, resource: &str, outcome: &str, actor: &str) {
@@ -751,22 +737,8 @@ impl Ledger {
         self.try_admin_typed(&Self::admin_row(action, resource, outcome, actor))
     }
 
-    fn log_audit_err(action: &str, res: Result<(), String>) {
-        if let Err(why) = res {
-            eprintln!("busbar: audit journal persist failed for action '{action}': {why}");
-        }
-    }
-
-    pub fn admin_typed(&self, row: &AdminRow<'_>) {
-        Self::log_audit_err(row.action, self.try_admin_typed(row));
-    }
-
     pub async fn admin_typed_async(&self, row: &AdminRow<'_>) {
         Self::log_audit_err(row.action, self.try_admin_typed_async(row).await);
-    }
-
-    pub(crate) fn journal_has_store(&self) -> bool {
-        lock(&self.journal.store).is_some()
     }
 
     fn begin_write(&self, row: &AdminRow<'_>) -> Result<Option<(u64, Arc<CoreStore>)>, String> {
@@ -828,12 +800,6 @@ impl Ledger {
     pub async fn try_admin_typed_async(&self, row: &AdminRow<'_>) -> Result<(), String> {
         let _write = self.journal.write_lock.lock().await;
         self.append(row).await
-    }
-
-    /// Durable-checked [`Ledger::admin_typed`]: create-only CAS append; only advances in-memory state after durable
-    /// commit. It never waits on `write_lock` (a sync caller may block the runtime thread of the task holding it).
-    pub fn try_admin_typed(&self, row: &AdminRow<'_>) -> Result<(), String> {
-        block_on(move || self.append(row))
     }
 
     async fn append(&self, row: &AdminRow<'_>) -> Result<(), String> {
