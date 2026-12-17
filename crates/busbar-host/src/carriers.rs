@@ -62,19 +62,13 @@ pub struct BodyBudget {
 }
 
 impl BodyBudget {
-    /// Creates a new body buffer budget capped at `cap` bytes.
-    #[must_use]
-    pub fn new(cap: usize) -> Self {
-        Self {
-            used: AtomicUsize::new(0),
-            cap,
-        }
-    }
-
-    /// Bytes currently charged against this budget.
-    #[must_use]
-    pub fn used(&self) -> usize {
-        self.used.load(Ordering::Acquire)
+    impl_one! {
+        /// Creates a new body buffer budget capped at `cap` bytes.
+        #[must_use]
+        pub fn new(cap: usize) -> Self { Self { used: AtomicUsize::new(0), cap } }
+        /// Bytes currently charged against this budget.
+        #[must_use]
+        pub fn used(&self) -> usize { self.used.load(Ordering::Acquire) }
     }
 
     /// Atomically reserves `bytes`, respecting `reserve` bytes held back for higher-priority listeners.
@@ -326,56 +320,27 @@ pub struct Listener {
 }
 
 impl Listener {
-    /// Registers transports that can adopt upgraded connections by `D_UPGRADE_WORD`.
-    #[must_use]
-    pub fn with_upgrades(mut self, upgrades: Vec<(String, Arc<Transport>)>) -> Self {
-        self.upgrades = upgrades.into();
-        self
-    }
-
-    /// Sets the security response header policy stamped on answers from this listener.
-    #[must_use]
-    pub fn with_security_headers(mut self, security: SecurityHeaders) -> Self {
-        self.security = security;
-        self
-    }
-
-    /// Sets the per-request/connection body cap (`limits.request_body_max_bytes`, default [`BODY_MAX`]).
-    #[must_use]
-    pub fn with_max_body(mut self, max_body: usize) -> Self {
-        if max_body > 0 {
-            self.limits.max_body = max_body;
-        }
-        self
-    }
-
-    /// Sets the first-header, HTTP/2 idle, and inter-piece read timeout (`limits.request_body_read_timeout_secs`).
-    #[must_use]
-    pub fn with_read_timeout(mut self, timeout: Duration) -> Self {
-        if !timeout.is_zero() {
-            self.limits.read_timeout = timeout;
-        }
-        self
-    }
-
-    /// Reserves `reserve` bytes of the process-wide body budget for higher-priority listeners.
-    #[must_use]
-    pub fn with_body_budget_reserve(mut self, reserve: usize) -> Self {
-        self.limits.budget_reserve = reserve;
-        self
-    }
-
-    /// Overrides the shared body buffer budget (useful for isolated capacity tests).
-    #[must_use]
-    pub fn with_body_budget(mut self, budget: Arc<BodyBudget>) -> Self {
-        self.limits.body_budget = budget;
-        self.limits.budget_reserve = 0;
-        self
-    }
-
-    /// The address it is bound to.
-    pub fn addr(&self) -> SocketAddr {
-        self.addr
+    impl_one! {
+        /// Registers transports that can adopt upgraded connections by `D_UPGRADE_WORD`.
+        #[must_use]
+        pub fn with_upgrades(mut self, upgrades: Vec<(String, Arc<Transport>)>) -> Self { self.upgrades = upgrades.into(); self }
+        /// Sets the security response header policy stamped on answers from this listener.
+        #[must_use]
+        pub fn with_security_headers(mut self, security: SecurityHeaders) -> Self { self.security = security; self }
+        /// Sets the per-request/connection body cap (`limits.request_body_max_bytes`, default [`BODY_MAX`]).
+        #[must_use]
+        pub fn with_max_body(mut self, max_body: usize) -> Self { if max_body > 0 { self.limits.max_body = max_body; } self }
+        /// Sets the first-header, HTTP/2 idle, and inter-piece read timeout (`limits.request_body_read_timeout_secs`).
+        #[must_use]
+        pub fn with_read_timeout(mut self, timeout: Duration) -> Self { if !timeout.is_zero() { self.limits.read_timeout = timeout; } self }
+        /// Reserves `reserve` bytes of the process-wide body budget for higher-priority listeners.
+        #[must_use]
+        pub fn with_body_budget_reserve(mut self, reserve: usize) -> Self { self.limits.budget_reserve = reserve; self }
+        /// Overrides the shared body buffer budget (useful for isolated capacity tests).
+        #[must_use]
+        pub fn with_body_budget(mut self, budget: Arc<BodyBudget>) -> Self { self.limits.body_budget = budget; self.limits.budget_reserve = 0; self }
+        /// The address it is bound to.
+        pub fn addr(&self) -> SocketAddr { self.addr }
     }
 }
 
@@ -822,10 +787,10 @@ impl Inbox {
                     >= elapsed.as_nanos().saturating_mul(bps as u128) / 1_000_000_000)
     }
 
-    fn clear_head_due(&mut self, head_due: &mut Option<tokio::time::Instant>) {
-        if std::mem::take(&mut self.saw_head) {
-            *head_due = None;
-        }
+    impl_one! {
+        fn clear_head_due(&mut self, head_due: &mut Option<tokio::time::Instant>) { if std::mem::take(&mut self.saw_head) { *head_due = None; } }
+        fn release_held(&self, len: usize) { self.held_body_bytes.set(self.held_body_bytes.get().saturating_sub(len)); }
+        fn take(&mut self, event: Event<'_>) { self.take_at(event, Instant::now()); }
     }
 
     fn next_body_deadline(&self, read_timeout: Duration) -> Option<tokio::time::Instant> {
@@ -850,11 +815,6 @@ impl Inbox {
             .min()
     }
 
-    fn release_held(&self, len: usize) {
-        self.held_body_bytes
-            .set(self.held_body_bytes.get().saturating_sub(len));
-    }
-
     fn recycle(&mut self, mut request: Request) {
         request.budget_charge.release();
         request.body = Vec::new();
@@ -863,10 +823,6 @@ impl Inbox {
             (request.over, request.budget_exhausted) = (false, false);
             self.spare = Some(request);
         }
-    }
-
-    fn take(&mut self, event: Event<'_>) {
-        self.take_at(event, Instant::now());
     }
 
     fn take_at(&mut self, event: Event<'_>, now: Instant) {
@@ -1676,14 +1632,9 @@ struct H2Shared {
 }
 
 impl H2Shared {
-    fn drain_credits(&mut self, inbox: &mut Inbox) {
-        for (stream, credit) in inbox.credits.drain(..) {
-            self.session.consumed(stream, credit, &mut self.out);
-        }
-    }
-    fn note(&mut self, flow: Flow) {
-        self.close |= flow.close;
-        self.wake = sooner(self.wake, flow.wake);
+    impl_one! {
+        fn drain_credits(&mut self, inbox: &mut Inbox) { for (stream, credit) in inbox.credits.drain(..) { self.session.consumed(stream, credit, &mut self.out); } }
+        fn note(&mut self, flow: Flow) { self.close |= flow.close; self.wake = sooner(self.wake, flow.wake); }
     }
     fn closed_for(&self, stream: u64) -> Result<(), String> {
         if self.write_err || self.reset_streams.contains(&stream) {
@@ -2312,9 +2263,13 @@ impl Upstream {
         }
     }
 
-    /// Whether this connection completed its exchange cleanly and can carry another request.
-    pub fn reusable(&self) -> bool {
-        !self.closed && self.ended && self.input.is_empty() && self.out.is_empty()
+    impl_one! {
+        /// Whether this connection completed its exchange cleanly and can carry another request.
+        pub fn reusable(&self) -> bool { !self.closed && self.ended && self.input.is_empty() && self.out.is_empty() }
+        fn apply_flow(&mut self, flow: Flow) { self.wake = sooner(self.wake, flow.wake); self.closed |= flow.close || flow.no_new; }
+        /// Whether the upstream transport session declared `S_MULTIPLEX`.
+        #[must_use]
+        pub fn is_multiplex(&self) -> bool { self.session.multiplex() }
     }
 
     /// Dials `host:port` under `reach` (with optional explicit wire protocol `h2c`/`h2`).
@@ -2389,11 +2344,6 @@ impl Upstream {
         })
     }
 
-    fn apply_flow(&mut self, flow: Flow) {
-        self.wake = sooner(self.wake, flow.wake);
-        self.closed |= flow.close || flow.no_new;
-    }
-
     async fn emit_open(&mut self, bits: u32, parts: &[&[u8]]) -> Result<(), String> {
         self.ended = false;
         self.stream = 0;
@@ -2431,12 +2381,6 @@ impl Upstream {
     /// Ends the open request body cleanly (`E_END`).
     pub async fn end_stream(&mut self) -> Result<(), String> {
         self.emit_on(t::E_END, 0, &[&[]]).await
-    }
-
-    /// Whether the upstream transport session declared `S_MULTIPLEX`.
-    #[must_use]
-    pub fn is_multiplex(&self) -> bool {
-        self.session.multiplex()
     }
 
     /// Sends `E_CLOSE` with `reason` (CR_*) on stream 0 and closes the connection.

@@ -134,9 +134,20 @@ impl_proxy_debug!(struct Transport, Plane, Auth);
 impl_proxy_debug!(tuple Secret, Hook, Export);
 
 impl Transport {
-    /// `--validate`'s open of `image` as the transport named `name` (rc1's DRY_RUN check): its CHECK alone.
-    pub fn check(image: &Image, name: &str) -> Result<Vec<String>, Refusal> {
-        image.check::<t::Marker>(name, b"{}", Accept::default())
+    impl_one! {
+        /// `--validate`'s open of `image` as the transport named `name` (rc1's DRY_RUN check): its CHECK alone.
+        pub fn check(image: &Image, name: &str) -> Result<Vec<String>, Refusal> { image.check::<t::Marker>(name, b"{}", Accept::default()) }
+        /// Whether this transport declared `D_MESSAGES` (framed message stream).
+        #[must_use]
+        pub fn messages(&self) -> bool { self.messages }
+        fn describe_bytes(image: &Image) -> Option<Vec<u8>> { (image.kind == KindCode::Transport).then(|| image.describe().ok()).flatten() }
+        /// The first ALPN id this transport offered on `ROLE_CLIENT`, if any.
+        #[must_use]
+        pub fn alpn(&self) -> Option<&str> { self.alpn.as_deref() }
+        /// The client role's default lines (`accept: */*` for transport-http).
+        pub fn defaults(&self) -> impl Iterator<Item = (&str, &[u8])> { self.defaults.iter().map(|(n, v)| (&**n, &**v)) }
+        /// The bound SDK transport proxy (for datagram/media sessions).
+        pub fn proxy(&self) -> &Proxy { &self.proxy }
     }
 
     /// Opens `image` as the transport named `name`, with its default settings.
@@ -168,18 +179,6 @@ impl Transport {
         })
     }
 
-    /// Whether this transport declared `D_MESSAGES` (framed message stream).
-    #[must_use]
-    pub fn messages(&self) -> bool {
-        self.messages
-    }
-
-    fn describe_bytes(image: &Image) -> Option<Vec<u8>> {
-        (image.kind == KindCode::Transport)
-            .then(|| image.describe().ok())
-            .flatten()
-    }
-
     /// The `D_SCHEME` scheme names declared by a transport `image`.
     #[must_use]
     pub fn schemes(image: &Image) -> Vec<String> {
@@ -190,12 +189,6 @@ impl Transport {
                 |d| d.schemes.iter().map(|s| s.scheme.to_string()).collect(),
             )
         })
-    }
-
-    /// The first ALPN id this transport offered on `ROLE_CLIENT`, if any.
-    #[must_use]
-    pub fn alpn(&self) -> Option<&str> {
-        self.alpn.as_deref()
     }
 
     /// The `D_UPGRADE_WORD` words declared by a transport `image`.
@@ -218,16 +211,6 @@ impl Transport {
             .flatten()
             .find(|r| r.tag == t::tag::D_PROTOCOL)
             .and_then(|r| r.text().ok().map(str::to_owned))
-    }
-
-    /// The client role's default lines (`accept: */*` for transport-http).
-    pub fn defaults(&self) -> impl Iterator<Item = (&str, &[u8])> {
-        self.defaults.iter().map(|(n, v)| (&**n, &**v))
-    }
-
-    /// The bound SDK transport proxy (for datagram/media sessions).
-    pub fn proxy(&self) -> &Proxy {
-        &self.proxy
     }
 }
 
@@ -594,107 +577,62 @@ impl Plane {
         image.check::<p::Marker>(name, settings, accept)
     }
 
-    /// The image's describe items (routes, provider schema, protocol auth).
-    pub fn describe(&self) -> Records<'_> {
-        Records::new(&self.describe)
+    impl_one! {
+        /// The image's describe items (routes, provider schema, protocol auth).
+        pub fn describe(&self) -> Records<'_> { Records::new(&self.describe) }
+        /// The ADDED plane items the image's revision may state (its answers are judged under them).
+        pub fn additions(&self) -> Additions { self.additions }
+        /// Capacity names declared via `D_WANT_KEY` (valid keys for `W_NEEDS`).
+        pub fn want_keys(&self) -> &[Box<str>] { &self.want_keys }
+        /// Hook projection field names declared via `D_PROJECT_KEY`.
+        #[must_use]
+        pub fn project_keys(&self) -> &[Box<str>] { &self.project_keys }
+        /// Projected content document type declared via `D_CONTENT_TYPE`.
+        #[must_use]
+        pub fn content_type(&self) -> Option<&str> { self.content_type.as_deref() }
+        /// Output document type declared via `D_OUTPUT_CONTENT_TYPE`.
+        #[must_use]
+        pub fn output_content_type(&self) -> Option<&str> { self.output_content_type.as_deref() }
+        /// Label facts declared via `D_FACT_KEY` with `FK_LABEL`: `(key, name)`.
+        #[must_use]
+        pub fn label_facts(&self) -> &[(u32, Box<str>)] { &self.label_facts }
+        /// A buffer for one plane call's answer.
+        pub fn buffer() -> HostOut { BufQueues::global().acquire(OUT_MAX) }
     }
+}
 
-    /// The ADDED plane items the image's revision may state (its answers are judged under them).
-    pub fn additions(&self) -> Additions {
-        self.additions
+macro_rules! plane_fwd {
+    ($($(#[$m:meta])* fn $f:ident<$o:lifetime>(&self $(, $a:ident: $t:ty)*) -> $r:ty;)*) => {
+        $($(#[$m])* pub fn $f<$o>(&self, buf: &$o mut HostOut $(, $a: $t)*) -> Result<$r, String> {
+            self.proxy.$f(buf $(, $a)*).map_err(|e| format!("{}: {e:?}", stringify!($f)))
+        })*
+    };
+    (sess $($(#[$m:meta])* fn $f:ident<$o:lifetime>($($a:ident: $t:ty),*) -> $r:ty;)*) => {
+        $($(#[$m])* pub fn $f<$o>(session: &mut p::SessionHandle, buf: &$o mut HostOut $(, $a: $t)*) -> Result<$r, String> {
+            session.$f(buf $(, $a)*).map_err(|e| format!("{}: {e:?}", stringify!($f)))
+        })*
+    };
+}
+
+impl Plane {
+    plane_fwd! {
+        /// `request`: opens the request's session (none when the plane answered without one).
+        fn request<'o>(&self, req: &PlaneReq<'_>, body: &[u8]) -> (Option<p::SessionHandle>, Answer<'o>);
+        /// `probe` (FB_PROBES): opens one health probe of `target`'s member; its answer states the probe request.
+        fn probe<'o>(&self, target: &Target<'_>) -> (Option<p::SessionHandle>, Answer<'o>);
+        /// `render` (sessionless): a core decision in the client's protocol, `what` RENDER_REFUSAL (arg = one REFUSAL)
+        /// or RENDER_CATALOG (arg = CAT_MEMBER*).
+        fn render<'o>(&self, req: &PlaneReq<'_>, what: u32, arg: &[u8]) -> Answer<'o>;
+        /// `demux`: pure routing of one inbound channel message.
+        fn demux<'o>(&self, key: &str, msg: &[u8]) -> Answer<'o>;
     }
-
-    /// Capacity names declared via `D_WANT_KEY` (valid keys for `W_NEEDS`).
-    pub fn want_keys(&self) -> &[Box<str>] {
-        &self.want_keys
-    }
-
-    /// Hook projection field names declared via `D_PROJECT_KEY`.
-    #[must_use]
-    pub fn project_keys(&self) -> &[Box<str>] {
-        &self.project_keys
-    }
-
-    /// Projected content document type declared via `D_CONTENT_TYPE`.
-    #[must_use]
-    pub fn content_type(&self) -> Option<&str> {
-        self.content_type.as_deref()
-    }
-
-    /// Output document type declared via `D_OUTPUT_CONTENT_TYPE`.
-    #[must_use]
-    pub fn output_content_type(&self) -> Option<&str> {
-        self.output_content_type.as_deref()
-    }
-
-    /// Label facts declared via `D_FACT_KEY` with `FK_LABEL`: `(key, name)`.
-    #[must_use]
-    pub fn label_facts(&self) -> &[(u32, Box<str>)] {
-        &self.label_facts
-    }
-
-    /// A buffer for one plane call's answer.
-    pub fn buffer() -> HostOut {
-        BufQueues::global().acquire(OUT_MAX)
-    }
-
-    /// `request`: opens the request's session (none when the plane answered without one).
-    pub fn request<'o>(
-        &self,
-        buf: &'o mut HostOut,
-        req: &PlaneReq<'_>,
-        body: &[u8],
-    ) -> Result<(Option<p::SessionHandle>, Answer<'o>), String> {
-        self.proxy
-            .request(buf, req, body)
-            .map_err(|e| format!("request: {e:?}"))
-    }
-
-    /// `probe` (FB_PROBES): opens one health probe of `target`'s member; its answer states the probe request.
-    pub fn probe<'o>(
-        &self,
-        buf: &'o mut HostOut,
-        target: &Target<'_>,
-    ) -> Result<(Option<p::SessionHandle>, Answer<'o>), String> {
-        self.proxy
-            .probe(buf, target)
-            .map_err(|e| format!("probe: {e:?}"))
-    }
-
-    /// `render` (sessionless): a core decision in the client's protocol, `what` RENDER_REFUSAL (arg = one REFUSAL)
-    /// or RENDER_CATALOG (arg = CAT_MEMBER*).
-    pub fn render<'o>(
-        &self,
-        buf: &'o mut HostOut,
-        req: &PlaneReq<'_>,
-        what: u32,
-        arg: &[u8],
-    ) -> Result<Answer<'o>, String> {
-        self.proxy
-            .render(buf, req, what, arg)
-            .map_err(|e| format!("render: {e:?}"))
-    }
-
-    /// `upstream`: encodes exchange 0 of one attempt.
-    pub fn upstream<'o>(
-        session: &mut p::SessionHandle,
-        buf: &'o mut HostOut,
-        target: &Target<'_>,
-    ) -> Result<Answer<'o>, String> {
-        session
-            .upstream(buf, target)
-            .map_err(|e| format!("upstream: {e:?}"))
-    }
-
-    /// `rewrite`: hands a hook's rewritten conversation/content document back to the plane.
-    pub fn rewrite<'o>(
-        session: &mut p::SessionHandle,
-        buf: &'o mut HostOut,
-        conversation: &[u8],
-    ) -> Result<Answer<'o>, String> {
-        session
-            .rewrite(buf, conversation)
-            .map_err(|e| format!("rewrite: {e:?}"))
+    plane_fwd! { sess
+        /// `upstream`: encodes exchange 0 of one attempt.
+        fn upstream<'o>(target: &Target<'_>) -> Answer<'o>;
+        /// `rewrite`: hands a hook's rewritten conversation/content document back to the plane.
+        fn rewrite<'o>(conversation: &[u8]) -> Answer<'o>;
+        /// `channel`: prepares a stdio command channel on a session.
+        fn channel<'o>(target: &Target<'_>) -> Answer<'o>;
     }
 
     /// `piece`: bytes or core events for exchange 0.
@@ -722,37 +660,11 @@ impl Plane {
             .map_err(|e| format!("piece: {e:?}"))
     }
 
-    /// Method bitmask declared by this plane image (`M_*` bits).
-    pub fn methods(&self) -> u64 {
-        self.proxy.instance().methods
-    }
-
-    /// `demux`: pure routing of one inbound channel message.
-    pub fn demux<'o>(
-        &self,
-        buf: &'o mut HostOut,
-        key: &str,
-        msg: &[u8],
-    ) -> Result<Answer<'o>, String> {
-        self.proxy
-            .demux(buf, key, msg)
-            .map_err(|e| format!("demux: {e:?}"))
-    }
-
-    /// `channel`: prepares a stdio command channel on a session.
-    pub fn channel<'o>(
-        session: &mut p::SessionHandle,
-        buf: &'o mut HostOut,
-        target: &Target<'_>,
-    ) -> Result<Answer<'o>, String> {
-        session
-            .channel(buf, target)
-            .map_err(|e| format!("channel: {e:?}"))
-    }
-
-    /// `end`: the request is over; the session is consumed.
-    pub fn end(session: p::SessionHandle, buf: &mut HostOut) -> Result<Answer<'_>, String> {
-        session.end(buf).map_err(|e| format!("end: {e:?}"))
+    impl_one! {
+        /// Method bitmask declared by this plane image (`M_*` bits).
+        pub fn methods(&self) -> u64 { self.proxy.instance().methods }
+        /// `end`: the request is over; the session is consumed.
+        pub fn end(session: p::SessionHandle, buf: &mut HostOut) -> Result<Answer<'_>, String> { session.end(buf).map_err(|e| format!("end: {e:?}")) }
     }
 
     /// `admin`: cold administrative call (`ADMIN_TICK`, `ADMIN_CARRIER_END`).
@@ -945,29 +857,19 @@ impl Auth {
         }))
     }
 
-    /// The route method bits on which this auth image may answer `RSP_STATUS`, when it declares `D_RESPONDER`.
-    #[must_use]
-    pub fn responder(&self) -> Option<u32> {
-        self.responder
-    }
-
-    /// The image's declared fact bits (`FB_*`).
-    #[must_use]
-    pub fn facts(&self) -> u64 {
-        self.facts
-    }
-
-    /// The endpoints its CHECK froze.
-    pub fn frozen(&self) -> &[Endpoint] {
-        &self.frozen
-    }
-
-    /// The issued kind the operator granted it, when it holds one.
-    pub fn granted_kind(&self) -> Option<&str> {
-        self.issued
-            .as_ref()
-            .filter(|_| self.granted)
-            .map(|(kind, _)| &**kind)
+    impl_one! {
+        /// The route method bits on which this auth image may answer `RSP_STATUS`, when it declares `D_RESPONDER`.
+        #[must_use]
+        pub fn responder(&self) -> Option<u32> { self.responder }
+        /// The image's declared fact bits (`FB_*`).
+        #[must_use]
+        pub fn facts(&self) -> u64 { self.facts }
+        /// The endpoints its CHECK froze.
+        pub fn frozen(&self) -> &[Endpoint] { &self.frozen }
+        /// The issued kind the operator granted it, when it holds one.
+        pub fn granted_kind(&self) -> Option<&str> { self.issued.as_ref().filter(|_| self.granted).map(|(kind, _)| &**kind) }
+        /// Masks `value` (bound to secret handle `handle`) in everything the instance logs or fails with.
+        pub fn masking(&self, handle: u32, value: &[u8]) { self.proxy.instance().scrub.register(handle, &[value]); }
     }
 
     /// `verify` (sync, pure compute) of one request head: `headers` are the head's lines as received. An ISSUED_WANTED
@@ -1202,11 +1104,6 @@ impl Auth {
         Self::finish_auth(&owned, |r| acodec::decode_frame(r, payload.len()))
     }
 
-    /// Masks `value` (bound to secret handle `handle`) in everything the instance logs or fails with.
-    pub fn masking(&self, handle: u32, value: &[u8]) {
-        self.proxy.instance().scrub.register(handle, &[value]);
-    }
-
     /// `outbound` presenting a caller connection's stored grant (`O_CALLER_GRANT`).
     pub async fn outbound_grant<N: Needs>(
         &self,
@@ -1331,11 +1228,9 @@ impl Secret {
         })
     }
 
-    pub fn meta(&self) -> &SecretMeta {
-        &self.meta
-    }
-    pub fn name(&self) -> &str {
-        &self.proxy.instance().name
+    impl_one! {
+        pub fn meta(&self) -> &SecretMeta { &self.meta }
+        pub fn name(&self) -> &str { &self.proxy.instance().name }
     }
 
     /// Resolves one reference (`settings_json`) through the ABI with cycle guard on `stack`.
@@ -1480,16 +1375,11 @@ impl Hook {
         })
     }
 
-    pub fn meta(&self) -> &HookMeta {
-        &self.meta
-    }
-    pub fn name(&self) -> &str {
-        &self.proxy.instance().name
-    }
-
-    /// Validates revision and `D_POINTS` for binding at `STAGE_SEND` / `STAGE_OUTPUT`.
-    pub fn validate_send_output(&self, tap: bool) -> Result<(), hcodec::SendOutputBind> {
-        hcodec::bind_send_output(self.meta.points, self.meta.revision, tap)
+    impl_one! {
+        pub fn meta(&self) -> &HookMeta { &self.meta }
+        pub fn name(&self) -> &str { &self.proxy.instance().name }
+        /// Validates revision and `D_POINTS` for binding at `STAGE_SEND` / `STAGE_OUTPUT`.
+        pub fn validate_send_output(&self, tap: bool) -> Result<(), hcodec::SendOutputBind> { hcodec::bind_send_output(self.meta.points, self.meta.revision, tap) }
     }
 
     fn decode_outcome(&self, point: u32, answer: &Answer<'_>) -> Result<HookOutcome, String> {
@@ -1696,11 +1586,10 @@ impl Export {
         Ok(Self { proxy, meta, bound })
     }
 
-    pub fn meta(&self) -> &ExportMeta {
-        &self.meta
-    }
-    pub fn name(&self) -> &str {
-        &self.proxy.instance().name
+    impl_one! {
+        pub fn meta(&self) -> &ExportMeta { &self.meta }
+        pub fn name(&self) -> &str { &self.proxy.instance().name }
+        fn err(&self, what: &str, detail: impl std::fmt::Display) -> Refusal { refused(format!("export '{}' {what}: {detail}", self.name())) }
     }
 
     fn driver(&self) -> Driver<'_, crate::needs::Bound> {
@@ -1712,10 +1601,6 @@ impl Export {
             CallStack::default(),
         );
         Driver::new(&self.bound, c)
-    }
-
-    fn err(&self, what: &str, detail: impl std::fmt::Display) -> Refusal {
-        refused(format!("export '{}' {what}: {detail}", self.name()))
     }
 
     /// Sync pull render (`M_RENDER`): encodes `families` via `xcodec::encode_snapshot`, returns `(content_type, body)`.
