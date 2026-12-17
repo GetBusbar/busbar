@@ -356,6 +356,8 @@ pub struct Ledger {
     intake: Mutex<Vec<(Unit, u64)>>,
     /// The plane audit rows sealed units carried, awaiting the notary's journal write ([`PlaneRow`]).
     plane_rows: Mutex<Vec<PlaneRow>>,
+    /// Active notary plane-row journal writes; readers wait until zero before returning `GET /audit`.
+    plane_draining: (Mutex<usize>, std::sync::Condvar),
     /// Count of units currently waiting in `intake`.
     intake_len: AtomicUsize,
     /// True while a drain is committing an intake batch into `state`.
@@ -564,32 +566,9 @@ fn emit_unit_traces(hub: &crate::export::ExportHub, unit: &Unit) {
     }
 }
 
-fn win_get(map: &BTreeMap<String, Vec<(u64, u128)>>, g: &str, at: usize, start: u64) -> u128 {
-    map.get(g)
-        .and_then(|slots| slots.get(at))
-        .filter(|(since, _)| *since == start)
-        .map_or(0, |(_, v)| *v)
-}
-
-fn win_add(
-    map: &mut BTreeMap<String, Vec<(u64, u128)>>,
-    g: &str,
-    at: usize,
-    start: u64,
-    delta: u128,
-) {
-    let slots = match map.get_mut(g) {
-        Some(slots) => slots,
-        None => map.entry(g.to_owned()).or_default(),
-    };
-    if slots.len() <= at {
-        slots.resize(at + 1, (0, 0));
-    }
-    let slot = &mut slots[at];
-    if slot.0 != start {
-        *slot = (start, 0);
-    }
-    slot.1 = slot.1.saturating_add(delta);
+impl_one! {
+    fn win_get(map: &BTreeMap<String, Vec<(u64, u128)>>, g: &str, at: usize, start: u64) -> u128 { map.get(g).and_then(|s| s.get(at)).filter(|(since, _)| *since == start).map_or(0, |(_, v)| *v) }
+    fn win_add(map: &mut BTreeMap<String, Vec<(u64, u128)>>, g: &str, at: usize, start: u64, delta: u128) { let slots = match map.get_mut(g) { Some(s) => s, None => map.entry(g.to_owned()).or_default() }; if slots.len() <= at { slots.resize(at + 1, (0, 0)); } let slot = &mut slots[at]; if slot.0 != start { *slot = (start, 0); } slot.1 = slot.1.saturating_add(delta); }
 }
 
 impl Ledger {
@@ -1215,19 +1194,36 @@ impl Ledger {
     /// request path (a sync journal write blocks the serving runtime's thread on its store round trips).
     pub(super) async fn drain_intake(&self) {
         self.flush_intake();
-        let rows = std::mem::take(&mut *lock(&self.plane_rows));
+        let rows = {
+            let mut active = lock(&self.plane_draining.0);
+            let rows = std::mem::take(&mut *lock(&self.plane_rows));
+            if !rows.is_empty() {
+                *active += 1;
+            }
+            rows
+        };
+        if rows.is_empty() {
+            return;
+        }
+        struct Done<'a>(&'a (Mutex<usize>, std::sync::Condvar));
+        impl Drop for Done<'_> {
+            fn drop(&mut self) {
+                *lock(&self.0 .0) -= 1;
+                self.0 .1.notify_all();
+            }
+        }
+        let _done = Done(&self.plane_draining);
         for row in &rows {
             self.admin_typed_async(&plane_row(row)).await;
         }
     }
 
-    /// Sends the chain's tip line to the `STREAM_AUDIT` exporter, when one is attached.
-    fn export_tip(&self, chain: &chain::Chain) {
-        if let Some(sink) = self.audit_sink.load().as_deref() {
-            if let Some(ev) = chain.event(chain.seq, self.boot_nonce.to_be_bytes()) {
-                sink.send(ev);
-            }
-        }
+    impl_one! {
+        /// Synchronizes `GET /audit` with queued and in-flight notary plane audit writes so every sealed unit's
+        /// plane-emitted evidence is visible before the page is read (PERF-1-AUDIT C.2).
+        pub(super) fn drain_plane_rows(&self) { self.flush_intake(); loop { let rows = std::mem::take(&mut *lock(&self.plane_rows)); if !rows.is_empty() { rows.iter().for_each(|r| self.admin_typed(&plane_row(r))); continue; } let mut active = lock(&self.plane_draining.0); if *active == 0 { break; } while *active > 0 { active = self.plane_draining.1.wait(active).unwrap_or_else(std::sync::PoisonError::into_inner); } } }
+        /// Sends the chain's tip line to the `STREAM_AUDIT` exporter, when one is attached.
+        fn export_tip(&self, chain: &chain::Chain) { let Some(sink) = self.audit_sink.load_full() else { return; }; if let Some(ev) = chain.event(chain.seq, self.boot_nonce.to_be_bytes()) { sink.send(ev); } }
     }
 
     fn era_at(staged: &[prices::Entry], book: &prices::Book, at_ms: u64) -> Option<(u64, String)> {
@@ -2621,6 +2617,41 @@ mod tests {
         assert!(
             page.contains("plane-usage-unread"),
             "GET /audit must drain queued plane audit rows: {page}"
+        );
+    }
+
+    #[test]
+    fn audit_query_waits_for_in_flight_notary_plane_row_drain() {
+        let (store, held) = crate::journal::fixture::store("plane-drain-race");
+        let ledger = Arc::new(Ledger::new(Vec::new(), Vec::new()));
+        ledger.attach_journal_store(store).expect("attach");
+        ledger.notary_live.store(true, Ordering::Release);
+        ledger.seal(Unit {
+            instance: "plane-a".into(),
+            status: 200,
+            arrived_ms: now_ms(),
+            plane_audits: vec![(
+                busbar_plugin_sdk::plane::AUDIT_DEGRADED,
+                "egress.control_unrepresentable".into(),
+                "plane-a".into(),
+            )],
+            ..Unit::default()
+        });
+        let (arrived, go) = lock(&held).hold();
+        let l_drain = Arc::clone(&ledger);
+        let drain_t = std::thread::spawn(move || {
+            crate::journal::fixture::run(l_drain.drain_intake());
+        });
+        arrived.recv().expect("notary paused mid-store-write");
+        let l_audit = Arc::clone(&ledger);
+        let audit_t = std::thread::spawn(move || l_audit.audit("limit=100").expect("audit"));
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        go.send(()).expect("release notary write");
+        drain_t.join().expect("drain join");
+        let page = audit_t.join().expect("audit join");
+        assert!(
+            page.contains("egress.control_unrepresentable"),
+            "GET /audit must wait for an in-flight notary plane_rows write: {page}"
         );
     }
 }
