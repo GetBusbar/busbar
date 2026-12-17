@@ -5158,4 +5158,59 @@ mod tests {
         assert!(ru4.money);
         assert_eq!(rc4, vec![("input".to_owned(), 5_000_000)]);
     }
+
+    #[test]
+    fn rv_accept_refuses_anonymous_and_unverified_callers() {
+        let grants = Grants::stated([("allowed_streams", vec!["realtime".to_owned()])]);
+        let key = crate::authn::Principal::Key {
+            id: "k1".into(),
+            admin: None,
+            held: crate::authn::Held {
+                g: "1".into(),
+                exp: 0,
+            },
+        };
+        assert!(!rv_accept_allowed(
+            None,
+            None,
+            &grants,
+            "streams",
+            Some("realtime")
+        ));
+        assert!(!rv_accept_allowed(
+            None,
+            Some(&crate::authn::Principal::Anonymous),
+            &grants,
+            "streams",
+            Some("realtime")
+        ));
+        assert!(!rv_accept_allowed(
+            Some("anon"),
+            Some(&crate::authn::Principal::Anonymous),
+            &grants,
+            "streams",
+            Some("realtime")
+        ));
+        assert!(!rv_accept_allowed(
+            Some("alice"),
+            None,
+            &grants,
+            "streams",
+            Some("realtime")
+        ));
+        assert!(rv_accept_allowed(
+            Some("alice"),
+            Some(&key),
+            &grants,
+            "streams",
+            Some("realtime")
+        ));
+        assert!(!rv_accept_allowed(
+            Some("alice"),
+            Some(&key),
+            &grants,
+            "streams",
+            Some("other")
+        ));
+    }
 }
