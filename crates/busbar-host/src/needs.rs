@@ -780,8 +780,7 @@ impl Bound {
         let plaintext = self.accept.0 & Accept::PLAINTEXT != 0;
         let (_, host, _, _, _) = parse_fetch_url(n.url, plaintext).ok_or(NeedErr::Denied)?;
         // rc1's admission: the class the plugin states, a private-reach one to a frozen endpoint only;
-        // `outbound.block_private_addresses: false` admits private/loopback destinations for provider egress, never for
-        // open-web (88-multi-tenant M2: a request-derived URL reaches a private address only by `private_reach`).
+        // `outbound.block_private_addresses: false` admits private/loopback destinations for plugin egress.
         let reach = effective_reach(
             admitted_with_consent(
                 &self.frozen,
@@ -1121,7 +1120,7 @@ fn effective_reach(reach: Reach, allow_private: bool, egress: u32) -> Reach {
     if allow_private
         && matches!(
             egress,
-            eg::DEFAULT | eg::PROVIDER | eg::OPERATOR_INFRASTRUCTURE
+            eg::DEFAULT | eg::PROVIDER | eg::OPEN_WEB | eg::OPERATOR_INFRASTRUCTURE
         )
     {
         Reach::Private

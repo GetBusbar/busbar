@@ -50,17 +50,8 @@ fn reject(hook: Option<&str>, status: u16, message: impl Into<String>) -> HookRe
     }
 }
 
-fn verb_reject(
-    hook: Option<&str>,
-    expose: bool,
-    out: &busbar_host::kinds::HookOutcome,
-) -> HookReject {
-    let msg = if expose {
-        out.message.as_deref().unwrap_or(POLICY_REFUSED_MSG)
-    } else {
-        POLICY_REFUSED_MSG
-    };
-    reject(hook, out.reject_status.unwrap_or(403), msg)
+impl_one! {
+    fn verb_reject(hook: Option<&str>, expose: bool, out: &busbar_host::kinds::HookOutcome) -> HookReject { reject(hook, out.reject_status.unwrap_or(403), if expose { out.message.as_deref().unwrap_or(POLICY_REFUSED_MSG) } else { POLICY_REFUSED_MSG }) }
 }
 
 const POLICY_REFUSED_MSG: &str = "the request was refused by policy";
@@ -73,6 +64,7 @@ pub struct RouteView<'a> {
     pub project_facts: &'a [(u32, ProjectFact)],
     pub project_fields: &'a [(String, String)],
     pub child: Option<ChildContext<'a>>,
+    pub group: Option<&'a str>,
     pub skip_gates: Option<&'a [&'a str]>,
 }
 
@@ -102,11 +94,13 @@ struct BoundHook {
     output_overlap_bytes: usize,
     expose_message: bool,
     global: bool,
+    groups: Vec<String>,
     child_dispatch: Option<Arc<HookChildDispatch>>,
 }
 
-fn is_active(bound: &BoundHook, attached: &[&str]) -> bool {
-    bound.global || attached.iter().any(|&name| name == bound.name)
+impl_one! {
+    fn is_active(bound: &BoundHook, attached: &[&str]) -> bool { bound.global || attached.iter().any(|&name| name == bound.name) }
+    fn in_scope(bound: &BoundHook, attached: &[&str], group: Option<&str>) -> bool { is_active(bound, attached) && (bound.groups.is_empty() || group.is_some_and(|g| bound.groups.iter().any(|x| x == g))) }
 }
 
 struct TapJob {
@@ -347,50 +341,25 @@ impl HookRuntime {
             output_overlap_bytes: def.output_overlap_bytes,
             expose_message: def.expose_message,
             global: def.global,
+            groups: def.groups.clone(),
             child_dispatch: def.child_dispatch.clone().map(Arc::new),
         })
     }
 
-    #[must_use]
-    pub fn has_route_work(&self, strategy: Option<&str>, attached: &[&str]) -> bool {
-        self.route_gates.iter().any(|b| is_active(b, attached))
-            || strategy.is_some_and(|w| self.word_hooks.contains_key(w))
-            || attached.iter().any(|&w| self.word_hooks.contains_key(w))
-    }
-
-    /// Whether any route gate (global, section, or any entry/set) requests request-body projection (`RQ_PROJECT`).
-    #[must_use]
-    pub fn has_project_work(&self, attached: &[&str]) -> bool {
-        self.route_gates
-            .iter()
-            .any(|b| is_active(b, attached) && b.grant != HookGrant::None)
-    }
-
-    #[must_use]
-    pub fn has_send_work(&self, attached: &[&str]) -> bool {
-        self.send_gates.iter().any(|b| is_active(b, attached))
-            || self.send_taps.iter().any(|b| is_active(b, attached))
-    }
-
-    #[must_use]
-    pub fn has_output_work(&self, attached: &[&str]) -> bool {
-        self.output_gates.iter().any(|b| is_active(b, attached))
-            || self.output_taps.iter().any(|b| is_active(b, attached))
-    }
-
-    #[must_use]
-    pub fn has_notify_work(&self, attached: &[&str]) -> bool {
-        self.notify_taps.iter().any(|b| is_active(b, attached))
-    }
-
-    #[must_use]
-    pub fn max_output_overlap(&self, attached: &[&str]) -> usize {
-        self.output_gates
-            .iter()
-            .filter(|b| is_active(b, attached))
-            .map(|h| h.output_overlap_bytes)
-            .max()
-            .unwrap_or(0)
+    impl_one! {
+        #[must_use]
+        pub fn has_route_work(&self, strategy: Option<&str>, attached: &[&str]) -> bool { self.route_gates.iter().any(|b| is_active(b, attached)) || strategy.is_some_and(|w| self.word_hooks.contains_key(w)) || attached.iter().any(|&w| self.word_hooks.contains_key(w)) }
+        /// Whether any route gate (global, section, or any entry/set) requests request-body projection (`RQ_PROJECT`).
+        #[must_use]
+        pub fn has_project_work(&self, attached: &[&str]) -> bool { self.route_gates.iter().any(|b| is_active(b, attached) && b.grant != HookGrant::None) }
+        #[must_use]
+        pub fn has_send_work(&self, attached: &[&str]) -> bool { self.send_gates.iter().any(|b| is_active(b, attached)) || self.send_taps.iter().any(|b| is_active(b, attached)) }
+        #[must_use]
+        pub fn has_output_work(&self, attached: &[&str]) -> bool { self.output_gates.iter().any(|b| is_active(b, attached)) || self.output_taps.iter().any(|b| is_active(b, attached)) }
+        #[must_use]
+        pub fn has_notify_work(&self, attached: &[&str]) -> bool { self.notify_taps.iter().any(|b| is_active(b, attached)) }
+        #[must_use]
+        pub fn max_output_overlap(&self, attached: &[&str]) -> usize { self.output_gates.iter().filter(|b| is_active(b, attached)).map(|h| h.output_overlap_bytes).max().unwrap_or(0) }
     }
 
     /// Point 1 (`POINT_ROUTE`): invokes matching `D_WORD` strategy hook and any attached route gates.
@@ -408,7 +377,7 @@ impl HookRuntime {
         let hv = hook_view(rv.signals, rv.candidates, None, None);
         let Some(base_view) = encode_view_bytes(&hv, None) else {
             return if let Some(b) = self.route_gates.iter().find(|b| {
-                is_active(b, attached)
+                in_scope(b, attached, rv.group)
                     && !rv.skip_gates.is_some_and(|ran| is_active(b, ran))
                     && b.on_error == HookOnError::FailClosed
             }) {
@@ -467,7 +436,7 @@ impl HookRuntime {
             }
         }
         for bound in self.route_gates.iter().filter(|b| {
-            is_active(b, attached) && !rv.skip_gates.is_some_and(|ran| is_active(b, ran))
+            in_scope(b, attached, rv.group) && !rv.skip_gates.is_some_and(|ran| is_active(b, ran))
         }) {
             let content_slice = (bound.grant != HookGrant::None)
                 .then_some(rv.content)
@@ -561,7 +530,7 @@ impl HookRuntime {
     /// Returns [`HookReject`] if a rewrite gate vetoes the request or fails closed.
     pub async fn rewrite_request(
         &self,
-        attached: &[&str],
+        (attached, group): (&[&str], Option<&str>),
         signals: &[(u32, Vf<'_>)],
         doc: &[u8],
         content_type: Option<&str>,
@@ -569,7 +538,7 @@ impl HookRuntime {
         let mut current = doc.to_vec();
         let mut changed = false;
         for bound in self.route_gates.iter().filter(|b| {
-            is_active(b, attached)
+            in_scope(b, attached, group)
                 && b.grant == HookGrant::Rw
                 && (b.hook.meta().points & (1 << h::POINT_REWRITE) != 0)
         }) {
@@ -683,7 +652,7 @@ impl HookRuntime {
     /// Returns [`HookReject`] if a send gate vetoes the request, attempts an unauthorized rewrite, or fails closed.
     pub async fn gate_send(
         &self,
-        attached: &[&str],
+        (attached, group): (&[&str], Option<&str>),
         method: &str,
         path: &str,
         wire_format: &str,
@@ -691,7 +660,11 @@ impl HookRuntime {
         resend: bool,
     ) -> Result<bool, HookReject> {
         let mut rewritten = false;
-        for bound in self.send_gates.iter().filter(|b| is_active(b, attached)) {
+        for bound in self
+            .send_gates
+            .iter()
+            .filter(|b| in_scope(b, attached, group))
+        {
             let ms = u64::try_from(bound.timeout.as_millis()).unwrap_or(5000);
             let mut sigs = vec![
                 (h::S_STAGE, Vf::U(h::STAGE_SEND)),
@@ -717,7 +690,14 @@ impl HookRuntime {
                 (h::S_PATH, Vf::Text(path)),
                 (h::S_FINAL, Vf::U(1)),
             ];
-            emit_taps(tx, &self.send_taps, attached, &sigs, body, wire_format);
+            emit_taps(
+                tx,
+                &self.send_taps,
+                (attached, group),
+                &sigs,
+                body,
+                wire_format,
+            );
         }
         Ok(rewritten)
     }
@@ -728,13 +708,17 @@ impl HookRuntime {
     /// Returns [`HookReject`] if an output gate vetoes the response, attempts an unauthorized rewrite, or fails closed.
     pub async fn gate_output(
         &self,
-        attached: &[&str],
+        (attached, group): (&[&str], Option<&str>),
         wire_format: &str,
         prior_tail: &[u8],
         body: &mut Vec<u8>,
         final_window: bool,
     ) -> Result<(), HookReject> {
-        for bound in self.output_gates.iter().filter(|b| is_active(b, attached)) {
+        for bound in self
+            .output_gates
+            .iter()
+            .filter(|b| in_scope(b, attached, group))
+        {
             let mut sigs = vec![
                 (h::S_STAGE, Vf::U(h::STAGE_OUTPUT)),
                 (h::S_GRANT, Vf::U(grant_u64(bound.grant))),
@@ -759,7 +743,14 @@ impl HookRuntime {
             if final_window {
                 sigs.push((h::S_FINAL, Vf::U(1)));
             }
-            emit_taps(tx, &self.output_taps, attached, &sigs, body, wire_format);
+            emit_taps(
+                tx,
+                &self.output_taps,
+                (attached, group),
+                &sigs,
+                body,
+                wire_format,
+            );
         }
         Ok(())
     }
@@ -767,7 +758,7 @@ impl HookRuntime {
     /// Point 4 (`POINT_NOTIFY`): fire-and-forget post-exchange summary tap.
     pub fn notify_exchange(
         &self,
-        attached: &[&str],
+        (attached, group): (&[&str], Option<&str>),
         status: u16,
         member: Option<&str>,
         outcome: &str,
@@ -775,7 +766,11 @@ impl HookRuntime {
         let Some(tx) = &self.tap_tx else {
             return;
         };
-        for bound in self.notify_taps.iter().filter(|b| is_active(b, attached)) {
+        for bound in self
+            .notify_taps
+            .iter()
+            .filter(|b| in_scope(b, attached, group))
+        {
             let mut sigs = vec![
                 (h::S_STAGE, Vf::U(h::STAGE_RESPONSE)),
                 (h::S_STATUS, Vf::U(u64::from(status))),
@@ -789,32 +784,9 @@ impl HookRuntime {
     }
 }
 
-fn emit_taps(
-    tx: &tokio::sync::mpsc::Sender<TapJob>,
-    taps: &[BoundHook],
-    attached: &[&str],
-    sigs: &[(u32, hcodec::ViewFact<'_>)],
-    body: &[u8],
-    wire_format: &str,
-) {
-    for bound in taps.iter().filter(|b| is_active(b, attached)) {
-        let conv = (bound.grant != HookGrant::None).then_some(body);
-        send_tap(tx, bound, &hook_view(sigs, &[], conv, Some(wire_format)));
-    }
-}
-
-fn send_tap(tx: &tokio::sync::mpsc::Sender<TapJob>, bound: &BoundHook, hv: &hcodec::HookView<'_>) {
-    if let Some(view) = encode_view_bytes(hv, None) {
-        let job = TapJob {
-            hook: Arc::clone(&bound.hook),
-            point: h::POINT_NOTIFY,
-            view,
-            timeout: bound.timeout,
-        };
-        if tx.try_send(job).is_err() {
-            crate::metrics::count("busbar_tap_notifications_dropped_total", &[], 1);
-        }
-    }
+impl_one! {
+    fn emit_taps(tx: &tokio::sync::mpsc::Sender<TapJob>, taps: &[BoundHook], (attached, group): (&[&str], Option<&str>), sigs: &[(u32, hcodec::ViewFact<'_>)], body: &[u8], wire_format: &str) { for bound in taps.iter().filter(|b| in_scope(b, attached, group)) { send_tap(tx, bound, &hook_view(sigs, &[], (bound.grant != HookGrant::None).then_some(body), Some(wire_format))); } }
+    fn send_tap(tx: &tokio::sync::mpsc::Sender<TapJob>, bound: &BoundHook, hv: &hcodec::HookView<'_>) { let Some(view) = encode_view_bytes(hv, None) else { return; }; if tx.try_send(TapJob { hook: Arc::clone(&bound.hook), point: h::POINT_NOTIFY, view, timeout: bound.timeout }).is_err() { crate::metrics::count("busbar_tap_notifications_dropped_total", &[], 1); } }
 }
 
 const fn hook_view<'a>(

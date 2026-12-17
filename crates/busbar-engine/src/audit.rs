@@ -1351,7 +1351,7 @@ impl Ledger {
                 rows.push((outcome, action.clone(), resource.clone(), who, id, at));
             }
         }
-        if self.notary_live.load(Ordering::Acquire) {
+        if self.notary_live.load(Ordering::Acquire) && self.journal_has_store() {
             lock(&self.plane_rows).append(&mut rows);
         }
         rows.iter()

@@ -909,6 +909,10 @@ impl Ledger {
                 _ => {}
             }
         }
+        self.flush_intake();
+        for row in std::mem::take(&mut *lock(&self.plane_rows)) {
+            self.admin_typed(&super::plane_row(&row));
+        }
         if self.journal.resync_if_dirty().is_err() {
             return Err(("store_unavailable", "audit journal resync failed"));
         }
