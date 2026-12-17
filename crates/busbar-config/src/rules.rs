@@ -49,7 +49,7 @@ pub(crate) fn judge(doc: &Value, providers: &[Provider]) -> Judged {
              that anyone who can reach the listener may use to spend the configured provider credentials; {OPEN_RELAY_REMEDY}"
         ));
     }
-    // A hook's unread keys (`groups:` scoping among them) are refused stamped or not: never silently ignored.
+    // A hook's unread keys and invalid stage or group shapes are refused stamped or not: never silently ignored.
     crate::hooks::judge(doc, &mut refusals);
     if stamped {
         auth_keys(doc, &mut refusals);

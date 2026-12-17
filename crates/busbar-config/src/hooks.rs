@@ -58,6 +58,7 @@ pub struct HookDef {
     pub stages: Vec<HookStage>,
     pub tap: bool,
     pub global: bool,
+    pub groups: Vec<String>,
     pub expose_message: bool,
     pub private_reach: Vec<String>,
     pub accept: u8,
@@ -106,34 +107,21 @@ fn parse_child_dispatch(v: &Value) -> Option<HookChildDispatch> {
     })
 }
 
-/// The keys a `hooks.<name>` definition takes (`groups` scoping is not implemented: refused, never ignored).
+/// The keys a `hooks.<name>` definition takes.
 const HOOK_KEYS: &str = "module plugin settings kind mode tap phase phases stage stages prompt grant content \
     user on_error on_empty timeout_ms priority signals output_window_bytes output_overlap_bytes expose_message \
-    global private_reach insecure_transport child_dispatch";
+    global groups private_reach insecure_transport child_dispatch";
 /// The keys naming a hook's stages: one of them, never several.
 const STAGE_KEYS: [&str; 4] = ["stages", "stage", "phase", "phases"];
 /// The stage words a hook's `phase` may name.
 const STAGES: &str =
     "route request routing candidate send pre_send output response notify tap post";
 
-/// A stage word's stage: the one decoder validation and [`parse_stages`] share.
-fn stage_of(word: &str) -> Option<HookStage> {
-    match word {
-        "route" | "request" | "routing" | "candidate" => Some(HookStage::Route),
-        "send" | "pre_send" => Some(HookStage::Send),
-        "output" => Some(HookStage::Output),
-        "response" | "notify" | "tap" | "post" => Some(HookStage::Notify),
-        _ => None,
-    }
-}
-
-/// The words of a hook's stage key (a sequence, or one word).
-fn stage_words(def: &Value) -> Vec<&Value> {
-    let list = STAGE_KEYS.into_iter().find_map(|k| def.get(k));
-    list.map_or_else(Vec::new, |l| {
-        l.as_sequence()
-            .map_or_else(|| vec![l], |s| s.iter().collect())
-    })
+impl_one! {
+    /// A stage word's stage: the one decoder validation and [`parse_stages`] share.
+    fn stage_of(word: &str) -> Option<HookStage> { match word { "route" | "request" | "routing" | "candidate" => Some(HookStage::Route), "send" | "pre_send" => Some(HookStage::Send), "output" => Some(HookStage::Output), "response" | "notify" | "tap" | "post" => Some(HookStage::Notify), _ => None } }
+    /// The words of a hook's stage key (a sequence, or one word).
+    fn stage_words(def: &Value) -> Vec<&Value> { STAGE_KEYS.into_iter().find_map(|k| def.get(k)).map_or_else(Vec::new, |l| l.as_sequence().map_or_else(|| vec![l], |s| s.iter().collect())) }
 }
 
 /// Every `hooks.<name>` key core does not read, every stage word it does not know and a second stage key, refused.
@@ -149,6 +137,14 @@ pub(crate) fn judge(doc: &Value, out: &mut Vec<String>) {
         {
             out.push(format!("{at}: name only one of {}", STAGE_KEYS.join(", ")));
         }
+        if let Some(g) = def.get("groups").filter(|v| !v.is_null()) {
+            let ok = g
+                .as_sequence()
+                .is_some_and(|s| s.iter().all(|v| v.as_str().is_some_and(|s| !s.is_empty())));
+            if !ok {
+                out.push(format!("{at}.groups: expected a list of group names"));
+            }
+        }
         for word in stage_words(def) {
             if word.as_str().and_then(stage_of).is_none() {
                 out.push(format!(
@@ -159,17 +155,8 @@ pub(crate) fn judge(doc: &Value, out: &mut Vec<String>) {
     }
 }
 
-fn parse_stages(def: &Value) -> Vec<HookStage> {
-    let mut out = Vec::new();
-    for stage in stage_words(def)
-        .into_iter()
-        .filter_map(|w| w.as_str().and_then(stage_of))
-    {
-        if !out.contains(&stage) {
-            out.push(stage);
-        }
-    }
-    out
+impl_one! {
+    fn parse_stages(def: &Value) -> Vec<HookStage> { let mut out = Vec::new(); for s in stage_words(def).into_iter().filter_map(|w| w.as_str().and_then(stage_of)) { if !out.contains(&s) { out.push(s); } } out }
 }
 
 /// One `hooks.<name>` definition `def` as the runtime reads it (module default, output gate fail-closed).
@@ -219,16 +206,21 @@ pub fn hook_of(name: &str, def: &Value) -> HookDef {
         .u64_of("output_overlap_bytes")
         .and_then(|v| usize::try_from(v).ok())
         .unwrap_or(256);
-    let global = def.bool_of("global").unwrap_or(false);
-    let expose_message = def.bool_of("expose_message").unwrap_or(false);
-    let private_reach = def
-        .seq_of("private_reach")
-        .into_iter()
-        .flatten()
-        .filter_map(|v| v.as_str().map(str::to_owned))
-        .collect();
-    let accept = def.get("insecure_transport").filter(|v| !v.is_null());
-    let accept = accept
+    let (global, expose_message) = (
+        def.bool_of("global").unwrap_or(false),
+        def.bool_of("expose_message").unwrap_or(false),
+    );
+    let list = |k| {
+        def.seq_of(k)
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .collect()
+    };
+    let (groups, private_reach) = (list("groups"), list("private_reach"));
+    let accept = def
+        .get("insecure_transport")
+        .filter(|v| !v.is_null())
         .and_then(|v| crate::rules::acceptance_at("", v).ok())
         .unwrap_or(0);
     let child_dispatch = def
@@ -246,6 +238,7 @@ pub fn hook_of(name: &str, def: &Value) -> HookDef {
         stages,
         tap,
         global,
+        groups,
         expose_message,
         private_reach,
         accept,
@@ -339,5 +332,29 @@ mod tests {
             .expect("guard");
         assert_eq!(guard.output_overlap_bytes, 256);
         assert_eq!(guard.on_error, HookOnError::FailClosed);
+    }
+
+    #[test]
+    fn hook_groups_scope_is_accepted_and_non_list_is_refused() {
+        let settled = crate::load::read(
+            "config_version: 1\nauth: {chain: [anonymous]}\nhooks:\n\
+             \x20 pii: { module: webrequest, groups: [engineering] }\n",
+        )
+        .expect("settles");
+        assert!(
+            !settled.refusals.iter().any(|r| r.contains("hooks.pii")),
+            "hooks.<name>.groups must be accepted: {:?}",
+            settled.refusals
+        );
+        let bad = crate::load::read(
+            "config_version: 1\nauth: {chain: [anonymous]}\nhooks:\n\
+             \x20 pii: { module: webrequest, groups: 123 }\n",
+        )
+        .expect("settles");
+        assert!(
+            bad.refusals.iter().any(|r| r.contains("hooks.pii")),
+            "non-list hooks.<name>.groups must be refused: {:?}",
+            bad.refusals
+        );
     }
 }
