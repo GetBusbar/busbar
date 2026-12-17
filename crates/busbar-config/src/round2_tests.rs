@@ -1,0 +1,219 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! Round 2 hardening: config that used to settle with a silently dropped or wrongly widened meaning is refused
+//! (or read as written) at load.
+
+use busbar_plugin_sdk::yaml::Value;
+
+const HEAD: &str = "config_version: 1\nlisten: \"127.0.0.1:1\"\n";
+
+fn bare(text: &str) -> crate::Settled {
+    crate::load::read(&format!("{HEAD}{text}")).expect("settles")
+}
+
+fn settled(text: &str) -> crate::Settled {
+    bare(&format!("auth: {{chain: [anonymous]}}\n{text}"))
+}
+
+fn says(settled: &crate::Settled, word: &str) -> bool {
+    settled.refusals.iter().any(|r| r.contains(word))
+}
+
+fn doc(text: &str) -> Value {
+    busbar_plugin_sdk::yaml::from_str(text).expect("a document")
+}
+
+#[test]
+fn only_a_plaintext_acceptance_accepts_plaintext_and_a_null_or_malformed_one_is_refused() {
+    let provider = |acceptance: &str| {
+        let s = settled(&format!(
+            "providers:\n  x:\n    base_url: \"https://a.example\"\n    api_key: none\n    \
+             insecure_transport: {acceptance}\n"
+        ));
+        let p = s.provider("x").expect("provider x").clone();
+        (s, p)
+    };
+    let (s, p) = provider("{accept: [unverified_tls], reason: lab}");
+    assert!(
+        !p.accepts_plaintext,
+        "unverified_tls is no plaintext acceptance"
+    );
+    assert_eq!(p.accept, 2);
+    assert!(
+        !says(&s, "providers.x.insecure_transport"),
+        "{:?}",
+        s.refusals
+    );
+    let (_, p) = provider("{accept: plaintext, reason: lab}");
+    assert!(p.accepts_plaintext);
+    for bad in ["null", "~", "yes", "{accept: plaintext}"] {
+        let (s, p) = provider(bad);
+        assert!(!p.accepts_plaintext, "{bad}");
+        assert!(
+            says(&s, "providers.x.insecure_transport"),
+            "{bad}: {:?}",
+            s.refusals
+        );
+    }
+}
+
+#[test]
+fn deregister_delay_reads_minutes_and_refuses_unreadable_or_over_300s() {
+    let delay = |v: &str| settled(&format!("shutdown: {{deregister_delay: {v}}}\n"));
+    let five = delay("5m");
+    assert!(!says(&five, "deregister_delay"), "{:?}", five.refusals);
+    assert_eq!(
+        five.deregister_delay(),
+        Some(std::time::Duration::from_secs(300))
+    );
+    assert_eq!(
+        delay("10s").deregister_delay(),
+        Some(std::time::Duration::from_secs(10))
+    );
+    assert_eq!(
+        delay("1500ms").deregister_delay(),
+        Some(std::time::Duration::from_millis(1500))
+    );
+    assert_eq!(delay("0s").deregister_delay(), None);
+    for bad in ["bad", "301s", "6m", "400", "-1", "[1]"] {
+        assert!(
+            says(&delay(bad), "shutdown.deregister_delay"),
+            "{bad}: {:?}",
+            delay(bad).refusals
+        );
+    }
+}
+
+#[test]
+fn a_limit_entry_naming_two_metrics_is_refused() {
+    let s = settled(
+        "store:\n  memory:\n    module: memory\ngroups:\n  a:\n    limits:\n      - {requests: 100, budget: 500, per: day}\n",
+    );
+    assert!(says(&s, "groups.a.limits"), "{:?}", s.refusals);
+    let ok = settled(
+        "store:\n  memory:\n    module: memory\ngroups:\n  a:\n    limits:\n      - {requests: 100, per: day}\n      - {budget: 30, of: requests, per: minute}\n",
+    );
+    assert!(!says(&ok, "groups.a.limits"), "{:?}", ok.refusals);
+}
+
+#[test]
+fn a_hook_key_stage_or_scope_core_does_not_implement_is_refused() {
+    let hook = |def: &str| settled(&format!("hooks:\n  x: {{module: webrequest, {def}}}\n"));
+    for bad in [
+        "on_eror: fail_closed",
+        "phase: [respnse]",
+        "stage: nowhere",
+        "groups: [eng]",
+    ] {
+        assert!(
+            says(&hook(bad), "hooks.x"),
+            "{bad}: {:?}",
+            hook(bad).refusals
+        );
+    }
+    let documented = hook(
+        "kind: gate, phase: [request, candidate, routing, response], prompt: ro, user: ro, \
+         on_error: {hook: y}, on_empty: weighted, priority: 1, signals: [request_text_complete], \
+         timeout_ms: 5, expose_message: true, settings: {url: \"https://h.example\"}, tap: false, global: false, \
+         private_reach: [\"https://h.example\"], output_overlap_bytes: 64, output_window_bytes: 4096, \
+         insecure_transport: {accept: unverified_tls, reason: lab}",
+    );
+    assert!(!says(&documented, "hooks.x"), "{:?}", documented.refusals);
+}
+
+#[test]
+fn unreadable_auth_durations_and_out_of_range_delegation_are_refused() {
+    let auth = |text: &str| bare(&format!("auth:\n  chain: [anonymous]\n{text}"));
+    assert!(says(&auth("  key_ttl: forever\n"), "auth.key_ttl"));
+    assert!(says(
+        &auth("  policy:\n    max_ttl: bad\n"),
+        "auth.policy.max_ttl"
+    ));
+    let delegated = |text: &str| {
+        auth(&format!(
+            "  policy:\n    delegated_mint: {{enabled: true, principals: {{groups: [a]}}, {text}}}\n"
+        ))
+    };
+    for (bad, word) in [
+        ("max_ttl: soon", "delegated_mint.max_ttl"),
+        ("max_ttl: 25h", "delegated_mint.max_ttl"),
+        ("max_ttl: 1h, max_depth: 0", "delegated_mint.max_depth"),
+        ("max_ttl: 1h, max_depth: 4", "delegated_mint.max_depth"),
+        (
+            "max_ttl: 1h, rate: {window: 0s}",
+            "delegated_mint.rate.window",
+        ),
+        (
+            "max_ttl: 1h, rate: {window: never}",
+            "delegated_mint.rate.window",
+        ),
+    ] {
+        assert!(
+            says(&delegated(bad), word),
+            "{bad}: {:?}",
+            delegated(bad).refusals
+        );
+    }
+    let ok = delegated("max_ttl: 24h, max_depth: 3, rate: {max: 5, window: 1m}");
+    assert!(!says(&ok, "delegated_mint"), "{:?}", ok.refusals);
+    let ok = auth("  key_ttl: 90d\n  policy:\n    max_ttl: 30d\n");
+    assert!(!says(&ok, "ttl"), "{:?}", ok.refusals);
+}
+
+#[test]
+fn both_pin_spellings_are_read_and_an_unknown_tls_key_is_refused() {
+    let hex = "ab".repeat(32);
+    let store = crate::outbound::read(&doc(&format!(
+        "outbound:\n  tls:\n    destinations:\n      - match: a.example\n        pin_spki: \"sha256:{hex}\"\n"
+    )))
+    .expect("reads");
+    assert_eq!(store.destinations[0].trust.pins, [[0xab; 32]]);
+    let trust = crate::outbound::provider(
+        "p",
+        &doc(&format!("tls:\n  pin_spki_sha256: [\"sha256:{hex}\"]\n")),
+    )
+    .expect("reads")
+    .expect("a tls block");
+    assert_eq!(trust.pins, [[0xab; 32]]);
+    assert!(crate::outbound::read(&doc(
+        "outbound:\n  tls:\n    destinations:\n      - match: a.example\n        pinn: x\n"
+    ))
+    .is_err());
+    assert!(crate::outbound::provider("p", &doc("tls:\n  trusst: x\n")).is_err());
+}
+
+#[test]
+fn an_export_rotation_outside_its_bounds_is_refused() {
+    let export = |settings: &str| {
+        settled(&format!(
+            "export:\n  e:\n    module: otlp\n    settings: {{path: /tmp/e.jsonl, {settings}}}\n"
+        ))
+    };
+    for bad in ["rotate_mb: 0", "rotate_mb: 99999", "keep: 9999"] {
+        assert!(
+            says(&export(bad), "export.e.settings"),
+            "{bad}: {:?}",
+            export(bad).refusals
+        );
+    }
+    let ok = export("rotate_mb: 64, keep: 9");
+    assert!(!says(&ok, "export.e.settings"), "{:?}", ok.refusals);
+}
+
+#[test]
+fn a_config_block_that_is_no_boolean_lock_is_refused() {
+    for (bad, word) in [
+        ("{locked: \"yes\"}", "config.locked"),
+        ("{lockd: true}", "config: unknown field `lockd`"),
+    ] {
+        let s = settled(&format!("config: {bad}\n"));
+        assert!(says(&s, word), "{bad}: {:?}", s.refusals);
+    }
+    let ok = settled("config: {locked: true}\n");
+    assert!(
+        !says(&ok, "config.locked") && !says(&ok, "config:"),
+        "{:?}",
+        ok.refusals
+    );
+}

@@ -2391,3 +2391,31 @@ mod private_ip_tests {
         assert!(silence.expired(t0 + Duration::from_secs(55)));
     }
 }
+
+#[cfg(test)]
+mod dtls_queue_tests {
+    use super::{dtls_self_signed, DtlsState};
+
+    /// A path whose handshake never connects queues secured sends only up to a bound: a peer that keeps the
+    /// path alive with handshake noise cannot grow the gateway's memory one held datagram at a time.
+    #[test]
+    fn secured_sends_before_the_handshake_connects_are_capped_by_count_and_bytes() {
+        let cert = dtls_self_signed().expect("a DTLS certificate");
+        let mut state = DtlsState::new(&cert, 0, 0, Vec::new()).expect("a passive DTLS state");
+        let datagram = vec![0x5a_u8; 1200];
+        for _ in 0..10_000 {
+            let _ = state.send_app(&datagram);
+        }
+        assert!(!state.connected, "nothing completed the handshake");
+        let held: usize = state.pending_app.iter().map(Vec::len).sum();
+        assert!(
+            state.pending_app.len() <= 64,
+            "pending_app is capped by count: {} held",
+            state.pending_app.len()
+        );
+        assert!(
+            held <= 64 * 1024,
+            "pending_app is capped by bytes: {held} held"
+        );
+    }
+}

@@ -431,3 +431,47 @@ fn fused_link_unit_matches_unit_content_and_publish_byte_for_byte() {
         );
     }
 }
+
+/// An audit sink whose receiver the test reads.
+fn sink(
+    name: &str,
+) -> (
+    Arc<crate::export::AuditSink>,
+    tokio::sync::mpsc::Receiver<crate::export::AuditEvent>,
+) {
+    let (tx, rx) = tokio::sync::mpsc::channel(8);
+    (Arc::new(crate::export::AuditSink::new(name, tx)), rx)
+}
+
+#[test]
+fn the_boot_certificate_line_is_exported_as_the_first_position() {
+    let node = Node::default();
+    let (sink, mut rx) = sink("cert_export");
+    node.ledger().set_audit_sink(Some(sink));
+    crate::journal::fixture::run(bind(&node, 1_000, None)).expect("the audit keys bind");
+    let ev = rx
+        .try_recv()
+        .expect("the certificate line reaches the audit exporter");
+    assert_eq!((ev.seq, ev.prev_hash), (1, [0; 32]));
+    assert_eq!(ev.hash, node.ledger().state().chain.head);
+}
+
+#[test]
+fn a_line_the_full_journal_refuses_never_resends_the_previous_position() {
+    let (ledger, _held) = kept("pending-cap-export");
+    let (sink, mut rx) = sink("cap_export");
+    ledger.set_audit_sink(Some(sink));
+    ledger.seal(Unit::default());
+    assert_eq!(rx.try_recv().expect("the first line is exported").seq, 1);
+    {
+        let filler: Arc<[u8]> = Arc::from([]);
+        let mut state = ledger.state();
+        let full = (0..HELD_MOST.0).map(|_| (Class::Transaction, 0, Arc::clone(&filler)));
+        state.chain.pending.extend(full);
+    }
+    ledger.seal(Unit::default());
+    assert!(
+        rx.try_recv().is_err(),
+        "a unit the journal refused must not export the previous position again"
+    );
+}
