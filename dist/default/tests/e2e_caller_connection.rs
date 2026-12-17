@@ -9,7 +9,7 @@
 //! 1. `tools/call` is answered MCP 2025-11-25 `URLElicitationRequiredError` (`-32042`, HTTP 200)
 //!    whose one URL-mode elicitation is core's consent address (`RF_CONNECT_URL`):
 //!    `<public_url>/auth/connect?id=<opaque>`, naming nothing of the caller or the upstream;
-//! 2. nothing reaches the tool server bare (the walk presents the caller's grant or nothing);
+//! 2. under IF §12.12 C1 (STYLE_CHALLENGE), an unconnected caller sends only an uncredentialed probe that the server refuses 401 (never the caller's Busbar key, and no tool call is served);
 //! 3. the address, visited with another key, is core's security check (400) and begins no login,
 //!    and it is spent; a fresh address visited with the same key is sent (303) to the upstream's
 //!    authorization endpoint, with core's PKCE challenge and its redirect URI;
@@ -402,15 +402,29 @@ fn serve_one(
     } else {
         assert_eq!(url.path(), DOOR);
         assert_eq!(request.method, "POST");
-        serve_tool(&mut conn, seen, request);
+        serve_tool(&mut conn, &issuer, seen, request);
     }
 }
 
 fn serve_tool(
     conn: &mut impl Write,
+    issuer: &str,
     seen: &Mutex<Vec<(String, Option<String>)>>,
     request: Request,
 ) {
+    // IF §12.12 C1 (STYLE_CALLER | STYLE_CHALLENGE): an unconnected caller makes one bare probe;
+    // the resource server refuses it with 401 and a Bearer challenge without executing any tool.
+    if request.authorization.is_none() {
+        let _ = write!(
+            conn,
+            "HTTP/1.1 401 Unauthorized\r\n\
+             www-authenticate: Bearer resource_metadata=\"{issuer}/.well-known/oauth-protected-resource{DOOR}\", scope=\"tools\"\r\n\
+             content-length: 0\r\n\
+             connection: close\r\n\r\n"
+        );
+        let _ = conn.flush();
+        return;
+    }
     let req: Value = json::parse_value(&request.body).unwrap_or_default();
     let id = req.get("id").cloned().unwrap_or_default();
     let method = req
@@ -418,14 +432,14 @@ fn serve_tool(
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_owned();
-    seen.lock()
-        .expect("the upstream's requests")
-        .push((method.clone(), request.authorization.clone()));
     assert_eq!(
         request.authorization.as_deref(),
         Some(format!("Bearer {ACCESS_TOKEN}").as_str()),
         "the TLS tool server accepts only the connected caller's credential"
     );
+    seen.lock()
+        .expect("the upstream's requests")
+        .push((method.clone(), request.authorization.clone()));
     let answer = match method.as_str() {
         "initialize" => json!({ "jsonrpc": "2.0", "id": id, "result": {
             "protocolVersion": PROTOCOL, "capabilities": {"tools": {}},
