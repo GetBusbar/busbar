@@ -89,22 +89,9 @@ pub(crate) fn query_param<'a>(query: &'a str, name: &str) -> Option<&'a str> {
 }
 
 impl Answer {
-    pub(crate) fn new(status: u16, body: impl Into<Cow<'static, str>>) -> Self {
-        Self {
-            status,
-            body: body.into(),
-            ..Self::default()
-        }
-    }
-
-    pub(crate) fn streamed(feed: streams::Feed) -> Self {
-        Self {
-            stream: Some(Box::new(feed)),
-            ..Self::new(200, "")
-        }
-    }
-
     busbar_engine::impl_one! {
+        pub(crate) fn new(status: u16, body: impl Into<Cow<'static, str>>) -> Self { Self { status, body: body.into(), ..Self::default() } }
+        pub(crate) fn streamed(feed: streams::Feed) -> Self { Self { stream: Some(Box::new(feed)), ..Self::new(200, "") } }
         pub(crate) fn with(mut self, name: &'static str, value: impl Into<String>) -> Self { self.fields.push((name, value.into())); self }
         pub(crate) fn refuse(status: u16, reason: &'static str, message: impl Into<String>) -> Self { Self::refuse_details(status, reason, message, String::new()) }
         pub(crate) fn bad(reason: &'static str, message: impl Into<String>) -> Self { Self::refuse(400, reason, message) }
@@ -932,7 +919,7 @@ impl Admin {
                     .or_else(|| self.route_overlay_and_plugins(m, r, body))
                     .or_else(|| planes::instances(&self.planes, &self.node.servings(), m, r))
                     .or_else(|| control::kinds(&self.instances, self.started_at_ms, m, r))
-                    .or_else(|| streams::open(r, q, lei).filter(|_| read))
+                    .or_else(|| streams::open(&self.node, r, q, lei).filter(|_| read))
                     .or_else(|| usage::route(&self.node, r, request).filter(|_| read))
                 {
                     return a;
@@ -1766,10 +1753,7 @@ mod tests {
 
     #[test]
     fn the_admin_chain_is_replaced_only_when_it_keeps_the_caller() {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_time()
-            .build()
-            .expect("rt");
+        let rt = busbar_host::rt::current_thread().expect("rt");
         let admin = admin(Chain(vec![Link::Keys]), false);
         let (_, token) = mint(&admin, Some("full"));
         let line = bearer(&token);
@@ -1923,10 +1907,7 @@ mod tests {
             fn cut(&mut self) {}
         }
 
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_time()
-            .build()
-            .expect("rt");
+        let rt = busbar_host::rt::current_thread().expect("rt");
         let admin = admin(Chain(vec![Link::Keys]), false);
         let (_, ro_token) = mint(&admin, Some("read-only"));
         let (_, full_token) = mint(&admin, Some("full"));
@@ -2014,10 +1995,7 @@ mod tests {
 
     #[test]
     fn mint_honors_idempotency_key_and_root_clear_guards_lockout() {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_time()
-            .build()
-            .expect("rt");
+        let rt = busbar_host::rt::current_thread().expect("rt");
         let admin = admin(Chain(vec![Link::Keys]), false);
         let (full_key, full_tok) = mint(&admin, Some("full"));
         let who = Who {

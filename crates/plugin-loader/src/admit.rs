@@ -395,7 +395,7 @@ pub(crate) fn checked(
         );
     }
     let stamp_crypto = scan::text(&stamp.crypto);
-    let strict = fips_strict || crate::sign::is_fips_active();
+    let strict = fips_strict;
     let effective_crypto = if !strict && !facts.external_plugins && stamp_crypto == "external" {
         "host"
     } else {

@@ -683,9 +683,7 @@ mod tests {
 
     #[test]
     fn an_open_from_a_runtime_runs_to_its_end_on_an_opener_thread() {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .build()
-            .expect("a runtime");
+        let runtime = crate::rt::current_thread().expect("a runtime");
         let here = std::thread::current().id();
         let there = runtime.block_on(async { off_runtime(|| std::thread::current().id()) });
         assert!(there.is_some_and(|id| id != here));

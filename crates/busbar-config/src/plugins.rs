@@ -195,7 +195,7 @@ pub(crate) fn read(doc: &Value) -> Result<Plugins, Refusal> {
         Some(v) => v
             .as_bool()
             .ok_or_else(|| refuse("plugins.trust.fips_strict: expected a boolean".into()))?,
-        None => busbar_host::FIPS_VALIDATED_MODE,
+        None => busbar_host::is_fips_active(),
     };
     Ok(Plugins {
         enabled: flag(block, "enabled"),
