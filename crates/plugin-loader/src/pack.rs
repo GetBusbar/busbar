@@ -778,8 +778,14 @@ fn complete_manifest(
     if std::env::var_os(SIGN_KEY_ENV).is_none() {
         return pack_native::complete(lib_bytes, manifest, abi_assertion);
     }
-    let exe = std::env::current_exe()
-        .map_err(|e| format!("cannot locate busbar-plugin-pack for isolated inspection: {e}"))?;
+    // Re-exec the running image, never a path someone could swap: on Linux the kernel's
+    // /proc/self/exe link; elsewhere the canonical (symlink-free) path of this binary.
+    let exe = if cfg!(target_os = "linux") {
+        Ok(std::path::PathBuf::from("/proc/self/exe"))
+    } else {
+        std::env::current_exe().and_then(std::fs::canonicalize)
+    }
+    .map_err(|e| format!("cannot locate busbar-plugin-pack for isolated inspection: {e}"))?;
     let mut cmd = std::process::Command::new(exe);
     cmd.args(["inspect-native", "--lib", lib_path])
         .env_remove(SIGN_KEY_ENV);
