@@ -61,6 +61,9 @@ const HOP_BY_HOP: &str = "connection keep-alive proxy-connection te trailer tran
 const DENIED: &str = "Your API key does not have permission to access this resource.";
 const CHALLENGE_SCOPE: &[u8] = b"Bearer error=\"insufficient_scope\"";
 const DENIED_BODY: &str = r#"{"error":{"code":"forbidden","message":"Your API key does not have permission to access this resource."}}"#;
+const MEDIA_NEEDS_CALLER: &str = "a media session needs a verified caller";
+const MEDIA_NEEDS_CALLER_BODY: &str =
+    r#"{"error":{"code":"forbidden","message":"a media session needs a verified caller"}}"#;
 /// rc1's refusal of a walk no member of which may serve (R_NO_ROUTE's row), with its Retry-After.
 const NO_UPSTREAM: &str = "no upstream is available for this request";
 const RETRY_AFTER: &[u8] = b"1";
@@ -681,11 +684,37 @@ async fn exchange<'m, R: Respond>(
     drain!();
     if let Some((rv_ex, offer)) = asks.rv_accept.take() {
         let admitted_member = asks.member.clone();
-        if admitted_member
-            .as_deref()
-            .is_some_and(|name| !grants.permits(term, name))
-        {
+        if !rv_accept_allowed(
+            subject,
+            meter.principal,
+            grants,
+            term,
+            admitted_member.as_deref(),
+        ) {
             drop(session);
+            if subject.is_none()
+                || matches!(
+                    meter.principal,
+                    None | Some(crate::authn::Principal::Anonymous)
+                )
+            {
+                let extra = [("www-authenticate", CHALLENGE_SCOPE)];
+                client.stamp = Some(("www-authenticate", Cow::Borrowed(CHALLENGE_SCOPE)));
+                return render_refusal(
+                    serving,
+                    &req,
+                    &request.body,
+                    client,
+                    (
+                        403,
+                        refused::R_DENIED,
+                        "denied",
+                        MEDIA_NEEDS_CALLER,
+                        MEDIA_NEEDS_CALLER_BODY,
+                        &extra,
+                    ),
+                );
+            }
             return deny(serving, &req, &request.body, client);
         }
         if hold_slot.is_none() {
@@ -1937,6 +1966,19 @@ fn render_refusal<R: Respond>(
 /// The walk is refused for want of a grant (403, rc1's admission row 10): the plane renders it in its own protocol
 /// (`render(RENDER_REFUSAL)`, the request body lent after the REFUSAL), with core's `insufficient_scope` challenge;
 /// core's own answer when the plane renders nothing.
+/// IF 12.13: a media session (`RENDEZVOUS(RV_ACCEPT)`) requires a verified caller identity and any admitted member grant.
+fn rv_accept_allowed(
+    subject: Option<&str>,
+    principal: Option<&crate::authn::Principal>,
+    grants: &Grants,
+    term: &str,
+    admitted_member: Option<&str>,
+) -> bool {
+    subject.is_some()
+        && !matches!(principal, None | Some(crate::authn::Principal::Anonymous))
+        && admitted_member.is_none_or(|name| grants.permits(term, name))
+}
+
 fn deny<R: Respond>(
     serving: &Serving,
     req: &PlaneReq<'_>,
@@ -3277,16 +3319,21 @@ async fn apply_ups<R: Respond>(
             ctx.pending_chans.extend(ups.sess.channels.drain(..));
         }
         ctx.finished |= ups.sess.finish;
-        let wake_now = ups
-            .sess
-            .wake_at
-            .is_some_and(|at| at <= busbar_plugin_sdk::host_side::host_vt::vt::mono());
-        let has_core_asks = !client.failed.is_empty()
+        let has_immediate = !client.failed.is_empty()
             || !client.committed.is_empty()
             || !ups.sess.lookups.is_empty()
-            || !ups.sess.entitles.is_empty()
-            || wake_now;
-        if !has_core_asks {
+            || !ups.sess.entitles.is_empty();
+        let mono = busbar_plugin_sdk::host_side::host_vt::vt::mono();
+        let mut wake_now = ups.sess.wake_at.is_some_and(|at| at <= mono);
+        if !has_immediate && !wake_now && ctx.extra.is_empty() && !client.ended && !ctx.finished {
+            if let Some(at) = ups.sess.wake_at {
+                let delay =
+                    Duration::from_nanos(at.saturating_sub(mono)).min(Duration::from_secs(30));
+                tokio::time::sleep(delay).await;
+                wake_now = true;
+            }
+        }
+        if !has_immediate && !wake_now {
             break;
         }
         let mut pieces = drain_core_pieces(
