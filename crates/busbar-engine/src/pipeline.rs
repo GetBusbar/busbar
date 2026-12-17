@@ -220,6 +220,7 @@ impl WorkBook {
 
     pub(crate) fn settle(&self, reference: &str, subject: Option<&str>) -> bool {
         let now_s = crate::authn::now_s();
+        let grace = now_s.saturating_add(Self::SETTLED_GRACE_S);
         let Ok(mut runs) = self.runs.lock() else {
             return false;
         };
@@ -231,15 +232,14 @@ impl WorkBook {
         }
         entry.settled = true;
         if entry.usage_claimed {
-            entry.expires_at_s = entry
-                .expires_at_s
-                .min(now_s.saturating_add(Self::SETTLED_GRACE_S));
+            entry.expires_at_s = entry.expires_at_s.min(grace);
         }
         true
     }
 
     pub(crate) fn claim_run_usage(&self, reference: &str, subject: Option<&str>) -> RunClaim {
         let now_s = crate::authn::now_s();
+        let grace = now_s.saturating_add(Self::SETTLED_GRACE_S);
         let mut runs = crate::lock_of(&self.runs);
         let Some(entry) = runs.get_mut(reference) else {
             return RunClaim::Missing;
@@ -255,9 +255,7 @@ impl WorkBook {
         }
         entry.usage_claimed = true;
         if entry.settled {
-            entry.expires_at_s = entry
-                .expires_at_s
-                .min(now_s.saturating_add(Self::SETTLED_GRACE_S));
+            entry.expires_at_s = entry.expires_at_s.min(grace);
         }
         RunClaim::Claimed(entry.clone())
     }
@@ -1279,6 +1277,10 @@ impl Node {
         plane: &str,
     ) -> Result<crate::lines::LineAdmission, String> {
         let presented = credential.is_some();
+        let wrong_aud = || {
+            format!("the credential in {env} carries an audience that does not identify this resource. Request a token whose `resource` (RFC 8707) is this deployment's `{plane}.canonical_uri`.")
+        };
+        let refused = || format!("the credential in {env} was refused by the auth chain.");
         let mut head = Reply::new();
         let _ = head.put_text(g::H_METHOD, "POST");
         let _ = head.put_text(g::H_PATH, "/");
@@ -1309,28 +1311,17 @@ impl Node {
                             &mut minted_via,
                         )
                         .await
-                        .map_err(|()| format!(
-                            "the credential in {env} carries an audience that does not identify this resource. Request a token whose `resource` (RFC 8707) is this deployment's `{plane}.canonical_uri`."
-                        ))?,
+                        .map_err(|()| wrong_aud())?,
                     None => None,
                 };
-                match recovered {
-                    Some(p) => p,
-                    None => {
-                        return Err(format!(
-                            "the credential in {env} was refused by the auth chain."
-                        ));
-                    }
-                }
+                recovered.ok_or_else(refused)?
             }
             Outcome::Unverified { presented: false } => {
                 return Err(format!(
                     "this deployment's `auth.chain` is configured, so an unauthenticated stdio session is refused exactly as an unauthenticated POST is. Set {env} to a credential the chain admits (audience-bound to `{plane}.canonical_uri`)."
                 ));
             }
-            Outcome::Disabled => {
-                return Err(format!("the credential in {env} is disabled."));
-            }
+            Outcome::Disabled => return Err(format!("the credential in {env} is disabled.")),
             Outcome::Unavailable => {
                 return Err("the auth chain is temporarily unavailable.".to_owned());
             }
@@ -1345,9 +1336,7 @@ impl Node {
         } = &principal
         {
             if self.keys.claim_replay_async(provider, key, *ttl).await != Some(true) {
-                return Err(format!(
-                    "the credential in {env} was refused by the auth chain."
-                ));
+                return Err(refused());
             }
         }
         let key_entry = self.key_entry_for(&principal);
@@ -1357,34 +1346,24 @@ impl Node {
         ) {
             let key_aud = key_entry.as_deref().and_then(|e| e.key.audience.as_deref());
             if key_aud != route.audience.as_deref() {
-                return Err(format!(
-                    "the credential in {env} carries an audience that does not identify this resource. Request a token whose `resource` (RFC 8707) is this deployment's `{plane}.canonical_uri`."
-                ));
+                return Err(wrong_aud());
             }
         }
         let bindings = self.bindings.load();
         let binding_groups = self.binding_groups.load();
-        let (grants, key, group) = if let Some(ticket) = ticket_auth.as_ref() {
-            (
-                ticket.grants.clone(),
-                ticket.key.clone(),
-                ticket.group.clone(),
-            )
+        let (grants, key, group) = if let Some(t) = ticket_auth.as_ref() {
+            (t.grants.clone(), t.key.clone(), t.group.clone())
         } else {
             match &principal {
                 Principal::Key {
                     id, admin: None, ..
                 } => {
-                    let g = key_entry
-                        .as_deref()
-                        .map(|e| e.grants.clone())
-                        .unwrap_or_default();
-                    let grp = key_entry.as_deref().and_then(|e| e.key.group.clone());
+                    let entry = key_entry.as_deref();
+                    let g = entry.map(|e| e.grants.clone()).unwrap_or_default();
+                    let grp = entry.and_then(|e| e.key.group.clone());
                     (g, Some(id.clone()), grp)
                 }
-                Principal::Key { .. } => {
-                    return Err(crate::lines::no_grant(env, presented));
-                }
+                Principal::Key { .. } => return Err(crate::lines::no_grant(env, presented)),
                 Principal::Delegate { id, scopes, .. } => {
                     let g = self.delegated(id, scopes, serving, route);
                     let grp = key_entry.as_deref().and_then(|e| e.key.group.clone());
@@ -1791,12 +1770,10 @@ impl Node {
                                     .flatten();
                             }
                         }
-                        match recovered {
-                            Some(principal) => principal,
-                            None => {
-                                return refuse_401(matched, (method, path), out, presented).await;
-                            }
-                        }
+                        let Some(principal) = recovered else {
+                            return refuse_401(matched, (method, path), out, presented).await;
+                        };
+                        principal
                     }
                     Outcome::Unavailable => {
                         crate::envelope::refuse(
@@ -2445,26 +2422,25 @@ struct AdminCapture {
     cut: bool,
 }
 
+/// One emitted frame's status (the last `H_STATUS` its head carries) and its body piece.
+pub(crate) fn emitted<'a>(pieces: u32, parts: &[&'a [u8]]) -> (Option<u16>, Option<&'a [u8]>) {
+    let at = usize::from(pieces & t::E_HEAD != 0);
+    let status = parts.first().filter(|_| at == 1).and_then(|head| {
+        Records::new(head)
+            .flatten()
+            .filter(|r| r.tag == g::H_STATUS)
+            .filter_map(|r| r.pod::<U32Rec>().ok())
+            .last()
+    });
+    let body = parts.get(at).filter(|_| pieces & t::E_BODY != 0).copied();
+    (status.map(|c| u16::try_from(c.value).unwrap_or(500)), body)
+}
+
 impl Respond for AdminCapture {
     fn emit(&mut self, pieces: u32, arg: u32, parts: &[&[u8]]) -> Result<(), String> {
-        let mut idx = 0;
-        if pieces & t::E_HEAD != 0 {
-            if let Some(head) = parts.get(idx) {
-                for rec in Records::new(head).flatten() {
-                    if rec.tag == g::H_STATUS {
-                        if let Ok(code) = rec.pod::<U32Rec>() {
-                            self.status = u16::try_from(code.value).unwrap_or(500);
-                        }
-                    }
-                }
-            }
-            idx += 1;
-        }
-        if pieces & t::E_BODY != 0 {
-            if let Some(body) = parts.get(idx) {
-                self.body.extend_from_slice(body);
-            }
-        }
+        let (status, body) = emitted(pieces, parts);
+        self.status = status.unwrap_or(self.status);
+        self.body.extend_from_slice(body.unwrap_or_default());
         self.chunks.push((
             pieces,
             arg,

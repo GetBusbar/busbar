@@ -5,6 +5,7 @@
 //! (`store.module`, `auth.chain`, `identity-providers`, the `hooks:` registry), read into the plugins directory's
 //! own value (busbar-host `image::dir`), which judges them.
 
+use crate::load::refuse;
 use busbar_errors::Refusal;
 use busbar_host::{
     image::dir::{Plugins, DEFAULT_DIR},
@@ -14,11 +15,6 @@ use busbar_plugin_sdk::yaml::prelude::*;
 
 const DOWNLOAD_HOST: &str = "https://getbusbar.com/download";
 const RELEASE_HOST: &str = "https://github.com";
-const BOOT_FATAL: u16 = 9007;
-
-fn refuse(why: String) -> Refusal {
-    Refusal::new(BOOT_FATAL, format!("config.yaml: {why}"))
-}
 
 fn parse_fetch_entry(i: usize, entry: &Value) -> Result<FetchSpec, Refusal> {
     let at = format!("plugins.fetch[{i}]");

@@ -315,6 +315,13 @@ impl Settled {
         document(&self.source.0).unwrap_or(Value::Null)
     }
 
+    /// Maps each string-named entry of top-level map `term`, in document order, skipping `None`s.
+    pub(crate) fn named<T>(&self, term: &str, f: impl Fn(&str, &Value) -> Option<T>) -> Vec<T> {
+        let doc = self.document();
+        let entries = doc.map_of(term).into_iter().flatten();
+        entries.filter_map(|(k, v)| f(k.as_str()?, v)).collect()
+    }
+
     /// Serializes top-level block `term` (minus core words) as JSON, or `"{}"` when absent.
     pub fn block_json(&self, term: &str) -> String {
         let mut block: Vec<(Value, Value)> =
@@ -414,15 +421,7 @@ impl Settled {
 
     /// Configured `secrets.<name>` plugin instances, in document order.
     pub fn secrets(&self) -> Vec<SecretInstanceConfig> {
-        let doc = self.document();
-        let Some(entries) = doc.map_of("secrets") else {
-            return Vec::new();
-        };
-        let mut out = Vec::with_capacity(entries.len());
-        for (name, def) in entries {
-            let Some(name) = name.as_str() else {
-                continue;
-            };
+        self.named("secrets", |name, def| {
             let module = def.str_of("module").unwrap_or(name).to_owned();
             let settings_json = settings_of(def);
             let cache_ttl_s = def
@@ -431,15 +430,14 @@ impl Settled {
                 .and_then(Value::as_u64)
                 .unwrap_or(300);
             let accept = self.accept(&["secrets", name]);
-            out.push(SecretInstanceConfig {
+            Some(SecretInstanceConfig {
                 name: name.to_owned(),
                 module,
                 settings_json,
                 cache_ttl_s,
                 accept,
-            });
-        }
-        out
+            })
+        })
     }
 }
 
@@ -481,13 +479,12 @@ pub fn load_as(
     let (text, unset) = interpolate(&raw)?;
     let doc = document(&text)?;
     if doc.get("config_version").is_none() {
+        let p = path.display();
         return Err(Refusal::new(
-            9007,
+            BOOT_FATAL,
             format!(
-                "CONFIG: {} is an unstamped 1.5.x config (missing `config_version: 1`); \
-                 run `busbar-migrate {}` first",
-                path.display(),
-                path.display()
+                "CONFIG: {p} is an unstamped 1.5.x config (missing `config_version: 1`); \
+                 run `busbar-migrate {p}` first"
             ),
         ));
     }
@@ -551,7 +548,7 @@ pub(crate) fn coded(code: u16, text: String) -> String {
     Refusal::new(code, text).to_string()
 }
 
-fn refuse(why: String) -> Refusal {
+pub(crate) fn refuse(why: String) -> Refusal {
     Refusal::new(BOOT_FATAL, format!("config.yaml: {why}"))
 }
 

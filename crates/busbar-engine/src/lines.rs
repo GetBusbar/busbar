@@ -190,15 +190,8 @@ impl LineRespond {
 
 impl Respond for LineRespond {
     fn emit(&mut self, pieces: u32, _arg: u32, parts: &[&[u8]]) -> Result<(), String> {
-        let mut idx = 0;
-        if pieces & t::E_HEAD != 0 {
-            idx += 1;
-        }
-        if pieces & t::E_BODY != 0 {
-            if let Some(body) = parts.get(idx) {
-                self.body.extend_from_slice(body);
-            }
-        }
+        let (_, body) = crate::pipeline::emitted(pieces, parts);
+        self.body.extend_from_slice(body.unwrap_or_default());
         if pieces & t::E_END != 0 {
             self.ended = true;
         }

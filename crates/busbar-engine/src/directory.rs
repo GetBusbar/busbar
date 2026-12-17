@@ -599,11 +599,8 @@ impl EngineDirectory {
             if expected_version != 0 && cur.version != expected_version {
                 return write_state(res, dir::PRECONDITION, cur.version, cur.state);
             }
-            let next_state = if apply & dir::APPLY_STATE != 0 {
-                state
-            } else {
-                cur.state
-            };
+            let set_state = apply & dir::APPLY_STATE != 0;
+            let next_state = if set_state { state } else { cur.state };
             let next_entry = Entry {
                 version: cur.version + 1,
                 state: next_state,
@@ -615,8 +612,7 @@ impl EngineDirectory {
                 },
             };
             let encoded = encode_entry(&next_entry).ok_or(NeedErr::Invalid)?;
-            let mut old_ikeys = Vec::new();
-            let mut add_ikeys = Vec::new();
+            let (mut old_ikeys, mut add_ikeys) = (Vec::new(), Vec::new());
             if let Some(target_idxs) = &new_idxs {
                 for (name, val) in &cur.indexes {
                     if !target_idxs.iter().any(|(n, v)| n == name && v == val) {
@@ -635,8 +631,8 @@ impl EngineDirectory {
                     }
                 }
             }
-            let mut m_dels = Vec::new();
-            let mut m_puts = Vec::new();
+            let (mut m_dels, mut m_puts) = (Vec::new(), Vec::new());
+            let member = |m: &String| member_key(id, m).ok_or(NeedErr::Invalid);
             if kind == dir::GROUP {
                 if apply & dir::APPLY_REPLACE_MEMBERS != 0 {
                     let mp = member_key(id, "").ok_or(NeedErr::Invalid)?;
@@ -651,26 +647,15 @@ impl EngineDirectory {
                         let Some(next) = page.next else { break };
                         after = Some(next);
                     }
-                    for m in &replaces {
-                        m_puts.push(member_key(id, m).ok_or(NeedErr::Invalid)?);
-                    }
+                    m_puts = replaces.iter().map(member).collect::<Result<_, _>>()?;
                 } else {
-                    for m in &removes {
-                        m_dels.push(member_key(id, m).ok_or(NeedErr::Invalid)?);
-                    }
-                    for m in &adds {
-                        m_puts.push(member_key(id, m).ok_or(NeedErr::Invalid)?);
-                    }
+                    m_dels = removes.iter().map(member).collect::<Result<_, _>>()?;
+                    m_puts = adds.iter().map(member).collect::<Result<_, _>>()?;
                 }
             }
-            let active_delta: i64 = if kind == dir::SUBJECT && cur.state != next_state {
-                if next_state == dir::STATE_ACTIVE {
-                    1
-                } else if cur.state == dir::STATE_ACTIVE {
-                    -1
-                } else {
-                    0
-                }
+            let active = |s: u32| i64::from(s == dir::STATE_ACTIVE);
+            let active_delta = if kind == dir::SUBJECT {
+                active(next_state) - active(cur.state)
             } else {
                 0
             };
@@ -683,12 +668,9 @@ impl EngineDirectory {
             } else {
                 None
             };
-            let next_active_val = if active_delta > 0 {
-                read_u64(cur_active_raw.as_deref()).saturating_add(1)
-            } else {
-                read_u64(cur_active_raw.as_deref()).saturating_sub(1)
-            };
-            let next_active = next_active_val.to_be_bytes();
+            let next_active = read_u64(cur_active_raw.as_deref())
+                .saturating_add_signed(active_delta)
+                .to_be_bytes();
             let mut ops: Vec<Op<'_>> = Vec::with_capacity(
                 4 + old_ikeys.len() + add_ikeys.len() * 2 + m_dels.len() + m_puts.len(),
             );
@@ -756,10 +738,8 @@ impl EngineDirectory {
             let next_active = read_u64(cur_active_raw.as_deref())
                 .saturating_sub(1)
                 .to_be_bytes();
-            let mut ikeys = Vec::with_capacity(cur.indexes.len());
-            for (name, val) in &cur.indexes {
-                ikeys.push(index_key(kind, name, val).ok_or(NeedErr::Invalid)?);
-            }
+            let ikey = |(n, v): &(String, Vec<u8>)| index_key(kind, n, v).ok_or(NeedErr::Invalid);
+            let ikeys: Vec<_> = cur.indexes.iter().map(ikey).collect::<Result<_, _>>()?;
             let mut ops: Vec<Op<'_>> = Vec::with_capacity(6 + ikeys.len());
             ops.push(op_cond(scope, &ekey, Some(cur_raw.as_slice())));
             ops.push(op_write(scope, &ekey, None));
