@@ -30,8 +30,8 @@ pub mod tls;
 
 pub use image::{admit, Declared, Image, Linked, HOST};
 
-/// Whether the compiled cryptographic backend is running in FIPS validated mode.
-pub const FIPS_VALIDATED_MODE: bool = busbar_crypto::VALIDATED_MODE;
+// Whether the compiled cryptographic backend requires FIPS plugin admission by default.
+impl_one! { pub fn is_fips_active() -> bool { busbar_artifact_verifier::sign::is_fips_active() } }
 
 /// Publishes the process-wide 16-byte deployment identity into the plugin host vtable once at boot.
 pub fn set_deployment(id: [u8; 16]) {

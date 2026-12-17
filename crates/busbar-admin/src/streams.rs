@@ -40,7 +40,7 @@ pub(crate) enum Feed {
 
 /// The answer to opening the stream at `route` (below the mount), when it is one: the stream, or the refusal of a
 /// `Last-Event-ID` that names no position.
-pub(crate) fn open(route: &str, query: &str, resume: Option<&str>) -> Option<Answer> {
+pub(crate) fn open(node: &Node, route: &str, query: &str, resume: Option<&str>) -> Option<Answer> {
     let malformed = || Answer::refuse(400, "malformed_cursor", "invalid pagination cursor");
     let feed = match route {
         "/audit/stream" => match resume.map(busbar_engine::audit::audit_position) {
@@ -50,12 +50,15 @@ pub(crate) fn open(route: &str, query: &str, resume: Option<&str>) -> Option<Ans
                 after: after.flatten().unwrap_or(0),
             },
         },
-        "/records/stream" => match resume.map(busbar_engine::audit::record_position) {
-            Some(None) => return Some(malformed()),
-            from => Feed::Records {
-                from: from.flatten().unwrap_or(1),
-            },
-        },
+        "/records/stream" => {
+            let cur = resume.or_else(|| crate::query_param(query, "cursor"));
+            let from = match cur.map(|c| node.ledger().record_position(c)).transpose() {
+                Ok(n) => n.unwrap_or(1),
+                Err(("cursor_mismatch", _)) if resume.is_some() => 1,
+                Err((r, m)) => return Some(Answer::bad(r, m)),
+            };
+            Feed::Records { from }
+        }
         _ => return None,
     };
     Some(Answer::streamed(feed))
@@ -124,5 +127,26 @@ pub(crate) async fn serve<R: Respond>(node: &Node, feed: Feed, id: &str, out: &m
         if rows.is_empty() {
             carriers::sleep(POLL).await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn records_stream_checks_the_node_before_opening() {
+        let node = Node::default();
+        let route = "/records/stream";
+        let id = "rc1.0000000000000001.1";
+        let answer = open(&node, route, &format!("cursor={id}"), None).expect("stream route");
+        assert_eq!(answer.status, 400);
+        assert_eq!(
+            answer.refusal.as_ref().map(|r| r.0),
+            Some("cursor_mismatch")
+        );
+        assert!(answer.stream.is_none());
+        let reconnect = open(&node, route, "", Some(id)).expect("stream route");
+        assert!(reconnect.stream.is_some());
     }
 }

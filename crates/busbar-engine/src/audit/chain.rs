@@ -114,6 +114,8 @@ pub(super) struct Chain {
     sealed: bool,
     /// The journal frames linked and stamped but not yet committed, in journal order (rc1's staged runs).
     pub(super) pending: VecDeque<(Class, u64, Arc<[u8]>)>,
+    /// What `pending` weighs on the medium, kept as it goes.
+    pending_bytes: usize,
     /// The pending positions committed with the next one: a staged run is never split.
     joined: BTreeSet<u64>,
     /// The most frames, and bytes of them, one commit carries ([`Journal::limits`]; zero without a journal).
@@ -226,13 +228,9 @@ fn host_identity() -> String {
     identity.unwrap_or_default()
 }
 
-/// A 32-byte link as published: 64 lower-case hex digits, the empty text for 32 zero bytes.
-fn link_text(link: &[u8; 32]) -> String {
-    if *link == [0; 32] {
-        String::new()
-    } else {
-        hex(link)
-    }
+impl_one! {
+    /// A 32-byte link as published: 64 lower-case hex digits, the empty text for 32 zero bytes.
+    fn link_text(link: &[u8; 32]) -> String { if *link == [0; 32] { String::new() } else { hex(link) } }
 }
 
 impl_one! {
@@ -284,10 +282,7 @@ impl Framer {
         }
     }
 
-    fn frame(&mut self, bytes: &[u8]) {
-        self.hash.update(&length(bytes));
-        self.hash.update(bytes);
-    }
+    impl_one! { fn frame(&mut self, bytes: &[u8]) { self.hash.update(&length(bytes)); self.hash.update(bytes); } }
 
     fn text(&mut self, name: &str, value: &str) {
         self.frame(value.as_bytes());
@@ -359,13 +354,7 @@ impl Chain {
         fn stamp_at(&self, seq: u64) -> usize { self.spans.partition_point(|(_, _, to)| *to < seq) }
     }
 
-    fn retained(&self) -> usize {
-        if self.durable {
-            RING as usize
-        } else {
-            LINES_MAX
-        }
-    }
+    impl_one! { fn retained(&self) -> usize { if self.durable { RING as usize } else { LINES_MAX } } }
 
     /// Appends `line` as the tip; the oldest line past the retention is cut.
     pub(super) fn push(&mut self, line: Line) {
@@ -382,11 +371,9 @@ impl Chain {
         self.lines.push_back(line);
     }
 
-    /// The held line at position `seq`.
-    fn line(&self, seq: u64) -> Option<&Line> {
-        let first = self.lines.front()?.seq;
-        let at = usize::try_from(seq.checked_sub(first)?).ok()?;
-        self.lines.get(at)
+    impl_one! {
+        /// The held line at position `seq`.
+        fn line(&self, seq: u64) -> Option<&Line> { let first = self.lines.front()?.seq; let at = usize::try_from(seq.checked_sub(first)?).ok()?; self.lines.get(at) }
     }
 
     /// Links the line of the sealed unit `sealed` of node `node`, at `linked_ms`: encodes the journaled content
@@ -530,13 +517,10 @@ impl Chain {
     /// journal position, bounded by [`HELD_MOST`] so an extended store outage cannot OOM the process.
     fn journal(&mut self, body: Arc<[u8]>, at_ms: u64) -> u64 {
         let add = body.len() + HEADER;
-        let over = |p: &VecDeque<(Class, u64, Arc<[u8]>)>| {
-            p.len() >= HELD_MOST.0 || bytes_of(p).saturating_add(add) > HELD_MOST.1
-        };
-        while !self.durable && !self.pending.is_empty() && over(&self.pending) {
-            self.pending.pop_front();
+        while !self.durable && !self.pending.is_empty() && self.full(1, add) {
+            self.unqueue();
         }
-        if self.durable && over(&self.pending) {
+        if self.durable && self.full(1, add) {
             crate::metrics::count("busbar_audit_pending_dropped_total", &[], 1);
             if !std::mem::replace(&mut self.dropping, true) {
                 warn("audit: the uncommitted journal is full; audit lines are dropped until it commits");
@@ -544,9 +528,17 @@ impl Chain {
             return 0;
         }
         self.dropping = false;
+        self.pending_bytes += add;
         self.pending
             .push_back((Class::Transaction, at_ms / 1000, body));
         self.row()
+    }
+
+    impl_one! {
+        /// Whether `frames` more pending frames weighing `bytes` would be over [`HELD_MOST`].
+        fn full(&self, frames: usize, bytes: usize) -> bool { self.pending.len() + frames > HELD_MOST.0 || self.pending_bytes.saturating_add(bytes) > HELD_MOST.1 }
+        /// Drops the oldest pending frame (committed, or shed).
+        fn unqueue(&mut self) { if let Some((_, _, body)) = self.pending.pop_front() { self.pending_bytes = self.pending_bytes.saturating_sub(body.len() + HEADER); } }
     }
 
     /// Queues `run` (class, wall seconds, body) in order, to be committed whole (rc1's `stage`): the journal position of
@@ -558,14 +550,14 @@ impl Chain {
             || self.sealed
             || frames > self.limits.0
             || bytes > self.limits.1
-            || self.pending.len() + frames > HELD_MOST.0
-            || bytes_of(&self.pending).saturating_add(bytes) > HELD_MOST.1;
+            || self.full(frames, bytes);
         if refused {
             return None;
         }
         let last = self.rows + u64::try_from(frames).ok()?;
         self.joined.extend(self.rows + 1..last);
         self.rows = last;
+        self.pending_bytes += bytes;
         self.pending
             .extend(run.into_iter().map(|(c, w, b)| (c, w, Arc::from(b))));
         Some(last)
@@ -634,6 +626,7 @@ impl Chain {
             .text(signed_by)
             .bytes(&signature);
         let body: Arc<[u8]> = Arc::from(w.finish());
+        self.pending_bytes += body.len() + HEADER;
         self.pending
             .push_back((Class::Transaction, linked_ms / 1000, Arc::clone(&body)));
         let text: Arc<str> = Arc::from(text);
@@ -797,7 +790,9 @@ impl Ledger {
     /// is logged and its frames kept, ahead of any newer, for the next. Without a journal the frames are dropped.
     async fn flush(&self) -> bool {
         if self.wal.get().is_none() {
-            self.state().chain.pending.clear();
+            let chain = &mut self.state().chain;
+            chain.pending_bytes = 0;
+            chain.pending.clear();
             return true;
         }
         let at = self.state().chain.rows;
@@ -842,7 +837,7 @@ impl Ledger {
             let held = journal.append(&run, &rows).await?;
             let mut state = self.state();
             for _ in 0..held {
-                state.chain.pending.pop_front();
+                state.chain.unqueue();
             }
             if state.chain.pending.is_empty() && state.chain.pending.capacity() > 1024 {
                 state.chain.pending.shrink_to(256);
@@ -2146,6 +2141,30 @@ async fn bind(node: &Node, every_ms: u64, at_rest_key: Option<&[u8]>) -> Result<
         .notary
         .set(keys)
         .map_err(|_| refuse("the audit keys are already bound".to_owned()))
+}
+
+#[cfg(test)]
+mod pending_tests {
+    use super::*;
+
+    #[test]
+    fn pending_bytes_follow_single_frames_staged_runs_and_removal() {
+        let mut chain = Chain {
+            limits: (8, 4096),
+            ..Chain::default()
+        };
+        chain.journal(Arc::from([1u8; 7]), 0);
+        assert_eq!(chain.pending_bytes, HEADER + 7);
+        assert_eq!(
+            chain.stage(vec![(Class::Transaction, 0, vec![0; 16])]),
+            Some(2)
+        );
+        assert_eq!(chain.pending_bytes, bytes_of(&chain.pending));
+        chain.unqueue();
+        assert_eq!(chain.pending_bytes, HEADER + 16);
+        chain.unqueue();
+        assert_eq!(chain.pending_bytes, 0);
+    }
 }
 
 #[cfg(test)]

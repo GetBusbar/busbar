@@ -188,10 +188,7 @@ impl Chain {
         if self.first_responder().is_none() {
             return stamp;
         }
-        let mut h = parse_head(head, true);
-        // A responder never sees a credential (auth D_RESPONDER): every credential field and declared carrier is withheld.
-        h.headers
-            .retain(|p| !crate::exchange::is_withheld(p.name.get(), &[]));
+        let h = responder_head(head);
         let asked = AuthIn {
             method: h.method,
             path: h.path,
@@ -607,6 +604,14 @@ struct HeadInfo<'a> {
     core_key: Option<&'a str>,
 }
 
+/// Responders see request metadata without credentials or verifier-specific carriers.
+fn responder_head(head: Records<'_>) -> HeadInfo<'_> {
+    let mut h = parse_head(head, true);
+    h.headers
+        .retain(|p| !crate::exchange::is_withheld(p.name.get(), &[]));
+    h
+}
+
 /// Reads `head`: its method, path, query and authority, whether a credential was presented and the core key token
 /// it carries; its header lines too when `collect_headers` (a plugin verifier or responder reads them).
 fn parse_head(head: Records<'_>, collect_headers: bool) -> HeadInfo<'_> {
@@ -711,11 +716,9 @@ fn bearer_token(value: &[u8]) -> Option<&str> {
     (scheme.eq_ignore_ascii_case("Bearer") && !token.is_empty()).then_some(token)
 }
 
-/// The wall clock, in seconds since the epoch.
-pub fn now_s() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
+impl_one! {
+    /// The wall clock, in seconds since the epoch.
+    pub fn now_s() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) }
 }
 
 /// One key of the key table. Its token is never kept: a token is believed by its signature, and stands while the key's
@@ -758,13 +761,9 @@ impl Key {
         fn stands(&self, now: u64) -> bool { !self.revoked && self.deleted_at.is_none() && self.expires_at.is_none_or(|at| now < at) }
     }
 
-    /// The key's data-plane grant: its own lists; an admin key carries none (rc1's `plane_grants::grant`).
-    pub fn data_grants(&self) -> crate::grants::Grants {
-        if self.admin.is_some() {
-            crate::grants::Grants::default()
-        } else {
-            crate::grants::Grants::of_key(&self.grants)
-        }
+    impl_one! {
+        /// The key's data-plane grant: its own lists; an admin key carries none (rc1's `plane_grants::grant`).
+        pub fn data_grants(&self) -> crate::grants::Grants { if self.admin.is_some() { crate::grants::Grants::default() } else { crate::grants::Grants::of_key(&self.grants) } }
     }
 }
 
@@ -1085,6 +1084,8 @@ impl Keys {
         pub fn is_dirty(&self) -> bool { self.dirty_gen.load(Ordering::Acquire) != self.synced_gen.load(Ordering::Acquire) }
         fn marker_fenced(raw: Option<&[u8]>) -> Result<bool, String> { raw.map(crate::atrest::decode_marker).transpose().map(|m| m.is_some_and(|kids| !kids.is_empty())) }
         pub(crate) fn entry(&self, id: &str) -> Option<Arc<KeyEntry>> { self.index.load().get(id).cloned() }
+        /// Whether the caller known as `subject` still stands: a key while it is enabled, unrevoked and unexpired.
+        pub(crate) fn subject_stands(&self, subject: &str) -> bool { !subject.starts_with(KEY_ID_PREFIX) || self.entry(subject).is_some_and(|e| e.key.enabled && e.key.stands(now_s())) }
         /// The signer, or rc1's refusal `why` when no signing key is configured.
         fn signer(&self, why: &str) -> Result<Arc<crate::tokens::Signer>, String> { self.signer.load_full().ok_or_else(|| format!("{why}: no signing key is configured")) }
         /// Mints a key: its row and its token, shown once. A stated expiry is the token's and the row's.
@@ -1226,15 +1227,7 @@ impl Keys {
         self.index.store(Arc::new(map));
     }
 
-    fn is_fenced(store: &Arc<st::CoreStore>) -> Result<bool, String> {
-        let raw = st::host_get_sync(
-            store,
-            AT_REST_INSTANCE,
-            AT_REST_KID_SCHEMA,
-            AT_REST_KIDS_KEY,
-        )?;
-        Self::marker_fenced(raw.as_deref())
-    }
+    impl_one! { fn is_fenced(store: &Arc<st::CoreStore>) -> Result<bool, String> { let raw = st::host_get_sync(store, AT_REST_INSTANCE, AT_REST_KID_SCHEMA, AT_REST_KIDS_KEY)?; Self::marker_fenced(raw.as_deref()) } }
 
     /// Hydrates persisted keys, delegate revocations and issued credentials from `store` and persists
     /// future mutations into `store` with CAS version checks. Fails closed if reading or decoding fails.
@@ -2275,11 +2268,9 @@ fn draw(alphabet: &str, count: usize) -> Result<String, String> {
     Ok(out)
 }
 
-/// A fresh key generation: 16 random bytes as hex.
-fn generation() -> Result<String, String> {
-    busbar_crypto::random::<16>()
-        .map(|bytes| hex_lower(&bytes))
-        .map_err(|e| format!("CSPRNG unavailable: {e:?}"))
+impl_one! {
+    /// A fresh key generation: 16 random bytes as hex.
+    fn generation() -> Result<String, String> { busbar_crypto::random::<16>().map(|bytes| hex_lower(&bytes)).map_err(|e| format!("CSPRNG unavailable: {e:?}")) }
 }
 
 fn encode_state(
@@ -2490,6 +2481,32 @@ fn decode_state(
 mod tests {
     use super::*;
     use busbar_plugin_sdk::records::{Reply, Writer as _};
+
+    #[test]
+    fn a_revoked_target_owner_no_longer_stands() {
+        let keys = Keys::signed_by(crate::tokens::Signer::of_secret(&[7; 32]).ok());
+        let (key, _) = keys.mint(Mint::default()).expect("key");
+        assert!(keys.subject_stands(&key.id));
+        keys.revoke(&key.id).expect("revoke").expect("known key");
+        assert!(!keys.subject_stands(&key.id));
+    }
+
+    #[test]
+    fn responders_never_receive_credentials() {
+        let mut head = Reply::new();
+        for name in [
+            "Authorization",
+            "COOKIE",
+            KEY_FIELDS[0],
+            KEY_FIELDS[1],
+            "accept",
+        ] {
+            head.put_pair(g::PAIR, name, b"value").expect("header");
+        }
+        let safe = responder_head(Records::new(head.as_bytes()));
+        assert_eq!(safe.headers.len(), 1);
+        assert_eq!(safe.headers[0].name.get(), "accept");
+    }
 
     fn head(authorization: Option<&str>) -> Reply {
         let mut head = Reply::new();
