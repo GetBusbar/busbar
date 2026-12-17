@@ -328,24 +328,25 @@
 # MR 9 (Pass 3 Triple-Model 0H/0M + Blitz P0 Closure + ValueExt/relay/handoff dedupe): shipped 161096 -> 161099 (RC3 60495 / 60500).
 # MR 10 (Pass 4 Zero-H/M Closure + 4/4 macos-root Parity + open_chains/lock_of dedupe): shipped 161101 -> 161102 (RC3 60498 / 60500).
 # MR 11 (Pass 5 Strict Zero-H/M Closure + genuine exchange/rendezvous/pipeline dedupe): shipped 161102 -> 161100 (RC3 60496 / 60500).
+# 3a Core Round 1 combined ff-train (!4351, !4343, !4345-!4354, jemalloc crates.io, admin KeyView/HookView): shipped 161100 -> 161004 (RC3 60395 / 60500).
 # crate	lines
 
-busbar	13
-busbar-admin	9480
+busbar	18
+busbar-admin	9535
 busbar-artifact-metadata	788
 busbar-artifact-verifier	3974
-busbar-config	5720
+busbar-config	5670
 busbar-contract	20428
-busbar-core	1848
+busbar-core	1879
 busbar-crypto	3452
 busbar-crypto-backend	1797
-busbar-engine	33533
+busbar-engine	33325
 busbar-errors	48
 busbar-ffi	5104
-busbar-host	9867
+busbar-host	9938
 busbar-kernel-breaker	1736
 busbar-plugin-sdk	39189
 busbar-ports	2733
 busbar-seal	41
 plugin-loader	21349
-total	161100
+total	161004
