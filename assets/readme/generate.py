@@ -5,14 +5,13 @@
   python3 assets/readme/generate.py --readme        # ...and rewrite README.md's numeric blocks
   python3 assets/readme/generate.py --check         # exit 1 if either is stale
 
-Every number is read from data.json, which is WRITTEN BY the website's
-metrics/onthebench.mjs from https://onthebench.ai/data.json, the same run the
-website's own facts.ts reads:
+Every number is read from data.json, refreshed from https://onthebench.ai/data.json
+by assets/readme/sync_onthebench.py (or from the website's metrics/onthebench.mjs):
 
-  node metrics/onthebench.mjs --readme-out <this repo>/assets/readme/data.json
+  python3 assets/readme/sync_onthebench.py
   python3 assets/readme/generate.py --readme
 
-so one re-measure moves the site and this README together. Image and install
+so one re-measure moves the figures and this README together. Image and install
 sizes are a different instrument and come from install.json (install-sizes.py).
 
 The README's figures AND its tables are generated. A figure regenerated beside a
@@ -26,8 +25,10 @@ import json, os, re, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
-D = json.load(open(os.path.join(HERE, "data.json")))
-INSTALL = json.load(open(os.path.join(HERE, "install.json")))
+with open(os.path.join(HERE, "data.json"), encoding="utf-8") as _fh:
+    D = json.load(_fh)
+with open(os.path.join(HERE, "install.json"), encoding="utf-8") as _fh:
+    INSTALL = json.load(_fh)
 ARGS = [a for a in sys.argv[1:] if not a.startswith("-")]
 FLAGS = {a for a in sys.argv[1:] if a.startswith("-")}
 DO_README = "--readme" in FLAGS or "--check" in FLAGS
@@ -412,10 +413,227 @@ def fig_field(t):
 FIGS = {"matrix": fig_matrix, "perf": fig_perf, "memory": fig_memory,
         "field": fig_field}
 
-for fname, fn in FIGS.items():
-    for theme, t in THEMES.items():
-        body = fn(t)
-        assert "—" not in body and "–" not in body, f"dash in {fname}"
-        p = os.path.join(OUT, f"{fname}-{theme}.svg")
-        open(p, "w").write(body + "\n")
-        print(p, os.path.getsize(p))
+NUMBERS_START = "<!-- onthebench:numbers:start -->"
+NUMBERS_END = "<!-- onthebench:numbers:end -->"
+FIELD_START = "<!-- onthebench:field:start -->"
+FIELD_END = "<!-- onthebench:field:end -->"
+
+
+def _fmt_int(v):
+    return "n/a" if v is None else f"{int(round(v)):,}"
+
+
+def _fmt_mib(v):
+    if v is None:
+        return "n/a"
+    return f"{v:,.1f} MiB" if v < 100 else f"{v:,.0f} MiB"
+
+
+def _fmt_ttft_prose(us):
+    if us is None:
+        return "n/a"
+    if us >= 1000:
+        return f"{round(us / 1000):,} ms"
+    return f"{int(round(us)):,} µs"
+
+
+def render_numbers_block(data=None):
+    d = D if data is None else data
+    src = d["source"]
+    build = src["busbar_build"].split("@", 1)[0].rsplit(":", 1)[-1]
+    day = src["busbar_measured_at"][:10]
+    dg = d["diagonal"]
+    m = dg["memory"]
+    idles = [
+        c["idle_rss_mib"]
+        for row in d["matrix"].values()
+        for c in row.values()
+        if c.get("served") and c.get("idle_rss_mib") is not None
+    ]
+    lo, hi = min(idles), max(idles)
+    perf_alt = (
+        f'{dg["latency_p50_us"]} microseconds added latency p50, '
+        f'{dg["cpu_us_per_request"]:.1f} microseconds of gateway CPU per request, '
+        f'{dg["frontier"][-1]["rps"]:,} requests per second sustained with zero failures.'
+    )
+    mem_alt = (
+        f'Resident set size flat at {m["idle_rss_mib"]:.1f} MiB idle, '
+        f'{m["steady_state_rss_mib"]:.1f} MiB steady state under sustained load, '
+        f'returning to {m["recovered_rss_mib"]:.1f} MiB when the load stops.'
+    )
+    block = "\n".join([
+        NUMBERS_START,
+        "<picture>",
+        '  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/perf-dark.svg">',
+        f'  <img src="assets/readme/perf-light.svg" alt="{perf_alt}">',
+        "</picture>",
+        "",
+        "<picture>",
+        '  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/memory-dark.svg">',
+        f'  <img src="assets/readme/memory-light.svg" alt="{mem_alt}">',
+        "</picture>",
+        "",
+        f"*Busbar {build}, AWS m7g.4xlarge (Graviton3), 4-core pin, measured {day}. "
+        f"Same-protocol OpenAI cell. Across all {len(idles)} cells idle stayed between "
+        f"{lo:.2f} and {hi:.2f} MiB. Live benchmark series and methodology: "
+        "[getbusbar.com/performance](https://getbusbar.com/performance/).*",
+        NUMBERS_END,
+    ])
+    assert "\u2014" not in block and "\u2013" not in block, "dash in numbers block"
+    return block
+
+
+def render_field_block(data=None, install=None):
+    d = D if data is None else data
+    inst = INSTALL if install is None else install
+    src = d["source"]
+    build = src["busbar_build"].split("@", 1)[0].rsplit(":", 1)[-1]
+    day = src["busbar_measured_at"][:10]
+    cov = d["coverage"]
+    dg = d["diagonal"]
+    bb_key = next(k for k in cov if k == "busbar" or k.startswith("busbar-"))
+    keys = [bb_key, "litellm-python", "litellm-rust", "kong", "bifrost"]
+    ver = lambda k: cov[k]["version"].lstrip("v")
+    total_cells = cov[bb_key]["total"]
+    cost_conc = dg["cost_window_conc"]
+
+    def row(label, fn):
+        cells = []
+        for i, k in enumerate(keys):
+            val = fn(cov[k])
+            cells.append(f"**{val}**" if i == 0 else val)
+        return f"| {label} | " + " | ".join(cells) + " |"
+
+    img = inst["images"]
+    hm = inst["hand_measured"]
+    bb_img = img["busbar"]
+    ll_img = img["litellm"]
+    ll_ref = ll_img["image"] if ll_img["image"].startswith("ghcr.io/") else f"ghcr.io/{ll_img['image']}"
+    lr = cov["litellm-rust"]
+    kg = cov["kong"]
+    bb = cov[bb_key]
+
+    block = "\n".join([
+        FIELD_START,
+        "## Why not LiteLLM, Kong or Bifrost",
+        "",
+        "<picture>",
+        '  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/field-dark.svg">',
+        '  <img src="assets/readme/field-light.svg" alt="Wire protocol pairs served, idle resident memory and container image size, comparing Busbar with LiteLLM, Kong and Bifrost.">',
+        "</picture>",
+        "",
+        f"| | Busbar {build} | LiteLLM&nbsp;Py {ver('litellm-python')} | "
+        f"LiteLLM&nbsp;Rust {ver('litellm-rust')} | Kong {ver('kong')} | Bifrost {ver('bifrost')} |",
+        "|---|---|---|---|---|---|",
+        row(f"Wire protocol pairs served, of {total_cells}", lambda c: str(c["served"])),
+        row("Added latency p99, µs", lambda c: _fmt_int(c["p99"])),
+        row(f"CPU per request at c={cost_conc}, µs", lambda c: _fmt_int(c["cpu_us"])),
+        row("Requests/sec, zero failures", lambda c: _fmt_int(c["rps_uncapped"])),
+        row("Time to first token p50, µs", lambda c: _fmt_int(c["ttft_p50_us"])),
+        row("Idle resident memory", lambda c: _fmt_mib(c["idle_rss_mib"])),
+        "",
+        "| | Container image | Install |",
+        "|---|---|---|",
+        f"| Busbar | **{bb_img['compressed_mib']:.2f} MiB**, {bb_img['layers']} layers "
+        f"*(1.5.x scratch image; 1.6.0 uses a glibc base for runtime plugin loading)* "
+        f"| one **{hm['busbar_binary_mib']:.2f} MiB** binary *(1.5.x)* |",
+        f"| LiteLLM | {ll_img['compressed_mib']:.2f} MiB, {ll_img['layers']} layers "
+        f"| **{hm['litellm_venv_mib']} MiB** across {hm['litellm_venv_packages']} packages |",
+        "",
+        f"Measured {day} on an m7g.4xlarge pinned to 4 cores, published at "
+        f"[onthebench.ai](https://onthebench.ai). Image sizes are compressed registry "
+        f"layers for `{bb_img['image']}` and `{ll_ref}`, {bb_img['platform']}.",
+        "",
+        "Three things we will say against ourselves:",
+        "",
+        "- **LiteLLM's provider catalogue is far larger than ours**, and that is a real "
+        "reason to pick it. The coverage row counts ingress-to-upstream *wire protocol* "
+        "pairs, not providers.",
+        f"- **LiteLLM Rust has a small footprint** (`{_fmt_mib(lr['idle_rss_mib'])}` idle) "
+        f"and is improving rapidly, though its streaming and protocol surface is still "
+        f"narrow (`{lr['served']}/{lr['total']}` pairs).",
+        f"- **Kong is a general API gateway** with an LLM plugin bolted on. That is why "
+        f"its streaming row reads {_fmt_ttft_prose(kg['ttft_p50_us'])} and ours reads "
+        f"{_fmt_ttft_prose(bb['ttft_p50_us'])}.",
+        FIELD_END,
+    ])
+    assert "\u2014" not in block and "\u2013" not in block, "dash in field block"
+    return block
+
+
+def _replace_marker_block(text, start_marker, end_marker, replacement):
+    pattern = re.compile(
+        re.escape(start_marker) + r".*?" + re.escape(end_marker),
+        re.DOTALL,
+    )
+    matches = pattern.findall(text)
+    if len(matches) != 1:
+        raise ValueError(
+            f"README.md must contain exactly one {start_marker} .. {end_marker} block "
+            f"(found {len(matches)})"
+        )
+    return pattern.sub(lambda _: replacement, text, count=1)
+
+
+def update_readme_text(readme_text, data=None, install=None):
+    out = _replace_marker_block(
+        readme_text, NUMBERS_START, NUMBERS_END, render_numbers_block(data)
+    )
+    out = _replace_marker_block(
+        out, FIELD_START, FIELD_END, render_field_block(data, install)
+    )
+    return out
+
+
+def run(out_dir=None, do_readme=False, check=False, readme_path=None):
+    target_dir = OUT if out_dir is None else out_dir
+    os.makedirs(target_dir, exist_ok=True)
+    stale = []
+
+    for fname, fn in FIGS.items():
+        for theme, t in THEMES.items():
+            body = fn(t) + "\n"
+            assert "\u2014" not in body and "\u2013" not in body, f"dash in {fname}"
+            p = os.path.join(target_dir, f"{fname}-{theme}.svg")
+            if check:
+                if os.path.exists(p):
+                    with open(p, encoding="utf-8") as fh:
+                        cur = fh.read()
+                else:
+                    cur = None
+                if cur != body:
+                    stale.append(p)
+            else:
+                with open(p, "w", encoding="utf-8") as fh:
+                    fh.write(body)
+                print(p, os.path.getsize(p))
+
+    if do_readme:
+        rp = os.path.join(REPO, "README.md") if readme_path is None else readme_path
+        with open(rp, encoding="utf-8") as fh:
+            cur = fh.read()
+        expected = update_readme_text(cur)
+        if check:
+            if cur != expected:
+                stale.append(rp)
+        else:
+            if cur != expected:
+                with open(rp, "w", encoding="utf-8") as fh:
+                    fh.write(expected)
+                print(rp, "updated")
+            else:
+                print(rp, "unchanged")
+
+    if check:
+        if stale:
+            print("README assets are STALE vs data.json/install.json:", file=sys.stderr)
+            for s in stale:
+                print(f"  {s}", file=sys.stderr)
+            print("Run: python3 assets/readme/generate.py --readme", file=sys.stderr)
+            return 1
+        print("README SVGs and tables agree with data.json and install.json")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(run(out_dir=OUT, do_readme=DO_README, check=CHECK))
