@@ -104,7 +104,7 @@ fn a_hook_key_stage_or_scope_core_does_not_implement_is_refused() {
         "on_eror: fail_closed",
         "phase: [respnse]",
         "stage: nowhere",
-        "groups: [eng]",
+        "groups: 123",
     ] {
         assert!(
             says(&hook(bad), "hooks.x"),
@@ -116,7 +116,7 @@ fn a_hook_key_stage_or_scope_core_does_not_implement_is_refused() {
         "kind: gate, phase: [request, candidate, routing, response], prompt: ro, user: ro, \
          on_error: {hook: y}, on_empty: weighted, priority: 1, signals: [request_text_complete], \
          timeout_ms: 5, expose_message: true, settings: {url: \"https://h.example\"}, tap: false, global: false, \
-         private_reach: [\"https://h.example\"], output_overlap_bytes: 64, output_window_bytes: 4096, \
+         groups: [eng], private_reach: [\"https://h.example\"], output_overlap_bytes: 64, output_window_bytes: 4096, \
          insecure_transport: {accept: unverified_tls, reason: lab}",
     );
     assert!(!says(&documented, "hooks.x"), "{:?}", documented.refusals);
