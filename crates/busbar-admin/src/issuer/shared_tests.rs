@@ -590,3 +590,316 @@ fn sealed_oauth_store_fails_closed_on_tamper_wrong_aad_wrong_key_and_plaintext()
         );
     });
 }
+
+/// A pending pushed request for `client-par`, live under the fixture's store clock.
+fn pending_par(uri: &str) -> oauth_as::par::PushedAuthorizationRequest {
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    // Live by the store's fixed clock and by the system clock oauth-as judges a pushed request with.
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("now")
+        .as_secs();
+    let exp = UNIX_EPOCH + Duration::from_secs(fixture::OBSERVED_AT.max(now) + 600);
+    let client = oauth_as::client::ClientId::new("client-par");
+    let mut par = oauth_as::par::PushedAuthorizationRequest::new(uri, client, exp);
+    par.response_type = Some("code".to_owned());
+    par.scope = Some("api:read".to_owned());
+    par.redirect_uri = Some("https://app.example/cb".to_owned());
+    par
+}
+
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime")
+}
+
+#[test]
+fn a_pushed_request_is_read_without_spending_it_and_its_first_showing_is_claimed_once() {
+    use oauth_as::store::Storage as _;
+
+    let (store, _held) = fixture::store("par-pending");
+    let sealer = busbar_engine::atrest::Sealer::of_material(&[0x44u8; 32]).expect("sealer");
+    let kept = super::shared::Kept::sealed(store, sealer).expect("sealed kept");
+    let uri = "urn:ietf:params:oauth:request_uri:pending-1";
+    runtime().block_on(async {
+        let _ = kept
+            .put_pushed_authorization_request(pending_par(uri))
+            .await
+            .expect("pushed");
+        for _ in 0..2 {
+            let read = kept.pushed(uri).await.expect("read").expect("pending");
+            assert_eq!(read.client_id.as_str(), "client-par");
+            assert_eq!(read.scope.as_deref(), Some("api:read"));
+        }
+        let exp = pending_par(uri).expires_at;
+        assert!(!kept.mark_pushed_shown(uri, exp).await.expect("first"));
+        assert!(kept.mark_pushed_shown(uri, exp).await.expect("again"));
+        // The one-time handle is still the library's to spend, exactly once.
+        assert!(kept
+            .take_pushed_authorization_request(uri)
+            .await
+            .expect("take")
+            .is_some());
+        assert!(kept.pushed(uri).await.expect("read").is_none());
+        assert!(kept.pushed("urn:unknown").await.expect("read").is_none());
+    });
+}
+
+/// An issuer under FAPI 2.0 (PAR required) over the fixture store, its consent page on an admin origin.
+fn fapi_issuer(id: &str) -> super::Issuer {
+    use std::time::Duration;
+    let (store, _held) = fixture::store(id);
+    let sealer = busbar_engine::atrest::Sealer::of_material(&[0x55u8; 32]).expect("sealer");
+    let der = super::sign::Es256Key::generate_pkcs8().expect("es256 key");
+    let key = super::sign::Es256Key::from_pkcs8_der("k1", &der).expect("key");
+    let cfg = super::Settings {
+        issuer: None,
+        signing_key: None,
+        key_id: "k1".to_owned(),
+        default_grant: vec!["api:read".to_owned()],
+        access_ttl: Duration::from_secs(300),
+        refresh_ttl: Duration::from_secs(3600),
+        fapi2: true,
+        clients: Vec::new(),
+    };
+    let resources = vec!["http://127.0.0.1:8080/api".to_owned()];
+    let admin = Some("http://127.0.0.1:9090".to_owned());
+    super::Issuer::over(
+        "http://127.0.0.1:8080",
+        &cfg,
+        key,
+        resources,
+        admin,
+        store,
+        sealer,
+    )
+    .expect("issuer")
+}
+
+fn bare_request() -> busbar_host::carriers::Request {
+    busbar_host::carriers::Request {
+        stream: 0,
+        head: Vec::new(),
+        body: Vec::new(),
+        over: false,
+        budget_exhausted: false,
+        peer: None,
+        tls_peer_cert: None,
+        budget_charge: Default::default(),
+    }
+}
+
+fn field<'o>(opened: &'o busbar_engine::pipeline::Opened, name: &str) -> Option<&'o str> {
+    opened
+        .fields
+        .iter()
+        .find(|(n, _)| n.eq_ignore_ascii_case(name))
+        .and_then(|(_, v)| std::str::from_utf8(v).ok())
+}
+
+#[test]
+fn an_unanswered_pushed_request_goes_to_consent_without_spending_its_request_uri() {
+    use oauth_as::store::Storage as _;
+
+    let issuer = fapi_issuer("par-authorize");
+    let uri = "urn:ietf:params:oauth:request_uri:pending-2";
+    let target = format!("/authorize?client_id=client-par&request_uri={uri}");
+    runtime().block_on(async {
+        let store = issuer.server.store();
+        let _ = store
+            .put_pushed_authorization_request(pending_par(uri))
+            .await
+            .expect("pushed");
+        let opened = issuer.authorize("GET", &target, &bare_request()).await;
+        assert_eq!(opened.status, 302, "{}", opened.body);
+        let location = field(&opened, "location").expect("a redirect");
+        assert!(
+            location.starts_with("http://127.0.0.1:9090/oauth/consent?return=%2Fauthorize"),
+            "{location}"
+        );
+        assert!(location.contains("&ref="), "{location}");
+        let cookie = field(&opened, "set-cookie").expect("the start cookie");
+        assert!(cookie.starts_with("busbar_as_start="), "{cookie}");
+        assert!(cookie.contains("Path=/authorize"), "{cookie}");
+        // The one-time handle is untouched: the browser comes back with it once the operator answered.
+        let kept = store
+            .pushed(uri)
+            .await
+            .expect("read")
+            .expect("still pending");
+        assert_eq!(kept.client_id.as_str(), "client-par");
+        // Another client naming the handle never reaches the gate: the library judges it.
+        let other = format!("/authorize?client_id=client-other&request_uri={uri}");
+        let refused = issuer.authorize("GET", &other, &bare_request()).await;
+        assert_ne!(
+            field(&refused, "location").map(|l| l.contains("/oauth/consent")),
+            Some(true)
+        );
+        // ... and never spends the rightful client's handle.
+        assert!(store.pushed(uri).await.expect("read").is_some());
+    });
+}
+
+#[test]
+fn the_consent_page_names_the_pushed_scope_and_redirect_and_marks_a_revisit() {
+    use oauth_as::store::Storage as _;
+
+    let issuer = fapi_issuer("par-consent");
+    let uri = "urn:ietf:params:oauth:request_uri:pending-3";
+    let back = format!("/authorize?client_id=client-par&request_uri={uri}");
+    let mut encoded = String::new();
+    busbar_plugin_sdk::codec::push_percent_encoded(&mut encoded, back.as_bytes(), b"");
+    let target = format!("/oauth/consent?return={encoded}&ref={}", "a".repeat(64));
+    runtime().block_on(async {
+        let _ = issuer
+            .server
+            .store()
+            .put_pushed_authorization_request(pending_par(uri))
+            .await
+            .expect("pushed");
+        let first = issuer
+            .operator("GET", &target, &bare_request())
+            .await
+            .expect("the consent page");
+        assert_eq!(first.status, 200, "{}", first.body);
+        assert!(
+            first.body.contains("<code>api:read</code>"),
+            "{}",
+            first.body
+        );
+        assert!(
+            first.body.contains("<code>app.example</code>"),
+            "{}",
+            first.body
+        );
+        assert!(!first.body.contains("id=\"revisit\""), "{}", first.body);
+        let again = issuer
+            .operator("GET", &target, &bare_request())
+            .await
+            .expect("the consent page");
+        assert_eq!(again.status, 200, "{}", again.body);
+        assert!(again.body.contains("id=\"revisit\""), "{}", again.body);
+        assert!(issuer
+            .server
+            .store()
+            .pushed(uri)
+            .await
+            .expect("read")
+            .is_some());
+    });
+}
+
+#[test]
+fn a_staked_answer_passes_the_par_gate_and_spends_the_request_uri_once() {
+    use busbar_plugin_sdk::records::{tag as g, Reply, Writer as _};
+    use oauth_as::client::{Client, ClientAuth, ClientId};
+    use oauth_as::grant::GrantType;
+    use oauth_as::scope::ScopeSet;
+    use oauth_as::store::Storage as _;
+
+    let issuer = fapi_issuer("par-approved");
+    let uri = "urn:ietf:params:oauth:request_uri:pending-4";
+    let target = format!("/authorize?client_id=client-par&request_uri={uri}");
+    let with_headers = |headers: &[(&str, &str)], body: Vec<u8>| {
+        let mut h = Reply::new();
+        for (k, v) in headers {
+            h.put_pair(g::PAIR, k, v.as_bytes()).expect("pair");
+        }
+        busbar_host::carriers::Request {
+            head: h.as_bytes().to_vec(),
+            body,
+            ..bare_request()
+        }
+    };
+    runtime().block_on(async {
+        let store = issuer.server.store();
+        let scope = ScopeSet::from_tokens(["api:read".to_owned()]).expect("scope");
+        store
+            .put_client(Client {
+                client_id: ClientId::new("client-par"),
+                auth: ClientAuth::Public,
+                grant_types: vec![GrantType::AuthorizationCode],
+                redirect_uris: vec!["https://app.example/cb".to_owned()],
+                allowed_scopes: scope.clone(),
+                default_scopes: scope,
+                name: Some("client-par".to_owned()),
+                registration: None,
+            })
+            .await
+            .expect("client");
+        let _ = store
+            .put_pushed_authorization_request(pending_par(uri))
+            .await
+            .expect("pushed");
+        let start = issuer.authorize("GET", &target, &bare_request()).await;
+        assert_eq!(start.status, 302, "{}", start.body);
+        let consent_loc = field(&start, "location").expect("consent redirect");
+        let start_cookie = field(&start, "set-cookie")
+            .expect("start cookie")
+            .split(';')
+            .next()
+            .expect("cookie kv");
+        let consent_path = consent_loc
+            .strip_prefix("http://127.0.0.1:9090")
+            .expect("admin origin");
+        let screen = issuer
+            .operator("GET", consent_path, &bare_request())
+            .await
+            .expect("consent screen");
+        assert_eq!(screen.status, 200, "{}", screen.body);
+        let form_cookie = field(&screen, "set-cookie")
+            .expect("form cookie")
+            .split(';')
+            .next()
+            .expect("form kv");
+        let csrf = screen
+            .body
+            .split("name=\"csrf_token\" value=\"")
+            .nth(1)
+            .and_then(|s| s.split('"').next())
+            .expect("csrf token");
+        let reference = consent_path.split("&ref=").nth(1).expect("ref param");
+        let mut encoded_back = String::new();
+        busbar_plugin_sdk::codec::push_percent_encoded(&mut encoded_back, target.as_bytes(), b"");
+        let form =
+            format!("return={encoded_back}&ref={reference}&csrf_token={csrf}&answer=approve");
+        let submit = issuer
+            .operator(
+                "POST",
+                super::CONSENT_PATH,
+                &with_headers(
+                    &[("origin", "http://127.0.0.1:9090"), ("cookie", form_cookie)],
+                    form.into_bytes(),
+                ),
+            )
+            .await
+            .expect("consent submit");
+        assert_eq!(submit.status, 302, "{}", submit.body);
+        let returned_loc = field(&submit, "location").expect("return redirect");
+        let returned_path = returned_loc
+            .strip_prefix("http://127.0.0.1:8080")
+            .expect("issuer origin");
+        assert!(returned_path.contains("busbar_consent="), "{returned_path}");
+        // Still pending before the browser comes back with the staked handle.
+        assert!(store.pushed(uri).await.expect("read").is_some());
+        let done = issuer
+            .authorize(
+                "GET",
+                returned_path,
+                &with_headers(&[("cookie", start_cookie)], Vec::new()),
+            )
+            .await;
+        assert_ne!(
+            field(&done, "location").map(|l| l.contains("/oauth/consent")),
+            Some(true),
+            "approved handle must pass the PAR gate: {}",
+            done.body
+        );
+        assert!(
+            store.pushed(uri).await.expect("read").is_none(),
+            "request_uri must be spent once after passing the PAR gate"
+        );
+    });
+}
