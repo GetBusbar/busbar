@@ -2337,6 +2337,17 @@ mod tests {
     }
 
     #[test]
+    fn records_refuse_a_position_from_another_node() {
+        let ledger = Ledger::new(Vec::new(), Vec::new());
+        let query = |node: u64| format!("cursor=rc1.{node:016x}.1");
+        assert!(ledger.records(&query(ledger.node)).is_ok());
+        assert!(matches!(
+            ledger.records(&query(ledger.node ^ 1)),
+            Err(("cursor_mismatch", _))
+        ));
+    }
+
+    #[test]
     fn records_and_usage_state_the_unit_in_rc1s_shapes() {
         let ledger = Ledger::new(vec![("llm".into(), card())], Vec::new());
         ledger.seal(unit(true));

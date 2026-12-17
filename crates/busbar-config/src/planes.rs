@@ -1489,6 +1489,14 @@ mod tests {
         }
     }
 
+    #[test]
+    fn excluded_members_leave_the_walk_with_their_weights() {
+        let config = crate::load::read("decisions:\n  first:\n    members: [{name: a, weight: 7}, b]\n    failover: {exclusions: [a]}\n").expect("settles");
+        let walks = config.walks(&decisions());
+        assert_eq!(walks.sets, vec![("first".to_owned(), vec!["b".to_owned()])]);
+        assert_eq!(walks.set_params, vec![vec![(1, Vec::new())]]);
+    }
+
     fn llm() -> Plane {
         Plane {
             term: "pools".into(),

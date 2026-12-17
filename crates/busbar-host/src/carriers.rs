@@ -2646,6 +2646,28 @@ mod tests {
     }
 
     #[test]
+    fn cache_activity_reclaims_idle_connections_on_other_hosts_below_capacity() {
+        let mut cache = UpstreamCache {
+            buckets: Default::default(),
+            total: 0,
+            live: |alive: &mut bool| *alive,
+        };
+        let cold = (1, "cold.test", 443, 0, crate::egress::Reach::Public);
+        let hot = (1, "hot.test", 443, 0, crate::egress::Reach::Public);
+        cache.put(cold, true);
+        cache.put(cold, true);
+        let (_, idle) = cache.buckets.iter_mut().next().expect("cold host");
+        let mut entries = idle.iter_mut();
+        entries.next().expect("old").1 = Instant::now() - CACHE_IDLE_TTL - Duration::from_secs(1);
+        entries.next().expect("closed").0 = false;
+        for _ in 0..8 {
+            cache.put(hot, true);
+            assert_eq!(cache.take(hot), Some(true));
+        }
+        assert_eq!(cache.total, 0);
+    }
+
+    #[test]
     fn upstream_cache_holds_full_concurrency_burst_without_evicting() {
         let per_key = std::hint::black_box(CACHE_PER_KEY);
         let max_idle = std::hint::black_box(CACHE_MAX);
