@@ -601,6 +601,14 @@ impl Serving {
         }
     }
 
+    /// Releases lane `at` with neither a success nor a failure (a caller's own authorization refused, IF §12.12 C4):
+    /// its streak and cooldown stand.
+    pub(crate) fn leave_lane_neutral(&self, at: usize) {
+        if let Some(lane) = self.lanes.get(at) {
+            lane.inflight.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+
     /// Records completion of one attempt on member `at`, updating its circuit breaker when configured.
     pub(crate) fn leave_lane_with(&self, at: usize, ok: bool, breaker: Option<(u64, u64)>) {
         if let Some(lane) = self.lanes.get(at) {
