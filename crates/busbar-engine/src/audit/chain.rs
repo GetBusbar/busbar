@@ -1453,11 +1453,8 @@ impl Ledger {
         };
         let mut gaps = String::new();
         for (n, (gap_from, gap_to)) in p.gaps.iter().enumerate() {
-            let _ = write!(
-                gaps,
-                r#"{}{{"from":"{gap_from}","to":"{gap_to}"}}"#,
-                if n == 0 { "" } else { "," }
-            );
+            let sep = if n == 0 { "" } else { "," };
+            let _ = write!(gaps, r#"{sep}{{"from":"{gap_from}","to":"{gap_to}"}}"#);
         }
         let _ = write!(
             out,

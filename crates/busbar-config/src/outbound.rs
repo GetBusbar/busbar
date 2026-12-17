@@ -6,7 +6,7 @@
 //! `telemetry.response_headers.server_timing` (1.5.x's `advanced.response_headers`), the one response header core
 //! adds on request.
 
-use crate::load::DocExt as _;
+use crate::load::{refuse, DocExt as _};
 use std::sync::Arc;
 
 use busbar_errors::Refusal;
@@ -15,13 +15,6 @@ use busbar_host::{
     tls::{Destination, Outbound, Roots, Trust, Wiped},
 };
 use busbar_plugin_sdk::yaml::prelude::*;
-
-/// rc1's BOOT_FATAL_ERROR.
-const BOOT_FATAL: u16 = 9007;
-
-fn refuse(why: String) -> Refusal {
-    Refusal::new(BOOT_FATAL, format!("config.yaml: {why}"))
-}
 
 /// One PEM source: inline text, `{file: PATH}` (read once, here) or `{env: NAME}`.
 fn source(at: &str, value: &Value) -> Result<String, Refusal> {

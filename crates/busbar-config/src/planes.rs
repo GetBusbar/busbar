@@ -497,16 +497,10 @@ fn group_pointers(plane: &Plane) -> Vec<&str> {
 /// The pairs of the map at `pointer`'s parent (e.g. `/items/*`: the block's `items` map).
 fn parent<'v>(block: &'v Value, pointer: &str) -> Option<&'v Vec<(Value, Value)>> {
     let mut at = block;
-    for key in pointer
-        .strip_suffix("/*")?
-        .split('/')
-        .filter(|k| !k.is_empty())
-    {
-        at = &at
-            .as_mapping()?
-            .iter()
-            .find(|(k, _)| k.as_str() == Some(key))?
-            .1;
+    let keys = pointer.strip_suffix("/*")?.split('/');
+    for key in keys.filter(|k| !k.is_empty()) {
+        let pairs = at.as_mapping()?;
+        at = &pairs.iter().find(|(k, _)| k.as_str() == Some(key))?.1;
     }
     at.as_mapping()
 }
@@ -557,11 +551,8 @@ fn auth_secret_fields(auth: &Value) -> [(&'static str, Option<&Value>); 3] {
 /// [`parent`], to change.
 fn parent_mut<'v>(block: &'v mut Value, pointer: &str) -> Option<&'v mut Vec<(Value, Value)>> {
     let mut at = block;
-    for key in pointer
-        .strip_suffix("/*")?
-        .split('/')
-        .filter(|k| !k.is_empty())
-    {
+    let keys = pointer.strip_suffix("/*")?.split('/');
+    for key in keys.filter(|k| !k.is_empty()) {
         let Value::Map(pairs) = at else { return None };
         at = &mut pairs.iter_mut().find(|(k, _)| k.as_str() == Some(key))?.1;
     }
@@ -1268,11 +1259,7 @@ impl Settled {
         let mut reached: Vec<&Provider> = Vec::new();
         for plane in planes {
             let term = plane.term.as_str();
-            if let Some(routes) = doc
-                .get(term)
-                .and_then(|b| b.get("routes"))
-                .and_then(Value::as_mapping)
-            {
+            if let Some(routes) = doc.at_map(term, "routes") {
                 for (rk, rv) in routes {
                     if let Some(ai) = rv.get("auth_instances").filter(|v| !v.is_null()) {
                         let bad = match ai.as_sequence() {

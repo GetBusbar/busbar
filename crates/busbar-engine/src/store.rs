@@ -549,14 +549,7 @@ impl CoreStore {
     /// One send of `attempt`, identical every time (the same slot, sequence, operation and rows): its decision, or
     /// `StoreError::Unavailable` when the store's answer is uncertain (send it again; never a new attempt).
     pub async fn redrive(&self, attempt: &Attempt<'_>) -> Result<Outcome, StoreError> {
-        match self.verdict(attempt).await? {
-            Verdict::Applied => Ok(Outcome::Applied),
-            Verdict::ConditionConflict => Ok(Outcome::Conflict),
-            Verdict::CapacityRefused { .. } => Err(StoreError::Refused(
-                busbar_plugin_sdk::fail::refused::R_BUDGET,
-            )),
-            _ => Err(StoreError::Corrupt),
-        }
+        outcome_of(self.verdict(attempt).await?)
     }
 
     /// One send of `attempt`: the store's verdict, or `StoreError::Unavailable` when its answer is uncertain.
@@ -603,14 +596,7 @@ impl CoreStore {
 
     /// `attempt` sent, and re-sent identically after an uncertain answer, up to [`REDRIVES`] times.
     async fn settle(&self, attempt: &Attempt<'_>) -> Result<Outcome, StoreError> {
-        let mut last = StoreError::Unavailable(String::new());
-        for _ in 0..=REDRIVES {
-            match self.redrive(attempt).await {
-                Err(StoreError::Unavailable(why)) => last = StoreError::Unavailable(why),
-                decided => return decided,
-            }
-        }
-        Err(last)
+        outcome_of(self.decide(attempt).await?)
     }
 
     /// A retained attempt over native rows: a slot and sequence leased, an operation id minted.
@@ -885,6 +871,18 @@ impl CoreStore {
                 None => return Ok(removed),
             }
         }
+    }
+}
+
+/// A store verdict as the commit outcome callers see: a refused capacity is the budget refusal, anything else unknown is corrupt.
+fn outcome_of(verdict: Verdict) -> Result<Outcome, StoreError> {
+    match verdict {
+        Verdict::Applied => Ok(Outcome::Applied),
+        Verdict::ConditionConflict => Ok(Outcome::Conflict),
+        Verdict::CapacityRefused { .. } => Err(StoreError::Refused(
+            busbar_plugin_sdk::fail::refused::R_BUDGET,
+        )),
+        _ => Err(StoreError::Corrupt),
     }
 }
 

@@ -144,15 +144,7 @@ fn parse_stages(def: &Value) -> Vec<HookStage> {
 impl Settled {
     /// Configured top-level `hooks.<name>` definitions, in document order.
     pub fn hooks(&self) -> Vec<HookDef> {
-        let doc = self.document();
-        let Some(entries) = doc.map_of("hooks") else {
-            return Vec::new();
-        };
-        let mut out = Vec::with_capacity(entries.len());
-        for (name, def) in entries {
-            let Some(name) = name.as_str() else {
-                continue;
-            };
+        self.named("hooks", |name, def| {
             let module = def
                 .get("module")
                 .or_else(|| def.get("plugin"))
@@ -214,7 +206,7 @@ impl Settled {
                 .get("child_dispatch")
                 .filter(|v| !v.is_null())
                 .and_then(parse_child_dispatch);
-            out.push(HookDef {
+            Some(HookDef {
                 name: name.to_owned(),
                 module,
                 settings_json,
@@ -229,9 +221,8 @@ impl Settled {
                 private_reach,
                 accept,
                 child_dispatch,
-            });
-        }
-        out
+            })
+        })
     }
 
     /// Whether `telemetry.enabled` is true (default true unless explicitly `false`).

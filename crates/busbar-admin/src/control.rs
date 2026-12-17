@@ -209,15 +209,10 @@ impl Admin {
             .iter()
             .find(|v| v.operator)
             .is_some_and(|op| modules.len() == 2 && modules[0] == op.name && modules[1] == KEYS);
-        Answer::new(
-            200,
-            format!(
-                r#"{{"configured":{},"modules":{},"default":{}}}"#,
-                !modules.is_empty(),
-                strings(&modules),
-                is_default,
-            ),
-        )
+        let (configured, mods) = (!modules.is_empty(), strings(&modules));
+        let body =
+            format!(r#"{{"configured":{configured},"modules":{mods},"default":{is_default}}}"#);
+        Answer::new(200, body)
     }
 
     fn allows_full_caller(
@@ -229,15 +224,9 @@ impl Admin {
     ) -> bool {
         let peer = request.peer.map(|p| p.to_string()).unwrap_or_default();
         let cert = request.tls_peer_cert.as_deref().unwrap_or(&[]);
-        let outcome = chain.authenticate_for(
-            Records::new(&request.head),
-            &[],
-            &peer,
-            cert,
-            self.node.keys(),
-            signer,
-        );
-        Who::of(outcome, self.node.keys(), live).is_some_and(|who| who.scope == "full")
+        let (records, keys) = (Records::new(&request.head), self.node.keys());
+        let outcome = chain.authenticate_for(records, &[], &peer, cert, keys, signer);
+        Who::of(outcome, keys, live).is_some_and(|who| who.scope == "full")
     }
 
     /// `PUT /admin-auth`: `{"admin_auth": [names]}` replaces the admin chain. An empty chain, a name no admitted
@@ -267,12 +256,10 @@ impl Admin {
         let candidate = match build_chain(&asked_refs, &rlock(&self.verifiers)) {
             Ok(chain) => chain,
             Err(name) => {
-                return Answer::bad(
-                    "unknown_module",
-                    format!(
+                let why = format!(
                     "admin_auth names '{name}', which no admitted `kind: auth` plugin answers to"
-                ),
-                )
+                );
+                return Answer::bad("unknown_module", why);
             }
         };
         if !self.allows_full_caller(&candidate, request, &self.live(), None) {
@@ -280,11 +267,8 @@ impl Admin {
         }
         let serialized = strings(&asked);
         let Some(store) = self.node.store() else {
-            return Answer::refuse(
-                503,
-                "store_unavailable",
-                "cannot persist admin_auth overlay: no store is configured",
-            );
+            let why = "cannot persist admin_auth overlay: no store is configured";
+            return Answer::refuse(503, "store_unavailable", why);
         };
         if let Err(err) =
             write_overlay(store, &[(b"admin_auth", Some(serialized.as_bytes()))]).await
@@ -318,10 +302,9 @@ impl Admin {
             return invalid("config.yaml: missing required `config_version: 1`".into());
         }
         if config.at_bool("config", "locked") == Some(true) {
-            return invalid(
-                "config.locked: true cannot be set via live overlay; edit config.yaml and restart"
-                    .into(),
-            );
+            let why =
+                "config.locked: true cannot be set via live overlay; edit config.yaml and restart";
+            return invalid(why.into());
         }
         let running = self.live_doc();
         let disk = match read_providers_disk(&self.providers_path) {
@@ -356,9 +339,8 @@ impl Admin {
                 Ok(s) => s,
                 Err(r) => return invalid(r.to_string()),
             };
-            match Box::pin(self.next_with(settled, false, overlay, Some(catalog), Some(request)))
-                .await
-            {
+            let fut = self.next_with(settled, false, overlay, Some(catalog), Some(request));
+            match Box::pin(fut).await {
                 Ok(v) => v,
                 Err(refused) => return refused,
             }
@@ -368,14 +350,11 @@ impl Admin {
         } else {
             "live until the next reload/restart returns to disk truth; persist by updating config.yaml"
         };
-        Answer::new(
-            200,
-            format!(
-                r#"{{"applied":true,"persisted":{persist},"config_version":{version},"note":{}}}"#,
-                quote(note)
-            ),
-        )
-        .tagged(self.etag())
+        let body = format!(
+            r#"{{"applied":true,"persisted":{persist},"config_version":{version},"note":{}}}"#,
+            quote(note)
+        );
+        Answer::new(200, body).tagged(self.etag())
     }
 
     pub(crate) async fn reload(&self) -> Answer {
@@ -408,11 +387,8 @@ impl Admin {
                 Err(refused) => return refused,
             }
         };
-        Answer::new(
-            200,
-            format!(r#"{{"reloaded":true,"config_version":{version}}}"#),
-        )
-        .tagged(self.etag())
+        let body = format!(r#"{{"reloaded":true,"config_version":{version}}}"#);
+        Answer::new(200, body).tagged(self.etag())
     }
 
     async fn next_with(
@@ -435,12 +411,9 @@ impl Admin {
         let Some(rebuild) = &self.rebuild else {
             return Err(changed());
         };
-        let candidate_blocked = crate::blocked_hosts(&settled.source.0).ok_or_else(|| {
-            invalid(
-                "config.yaml: invalid document while parsing security.blocked_metadata_hosts"
-                    .into(),
-            )
-        })?;
+        let why = "config.yaml: invalid document while parsing security.blocked_metadata_hosts";
+        let candidate_blocked =
+            crate::blocked_hosts(&settled.source.0).ok_or_else(|| invalid(why.into()))?;
         let (servings, chain, admin_chain) =
             busbar_host::needs::with_candidate_blocked_hosts(candidate_blocked.clone(), || {
                 (rebuild.0)(&settled)
@@ -450,9 +423,8 @@ impl Admin {
         let next_verifiers = crate::chain_verifiers(&next_admin_chain);
         // rc1's `stage`: the kept trust rulings are read before the generation is published, and one that cannot be
         // read refuses it with nothing changed; they are replayed into its books before it is published.
-        let staged = Box::pin(self.node.stage_trust(&servings))
-            .await
-            .map_err(invalid)?;
+        let stage = self.node.stage_trust(&servings);
+        let staged = Box::pin(stage).await.map_err(invalid)?;
         let overlay_names = match (!clear_admin_auth).then(|| self.node.store()).flatten() {
             Some(store) => read_overlay_key(store, b"admin_auth")
                 .await?
@@ -525,8 +497,7 @@ impl Admin {
         } else {
             effective_chain
         };
-        let version = self.groups.publish();
-        Ok(version)
+        Ok(self.groups.publish())
     }
 
     /// Re-syncs the cached settings and hooks views from the newly applied live config text.
@@ -630,8 +601,7 @@ fn listed(refusals: &[String]) -> String {
 
 /// A configuration other than the one this node runs: refused, nothing changed.
 fn changed() -> Answer {
-    Answer::refuse(
-        409,
+    Answer::conflict(
         "state_conflict",
         "this engine opens its configuration at boot: a changed configuration takes effect at the next restart \
          (write it to config.yaml and restart); nothing was changed",
@@ -715,8 +685,7 @@ pub(crate) fn kinds(
 
 /// rc1's `NO_WRITABLE_OVERLAY_MSG` refusal for `config.locked: true`.
 pub(crate) fn locked_refusal() -> Answer {
-    Answer::refuse(
-        400,
+    Answer::bad(
         "config_locked",
         "config mutation refused: this busbar has no writable Store-backed config overlay (the config is locked, or it names no `store:`); edit config.yaml and reload",
     )
@@ -759,11 +728,8 @@ impl Admin {
             Err(refused) => return refused,
         };
         let out = to_json(&rlock(&self.root_config));
-        Answer::new(
-            200,
-            format!(r#"{{"applied":true,"config_version":{version},"settings":{out}}}"#),
-        )
-        .tagged(self.etag())
+        let body = format!(r#"{{"applied":true,"config_version":{version},"settings":{out}}}"#);
+        Answer::new(200, body).tagged(self.etag())
     }
 
     pub(crate) fn validate_config(&self, body: &[u8]) -> Answer {
@@ -806,13 +772,8 @@ impl Admin {
             Err(refused) => {
                 if refused.status == 400 {
                     if let Some((_, text)) = refused.refusal {
-                        let q = quote(&text);
-                        return Answer::refuse_details(
-                            400,
-                            "hook_no_ack",
-                            text,
-                            format!(r#"{{"text":{q}}}"#),
-                        );
+                        let details = format!(r#"{{"text":{}}}"#, quote(&text));
+                        return Answer::refuse_details(400, "hook_no_ack", text, details);
                     }
                 }
                 return refused;
@@ -822,11 +783,8 @@ impl Admin {
             return Answer::new(204, "").tagged(self.etag());
         }
         let q = quote(name);
-        Answer::new(
-            status,
-            format!(r#"{{"name":{q},"applied":true,"config_version":{version}}}"#),
-        )
-        .tagged(self.etag())
+        let body = format!(r#"{{"name":{q},"applied":true,"config_version":{version}}}"#);
+        Answer::new(status, body).tagged(self.etag())
     }
 
     fn is_base_file_hook(&self, name: &str) -> bool {
@@ -849,10 +807,8 @@ impl Admin {
     }
 
     fn base_defined_hook(name: &str) -> Answer {
-        Answer::conflict(
-            "base_defined",
-            format!("hook `{name}` is defined in the base config file"),
-        )
+        let why = format!("hook `{name}` is defined in the base config file");
+        Answer::conflict("base_defined", why)
     }
 
     /// `POST /hooks`: registers one runtime hook `{ name, config }` and applies it live.
@@ -954,10 +910,8 @@ impl Admin {
                         "restoring config.yaml's admin_auth chain would not grant THIS caller full scope — refusing to lock you out",
                     );
                 }
-                let (boot, live_doc) = (
-                    yaml::from_str::<Value>(&self.boot_source).unwrap_or(Value::Null),
-                    self.live_doc(),
-                );
+                let boot = yaml::from_str::<Value>(&self.boot_source).unwrap_or(Value::Null);
+                let live_doc = self.live_doc();
                 let mut candidate = live_doc.clone();
                 let keys: &[&str] = if section == "root" {
                     &["security", "limits"]
@@ -1015,9 +969,8 @@ impl Admin {
                     Ok(s) => s,
                     Err(r) => return invalid(r.to_string()),
                 };
-                match Box::pin(self.next_with(settled, false, clear_op, Some(disk), Some(request)))
-                    .await
-                {
+                let fut = self.next_with(settled, false, clear_op, Some(disk), Some(request));
+                match Box::pin(fut).await {
                     Ok(v) => self.cleared_answer(section, true, v),
                     Err(e) => e,
                 }
@@ -1060,14 +1013,9 @@ impl Admin {
                         .hook_plugins
                         .iter()
                         .any(|p| p == module || p.ends_with(module));
-                let st = if ok { "ok" } else { "degraded" };
-                Answer::new(
-                    200,
-                    format!(
-                        r#"{{"name":{qn},"module":{qm},"healthy":{ok},"status":{}}}"#,
-                        quote(st)
-                    ),
-                )
+                let st = quote(if ok { "ok" } else { "degraded" });
+                let body = format!(r#"{{"name":{qn},"module":{qm},"healthy":{ok},"status":{st}}}"#);
+                Answer::new(200, body)
             }
             Some("status") => Answer::new(
                 200,
@@ -1240,12 +1188,8 @@ enum OverlayOp<'a> {
 }
 
 fn encode_overlay_bundle(cfg: &str, prov: Option<&str>) -> Vec<u8> {
-    let p = crate::opt_quote(prov);
-    format!(
-        r#"{{"__busbar_overlay_bundle":1,"config":{},"providers":{p}}}"#,
-        quote(cfg)
-    )
-    .into_bytes()
+    let (c, p) = (quote(cfg), crate::opt_quote(prov));
+    format!(r#"{{"__busbar_overlay_bundle":1,"config":{c},"providers":{p}}}"#).into_bytes()
 }
 
 fn restart_required_reason(
@@ -1266,15 +1210,13 @@ fn restart_required_reason(
         && lp.publishers == np.publishers
         && lp.min_versions == np.min_versions
         && lp.fetch == np.fetch;
-    if !yaml::same_tree(
-        live_doc.get("issuer").unwrap_or(&Value::Null),
-        next_doc.get("issuer").unwrap_or(&Value::Null),
-    ) {
+    let same = |k: &str| {
+        let (l, n) = (live_doc.get(k), next_doc.get(k));
+        yaml::same_tree(l.unwrap_or(&Value::Null), n.unwrap_or(&Value::Null))
+    };
+    if !same("issuer") {
         Some("issuer changes require a restart")
-    } else if !yaml::same_tree(
-        live_doc.get("store").unwrap_or(&Value::Null),
-        next_doc.get("store").unwrap_or(&Value::Null),
-    ) {
+    } else if !same("store") {
         Some("store changes require a restart")
     } else if live.listeners.0 != settled.listen || live.listeners.1 != settled.admin_listen {
         Some("listener changes require a restart")

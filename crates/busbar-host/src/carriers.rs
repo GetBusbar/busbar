@@ -1062,10 +1062,7 @@ fn feed_chunks(
             return Ok(());
         }
         let taken = step(slice)?.min(slice.len());
-        if input
-            .record_taken(taken, buf, &mut off)
-            .map_err(str::to_owned)?
-        {
+        if input.record_taken(taken, buf, &mut off)? {
             return Ok(());
         }
     }
@@ -1192,20 +1189,14 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Respond for Answer<'_, S> {
         Ok(())
     }
 
-    fn has_pending(&self) -> bool {
-        !self.out.is_empty()
-    }
-
     async fn flush(&mut self) -> Result<(), String> {
         write(&mut *self.tcp, &mut *self.out).await
     }
 
-    fn cut(&mut self) {
-        self.close = true;
-    }
-
-    fn upgrade(&mut self) -> bool {
-        self.upgraded
+    impl_one! {
+        fn has_pending(&self) -> bool { !self.out.is_empty() }
+        fn cut(&mut self) { self.close = true; }
+        fn upgrade(&mut self) -> bool { self.upgraded }
     }
 
     async fn message(&mut self) -> Msg {
@@ -1364,11 +1355,9 @@ impl AsyncWrite for TlsConn {
     ) -> Poll<std::io::Result<usize>> {
         Pin::new(&mut self.0).poll_write(cx, buf)
     }
-    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        Pin::new(&mut self.0).poll_flush(cx)
-    }
-    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        Pin::new(&mut self.0).poll_shutdown(cx)
+    impl_one! {
+        fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> { Pin::new(&mut self.0).poll_flush(cx) }
+        fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> { Pin::new(&mut self.0).poll_shutdown(cx) }
     }
 }
 
@@ -1505,14 +1494,7 @@ async fn serve_conn<E: Exchange, S: AsyncRead + AsyncWrite + Unpin>(
         return;
     }
     let mut sleep = new_timer();
-    let meta = (
-        &*upgrades,
-        peer_text.as_str(),
-        local,
-        alpn,
-        is_tls,
-        security,
-    );
+    let meta = (&*upgrades, &*peer_text, local, alpn, is_tls, security);
     macro_rules! run_settle {
         ($flow:expr) => {{
             let Some((next, answered)) = settle(
