@@ -418,13 +418,11 @@ fn the_dtls_crate_is_a_fork_pin_not_a_vendored_copy() {
     );
 }
 
-/// Forks live only on GitHub under the owner's account, never as a vendored copy in this tree (forks rule,
-/// 1 Dec). tikv-jemalloc-ctl's Busbar change (its `paste` dependency is the maintained drop-in pastey;
-/// upstream removed paste in tikv/jemallocator#189, merged after 0.7.0 and unreleased) is taken from the
-/// MattJackson/jemallocator fork at an exact revision by the root `[patch.crates-io]`, and no
-/// `third_party/tikv-jemalloc-ctl` copy is left.
+/// tikv-jemalloc-ctl comes from crates.io (0.8.0 dropped the unmaintained paste dependency in
+/// tikv/jemallocator#189); neither a vendored copy in `third_party/` nor a `[patch.crates-io]`
+/// fork row remains.
 #[test]
-fn the_jemalloc_ctl_crate_is_a_fork_pin_not_a_vendored_copy() {
+fn the_jemalloc_ctl_crate_is_from_crates_io_not_vendored_or_forked() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut found = Vec::new();
     if root.join("third_party/tikv-jemalloc-ctl").exists() {
@@ -439,17 +437,12 @@ fn the_jemalloc_ctl_crate_is_a_fork_pin_not_a_vendored_copy() {
         .lines()
         .filter(|l| l.trim_start().starts_with("tikv-jemalloc-ctl ="))
         .collect();
-    let pinned = |row: &&str| {
-        row.contains("git = \"https://github.com/MattJackson/jemallocator\"")
-            && row.contains("rev = \"")
-            && !row.contains("path =")
-    };
-    if rows.len() != 1 || !rows.iter().all(pinned) {
-        found.push(format!("Cargo.toml: tikv-jemalloc-ctl patch row(s) {rows:?}; want one git row at an exact rev of the MattJackson/jemallocator fork"));
+    if !rows.is_empty() {
+        found.push(format!("Cargo.toml: unexpected tikv-jemalloc-ctl patch row(s) {rows:?}; want crates.io 0.8.0 directly"));
     }
     assert!(
         found.is_empty(),
-        "tikv-jemalloc-ctl is not a fork pin:\n{}",
+        "tikv-jemalloc-ctl is still vendored or patched:\n{}",
         found.join("\n")
     );
 }
