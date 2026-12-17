@@ -1,0 +1,10 @@
+busbar-owner-ruling v1
+id: OWNER-TOOLS-TO-RELEASE-2026-12-26
+
+Retire tools/ci-checks/src/abi_frozen.rs and tools/ci-checks/src/abi_frozen_tests.rs from
+GetBusbar/busbar as part of moving internal CI, release, and packaging tools out of the
+public engine repository into example-private/busbar-release. The prebuilt busbar-ci-checks
+binary published from example-private/busbar-release continues to enforce the frozen plugin ABI
+and all abi_frozen guard rules across GetBusbar/busbar CI with zero weakening. No frozen
+ABI file, pin, fingerprint, or header changes. This statement also rules the addition of
+this ruling and its signature under owner-rulings/.
