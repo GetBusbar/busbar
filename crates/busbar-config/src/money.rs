@@ -212,12 +212,8 @@ pub(crate) fn judge_groups(doc: &Value, out: &mut Vec<String>) {
     for (name, entry) in doc.map_of("groups").into_iter().flatten() {
         let Some(name) = name.as_str() else { continue };
         let child = entry.get("child_default").and_then(|c| c.seq_of("limits"));
-        for limit in entry
-            .seq_of("limits")
-            .into_iter()
-            .flatten()
-            .chain(child.into_iter().flatten())
-        {
+        let own = entry.seq_of("limits").into_iter().flatten();
+        for limit in own.chain(child.into_iter().flatten()) {
             if limit.get("per").is_some_and(bad) {
                 out.push(format!("groups.{name}.limits: invalid `per` (expected minute, hour, day, month, or total)"));
             }

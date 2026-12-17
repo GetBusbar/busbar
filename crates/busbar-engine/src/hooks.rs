@@ -24,8 +24,7 @@ use busbar_plugin_sdk::hook as h;
 use busbar_plugin_sdk::host_side::codec::hook::{self as hcodec, ViewFact as Vf};
 use busbar_plugin_sdk::host_side::needs::NeedErr;
 use busbar_plugin_sdk::host_side::Caller;
-use busbar_plugin_sdk::records::{tag as g, Records, Reply, U32Rec, Writer as _};
-use busbar_plugin_sdk::transport as t;
+use busbar_plugin_sdk::records::{tag as g, Reply, Writer as _};
 
 const BOOT_FATAL: u16 = 9007;
 const TAP_QUEUE_CAP: usize = 4096;
@@ -837,26 +836,13 @@ struct ChildCapture {
 
 impl Respond for ChildCapture {
     fn emit(&mut self, pieces: u32, _arg: u32, parts: &[&[u8]]) -> Result<(), String> {
-        let mut idx = 0;
-        if pieces & t::E_HEAD != 0 {
-            if let Some(head) = parts.get(idx) {
-                for rec in Records::new(head).flatten() {
-                    if rec.tag == g::H_STATUS {
-                        if let Ok(code) = rec.pod::<U32Rec>() {
-                            self.status = u16::try_from(code.value).unwrap_or(500);
-                        }
-                    }
-                }
-            }
-            idx += 1;
-        }
-        if pieces & t::E_BODY != 0 {
-            if let Some(body) = parts.get(idx) {
-                if self.over || self.body.len().saturating_add(body.len()) > self.limit {
-                    self.over = true;
-                } else {
-                    self.body.extend_from_slice(body);
-                }
+        let (status, body) = crate::pipeline::emitted(pieces, parts);
+        self.status = status.unwrap_or(self.status);
+        if let Some(body) = body {
+            if self.over || self.body.len().saturating_add(body.len()) > self.limit {
+                self.over = true;
+            } else {
+                self.body.extend_from_slice(body);
             }
         }
         Ok(())

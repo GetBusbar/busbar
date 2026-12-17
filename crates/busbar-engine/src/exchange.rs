@@ -66,6 +66,8 @@ const MEDIA_NEEDS_CALLER_BODY: &str =
     r#"{"error":{"code":"forbidden","message":"a media session needs a verified caller"}}"#;
 /// rc1's refusal of a walk no member of which may serve (R_NO_ROUTE's row), with its Retry-After.
 const NO_UPSTREAM: &str = "no upstream is available for this request";
+const CONNECT_REQUIRED: &str = "upstream connection required";
+const CHALLENGES_DENIED: &str = "too many upstream re-authorizations; try again later";
 const RETRY_AFTER: &[u8] = b"1";
 /// The most rounds of asks one request's answers may chain before core stops answering them.
 const ASK_ROUNDS: usize = 16;
@@ -725,7 +727,7 @@ async fn exchange<'m, R: Respond>(
                     client.unit.end = End::Refused(reason);
                     let _ = exhausted(
                         (plane, &mut session, &mut buf, client),
-                        (status, code, &over.text),
+                        (status, code, &over.text, None),
                     );
                     drop(session);
                     return Ok(());
@@ -1131,9 +1133,7 @@ async fn drain_asks<'m, R: Respond>(
                     absorb(plane, Call::Piece(p::FROM_CORE), &answer, asks, client)?;
                 }
                 Err(why) => {
-                    let mut refusal = Reply::new();
-                    encode_refusal(&mut refusal, 502, refused::R_NO_ROUTE, &why)
-                        .map_err(|_| "the refusal does not fit".to_owned())?;
+                    let refusal = refusal_of((502, refused::R_NO_ROUTE, &why, None))?;
                     let answer = Plane::piece_on(
                         session,
                         buf,
@@ -1208,6 +1208,7 @@ async fn run_forward<'m, R: Respond>(
                     403,
                     refused::R_NOT_TRUSTED,
                     "the counterparty is not trusted",
+                    None,
                 ),
             )?;
         }
@@ -1228,7 +1229,7 @@ async fn run_forward<'m, R: Respond>(
                 let text = format!("{}{name}'", fct::NO_RATE_PREFIX);
                 exhausted(
                     (plane, session, buf, client),
-                    (400, refused::R_INVALID, &text),
+                    (400, refused::R_INVALID, &text, None),
                 )?;
             } else {
                 client.unit.end = End::Refused("not_found");
@@ -1238,6 +1239,7 @@ async fn run_forward<'m, R: Respond>(
                         404,
                         refused::R_NOT_FOUND,
                         "the requested resource was not found",
+                        None,
                     ),
                 )?;
             }
@@ -1275,7 +1277,7 @@ async fn run_forward<'m, R: Respond>(
                         client.unit.end = End::Refused("auth_required");
                         let text = crate::byok::absent(caller);
                         let code = refused::R_AUTH_REQUIRED;
-                        exhausted((plane, session, buf, client), (401, code, &text))?;
+                        exhausted((plane, session, buf, client), (401, code, &text, None))?;
                         refused_key = true;
                     }
                 }
@@ -1331,8 +1333,8 @@ async fn run_forward<'m, R: Respond>(
                         let secs = secs.to_string().into_bytes();
                         client.stamp = Some(("retry-after", Cow::Owned(secs)));
                     }
-                    let rendered =
-                        exhausted((plane, session, buf, client), (status, code, &over.text));
+                    let refusal = (status, code, over.text.as_str(), None);
+                    let rendered = exhausted((plane, session, buf, client), refusal);
                     if rendered.is_err() || !client.began {
                         client.head = None;
                         client.pending_body = None;
@@ -1934,9 +1936,7 @@ fn render_refusal<R: Respond>(
 ) -> Result<(), String> {
     let (status, code, reason, text, fallback, extra) = spec;
     client.unit.end = End::Refused(reason);
-    let mut arg = Reply::new();
-    encode_refusal(&mut arg, status, code, text)
-        .map_err(|_| "the refusal does not fit".to_owned())?;
+    let mut arg = refusal_of((status, code, text, None))?;
     if !body.is_empty() {
         let _ = arg.put(p::tag::BODY, body);
     }
@@ -2138,6 +2138,7 @@ async fn walk_members<R: Respond>(
         None::<u32>,
     );
     let (mut needs, mut any_eligible, mut n) = (initial_needs, false, 0usize);
+    let (mut connect, mut denied): (Option<Option<String>>, bool) = (None, false);
     let (mut current_walk, mut visited_sets, mut rewrote) = (start_walk, Vec::<&str>::new(), false);
     for _depth in 0..5usize {
         let (repeatable, strategy, breaker) = match current_walk {
@@ -2375,8 +2376,23 @@ async fn walk_members<R: Respond>(
                     dispatched,
                     needs: raised,
                     retry_after_s,
+                    challenge,
                 }) => {
-                    serving.leave_lane_with(at, unpenalized, breaker);
+                    // IF §12.12: every challenged binding settles; C4: a caller-mode binding's failure never benches.
+                    let settled =
+                        settle_challenge(serving, member, client.subject, challenge).await;
+                    match settled {
+                        Some(_) => serving.leave_lane_neutral(at),
+                        None => serving.leave_lane_with(at, unpenalized, breaker),
+                    }
+                    // C3 denies the walk; C4: the first minted challenge URL is where an unserved walk sends the caller.
+                    match settled {
+                        Some(Settled::Denied) => denied = true,
+                        Some(Settled::Connect(url)) if !matches!(connect, Some(Some(_))) => {
+                            connect = Some(url);
+                        }
+                        _ => {}
+                    }
                     for (key, min) in raised {
                         if let Some((_, existing)) = needs.iter_mut().find(|(k, _)| *k == key) {
                             *existing = (*existing).max(min);
@@ -2417,14 +2433,24 @@ async fn walk_members<R: Respond>(
         client.stamp = Some(("retry-after", Cow::Borrowed(RETRY_AFTER)));
         client.unit.end = End::Refused("no_route");
         let code = refused::R_NO_ROUTE;
-        return exhausted((plane, session, buf, client), (503, code, NO_UPSTREAM));
+        let refusal = (503, code, NO_UPSTREAM, None);
+        return exhausted((plane, session, buf, client), refusal);
+    }
+    if denied {
+        let refusal = (403, refused::R_DENIED, CHALLENGES_DENIED, None);
+        return exhausted((plane, session, buf, client), refusal);
+    }
+    if let Some(url) = connect {
+        let code = refused::R_CONNECT_REQUIRED;
+        let refusal = (403, code, CONNECT_REQUIRED, url.as_deref());
+        return exhausted((plane, session, buf, client), refusal);
     }
     let (status, code, text, retry_after_s) = last;
     if status == 503 {
         let secs = retry_after_s.unwrap_or(1).clamp(1, 300);
         client.stamp = Some(("retry-after", Cow::Owned(secs.to_string().into_bytes())));
     }
-    exhausted((plane, session, buf, client), (status, code, text))
+    exhausted((plane, session, buf, client), (status, code, text, None))
 }
 
 /// The word a DISTRUST_* verdict is audited under (rc1's `Unverified::word`).
@@ -2456,6 +2482,8 @@ enum Tried {
         needs: Vec<(String, u64)>,
         /// Optional `Retry-After` delta-seconds observed on a transient upstream refusal.
         retry_after_s: Option<u32>,
+        /// The member's FC_AUTH refusal (IF §12.12 C1-C6): see [`Challenge`].
+        challenge: Option<Challenge>,
     },
 }
 
@@ -2469,6 +2497,7 @@ impl Tried {
             dispatched: false,
             needs: Vec::new(),
             retry_after_s: None,
+            challenge: None,
         }
     }
 }
@@ -2683,14 +2712,49 @@ async fn exchanges<R: Respond>(
                 }
             }
         }
+        // A caller-connection binding (`STYLE_CALLER`) presents the verified caller's stored grant, or fails the
+        // exchange with `R_CONNECT_REQUIRED` + `RF_CONNECT_URL` without dialling the upstream.
+        // Resolved before signing: a bare first contact (C1) neither signs nor leases.
+        let resolved = resolve_caller_grant(serving, member, &ex, client.subject).await;
+        let bare = matches!(resolved, CallerGrant::Bare);
+        let (caller_grant, presented) = match resolved {
+            CallerGrant::Lines(lines, presented) => (lines, presented),
+            // IF §12.12 C1: nothing is presented (no credential line or carrier header, not the member's own credential).
+            CallerGrant::Bare => {
+                ex.outbound = p::OUTBOUND_NONE;
+                let carriers = &serving.snapshot.caller_carriers;
+                ex.headers.retain(|(name, _)| !is_withheld(name, carriers));
+                (Vec::new(), None)
+            }
+            CallerGrant::Connect(url) => {
+                let mut relay =
+                    Relay::new(ex.id, first.then_some(since), (serving, &member.upstream))
+                        .repeatable(repeatable);
+                relay.fail_connect(plane, session, buf, client, url.as_deref())?;
+                let ctx = (&mut *session, &mut *buf, member);
+                flush_relay_ups(serving, ctx, client, &mut relay.ups, &mut ch_ctx).await?;
+                if ch_ctx.finished || (stop_on_client_end && client.ended) {
+                    break;
+                }
+                continue;
+            }
+            CallerGrant::Failed(code) if first => return Ok(cred_unavail(code)),
+            CallerGrant::Failed(_) => {
+                return Err("a later upstream exchange could not present caller grant".into());
+            }
+        };
         // A request-signing style signs each exchange after send gates so any body rewrite is covered;
         // with no signature nothing reaches the upstream.
-        let (signed, mut chain_state, frame_minter) = match signed(serving, member, &ex).await {
+        let signing = match bare {
+            true => Ok((Vec::new(), None, None)),
+            false => signed(serving, member, &ex).await,
+        };
+        let (signed, mut chain_state, frame_minter) = match signing {
             Ok(out) => out,
             Err(code) if first => return Ok(cred_unavail(code)),
             Err(_) => return Err("a later upstream exchange could not be signed".into()),
         };
-        let lease_header = if let Some(lease) = &member.bearer_lease {
+        let lease_header = if let Some(lease) = member.bearer_lease.as_ref().filter(|_| !bare) {
             match lease.resolve_async(&member.name).await {
                 crate::snapshot::Lease::Value(val) => Some((
                     Box::<str>::from("authorization"),
@@ -2711,27 +2775,6 @@ async fn exchanges<R: Respond>(
         } else {
             None
         };
-        // A caller-connection binding (`STYLE_CALLER`) presents the verified caller's stored grant, or fails the
-        // exchange with `R_CONNECT_REQUIRED` + `RF_CONNECT_URL` without dialling the upstream.
-        let caller_grant = match resolve_caller_grant(serving, member, &ex, client.subject).await {
-            CallerGrant::Lines(lines) => lines,
-            CallerGrant::Connect(url) => {
-                let mut relay =
-                    Relay::new(ex.id, first.then_some(since), (serving, &member.upstream))
-                        .repeatable(repeatable);
-                relay.fail_connect(plane, session, buf, client, url.as_deref())?;
-                let ctx = (&mut *session, &mut *buf, member);
-                flush_relay_ups(serving, ctx, client, &mut relay.ups, &mut ch_ctx).await?;
-                if ch_ctx.finished || (stop_on_client_end && client.ended) {
-                    break;
-                }
-                continue;
-            }
-            CallerGrant::Failed(code) if first => return Ok(cred_unavail(code)),
-            CallerGrant::Failed(_) => {
-                return Err("a later upstream exchange could not present caller grant".into());
-            }
-        };
         // A passthrough walk sends the caller's own key, in place of the provider entry's (rc1's Caller source).
         let caller = client
             .byok
@@ -2744,6 +2787,7 @@ async fn exchanges<R: Respond>(
             .chain(lease_header)
             .chain(caller_grant)
             .chain(caller)
+            .filter(|_| !bare)
             .collect();
         let head = head_of(serving, member, &ex, &lines)?;
         let mut relay = Relay::new(ex.id, first.then_some(since), (serving, &member.upstream))
@@ -2781,7 +2825,7 @@ async fn exchanges<R: Respond>(
         };
         let is_msg = up_transport.messages();
         if ex.open_body && !is_msg && up_alpn.is_none() {
-            up_alpn = Some("h2");
+            up_alpn = Some(if tls.is_some() { "h2" } else { "h2c" });
         }
         let open_stream = is_msg || ex.open_body;
         let mut fresh_only = ex.protocol.is_some() || open_stream;
@@ -2871,6 +2915,7 @@ async fn exchanges<R: Respond>(
                             dispatched: sent_any,
                             needs: Vec::new(),
                             retry_after_s: None,
+                            challenge: None,
                         });
                     }
                     relay.fail(plane, session, buf, client, text)?;
@@ -3159,6 +3204,10 @@ async fn exchanges<R: Respond>(
                 dispatched: sent_any || relay.headed,
                 needs: relay.needs,
                 retry_after_s,
+                challenge: relay
+                    .challenge
+                    .filter(|_| bare || presented.is_some())
+                    .map(|(text, unauthorized)| (text, unauthorized, presented)),
             });
         }
         if relay.headed {
@@ -3197,6 +3246,13 @@ impl ChanLoop {
             attachments: Vec::new(),
             finished: ups.sess.finish,
         }
+    }
+
+    fn is_idle(&self) -> bool {
+        !self.finished
+            && self.extra.is_empty()
+            && self.pending_chans.is_empty()
+            && self.attachments.is_empty()
     }
 }
 
@@ -3325,11 +3381,9 @@ async fn apply_ups<R: Respond>(
             || !ups.sess.entitles.is_empty();
         let mono = busbar_plugin_sdk::host_side::host_vt::vt::mono();
         let mut wake_now = ups.sess.wake_at.is_some_and(|at| at <= mono);
-        if !has_immediate && !wake_now && ctx.extra.is_empty() && !client.ended && !ctx.finished {
+        if !has_immediate && !wake_now && !client.ended && ctx.is_idle() {
             if let Some(at) = ups.sess.wake_at {
-                let delay =
-                    Duration::from_nanos(at.saturating_sub(mono)).min(Duration::from_secs(30));
-                tokio::time::sleep(delay).await;
+                wait_wake(Some(at)).await;
                 wake_now = true;
             }
         }
@@ -3658,7 +3712,10 @@ fn head_of(
         } else {
             has_field(head.as_bytes(), name)
         };
-        if !present {
+        // No credential default rides an uncredentialed exchange (IF §12.12 C1's bare first contact).
+        let bare =
+            ex.outbound == p::OUTBOUND_NONE && is_withheld(name, &serving.snapshot.caller_carriers);
+        if !present && !bare {
             full |= head.put_pair(g::PAIR, name, value).is_err();
         }
     }
@@ -3859,6 +3916,9 @@ struct Relay<'a> {
     retry_after_s: Option<u32>,
     /// `true` when the attempt failed with `FC_CONTEXT_LENGTH` (never bench the lane).
     unpenalized: bool,
+    /// The attempt failed with FC_AUTH: the member's `Bearer` challenge (F_MEMBER_REFUSAL), empty when none was stated,
+    /// and whether it was a 401.
+    challenge: Option<(String, bool)>,
     /// Capacity needs raised by the plane during this attempt (`W_NEEDS`).
     needs: Vec<(String, u64)>,
     /// The status the upstream answered.
@@ -3893,6 +3953,7 @@ impl<'a> Relay<'a> {
             transient: false,
             retry_after_s: None,
             unpenalized: false,
+            challenge: None,
             needs: Vec::new(),
             status: 0,
             error: None,
@@ -4050,6 +4111,7 @@ impl<'a> Relay<'a> {
         };
         let mut retry = false;
         let mut unpenalized = false;
+        let (mut auth, mut challenge) = (false, None);
         let mut raised = Vec::new();
         // Each answer's trust, ticket-issue, push and durable-work intents are answered at once.
         let mut issues: Vec<IssueAsk> = Vec::new();
@@ -4078,9 +4140,13 @@ impl<'a> Relay<'a> {
                         if verdict == p::ATT_RETRY || verdict == p::ATT_HARD =>
                     {
                         retry = true;
+                        auth |= class == p::FC_AUTH;
                         if class == p::FC_CONTEXT_LENGTH || class == p::FC_RETRY_ELSEWHERE {
                             unpenalized = true;
                         }
+                    }
+                    PlaneOut::Fact(p::F_MEMBER_REFUSAL, FactRef::Text(text)) => {
+                        challenge = Some(text.to_owned());
                     }
                     PlaneOut::Fact(key, FactRef::Text(val)) => {
                         record_label_fact(plane, &mut client.unit, key, val);
@@ -4119,6 +4185,10 @@ impl<'a> Relay<'a> {
             }
         }
         self.unpenalized |= unpenalized;
+        // Only a member 401 or 403 is its challenge to a caller binding.
+        if auth && matches!(self.status, 401 | 403) {
+            self.challenge = Some((challenge.unwrap_or_default(), self.status == 401));
+        }
         self.needs.extend(raised);
         Ok(retry)
     }
@@ -4132,9 +4202,7 @@ impl<'a> Relay<'a> {
         client: &mut ToClient<'_, R>,
         text: &str,
     ) -> Result<(), String> {
-        let mut refusal = Reply::new();
-        encode_refusal(&mut refusal, 502, refused::R_NO_ROUTE, text)
-            .map_err(|_| "the refusal does not fit".to_owned())?;
+        let refusal = refusal_of((502, refused::R_NO_ROUTE, text, None))?;
         self.feed(plane, session, buf, client, p::P_ERROR, refusal.as_bytes())
             .map(|_| ())
     }
@@ -4149,24 +4217,24 @@ impl<'a> Relay<'a> {
         client: &mut ToClient<'_, R>,
         url: Option<&str>,
     ) -> Result<(), String> {
-        let mut refusal = Reply::new();
-        encode_refusal(
-            &mut refusal,
-            403,
-            refused::R_CONNECT_REQUIRED,
-            "upstream connection required",
-        )
-        .map_err(|_| "the refusal does not fit".to_owned())?;
-        if let Some(url) =
-            url.filter(|u| !u.is_empty() && u.len() <= crate::connections::CONNECT_URL_MAX)
-        {
-            refusal
-                .put_text(p::tag::RF_CONNECT_URL, url)
-                .map_err(|_| "the connect URL does not fit".to_owned())?;
-        }
+        let refusal = refusal_of((403, refused::R_CONNECT_REQUIRED, CONNECT_REQUIRED, url))?;
         self.feed(plane, session, buf, client, p::P_ERROR, refusal.as_bytes())
             .map(|_| ())
     }
+}
+
+/// Core's REFUSAL, with the `RF_CONNECT_URL` minted for the caller when there is one that fits.
+fn refusal_of((status, code, text, url): (u16, u32, &str, Option<&str>)) -> Result<Reply, String> {
+    let mut refusal = Reply::new();
+    encode_refusal(&mut refusal, status, code, text)
+        .map_err(|_| "the refusal does not fit".to_owned())?;
+    if let Some(url) =
+        url.filter(|u| !u.is_empty() && u.len() <= crate::connections::CONNECT_URL_MAX)
+    {
+        let fit = refusal.put_text(p::tag::RF_CONNECT_URL, url);
+        fit.map_err(|_| "the connect URL does not fit".to_owned())?;
+    }
+    Ok(refusal)
 }
 
 /// The walk is over with no member served: `piece(FROM_CORE, 0, P_EXHAUSTED, REFUSAL)`, which the plane renders
@@ -4178,11 +4246,9 @@ fn exhausted<R: Respond>(
         &mut HostOut,
         &mut ToClient<'_, R>,
     ),
-    (status, code, text): (u16, u32, &str),
+    refusal: (u16, u32, &str, Option<&str>),
 ) -> Result<(), String> {
-    let mut refusal = Reply::new();
-    encode_refusal(&mut refusal, status, code, text)
-        .map_err(|_| "the refusal does not fit".to_owned())?;
+    let refusal = refusal_of(refusal)?;
     let answer = Plane::piece(
         session,
         buf,
@@ -4922,7 +4988,10 @@ async fn end_upgraded<R: Respond>(
 }
 
 enum CallerGrant {
-    Lines(Vec<(Box<str>, SecureVec)>),
+    /// The lines an attempt carries and the stored grant they present (`None`: none).
+    Lines(Vec<(Box<str>, SecureVec)>, Option<Presented>),
+    /// IF §12.12 C1: the uncredentialed first contact of a caller with no grant.
+    Bare,
     Connect(Option<String>),
     Failed(u32),
 }
@@ -4948,6 +5017,105 @@ async fn check_grant_op<F: FnMut() -> Fut, Fut: std::future::Future<Output = boo
     false
 }
 
+/// What a member's challenge settled for its caller binding (IF §12.12, rc1's `Challenged` less `Ignored`).
+enum Settled {
+    /// C1, C2: the caller is sent to connect with the challenge: the `RF_CONNECT_URL` (`None`: none was minted).
+    Connect(Option<String>),
+    /// The member's failure stands, never benching it (C4): C2 refreshed the grant (forced), a concurrent refresh or
+    /// callback replaced it, the binding is not STYLE_CHALLENGE (C6), or the store did not answer.
+    Stands,
+    /// C3: the caller's challenged re-authorizations for this scope set are at their cap: R_DENIED.
+    Denied,
+}
+
+/// The caller's stored grant an attempt presented: its SHA-256 and the method and URL it was presented for.
+type Presented = ([u8; 32], String, String);
+
+/// A member's 401 or 403 FC_AUTH refusal: its `Bearer` challenge (F_MEMBER_REFUSAL, empty when its plane stated none),
+/// whether it was a 401, and the stored grant the attempt presented (`None`: none).
+type Challenge = (String, bool, Option<Presented>);
+
+/// IF §12.12 (rc1's `challenged`): a member's FC_AUTH refusal settled for its caller binding, which never benches the
+/// member (C4); `None` for a failure with no challenge or a binding that is not caller-mode (STYLE_CALLER), which the
+/// walk reads as before (a timeout or refused connection is the member's own fault).
+async fn settle_challenge(
+    serving: &Serving,
+    member: &Member,
+    subject: Option<&str>,
+    challenge: Option<Challenge>,
+) -> Option<Settled> {
+    let challenge = challenge?;
+    let minter = member_minter(serving, member).filter(|m| m.caller())?;
+    let settled = settle_caller(serving, member, (&**minter, subject), challenge).await;
+    Some(settled.unwrap_or(Settled::Stands))
+}
+
+/// C1-C3, C6 for a caller-mode binding; `None`: the member's failure stands.
+async fn settle_caller(
+    serving: &Serving,
+    member: &Member,
+    (minter, subject): (&busbar_host::mint::Minter, Option<&str>),
+    (text, unauthorized, presented): Challenge,
+) -> Option<Settled> {
+    minter.challenge().then_some(())?;
+    let (c, sub) = serving.connections.as_ref().zip(subject)?;
+    let (plugin, inst) = (serving.plugin_name(), serving.instance_name());
+    let ids = (plugin, inst, sub, &*member.name);
+    // C2: a 401 is never the 403 step-up, whatever its `error` says.
+    let drop = crate::connections::challenged(&text, presented.is_some())?
+        || (unauthorized && presented.is_some());
+    let challenged = (!text.is_empty()).then_some(text.as_str());
+    if challenged.is_some() && c.challenges_spent(ids, &text, false).await? {
+        return Some(Settled::Denied);
+    }
+    if let Some((digest, method, url)) = presented.filter(|_| drop) {
+        // C2 acts only on the grant the member refused; one a concurrent refresh or callback stored stands.
+        let grant = c.read_grant(plugin, inst, sub, ids.3).await??;
+        if busbar_crypto::sha256(&grant) != digest {
+            return None;
+        }
+        // A 401 on a presented grant refreshes it once (forced, claimed so no two replicas spend one refresh token,
+        // for the request it was refused); a 401 again on the grant that refresh completed with drops it (any other
+        // challenge on it stands). A marker for another grant (one a callback installed meanwhile) is dropped so its
+        // own refresh comes next.
+        let marker = match c.refresh_claim(ids).await? {
+            Err(marker) if unauthorized && marker.strip_prefix(b"d") == Some(&digest[..]) => marker,
+            Err(marker) => {
+                let stale = marker.strip_prefix(b"d").is_some_and(|d| *d != digest);
+                if stale {
+                    let _ = c.refresh_swap(ids, &marker, None).await;
+                }
+                return None;
+            }
+            Ok(token) => match minter
+                .present_grant((method.as_str(), url.as_str()), &grant, true)
+                .await
+            {
+                Ok(answer) => {
+                    let now = match answer.grant_update {
+                        Some(updated) => {
+                            let swapped = c.swap_grant(ids, &grant, &updated).await;
+                            swapped.then(|| busbar_crypto::sha256(&updated))
+                        }
+                        None => Some(digest),
+                    };
+                    let _ = c.refresh_swap(ids, &token, now.as_ref()).await;
+                    return None;
+                }
+                Err(code) if code == refused::R_CONNECT_REQUIRED => token,
+                Err(_) => {
+                    let _ = c.refresh_swap(ids, &token, None).await;
+                    return None;
+                }
+            },
+        };
+        c.swap_grant(ids, &grant, &[]).await.then_some(())?;
+        let _ = c.refresh_swap(ids, &marker, None).await;
+    }
+    let url = c.mint_connect_url((plugin, inst), sub, ids.3, challenged);
+    Some(Settled::Connect(url.await))
+}
+
 async fn resolve_caller_grant(
     serving: &Serving,
     member: &Member,
@@ -4955,20 +5123,24 @@ async fn resolve_caller_grant(
     subject: Option<&str>,
 ) -> CallerGrant {
     if ex.outbound == p::OUTBOUND_NONE {
-        return CallerGrant::Lines(Vec::new());
+        return CallerGrant::Lines(Vec::new(), None);
     }
     let Some(minter) = member_minter(serving, member).filter(|m| m.caller()) else {
-        return CallerGrant::Lines(Vec::new());
+        return CallerGrant::Lines(Vec::new(), None);
     };
     let (plugin, inst) = (serving.plugin_name(), serving.instance_name());
     if let Some((c, sub)) = serving.connections.as_ref().zip(subject) {
-        if let Some(grant) = c.read_grant(plugin, inst, sub, &member.name).await {
+        let read = c.read_grant(plugin, inst, sub, &member.name).await;
+        let unread = read.is_none();
+        if let Some(Some(grant)) = read {
             let joined = join_prefix(&member.prefix, ex.path.as_deref().unwrap_or("/"), ex.origin);
             let url = format!("{}://{}{joined}", member.scheme, member.authority);
             let method = ex.method.as_deref().unwrap_or("POST");
             let fail = CallerGrant::Failed(busbar_plugin_sdk::fail::failed::F_UNAVAILABLE);
-            match minter.present_grant((method, &url), &grant).await {
+            match minter.present_grant((method, &url), &grant, false).await {
                 Ok(ans) => {
+                    let used = ans.grant_update.as_deref().unwrap_or(&grant);
+                    let presented = (busbar_crypto::sha256(used), method.to_owned(), url.clone());
                     if let Some(updated) = ans.grant_update {
                         let m = (
                             inst,
@@ -4984,7 +5156,7 @@ async fn resolve_caller_grant(
                             return fail;
                         }
                     }
-                    return CallerGrant::Lines(ans.headers);
+                    return CallerGrant::Lines(ans.headers, Some(presented));
                 }
                 Err(code) if code == refused::R_CONNECT_REQUIRED => {
                     let m = (inst, member.name.as_str(), "delete", "grant_delete_failed");
@@ -4997,7 +5169,16 @@ async fn resolve_caller_grant(
                 Err(code) => return CallerGrant::Failed(code),
             }
         }
-        return CallerGrant::Connect(c.mint_connect_url(plugin, inst, sub, &member.name).await);
+        // IF §12.12 C1: a STYLE_CHALLENGE member is dialled uncredentialed; its challenge sends the caller to connect.
+        // Only a store that answered that the caller holds no grant makes the contact bare.
+        if minter.challenge() && unread {
+            return CallerGrant::Failed(busbar_plugin_sdk::fail::failed::F_UNAVAILABLE);
+        }
+        if minter.challenge() {
+            return CallerGrant::Bare;
+        }
+        let url = c.mint_connect_url((plugin, inst), sub, &member.name, None);
+        return CallerGrant::Connect(url.await);
     }
     CallerGrant::Connect(None)
 }
@@ -5259,5 +5440,26 @@ mod tests {
             "streams",
             Some("other")
         ));
+    }
+
+    #[test]
+    fn chan_loop_is_not_idle_while_channels_or_exchanges_are_pending() {
+        let mut ctx = ChanLoop::from_ups(Ups::default());
+        assert!(ctx.is_idle());
+        ctx.pending_chans.push_back(ChannelAsk {
+            exchange: 1,
+            carrier: 0,
+            flags: 0,
+            framing: 0,
+            key: String::new(),
+            head: Vec::new(),
+        });
+        assert!(!ctx.is_idle());
+        ctx.pending_chans.clear();
+        ctx.extra.push_back(UpEx::default());
+        assert!(!ctx.is_idle());
+        ctx.extra.clear();
+        ctx.finished = true;
+        assert!(!ctx.is_idle());
     }
 }

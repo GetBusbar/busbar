@@ -2210,13 +2210,8 @@ pub fn record_position(cursor: &str) -> Option<u64> {
 fn attributes(unit: &Unit) -> String {
     let mut out = String::from("{");
     for (n, (name, value)) in unit.attributes.iter().enumerate() {
-        let _ = write!(
-            out,
-            "{}{}:{}",
-            if n == 0 { "" } else { "," },
-            quote(name),
-            quote(value)
-        );
+        let sep = if n == 0 { "" } else { "," };
+        let _ = write!(out, "{sep}{}:{}", quote(name), quote(value));
     }
     out.push('}');
     out

@@ -31,3 +31,56 @@ fn a_conn_hands_begin_every_fact_it_states() {
     let plain = Conn::default().info();
     assert!(plain.alpn.is_empty() && plain.leftover.get().is_empty());
 }
+
+#[test]
+fn client_protocol_transport_selects_fb_client_former_names_without_d_protocol() {
+    let former = vec!["rpc".to_owned()];
+    assert_eq!(
+        select_client_transport(
+            KindCode::Transport,
+            t::FB_CLIENT,
+            None,
+            "framed-rpc",
+            &former,
+            Some("default-http"),
+        ),
+        Some(vec!["framed-rpc".to_owned(), "rpc".to_owned()])
+    );
+    assert_eq!(
+        select_client_transport(
+            KindCode::Transport,
+            t::FB_CLIENT,
+            None,
+            "default-http",
+            &[],
+            Some("default-http"),
+        ),
+        None
+    );
+    assert_eq!(
+        select_client_transport(
+            KindCode::Transport,
+            t::FB_CLIENT | t::FB_DATAGRAM,
+            None,
+            "media-dgram",
+            &["dgram".to_owned()],
+            Some("default-http"),
+        ),
+        None
+    );
+    assert_eq!(
+        select_client_transport(
+            KindCode::Transport,
+            t::FB_CLIENT,
+            Some("stream".to_owned()),
+            "framed-stream",
+            &["alt".to_owned()],
+            Some("default-http"),
+        ),
+        Some(vec![
+            "stream".to_owned(),
+            "framed-stream".to_owned(),
+            "alt".to_owned(),
+        ])
+    );
+}

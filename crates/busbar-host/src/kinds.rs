@@ -94,6 +94,11 @@ fn make_caller<'a>(
     }
 }
 
+/// A caller with an empty call stack ([`make_caller`] at `CallStack::default()`).
+fn root_caller(inst: &Instance, kind: KindCode, deadline: std::time::Instant) -> Caller<'_> {
+    make_caller(inst, kind, deadline, CallStack::default())
+}
+
 /// An opened transport instance: what a listener's sessions and the upstream dials begin on.
 pub struct Transport {
     proxy: Proxy,
@@ -148,6 +153,13 @@ impl Transport {
         pub fn defaults(&self) -> impl Iterator<Item = (&str, &[u8])> { self.defaults.iter().map(|(n, v)| (&**n, &**v)) }
         /// The bound SDK transport proxy (for datagram/media sessions).
         pub fn proxy(&self) -> &Proxy { &self.proxy }
+        /// Registration keys for a non-datagram client transport declaring `D_PROTOCOL` or `FB_CLIENT`.
+        #[must_use]
+        pub fn client_protocol_keys(img: &Image, default_listen: Option<&str>) -> Option<Vec<String>> {
+            let mut keys = select_client_transport(img.kind, img.masks().1, Self::protocol(img), &img.alias, &img.former_names, default_listen)?;
+            if !img.name.is_empty() && !keys.iter().any(|k| k.eq_ignore_ascii_case(&img.name)) { keys.push(img.name.clone()); }
+            Some(keys)
+        }
     }
 
     /// Opens `image` as the transport named `name`, with its default settings.
@@ -212,6 +224,33 @@ impl Transport {
             .find(|r| r.tag == t::tag::D_PROTOCOL)
             .and_then(|r| r.text().ok().map(str::to_owned))
     }
+}
+
+pub(crate) fn select_client_transport(
+    kind: KindCode,
+    facts: u64,
+    proto: Option<String>,
+    alias: &str,
+    former_names: &[String],
+    default_listen: Option<&str>,
+) -> Option<Vec<String>> {
+    if kind != KindCode::Transport
+        || facts & t::FB_DATAGRAM != 0
+        || (proto.is_none() && (facts & t::FB_CLIENT == 0 || default_listen == Some(alias)))
+    {
+        return None;
+    }
+    let mut keys: Vec<String> = Vec::new();
+    for k in proto
+        .into_iter()
+        .chain(std::iter::once(alias.to_owned()))
+        .chain(former_names.iter().cloned())
+    {
+        if !k.is_empty() && !keys.iter().any(|e| e.eq_ignore_ascii_case(&k)) {
+            keys.push(k);
+        }
+    }
+    Some(keys)
 }
 
 /// What one session answer told the connection, in answer order (borrowed from the answer).
@@ -566,18 +605,10 @@ impl Plane {
         }))
     }
 
-    /// `--validate`'s open of `image` as the plane instance `name` (rc1's DRY_RUN check): its CHECK alone, every NEED
-    /// denied; `Ok` holds rc1's private-reach lines.
-    pub fn check(
-        image: &Image,
-        name: &str,
-        settings: &[u8],
-        accept: Accept,
-    ) -> Result<Vec<String>, Refusal> {
-        image.check::<p::Marker>(name, settings, accept)
-    }
-
     impl_one! {
+        /// `--validate`'s open of `image` as the plane instance `name` (rc1's DRY_RUN check): its CHECK alone, every NEED
+        /// denied; `Ok` holds rc1's private-reach lines.
+        pub fn check(image: &Image, name: &str, settings: &[u8], accept: Accept) -> Result<Vec<String>, Refusal> { image.check::<p::Marker>(name, settings, accept) }
         /// The image's describe items (routes, provider schema, protocol auth).
         pub fn describe(&self) -> Records<'_> { Records::new(&self.describe) }
         /// The ADDED plane items the image's revision may state (its answers are judged under them).
@@ -673,12 +704,7 @@ impl Plane {
             .acquire_with(OUT_MAX, arg)
             .map_err(|_| format!("admin({op}): arg exceeds buffer limit"))?;
         let dl = std::time::Instant::now() + std::time::Duration::from_secs(30);
-        let caller = make_caller(
-            self.proxy.instance(),
-            KindCode::Plane,
-            dl,
-            CallStack::default(),
-        );
+        let caller = root_caller(self.proxy.instance(), KindCode::Plane, dl);
         let needs = crate::needs::Host;
         let mut driver = Driver::new(&needs, caller);
         self.proxy
@@ -755,54 +781,21 @@ pub struct Auth {
 }
 
 impl Auth {
-    /// `--validate`'s DRY_RUN check of `image` as the outbound binding `name` with `config` (rc1's
-    /// `check_endpoints_with_refs`, and with the credential resolved its `judge_credential`): the CHECK alone, every
-    /// NEED and host service denied, nothing opened. `secrets` are the resolved values bound into `config`, masked
-    /// out of the plugin's text. The refusal is rc1's `OpenError`, displayed as its `OpenText`.
-    pub fn check(
-        image: &Image,
-        name: &str,
-        config: &[u8],
-        secrets: &[&[u8]],
-        accept: Accept,
-    ) -> Result<(), Declined> {
-        image.dry_run::<a::Marker>(name, config, secrets, accept)
-    }
-
-    /// `--validate`'s open and close of `image` as the outbound binding `name` with `config` (rc1's
-    /// `open_auth_reserved` over the bootstrap NEEDs): the CHECK, then the open over `opening`, closed at once.
-    pub fn probe(
-        image: &Image,
-        name: &str,
-        config: &[u8],
-        opening: &Opening,
-        secrets: &[&[u8]],
-        accept: Accept,
-    ) -> Result<(), Declined> {
-        image.probe::<a::Marker>(name, config, opening, secrets, accept)
-    }
-
-    /// Opens `image` as the auth instance `name` with `settings` (its JSON settings bag), its NEEDs answered over
-    /// `opening`.
-    pub fn open(
-        image: &Image,
-        name: &str,
-        settings: &[u8],
-        opening: Option<&Opening>,
-        accept: Accept,
-    ) -> Result<Arc<Self>, Refusal> {
-        Self::open_granted(image, name, settings, &[], opening, accept)
-    }
-
-    /// `--validate`'s open of `image` as a chain's identity provider `name` (rc1's DRY_RUN check): its CHECK alone,
-    /// R1 deferring what only a secret reference may name; rc1's private-reach lines.
-    pub fn validate(
-        image: &Image,
-        name: &str,
-        settings: &[u8],
-        accept: Accept,
-    ) -> Result<Vec<String>, Refusal> {
-        image.check::<a::Marker>(name, settings, accept)
+    impl_one! {
+        /// `--validate`'s DRY_RUN check of `image` as the outbound binding `name` with `config` (rc1's
+        /// `check_endpoints_with_refs`, and with the credential resolved its `judge_credential`): the CHECK alone, every
+        /// NEED and host service denied, nothing opened. `secrets` are the resolved values bound into `config`, masked
+        /// out of the plugin's text. The refusal is rc1's `OpenError`, displayed as its `OpenText`.
+        pub fn check(image: &Image, name: &str, config: &[u8], secrets: &[&[u8]], accept: Accept) -> Result<(), Declined> { image.dry_run::<a::Marker>(name, config, secrets, accept) }
+        /// `--validate`'s open and close of `image` as the outbound binding `name` with `config` (rc1's
+        /// `open_auth_reserved` over the bootstrap NEEDs): the CHECK, then the open over `opening`, closed at once.
+        pub fn probe(image: &Image, name: &str, config: &[u8], opening: &Opening, secrets: &[&[u8]], accept: Accept) -> Result<(), Declined> { image.probe::<a::Marker>(name, config, opening, secrets, accept) }
+        /// Opens `image` as the auth instance `name` with `settings` (its JSON settings bag), its NEEDs answered over
+        /// `opening`.
+        pub fn open(image: &Image, name: &str, settings: &[u8], opening: Option<&Opening>, accept: Accept) -> Result<Arc<Self>, Refusal> { Self::open_granted(image, name, settings, &[], opening, accept) }
+        /// `--validate`'s open of `image` as a chain's identity provider `name` (rc1's DRY_RUN check): its CHECK alone,
+        /// R1 deferring what only a secret reference may name; rc1's private-reach lines.
+        pub fn validate(image: &Image, name: &str, settings: &[u8], accept: Accept) -> Result<Vec<String>, Refusal> { image.check::<a::Marker>(name, settings, accept) }
     }
 
     /// [`Self::open`], the operator granting it the issued kinds `kinds` (`issued_kinds`). A describe whose issued
@@ -988,15 +981,8 @@ impl Auth {
         needs: &'a N,
         deadline: std::time::Instant,
     ) -> Driver<'a, N> {
-        Driver::new(
-            needs,
-            make_caller(
-                self.proxy.instance(),
-                KindCode::Auth,
-                deadline,
-                CallStack::default(),
-            ),
-        )
+        let caller = root_caller(self.proxy.instance(), KindCode::Auth, deadline);
+        Driver::new(needs, caller)
     }
 
     /// The credential lines of one upstream request (`outbound`, an async chain through the SDK's `Driver`, every NEED
@@ -1035,18 +1021,15 @@ impl Auth {
         let mut req = BufQueues::global().acquire(OUT_MAX);
         acodec::encode_outbound(&mut req, &asked).map_err(|_| R_DENIED)?;
         let mut driver = self.auth_driver(needs, deadline);
-        let owned = self
-            .proxy
-            .outbound(&mut driver, req)
-            .await
-            .map_err(|_| R_DENIED)?;
-        Self::finish_auth(&owned, |r| acodec::decode_outbound(r, framed))
+        let owned = self.proxy.outbound(&mut driver, req).await;
+        Self::finish_auth(owned, |r| acodec::decode_outbound(r, framed))
     }
 
-    fn finish_auth<T, E>(
-        owned: &OwnedAnswer,
+    fn finish_auth<T, E, F>(
+        owned: Result<OwnedAnswer, F>,
         decode: impl FnOnce(Records<'_>) -> Result<T, E>,
     ) -> Result<T, u32> {
+        let owned = owned.map_err(|_| R_DENIED)?;
         let answer = owned.answer();
         if answer.status != Status::OK {
             return Err(answer.fail().map_or(R_DENIED, |(code, _)| code));
@@ -1065,14 +1048,8 @@ impl Auth {
         framed: bool,
         deadline: std::time::Instant,
     ) -> Result<acodec::OutboundAnswer, u32> {
-        self.outbound_raw(
-            needs,
-            target,
-            (lines, body_sha256, None),
-            (min_valid_s, framed),
-            deadline,
-        )
-        .await
+        let (head, opts) = ((lines, body_sha256, None), (min_valid_s, framed));
+        self.outbound_raw(needs, target, head, opts, deadline).await
     }
 
     /// `frame` (auth `M_FRAME`): wrap one message of a held open-body stream under `chain`.
@@ -1096,12 +1073,8 @@ impl Auth {
         };
         acodec::encode_frame(&mut req, &frame_in).map_err(|_| R_DENIED)?;
         let mut driver = self.auth_driver(needs, deadline);
-        let owned = self
-            .proxy
-            .frame(&mut driver, req)
-            .await
-            .map_err(|_| R_DENIED)?;
-        Self::finish_auth(&owned, |r| acodec::decode_frame(r, payload.len()))
+        let owned = self.proxy.frame(&mut driver, req).await;
+        Self::finish_auth(owned, |r| acodec::decode_frame(r, payload.len()))
     }
 
     /// `outbound` presenting a caller connection's stored grant (`O_CALLER_GRANT`).
@@ -1113,14 +1086,9 @@ impl Auth {
         min_valid_s: u32,
         deadline: std::time::Instant,
     ) -> Result<acodec::OutboundAnswer, u32> {
-        self.outbound_raw(
-            needs,
-            target,
-            (&[], None, Some(grant)),
-            (min_valid_s, false),
-            deadline,
-        )
-        .await
+        let opts = (min_valid_s, false);
+        self.outbound_raw(needs, target, (&[], None, Some(grant)), opts, deadline)
+            .await
     }
 
     /// `login` (`LOGIN_BEGIN` / `LOGIN_COMPLETE`), returning the decoded `LoginRead` or the refusal code.
@@ -1135,12 +1103,8 @@ impl Auth {
         let mut req = BufQueues::global().acquire(OUT_MAX);
         acodec::encode_login(&mut req, input).map_err(|_| R_DENIED)?;
         let mut driver = self.auth_driver(needs, deadline);
-        let owned = self
-            .proxy
-            .login(&mut driver, req, step)
-            .await
-            .map_err(|_| R_DENIED)?;
-        Self::finish_auth(&owned, |r| acodec::decode_login(step, connect, r))
+        let owned = self.proxy.login(&mut driver, req, step).await;
+        Self::finish_auth(owned, |r| acodec::decode_login(step, connect, r))
     }
 }
 
@@ -1198,17 +1162,6 @@ impl Secret {
         })
     }
 
-    /// `--validate` dry-run check of a secret plugin instance.
-    pub fn check(
-        image: &Image,
-        name: &str,
-        config: &[u8],
-        accept: Accept,
-    ) -> Result<Vec<String>, Refusal> {
-        let _ = Self::describe_meta(image)?;
-        image.check::<s::Marker>(name, config, accept)
-    }
-
     /// Opens a secret plugin instance named `name` with JSON `config`.
     pub fn open(
         image: &Image,
@@ -1221,14 +1174,13 @@ impl Secret {
         let (instance, frozen) = image.open::<s::Marker>(name, config, Some(opening), accept)?;
         let proxy = SecretProxy::bind(instance)
             .ok_or_else(|| refused(format!("plugin `{}` is not a secret source", image.alias)))?;
-        Ok(Self {
-            proxy,
-            meta,
-            bound: opening.bound(name, frozen).accepting(accept),
-        })
+        let bound = opening.bound(name, frozen).accepting(accept);
+        Ok(Self { proxy, meta, bound })
     }
 
     impl_one! {
+        /// `--validate` dry-run check of a secret plugin instance.
+        pub fn check(image: &Image, name: &str, config: &[u8], accept: Accept) -> Result<Vec<String>, Refusal> { let _ = Self::describe_meta(image)?; image.check::<s::Marker>(name, config, accept) }
         pub fn meta(&self) -> &SecretMeta { &self.meta }
         pub fn name(&self) -> &str { &self.proxy.instance().name }
     }
@@ -1345,17 +1297,6 @@ impl Hook {
         })
     }
 
-    /// `--validate` dry-run check of a hook instance.
-    pub fn check(
-        image: &Image,
-        name: &str,
-        config: &[u8],
-        accept: Accept,
-    ) -> Result<Vec<String>, Refusal> {
-        let _ = Self::describe_meta(image)?;
-        image.check::<h::Marker>(name, config, accept)
-    }
-
     /// Opens a hook instance named `name` with JSON `config`.
     pub fn open(
         image: &Image,
@@ -1368,14 +1309,13 @@ impl Hook {
         let (instance, frozen) = image.open::<h::Marker>(name, config, Some(opening), accept)?;
         let proxy = HookProxy::bind(instance)
             .ok_or_else(|| refused(format!("plugin `{}` is not a hook", image.alias)))?;
-        Ok(Self {
-            proxy,
-            meta,
-            bound: Arc::new(opening.bound(name, frozen).accepting(accept)),
-        })
+        let bound = Arc::new(opening.bound(name, frozen).accepting(accept));
+        Ok(Self { proxy, meta, bound })
     }
 
     impl_one! {
+        /// `--validate` dry-run check of a hook instance.
+        pub fn check(image: &Image, name: &str, config: &[u8], accept: Accept) -> Result<Vec<String>, Refusal> { let _ = Self::describe_meta(image)?; image.check::<h::Marker>(name, config, accept) }
         pub fn meta(&self) -> &HookMeta { &self.meta }
         pub fn name(&self) -> &str { &self.proxy.instance().name }
         /// Validates revision and `D_POINTS` for binding at `STAGE_SEND` / `STAGE_OUTPUT`.
@@ -1447,12 +1387,7 @@ impl Hook {
             return self.call_sync(point, view_bytes);
         }
         let inst = self.proxy.instance();
-        let caller = make_caller(
-            inst,
-            KindCode::Hook,
-            std::time::Instant::now() + timeout,
-            CallStack::default(),
-        );
+        let caller = root_caller(inst, KindCode::Hook, std::time::Instant::now() + timeout);
         let mut req = BufQueues::global().acquire(OUT_MAX);
         req.put_bytes(view_bytes)
             .map_err(|_| format!("hook '{}' view exceeds buffer limit", inst.name))?;
@@ -1553,17 +1488,6 @@ impl Export {
         })
     }
 
-    /// `--validate` dry-run check of an export plugin instance.
-    pub fn check(
-        image: &Image,
-        name: &str,
-        config: &[u8],
-        accept: Accept,
-    ) -> Result<Vec<String>, Refusal> {
-        let _ = Self::describe_meta(image)?;
-        image.check::<x::Marker>(name, config, accept)
-    }
-
     /// Opens an export plugin instance named `name` with JSON `config`.
     pub fn open(
         image: &Image,
@@ -1587,6 +1511,8 @@ impl Export {
     }
 
     impl_one! {
+        /// `--validate` dry-run check of an export plugin instance.
+        pub fn check(image: &Image, name: &str, config: &[u8], accept: Accept) -> Result<Vec<String>, Refusal> { let _ = Self::describe_meta(image)?; image.check::<x::Marker>(name, config, accept) }
         pub fn meta(&self) -> &ExportMeta { &self.meta }
         pub fn name(&self) -> &str { &self.proxy.instance().name }
         fn err(&self, what: &str, detail: impl std::fmt::Display) -> Refusal { refused(format!("export '{}' {what}: {detail}", self.name())) }
@@ -1594,12 +1520,7 @@ impl Export {
 
     fn driver(&self) -> Driver<'_, crate::needs::Bound> {
         let dl = std::time::Instant::now() + std::time::Duration::from_secs(30);
-        let c = make_caller(
-            self.proxy.instance(),
-            KindCode::Export,
-            dl,
-            CallStack::default(),
-        );
+        let c = root_caller(self.proxy.instance(), KindCode::Export, dl);
         Driver::new(&self.bound, c)
     }
 

@@ -340,13 +340,7 @@ impl Chain {
     /// Returns the most recently linked line as an [`crate::export::AuditEvent`].
     pub(super) fn last_event(&self, node: [u8; 16]) -> Option<crate::export::AuditEvent> {
         let last = self.lines.back()?;
-        let prev_hash = if self.lines.len() >= 2 {
-            self.lines
-                .get(self.lines.len() - 2)
-                .map_or([0u8; 32], |l| l.hash)
-        } else {
-            [0u8; 32]
-        };
+        let prev_hash = self.lines.iter().rev().nth(1).map_or([0u8; 32], |l| l.hash);
         Some(crate::export::AuditEvent {
             node,
             seq: last.seq,
@@ -1453,11 +1447,8 @@ impl Ledger {
         };
         let mut gaps = String::new();
         for (n, (gap_from, gap_to)) in p.gaps.iter().enumerate() {
-            let _ = write!(
-                gaps,
-                r#"{}{{"from":"{gap_from}","to":"{gap_to}"}}"#,
-                if n == 0 { "" } else { "," }
-            );
+            let sep = if n == 0 { "" } else { "," };
+            let _ = write!(gaps, r#"{sep}{{"from":"{gap_from}","to":"{gap_to}"}}"#);
         }
         let _ = write!(
             out,

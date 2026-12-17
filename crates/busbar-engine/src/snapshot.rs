@@ -741,9 +741,7 @@ impl Snapshot {
                 let tls = if origin.scheme == "https" || origin.scheme == "wss" {
                     match client_for(settled, entry.tls.as_ref(), &origin.host) {
                         Ok(client) => Some(client),
-                        Err(why) if legacy => {
-                            return Err(refuse(&format!("the TLS trust: {why}")));
-                        }
+                        Err(why) if legacy => return Err(refuse(&format!("the TLS trust: {why}"))),
                         Err(_) => continue,
                     }
                 } else {

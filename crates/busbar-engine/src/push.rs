@@ -101,11 +101,15 @@ fn is_metadata_host(lower: &str) -> bool {
         .any(|m| lower.eq_ignore_ascii_case(m))
 }
 
+/// The address the guards read: an IPv6 address's embedded IPv4 one (loopback excepted), else itself.
+fn read_ip(ip: IpAddr) -> IpAddr {
+    let IpAddr::V6(v6) = ip else { return ip };
+    let v4 = net::embedded_ipv4(&v6).filter(|_| !v6.is_loopback());
+    v4.map_or(ip, IpAddr::V4)
+}
+
 fn is_metadata_ip(ip: IpAddr) -> bool {
-    let read = match ip {
-        IpAddr::V6(v6) if !v6.is_loopback() => net::embedded_ipv4(&v6).map_or(ip, IpAddr::V4),
-        _ => ip,
-    };
+    let read = read_ip(ip);
     matches!(read, IpAddr::V6(v6) if net::is_link_local_v6(&v6))
         || net::ip_is_cloud_metadata(&ip)
         || net::ip_is_cloud_metadata(&read)
@@ -473,10 +477,7 @@ fn judge_public_https(url: &str) -> Result<(), u32> {
 }
 
 fn is_public_ip(ip: IpAddr) -> bool {
-    let read = match ip {
-        IpAddr::V6(v6) if !v6.is_loopback() => net::embedded_ipv4(&v6).map_or(ip, IpAddr::V4),
-        _ => ip,
-    };
+    let read = read_ip(ip);
     !(read.is_unspecified()
         || read.is_multicast()
         || read == IpAddr::V4(Ipv4Addr::BROADCAST)

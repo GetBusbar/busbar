@@ -162,15 +162,7 @@ pub(crate) fn judge(doc: &Value, refusals: &mut Vec<String>) -> Vec<String> {
 impl Settled {
     /// Configured `export.<name>` instances, in document order.
     pub fn exports(&self) -> Vec<ExportConfig> {
-        let doc = self.document();
-        let Some(instances) = doc.map_of("export") else {
-            return Vec::new();
-        };
-        let mut out = Vec::with_capacity(instances.len());
-        for (name, def) in instances {
-            let Some(name) = name.as_str() else {
-                continue;
-            };
+        self.named("export", |name, def| {
             let module = def.str_of("module").map_or(name, str::trim).to_owned();
             let skip_reason = def
                 .get("uninstalled")
@@ -179,12 +171,8 @@ impl Settled {
                 .map(|r| r.trim().to_owned());
             let settings_json = settings_of(def);
             let mut streams = Vec::new();
-            for id in def
-                .seq_of("streams")
-                .into_iter()
-                .flatten()
-                .filter_map(|i| stream_id(i.as_str()?))
-            {
+            let ids = def.seq_of("streams").into_iter().flatten();
+            for id in ids.filter_map(|i| stream_id(i.as_str()?)) {
                 if !streams.contains(&id) {
                     streams.push(id);
                 }
@@ -202,7 +190,7 @@ impl Settled {
                 None => Vec::new(),
             };
             let accept = self.accept(&["export", name]);
-            out.push(ExportConfig {
+            Some(ExportConfig {
                 name: name.to_owned(),
                 module,
                 settings_json,
@@ -210,9 +198,8 @@ impl Settled {
                 streams,
                 destinations,
                 skip_reason,
-            });
-        }
-        out
+            })
+        })
     }
 
     /// Configured `audit.to` exporter instance name, when present.

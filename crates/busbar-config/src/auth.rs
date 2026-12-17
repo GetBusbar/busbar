@@ -200,24 +200,12 @@ impl Settled {
 
     /// Every `identity-providers.<name>.provisioning` block configured in the document.
     pub fn provisioning(&self) -> Vec<Provisioning> {
-        let doc = self.document();
-        let mut out = Vec::new();
-        let Some(providers) = doc.map_of("identity-providers") else {
-            return out;
-        };
-        for (name, entry) in providers {
-            let Some(name) = name.as_str() else {
-                continue;
-            };
-            let Some(prov) = entry
+        self.named("identity-providers", |name, entry| {
+            let prov = entry
                 .get("provisioning")
-                .filter(|v| !v.is_null() && v.as_bool() != Some(false))
-            else {
-                continue;
-            };
-            let enabled = prov.bool_of("enabled").unwrap_or(true);
-            if !enabled {
-                continue;
+                .filter(|v| !v.is_null() && v.as_bool() != Some(false))?;
+            if !prov.bool_of("enabled").unwrap_or(true) {
+                return None;
             }
             let u = |v: Option<&Value>, k: &str, d| {
                 v.and_then(|m| m.get(k))
@@ -225,15 +213,14 @@ impl Settled {
                     .unwrap_or(d)
             };
             let guard = prov.get("mass_deprovision_guard");
-            out.push(Provisioning {
+            Some(Provisioning {
                 instance: name.to_owned(),
                 max_subjects: u(Some(prov), "max_subjects", 100_000),
                 max_groups: u(Some(prov), "max_groups", 10_000),
                 guard_max_deprovisions: u(guard, "max_deprovisions", 0),
                 guard_window_s: u(guard, "window_secs", 3600),
-            });
-        }
-        out
+            })
+        })
     }
 
     /// rc1's rule over a data chain naming `keys`: some admin credential can mint a key. An admin chain position is
@@ -567,11 +554,8 @@ impl Settled {
     pub fn caller_grants(&self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         for binding in self.bindings() {
-            for (_, names) in binding
-                .grants
-                .iter()
-                .filter(|(field, _)| field == CALLER_GRANT)
-            {
+            let grants = binding.grants.iter();
+            for (_, names) in grants.filter(|(field, _)| field == CALLER_GRANT) {
                 for name in names {
                     if !out.contains(name) {
                         out.push(name.clone());

@@ -329,24 +329,25 @@
 # MR 10 (Pass 4 Zero-H/M Closure + 4/4 macos-root Parity + open_chains/lock_of dedupe): shipped 161101 -> 161102 (RC3 60498 / 60500).
 # MR 11 (Pass 5 Strict Zero-H/M Closure + genuine exchange/rendezvous/pipeline dedupe): shipped 161102 -> 161100 (RC3 60496 / 60500).
 # 3a Core Round 1 combined ff-train (!4351, !4343, !4345-!4354, jemalloc crates.io, admin KeyView/HookView): shipped 161100 -> 161004 (RC3 60395 / 60500).
+# 3a follow-up (PAR pushed_request_gate, upstream Bearer OAuth challenge capture, FB_CLIENT former_names protocol transports + cleartext ALPN): shipped 161068 -> 161098 (RC3 60489 / 60500).
 # crate	lines
 
 busbar	18
-busbar-admin	9537
+busbar-admin	9491
 busbar-artifact-metadata	788
 busbar-artifact-verifier	3974
-busbar-config	5677
+busbar-config	5610
 busbar-contract	20428
-busbar-core	1879
+busbar-core	1885
 busbar-crypto	3452
 busbar-crypto-backend	1797
-busbar-engine	33380
+busbar-engine	33615
 busbar-errors	48
 busbar-ffi	5104
-busbar-host	9938
+busbar-host	9842
 busbar-kernel-breaker	1736
 busbar-plugin-sdk	39189
 busbar-ports	2733
 busbar-seal	41
 plugin-loader	21349
-total	161068
+total	161100

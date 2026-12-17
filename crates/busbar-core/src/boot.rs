@@ -285,19 +285,25 @@ fn servings(
             .map_err(|refusal| refusal.to_string())?,
     );
     let datagram = busbar_engine::rendezvous::open_datagram(images);
+    let default_listen = carriers::supplier(images, "listen")
+        .ok()
+        .map(|i| i.alias.as_ref());
     let mut protocol_transports: Vec<(String, Arc<Transport>)> = Vec::new();
     for img in images {
-        let Some(proto) = Transport::protocol(img) else {
+        let Some(keys) = Transport::client_protocol_keys(img, default_listen) else {
             continue;
         };
-        let Ok(tr) = Transport::open(img, &proto) else {
+        let open_name = keys.first().map_or(img.alias.as_ref(), String::as_str);
+        let Ok(tr) = Transport::open(img, open_name).map(Arc::new) else {
             continue;
         };
-        let tr = Arc::new(tr);
-        protocol_transports.push((proto, Arc::clone(&tr)));
-        if tr.messages() {
-            for scheme in Transport::schemes(img) {
-                protocol_transports.push((scheme, Arc::clone(&tr)));
+        let extra = tr.messages().then(|| Transport::schemes(img));
+        for key in keys.into_iter().chain(extra.into_iter().flatten()) {
+            if !protocol_transports
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case(&key))
+            {
+                protocol_transports.push((key, Arc::clone(&tr)));
             }
         }
     }
