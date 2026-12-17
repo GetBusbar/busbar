@@ -126,17 +126,21 @@ async fn a_host_the_guard_cannot_read_is_refused() {
     }
 }
 
-/// 88-multi-tenant M2: `outbound.block_private_addresses: false` widens provider and operator classes, never an
-/// open-web FETCH (a request-derived URL reaches a private address only through `private_reach`).
+/// `outbound.block_private_addresses: false` widens plugin FETCH classes (`OPEN_WEB` and `PROVIDER`), while
+/// `LOOPBACK_ALLOWED` still requires explicit `private_reach` consent.
 #[test]
-fn allow_private_never_widens_an_open_web_fetch() {
-    use busbar_plugin_sdk::need::egress::{OPEN_WEB, PROVIDER};
+fn allow_private_widens_plugin_fetch_classes_but_not_loopback_allowed() {
+    use busbar_plugin_sdk::need::egress::{LOOPBACK_ALLOWED, OPEN_WEB, PROVIDER};
     assert_eq!(
         super::effective_reach(Reach::Public, true, OPEN_WEB),
-        Reach::Public
+        Reach::Private
     );
     assert_eq!(
         super::effective_reach(Reach::Public, true, PROVIDER),
         Reach::Private
+    );
+    assert_eq!(
+        super::effective_reach(Reach::Public, true, LOOPBACK_ALLOWED),
+        Reach::Public
     );
 }

@@ -242,7 +242,7 @@ pub(crate) async fn run<R: Respond>(
                 End::CallerGone => "caller_gone",
             };
             hooks.notify_exchange(
-                &notify_attached,
+                (&notify_attached, unit.group.as_deref()),
                 unit.status,
                 unit.member.as_deref(),
                 outcome,
@@ -650,6 +650,7 @@ async fn exchange<'m, R: Respond>(
                     group: meter.group,
                     subject,
                 }),
+                group: meter.group,
                 skip_gates: None,
             };
             if let Err(reject) = hooks
@@ -1017,7 +1018,7 @@ async fn drain_output_gate<R: Respond>(
     }
     match hooks
         .gate_output(
-            &attached,
+            (&attached, client.unit.group.as_deref()),
             protocol,
             &client.output_gate_tail,
             &mut chunk,
@@ -2234,6 +2235,7 @@ async fn walk_members<R: Respond>(
                 project_facts,
                 project_fields,
                 child: child_ctx.copied(),
+                group: client.unit.group.as_deref(),
                 skip_gates: client
                     .section_route_screened
                     .then_some(skip_section.as_slice()),
@@ -2254,7 +2256,15 @@ async fn walk_members<R: Respond>(
                 .filter(|_| !rewrote && !eligible.is_empty() && plane.methods() & p::M_REWRITE != 0)
             {
                 rewrote = true;
-                match hooks.rewrite_request(&walk_attached, &sigs, doc, ct).await {
+                match hooks
+                    .rewrite_request(
+                        (&walk_attached, client.unit.group.as_deref()),
+                        &sigs,
+                        doc,
+                        ct,
+                    )
+                    .await
+                {
                     Ok(Some(rewritten)) => {
                         let declared: Vec<&str> = plane
                             .describe()
@@ -2538,7 +2548,7 @@ async fn drain_core_pieces<R: Respond>(
 async fn gate_send_payload(
     serving: &Serving,
     member: &Member,
-    named: Option<&str>,
+    (named, group): (Option<&str>, Option<&str>),
     (method, path, retry): (&str, &str, bool),
     payload: &mut Vec<u8>,
 ) -> Result<(), crate::hooks::HookReject> {
@@ -2551,7 +2561,14 @@ async fn gate_send_payload(
         return Ok(());
     }
     hooks
-        .gate_send(&attached, method, path, &member.protocol, payload, retry)
+        .gate_send(
+            (&attached, group),
+            method,
+            path,
+            &member.protocol,
+            payload,
+            retry,
+        )
         .await
         .map(|_| ())
 }
@@ -2701,11 +2718,11 @@ async fn exchanges<R: Respond>(
         {
             let m = ex.method.as_deref().unwrap_or("POST");
             let p = ex.path.as_deref().unwrap_or("/");
-            let named = client.unit.named.as_deref();
+            let scope = (client.unit.named.as_deref(), client.unit.group.as_deref());
             for payload in std::iter::once(&mut ex.body).chain(ex.chunks.iter_mut().map(|(_, c)| c))
             {
                 if let Err(reject) =
-                    gate_send_payload(serving, member, named, (m, p, attempt_no > 1), payload).await
+                    gate_send_payload(serving, member, scope, (m, p, attempt_no > 1), payload).await
                 {
                     reject_hook(Some((plane, req, req_body)), client, &reject);
                     return Ok(Tried::Served {
@@ -3018,9 +3035,10 @@ async fn exchanges<R: Respond>(
                         Step::Client(Msg::Message { flags, mut bytes }) => {
                             let m = ex.method.as_deref().unwrap_or("POST");
                             let p = ex.path.as_deref().unwrap_or("/");
-                            let named = client.unit.named.as_deref();
+                            let scope =
+                                (client.unit.named.as_deref(), client.unit.group.as_deref());
                             if let Err(reject) =
-                                gate_send_payload(serving, member, named, (m, p, false), &mut bytes)
+                                gate_send_payload(serving, member, scope, (m, p, false), &mut bytes)
                                     .await
                             {
                                 let end = (p::END_REVOKED, t::CR_REVOKED);
