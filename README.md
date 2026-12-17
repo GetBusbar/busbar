@@ -48,6 +48,7 @@ Self-hosted, always. No hosted service, no signup, nothing phones home. Provider
 
 ## The numbers
 
+<!-- onthebench:numbers:start -->
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/readme/perf-dark.svg">
   <img src="assets/readme/perf-light.svg" alt="78 microseconds added latency p50, 68.7 microseconds of gateway CPU per request, 62,587 requests per second sustained with zero failures.">
@@ -59,9 +60,11 @@ Self-hosted, always. No hosted service, no signup, nothing phones home. Provider
 </picture>
 
 *Busbar 1.5.5, AWS m7g.4xlarge (Graviton3), 4-core pin, measured 2026-11-10. Same-protocol OpenAI cell. Across all 36 cells idle stayed between 7.41 and 7.45 MiB. Live benchmark series and methodology: [getbusbar.com/performance](https://getbusbar.com/performance/).*
+<!-- onthebench:numbers:end -->
 
 ---
 
+<!-- onthebench:field:start -->
 ## Why not LiteLLM, Kong or Bifrost
 
 <picture>
@@ -90,6 +93,7 @@ Three things we will say against ourselves:
 - **LiteLLM's provider catalogue is far larger than ours**, and that is a real reason to pick it. The coverage row counts ingress-to-upstream *wire protocol* pairs, not providers.
 - **LiteLLM Rust has a small footprint** (`12.7 MiB` idle) and is improving rapidly, though its streaming and protocol surface is still narrow (`4/36` pairs).
 - **Kong is a general API gateway** with an LLM plugin bolted on. That is why its streaming row reads 106 ms and ours reads 118 µs.
+<!-- onthebench:field:end -->
 
 Every cell is published with its own verdict and reason at [onthebench.ai](https://onthebench.ai). The harness is open source, so you can disagree with it in public. &nbsp; [Busbar vs LiteLLM](https://getbusbar.com/vs/litellm/) &nbsp;·&nbsp; [Performance](https://getbusbar.com/performance/)
 
