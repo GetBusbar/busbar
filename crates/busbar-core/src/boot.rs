@@ -1423,56 +1423,55 @@ fn boot_with(
     Ok(exit_code)
 }
 
+fn parse_deployment_id(raw: &[u8]) -> Result<[u8; 16], Refusal> {
+    <[u8; 16]>::try_from(raw)
+        .ok()
+        .filter(|b| *b != [0u8; 16])
+        .ok_or_else(|| Refusal::new(BOOT_FATAL, "deployment id: corrupt stored value"))
+}
+
+fn resolve_deployment_id_with<G, C>(get: G, cas: C) -> Result<[u8; 16], Refusal>
+where
+    G: Fn() -> Result<Option<Vec<u8>>, String>,
+    C: Fn(&[u8; 16]) -> Result<bool, String>,
+{
+    let map_err = |op: &str, why: String| Refusal::new(BOOT_FATAL, format!("deployment id: {op}: {why}"));
+    if let Some(raw) = get().map_err(|why| map_err("store read failed", why))? {
+        return parse_deployment_id(&raw);
+    }
+    let mut gen = busbar_crypto::random::<16>()
+        .map_err(|why| map_err("random generator failed", why.to_string()))?;
+    if gen == [0u8; 16] {
+        gen[0] = 1;
+    }
+    if cas(&gen).map_err(|why| map_err("store write failed", why))? {
+        return Ok(gen);
+    }
+    let raw = get()
+        .map_err(|why| map_err("store re-read failed", why))?
+        .ok_or_else(|| Refusal::new(BOOT_FATAL, "deployment id: CAS raced without winner"))?;
+    parse_deployment_id(&raw)
+}
+
 /// Publishes the process-wide 16-byte deployment identity into the plugin host vtable once at boot.
 fn publish_deployment_id(
     store: Option<&Arc<busbar_engine::store::CoreStore>>,
 ) -> Result<(), Refusal> {
     static ONCE: std::sync::Once = std::sync::Once::new();
-    let mut err: Option<Refusal> = None;
-    ONCE.call_once(|| {
-        let mut id = store
-            .and_then(|s| {
-                busbar_engine::store::host_get_sync(s, "busbar.deployment.v1", "id", b"id")
-                    .ok()
-                    .flatten()
-            })
-            .and_then(|raw| <[u8; 16]>::try_from(raw.as_slice()).ok())
-            .filter(|b| *b != [0u8; 16]);
-        if id.is_none() {
-            let mut gen = match busbar_crypto::random::<16>() {
-                Ok(bytes) => bytes,
-                Err(why) => {
-                    err = Some(Refusal::new(
-                        BOOT_FATAL,
-                        format!("deployment id: random generator failed: {why}"),
-                    ));
-                    return;
-                }
-            };
-            if gen == [0u8; 16] {
-                gen[0] = 1;
-            }
-            if let Some(s) = store {
-                if let Err(why) = busbar_engine::store::host_put_sync(
+    let bytes = match store {
+        Some(s) => resolve_deployment_id_with(
+            || busbar_engine::store::host_get_sync(s, "busbar.deployment.v1", "id", b"id"),
+            |gen| {
+                busbar_engine::store::host_cas_batch_sync(
                     s,
-                    "busbar.deployment.v1",
-                    "id",
-                    b"id",
-                    &gen,
-                ) {
-                    log("WARN", &format!("deployment id persistence skipped: {why}"));
-                }
-            }
-            id = Some(gen);
-        }
-        if let Some(bytes) = id {
-            busbar_host::set_deployment(bytes);
-        }
-    });
-    match err {
-        Some(refusal) => Err(refusal),
-        None => Ok(()),
-    }
+                    &[("busbar.deployment.v1", "id", b"id", None, gen)],
+                )
+            },
+        )?,
+        None => resolve_deployment_id_with(|| Ok(None), |_| Ok(true))?,
+    };
+    ONCE.call_once(|| busbar_host::set_deployment(bytes));
+    Ok(())
 }
 
 /// Reads persisted plugin high-water marks and the release-keys rollback floor from `store`.

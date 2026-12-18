@@ -970,7 +970,13 @@ def row_image_boots_documented_quickstart(ctx) -> str:
     # executes and nothing more. The defect lives in the boot path, so the row has to reach it.
     _image_boot_log(
         ctx,
-        ["-e", "BUSBAR_ADMIN_TOKEN=verify-artifact-probe", "-e", "ANTHROPIC_KEY=verify-artifact-probe", ref],
+        [
+            "-e",
+            "BUSBAR_ADMIN_TOKEN_SHA256=" + hashlib.sha256(b"verify-artifact-probe").hexdigest(),
+            "-e",
+            "ANTHROPIC_KEY=verify-artifact-probe",
+            ref,
+        ],
     )
     # REACHING `listening` is the property, and it is the ONLY thing this row asserts.
     #
@@ -1071,7 +1077,8 @@ def row_image_release_pubkey(ctx) -> str:
         )
     # Subordinate, and deliberately not the verdict: it is a runtime cross-check, and with an empty
     # plugin directory it has nothing to say either way.
-    out = _docker(ctx, ["-e", "BUSBAR_ADMIN_TOKEN=verify-artifact-probe", ref, "--list-plugins"])
+    tok_sha = "BUSBAR_ADMIN_TOKEN_SHA256=" + hashlib.sha256(b"verify-artifact-probe").hexdigest()
+    out = _docker(ctx, ["-e", tok_sha, ref, "--list-plugins"])
     runtime = (out.stdout or "") + (out.stderr or "")
     if "embeds no busbar release key" in runtime:
         raise AssertionError(
@@ -1086,7 +1093,8 @@ def row_image_release_pubkey(ctx) -> str:
 def row_image_version_anchored(ctx) -> str:
     """Read the version from the RUNNING image, anchored, so 1.5.4 is not satisfied by 1.5.40."""
     ref = _image_ref(ctx)
-    out = _docker(ctx, ["-e", "BUSBAR_ADMIN_TOKEN=verify-artifact-probe", ref, "--version"])
+    tok_sha = "BUSBAR_ADMIN_TOKEN_SHA256=" + hashlib.sha256(b"verify-artifact-probe").hexdigest()
+    out = _docker(ctx, ["-e", tok_sha, ref, "--version"])
     text = (out.stdout or "").strip()
     reported = re.search(r"(?m)^busbar ([^\s]+)(?:[ \t].*)?$", text)
     if out.returncode != 0 or not reported or reported.group(1) != ctx.version:
@@ -1154,7 +1162,10 @@ def row_image_dropin_loads(ctx) -> str:
         for f in files:
             os.chmod(os.path.join(root, f), 0o644)
     _image_boot_log(ctx, [
-        "-e", "BUSBAR_ADMIN_TOKEN=verify-artifact-probe", "-e", "ANTHROPIC_KEY=verify-artifact-probe",
+        "-e",
+        "BUSBAR_ADMIN_TOKEN_SHA256=" + hashlib.sha256(b"verify-artifact-probe").hexdigest(),
+        "-e",
+        "ANTHROPIC_KEY=verify-artifact-probe",
         "-v", "%s:/etc/busbar/config.yaml:ro" % os.path.join(work, "config.yaml"),
         "-v", "%s:/etc/busbar/plugins:ro" % os.path.join(work, "plugins"), ref,
     ])
