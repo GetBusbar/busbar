@@ -247,3 +247,44 @@ fn validate_names_the_crypto_features_the_linked_backend_refuses() {
     let refuses_any = alg::ALL.iter().any(|name| !busbar_crypto::supports(name));
     assert_eq!(linked.is_some(), refuses_any, "{linked:?}");
 }
+
+#[test]
+fn deployment_id_resolution_enforces_cas_and_fails_closed() {
+    use std::cell::RefCell;
+
+    assert!(super::resolve_deployment_id_with(
+        || Err("store down".to_owned()),
+        |_| Ok(true),
+    )
+    .is_err());
+    assert!(super::resolve_deployment_id_with(
+        || Ok(Some(vec![0u8; 16])),
+        |_| Ok(true),
+    )
+    .is_err());
+    let stored = [7u8; 16];
+    assert_eq!(
+        super::resolve_deployment_id_with(
+            || Ok(Some(stored.to_vec())),
+            |_| panic!("existing deployment id must not overwrite via CAS"),
+        )
+        .expect("adopts stored deployment id"),
+        stored
+    );
+    assert!(super::resolve_deployment_id_with(
+        || Ok(None),
+        |_| Err("write rejected".to_owned()),
+    )
+    .is_err());
+    let winner = [9u8; 16];
+    let slot = RefCell::new(None::<Vec<u8>>);
+    let got = super::resolve_deployment_id_with(
+        || Ok(slot.borrow().clone()),
+        |_| {
+            *slot.borrow_mut() = Some(winner.to_vec());
+            Ok(false)
+        },
+    )
+    .expect("adopts CAS race winner");
+    assert_eq!(got, winner);
+}

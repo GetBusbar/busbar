@@ -494,3 +494,21 @@ fn a_body_source_is_an_ipv4_address_or_an_ipv6_slash_64() {
     assert_eq!(key("::ffff:192.0.2.1"), key("192.0.2.1"));
     assert_ne!(key("192.0.2.1"), key("192.0.2.2"));
 }
+
+#[test]
+fn collect_worker_ready_fails_when_any_worker_errors_or_drops() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    tx.send(Ok(())).expect("send ok");
+    tx.send(Err("bind failed".to_owned())).expect("send err");
+    let err = collect_worker_ready(2, &rx).expect_err("worker error must fail serve");
+    assert!(err.contains("bind failed"), "{err}");
+
+    let (tx2, rx2) = std::sync::mpsc::channel();
+    drop(tx2);
+    assert!(collect_worker_ready(1, &rx2).is_err());
+
+    let (tx3, rx3) = std::sync::mpsc::channel();
+    tx3.send(Ok(())).expect("send ok");
+    tx3.send(Ok(())).expect("send ok");
+    assert!(collect_worker_ready(2, &rx3).is_ok());
+}
