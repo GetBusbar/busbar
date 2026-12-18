@@ -19,15 +19,20 @@ matrix null), the script fails closed and leaves checked-in files untouched.
 import argparse
 import copy
 import datetime
+import ipaddress
 import json
 import math
 import os
 import re
+import socket
 import subprocess
 import sys
+import urllib.error
+import urllib.parse
 import urllib.request
 
 DEFAULT_SRC = "https://onthebench.ai/data.json"
+ALLOWED_SRC_HOSTS = frozenset({"onthebench.ai"})
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_DATA_OUT = os.path.join(HERE, "data.json")
 REQUIRED_COMPETITORS = ("litellm-python", "litellm-rust", "kong", "bifrost")
@@ -68,20 +73,48 @@ def _is_busbar(g):
     )
 
 
+class _RefuseRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, f"redirect to {newurl!r} refused", headers, fp)
+
+
+def _checked_url(src):
+    """Only https to an allowlisted host on the default port, resolving to public addresses."""
+    u = urllib.parse.urlsplit(src)
+    host = (u.hostname or "").lower()
+    if (u.scheme != "https" or host not in ALLOWED_SRC_HOSTS or u.username or u.password
+            or u.port not in (None, 443)):
+        raise ValueError(f"refusing source URL {src!r}: only https to {sorted(ALLOWED_SRC_HOSTS)} allowed")
+    for info in socket.getaddrinfo(host, 443, proto=socket.IPPROTO_TCP):
+        if not ipaddress.ip_address(info[4][0].split("%", 1)[0]).is_global:
+            raise ValueError(f"refusing source URL {src!r}: {host} resolves to non-public {info[4][0]}")
+    return urllib.parse.urlunsplit(("https", host, u.path or "/", u.query, ""))
+
+
+def _checked_path(src):
+    """Resolve a local snapshot path; it must be an existing regular .json file."""
+    path = os.path.realpath(os.path.expanduser(src))
+    if not path.endswith(".json") or not os.path.isfile(path):
+        raise ValueError(f"refusing source path {src!r}: not an existing .json file")
+    return path
+
+
 def load_source(src):
-    if re.match(r"^https?://", src):
+    if "://" in src:
+        url = _checked_url(src)
         req = urllib.request.Request(
-            src,
+            url,
             headers={
                 "Accept": "application/json",
                 "User-Agent": "busbar-readme-sync/1.0 (+https://github.com/GetBusbar/busbar)",
             },
         )
-        with urllib.request.urlopen(req, timeout=30) as resp:
+        opener = urllib.request.build_opener(_RefuseRedirect)
+        with opener.open(req, timeout=30) as resp:
             if resp.status != 200:
-                raise RuntimeError(f"GET {src} -> HTTP {resp.status}")
+                raise RuntimeError(f"GET {url} -> HTTP {resp.status}")
             return json.loads(resp.read().decode("utf-8"))
-    with open(src, encoding="utf-8") as fh:
+    with open(_checked_path(src), encoding="utf-8") as fh:
         return json.load(fh)
 
 
