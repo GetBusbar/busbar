@@ -75,5 +75,20 @@ class ImageSmoke(unittest.TestCase):
 
 
 
+    def test_quickstart_and_image_probes_pass_hashed_admin_token(self):
+        seen = []
+
+        def fake_boot(ctx, args):
+            seen.append(args)
+            return "busbar listening"
+
+        with patch.object(artifact, "_image_boot_log", side_effect=fake_boot):
+            artifact.row_image_boots_documented_quickstart(self.context())
+        self.assertTrue(seen, "expected _image_boot_log call")
+        envs = [seen[0][i + 1] for i, a in enumerate(seen[0]) if a == "-e"]
+        self.assertTrue(any(e.startswith("BUSBAR_ADMIN_TOKEN_SHA256=") for e in envs), envs)
+        self.assertFalse(any(e.startswith("BUSBAR_ADMIN_TOKEN=") for e in envs), envs)
+
+
 if __name__ == "__main__":
     unittest.main()
