@@ -29,9 +29,7 @@ impl Respond for Plain {
 fn an_answer_with_no_message_session_is_never_upgraded_and_its_caller_is_gone() {
     let mut plain = Plain::default();
     assert!(!plain.upgrade());
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .build()
-        .expect("a runtime");
+    let runtime = crate::rt::current_thread().expect("a runtime");
     assert_eq!(runtime.block_on(plain.message()), Msg::Gone);
     plain.close(busbar_plugin_sdk::transport::CR_DRAIN);
     assert!(plain.cut, "core's close of a plain answer cuts it");

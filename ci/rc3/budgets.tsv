@@ -73,8 +73,8 @@
 # Folded in: the idle upstream cache drops a peer-closed connection (a non-blocking read at take and put) and the request head carries
 # the dialled transport's default lines: 60,421 / 60,500.
 busbar-errors	48
-busbar-core	1877
-busbar-admin	9488
-busbar-config	5563
-busbar-host	9838
-busbar-engine	33608
+busbar-core	1876
+busbar-admin	9480
+busbar-config	5551
+busbar-host	9837
+busbar-engine	33574

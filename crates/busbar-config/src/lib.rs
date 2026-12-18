@@ -36,7 +36,7 @@ pub use load::{load, load_as, locate, Key, Provider, SecretInstanceConfig, Settl
 pub use money::{
     parse_frozen_groups, parse_limit_groups, Group, Limit, Metric, Per, Priced, RateCard,
 };
-pub use planes::{Approval, Entry, Plane, StdioCommand, Walks};
+pub use planes::{Approval, Breaker, Entry, Plane, StdioCommand, Walks, BREAKER, FAILOVER};
 pub use rules::unmappable;
 
 #[cfg(test)]

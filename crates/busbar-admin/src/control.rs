@@ -1510,10 +1510,7 @@ mod tests {
             ))
         });
 
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("tokio runtime");
+        let rt = busbar_host::rt::current_thread().expect("tokio runtime");
 
         let cases = [
             (

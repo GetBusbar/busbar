@@ -116,6 +116,13 @@ pub struct Approval {
 /// Per-member routing parameters in a member set: `(weight, capacities)`.
 pub type SetMemberParams = (u64, Vec<(String, u64)>);
 
+/// A lane's circuit breaker: `(consecutive_n, base_cooldown_secs, max_cooldown_secs)`.
+pub type Breaker = (u64, u64, u64);
+/// The documented breaker defaults: each field a set does not write, and a member walked alone.
+pub const BREAKER: Breaker = (3, 15, 120);
+/// The documented failover budget defaults: `(max_hops, timeout_secs)`.
+pub const FAILOVER: (u64, u64) = (3, 120);
+
 /// A plane's members and member sets ([`Settled::walks`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Walks {
@@ -130,10 +137,13 @@ pub struct Walks {
     pub set_repeatable: Vec<Option<bool>>,
     /// Per set (parallel to `sets`): optional `on_exhausted.fallback` set name.
     pub set_fallback: Vec<Option<String>>,
-    /// Per set (parallel to `sets`): whether `weights:` or any member `weight:` was explicitly written.
+    /// Per set (parallel to `sets`): whether `weights:` or any member's object form was written (a list of bare names
+    /// alone is walked in strict config order).
     pub set_explicit_weights: Vec<bool>,
-    /// Per set (parallel to `sets`): optional `(consecutive_n, base_cooldown_secs)` circuit breaker config.
-    pub set_breaker: Vec<Option<(u64, u64)>>,
+    /// Per set (parallel to `sets`): its circuit breaker, [`BREAKER`] where a field is not written.
+    pub set_breaker: Vec<Breaker>,
+    /// Per set (parallel to `sets`): its failover budget, `(max_hops, timeout_secs)`.
+    pub set_failover: Vec<(u64, u64)>,
     /// Per set (parallel to `sets`): hook names attached to this member set (`hooks: [...]`).
     pub set_hooks: Vec<Vec<String>>,
 }
@@ -469,13 +479,16 @@ fn bad_unit(loc: &str, unit: &str, all_list: &str) -> String {
     )
 }
 
-fn group_pointers(plane: &Plane) -> Vec<&str> {
-    if plane.groups.is_empty() {
-        vec!["/*"]
-    } else {
-        plane.groups.iter().map(String::as_str).collect()
-    }
+impl_one! {
+    /// `set`'s `breaker:`, [`BREAKER`] for each field it does not write.
+    fn breaker_of(set: &Value) -> Breaker { let trip = set.path("breaker", "trip").and_then(|t| t.u64_of("consecutive_n")); (trip.unwrap_or(BREAKER.0).max(1), set.at_u64("breaker", "base_cooldown_secs").unwrap_or(BREAKER.1).max(1), set.at_u64("breaker", "max_cooldown_secs").unwrap_or(BREAKER.2)) }
+    /// `set`'s `failover:` budget, [`FAILOVER`] for each field it does not write.
+    fn failover_of(set: &Value) -> (u64, u64) { (set.at_u64("failover", "max_hops").unwrap_or(FAILOVER.0).max(1), set.at_u64("failover", "timeout_secs").unwrap_or(FAILOVER.1).max(1)) }
+    /// Whether the written list `names` holds `name`.
+    fn lists(names: Option<&Vec<Value>>, name: &str) -> bool { names.is_some_and(|names| names.iter().any(|n| n.as_str() == Some(name))) }
 }
+
+impl_one! { fn group_pointers(plane: &Plane) -> Vec<&str> { if plane.groups.is_empty() { vec!["/*"] } else { plane.groups.iter().map(String::as_str).collect() } } }
 
 /// The pairs of the map at `pointer`'s parent (e.g. `/items/*`: the block's `items` map).
 fn parent<'v>(block: &'v Value, pointer: &str) -> Option<&'v Vec<(Value, Value)>> {
@@ -869,8 +882,7 @@ impl Settled {
     /// member names it lists, in config order.
     pub fn walks(&self, plane: &Plane) -> Walks {
         let block = self.written(&self.document(), plane);
-        let mut out = Walks::default();
-        let mut words = Vec::new();
+        let (mut out, mut words) = (Walks::default(), Vec::new());
         fn tail(p: &str) -> Option<&str> {
             p.strip_suffix("/*")
                 .and_then(|s| s.rsplit('/').find(|seg| !seg.is_empty()))
@@ -890,16 +902,13 @@ impl Settled {
             }
         }
         for pointer in group_pointers(plane) {
-            let fb_key = format!(
-                "fallback_{}",
-                tail(pointer).unwrap_or(&plane.term).trim_end_matches('s')
-            );
+            let t = tail(pointer).unwrap_or(&plane.term).trim_end_matches('s');
+            let fb_key = format!("fallback_{t}");
             for (set, entry) in parent(&block, pointer).into_iter().flatten() {
                 let (Some(set), Some(listed)) = (set.as_str(), entry.seq_of("members")) else {
                     continue;
                 };
-                let mut names = Vec::new();
-                let mut params = Vec::new();
+                let (mut names, mut params) = (Vec::new(), Vec::new());
                 let set_weights = entry.map_of("weights");
                 for member in listed {
                     let Some(name) = member
@@ -910,6 +919,8 @@ impl Settled {
                                 .find_map(|word| member.get(word.as_str()).and_then(Value::as_str))
                         })
                         .or_else(|| member.str_of("name"))
+                        // An excluded member is never walked through its set, first or as a failover; only by its own name.
+                        .filter(|n| !lists(entry.at_seq("failover", "exclusions"), n))
                     else {
                         continue;
                     };
@@ -925,15 +936,11 @@ impl Settled {
                         })
                         .filter(|&w| w >= 1)
                         .unwrap_or(1);
-                    let mut caps = Vec::new();
-                    for (k, v) in member.pairs() {
-                        if let (Some(k), Some(n)) = (k.as_str(), v.as_u64()) {
-                            if k != "weight" {
-                                caps.push((k.to_owned(), n));
-                            }
-                        }
-                    }
-                    params.push((weight, caps));
+                    let caps = member.pairs().iter().filter_map(|(k, v)| {
+                        let k = k.as_str().filter(|k| *k != "weight")?;
+                        Some((k.to_owned(), v.as_u64()?))
+                    });
+                    params.push((weight, caps.collect()));
                 }
                 let strat = ["strategy", "policy", "routing"]
                     .into_iter()
@@ -953,12 +960,8 @@ impl Settled {
                 out.set_explicit_weights.push(
                     set_weights.is_some() || listed.iter().any(|m| m.get("weight").is_some()),
                 );
-                out.set_breaker.push(entry.get("breaker").map(|b| {
-                    (
-                        b.at_u64("trip", "consecutive_n").unwrap_or(5).max(1),
-                        b.u64_of("base_cooldown_secs").unwrap_or(30).max(1),
-                    )
-                }));
+                out.set_breaker.push(breaker_of(entry));
+                out.set_failover.push(failover_of(entry));
                 out.set_hooks.push(hook_names_of(entry.get("hooks")));
             }
         }
@@ -968,16 +971,16 @@ impl Settled {
     /// The member sets the planes' blocks write (an entry whose `members` is a list).
     pub fn member_sets(&self, planes: &[Plane]) -> usize {
         let doc = self.document();
-        let member_sets_of = |block: &Value, plane: &Plane| -> usize {
-            group_pointers(plane)
-                .into_iter()
-                .flat_map(|p| parent(block, p).into_iter().flatten())
-                .filter(|(_, set)| set.seq_of("members").is_some())
-                .count()
-        };
         planes
             .iter()
-            .map(|p| member_sets_of(&self.written(&doc, p), p))
+            .map(|plane| {
+                let block = self.written(&doc, plane);
+                group_pointers(plane)
+                    .into_iter()
+                    .flat_map(|p| parent(&block, p).into_iter().flatten())
+                    .filter(|(_, s)| s.seq_of("members").is_some())
+                    .count()
+            })
             .sum()
     }
 
@@ -1487,6 +1490,22 @@ mod tests {
             strict_member_keys: false,
             upstream_name_key: None,
         }
+    }
+
+    #[test]
+    fn omitted_and_partial_breaker_and_failover_fields_have_defaults() {
+        let config = crate::load::read("decisions:\n  first: {members: [a]}\n  second:\n    members: [b]\n    breaker: {trip: {consecutive_n: 2}, max_cooldown_secs: 90}\n    failover: {timeout_secs: 12}\n").expect("settles");
+        let walks = config.walks(&decisions());
+        assert_eq!(walks.set_breaker, [(3, 15, 120), (2, 15, 90)]);
+        assert_eq!(walks.set_failover, [(3, 120), (3, 12)]);
+    }
+
+    #[test]
+    fn excluded_members_leave_the_walk_with_their_weights() {
+        let config = crate::load::read("decisions:\n  first:\n    members: [{name: a, weight: 7}, b]\n    failover: {exclusions: [a]}\n").expect("settles");
+        let walks = config.walks(&decisions());
+        assert_eq!(walks.sets, vec![("first".to_owned(), vec!["b".to_owned()])]);
+        assert_eq!(walks.set_params, vec![vec![(1, Vec::new())]]);
     }
 
     fn llm() -> Plane {

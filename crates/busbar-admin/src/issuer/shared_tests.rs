@@ -356,10 +356,7 @@ fn sealed_oauth_store_hashes_keys_and_encrypts_all_cells() {
         exp,
     );
 
-    let rt_run = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("runtime");
+    let rt_run = busbar_host::rt::current_thread().expect("runtime");
 
     rt_run.block_on(async {
         assert_eq!(
@@ -504,10 +501,7 @@ fn sealed_oauth_store_fails_closed_on_tamper_wrong_aad_wrong_key_and_plaintext()
         exp,
     );
 
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("runtime");
+    let rt = busbar_host::rt::current_thread().expect("runtime");
 
     rt.block_on(async {
         assert_eq!(
@@ -609,10 +603,7 @@ fn pending_par(uri: &str) -> oauth_as::par::PushedAuthorizationRequest {
 }
 
 fn runtime() -> tokio::runtime::Runtime {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("runtime")
+    busbar_host::rt::current_thread().expect("runtime")
 }
 
 #[test]

@@ -170,10 +170,12 @@ pub struct Set {
     pub repeatable: bool,
     /// Optional fallback member-set name (`on_exhausted.fallback`).
     pub fallback: Option<String>,
-    /// Whether `weights:` or any member `weight:` was explicitly written (false = strict config order).
+    /// Whether `weights:` or any member's object form was written (false = strict config order).
     pub explicit_weights: bool,
-    /// Optional `(consecutive_n, base_cooldown_secs)` circuit breaker configuration.
-    pub breaker: Option<(u64, u64)>,
+    /// Its lanes' circuit breaker.
+    pub breaker: busbar_config::Breaker,
+    /// Its failover budget: `(max_hops, timeout_secs)`.
+    pub failover: (u64, u64),
     /// The carrier its callers present their own upstream key on, for a set whose members are
     /// `upstream_credentials: passthrough` (fixed at assembly; `None` for every other set).
     pub caller: Option<Caller>,
@@ -410,13 +412,9 @@ pub enum Walk<'s> {
 }
 
 impl Snapshot {
-    /// Compiles the plane `spec` declares (the legacy catalog plane when `None`) against its `describe` items.
-    pub fn compile(
-        settled: &Settled,
-        spec: Option<&busbar_config::Plane>,
-        describe: Records<'_>,
-    ) -> Result<Self, Refusal> {
-        Self::compile_with(settled, spec, describe, None)
+    impl_one! {
+        /// Compiles the plane `spec` declares (the legacy catalog plane when `None`) against its `describe` items.
+        pub fn compile(settled: &Settled, spec: Option<&busbar_config::Plane>, describe: Records<'_>) -> Result<Self, Refusal> { Self::compile_with(settled, spec, describe, None) }
     }
 
     fn base_inline(
@@ -960,12 +958,17 @@ impl Snapshot {
                         .flatten()
                         .unwrap_or(legacy),
                     fallback: walks.set_fallback.get(set_idx).cloned().flatten(),
-                    explicit_weights: walks
-                        .set_explicit_weights
+                    explicit_weights: walks.set_explicit_weights.get(set_idx) == Some(&true),
+                    breaker: walks
+                        .set_breaker
                         .get(set_idx)
                         .copied()
-                        .unwrap_or(false),
-                    breaker: walks.set_breaker.get(set_idx).copied().flatten(),
+                        .unwrap_or(busbar_config::BREAKER),
+                    failover: walks
+                        .set_failover
+                        .get(set_idx)
+                        .copied()
+                        .unwrap_or(busbar_config::FAILOVER),
                     caller: None,
                     hooks: walks.set_hooks.get(set_idx).cloned().unwrap_or_default(),
                 }
@@ -1159,45 +1162,24 @@ impl Snapshot {
         pub fn matched(&self, method: &str, path: &str) -> Option<(usize, &Route)> { best(&self.routes, method, path) }
     }
 
-    /// The METHOD_* bits of every route whose pattern `path` matches, whatever its method.
-    pub fn allowed(&self, path: &str) -> u32 {
-        self.routes
-            .iter()
-            .filter(|r| matches(&r.pattern, path).is_some())
-            .fold(0, |bits, r| bits | r.methods)
+    impl_one! {
+        /// The METHOD_* bits of every route whose pattern `path` matches, whatever its method.
+        pub fn allowed(&self, path: &str) -> u32 { self.routes.iter().filter(|r| matches(&r.pattern, path).is_some()).fold(0, |bits, r| bits | r.methods) }
     }
 
-    /// The walk `name` names: a member set first (the group the operator named wins), else one member.
-    pub fn walk(&self, name: &str) -> Option<Walk<'_>> {
-        if let Some(set) = self.sets.iter().find(|s| s.name == name) {
-            return Some(Walk::Set(set));
-        }
-        self.members
-            .iter()
-            .position(|m| m.name == name)
-            .map(Walk::Member)
+    impl_one! {
+        /// The walk `name` names: a member set first (the group the operator named wins), else one member.
+        pub fn walk(&self, name: &str) -> Option<Walk<'_>> { if let Some(set) = self.sets.iter().find(|s| s.name == name) { return Some(Walk::Set(set)); } self.members.iter().position(|m| m.name == name).map(Walk::Member) }
     }
 
-    /// The walk kind route `id`'s admission names, falling back to any plane-wide `D_CHECKED_KIND`.
-    pub fn kind(&self, id: u32) -> Option<&str> {
-        self.kinds
-            .iter()
-            .find(|(route, _)| *route == id)
-            .or_else(|| self.kinds.iter().find(|(route, _)| *route == 0))
-            .map(|(_, kind)| kind.as_str())
+    impl_one! {
+        /// The walk kind route `id`'s admission names, falling back to any plane-wide `D_CHECKED_KIND`.
+        pub fn kind(&self, id: u32) -> Option<&str> { self.kinds.iter().find(|(route, _)| *route == id).or_else(|| self.kinds.iter().find(|(route, _)| *route == 0)).map(|(_, kind)| kind.as_str()) }
     }
 
-    /// Every name a caller may be granted here (each set and each member), sorted, once each.
-    pub fn names(&self) -> Vec<&str> {
-        let mut names: Vec<&str> = self
-            .sets
-            .iter()
-            .map(|s| s.name.as_str())
-            .chain(self.members.iter().map(|m| m.name.as_str()))
-            .collect();
-        names.sort();
-        names.dedup();
-        names
+    impl_one! {
+        /// Every name a caller may be granted here (each set and each member), sorted, once each.
+        pub fn names(&self) -> Vec<&str> { let mut names: Vec<&str> = self.sets.iter().map(|s| s.name.as_str()).chain(self.members.iter().map(|m| m.name.as_str())).collect(); names.sort(); names.dedup(); names }
     }
 }
 
@@ -1338,15 +1320,7 @@ fn provider_schema_keys(text: &str) -> (Vec<(String, bool)>, bool) {
     (keys, deny)
 }
 
-fn key_matches(allowed: &[(String, bool)], key: &str) -> bool {
-    allowed.iter().any(|(p, ci)| {
-        if *ci {
-            p.eq_ignore_ascii_case(key)
-        } else {
-            p == key
-        }
-    })
-}
+impl_one! { fn key_matches(allowed: &[(String, bool)], key: &str) -> bool { allowed.iter().any(|(p, ci)| { if *ci { p.eq_ignore_ascii_case(key) } else { p == key } }) } }
 
 /// Validates non-core provider keys (`providers.<name>`) against the owning plane's `D_PROVIDER_SCHEMA`.
 #[must_use]
