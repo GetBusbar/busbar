@@ -277,17 +277,11 @@ pub(crate) fn release_entry(
         return Err("already signed or sealed; a release lists the UNSIGNED tarballs".to_string());
     }
     let bytes = canonical_manifest_bytes(m);
-    let (name, version, target, sha256) = (
-        m.name.clone(),
-        m.version.clone(),
-        target.to_string(),
-        sha256_hex(&bytes),
-    );
     Ok(release_trust::Target {
-        name,
-        version,
-        target,
-        sha256,
+        name: m.name.clone(),
+        version: m.version.clone(),
+        target: target.to_string(),
+        sha256: sha256_hex(&bytes),
         length: bytes.len() as u64,
         attest: None,
     })
@@ -978,9 +972,8 @@ fn run_bounded_command(
                 .map_err(|e| format!("inspector {tag} nonblock: {e}"))?;
             Ok::<_, String>((p, Stdio::from(OwnedFd::from(c))))
         };
-        let (p_out, c_out) = mk("stdout")?;
-        let (p_err, c_err) = mk("stderr")?;
-        let (mut p_out, mut p_err) = (p_out, p_err);
+        let (mut p_out, c_out) = mk("stdout")?;
+        let (mut p_err, c_err) = mk("stderr")?;
         let mut child = cmd
             .stdin(Stdio::from(in_ro))
             .stdout(c_out)
