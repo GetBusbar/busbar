@@ -6,9 +6,9 @@ and assets/readme, exits 0 cleanly when nothing changed, and otherwise pushes
 an update branch and opens/updates a merge request targeting `dev` with
 merge-when-pipeline-succeeds enabled.
 
-All GitLab endpoint and authentication details come from environment variables
-so this script carries no hardcoded hostnames or credentials:
-  CI_API_V4_URL        GitLab API v4 base URL (e.g. https://gitlab.example/api/v4)
+GitLab endpoint and authentication details come from environment variables;
+the token is only ever sent over HTTPS to github.com (no redirects):
+  CI_API_V4_URL        GitLab API v4 base URL (https://github.com/api/v4)
   CI_PROJECT_ID        Numeric GitLab project ID
   GITLAB_TOKEN_FILE    Path to a 0600 file containing either a raw token or
                        `PRIVATE-TOKEN: <token>` (preferred over env var)
@@ -32,6 +32,7 @@ import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
+ALLOWED_GITLAB_HOST = "github.com"
 SYNCED_PATHS = (
     "README.md",
     "assets/readme/data.json",
@@ -124,6 +125,8 @@ def build_mr_metadata(summary):
 
 
 def push_branch_with_token(remote_url, source_branch, token, cwd=REPO):
+    if remote_url != "origin":
+        remote_url = checked_https_url(remote_url)
     with tempfile.TemporaryDirectory(prefix="readme-sync-askpass.") as td:
         askpass = os.path.join(td, "askpass.sh")
         with open(askpass, "w", encoding="utf-8") as fh:
@@ -146,15 +149,29 @@ def push_branch_with_token(remote_url, source_branch, token, cwd=REPO):
         )
 
 
+class _RefuseRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, f"redirect to {newurl!r} refused", headers, fp)
+
+
+def checked_https_url(url):
+    """The token only ever goes to https://github.com (default port, no userinfo)."""
+    u = urllib.parse.urlsplit(url)
+    if (u.scheme != "https" or (u.hostname or "").lower() != ALLOWED_GITLAB_HOST
+            or u.username or u.password or u.port not in (None, 443)):
+        raise ValueError(f"refusing GitLab URL {url!r}: only https://{ALLOWED_GITLAB_HOST} is allowed")
+    return urllib.parse.urlunsplit(("https", ALLOWED_GITLAB_HOST, u.path, u.query, ""))
+
+
 def gitlab_request(api_base, method, path, token, payload=None):
-    url = f"{api_base.rstrip('/')}{path}"
+    url = checked_https_url(f"{api_base.rstrip('/')}{path}")
     data = None
     headers = {"PRIVATE-TOKEN": token}
     if payload is not None:
         data = json.dumps(payload).encode("utf-8")
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
-    with urllib.request.urlopen(req, timeout=30) as resp:
+    with urllib.request.build_opener(_RefuseRedirect).open(req, timeout=30) as resp:
         raw = resp.read().decode("utf-8")
         return json.loads(raw) if raw else {}
 
@@ -277,6 +294,13 @@ def main(argv=None):
             "nightly_mr: missing CI_API_V4_URL, CI_PROJECT_ID, or GITLAB_TOKEN_FILE/GITLAB_TOKEN",
             file=sys.stderr,
         )
+        return 2
+    try:  # fail before committing or pushing if the token would leave github.com
+        checked_https_url(api_base)
+        if args.remote != "origin":
+            checked_https_url(args.remote)
+    except ValueError as exc:
+        print(f"nightly_mr: {exc}", file=sys.stderr)
         return 2
 
     git(["checkout", "-B", args.source_branch], cwd=REPO)
