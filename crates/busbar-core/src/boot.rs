@@ -1139,19 +1139,18 @@ fn boot_with(
                 }
             };
             // The admin listener is the operator's, off the data path: one socket, one worker.
-            let read_timeout = settled.request_body_read_timeout();
-            if slot == ADMIN_SLOT {
-                admin_listeners.push(
-                    carriers::bind(addr, transport, 1, tls)?
-                        .with_security_headers(settled.security_headers.clone())
-                        .with_read_timeout(read_timeout),
-                );
+            let admin = slot == ADMIN_SLOT;
+            let count = if admin { 1 } else { workers };
+            let listener = carriers::bind(addr, transport, count, tls)?
+                .with_security_headers(settled.security_headers.clone())
+                .with_read_timeout(settled.request_body_read_timeout())
+                .with_write_timeout(settled.upstream_request_timeout());
+            if admin {
+                admin_listeners.push(listener);
             } else {
                 listeners.push(
-                    carriers::bind(addr, transport, workers, tls)?
-                        .with_security_headers(settled.security_headers.clone())
+                    listener
                         .with_max_body(settled.max_request_body().unwrap_or(carriers::BODY_MAX))
-                        .with_read_timeout(read_timeout)
                         .with_body_budget_reserve(carriers::BODY_BUDGET_ADMIN_RESERVE)
                         .with_upgrades(upgrade_transports.clone()),
                 );

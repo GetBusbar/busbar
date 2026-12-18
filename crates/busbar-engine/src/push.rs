@@ -10,8 +10,9 @@
 
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use busbar_host::carriers::within;
 use busbar_host::egress::Reach;
 use busbar_host::kinds::Transport;
 use busbar_host::needs::{fetch, Fetch};
@@ -22,6 +23,7 @@ use busbar_plugin_sdk::host_side::needs::NeedErr;
 use busbar_plugin_sdk::net;
 use busbar_plugin_sdk::plane as p;
 use busbar_plugin_sdk::records::{Records, Reply, Writer as _};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 /// Maximum lifetime of a held push target (7 days).
 const MAX_TARGET_TTL_S: u64 = 7 * 86_400;
@@ -33,8 +35,12 @@ const HEADERS_MAX: usize = 32;
 const HEADER_BYTES_MAX: usize = 8 * 1024;
 /// Maximum task reference length in bytes.
 const TASK_MAX: usize = 128;
-/// Maximum body size accepted for a held push (1 MiB).
-const BODY_MAX: usize = 1024 * 1024;
+/// Bounds on webhook payloads, live targets and deliveries across all instances.
+const BODY_MAX: usize = 64 * 1024;
+const TARGETS_MAX: (usize, usize) = (64, 4096);
+const PER_MINUTE: usize = 60;
+static IN_FLIGHT: Semaphore = Semaphore::const_new(256);
+const ATTEMPT_MAX: Duration = Duration::from_secs(30);
 /// Maximum delivery attempts ("Delivery": 1 initial + 2 retries, 250ms then 500ms).
 const RETRY_DELAYS_MS: [u64; 3] = [0, 250, 500];
 
@@ -94,26 +100,14 @@ const EXTRA_METADATA_HOSTS: &[&str] = &[
     "metadata.packet.net",
 ];
 
-fn is_metadata_host(lower: &str) -> bool {
-    net::METADATA_HOSTS
-        .iter()
-        .chain(EXTRA_METADATA_HOSTS)
-        .any(|m| lower.eq_ignore_ascii_case(m))
+impl_one! { fn is_metadata_host(lower: &str) -> bool { net::METADATA_HOSTS.iter().chain(EXTRA_METADATA_HOSTS).any(|m| lower.eq_ignore_ascii_case(m)) } }
+
+impl_one! {
+    /// The address the guards read: an IPv6 address's embedded IPv4 one (loopback excepted), else itself.
+    fn read_ip(ip: IpAddr) -> IpAddr { let IpAddr::V6(v6) = ip else { return ip }; let v4 = net::embedded_ipv4(&v6).filter(|_| !v6.is_loopback()); v4.map_or(ip, IpAddr::V4) }
 }
 
-/// The address the guards read: an IPv6 address's embedded IPv4 one (loopback excepted), else itself.
-fn read_ip(ip: IpAddr) -> IpAddr {
-    let IpAddr::V6(v6) = ip else { return ip };
-    let v4 = net::embedded_ipv4(&v6).filter(|_| !v6.is_loopback());
-    v4.map_or(ip, IpAddr::V4)
-}
-
-fn is_metadata_ip(ip: IpAddr) -> bool {
-    let read = read_ip(ip);
-    matches!(read, IpAddr::V6(v6) if net::is_link_local_v6(&v6))
-        || net::ip_is_cloud_metadata(&ip)
-        || net::ip_is_cloud_metadata(&read)
-}
+impl_one! { fn is_metadata_ip(ip: IpAddr) -> bool { let read = read_ip(ip); matches!(read, IpAddr::V6(v6) if net::is_link_local_v6(&v6)) || net::ip_is_cloud_metadata(&ip) || net::ip_is_cloud_metadata(&read) } }
 
 fn split_authority(rest: &str) -> Option<(&str, Option<&str>)> {
     let authority = rest.get(..rest.find(['/', '?', '#']).unwrap_or(rest.len()))?;
@@ -137,12 +131,7 @@ fn split_authority(rest: &str) -> Option<(&str, Option<&str>)> {
     (!host.is_empty()).then_some((host, port))
 }
 
-fn is_local_name(lower: &str) -> bool {
-    lower == "localhost"
-        || lower.ends_with(".localhost")
-        || lower.ends_with(".local")
-        || lower.ends_with(".internal")
-}
+impl_one! { fn is_local_name(lower: &str) -> bool { lower == "localhost" || lower.ends_with(".localhost") || lower.ends_with(".local") || lower.ends_with(".internal") } }
 
 fn judge_ip(ip: IpAddr, refuse_private: bool) -> u32 {
     if is_metadata_ip(ip) {
@@ -223,6 +212,9 @@ struct HeldTarget {
     url: String,
     headers_raw: Vec<u8>,
     expires_at_s: u64,
+    recent: std::collections::VecDeque<u64>,
+    slots: Arc<Semaphore>,
+    stands: Check,
 }
 
 /// Process-wide (or per-serving) held push targets and delivery transport/TLS context.
@@ -239,13 +231,9 @@ impl std::fmt::Debug for PushHub {
 }
 
 impl PushHub {
-    /// Creates a push hub backed by `transport` and `outbound` TLS trust.
-    pub fn new(transport: Arc<Transport>, outbound: Arc<Outbound>) -> Self {
-        Self {
-            targets: Mutex::default(),
-            transport,
-            outbound,
-        }
+    impl_one! {
+        /// Creates a push hub backed by `transport` and `outbound` TLS trust.
+        pub fn new(transport: Arc<Transport>, outbound: Arc<Outbound>) -> Self { Self { targets: Mutex::default(), transport, outbound, } }
     }
 
     /// Processes all `asks` in intent order, spawning background deliveries as needed, and returns the
@@ -253,7 +241,7 @@ impl PushHub {
     pub(crate) fn answer_asks(
         &self,
         instance: &str,
-        subject: Option<&str>,
+        (subject, provider, node): (Option<&str>, Option<&str>, Option<&crate::Node>),
         asks: &mut Vec<PushAsk>,
     ) -> Result<Option<Vec<u8>>, String> {
         if asks.is_empty() {
@@ -269,7 +257,7 @@ impl PushHub {
             match ask {
                 PushAsk::SetTarget { check, ttl_s, raw } => {
                     answered = true;
-                    match self.set_target(instance, subject, ttl_s, &raw) {
+                    match self.set_target(instance, (subject, provider, node), ttl_s, &raw) {
                         Ok(reference) => out
                             .put_pod_tail(
                                 p::tag::PUSH_TARGET,
@@ -299,13 +287,17 @@ impl PushHub {
     fn set_target(
         &self,
         instance: &str,
-        subject: Option<&str>,
+        (subject, provider, node): (Option<&str>, Option<&str>, Option<&crate::Node>),
         ttl_s: u64,
         raw: &[u8],
     ) -> Result<String, u32> {
         let subject = subject
             .filter(|s| !s.is_empty())
             .ok_or(refused::R_AUTH_REQUIRED)?;
+        let stands = owner_check(node.ok_or(refused::R_AUTH_REQUIRED)?, provider, subject);
+        if !stands() {
+            return Err(refused::R_AUTH_REQUIRED);
+        }
         if ttl_s == 0 {
             return Err(refused::R_INVALID);
         }
@@ -318,7 +310,16 @@ impl PushHub {
         );
         let now = crate::authn::now_s();
         let expires_at_s = now.saturating_add(ttl_s.clamp(1, MAX_TARGET_TTL_S));
-        let entry = HeldTarget {
+        let mut guard = crate::lock_of(&self.targets);
+        guard.retain(|t| t.expires_at_s > now);
+        let slots = guard
+            .iter()
+            .find(|t| t.subject == subject)
+            .map_or_else(|| Arc::new(Semaphore::new(8)), |t| Arc::clone(&t.slots));
+        guard
+            .retain(|t| !(t.instance == instance && t.subject == subject && t.task == parsed.task));
+        check_capacity(&guard, instance, subject)?;
+        guard.push(HeldTarget {
             reference: reference.clone(),
             instance: instance.to_owned(),
             subject: subject.to_owned(),
@@ -327,13 +328,10 @@ impl PushHub {
             url: parsed.url.to_owned(),
             headers_raw: parsed.headers.as_bytes().to_vec(),
             expires_at_s,
-        };
-        let mut guard = crate::lock_of(&self.targets);
-        guard.retain(|t| {
-            t.expires_at_s > now
-                && !(t.instance == instance && t.subject == subject && t.task == parsed.task)
+            stands,
+            recent: Default::default(),
+            slots,
         });
-        guard.push(entry);
         Ok(reference)
     }
 
@@ -360,22 +358,24 @@ impl PushHub {
         headers_raw: Vec<u8>,
         body: Vec<u8>,
         ttl_s: u64,
-    ) {
+        owner: Option<Owner>,
+    ) -> u32 {
+        let Ok(slot) = IN_FLIGHT.try_acquire() else {
+            crate::pipeline::warn("push: too many deliveries are in flight; one was refused");
+            return refused::R_RATE_LIMITED;
+        };
         let (transport, outbound) = (Arc::clone(&self.transport), Arc::clone(&self.outbound));
         let ttl = Duration::from_secs(if ttl_s == 0 {
             60
         } else {
-            ttl_s.clamp(1, MAX_PUSH_TTL_S)
+            ttl_s.min(MAX_PUSH_TTL_S)
         });
-        tokio::spawn(deliver_push(
-            transport,
-            outbound,
-            method,
-            url,
-            headers_raw,
-            body,
-            ttl,
-        ));
+        tokio::spawn(async move {
+            let push = (&*method, &*url, &*headers_raw, &*body);
+            let _ = within(ttl, deliver_push(&transport, &outbound, push, owner)).await;
+            drop(slot);
+        });
+        0
     }
 
     fn queue_held(&self, instance: &str, ttl_s: u64, raw: &[u8]) -> u32 {
@@ -392,24 +392,40 @@ impl PushHub {
             return refused::R_NOT_FOUND;
         }
         let now = crate::authn::now_s();
-        let target = {
+        let (target, slot) = {
             let mut guard = crate::lock_of(&self.targets);
             guard.retain(|t| t.expires_at_s > now);
-            guard
-                .iter()
+            let Some(target) = guard
+                .iter_mut()
                 .find(|t| t.reference == reference && t.instance == instance && t.task == task)
-                .cloned()
-        };
-        let Some(target) = target else {
-            return refused::R_NOT_FOUND;
+            else {
+                return refused::R_NOT_FOUND;
+            };
+            if !(target.stands)() {
+                let subject = target.subject.clone();
+                guard.retain(|t| t.subject != subject);
+                return refused::R_NOT_FOUND;
+            }
+            let Ok(slot) = Arc::clone(&target.slots).try_acquire_owned() else {
+                return refused::R_RATE_LIMITED;
+            };
+            if !admit(&mut target.recent, now) {
+                return refused::R_RATE_LIMITED;
+            }
+            (target.clone(), slot)
         };
         if judge_public_https(&target.url).is_err() {
             return refused::R_DENIED;
         }
-        let headers = target.headers_raw;
-        let body = body.to_vec();
-        self.spawn_push(target.method, target.url, headers, body, ttl_s);
-        0
+        let owner = (target.stands, target.expires_at_s, slot);
+        self.spawn_push(
+            target.method,
+            target.url,
+            target.headers_raw,
+            body.to_vec(),
+            ttl_s,
+            Some(owner),
+        )
     }
 
     pub(crate) fn queue_addressed(&self, ttl_s: u64, raw: &[u8]) {
@@ -428,6 +444,7 @@ impl PushHub {
             parsed.headers.as_bytes().to_vec(),
             parsed.body.to_vec(),
             ttl_s,
+            None,
         );
     }
 }
@@ -482,47 +499,72 @@ fn is_public_ip(ip: IpAddr) -> bool {
         || net::ip_is_internal(&read))
 }
 
-/// Delivers one webhook push with at most 3 attempts (0ms, 250ms, 500ms); 2xx succeeds, 4xx and
+fn check_capacity(targets: &[HeldTarget], instance: &str, subject: &str) -> Result<(), u32> {
+    if targets.iter().filter(|t| t.subject == subject).count() >= TARGETS_MAX.0
+        || targets.iter().filter(|t| t.instance == instance).count() >= TARGETS_MAX.1
+    {
+        return Err(refused::R_RATE_LIMITED);
+    }
+    Ok(())
+}
+
+type Check = Arc<dyn Fn() -> bool + Send + Sync>;
+type Owner = (Check, u64, OwnedSemaphorePermit);
+
+/// Bind to the registering subject, even when a public callback later requests delivery.
+fn owner_check(node: &crate::Node, provider: Option<&str>, subject: &str) -> Check {
+    let (keys, holds) = (node.keys_arc(), node.holds_arc());
+    let (subject, provider) = (subject.to_owned(), provider.map(str::to_owned));
+    Arc::new(move || {
+        keys.subject_stands(&subject)
+            && !holds
+                .as_ref()
+                .zip(provider.as_deref())
+                .is_some_and(|(h, p)| h.holds(p, &subject))
+    })
+}
+
+/// Limit a reference over a sliding minute, including across minute boundaries.
+fn admit(recent: &mut std::collections::VecDeque<u64>, now: u64) -> bool {
+    while recent.front().is_some_and(|t| now.saturating_sub(*t) >= 60) {
+        recent.pop_front();
+    }
+    if recent.len() >= PER_MINUTE {
+        return false;
+    }
+    recent.push_back(now);
+    true
+}
+
+/// Delivers one webhook push with at most 3 attempts (0ms, 250ms, 500ms), each bounded; 2xx succeeds, 4xx and
 /// egress denials never retry.
 async fn deliver_push(
-    transport: Arc<Transport>,
-    outbound: Arc<Outbound>,
-    method: String,
-    url: String,
-    headers_raw: Vec<u8>,
-    body: Vec<u8>,
-    ttl: Duration,
+    transport: &Transport,
+    outbound: &Outbound,
+    (method, url, headers_raw, body): (&str, &str, &[u8], &[u8]),
+    owner: Option<Owner>,
 ) {
-    let deadline = Instant::now() + ttl;
     for delay_ms in RETRY_DELAYS_MS {
-        let now = Instant::now();
-        if now >= deadline {
-            return;
-        }
-        if delay_ms > 0 {
-            let sleep =
-                Duration::from_millis(delay_ms).min(deadline.saturating_duration_since(now));
-            tokio::time::sleep(sleep).await;
-            if Instant::now() >= deadline {
+        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+        if let Some((stands, expiry, _)) = &owner {
+            if crate::authn::now_s() >= *expiry || !stands() {
                 return;
             }
         }
         let req = Fetch {
-            method: &method,
-            url: &url,
-            headers: Records::new(&headers_raw),
-            body: &body,
+            method,
+            url,
+            headers: Records::new(headers_raw),
+            body,
             max_body: 4096,
             status_only: true,
             reach: Reach::Public,
             plaintext: false,
         };
-        match fetch(&transport, &outbound, req).await {
-            Ok(ans) if (200..300).contains(&ans.status) || (400..500).contains(&ans.status) => {
-                return
-            }
-            Err(NeedErr::Denied | NeedErr::Invalid) => return,
-            Ok(_) | Err(_) => {}
+        match within(ATTEMPT_MAX, fetch(transport, outbound, req)).await {
+            Some(Ok(ans)) if matches!(ans.status, 200..=299 | 400..=499) => return,
+            Some(Err(NeedErr::Denied | NeedErr::Invalid)) => return,
+            _ => {}
         }
     }
 }
@@ -532,10 +574,59 @@ mod tests {
     use super::*;
 
     #[test]
+    fn target_limits_apply_to_the_subject_and_the_instance_independently() {
+        let target = HeldTarget {
+            reference: String::new(),
+            instance: "first".into(),
+            subject: "caller".into(),
+            task: String::new(),
+            method: String::new(),
+            url: String::new(),
+            headers_raw: Vec::new(),
+            expires_at_s: u64::MAX,
+            recent: Default::default(),
+            slots: Arc::new(Semaphore::new(1)),
+            stands: Arc::new(|| true),
+        };
+        let targets = vec![target; 4096];
+        assert!(check_capacity(&targets[..63], "second", "caller").is_ok());
+        assert_eq!(
+            check_capacity(&targets[..64], "second", "caller"),
+            Err(refused::R_RATE_LIMITED)
+        );
+        assert!(check_capacity(&targets[..4095], "first", "other").is_ok());
+        assert_eq!(
+            check_capacity(&targets, "first", "other"),
+            Err(refused::R_RATE_LIMITED)
+        );
+    }
+
+    #[test]
+    fn held_delivery_rechecks_the_registrant() {
+        let holds = Arc::new(crate::directory::HoldSet::default());
+        let node = crate::Node::default().holding(Some(Arc::clone(&holds)));
+        let stands = owner_check(&node, Some("directory"), "caller");
+        assert!(stands());
+        holds.hold("directory", "caller");
+        assert!(!stands());
+        assert!(!owner_check(&node, None, "vk_missing")());
+    }
+
+    #[test]
+    fn a_reference_takes_at_most_sixty_deliveries_in_a_sliding_minute() {
+        let mut recent = Default::default();
+        assert!(admit(&mut recent, 1));
+        for _ in 1..60 {
+            assert!(admit(&mut recent, 59));
+        }
+        assert!(!admit(&mut recent, 60));
+        assert!(admit(&mut recent, 61));
+        assert!(!admit(&mut recent, 61));
+    }
+
+    #[test]
     fn judge_blocks_ipv6_embedded_zone_ids_and_cloud_metadata_hosts() {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .build()
-            .expect("rt");
+        let rt = busbar_host::rt::current_thread().expect("rt");
         for host in [
             "https://metadata/latest",
             "https://metadata.goog/computeMetadata",

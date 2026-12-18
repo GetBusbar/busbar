@@ -12,7 +12,8 @@
 //! status, delivery and the usage the plane's LEDGER rows state.
 
 use std::borrow::Cow;
-use std::sync::{atomic::Ordering, Arc};
+use std::cell::Cell;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use busbar_host::carriers::{DialError, Msg, Request, Respond, UpEvent, Upstream};
@@ -156,7 +157,7 @@ pub(crate) async fn run<R: Respond>(
             _ => None,
         },
         keys: meter.keys,
-        push: serving.push.as_deref(),
+        push: serving.push.as_deref().map(|hub| (hub, meter.node)),
         grants: Some(grants),
         unit,
         route_headers: meter.route_headers.then_some(route.id),
@@ -194,14 +195,16 @@ pub(crate) async fn run<R: Respond>(
         answer_core(client.out, 502, BAD_GATEWAY, &[]);
         client.unit.status = 502;
         client.unit.body_bytes = BAD_GATEWAY.len() as u64;
-        client.unit.end = End::Failed;
+        if client.unit.end != End::CallerGone {
+            client.unit.end = End::Failed;
+        }
     };
     if let Some(why) = failed {
         warn(&format!("exchange failed: {why}"));
         if client.began {
             client.out.cut();
             if client.unit.end == End::Completed {
-                client.unit.end = End::CallerGone;
+                client.unit.end = End::Failed;
             }
         } else {
             core_failed(&mut client);
@@ -788,7 +791,7 @@ async fn exchange<'m, R: Respond>(
             }
             client.record_flush();
             client.settle().await;
-            let _ = client.out.flush().await;
+            let _ = client.flush().await;
             if let Some(node) = meter.node {
                 let ledger_arc = node.ledger_arc();
                 let owned_hold = hold_slot
@@ -876,7 +879,7 @@ async fn exchange<'m, R: Respond>(
             return Ok(());
         }
         client.record_flush();
-        let _ = client.out.flush().await;
+        let _ = client.flush().await;
         if let Some(line) = meter.line {
             if let Ok(mut slot) = line.permit.lock() {
                 let _ = slot.take();
@@ -933,7 +936,7 @@ async fn exchange<'m, R: Respond>(
             if response_open {
                 let _ = drain_output_gate(serving, serving.snapshot.term.as_str(), client).await;
                 let flush_res = match client.flush_pending() {
-                    Ok(()) => client.out.flush().await,
+                    Ok(()) => client.flush().await,
                     Err(e) => Err(e),
                 };
                 if flush_res.is_err() {
@@ -1482,9 +1485,7 @@ async fn answers<R: Respond>(
                 };
                 let (mut usable, mut inflight, mut trip_count) = (false, 0u64, 0u64);
                 for &idx in &set.members {
-                    usable |= serving.within_budget(idx)
-                        && serving.lane_usable(idx)
-                        && serving.lane_open(idx);
+                    usable |= serving.lane_usable(idx);
                     if let Some(lane) = serving.lanes.get(idx) {
                         inflight = inflight.saturating_add(
                             u64::try_from(lane.inflight.load(Relaxed)).unwrap_or(u64::MAX),
@@ -1736,8 +1737,9 @@ fn answer_pushes<R: Respond>(
     if pushes.is_empty() {
         return Ok(None);
     }
-    if let Some(hub) = client.push {
-        return hub.answer_asks(&client.unit.instance, client.subject, pushes);
+    if let Some((hub, node)) = client.push {
+        let caller = (client.subject, client.provider, node);
+        return hub.answer_asks(&client.unit.instance, caller, pushes);
     }
     let mut out = Reply::new();
     let mut answered = false;
@@ -2105,6 +2107,7 @@ struct WalkInput<'a> {
 
 /// Attempt metadata carried into `attempt` / `exchanges`.
 struct AttemptMeta<'a> {
+    answered: &'a Cell<bool>,
     no: u32,
     flags: u32,
     repeatable: bool,
@@ -2142,13 +2145,20 @@ async fn walk_members<R: Respond>(
     let (mut needs, mut any_eligible, mut n) = (initial_needs, false, 0usize);
     let (mut connect, mut denied): (Option<Option<String>>, bool) = (None, false);
     let (mut current_walk, mut visited_sets, mut rewrote) = (start_walk, Vec::<&str>::new(), false);
+    // Fallback sets share the original request's hop cap and wall clock.
+    let (max_hops, seconds) = match start_walk {
+        Walk::Set(set) => set.failover,
+        Walk::Member(_) => (u64::MAX, u64::MAX),
+    };
+    let (began, mut hops) = (Instant::now(), 0u64);
+    let left = || Duration::from_secs(seconds).saturating_sub(began.elapsed());
     for _depth in 0..5usize {
         let (repeatable, strategy, breaker) = match current_walk {
             Walk::Set(set) => {
                 visited_sets.push(set.name.as_str());
                 (set.repeatable, set.strategy.as_deref(), set.breaker)
             }
-            Walk::Member(_) => (serving.snapshot.legacy, None, None),
+            Walk::Member(_) => (serving.snapshot.legacy, None, busbar_config::BREAKER),
         };
         let set_pos = |at: usize| match current_walk {
             Walk::Set(set) => set.members.iter().position(|&m| m == at).map(|p| (set, p)),
@@ -2168,7 +2178,7 @@ async fn walk_members<R: Respond>(
             use busbar_plugin_sdk::host_side::codec::hook as hcodec;
             let mut eligible: Vec<usize> = serving
                 .order_sticky(current_walk, sticky)
-                .filter(|&at| serving.within_budget(at))
+                .filter(|&at| serving.lane_usable(at))
                 .collect();
             let cap_slices: Vec<Vec<(&str, u64)>> = eligible
                 .iter()
@@ -2188,10 +2198,6 @@ async fn walk_members<R: Respond>(
                         .and_then(|(s, p)| s.weights.get(p))
                         .and_then(|&w| u32::try_from(w).ok())
                         .unwrap_or(1);
-                    let unhealthy = serving
-                        .lanes
-                        .get(at)
-                        .is_some_and(|l| l.unhealthy.load(Ordering::Relaxed));
                     Some(hcodec::CandidateIn {
                         rec: h::CandidateRec {
                             index: u32::try_from(pos).unwrap_or(0),
@@ -2199,10 +2205,10 @@ async fn walk_members<R: Respond>(
                             latency_ms: 0,
                             budget_remaining_micros: 0,
                             error_rate_ppm: 0,
-                            breaker: if unhealthy {
-                                h::BREAKER_OPEN
-                            } else {
+                            breaker: if serving.lane_usable(at) {
                                 h::BREAKER_CLOSED
+                            } else {
+                                h::BREAKER_OPEN
                             },
                             rate_headroom_ppm: 0,
                             latency_p95_ms: 0,
@@ -2300,7 +2306,10 @@ async fn walk_members<R: Respond>(
         };
         let mut dispatched_stop = false;
         for at in order {
-            if !serving.within_budget(at) || !serving.lane_open(at) {
+            if hops >= max_hops || left().is_zero() {
+                break;
+            }
+            if !serving.lane_usable(at) {
                 continue;
             }
             let Some(member) = serving.snapshot.members.get(at) else {
@@ -2352,7 +2361,9 @@ async fn walk_members<R: Respond>(
             }
             let target = (attempt_no, if sight { p::TGT_SIGHT } else { 0 });
             serving.enter_lane(at);
+            let answered = Cell::new(client.began);
             let meta = AttemptMeta {
+                answered: &answered,
                 no: target.0,
                 flags: target.1,
                 repeatable,
@@ -2360,7 +2371,7 @@ async fn walk_members<R: Respond>(
                 req_body,
             };
             let mut standing = client.standing.take();
-            let outcome = exchanges(
+            let attempt = exchanges(
                 serving,
                 session,
                 (member, caps, ledger),
@@ -2368,13 +2379,33 @@ async fn walk_members<R: Respond>(
                 buf,
                 client,
                 &mut standing,
-            )
-            .await;
+            );
+            let outcome = match start_walk {
+                Walk::Member(_) => attempt.await,
+                Walk::Set(_) => before_head(left(), &answered, attempt).await,
+            };
             client.standing = standing;
             match outcome {
+                Ok(Tried::Truncated) if client.unit.end != End::CallerGone => {
+                    serving.leave_lane_with(at, false, breaker);
+                    client.unit.end = End::Failed;
+                    return Ok(());
+                }
+                Ok(Tried::Neutral | Tried::Truncated) => {
+                    serving.leave_lane_neutral(at);
+                    return Ok(());
+                }
                 Ok(Tried::Served { status }) => {
-                    serving.leave_lane_with(at, (200..500).contains(&status), breaker);
-                    if (200..300).contains(&status) {
+                    // What core or the caller ended says nothing of the member, nor does a credential it refused.
+                    if client.unit.end != End::Completed
+                        || matches!(status, 0 | 401 | 403)
+                        || callers_fault(status, client.byok.is_some())
+                    {
+                        serving.leave_lane_neutral(at);
+                    } else {
+                        serving.leave_lane_with(at, status < 400, breaker);
+                    }
+                    if client.unit.end == End::Completed && (200..300).contains(&status) {
                         budget_guard.keep();
                     }
                     return Ok(());
@@ -2394,9 +2425,15 @@ async fn walk_members<R: Respond>(
                     let settled =
                         settle_challenge(serving, member, caller.as_deref(), challenge).await;
                     match settled {
-                        Some(_) => serving.leave_lane_neutral(at),
-                        None => serving.leave_lane_with(at, unpenalized, breaker),
+                        None if !unpenalized && client.unit.end != End::CallerGone => {
+                            serving.leave_lane_with(at, false, breaker)
+                        }
+                        _ => serving.leave_lane_neutral(at),
                     }
+                    if client.unit.end == End::CallerGone {
+                        return Ok(());
+                    }
+                    hops += 1;
                     // C3 denies the walk; C4: the first minted challenge URL is where an unserved walk sends the caller.
                     match settled {
                         Some(Settled::Denied) => denied = true,
@@ -2417,15 +2454,21 @@ async fn walk_members<R: Respond>(
                         dispatched_stop = true;
                         break;
                     }
-                    last = (status, code, text, retry_after_s);
+                    last = match left().is_zero() {
+                        true => (503, refused::R_NO_ROUTE, NO_UPSTREAM, retry_after_s),
+                        false => (status, code, text, retry_after_s),
+                    };
                 }
                 Err(err) => {
-                    serving.leave_lane_with(at, false, breaker);
+                    match client.unit.end {
+                        End::CallerGone => serving.leave_lane_neutral(at),
+                        _ => serving.leave_lane_with(at, false, breaker),
+                    }
                     return Err(err);
                 }
             }
         }
-        if dispatched_stop {
+        if dispatched_stop || hops >= max_hops || left().is_zero() {
             break;
         }
         let next_set = match current_walk {
@@ -2477,8 +2520,18 @@ fn distrust_word(verdict: u32) -> &'static str {
     }
 }
 
+impl_one! {
+    /// Whether `status` faults the request, not the member: a 4xx but a credential's or a limit's (401, 403, 429), which is
+    /// the caller's only on its own credential (`own`), and a timeout (408), which never is.
+    fn callers_fault(status: u32, own: bool) -> bool { match status { 401 | 403 | 429 => own, _ => status != 408 && (400..500).contains(&status), } }
+}
+
 /// What one attempt came to.
 enum Tried {
+    /// The plane has handled the refusal. It says nothing about the member's health.
+    Neutral,
+    /// A reply that started but never reached its end cannot be replayed or charged.
+    Truncated,
     /// The member answered (its head reached the plane): the client has its answer, whatever its status.
     Served { status: u32 },
     /// Nothing reached the client: the walk may try the next member; the refusal if none serves.
@@ -2486,7 +2539,8 @@ enum Tried {
         status: u16,
         code: u32,
         text: &'static str,
-        /// `true` when the failure was a capacity/context-length mismatch (never penalized on the breaker).
+        /// `true` when the failure is not the member's (a capacity mismatch, the caller's own fault or credential, a
+        /// counterparty not trusted, a request never sent): its lane's streak and cooldown stand.
         unpenalized: bool,
         /// `true` when the request was sent to an upstream that answered (non-repeatable walks stop here).
         dispatched: bool,
@@ -2500,18 +2554,7 @@ enum Tried {
 }
 
 impl Tried {
-    fn fail(status: u16, code: u32, text: &'static str) -> Self {
-        Self::Failed {
-            status,
-            code,
-            text,
-            unpenalized: false,
-            dispatched: false,
-            needs: Vec::new(),
-            retry_after_s: None,
-            challenge: None,
-        }
-    }
+    impl_one! { fn fail(status: u16, code: u32, text: &'static str, unpenalized: bool) -> Self { Self::Failed { status, code, text, unpenalized, dispatched: false, needs: Vec::new(), retry_after_s: None, challenge: None, } } }
 }
 
 /// One attempt on `member`: the plane's exchange 0, then every exchange its answers open (UP_NEW), each dialled in
@@ -2583,7 +2626,22 @@ async fn flush_relay_ups<R: Respond>(
     serving.trust.flush().await;
     apply_ups(serving, ctx, client, ups, ch_ctx).await?;
     client.record_flush();
-    client.out.flush().await
+    client.flush().await
+}
+
+/// Cover credential lookup, dial, send and headers with the same remaining budget.
+/// Once a head arrives the body belongs to the live stream and may outlast it.
+async fn before_head(
+    left: Duration,
+    answered: &Cell<bool>,
+    attempt: impl std::future::Future<Output = Result<Tried, String>>,
+) -> Result<Tried, String> {
+    let mut attempt = std::pin::pin!(attempt);
+    match tokio::time::timeout(left, attempt.as_mut()).await {
+        Ok(done) => done,
+        Err(_) if answered.get() => attempt.await,
+        Err(_) => Ok(Tried::fail(503, refused::R_NO_ROUTE, NO_UPSTREAM, true)),
+    }
 }
 
 async fn exchanges<R: Respond>(
@@ -2596,6 +2654,7 @@ async fn exchanges<R: Respond>(
     standing: &mut Option<crate::standing::Standing<'_>>,
 ) -> Result<Tried, String> {
     let AttemptMeta {
+        answered,
         no: attempt_no,
         flags,
         repeatable,
@@ -2603,12 +2662,13 @@ async fn exchanges<R: Respond>(
         req_body,
     } = meta;
     let plane = &serving.plane;
-    let cred_unavail = |code| Tried::fail(503, code, "native outbound credential unavailable");
+    let cred_unavail =
+        |code, own| Tried::fail(503, code, "native outbound credential unavailable", own);
     // A credential minted at a token endpoint is minted (or the held one taken) before anything is dialled; with
     // none, no request and no credential reach the upstream (rc1's 503 and its BUSBAR-8026 line, said by the binding).
     let minted = match minted(serving, member).await {
         Ok(lines) => lines,
-        Err(code) => return Ok(cred_unavail(code)),
+        Err(code) => return Ok(cred_unavail(code, false)),
     };
     let cap_values: Vec<String> = caps.iter().map(|(_, v)| v.to_string()).collect();
     let kept = member
@@ -2640,13 +2700,14 @@ async fn exchanges<R: Respond>(
     };
     if ups.declined {
         let text = "the plane declined the only member";
-        return Ok(Tried::fail(502, refused::R_NO_ROUTE, text));
+        return Ok(Tried::fail(502, refused::R_NO_ROUTE, text, true));
     }
     let since = Instant::now();
     let tls = member.tls.as_ref();
     let mut ch_ctx = ChanLoop::from_ups(ups);
     let stop_on_client_end = !client.ended;
     let (mut status, mut dialled) = (0, 0);
+    let (mut truncated, mut neutral) = (false, false);
     let mut cut = None;
     loop {
         if !ch_ctx.pending_chans.is_empty() {
@@ -2657,7 +2718,7 @@ async fn exchanges<R: Respond>(
             )
             .await?;
             client.record_flush();
-            client.out.flush().await?;
+            client.flush().await?;
         }
         if ch_ctx.finished || (stop_on_client_end && client.ended) {
             break;
@@ -2686,6 +2747,7 @@ async fn exchanges<R: Respond>(
             let mut relay = Relay::new(att_ex, None, (serving, &member.upstream));
             match msg_opt {
                 Some(ChannelMsg::Message { bytes, .. }) => {
+                    answered.set(true);
                     let f = (p::FROM_UPSTREAM, p::P_TEXT | p::P_FIN);
                     relay.feed_from(plane, session, buf, client, f, &bytes)?;
                 }
@@ -2758,7 +2820,7 @@ async fn exchanges<R: Respond>(
                 }
                 continue;
             }
-            CallerGrant::Failed(code) if first => return Ok(cred_unavail(code)),
+            CallerGrant::Failed(code) if first => return Ok(cred_unavail(code, true)),
             CallerGrant::Failed(_) => {
                 return Err("a later upstream exchange could not present caller grant".into());
             }
@@ -2771,7 +2833,7 @@ async fn exchanges<R: Respond>(
         };
         let (signed, mut chain_state, frame_minter) = match signing {
             Ok(out) => out,
-            Err(code) if first => return Ok(cred_unavail(code)),
+            Err(code) if first => return Ok(cred_unavail(code, false)),
             Err(_) => return Err("a later upstream exchange could not be signed".into()),
         };
         let lease_header = if let Some(lease) = member.bearer_lease.as_ref().filter(|_| !bare) {
@@ -2786,6 +2848,7 @@ async fn exchanges<R: Respond>(
                         503,
                         failed::F_UNAVAILABLE,
                         "upstream credential unavailable",
+                        false,
                     ));
                 }
                 crate::snapshot::Lease::Revoked => {
@@ -2833,7 +2896,7 @@ async fn exchanges<R: Respond>(
                     let act = "egress.insecure_transport_refused";
                     ledger.admin_async(act, &res, "rejected", "kernel").await;
                 }
-                return Ok(Tried::fail(status, refused::R_NO_ROUTE, text));
+                return Ok(Tried::fail(status, refused::R_NO_ROUTE, text, true));
             }
             if in_clear && !serving.mark_plaintext_audited(member) {
                 let res = format!("provider:{}", member.provider);
@@ -2904,14 +2967,17 @@ async fn exchanges<R: Respond>(
                         Err(why)
                     }
                 },
-                Err(DialError::Untrusted(why)) if first => {
+                Err(DialError::Untrusted(why)) => {
                     // rc1's Verify refusal: the far end is not the one the operator configured, and no request byte went.
                     warn(&format!("member {} was not trusted: {why}", member.name));
-                    return Ok(Tried::fail(
-                        403,
-                        refused::R_NOT_TRUSTED,
-                        "the counterparty is not trusted",
-                    ));
+                    let text = "the counterparty is not trusted";
+                    if first {
+                        return Ok(Tried::fail(403, refused::R_NOT_TRUSTED, text, true));
+                    }
+                    neutral = true;
+                    relay.fail(plane, session, buf, client, text)?;
+                    ch_ctx.extra.extend(relay.ups.out.drain(..));
+                    break None;
                 }
                 Err(why) => Err(format!("was not dialled: {why}")),
             };
@@ -3112,7 +3178,7 @@ async fn exchanges<R: Respond>(
                         }
                     }
                     client.record_flush();
-                    let _ = client.out.flush().await;
+                    client.flush().await?;
                     if let Some(why) = relay.error.take() {
                         return Err(why);
                     }
@@ -3129,7 +3195,7 @@ async fn exchanges<R: Respond>(
                     if relay.ended && (client_closed || is_msg) {
                         if !client.ended && !client_closed {
                             client.out.close(t::CR_NORMAL);
-                            let _ = client.out.flush().await;
+                            let _ = client.flush().await;
                         }
                         break;
                     }
@@ -3158,6 +3224,11 @@ async fn exchanges<R: Respond>(
                 }
                 let more = match read {
                     Ok((more, events)) => {
+                        if !answered.get()
+                            && events.iter().any(|ev| matches!(ev, UpEvent::Head { .. }))
+                        {
+                            answered.set(true);
+                        }
                         let ctx = (&mut *session, &mut *buf, member);
                         feed_up_events(serving, ctx, client, &mut relay, events, &mut ch_ctx)
                             .await?;
@@ -3172,11 +3243,11 @@ async fn exchanges<R: Respond>(
                 if client.out.has_pending() {
                     let flushed = if standing.is_some() {
                         tokio::select! {
-                            flushed = client.out.flush() => flushed,
+                            flushed = client.flush() => flushed,
                             why = wait_lost(standing) => { cut = Some(why); Ok(()) }
                         }
                     } else {
-                        client.out.flush().await
+                        client.flush().await
                     };
                     if let (Some(why), Some(st)) = (cut, standing.as_ref()) {
                         return Ok(revoked(st, why, client, cur_status(&relay)));
@@ -3233,6 +3304,8 @@ async fn exchanges<R: Respond>(
         serving.trust.flush().await;
         let ctx = (&mut *session, &mut *buf, member);
         apply_ups(serving, ctx, client, &mut relay.ups, &mut ch_ctx).await?;
+        let own = bare || presented.is_some() || client.byok.is_some();
+        let unpenalized = relay.unpenalized || callers_fault(relay.status, own);
         if (first && !relay.headed) || (relay.retry && !client.began) {
             let (fail_status, fail_text, retry_after_s) = if relay.transient {
                 (503, NO_UPSTREAM, Some(relay.retry_after_s.unwrap_or(1)))
@@ -3243,7 +3316,7 @@ async fn exchanges<R: Respond>(
                 status: fail_status,
                 code: refused::R_NO_ROUTE,
                 text: fail_text,
-                unpenalized: relay.unpenalized,
+                unpenalized,
                 dispatched: sent_any || relay.headed,
                 needs: relay.needs,
                 retry_after_s,
@@ -3254,7 +3327,9 @@ async fn exchanges<R: Respond>(
             });
         }
         if relay.headed {
-            status = if relay.reset { 502 } else { relay.status };
+            truncated |= relay.reset || (!relay.ended && !relay.retry);
+            neutral |= unpenalized;
+            status = relay.status;
         }
         if !relay.ended && !relay.retry {
             let why = "the upstream failed before its reply ended";
@@ -3262,6 +3337,12 @@ async fn exchanges<R: Respond>(
             let ctx = (&mut *session, &mut *buf, member);
             apply_ups(serving, ctx, client, &mut relay.ups, &mut ch_ctx).await?;
         }
+    }
+    if truncated {
+        return Ok(Tried::Truncated);
+    }
+    if neutral {
+        return Ok(Tried::Neutral);
     }
     let final_status = if status == 0 {
         u32::from(client.unit.status)
@@ -3282,21 +3363,9 @@ struct ChanLoop {
 }
 
 impl ChanLoop {
-    fn from_ups(ups: Ups) -> Self {
-        Self {
-            extra: ups.out.into(),
-            pending_chans: ups.sess.channels.into(),
-            attachments: Vec::new(),
-            finished: ups.sess.finish,
-        }
-    }
+    impl_one! { fn from_ups(ups: Ups) -> Self { Self { extra: ups.out.into(), pending_chans: ups.sess.channels.into(), attachments: Vec::new(), finished: ups.sess.finish, } } }
 
-    fn is_idle(&self) -> bool {
-        !self.finished
-            && self.extra.is_empty()
-            && self.pending_chans.is_empty()
-            && self.attachments.is_empty()
-    }
+    impl_one! { fn is_idle(&self) -> bool { !self.finished && self.extra.is_empty() && self.pending_chans.is_empty() && self.attachments.is_empty() } }
 }
 
 /// Settles pending plane store/commit/lookup/entitle asks raised mid-stream before the next upstream piece arrives.
@@ -3435,7 +3504,7 @@ async fn apply_ups<R: Respond>(
                         break;
                     }
                     tokio::select! {
-                        () = tokio::time::sleep(step) => client.out.flush().await?,
+                        () = tokio::time::sleep(step) => client.flush().await?,
                         why = wait_lost(&mut client.standing) => return Err(format!("the caller's standing ended: {why}")),
                     }
                 }
@@ -4021,10 +4090,7 @@ impl<'a> Relay<'a> {
         }
     }
 
-    fn repeatable(mut self, yes: bool) -> Self {
-        self.repeatable = yes;
-        self
-    }
+    impl_one! { fn repeatable(mut self, yes: bool) -> Self { self.repeatable = yes; self } }
 
     /// One event of the upstream's client session, fed to the plane as its FROM_UPSTREAM piece.
     fn on<R: Respond>(
@@ -4386,12 +4452,9 @@ fn upstream_head(head: Records<'_>) -> Reply {
     reply
 }
 
-/// Whether the head records state a field named `name`.
-pub(crate) fn has_field(head: &[u8], name: &str) -> bool {
-    Records::new(head)
-        .flatten()
-        .filter(|rec| rec.tag == g::PAIR)
-        .any(|rec| rec.pair().is_ok_and(|(n, _)| n.eq_ignore_ascii_case(name)))
+impl_one! {
+    /// Whether the head records state a field named `name`.
+    pub(crate) fn has_field(head: &[u8], name: &str) -> bool { Records::new(head).flatten().filter(|rec| rec.tag == g::PAIR).any(|rec| rec.pair().is_ok_and(|(n, _)| n.eq_ignore_ascii_case(name))) }
 }
 
 /// Records one plane-declared `FK_LABEL` fact onto `unit.labels` (first value stands per declared name).
@@ -4465,7 +4528,7 @@ struct ToClient<'o, R: Respond> {
     subject: Option<&'o str>,
     provider: Option<&'o str>,
     keys: Option<&'o crate::authn::Keys>,
-    push: Option<&'o crate::push::PushHub>,
+    push: Option<(&'o crate::push::PushHub, Option<&'o crate::Node>)>,
     grants: Option<&'o Grants>,
     failed: Vec<Vec<u8>>,
     /// The STOREs, DELETEs and COMMITs stated, applied in order at the next answer.
@@ -4536,10 +4599,18 @@ impl<'a, R: Respond> ToClient<'a, R> {
 }
 
 impl<R: Respond> ToClient<'_, R> {
-    /// The caller its upstream connections are kept for ([`crate::connections::caller_id`]).
-    fn conn_caller(&self) -> Option<String> {
-        let (provider, subject) = (self.provider, self.subject?);
-        Some(crate::connections::caller_id(provider, subject))
+    /// Writes what was framed to the caller: a write that fails is the caller gone, never the member's fault.
+    async fn flush(&mut self) -> Result<(), String> {
+        let sent = self.out.flush().await;
+        if sent.is_err() {
+            self.unit.end = End::CallerGone;
+        }
+        sent
+    }
+
+    impl_one! {
+        /// The caller its upstream connections are kept for ([`crate::connections::caller_id`]).
+        fn conn_caller(&self) -> Option<String> { let (provider, subject) = (self.provider, self.subject?); Some(crate::connections::caller_id(provider, subject)) }
     }
 
     /// Applies the queued STOREs and DELETEs in order (through the store when one is open); the keys of those not
@@ -4573,14 +4644,10 @@ impl<R: Respond> ToClient<'_, R> {
         }
     }
 
-    /// The caller scope the session's records are kept under (rc1 `Resolver::subject`): a verified caller's
-    /// subject scope, or the anonymous caller's HANDLE-bound one.
-    fn caller(&self) -> Option<[u8; 32]> {
-        match (self.subject, self.handle) {
-            (Some(subject), _) => Some(crate::store::subject_scope(subject)),
-            (None, Some(Ok(scope))) => Some(scope),
-            (None, _) => None,
-        }
+    impl_one! {
+        /// The caller scope the session's records are kept under (rc1 `Resolver::subject`): a verified caller's
+        /// subject scope, or the anonymous caller's HANDLE-bound one.
+        fn caller(&self) -> Option<[u8; 32]> { match (self.subject, self.handle) { (Some(subject), _) => Some(crate::store::subject_scope(subject)), (None, Some(Ok(scope))) => Some(scope), (None, _) => None, } }
     }
 
     fn take(&mut self, item: PlaneOut<'_>) {
@@ -4667,10 +4734,8 @@ impl<R: Respond> ToClient<'_, R> {
                         .push((flags & MSG_MASK, bytes.to_vec()));
                     Ok(())
                 } else {
-                    self.flush_pending().and_then(|()| {
-                        self.began = true;
-                        self.out.emit(t::E_BODY, flags & MSG_MASK, &[bytes])
-                    })
+                    self.flush_pending()
+                        .and_then(|()| self.send(t::E_BODY, flags & MSG_MASK, &[bytes]))
                 }
             }
             PlaneOut::Trailers => self
@@ -4799,8 +4864,7 @@ impl<R: Respond> ToClient<'_, R> {
     fn emit_gated_msgs(&mut self, msgs: &[(u32, Vec<u8>)], is_final: bool) -> Result<(), String> {
         self.flush_pending()?;
         for (flags, bytes) in msgs {
-            self.began = true;
-            self.out.emit(t::E_BODY, *flags, &[bytes])?;
+            self.send(t::E_BODY, *flags, &[bytes])?;
         }
         if is_final {
             self.emit(t::E_END, &[&[]])?;
@@ -4842,7 +4906,8 @@ impl<R: Respond> ToClient<'_, R> {
 
     impl_one! {
         fn record_flush(&mut self) { if let Err(why) = self.flush_pending() { self.error.get_or_insert(why); } }
-        fn emit(&mut self, pieces: u32, parts: &[&[u8]]) -> Result<(), String> { self.began = true; self.out.emit(pieces, 0, parts) }
+        fn emit(&mut self, pieces: u32, parts: &[&[u8]]) -> Result<(), String> { self.send(pieces, 0, parts) }
+        fn send(&mut self, pieces: u32, flags: u32, parts: &[&[u8]]) -> Result<(), String> { self.began = true; self.out.emit(pieces, flags, parts).inspect_err(|_| self.unit.end = End::CallerGone) }
     }
 }
 
@@ -5032,11 +5097,13 @@ async fn end_upgraded<R: Respond>(
             });
         }
         let _ = client.flush_pending();
-        let _ = client.out.flush().await;
+        let _ = client.flush().await;
     }
-    client.unit.end = unit_end;
+    if client.unit.end != End::CallerGone {
+        client.unit.end = unit_end;
+    }
     client.out.close(close_reason);
-    let _ = client.out.flush().await;
+    let _ = client.flush().await;
     up.close(close_reason).await;
 }
 
@@ -5279,6 +5346,59 @@ fn revoked<R: Respond>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn client_faults_do_not_include_upstream_timeouts_or_shared_limits() {
+        for status in [400, 404, 409, 422] {
+            assert!(callers_fault(status, false));
+        }
+        for status in [401, 403, 429] {
+            assert!(callers_fault(status, true));
+            assert!(!callers_fault(status, false));
+        }
+        assert!(!callers_fault(408, true));
+        assert!(!callers_fault(502, false));
+    }
+
+    #[test]
+    fn a_failed_client_flush_records_caller_gone() {
+        struct Gone;
+        impl Respond for Gone {
+            fn emit(&mut self, _: u32, _: u32, _: &[&[u8]]) -> Result<(), String> {
+                Ok(())
+            }
+            async fn flush(&mut self) -> Result<(), String> {
+                Err("closed".into())
+            }
+            fn cut(&mut self) {}
+        }
+        let mut sink = Gone;
+        let mut client = ToClient::new(&mut sink);
+        assert!(busbar_host::rt::current_thread()
+            .expect("runtime")
+            .block_on(client.flush())
+            .is_err());
+        assert_eq!(client.unit.end, End::CallerGone);
+    }
+
+    #[test]
+    fn the_failover_budget_stops_a_stalled_dial_but_spares_an_answering_stream() {
+        busbar_host::rt::current_thread()
+            .expect("runtime")
+            .block_on(async {
+                let answered = Cell::new(false);
+                let left = Duration::from_millis(5);
+                let stalled = before_head(left, &answered, std::future::pending()).await;
+                assert!(matches!(stalled, Ok(Tried::Failed { status: 503, .. })));
+                let live = before_head(left, &answered, async {
+                    answered.set(true);
+                    tokio::time::sleep(left * 2).await;
+                    Ok(Tried::Served { status: 200 })
+                })
+                .await;
+                assert!(matches!(live, Ok(Tried::Served { status: 200 })));
+            });
+    }
 
     fn head(pairs: &[(&str, &str)]) -> Reply {
         let mut head = Reply::new();

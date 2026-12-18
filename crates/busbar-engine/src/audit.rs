@@ -99,8 +99,6 @@ impl_one! {
     fn requests_of(cell: &money::Use, n: u128) -> u128 { n * u128::from(cell.counter == money::Counter::Requests) }
     /// The bucket `limit` of `group` counts in (a limit with no window word counts for all time).
     fn bucket_of(group: &Group, limit: &Limit) -> String { bucket_id(&group.name, limit.per.unwrap_or(Per::Total).word(), None) }
-    /// The position a `/records` cursor (or a records stream's `Last-Event-ID`) names: the next record's sequence.
-    pub fn record_position(cursor: &str) -> Option<u64> { let (_, next) = cursor.strip_prefix("rc1.")?.split_once('.')?; next.parse().ok() }
     /// A JSON string, or `null`.
     fn opt(text: Option<&str>) -> String { text.map_or_else(|| "null".to_owned(), quote) }
 }
@@ -252,18 +250,7 @@ pub struct Refused {
 /// One plane-emitted audit row: outcome, action, resource, actor, the unit's id and its plane instance.
 type PlaneRow = (&'static str, String, String, String, String, String);
 
-fn plane_row(r: &PlaneRow) -> AdminRow<'_> {
-    AdminRow {
-        outcome: r.0,
-        action: &r.1,
-        resource: &r.2,
-        actor: &r.3,
-        request_id: Some(&r.4),
-        kind: Some("plane"),
-        instance: Some(&r.5),
-        ..AdminRow::default()
-    }
-}
+impl_one! { fn plane_row(r: &PlaneRow) -> AdminRow<'_> { AdminRow { outcome: r.0, action: &r.1, resource: &r.2, actor: &r.3, request_id: Some(&r.4), kind: Some("plane"), instance: Some(&r.5), ..AdminRow::default() } } }
 
 /// Two-level budget index `(bucket -> window_start -> Use -> total)` for O(1)-ish zero-alloc `use_sum`.
 type UseIndex = BTreeMap<String, BTreeMap<u64, BTreeMap<money::Use, u128>>>;
@@ -416,13 +403,9 @@ impl Hold<'_> {
         }
     }
 
-    /// Converts a borrowed hold into an owned hold for a spawned long-lived session.
-    pub fn into_owned(mut self, ledger: Arc<Ledger>) -> OwnedHold {
-        OwnedHold {
-            ledger,
-            held: std::mem::take(&mut self.held),
-            reserved: std::mem::take(&mut self.reserved),
-        }
+    impl_one! {
+        /// Converts a borrowed hold into an owned hold for a spawned long-lived session.
+        pub fn into_owned(mut self, ledger: Arc<Ledger>) -> OwnedHold { OwnedHold { ledger, held: std::mem::take(&mut self.held), reserved: std::mem::take(&mut self.reserved), } }
     }
 }
 
@@ -803,14 +786,9 @@ impl Ledger {
         pub fn generation(&self) -> u64 { self.tree().generation }
     }
 
-    /// Admit judges against `groups` from now on, `frozen` refused outright (taken at admin `generation`).
-    pub fn govern(&self, generation: u64, groups: Vec<Group>, frozen: Vec<String>) {
-        let mut tree = write(&self.tree);
-        *tree = Tree {
-            generation,
-            groups,
-            frozen,
-        };
+    impl_one! {
+        /// Admit judges against `groups` from now on, `frozen` refused outright (taken at admin `generation`).
+        pub fn govern(&self, generation: u64, groups: Vec<Group>, frozen: Vec<String>) { let mut tree = write(&self.tree); *tree = Tree { generation, groups, frozen, }; }
     }
 
     /// Whether units are still queued or draining, re-checked under the state lock; bounded to 4 flushes so a
@@ -1142,14 +1120,24 @@ impl Ledger {
         price_with(&read(&self.cards), unit)
     }
 
-    /// An admin write that changed state: one sealed unit of the `admin` instance, answered `status`.
-    pub fn seal_admin(&self, status: u16) {
-        self.seal(Unit {
-            arrived_ms: now_ms(),
-            instance: ADMIN.to_owned(),
-            status,
-            ..Unit::default()
-        });
+    impl_one! {
+        /// An admin write that changed state: one sealed unit of the `admin` instance, answered `status`.
+        pub fn seal_admin(&self, status: u16) { self.seal(Unit { arrived_ms: now_ms(), instance: ADMIN.to_owned(), status, ..Unit::default() }); }
+    }
+
+    /// Validates the same node-bound cursor for pagination and stream resumption.
+    pub fn record_position(&self, cursor: &str) -> Result<u64, (&'static str, &'static str)> {
+        let bad = ("malformed_cursor", "the cursor is malformed");
+        let (node, next) = cursor
+            .strip_prefix("rc1.")
+            .and_then(|c| c.split_once('.'))
+            .ok_or(bad)?;
+        let node = u64::from_str_radix(node, 16).map_err(|_| bad)?;
+        let next = next.parse().map_err(|_| bad)?;
+        if node != self.node {
+            return Err(("cursor_mismatch", "the cursor belongs to another node"));
+        }
+        Ok(next)
     }
 
     /// The live records stream: the sealed records from position `from` on (a `/records` cursor's), at most `max`,
@@ -1550,10 +1538,7 @@ impl Ledger {
                         ))?
                         .max(1);
                 }
-                "cursor" => {
-                    from = record_position(value)
-                        .ok_or(("malformed_cursor", "the cursor is malformed"))?;
-                }
+                "cursor" => from = self.record_position(value)?,
                 "key" | "instance" | "group" | "target" | "outcome" | "kind" => {
                     filters.push((name, value));
                 }
@@ -1975,43 +1960,31 @@ fn use_sum(
     sum
 }
 
-/// Every metering cell the usage readers sum: every node's committed totals as boot read them, and every cell this
-/// process sealed (rc1's readers: the committed rows plus this node's own and held totals).
-fn meter_cells(state: &State) -> impl Iterator<Item = (&money::Cell, u128)> {
-    state
-        .past
-        .iter()
-        .chain(state.live_meter.iter())
-        .map(|(cell, n)| (cell, *n))
+impl_one! {
+    /// Every metering cell the usage readers sum: every node's committed totals as boot read them, and every cell this
+    /// process sealed (rc1's readers: the committed rows plus this node's own and held totals).
+    fn meter_cells(state: &State) -> impl Iterator<Item = (&money::Cell, u128)> { state.past.iter().chain(state.live_meter.iter()).map(|(cell, n)| (cell, *n)) }
 }
 
-/// A budget cell's micro-units of the unit `name` (a class its plane sums under it), never a fee.
-fn units_in(sums: &[UnitSum], cell: &money::Use, n: u128, name: &str) -> u128 {
-    match (&cell.counter, cell.member()) {
-        (money::Counter::Unit(c), (inst, m)) if !m.is_empty() && summed(sums, inst, c, name) => n,
-        _ => 0,
-    }
+impl_one! {
+    /// A budget cell's micro-units of the unit `name` (a class its plane sums under it), never a fee.
+    fn units_in(sums: &[UnitSum], cell: &money::Use, n: u128, name: &str) -> u128 { match (&cell.counter, cell.member()) { (money::Counter::Unit(c), (inst, m)) if !m.is_empty() && summed(sums, inst, c, name) => n, _ => 0, } }
 }
 
-/// Whether class `class` of plane instance `instance` counts toward the sum `name` it declared (or is it, undeclared).
-fn summed(sums: &[UnitSum], instance: &str, class: &str, name: &str) -> bool {
-    let sum = sums
-        .iter()
-        .find(|sum| sum.instance == instance && sum.name == name);
-    sum.map_or(class == name, |sum| sum.classes.iter().any(|c| c == class))
+impl_one! {
+    /// Whether class `class` of plane instance `instance` counts toward the sum `name` it declared (or is it, undeclared).
+    fn summed(sums: &[UnitSum], instance: &str, class: &str, name: &str) -> bool { let sum = sums.iter().find(|sum| sum.instance == instance && sum.name == name); sum.map_or(class == name, |sum| sum.classes.iter().any(|c| c == class)) }
 }
 
-/// What `n` of a hydrated cell's counter costs at the rate sheet in force (nano-units; 0 unpriced): its fees at the
-/// sheet's fee, its class at its lane's rate (rc1 prices metering at read).
-fn priced(cards: &[(String, RateCard)], cell: &money::Cell, n: u128) -> u128 {
-    let (instance, member, _) = cell.member();
-    price(cards, instance, member, &cell.counter, n)
+impl_one! {
+    /// What `n` of a hydrated cell's counter costs at the rate sheet in force (nano-units; 0 unpriced): its fees at the
+    /// sheet's fee, its class at its lane's rate (rc1 prices metering at read).
+    fn priced(cards: &[(String, RateCard)], cell: &money::Cell, n: u128) -> u128 { let (instance, member, _) = cell.member(); price(cards, instance, member, &cell.counter, n) }
 }
 
-/// [`priced`] for a hydrated budget cell.
-fn priced_use(cards: &[(String, RateCard)], cell: &money::Use, n: u128) -> u128 {
-    let (instance, member) = cell.member();
-    price(cards, instance, member, &cell.counter, n)
+impl_one! {
+    /// [`priced`] for a hydrated budget cell.
+    fn priced_use(cards: &[(String, RateCard)], cell: &money::Use, n: u128) -> u128 { let (instance, member) = cell.member(); price(cards, instance, member, &cell.counter, n) }
 }
 
 /// What `n` of `counter` on plane `instance`'s lane of `member` costs (nano-units; 0 unpriced): a fee unit on the fee
@@ -2192,22 +2165,9 @@ fn target(unit: &Unit) -> Option<String> {
     }
 }
 
-fn outcome(end: End) -> &'static str {
-    match end {
-        End::Completed => "completed",
-        End::Refused(_) => "refused",
-        End::Failed => "failed",
-        End::CallerGone => "aborted",
-    }
-}
+impl_one! { fn outcome(end: End) -> &'static str { match end { End::Completed => "completed", End::Refused(_) => "refused", End::Failed => "failed", End::CallerGone => "aborted", } } }
 
-fn finish(end: End) -> &'static str {
-    match end {
-        End::Completed => "complete",
-        End::CallerGone => "partial",
-        End::Refused(_) | End::Failed => "error",
-    }
-}
+impl_one! { fn finish(end: End) -> &'static str { match end { End::Completed => "complete", End::CallerGone => "partial", End::Refused(_) | End::Failed => "error", } } }
 
 /// The delivery state and reason.
 fn delivery(unit: &Unit) -> (&'static str, Option<&'static str>) {
@@ -2334,6 +2294,17 @@ mod tests {
         drop(held);
         assert!(ledger.admit(Some("g"), true).is_ok());
         assert!(ledger.admit(None, true).is_ok());
+    }
+
+    #[test]
+    fn records_refuse_a_position_from_another_node() {
+        let ledger = Ledger::new(Vec::new(), Vec::new());
+        let query = |node: u64| format!("cursor=rc1.{node:016x}.1");
+        assert!(ledger.records(&query(ledger.node)).is_ok());
+        assert!(matches!(
+            ledger.records(&query(ledger.node ^ 1)),
+            Err(("cursor_mismatch", _))
+        ));
     }
 
     #[test]

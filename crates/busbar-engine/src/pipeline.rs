@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
+use busbar_config::Breaker;
 use busbar_host::carriers::{Exchange, Request, Respond};
 use busbar_host::kinds::{method_and_target, Facts, Plane, Transport};
 use busbar_plugin_sdk::records::{tag as g, Records, Reply, U32Rec, Writer as _};
@@ -66,7 +67,36 @@ pub(crate) struct LaneStats {
     pub inflight: AtomicUsize,
     pub streak: AtomicU64,
     pub cooldown_until_ms: AtomicU64,
+    /// Trips since the last success: each doubles the cooldown.
+    pub benched: AtomicU64,
     pub trips: AtomicU64,
+}
+
+impl LaneStats {
+    impl_one! {
+        /// A success closes the breaker: no failure streak, no cooldown, no backoff (written only where set).
+        fn recover(&self) { for c in [&self.streak, &self.cooldown_until_ms, &self.benched] { if c.load(Ordering::Acquire) != 0 { c.store(0, Ordering::Release); } } }
+    }
+
+    fn record(&self, ok: bool, (trip, base, max): Breaker, now: u64) {
+        if ok {
+            self.ok.fetch_add(1, Ordering::Relaxed);
+            return self.recover();
+        }
+        self.err.fetch_add(1, Ordering::Relaxed);
+        let streak = self.streak.fetch_add(1, Ordering::AcqRel) + 1;
+        let until = &self.cooldown_until_ms;
+        let prev = until.load(Ordering::Acquire);
+        if streak >= trip && now >= prev {
+            let doubled = base.saturating_mul(1 << self.benched.load(Ordering::Relaxed).min(20));
+            let next = now.saturating_add(doubled.min(max.max(1)).saturating_mul(1000));
+            let (won, lost) = (Ordering::AcqRel, Ordering::Relaxed);
+            if until.compare_exchange(prev, next, won, lost).is_ok() {
+                self.benched.fetch_add(1, Ordering::Relaxed);
+                self.trips.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
 }
 
 /// What one plane's routes are served with: its snapshot, the plane instance and the transport upstreams dial on,
@@ -305,11 +335,7 @@ pub(crate) struct BudgetGuard<'a> {
 }
 
 impl BudgetGuard<'_> {
-    pub(crate) fn keep(mut self) {
-        if let Some((_, pending)) = self.slot.take() {
-            pending.fetch_sub(1, Ordering::AcqRel);
-        }
-    }
+    impl_one! { pub(crate) fn keep(mut self) { if let Some((_, pending)) = self.slot.take() { pending.fetch_sub(1, Ordering::AcqRel); } } }
 }
 
 impl Drop for BudgetGuard<'_> {
@@ -330,12 +356,7 @@ pub(crate) enum Ordered {
 impl Iterator for Ordered {
     type Item = usize;
 
-    fn next(&mut self) -> Option<usize> {
-        match self {
-            Self::One(slot) => slot.take(),
-            Self::Many(iter) => iter.next(),
-        }
-    }
+    impl_one! { fn next(&mut self) -> Option<usize> { match self { Self::One(slot) => slot.take(), Self::Many(iter) => iter.next(), } } }
 }
 
 impl Serving {
@@ -431,8 +452,8 @@ impl Serving {
         /// Returns `None` when the member's cap is exhausted; otherwise returns a guard that releases
         /// the slot on drop (failure, non-2xx, or cancellation) unless [`BudgetGuard::keep`] is called.
         pub(crate) fn reserve_budget(&self, at: usize) -> Option<BudgetGuard<'_>> { let Some(max) = self.snapshot.members.get(at).and_then(|m| m.max_requests) else { return Some(BudgetGuard { slot: None }); }; reserve_slot(self.spent.get(at)?, self.pending.get(at)?, max) }
-        /// Whether member `at` is currently usable (within lifetime budget and not marked unhealthy by active probe).
-        pub(crate) fn lane_usable(&self, at: usize) -> bool { self.within_budget(at) && self.lanes.get(at).is_none_or(|lane| !lane.unhealthy.load(Ordering::Acquire)) }
+        /// Whether member `at` may be walked: within its lifetime budget, not down by its active probe, not benched.
+        pub(crate) fn lane_usable(&self, at: usize) -> bool { self.within_budget(at) && self.lane_open(at) && self.lanes.get(at).is_none_or(|lane| !lane.unhealthy.load(Ordering::Acquire)) }
         /// Whether member `at`'s circuit breaker is closed or past its cooldown (ready for a half-open trial).
         pub(crate) fn lane_open(&self, at: usize) -> bool { let Some(lane) = self.lanes.get(at) else { return true; }; let until = lane.cooldown_until_ms.load(Ordering::Acquire); until == 0 || lane_now_ms() >= until }
         /// Marks one in-flight attempt on member `at`.
@@ -499,16 +520,10 @@ impl Serving {
             .unwrap_or((self.transport.as_ref(), None))
     }
 
-    /// Rate-limits `egress.insecure_transport_refused` audit rows per member to once per 60 s window;
-    /// returns `true` when this refusal should emit an audit row.
-    pub(crate) fn should_audit_plaintext_refused(
-        &self,
-        member: &crate::snapshot::Member,
-        now_ms: u64,
-    ) -> bool {
-        self.member_index(member)
-            .and_then(|i| self.plaintext_refused_ms.get(i))
-            .is_none_or(|slot| allow_plaintext_refusal_audit(slot, now_ms))
+    impl_one! {
+        /// Rate-limits `egress.insecure_transport_refused` audit rows per member to once per 60 s window;
+        /// returns `true` when this refusal should emit an audit row.
+        pub(crate) fn should_audit_plaintext_refused(&self, member: &crate::snapshot::Member, now_ms: u64) -> bool { self.member_index(member).and_then(|i| self.plaintext_refused_ms.get(i)).is_none_or(|slot| allow_plaintext_refusal_audit(slot, now_ms)) }
     }
 
     /// Like [`Self::order`], placing the deterministic sticky-affinity member first when `sticky` is `Some`.
@@ -609,47 +624,28 @@ impl Serving {
         if let Some(lane) = self.lanes.get(at) {
             lane.unhealthy.store(!ok, Ordering::Release);
             if ok {
-                lane.streak.store(0, Ordering::Release);
+                lane.recover();
             } else {
                 lane.streak.fetch_add(1, Ordering::Relaxed);
             }
         }
     }
 
-    /// Releases lane `at` with neither a success nor a failure (a caller's own authorization refused, IF §12.12 C4):
-    /// its streak and cooldown stand.
-    pub(crate) fn leave_lane_neutral(&self, at: usize) {
-        if let Some(lane) = self.lanes.get(at) {
-            lane.inflight.fetch_sub(1, Ordering::Relaxed);
-        }
+    impl_one! {
+        /// Releases lane `at` with neither a success nor a failure (a caller's own fault or departure, or its own
+        /// authorization refused, IF §12.12 C4): its streak and cooldown stand.
+        pub(crate) fn leave_lane_neutral(&self, at: usize) { if let Some(lane) = self.lanes.get(at) { lane.inflight.fetch_sub(1, Ordering::Relaxed); } }
     }
 
-    /// Records completion of one attempt on member `at`, updating its circuit breaker when configured.
-    pub(crate) fn leave_lane_with(&self, at: usize, ok: bool, breaker: Option<(u64, u64)>) {
-        if let Some(lane) = self.lanes.get(at) {
-            lane.inflight.fetch_sub(1, Ordering::Relaxed);
-            if ok {
-                lane.ok.fetch_add(1, Ordering::Relaxed);
-                if lane.streak.load(Ordering::Acquire) != 0 {
-                    lane.streak.store(0, Ordering::Release);
-                }
-                if lane.cooldown_until_ms.load(Ordering::Acquire) != 0 {
-                    lane.cooldown_until_ms.store(0, Ordering::Release);
-                }
-            } else {
-                lane.err.fetch_add(1, Ordering::Relaxed);
-                let streak = lane.streak.fetch_add(1, Ordering::AcqRel) + 1;
-                if let Some((threshold, cooldown_s)) = breaker {
-                    if streak >= threshold {
-                        let until = lane_now_ms().saturating_add(cooldown_s.saturating_mul(1000));
-                        let prev = lane.cooldown_until_ms.swap(until, Ordering::AcqRel);
-                        if prev == 0 || lane_now_ms() >= prev {
-                            lane.trips.fetch_add(1, Ordering::Relaxed);
-                        }
-                    }
-                }
-            }
-        }
+    /// Records completion of one attempt on member `at`, updating its circuit breaker: at the failure threshold the
+    /// lane is benched for the base cooldown, doubled each trip without a success, up to the maximum. A failure that
+    /// lands while it is already benched moves neither.
+    pub(crate) fn leave_lane_with(&self, at: usize, ok: bool, breaker: Breaker) {
+        let Some(lane) = self.lanes.get(at) else {
+            return;
+        };
+        lane.inflight.fetch_sub(1, Ordering::Relaxed);
+        lane.record(ok, breaker, lane_now_ms());
     }
 }
 
@@ -906,6 +902,7 @@ impl Node {
         pub(crate) fn next_line_request_id(&self) -> u64 { self.next_request_id() }
         /// Whether `telemetry.response_headers.route_policy` is enabled on this node.
         pub(crate) fn route_headers_enabled(&self) -> bool { self.route_headers.load(Ordering::Acquire) }
+        pub(crate) fn holds_arc(&self) -> Option<Arc<crate::directory::HoldSet>> { self.holds.clone() }
         fn is_held(&self, principal: &Principal) -> bool { matches!((&self.holds, principal), (Some(holds), Principal::Identity { provider, subject, .. }) if holds.holds(provider, subject)) }
         fn key_entry_for(&self, principal: &Principal) -> Option<Arc<crate::authn::KeyEntry>> { match principal { Principal::Key { id, .. } | Principal::Delegate { id, .. } => self.keys.entry(id), _ => None } }
         /// RFC 8707: a core-signed key whose audience is not the route's, or a plugin-verified identity whose VF_AUDIENCE is not the audience its route states or whose VF_LIVE_UNTIL has passed, is refused.
@@ -961,16 +958,9 @@ impl Node {
             .set(Arc::downgrade(tree) as std::sync::Weak<dyn GroupTree>);
     }
 
-    /// The root term of the plane whose routes walk `kind` (a delegate scope's kind), when a served plane does.
-    pub(crate) fn term_of(&self, kind: &str) -> Option<String> {
-        self.servings.load().iter().find_map(|serving| {
-            let snapshot = &serving.snapshot;
-            snapshot
-                .kinds
-                .iter()
-                .any(|(_, walked)| walked == kind)
-                .then(|| snapshot.term.clone())
-        })
+    impl_one! {
+        /// The root term of the plane whose routes walk `kind` (a delegate scope's kind), when a served plane does.
+        pub(crate) fn term_of(&self, kind: &str) -> Option<String> { self.servings.load().iter().find_map(|serving| { let snapshot = &serving.snapshot; snapshot.kinds.iter().any(|(_, walked)| walked == kind).then(|| snapshot.term.clone()) }) }
     }
 
     /// Charges one delegate mint to `root` at `now`: at most `max` per `window` seconds per root, per node (rc1's
@@ -1501,20 +1491,22 @@ impl Node {
                 }
                 let lane = serving.lanes.get(at);
                 let unhealthy = lane.is_some_and(|l| l.unhealthy.load(Ordering::Acquire));
-                let within = serving.within_budget(at);
-                let usable = within && !unhealthy;
-                let (availability, breaker_state) = match (within, unhealthy) {
-                    (false, _) => ("budget_exhausted", "closed"),
-                    (true, true) => ("breaker_open", "open"),
-                    (true, false) => ("available", "closed"),
+                let until = lane.map_or(0, |l| l.cooldown_until_ms.load(Ordering::Acquire));
+                let cooldown = until.saturating_sub(lane_now_ms()).div_ceil(1000);
+                let breaker_state = match (unhealthy || cooldown > 0, until) {
+                    (true, _) => "open",
+                    (false, 0) => "closed",
+                    (false, _) => "half_open",
                 };
+                let (availability, usable) = match breaker_state {
+                    _ if !serving.within_budget(at) => ("budget_exhausted", false),
+                    "open" => ("breaker_open", false),
+                    _ => ("available", true),
+                };
+                let n = |c: &AtomicU64| c.load(Ordering::Relaxed);
                 let (ok, err, inflight, streak) = lane.map_or((0, 0, 0, 0), |l| {
-                    (
-                        l.ok.load(Ordering::Relaxed),
-                        l.err.load(Ordering::Relaxed),
-                        l.inflight.load(Ordering::Relaxed),
-                        l.streak.load(Ordering::Relaxed),
-                    )
+                    let inflight = l.inflight.load(Ordering::Relaxed);
+                    (n(&l.ok), n(&l.err), inflight, n(&l.streak))
                 });
                 let budget = member.max_requests.map_or(-1i64, |max| {
                     let used = serving
@@ -1528,7 +1520,7 @@ impl Node {
                 }
                 let _ = write!(
                     out,
-                    r#"{{"{}":{},"provider":{},"availability":{},"breaker_state":{},"ok":{ok},"err":{err},"client_fault":0,"inflight":{inflight},"usable":{usable},"dead":false,"dead_reason":"","cooldown_remaining_s":0,"streak":{streak},"budget":{budget},"at_capacity":false,"recovery_hint_ms":null,"available":"unbounded"}}"#,
+                    r#"{{"{}":{},"provider":{},"availability":{},"breaker_state":{},"ok":{ok},"err":{err},"client_fault":0,"inflight":{inflight},"usable":{usable},"dead":false,"dead_reason":"","cooldown_remaining_s":{cooldown},"streak":{streak},"budget":{budget},"at_capacity":false,"recovery_hint_ms":null,"available":"unbounded"}}"#,
                     fct::STATS_MEMBER_KEY,
                     busbar_errors::quote(&member.name),
                     busbar_errors::quote(&member.provider),
@@ -1590,11 +1582,7 @@ fn route<'s>(
 struct Admitted<'n>(&'n AtomicUsize);
 
 impl<'n> Admitted<'n> {
-    fn enter(inflight: &'n AtomicUsize, cap: usize) -> Option<Self> {
-        let held = inflight.fetch_add(1, Ordering::AcqRel);
-        let admitted = Self(inflight);
-        (cap == 0 || held < cap).then_some(admitted)
-    }
+    impl_one! { fn enter(inflight: &'n AtomicUsize, cap: usize) -> Option<Self> { let held = inflight.fetch_add(1, Ordering::AcqRel); let admitted = Self(inflight); (cap == 0 || held < cap).then_some(admitted) } }
 }
 
 impl Drop for Admitted<'_> {
@@ -2440,12 +2428,7 @@ impl<R: Respond> Respond for Wrapped<'_, R> {
         self.out.flush().await
     }
 
-    fn waited(&mut self, upstream: Duration) {
-        if let Some((_, u)) = &mut self.timing {
-            *u += upstream;
-        }
-        self.out.waited(upstream);
-    }
+    impl_one! { fn waited(&mut self, upstream: Duration) { if let Some((_, u)) = &mut self.timing { *u += upstream; } self.out.waited(upstream); } }
 
     async fn message(&mut self) -> busbar_host::carriers::Msg {
         self.out.message().await
@@ -2605,19 +2588,36 @@ pub struct StagedTrust {
 }
 
 impl StagedTrust {
-    /// The decision epochs read for plane `term`'s book (none: a plane the read did not know).
-    fn read_at(&self, term: &str) -> &std::collections::BTreeMap<String, u64> {
-        static NONE: std::collections::BTreeMap<String, u64> = std::collections::BTreeMap::new();
-        self.read_at
-            .iter()
-            .find(|(at, _)| at == term)
-            .map_or(&NONE, |(_, epochs)| epochs)
+    impl_one! {
+        /// The decision epochs read for plane `term`'s book (none: a plane the read did not know).
+        fn read_at(&self, term: &str) -> &std::collections::BTreeMap<String, u64> { static NONE: std::collections::BTreeMap<String, u64> = std::collections::BTreeMap::new(); self.read_at.iter().find(|(at, _)| at == term).map_or(&NONE, |(_, epochs)| epochs) }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_default_breaker_trips_on_three_and_recovers_after_a_success() {
+        let lane = LaneStats::default();
+        let until = || lane.cooldown_until_ms.load(Ordering::Acquire);
+        for _ in 0..2 {
+            lane.record(false, busbar_config::BREAKER, 100);
+        }
+        assert_eq!(until(), 0);
+        lane.record(false, busbar_config::BREAKER, 100);
+        assert_eq!(until(), 15_100);
+        lane.record(false, busbar_config::BREAKER, 200);
+        assert_eq!(until(), 15_100);
+        lane.record(false, busbar_config::BREAKER, 15_100);
+        assert_eq!(until(), 45_100);
+        lane.recover();
+        assert_eq!(until(), 0);
+        assert_eq!(lane.streak.load(Ordering::Acquire), 0);
+        assert_eq!(lane.benched.load(Ordering::Acquire), 0);
+        assert_eq!(lane.trips.load(Ordering::Acquire), 2);
+    }
 
     #[test]
     fn the_probes_answer_as_rc1s() {
@@ -2860,9 +2860,7 @@ mod role_binding_tests {
 
     #[test]
     fn budget_exhausted_request_returns_503_distinct_from_413() {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .build()
-            .expect("rt");
+        let rt = busbar_host::rt::current_thread().expect("rt");
         let node = Node::default();
         let mut head = Reply::new();
         head.put_text(g::H_METHOD, "POST").expect("m");
