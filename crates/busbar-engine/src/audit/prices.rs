@@ -61,7 +61,7 @@ pub(super) struct Entry {
     stored: (Vec<u8>, Vec<u8>),
 }
 
-/// An entry key's id as metering rows name it (rc1's `EntryId`): the first 12 bytes of its SHA-256, hex.
+// An entry key's id as metering rows name it (rc1's `EntryId`): the first 12 bytes of its SHA-256, hex.
 impl_one! {
     pub(super) fn id(key: &[u8; 20]) -> String { hex(busbar_crypto::sha256(key).get(..12).unwrap_or_default()) }
     pub(super) fn parse_key(text: &str) -> Option<[u8; 20]> { unhex(text) }
@@ -431,30 +431,37 @@ impl Book {
     impl_one! {
         fn head(&self) -> Option<[u8; 20]> { self.entries.last().map(|entry| entry.key) }
         fn sole(&self, from: u64, until: u64) -> Option<&Entry> { let base = self.at(from)?; let reaches = base.until.is_none_or(|end| until <= end); let outranked = self.entries.iter().any(|e| e.key > base.key && !e.voided && e.covers_any(from, until)); (reaches && !outranked).then_some(base) }
-        fn at(&self, at: u64) -> Option<&Entry> { self.entries.iter().rev().find(|entry| entry.covers(at)) }
+        pub(super) fn at(&self, at: u64) -> Option<&Entry> { self.entries.iter().rev().find(|entry| entry.covers(at)) }
+        #[cfg(test)]
         pub(super) fn era(&self, at: u64) -> Option<(u64, String)> { self.at(at).map(|entry| (entry.from, format!("{VERSION_PREFIX}{}", id(&entry.key)))) }
     }
 
-    /// The sheet of plane `plane` a metering row of era `version` is priced by at `wall` (ms; rc1's
-    /// `rate_card_for_raw_era`): the era's entry, or a newer amend covering `wall`, plus the selected entry's key.
-    pub(super) fn sheet_with_key(
+    /// Resolves the active entry for era `version` at `wall` (ms), returning `None` only when the era is absent
+    /// from this book; `Some((sheet, key))` distinguishes a selected entry with no sheet for `plane` (`sheet == None`)
+    /// from an absent historical entry.
+    pub(super) fn resolve(
         &self,
         version: &str,
         wall: u64,
         plane: &str,
-    ) -> Option<(RateCard, [u8; 20])> {
+    ) -> Option<(Option<RateCard>, [u8; 20])> {
         let wanted = version.strip_prefix(VERSION_PREFIX)?;
         let original = self.entries.iter().find(|entry| id(&entry.key) == wanted)?;
-        let chosen = self
+        let amended = self
             .entries
             .iter()
             .rev()
-            .find(|e| e.amend() && e.covers(wall) && e.key > original.key)
-            .unwrap_or(original);
-        sheet_of(&chosen.sheet, plane).map(|sheet| (sheet, chosen.key))
+            .find(|e| e.amend() && e.covers(wall) && e.key > original.key);
+        let chosen = amended.unwrap_or(original);
+        Some((sheet_of(&chosen.sheet, plane), chosen.key))
     }
 
-    impl_one! { pub(super) fn sheet(&self, version: &str, wall: u64, plane: &str) -> Option<RateCard> { self.sheet_with_key(version, wall, plane).map(|(sheet, _)| sheet) } }
+    impl_one! {
+        pub(super) fn has_key(&self, key: [u8; 20]) -> bool { self.entries.iter().any(|e| e.key == key) }
+        pub(super) fn resolve_at(&self, wall: u64, plane: &str) -> Option<(Option<RateCard>, [u8; 20])> { self.at(wall).map(|chosen| (sheet_of(&chosen.sheet, plane), chosen.key)) }
+        #[cfg(test)]
+        pub(super) fn sheet(&self, version: &str, wall: u64, plane: &str) -> Option<RateCard> { self.resolve(version, wall, plane).and_then(|(sheet, _)| sheet) }
+    }
 
     pub(super) fn at_boundary(&self, as_of: [u8; 20]) -> Option<Self> {
         self.entries.iter().any(|e| e.key == as_of).then(|| Self {
@@ -506,6 +513,7 @@ impl Book {
             .entries
             .iter()
             .filter(|e| after.is_none_or(|after| hex(&e.key).as_str() > after))
+            .take(limit.saturating_add(1))
             .collect();
         let more = listed.len() > limit;
         let listed = listed.get(..limit.min(listed.len())).unwrap_or_default();
@@ -533,7 +541,7 @@ impl Book {
     }
 }
 
-/// The keyset cursor rc1's admin mints for the history (`k1.ledger-rate-history..<hex of the last key's hex>`).
+// The keyset cursor rc1's admin mints for the history (`k1.ledger-rate-history..<hex of the last key's hex>`).
 impl_one! {
     pub(super) fn cursor(last: &str) -> String { format!("k1.ledger-rate-history..{}", hex(last.as_bytes())) }
     pub(super) fn after(cursor: &str) -> Option<String> { let enc = cursor.strip_prefix("k1.ledger-rate-history..")?; let bytes = busbar_plugin_sdk::codec::hex_decode(enc.as_bytes())?; String::from_utf8(bytes.as_slice().to_vec()).ok().filter(|key| unhex::<20>(key).is_some()) }
@@ -893,7 +901,7 @@ pub(super) fn correct(
     .map_err(|_| "stale_base")
 }
 
-/// A staged entry the history moved under, rebased onto the entry now in force at its start (its key kept).
+// A staged entry the history moved under, rebased onto the entry now in force at its start (its key kept).
 impl_one! {
     pub(super) fn rebase(entry: &mut Entry, book: &Book) { let base = book.at(entry.from).filter(|b| b.key != entry.key); entry.set = base.map(|b| differing(&b.sheet, &entry.sheet)).unwrap_or_default(); entry.base = base.map(|b| b.key); }
 }

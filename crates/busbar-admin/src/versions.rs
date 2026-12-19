@@ -61,21 +61,26 @@ impl Versions {
         if let Some(at) = kept.iter().position(|v| v.version == version) {
             kept.remove(at);
         }
-        while kept.len() >= MAX_VERSIONS {
+        let pos = kept.partition_point(|v| v.version < version);
+        kept.insert(
+            pos,
+            Version {
+                version,
+                ts,
+                principal: principal.to_owned(),
+                summary: summary.to_owned(),
+                hooks,
+                global_hooks,
+            },
+        );
+        while kept.len() > MAX_VERSIONS {
             kept.pop_front();
         }
-        kept.push_back(Version {
-            version,
-            ts,
-            principal: principal.to_owned(),
-            summary: summary.to_owned(),
-            hooks,
-            global_hooks,
-        });
     }
 
     busbar_engine::impl_one! {
-        pub(crate) fn record(&self, version: u64, principal: &str, summary: &str) { let (hooks, global_hooks) = { let kept = crate::lock_of(&self.0); kept.back().map(|v| (v.hooks.clone(), v.global_hooks.clone())).unwrap_or_default() }; self.record_with(version, principal, summary, hooks, global_hooks); }
+        #[cfg(test)]
+        pub(crate) fn record(&self, version: u64, principal: &str, summary: &str) { let (hooks, global_hooks) = { let kept = crate::lock_of(&self.0); kept.iter().rev().find(|v| v.version < version).map(|v| (v.hooks.clone(), v.global_hooks.clone())).unwrap_or_default() }; self.record_with(version, principal, summary, hooks, global_hooks); }
         pub(crate) fn get(&self, version: u64) -> Option<Version> { crate::lock_of(&self.0).iter().find(|v| v.version == version).cloned() }
     }
 
@@ -98,22 +103,19 @@ impl Versions {
             None => None,
         };
         let kept = crate::lock_of(&self.0);
-        let mut rows: Vec<_> = kept
+        let rows: Vec<_> = kept
             .iter()
             .rev()
             .filter(|v| after.is_none_or(|a| v.version < a))
             .take(limit.saturating_add(1))
             .collect();
-        let more = rows.len() > limit;
-        if more {
-            rows.truncate(limit);
-        }
-        let next = rows
-            .last()
-            .filter(|_| more)
-            .map(|v| crate::make_cursor(PREFIX, &v.version.to_string()));
-        let items: Vec<_> = rows.iter().map(|v| v.json("")).collect();
-        Answer::page_with(&items, next)
+        crate::finish_keyset_page(
+            rows,
+            limit,
+            PREFIX,
+            |v| v.version.to_string(),
+            |v| v.json(""),
+        )
     }
 
     pub(crate) fn one(&self, v: &str) -> Answer {
@@ -215,22 +217,22 @@ busbar_engine::impl_one! {
 }
 
 impl Admin {
-    pub(crate) fn recorded(&self, who: &Who, answer: Answer, summary: &str) -> Answer {
+    pub(crate) fn recorded_at(&self, who: &Who, answer: Answer, summary: &str, ver: u64) -> Answer {
         if answer.status < 300 {
             let hooks = crate::rlock(&self.hooks_store).clone();
             let globals = crate::control::global_hooks_of(&self.live().source.0);
-            self.versions.record_with(
-                self.groups.generation(),
-                &who.principal,
-                summary,
-                hooks,
-                globals,
-            );
+            self.versions
+                .record_with(ver, &who.principal, summary, hooks, globals);
         }
         answer
     }
 
-    pub(crate) async fn rollback(&self, who: &Who, body: &[u8]) -> Answer {
+    pub(crate) async fn rollback(
+        &self,
+        who: &Who,
+        body: &[u8],
+        expected_gen: Option<u64>,
+    ) -> Answer {
         let invalid = |why: &str| Answer::bad("malformed_body", format!("invalid body: {why}"));
         let Some(doc) = object(body) else {
             return invalid("expected a JSON object");
@@ -245,23 +247,24 @@ impl Admin {
             return invalid("invalid type for `version`: expected a non-negative integer");
         };
         let resource = format!("config:v{version}");
-        let audit = |out| {
+        let Some(target) = self.versions.get(version) else {
             self.node
                 .ledger()
-                .admin("config.rollback", &resource, out, &who.principal)
-        };
-        let Some(target) = self.versions.get(version) else {
-            audit("rejected");
+                .admin_async("config.rollback", &resource, "rejected", &who.principal)
+                .await;
             return unknown(version);
         };
-        let next = match Box::pin(self.restore_hooks(&target.hooks)).await {
+        let next = match Box::pin(self.restore_hooks(&target.hooks, expected_gen)).await {
             Ok(v) => v,
             Err(refused) => {
-                audit("rejected");
+                self.node.ledger().admin_async("config.rollback", &resource, if crate::keys::is_indeterminate(&refused) { "degraded" } else { "rejected" }, &who.principal).await;
                 return refused;
             }
         };
-        audit("applied");
+        self.node
+            .ledger()
+            .admin_async("config.rollback", &resource, "applied", &who.principal)
+            .await;
         self.versions.record_with(
             next,
             &who.principal,
@@ -270,7 +273,7 @@ impl Admin {
             target.global_hooks,
         );
         let body = format!(r#"{{"restored_version":{version},"config_version":{next}}}"#);
-        Answer::new(200, body).tagged(self.etag())
+        Answer::new(200, body).tagged(self.etag_of(next))
     }
 
     busbar_engine::impl_one! {

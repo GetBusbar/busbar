@@ -354,8 +354,13 @@ impl Chain {
 
     /// Links the line of the sealed unit `sealed` of node `node`, at `linked_ms`: encodes the journaled content
     /// (`audit.link_line.v1`) and frames the fingerprint in one pass with reused buffers, matching `publish` byte
-    /// for byte. The frame waits in [`Chain::pending`] for the group commit. `false`: the journal refused it (full).
-    pub(super) fn link_unit(&mut self, sealed: &Sealed, node: u64, linked_ms: u64) -> bool {
+    /// for byte. The frame waits in [`Chain::pending`] for the group commit. `None`: the journal refused it (full).
+    pub(super) fn link_unit(
+        &mut self,
+        sealed: &Sealed,
+        node: u64,
+        linked_ms: u64,
+    ) -> Option<(u64, [u8; 32])> {
         struct Both<'a>(&'a mut Writer, Framer);
         impl Both<'_> {
             impl_one! {
@@ -482,11 +487,12 @@ impl Chain {
         let body: Arc<[u8]> = Arc::from(self.frame.as_slice());
         line.body = Arc::clone(&body);
         line.at = self.journal(body, linked_ms);
-        let chained = line.at != 0;
-        if chained {
-            self.push(line);
+        if line.at == 0 {
+            return None;
         }
-        chained
+        let linked = (line.seq, line.hash);
+        self.push(line);
+        Some(linked)
     }
 
     /// Queues one Transaction frame (rc1 journals every audit row as one, at its date's seconds), taking the next
@@ -686,6 +692,12 @@ impl Ledger {
         let (bound, answer) = std::sync::mpsc::channel();
         let (opened, opening) = std::sync::mpsc::channel();
         let (drained, finished) = std::sync::mpsc::channel();
+        if !node.ledger().cursor_key_configured() {
+            if let Some(k) = at_rest_key.as_deref() {
+                let dk = busbar_crypto::sha256_parts(&[b"busbar.audit.cursor.v2\0", k]);
+                node.ledger().set_cursor_keys(Some(&[dk]));
+            }
+        }
         *lock(&node.ledger().drained) = Some(finished);
         let node = Arc::clone(node);
         let running = carriers::background("busbar-notary", move || {
@@ -713,9 +725,27 @@ impl Ledger {
                         node.ledger().registry_step(false).await;
                     }
                 }
-                // The data plane drained: every line it linked is vouched for by the final page, committed before boot
-                // stops this thread.
-                node.ledger().drain_intake().await;
+                // RH8 + P2-H7: drain ALL queued plane audit rows while progress continues; fail shutdown if evidence remains.
+                let mut last_progress = std::time::Instant::now();
+                let max_deadline = last_progress + Duration::from_secs(60);
+                while !node.ledger().plane_rows_drained()
+                    && last_progress.elapsed() < Duration::from_secs(8)
+                    && std::time::Instant::now() < max_deadline
+                {
+                    let (ok, count) = node.ledger().drain_intake_step().await;
+                    if count > 0 {
+                        last_progress = std::time::Instant::now();
+                    }
+                    if !ok || count == 0 {
+                        carriers::sleep(Duration::from_millis(50)).await;
+                    }
+                }
+                let mut notary_res = Ok(());
+                if !node.ledger().plane_rows_drained() {
+                    let msg = "shutdown ended with unpersisted plane audit rows".to_owned();
+                    warn(&msg);
+                    notary_res = Err(msg);
+                }
                 let _ = node.ledger().flush().await;
                 let stamped = node.ledger().stamp_final() || {
                     let _ = node.ledger().flush().await;
@@ -723,9 +753,11 @@ impl Ledger {
                 };
                 if stamped && node.ledger().flush().await {
                     node.ledger().registry_step(true).await;
+                } else if notary_res.is_ok() {
+                    notary_res = Err("shutdown ended with unpersisted audit chain frames".to_owned());
                 }
                 node.ledger().notary_live.store(false, Ordering::Release);
-                let _ = drained.send(());
+                let _ = drained.send(notary_res);
             };
             vec![
                 Box::pin(task) as std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>,
@@ -924,12 +956,15 @@ impl Ledger {
     }
 
     /// rc1's readers' read of the store: the day's metering and the current budget windows of every other node, and the
-    /// frozen shared base, replacing what the last read found.
+    /// frozen shared base, replacing what the last read found. Also refreshes shared rate-card history (RM15) and
+    /// retains unexpired local budget windows across config removals/reactivations (RH14).
     async fn cold_read(&self, store: &crate::store::CoreStore) -> Result<(), String> {
         let now = now_ms() / 1000;
         let windows = self.budget_windows(now);
         let (past, budgets) =
             super::money::hydrate(store, (now - now % 86_400, &windows), self.node).await?;
+        let fresh_prices = super::prices::read(store).await?;
+        self.publish_prices(fresh_prices);
         let mut indexed = super::UseIndex::new();
         for (cell, n) in budgets {
             indexed
@@ -939,11 +974,26 @@ impl Ledger {
                 .or_default()
                 .insert(cell, n);
         }
-        let current = self.budget_windows(now_ms() / 1000);
+        let now2 = now_ms() / 1000;
+        let current = self.budget_windows(now2);
         let mut state = self.state();
         (state.past, state.budgets) = (past, indexed);
-        state.live_use.retain(|_, wins| {
-            wins.retain(|w, _| *w == 0 || windows.contains(w) || current.contains(w));
+        state.live_use.retain(|bucket, wins| {
+            let period = bucket
+                .split_once('@')
+                .map_or("", |(_, r)| r.split('#').next().unwrap_or(""));
+            let span = match period {
+                "minute" => 60,
+                "hour" => 3600,
+                "day" => 86_400,
+                _ => 31 * 86_400,
+            };
+            wins.retain(|w, _| {
+                *w == 0
+                    || windows.contains(w)
+                    || current.contains(w)
+                    || w.saturating_add(span) > now2
+            });
             !wins.is_empty()
         });
         Ok(())
@@ -951,56 +1001,78 @@ impl Ledger {
 
     /// One money tick (rc1's money flusher): the cells sealed since the last are handed to the writer, which marks the
     /// latch with how long they are unsaved; a committed batch clears it.
-    pub(super) async fn money_tick(&self, writer: &mut super::money::Writer<'_>) -> super::money::Tick {
-        let tick = writer
-            .tick(|| {
-                let mut state = self.state();
-                self.latch.take();
-                std::mem::take(&mut state.pending)
-            })
-            .await;
-        if tick == super::money::Tick::Committed {
-            self.latch.committed(now_ms());
+    pub(super) async fn money_tick(
+        &self,
+        writer: &mut super::money::Writer<'_>,
+    ) -> super::money::Tick {
+        if writer.is_terminal() {
+            let _s = self.state();
+            self.money_terminal.store(true, Ordering::Release);
+            return super::money::Tick::Terminal;
         }
-        if matches!(
-            tick,
-            super::money::Tick::Committed | super::money::Tick::Idle
-        ) {
-            let now = now_ms() / 1000;
-            let today = now - now % 86_400;
-            let windows = self.budget_windows(now);
-            let cutoff = writer.evict_inactive(today, &windows);
+        let now0 = now_ms() / 1000;
+        let today0 = now0 - now0 % 86_400;
+        let (taken, has_write) = {
             let mut state = self.state();
-            let pending_floor = state
-                .pending
-                .keys()
-                .filter_map(|r| match r {
-                    super::money::Row::Meter(c) if c.day < cutoff => Some(c.day),
-                    _ => None,
-                })
-                .min()
-                .unwrap_or(cutoff);
-            state.live_meter.retain(|c, _| c.day >= pending_floor);
-        }
-        tick
-    }
-
-    /// Shutdown, after the data plane drained: waits (at most 10 seconds) for the notary to commit the final page.
-    pub fn drain_journal(&self) {
-        self.flush_intake();
-        self.finishing.store(true, Ordering::Release);
-        let finished = lock(&self.drained).take();
-        // Two answers: the notary's final page, and the money task's last commit.
-        if let Some(finished) = finished {
-            let deadline = std::time::Instant::now() + Duration::from_secs(10);
-            for _ in 0..2 {
-                let left = deadline.saturating_duration_since(std::time::Instant::now());
-                if finished.recv_timeout(left).is_err() {
-                    warn("the audit notary or the money writer did not finish within 10 seconds");
-                    break;
+            let taken = std::mem::take(&mut state.pending);
+            if !taken.is_empty() { self.latch.take(); }
+            let has_write = writer.has_pending() || !taken.is_empty();
+            if !has_write && state.evicted_before_day >= today0 { return super::money::Tick::Idle; }
+            let ev = state.evicted_before_day;
+            if has_write && (writer.has_pending_meter_before(ev) || taken.keys().any(|r| matches!(r, super::money::Row::Meter(c) if c.day < ev))) {
+                state.money_committing = true;
+                state.money_commit_epoch = state.money_commit_epoch.wrapping_add(1);
+            }
+            (taken, has_write)
+        };
+        let (tick, adopted) = if has_write {
+            let mut batch = Some(taken);
+            let tick = writer.tick(|| batch.take().unwrap_or_default()).await;
+            let adopted = writer.drain_adopted_meter();
+            if tick == super::money::Tick::Terminal {
+                let _s = self.state();
+                self.money_terminal.store(true, Ordering::Release);
+            } else if tick == super::money::Tick::Committed {
+                if writer.has_pending() { self.latch.progress(now_ms()); } else { self.latch.committed(now_ms()); }
+            }
+            (tick, adopted)
+        } else {
+            (super::money::Tick::Idle, Vec::new())
+        };
+        let now = now_ms() / 1000;
+        let today = now - now % 86_400;
+        let windows = self.budget_windows(now);
+        let cutoff = matches!(tick, super::money::Tick::Committed | super::money::Tick::Idle)
+            .then(|| writer.evict_inactive(today, &windows));
+        let mut state = self.state();
+        let mut changed = !adopted.is_empty();
+        let prev_ev = state.evicted_before_day;
+        for (cell, delta) in adopted {
+            if cell.day < prev_ev {
+                if let Some(live) = state.live_meter.get_mut(&cell) {
+                    *live = live.saturating_sub(delta);
+                    if *live == 0 { state.live_meter.remove(&cell); }
                 }
             }
         }
+        if let Some(cutoff) = cutoff {
+            let pending_floor = state.pending.keys().filter_map(|r| match r { super::money::Row::Meter(c) if c.day < cutoff => Some(c.day), _ => None }).min().unwrap_or(cutoff);
+            let new_ev = prev_ev.max(pending_floor);
+            if new_ev > prev_ev {
+                state.evicted_before_day = new_ev;
+                state.live_meter.retain(|c, _| c.day < prev_ev || c.day >= new_ev);
+                changed = true;
+            }
+        }
+        let still_committing = writer.has_pending_meter_before(state.evicted_before_day);
+        if state.money_committing != still_committing { state.money_committing = still_committing; changed = true; }
+        if changed { state.money_commit_epoch = state.money_commit_epoch.wrapping_add(1); }
+        tick
+    }
+
+    impl_one! {
+        /// Shutdown, after the data plane drained: waits for the notary, money writer, and audit journal worker to finish cleanly.
+        pub fn drain_journal(&self) -> Result<(), String> { self.flush_intake(); self.finishing.store(true, Ordering::Release); let finished = lock(&self.drained).take(); let mut first_err: Option<String> = None; let deadline = std::time::Instant::now() + Duration::from_secs(65); if let Some(finished) = finished { for _ in 0..2 { let left = deadline.saturating_duration_since(std::time::Instant::now()); match finished.recv_timeout(left) { Ok(Ok(())) => {} Ok(Err(why)) => { if first_err.is_none() { first_err = Some(why); } } Err(_) => { let msg = "the audit notary or the money writer did not finish within shutdown deadline".to_owned(); warn(&msg); if first_err.is_none() { first_err = Some(msg); } break; } } } } if let Err(why) = self.journal.drain_pending(deadline) { if first_err.is_none() { first_err = Some(why); } } if let Some(err) = first_err { return Err(err); } if !self.plane_rows_drained() { return Err("plane audit rows remained unpersisted at shutdown".to_owned()); } Ok(()) }
     }
 
     /// Signs one page of `kind` over the lines linked since the last stamp; nothing when none are new, the final
@@ -1986,12 +2058,12 @@ async fn money_task(
     node: Arc<Node>,
     every_ms: u64,
     opened: std::sync::mpsc::Sender<Result<(), Refusal>>,
-    drained: std::sync::mpsc::Sender<()>,
+    drained: std::sync::mpsc::Sender<Result<(), String>>,
 ) {
     let ledger = node.ledger();
     let Some(store) = node.store().cloned() else {
         let _ = opened.send(Ok(()));
-        let _ = drained.send(());
+        let _ = drained.send(Ok(()));
         return;
     };
     let refuse = |why: String| Refusal::new(BOOT_FATAL, format!("the money writer: {why}"));
@@ -2043,21 +2115,41 @@ async fn money_task(
     ledger.flush_intake();
     // Shutdown: what the drain sealed is committed, a held batch first, backing off between attempts (rc1's 50 ms to
     // 1 s); what is still not committed is coded once, cell by cell (BUSBAR-8036).
-    let mut backoff = Duration::from_millis(50);
-    for attempt in 0..8 {
-        if attempt > 0 {
-            carriers::sleep(backoff).await;
-            backoff = (backoff * 2).min(Duration::from_secs(1));
-        }
+    let (mut backoff, mut money_res, deadline, mut held_attempts) = (
+        Duration::from_millis(50),
+        Ok(()),
+        std::time::Instant::now() + Duration::from_secs(15),
+        0u32,
+    );
+    loop {
         match ledger.money_tick(&mut writer).await {
-            super::money::Tick::Idle
-            | super::money::Tick::Committed
-            | super::money::Tick::Terminal => break,
-            super::money::Tick::Held if attempt == 7 => writer.unbilled(),
-            super::money::Tick::Held => {}
+            super::money::Tick::Terminal => {
+                ledger.log_pending_unbilled();
+                money_res = Err("money writer stopped with unbilled cells".to_owned());
+                break;
+            }
+            super::money::Tick::Idle if !writer.has_pending() && !ledger.has_pending_money() => break,
+            super::money::Tick::Idle => {}
+            super::money::Tick::Committed => {
+                (held_attempts, backoff) = (0, Duration::from_millis(50));
+                if !writer.has_pending() && !ledger.has_pending_money() { break; }
+                if std::time::Instant::now() < deadline { continue; }
+            }
+            super::money::Tick::Held => held_attempts += 1,
         }
+        if held_attempts >= 8 || std::time::Instant::now() >= deadline {
+            writer.unbilled();
+            ledger.log_pending_unbilled();
+            money_res = Err("money writer ended shutdown with unbilled cells".to_owned());
+            break;
+        }
+        carriers::sleep(backoff).await;
+        backoff = (backoff * 2).min(Duration::from_secs(1));
     }
-    let _ = drained.send(());
+    if money_res.is_ok() && writer.has_unbilled() {
+        money_res = Err("money writer dropped capacity-refused unbilled cells".to_owned());
+    }
+    let _ = drained.send(money_res);
 }
 
 /// Binds `node`'s audit keys (rc1's `bind_split`): the deployment key its store keeps, a fresh notary key, both

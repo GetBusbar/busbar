@@ -480,10 +480,10 @@ impl CoreStore {
         self.settle(&attempt).await
     }
 
-    /// `ops` as one retained attempt (rc1's exactly-once candidate): its slot and sequence leased, its operation id
-    /// minted and its rows kept, so [`CoreStore::redrive`] re-sends the IDENTICAL attempt after an uncertain answer.
-    /// The attempt holds its slot until it is dropped; dropped undecided, the slot goes back at the next sequence, so
-    /// no later commit is read as this one.
+    // `ops` as one retained attempt (rc1's exactly-once candidate): its slot and sequence leased, its operation id
+    // minted and its rows kept, so [`CoreStore::redrive`] re-sends the IDENTICAL attempt after an uncertain answer.
+    // The attempt holds its slot until it is dropped; dropped undecided, the slot goes back at the next sequence, so
+    // no later commit is read as this one.
     impl_one! {
         pub fn commit_attempt(&self, ops: &[Op<'_>]) -> Result<Attempt<'_>, StoreError> { let (c, w) = rows_of(ops)?; self.attempt(c, w) }
         pub(crate) fn commit_attempt_raw(&self, conditions: Vec<([u8; 16], Vec<u8>, Option<SecureVec>)>, writes: Vec<([u8; 16], Vec<u8>, Option<SecureVec>)>) -> Result<Attempt<'_>, StoreError> { self.attempt(conditions, writes) }
@@ -1263,6 +1263,10 @@ fn op_write<'a>(scope: &'a Scope, schema: &'a str, key: &'a [u8], val: Option<&'
 
 /// One host-private CAS write: `(instance, schema, key, expected, value)`.
 pub type HostCasWrite<'a> = (&'a str, &'a str, &'a [u8], Option<&'a [u8]>, &'a [u8]);
+/// One host-private CAS mutation: `(instance, schema, key, expected, value)` (`None` deletes).
+pub type HostCasMut<'a> = (&'a str, &'a str, &'a [u8], Option<&'a [u8]>, Option<&'a [u8]>);
+/// One read-only host-private CAS precondition: `(instance, schema, key, expected)`.
+pub type HostCasGuard<'a> = (&'a str, &'a str, &'a [u8], Option<&'a [u8]>);
 
 fn owned_cas(i: &str, s: &str, k: &[u8], e: Option<&[u8]>, v: Option<&[u8]>) -> OwnedCasOp {
     (
@@ -1288,6 +1292,11 @@ pub fn host_cas_batch_sync(
     )
 }
 
+impl_one! {
+    /// Atomically CAS-writes `writes` guarded by additional read-only preconditions `guards` synchronously.
+    pub fn host_cas_guarded_sync(store: &Arc<CoreStore>, guards: &[HostCasGuard<'_>], writes: &[HostCasWrite<'_>]) -> Result<bool, String> { let gs: Vec<_> = guards.iter().map(|&(i, s, k, e)| (i.to_owned(), s.to_owned(), k.to_vec(), e.map(<[u8]>::to_vec))).collect(); let ws: Vec<_> = writes.iter().map(|&(i, s, k, e, v)| owned_cas(i, s, k, e, Some(v))).collect(); run_sync(store, move |st| async move { let mut ops = Vec::with_capacity(gs.len() + ws.len() * 2); let gsc: Vec<_> = gs.iter().map(|(i, ..)| host_scope(i)).collect::<Result<_, _>>()?; let wsc: Vec<_> = ws.iter().map(|(i, ..)| host_scope(i)).collect::<Result<_, _>>()?; for (sc, (_, schema, key, exp)) in gsc.iter().zip(&gs) { ops.push(op_cond(sc, schema, key, exp.as_deref())); } for (sc, (_, schema, key, exp, val)) in wsc.iter().zip(&ws) { ops.push(op_cond(sc, schema, key, exp.as_deref())); ops.push(op_write(sc, schema, key, val.as_deref())); } Ok(st.commit(&ops).await.map_err(|e| format!("store write: {e:?}"))? == Outcome::Applied) }) }
+}
+
 type OwnedCasOp = (String, String, Vec<u8>, Option<Vec<u8>>, Option<Vec<u8>>);
 
 async fn host_cas_ops_async(store: &CoreStore, owned: &[OwnedCasOp]) -> Result<bool, String> {
@@ -1305,6 +1314,18 @@ async fn host_cas_ops_async(store: &CoreStore, owned: &[OwnedCasOp]) -> Result<b
         .await
         .map_err(|e| format!("store write: {e:?}"))?
         == Outcome::Applied)
+}
+
+/// Atomically CAS-writes one or more host-private records asynchronously (`expected: None` requires absent).
+pub async fn host_cas_batch(store: &CoreStore, writes: &[HostCasWrite<'_>]) -> Result<bool, String> {
+    let owned: Vec<_> = writes.iter().map(|&(i, s, k, e, v)| owned_cas(i, s, k, e, Some(v))).collect();
+    host_cas_ops_async(store, &owned).await
+}
+
+/// Atomically applies one or more host-private CAS puts or deletes asynchronously.
+pub async fn host_cas_mut_batch(store: &CoreStore, muts: &[HostCasMut<'_>]) -> Result<bool, String> {
+    let owned: Vec<_> = muts.iter().map(|&(i, s, k, e, v)| owned_cas(i, s, k, e, v)).collect();
+    host_cas_ops_async(store, &owned).await
 }
 
 /// Conditionally writes one host-private record asynchronously (`expected: None` requires absent).

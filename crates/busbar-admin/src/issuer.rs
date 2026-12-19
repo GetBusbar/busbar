@@ -227,7 +227,7 @@ pub fn judge(settled: &Settled) -> Vec<String> {
     refusals
 }
 
-/// One line on stderr in rc1's `LEVEL target: message` shape.
+// One line on stderr in rc1's `LEVEL target: message` shape.
 busbar_engine::impl_one! { fn say(level: &str, line: &str) { eprintln!("{level:>5} busbar: core issuer: {line}"); } }
 
 /// The issuer of a deployment whose preconditions hold.
@@ -699,7 +699,7 @@ impl Door for Issuer {
     }
 }
 
-/// rc1's answer on an issuer path nothing serves.
+// rc1's answer on an issuer path nothing serves.
 busbar_engine::impl_one! { pub fn not_found() -> Opened { json_opened(404, r#"{"error":"not_found"}"#) } }
 
 /// rc1's `sweep_on_clock`: the store's lapsed records (and a registered client idle for a day) swept every

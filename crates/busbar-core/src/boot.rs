@@ -1308,17 +1308,20 @@ fn boot_with(
         .map(|k| busbar_engine::tokens::at_rest_signing_key(&k, &custody))
         .transpose()
         .map_err(boot_fatal)?;
-    let notary = busbar_engine::audit::Ledger::notarize(&node, settled.seal_every(), at_rest_key)?;
     let admin = if admin_listeners.is_empty() {
+        if node.store().is_some() {
+            busbar_admin::recover_groups(&node, &settled.source.0, argv.config_only).map_err(boot_fatal)?;
+        }
         None
     } else {
-        let admin = busbar_admin::Admin::new(
+        let admin = busbar_admin::Admin::try_new(
             Arc::clone(&node),
             admin_chain,
             &settled,
             release,
             argv.config_only,
         )
+        .map_err(boot_fatal)?
         .with_boot_source(disk_boot_source, live_overlay_providers)
         .with_images(&images)
         .with_retired_header(build.retired_header)
@@ -1328,10 +1331,9 @@ fn boot_with(
         // An apply or reload rebuilds the plane servings over the data listener's transport, as boot built them.
         let admin = match opened.first() {
             Some((_, transport)) => {
-                let transport = Arc::clone(transport);
-                let images = Arc::clone(&images);
-                let (store, opening) = (store.clone(), opening.clone());
-                let reload_node = Arc::clone(&node);
+                let (transport, images) = (Arc::clone(transport), Arc::clone(&images));
+                let (store, opening, reload_node) =
+                    (store.clone(), opening.clone(), Arc::clone(&node));
                 admin.rebuilding(move |settled| {
                     let built = rebuild(&images, settled, &transport, store.as_ref(), &opening)?;
                     audit_hook_private_reach(&reload_node, settled);
@@ -1344,8 +1346,10 @@ fn boot_with(
         node.grouping(&admin);
         Some(admin)
     };
+    // Start notary after group recovery so initial money cold_read hydrates all persisted group budget windows.
+    let notary = busbar_engine::audit::Ledger::notarize(&node, settled.seal_every(), at_rest_key)?;
     let (mut running, mut admin_running) = (None, None);
-    let exit_code = if argv.stdio {
+    let mut exit_code = if argv.stdio {
         let max_line = settled.max_request_body().unwrap_or(32 * 1024 * 1024);
         busbar_engine::lines::serve_stdio(Arc::clone(&node), max_line)?
     } else {
@@ -1413,7 +1417,10 @@ fn boot_with(
     // The last pass of the destination_unverified sweep: every count held back is written.
     node.sweep_unverified(true);
     // The data plane drained: every line it linked is vouched for by the final page before the notary stops.
-    node.ledger().drain_journal();
+    if let Err(why) = node.ledger().drain_journal() {
+        log("ERROR", &format!("shutdown drain incomplete: {why}"));
+        exit_code = 1;
+    }
     node.ledger().set_audit_sink(None);
     node.ledger().set_exports(None);
     exports.drain();

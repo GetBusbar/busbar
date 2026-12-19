@@ -1008,7 +1008,7 @@
             "type": "array"
           },
           "complete": {
-            "description": "Always false: this live filtered inventory does not prove complete audit coverage.",
+            "description": "False for `order=desc` (live filtered inventory does not prove complete audit coverage); for `order=asc`, true when caught up to the end of retained rows.",
             "type": "boolean"
           },
           "items": {

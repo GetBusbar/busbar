@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The `busbar` binary (rc3): dist/corev3 compiles this file with `crates/busbar-core/build.rs` as its build
-//! script, which writes `LINKED` from that manifest's `[package.metadata.busbar.rc3]` table. This source names
-//! no plugin.
+//! The `busbar` binary (rc3): `dist/default/Cargo.toml` compiles this file with `crates/busbar-core/build.rs`
+//! as its build script, which writes `LINKED` from that manifest's `[package.metadata.busbar.rc3]` table. This
+//! source names no plugin.
 
 #![forbid(unsafe_code)]
 

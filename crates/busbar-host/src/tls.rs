@@ -903,7 +903,7 @@ fn element(buf: &[u8]) -> Option<(u8, &[u8])> {
     Some((tag, whole))
 }
 
-/// The SEQUENCE off the front of `buf`, whole.
+// The SEQUENCE off the front of `buf`, whole.
 impl_one! { fn sequence(buf: &[u8]) -> Option<&[u8]> { let (tag, whole) = element(buf)?; (tag == 0x30).then_some(whole) } }
 
 /// The contents of one whole DER element.

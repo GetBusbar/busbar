@@ -96,20 +96,18 @@ pub(crate) async fn exchange<R: Respond>(node: &Node, principal: &Principal, out
         }
     }
     let group = format!("{SELF_GROUP}{subject}");
-    // The personal group is provisioned under the team before the key is issued, so the key is usable at once.
-    let provisioned = node
-        .tree()
-        .ok_or_else(|| "no group tree is open".to_owned())
-        .and_then(|tree| tree.ensure_leaf(&group, team));
-    if let Err(why) = provisioned {
-        warn(&format!("token-exchange mint failed: {why}"));
+    let Some(tree) = node.tree() else {
+        warn("token-exchange mint failed: no group tree is open");
         return refused(out, 500, MINT_FAILED);
-    }
-    match node
-        .keys()
-        .issue_self((provider, subject), grants.fields(), group, exp)
-    {
-        Ok((key, token)) => {
+    };
+    let mut issued = None;
+    let res = tree.with_leaf(&group, team, node.keys(), &mut |guard| {
+        issued = Some(node.keys().issue_self_guarded((provider, subject), grants.fields(), group.clone(), exp, guard)?);
+        Ok(())
+    });
+    match res {
+        Ok(()) => {
+            let Some((key, token)) = issued else { return refused(out, 500, MINT_FAILED); };
             let body = format!(
                 "{{\"api_key\":{},\"base_url\":{},\"exp\":{exp},\"group\":{},\"key_id\":{}}}",
                 quote(&token),

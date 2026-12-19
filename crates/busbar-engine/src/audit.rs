@@ -30,7 +30,7 @@ mod restart;
 
 pub use amend::{hook_fields, Unconfirmed};
 pub(crate) use journal::AUDIT_STORE_INSTANCE;
-pub use journal::{audit_position, AdminRow};
+pub use journal::{audit_position, audit_position_for, AdminRow};
 pub(crate) use money::bucket_id;
 pub use prices::{Amended, Correction};
 
@@ -247,19 +247,86 @@ pub struct Refused {
     pub unit_budget: bool,
 }
 
-/// One plane-emitted audit row: outcome, action, resource, actor, the unit's id and its plane instance.
-type PlaneRow = (&'static str, String, String, String, String, String);
+/// One plane-emitted audit row: outcome, action, resource, actor, unit id, plane instance, and logical append id.
+type PlaneRow = (&'static str, String, String, String, String, String, u64);
 
 impl_one! { fn plane_row(r: &PlaneRow) -> AdminRow<'_> { AdminRow { outcome: r.0, action: &r.1, resource: &r.2, actor: &r.3, request_id: Some(&r.4), kind: Some("plane"), instance: Some(&r.5), ..AdminRow::default() } } }
 
 /// Two-level budget index `(bucket -> window_start -> Use -> total)` for O(1)-ish zero-alloc `use_sum`.
 type UseIndex = BTreeMap<String, BTreeMap<u64, BTreeMap<money::Use, u128>>>;
 
+/// Structured refusal for `/records` and `/records/stream` queries and cursors.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RecordErr {
+    Malformed(&'static str),
+    InvalidQuery(String),
+    Mismatch { cursor_node_id: String },
+    Expired { oldest: String },
+}
+
+impl RecordErr {
+    impl_one! {
+        fn as_static_pair(&self) -> (&'static str, &'static str) { match self { Self::Mismatch { .. } => ("cursor_mismatch", "the cursor belongs to another node"), Self::Malformed(m) => ("malformed_cursor", m), Self::Expired { .. } => ("cursor_expired", "cursor is no longer retained"), Self::InvalidQuery(_) => ("invalid_query_value", "invalid records query") } }
+        pub fn into_pair(self) -> (&'static str, String) { match self { Self::Expired { oldest } => ("cursor_expired", oldest), Self::Mismatch { .. } => ("cursor_mismatch", "the cursor belongs to another node".to_owned()), Self::Malformed(m) => ("malformed_cursor", m.to_owned()), Self::InvalidQuery(m) => ("invalid_query_value", m) } }
+    }
+}
+
+// Canonical plane kind identifier shared with `/kinds` (lower-case alphanumerics and `_`, max 32, leading letter).
+impl_one! {
+    pub fn plane_kind(key: &str) -> String { let mut id: String = key.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' }).take(32).collect(); if !id.starts_with(|c: char| c.is_ascii_lowercase()) { id.insert(0, 'p'); id.truncate(32); } id }
+}
+
+const PLANE_ROWS_MAX: usize = 4096;
+
+/// Single-mutex accounting for queued, intake, in-flight, and reserved plane audit rows.
+#[derive(Debug, Default)]
+struct PlaneAuditQueue {
+    queued: Vec<PlaneRow>,
+    pending_intake_rows: usize,
+    in_flight_rows: usize,
+    active_drains: usize,
+    reserved_slots: usize,
+    unpersisted_overflow: usize,
+}
+
+impl PlaneAuditQueue {
+    impl_one! {
+        fn accounted(&self) -> usize { self.queued.len().saturating_add(self.pending_intake_rows).saturating_add(self.in_flight_rows).saturating_add(self.reserved_slots) }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct SealedMeta {
+    rate_ver: Option<String>,
+    era_ver: Option<String>,
+    era_wall: u64,
+    chain_seq: u64,
+    hash: String,
+}
+
+struct PlaneDrainGuard<'a> {
+    queue: &'a (Mutex<PlaneAuditQueue>, std::sync::Condvar),
+    rows: Vec<PlaneRow>,
+    done: usize,
+}
+
+impl Drop for PlaneDrainGuard<'_> {
+    impl_one! { fn drop(&mut self) { let mut q = lock(&self.queue.0); q.in_flight_rows = q.in_flight_rows.saturating_sub(self.rows.len()); q.active_drains = q.active_drains.saturating_sub(1); if self.done < self.rows.len() { let rem = &self.rows[self.done..]; let keep = rem.len().min(PLANE_ROWS_MAX.saturating_sub(q.queued.len())); if keep > 0 { let mut combined = Vec::with_capacity(keep + q.queued.len()); combined.extend_from_slice(&rem[..keep]); combined.append(&mut q.queued); q.queued = combined; } if keep < rem.len() { let drop_n = rem.len() - keep; q.unpersisted_overflow = q.unpersisted_overflow.saturating_add(drop_n); eprintln!(" WARN busbar: plane audit overflow capacity exceeded; {drop_n} row(s) unpersisted"); } } self.queue.1.notify_all(); } }
+}
+
 /// The counters the limits read.
 #[derive(Debug, Default)]
 struct State {
     seq: u64,
     sealed: VecDeque<Arc<Sealed>>,
+    /// Immutable seal-time rate, era, and admitted chain metadata indexed by `sealed.seq`.
+    sealed_meta: BTreeMap<u64, SealedMeta>,
+    /// Oldest day whose own-node rows were evicted from `live_meter` (`0` = none evicted yet).
+    evicted_before_day: u64,
+    /// True while a money commit affecting evicted historical days is in flight or unresolved (P2-H12).
+    money_committing: bool,
+    /// Bumped on every money commit/eviction state change so historical usage reads detect transitions (RH15).
+    money_commit_epoch: u64,
     /// Each `requests` limit's window start and count, indexed by group name then limit position.
     admitted: BTreeMap<String, Vec<(u64, u128)>>,
     /// Each group's requests in flight.
@@ -337,14 +404,14 @@ pub struct Ledger {
     wal: OnceLock<Arc<crate::journal::Journal>>,
     /// Set once the data plane drained: the notary stamps the final page, commits it and stops stamping.
     finishing: AtomicBool,
-    /// Answered once the notary committed the final page at shutdown.
-    drained: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
-    /// Units queued on the request path awaiting batched linking and sealing.
-    intake: Mutex<Vec<(Unit, u64)>>,
-    /// The plane audit rows sealed units carried, awaiting the notary's journal write ([`PlaneRow`]).
-    plane_rows: Mutex<Vec<PlaneRow>>,
-    /// Active notary plane-row journal writes; readers wait until zero before returning `GET /audit`.
-    plane_draining: (Mutex<usize>, std::sync::Condvar),
+    /// Active plane instances currently configured on the node (`None` when unregistered in unit tests; P2-L1).
+    active_instances: RwLock<Option<Vec<String>>>,
+    /// Answered once the notary and money writer finish shutdown draining (P2-H7).
+    drained: Mutex<Option<std::sync::mpsc::Receiver<Result<(), String>>>>,
+    /// Units queued on the request path awaiting batched linking and sealing `(unit, linked_ms, accounted_plane_rows)`.
+    intake: Mutex<Vec<(Unit, u64, usize)>>,
+    /// Unified queue + active-drain + admission-reservation accounting for plane audit rows (P2-H8 + P2-M13).
+    plane_audit: (Mutex<PlaneAuditQueue>, std::sync::Condvar),
     /// Count of units currently waiting in `intake`.
     intake_len: AtomicUsize,
     /// True while a drain is committing an intake batch into `state`.
@@ -357,6 +424,8 @@ pub struct Ledger {
     rates_dirty: AtomicBool,
     /// Money's stall latch (BUSBAR-2060).
     latch: money::Latch,
+    /// Set once the money writer enters terminal stop so money-bearing admission refuses immediately.
+    money_terminal: AtomicBool,
     /// The rate-sheet price history as last read (rc1's `busbar.prices1`), and the rate sheet the configuration resolved
     /// last with who resolved it, until the money task records it.
     prices: RwLock<prices::Book>,
@@ -381,31 +450,17 @@ pub struct Hold<'l> {
     held: Vec<String>,
     reserved: Vec<(String, usize, u64, u128)>,
     admitted: Vec<(String, usize, u64)>,
+    plane_reserved: usize,
 }
 
 impl Hold<'_> {
-    /// Refunds request-count admissions when a hook gate vetoes the unit before money moves.
-    pub fn refund(&mut self) {
-        if self.admitted.is_empty() {
-            return;
-        }
-        let mut state = self.ledger.state();
-        for (group, at, start) in self.admitted.drain(..) {
-            if let Some((since, count)) = state
-                .admitted
-                .get_mut(group.as_str())
-                .and_then(|slots| slots.get_mut(at))
-            {
-                if *since == start {
-                    *count = count.saturating_sub(1);
-                }
-            }
-        }
-    }
-
     impl_one! {
+        /// Refunds request-count admissions when a hook gate vetoes the unit before money moves.
+        pub fn refund(&mut self) { if self.admitted.is_empty() { return; } let mut state = self.ledger.state(); for (group, at, start) in self.admitted.drain(..) { if let Some((since, count)) = state.admitted.get_mut(group.as_str()).and_then(|slots| slots.get_mut(at)) { if *since == start { *count = count.saturating_sub(1); } } } }
+        /// Transfers the initial plane-audit reservation slot out of this hold so the producer consumes it for its first row.
+        pub(crate) fn take_plane_reserved(&mut self) -> usize { std::mem::take(&mut self.plane_reserved) }
         /// Converts a borrowed hold into an owned hold for a spawned long-lived session.
-        pub fn into_owned(mut self, ledger: Arc<Ledger>) -> OwnedHold { OwnedHold { ledger, held: std::mem::take(&mut self.held), reserved: std::mem::take(&mut self.reserved), } }
+        pub fn into_owned(mut self, ledger: Arc<Ledger>) -> OwnedHold { OwnedHold { ledger, held: std::mem::take(&mut self.held), reserved: std::mem::take(&mut self.reserved), plane_reserved: std::mem::take(&mut self.plane_reserved), extra_plane_slots: 0 } }
     }
 }
 
@@ -415,37 +470,29 @@ pub struct OwnedHold {
     ledger: Arc<Ledger>,
     held: Vec<String>,
     reserved: Vec<(String, usize, u64, u128)>,
+    plane_reserved: usize,
+    extra_plane_slots: usize,
+}
+
+impl OwnedHold {
+    impl_one! {
+        #[cfg(feature = "dtls")]
+        pub(crate) fn add_plane_slots(&mut self, unused: usize, used: usize) { self.plane_reserved = self.plane_reserved.saturating_add(unused); self.extra_plane_slots = self.extra_plane_slots.saturating_add(used); }
+        #[cfg(feature = "dtls")]
+        pub(crate) fn take_plane_slots(&mut self) -> (usize, usize) { (std::mem::take(&mut self.plane_reserved), std::mem::take(&mut self.extra_plane_slots)) }
+    }
 }
 
 impl Drop for OwnedHold {
-    impl_one! { fn drop(&mut self) { release_hold(&self.ledger, &self.held, &self.reserved); } }
+    impl_one! { fn drop(&mut self) { release_hold(&self.ledger, &self.held, &self.reserved, self.plane_reserved.saturating_add(self.extra_plane_slots)); } }
 }
 
-fn release_hold(ledger: &Ledger, held: &[String], reserved: &[(String, usize, u64, u128)]) {
-    if held.is_empty() && reserved.is_empty() {
-        return;
-    }
-    let mut state = ledger.state();
-    for group in held {
-        if let Some(count) = state.inflight.get_mut(group) {
-            *count = count.saturating_sub(1);
-        }
-    }
-    for (group, at, start, micros) in reserved {
-        if let Some((since, held_amt)) = state
-            .reserved
-            .get_mut(group.as_str())
-            .and_then(|slots| slots.get_mut(*at))
-        {
-            if *since == *start {
-                *held_amt = held_amt.saturating_sub(*micros);
-            }
-        }
-    }
+impl_one! {
+    fn release_hold(ledger: &Ledger, held: &[String], reserved: &[(String, usize, u64, u128)], plane_reserved: usize) { if plane_reserved > 0 { let mut q = lock(&ledger.plane_audit.0); q.reserved_slots = q.reserved_slots.saturating_sub(plane_reserved); } if held.is_empty() && reserved.is_empty() { return; } let mut state = ledger.state(); for group in held { if let Some(count) = state.inflight.get_mut(group) { *count = count.saturating_sub(1); } } for (group, at, start, micros) in reserved { if let Some((since, held_amt)) = state.reserved.get_mut(group.as_str()).and_then(|slots| slots.get_mut(*at)) { if *since == *start { *held_amt = held_amt.saturating_sub(*micros); } } } }
 }
 
 impl Drop for Hold<'_> {
-    impl_one! { fn drop(&mut self) { release_hold(self.ledger, &self.held, &self.reserved); } }
+    impl_one! { fn drop(&mut self) { release_hold(self.ledger, &self.held, &self.reserved, self.plane_reserved); } }
 }
 
 fn next_trace_id() -> u64 {
@@ -584,9 +631,12 @@ impl Ledger {
         pub fn attach_journal_store(&self, store: Arc<crate::store::CoreStore>) -> Result<(), String> { self.journal.attach_store(store) }
         fn state(&self) -> MutexGuard<'_, State> { lock(&self.state) }
         fn tree(&self) -> RwLockReadGuard<'_, Tree> { read(&self.tree) }
+        /// Updates the registry of currently active plane instances so removed instances project `kind: null` (P2-L1).
+        pub fn set_instances(&self, instances: Vec<String>) { *write(&self.active_instances) = Some(instances); }
+        fn kind_for_instance(&self, instance: &str) -> Option<String> { if instance == ADMIN { return Some(plane_kind(instance)); } match read(&self.active_instances).as_deref() { Some(active) => active.iter().any(|i| i == instance).then(|| plane_kind(instance)), None => Some(plane_kind(instance)) } }
         /// The rate era in force at `at_ms` (rc1's `RawRateEra`): its effective start and the version metering rows name it
         /// by (`busbar.rate_card.entry.v1:<id>`). `None` before the history is read.
-        pub fn era(&self, at_ms: u64) -> Option<(u64, String)> { Self::era_at(&lock(&self.staged), &read(&self.prices), at_ms) }
+        pub fn era(&self, at_ms: u64) -> Option<(u64, String)> { Self::entry_at(&lock(&self.staged), &read(&self.prices), at_ms).map(|e| (e.from, format!("{}{}", prices::VERSION_PREFIX, prices::id(&e.key)))) }
         /// The budget windows current at `now` (seconds), for boot's read of every node's usage.
         fn budget_windows(&self, now: u64) -> Vec<u64> { budget_windows(&self.tree().groups, now) }
         /// The held chain line at `seq` as the exporter reads it, for a gap's resend
@@ -693,11 +743,22 @@ impl Ledger {
         })
     }
 
-    /// The price history read again from the store.
-    async fn reprice(&self, store: &crate::store::CoreStore) {
+    impl_one! {
+        /// Publishes a freshly read price book without allowing an older refresh to regress shared history (P2-M12).
+        pub(super) fn publish_prices(&self, fresh: prices::Book) { let mut guard = write(&self.prices); let newer = match (guard.generation, fresh.generation) { (Some(old), Some(new)) => new >= old, (None, _) => true, (Some(_), None) => fresh.entries.len() >= guard.entries.len() }; if newer { *guard = fresh; } }
+    }
+
+    /// The price history read again from the store; returns `true` when refreshed.
+    async fn reprice(&self, store: &crate::store::CoreStore) -> bool {
         match prices::read(store).await {
-            Ok(book) => *write(&self.prices) = book,
-            Err(why) => crate::pipeline::warn(&why),
+            Ok(book) => {
+                self.publish_prices(book);
+                true
+            }
+            Err(why) => {
+                crate::pipeline::warn(&why);
+                false
+            }
         }
     }
 
@@ -706,7 +767,7 @@ impl Ledger {
     /// THE MONEY TASK'S PRICE STEP (rc1's own flow): a rate sheet resolved before the history was read is staged now;
     /// then each staged entry in turn is prepared, its activation authorized and activated, and the history read
     /// again. One the history moved under is rebased onto the entry now in force, keeping its key (units already name
-    /// it), and tried again next tick.
+    /// it), and tried again next tick. Staged entries stay visible until the published book contains their key.
     async fn record_rates(&self, store: &crate::store::CoreStore) {
         if !self.rates_dirty.load(Ordering::Acquire) {
             return;
@@ -718,7 +779,11 @@ impl Ledger {
         }
         loop {
             let front = {
-                let staged = lock(&self.staged);
+                let mut staged = lock(&self.staged);
+                let book = read(&self.prices);
+                while staged.first().is_some_and(|e| book.has_key(e.key)) {
+                    staged.remove(0);
+                }
                 let Some(front) = staged.first().cloned() else {
                     let rated = lock(&self.rated);
                     if rated.is_none() {
@@ -730,21 +795,38 @@ impl Ledger {
             };
             let book = read(&self.prices).clone();
             let activated = prices::activate(store, &book, &front).await;
-            self.reprice(store).await;
+            let refreshed = self.reprice(store).await;
             let mut staged = lock(&self.staged);
+            let book = read(&self.prices);
             match activated {
                 Ok(true) => {
-                    staged.remove(0);
+                    if refreshed && book.has_key(front.key) {
+                        if staged.first().is_some_and(|e| e.key == front.key) {
+                            staged.remove(0);
+                        }
+                    } else {
+                        self.rates_dirty.store(true, Ordering::Release);
+                        return;
+                    }
                 }
                 Ok(false) => {
-                    let book = read(&self.prices);
-                    if let Some(first) = staged.first_mut() {
-                        prices::rebase(first, &book);
+                    if book.has_key(front.key) {
+                        if staged.first().is_some_and(|e| e.key == front.key) {
+                            staged.remove(0);
+                        }
+                    } else if refreshed {
+                        if let Some(first) = staged.first_mut() {
+                            prices::rebase(first, &book);
+                        }
+                        return;
+                    } else {
+                        self.rates_dirty.store(true, Ordering::Release);
+                        return;
                     }
-                    return;
                 }
                 Err(why) => {
                     crate::pipeline::warn(&why);
+                    self.rates_dirty.store(true, Ordering::Release);
                     return;
                 }
             }
@@ -778,65 +860,35 @@ impl Ledger {
         pub fn generation(&self) -> u64 { self.tree().generation }
         pub fn govern(&self, generation: u64, groups: Vec<Group>, frozen: Vec<String>) { *write(&self.tree) = Tree { generation, groups, frozen }; }
         fn intake_pending(&self, flushes: &mut u32) -> bool { *flushes += 1; *flushes <= 4 && (self.intake_len.load(Ordering::Acquire) > 0 || self.intake_draining.load(Ordering::Acquire)) }
+        pub(super) fn has_pending_money(&self) -> bool { !self.state().pending.is_empty() }
+        pub(super) fn log_pending_unbilled(&self) { for (cell, delta) in &self.state().pending { crate::pipeline::warn(&format!("BUSBAR-8036: node_{:016x}'s pending money cell {cell:?} (delta {delta}) is unbilled", self.node)); } }
+        pub(crate) fn try_reserve_plane_row(&self) -> Result<bool, ()> { if !self.notary_live.load(Ordering::Acquire) || !self.journal_has_store() { return Ok(false); } let mut q = lock(&self.plane_audit.0); if q.accounted() >= PLANE_ROWS_MAX { return Err(()); } q.reserved_slots += 1; Ok(true) }
+        pub(crate) fn release_plane_slots(&self, n: usize) { if n > 0 { let mut q = lock(&self.plane_audit.0); q.reserved_slots = q.reserved_slots.saturating_sub(n); } }
+        pub(crate) fn record_plane_audit_overflow(&self, n: usize) { if n > 0 { let mut q = lock(&self.plane_audit.0); q.unpersisted_overflow = q.unpersisted_overflow.saturating_add(n); } }
+        pub fn money_unavailable(&self) -> bool { self.money_terminal.load(Ordering::Acquire) || self.latch.stalled(self.latch.unsaved(), now_ms()) }
+        pub fn admit(&self, group: Option<&str>, money: bool) -> Result<Hold<'_>, Refused> { self.admit_with_slots(group, money, 0) }
     }
 
-    /// Whether `unit`'s cumulative spend (plus already-settled spend) has reached any hard budget on `group`.
-    pub fn budget_dried(&self, group: Option<&str>, unit: &Unit) -> bool {
-        if !unit.money || group.is_none() {
-            return false;
-        }
-        let mut flushes = 0;
-        let (tree, book, state) = loop {
-            let tree = self.tree();
-            let has_hard = chain(&tree.groups, group).iter().any(|g| {
-                g.limits.iter().any(|l| {
-                    !l.finish_on_exhaustion && l.metric == Metric::Budget && l.unit.is_none()
-                })
-            });
-            if !has_hard {
-                return false;
-            }
-            let (book, state) = (read(&self.prices), self.state());
-            if !self.intake_pending(&mut flushes) {
-                break (tree, book, state);
-            }
-            drop((state, book, tree));
-            self.flush_intake();
-        };
-        let chain = chain(&tree.groups, group);
-        let now = now_ms() / 1000;
-        let cards = read(&self.cards);
-        let (_, costs) = price_with(&cards, unit);
-        let unit_total = costs.map_or(0, |(_, total)| total);
-        for g in &chain {
-            for limit in &g.limits {
-                if limit.finish_on_exhaustion {
-                    continue;
-                }
-                if limit.metric == Metric::Budget && limit.unit.is_none() {
-                    let start = bounds(limit.per, now).map_or(0, |(start, _)| start);
-                    let bucket = bucket_of(g, limit);
-                    let spent = use_sum(&state, &bucket, start, true, &|c, n| {
-                        priced_use_in(&book, &cards, c, n)
-                    });
-                    if spent.saturating_add(unit_total) >= limit.amount * NANOS_PER_MINOR {
-                        return true;
-                    }
-                }
-            }
-        }
-        false
+    impl_one! {
+        /// Whether `unit`'s cumulative spend (plus already-settled spend) has reached any hard budget on `group`.
+        pub fn budget_dried(&self, group: Option<&str>, unit: &Unit) -> bool { if !unit.money || group.is_none() { return false; } let mut flushes = 0; let (tree, staged, book, state) = loop { let tree = self.tree(); let has_hard = chain(&tree.groups, group).iter().any(|g| g.limits.iter().any(|l| !l.finish_on_exhaustion && l.metric == Metric::Budget && l.unit.is_none())); if !has_hard { return false; } let (staged, book, state) = (lock(&self.staged), read(&self.prices), self.state()); if !self.intake_pending(&mut flushes) { break (tree, staged, book, state); } drop((state, book, staged, tree)); self.flush_intake(); }; let chain = chain(&tree.groups, group); let now = now_ms() / 1000; let cards = read(&self.cards); let (_, costs) = price_with(&cards, unit); let Some((_, unit_total)) = costs else { return true; }; for g in &chain { for limit in &g.limits { if limit.finish_on_exhaustion { continue; } if limit.metric == Metric::Budget && limit.unit.is_none() { let start = bounds(limit.per, now).map_or(0, |(start, _)| start); let bucket = bucket_of(g, limit); let Ok(spent) = try_use_sum_priced(&state, &bucket, start, true, &book, &staged, &cards) else { return true; }; if spent.saturating_add(unit_total) >= limit.amount * NANOS_PER_MINOR { return true; } } } } false }
     }
 
     /// Admit: the unit of a key in `group` on a route that moves money (`money`) or not is refused when the group or
     /// an ancestor is frozen, and held to every limit of the group and its ancestors; admitted, it is counted and
     /// holds its `concurrent` places until the hold drops.
-    pub fn admit(&self, group: Option<&str>, money: bool) -> Result<Hold<'_>, Refused> {
+    pub(crate) fn admit_with_slots(
+        &self,
+        group: Option<&str>,
+        money: bool,
+        already_reserved: usize,
+    ) -> Result<Hold<'_>, Refused> {
         let mut hold = Hold {
             ledger: self,
             held: Vec::new(),
             reserved: Vec::new(),
             admitted: Vec::new(),
+            plane_reserved: 0,
         };
         let fail = |metric, text, disabled, stalled| {
             Err(Refused {
@@ -849,21 +901,31 @@ impl Ledger {
             })
         };
         if money {
-            let unsaved = self.latch.unsaved();
-            if self.latch.stalled(unsaved, now_ms()) {
+            if self.money_terminal.load(Ordering::Acquire) {
+                return fail(Metric::Budget, "money writer stopped; billing durability unavailable".into(), false, true);
+            }
+            if self.latch.stalled(self.latch.unsaved(), now_ms()) {
+                return fail(Metric::Budget, "money has not been committed within the stall limit".into(), false, true);
+            }
+        }
+        if already_reserved == 0 && self.notary_live.load(Ordering::Acquire) && self.journal_has_store() {
+            let mut q = lock(&self.plane_audit.0);
+            if q.accounted() >= PLANE_ROWS_MAX {
                 return fail(
-                    Metric::Budget,
-                    "money has not been committed within the stall limit".into(),
+                    Metric::Requests,
+                    "plane audit evidence queue is at capacity; durability unavailable".into(),
                     false,
                     true,
                 );
             }
+            q.reserved_slots += 1;
+            hold.plane_reserved = 1;
         }
         if group.is_none() {
             return Ok(hold);
         }
         let mut flushes = 0;
-        let (tree, sums, book, expected, mut state) = loop {
+        let (tree, sums, staged, book, expected, mut state) = loop {
             let (tree, sums) = (self.tree(), self.sums());
             let groups = chain(&tree.groups, group);
             if let Some(missing) = group.filter(|_| groups.is_empty()) {
@@ -890,15 +952,16 @@ impl Ledger {
                     .iter()
                     .any(|l| !matches!(l.metric, Metric::Concurrent | Metric::Requests))
             });
-            let (book, expected, state) = (
+            let (staged, book, expected, state) = (
+                money.then(|| lock(&self.staged)),
                 money.then(|| read(&self.prices)),
                 read(&self.expected),
                 self.state(),
             );
             if !needs_usage || !self.intake_pending(&mut flushes) {
-                break (tree, sums, book, expected, state);
+                break (tree, sums, staged, book, expected, state);
             }
-            drop((state, expected, book, sums, tree));
+            drop((state, expected, book, staged, sums, tree));
             self.flush_intake();
         };
         let chain = chain(&tree.groups, group);
@@ -956,12 +1019,26 @@ impl Ledger {
                         )
                     }
                     Metric::Budget if money => {
-                        let spent = use_sum(&state, &bucket, start, true, &|c, n| {
-                            cards.as_deref().map_or(0, |k| {
-                                let empty = prices::Book::default();
-                                priced_use_in(book.as_deref().unwrap_or(&empty), k, c, n)
-                            })
-                        });
+                        let empty = prices::Book::default();
+                        let spent = match try_use_sum_priced(
+                            &state,
+                            &bucket,
+                            start,
+                            true,
+                            book.as_deref().unwrap_or(&empty),
+                            staged.as_deref().map_or(&[], Vec::as_slice),
+                            cards.as_deref().map_or(&[], Vec::as_slice),
+                        ) {
+                            Ok(v) => v,
+                            Err((_, why)) => {
+                                return fail(
+                                    Metric::Budget,
+                                    format!("cannot establish monetary budget spend: {why}"),
+                                    false,
+                                    false,
+                                );
+                            }
+                        };
                         over_cap(
                             spent,
                             win_get(&state.reserved, &g.name, at, start),
@@ -1009,14 +1086,15 @@ impl Ledger {
         Ok(hold)
     }
 
-    /// `GET /groups/{name}/usage` (rc1's `GroupUsageView`): whether the group is enabled, and one bucket per window
-    /// its limits state (in limit order): the requests served through it in the window, its spend in minor units
-    /// and the caps. `None`: no such group.
-    pub fn group_usage(&self, name: &str) -> Option<String> {
+    /// `GET /groups/{name}/usage` (rc1's `GroupUsageView`): returns `Ok(None)` when no such group exists,
+    /// `Err(("unpriced_class", msg))` when a configured rate card cannot price usage reached by the group.
+    pub fn try_group_usage(&self, name: &str) -> Result<Option<String>, (&'static str, String)> {
         self.flush_intake();
         let now = now_ms() / 1000;
         let tree = self.tree();
-        let group = tree.groups.iter().find(|g| g.name == name)?;
+        let Some(group) = tree.groups.iter().find(|g| g.name == name) else {
+            return Ok(None);
+        };
         let mut windows: Vec<Per> = Vec::new();
         for limit in group
             .limits
@@ -1031,9 +1109,10 @@ impl Ledger {
         let enabled = !tree.frozen.iter().any(|frozen| frozen == name);
         let named = quote(name);
         let mut out = format!(r#"{{"group":{named},"enabled":{enabled},"buckets":["#);
-        // Lock order everywhere: tree, sums, prices, state, cards.
-        let (sums, book, state, cards) = (
+        // Lock order everywhere: tree, sums, staged, prices, state, cards.
+        let (sums, staged, book, state, cards) = (
             self.sums(),
+            lock(&self.staged),
             read(&self.prices),
             self.state(),
             read(&self.cards),
@@ -1042,9 +1121,7 @@ impl Ledger {
             let start = bounds(Some(window), now).map_or(0, |(s, _)| s);
             let bucket = bucket_id(name, window.word(), None);
             // Every node's committed usage of the window and this process's (rc1's budget cells), priced at read.
-            let spent = use_sum(&state, &bucket, start, true, &|c, n| {
-                priced_use_in(&book, &cards, c, n)
-            });
+            let spent = try_use_sum_priced(&state, &bucket, start, true, &book, &staged, &cards)?;
             let requests = u64::try_from(use_sum(&state, &bucket, start, true, &requests_of))
                 .unwrap_or(u64::MAX);
             let cents = spent / NANOS_PER_MINOR;
@@ -1096,233 +1173,191 @@ impl Ledger {
             }
             out.push('}');
         }
-        drop((cards, state, book, sums));
+        drop((cards, state, book, staged, sums));
         let _ = write!(out, r#"],"as_of":{now}}}"#);
-        Some(out)
+        Ok(Some(out))
     }
 
     impl_one! {
+        /// `GET /groups/{name}/usage` (compatibility wrapper for tests).
+        pub fn group_usage(&self, name: &str) -> Option<String> { self.try_group_usage(name).ok().flatten() }
         pub fn unpriced(&self, instance: &str, name: &str) -> bool { self.has_cards.load(Ordering::Acquire) && read(&self.cards).iter().find(|(i, _)| i == instance).is_some_and(|(_, s)| !s.lanes.is_empty() && s.lane(name).is_none()) }
+        pub fn seal_admin(&self, status: u16) { self.seal(Unit { arrived_ms: now_ms(), instance: ADMIN.to_owned(), status, ..Unit::default() }); }
+        pub fn record_position_checked(&self, cursor: &str) -> Result<u64, RecordErr> { let bad = || RecordErr::Malformed("the cursor is malformed"); let (node, next) = cursor.strip_prefix("rc1.").and_then(|c| c.split_once('.')).ok_or_else(bad)?; let node = u64::from_str_radix(node, 16).map_err(|_| bad())?; let next = next.parse().map_err(|_| bad())?; if node != self.node { return Err(RecordErr::Mismatch { cursor_node_id: format!("node_{node:016x}") }); } Ok(next) }
+        pub fn record_position(&self, cursor: &str) -> Result<u64, (&'static str, &'static str)> { self.record_position_checked(cursor).map_err(|e| e.as_static_pair()) }
+        pub fn records_check(&self, from: Option<u64>) -> Result<u64, (&'static str, String)> { self.flush_intake(); let oldest = self.state().sealed.front().map_or(1, |s| s.seq); if let Some(pos) = from { if pos < oldest { return Err(("cursor_expired", format!("rc1.{:016x}.{oldest}", self.node))); } return Ok(pos); } Ok(oldest) }
+        pub fn validate_records_stream_query(&self, query: &str) -> Result<(usize, Option<u64>, Option<u64>), RecordErr> { self.parse_records_query(query, false).map(|(limit, cur, f)| (limit, cur, f.from_ms)) }
+        pub fn validate_records_query(&self, query: &str, allow_wait: bool) -> Result<usize, (&'static str, &'static str)> { self.parse_records_query(query, allow_wait).map(|(limit, _, _)| limit).map_err(|e| e.as_static_pair()) }
+        fn seek_from_ms(sealed: &VecDeque<Arc<Sealed>>, from_ms: Option<u64>) -> u64 { let Some(t) = from_ms else { return sealed.front().map_or(1, |s| s.seq); }; sealed.iter().find(|s| s.unit.arrived_ms >= t).map(|s| s.seq).unwrap_or_else(|| sealed.back().map_or(1, |s| s.seq + 1)) }
+        pub fn records_stream_start(&self, asked: Option<u64>, from_ms: Option<u64>) -> Result<u64, RecordErr> { self.flush_intake(); let state = self.state(); if let Some(pos) = asked { if let Some(front) = state.sealed.front() { if pos < front.seq { return Err(RecordErr::Expired { oldest: format!("rc1.{:016x}.{}", self.node, front.seq) }); } } return Ok(pos); } Ok(Self::seek_from_ms(&state.sealed, from_ms)) }
+        pub fn records_from(&self, query: &str, from: u64, max: usize) -> Result<Vec<(u64, String, String)>, (&'static str, String)> { self.records_from_scanned(query, from, max).map(|(_, rows)| rows).map_err(RecordErr::into_pair) }
     }
 
-    /// The unit's fee count and price: a route that moves no money is priced at nothing; one that does is billed
-    /// one fee when it was served, and its classes at its lane's rates (unpriced when the sheet has no lane for it).
     #[cfg(test)]
     fn price(&self, unit: &Unit) -> (u32, Option<(Vec<u128>, u128)>) {
         price_with(&read(&self.cards), unit)
-    }
-
-    impl_one! {
-        pub fn seal_admin(&self, status: u16) { self.seal(Unit { arrived_ms: now_ms(), instance: ADMIN.to_owned(), status, ..Unit::default() }); }
-        pub fn record_position(&self, cursor: &str) -> Result<u64, (&'static str, &'static str)> { let bad = ("malformed_cursor", "the cursor is malformed"); let (node, next) = cursor.strip_prefix("rc1.").and_then(|c| c.split_once('.')).ok_or(bad)?; let node = u64::from_str_radix(node, 16).map_err(|_| bad)?; let next = next.parse().map_err(|_| bad)?; if node != self.node { return Err(("cursor_mismatch", "the cursor belongs to another node")); } Ok(next) }
-        pub fn records_check(&self, from: Option<u64>) -> Result<u64, (&'static str, String)> { self.flush_intake(); let oldest = self.state().sealed.front().map_or(1, |s| s.seq); if let Some(pos) = from { if pos < oldest { return Err(("cursor_expired", format!("rc1.{:016x}.{oldest}", self.node))); } return Ok(pos); } Ok(oldest) }
-        pub fn validate_records_query(&self, query: &str, allow_wait: bool) -> Result<usize, (&'static str, &'static str)> { self.parse_records_query(query, allow_wait).map(|(limit, _, _)| limit) }
     }
 
     fn parse_records_query<'a>(
         &self,
         query: &'a str,
         allow_wait: bool,
-    ) -> Result<(usize, Option<u64>, RecordFilters<'a>), (&'static str, &'static str)> {
-        let mut f = RecordFilters::default();
-        let (mut limit, mut cursor) = (LIMIT_DEFAULT, None);
-        let bad_num = (
-            "invalid_query_value",
-            "a numeric query parameter is not an integer in its range",
+    ) -> Result<(usize, Option<u64>, RecordFilters<'a>), RecordErr> {
+        let (mut f, mut limit, mut cursor, mut wait_seen, mut attrs) = (
+            RecordFilters::default(),
+            None,
+            None,
+            false,
+            Vec::<&'a str>::new(),
         );
+        let bad_num = || {
+            RecordErr::InvalidQuery(
+                "a numeric query parameter is not an integer in its range".to_owned(),
+            )
+        };
+        let dup = |n: &str| RecordErr::InvalidQuery(format!("duplicate `{n}`"));
         for pair in query.split('&').filter(|p| !p.is_empty()) {
-            let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+            let Some((name, raw)) = pair.split_once('=') else {
+                return Err(RecordErr::InvalidQuery(
+                    "malformed query parameter".to_owned(),
+                ));
+            };
+            let decoded = String::from_utf8_lossy(&busbar_plugin_sdk::codec::percent_decode_lossy(
+                raw.as_bytes(),
+                true,
+            ))
+            .into_owned();
             match name {
-                "limit" => {
-                    limit = value
-                        .parse::<usize>()
-                        .ok()
-                        .filter(|n| (1..=LIMIT_MAX).contains(n))
-                        .ok_or(bad_num)?;
+                "limit" if limit.is_none() => {
+                    if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+                        return Err(bad_num());
+                    }
+                    limit = Some(raw.parse::<usize>().unwrap_or(LIMIT_MAX).min(LIMIT_MAX));
                 }
-                "cursor" => cursor = Some(self.record_position(value)?),
-                "from_ms" => f.from_ms = Some(value.parse::<u64>().map_err(|_| bad_num)?),
-                "to_ms" => f.to_ms = Some(value.parse::<u64>().map_err(|_| bad_num)?),
-                "wait" if allow_wait => {
-                    let _ = value
-                        .parse::<u64>()
+                "cursor" if cursor.is_none() => {
+                    cursor = Some(self.record_position_checked(&decoded)?)
+                }
+                "from_ms" if f.from_ms.is_none() => {
+                    f.from_ms = Some(raw.parse::<u64>().map_err(|_| bad_num())?)
+                }
+                "to_ms" if f.to_ms.is_none() => {
+                    f.to_ms = Some(raw.parse::<u64>().map_err(|_| bad_num())?)
+                }
+                "wait" if allow_wait && !wait_seen => {
+                    wait_seen = true;
+                    raw.parse::<u64>()
                         .ok()
                         .filter(|&w| w <= 30)
-                        .ok_or(bad_num)?;
+                        .ok_or_else(bad_num)?;
+                }
+                "limit" | "cursor" | "from_ms" | "to_ms" | "wait"
+                    if name != "wait" || allow_wait =>
+                {
+                    return Err(dup(name))
                 }
                 "key" | "instance" | "group" | "target" | "outcome" | "kind" | "provider"
-                | "reason" | "unit" => f.exact.push((name, value)),
-                _ => {
-                    let Some(attr) = name.strip_prefix("attr.").filter(|attr| !attr.is_empty())
-                    else {
-                        return Err(("invalid_query_value", "an unknown query parameter"));
-                    };
-                    let declared = read(&self.attributes);
-                    if !declared.iter().any(|a| a.name == attr) {
-                        return Err((
-                            "invalid_query_value",
-                            "an attribute filter names a fact no plane declares its records carry",
-                        ));
+                | "reason" | "unit" => {
+                    if f.exact.iter().any(|(k, _)| *k == name) {
+                        return Err(dup(name));
                     }
-                    f.exact.push((name, value));
+                    f.exact.push((name, decoded));
+                }
+                _ => {
+                    let Some(attr) = name.strip_prefix("attr.").filter(|a| !a.is_empty()) else {
+                        return Err(RecordErr::InvalidQuery(
+                            "an unknown query parameter".to_owned(),
+                        ));
+                    };
+                    if f.exact.iter().any(|(k, _)| *k == name) {
+                        return Err(dup(name));
+                    }
+                    attrs.push(attr);
+                    f.exact.push((name, decoded));
                 }
             }
         }
-        Ok((limit, cursor, f))
-    }
-
-    fn record_admits(&self, f: &RecordFilters<'_>, sealed: &Sealed) -> bool {
-        let unit = &sealed.unit;
-        if f.from_ms.is_some_and(|from_ms| unit.arrived_ms < from_ms)
-            || f.to_ms.is_some_and(|to_ms| unit.arrived_ms >= to_ms)
-        {
-            return false;
-        }
-        f.exact.iter().all(|(name, want)| {
-            if let Some(attr) = name.strip_prefix("attr.") {
-                return unit.attributes.iter().any(|(n, v)| n == attr && v == *want);
-            }
-            match *name {
-                "key" => unit.key.as_deref() == Some(*want),
-                "group" => unit.group.as_deref() == Some(*want),
-                "provider" => unit.provider.as_deref() == Some(*want),
-                "outcome" => outcome(unit.end) == *want,
-                "target" => target(unit).as_deref() == Some(*want),
-                "reason" => record_reason(unit.end) == Some(*want),
-                "unit" => {
-                    let id = format!(
-                        "node_{:016x}.{:032x}.{}",
-                        self.node, self.boot_nonce, unit.request_id
-                    );
-                    id == *want
-                }
-                _ => unit.instance == *want,
-            }
-        })
-    }
-
-    /// The live records stream: filtered sealed records from position `from` on, at most `max`,
-    /// returning `(next_pos, event_id, json)` or `cursor_expired`.
-    pub fn records_from(
-        &self,
-        query: &str,
-        from: u64,
-        max: usize,
-    ) -> Result<Vec<(u64, String, String)>, (&'static str, String)> {
-        let (_, _, f) = self
-            .parse_records_query(query, false)
-            .map_err(|(r, m)| (r, m.to_owned()))?;
-        self.flush_intake();
-        let state = self.state();
-        if let Some(front) = state.sealed.front() {
-            if from < front.seq {
-                return Err((
-                    "cursor_expired",
-                    format!("rc1.{:016x}.{}", self.node, front.seq),
+        if !attrs.is_empty() {
+            let want_kind = f
+                .exact
+                .iter()
+                .find(|(k, _)| *k == "kind")
+                .map(|(_, v)| v.as_str());
+            let want_inst = f
+                .exact
+                .iter()
+                .find(|(k, _)| *k == "instance")
+                .map(|(_, v)| v.as_str());
+            let declared = read(&self.attributes);
+            if attrs.iter().any(|&attr| {
+                !declared.iter().any(|a| {
+                    a.name == attr
+                        && want_kind.is_none_or(|k| plane_kind(&a.instance) == k)
+                        && want_inst.is_none_or(|i| a.instance == i)
+                })
+            }) {
+                return Err(RecordErr::InvalidQuery(
+                    "an attribute filter names a fact no plane declares its records carry"
+                        .to_owned(),
                 ));
             }
         }
-        Ok(state
-            .sealed
-            .iter()
-            .filter(|s| s.seq >= from && self.record_admits(&f, s))
-            .take(max)
-            .map(|sealed| {
-                let mut text = String::new();
-                self.record(&mut text, sealed);
-                let next = sealed.seq + 1;
-                (next, format!("rc1.{:016x}.{next}", self.node), text)
-            })
-            .collect())
+        Ok((limit.unwrap_or(LIMIT_DEFAULT), cursor, f))
     }
 
-    /// Drains any units queued on the request path into `state`, waiting for any in-flight drain.
-    pub(super) fn flush_intake(&self) {
-        if self.intake_len.load(Ordering::Acquire) == 0
-            && !self.intake_draining.load(Ordering::Acquire)
-        {
-            return;
-        }
-        let _drain = lock(&self.intake_drain);
-        self.intake_draining.store(true, Ordering::Release);
-        let batch = {
-            let mut q = lock(&self.intake);
-            self.intake_len.store(0, Ordering::Release);
-            std::mem::replace(&mut *q, Vec::with_capacity(256))
-        };
-        if !batch.is_empty() {
-            self.seal_batch(batch);
-        }
-        self.intake_draining.store(false, Ordering::Release);
+    impl_one! {
+        fn record_admits(&self, f: &RecordFilters<'_>, sealed: &Sealed) -> bool { let unit = &sealed.unit; if f.to_ms.is_some_and(|to_ms| unit.arrived_ms >= to_ms) { return false; } f.exact.iter().all(|(name, want)| { let want = want.as_str(); if let Some(attr) = name.strip_prefix("attr.") { return unit.attributes.iter().any(|(n, v)| n == attr && v == want); } match *name { "key" => unit.key.as_deref() == Some(want), "group" => unit.group.as_deref() == Some(want), "provider" => unit.provider.as_deref() == Some(want), "outcome" => outcome(unit.end) == want, "target" => target(unit).as_deref() == Some(want), "reason" => record_reason(unit.end) == Some(want), "kind" => self.kind_for_instance(&unit.instance).as_deref() == Some(want), "unit" => format!("node_{:016x}.{:032x}.{}", self.node, self.boot_nonce, unit.request_id) == want, _ => unit.instance == want } }) }
+        pub fn records_from_scanned(&self, query: &str, from: u64, max: usize) -> Result<(u64, Vec<(u64, String, String)>), RecordErr> { let (_, _, f) = self.parse_records_query(query, false)?; self.flush_intake(); let (staged, book, state) = (lock(&self.staged), read(&self.prices), self.state()); if let Some(front) = state.sealed.front() { if from < front.seq { return Err(RecordErr::Expired { oldest: format!("rc1.{:016x}.{}", self.node, front.seq) }); } } let (mut last_scanned, mut out) = (from, Vec::new()); for sealed in state.sealed.iter().filter(|s| s.seq >= from) { if out.len() >= max { break; } let next = sealed.seq + 1; last_scanned = next; if self.record_admits(&f, sealed) { let mut text = String::new(); self.record(&mut text, sealed, state.sealed_meta.get(&sealed.seq), &book, &staged); out.push((next, format!("rc1.{:016x}.{next}", self.node), text)); } } Ok((last_scanned, out)) }
+        pub(super) fn plane_rows_drained(&self) -> bool { self.flush_intake(); let q = lock(&self.plane_audit.0); q.queued.is_empty() && q.pending_intake_rows == 0 && q.active_drains == 0 && q.in_flight_rows == 0 && q.unpersisted_overflow == 0 }
     }
 
-    /// The notary's drain: the queued units sealed, then the plane audit rows they carried journaled, off the
-    /// request path (a sync journal write blocks the serving runtime's thread on its store round trips).
+    impl_one! {
+        /// Drains any units queued on the request path into `state`, waiting for any in-flight drain.
+        pub(super) fn flush_intake(&self) { if self.intake_len.load(Ordering::Acquire) == 0 && !self.intake_draining.load(Ordering::Acquire) { return; } let _drain = lock(&self.intake_drain); self.intake_draining.store(true, Ordering::Release); let batch = { let mut q = lock(&self.intake); self.intake_len.store(0, Ordering::Release); std::mem::replace(&mut *q, Vec::with_capacity(256)) }; if !batch.is_empty() { self.seal_batch(batch); } self.intake_draining.store(false, Ordering::Release); }
+    }
+
+    /// The notary's drain: the queued units sealed, then one batch of plane audit rows journaled off the request path.
     pub(super) async fn drain_intake(&self) {
+        let _ = self.drain_intake_step().await;
+    }
+
+    /// Returns `(ok, persisted_count)`: `ok` is `true` when the batch succeeded (or queue was empty).
+    pub(super) async fn drain_intake_step(&self) -> (bool, usize) {
+        const PLANE_BATCH: usize = 256;
         self.flush_intake();
         let rows = {
-            let mut active = lock(&self.plane_draining.0);
-            let rows = std::mem::take(&mut *lock(&self.plane_rows));
+            let mut q = lock(&self.plane_audit.0);
+            let take = q.queued.len().min(PLANE_BATCH);
+            let rows: Vec<PlaneRow> = q.queued.drain(..take).collect();
             if !rows.is_empty() {
-                *active += 1;
+                q.active_drains += 1;
+                q.in_flight_rows += rows.len();
             }
             rows
         };
         if rows.is_empty() {
-            return;
+            return (true, 0);
         }
-        struct Done<'a>(&'a (Mutex<usize>, std::sync::Condvar));
-        impl Drop for Done<'_> {
-            impl_one! { fn drop(&mut self) { *lock(&self.0 .0) -= 1; self.0 .1.notify_all(); } }
-        }
-        let _done = Done(&self.plane_draining);
-        for (idx, row) in rows.iter().enumerate() {
-            if let Err(why) = self.try_admin_typed_async(&plane_row(row)).await {
+        let mut guard = PlaneDrainGuard {
+            queue: &self.plane_audit,
+            rows,
+            done: 0,
+        };
+        while guard.done < guard.rows.len() {
+            let row = &guard.rows[guard.done];
+            if let Err(why) = self
+                .try_admin_op_async(&plane_row(row), Some(row.6))
+                .await
+            {
                 eprintln!(" WARN busbar: plane audit persist deferred: {why}");
-                self.requeue_plane_rows(&rows[idx..]);
-                break;
+                return (false, guard.done);
             }
+            guard.done += 1;
         }
+        (true, guard.done)
     }
 
-    fn requeue_plane_rows(&self, failed: &[PlaneRow]) {
-        const PLANE_ROWS_MAX: usize = 4096;
-        let mut q = lock(&self.plane_rows);
-        let mut combined = Vec::with_capacity((failed.len() + q.len()).min(PLANE_ROWS_MAX));
-        combined.extend(failed.iter().cloned());
-        combined.append(&mut *q);
-        if combined.len() > PLANE_ROWS_MAX {
-            let drop_n = combined.len() - PLANE_ROWS_MAX;
-            combined.drain(..drop_n);
-        }
-        *q = combined;
-    }
-
-    pub(super) fn try_drain_plane_rows(&self) -> Result<(), String> {
-        self.flush_intake();
-        loop {
-            let rows = std::mem::take(&mut *lock(&self.plane_rows));
-            if !rows.is_empty() {
-                for (idx, r) in rows.iter().enumerate() {
-                    if let Err(why) = self.try_admin_typed(&plane_row(r)) {
-                        self.requeue_plane_rows(&rows[idx..]);
-                        return Err(why);
-                    }
-                }
-                continue;
-            }
-            let mut active = lock(&self.plane_draining.0);
-            if *active == 0 {
-                return Ok(());
-            }
-            while *active > 0 {
-                active = self
-                    .plane_draining
-                    .1
-                    .wait(active)
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-            }
-        }
+    impl_one! {
+        pub(super) fn try_drain_plane_rows(&self) -> Result<(), String> { const PLANE_BATCH: usize = 256; self.flush_intake(); loop { let rows: Vec<PlaneRow> = { let mut q = lock(&self.plane_audit.0); let take = q.queued.len().min(PLANE_BATCH); let rows: Vec<PlaneRow> = q.queued.drain(..take).collect(); if !rows.is_empty() { q.active_drains += 1; q.in_flight_rows += rows.len(); } rows }; if !rows.is_empty() { let mut guard = PlaneDrainGuard { queue: &self.plane_audit, rows, done: 0 }; while guard.done < guard.rows.len() { let row = &guard.rows[guard.done]; self.try_admin_op(&plane_row(row), Some(row.6))?; guard.done += 1; } continue; } let mut q = lock(&self.plane_audit.0); if q.active_drains == 0 { return Ok(()); } while q.active_drains > 0 { q = self.plane_audit.1.wait(q).unwrap_or_else(std::sync::PoisonError::into_inner); } } }
     }
 
     impl_one! {
@@ -1330,92 +1365,27 @@ impl Ledger {
         fn export_tip(&self, chain: &chain::Chain) { let Some(sink) = self.audit_sink.load_full() else { return; }; if let Some(ev) = chain.event(chain.seq, self.boot_nonce.to_be_bytes()) { sink.send(ev); } }
     }
 
-    fn era_at(staged: &[prices::Entry], book: &prices::Book, at_ms: u64) -> Option<(u64, String)> {
-        if staged.is_empty() && book.entries.is_empty() {
-            return None;
-        }
+    fn entry_at<'a>(
+        staged: &'a [prices::Entry],
+        book: &'a prices::Book,
+        at_ms: u64,
+    ) -> Option<&'a prices::Entry> {
         staged
             .iter()
             .rev()
-            .find(|e| e.from <= at_ms)
-            .map(|e| {
-                let id = format!("{}{}", prices::VERSION_PREFIX, prices::id(&e.key));
-                (e.from, id)
-            })
-            .or_else(|| book.era(at_ms))
+            .find(|e| !e.voided && e.from <= at_ms && e.until.is_none_or(|u| at_ms < u))
+            .or_else(|| book.at(at_ms))
     }
 
-    fn record_money_rows(
-        &self,
-        state: &mut State,
-        cells: Vec<(money::Cell, i128)>,
-        uses: Vec<(money::Use, i128)>,
-        unit_day: u64,
-        era: &Option<(u64, String)>,
-        linked_ms: u64,
-        store: bool,
-    ) {
-        for (mut c, d) in cells {
-            if let Some((from, version)) = era {
-                (c.priced_from_ms, c.version) = (*from, version.clone());
-            }
-            let live = state.live_meter.entry(c.clone()).or_default();
-            *live = live.saturating_add(d.unsigned_abs());
-            if store {
-                let slot = state.pending.entry(money::Row::Meter(c)).or_default();
-                *slot = slot.saturating_add(d);
-                self.latch.stamp(linked_ms);
-            }
-        }
-        for (mut c, d) in uses {
-            if c.counter != money::Counter::Requests {
-                if let Some((_, version)) = era {
-                    c.era = format!("{unit_day}@{version}");
-                }
-            }
-            let by_bucket = state.live_use.entry(c.bucket.clone()).or_default();
-            let by_window = by_bucket.entry(c.window).or_default();
-            let live = by_window.entry(c.clone()).or_default();
-            *live = live.saturating_add(d.unsigned_abs());
-            if store {
-                let slot = state.pending.entry(money::Row::Use(c)).or_default();
-                *slot = slot.saturating_add(d);
-                self.latch.stamp(linked_ms);
-            }
-        }
-    }
-
-    /// Meters a durable run's single-billed `RunUsage` classes onto the payer's `/usage` and budget ledgers
-    /// without sealing a duplicate unit record or incrementing the request counter.
-    pub fn meter_run(&self, unit: &Unit, classes: &[(String, u64)]) {
-        let cells = money::run_cells_of(unit, classes);
-        let buckets = budget_buckets(
-            &self.tree().groups,
-            unit.group.as_deref(),
-            unit.key.as_deref(),
-            unit.arrived_ms / 1000,
-        );
-        let uses = money::run_uses_of(unit, classes, &buckets);
-        if cells.is_empty() && uses.is_empty() {
-            return;
-        }
-        let linked_ms = now_ms();
-        let unit_day = (unit.arrived_ms / 1000) / DAY_S * DAY_S;
-        let era = Self::era_at(&lock(&self.staged), &read(&self.prices), linked_ms);
-        let mut state = self.state();
-        self.record_money_rows(
-            &mut state,
-            cells,
-            uses,
-            unit_day,
-            &era,
-            linked_ms,
-            self.latch.live(),
-        );
+    impl_one! {
+        fn record_money_rows(&self, state: &mut State, cells: Vec<(money::Cell, i128)>, uses: Vec<(money::Use, i128)>, unit_day: u64, era: &Option<(u64, String)>, linked_ms: u64, store: bool) { for (mut c, d) in cells { if let Some((from, version)) = era { (c.priced_from_ms, c.version) = (*from, version.clone()); } let live = state.live_meter.entry(c.clone()).or_default(); *live = live.saturating_add(d.unsigned_abs()); if store { let slot = state.pending.entry(money::Row::Meter(c)).or_default(); *slot = slot.saturating_add(d); self.latch.stamp(linked_ms); } } for (mut c, d) in uses { if c.counter != money::Counter::Requests { if let Some((_, version)) = era { c.era = format!("{unit_day}@{version}"); } } let live = state.live_use.entry(c.bucket.clone()).or_default().entry(c.window).or_default().entry(c.clone()).or_default(); *live = live.saturating_add(d.unsigned_abs()); if store { let slot = state.pending.entry(money::Row::Use(c)).or_default(); *slot = slot.saturating_add(d); self.latch.stamp(linked_ms); } } }
+        /// Atomically checks billing availability, invokes `claim` to take one-time `RunUsage` ownership, and meters its rows under the ledger state lock.
+        pub(crate) fn try_admit_and_meter_run(&self, claim: impl FnOnce() -> Option<(Unit, Vec<(String, u64)>)>) -> Result<(), ()> { let (tree, staged, book, mut state) = (self.tree(), lock(&self.staged), read(&self.prices), self.state()); if self.money_unavailable() { return Err(()); } let Some((unit, classes)) = claim() else { return Ok(()); }; let cells = money::run_cells_of(&unit, &classes); let buckets = budget_buckets(&tree.groups, unit.group.as_deref(), unit.key.as_deref(), unit.arrived_ms / 1000); let uses = money::run_uses_of(&unit, &classes, &buckets); if cells.is_empty() && uses.is_empty() { return Ok(()); } let linked_ms = now_ms(); let price_ms = if unit.arrived_ms != 0 { unit.arrived_ms } else { linked_ms }; let unit_day = (unit.arrived_ms / 1000) / DAY_S * DAY_S; let era = Self::entry_at(&staged, &book, price_ms).map(|e| (e.from, format!("{}{}", prices::VERSION_PREFIX, prices::id(&e.key)))); self.record_money_rows(&mut state, cells, uses, unit_day, &era, linked_ms, self.latch.live()); Ok(()) }
     }
 
     /// Prices, links, meters, and records a batch of ended units under a single `state` lock acquisition.
-    fn seal_batch(&self, batch: Vec<(Unit, u64)>) {
+    fn seal_batch(&self, batch: Vec<(Unit, u64, usize)>) {
+        let accounted_intake: usize = batch.iter().map(|(_, _, n)| *n).sum();
         let (tree, staged, prices_book, cards, declared) = (
             self.tree(),
             lock(&self.staged),
@@ -1424,8 +1394,7 @@ impl Ledger {
             read(&self.attributes),
         );
         let mut prepared = Vec::with_capacity(batch.len());
-        for (mut unit, linked_ms) in batch {
-            let (fee_count, costs) = price_with(&cards, &unit);
+        for (mut unit, linked_ms, _) in batch {
             for attribute in declared.iter().filter(|a| a.instance == unit.instance) {
                 let value = if attribute.served {
                     unit.member.as_ref()
@@ -1437,14 +1406,31 @@ impl Ledger {
                         .push((attribute.name.clone(), value.clone()));
                 }
             }
-            let era = Self::era_at(&staged, &prices_book, linked_ms);
+            let price_ms = if unit.arrived_ms != 0 {
+                unit.arrived_ms
+            } else {
+                linked_ms
+            };
+            // Resolve ONE arrival-time entry across staged & committed; never fall back to current cards when
+            // a selected historical entry explicitly lacks a sheet for this plane, and lock sealed request fees.
+            let arrival_entry = Self::entry_at(&staged, &prices_book, price_ms);
+            let era = arrival_entry.map(|e| (e.from, format!("{}{}", prices::VERSION_PREFIX, prices::id(&e.key))));
+            let (fee_count, costs, sealed_rate_ver) = seal_arrival_price(&mut unit, arrival_entry, &cards);
             let buckets = budget_buckets(
                 &tree.groups,
                 unit.group.as_deref(),
                 unit.key.as_deref(),
                 unit.arrived_ms / 1000,
             );
-            prepared.push((unit, linked_ms, fee_count, costs, era, buckets));
+            prepared.push((
+                unit,
+                linked_ms,
+                fee_count,
+                costs,
+                sealed_rate_ver,
+                era,
+                buckets,
+            ));
         }
         drop((prices_book, staged, tree, declared, cards));
         // PERF-1-AUDIT C.2: a unit's plane-emitted audit evidence is queued before its sealed record, and journaled by
@@ -1463,30 +1449,70 @@ impl Ledger {
                     _ => "rejected",
                 };
                 let (who, id, at) = (actor.to_owned(), unit_id.clone(), unit.instance.clone());
-                rows.push((outcome, action.clone(), resource.clone(), who, id, at));
+                rows.push((
+                    outcome,
+                    action.clone(),
+                    resource.clone(),
+                    who,
+                    id,
+                    at,
+                    self.next_audit_op_id(),
+                ));
             }
         }
-        if self.notary_live.load(Ordering::Acquire) && self.journal_has_store() {
-            lock(&self.plane_rows).append(&mut rows);
+        let mut intake_released = false;
+        if self.notary_live.load(Ordering::Acquire) && self.journal_has_store() && !rows.is_empty() {
+            let overflow = {
+                let mut q = lock(&self.plane_audit.0);
+                q.pending_intake_rows = q.pending_intake_rows.saturating_sub(accounted_intake);
+                intake_released = true;
+                let room =
+                    PLANE_ROWS_MAX.saturating_sub(q.queued.len().saturating_add(q.in_flight_rows));
+                if rows.len() <= room {
+                    q.queued.append(&mut rows);
+                    None
+                } else {
+                    let overflow = rows.split_off(room);
+                    q.queued.append(&mut rows);
+                    q.active_drains += 1;
+                    q.in_flight_rows += overflow.len();
+                    Some(overflow)
+                }
+            };
+            if let Some(taken) = overflow {
+                let mut guard = PlaneDrainGuard {
+                    queue: &self.plane_audit,
+                    rows: taken,
+                    done: 0,
+                };
+                while guard.done < guard.rows.len() {
+                    let row = &guard.rows[guard.done];
+                    if self.try_admin_op(&plane_row(row), Some(row.6)).is_err() {
+                        break;
+                    }
+                    guard.done += 1;
+                }
+            }
         }
         rows.iter()
             .for_each(|row| self.admin_typed(&plane_row(row)));
+        if !intake_released && accounted_intake > 0 {
+            let mut q = lock(&self.plane_audit.0);
+            q.pending_intake_rows = q.pending_intake_rows.saturating_sub(accounted_intake);
+        }
         let store = self.latch.live();
         let reg = crate::metrics::registry();
         let record_metrics = !reg.is_off();
         let (hub, mut emitted) = (self.exports.load_full(), Vec::new());
         let mut state = self.state();
-        for (unit, chained_ms, fee_count, costs, era, buckets) in prepared {
-            state.seq += 1;
-            let sealed = Sealed {
-                seq: state.seq,
+        for (unit, chained_ms, fee_count, costs, sealed_rate_ver, era, buckets) in prepared {
+            let mut sealed = Sealed {
+                seq: 0,
                 unit,
                 fee_count,
                 costs,
             };
-            if state.chain.link_unit(&sealed, self.node, chained_ms) {
-                self.export_tip(&state.chain);
-            }
+            let linked = state.chain.link_unit(&sealed, self.node, chained_ms);
             let unit_day = (sealed.unit.arrived_ms / 1000) / DAY_S * DAY_S;
             let (cells, uses) = (money::cells_of(&sealed), money::uses_of(&sealed, &buckets));
             self.record_money_rows(&mut state, cells, uses, unit_day, &era, chained_ms, store);
@@ -1555,14 +1581,20 @@ impl Ledger {
                     }
                 }
             }
-            let sealed = Arc::new(sealed);
-            if hub.is_some() && sealed.unit.instance != ADMIN {
-                emitted.push(Arc::clone(&sealed));
+            if let Some((chain_seq, linked_hash)) = linked {
+                self.export_tip(&state.chain);
+                state.seq += 1;
+                sealed.seq = state.seq;
+                let era_wall = if sealed.unit.arrived_ms != 0 { sealed.unit.arrived_ms } else { era.as_ref().map_or(chained_ms, |(from, _)| *from) };
+                let meta = SealedMeta { rate_ver: sealed_rate_ver, era_ver: era.map(|(_, v)| v), era_wall, chain_seq, hash: body::hex(&linked_hash) };
+                state.sealed_meta.insert(sealed.seq, meta.clone());
+                let sealed = Arc::new(sealed);
+                if hub.is_some() && sealed.unit.instance != ADMIN { emitted.push((Arc::clone(&sealed), meta)); }
+                if state.sealed.len() >= RECORDS_MAX {
+                    if let Some(evicted) = state.sealed.pop_front() { state.sealed_meta.remove(&evicted.seq); }
+                }
+                state.sealed.push_back(sealed);
             }
-            if state.sealed.len() >= RECORDS_MAX {
-                state.sealed.pop_front();
-            }
-            state.sealed.push_back(sealed);
         }
         if record_metrics {
             let now = std::time::Instant::now();
@@ -1575,89 +1607,95 @@ impl Ledger {
             }
         }
         drop(state);
-        // Rendered off the ledger lock: the correlation id written first, then the record (its opening brace cut).
-        for (hub, sealed) in emitted
-            .iter()
-            .filter_map(|s| hub.as_deref().map(|h| (h, s)))
-        {
-            let mut line = String::with_capacity(832);
-            let _ = write!(
-                line,
-                r#"{{"correlation_id":"r_{:016x}","#,
-                sealed.unit.request_id
-            );
-            let at = line.len();
-            self.record(&mut line, sealed);
-            if line.as_bytes().get(at) == Some(&b'{') {
-                line.remove(at);
-                hub.emit_stream(busbar_plugin_sdk::export::STREAM_LOGS, line.into_bytes());
-            }
-            if hub.has_traces() {
-                emit_unit_traces(hub, &sealed.unit);
+        if !emitted.is_empty() {
+            let (staged, book) = (lock(&self.staged), read(&self.prices));
+            // Rendered off the ledger lock: the correlation id written first, then the record (its opening brace cut).
+            for (hub, (sealed, meta)) in emitted
+                .iter()
+                .filter_map(|s| hub.as_deref().map(|h| (h, s)))
+            {
+                let mut line = String::with_capacity(832);
+                let _ = write!(
+                    line,
+                    r#"{{"correlation_id":"r_{:016x}","#,
+                    sealed.unit.request_id
+                );
+                let at = line.len();
+                self.record(&mut line, sealed, Some(meta), &book, &staged);
+                if line.as_bytes().get(at) == Some(&b'{') {
+                    line.remove(at);
+                    hub.emit_stream(busbar_plugin_sdk::export::STREAM_LOGS, line.into_bytes());
+                }
+                if hub.has_traces() {
+                    emit_unit_traces(hub, &sealed.unit);
+                }
             }
         }
         self.records_notify.notify_waiters();
     }
 
-    /// Audit (step 10): the unit is priced and sealed.
-    pub fn seal(&self, unit: Unit) {
-        let linked_ms = if unit.arrived_ms != 0 {
-            unit.arrived_ms.saturating_add(unit.total_us / 1000)
-        } else {
-            now_ms()
-        };
-        if !self.notary_live.load(Ordering::Acquire) {
-            self.seal_batch(vec![(unit, linked_ms)]);
-            return;
-        }
-        let overflow = {
-            let mut q = lock(&self.intake);
-            q.push((unit, linked_ms));
-            let len = q.len();
-            self.intake_len.store(len, Ordering::Release);
-            len >= INTAKE_MAX
-        };
-        if overflow {
-            self.flush_intake();
-        } else {
-            self.records_notify.notify_waiters();
-        }
+    impl_one! {
+        /// Audit (step 10): the unit is priced and sealed.
+        pub fn seal(&self, unit: Unit) { self.seal_with_slots(unit, 0); }
+        /// Audit (step 10) transferring `held_slots` pre-reserved plane-audit slots atomically into intake.
+        pub(crate) fn seal_with_slots(&self, unit: Unit, held_slots: usize) { let linked_ms = if unit.arrived_ms != 0 { unit.arrived_ms.saturating_add(unit.total_us / 1000) } else { now_ms() }; if !self.notary_live.load(Ordering::Acquire) { self.release_plane_slots(held_slots); self.seal_batch(vec![(unit, linked_ms, 0)]); return; } let needed = if self.journal_has_store() { unit.plane_audits.len() } else { 0 }; let accounted = if held_slots > 0 || needed > 0 { let mut q = lock(&self.plane_audit.0); q.reserved_slots = q.reserved_slots.saturating_sub(held_slots); if needed == 0 { Some(0) } else if q.accounted().saturating_add(needed) <= PLANE_ROWS_MAX { q.pending_intake_rows += needed; Some(needed) } else { None } } else { Some(0) }; let Some(accounted) = accounted else { self.seal_batch(vec![(unit, linked_ms, 0)]); return; }; let overflow = { let mut q = lock(&self.intake); q.push((unit, linked_ms, accounted)); let len = q.len(); self.intake_len.store(len, Ordering::Release); len >= INTAKE_MAX }; if overflow { self.flush_intake(); } else { self.records_notify.notify_waiters(); } }
     }
 
     /// `GET /records?wait=<1..=30>`: waits up to `wait_secs` for a matching sealed record to appear.
-    pub async fn records_wait(
+    pub async fn records_wait_checked(
         &self,
         query: &str,
         wait_secs: u64,
-    ) -> Result<String, (&'static str, &'static str)> {
+    ) -> Result<String, RecordErr> {
         let deadline =
             tokio::time::Instant::now() + std::time::Duration::from_secs(wait_secs.min(30));
         loop {
             let notified = self.records_notify.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
-            let page = self.records(query)?;
-            if !page.contains(r#""items":[]"#) {
-                return Ok(page);
-            }
-            let now = tokio::time::Instant::now();
-            if now >= deadline {
+            let (page, count) = self.records_page(query)?;
+            if count > 0 || tokio::time::Instant::now() >= deadline {
                 return Ok(page);
             }
             let slice = deadline
-                .saturating_duration_since(now)
+                .saturating_duration_since(tokio::time::Instant::now())
                 .min(std::time::Duration::from_millis(200));
             let _ = tokio::time::timeout(slice, notified).await;
         }
     }
 
-    /// `GET /records`: one page of the sealed units, oldest first, that the query's filters admit,
-    /// from its `cursor` on, at most its `limit`. `Err`: the query is refused.
-    pub fn records(&self, query: &str) -> Result<String, (&'static str, &'static str)> {
+    pub async fn records_wait(
+        &self,
+        query: &str,
+        wait_secs: u64,
+    ) -> Result<String, (&'static str, &'static str)> {
+        self.records_wait_checked(query, wait_secs)
+            .await
+            .map_err(|e| e.as_static_pair())
+    }
+
+    impl_one! {
+        pub fn records_checked(&self, query: &str) -> Result<String, RecordErr> { self.records_page(query).map(|(page, _)| page) }
+        pub fn records(&self, query: &str) -> Result<String, (&'static str, &'static str)> { self.records_checked(query).map_err(|e| e.as_static_pair()) }
+    }
+
+    fn records_page(&self, query: &str) -> Result<(String, usize), RecordErr> {
         let (limit, cursor, f) = self.parse_records_query(query, true)?;
-        let from = cursor.unwrap_or(1);
         self.flush_intake();
-        let state = self.state();
+        let (staged, book, state) = (lock(&self.staged), read(&self.prices), self.state());
+        let from = match cursor {
+            Some(pos) => {
+                if let Some(front) = state.sealed.front() {
+                    if pos < front.seq {
+                        return Err(RecordErr::Expired {
+                            oldest: format!("rc1.{:016x}.{}", self.node, front.seq),
+                        });
+                    }
+                }
+                pos
+            }
+            None => Self::seek_from_ms(&state.sealed, f.from_ms),
+        };
         let mut items = String::new();
         let (mut count, mut next, mut complete) = (0usize, from, true);
         for sealed in state.sealed.iter().filter(|s| s.seq >= from) {
@@ -1670,19 +1708,35 @@ impl Ledger {
                 if count > 0 {
                     items.push(',');
                 }
-                self.record(&mut items, sealed);
+                self.record(
+                    &mut items,
+                    sealed,
+                    state.sealed_meta.get(&sealed.seq),
+                    &book,
+                    &staged,
+                );
                 count += 1;
             }
         }
-        drop(state);
-        Ok(format!(
+        drop((state, book, staged));
+        let page = format!(
             r#"{{"source":{{"deployment_id":null,"node_id":"node_{:016x}","process_boot_nonce":"{:032x}"}},"items":[{items}],"next_cursor":"rc1.{:016x}.{next}","complete":{complete}}}"#,
             self.node, self.boot_nonce, self.node
-        ))
+        );
+        Ok((page, count))
     }
 
-    /// One unit record in rc1's `UnitRecord` shape (every member stated on every plane).
-    fn record(&self, out: &mut String, sealed: &Sealed) {
+    /// Builds the `UnitRecord` JSON body (without trailing `"hash"` / closing brace).
+    fn record_body(
+        &self,
+        sealed: &Sealed,
+        chain_seq: u64,
+        fee_count: u32,
+        spend_total: Option<u128>,
+        rate_ver: Option<&str>,
+        priced_by: Option<&str>,
+        is_priced: bool,
+    ) -> String {
         let unit = &sealed.unit;
         let mut body = String::with_capacity(768);
         let minted = match &unit.minted_via {
@@ -1701,13 +1755,13 @@ impl Ledger {
         let _ = write!(
             body,
             r#"{{"schema":"{SCHEMA}","seq":"{}","unit":"node_{:016x}.{:032x}.{}","unit_key":"{}","arrived_at_ms":{},"arrived_at_precision":"ms","op_class":"{op_cls}","category":"{cat}","kind":{},"instance":{},"target":{},"provider":{},"group":{},"key":{},"minted_via":{minted},"delegate":null,"user":null,"labels":{{}},"attributes":{},"outcome":"{}","finish":"{}","reason":"#,
-            sealed.seq,
+            chain_seq,
             self.node,
             self.boot_nonce,
             unit.request_id,
             unit.request_id,
             unit.arrived_ms,
-            quote(&unit.instance),
+            opt(self.kind_for_instance(&unit.instance).as_deref()),
             quote(&unit.instance),
             opt(target(unit).as_deref()),
             opt(unit.provider.as_deref()),
@@ -1764,37 +1818,23 @@ impl Ledger {
                 decimal(u128::from(micros), MICROS)
             );
         }
-        let spend = sealed
-            .costs
-            .as_ref()
-            .map(|(_, t)| quote(&decimal(*t, 1000)));
+        let spend = spend_total.map(|t| quote(&decimal(t, 1000)));
         let _ = write!(
             body,
-            r#"}},"fee_count":{}}},"spend_micros":{},"rate_card_version":null,"priced_by":null,"priced":{}"#,
-            sealed.fee_count,
+            r#"}},"fee_count":{fee_count}}},"spend_micros":{},"rate_card_version":{},"priced_by":{},"priced":{is_priced}"#,
             spend.as_deref().unwrap_or("null"),
-            sealed.costs.is_some(),
+            opt(rate_ver),
+            opt(priced_by),
         );
-        let hash = busbar_crypto::sha256(body.as_bytes());
-        let _ = write!(out, r#"{body},"hash":"{}"}}"#, body::hex(&hash));
+        body
     }
 
-    /// `GET /usage`: today's (UTC) bucket: the total, each member's and each key's requests and spend, and each
-    /// class's count and cost. A refused unit is no request of it. `name_of` names a key id.
-    /// `GET /usage`: today's metering bucket aggregated by member and key.
-    pub fn usage(&self, name_of: &dyn Fn(&str) -> Option<String>) -> String {
-        self.flush_intake();
-        let now = now_ms() / 1000;
-        let start = now / DAY_S * DAY_S;
-        let cells = {
-            let state = self.state();
-            meter_cells(&state)
-                .filter(|(cell, _)| cell.day == start)
-                .map(|(cell, n)| (cell.clone(), n))
-                .collect::<Vec<_>>()
-        };
-        let (book, cards) = (read(&self.prices), read(&self.cards));
-        self.render_usage(now, start, &cells, &book, &cards, name_of)
+    impl_one! {
+        fn record(&self, out: &mut String, sealed: &Sealed, meta: Option<&SealedMeta>, book: &prices::Book, staged: &[prices::Entry]) { let unit = &sealed.unit; let sealed_rate_ver = meta.and_then(|m| m.rate_ver.as_deref()); let (fee_count, spend_total, priced_by, is_priced) = if let Some((ver, wall)) = unit.money.then(|| meta.and_then(|m| m.era_ver.as_deref().map(|v| (v, m.era_wall)))).flatten() { match lookup_sheet(book, staged, ver, wall, &unit.instance) { SheetLookup::Sheet(sheet, key) => { let (_, costs) = price_with(&[(unit.instance.clone(), sheet)], unit); (sealed.fee_count, costs.as_ref().map(|(_, t)| *t), costs.as_ref().map(|_| body::hex(&key)), costs.is_some()) } SheetLookup::UnpricedPlane(_) => (sealed.fee_count, None, None, false), SheetLookup::NoHistory => (sealed.fee_count, sealed.costs.as_ref().map(|(_, t)| *t), sealed_rate_ver.filter(|_| sealed.costs.is_some()).map(str::to_owned), sealed.costs.is_some()) } } else { (sealed.fee_count, sealed.costs.as_ref().map(|(_, t)| *t), sealed_rate_ver.filter(|_| sealed.costs.is_some()).map(str::to_owned), sealed.costs.is_some()) }; let chain_seq = meta.map_or(sealed.seq, |m| m.chain_seq); let body = self.record_body(sealed, chain_seq, fee_count, spend_total, sealed_rate_ver, priced_by.as_deref(), is_priced); let hash = meta.map_or_else(|| body::hex(&busbar_crypto::sha256(body.as_bytes())), |m| m.hash.clone()); let _ = write!(out, r#"{body},"hash":"{hash}"}}"#); }
+    }
+
+    impl_one! {
+        pub fn usage(&self, name_of: &dyn Fn(&str) -> Option<String>) -> String { self.flush_intake(); let now = now_ms() / 1000; let start = now / DAY_S * DAY_S; let cells = { let state = self.state(); meter_cells(&state).filter(|(cell, _)| cell.day == start).map(|(cell, n)| (cell.clone(), n)).collect::<Vec<_>>() }; let (staged, book, cards) = (lock(&self.staged), read(&self.prices), read(&self.cards)); self.render_usage((now, start), &cells, (&book, &staged, &cards), false, name_of).unwrap_or_default() }
     }
 
     /// `GET /usage?window=...&as_of=...`: validates `window` / `as_of`, reloads evicted days from
@@ -1804,71 +1844,123 @@ impl Ledger {
         store: Option<&crate::store::CoreStore>,
         query: &str,
         name_of: &dyn Fn(&str) -> Option<String>,
-    ) -> Result<String, (&'static str, &'static str)> {
+    ) -> Result<String, (&'static str, String)> {
         self.flush_intake();
         let now = now_ms() / 1000;
         let current_day = now / DAY_S * DAY_S;
-        let (start, as_of) = parse_usage_query(query, current_day)?;
-        let book = {
-            let guard = read(&self.prices);
-            match as_of {
-                Some(key) => guard.at_boundary(key).ok_or((
-                    "invalid_query_value",
-                    "as_of: unknown rate-card history key",
-                ))?,
-                None => guard.clone(),
-            }
-        };
-        let (has_own, mut cells) = {
-            let state = self.state();
-            let has_own = state.live_meter.keys().any(|c| c.day == start);
-            let mut cells: Vec<(money::Cell, u128)> = state
-                .live_meter
-                .iter()
-                .filter(|(c, _)| c.day == start)
-                .map(|(c, n)| (c.clone(), *n))
-                .collect();
-            if start == current_day {
-                cells.extend(
-                    state
-                        .past
-                        .iter()
-                        .filter(|(c, _)| c.day == start)
-                        .map(|(c, n)| (c.clone(), *n)),
-                );
-            }
-            (has_own, cells)
-        };
-        if start < current_day {
-            if let Some(store) = store {
-                let own = if has_own { self.node } else { 0 };
-                let stored = money::hydrate_day(store, start, own).await.map_err(|_| {
-                    (
-                        "store_unavailable",
-                        "failed to load historical metering day",
-                    )
+        let (start, as_of) =
+            parse_usage_query(query, current_day).map_err(|(r, m)| (r, m.to_owned()))?;
+        let bounded = as_of.is_some();
+        // RM15 + P2-M12: refresh rate-card book from Store on explicit historical queries; fail 503 on Store error
+        // and resolve bounded queries against the freshly loaded request-local snapshot.
+        let bounded_book = match (as_of, store) {
+            (Some(key), Some(store)) => {
+                let fresh = prices::read(store).await.map_err(|_| {
+                    ("store_unavailable", "failed to load rate-card history".to_owned())
                 })?;
-                let mut merged: BTreeMap<money::Cell, u128> = stored;
-                for (c, n) in cells {
-                    let slot = merged.entry(c).or_default();
-                    *slot = slot.saturating_add(n);
-                }
-                cells = merged.into_iter().collect();
+                let bounded_book = fresh.at_boundary(key).ok_or_else(|| {
+                    ("invalid_query_value", "as_of: unknown rate-card history key".to_owned())
+                })?;
+                self.publish_prices(fresh);
+                Some(bounded_book)
             }
+            (Some(key), None) => Some(read(&self.prices).at_boundary(key).ok_or_else(|| {
+                ("invalid_query_value", "as_of: unknown rate-card history key".to_owned())
+            })?),
+            (None, _) => None,
+        };
+        let mut cells: Option<Vec<(money::Cell, u128)>> = None;
+        for _ in 0..4 {
+            let (epoch0, committing0, has_own, evicted_before, snap) = {
+                let state = self.state();
+                let has_own = state.live_meter.keys().any(|c| c.day == start);
+                let mut snap: Vec<(money::Cell, u128)> = state
+                    .live_meter
+                    .iter()
+                    .filter(|(c, _)| c.day == start)
+                    .map(|(c, n)| (c.clone(), *n))
+                    .collect();
+                if start == current_day {
+                    snap.extend(
+                        state
+                            .past
+                            .iter()
+                            .filter(|(c, _)| c.day == start)
+                            .map(|(c, n)| (c.clone(), *n)),
+                    );
+                }
+                (
+                    state.money_commit_epoch,
+                    state.money_committing,
+                    has_own,
+                    state.evicted_before_day,
+                    snap,
+                )
+            };
+            if start < current_day {
+                if let Some(store) = store {
+                    // M3 + RH15 + P2-H12/H13: refuse ambiguous snapshots during unresolved evicted commits and retry on epoch changes.
+                    let own = if has_own && start >= evicted_before {
+                        self.node
+                    } else {
+                        0
+                    };
+                    if own == 0 && committing0 {
+                        busbar_host::carriers::sleep(std::time::Duration::from_millis(25)).await;
+                        continue;
+                    }
+                    let stored = money::hydrate_day(store, start, own).await.map_err(|_| {
+                        (
+                            "store_unavailable",
+                            "failed to load historical metering day".to_owned(),
+                        )
+                    })?;
+                    {
+                        let state = self.state();
+                        if state.money_commit_epoch != epoch0
+                            || (own == 0 && state.money_committing)
+                        {
+                            continue;
+                        }
+                    }
+                    let mut merged: BTreeMap<money::Cell, u128> = stored;
+                    for (c, n) in snap {
+                        let slot = merged.entry(c).or_default();
+                        *slot = slot.saturating_add(n);
+                    }
+                    cells = Some(merged.into_iter().collect());
+                    break;
+                }
+            }
+            cells = Some(snap);
+            break;
         }
+        let Some(cells) = cells else {
+            return Err((
+                "store_unavailable",
+                "historical metering commit in progress; retry".to_owned(),
+            ));
+        };
+        let (book, staged) = match bounded_book {
+            Some(b) => (b, Vec::new()),
+            None => {
+                let st = lock(&self.staged);
+                let bk = read(&self.prices);
+                (bk.clone(), st.clone())
+            }
+        };
         let cards = read(&self.cards);
-        Ok(self.render_usage(now, start, &cells, &book, &cards, name_of))
+        self.render_usage((now, start), &cells, (&book, &staged, &cards), bounded, name_of)
     }
 
     fn render_usage(
         &self,
-        now: u64,
-        start: u64,
+        (now, start): (u64, u64),
         cells: &[(money::Cell, u128)],
-        book: &prices::Book,
-        cards: &[(String, RateCard)],
+        (book, staged, cards): (&prices::Book, &[prices::Entry], &[(String, RateCard)]),
+        bounded: bool,
         name_of: &dyn Fn(&str) -> Option<String>,
-    ) -> String {
+    ) -> Result<String, (&'static str, String)> {
         let mut total = Tally::default();
         let mut members: BTreeMap<(String, String, String), Tally> = BTreeMap::new();
         let mut keys: BTreeMap<String, Tally> = BTreeMap::new();
@@ -1876,22 +1968,18 @@ impl Ledger {
         for (cell, n) in cells {
             let n = *n;
             let (instance, member, provider) = cell.member();
-            let cost =
-                match book.sheet_with_key(&cell.version, cell.day.saturating_mul(1000), instance) {
-                    Some((sheet, entry_key)) => {
-                        max_key = Some(max_key.map_or(entry_key, |prev| prev.max(entry_key)));
-                        price_sheet(&sheet, member, &cell.counter, n)
-                    }
-                    None => priced(cards, cell, n),
-                };
-            total.add_cell(cell, n, cost);
-            if !member.is_empty() {
-                let at = (instance.to_owned(), member.to_owned(), provider.to_owned());
-                members.entry(at).or_default().add_cell(cell, n, cost);
-            }
+            // RH11: resolve at the cell's own pricing instant (`priced_from_ms`), never collapsing to midnight.
+            let wall = cell.day.saturating_mul(1000).max(cell.priced_from_ms);
+            let cost = price_usage_cell(book, staged, cards, bounded, cell, wall, n, &mut max_key)?;
+            total.add_cell_scaled(cell, n, cost);
+            let at = (instance.to_owned(), member.to_owned(), provider.to_owned());
+            members
+                .entry(at)
+                .or_default()
+                .add_cell_scaled(cell, n, cost);
             keys.entry(cell.key_id.clone())
                 .or_default()
-                .add_cell(cell, n, cost);
+                .add_cell_scaled(cell, n, cost);
         }
         let rate_ver = max_key.map_or_else(|| "null".to_owned(), |k| quote(&body::hex(&k)));
         let mut out = format!(
@@ -1909,12 +1997,14 @@ impl Ledger {
                 quote(member),
                 quote(provider)
             );
-            let served = declared
-                .iter()
-                .filter(|a| a.served && a.instance == *instance);
-            for (at, attribute) in served.enumerate() {
-                let comma = if at == 0 { "" } else { "," };
-                let _ = write!(out, "{comma}{}:{}", quote(&attribute.name), quote(member));
+            if !member.is_empty() {
+                let served = declared
+                    .iter()
+                    .filter(|a| a.served && a.instance == *instance);
+                for (at, attribute) in served.enumerate() {
+                    let comma = if at == 0 { "" } else { "," };
+                    let _ = write!(out, "{comma}{}:{}", quote(&attribute.name), quote(member));
+                }
             }
             out.push_str("},");
             tally.write_members(&mut out);
@@ -1953,246 +2043,51 @@ impl Ledger {
             others.write(&mut out);
         }
         out.push('}');
-        out
+        Ok(out)
     }
 
-    /// `GET /keys/{id}/usage`: the key's requests and spend (in minor units) over rc1's `total` window (every unit
-    /// held; a refused unit is no request of it).
-    pub fn key_usage(&self, id: &str, group: Option<&str>) -> String {
-        self.flush_intake();
-        let (sums, book, state, cards) = (
-            self.sums(),
-            read(&self.prices),
-            self.state(),
-            read(&self.cards),
-        );
-        // rc1's reader of the `total` period: the key's own bucket at its lifetime window 0, every node's committed
-        // cells and this one's, priced at the dated rate card when recorded.
-        let spend = use_sum(&state, id, 0, true, &|c, n| {
-            priced_use_in(&book, &cards, c, n)
-        });
-        drop((cards, book));
-        let requests = use_sum(&state, id, 0, true, &requests_of);
-        let mut out = format!(
-            r#"{{"id":{},"budget_period":"total","window_start":0,"as_of":{},"group":{},"spend_cents":{},"units":"#,
-            quote(id),
-            now_ms() / 1000,
-            opt(group),
-            spend / NANOS_PER_MINOR,
-        );
-        units(&mut out, &sums, |unit| {
-            use_sum(&state, id, 0, true, &|c, n| units_in(&sums, c, n, unit))
-        });
-        drop((state, sums));
-        let _ = write!(out, r#","requests":{requests},"rate_headroom":null}}"#);
-        out
+    impl_one! {
+        pub fn try_key_usage(&self, id: &str, group: Option<&str>) -> Result<String, (&'static str, String)> { self.flush_intake(); let (sums, staged, book, state, cards) = (self.sums(), lock(&self.staged), read(&self.prices), self.state(), read(&self.cards)); let spend = try_use_sum_priced(&state, id, 0, true, &book, &staged, &cards)?; drop((cards, book, staged)); let requests = use_sum(&state, id, 0, true, &requests_of); let mut out = format!(r#"{{"id":{},"budget_period":"total","window_start":0,"as_of":{},"group":{},"spend_cents":{},"units":"#, quote(id), now_ms() / 1000, opt(group), spend / NANOS_PER_MINOR); units(&mut out, &sums, |unit| use_sum(&state, id, 0, true, &|c, n| units_in(&sums, c, n, unit))); drop((state, sums)); let _ = write!(out, r#","requests":{requests},"rate_headroom":null}}"#); Ok(out) }
+        pub fn key_usage(&self, id: &str, group: Option<&str>) -> String { self.try_key_usage(id, group).unwrap_or_default() }
+        pub fn ledger_totals(&self) -> String { let (rows, refused) = self.reconciliation_and_totals(); format!(r#"{{"rows":[{}],"refused":[{}]}}"#, rows.join(","), refused.join(",")) }
+        pub fn ledger_reconciliation(&self) -> String { let (_, refused) = self.reconciliation_and_totals(); format!(r#"{{"holds":{},"discrepancies":[],"refused":[{}]}}"#, refused.is_empty(), refused.join(",")) }
     }
 
-    fn reconciliation_and_totals(&self) -> (Vec<String>, Vec<String>) {
-        self.flush_intake();
-        let (book, state, cards) = (read(&self.prices), self.state(), read(&self.cards));
-        let mut buckets: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
-        for (b, wins) in state.budgets.iter().chain(state.live_use.iter()) {
-            if !b.starts_with("group:") && wins.contains_key(&0) {
-                buckets.insert(b.as_str());
-            }
-        }
-        let (mut rows, mut refused) = (Vec::new(), Vec::new());
-        for bucket in buckets {
-            let (mut nanos, mut fees, mut bad) = (0u128, 0u64, None::<(&str, String)>);
-            let iter = state
-                .budgets
-                .get(bucket)
-                .and_then(|w| w.get(&0))
-                .into_iter()
-                .flatten()
-                .chain(
-                    state
-                        .live_use
-                        .get(bucket)
-                        .and_then(|w| w.get(&0))
-                        .into_iter()
-                        .flatten(),
-                );
-            for (c, &n) in iter {
-                match &c.counter {
-                    money::Counter::Requests => {}
-                    money::Counter::Billable => {
-                        fees = fees.saturating_add(u64::try_from(n).unwrap_or(u64::MAX));
-                        nanos = nanos.saturating_add(priced_use_in(&book, &cards, c, n));
-                    }
-                    money::Counter::Unit(_) if c.member().1.is_empty() => {
-                        fees = fees.saturating_add(u64::try_from(n / MICROS).unwrap_or(u64::MAX));
-                        nanos = nanos.saturating_add(priced_use_in(&book, &cards, c, n));
-                    }
-                    money::Counter::Unit(_) => {
-                        let (instance, member) = c.member();
-                        let sheet = use_sheet(&book, &cards, c, instance);
-                        let missing = sheet
-                            .as_ref()
-                            .is_some_and(|s| !s.lanes.is_empty() && s.lane(member).is_none());
-                        if n > 0 && missing {
-                            bad.get_or_insert_with(|| {
-                                (
-                                    member,
-                                    format!(
-                                        "rate card for `{instance}` has no lane for `{member}`"
-                                    ),
-                                )
-                            });
-                        } else if let Some(s) = sheet {
-                            nanos = nanos.saturating_add(price_sheet(&s, member, &c.counter, n));
-                        }
-                    }
-                }
-            }
-            if let Some((lane, why)) = bad {
-                refused.push(format!(
-                    r#"{{"bucket":{},"dimension":"nano-units","scope":"total","day":0,"lane":{},"refusal":{}}}"#,
-                    quote(bucket),
-                    quote(lane),
-                    quote(&why)
-                ));
-            } else {
-                let micros = nanos / 1000;
-                if micros > 0 || nanos > 0 || fees > 0 {
-                    let pn = micros.saturating_mul(1000);
-                    let row = format!(
-                        concat!(
-                            r#"{{"bucket":{},"day":0,"lane":"","provider":"","#,
-                            r#""priced_nanos":"{pn}","priced_micros":"{micros}","fee_count":{fees}}}"#
-                        ),
-                        quote(bucket),
-                        pn = pn, micros = micros, fees = fees,
-                    );
-                    rows.push(row);
-                }
-            }
-        }
-        (rows, refused)
-    }
-
-    pub fn ledger_totals(&self) -> String {
-        let (rows, refused) = self.reconciliation_and_totals();
-        format!(
-            r#"{{"rows":[{}],"refused":[{}]}}"#,
-            rows.join(","),
-            refused.join(",")
-        )
-    }
-
-    pub fn ledger_reconciliation(&self) -> String {
-        let (_, refused) = self.reconciliation_and_totals();
-        format!(
-            r#"{{"holds":{},"discrepancies":[],"refused":[{}]}}"#,
-            refused.is_empty(),
-            refused.join(",")
-        )
+    impl_one! {
+        pub(super) fn reconciliation_and_totals(&self) -> (Vec<String>, Vec<String>) { self.flush_intake(); let (staged, book, state, cards) = (lock(&self.staged), read(&self.prices), self.state(), read(&self.cards)); let mut buckets: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new(); for (b, wins) in state.budgets.iter().chain(state.live_use.iter()) { if !b.starts_with("group:") && wins.contains_key(&0) { buckets.insert(b.as_str()); } } let (mut rows, mut refused) = (Vec::new(), Vec::new()); for bucket in buckets { let (mut nanos, mut rem, mut fees, mut bad) = (0u128, 0u128, 0u64, None::<(&str, String)>); let iter = state.budgets.get(bucket).and_then(|w| w.get(&0)).into_iter().flatten().chain(state.live_use.get(bucket).and_then(|w| w.get(&0)).into_iter().flatten()); for (c, &n) in iter { match &c.counter { money::Counter::Requests => {} money::Counter::Billable => { fees = fees.saturating_add(u64::try_from(n).unwrap_or(u64::MAX)); let (i, m) = c.member(); if let Some(s) = use_sheet(&book, &staged, &cards, c, i) { if let Ok(sc) = try_price_scaled(&s, i, m, &c.counter, n) { add_scaled(&mut nanos, &mut rem, sc); } } } money::Counter::Unit(cls) if c.member().1.is_empty() && matches!(cls.as_str(), "per_request" | "per_session") => { fees = fees.saturating_add(u64::try_from(n / MICROS).unwrap_or(u64::MAX)); let (i, m) = c.member(); if let Some(s) = use_sheet(&book, &staged, &cards, c, i) { if let Ok(sc) = try_price_scaled(&s, i, m, &c.counter, n) { add_scaled(&mut nanos, &mut rem, sc); } } } money::Counter::Unit(_) => { let (instance, member) = c.member(); if let Err((_, why)) = check_memberless(instance, member, &c.counter, n) { bad.get_or_insert_with(|| (member, why)); } else if let Some(sheet) = use_sheet(&book, &staged, &cards, c, instance) { match try_price_scaled(&sheet, instance, member, &c.counter, n) { Ok(sc) => add_scaled(&mut nanos, &mut rem, sc), Err((_, why)) => { bad.get_or_insert_with(|| (member, why)); } } } } } } if let Some((lane, why)) = bad { refused.push(format!(r#"{{"bucket":{},"dimension":"nano-units","scope":"total","day":0,"lane":{},"refusal":{}}}"#, quote(bucket), quote(lane), quote(&why))); } else { let micros = nanos / 1000; if micros > 0 || nanos > 0 || fees > 0 { let pn = micros.saturating_mul(1000); rows.push(format!(r#"{{"bucket":{},"day":0,"lane":"","provider":"","priced_nanos":"{pn}","priced_micros":"{micros}","fee_count":{fees}}}"#, quote(bucket))); } } } (rows, refused) }
     }
 }
 
-/// Prices `unit` against a pre-locked slice of rate `cards`.
-fn price_with(cards: &[(String, RateCard)], unit: &Unit) -> (u32, Option<(Vec<u128>, u128)>) {
-    if !unit.money {
-        return (0, Some((vec![0; unit.classes.len()], 0)));
-    }
-    let hit = cards.iter().find(|(i, _)| *i == unit.instance);
-    let sheet = hit.map(|(_, s)| s);
-    let req_fee = unit.request_fees.unwrap_or_else(|| {
-        u32::from(
-            matches!(unit.end, End::Completed | End::CallerGone)
-                && unit.status < 400
-                && sheet.is_some_and(|sheet| sheet.fee_minor > 0),
-        )
-    });
-    let sess_fee = unit.session_fees;
-    let fee_count = req_fee.saturating_add(sess_fee);
-    let fee = |n: u32, minor: u128| {
-        u128::from(n)
-            .saturating_mul(minor)
-            .saturating_mul(NANOS_PER_MINOR)
-    };
-    let fee_total = sheet.map_or(0, |c| {
-        fee(req_fee, c.fee_minor).saturating_add(fee(sess_fee, c.session_fee_minor))
-    });
-    let lane = sheet
-        .zip(unit.member.as_deref())
-        .and_then(|(sheet, member)| sheet.lane(member));
-    let Some(lane) = lane else {
-        let fee = (fee_total > 0).then(|| (vec![0; unit.classes.len()], fee_total));
-        return (fee_count, fee);
-    };
-    let costs: Vec<u128> = unit
-        .classes
-        .iter()
-        .map(|(class, micros)| {
-            let rate = lane.iter().find(|(c, _)| c == class).map_or(0, |(_, r)| *r);
-            u128::from(*micros).saturating_mul(rate) / MICROS
-        })
-        .collect();
-    let total = costs.iter().copied().fold(fee_total, u128::saturating_add);
-    (fee_count, Some((costs, total)))
+enum SheetLookup {
+    Sheet(RateCard, [u8; 20]),
+    UnpricedPlane([u8; 20]),
+    NoHistory,
 }
 
-/// One row of `/usage`: requests, spend and each class's count and cost (micro-units and nano-units).
+impl_one! {
+    fn seal_arrival_price(unit: &mut Unit, arrival_entry: Option<&prices::Entry>, cards: &[(String, RateCard)]) -> (u32, Option<(Vec<u128>, u128)>, Option<String>) { if !unit.money { return (0, Some((vec![0; unit.classes.len()], 0)), None); } if let Some(entry) = arrival_entry { let key_hex = body::hex(&entry.key); return match prices::sheet_of(&entry.sheet, &unit.instance) { Some(sheet) => { let (req_fee, fc, cs) = price_with_req(&[(unit.instance.clone(), sheet)], unit); unit.request_fees = Some(req_fee); (fc, cs, Some(key_hex)) } None => { let req_fee = unit.request_fees.unwrap_or(0); unit.request_fees = Some(req_fee); (req_fee.saturating_add(unit.session_fees), None, Some(key_hex)) } }; } let (req_fee, fc, cs) = price_with_req(cards, unit); unit.request_fees = Some(req_fee); (fc, cs, None) }
+    fn price_usage_cell(book: &prices::Book, staged: &[prices::Entry], cards: &[(String, RateCard)], bounded: bool, cell: &money::Cell, wall: u64, n: u128, max_key: &mut Option<[u8; 20]>) -> Result<(u128, u128), (&'static str, String)> { let (instance, member, _) = cell.member(); check_memberless(instance, member, &cell.counter, n)?; let mut bump = |k: [u8; 20]| *max_key = Some(max_key.map_or(k, |p| p.max(k))); let unpriced = |msg: String| if n > 0 && !matches!(cell.counter, money::Counter::Requests) { Err(("unpriced_class", msg)) } else { Ok((0, 0)) }; match lookup_sheet(book, staged, &cell.version, wall, instance) { SheetLookup::Sheet(sheet, k) => { bump(k); try_price_scaled(&sheet, instance, member, &cell.counter, n) } SheetLookup::UnpricedPlane(k) => { bump(k); if bounded { unpriced(format!("historical rate card at as_of has no sheet for `{instance}`")) } else { Ok((0, 0)) } } SheetLookup::NoHistory if bounded => match book.resolve_at(wall, instance) { Some((Some(sheet), k)) => { bump(k); try_price_scaled(&sheet, instance, member, &cell.counter, n) } Some((None, k)) => { bump(k); unpriced(format!("historical rate card at as_of has no sheet for `{instance}`")) } None => unpriced(format!("historical rate card at as_of has no entry for `{instance}`")) }, SheetLookup::NoHistory => try_price_cards_scaled(cards, instance, member, &cell.counter, n) } }
+    fn lookup_sheet(book: &prices::Book, staged: &[prices::Entry], version: &str, wall: u64, instance: &str) -> SheetLookup { if let Some((sheet, key)) = book.resolve(version, wall, instance) { return match sheet { Some(s) => SheetLookup::Sheet(s, key), None => SheetLookup::UnpricedPlane(key) }; } if let Some(wanted) = version.strip_prefix(prices::VERSION_PREFIX) { if let Some(entry) = staged.iter().find(|e| prices::id(&e.key) == wanted) { return match prices::sheet_of(&entry.sheet, instance) { Some(s) => SheetLookup::Sheet(s, entry.key), None => SheetLookup::UnpricedPlane(entry.key) }; } } SheetLookup::NoHistory }
+    /// Prices `unit` against a pre-locked slice of rate `cards`, returning `(req_fee, fee_count, costs)`; rejects nonzero class usage when no lane/class price exists.
+    fn price_with_req(cards: &[(String, RateCard)], unit: &Unit) -> (u32, u32, Option<(Vec<u128>, u128)>) { if !unit.money { return (0, 0, Some((vec![0; unit.classes.len()], 0))); } let sheet = cards.iter().find(|(i, _)| *i == unit.instance).map(|(_, s)| s); let req_fee = unit.request_fees.unwrap_or_else(|| u32::from(matches!(unit.end, End::Completed | End::CallerGone) && unit.status < 400 && sheet.is_some_and(|s| s.fee_minor > 0))); let sess_fee = unit.session_fees; let fee_count = req_fee.saturating_add(sess_fee); let fee = |n: u32, m: u128| u128::from(n).saturating_mul(m).saturating_mul(NANOS_PER_MINOR); let fee_total = sheet.map_or(0, |c| fee(req_fee, c.fee_minor).saturating_add(fee(sess_fee, c.session_fee_minor))); let Some(s) = sheet else { return (req_fee, fee_count, None); }; let has_nonzero = unit.classes.iter().any(|(_, m)| *m > 0); let Some(lane) = unit.member.as_deref().and_then(|m| s.lane(m)) else { return (req_fee, fee_count, (!has_nonzero && fee_total > 0).then(|| (vec![0; unit.classes.len()], fee_total))); }; let (mut costs, mut total, mut rem) = (Vec::with_capacity(unit.classes.len()), fee_total, 0u128); for (c, m) in &unit.classes { if *m == 0 { costs.push(0); continue; } let Some(&(_, rate)) = lane.iter().find(|(k, _)| k == c) else { return (req_fee, fee_count, None); }; let n = u128::from(*m); let (q, rp) = ((n / MICROS).saturating_mul(rate), (n % MICROS).saturating_mul(rate)); let sc = (q.saturating_add(rp / MICROS), rp % MICROS); costs.push(sc.0); add_scaled(&mut total, &mut rem, sc); } (req_fee, fee_count, Some((costs, total))) }
+    fn price_with(cards: &[(String, RateCard)], unit: &Unit) -> (u32, Option<(Vec<u128>, u128)>) { let (_, fc, costs) = price_with_req(cards, unit); (fc, costs) }
+}
+
+/// One row of `/usage`: requests, spend (with fixed-point remainder over `MICROS`) and each class's count and cost.
 #[derive(Debug, Default)]
 struct Tally {
     requests: u64,
     spend: u128,
-    classes: BTreeMap<String, (u128, u128)>,
+    spend_rem: u128,
+    classes: BTreeMap<String, (u128, u128, u128)>,
 }
 
 impl Tally {
-    /// A metering cell's `n`, costing `cost` nano-units.
-    fn add_cell(&mut self, cell: &money::Cell, n: u128, cost: u128) {
-        self.spend = self.spend.saturating_add(cost);
-        match &cell.counter {
-            money::Counter::Requests => {
-                self.requests = self
-                    .requests
-                    .saturating_add(u64::try_from(n).unwrap_or(u64::MAX));
-            }
-            // A fee (the flat base, or a fee unit on the plane's fee lane) is spend, never a class.
-            money::Counter::Billable => {}
-            money::Counter::Unit(_) if cell.member().1.is_empty() => {}
-            money::Counter::Unit(class) => {
-                let row = self.classes.entry(class.clone()).or_insert((0, 0));
-                (row.0, row.1) = (row.0.saturating_add(n), row.1.saturating_add(cost));
-            }
-        }
-    }
-
     impl_one! {
+        fn add_cell_scaled(&mut self, cell: &money::Cell, n: u128, cost: (u128, u128)) { add_scaled(&mut self.spend, &mut self.spend_rem, cost); match &cell.counter { money::Counter::Requests => self.requests = self.requests.saturating_add(u64::try_from(n).unwrap_or(u64::MAX)), money::Counter::Billable => {} money::Counter::Unit(_) if cell.member().1.is_empty() => {} money::Counter::Unit(class) => { let row = self.classes.entry(class.clone()).or_insert((0, 0, 0)); row.0 = row.0.saturating_add(n); add_scaled(&mut row.1, &mut row.2, cost); } } }
         fn write(&self, out: &mut String) { out.push('{'); self.write_members(out); out.push('}'); }
-    }
-
-    /// The members of [`Tally::write`], without the braces.
-    fn write_members(&self, out: &mut String) {
-        let _ = write!(
-            out,
-            r#""requests":{},"spend_micros":{},"classes":{{"#,
-            self.requests,
-            self.spend / 1000
-        );
-        for (n, (class, (count, cost))) in self.classes.iter().enumerate() {
-            let _ = write!(
-                out,
-                r#"{}{}:{{"count":{},"cost":{}}}"#,
-                if n == 0 { "" } else { "," },
-                quote(class),
-                decimal(*count, MICROS),
-                cost / 1000
-            );
-        }
-        out.push('}');
-    }
-    fn merge(&mut self, other: &Self) {
-        self.requests = self.requests.saturating_add(other.requests);
-        self.spend = self.spend.saturating_add(other.spend);
-        for (class, (count, cost)) in &other.classes {
-            let row = self.classes.entry(class.clone()).or_insert((0, 0));
-            (row.0, row.1) = (row.0.saturating_add(*count), row.1.saturating_add(*cost));
-        }
+        fn write_members(&self, out: &mut String) { let _ = write!(out, r#""requests":{},"spend_micros":{},"classes":{{"#, self.requests, self.spend / 1000); for (n, (class, (count, cost, _))) in self.classes.iter().enumerate() { let _ = write!(out, r#"{}{}:{{"count":{},"cost":{}}}"#, if n == 0 { "" } else { "," }, quote(class), decimal(*count, MICROS), cost / 1000); } out.push('}'); }
+        fn merge(&mut self, other: &Self) { self.requests = self.requests.saturating_add(other.requests); add_scaled(&mut self.spend, &mut self.spend_rem, (other.spend, other.spend_rem)); for (class, (count, cost, rem)) in &other.classes { let row = self.classes.entry(class.clone()).or_insert((0, 0, 0)); row.0 = row.0.saturating_add(*count); add_scaled(&mut row.1, &mut row.2, (*cost, *rem)); } }
     }
 }
 
@@ -2200,51 +2095,12 @@ impl Tally {
 struct RecordFilters<'a> {
     from_ms: Option<u64>,
     to_ms: Option<u64>,
-    exact: Vec<(&'a str, &'a str)>,
+    exact: Vec<(&'a str, String)>,
 }
 
 impl_one! {
     fn record_reason(end: End) -> Option<&'static str> { match end { End::Completed => None, End::Refused(c) => Some(c), End::Failed => Some("upstream_failed"), End::CallerGone => Some("caller_gone") } }
-}
-
-fn parse_usage_query(
-    query: &str,
-    current_day: u64,
-) -> Result<(u64, Option<[u8; 20]>), (&'static str, &'static str)> {
-    let (mut window, mut as_of) = (None, None);
-    for part in query.split('&').filter(|p| !p.is_empty()) {
-        let Some((k, v)) = part.split_once('=') else {
-            return Err(("invalid_query_value", "malformed query parameter"));
-        };
-        match k {
-            "window" => {
-                if window.is_some() {
-                    return Err(("invalid_query_value", "duplicate `window` parameter"));
-                }
-                let start = v
-                    .parse::<u64>()
-                    .ok()
-                    .filter(|&w| w % DAY_S == 0 && w <= current_day)
-                    .ok_or((
-                        "invalid_query_value",
-                        "window must be a past or current UTC-day start epoch",
-                    ))?;
-                window = Some(start);
-            }
-            "as_of" => {
-                if as_of.is_some() {
-                    return Err(("invalid_query_value", "duplicate `as_of` parameter"));
-                }
-                let key = prices::parse_key(v).ok_or((
-                    "invalid_query_value",
-                    "as_of must be a 40-hex-digit rate-card entry key",
-                ))?;
-                as_of = Some(key);
-            }
-            _ => return Err(("invalid_query_value", "unknown query parameter")),
-        }
-    }
-    Ok((window.unwrap_or(current_day), as_of))
+    fn parse_usage_query(query: &str, current_day: u64) -> Result<(u64, Option<[u8; 20]>), (&'static str, &'static str)> { let (mut window, mut as_of) = (None, None); for part in query.split('&').filter(|p| !p.is_empty()) { let Some((k, v)) = part.split_once('=') else { return Err(("invalid_query_value", "malformed query parameter")); }; match k { "window" => { if window.is_some() { return Err(("invalid_query_value", "duplicate `window` parameter")); } window = Some(v.parse::<u64>().ok().filter(|&w| w % DAY_S == 0 && w <= current_day).ok_or(("invalid_query_value", "window must be a past or current UTC-day start epoch"))?); } "as_of" => { if as_of.is_some() { return Err(("invalid_query_value", "duplicate `as_of` parameter")); } as_of = Some(prices::parse_key(v).ok_or(("invalid_query_value", "as_of must be a 40-hex-digit rate-card entry key"))?); } _ => return Err(("invalid_query_value", "unknown query parameter")) } } Ok((window.unwrap_or(current_day), as_of)) }
 }
 
 /// `group` and its ancestors in `groups`, nearest first.
@@ -2305,83 +2161,34 @@ impl_one! {
     fn summed(sums: &[UnitSum], instance: &str, class: &str, name: &str) -> bool { let sum = sums.iter().find(|sum| sum.instance == instance && sum.name == name); sum.map_or(class == name, |sum| sum.classes.iter().any(|c| c == class)) }
 }
 
-impl_one! {
-    /// What `n` of a hydrated cell's counter costs at the rate sheet in force (nano-units; 0 unpriced): its fees at the
-    /// sheet's fee, its class at its lane's rate (rc1 prices metering at read).
-    fn priced(cards: &[(String, RateCard)], cell: &money::Cell, n: u128) -> u128 { let (instance, member, _) = cell.member(); price(cards, instance, member, &cell.counter, n) }
+#[cfg(test)]
+fn priced(cards: &[(String, RateCard)], cell: &money::Cell, n: u128) -> u128 {
+    let (instance, member, _) = cell.member();
+    try_price_cards_scaled(cards, instance, member, &cell.counter, n).map_or(0, |(q, _)| q)
 }
 
 impl_one! {
     /// [`priced`] for a hydrated budget cell, resolving its historical rate-card era when present.
     #[cfg(test)]
     fn priced_use(cards: &[(String, RateCard)], cell: &money::Use, n: u128) -> u128 {
-        priced_use_in(&prices::Book::default(), cards, cell, n)
+        use_sheet(&prices::Book::default(), &[], cards, cell, cell.member().0)
+            .and_then(|s| try_price_scaled(&s, cell.member().0, cell.member().1, &cell.counter, n).ok())
+            .map_or(0, |(q, _)| q)
     }
-}
-
-fn use_sheet(
-    book: &prices::Book,
-    cards: &[(String, RateCard)],
-    cell: &money::Use,
-    instance: &str,
-) -> Option<RateCard> {
-    if !cell.era.is_empty() {
-        let (wall, ver) = match cell.era.split_once('@') {
-            Some((day, ver)) => (day.parse::<u64>().unwrap_or(0).saturating_mul(1000), ver),
-            None => (cell.window.saturating_mul(1000), cell.era.as_str()),
-        };
-        if let Some(sheet) = book.sheet(ver, wall, instance) {
-            return Some(sheet);
-        }
-    }
-    cards
-        .iter()
-        .find(|(at, _)| at == instance)
-        .map(|(_, sheet)| sheet.clone())
 }
 
 impl_one! {
-    fn priced_use_in(book: &prices::Book, cards: &[(String, RateCard)], cell: &money::Use, n: u128) -> u128 { use_sheet(book, cards, cell, cell.member().0).map_or(0, |s| price_sheet(&s, cell.member().1, &cell.counter, n)) }
+    fn use_sheet(book: &prices::Book, staged: &[prices::Entry], cards: &[(String, RateCard)], cell: &money::Use, instance: &str) -> Option<RateCard> { if !cell.era.is_empty() { let (wall, ver) = match cell.era.split_once('@') { Some((day, ver)) => (day.parse::<u64>().unwrap_or(0).saturating_mul(1000), ver), None => (cell.window.saturating_mul(1000), cell.era.as_str()) }; match lookup_sheet(book, staged, ver, wall, instance) { SheetLookup::Sheet(sheet, _) => return Some(sheet), SheetLookup::UnpricedPlane(_) => return None, SheetLookup::NoHistory => {} } } cards.iter().find(|(at, _)| at == instance).map(|(_, sheet)| sheet.clone()) }
+    fn budget_windows(groups: &[Group], now: u64) -> Vec<u64> { let mut out = vec![0]; for limit in groups.iter().flat_map(|g| &g.limits).filter(|l| l.metric != Metric::Concurrent) { let start = bounds(limit.per, now).map_or(0, |(start, _)| start); if !out.contains(&start) { out.push(start); } } out }
 }
 
-/// What `n` of `counter` on plane `instance`'s lane of `member` costs (nano-units; 0 unpriced): a fee unit on the fee
-/// lane (no member) at the sheet's fee, a class at its lane's rate.
-fn price(
-    cards: &[(String, RateCard)],
-    instance: &str,
-    member: &str,
-    counter: &money::Counter,
-    n: u128,
-) -> u128 {
-    cards
-        .iter()
-        .find(|(at, _)| at == instance)
-        .map_or(0, |(_, sheet)| price_sheet(sheet, member, counter, n))
-}
-
-fn price_sheet(sheet: &RateCard, member: &str, counter: &money::Counter, n: u128) -> u128 {
-    let base_fee = if sheet.fee_minor > 0 {
-        sheet.fee_minor
-    } else {
-        sheet.session_fee_minor
-    };
-    match counter {
-        money::Counter::Requests => 0,
-        money::Counter::Billable => n.saturating_mul(base_fee).saturating_mul(NANOS_PER_MINOR),
-        money::Counter::Unit(class) if member.is_empty() => {
-            let fee = match class.as_str() {
-                "per_session" => sheet.session_fee_minor,
-                "per_request" => sheet.fee_minor,
-                _ => 0,
-            };
-            n.saturating_mul(fee).saturating_mul(NANOS_PER_MINOR) / MICROS
-        }
-        money::Counter::Unit(class) => {
-            let lane = sheet.lane(member).unwrap_or_default();
-            let rate = lane.iter().find(|(c, _)| c == class).map_or(0, |(_, r)| *r);
-            n.saturating_mul(rate) / MICROS
-        }
-    }
+impl_one! {
+    fn check_memberless(instance: &str, member: &str, counter: &money::Counter, n: u128) -> Result<(), (&'static str, String)> { if n > 0 && member.is_empty() { if let money::Counter::Unit(class) = counter { if !matches!(class.as_str(), "per_request" | "per_session") { return Err(("unpriced_class", format!("memberless class `{class}` on `{instance}` cannot be priced"))); } } } Ok(()) }
+    fn add_scaled(whole: &mut u128, rem: &mut u128, (q, r): (u128, u128)) { let s = *rem + r; *whole = whole.saturating_add(q).saturating_add(s / MICROS); *rem = s % MICROS; }
+    fn try_use_sum_priced(state: &State, bucket: &str, window: u64, with_live: bool, book: &prices::Book, staged: &[prices::Entry], cards: &[(String, RateCard)]) -> Result<u128, (&'static str, String)> { let (mut sum, mut rem) = (0u128, 0u128); for map in [Some(&state.budgets), with_live.then_some(&state.live_use)].into_iter().flatten() { if let Some(cells) = map.get(bucket).and_then(|w| w.get(&window)) { for (cell, &n) in cells { let (i, m) = cell.member(); check_memberless(i, m, &cell.counter, n)?; if let Some(s) = use_sheet(book, staged, cards, cell, i) { add_scaled(&mut sum, &mut rem, try_price_scaled(&s, i, m, &cell.counter, n)?); } } } } Ok(sum) }
+    fn try_price_cards_scaled(cards: &[(String, RateCard)], instance: &str, member: &str, counter: &money::Counter, n: u128) -> Result<(u128, u128), (&'static str, String)> { check_memberless(instance, member, counter, n)?; match cards.iter().find(|(at, _)| at == instance) { Some((_, s)) => try_price_scaled(s, instance, member, counter, n), None => Ok((0, 0)) } }
+    /// Exact fixed-point pricing `(whole_nanos, rem_over_micros)` that rejects both missing lanes and missing reached classes.
+    fn try_price_scaled(sheet: &RateCard, instance: &str, member: &str, counter: &money::Counter, n: u128) -> Result<(u128, u128), (&'static str, String)> { check_memberless(instance, member, counter, n)?; let base_fee = if sheet.fee_minor > 0 { sheet.fee_minor } else { sheet.session_fee_minor }; match counter { money::Counter::Requests => Ok((0, 0)), money::Counter::Billable => Ok((n.saturating_mul(base_fee).saturating_mul(NANOS_PER_MINOR), 0)), money::Counter::Unit(class) if member.is_empty() && matches!(class.as_str(), "per_request" | "per_session") => { let fee = if class == "per_session" { sheet.session_fee_minor } else { sheet.fee_minor }; let rate = fee.saturating_mul(NANOS_PER_MINOR); let q = (n / MICROS).saturating_mul(rate); let rp = (n % MICROS).saturating_mul(rate); Ok((q.saturating_add(rp / MICROS), rp % MICROS)) } money::Counter::Unit(class) => { if n == 0 { return Ok((0, 0)); } let Some(lane) = sheet.lane(member) else { return Err(("unpriced_class", format!("rate card for `{instance}` has no lane for `{member}`"))); }; let Some(&(_, rate)) = lane.iter().find(|(c, _)| c == class) else { return Err(("unpriced_class", format!("rate card for `{instance}` lane `{member}` has no price for class `{class}`"))); }; let q = (n / MICROS).saturating_mul(rate); let rp = (n % MICROS).saturating_mul(rate); Ok((q.saturating_add(rp / MICROS), rp % MICROS)) } } }
 }
 
 /// `[{unit, count}]`: each declared sum (once per name, in declaration order) and its count, as `count` totals it.
@@ -2400,22 +2207,6 @@ fn units(out: &mut String, sums: &[UnitSum], count: impl Fn(&str) -> u128) {
         );
     }
     out.push(']');
-}
-
-/// Every budget window start any group's counted limits are in at `now` (seconds): the windows boot reads back.
-fn budget_windows(groups: &[Group], now: u64) -> Vec<u64> {
-    let mut out = vec![0];
-    for limit in groups
-        .iter()
-        .flat_map(|g| &g.limits)
-        .filter(|l| l.metric != Metric::Concurrent)
-    {
-        let start = bounds(limit.per, now).map_or(0, |(start, _)| start);
-        if !out.contains(&start) {
-            out.push(start);
-        }
-    }
-    out
 }
 
 /// The budget buckets a unit of `key` in `group` charges at `now` (seconds): the key's own (its lifetime window 0, rc1's
@@ -3223,11 +3014,52 @@ mod tests {
             )],
             ..Unit::default()
         });
-        lock(&held).lose = 4;
+        // P2-M1 / RM1: inject 3 lost replies (1 initial + 2 redrives) so readback path actually executes.
+        lock(&held).lose = 3;
         crate::journal::fixture::run(ledger.drain_intake());
         assert!(
-            !lock(&ledger.plane_rows).is_empty(),
-            "failed store append must re-queue plane_rows instead of discarding them"
+            lock(&ledger.plane_audit.0).queued.is_empty(),
+            "readback confirmation of applied row must drain queue without duplicating"
+        );
+        let page1 = ledger.audit("limit=10").expect("audit page 1");
+        assert_eq!(
+            page1.matches(r#""resource":"plane-a""#).count(),
+            1,
+            "successful readback must leave exactly one committed row: {page1}"
+        );
+        // Lost commit replies paired with failed readback are uncertain and must re-queue instead of discarding.
+        ledger.seal(Unit {
+            instance: "plane-a".into(),
+            status: 200,
+            arrived_ms: now_ms(),
+            plane_audits: vec![(
+                busbar_plugin_sdk::plane::AUDIT_DEGRADED,
+                "plane.degraded".into(),
+                "plane-b".into(),
+            )],
+            ..Unit::default()
+        });
+        {
+            let mut h = lock(&held);
+            h.lose = 3;
+            h.reads.push_back(true);
+        }
+        crate::journal::fixture::run(ledger.drain_intake());
+        assert!(
+            !lock(&ledger.plane_audit.0).queued.is_empty(),
+            "uncertain store append (commit+read failure) must re-queue plane rows instead of discarding them"
+        );
+        // Recovery drain reconciles the applied row once without duplicating.
+        crate::journal::fixture::run(ledger.drain_intake());
+        assert!(
+            lock(&ledger.plane_audit.0).queued.is_empty(),
+            "recovery drain must clear re-queued plane row"
+        );
+        let page2 = ledger.audit("limit=10").expect("audit page 2");
+        assert_eq!(
+            page2.matches(r#""resource":"plane-b""#).count(),
+            1,
+            "uncertain requeue recovery must commit exactly once: {page2}"
         );
     }
 }

@@ -257,7 +257,7 @@ impl Registry {
     }
 }
 
-/// The catalogue's help for `name` in the plane's words (empty for a family it does not list).
+// The catalogue's help for `name` in the plane's words (empty for a family it does not list).
 impl_one! {
     fn help(name: &str, (set, member): (&str, &str)) -> String { CATALOGUE.lines().map(|r| r.splitn(4, '\t')).find_map(|mut r| (r.next() == Some(name)).then(|| r.nth(2)).flatten()).map_or_else(String::new, |h| h.replace("{set}", set).replace("{member}", member)) }
 }

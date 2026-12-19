@@ -13,7 +13,7 @@ use busbar_plugin_sdk::json::{self, JsonContainerTrait as _, JsonValueTrait as _
 use busbar_plugin_sdk::records::Records;
 
 use crate::trust::{replayable, By, Held};
-use crate::{header, quote, Answer};
+use crate::{quote, Answer};
 
 /// rc1's malformed-body answer of this verb (`AMEND_RATE_HISTORY_SHAPE`).
 const SHAPE: &str = "amend-rate-history: body must carry effective_from, reason, and rates and/or per_request_fee; rate_card/window is the pre-1.6.0 shape";
@@ -161,7 +161,7 @@ fn refused(word: &str) -> Answer {
     }
 }
 
-/// A replayed amend's audit row.
+// A replayed amend's audit row.
 busbar_engine::impl_one! {
     fn replayed(by: &By<'_>, _verb: &str, first: &Held) { let outcome = if (200..300).contains(&first.status) { "applied" } else { "rejected" }; by.node.ledger().admin(ACTION, TEMPLATE, outcome, by.actor); }
 }
@@ -213,11 +213,7 @@ pub(crate) async fn route(
             if !full {
                 return Some(Answer::new(403, ""));
             }
-            let by = By {
-                node,
-                actor,
-                operation: header(head, "idempotency-key").filter(|k| !k.is_empty()),
-            };
+            let by = By::of(node, actor, request);
             let decide = async {
                 let answer = match (correction(&request.body, crate::now_ms()), node.store()) {
                     (Err(()), _) => refused("invalid"),
@@ -248,7 +244,7 @@ pub(crate) async fn route(
                 );
                 (answer, applied)
             };
-            Some(replayable(&by, ACTION, &request.body, decide, replayed).await)
+            Some(replayable(&by, ACTION, request, decide, replayed).await)
         }
         _ => None,
     }

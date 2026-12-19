@@ -10,7 +10,8 @@
 use std::fmt::Write as _;
 use std::time::Duration;
 
-use busbar_engine::Node;
+use busbar_engine::audit::RecordErr;
+use busbar_engine::{impl_one, Node};
 use busbar_host::carriers::{self, Respond};
 use busbar_plugin_sdk::records::{tag as g, Reply, U32Rec, Writer as _};
 use busbar_plugin_sdk::transport as t;
@@ -21,6 +22,8 @@ use crate::Answer;
 const POLL: Duration = Duration::from_millis(100);
 /// Polls with nothing sent before a `:` comment line (30 seconds).
 const IDLE_POLLS: u32 = 300;
+/// Slow-reader flush deadline (30 seconds, OpenAPI `GetAuditStream` / `GetRecordsStream`).
+const SLOW_READER_DUE: Duration = Duration::from_secs(30);
 /// The most rows one look sends.
 const PAGE: usize = 32;
 
@@ -39,20 +42,11 @@ pub(crate) enum Feed {
         from: u64,
         limit: usize,
     },
-    /// Not a stream: one `GET /audit/range` page, read asynchronously (it may scan the journal) and answered whole
-    /// (`crate::usage::range`).
-    Range { query: String },
-    /// Not a stream: one `GET /records?wait=N` long-poll page (`crate::usage::records_wait`).
-    RecordsWait { query: String, wait_secs: u64 },
-    /// Not a stream: one `GET /audit?wait=N` long-poll page (`crate::usage::audit_wait`).
-    AuditWait { query: String, wait_secs: u64 },
 }
 
-busbar_engine::impl_one! {
+impl_one! {
     fn expired_answer(oldest: &str) -> Answer { Answer::refuse_details(410, "cursor_expired", "stream position is no longer retained", format!(r#"{{"oldest_available":{}}}"#, crate::quote(oldest))) }
-    /// The answer to opening the stream at `route` (below the mount), when it is one: the stream, or the refusal of a
-    /// `Last-Event-ID` or query that is malformed or expired.
-    pub(crate) fn open(node: &Node, route: &str, query: &str, resume: Option<&str>) -> Option<Answer> { let malformed = || Answer::refuse(400, "malformed_cursor", "invalid pagination cursor"); let feed = match route { "/audit/stream" => { let asked = match resume.map(busbar_engine::audit::audit_position) { Some(None) => return Some(malformed()), Some(Some(pos)) => Some(pos), None => None }; let mut limit = 200usize; for part in query.split('&').filter(|p| !p.is_empty()) { let Some((k, v)) = part.split_once('=') else { return Some(Answer::bad("invalid_query_value", "malformed query parameter")); }; match k { "limit" => { limit = match v.parse::<usize>().ok().filter(|n| (1..=1000).contains(n)) { Some(n) => n, None => return Some(Answer::bad("invalid_query_value", "invalid `limit`")), }; } "chain" | "action" | "resource" | "severity" | "kind" | "instance" => {} _ => return Some(Answer::bad("invalid_query_value", format!("unknown stream query parameter `{k}`"))), } } let after = match node.ledger().audit_check(asked) { Ok(n) => n, Err(("cursor_expired", oldest)) => return Some(expired_answer(&oldest)), Err((_, msg)) => return Some(Answer::refuse(503, "store_unavailable", msg)), }; Feed::Audit { query: query.to_owned(), after, limit } } "/records/stream" => { let limit = match node.ledger().validate_records_query(query, false) { Ok(l) => l, Err((r, m)) => return Some(Answer::bad(r, m)) }; let cur = resume.or_else(|| crate::query_param(query, "cursor")); let asked = match cur.map(|c| node.ledger().record_position(c)).transpose() { Ok(n) => n, Err((r, m)) => return Some(Answer::bad(r, m)) }; let from = match node.ledger().records_check(asked) { Ok(n) => n, Err((_, oldest)) => return Some(expired_answer(&oldest)) }; Feed::Records { query: query.to_owned(), from, limit } } _ => return None }; Some(Answer::streamed(feed)) }
+    pub(crate) fn open(node: &Node, route: &str, query: &str, resume: Option<&str>) -> Option<Answer> { let feed = match route { "/audit/stream" => { let (limit, chain) = match node.ledger().validate_audit_stream_query(query) { Ok(v) => v, Err((r, m)) => return Some(Answer::bad(r, m)) }; let asked = match resume.map(|r| node.ledger().audit_position_checked(r, chain.as_deref())).transpose() { Ok(n) => n, Err((r, m)) => return Some(Answer::bad(r, m)) }; let after = match node.ledger().audit_check_for(chain.as_deref(), asked) { Ok(n) => n, Err(("cursor_expired", oldest)) => return Some(expired_answer(&oldest)), Err((_, msg)) => return Some(Answer::refuse(503, "store_unavailable", msg)) }; Feed::Audit { query: query.to_owned(), after, limit } } "/records/stream" => { let (limit, q_cur, from_ms) = match node.ledger().validate_records_stream_query(query) { Ok(v) => v, Err(e) => return Some(crate::usage::record_err_answer(e)) }; let asked = match resume.map(|r| node.ledger().record_position_checked(r)).transpose() { Ok(Some(pos)) => Some(pos), Ok(None) => q_cur, Err(e) => return Some(crate::usage::record_err_answer(e)) }; let from = match node.ledger().records_stream_start(asked, from_ms) { Ok(n) => n, Err(e) => return Some(crate::usage::record_err_answer(e)) }; Feed::Records { query: query.to_owned(), from, limit } } _ => return None }; Some(Answer::streamed(feed)) }
 }
 
 async fn close_stream<R: Respond>(out: &mut R, reason: &str, message: Option<&str>) {
@@ -68,7 +62,7 @@ async fn close_stream<R: Respond>(out: &mut R, reason: &str, message: Option<&st
         ),
     };
     let _ = out.emit(t::E_BODY | t::E_END, 0, &[body.as_bytes(), &[]]);
-    let _ = out.flush().await;
+    let _ = carriers::within(Duration::from_secs(5), out.flush()).await;
 }
 
 /// Serves `feed` to `out` until the caller goes away or the node drains; `id` is the answer's request id.
@@ -80,7 +74,7 @@ pub(crate) async fn serve<R: Respond>(node: &Node, feed: Feed, id: &str, out: &m
         let headed = head
             .put_pod(g::H_STATUS, &status)
             .and_then(|()| head.put_pair(g::PAIR, "content-type", b"text/event-stream"))
-            .and_then(|()| head.put_pair(g::PAIR, "cache-control", b"no-cache"))
+            .and_then(|()| head.put_pair(g::PAIR, "cache-control", b"no-store"))
             .and_then(|()| head.put_pair(g::PAIR, "x-request-id", id.as_bytes()));
         headed.is_ok() && out.emit(t::E_HEAD, 0, &[head.as_bytes()]).is_ok()
     };
@@ -101,21 +95,22 @@ pub(crate) async fn serve<R: Respond>(node: &Node, feed: Feed, id: &str, out: &m
                 limit,
             } => (
                 "audit",
-                node.ledger().audit_from(query, *after, PAGE.min(*limit)),
+                node.ledger()
+                    .audit_from_scanned(query, *after, PAGE.min(*limit)),
                 after,
             ),
             Feed::Records { query, from, limit } => (
                 "record",
-                node.ledger().records_from(query, *from, PAGE.min(*limit)),
+                node.ledger()
+                    .records_from_scanned(query, *from, PAGE.min(*limit))
+                    .map_err(RecordErr::into_pair),
                 from,
             ),
-            Feed::Range { .. } | Feed::RecordsWait { .. } | Feed::AuditWait { .. } => return,
         };
         let rows = match res {
-            Ok(rows) => {
-                if let Some((at, _, _)) = rows.last() {
-                    *cur = *at;
-                }
+            Ok((last_scanned, rows)) => {
+                // M18: advance scan position even when no row matched the filter so filtered streams never starve.
+                *cur = last_scanned;
                 rows
             }
             Err(("cursor_expired", oldest)) => {
@@ -140,9 +135,22 @@ pub(crate) async fn serve<R: Respond>(node: &Node, feed: Feed, id: &str, out: &m
         }
         if !text.is_empty() {
             idle = 0;
-            let sent = out.emit(t::E_BODY, 0, &[text.as_bytes()]);
-            if sent.is_err() || out.flush().await.is_err() {
+            if out.emit(t::E_BODY, 0, &[text.as_bytes()]).is_err() {
                 return;
+            }
+            match carriers::within(SLOW_READER_DUE, out.flush()).await {
+                Some(Ok(())) => {}
+                Some(Err(_)) => return,
+                None => {
+                    close_stream(
+                        out,
+                        "slow_reader",
+                        Some("reader did not consume queued stream events within 30s"),
+                    )
+                    .await;
+                    out.cut();
+                    return;
+                }
             }
         }
         if rows.is_empty() {

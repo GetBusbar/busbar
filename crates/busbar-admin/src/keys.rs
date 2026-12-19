@@ -68,15 +68,19 @@ busbar_engine::impl_one! {
 /// Honors `Idempotency-Key` on `POST /keys` and `POST /keys/{id}/rotate` (docs/admin-api.md).
 pub(crate) async fn with_idempotency(
     store: Option<&Arc<CoreStore>>,
+    groups: &Groups,
     actor: &str,
     method: &str,
-    route: &str,
+    target: &str,
     key_raw: Option<&[u8]>,
     body: &[u8],
     run: impl FnOnce() -> Answer,
-) -> (Answer, bool) {
+) -> (Answer, crate::trust::IdempOutcome, bool) {
+    use crate::trust::IdempOutcome;
     let Some(raw) = key_raw else {
-        return (run(), false);
+        let a = run();
+        let ok = a.status < 300;
+        return (a, IdempOutcome::Executed, ok);
     };
     let ok = |b: &u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-');
     if raw.is_empty() || raw.len() > 128 || !raw.iter().all(ok) {
@@ -86,37 +90,52 @@ pub(crate) async fn with_idempotency(
                 "Idempotency-Key must be 1 to 128 of A-Z a-z 0-9 . _ : -",
             )
             .with("x-busbar-effect", "not_applied"),
+            IdempOutcome::Refused,
             false,
         );
     }
     let key = std::str::from_utf8(raw).unwrap_or_default();
-    let digest =
-        busbar_crypto::sha256(&[method.as_bytes(), b"\0", route.as_bytes(), b"\0", body].concat());
-    let slot = (actor.to_owned(), format!("{method}:{route}:{key}"));
-    let skey = busbar_crypto::sha256(format!("{actor}\0{method}\0{route}\0{key}").as_bytes());
-    let (ans, replayed) = crate::trust::idemp_guard(
+    let digest = crate::trust::request_digest(method, target, body);
+    let slot = (actor.to_owned(), key.to_owned());
+    let skey = crate::trust::idemp_store_key(actor, key);
+    let path = target.split_once('?').map_or(target, |(r, _)| r);
+    let route = path.strip_prefix("/api/v1/admin").unwrap_or(path);
+    let leg_key = busbar_crypto::sha256(format!("{actor}\0{method}\0{route}\0{key}").as_bytes());
+    let leg_dh = hex(&busbar_crypto::sha256(
+        &[method.as_bytes(), b"\0", route.as_bytes(), b"\0", body].concat(),
+    ));
+    let did_apply = std::sync::atomic::AtomicBool::new(false);
+    let did_ref = &did_apply;
+    let (ans, _, outcome) = crate::trust::idemp_guard(
         store,
         crate::trust::IdempCfg {
             table: &KEY_REPLAYS,
-            schema: "key.v1",
+            schema: "idemp.v1",
             replay_secs: KEY_REPLAY_SECS,
             replayed_msg:
                 "this Idempotency-Key was already applied; secret cannot be replayed after restart",
+            persist_response: false,
+            legacy: Some(("key.v1", leg_key, leg_dh)),
         },
         (slot, skey, digest),
         async move {
             let a = run();
             let (applied, indet) = (a.status < 300, is_indeterminate(&a));
-            (a, applied, indet)
+            did_ref.store(applied, std::sync::atomic::Ordering::Relaxed);
+            (a, applied, indet, Some(groups.generation()))
         },
     )
     .await;
-    (ans, replayed.is_some())
+    (
+        ans,
+        outcome,
+        did_apply.load(std::sync::atomic::Ordering::Relaxed),
+    )
 }
 
 busbar_engine::impl_one! {
     fn key_not_found(id: &str) -> Answer { Answer::refuse(404, "unknown_resource", format!("key `{id}` not found")) }
-    fn finish_pin(pin: Option<crate::groups::GroupPin<'_>>, keys: &Keys, commit: bool) { if let Some(p) = pin { if commit { p.commit(); } else { p.rollback(keys); } } }
+    fn finish_pin(pin: Option<crate::groups::GroupPin<'_>>, keys: &Keys, commit: bool) -> Result<(), Answer> { match pin { Some(p) if commit => { p.commit(); Ok(()) } Some(p) => p.rollback(keys), None => Ok(()) } }
 }
 
 /// The answer to `method` on `route` (below the mount) with raw URL `query` when it is a key route.
@@ -314,10 +333,12 @@ pub(crate) fn mint_issuing_audited(
         labels,
         exp,
     };
-    let minted = keys.mint_audited(asked, issued, audit);
+    let group_guard = pin.as_ref().and_then(crate::groups::GroupPin::gen_guard);
+    let minted = keys.mint_audited_guarded(asked, issued, audit, group_guard);
     match minted {
         Ok((key, token, credential)) => {
-            finish_pin(pin, keys, true);
+            let _ = finish_pin(pin, keys, true);
+            groups.drain_pending_rollbacks(keys);
             let mut body = view(&key, Some(&token));
             body.pop();
             if let (Some((kind, _)), Some((public_id, secret))) = (issued, credential) {
@@ -331,7 +352,10 @@ pub(crate) fn mint_issuing_audited(
             Answer::new(201, body)
         }
         Err(why) => {
-            finish_pin(pin, keys, why.starts_with("indeterminate:"));
+            let rb = finish_pin(pin, keys, why.starts_with("indeterminate:"));
+            if let Err(rb_err) = rb {
+                return rb_err;
+            }
             store_err("create_key", &why)
         }
     }
@@ -347,6 +371,8 @@ fn store_err(op: &str, why: &str) -> Answer {
     if why.starts_with("indeterminate:") {
         let msg = "store commit outcome indeterminate; check resource state before retrying";
         Answer::refuse(503, "store_indeterminate", msg)
+    } else if why.starts_with("group_changed:") {
+        Answer::conflict("stale_if_match", "group configuration changed during key mutation")
     } else {
         Answer::new(500, "")
     }
@@ -397,11 +423,13 @@ fn patch(
     let group_pin = match group.as_ref().and_then(|g| g.as_deref()) {
         Some(name) => match groups.acquire_for_mint(name, None) {
             Ok(pin) => Some(pin),
+            Err(e) if e.status >= 500 => return e,
             Err(_) => return Answer::new(400, ""),
         },
         None => None,
     };
-    let changed = keys.try_change_with(id, audit, |key| {
+    let group_guard = group_pin.as_ref().and_then(crate::groups::GroupPin::gen_guard);
+    let changed = keys.try_change_guarded(id, audit, group_guard, |key| {
         if enabled == Some(true) && key.revoked {
             return Err("BUSBAR-4044: a revoked key is never re-enabled");
         }
@@ -430,7 +458,10 @@ fn patch(
         || changed
             .as_ref()
             .is_err_and(|w| w.starts_with("indeterminate:"));
-    finish_pin(group_pin, keys, commit);
+    if let Err(rb_err) = finish_pin(group_pin, keys, commit) {
+        return rb_err;
+    }
+    groups.drain_pending_rollbacks(keys);
     match changed {
         Ok(Some(Ok(key))) => Answer::new(200, view(&key, None)).tagged(key_etag(&key)),
         Ok(Some(Err(why))) => Answer::conflict("state_conflict", why),
@@ -518,35 +549,20 @@ fn list_page(keys: &Keys, query: &str) -> Answer {
         Ok(v) => v,
         Err(e) => return e,
     };
-    let mut matched: Vec<Key> = keys
-        .list()
-        .into_iter()
-        .filter(|key| {
-            (tombstoned || key.deleted_at.is_none())
-                && enabled.is_none_or(|e| key.enabled == e)
-                && prefix.as_deref().is_none_or(|p| key.id.starts_with(p))
-                && group
-                    .as_deref()
-                    .is_none_or(|g| key.group.as_deref() == Some(g))
-                && labels.iter().all(|(k, v)| key.labels.get(k) == Some(v))
-        })
-        .collect();
-    matched.sort_by(|a, b| a.id.cmp(&b.id));
-    let mut page: Vec<Key> = matched
-        .into_iter()
-        .filter(|k| cursor.as_deref().is_none_or(|a| k.id.as_str() > a))
-        .take(limit.saturating_add(1))
-        .collect();
-    let more = page.len() > limit;
-    if more {
-        page.truncate(limit);
-    }
-    let next = page
-        .last()
-        .filter(|_| more)
-        .map(|k| crate::make_cursor(&cur_prefix, &k.id));
-    let items: Vec<String> = page.iter().map(|key| view(key, None)).collect();
-    Answer::page_with(&items, next)
+    let matched = keys.page(limit, cursor.as_deref(), |key| {
+        (tombstoned || key.deleted_at.is_none())
+            && enabled.is_none_or(|e| key.enabled == e)
+            && prefix.as_deref().is_none_or(|p| key.id.starts_with(p))
+            && group.as_deref().is_none_or(|g| key.group.as_deref() == Some(g))
+            && labels.iter().all(|(k, v)| key.labels.get(k) == Some(v))
+    });
+    crate::finish_keyset_page(
+        matched,
+        limit,
+        &cur_prefix,
+        |k| k.id.clone(),
+        |key| view(key, None),
+    )
 }
 
 /// `KeyView.state`: tombstoned, revoked, disabled, expired or active, the first that holds.
