@@ -333,3 +333,11 @@ fn a_correction_may_price_a_class_or_sum_its_lanes_plane_declares() {
         vec![("input".to_owned(), 1_000), ("output".to_owned(), 4_000)]
     );
 }
+
+#[test]
+fn stored_prices_reject_invalid_planes_lanes_and_negative_fees() {
+    assert!(Stored::parse(br#"{"planes":123}"#).is_none());
+    assert!(Stored::parse(br#"{"rate_card":{"m":7}}"#).is_none());
+    assert!(Stored::parse(br#"{"per_request_fee":-1,"planes":{}}"#).is_none());
+    assert!(Stored::parse(br#"{"planes":{"llm":{"fees":{"per_request":-5}}}}"#).is_none());
+}
