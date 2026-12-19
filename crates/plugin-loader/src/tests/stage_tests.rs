@@ -372,7 +372,7 @@ fn release((opened, staged): (busbar_ffi::loader::Opened, Staged)) {
 
 /// The dynamic loader's reason for refusing an open, as a refusal carries it. `S` is what the open staged (none for
 /// an open of a path the test made).
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn load_reason<S>(
     what: &str,
     outcome: Result<(busbar_ffi::loader::Opened, S), Unopened>,
@@ -418,7 +418,7 @@ fn ran_in_own_process(marker: &str, name: &str) -> bool {
 }
 
 /// The stamp a native image's bytes carry (the 272 bytes starting at the stamp magic).
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn stamp_in(bytes: &[u8]) -> &[u8] {
     bytes
         .windows(crate::scan::STAMP_SIZE)
