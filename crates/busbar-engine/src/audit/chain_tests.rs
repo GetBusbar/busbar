@@ -492,13 +492,50 @@ fn prune_live_use_evicts_expired_windows_and_audit_keys_page_includes_next_curso
         counter: super::super::money::Counter::Requests,
         era: String::new(),
     };
-    live_use.entry("g@minute".into()).or_default().entry(60).or_default().insert(u.clone(), 1);
-    live_use.entry("g@minute".into()).or_default().entry(1_020).or_default().insert(super::super::money::Use { window: 1_020, ..u.clone() }, 1);
-    live_use.entry("vk_1".into()).or_default().entry(0).or_default().insert(super::super::money::Use { bucket: "vk_1".into(), window: 0, ..u }, 1);
+    live_use
+        .entry("g@minute".into())
+        .or_default()
+        .entry(60)
+        .or_default()
+        .insert(u.clone(), 1);
+    live_use
+        .entry("g@minute".into())
+        .or_default()
+        .entry(1_020)
+        .or_default()
+        .insert(
+            super::super::money::Use {
+                window: 1_020,
+                ..u.clone()
+            },
+            1,
+        );
+    live_use
+        .entry("vk_1".into())
+        .or_default()
+        .entry(0)
+        .or_default()
+        .insert(
+            super::super::money::Use {
+                bucket: "vk_1".into(),
+                window: 0,
+                ..u
+            },
+            1,
+        );
     prune_live_use(&mut live_use, &[0], &[], 1_050);
-    assert!(!live_use["g@minute"].contains_key(&60), "expired minute window must be pruned");
-    assert!(live_use["g@minute"].contains_key(&1_020), "active minute window must stay");
-    assert!(live_use["vk_1"].contains_key(&0), "lifetime window 0 must stay");
+    assert!(
+        !live_use["g@minute"].contains_key(&60),
+        "expired minute window must be pruned"
+    );
+    assert!(
+        live_use["g@minute"].contains_key(&1_020),
+        "active minute window must stay"
+    );
+    assert!(
+        live_use["vk_1"].contains_key(&0),
+        "lifetime window 0 must stay"
+    );
 
     // M7: audit_keys_page returns next_cursor field and honors after filter.
     let node = Node::default();
@@ -506,5 +543,8 @@ fn prune_live_use_evicts_expired_windows_and_audit_keys_page_includes_next_curso
     let page = node.ledger().audit_keys_page(200, None);
     assert!(page.contains(r#""next_cursor":null"#), "{page}");
     let after_end = node.ledger().audit_keys_page(200, Some("zzzz"));
-    assert!(after_end.contains(r#""items":[]"#) && after_end.contains(r#""next_cursor":null"#), "{after_end}");
+    assert!(
+        after_end.contains(r#""items":[]"#) && after_end.contains(r#""next_cursor":null"#),
+        "{after_end}"
+    );
 }

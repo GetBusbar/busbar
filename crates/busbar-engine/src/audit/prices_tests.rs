@@ -343,24 +343,51 @@ fn book_load_fails_closed_on_corrupt_active_rows_and_resolves_indexed_refs() {
     let ok_s = status(&val);
 
     // Corrupt status JSON, digest mismatch, unknown phase, corrupt active entry JSON, stray active S row -> Err.
-    assert!(Book::load(&[([b"E".as_slice(), &e.key].concat(), val.clone()), ([b"S".as_slice(), &e.key].concat(), b"{bad".to_vec())]).is_err());
+    assert!(Book::load(&[
+        ([b"E".as_slice(), &e.key].concat(), val.clone()),
+        ([b"S".as_slice(), &e.key].concat(), b"{bad".to_vec())
+    ])
+    .is_err());
     let wrong_digest = status(b"{}");
-    assert!(Book::load(&[([b"E".as_slice(), &e.key].concat(), val.clone()), ([b"S".as_slice(), &e.key].concat(), wrong_digest)]).is_err());
+    assert!(Book::load(&[
+        ([b"E".as_slice(), &e.key].concat(), val.clone()),
+        ([b"S".as_slice(), &e.key].concat(), wrong_digest)
+    ])
+    .is_err());
     let bad_phase = status_of(&val, true, "bogus", None);
-    assert!(Book::load(&[([b"E".as_slice(), &e.key].concat(), val.clone()), ([b"S".as_slice(), &e.key].concat(), bad_phase)]).is_err());
+    assert!(Book::load(&[
+        ([b"E".as_slice(), &e.key].concat(), val.clone()),
+        ([b"S".as_slice(), &e.key].concat(), bad_phase)
+    ])
+    .is_err());
     let bad_entry = b"{not-json".to_vec();
-    assert!(Book::load(&[([b"E".as_slice(), &e.key].concat(), bad_entry.clone()), ([b"S".as_slice(), &e.key].concat(), status(&bad_entry))]).is_err());
-    assert!(Book::load(&[([b"S".as_slice(), &e.key].concat(), ok_s.clone())]).is_err(), "stray active S without E must fail");
+    assert!(Book::load(&[
+        ([b"E".as_slice(), &e.key].concat(), bad_entry.clone()),
+        ([b"S".as_slice(), &e.key].concat(), status(&bad_entry))
+    ])
+    .is_err());
+    assert!(
+        Book::load(&[([b"S".as_slice(), &e.key].concat(), ok_s.clone())]).is_err(),
+        "stray active S without E must fail"
+    );
 
     // Inactive phases (aborted / rolled_back / activating) remain skipped cleanly.
     for phase in ["prepared", "activating", "aborted", "rolled_back"] {
         let s = status_of(&val, true, phase, None);
-        let b = Book::load(&[([b"E".as_slice(), &e.key].concat(), val.clone()), ([b"S".as_slice(), &e.key].concat(), s)]).expect(phase);
+        let b = Book::load(&[
+            ([b"E".as_slice(), &e.key].concat(), val.clone()),
+            ([b"S".as_slice(), &e.key].concat(), s),
+        ])
+        .expect(phase);
         assert!(b.entries.is_empty(), "{phase} must not activate");
     }
 
     // M9: indexed resolve_ref / resolve_at_ref returns pre-decoded &RateCard matching sheet().
-    let loaded = Book::load(&[([b"E".as_slice(), &e.key].concat(), val), ([b"S".as_slice(), &e.key].concat(), ok_s)]).expect("valid");
+    let loaded = Book::load(&[
+        ([b"E".as_slice(), &e.key].concat(), val),
+        ([b"S".as_slice(), &e.key].concat(), ok_s),
+    ])
+    .expect("valid");
     let ver = format!("{VERSION_PREFIX}{}", id(&e.key));
     let (got_card, got_key) = loaded.resolve_ref(&ver, 500, "llm").expect("indexed ref");
     let got = got_card.expect("llm card");

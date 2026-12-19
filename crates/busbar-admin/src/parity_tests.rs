@@ -140,7 +140,29 @@ fn call(
     pairs: &[(&str, &str)],
     body: &[u8],
 ) -> Answer {
-    let req = request(method, target, pairs, body);
+    let mut owned_auth = None;
+    let mut hdrs = pairs.to_vec();
+    if !pairs
+        .iter()
+        .any(|(k, _)| k.eq_ignore_ascii_case("authorization"))
+        && !who.scope.is_empty()
+    {
+        let (_, tok) = admin
+            .node
+            .keys()
+            .mint(busbar_engine::authn::Mint {
+                name: who.principal.clone(),
+                admin: Some(who.scope.clone()),
+                admin_verbs: who.verbs.clone(),
+                ..Default::default()
+            })
+            .expect("mint parity key");
+        owned_auth = Some(format!("Bearer {tok}"));
+        if let Some(ref auth) = owned_auth {
+            hdrs.push(("Authorization", auth.as_str()));
+        }
+    }
+    let req = request(method, target, &hdrs, body);
     let route = target.split_once('?').map_or(target, |(r, _)| r);
     busbar_host::rt::current_thread()
         .expect("test rt")
@@ -330,7 +352,8 @@ fn a_hook_reads_with_the_config_etag_and_states_its_status_view() {
 
 #[test]
 fn a_hook_write_answers_the_hook_view() {
-    let admin = admin(HOOKS);
+    let admin = admin("config_version: 1\nauth:\n  chain: [keys]\n  admin_auth: [keys]\n")
+        .rebuilding(|_| Ok((Vec::new(), Chain(vec![Link::Keys]), Chain(vec![Link::Keys]))));
     let op = who("op", "full", None);
     let view_of = |answer: &Answer| {
         let view = parsed(answer);
@@ -345,6 +368,9 @@ fn a_hook_write_answers_the_hook_view() {
     let created = call(&admin, &op, "POST", "/hooks", &[], posted);
     assert_eq!(created.status, 201, "{}", created.body);
     view_of(&created);
+    let upserted = call(&admin, &op, "POST", "/hooks", &[], posted);
+    assert_eq!(upserted.status, 200, "{}", upserted.body);
+    view_of(&upserted);
     let put = call(
         &admin,
         &op,
