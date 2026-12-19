@@ -186,16 +186,10 @@ fn keep_template_slots(existing: &Value, settled: &mut Value) {
 ///
 /// # Errors
 /// Returns a [`Refusal`] when `config_path` is a symlink, cannot be locked, or cannot be atomically replaced.
-pub fn write_back_store_settings(config_path: &Path, settled_json: &[u8]) -> Result<(), Refusal> {
-    let Ok(settled_text) = std::str::from_utf8(settled_json) else {
-        return Ok(());
-    };
-    let Ok(mut settled_val) = yaml::from_str::<Value>(settled_text) else {
-        return Ok(());
-    };
-    if !settled_val.is_mapping() {
-        return Ok(());
-    }
+pub fn write_back_store_settings(config_path: &Path, settled_json: &[u8]) -> Result<bool, Refusal> {
+    let Ok(settled_text) = std::str::from_utf8(settled_json) else { return Ok(false); };
+    let Ok(mut settled_val) = yaml::from_str::<Value>(settled_text) else { return Ok(false); };
+    if !settled_val.is_mapping() { return Ok(false); }
     let meta = fs::symlink_metadata(config_path)
         .map_err(|e| io_refusal(config_path, "cannot stat", &e))?;
     if meta.file_type().is_symlink() {
@@ -207,31 +201,18 @@ pub fn write_back_store_settings(config_path: &Path, settled_json: &[u8]) -> Res
     let _guard = lock(config_path)?;
     let raw =
         fs::read_to_string(config_path).map_err(|e| io_refusal(config_path, "cannot read", &e))?;
-    let Ok(mut doc) = yaml::from_str::<Value>(&raw) else {
-        return Ok(());
-    };
+    let Ok(mut doc) = yaml::from_str::<Value>(&raw) else { return Ok(false); };
     let Some(store_map) = doc
         .as_mapping_mut()
-        .and_then(|m| {
-            m.iter_mut()
-                .find(|(k, _)| k.as_str() == Some("store"))
-                .map(|(_, v)| v)
-        })
+        .and_then(|m| m.iter_mut().find(|(k, _)| k.as_str() == Some("store")).map(|(_, v)| v))
         .and_then(Value::as_mapping_mut)
-    else {
-        return Ok(());
-    };
-    if let Some((_, cur)) = store_map
-        .iter()
-        .find(|(k, _)| k.as_str() == Some("settings"))
-    {
+    else { return Ok(false); };
+    if let Some((_, cur)) = store_map.iter().find(|(k, _)| k.as_str() == Some("settings")) {
         keep_template_slots(cur, &mut settled_val);
         let (mut cur_json, mut new_json) = (String::new(), String::new());
         crate::load::json(cur, &mut cur_json);
         crate::load::json(&settled_val, &mut new_json);
-        if cur_json == new_json {
-            return Ok(());
-        }
+        if cur_json == new_json { return Ok(false); }
     }
     if let Some((_, cur)) = store_map
         .iter_mut()
@@ -245,5 +226,5 @@ pub fn write_back_store_settings(config_path: &Path, settled_json: &[u8]) -> Res
     crate::load::json(&doc, &mut out);
     out.push('\n');
     let fresh = create_like(config_path, config_path, out.as_bytes())?;
-    replace(&fresh, config_path)
+    replace(&fresh, config_path).map(|()| true)
 }

@@ -43,6 +43,7 @@ use busbar_plugin_sdk::records::{tag as g, Records};
 use busbar_plugin_sdk::yaml::{self, prelude::*};
 
 pub use control::{load_persisted_config_overlay, load_persisted_config_overlay_raw, LoadedOverlay};
+pub use groups::{abort_store_transition, begin_store_transition, commit_store_transition, verify_boot_digest};
 pub use reads::{blocked_hosts, METADATA};
 
 use groups::Groups;
@@ -400,6 +401,7 @@ pub struct Admin {
     boot_chain: RwLock<Arc<Chain>>,
     /// The initial config.yaml source text (restored by `DELETE /overlay/{root,hooks}`).
     boot_source: RwLock<String>,
+    boot_providers: RwLock<String>,
     /// The provider catalog text currently serving (from overlay or disk).
     live_providers: RwLock<String>,
     /// Every auth plugin instance the live admin chain holds (refreshed on apply/reload).
@@ -514,7 +516,7 @@ impl Admin {
         (init_live.root_settings, init_live.root_settings_json) = (root_val, root_json);
         let admin = Self {
             node, chain: RwLock::new(active), admin_auth_lock: tokio::sync::Mutex::new(()), key_write_lock: std::sync::Mutex::new(()), publish_lock: std::sync::Mutex::new(()),
-            boot_chain: RwLock::new(init_chain), boot_source: RwLock::new(boot_source), live_providers: RwLock::new(prov), verifiers: RwLock::new(verifiers), groups,
+            boot_chain: RwLock::new(init_chain), boot_source: RwLock::new(boot_source), boot_providers: RwLock::new(prov.clone()), live_providers: RwLock::new(prov), verifiers: RwLock::new(verifiers), groups,
             config_version: AtomicU64::new(0), live: RwLock::new(Arc::new(init_live)), desired_source: RwLock::new(settled.source.0.clone()),
             providers_path: RwLock::new(settled.providers_path.clone()), overlay_remerged: AtomicBool::new(!config_only), rebuild: None, validator: None, files: None,
             instances: Vec::new(), planes: Vec::new(), release, config_only, locked, hooks_store: RwLock::new(init_hooks), started_at_ms, incarnation, node_id,
@@ -537,6 +539,7 @@ impl Admin {
         self.locked = d.and_then(|v| v.at_bool("config", "locked")) == Some(true);
         *wlock(&self.boot_source) = source;
         if let Some(p) = live_providers {
+            wlock(&self.boot_providers).clone_from(&p);
             *wlock(&self.live_providers) = p;
         }
         if let Some(raw) = root_settings_json {
@@ -664,6 +667,11 @@ impl Admin {
     busbar_engine::impl_one! {
         fn chain(&self) -> Arc<Chain> { Arc::clone(&rlock(&self.chain)) }
         fn who_req(&self, request: &Request) -> Option<Who> { self.who_with(Records::new(&request.head), &request.peer.map(|ip| ip.to_string()).unwrap_or_default(), request.tls_peer_cert.as_deref().unwrap_or(&[])) }
+        fn who_req_no_replay(&self, request: &Request) -> Option<Who> { let outcome = self.chain().authenticate_for(Records::new(&request.head), &[], &request.peer.map(|ip| ip.to_string()).unwrap_or_default(), request.tls_peer_cert.as_deref().unwrap_or(&[]), self.node.keys(), None); Who::of(outcome, self.node.keys(), &self.live()) }
+        /// Revalidates a queued administrative write under the serialization lock against live policy, chain, keys, roles, and verbs (`H24`).
+        pub(crate) fn revalidate_write(&self, request: &Request, who: &Who, method: &str, route: &str) -> Result<(), Answer> { let Some(fresh) = self.who_req_no_replay(request) else { return Err(Answer::new(401, "")); }; if fresh.principal != who.principal { return Err(Answer::new(401, "")); } if let Some(refused) = self.denied(&fresh, method, route) { return Err(refused); } Ok(()) }
+        /// Extracts Scheme-4 audit attribution metadata from request headers (`M37`).
+        pub(crate) fn request_audit_meta(head: Records<'_>) -> (Option<&str>, Option<&str>, Option<&str>, Option<bool>) { let uncond = Some(header(head, "if-match").is_some_and(|v| v.trim() == "*")); let crid = header(head, "x-request-id").filter(|s| !s.is_empty() && s.len() <= 128); let trace = header(head, "traceparent").and_then(|s| s.split('-').nth(1)).filter(|t| t.len() == 32 && t.bytes().all(|b| b.is_ascii_hexdigit())); let op = header(head, "idempotency-key").filter(|s| !s.is_empty() && s.len() <= 128); (crid, trace, op, uncond) }
     }
 
     fn who_with(&self, head: Records<'_>, peer: &str, tls_peer_cert: &[u8]) -> Option<Who> {
@@ -854,7 +862,8 @@ impl Admin {
 
     /// The answer to `method` on `route` (the path below [`MOUNT`]) for the caller `who`. A read-only caller is
     /// refused every method but a read (403); a config write is held to its `If-Match` first.
-    async fn route_async(&self, who: &Who, method: &str, route: &str, request: &Request) -> Answer {
+    async fn route_async(&self, who: &Who, method: &str, route: &str, request: &Request) -> Answer { self.route_async_checked(who, method, route, request, false).await }
+    async fn route_async_checked(&self, who: &Who, method: &str, route: &str, request: &Request, reauth: bool) -> Answer {
         let read = matches!(method, "GET" | "HEAD");
         if let Some(refused) = self.denied(who, method, route) {
             return refused;
@@ -927,7 +936,7 @@ impl Admin {
             ("POST", "/chain-break") => Answer::conflict("state_conflict", control::NO_BREAK),
             ("GET" | "HEAD", "/config/versions") => self.versions.list_query(q),
             ("GET" | "HEAD", "/hooks") => tagged(self.hooks(q)),
-            ("GET" | "HEAD", "/kinds") => planes::list(&self.planes, &self.node.servings(), &self.instances, (self.auth_modules.len(), self.hook_plugins.len().max(rlock(&self.hooks_store).len()), usize::from(self.exports.is_some()), self.loaded_plugins.iter().filter(|p| p.kind == "secret").count()), q),
+            ("GET" | "HEAD", "/kinds") => planes::list(&self.planes, &self.node.servings(), &self.instances, (self.auth_modules.len(), { let hs = rlock(&self.hooks_store); if hs.is_empty() { self.hook_plugins.len() } else { hs.len() } }, usize::from(self.exports.is_some()), self.loaded_plugins.iter().filter(|p| p.kind == "secret").count()), q),
             _ => {
                 let lei = raw_header(head, "last-event-id");
                 if let Some(a) = r
@@ -953,45 +962,29 @@ impl Admin {
                     }
                 }
                 if is_group_write {
-                    // M12 + H7 + RM3 + P3-M1: serialize group writes with config writes so version history captures authoritative hooks.
+                    // M12 + H7 + H24: serialize group writes with config writes and revalidate authorization inside the lock.
                     let _serial = self.admin_auth_lock.lock().await;
+                    if reauth { if let Err(refused) = self.revalidate_write(request, who, m, r) { return refused; } }
                     let by = trust::By::of(&self.node, &who.principal, request);
-                    let act = match m {
-                        "POST" => "group.create",
-                        "DELETE" => "group.delete",
-                        _ => "group.update",
-                    };
+                    let act = match m { "POST" => "group.create", "DELETE" => "group.delete", _ => "group.update" };
                     let decide = async {
                         if let Err(refused) = self.precondition(head) {
-                            self.node.ledger().admin_async(act, r, "rejected", &who.principal).await;
+                            self.node.ledger().admin_config_meta_async(act, r, "rejected", &who.principal, None, Self::request_audit_meta(head)).await;
                             return (refused, false);
                         }
                         let exp_gen = if_match_gen(head);
                         let servings = self.node.servings();
                         let known_sets: Vec<&str> = servings.iter().flat_map(|s| s.snapshot.set_names()).collect();
-                        let Some((answer, committed_gen)) =
-                            g.route_write_checked(k, m, r, body, exp_gen, &known_sets)
-                        else {
-                            return (Answer::new(404, ""), false);
-                        };
+                        let Some((answer, committed_gen)) = g.route_write_checked(k, m, r, body, exp_gen, &known_sets) else { return (Answer::new(404, ""), false); };
                         let ok = answer.status < 300;
                         let out = if ok { "applied" } else if keys::is_indeterminate(&answer) { "degraded" } else { "rejected" };
-                        self.node.ledger().admin_config_async(act, r, out, &who.principal, committed_gen.filter(|_| ok)).await;
+                        self.node.ledger().admin_config_meta_async(act, r, out, &who.principal, committed_gen.filter(|_| ok), Self::request_audit_meta(head)).await;
                         if ok {
-                            let gen = if let Some(gen) = committed_gen {
-                                let sum = versions::group_write(m, r, body);
-                                let _ = self.publish_group_event(gen, &who.principal, sum.as_deref());
-                                gen
-                            } else {
-                                self.live().generation
-                            };
+                            let gen = if let Some(gen) = committed_gen { let sum = versions::group_write(m, r, body); let _ = self.publish_group_event(gen, &who.principal, sum.as_deref()); gen } else { self.live().generation };
                             (answer.tagged(self.etag_of(gen)), true)
-                        } else {
-                            (answer, false)
-                        }
+                        } else { (answer, false) }
                     };
-                    return trust::replayable(&by, "group_write", request, decide, |_, _, _| {})
-                        .await;
+                    return trust::replayable(&by, "group_write", request, decide, |_, _, _| {}).await;
                 }
                 if let Some(answer) = g.route_query(k, m, r, q, body) {
                     return tagged(answer);
@@ -1001,6 +994,7 @@ impl Admin {
                 let is_rot = m == "POST" && r.starts_with("/keys/") && r.ends_with("/rotate");
                 let mut provisioned: Option<(String, u64, bool)> = None;
                 let mut run_keys = || {
+                    if reauth && is_key_mutation(m, r) { if let Err(refused) = self.revalidate_write(request, who, m, r) { return refused; } }
                     if (is_mint || (m == "PATCH" && r.starts_with("/keys/")))
                         && keys::misnamed_grant(&self.grants, body)
                     {
@@ -1120,11 +1114,11 @@ impl Exchange for Admin {
                             a = Box::pin(rates::route(n, p, m, r, q)).await;
                         }
                         if a.is_none() {
-                            a = Box::pin(self.config_write(who, m, r, q)).await;
+                            a = Box::pin(self.config_write_checked(who, m, r, q, true)).await;
                         }
                         let answer = match a {
                             Some(x) => x,
-                            None => Box::pin(self.route_async(who, m, r, q)).await,
+                            None => Box::pin(self.route_async_checked(who, m, r, q, true)).await,
                         };
                         self.meter_groups();
                         answer
@@ -1544,7 +1538,7 @@ busbar_engine::impl_one! {
     fn hex(bytes: &[u8]) -> String { busbar_plugin_sdk::codec::hex_lower(bytes) }
     pub(crate) fn make_cursor(prefix: &str, last: &str) -> String { format!("{prefix}{}", hex(last.as_bytes())) }
     fn envelope(cat: &str, code: &str, rsn: &str, msg: &str, id: &str, det: Option<&str>) -> String { let retry = matches!(code, "unavailable" | "rate_limited"); format!(r#"{{"code":"{cat}","error":{{"code":"{code}","reason":{},"message":{},"request_id":"{id}","retryable":{retry},"details":{}}}}}"#, opt_quote((!rsn.is_empty()).then_some(rsn)), quote(msg), det.unwrap_or("{}")) }
-    fn configured(settled: &Settled) -> String { let mut out = String::from(r#""auth":{},"planes":["#); if let Some(inst) = busbar_engine::audit::first_plane_term() { let bag = settled.block_json(inst); if bag != "{}" { let _ = write!(out, r#"{{"instance":{},"settings":{bag}}}"#, quote(inst)); } } out.push_str(r#"],"providers":["#); for (n, p) in settled.providers.iter().enumerate() { let sep = if n == 0 { "" } else { "," }; let _ = write!(out, r#"{sep}{{"name":{},"protocol":{},"base_url":{}}}"#, quote(&p.name), quote(&p.protocol), quote(&p.base_url)); } let hooks = settled.hooks(); let h = hooks.iter().map(|h| quote(&h.name)).collect::<Vec<_>>().join(","); let g = hooks.iter().filter(|h| h.global).map(|h| quote(&h.name)).collect::<Vec<_>>().join(","); let _ = write!(out, r#"],"library":[],"hooks":[{h}],"global_hooks":[{g}]"#); out }
+    fn configured(settled: &Settled) -> String { let mut out = String::from(r#""auth":{},"planes":["#); if let Some(inst) = busbar_engine::audit::first_plane_term() { let bag = settled.block_json(inst); if bag != "{}" { let safe = yaml::from_str::<Value>(&bag).map(|v| control::to_json(&control::sanitize_public_value(&v))).unwrap_or_else(|_| "{}".to_owned()); let _ = write!(out, r#"{{"instance":{},"settings":{safe}}}"#, quote(inst)); } } out.push_str(r#"],"providers":["#); for (n, p) in settled.providers.iter().enumerate() { let sep = if n == 0 { "" } else { "," }; let _ = write!(out, r#"{sep}{{"name":{},"protocol":{},"base_url_present":{},"accepts_plaintext":{}}}"#, quote(&p.name), quote(&p.protocol), !p.base_url.is_empty(), p.accepts_plaintext); } let hooks = settled.hooks(); let h = hooks.iter().map(|h| quote(&h.name)).collect::<Vec<_>>().join(","); let g = hooks.iter().filter(|h| h.global).map(|h| quote(&h.name)).collect::<Vec<_>>().join(","); let _ = write!(out, r#"],"library":[],"hooks":[{h}],"global_hooks":[{g}]"#); out }
 }
 
 fn quoted_join<S: AsRef<str>>(items: &[S]) -> String {
@@ -1684,6 +1678,7 @@ pub(crate) mod tests {
             publish_lock: std::sync::Mutex::new(()),
             boot_chain: RwLock::new(initial_chain),
             boot_source: RwLock::new(String::new()),
+            boot_providers: RwLock::new(String::new()),
             desired_source: RwLock::new(String::new()),
             live_providers: RwLock::new(String::new()),
             verifiers: RwLock::new(Vec::new()),

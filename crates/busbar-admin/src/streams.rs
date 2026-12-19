@@ -60,11 +60,11 @@ pub(crate) async fn open(node: &Node, route: &str, query: &str, resume_raw: Opti
     let feed = match route {
         "/audit/stream" => {
             let (limit, chain) = match node.ledger().validate_audit_stream_query(query) { Ok(v) => v, Err((r, m)) => return Some(Answer::bad(r, m)) };
-            let asked = match resume.map(|r| node.ledger().audit_position_checked(r, chain.as_deref())).transpose() { Ok(n) => n, Err((r, m)) => return Some(Answer::bad(r, m)) };
-            let after = match node.ledger().audit_check_for_async(chain.as_deref(), asked).await {
+            let after = match node.ledger().audit_stream_open_async(chain.as_deref(), resume).await {
                 Ok(n) => n,
                 Err(("cursor_key_unshared", msg)) => return Some(Answer::conflict("cursor_key_unshared", msg)),
                 Err(("cursor_expired", oldest)) => return Some(expired_answer(&oldest)),
+                Err((code @ ("malformed_cursor" | "cursor_mismatch"), msg)) => return Some(Answer::bad(code, msg)),
                 Err((_, msg)) => return Some(Answer::refuse(503, "store_unavailable", msg)),
             };
             Feed::Audit { query: query.to_owned(), after, limit }

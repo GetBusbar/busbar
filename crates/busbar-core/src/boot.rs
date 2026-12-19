@@ -1228,33 +1228,20 @@ fn boot_with(
                 .admin("egress.dial_refused", &resource, "rejected", "system");
         }
     }));
-    // Verify external disk stability BEFORE authorized migration write-back (H1 + H18).
+    // Verify external disk stability BEFORE authorized migration write-back (H1 + H18 + H21 + H22).
     if !booted_from_overlay && !argv.config_only && config_path.is_file() {
-        let re = busbar_config::load_as(&config_path, argv.providers.as_deref(), false).map_err(|r| boot_fatal(format!("config.yaml changed during boot: {r}")))?;
-        if re.source.0 != disk_boot_source || re.providers_source.0 != settled.providers_source.0 {
-            return Err(boot_fatal("config.yaml or providers.yaml changed on disk during boot; retry").into());
-        }
+        let unchanged = if settled.upgraded { std::fs::read_to_string(&config_path).ok().as_deref() == Some(disk_read.as_str()) } else { busbar_config::load_as(&config_path, argv.providers.as_deref(), false).is_ok_and(|re| re.source.0 == disk_boot_source && re.providers_source.0 == settled.providers_source.0) };
+        if !unchanged { return Err(boot_fatal("config.yaml or providers.yaml changed on disk during boot; retry").into()); }
     }
-    let mut wrote_disk = false;
-    if (hooks.write_back)(&config_path, argv.config_only, &disk_read)? {
-        wrote_disk = true;
-        for line in &settled.migration {
-            log("WARN", line);
-        }
-    }
-    // Only write back settled store settings when the selected Store matches config.yaml's Store anchor (H10).
+    let (wrote_plan, mut wrote_store) = ((hooks.write_back)(&config_path, argv.config_only, &disk_read)?, false);
+    if wrote_plan { for line in &settled.migration { log("WARN", line); } }
     let same_store_anchor = hop_guards.is_empty() && (!booted_from_overlay || busbar_config::load::same_section(&disk_boot_source, &settled.source.0, "store"));
-    if !argv.config_only && same_store_anchor {
-        if let Some(settled_bag) = store.as_ref().and_then(|s| s.store().settled_config()) {
-            busbar_config::stamp::write_back_store_settings(&config_path, settled_bag)?;
-            wrote_disk = true;
-        }
-    }
-    if wrote_disk && !booted_from_overlay && !argv.config_only && config_path.is_file() {
+    if !argv.config_only && same_store_anchor { if let Some(bag) = store.as_ref().and_then(|s| s.store().settled_config()) { wrote_store = busbar_config::stamp::write_back_store_settings(&config_path, bag)?; } }
+    if (wrote_plan || wrote_store) && !booted_from_overlay && !argv.config_only && config_path.is_file() {
         let post = busbar_config::load_as(&config_path, argv.providers.as_deref(), false).map_err(|r| boot_fatal(format!("config.yaml unreadable after migration: {r}")))?;
-        disk_boot_source.clone_from(&post.source.0);
-        settled.source = post.source;
-        settled.providers_source = post.providers_source;
+        let ok_delta = post.providers_source.0 == settled.providers_source.0 && busbar_config::load::same_except_store_settings(&disk_boot_source, &post.source.0) && (wrote_store || busbar_config::load::same_section(&disk_boot_source, &post.source.0, "store"));
+        if !ok_delta { return Err(boot_fatal("config.yaml changed concurrently during migration write-back; retry").into()); }
+        disk_boot_source.clone_from(&post.source.0); settled.source = post.source; settled.providers_source = post.providers_source;
     }
     // A listener served in the clear under its written acceptance: one ERROR banner and one audit row each.
     let accepted = "config.insecure_transport_accepted";
@@ -1291,62 +1278,50 @@ fn boot_with(
     verify_hop_guards(&hop_guards, &disk_boot_source)?;
     if !booted_from_overlay && !argv.config_only && config_path.is_file() {
         let re = busbar_config::load_as(&config_path, argv.providers.as_deref(), false).map_err(|r| boot_fatal(format!("config.yaml changed during boot: {r}")))?;
-        if re.source.0 != disk_boot_source || re.providers_source.0 != settled.providers_source.0 {
-            return Err(boot_fatal("config.yaml or providers.yaml changed on disk during boot; retry").into());
-        }
+        if re.source.0 != disk_boot_source || re.providers_source.0 != settled.providers_source.0 { return Err(boot_fatal("config.yaml or providers.yaml changed on disk during boot; retry").into()); }
     }
+    let staged_tx = if !hop_guards.is_empty() { store.as_ref().map(busbar_admin::begin_store_transition).transpose().map_err(boot_fatal)? } else { None };
     let has_peers = store.as_ref().is_some_and(|s| busbar_engine::audit::has_live_peers_sync(s).unwrap_or(true));
-    let allow_digest_replace = if !hop_guards.is_empty() && expected_overlay_cfg.is_none() {
-        expected_boot_gen.is_none() && !has_peers
-    } else {
-        (booted_from_overlay && hop_guards.is_empty()) || expected_boot_gen.is_none() || !has_peers
-    };
+    let allow_digest_replace = if !hop_guards.is_empty() && expected_overlay_cfg.is_none() { expected_boot_gen.is_none() && !has_peers } else { (booted_from_overlay && hop_guards.is_empty()) || expected_boot_gen.is_none() || !has_peers };
     let eff_prov = live_overlay_providers.unwrap_or_else(|| settled.providers_source.0.clone());
-    let admin = if admin_listeners.is_empty() {
+    let root_for_verify = live_overlay_root.as_deref().unwrap_or("{}").to_owned();
+    let admin_res: Result<Option<Arc<busbar_admin::Admin>>, busbar_errors::Refusal> = if admin_listeners.is_empty() {
         if node.store().is_some() {
             let guard = (!argv.config_only).then_some((expected_overlay_cfg.as_deref(), expected_boot_gen.as_deref()));
-            busbar_admin::recover_groups_with(&node, &settled.source.0, &eff_prov, live_overlay_root.as_deref().unwrap_or("{}"), guard, allow_digest_replace, argv.config_only).map_err(boot_fatal)?;
-        }
-        None
+            busbar_admin::recover_groups_with(&node, &settled.source.0, &eff_prov, &root_for_verify, guard, allow_digest_replace, argv.config_only).map_err(boot_fatal).map(|()| None)
+        } else { Ok(None) }
     } else {
-        let boot_ctx = (!argv.config_only).then_some(busbar_admin::BootOverlayContext { disk_boot_source: disk_boot_source.clone(), effective_providers: Some(eff_prov), root_settings_json: live_overlay_root, expected_overlay_cfg, expected_boot_gen, allow_digest_replace });
-        let admin = busbar_admin::Admin::try_new_boot(Arc::clone(&node), admin_chain, &settled, release, argv.config_only, boot_ctx)
-            .map_err(boot_fatal)?
-            .with_images(&images)
-        .with_retired_header(build.retired_header)
-        .issuing(issuer)
-        .exporting(Arc::clone(&exports))
-        .reloading(config_path, argv.providers.clone());
-        // An apply or reload rebuilds the plane servings over the data listener's transport, as boot built them.
-        let admin = match opened.first() {
-            Some((_, transport)) => {
-                let (transport, images) = (Arc::clone(transport), Arc::clone(&images));
-                let (store, opening, reload_node) =
-                    (store.clone(), opening.clone(), Arc::clone(&node));
-                admin.rebuilding(move |settled| {
-                    let built = rebuild(&images, settled, &transport, store.as_ref(), &opening)?;
-                    audit_hook_private_reach(&reload_node, settled);
-                    Ok(built)
-                })
-            }
-            None => admin,
-        };
-        let (val_images, val_specs, val_words) = (Arc::clone(&images), specs.clone(), words.clone());
-        let admin = admin.validating(move |cand| {
-            let mut errs = cand.refusals.clone();
-            errs.extend(cand.unset.iter().map(|u| format!("config.yaml: unset environment variable: {u}")));
-            errs.extend(judge_config(&val_images, cand, &val_specs, &val_words));
-            errs.extend(busbar_admin::issuer::judge(cand));
-            if let Err(r) = busbar_engine::Snapshot::check(cand) { errs.push(r.to_string()); }
-            errs
-        });
-        let admin = Arc::new(admin);
-        node.grouping(&admin);
-        Some(admin)
+        let boot_ctx = (!argv.config_only).then_some(busbar_admin::BootOverlayContext { disk_boot_source: disk_boot_source.clone(), effective_providers: Some(eff_prov.clone()), root_settings_json: live_overlay_root, expected_overlay_cfg, expected_boot_gen, allow_digest_replace });
+        busbar_admin::Admin::try_new_boot(Arc::clone(&node), admin_chain, &settled, release, argv.config_only, boot_ctx).map_err(boot_fatal).map(|a| {
+            let admin = a.with_images(&images).with_retired_header(build.retired_header).issuing(issuer).exporting(Arc::clone(&exports)).reloading(config_path, argv.providers.clone());
+            let admin = match opened.first() {
+                Some((_, transport)) => {
+                    let (transport, images, store, opening, reload_node) = (Arc::clone(transport), Arc::clone(&images), store.clone(), opening.clone(), Arc::clone(&node));
+                    admin.rebuilding(move |settled| { let built = rebuild(&images, settled, &transport, store.as_ref(), &opening)?; audit_hook_private_reach(&reload_node, settled); Ok(built) })
+                }
+                None => admin,
+            };
+            let (val_images, val_specs, val_words) = (Arc::clone(&images), specs.clone(), words.clone());
+            let admin = admin.validating(move |cand| {
+                let mut errs = cand.refusals.clone();
+                errs.extend(cand.unset.iter().map(|u| format!("config.yaml: unset environment variable: {u}")));
+                errs.extend(judge_config(&val_images, cand, &val_specs, &val_words));
+                errs.extend(busbar_admin::issuer::judge(cand));
+                if let Err(why) = busbar_engine::tokens::Signer::configured(cand) { errs.push(why); }
+                if let Err(r) = busbar_engine::Snapshot::check(cand) { errs.push(r.to_string()); }
+                errs
+            });
+            let admin = Arc::new(admin);
+            node.grouping(&admin);
+            Some(admin)
+        })
     };
-    verify_hop_guards(&hop_guards, &disk_boot_source)?;
+    let admin = match admin_res { Ok(a) => a, Err(e) => { if let (Some(s), Some(tx)) = (store.as_ref(), staged_tx.as_ref()) { busbar_admin::abort_store_transition(s, tx); } return Err(e.into()); } };
+    if let Err(e) = verify_hop_guards(&hop_guards, &disk_boot_source) { if let (Some(s), Some(tx)) = (store.as_ref(), staged_tx.as_ref()) { busbar_admin::abort_store_transition(s, tx); } return Err(e.into()); }
+    if let (Some(s), Some(tx)) = (store.as_ref(), staged_tx.as_ref()) { busbar_admin::commit_store_transition(s, tx).map_err(boot_fatal)?; }
     // Start notary after group recovery so initial money cold_read hydrates all persisted group budget windows.
     let notary = busbar_engine::audit::Ledger::notarize(&node, settled.seal_every(), at_rest_key)?;
+    if !argv.config_only { if let Some(s) = store.as_ref() { busbar_admin::verify_boot_digest(s, &settled.source.0, &eff_prov, &root_for_verify).map_err(boot_fatal)?; } }
     let (mut running, mut admin_running) = (None, None);
     let mut exit_code = if argv.stdio {
         let max_line = settled.max_request_body().unwrap_or(32 * 1024 * 1024);

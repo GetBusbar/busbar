@@ -76,18 +76,7 @@ pub(crate) struct LaneStats {
 
 /// Live per-lane routing status snapshot for admin views (`M7`).
 #[derive(Clone, Copy, Debug)]
-pub struct LaneStatus {
-    pub usable: bool,
-    pub cooldown_s: u64,
-    pub available_concurrency: Option<u64>,
-    pub inflight: usize,
-    pub latency_us: Option<u64>,
-    pub ok: u64,
-    pub err: u64,
-    pub dead: bool,
-    pub trips: u64,
-    pub last_trip_ms: Option<u64>,
-}
+pub struct LaneStatus { pub usable: bool, pub cooldown_s: u64, pub available_concurrency: Option<u64>, pub inflight: usize, pub latency_us: Option<u64>, pub ok: u64, pub err: u64, pub dead: bool, pub trips: u64, pub last_trip_ms: Option<u64> }
 
 impl LaneStats {
     impl_one! {
@@ -473,7 +462,7 @@ impl Serving {
         /// Whether member `at`'s circuit breaker is closed or past its cooldown (ready for a half-open trial).
         pub(crate) fn lane_open(&self, at: usize) -> bool { let Some(lane) = self.lanes.get(at) else { return true; }; let until = lane.cooldown_until_ms.load(Ordering::Acquire); until == 0 || lane_now_ms() >= until }
         /// Live lane routing status for admin routing views (`M7`).
-        pub fn lane_status(&self, at: usize) -> LaneStatus { let avail = self.snapshot.members.get(at).and_then(|m| m.max_requests).map(|max| max.saturating_sub(self.spent.get(at).map_or(0, |s| s.load(Ordering::Acquire)))); let Some(l) = self.lanes.get(at) else { return LaneStatus { usable: self.within_budget(at), cooldown_s: 0, available_concurrency: avail, inflight: 0, latency_us: None, ok: 0, err: 0, dead: !self.within_budget(at), trips: 0, last_trip_ms: None }; }; let u = l.cooldown_until_ms.load(Ordering::Acquire); let cd = u.saturating_sub(lane_now_ms()).div_ceil(1000); let ewma = l.ewma_latency_us.load(Ordering::Relaxed); let ts = l.last_trip_s.load(Ordering::Relaxed); LaneStatus { usable: self.lane_usable(at), cooldown_s: cd, available_concurrency: avail, inflight: l.inflight.load(Ordering::Relaxed), latency_us: (ewma > 0).then_some(ewma), ok: l.ok.load(Ordering::Relaxed), err: l.err.load(Ordering::Relaxed), dead: l.unhealthy.load(Ordering::Acquire) || !self.within_budget(at), trips: l.trips.load(Ordering::Relaxed), last_trip_ms: (ts > 0).then_some(ts.saturating_mul(1000)) } }
+        pub fn lane_status(&self, at: usize) -> LaneStatus { let Some(l) = self.lanes.get(at) else { return LaneStatus { usable: self.within_budget(at), cooldown_s: 0, available_concurrency: None, inflight: 0, latency_us: None, ok: 0, err: 0, dead: !self.within_budget(at), trips: 0, last_trip_ms: None }; }; let u = l.cooldown_until_ms.load(Ordering::Acquire); let cd = u.saturating_sub(lane_now_ms()).div_ceil(1000); let ewma = l.ewma_latency_us.load(Ordering::Relaxed); let ts = l.last_trip_s.load(Ordering::Relaxed); LaneStatus { usable: self.lane_usable(at), cooldown_s: cd, available_concurrency: None, inflight: l.inflight.load(Ordering::Relaxed), latency_us: (ewma > 0).then_some(ewma), ok: l.ok.load(Ordering::Relaxed), err: l.err.load(Ordering::Relaxed), dead: l.unhealthy.load(Ordering::Acquire) || !self.within_budget(at), trips: l.trips.load(Ordering::Relaxed), last_trip_ms: (ts > 0).then_some(ts.saturating_mul(1000)) } }
         /// Records one upstream attempt's duration in microseconds into the lane's EWMA latency.
         pub(crate) fn record_lane_latency(&self, at: usize, us: u64) { if let Some(l) = self.lanes.get(at) { let s = us.max(1); let p = l.ewma_latency_us.load(Ordering::Relaxed); l.ewma_latency_us.store(if p == 0 { s } else { p.saturating_mul(3).saturating_add(s) / 4 }, Ordering::Relaxed); } }
         /// Marks one in-flight attempt on member `at`.
