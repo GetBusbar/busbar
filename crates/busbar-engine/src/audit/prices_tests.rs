@@ -362,9 +362,11 @@ fn book_load_fails_closed_on_corrupt_active_rows_and_resolves_indexed_refs() {
     // M9: indexed resolve_ref / resolve_at_ref returns pre-decoded &RateCard matching sheet().
     let loaded = Book::load(&[([b"E".as_slice(), &e.key].concat(), val), ([b"S".as_slice(), &e.key].concat(), ok_s)]).expect("valid");
     let ver = format!("{VERSION_PREFIX}{}", id(&e.key));
-    let got = loaded.resolve_ref(&ver, "llm").expect("indexed ref");
+    let (got_card, got_key) = loaded.resolve_ref(&ver, 500, "llm").expect("indexed ref");
+    let got = got_card.expect("llm card");
     assert_eq!(got.lanes[0].1[0].1, 1_000);
-    assert_eq!(loaded.resolve_at_ref(&ver, 500, "llm"), Some(got));
+    assert_eq!(got_key, e.key);
+    assert_eq!(loaded.resolve_at_ref(500, "llm"), Some((Some(got), e.key)));
 }
 
 #[test]
