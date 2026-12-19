@@ -17,8 +17,9 @@
 //! resolves as rc1's history does: at an instant, the newest live entry covering it; an amend covering the instance
 //! overrides the era an earlier entry opened; of several openings the oldest wins.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BinaryHeap, HashMap};
 use std::fmt::Write as _;
+use std::sync::Arc;
 
 use busbar_config::RateCard;
 use busbar_plugin_sdk::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
@@ -131,6 +132,7 @@ pub(super) struct Stored {
 fn lanes_of(value: &json::Value) -> Option<Lanes> {
     let mut lanes = Lanes::new();
     for (lane, entry) in value.as_object()?.iter() {
+        let _ = entry.as_object()?;
         let units = entry.get("units").map_or(Some(BTreeMap::new()), |units| {
             units
                 .as_object()?
@@ -334,18 +336,19 @@ pub(super) struct Book {
     pub(super) entries: Vec<Entry>,
     /// O(1) index from 24-hex entry id to `entries` position.
     by_id: HashMap<String, usize>,
-    /// Per-entry disjoint sorted amendment intervals `(from, until, amend_idx)` for O(log A) resolution (M9).
-    amends_for: Vec<Vec<(u64, u64, usize)>>,
+    /// Global disjoint sorted active-amendment intervals `(from, until, max_amend_idx)` built in O(A log A) (M9 + M20).
+    amend_spans: Vec<(u64, Option<u64>, usize)>,
     /// The scan generation the history was read at (rc1 reports it with every page).
     pub(super) generation: Option<u64>,
 }
 
 impl Book {
     impl_one! {
-        fn reindex(&mut self) { self.by_id.clear(); self.amends_for.clear(); for (i, e) in self.entries.iter().enumerate() { self.by_id.insert(e.id.clone(), i); } let amends: Vec<usize> = self.entries.iter().enumerate().rev().filter(|(_, e)| !e.voided && e.amend()).map(|(i, _)| i).collect(); self.amends_for.resize_with(self.entries.len(), Vec::new); if amends.is_empty() { return; } let mut pts = Vec::with_capacity(amends.len() * 2 + 1); for &ai in &amends { let a = &self.entries[ai]; pts.push(a.from); pts.push(a.until.unwrap_or(u64::MAX)); } pts.sort_unstable(); pts.dedup(); for (orig_i, orig) in self.entries.iter().enumerate() { let slot = &mut self.amends_for[orig_i]; for w in pts.windows(2) { let (from, until) = (w[0], w[1]); if from >= until { continue; } if let Some(&ai) = amends.iter().find(|&&ai| { let a = &self.entries[ai]; a.key > orig.key && a.covers(from) }) { if slot.last().is_some_and(|l| l.1 == from && l.2 == ai) { if let Some(l) = slot.last_mut() { l.1 = until; } } else { slot.push((from, until, ai)); } } } } }
+        fn reindex(&mut self) { self.by_id.clear(); self.amend_spans.clear(); for (i, e) in self.entries.iter().enumerate() { self.by_id.insert(e.id.clone(), i); } let mut evs: Vec<(u64, bool, usize)> = Vec::new(); for (i, e) in self.entries.iter().enumerate() { if !e.voided && e.amend() && e.until.is_none_or(|u| e.from < u) { evs.push((e.from, true, i)); if let Some(u) = e.until { evs.push((u, false, i)); } } } if evs.is_empty() { return; } evs.sort_unstable_by_key(|&(t, _, _)| t); let (mut active, mut heap, mut prev_t, mut prev_w, mut k) = (vec![false; self.entries.len()], BinaryHeap::new(), 0u64, None::<usize>, 0usize); while k < evs.len() { let t = evs[k].0; if let Some(w) = prev_w.filter(|_| t > prev_t) { if self.amend_spans.last().is_some_and(|l| l.1 == Some(prev_t) && l.2 == w) { if let Some(l) = self.amend_spans.last_mut() { l.1 = Some(t); } } else { self.amend_spans.push((prev_t, Some(t), w)); } } while k < evs.len() && evs[k].0 == t { let (_, on, ai) = evs[k]; active[ai] = on; if on { heap.push(ai); } k += 1; } while heap.peek().is_some_and(|&top| !active[top]) { heap.pop(); } prev_w = heap.peek().copied(); prev_t = t; } if let Some(w) = prev_w { if self.amend_spans.last().is_some_and(|l| l.1 == Some(prev_t) && l.2 == w) { if let Some(l) = self.amend_spans.last_mut() { l.1 = None; } } else { self.amend_spans.push((prev_t, None, w)); } } }
         pub(super) fn load(rows: &[(Vec<u8>, Vec<u8>)]) -> Result<Self, String> { let corrupt = || "corrupt rate-card history row".to_owned(); let find = |tag: u8, key: &[u8]| rows.iter().find(|(at, _)| at.first() == Some(&tag) && at.get(1..21) == Some(key)).map(|(_, v)| v.as_slice()); let mut book = Self::default(); for (at, value) in rows.iter().filter(|(at, _)| at.first() == Some(&b'E')) { let key: [u8; 20] = at.get(1..).and_then(|k| k.try_into().ok()).ok_or_else(corrupt)?; let status = find(b'S', &key).ok_or_else(corrupt)?; if let Some(entry) = Entry::read(key, value, status)? { book.entries.push(entry); } } for (at, status) in rows.iter().filter(|(at, _)| at.first() == Some(&b'S')) { let key: [u8; 20] = at.get(1..).and_then(|k| k.try_into().ok()).ok_or_else(corrupt)?; if find(b'E', &key).is_none() { let state = json::parse_value(status).map_err(|_| corrupt())?; if state.get("phase").and_then(json::Value::as_str) == Some("active") { return Err(corrupt()); } } } book.entries.sort_by_key(|e| e.key); if let Some(winner) = book.entries.iter().position(Entry::opening) { book.entries.iter_mut().skip(winner + 1).filter(|e| e.opening()).for_each(|e| e.voided = true); } for (at, value) in rows.iter().filter(|(at, _)| at.first() == Some(&b'V')) { let rec = json::parse_value(value).map_err(|_| corrupt())?; let voided = rec.get("voided").and_then(json::Value::as_str).and_then(unhex::<20>); let target = book.entries.iter_mut().find(|e| Some(e.key) == voided && at.get(1..21) == Some(&e.key[..])); target.ok_or_else(corrupt)?.voided = true; } book.reindex(); Ok(book) }
-        pub(super) fn resolve_ref(&self, version: &str, wall: u64, plane: &str) -> Option<(Option<&RateCard>, [u8; 20])> { let wanted = version.strip_prefix(VERSION_PREFIX)?; let orig_i = *self.by_id.get(wanted)?; let original = self.entries.get(orig_i)?; let spans = self.amends_for.get(orig_i).map(Vec::as_slice).unwrap_or(&[]); let pos = spans.partition_point(|&(from, _, _)| from <= wall); let chosen = pos.checked_sub(1).and_then(|k| spans.get(k)).filter(|&&(_, until, _)| wall < until).and_then(|&(_, _, ai)| self.entries.get(ai)).unwrap_or(original); Some((chosen.card(plane), chosen.key)) }
-        pub(super) fn at_boundary(&self, as_of: [u8; 20]) -> Option<Self> { self.entries.iter().any(|e| e.key == as_of).then(|| { let mut b = Self { entries: self.entries.iter().filter(|e| e.key <= as_of).cloned().collect(), by_id: HashMap::new(), amends_for: Vec::new(), generation: self.generation }; b.reindex(); b }) }
+        pub(super) fn has_version(&self, version: &str) -> bool { version.strip_prefix(VERSION_PREFIX).is_some_and(|w| self.by_id.contains_key(w)) }
+        pub(super) fn resolve_ref(&self, version: &str, wall: u64, plane: &str) -> Option<(Option<&RateCard>, [u8; 20])> { let wanted = version.strip_prefix(VERSION_PREFIX)?; let orig_i = *self.by_id.get(wanted)?; let original = self.entries.get(orig_i)?; let pos = self.amend_spans.partition_point(|&(from, _, _)| from <= wall); let chosen = pos.checked_sub(1).and_then(|k| self.amend_spans.get(k)).filter(|&&(_, until, ai)| until.is_none_or(|u| wall < u) && ai > orig_i).and_then(|&(_, _, ai)| self.entries.get(ai)).unwrap_or(original); Some((chosen.card(plane), chosen.key)) }
+        pub(super) fn at_boundary(&self, as_of: [u8; 20]) -> Option<Self> { self.entries.iter().any(|e| e.key == as_of).then(|| { let mut b = Self { entries: self.entries.iter().filter(|e| e.key <= as_of).cloned().collect(), by_id: HashMap::new(), amend_spans: Vec::new(), generation: self.generation }; b.reindex(); b }) }
     }
 
     impl_one! {
@@ -587,12 +590,15 @@ fn sheet_row(out: &mut String, stored: &[u8]) {
     out.push_str(r#"],"measurements":[]}"#);
 }
 
-/// Every `busbar.prices1` row, every page.
-pub(super) async fn read(store: &CoreStore) -> Result<Book, String> {
+/// Every `busbar.prices1` row, every page; reuses `prev` without re-parsing when the Store generation is unchanged (M20).
+pub(super) async fn read_cached(store: &CoreStore, prev: Option<&Arc<Book>>) -> Result<Arc<Book>, String> {
     let page = store
         .scan_all_raw(PRICES, &[])
         .await
         .map_err(|e| format!("the rate-card history: the store answered {e:?}"))?;
+    if let Some(existing) = prev.filter(|b| b.generation == Some(page.generation)) {
+        return Ok(Arc::clone(existing));
+    }
     let rows: Vec<_> = page
         .rows
         .into_iter()
@@ -600,7 +606,12 @@ pub(super) async fn read(store: &CoreStore) -> Result<Book, String> {
         .collect();
     let mut book = Book::load(&rows)?;
     book.generation = Some(page.generation);
-    Ok(book)
+    Ok(Arc::new(book))
+}
+
+/// Every `busbar.prices1` row, every page.
+pub(super) async fn read(store: &CoreStore) -> Result<Book, String> {
+    read_cached(store, None).await.map(|b| (*b).clone())
 }
 
 /// A fresh entry key (rc1's `next_key`): after every key held, with this boot's random and a counter.

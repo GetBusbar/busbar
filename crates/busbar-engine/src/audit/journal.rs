@@ -189,14 +189,34 @@ impl std::fmt::Debug for CursorKeys {
     impl_one! { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("CursorKeys(<redacted>)") } }
 }
 
+#[derive(Clone, Debug, Default)]
+struct RemoteSnapshot {
+    chunks: Vec<Arc<Vec<Arc<Row>>>>,
+}
+
+impl RemoteSnapshot {
+    impl_one! {
+        fn first_seq(&self) -> Option<u64> { self.chunks.iter().find_map(|c| c.first().map(|r| r.seq)) }
+        fn collect_after(&self, after: u64, max: usize, f: &AuditFilter) -> (u64, Vec<(u64, String, String)>) { let (mut last_scanned, mut out) = (after, Vec::new()); let cstart = self.chunks.partition_point(|c| c.last().is_some_and(|r| r.seq <= after)); for chunk in &self.chunks[cstart..] { let rstart = chunk.partition_point(|r| r.seq <= after); for r in &chunk[rstart..] { if out.len() >= max { return (last_scanned, out); } last_scanned = r.seq; if r.admitted(f) { out.push((r.seq, format!("a1.{}.{}", r.chain, r.seq), format!("{}}}", r.text))); } } } (last_scanned, out) }
+    }
+}
+
 #[derive(Clone, Debug)]
 struct RemoteCache {
-    rows: VecDeque<Arc<Row>>,
-    snapshot: Arc<Vec<Arc<Row>>>,
+    chunks: VecDeque<Arc<Vec<Arc<Row>>>>,
+    total_rows: usize,
     last_seq: u64,
     last_hash: String,
     oldest_seq: u64,
     refreshed_at: std::time::Instant,
+}
+
+impl RemoteCache {
+    impl_one! {
+        fn snapshot(&self) -> RemoteSnapshot { RemoteSnapshot { chunks: self.chunks.iter().cloned().collect() } }
+        fn from_rows(scanned: VecDeque<Row>, last_seq: u64, last_hash: String) -> Self { let v: Vec<Arc<Row>> = scanned.into_iter().map(Arc::new).collect(); let total_rows = v.len(); let oldest_seq = v.first().map_or(0, |r| r.seq); let mut chunks = VecDeque::new(); if !v.is_empty() { chunks.push_back(Arc::new(v)); } Self { chunks, total_rows, last_seq, last_hash, oldest_seq, refreshed_at: std::time::Instant::now() } }
+        fn append(&mut self, added: VecDeque<Row>, new_last: u64, new_hash: String) { let v: Vec<Arc<Row>> = added.into_iter().map(Arc::new).collect(); self.total_rows = self.total_rows.saturating_add(v.len()); self.chunks.push_back(Arc::new(v)); while self.total_rows > ROWS_MAX { let Some(front) = self.chunks.front() else { break }; let excess = self.total_rows - ROWS_MAX; if front.len() <= excess { self.total_rows -= front.len(); self.chunks.pop_front(); } else { let trimmed: Vec<Arc<Row>> = front[excess..].to_vec(); self.total_rows -= excess; if let Some(slot) = self.chunks.front_mut() { *slot = Arc::new(trimmed); } break; } } if self.chunks.len() > 32 { let merged: Vec<Arc<Row>> = self.chunks.iter().flat_map(|c| c.iter().cloned()).collect(); self.chunks.clear(); if !merged.is_empty() { self.chunks.push_back(Arc::new(merged)); } } self.last_seq = new_last; self.last_hash = new_hash; self.oldest_seq = self.chunks.front().and_then(|c| c.first()).map_or(0, |r| r.seq); }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -376,7 +396,22 @@ impl JournalCore {
         Err("audit journal write conflict after retries".to_owned())
     }
 
-    async fn load_chain_snapshot_async(&self, chain: &str, after: u64) -> Result<Arc<Vec<Arc<Row>>>, String> {
+    fn prune_remote_caches(&self) {
+        let mut map = lock(&self.remote_chains);
+        if map.len() > 64 {
+            let stale = std::time::Duration::from_secs(60);
+            map.retain(|_, c| c.refreshed_at.elapsed() < stale);
+            while map.len() > 128 {
+                let oldest_key = map.iter().min_by_key(|(_, c)| c.refreshed_at).map(|(k, _)| k.clone());
+                let Some(k) = oldest_key else { break };
+                map.remove(&k);
+            }
+            let mut locks = lock(&self.remote_locks);
+            locks.retain(|k, v| map.contains_key(k) || Arc::strong_count(v) > 1);
+        }
+    }
+
+    async fn load_chain_snapshot_async(&self, chain: &str, after: u64) -> Result<RemoteSnapshot, String> {
         if chain == self.chain_name() {
             let guard = self.rows();
             let start = guard.0.partition_point(|r| r.seq <= after);
@@ -385,14 +420,14 @@ impl JournalCore {
                 if let Some(front) = guard.0.front() { slice.push(Arc::new(front.clone())); }
             }
             slice.extend(guard.0.iter().skip(start).cloned().map(Arc::new));
-            return Ok(Arc::new(slice));
+            return Ok(RemoteSnapshot { chunks: if slice.is_empty() { Vec::new() } else { vec![Arc::new(slice)] } });
         }
         let Some(store) = lock(&self.store).clone() else {
-            return Ok(Arc::new(Vec::new()));
+            return Ok(RemoteSnapshot::default());
         };
         let ttl = std::time::Duration::from_millis(250);
-        if let Some(c) = lock(&self.remote_chains).get(chain).filter(|c| c.refreshed_at.elapsed() < ttl || (after > 0 && c.last_seq > after)) {
-            return Ok(Arc::clone(&c.snapshot));
+        if let Some(c) = lock(&self.remote_chains).get(chain).filter(|c| c.refreshed_at.elapsed() < ttl) {
+            return Ok(c.snapshot());
         }
         let gate = {
             let mut locks = lock(&self.remote_locks);
@@ -402,7 +437,7 @@ impl JournalCore {
         let prev_meta = {
             let map = lock(&self.remote_chains);
             if let Some(c) = map.get(chain) {
-                if c.refreshed_at.elapsed() < ttl { return Ok(Arc::clone(&c.snapshot)); }
+                if c.refreshed_at.elapsed() < ttl { return Ok(c.snapshot()); }
                 Some((c.last_seq, c.last_hash.clone(), c.oldest_seq))
             } else {
                 None
@@ -425,25 +460,17 @@ impl JournalCore {
                 if let Some(entry) = map.get_mut(chain) {
                     entry.refreshed_at = std::time::Instant::now();
                     if !added.is_empty() {
-                        for r in added {
-                            if entry.rows.len() >= ROWS_MAX { entry.rows.pop_front(); }
-                            entry.rows.push_back(Arc::new(r));
-                        }
-                        entry.last_seq = new_last;
-                        entry.last_hash = new_hash;
-                        entry.oldest_seq = entry.rows.front().map_or(0, |r| r.seq);
-                        entry.snapshot = Arc::new(entry.rows.iter().cloned().collect());
+                        entry.append(added, new_last, new_hash);
                     }
-                    return Ok(Arc::clone(&entry.snapshot));
+                    return Ok(entry.snapshot());
                 }
             }
         }
         let (scanned, last_seq, last_hash) = st::host_scan_fold_after(&store, AUDIT_STORE_INSTANCE, &schema, None, (VecDeque::new(), 0u64, String::new()), |s, kb, vb| fold_resync_row(chain, s, 0, kb, vb)).await?;
-        let rows: VecDeque<Arc<Row>> = scanned.into_iter().map(Arc::new).collect();
-        let oldest_seq = rows.front().map_or(0, |r| r.seq);
-        let snapshot = Arc::new(rows.iter().cloned().collect());
-        let out = Arc::clone(&snapshot);
-        lock(&self.remote_chains).insert(chain.to_owned(), RemoteCache { rows, snapshot, last_seq, last_hash, oldest_seq, refreshed_at: std::time::Instant::now() });
+        let entry = RemoteCache::from_rows(scanned, last_seq, last_hash);
+        let out = entry.snapshot();
+        lock(&self.remote_chains).insert(chain.to_owned(), entry);
+        self.prune_remote_caches();
         Ok(out)
     }
 
@@ -666,25 +693,29 @@ impl_one! {
 }
 
 enum AuditPagePos {
-    Single(u64, Option<(usize, String)>),
+    Single(u64, Option<(usize, String, u64)>),
     Fleet {
         ts: u64,
         chain: String,
         seq: u64,
         retired: String,
+        ret_replay: Option<(String, u64)>,
         wm: BTreeMap<String, ChainProg>,
     },
 }
+
+type RetiredField<'a> = (Option<(usize, usize, &'a str)>, Option<(String, u64)>);
 
 impl_one! {
     fn retired_tuple(per_chain: &BTreeMap<String, VecDeque<Row>>, active: &BTreeSet<String>, wm: &BTreeMap<String, ChainProg>) -> (usize, usize, String) { let mut b = Vec::new(); let (mut chains, mut rows_n) = (0usize, 0usize); for (c, rows) in per_chain.iter().filter(|(c, _)| !active.contains(*c) && !wm.contains_key(*c)) { let Some((f, bk)) = rows.front().zip(rows.back()) else { continue }; chains += 1; rows_n += rows.len(); push_len(&mut b, c.as_bytes()); b.extend_from_slice(&f.seq.to_be_bytes()); b.extend_from_slice(&bk.seq.to_be_bytes()); b.extend_from_slice(&(rows.len() as u64).to_be_bytes()); push_len(&mut b, bk.hash.as_bytes()); } (chains, rows_n, if chains == 0 { String::new() } else { sha256_hex(&b)[..16].to_owned() }) }
     fn retired_summary_of(per_chain: &BTreeMap<String, VecDeque<Row>>, active: &BTreeSet<String>, wm: &BTreeMap<String, ChainProg>) -> String { let (c, r, h) = retired_tuple(per_chain, active, wm); if c == 0 { String::new() } else { format!("v2:{c}:{r}:{h}") } }
     fn parse_retired_summary(s: &str) -> Option<(usize, usize, &str)> { if s.is_empty() { return Some((0, 0, "")); } let rest = s.strip_prefix("v2:")?; let mut p = rest.splitn(3, ':'); let (c, r, h) = (p.next()?.parse().ok()?, p.next()?.parse().ok()?, p.next()?); (h.len() == 16 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))).then_some((c, r, h)) }
+    fn parse_retired_field(s: &str) -> Option<RetiredField<'_>> { if let Some(rest) = s.strip_prefix("r:") { let (ch_h, seq_s) = rest.split_once(':')?; return Some((None, Some((unhex_str(ch_h)?, seq_s.parse().ok()?)))); } Some((Some(parse_retired_summary(s)?), None)) }
     fn single_prefix_digest(rows: &VecDeque<Row>, upto: u64) -> (usize, String) { let (mut b, mut cnt) = (Vec::new(), 0usize); for r in rows.iter().take_while(|r| r.seq <= upto) { cnt += 1; b.extend_from_slice(&r.seq.to_be_bytes()); push_len(&mut b, r.hash.as_bytes()); } (cnt, sha256_hex(&b)[..16].to_owned()) }
     fn encode_k2_cursor(key: &[u8; 32], fp: &str, payload: &str) -> Result<String, (&'static str, String)> { let tag = busbar_crypto::hmac_sha256_parts(key, &[b"k2.audit.", fp.as_bytes(), b".", payload.as_bytes()]).map_err(|_| ("store_unavailable", "audit cursor MAC failed".to_owned()))?; let mut raw = Vec::with_capacity(payload.len() + 32); raw.extend_from_slice(payload.as_bytes()); raw.extend_from_slice(&tag); let mut out = format!("k2.audit.{fp}."); busbar_plugin_sdk::codec::push_base64url(&mut out, &raw); if out.len() > CURSOR_MAX { return Err(("cursor_capacity", "fleet audit cursor exceeds 11 KiB limit; read individual chains with chain=".to_owned())); } Ok(out) }
-    fn parse_fleet_desc(pos_s: &str) -> Option<AuditPagePos> { let mut parts = pos_s.splitn(3, '.'); let (ts_s, seq_s, ch_h) = (parts.next()?, parts.next()?, parts.next()?); Some(AuditPagePos::Fleet { ts: ts_s.parse().ok()?, seq: seq_s.parse().ok()?, chain: unhex_str(ch_h)?, retired: String::new(), wm: BTreeMap::new() }) }
-    fn parse_fleet_asc(pos_s: &str) -> Option<AuditPagePos> { let mut parts = pos_s.splitn(5, '.'); let (ts_s, seq_s, ch_h, ret, wm_s) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?, parts.next()?); parse_retired_summary(ret)?; let (ts, seq, chain) = (ts_s.parse::<u64>().ok()?, seq_s.parse::<u64>().ok()?, unhex_str(ch_h)?); let mut wm = BTreeMap::new(); for item in wm_s.split(',').filter(|s| !s.is_empty()) { let (k_h, v_s) = item.split_once(':')?; let mut nums = v_s.split('~'); let base = nums.next()?; let (contig, late_until) = match base.split_once('!') { Some((c_s, l_s)) => (c_s.parse::<u64>().ok()?, l_s.parse::<u64>().ok()?), None => (base.parse::<u64>().ok()?, 0) }; let mut extras = BTreeSet::new(); for ex in nums { let s = ex.parse::<u64>().ok()?; if s <= contig { return None; } extras.insert(s); } wm.insert(unhex_str(k_h)?, ChainProg { contig, late_until, extras }); } Some(AuditPagePos::Fleet { ts, chain, seq, retired: ret.to_owned(), wm }) }
-    fn parse_single_rest(rest: &str) -> Option<(&str, AuditPagePos)> { let (ch, tail) = rest.rsplit_once('.')?; (!ch.is_empty()).then_some(())?; match tail.split_once('~') { Some((seq_s, dig_s)) => { let (cnt_s, h) = dig_s.split_once(':')?; (h.len() == 16 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))).then_some(())?; Some((ch, AuditPagePos::Single(seq_s.parse::<u64>().ok()?, Some((cnt_s.parse::<usize>().ok()?, h.to_owned()))))) } None => Some((ch, AuditPagePos::Single(tail.parse::<u64>().ok()?, None))) } }
+    fn parse_fleet_desc(pos_s: &str) -> Option<AuditPagePos> { let mut parts = pos_s.splitn(3, '.'); let (ts_s, seq_s, ch_h) = (parts.next()?, parts.next()?, parts.next()?); Some(AuditPagePos::Fleet { ts: ts_s.parse().ok()?, seq: seq_s.parse().ok()?, chain: unhex_str(ch_h)?, retired: String::new(), ret_replay: None, wm: BTreeMap::new() }) }
+    fn parse_fleet_asc(pos_s: &str) -> Option<AuditPagePos> { let mut parts = pos_s.splitn(5, '.'); let (ts_s, seq_s, ch_h, ret, wm_s) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?, parts.next()?); let (_, ret_replay) = parse_retired_field(ret)?; let (ts, seq, chain) = (ts_s.parse::<u64>().ok()?, seq_s.parse::<u64>().ok()?, unhex_str(ch_h)?); let mut wm = BTreeMap::new(); for item in wm_s.split(',').filter(|s| !s.is_empty()) { let (k_h, v_s) = item.split_once(':')?; let mut nums = v_s.split('~'); let base = nums.next()?; let (contig, late_until) = match base.split_once('!') { Some((c_s, l_s)) => (c_s.parse::<u64>().ok()?, l_s.parse::<u64>().ok()?), None => (base.parse::<u64>().ok()?, 0) }; let mut extras = BTreeSet::new(); for ex in nums { let s = ex.parse::<u64>().ok()?; if s <= contig { return None; } extras.insert(s); } wm.insert(unhex_str(k_h)?, ChainProg { contig, late_until, extras }); } Some(AuditPagePos::Fleet { ts, chain, seq, retired: ret.to_owned(), ret_replay, wm }) }
+    fn parse_single_rest(rest: &str) -> Option<(&str, AuditPagePos)> { let (ch, tail) = rest.rsplit_once('.')?; (!ch.is_empty()).then_some(())?; match tail.split_once('~') { Some((seq_s, dig_s)) => { let (dig_core, late_u) = match dig_s.split_once('!') { Some((d, l)) => (d, l.parse::<u64>().ok()?), None => (dig_s, 0) }; let (cnt_s, h) = dig_core.split_once(':')?; (h.len() == 16 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))).then_some(())?; Some((ch, AuditPagePos::Single(seq_s.parse::<u64>().ok()?, Some((cnt_s.parse::<usize>().ok()?, h.to_owned(), late_u))))) } None => Some((ch, AuditPagePos::Single(tail.parse::<u64>().ok()?, None))) } }
     fn parse_page_cursor(raw: &str, keys: &[[u8; 32]], expected_fp: &str, expected_scope: &str, is_fleet: bool, descending: bool) -> Result<AuditPagePos, (&'static str, String)> { let bad = || ("malformed_cursor", "invalid pagination cursor".to_owned()); if raw.starts_with("k1.") { return Err(if !descending { ("k1_upgrade", String::new()) } else { bad() }); } let rest = raw.strip_prefix("k2.audit.").ok_or_else(bad)?; let (fp, b64) = rest.split_once('.').ok_or_else(bad)?; if fp.len() != 16 || !fp.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) { return Err(bad()); } let bytes = busbar_plugin_sdk::codec::base64url_decode(b64.as_bytes()).ok_or_else(bad)?; let slice = bytes.as_slice(); if slice.len() < 32 { return Err(bad()); } let (payload, tag) = slice.split_at(slice.len() - 32); if !keys.iter().any(|k| busbar_crypto::hmac_sha256_parts_verify(k, &[b"k2.audit.", fp.as_bytes(), b".", payload], tag).is_ok()) { return Err(bad()); } if fp != expected_fp { return Err(("cursor_mismatch", "cursor does not match this audit query".to_owned())); } let text = std::str::from_utf8(payload).map_err(|_| bad())?; let mismatch = || ("cursor_mismatch", "cursor does not match this audit query".to_owned()); if is_fleet { if descending { text.strip_prefix("fd.").and_then(parse_fleet_desc).ok_or_else(mismatch) } else { text.strip_prefix("fa.").and_then(parse_fleet_asc).ok_or_else(mismatch) } } else { let (ch, pos) = text.strip_prefix("s.").and_then(parse_single_rest).ok_or_else(mismatch)?; if ch != expected_scope { return Err(mismatch()); } Ok(pos) } }
 }
 
@@ -790,12 +821,12 @@ impl Ledger {
     }
 
     impl_one! {
-        pub fn verify(&self) -> String { let mut findings: Vec<String> = self.state().amendments.verify().map(|b| format!("amendment chain: {b}")).into_iter().collect(); if let Err(why) = self.journal.resync_if_dirty() { findings.push(format!("audit journal resync failed: {why}")); } let rows = self.journal.rows(); let mut prev = rows.0.front().is_some_and(|r| r.seq == 1).then(String::new); for r in &rows.0 { let meta = Some((r.chain.as_str(), r.action.as_str(), r.resource.as_str())); match verify_row_body(&r.text, r.seq, prev.as_deref(), meta) { Ok((hash, _, _, _, _)) => prev = Some(hash), Err(why) => { findings.push(format!("audit row {} failed verification: {why}", r.seq)); prev = None; } } } drop(rows); self.verify_chain(&mut findings); let (_, refused) = self.reconciliation_and_totals(); let identity_holds = refused.is_empty(); for r in &refused { findings.push(format!("ledger reconciliation refused: {r}")); } let listed = findings.iter().map(|f| quote(f)).collect::<Vec<_>>().join(","); let ok = findings.is_empty() && identity_holds; format!(r#"{{"checkpoints":0,"since":null,"book_verified":false,"findings":[{listed}],"identity_holds":{identity_holds},"discrepancies":0,"ok":{ok}}}"#) }
+        pub fn verify(&self) -> String { let mut findings: Vec<String> = self.state().amendments.verify().map(|b| format!("amendment chain: {b}")).into_iter().collect(); if let Err(why) = self.journal.resync_if_dirty() { findings.push(format!("audit journal resync failed: {why}")); } let rows = self.journal.rows(); let mut prev = rows.0.front().is_some_and(|r| r.seq == 1).then(String::new); for r in &rows.0 { let meta = Some((r.chain.as_str(), r.action.as_str(), r.resource.as_str())); match verify_row_body(&r.text, r.seq, prev.as_deref(), meta) { Ok((hash, _, _, _, _)) => prev = Some(hash), Err(why) => { findings.push(format!("audit row {} failed verification: {why}", r.seq)); prev = None; } } } drop(rows); self.verify_chain(&mut findings); let refused = match self.reconciliation_and_totals() { Ok((_, r)) => r, Err((_, why)) => vec![why] }; let identity_holds = refused.is_empty(); for r in &refused { findings.push(format!("ledger reconciliation refused: {r}")); } let listed = findings.iter().map(|f| quote(f)).collect::<Vec<_>>().join(","); let ok = findings.is_empty() && identity_holds; format!(r#"{{"checkpoints":0,"since":null,"book_verified":false,"findings":[{listed}],"identity_holds":{identity_holds},"discrepancies":0,"ok":{ok}}}"#) }
     }
 
     impl_one! {
         fn prepare_audit_read(&self) -> Result<(), (&'static str, String)> { let err = |_| ("store_unavailable", "audit journal resync failed".to_owned()); self.try_drain_plane_rows().map_err(err)?; self.journal.resync_if_dirty().map_err(err) }
-        fn check_audit_retained_slice(rows: &[Arc<Row>], after: Option<u64>, chain: &str) -> Result<u64, (&'static str, String)> { if let Some(a) = after { if let Some(front) = rows.first() { if front.seq > a.saturating_add(1) { return Err(("cursor_expired", format!("a1.{chain}.{}", front.seq.saturating_sub(1)))); } } return Ok(a); } Ok(rows.first().map_or(0, |r| r.seq.saturating_sub(1))) }
+        fn check_audit_retained_snap(snap: &RemoteSnapshot, after: Option<u64>, chain: &str) -> Result<u64, (&'static str, String)> { let first = snap.first_seq(); if let Some(a) = after { if let Some(fseq) = first { if fseq > a.saturating_add(1) { return Err(("cursor_expired", format!("a1.{chain}.{}", fseq.saturating_sub(1)))); } } return Ok(a); } Ok(first.map_or(0, |s| s.saturating_sub(1))) }
         fn check_audit_retained(rows: &VecDeque<Row>, after: Option<u64>, chain: &str) -> Result<u64, (&'static str, String)> { if let Some(a) = after { if let Some(front) = rows.front() { if front.seq > a.saturating_add(1) { return Err(("cursor_expired", format!("a1.{chain}.{}", front.seq.saturating_sub(1)))); } } return Ok(a); } Ok(rows.front().map_or(0, |r| r.seq.saturating_sub(1))) }
         pub fn audit_chain(&self) -> String { self.journal.chain_name() }
         pub fn audit_position_checked(&self, id: &str, chain_filter: Option<&str>) -> Result<u64, (&'static str, &'static str)> { let expected = chain_filter.map_or_else(|| self.journal.chain_name(), str::to_owned); audit_position_for(id, &expected) }
@@ -809,13 +840,13 @@ impl Ledger {
     }
 
     async fn prepare_audit_read_async(&self) -> Result<(), (&'static str, String)> {
-        let err = |_| ("store_unavailable", "audit journal resync failed".to_owned());
+        let err = || ("store_unavailable", "audit journal resync failed".to_owned());
         loop {
             let (ok, done) = self.drain_intake_step().await;
-            if !ok { return Err(err(())); }
+            if !ok { return Err(err()); }
             if done == 0 { break; }
         }
-        self.journal.core.resync_if_dirty_async().await.map_err(err)
+        self.journal.core.resync_if_dirty_async().await.map_err(|_| err())
     }
 
     pub async fn audit_check_for_async(&self, chain_filter: Option<&str>, after: Option<u64>) -> Result<u64, (&'static str, String)> {
@@ -827,24 +858,17 @@ impl Ledger {
         }
         self.prepare_audit_read_async().await?;
         let chain = chain_filter.map_or_else(|| self.journal.chain_name(), str::to_owned);
-        let rows = self.journal.core.load_chain_snapshot_async(&chain, after.unwrap_or(0)).await.map_err(|_| ("store_unavailable", "audit journal read failed".to_owned()))?;
-        Self::check_audit_retained_slice(&rows, after, &chain)
+        let snap = self.journal.core.load_chain_snapshot_async(&chain, after.unwrap_or(0)).await.map_err(|_| ("store_unavailable", "audit journal read failed".to_owned()))?;
+        Self::check_audit_retained_snap(&snap, after, &chain)
     }
 
     pub async fn audit_from_scanned_async(&self, query: &str, after: u64, max: usize) -> Result<(u64, Vec<(u64, String, String)>), (&'static str, String)> {
         let (f, _, _, _) = parse_audit_query(query, false)?;
         self.prepare_audit_read_async().await?;
         let chain = f.chain.clone().unwrap_or_else(|| self.journal.chain_name());
-        let rows = self.journal.core.load_chain_snapshot_async(&chain, after).await.map_err(|_| ("store_unavailable", "audit journal read failed".to_owned()))?;
-        if after > 0 { Self::check_audit_retained_slice(&rows, Some(after), &chain)?; }
-        let start = rows.partition_point(|r| r.seq <= after);
-        let (mut last_scanned, mut out) = (after, Vec::new());
-        for r in &rows[start..] {
-            if out.len() >= max { break; }
-            last_scanned = r.seq;
-            if r.admitted(&f) { out.push((r.seq, format!("a1.{}.{}", r.chain, r.seq), format!("{}}}", r.text))); }
-        }
-        Ok((last_scanned, out))
+        let snap = self.journal.core.load_chain_snapshot_async(&chain, after).await.map_err(|_| ("store_unavailable", "audit journal read failed".to_owned()))?;
+        if after > 0 { Self::check_audit_retained_snap(&snap, Some(after), &chain)?; }
+        Ok(snap.collect_after(after, max, &f))
     }
 
     impl_one! {
@@ -874,7 +898,7 @@ impl Ledger {
     }
 
     impl_one! {
-        fn audit_page(&self, query: &str) -> Result<(String, usize, bool), (&'static str, String)> { let (f, limit, cursor_raw, descending) = parse_audit_query(query, true)?; let fp = page_cursor_fp(&f, descending); let is_fleet = f.chain.is_none(); let scope = f.chain.as_deref().unwrap_or("fleet"); let ckeys = self.journal.cursor_keys()?; let sign_key = ckeys[0]; let store_err = |_| ("store_unavailable", "audit journal read failed".to_owned()); let (names, active_chains, live_nodes) = self.journal.fleet_roster().map_err(store_err)?; if !self.journal.cursor_key_configured() && live_nodes > 1 { return Err(("cursor_key_unshared", "multiple live nodes require auth.signing_key for /audit cursors".to_owned())); } let after = match cursor_raw.as_deref().map(|c| parse_page_cursor(c, &ckeys, &fp, scope, is_fleet, descending)) { Some(Err(("k1_upgrade", _))) => { self.prepare_audit_read()?; let oldest = if let Some(ref c) = f.chain { let rows = self.journal.load_chain_rows(c).map_err(store_err)?; encode_k2_cursor(&sign_key, &fp, &format!("s.{c}.{}", rows.front().map_or(0, |r| r.seq.saturating_sub(1))))? } else { encode_k2_cursor(&sign_key, &fp, "fa.0.0...")? }; return Err(("cursor_expired", oldest)); } Some(r) => Some(r?), None => None }; self.prepare_audit_read()?; let mut chain_spans = Vec::new(); let mut add_span = |ch: &str, rows: &VecDeque<Row>| { if let (Some(front), Some(back)) = (rows.front(), rows.back()) { chain_spans.push(format!(r#"{{"chain":{},"retained_from":"{}","retained_to":"{}","retained_count":"{}","head_hash":{}}}"#, quote(ch), front.seq, back.seq, rows.len(), quote(&back.hash))); } }; let text = |seq: Option<u64>| seq.map_or_else(|| "null".into(), |s| format!(r#""{s}""#)); let (mut items, mut count, mut first, mut last, mut more) = (String::new(), 0usize, None, None, false); let (mut late_count, mut missing) = (0usize, false); let (retained, next) = if let Some(ref c) = f.chain { let rows = self.journal.load_chain_rows(c).map_err(store_err)?; add_span(c, &rows); let mut single_reread = false; if !descending { if let Some(AuditPagePos::Single(a, ref prev_dig)) = after { if let Some(front) = rows.front() { if front.seq > a.saturating_add(1) { return Err(("cursor_expired", encode_k2_cursor(&sign_key, &fp, &format!("s.{c}.{}", front.seq.saturating_sub(1)))?)); } } if let Some((old_cnt, old_h)) = prev_dig { let (cur_cnt, cur_h) = single_prefix_digest(&rows, a); if cur_cnt != *old_cnt || cur_h != *old_h { if cur_cnt < *old_cnt { missing = true; } single_reread = true; eprintln!("busbar: WARN: audit chain `{c}` prefix changed behind cursor; re-reading late rows"); } } } } let retained = (rows.front().map(|r| r.seq), rows.back().map(|r| r.seq)); let mut scanned_seq = None; if descending { let mut take = |row: &Row| { let pass = match after { None => true, Some(AuditPagePos::Single(at, _)) => row.seq < at, Some(AuditPagePos::Fleet { .. }) => false }; if !pass { return true; } if !row.admitted(&f) { scanned_seq = Some(row.seq); return true; } if count == limit { more = true; return false; } if count > 0 { items.push(','); } items.push_str(&row.text); items.push('}'); first = first.or(Some(row.seq)); last = Some(row.seq); scanned_seq = Some(row.seq); count += 1; true }; rows.iter().rev().all(&mut take); } else { let at = match after { Some(AuditPagePos::Single(a, _)) => Some(a), _ => None }; for row in &rows { let is_late = single_reread && at.is_some_and(|a| row.seq <= a); let pass = is_late || at.is_none_or(|a| row.seq > a); if !pass { continue; } if !row.admitted(&f) { scanned_seq = Some(row.seq); continue; } if count == limit { more = true; break; } if count > 0 { items.push(','); } items.push_str(&row.text); items.push('}'); first = first.or(Some(row.seq)); last = Some(row.seq); scanned_seq = Some(row.seq); if is_late { late_count += 1; } count += 1; } } let ns = if descending { last.filter(|_| more) } else if more { last } else { last.or(scanned_seq).or(match after { Some(AuditPagePos::Single(a, _)) => Some(a), _ => None }).or(Some(0)) }; let next_s = match ns { Some(s) if !descending => { let (cnt, dig) = single_prefix_digest(&rows, s); quote(&encode_k2_cursor(&sign_key, &fp, &format!("s.{c}.{s}~{cnt}:{dig}"))?) } Some(s) => quote(&encode_k2_cursor(&sign_key, &fp, &format!("s.{c}.{s}"))?), None => "null".into() }; (retained, next_s) } else { let (mut per_chain, mut merged) = (BTreeMap::<String, VecDeque<Row>>::new(), Vec::new()); for ch in names { let rows = self.journal.load_chain_rows(&ch).map_err(store_err)?; add_span(&ch, &rows); merged.extend(rows.iter().cloned()); per_chain.insert(ch, rows); } merged.sort_by(|a, b| a.at_ms.cmp(&b.at_ms).then_with(|| a.chain.cmp(&b.chain)).then_with(|| a.seq.cmp(&b.seq))); let retained = (merged.first().map(|r| r.seq), merged.last().map(|r| r.seq)); if descending { let mut last_pos = None; let mut take = |row: &Row| { let pass = match &after { None => true, Some(AuditPagePos::Fleet { ts, chain, seq, .. }) => (row.at_ms, row.chain.as_str(), row.seq) < (*ts, chain.as_str(), *seq), Some(AuditPagePos::Single(_, _)) => false }; if !pass || !row.admitted(&f) { return true; } if count == limit { more = true; return false; } if count > 0 { items.push(','); } items.push_str(&row.text); items.push('}'); first = first.or(Some(row.seq)); last = Some(row.seq); last_pos = Some((row.at_ms, row.chain.clone(), row.seq)); count += 1; true }; merged.iter().rev().all(&mut take); let next = match last_pos.filter(|_| more) { Some((ts, ch, s)) => quote(&encode_k2_cursor(&sign_key, &fp, &format!("fd.{ts}.{s}.{}", hex_str(&ch)))?), None => "null".into() }; (retained, next) } else { let has_cursor = matches!(after, Some(AuditPagePos::Fleet { .. })); let (cur_ts, cur_ch, cur_seq, mut wm, skip_retired) = match after { Some(AuditPagePos::Fleet { ts, chain, seq, retired, mut wm }) => { for (c, prog) in &mut wm { match per_chain.get(c).and_then(|r| r.front().zip(r.back())) { Some((front, back)) if front.seq > prog.contig.saturating_add(1) => { missing = true; prog.resync_to_front(front.seq, back.seq); } None => missing = true, _ => {} } } let prev_ret = parse_retired_summary(&retired).unwrap_or((0, 0, "")); let cur_ret = retired_tuple(&per_chain, &active_chains, &wm); let mut skip_ret = BTreeSet::new(); if cur_ret.0 == prev_ret.0 && cur_ret.1 == prev_ret.1 && cur_ret.2.as_str() == prev_ret.2 { for (c, rows) in &per_chain { if !active_chains.contains(c) && !wm.contains_key(c) && !rows.is_empty() { skip_ret.insert(c.clone()); } } } else { if cur_ret.0 < prev_ret.0 || cur_ret.1 < prev_ret.1 || (cur_ret.2.as_str() != prev_ret.2 && cur_ret.1 <= prev_ret.1) { missing = true; eprintln!("busbar: WARN: retired audit chains changed or missing rows; re-reading remaining retired chains"); } } for (c, rows) in &per_chain { if !wm.contains_key(c) && !skip_ret.contains(c) { if let Some(back) = rows.back() { wm.insert(c.clone(), ChainProg::from_front(&per_chain, c, back.seq)); } } } (ts, chain, seq, wm, skip_ret) } _ => { let mut init = BTreeMap::new(); for (c, rows) in &per_chain { if !rows.is_empty() { init.insert(c.clone(), ChainProg::from_front(&per_chain, c, 0)); } } (0, String::new(), 0, init, BTreeSet::new()) } }; let (mut late_rows, mut normal_rows) = (Vec::new(), Vec::new()); for row in &merged { if skip_retired.contains(&row.chain) { continue; } if wm.get(&row.chain).is_some_and(|p| p.seen(row.seq)) { continue; } let chain_late = wm.get(&row.chain).is_some_and(|p| p.late_until > 0 && row.seq <= p.late_until); if has_cursor && (chain_late || (row.at_ms, row.chain.as_str(), row.seq) <= (cur_ts, cur_ch.as_str(), cur_seq)) { late_rows.push(row); } else { normal_rows.push(row); } } late_rows.sort_by(|a, b| a.chain.cmp(&b.chain).then_with(|| a.seq.cmp(&b.seq)).then_with(|| a.hash.cmp(&b.hash))); let (mut next_ts, mut next_ch, mut next_seq) = (cur_ts, cur_ch, cur_seq); for (is_late, row) in late_rows.into_iter().map(|r| (true, r)).chain(normal_rows.into_iter().map(|r| (false, r))) { if !row.admitted(&f) { wm.entry(row.chain.clone()).or_insert_with(|| ChainProg::from_front(&per_chain, &row.chain, 0)).mark(row.seq); if !is_late { (next_ts, next_ch, next_seq) = (row.at_ms, row.chain.clone(), row.seq); } continue; } if count == limit { more = true; break; } if count > 0 { items.push(','); } items.push_str(&row.text); items.push('}'); first = first.or(Some(row.seq)); last = Some(row.seq); if is_late { late_count += 1; } else { (next_ts, next_ch, next_seq) = (row.at_ms, row.chain.clone(), row.seq); } wm.entry(row.chain.clone()).or_insert_with(|| ChainProg::from_front(&per_chain, &row.chain, 0)).mark(row.seq); count += 1; } for (c, p) in &mut wm { if p.extras.len() > 8 { p.extras.clear(); if let Some(b) = per_chain.get(c).and_then(|r| r.back()) { p.late_until = p.late_until.max(b.seq); } } } wm.retain(|c, p| active_chains.contains(c) || !p.extras.is_empty() || p.late_until > 0 || per_chain.get(c).and_then(|r| r.back()).is_some_and(|b| p.contig < b.seq)); let next_ret = retired_summary_of(&per_chain, &active_chains, &wm); (retained, quote(&encode_k2_cursor(&sign_key, &fp, &format!("fa.{next_ts}.{next_seq}.{}.{next_ret}.{}", hex_str(&next_ch), encode_wm(&wm)))?)) } }; if late_count > 0 { let view = if is_fleet { "fleet" } else { "chain" }; if let Some(h) = crate::metrics::registry().handle(busbar_plugin_sdk::export::FAMILY_COUNTER, "busbar_audit_late_rows_served_total", &[("view", view)]) { h.count_add(late_count as u64); } } let page = format!(r#"{{"items":[{items}],"next_cursor":{next},"returned_from":{},"returned_to":{},"retained_from":{},"retained_to":{},"chains":[{}],"retention_limit":"{ROWS_MAX}","semantics":"keyset","complete":{},"late":{},"late_rows":"{late_count}","overflow":false,"missing":{missing},"truncated":{more}}}"#, text(first), text(last), text(retained.0), text(retained.1), chain_spans.join(","), !descending && !more, late_count > 0); Ok((page, count, descending)) }
+        fn audit_page(&self, query: &str) -> Result<(String, usize, bool), (&'static str, String)> { let (f, limit, cursor_raw, descending) = parse_audit_query(query, true)?; let fp = page_cursor_fp(&f, descending); let is_fleet = f.chain.is_none(); let scope = f.chain.as_deref().unwrap_or("fleet"); let ckeys = self.journal.cursor_keys()?; let sign_key = ckeys[0]; let store_err = |_| ("store_unavailable", "audit journal read failed".to_owned()); let (names, active_chains, live_nodes) = self.journal.fleet_roster().map_err(store_err)?; if !self.journal.cursor_key_configured() && live_nodes > 1 { return Err(("cursor_key_unshared", "multiple live nodes require auth.signing_key for /audit cursors".to_owned())); } let after = match cursor_raw.as_deref().map(|c| parse_page_cursor(c, &ckeys, &fp, scope, is_fleet, descending)) { Some(Err(("k1_upgrade", _))) => { self.prepare_audit_read()?; let oldest = if let Some(ref c) = f.chain { let rows = self.journal.load_chain_rows(c).map_err(store_err)?; encode_k2_cursor(&sign_key, &fp, &format!("s.{c}.{}", rows.front().map_or(0, |r| r.seq.saturating_sub(1))))? } else { encode_k2_cursor(&sign_key, &fp, "fa.0.0...")? }; return Err(("cursor_expired", oldest)); } Some(r) => Some(r?), None => None }; self.prepare_audit_read()?; let mut chain_spans = Vec::new(); let mut add_span = |ch: &str, rows: &VecDeque<Row>| { if let (Some(front), Some(back)) = (rows.front(), rows.back()) { chain_spans.push(format!(r#"{{"chain":{},"retained_from":"{}","retained_to":"{}","retained_count":"{}","head_hash":{}}}"#, quote(ch), front.seq, back.seq, rows.len(), quote(&back.hash))); } }; let text = |seq: Option<u64>| seq.map_or_else(|| "null".into(), |s| format!(r#""{s}""#)); let (mut items, mut count, mut first, mut last, mut more) = (String::new(), 0usize, None, None, false); let (mut late_count, mut missing, mut overflow) = (0usize, false, false); let (retained, next) = if let Some(ref c) = f.chain { let rows = self.journal.load_chain_rows(c).map_err(store_err)?; add_span(c, &rows); let (mut single_reread, mut replay_until) = (false, 0u64); if !descending { if let Some(AuditPagePos::Single(a, ref prev_dig)) = after { if let Some((old_cnt, old_h, prev_late)) = prev_dig { replay_until = *prev_late; let (cur_cnt, cur_h) = single_prefix_digest(&rows, a); if cur_cnt != *old_cnt || cur_h != *old_h { if cur_cnt < *old_cnt { missing = true; } single_reread = true; replay_until = replay_until.max(a); eprintln!("busbar: WARN: audit chain `{c}` prefix changed behind cursor; re-reading late rows"); } } if !single_reread { if let Some(front) = rows.front() { if front.seq > a.saturating_add(1) { return Err(("cursor_expired", encode_k2_cursor(&sign_key, &fp, &format!("s.{c}.{}", front.seq.saturating_sub(1)))?)); } } } } } if replay_until > 0 && rows.iter().filter(|r| r.seq <= replay_until).count() > 32 { overflow = true; } let retained = (rows.front().map(|r| r.seq), rows.back().map(|r| r.seq)); let mut scanned_seq = None; if descending { let mut take = |row: &Row| { let pass = match after { None => true, Some(AuditPagePos::Single(at, _)) => row.seq < at, Some(AuditPagePos::Fleet { .. }) => false }; if !pass { return true; } if !row.admitted(&f) { scanned_seq = Some(row.seq); return true; } if count == limit { more = true; return false; } if count > 0 { items.push(','); } items.push_str(&row.text); items.push('}'); first = first.or(Some(row.seq)); last = Some(row.seq); scanned_seq = Some(row.seq); count += 1; true }; rows.iter().rev().all(&mut take); } else { let at = match after { Some(AuditPagePos::Single(a, _)) => Some(a), _ => None }; for row in &rows { let is_late = (single_reread && row.seq <= replay_until) || (replay_until > 0 && row.seq <= replay_until && at.is_none_or(|a| row.seq > a)); let pass = single_reread || at.is_none_or(|a| row.seq > a); if !pass { continue; } if !row.admitted(&f) { scanned_seq = Some(row.seq); continue; } if count == limit { more = true; break; } if count > 0 { items.push(','); } items.push_str(&row.text); items.push('}'); first = first.or(Some(row.seq)); last = Some(row.seq); scanned_seq = Some(row.seq); if is_late { late_count += 1; } count += 1; } } let ns = if descending { last.filter(|_| more) } else if more { last } else { last.or(scanned_seq).or(match after { Some(AuditPagePos::Single(a, _)) => Some(a), _ => None }).or(Some(0)) }; let next_s = match ns { Some(s) if !descending => { let (cnt, dig) = single_prefix_digest(&rows, s); let tail = if replay_until > s { format!("!{replay_until}") } else { String::new() }; quote(&encode_k2_cursor(&sign_key, &fp, &format!("s.{c}.{s}~{cnt}:{dig}{tail}"))?) } Some(s) => quote(&encode_k2_cursor(&sign_key, &fp, &format!("s.{c}.{s}"))?), None => "null".into() }; (retained, next_s) } else { let (mut per_chain, mut merged) = (BTreeMap::<String, VecDeque<Row>>::new(), Vec::new()); for ch in names { let rows = self.journal.load_chain_rows(&ch).map_err(store_err)?; add_span(&ch, &rows); merged.extend(rows.iter().cloned()); per_chain.insert(ch, rows); } merged.sort_by(|a, b| a.at_ms.cmp(&b.at_ms).then_with(|| a.chain.cmp(&b.chain)).then_with(|| a.seq.cmp(&b.seq))); let retained = (merged.first().map(|r| r.seq), merged.last().map(|r| r.seq)); if descending { let mut last_pos = None; let mut take = |row: &Row| { let pass = match &after { None => true, Some(AuditPagePos::Fleet { ts, chain, seq, .. }) => (row.at_ms, row.chain.as_str(), row.seq) < (*ts, chain.as_str(), *seq), Some(AuditPagePos::Single(_, _)) => false }; if !pass || !row.admitted(&f) { return true; } if count == limit { more = true; return false; } if count > 0 { items.push(','); } items.push_str(&row.text); items.push('}'); first = first.or(Some(row.seq)); last = Some(row.seq); last_pos = Some((row.at_ms, row.chain.clone(), row.seq)); count += 1; true }; merged.iter().rev().all(&mut take); let next = match last_pos.filter(|_| more) { Some((ts, ch, s)) => quote(&encode_k2_cursor(&sign_key, &fp, &format!("fd.{ts}.{s}.{}", hex_str(&ch)))?), None => "null".into() }; (retained, next) } else { let has_cursor = matches!(after, Some(AuditPagePos::Fleet { .. })); let (cur_ts, cur_ch, cur_seq, mut wm, skip_retired, mut ret_pos, mut replaying_ret) = match after { Some(AuditPagePos::Fleet { ts, chain, seq, retired, ret_replay, mut wm }) => { for (c, prog) in &mut wm { match per_chain.get(c).and_then(|r| r.front().zip(r.back())) { Some((front, back)) if front.seq > prog.contig.saturating_add(1) => { missing = true; prog.resync_to_front(front.seq, back.seq); } None => missing = true, _ => {} } } let mut skip_ret = BTreeSet::new(); let (ret_pos, replaying_ret) = if let Some((rc, rs)) = ret_replay { (Some((rc, rs)), true) } else { let prev_ret = parse_retired_summary(&retired).unwrap_or((0, 0, "")); let cur_ret = retired_tuple(&per_chain, &active_chains, &wm); if cur_ret.0 == prev_ret.0 && cur_ret.1 == prev_ret.1 && cur_ret.2.as_str() == prev_ret.2 { for (c, rows) in &per_chain { if !active_chains.contains(c) && !wm.contains_key(c) && !rows.is_empty() { skip_ret.insert(c.clone()); } } (None, false) } else { if prev_ret.0 > 0 { missing = true; eprintln!("busbar: WARN: retired audit chains changed or missing rows; re-reading remaining retired chains"); } (None, true) } }; for (c, rows) in &per_chain { if active_chains.contains(c) && !wm.contains_key(c) { if let Some(back) = rows.back() { wm.insert(c.clone(), ChainProg::from_front(&per_chain, c, back.seq)); } } } (ts, chain, seq, wm, skip_ret, ret_pos, replaying_ret) } _ => { let mut init = BTreeMap::new(); for (c, rows) in &per_chain { if !rows.is_empty() { init.insert(c.clone(), ChainProg::from_front(&per_chain, c, 0)); } } (0, String::new(), 0, init, BTreeSet::new(), None, false) } }; let (mut ret_rows, mut late_rows, mut normal_rows) = (Vec::new(), Vec::new(), Vec::new()); if replaying_ret { for (c, rows) in &per_chain { if active_chains.contains(c) || wm.contains_key(c) { continue; } for row in rows { if ret_pos.as_ref().is_none_or(|(rc, rs)| (row.chain.as_str(), row.seq) > (rc.as_str(), *rs)) { ret_rows.push(row); } } } if ret_rows.len() > 32 { overflow = true; } } for row in &merged { if skip_retired.contains(&row.chain) || (replaying_ret && !active_chains.contains(&row.chain) && !wm.contains_key(&row.chain)) { continue; } if wm.get(&row.chain).is_some_and(|p| p.seen(row.seq)) { continue; } let chain_late = wm.get(&row.chain).is_some_and(|p| p.late_until > 0 && row.seq <= p.late_until); if has_cursor && (chain_late || (row.at_ms, row.chain.as_str(), row.seq) <= (cur_ts, cur_ch.as_str(), cur_seq)) { late_rows.push(row); } else { normal_rows.push(row); } } late_rows.sort_by(|a, b| a.chain.cmp(&b.chain).then_with(|| a.seq.cmp(&b.seq)).then_with(|| a.hash.cmp(&b.hash))); if late_rows.len() > 32 { overflow = true; } let (mut next_ts, mut next_ch, mut next_seq) = (cur_ts, cur_ch, cur_seq); let mut ret_left = false; for (kind, row) in ret_rows.into_iter().map(|r| (0u8, r)).chain(late_rows.into_iter().map(|r| (1u8, r))).chain(normal_rows.into_iter().map(|r| (2u8, r))) { if !row.admitted(&f) { if kind == 0 { ret_pos = Some((row.chain.clone(), row.seq)); } else { wm.entry(row.chain.clone()).or_insert_with(|| ChainProg::from_front(&per_chain, &row.chain, 0)).mark(row.seq); if kind == 2 { (next_ts, next_ch, next_seq) = (row.at_ms, row.chain.clone(), row.seq); } } continue; } if count == limit { more = true; if kind == 0 { ret_left = true; } break; } if count > 0 { items.push(','); } items.push_str(&row.text); items.push('}'); first = first.or(Some(row.seq)); last = Some(row.seq); if kind == 0 { late_count += 1; ret_pos = Some((row.chain.clone(), row.seq)); } else { if kind == 1 { late_count += 1; } else { (next_ts, next_ch, next_seq) = (row.at_ms, row.chain.clone(), row.seq); } wm.entry(row.chain.clone()).or_insert_with(|| ChainProg::from_front(&per_chain, &row.chain, 0)).mark(row.seq); } count += 1; } if !ret_left { replaying_ret = false; ret_pos = None; } for (c, p) in &mut wm { if p.extras.len() > 8 { p.extras.clear(); if let Some(b) = per_chain.get(c).and_then(|r| r.back()) { p.late_until = p.late_until.max(b.seq); } } } wm.retain(|c, p| active_chains.contains(c) || !p.extras.is_empty() || p.late_until > 0 || per_chain.get(c).and_then(|r| r.back()).is_some_and(|b| p.contig < b.seq)); let next_ret = if replaying_ret { match ret_pos { Some((rc, rs)) => format!("r:{}:{rs}", hex_str(&rc)), None => retired_summary_of(&per_chain, &active_chains, &wm) } } else { retired_summary_of(&per_chain, &active_chains, &wm) }; (retained, quote(&encode_k2_cursor(&sign_key, &fp, &format!("fa.{next_ts}.{next_seq}.{}.{next_ret}.{}", hex_str(&next_ch), encode_wm(&wm)))?)) } }; if late_count > 0 { let view = if is_fleet { "fleet" } else { "chain" }; if let Some(h) = crate::metrics::registry().handle(busbar_plugin_sdk::export::FAMILY_COUNTER, "busbar_audit_late_rows_served_total", &[("view", view)]) { h.count_add(late_count as u64); } } let page = format!(r#"{{"items":[{items}],"next_cursor":{next},"returned_from":{},"returned_to":{},"retained_from":{},"retained_to":{},"chains":[{}],"retention_limit":"{ROWS_MAX}","semantics":"keyset","complete":{},"late":{},"late_rows":"{late_count}","overflow":{overflow},"missing":{missing},"truncated":{more}}}"#, text(first), text(last), text(retained.0), text(retained.1), chain_spans.join(","), !descending && !more, late_count > 0); Ok((page, count, descending)) }
     }
 }
 
@@ -1354,11 +1378,20 @@ mod tests {
         // Remove ret-b's row from Store and resume walk with cur1.
         let sch_b = format!("{AUDIT_STORE_SCHEMA}.ret-b");
         crate::journal::fixture::run(async {
-            let sc = busbar_host::store::Scope::host_private(AUDIT_STORE_INSTANCE).expect("sc");
-            store.commit(&[busbar_host::store::Op::Delete { scope: &sc, schema: &sch_b, key: &1u64.to_be_bytes() }]).await.expect("del");
+            let sc = st::Scope::host_private(AUDIT_STORE_INSTANCE).expect("sc");
+            let out = store.commit(&[st::Op::Delete { scope: &sc, schema: &sch_b, key: &1u64.to_be_bytes() }]).await.expect("del");
+            assert_eq!(out, st::Outcome::Applied, "delete of ret-b row must apply");
         });
         let p2 = ledger.audit(&format!("order=asc&limit=10&cursor={cur1}")).expect("walk 2");
-        assert!(p2.contains(r#""missing":true"#), "losing 1 of 2 retired chains must set missing=true: {p2}");
-        assert!(p2.contains(r#""late":true"#) && p2.contains(r#""chain":"ret-a""#), "surviving retired chain must be replayed: {p2}");
+        let d2 = json::parse_value(p2.as_bytes()).expect("d2");
+        assert_eq!(d2.get("missing").and_then(|v| v.as_bool()), Some(true), "losing 1 of 2 retired chains must set missing=true: {p2}");
+        assert_eq!(d2.get("late").and_then(|v| v.as_bool()), Some(true), "surviving retired chain must be flagged late: {p2}");
+        let items2 = d2.get("items").and_then(|v| v.as_array()).expect("items2");
+        assert!(items2.iter().any(|r| r.get("chain").and_then(|v| v.as_str()) == Some("ret-a")), "items must replay ret-a: {p2}");
+        let cur2 = d2.get("next_cursor").and_then(|v| v.as_str()).expect("cur2");
+        let p3 = ledger.audit(&format!("order=asc&limit=10&cursor={cur2}")).expect("walk 3");
+        let d3 = json::parse_value(p3.as_bytes()).expect("d3");
+        assert_eq!(d3.get("missing").and_then(|v| v.as_bool()), Some(false), "continuation after retired replay must settle: {p3}");
+        assert_eq!(d3.get("items").and_then(|v| v.as_array()).map(|a| a.len()), Some(0), "no duplicate replay after completion: {p3}");
     }
 }

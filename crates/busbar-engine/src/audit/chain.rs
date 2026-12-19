@@ -967,7 +967,8 @@ impl Ledger {
         let windows = self.budget_windows(now);
         let (past, budgets) =
             super::money::hydrate(store, (now - now % 86_400, &windows), self.node).await?;
-        let fresh_prices = match super::prices::read(store).await {
+        let cur_prices = Arc::clone(&super::read(&self.prices));
+        let fresh_prices = match super::prices::read_cached(store, Some(&cur_prices)).await {
             Ok(p) => { self.clear_prices_error(); p }
             Err(why) => { self.note_prices_error(&why); return Err(why); }
         };
