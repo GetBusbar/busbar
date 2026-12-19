@@ -28,6 +28,11 @@ pub(crate) async fn records_wait(node: &Node, query: &str, wait_secs: u64) -> An
     page_answer(node.ledger().records_wait(query, wait_secs).await)
 }
 
+/// `GET /audit?wait=N` (its `query`): long-polls up to `wait_secs` for matching audit rows.
+pub(crate) async fn audit_wait(node: &Node, query: &str, wait_secs: u64) -> Answer {
+    page_answer(node.ledger().audit_wait(query, wait_secs).await)
+}
+
 pub(crate) async fn route(node: &Node, route: &str, request: &Request) -> Option<Answer> {
     let ledger = node.ledger();
     let query = crate::query_of(Records::new(&request.head));
@@ -59,6 +64,24 @@ pub(crate) async fn route(node: &Node, route: &str, request: &Request) -> Option
                 Some(c) => format!("{query}&cursor={c}"),
                 None => query.to_owned(),
             };
+            if let Some(raw) = crate::query_param(&eff, "wait") {
+                match raw.parse::<u64>() {
+                    Ok(n @ 1..=30) => {
+                        return Some(Answer::streamed(crate::streams::Feed::AuditWait {
+                            query: eff,
+                            wait_secs: n,
+                        }))
+                    }
+                    Ok(0) => {}
+                    _ => {
+                        return Some(Answer::refuse(
+                            400,
+                            "invalid_query_value",
+                            "wait: expected 0..30 seconds",
+                        ))
+                    }
+                }
+            }
             return Some(page_answer(ledger.audit(&eff)));
         }
         "/records" => {

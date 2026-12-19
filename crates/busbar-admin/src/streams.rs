@@ -28,40 +28,116 @@ const PAGE: usize = 32;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Feed {
     /// The admin chain's rows past `after` its read's filters (`query`) admit.
-    Audit { query: String, after: u64 },
-    /// The sealed records from position `from` on.
-    Records { from: u64 },
+    Audit {
+        query: String,
+        after: u64,
+        limit: usize,
+    },
+    /// The sealed records matching `query` from position `from` on.
+    Records {
+        query: String,
+        from: u64,
+        limit: usize,
+    },
     /// Not a stream: one `GET /audit/range` page, read asynchronously (it may scan the journal) and answered whole
     /// (`crate::usage::range`).
     Range { query: String },
     /// Not a stream: one `GET /records?wait=N` long-poll page (`crate::usage::records_wait`).
     RecordsWait { query: String, wait_secs: u64 },
+    /// Not a stream: one `GET /audit?wait=N` long-poll page (`crate::usage::audit_wait`).
+    AuditWait { query: String, wait_secs: u64 },
+}
+
+fn expired_answer(oldest: &str) -> Answer {
+    Answer::refuse_details(
+        410,
+        "cursor_expired",
+        "stream position is no longer retained",
+        format!(r#"{{"oldest_available":{}}}"#, crate::quote(oldest)),
+    )
 }
 
 /// The answer to opening the stream at `route` (below the mount), when it is one: the stream, or the refusal of a
-/// `Last-Event-ID` that names no position.
+/// `Last-Event-ID` or query that is malformed or expired.
 pub(crate) fn open(node: &Node, route: &str, query: &str, resume: Option<&str>) -> Option<Answer> {
     let malformed = || Answer::refuse(400, "malformed_cursor", "invalid pagination cursor");
     let feed = match route {
-        "/audit/stream" => match resume.map(busbar_engine::audit::audit_position) {
-            Some(None) => return Some(malformed()),
-            after => Feed::Audit {
+        "/audit/stream" => {
+            let asked = match resume.map(busbar_engine::audit::audit_position) {
+                Some(None) => return Some(malformed()),
+                Some(Some(pos)) => Some(pos),
+                None => None,
+            };
+            let mut limit = 200usize;
+            for part in query.split('&').filter(|p| !p.is_empty()) {
+                let Some((k, v)) = part.split_once('=') else {
+                    return Some(Answer::bad("invalid_query_value", "malformed query parameter"));
+                };
+                match k {
+                    "limit" => {
+                        limit = match v.parse::<usize>().ok().filter(|n| (1..=1000).contains(n)) {
+                            Some(n) => n,
+                            None => {
+                                return Some(Answer::bad("invalid_query_value", "invalid `limit`"));
+                            }
+                        };
+                    }
+                    "chain" | "action" | "resource" | "severity" | "kind" | "instance" => {}
+                    _ => {
+                        return Some(Answer::bad(
+                            "invalid_query_value",
+                            format!("unknown stream query parameter `{k}`"),
+                        ));
+                    }
+                }
+            }
+            let after = match node.ledger().audit_check(asked) {
+                Ok(n) => n,
+                Err(("cursor_expired", oldest)) => return Some(expired_answer(&oldest)),
+                Err((_, msg)) => return Some(Answer::refuse(503, "store_unavailable", msg)),
+            };
+            Feed::Audit {
                 query: query.to_owned(),
-                after: after.flatten().unwrap_or(0),
-            },
-        },
+                after,
+                limit,
+            }
+        }
         "/records/stream" => {
-            let cur = resume.or_else(|| crate::query_param(query, "cursor"));
-            let from = match cur.map(|c| node.ledger().record_position(c)).transpose() {
-                Ok(n) => n.unwrap_or(1),
-                Err(("cursor_mismatch", _)) if resume.is_some() => 1,
+            let limit = match node.ledger().validate_records_query(query, false) {
+                Ok(l) => l,
                 Err((r, m)) => return Some(Answer::bad(r, m)),
             };
-            Feed::Records { from }
+            let cur = resume.or_else(|| crate::query_param(query, "cursor"));
+            let asked = match cur.map(|c| node.ledger().record_position(c)).transpose() {
+                Ok(n) => n,
+                Err((r, m)) => return Some(Answer::bad(r, m)),
+            };
+            let from = match node.ledger().records_check(asked) {
+                Ok(n) => n,
+                Err((_, oldest)) => return Some(expired_answer(&oldest)),
+            };
+            Feed::Records {
+                query: query.to_owned(),
+                from,
+                limit,
+            }
         }
         _ => return None,
     };
     Some(Answer::streamed(feed))
+}
+
+async fn close_stream<R: Respond>(out: &mut R, reason: &str, message: Option<&str>) {
+    let body = match message {
+        Some(m) => format!(
+            "event: close\ndata: {{\"reason\":{},\"message\":{}}}\n\n",
+            crate::quote(reason),
+            crate::quote(m)
+        ),
+        None => format!("event: close\ndata: {{\"reason\":{}}}\n\n", crate::quote(reason)),
+    };
+    let _ = out.emit(t::E_BODY | t::E_END, 0, &[body.as_bytes(), &[]]);
+    let _ = out.flush().await;
 }
 
 /// Serves `feed` to `out` until the caller goes away or the node drains; `id` is the answer's request id.
@@ -83,29 +159,57 @@ pub(crate) async fn serve<R: Respond>(node: &Node, feed: Feed, id: &str, out: &m
     }
     let (mut feed, mut idle) = (feed, 0u32);
     loop {
-        if node.probe("GET", "/readyz") != Some((200, "ok")) {
-            let close = "event: close\ndata: {\"reason\":\"draining\"}\n\n";
-            let _ = out.emit(t::E_BODY | t::E_END, 0, &[close.as_bytes(), &[]]);
-            let _ = out.flush().await;
+        if node.is_stopping() {
+            close_stream(out, "draining", Some("node is shutting down")).await;
             return;
         }
         let (name, rows) = match &mut feed {
-            Feed::Audit { query, after } => {
-                let rows = node.ledger().audit_from(query, *after, PAGE);
-                if let Some((at, _, _)) = rows.last() {
-                    *after = *at;
+            Feed::Audit {
+                query,
+                after,
+                limit,
+            } => {
+                let batch = PAGE.min(*limit);
+                match node.ledger().audit_from(query, *after, batch) {
+                    Ok(rows) => {
+                        if let Some((at, _, _)) = rows.last() {
+                            *after = *at;
+                        }
+                        ("audit", rows)
+                    }
+                    Err(("cursor_expired", oldest)) => {
+                        let msg = format!("position no longer retained (oldest: {oldest})");
+                        close_stream(out, "cursor_expired", Some(&msg)).await;
+                        return;
+                    }
+                    Err((_, msg)) => {
+                        close_stream(out, "unavailable", Some(&msg)).await;
+                        return;
+                    }
                 }
-                ("audit", rows)
             }
-            Feed::Records { from } => {
-                let rows = node.ledger().records_from(*from, PAGE);
-                if let Some((at, _, _)) = rows.last() {
-                    *from = *at;
+            Feed::Records { query, from, limit } => {
+                let batch = PAGE.min(*limit);
+                match node.ledger().records_from(query, *from, batch) {
+                    Ok(rows) => {
+                        if let Some((at, _, _)) = rows.last() {
+                            *from = *at;
+                        }
+                        ("record", rows)
+                    }
+                    Err(("cursor_expired", oldest)) => {
+                        let msg = format!("position no longer retained (oldest: {oldest})");
+                        close_stream(out, "cursor_expired", Some(&msg)).await;
+                        return;
+                    }
+                    Err((_, msg)) => {
+                        close_stream(out, "unavailable", Some(&msg)).await;
+                        return;
+                    }
                 }
-                ("record", rows)
             }
-            // Answered whole before any stream opens (`crate::usage::range`, `crate::usage::records_wait`).
-            Feed::Range { .. } | Feed::RecordsWait { .. } => return,
+            // Answered whole before any stream opens (`crate::usage::range`, `records_wait`, `audit_wait`).
+            Feed::Range { .. } | Feed::RecordsWait { .. } | Feed::AuditWait { .. } => return,
         };
         let mut text = String::new();
         for (_, event, data) in &rows {

@@ -18,7 +18,7 @@ use crate::store::{self as st, CoreStore};
 /// The most rows held; the oldest goes first.
 const ROWS_MAX: usize = 100_000;
 /// rc1's list page size, by default and at most.
-const LIMIT_DEFAULT: usize = 100;
+const LIMIT_DEFAULT: usize = 200;
 const LIMIT_MAX: usize = 1000;
 /// The hash the first row chains from.
 #[cfg(test)]
@@ -31,23 +31,41 @@ struct Row {
     chain: String,
     action: String,
     resource: String,
+    severity: String,
+    kind: String,
+    instance: String,
     text: String,
+}
+
+#[derive(Default)]
+struct AuditFilter {
+    actions: Option<Vec<String>>,
+    resource: Option<String>,
+    chain: Option<String>,
+    severity: Option<String>,
+    kind: Option<String>,
+    instance: Option<String>,
 }
 
 impl Row {
     /// Whether the filters admit the row: `action` names its action or its family (`key` admits `key.create`),
-    /// `resource` names its resource, `chain` names its chain.
-    fn admitted(&self, action: Option<&str>, resource: Option<&str>, chain: Option<&str>) -> bool {
-        let family = action.is_none_or(|want| {
-            self.action == want
-                || self
-                    .action
-                    .strip_prefix(want)
-                    .is_some_and(|rest| rest.starts_with('.'))
+    /// plus `resource`, `chain`, `severity`, `kind`, and `instance`.
+    fn admitted(&self, f: &AuditFilter) -> bool {
+        let family = f.actions.as_ref().is_none_or(|wants| {
+            wants.iter().any(|want| {
+                self.action == *want
+                    || self
+                        .action
+                        .strip_prefix(want.as_str())
+                        .is_some_and(|rest| rest.starts_with('.'))
+            })
         });
         family
-            && resource.is_none_or(|want| self.resource == want)
-            && chain.is_none_or(|want| self.chain == want)
+            && f.resource.as_deref().is_none_or(|want| self.resource == want)
+            && f.chain.as_deref().is_none_or(|want| self.chain == want)
+            && f.severity.as_deref().is_none_or(|want| self.severity == want)
+            && f.kind.as_deref().is_none_or(|want| self.kind == want)
+            && f.instance.as_deref().is_none_or(|want| self.instance == want)
     }
 }
 
@@ -72,6 +90,7 @@ pub(super) struct Journal {
     store: Mutex<Option<Arc<CoreStore>>>,
     dirty_gen: AtomicU64,
     synced_gen: AtomicU64,
+    notify: tokio::sync::Notify,
 }
 
 fn fold_resync_row(
@@ -105,6 +124,7 @@ impl Journal {
 
     fn apply_resync(&self, added: VecDeque<Row>, gen: u64) -> Result<(), String> {
         let mut guard = self.rows();
+        let mut added_any = false;
         for row in added {
             if row.seq <= guard.1 {
                 continue;
@@ -116,8 +136,13 @@ impl Journal {
                 Some((&row.chain, &row.action, &row.resource)),
             )?;
             push_row(&mut guard, row, h);
+            added_any = true;
         }
         self.synced_gen.fetch_max(gen, Ordering::Release);
+        drop(guard);
+        if added_any {
+            self.notify.notify_waiters();
+        }
         Ok(())
     }
 
@@ -354,6 +379,9 @@ fn build_row(chain: String, seq: u64, prev: &str, row: &AdminRow<'_>, at_ms: u64
         chain,
         action: row.action.into(),
         resource: row.resource.into(),
+        severity: severity.into(),
+        kind: row.kind.unwrap_or("").into(),
+        instance: row.instance.unwrap_or("").into(),
         text,
     };
     (row, hash)
@@ -554,11 +582,16 @@ fn parse_stored_row(
     };
     let hash = verify_row_body(body, seq, Some(expected_prev), Some((ch, act, res)))
         .map_err(|why| err(&why))?;
+    let full = format!("{body}}}");
+    let body_doc = json::parse_value(full.as_bytes()).unwrap_or_default();
     let row = Row {
         seq,
         chain: ch.into(),
         action: act.into(),
         resource: res.into(),
+        severity: json_str(&body_doc, "severity").unwrap_or("info").into(),
+        kind: json_str(&body_doc, "kind").unwrap_or("").into(),
+        instance: json_str(&body_doc, "instance").unwrap_or("").into(),
         text: body.into(),
     };
     Ok((row, hash))
@@ -591,6 +624,8 @@ impl PreparedAudit<'_> {
         let mut guard = self.journal.rows();
         if guard.1 == self.prev_seq && guard.2 == self.prev_hash {
             push_row(&mut guard, self.row, self.hash);
+            drop(guard);
+            self.journal.notify.notify_waiters();
         } else if self.has_store {
             self.journal.mark_dirty();
         }
@@ -680,20 +715,44 @@ pub struct AdminRow<'a> {
     pub message: &'a str,
 }
 
-fn parse_filter(
-    name: &str,
-    value: &str,
-    (action, resource, chain): &mut (Option<String>, Option<String>, Option<String>),
-) -> bool {
-    let slot = match name {
-        "action" => action,
-        "resource" => resource,
-        "chain" => chain,
-        _ => return false,
-    };
+fn parse_filter(name: &str, value: &str, filter: &mut AuditFilter) -> bool {
     let bytes = busbar_plugin_sdk::codec::percent_decode_lossy(value.as_bytes(), true);
-    *slot = Some(String::from_utf8_lossy(&bytes).into_owned());
-    true
+    let val = String::from_utf8_lossy(&bytes).into_owned();
+    match name {
+        "action" => {
+            let list: Vec<String> = val
+                .split(',')
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect();
+            if list.is_empty() {
+                return false;
+            }
+            filter.actions = Some(list);
+            true
+        }
+        "resource" => {
+            filter.resource = Some(val);
+            true
+        }
+        "chain" => {
+            filter.chain = Some(val);
+            true
+        }
+        "severity" => {
+            filter.severity = Some(val);
+            true
+        }
+        "kind" => {
+            filter.kind = Some(val);
+            true
+        }
+        "instance" => {
+            filter.instance = Some(val);
+            true
+        }
+        _ => false,
+    }
 }
 
 impl Ledger {
@@ -751,6 +810,8 @@ impl Ledger {
                 let mut guard = self.journal.rows();
                 let (r, hash) = build_row(chain, guard.1 + 1, &guard.2, row, at_ms);
                 push_row(&mut guard, r, hash);
+                drop(guard);
+                self.journal.notify.notify_waiters();
                 Ok(None)
             }
         }
@@ -861,26 +922,85 @@ impl Ledger {
         )
     }
 
-    pub fn audit_from(&self, query: &str, after: u64, max: usize) -> Vec<(u64, String, String)> {
-        let mut f = (None, None, None);
-        for (k, v) in query.split('&').filter_map(|p| p.split_once('=')) {
-            parse_filter(k, v, &mut f);
-        }
-        let _ = self.journal.resync_if_dirty();
+    pub fn audit_check(&self, after: Option<u64>) -> Result<u64, (&'static str, String)> {
+        self.try_drain_plane_rows()
+            .map_err(|_| ("store_unavailable", "audit journal resync failed".to_owned()))?;
+        self.journal
+            .resync_if_dirty()
+            .map_err(|_| ("store_unavailable", "audit journal resync failed".to_owned()))?;
         let rows = self.journal.rows();
-        rows.0
-            .iter()
-            .filter(|r| r.seq > after && r.admitted(f.0.as_deref(), f.1.as_deref(), f.2.as_deref()))
-            .take(max)
-            .map(|r| (r.seq, format!("a1.{}", r.seq), format!("{}}}", r.text)))
-            .collect()
+        if let Some(a) = after {
+            if let Some(front) = rows.0.front() {
+                if front.seq > a.saturating_add(1) {
+                    return Err(("cursor_expired", format!("a1.{}", front.seq.saturating_sub(1))));
+                }
+            }
+            return Ok(a);
+        }
+        Ok(rows.0.front().map_or(0, |r| r.seq.saturating_sub(1)))
     }
 
-    /// `GET /audit`: one page of the admin chain's rows the query admits (`action`: the action or its family,
-    /// `key` admits `key.create`; `resource`; `chain`), in `order` (`desc` by default), from its `cursor`, at most its
-    /// `limit`. `Err`: the query is refused (rc1's reason, its message).
+    pub fn audit_from(
+        &self,
+        query: &str,
+        after: u64,
+        max: usize,
+    ) -> Result<Vec<(u64, String, String)>, (&'static str, String)> {
+        let mut f = AuditFilter::default();
+        for (k, v) in query.split('&').filter(|p| !p.is_empty()).filter_map(|p| p.split_once('=')) {
+            if !matches!(k, "limit" | "cursor") && !parse_filter(k, v, &mut f) {
+                return Err(("invalid_query_value", format!("unknown filter `{k}`")));
+            }
+        }
+        self.try_drain_plane_rows()
+            .map_err(|_| ("store_unavailable", "audit journal resync failed".to_owned()))?;
+        self.journal
+            .resync_if_dirty()
+            .map_err(|_| ("store_unavailable", "audit journal resync failed".to_owned()))?;
+        let rows = self.journal.rows();
+        if after > 0 {
+            if let Some(front) = rows.0.front() {
+                if front.seq > after.saturating_add(1) {
+                    return Err(("cursor_expired", format!("a1.{}", front.seq.saturating_sub(1))));
+                }
+            }
+        }
+        Ok(rows
+            .0
+            .iter()
+            .filter(|r| r.seq > after && r.admitted(&f))
+            .take(max)
+            .map(|r| (r.seq, format!("a1.{}", r.seq), format!("{}}}", r.text)))
+            .collect())
+    }
+
+    pub async fn audit_wait(
+        &self,
+        query: &str,
+        wait_secs: u64,
+    ) -> Result<String, (&'static str, &'static str)> {
+        let deadline =
+            tokio::time::Instant::now() + std::time::Duration::from_secs(wait_secs.min(30));
+        loop {
+            let notified = self.journal.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            let page = self.audit(query)?;
+            if !page.contains(r#""items":[]"#) || tokio::time::Instant::now() >= deadline {
+                return Ok(page);
+            }
+            let left = deadline
+                .saturating_duration_since(tokio::time::Instant::now())
+                .min(std::time::Duration::from_millis(200));
+            let _ = tokio::time::timeout(left, notified).await;
+        }
+    }
+
+    /// `GET /audit`: one page of the admin chain's rows the query admits (`action`: comma-separated
+    /// actions or families, `resource`, `chain`, `severity`, `kind`, `instance`), in `order`
+    /// (`desc` by default), from its `cursor`, at most its `limit`.
     pub fn audit(&self, query: &str) -> Result<String, (&'static str, &'static str)> {
-        let mut f = (None, None, None);
+        let mut f = AuditFilter::default();
         let (mut limit, mut after, mut descending) = (LIMIT_DEFAULT, None, true);
         for pair in query.split('&').filter(|p| !p.is_empty()) {
             let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
@@ -906,10 +1026,18 @@ impl Ledger {
                             .ok_or(("malformed_cursor", "invalid pagination cursor"))?,
                     );
                 }
-                _ => {}
+                "wait" => {
+                    let _ = value
+                        .parse::<u64>()
+                        .ok()
+                        .filter(|&w| w <= 30)
+                        .ok_or(("invalid_query_value", "wait: expected 0..30 seconds"))?;
+                }
+                _ => return Err(("invalid_query_value", "unknown query parameter")),
             }
         }
-        self.drain_plane_rows();
+        self.try_drain_plane_rows()
+            .map_err(|_| ("store_unavailable", "plane audit drain failed"))?;
         if self.journal.resync_if_dirty().is_err() {
             return Err(("store_unavailable", "audit journal resync failed"));
         }
@@ -917,10 +1045,14 @@ impl Ledger {
         let held = &rows.0;
         let past =
             |r: &Row| after.is_none_or(|at| if descending { r.seq < at } else { r.seq > at });
-        let (mut items, mut count, mut first, mut last, mut more) =
-            (String::new(), 0usize, None, None, false);
+        let (mut items, mut count, mut first, mut last, mut scanned, mut more) =
+            (String::new(), 0usize, None, None, None, false);
         let mut take = |row: &Row| {
-            if !past(row) || !row.admitted(f.0.as_deref(), f.1.as_deref(), f.2.as_deref()) {
+            if !past(row) {
+                return true;
+            }
+            if !row.admitted(&f) {
+                scanned = Some(scanned.map_or(row.seq, |s: u64| s.max(row.seq)));
                 return true;
             }
             if count == limit {
@@ -934,6 +1066,7 @@ impl Ledger {
             items.push('}');
             first = first.or(Some(row.seq));
             last = Some(row.seq);
+            scanned = Some(scanned.map_or(row.seq, |s: u64| s.max(row.seq)));
             count += 1;
             true
         };
@@ -945,9 +1078,14 @@ impl Ledger {
         let retained = (held.front().map(|r| r.seq), held.back().map(|r| r.seq));
         drop(rows);
         let text = |seq: Option<u64>| seq.map_or_else(|| "null".into(), |s| format!(r#""{s}""#));
-        let next = last
-            .filter(|_| more)
-            .map_or_else(|| "null".into(), |s| format!(r#""a1.{s}""#));
+        let next_seq = if descending {
+            last.filter(|_| more)
+        } else if more {
+            last
+        } else {
+            last.or(scanned).or(after).or(Some(0))
+        };
+        let next = next_seq.map_or_else(|| "null".into(), |s| format!(r#""a1.{s}""#));
         Ok(format!(
             r#"{{"items":[{items}],"next_cursor":{next},"returned_from":{},"returned_to":{},"retained_from":{},"retained_to":{},"chains":[],"retention_limit":"{ROWS_MAX}","semantics":"exact","complete":{},"late":false,"late_rows":[],"overflow":false,"missing":[],"truncated":{more}}}"#,
             text(first),
@@ -1025,6 +1163,9 @@ mod tests {
             chain: "admin".into(),
             action: "group.delete".into(),
             resource: "key:1".into(),
+            severity: r2.severity,
+            kind: r2.kind,
+            instance: r2.instance,
             text: r2.text,
         })
         .expect("enc meta");
@@ -1080,6 +1221,9 @@ mod tests {
                     chain: rt.chain.clone(),
                     action: rt.action.clone(),
                     resource: rt.resource.clone(),
+                    severity: rt.severity.clone(),
+                    kind: rt.kind.clone(),
+                    instance: rt.instance.clone(),
                     text: String::new(),
                 }
             })
@@ -1161,6 +1305,9 @@ mod tests {
             chain: "admin".into(),
             action: "key.create".into(),
             resource: "key:1".into(),
+            severity: "info".into(),
+            kind: String::new(),
+            instance: String::new(),
             text: format!(r#"{legacy_pre},"hash":"{legacy_hash}""#),
         };
         let lv = encode_stored_row(&legacy_row).expect("enc legacy");
@@ -1183,6 +1330,9 @@ mod tests {
             chain: "admin".into(),
             action: "key.create".into(),
             resource: "key:1".into(),
+            severity: "info".into(),
+            kind: String::new(),
+            instance: String::new(),
             text: format!(r#"{legacy_pre},"hash":"{s1_hash}""#),
         })
         .expect("enc s1");
