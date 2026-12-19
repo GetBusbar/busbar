@@ -677,7 +677,14 @@ pub fn load_ready(
     admitted: &[Image],
     floors: &LoadFloors,
 ) -> Result<Vec<Image>, busbar_errors::Refusal> {
-    admit_ready(p, start_slot, admitted, floors, false).map(|(imgs, _)| imgs)
+    admit_ready(
+        p,
+        start_slot,
+        admitted,
+        floors,
+        Some(crate::image::stage::open_and_admit),
+    )
+    .map(|(imgs, _)| imgs)
 }
 
 /// Non-executing dry-run counterpart of [`load_ready`]: runs every manifest, signature, conflict, fetch-pin,
@@ -687,11 +694,12 @@ pub fn check_ready(
     admitted: &[Image],
     floors: &LoadFloors,
 ) -> Result<Vec<Manifest>, busbar_errors::Refusal> {
-    admit_ready(p, 0, admitted, floors, true).map(|(_, mans)| mans)
+    admit_ready(p, 0, admitted, floors, None).map(|(_, mans)| mans)
 }
 
 impl_one! {
-    fn admit_ready(p: &Plugins, start_slot: u32, admitted: &[Image], floors: &LoadFloors, dry_run: bool) -> Result<(Vec<Image>, Vec<Manifest>), busbar_errors::Refusal> {
+    type AdmitImage = fn(&[u8], &Manifest, u32, bool, bool, Option<u64>) -> Result<Image, busbar_errors::Refusal>;
+    fn admit_ready(p: &Plugins, start_slot: u32, admitted: &[Image], floors: &LoadFloors, admit: Option<AdmitImage>) -> Result<(Vec<Image>, Vec<Manifest>), busbar_errors::Refusal> {
         if !p.enabled { return Ok((Vec::new(), Vec::new())); }
         let fail = |why: String| busbar_errors::Refusal::new(crate::image::PLUGIN_REFUSED, why);
         let pol = policy_with(p, &floors.high_water, floors.release_keys_floor, false).map_err(&fail)?;
@@ -720,13 +728,13 @@ impl_one! {
             if claimed_words(manifest).iter().any(|w| admitted.iter().any(|i| ks(i.kind) == manifest.kind && i.answers_to(w))) {
                 return Err(fail(format!("dropped-in plugin '{}' ({}) collides with a linked built-in plugin - remove it from '{}'", manifest.name, f.file, p.dir)));
             }
-            if dry_run { mans.push(manifest.clone()); continue; }
+            let Some(open) = admit else { mans.push(manifest.clone()); continue; };
             let (trusted, first_party) = match verdict {
                 Verdict::Trusted { first_party, .. } => (true, *first_party),
                 Verdict::Allowed { .. } => (false, false),
             };
             let keys_version = first_party.then(|| { let (k, _) = read_seal(&manifest.signature)?.ok()?; json::parse_value(&k).ok()?.get("signed")?.get("version")?.as_u64() }).flatten();
-            let img = crate::image::stage::open_and_admit(&f.lib, manifest, slot, first_party, trusted, keys_version)?;
+            let img = open(&f.lib, manifest, slot, first_party, trusted, keys_version)?;
             f.admitted(&manifest.name);
             loaded.push(img);
             slot = slot.saturating_add(1);
