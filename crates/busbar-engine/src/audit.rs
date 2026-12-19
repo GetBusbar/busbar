@@ -1931,6 +1931,106 @@ impl Ledger {
         let _ = write!(out, r#","requests":{requests},"rate_headroom":null}}"#);
         out
     }
+
+    fn reconciliation_and_totals(&self) -> (Vec<String>, Vec<String>) {
+        self.flush_intake();
+        let (book, state, cards) = (read(&self.prices), self.state(), read(&self.cards));
+        let mut buckets: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+        for (b, wins) in state.budgets.iter().chain(state.live_use.iter()) {
+            if !b.starts_with("group:") && wins.contains_key(&0) {
+                buckets.insert(b.as_str());
+            }
+        }
+        let (mut rows, mut refused) = (Vec::new(), Vec::new());
+        for bucket in buckets {
+            let (mut nanos, mut fees, mut bad) = (0u128, 0u64, None::<(&str, String)>);
+            let iter = state
+                .budgets
+                .get(bucket)
+                .and_then(|w| w.get(&0))
+                .into_iter()
+                .flatten()
+                .chain(
+                    state
+                        .live_use
+                        .get(bucket)
+                        .and_then(|w| w.get(&0))
+                        .into_iter()
+                        .flatten(),
+                );
+            for (c, &n) in iter {
+                match &c.counter {
+                    money::Counter::Requests => {}
+                    money::Counter::Billable => {
+                        fees = fees.saturating_add(u64::try_from(n).unwrap_or(u64::MAX));
+                        nanos = nanos.saturating_add(priced_use_in(&book, &cards, c, n));
+                    }
+                    money::Counter::Unit(_) if c.member().1.is_empty() => {
+                        fees = fees.saturating_add(u64::try_from(n / MICROS).unwrap_or(u64::MAX));
+                        nanos = nanos.saturating_add(priced_use_in(&book, &cards, c, n));
+                    }
+                    money::Counter::Unit(_) => {
+                        let (instance, member) = c.member();
+                        let sheet = use_sheet(&book, &cards, c, instance);
+                        let missing = sheet.as_ref().is_some_and(|s| {
+                            !s.lanes.is_empty() && s.lane(member).is_none()
+                        });
+                        if n > 0 && missing {
+                            bad.get_or_insert_with(|| {
+                                (
+                                    member,
+                                    format!("rate card for `{instance}` has no lane for `{member}`"),
+                                )
+                            });
+                        } else if let Some(s) = sheet {
+                            nanos = nanos.saturating_add(price_sheet(&s, member, &c.counter, n));
+                        }
+                    }
+                }
+            }
+            if let Some((lane, why)) = bad {
+                refused.push(format!(
+                    r#"{{"bucket":{},"dimension":"nano-units","scope":"total","day":0,"lane":{},"refusal":{}}}"#,
+                    quote(bucket),
+                    quote(lane),
+                    quote(&why)
+                ));
+            } else {
+                let micros = nanos / 1000;
+                if micros > 0 || nanos > 0 || fees > 0 {
+                    let pn = micros.saturating_mul(1000);
+                    let row = format!(
+                        concat!(
+                            r#"{{"bucket":{},"day":0,"lane":"","provider":"","#,
+                            r#""priced_nanos":"{pn}","priced_micros":"{micros}","fee_count":{fees}}}"#
+                        ),
+                        quote(bucket),
+                        pn = pn, micros = micros, fees = fees,
+                    );
+                    rows.push(row);
+                }
+            }
+        }
+        (rows, refused)
+    }
+
+    pub fn ledger_totals(&self) -> String {
+        let (rows, refused) = self.reconciliation_and_totals();
+        format!(
+            r#"{{"rows":[{}],"refused":[{}]}}"#,
+            rows.join(","),
+            refused.join(",")
+        )
+    }
+
+    pub fn ledger_reconciliation(&self) -> String {
+        let (_, refused) = self.reconciliation_and_totals();
+        format!(
+            r#"{{"holds":{},"discrepancies":[],"refused":[{}]}}"#,
+            refused.is_empty(),
+            refused.join(",")
+        )
+    }
 }
 
 /// Prices `unit` against a pre-locked slice of rate `cards`.
@@ -2153,6 +2253,27 @@ impl_one! {
     }
 }
 
+fn use_sheet(
+    book: &prices::Book,
+    cards: &[(String, RateCard)],
+    cell: &money::Use,
+    instance: &str,
+) -> Option<RateCard> {
+    if !cell.era.is_empty() {
+        let (wall, ver) = match cell.era.split_once('@') {
+            Some((day, ver)) => (day.parse::<u64>().unwrap_or(0).saturating_mul(1000), ver),
+            None => (cell.window.saturating_mul(1000), cell.era.as_str()),
+        };
+        if let Some(sheet) = book.sheet(ver, wall, instance) {
+            return Some(sheet);
+        }
+    }
+    cards
+        .iter()
+        .find(|(at, _)| at == instance)
+        .map(|(_, sheet)| sheet.clone())
+}
+
 fn priced_use_in(
     book: &prices::Book,
     cards: &[(String, RateCard)],
@@ -2160,16 +2281,8 @@ fn priced_use_in(
     n: u128,
 ) -> u128 {
     let (instance, member) = cell.member();
-    if !cell.era.is_empty() {
-        let (wall, ver) = match cell.era.split_once('@') {
-            Some((day, ver)) => (day.parse::<u64>().unwrap_or(0).saturating_mul(1000), ver),
-            None => (cell.window.saturating_mul(1000), cell.era.as_str()),
-        };
-        if let Some(sheet) = book.sheet(ver, wall, instance) {
-            return price_sheet(&sheet, member, &cell.counter, n);
-        }
-    }
-    price(cards, instance, member, &cell.counter, n)
+    use_sheet(book, cards, cell, instance)
+        .map_or(0, |sheet| price_sheet(&sheet, member, &cell.counter, n))
 }
 
 /// What `n` of `counter` on plane `instance`'s lane of `member` costs (nano-units; 0 unpriced): a fee unit on the fee

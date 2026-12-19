@@ -96,7 +96,12 @@ impl Answer {
         pub(crate) fn refuse(status: u16, reason: &'static str, message: impl Into<String>) -> Self { Self::refuse_details(status, reason, message, String::new()) }
         pub(crate) fn bad(reason: &'static str, message: impl Into<String>) -> Self { Self::refuse(400, reason, message) }
         pub(crate) fn unknown(message: impl Into<String>) -> Self { Self::refuse(404, "unknown_resource", message) }
-        pub(crate) fn page(items: &[String]) -> Self { let items = items.join(","); Self::new(200, format!(r#"{{"items":[{items}],"next_cursor":null}}"#)) }
+        pub(crate) fn page(items: &[String]) -> Self { Self::page_with(items, None) }
+        pub(crate) fn page_with(items: &[String], next: Option<String>) -> Self {
+            let items = items.join(",");
+            let next = crate::opt_quote(next.as_deref());
+            Self::new(200, format!(r#"{{"items":[{items}],"next_cursor":{next}}}"#))
+        }
         pub(crate) fn conflict(reason: &'static str, message: impl Into<String>) -> Self { Self::refuse(409, reason, message) }
         pub(crate) fn tagged(mut self, etag: String) -> Self { self.etag = Some(etag.into_boxed_str()); self }
     }
@@ -486,7 +491,8 @@ impl Admin {
         let persisted = control::load_persisted_admin_auth(&node, &verifiers).map(Arc::new);
         let active = persisted.unwrap_or_else(|| Arc::clone(&init_chain));
         let prov = std::fs::read_to_string(&settled.providers_path).unwrap_or_default();
-        Self {
+        let groups = Groups::from_config_in(&settled.source.0, node.store().cloned());
+        let admin = Self {
             node,
             chain: RwLock::new(active),
             admin_auth_lock: tokio::sync::Mutex::new(()),
@@ -495,7 +501,7 @@ impl Admin {
             boot_source: settled.source.0.clone(),
             live_providers: RwLock::new(prov),
             verifiers: RwLock::new(verifiers),
-            groups: Groups::from_config(&settled.source.0),
+            groups,
             live: RwLock::new(Live::from_settled(settled)),
             providers_path: settled.providers_path.clone(),
             rebuild: None,
@@ -521,7 +527,9 @@ impl Admin {
             retired_header: None,
             budget: budget::Budget::default(),
             next_id: AtomicU64::new(1),
-        }
+        };
+        admin.meter_groups();
+        admin
     }
 
     /// Preserves the disk config source (deriving `locked` from disk, never an overlay) and live overlay catalog.
@@ -905,7 +913,7 @@ impl Admin {
             ("GET" | "HEAD", "/config/tree") => tagged(self.config_tree(q)),
             ("POST", "/commit-upgrade") => Box::pin(self.commit_upgrade(who, request)).await,
             ("POST", "/chain-break") => Answer::conflict("state_conflict", control::NO_BREAK),
-            ("GET" | "HEAD", "/config/versions") => self.versions.list(),
+            ("GET" | "HEAD", "/config/versions") => self.versions.list_query(q),
             ("GET" | "HEAD", "/hooks") => tagged(self.hooks()),
             ("GET" | "HEAD", "/kinds") => planes::list(&self.planes, &self.node.servings(), q),
             _ => {
@@ -928,7 +936,7 @@ impl Admin {
                         return a;
                     }
                 }
-                if let Some(answer) = g.route(k, m, r, body) {
+                if let Some(answer) = g.route_query(k, m, r, q, body) {
                     let ok = answer.status < 300;
                     if !read {
                         let act = match m {
@@ -1551,6 +1559,53 @@ fn configured(settled: &Settled) -> String {
 /// Lower-case hex.
 fn hex(bytes: &[u8]) -> String {
     busbar_plugin_sdk::codec::hex_lower(bytes)
+}
+
+pub(crate) fn make_cursor(prefix: &str, last: &str) -> String {
+    format!("{prefix}{}", hex(last.as_bytes()))
+}
+
+pub(crate) fn parse_page_query(
+    query: &str,
+    prefix: &str,
+    default_limit: usize,
+    allowed: &[&str],
+) -> Result<(usize, Option<String>), Answer> {
+    let (mut limit, mut cursor) = (None, None);
+    for part in query.split('&').filter(|p| !p.is_empty()) {
+        let Some((k, v)) = part.split_once('=') else {
+            return Err(Answer::bad("invalid_query_value", "malformed query parameter"));
+        };
+        match k {
+            "limit" => {
+                if limit.is_some() || v.is_empty() || !v.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err(Answer::bad("invalid_query_value", "invalid `limit`"));
+                }
+                limit = Some(v.parse::<usize>().unwrap_or(1000).clamp(1, 1000));
+            }
+            "cursor" => {
+                if cursor.is_some() {
+                    return Err(Answer::bad("invalid_query_value", "duplicate `cursor`"));
+                }
+                let raw = v
+                    .strip_prefix(prefix)
+                    .ok_or_else(|| Answer::bad("malformed_cursor", "invalid pagination cursor"))?;
+                let bytes = busbar_plugin_sdk::codec::hex_decode(raw.as_bytes())
+                    .ok_or_else(|| Answer::bad("malformed_cursor", "invalid pagination cursor"))?;
+                let decoded = String::from_utf8(bytes.as_slice().to_vec())
+                    .map_err(|_| Answer::bad("malformed_cursor", "invalid pagination cursor"))?;
+                cursor = Some(decoded);
+            }
+            _ if allowed.contains(&k) => {}
+            _ => {
+                return Err(Answer::bad(
+                    "invalid_query_value",
+                    format!("unknown query parameter `{k}`"),
+                ));
+            }
+        }
+    }
+    Ok((limit.unwrap_or(default_limit), cursor))
 }
 
 /// The wall clock in unix milliseconds (every admin timestamp reads it).

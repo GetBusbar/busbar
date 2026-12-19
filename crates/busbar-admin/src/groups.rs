@@ -9,12 +9,21 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use busbar_engine::store::{host_cas_batch_sync, host_get_sync, CoreStore};
 use busbar_engine::Keys;
+use busbar_plugin_sdk::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
 use busbar_plugin_sdk::yaml::{self, prelude::*};
 
 use crate::{object, quote, Answer};
+
+const GEN_INSTANCE: &str = "busbar.config.generation.v1";
+const GEN_SCHEMA: &str = "generation";
+const GEN_KEY: &[u8] = b"generation";
+const OVERLAY_INSTANCE: &str = "admin-overlay";
+const OVERLAY_SCHEMA: &str = "overlay";
+const GROUPS_KEY: &[u8] = b"groups";
 
 /// rc1's `MAX_GROUP_NAME_LEN`.
 const MAX_NAME: usize = 256;
@@ -110,6 +119,50 @@ impl Group {
         out.push('}');
         out
     }
+
+    fn encode_json(&self) -> String {
+        let mut out = format!(
+            r#"{{"parent":{},"enabled":{},"limits":[{}],"child_default":"#,
+            crate::opt_quote(self.parent.as_deref()),
+            self.enabled,
+            self.limits.join(",")
+        );
+        match &self.child_default {
+            Some(t) => {
+                let _ = write!(out, "[{}]", t.join(","));
+            }
+            None => out.push_str("null"),
+        }
+        out.push('}');
+        out
+    }
+
+    fn decode_json(v: &json::Value) -> Option<Self> {
+        let parent = match v.get("parent") {
+            None => None,
+            Some(p) if p.is_null() => None,
+            Some(p) => Some(p.as_str()?.to_owned()),
+        };
+        let enabled = v.get("enabled").and_then(|b| b.as_bool()).unwrap_or(true);
+        let read_lims = |arr: &json::Value| -> Option<Vec<String>> {
+            arr.as_array()?
+                .iter()
+                .map(|x| json::to_string(x).ok())
+                .collect()
+        };
+        let limits = v.get("limits").and_then(read_lims).unwrap_or_default();
+        let child_default = match v.get("child_default") {
+            None => None,
+            Some(c) if c.is_null() => None,
+            Some(c) => Some(read_lims(c)?),
+        };
+        Some(Self {
+            parent,
+            enabled,
+            limits,
+            child_default,
+        })
+    }
 }
 
 fn limits(value: &Value) -> Result<Vec<String>, String> {
@@ -182,6 +235,7 @@ pub(crate) struct Groups {
     base: Mutex<BaseGroups>,
     /// In-flight mint/patch references per group name: `(pin_count, pending_auto_provision)`. Always updated under `rows`.
     pins: Mutex<BTreeMap<String, (usize, bool)>>,
+    store: Option<Arc<CoreStore>>,
 }
 
 /// Active reference pinning a group across an in-flight key mutation so concurrent rollbacks or deletes cannot remove it.
@@ -212,8 +266,12 @@ impl GroupPin<'_> {
                 || keys.list().iter().any(|k| {
                     k.deleted_at.is_none() && k.group.as_deref() == Some(self.name.as_str())
                 });
-            if !in_use && rows.remove(&self.name).is_some() {
-                self.groups.publish();
+            if !in_use && rows.contains_key(&self.name) {
+                let mut cand = rows.clone();
+                cand.remove(&self.name);
+                let base_names = crate::lock_of(&self.groups.base).0.clone();
+                let _ = self.groups.persist_cas(Some(&cand), &base_names);
+                rows.remove(&self.name);
             }
         }
     }
@@ -244,6 +302,10 @@ fn base_owned(name: &str) -> Answer {
 impl Groups {
     /// The groups config.yaml's `groups:` block defines (`source`: the config text).
     pub(crate) fn from_config(source: &str) -> Self {
+        Self::from_config_in(source, None)
+    }
+
+    pub(crate) fn from_config_in(source: &str, store: Option<Arc<CoreStore>>) -> Self {
         let doc = yaml::from_str::<Value>(source).unwrap_or(Value::Null);
         let (mut rows, mut names) = (BTreeMap::new(), Vec::new());
         let groups = doc.get("groups").and_then(Value::as_mapping);
@@ -255,7 +317,22 @@ impl Groups {
                 }
             }
         }
-        Self {
+        if let Some(ref s) = store {
+            if let Ok(Some(raw)) = host_get_sync(s, OVERLAY_INSTANCE, OVERLAY_SCHEMA, GROUPS_KEY) {
+                if let Ok(val) = json::parse_value(&raw) {
+                    if let Some(obj) = val.as_object() {
+                        for (k, v) in obj.iter() {
+                            if !names.iter().any(|b| b == k) {
+                                if let Some(g) = Group::decode_json(v) {
+                                    rows.insert(k.to_owned(), g);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mut out = Self {
             generation: AtomicU64::new(0),
             base: Mutex::new((
                 names,
@@ -264,7 +341,14 @@ impl Groups {
             )),
             rows: Mutex::new(rows),
             pins: Mutex::default(),
+            store,
+        };
+        if out.store.is_some() {
+            if let Ok(gen) = out.persist_cas(None, &[]) {
+                out.generation = AtomicU64::new(gen);
+            }
         }
+        out
     }
 
     fn rows(&self) -> Rows<'_> {
@@ -276,9 +360,83 @@ impl Groups {
         self.generation.load(Ordering::Acquire)
     }
 
-    /// Publishes the next generation; its number.
+    fn persist_cas(
+        &self,
+        overlay: Option<&BTreeMap<String, Group>>,
+        base_names: &[String],
+    ) -> Result<u64, Answer> {
+        let Some(ref store) = self.store else {
+            return Ok(self.generation.fetch_add(1, Ordering::AcqRel) + 1);
+        };
+        let overlay_bytes = overlay.map(|map| {
+            let mut out = String::from("{");
+            let mut first = true;
+            for (name, group) in map {
+                if base_names.iter().any(|b| b == name) {
+                    continue;
+                }
+                if !first {
+                    out.push(',');
+                }
+                first = false;
+                let _ = write!(out, "{}:{}", quote(name), group.encode_json());
+            }
+            out.push('}');
+            out.into_bytes()
+        });
+        let unavail = |why: String| {
+            Answer::refuse(
+                503,
+                "store_unavailable",
+                format!("failed to persist configuration state: {why}"),
+            )
+        };
+        for _ in 0..32 {
+            let gen_cur =
+                host_get_sync(store, GEN_INSTANCE, GEN_SCHEMA, GEN_KEY).map_err(&unavail)?;
+            let stored = gen_cur
+                .as_deref()
+                .and_then(|b| std::str::from_utf8(b).ok()?.trim().parse::<u64>().ok())
+                .unwrap_or(0);
+            let next = stored.max(self.generation()).saturating_add(1);
+            let next_bytes = next.to_string().into_bytes();
+            let grp_cur = if overlay_bytes.is_some() {
+                host_get_sync(store, OVERLAY_INSTANCE, OVERLAY_SCHEMA, GROUPS_KEY)
+                    .map_err(&unavail)?
+            } else {
+                None
+            };
+            let mut writes = vec![(
+                GEN_INSTANCE,
+                GEN_SCHEMA,
+                GEN_KEY,
+                gen_cur.as_deref(),
+                next_bytes.as_slice(),
+            )];
+            if let Some(ref bytes) = overlay_bytes {
+                writes.push((
+                    OVERLAY_INSTANCE,
+                    OVERLAY_SCHEMA,
+                    GROUPS_KEY,
+                    grp_cur.as_deref(),
+                    bytes.as_slice(),
+                ));
+            }
+            if host_cas_batch_sync(store, &writes).map_err(&unavail)? {
+                self.generation.store(next, Ordering::Release);
+                return Ok(next);
+            }
+        }
+        Err(unavail("CAS conflict after retries".to_owned()))
+    }
+
+    pub(crate) fn try_publish(&self) -> Result<u64, Answer> {
+        self.persist_cas(None, &[])
+    }
+
+    #[cfg(test)]
     pub(crate) fn publish(&self) -> u64 {
-        self.generation.fetch_add(1, Ordering::AcqRel) + 1
+        self.try_publish().unwrap_or_else(|_| self.generation())
     }
 
     fn base(&self, name: &str) -> bool {
@@ -305,16 +463,21 @@ impl Groups {
         *base = next_base;
     }
 
-    /// `DELETE /overlay/groups`: resets groups to config.yaml's `groups:` alone, removing API-created groups.
-    /// Returns `true` if any group state changed.
+    #[cfg(test)]
     pub(crate) fn clear_overlay(&self, source: &str) -> bool {
+        self.clear_overlay_durable(source).is_ok_and(|(c, _)| c)
+    }
+
+    pub(crate) fn clear_overlay_durable(&self, source: &str) -> Result<(bool, u64), Answer> {
         let (next_rows, next_base) = Self::from_config(source).into_parts();
         let (mut rows, mut base) = (self.rows(), crate::lock_of(&self.base));
         let changed = *rows != next_rows || *base != next_base;
-        if changed {
-            (*rows, *base) = (next_rows, next_base);
+        if !changed {
+            return Ok((false, self.generation()));
         }
-        changed
+        let gen = self.persist_cas(Some(&next_rows), &next_base.0)?;
+        (*rows, *base) = (next_rows, next_base);
+        Ok((true, gen))
     }
 
     /// Whether `group` exists.
@@ -325,6 +488,7 @@ impl Groups {
 
     /// The answer to `method` on `route` (below the mount) when it is a group route. `keys`: the key table a delete
     /// counts the group's bound keys in.
+    #[cfg(test)]
     pub(crate) fn route(
         &self,
         keys: &Keys,
@@ -332,9 +496,20 @@ impl Groups {
         route: &str,
         body: &[u8],
     ) -> Option<Answer> {
+        self.route_query(keys, method, route, "", body)
+    }
+
+    pub(crate) fn route_query(
+        &self,
+        keys: &Keys,
+        method: &str,
+        route: &str,
+        query: &str,
+        body: &[u8],
+    ) -> Option<Answer> {
         if route == "/groups" {
             return match method {
-                "GET" | "HEAD" => Some(self.list()),
+                "GET" | "HEAD" => Some(self.list(query)),
                 "POST" => Some(self.create(body)),
                 _ => None,
             };
@@ -354,11 +529,32 @@ impl Groups {
         }
     }
 
-    /// `GET /groups`: every group, name-sorted, as one page.
-    fn list(&self) -> Answer {
+    /// `GET /groups`: name-sorted groups with keyset pagination.
+    fn list(&self, query: &str) -> Answer {
+        const PREFIX: &str = "k1.groups..";
+        let (limit, cursor) = match crate::parse_page_query(query, PREFIX, 200, &[]) {
+            Ok(v) => v,
+            Err(e) => return e,
+        };
         let rows = self.rows();
-        let items: Vec<String> = rows.iter().map(|(name, group)| group.view(name)).collect();
-        Answer::page(&items)
+        let mut page: Vec<(&String, &Group)> = rows
+            .iter()
+            .filter(|(name, _)| cursor.as_deref().is_none_or(|a| name.as_str() > a))
+            .take(limit.saturating_add(1))
+            .collect();
+        let more = page.len() > limit;
+        if more {
+            page.truncate(limit);
+        }
+        let next = page
+            .last()
+            .filter(|_| more)
+            .map(|(name, _)| crate::make_cursor(PREFIX, name));
+        let items: Vec<String> = page
+            .into_iter()
+            .map(|(name, group)| group.view(name))
+            .collect();
+        Answer::page_with(&items, next)
     }
 
     /// `POST /groups`: `{name, config}`. 201 with the group (200 when it replaced an API group of that name).
@@ -497,8 +693,13 @@ impl Groups {
         if !errors.is_empty() {
             return Answer::conflict("still_parent", format!("cannot delete group `{name}`: {} (re-parent or remove the referencing group first)", errors.join("; ")));
         }
+        let base_names = crate::lock_of(&self.base).0.clone();
+        let mut cand = rows.clone();
+        cand.remove(name);
+        if let Err(err) = self.persist_cas(Some(&cand), &base_names) {
+            return err;
+        }
         rows.remove(name);
-        self.publish();
         Answer::new(204, "")
     }
 
@@ -515,8 +716,13 @@ impl Groups {
             return Answer::refuse(400, "invalid_tree", why);
         }
         let view = group.view(name);
+        let base_names = crate::lock_of(&self.base).0.clone();
+        let mut cand = rows.clone();
+        cand.insert(name.to_owned(), group.clone());
+        if let Err(err) = self.persist_cas(Some(&cand), &base_names) {
+            return err;
+        }
         rows.insert(name.to_owned(), group);
-        self.publish();
         Answer::new(status, view)
     }
 
@@ -583,15 +789,16 @@ impl Groups {
                 }
                 at = ancestor.parent.as_deref();
             }
-            rows.insert(
-                group.to_owned(),
-                Group {
-                    parent: Some(parent.to_owned()),
-                    limits: template.unwrap_or_default(),
-                    ..Group::default()
-                },
-            );
-            self.publish();
+            let created_group = Group {
+                parent: Some(parent.to_owned()),
+                limits: template.unwrap_or_default(),
+                ..Group::default()
+            };
+            let base_names = crate::lock_of(&self.base).0.clone();
+            let mut cand = rows.clone();
+            cand.insert(group.to_owned(), created_group.clone());
+            self.persist_cas(Some(&cand), &base_names)?;
+            rows.insert(group.to_owned(), created_group);
         }
         let mut pins = crate::lock_of(&self.pins);
         let entry = pins.entry(group.to_owned()).or_insert((0, false));
