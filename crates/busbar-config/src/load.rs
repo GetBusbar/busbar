@@ -452,6 +452,13 @@ pub fn load_as(
     settle(&doc, text, unset, &catalog, catalog_path)
 }
 
+impl_one! {
+    /// Like [`load_as`], also returning the resolved provider catalog text (M6).
+    pub fn load_as_with_catalog(path: &Path, providers: Option<&str>, _config_only: bool) -> Result<(Settled, String), Refusal> { let raw = read_file(path)?; let (text, unset) = interpolate(&raw)?; let doc = document(&text)?; if doc.get("config_version").is_none() { let p = path.display(); return Err(Refusal::new(BOOT_FATAL, format!("CONFIG: {p} is an unstamped 1.5.x config (missing `config_version: 1`); run `busbar-migrate {p}` first"))); } let (catalog, catalog_path) = resolve_catalog(path, &doc, providers)?; let settled = settle(&doc, text, unset, &catalog, catalog_path)?; Ok((settled, catalog)) }
+    /// Whether top-level section `key` is structurally equal in YAML/JSON documents `a` and `b`.
+    pub fn same_section(a: &str, b: &str, key: &str) -> bool { let get = |s: &str| document(s).ok().and_then(|d| d.get(key).cloned()).unwrap_or(Value::Null); yaml::same_tree(&get(a), &get(b)) }
+}
+
 /// Settles an in-memory planned 1.5.5 -> 1.6.0 config document for `path` without writing to disk.
 pub fn load_planned(
     path: &Path,

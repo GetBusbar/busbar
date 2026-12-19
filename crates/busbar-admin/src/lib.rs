@@ -349,7 +349,7 @@ impl std::fmt::Debug for Rebuilder {
 
 /// The configuration in force: its text, its provider library, `GET /config`'s members, and its paired
 /// durable generation + process-local version (published as one immutable `Arc<Live>` snapshot).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 struct Live {
     generation: u64,
     version: u64,
@@ -370,6 +370,12 @@ struct Live {
     plugins: busbar_host::image::dir::Plugins,
 }
 
+impl Default for Live {
+    busbar_engine::impl_one! {
+        fn default() -> Self { Self { generation: 0, version: 0, digest: String::new(), source: busbar_config::Source::default(), providers: Vec::new(), configured: String::new(), reload_to_apply: Vec::new(), root_settings: Value::Map(Vec::new()), root_settings_json: "{}".to_owned(), telemetry_disabled: false, require_if_match: false, admin_bindings: Vec::new(), idp_max_scope: Vec::new(), listeners: (String::new(), None), tls: Vec::new(), admin_require_mtls: false, plugins: busbar_host::image::dir::Plugins::default() } }
+    }
+}
+
 impl Live {
     busbar_engine::impl_one! {
         fn from_settled(settled: &Settled, generation: u64, version: u64) -> Self { let admin_bindings = settled.bindings().into_iter().filter_map(|b| b.admin_scope.map(|s| (b.member, b.role, s))).collect(); let doc = yaml::from_str::<Value>(&settled.source.0).unwrap_or(Value::Null); Self { generation, version, digest: hex(&busbar_crypto::sha256(settled.source.0.as_bytes())), source: settled.source.clone(), providers: settled.providers.clone(), configured: configured(settled), reload_to_apply: Vec::new(), root_settings: Value::Map(Vec::new()), root_settings_json: "{}".to_owned(), telemetry_disabled: !settled.telemetry_enabled(), require_if_match: settled.require_if_match(), admin_bindings, idp_max_scope: settled.admin_idp_max_scopes(), listeners: (settled.listen.clone(), settled.admin_listen.clone()), tls: settled.tls.clone(), admin_require_mtls: !matches!(doc.get("admin_require_mtls"), Some(Value::Bool(false))), plugins: settled.plugins.clone() } }
@@ -386,6 +392,8 @@ pub struct Admin {
     admin_auth_lock: tokio::sync::Mutex<()>,
     /// Serializes `If-Match` precondition checks with `PATCH`/`DELETE` `/keys/{id}` mutations.
     key_write_lock: std::sync::Mutex<()>,
+    /// Serializes all `Live` snapshot publications, generation monotonicity, and local version-history records (M4).
+    publish_lock: std::sync::Mutex<()>,
     /// The admin chain booted from config.yaml (restored by `DELETE /overlay/root`, updated by `/config/reload`).
     boot_chain: RwLock<Arc<Chain>>,
     /// The initial config.yaml source text (restored by `DELETE /overlay/{root,hooks}`).
@@ -461,7 +469,10 @@ impl Admin {
         let parsed = yaml::from_str::<Value>(&settled.source.0).unwrap_or(Value::Null);
         let locked = parsed.at_bool("config", "locked") == Some(true);
         let (_, init_hooks) = control::overlay_caches(&parsed, &[]);
-        let groups = Groups::try_from_config_in(&settled.source.0, node.store().cloned(), config_only)?;
+        let prov = std::fs::read_to_string(&settled.providers_path).unwrap_or_default();
+        let servings = node.servings();
+        let known_sets: Vec<&str> = servings.iter().flat_map(|s| s.snapshot.set_names()).collect();
+        let groups = Groups::try_from_config_in(&settled.source.0, &prov, node.store().cloned(), config_only, &known_sets)?;
         let boot_gen = groups.generation();
         // Process-local config_version always starts at 0 on boot, independent of durable config_generation.
         let history = versions::Versions::default();
@@ -482,12 +493,13 @@ impl Admin {
         let init_chain = Arc::new(chain);
         let persisted = control::load_persisted_admin_auth(&node, &verifiers).map(Arc::new);
         let active = persisted.unwrap_or_else(|| Arc::clone(&init_chain));
-        let prov = std::fs::read_to_string(&settled.providers_path).unwrap_or_default();
+        drop(servings);
         let admin = Self {
             node,
             chain: RwLock::new(active),
             admin_auth_lock: tokio::sync::Mutex::new(()),
             key_write_lock: std::sync::Mutex::new(()),
+            publish_lock: std::sync::Mutex::new(()),
             boot_chain: RwLock::new(init_chain),
             boot_source: settled.source.0.clone(),
             live_providers: RwLock::new(prov),
@@ -528,14 +540,29 @@ impl Admin {
         pub fn new(node: Arc<Node>, chain: Chain, settled: &Settled, release: &'static str, config_only: bool) -> Self { Self::try_new(node, chain, settled, release, config_only).unwrap_or_else(|why| panic!("admin initialization failed: {why}")) }
     }
 
-    /// Preserves the disk config source (deriving `locked` from disk, never an overlay) and live overlay catalog.
+    /// Preserves disk config source (`locked` from disk, never an overlay), live overlay catalog, and authored root settings (M19).
     #[must_use]
-    pub fn with_boot_source(mut self, source: String, live_providers: Option<String>) -> Self {
+    pub fn with_boot_source(
+        mut self,
+        source: String,
+        live_providers: Option<String>,
+        root_settings_json: Option<String>,
+    ) -> Self {
         let d = yaml::from_str::<Value>(&source).ok();
         self.locked = d.and_then(|v| v.at_bool("config", "locked")) == Some(true);
         self.boot_source = source;
         if let Some(p) = live_providers {
             *wlock(&self.live_providers) = p;
+        }
+        if let Some(raw) = root_settings_json {
+            if let Ok(val) = yaml::from_str::<Value>(&raw) {
+                if val.is_mapping() {
+                    let mut next = (*self.live()).clone();
+                    next.root_settings_json = control::to_json(&val);
+                    next.root_settings = val;
+                    *wlock(&self.live) = Arc::new(next);
+                }
+            }
         }
         self
     }
@@ -637,8 +664,9 @@ impl Admin {
 
     busbar_engine::impl_one! {
         pub(crate) fn next_version(&self) -> u64 { self.config_version.fetch_add(1, Ordering::AcqRel).saturating_add(1) }
-        pub(crate) fn publish_live(&self, mut next: Live, gen: u64, ver: u64) { next.generation = gen; next.version = ver; self.groups.publish_generation(gen); *wlock(&self.live) = Arc::new(next); }
-        pub(crate) fn publish_meta(&self, gen: u64, ver: u64, reload_to_apply: Option<Vec<String>>, root_settings: Option<Value>) { let mut next = (*self.live()).clone(); if let Some(r) = reload_to_apply { next.reload_to_apply = r; } if let Some(rs) = root_settings { next.root_settings_json = control::to_json(&rs); next.root_settings = rs; } self.publish_live(next, gen, ver); }
+        pub(crate) fn publish_live(&self, mut next: Live, gen: u64) -> u64 { let _p = lock_of(&self.publish_lock); let mut guard = wlock(&self.live); let ver = self.next_version(); let mono = guard.generation.max(gen); next.generation = mono; next.version = ver; self.groups.publish_generation(mono); *guard = Arc::new(next); ver }
+        pub(crate) fn publish_meta(&self, gen: u64, reload_to_apply: Option<Vec<String>>, root_settings: Option<Value>) -> u64 { let _p = lock_of(&self.publish_lock); let mut guard = wlock(&self.live); let mut next = (**guard).clone(); let ver = self.next_version(); let mono = next.generation.max(gen); next.generation = mono; next.version = ver; if let Some(r) = reload_to_apply { next.reload_to_apply = r; } if let Some(rs) = root_settings { next.root_settings_json = control::to_json(&rs); next.root_settings = rs; } self.groups.publish_generation(mono); *guard = Arc::new(next); ver }
+        pub(crate) fn publish_group_event(&self, gen: u64, actor: &str, summary: Option<&str>) -> u64 { let _p = lock_of(&self.publish_lock); let mut guard = wlock(&self.live); let mut next = (**guard).clone(); let ver = self.next_version(); let mono = next.generation.max(gen); next.generation = mono; next.version = ver; self.groups.publish_generation(mono); let src = next.source.0.clone(); *guard = Arc::new(next); drop(guard); if let Some(s) = summary { let hooks = rlock(&self.hooks_store).clone(); let globals = control::global_hooks_of(&src); self.versions.record_with(ver, actor, s, hooks, globals); } ver }
     }
 
     busbar_engine::impl_one! {
@@ -949,9 +977,8 @@ impl Admin {
                         let exp_gen = if_match_gen(head);
                         let servings = self.node.servings();
                         let known_sets: Vec<&str> = servings.iter().flat_map(|s| s.snapshot.set_names()).collect();
-                        let ks = (!self.planes.is_empty() || !servings.is_empty()).then_some(known_sets.as_slice());
                         let Some((answer, committed_gen)) =
-                            g.route_write_checked(k, m, r, body, exp_gen, ks)
+                            g.route_write_checked(k, m, r, body, exp_gen, &known_sets)
                         else {
                             return (Answer::new(404, ""), false);
                         };
@@ -960,13 +987,8 @@ impl Admin {
                         self.node.ledger().admin_config_async(act, r, out, &who.principal, committed_gen.filter(|_| ok)).await;
                         if ok {
                             let gen = if let Some(gen) = committed_gen {
-                                let ver = self.next_version();
-                                self.publish_meta(gen, ver, None, None);
-                                if let Some(s) = versions::group_write(m, r, body) {
-                                    let hooks = rlock(&self.hooks_store).clone();
-                                    let globals = control::global_hooks_of(&self.live().source.0);
-                                    self.versions.record_with(ver, &who.principal, &s, hooks, globals);
-                                }
+                                let sum = versions::group_write(m, r, body);
+                                let _ = self.publish_group_event(gen, &who.principal, sum.as_deref());
                                 gen
                             } else {
                                 self.live().generation
@@ -985,8 +1007,8 @@ impl Admin {
                 let audit = Some((self.node.ledger(), who.principal.as_str()));
                 let is_mint = (m, r) == ("POST", "/keys");
                 let is_rot = m == "POST" && r.starts_with("/keys/") && r.ends_with("/rotate");
-                let mut provisioned: Option<(String, u64)> = None;
-                let run_keys = || {
+                let mut provisioned: Option<(String, u64, bool)> = None;
+                let mut run_keys = || {
                     if (is_mint || (m == "PATCH" && r.starts_with("/keys/")))
                         && keys::misnamed_grant(&self.grants, body)
                     {
@@ -1022,20 +1044,10 @@ impl Admin {
                     let ok = a.status < 300;
                     (a, trust::IdempOutcome::Executed, ok)
                 };
-                if let Some((gname, gen)) = provisioned {
-                    let ver = self.next_version();
-                    self.publish_meta(gen, ver, None, None);
-                    let hooks = rlock(&self.hooks_store).clone();
-                    let globals = control::global_hooks_of(&self.live().source.0);
-                    self.versions.record_with(ver, &who.principal, &format!("group.create group:{gname}"), hooks, globals);
+                if let Some((gname, gen, is_create)) = provisioned {
+                    let act = if is_create { "group.create" } else { "group.delete" };
+                    let _ = self.publish_group_event(gen, &who.principal, Some(&format!("{act} group:{gname}")));
                     self.meter_groups();
-                } else {
-                    let gcur = self.groups.generation();
-                    if gcur > self.live().generation {
-                        let ver = self.next_version();
-                        self.publish_meta(gcur, ver, None, None);
-                        self.meter_groups();
-                    }
                 }
                 if is_key_mutation(m, r) {
                     match outcome {
@@ -1642,7 +1654,7 @@ fn now_secs() -> u64 {
 
 busbar_engine::impl_one! {
     /// Recovers persisted groups overlay (or advances boot generation in `--config-only` mode) for admin-less boots.
-    pub fn recover_groups(node: &Node, source: &str, config_only: bool) -> Result<(), String> { let g = groups::Groups::try_from_config_in(source, node.store().cloned(), config_only)?; g.publish_to(node.ledger()); Ok(()) }
+    pub fn recover_groups(node: &Node, source: &str, config_only: bool) -> Result<(), String> { let servings = node.servings(); let known_sets: Vec<&str> = servings.iter().flat_map(|s| s.snapshot.set_names()).collect(); let g = groups::Groups::try_from_config_in(source, "", node.store().cloned(), config_only, &known_sets)?; g.publish_to(node.ledger()); Ok(()) }
 }
 
 fn is_key_mutation(method: &str, route: &str) -> bool {
@@ -1652,7 +1664,7 @@ fn is_key_mutation(method: &str, route: &str) -> bool {
 impl busbar_engine::pipeline::GroupTree for Admin {
     busbar_engine::impl_one! {
         /// Holds the provisioned personal group pin and its authoritative generation guard across self-service key issuance.
-        fn with_leaf(&self, leaf: &str, parent: &str, keys: &busbar_engine::authn::Keys, run: &mut dyn FnMut(Option<busbar_engine::store::HostCasGuard<'_>>) -> Result<(), busbar_engine::authn::SelfMint>) -> Result<(), busbar_engine::authn::SelfMint> { let fb = || "the group cannot be provisioned".to_owned(); let pin = self.groups.acquire_for_mint(leaf, Some(parent)).map_err(|r| busbar_engine::authn::SelfMint::Failed(r.refusal.map_or_else(fb, |(_, w)| w)))?; let (prov, cgen) = (pin.provisioned, pin.committed_gen); let res = run(pin.gen_guard()); let kept = matches!(&res, Ok(())) || matches!(&res, Err(busbar_engine::authn::SelfMint::Failed(why)) if why.starts_with("indeterminate:")); if kept { pin.commit(); if let Some(gen) = cgen.filter(|_| prov) { let ver = self.next_version(); self.publish_meta(gen, ver, None, None); let hooks = rlock(&self.hooks_store).clone(); let globals = control::global_hooks_of(&self.live().source.0); self.versions.record_with(ver, "system", &format!("group.create group:{leaf}"), hooks, globals); self.node.ledger().admin_typed(&busbar_engine::audit::AdminRow { action: "group.create", resource: &format!("/groups/{leaf}"), outcome: "applied", actor: "system", config_generation: Some(gen), ..Default::default() }); } } else { let _ = pin.rollback(keys); } self.groups.drain_pending_rollbacks(keys); let gcur = self.groups.generation(); if gcur > self.live().generation { let ver = self.next_version(); self.publish_meta(gcur, ver, None, None); } self.meter_groups(); res }
+        fn with_leaf(&self, leaf: &str, parent: &str, keys: &busbar_engine::authn::Keys, run: &mut dyn FnMut(Option<busbar_engine::store::HostCasGuard<'_>>) -> Result<(), busbar_engine::authn::SelfMint>) -> Result<(), busbar_engine::authn::SelfMint> { let fb = || "the group cannot be provisioned".to_owned(); let pin = self.groups.acquire_for_mint(leaf, Some(parent)).map_err(|r| busbar_engine::authn::SelfMint::Failed(r.refusal.map_or_else(fb, |(_, w)| w)))?; let (prov, cgen) = (pin.provisioned, pin.committed_gen); let res = run(pin.gen_guard()); let kept = matches!(&res, Ok(())) || matches!(&res, Err(busbar_engine::authn::SelfMint::Failed(why)) if why.starts_with("indeterminate:")); if kept { pin.commit(); if let Some(gen) = cgen.filter(|_| prov) { let _ = self.publish_group_event(gen, "system", Some(&format!("group.create group:{leaf}"))); self.node.ledger().admin_typed(&busbar_engine::audit::AdminRow { action: "group.create", resource: &format!("/groups/{leaf}"), outcome: "applied", actor: "system", config_generation: Some(gen), ..Default::default() }); } } else if let Ok(Some(rb_gen)) = pin.rollback(keys) { let _ = self.publish_group_event(rb_gen, "system", Some(&format!("group.delete group:{leaf}"))); self.node.ledger().admin_typed(&busbar_engine::audit::AdminRow { action: "group.delete", resource: &format!("/groups/{leaf}"), outcome: "applied", actor: "system", config_generation: Some(rb_gen), ..Default::default() }); } self.groups.drain_pending_rollbacks(keys); self.meter_groups(); res }
     }
 }
 
@@ -1672,6 +1684,7 @@ pub(crate) mod tests {
             chain: RwLock::new(Arc::clone(&initial_chain)),
             admin_auth_lock: tokio::sync::Mutex::new(()),
             key_write_lock: std::sync::Mutex::new(()),
+            publish_lock: std::sync::Mutex::new(()),
             boot_chain: RwLock::new(initial_chain),
             boot_source: String::new(),
             desired_source: RwLock::new(String::new()),
@@ -2917,7 +2930,7 @@ pub(crate) mod tests {
         // H1: replacing base config removing `parent-g` must fail closed with 409 invalid_tree.
         let orphan_base = "config_version: 1\nproviders: {}\nauth: {chain: [anonymous]}\ngroups: {}\n";
         let err = rt
-            .block_on(a1.groups.publish_with_overlay(Some(orphan_base), None, &[], None))
+            .block_on(a1.groups.publish_with_overlay(Some(orphan_base), None, &[], &[], None))
             .expect_err("removing parent of durable overlay child must be refused");
         assert_eq!(err.status, 409, "{err:?}");
         assert_eq!(err.refusal.as_ref().map(|r| r.0), Some("invalid_tree"));
@@ -2937,25 +2950,48 @@ pub(crate) mod tests {
         assert_eq!(st, 200, "{get_cfg}");
         assert!(get_cfg.contains(r#""reload_to_apply":["listen"]"#), "{get_cfg}");
 
-        // M11 + M12: stale If-Match on group write is audited as `rejected`; applied writes carry config_generation.
+        // M11 + M12 + M17: parse exact audit rows proving rejected group write and applied write's config_generation.
         let who = Who { principal: "key:op".into(), kind: "key", id: "op".into(), scope: "full".into(), verbs: None };
         let stale_req = request(&[("Authorization", &bearer(&tok1)), ("If-Match", "\"bogus\"")], br#"{"name":"x","config":{}}"#);
         let stale_ans = rt.block_on(a1.route_async(&who, "POST", "/groups", &stale_req));
         assert_eq!(stale_ans.status, 409, "{stale_ans:?}");
+        assert_eq!(stale_ans.refusal.as_ref().map(|r| r.0), Some("stale_if_match"));
         let audit_page = a1.node.ledger().audit("limit=50").expect("audit");
-        assert!(audit_page.contains(r#""outcome":"rejected""#), "M12 rejected write must be audited: {audit_page}");
-        assert!(audit_page.contains(r#""config_generation":""#), "M11 applied write must carry config_generation: {audit_page}");
+        let audit_doc = json::parse_value(audit_page.as_bytes()).expect("audit json");
+        let audit_items = audit_doc.get("items").and_then(|v| v.as_array()).expect("audit items");
+        assert!(
+            audit_items.iter().any(|r| {
+                r.get("action").and_then(|v| v.as_str()) == Some("group.create")
+                    && r.get("resource").and_then(|v| v.as_str()) == Some("/groups")
+                    && r.get("outcome").and_then(|v| v.as_str()) == Some("rejected")
+            }),
+            "M12 rejected group.create must be audited: {audit_page}"
+        );
+        assert!(
+            audit_items.iter().any(|r| {
+                r.get("action").and_then(|v| v.as_str()) == Some("group.create")
+                    && r.get("outcome").and_then(|v| v.as_str()) == Some("applied")
+                    && r.get("config_generation").and_then(|v| v.as_str()).is_some_and(|g| !g.is_empty())
+            }),
+            "M11 applied group.create must carry config_generation: {audit_page}"
+        );
 
-        // M4 + M5 across restart: reload persisted overlay and verify `listen` is restored while version resets to 0.
-        let (overlaid_src, _) = control::load_persisted_config_overlay(&store, base_yaml)
+        // M4 + M5 + M19 across restart: reload persisted overlay and verify `listen` + authored root_settings are restored while version resets to 0.
+        let (overlaid_src, overlaid_prov, overlaid_root) = control::load_persisted_config_overlay(&store, base_yaml)
             .expect("persisted overlay")
             .expect("some overlay");
         assert!(overlaid_src.contains("127.0.0.1:9090"), "{overlaid_src}");
+        assert!(overlaid_root.as_deref().is_some_and(|r| r.contains("127.0.0.1:9090")), "{overlaid_root:?}");
         let s2 = busbar_config::load::read_with(&overlaid_src, "", PathBuf::new()).expect("overlaid settled");
         assert_eq!(s2.listen, "127.0.0.1:9090");
         let n2 = Arc::new(Node::default().storing(Some(Arc::clone(&store))).signing(busbar_engine::tokens::Signer::of_secret(&[7; 32]).expect("signer")));
-        let a2 = Admin::try_new(n2, Chain(vec![Link::Keys]), &s2, "1.6.0", false).expect("admin2");
+        let a2 = Admin::try_new(n2, Chain(vec![Link::Keys]), &s2, "1.6.0", false)
+            .expect("admin2")
+            .with_boot_source(base_yaml.to_owned(), overlaid_prov, overlaid_root);
         let (_, tok2) = mint(&a2, Some("full"));
+        let (st, gs2) = test_call(&a2, &rt, &tok2, "GET", "/api/v1/admin/config/settings", b"");
+        assert_eq!(st, 200, "{gs2}");
+        assert!(gs2.contains(r#""listen":"127.0.0.1:9090""#), "M19 authored root settings must survive restart: {gs2}");
         let (st, cfg2) = test_call(&a2, &rt, &tok2, "GET", "/api/v1/admin/config", b"");
         assert_eq!(st, 200, "{cfg2}");
         let doc2 = json::parse_value(cfg2.as_bytes()).expect("cfg2 json");
@@ -2979,20 +3015,26 @@ pub(crate) mod tests {
         *wlock(&a.hooks_store) = vec![("h1".into(), Value::Map(Vec::new())), ("h2".into(), Value::Map(Vec::new()))];
         let (_, tok) = mint(&a, Some("full"));
 
-        // M7: /plugins (with required type=), /hooks, /kinds/store/instances, /audit/keys all paginate cleanly.
-        for (path, next_base) in [
-            ("/api/v1/admin/plugins?type=hook&limit=1", "/api/v1/admin/plugins?type=hook&limit=1&cursor="),
-            ("/api/v1/admin/hooks?limit=1", "/api/v1/admin/hooks?limit=1&cursor="),
-            ("/api/v1/admin/kinds/store/instances?limit=1", "/api/v1/admin/kinds/store/instances?limit=1&cursor="),
+        // M7 + M17: /plugins, /hooks, /kinds/store/instances paginate with distinct, strictly ordered identities.
+        for (path, next_base, key_field, expected_ids) in [
+            ("/api/v1/admin/plugins?type=hook&limit=1", "/api/v1/admin/plugins?type=hook&limit=1&cursor=", "name", ["p-a", "p-b"]),
+            ("/api/v1/admin/hooks?limit=1", "/api/v1/admin/hooks?limit=1&cursor=", "name", ["h1", "h2"]),
+            ("/api/v1/admin/kinds/store/instances?limit=1", "/api/v1/admin/kinds/store/instances?limit=1&cursor=", "id", ["s1", "s2"]),
         ] {
             let (st, b1) = test_call(&a, &rt, &tok, "GET", path, b"");
             assert_eq!(st, 200, "{path}: {b1}");
             let d1 = json::parse_value(b1.as_bytes()).expect("d1");
+            let id1 = d1.get("items").and_then(|v| v.as_array()).and_then(|arr| arr.first()).and_then(|o| o.get(key_field)).and_then(|v| v.as_str());
+            assert_eq!(id1, Some(expected_ids[0]), "{path} page 1: {b1}");
             let cur = d1.get("next_cursor").and_then(|v| v.as_str()).expect("cursor");
             let (st2, b2) = test_call(&a, &rt, &tok, "GET", &format!("{next_base}{cur}"), b"");
             assert_eq!(st2, 200, "{path}: {b2}");
             let d2 = json::parse_value(b2.as_bytes()).expect("d2");
-            assert_eq!(d2.get("items").and_then(|v| v.as_array()).map(|a| a.len()), Some(1));
+            let items2 = d2.get("items").and_then(|v| v.as_array()).expect("items2");
+            assert_eq!(items2.len(), 1, "{path} page 2: {b2}");
+            let id2 = items2[0].get(key_field).and_then(|v| v.as_str());
+            assert_eq!(id2, Some(expected_ids[1]), "{path} page 2: {b2}");
+            assert!(d2.get("next_cursor").is_some_and(|v| v.is_null()), "{path} end cursor: {b2}");
         }
         let (st, ak) = test_call(&a, &rt, &tok, "GET", "/api/v1/admin/audit/keys?limit=1", b"");
         assert_eq!(st, 200, "{ak}");

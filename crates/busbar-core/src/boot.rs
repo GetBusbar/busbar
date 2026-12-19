@@ -999,77 +999,60 @@ fn boot_with(
     if !refusals.is_empty() {
         return Err(Refused::Config(refusals));
     }
-    // The client transport and the store open first (rc1): every later open answers its NEEDs over them.
+    // The client transport and the store open first (rc1); resolve persisted config overlay (and any store change)
+    // BEFORE publishing process-wide deployment identity or running boot-fence/high-water checks (H10).
     let (mut client, mut store, mut opening, mut holds) = match opened_early {
         Some(opened) => opened,
         None => busbar_engine::store::opening_with(&images, &settled, preopened)?,
     };
-    publish_deployment_id(store.as_ref())?;
     let disk_boot_source = settled.source.0.clone();
     let disk_read = settled.read.0.clone();
-    let mut live_overlay_providers: Option<String> = None;
-    let mut reopen_store = false;
+    let (mut live_overlay_providers, mut live_overlay_root) = (None::<String>, None::<String>);
+    let first_ov = match (!argv.config_only).then(|| store.as_ref()).flatten() {
+        Some(core_store) => busbar_admin::load_persisted_config_overlay(core_store, &disk_boot_source).map_err(boot_fatal)?,
+        None => None,
+    };
+    if let Some(mut active_ov) = first_ov {
+        if !busbar_config::load::same_section(&disk_boot_source, &active_ov.0, "store") {
+            let store_cand = busbar_config::load::read_with(&active_ov.0, "", settled.providers_path.clone())
+                .map_err(|r| Refused::Config(vec![r.to_string()]))?;
+            (client, store, opening, holds) = busbar_engine::store::opening_with(&images, &store_cand, None)?;
+            if let Some(ref next_store) = store {
+                if let Some(second_ov) = busbar_admin::load_persisted_config_overlay(next_store, &disk_boot_source).map_err(boot_fatal)? {
+                    active_ov = second_ov;
+                }
+            }
+        }
+        let (overlay_text, overlay_providers, overlay_root) = active_ov;
+        let catalog = match overlay_providers {
+            Some(text) => text,
+            None => match std::fs::read_to_string(&settled.providers_path) {
+                Ok(text) => text,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+                Err(e) => return Err(boot_fatal(format!("cannot read providers catalog `{}` for Store overlay: {e}", settled.providers_path.display())).into()),
+            },
+        };
+        let overlaid = busbar_config::load::read_with(&overlay_text, &catalog, settled.providers_path.clone())
+            .map_err(|r| Refused::Config(vec![r.to_string()]))?;
+        let mut o_refusals = overlaid.refusals.clone();
+        if !busbar_config::load::document(&overlaid.source.0).is_ok_and(|d| busbar_config::load::DocExt::u64_of(&d, "config_version") == Some(1)) {
+            o_refusals.push("config overlay: missing required `config_version: 1`".into());
+        }
+        o_refusals.extend(overlaid.unset.iter().map(|u| format!("config overlay: unset environment variable: {u}")));
+        o_refusals.extend(judge_config(&images, &overlaid, &specs, &words));
+        o_refusals.extend(busbar_admin::issuer::judge(&overlaid));
+        if !o_refusals.is_empty() { return Err(Refused::Config(o_refusals)); }
+        let extra = busbar_admin::blocked_hosts(&overlaid.source.0)
+            .ok_or_else(|| boot_fatal("config overlay: invalid document while parsing security.blocked_metadata_hosts"))?;
+        busbar_host::needs::set_blocked_metadata_hosts(extra);
+        live_overlay_providers = Some(catalog);
+        live_overlay_root = overlay_root;
+        settled = overlaid;
+    }
+    publish_deployment_id(store.as_ref())?;
     if let Some(ref core_store) = store {
         busbar_engine::transition::check_boot_fence(core_store).map_err(boot_fatal)?;
         check_first_party_high_water(core_store, &images).map_err(boot_fatal)?;
-        if !argv.config_only {
-            if let Some((overlay_text, overlay_providers)) =
-                busbar_admin::load_persisted_config_overlay(core_store, &settled.source.0)
-                    .map_err(boot_fatal)?
-            {
-                let catalog = match overlay_providers {
-                    Some(text) => text,
-                    None => match std::fs::read_to_string(&settled.providers_path) {
-                        Ok(text) => text,
-                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-                        Err(e) => {
-                            return Err(boot_fatal(format!(
-                                "cannot read providers catalog `{}` for Store overlay: {e}",
-                                settled.providers_path.display()
-                            ))
-                            .into())
-                        }
-                    },
-                };
-                let overlaid = busbar_config::load::read_with(
-                    &overlay_text,
-                    &catalog,
-                    settled.providers_path.clone(),
-                )
-                .map_err(|r| Refused::Config(vec![r.to_string()]))?;
-                let mut o_refusals = overlaid.refusals.clone();
-                if !busbar_config::load::document(&overlaid.source.0).is_ok_and(|d| {
-                    busbar_config::load::DocExt::u64_of(&d, "config_version") == Some(1)
-                }) {
-                    o_refusals.push("config overlay: missing required `config_version: 1`".into());
-                }
-                o_refusals.extend(
-                    overlaid
-                        .unset
-                        .iter()
-                        .map(|u| format!("config overlay: unset environment variable: {u}")),
-                );
-                o_refusals.extend(judge_config(&images, &overlaid, &specs, &words));
-                o_refusals.extend(busbar_admin::issuer::judge(&overlaid));
-                if !o_refusals.is_empty() {
-                    return Err(Refused::Config(o_refusals));
-                }
-                let extra = busbar_admin::blocked_hosts(&overlaid.source.0).ok_or_else(|| {
-                    boot_fatal(
-                        "config overlay: invalid document while parsing security.blocked_metadata_hosts",
-                    )
-                })?;
-                busbar_host::needs::set_blocked_metadata_hosts(extra);
-                live_overlay_providers = Some(catalog);
-                reopen_store = busbar_config::load::document(&disk_boot_source).ok().and_then(|d| d.get("store").cloned())
-                    != busbar_config::load::document(&overlaid.source.0).ok().and_then(|d| d.get("store").cloned());
-                settled = overlaid;
-            }
-        }
-    }
-    if reopen_store {
-        (client, store, opening, holds) = busbar_engine::store::opening_with(&images, &settled, None)?;
-        publish_deployment_id(store.as_ref())?;
     }
     // Open `KindCode::Secret` custody (`secret-env`, `secret-file`, and operator `secrets:` instances).
     let custody = busbar_engine::secrets::SecretCustody::open(&images, &settled, &opening)?;
@@ -1318,7 +1301,7 @@ fn boot_with(
             argv.config_only,
         )
         .map_err(boot_fatal)?
-        .with_boot_source(disk_boot_source, live_overlay_providers)
+        .with_boot_source(disk_boot_source, live_overlay_providers, live_overlay_root)
         .with_images(&images)
         .with_retired_header(build.retired_header)
         .issuing(issuer)

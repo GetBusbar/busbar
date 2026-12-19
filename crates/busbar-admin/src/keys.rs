@@ -135,7 +135,7 @@ pub(crate) async fn with_idempotency(
 
 busbar_engine::impl_one! {
     fn key_not_found(id: &str) -> Answer { Answer::refuse(404, "unknown_resource", format!("key `{id}` not found")) }
-    fn finish_pin(pin: Option<crate::groups::GroupPin<'_>>, keys: &Keys, commit: bool) -> Result<(), Answer> { match pin { Some(p) if commit => { p.commit(); Ok(()) } Some(p) => p.rollback(keys), None => Ok(()) } }
+    fn finish_pin(pin: Option<crate::groups::GroupPin<'_>>, keys: &Keys, commit: bool) -> Result<Option<u64>, Answer> { match pin { Some(p) if commit => { p.commit(); Ok(None) } Some(p) => p.rollback(keys), None => Ok(None) } }
 }
 
 /// The answer to `method` on `route` (below the mount) with raw URL `query` when it is a key route.
@@ -211,7 +211,7 @@ pub(crate) fn mint_issuing_audited(
     shapes: &[(String, IssuedShape)],
     caller: (&str, Option<&[String]>),
     audit: Option<KeyAudit<'_>>,
-    provisioned_out: Option<&mut Option<(String, u64)>>,
+    provisioned_out: Option<&mut Option<(String, u64, bool)>>,
 ) -> Answer {
     let (caller_scope, caller_verbs) = caller;
     if caller_scope != "full" {
@@ -343,7 +343,7 @@ pub(crate) fn mint_issuing_audited(
             groups.drain_pending_rollbacks(keys);
             if let (Some(gname), Some(gen)) = (group.as_ref().filter(|_| provision), provisioned_gen) {
                 if let Some(slot) = provisioned_out {
-                    *slot = Some((gname.clone(), gen));
+                    *slot = Some((gname.clone(), gen, true));
                 }
             }
             let mut body = view(&key, Some(&token));
@@ -364,8 +364,12 @@ pub(crate) fn mint_issuing_audited(
             if indet {
                 if let (Some(gname), Some(gen)) = (group.as_ref().filter(|_| provision), provisioned_gen) {
                     if let Some(slot) = provisioned_out {
-                        *slot = Some((gname.clone(), gen));
+                        *slot = Some((gname.clone(), gen, true));
                     }
+                }
+            } else if let Ok(Some(rb_gen)) = rb {
+                if let (Some(gname), Some(slot)) = (group.as_ref().filter(|_| provision), provisioned_out) {
+                    *slot = Some((gname.clone(), rb_gen, false));
                 }
             }
             if let Err(rb_err) = rb {
@@ -1014,6 +1018,7 @@ mod issue_tests {
             br#"{"name":"deny-all","admin":{"scope":"full","verbs":[]}}"#,
             &[],
             ("full", None),
+            None,
             None,
         );
         assert_eq!(empty_v.status, 201);
