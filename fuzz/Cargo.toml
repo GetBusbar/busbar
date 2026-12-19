@@ -111,17 +111,6 @@ hyper = { git = "https://github.com/MattJackson/hyper", rev = "8ad13d0ffb92f7798
 # upstream: https://github.com/snapview/tungstenite-rs/pull/574
 # release: 0.30.1
 tungstenite = { git = "https://github.com/MattJackson/tungstenite-rs", rev = "357a1896b7bb87f4c446262d0cb48272de8c0c46" }
-# upstream: https://github.com/bourumir-wyngs/serde-saphyr/pull/282
-# upstream: https://github.com/bourumir-wyngs/serde-saphyr/pull/291
-# upstream: https://github.com/bourumir-wyngs/serde-saphyr/pull/294
-# upstream: https://github.com/bourumir-wyngs/serde-saphyr/pull/295
-# upstream: https://github.com/bourumir-wyngs/serde-saphyr/pull/296
-# upstream: pending null_scalars_as_text is not proposed yet; busbar_contract::yaml moves to the 3.0 option set
-# release: 3.0.0
-serde-saphyr = { git = "https://github.com/MattJackson/serde-saphyr", rev = "cda48920bb6a79b12fb9bc92164da5defe598782" }
-# upstream: https://github.com/bourumir-wyngs/granit-parser/pull/59
-# release: 3.0.0
-granit-parser = { git = "https://github.com/MattJackson/granit-parser", rev = "6597ae7f5622872c6e242af590342de05300d601" }
 # upstream: https://github.com/cloudwego/sonic-rs/pull/278
 # upstream: https://github.com/cloudwego/sonic-rs/pull/279
 # upstream: https://github.com/cloudwego/sonic-rs/pull/270
