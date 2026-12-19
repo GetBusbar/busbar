@@ -28,7 +28,7 @@ pub(crate) async fn records_wait(node: &Node, query: &str, wait_secs: u64) -> An
     page_answer(node.ledger().records_wait(query, wait_secs).await)
 }
 
-pub(crate) fn route(node: &Node, route: &str, request: &Request) -> Option<Answer> {
+pub(crate) async fn route(node: &Node, route: &str, request: &Request) -> Option<Answer> {
     let ledger = node.ledger();
     let query = crate::query_of(Records::new(&request.head));
     match route {
@@ -36,7 +36,8 @@ pub(crate) fn route(node: &Node, route: &str, request: &Request) -> Option<Answe
         "/ledger/checkpoints" => return Some(Answer::new(200, r#"{"checkpoints":[]}"#)),
         "/usage" => {
             let name_of = |id: &str| node.keys().get(id).map(|k| k.name);
-            return Some(Answer::new(200, ledger.usage(&name_of)));
+            let store = node.store().map(std::sync::Arc::as_ref);
+            return Some(page_answer(ledger.usage_query(store, query, &name_of).await));
         }
         "/audit/keys" => return Some(Answer::new(200, ledger.audit_keys())),
         "/audit/head" => return Some(Answer::new(200, ledger.audit_head())),
