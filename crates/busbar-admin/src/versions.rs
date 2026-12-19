@@ -227,6 +227,7 @@ impl Admin {
         answer
     }
 
+    busbar_engine::impl_one! {
     pub(crate) async fn rollback(
         &self,
         who: &Who,
@@ -235,6 +236,7 @@ impl Admin {
         meta: (Option<&str>, Option<&str>, Option<&str>, Option<bool>),
     ) -> Answer {
         let body = request.body.as_slice();
+        let resource = crate::control::rollback_audit_resource(body);
         let bad_why = match object(body) {
             None => Some("expected a JSON object".to_owned()),
             Some(ref doc) => if let Some(k) = crate::control::unknown_field(doc, &["version"]) {
@@ -246,11 +248,10 @@ impl Admin {
             }
         };
         if let Some(why) = bad_why {
-            self.node.ledger().admin_config_meta_async("config.rollback", "/config/rollback", "rejected", &who.principal, None, meta).await;
+            self.node.ledger().admin_config_meta_async("config.rollback", &resource, "rejected", &who.principal, None, meta).await;
             return Answer::bad("malformed_body", format!("invalid body: {why}"));
         }
         let version = object(body).and_then(|d| d.get("version")?.as_u64()).unwrap_or(0);
-        let resource = format!("config:v{version}");
         let Some(target) = self.versions.get(version) else {
             self.node.ledger().admin_config_meta_async("config.rollback", &resource, "rejected", &who.principal, None, meta).await;
             return unknown(version);
@@ -275,8 +276,7 @@ impl Admin {
         Answer::new(200, body).tagged(self.etag_of(gen))
     }
 
-    busbar_engine::impl_one! {
-        pub(crate) fn hooks(&self, query: &str) -> Answer { const PREFIX: &str = "k1.hooks.."; let (limit, cursor) = match crate::parse_page_query(query, PREFIX, 200, &[]) { Ok(v) => v, Err(e) => return e }; let store = crate::rlock(&self.hooks_store); let mut items: Vec<(&String, &Value)> = store.iter().filter(|(n, _)| cursor.as_deref().is_none_or(|a| n.as_str() > a)).map(|(n, c)| (n, c)).collect(); items.sort_by(|a, b| a.0.cmp(b.0)); items.truncate(limit.saturating_add(1)); crate::finish_keyset_page(items, limit, PREFIX, |(n, _)| (*n).clone(), |(n, c)| crate::control::hook_item_json(n, c)) }
+        pub(crate) fn hooks(&self, query: &str) -> Answer { const PREFIX: &str = "k1.hooks.."; let (limit, cursor) = match crate::parse_page_query(query, PREFIX, 200, &[]) { Ok(v) => v, Err(e) => return e }; let live_doc = yaml::from_str::<Value>(&self.live().source.0).unwrap_or(Value::Null); let store = crate::rlock(&self.hooks_store); let mut items: Vec<(&String, &Value)> = store.iter().filter(|(n, _)| cursor.as_deref().is_none_or(|a| n.as_str() > a)).map(|(n, c)| (n, c)).collect(); items.sort_by(|a, b| a.0.cmp(b.0)); items.truncate(limit.saturating_add(1)); crate::finish_keyset_page(items, limit, PREFIX, |(n, _)| (*n).clone(), |(n, c)| crate::control::hook_item_json_in(n, c, &live_doc)) }
     }
 }
 

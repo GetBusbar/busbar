@@ -97,6 +97,7 @@ busbar_engine::impl_one! {
     fn resolve_claim(c: StoredClaim, digest: [u8; 32], dh: &str, leg_dh: Option<&str>, now: u64, ttl: u64, replayed_msg: &str) -> (Answer, Option<Held>, IdempOutcome) { let bad = |code, msg| (Answer::conflict(code, msg).with(EFFECT, "not_applied"), None, IdempOutcome::Refused); if c.digest != dh && leg_dh.is_none_or(|ld| c.digest != ld) { return bad("idempotency_mismatch", "this Idempotency-Key was already used with a different request"); } match c.state.as_str() { "applied" => replay_applied(c, digest, now, replayed_msg), "unknown" | "not_applied" => (Answer::refuse(503, "store_unavailable", "previous attempt with this Idempotency-Key had an unknown outcome; inspect state before retrying"), None, IdempOutcome::Unknown), _ if c.received_at > 0 && now.saturating_sub(c.received_at) >= ttl => (Answer::refuse(503, "store_unavailable", "Idempotency-Key outcome is unknown; inspect state before retrying"), None, IdempOutcome::Unknown), _ => (Answer::conflict("idempotency_in_flight", "a request with this Idempotency-Key is already in flight").with("retry-after", "1"), None, IdempOutcome::Refused) } }
 }
 
+busbar_engine::impl_one! {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum IdempOutcome { Executed, Replayed, RepairApplied, Unknown, Refused }
 enum FinState { Confirmed, Superseded, Retry }
@@ -384,7 +385,7 @@ pub(crate) async fn idemp_guard(
             } else { None };
             let mut muts = vec![(INST, cfg.schema, skey.as_slice(), Some(prev.as_slice()), Some(in_val.as_slice()))];
             if let Some((ref ms, ref mk, ref r)) = old_del { muts.push((INST, ms.as_str(), mk.as_slice(), Some(r.as_slice()), None)); }
-            if let (Some((ls, ref lk, ref li, ..)), Some(ref cur)) = (leg_claimed.as_ref(), leg_cur) { muts.push((INST, *ls, lk.as_slice(), cur.as_deref(), Some(li.as_slice()))); }
+            if let (Some((ls, ref lk, ref li, ..)), Some(ref cur)) = (leg_claimed.as_ref(), leg_cur.as_ref()) { muts.push((INST, *ls, lk.as_slice(), cur.as_deref(), Some(li.as_slice()))); }
             match host_cas_mut_batch(s, &muts).await {
                 Ok(true) => legacy_active = leg_claimed.is_some(),
                 Ok(false) => return in_flight(),
@@ -457,6 +458,7 @@ pub(crate) async fn idemp_guard(
         guard.4 = 2;
         (answer, None, IdempOutcome::Executed)
     }
+}
 }
 
 /// rc1's `replayable`: with no `Idempotency-Key` the ruling runs; a key seen within the window with the same
@@ -605,7 +607,13 @@ fn decided(
         quote(reason),
     );
     let is_indet = matches!(result, Err(Undecided::Unkept));
-    let verdict = if applied { "applied" } else if is_indet { "degraded" } else { "rejected" };
+    let verdict = if applied {
+        "applied"
+    } else if is_indet {
+        "degraded"
+    } else {
+        "rejected"
+    };
     trust_row(by, approve, verdict, &data);
     if applied {
         by.node.ledger().seal_admin(answer.status);
@@ -613,7 +621,10 @@ fn decided(
     if is_indet {
         (answer, false)
     } else {
-        (answer.with(EFFECT, if applied { "applied" } else { "not_applied" }), applied)
+        (
+            answer.with(EFFECT, if applied { "applied" } else { "not_applied" }),
+            applied,
+        )
     }
 }
 

@@ -1151,16 +1151,29 @@ impl Keys {
     }
 
     /// Bounded keyset page in ascending `id` order, cloning at most `limit + 1` matching keys.
-    pub fn page(&self, limit: usize, cursor: Option<&str>, pred: impl Fn(&Key) -> bool) -> Vec<Key> {
+    pub fn page(
+        &self,
+        limit: usize,
+        cursor: Option<&str>,
+        pred: impl Fn(&Key) -> bool,
+    ) -> Vec<Key> {
         let _ = self.resync_if_dirty();
         let cap = limit.saturating_add(1);
         let rows = locked(&self.rows);
         let mut top = std::collections::BTreeMap::<&str, &Key>::new();
         for key in rows.iter() {
-            if cursor.is_some_and(|a| key.id.as_str() <= a) || !pred(key) { continue; }
-            if top.len() < cap || top.last_key_value().is_some_and(|(max_id, _)| key.id.as_str() < *max_id) {
+            if cursor.is_some_and(|a| key.id.as_str() <= a) || !pred(key) {
+                continue;
+            }
+            if top.len() < cap
+                || top
+                    .last_key_value()
+                    .is_some_and(|(max_id, _)| key.id.as_str() < *max_id)
+            {
                 top.insert(key.id.as_str(), key);
-                if top.len() > cap { top.pop_last(); }
+                if top.len() > cap {
+                    top.pop_last();
+                }
             }
         }
         top.into_values().cloned().collect()
@@ -1359,11 +1372,28 @@ impl Keys {
         self.mutate_with(None, apply)
     }
 
-    fn mutate_with<R>(&self, audit: Option<(&crate::audit::Ledger, &str, &str, &str)>, apply: impl FnMut(&mut Vec<Key>, &mut Vec<(String, u64)>, &mut Vec<Issued>) -> Result<(R, bool), String>) -> Result<R, String> {
+    fn mutate_with<R>(
+        &self,
+        audit: Option<(&crate::audit::Ledger, &str, &str, &str)>,
+        apply: impl FnMut(
+            &mut Vec<Key>,
+            &mut Vec<(String, u64)>,
+            &mut Vec<Issued>,
+        ) -> Result<(R, bool), String>,
+    ) -> Result<R, String> {
         self.mutate_guarded(audit.map(|(l, a, r, p)| (l, a, r, p, None)), None, apply)
     }
 
-    fn mutate_guarded<R>(&self, audit: Option<(&crate::audit::Ledger, &str, &str, &str, Option<u64>)>, extra_guard: Option<st::HostCasGuard<'_>>, mut apply: impl FnMut(&mut Vec<Key>, &mut Vec<(String, u64)>, &mut Vec<Issued>) -> Result<(R, bool), String>) -> Result<R, String> {
+    fn mutate_guarded<R>(
+        &self,
+        audit: Option<(&crate::audit::Ledger, &str, &str, &str, Option<u64>)>,
+        extra_guard: Option<st::HostCasGuard<'_>>,
+        mut apply: impl FnMut(
+            &mut Vec<Key>,
+            &mut Vec<(String, u64)>,
+            &mut Vec<Issued>,
+        ) -> Result<(R, bool), String>,
+    ) -> Result<R, String> {
         let snap = || {
             (
                 locked(&self.rows).clone(),
@@ -1378,7 +1408,14 @@ impl Keys {
             let (out, changed) = apply(&mut rows, &mut rev, &mut iss)?;
             if changed {
                 if let Some((l, act, res, actor, cg)) = audit {
-                    l.try_admin_typed(&crate::audit::AdminRow { action: act, resource: res, outcome: "applied", actor, config_generation: cg, ..Default::default() })?;
+                    l.try_admin_typed(&crate::audit::AdminRow {
+                        action: act,
+                        resource: res,
+                        outcome: "applied",
+                        actor,
+                        config_generation: cg,
+                        ..Default::default()
+                    })?;
                 }
                 self.commit_mem(rows, rev, iss, None);
             }
@@ -1457,7 +1494,10 @@ impl Keys {
                 Ok(false) => {
                     if let Some(g) = extra_guard {
                         if st::host_get_sync(&store, g.0, g.1, g.2)?.as_deref() != g.3 {
-                            return Err("group_changed: group configuration changed during key mutation".to_owned());
+                            return Err(
+                                "group_changed: group configuration changed during key mutation"
+                                    .to_owned(),
+                            );
                         }
                     }
                     false
@@ -1520,7 +1560,14 @@ impl Keys {
                 if let Some(s) = staged.take() {
                     s.commit();
                 } else if let Some((l, act, res, actor, cg)) = audit {
-                    let _ = l.try_admin_typed(&crate::audit::AdminRow { action: act, resource: res, outcome: "applied", actor, config_generation: cg, ..Default::default() });
+                    let _ = l.try_admin_typed(&crate::audit::AdminRow {
+                        action: act,
+                        resource: res,
+                        outcome: "applied",
+                        actor,
+                        config_generation: cg,
+                        ..Default::default()
+                    });
                 }
                 self.publish_mem(rows, rev, iss, &expected, next);
                 return Ok(out);
@@ -1800,11 +1847,27 @@ impl Keys {
 
     /// Fail-closed async authoritative key ID list directly from Store when attached.
     pub async fn authoritative_key_ids_async(&self) -> Result<Vec<String>, String> {
-        let Some(store) = locked(&self.store).clone() else { return Ok(locked(&self.rows).iter().map(|k| k.id.clone()).collect()); };
-        let marker = st::host_get(&store, AT_REST_INSTANCE, AT_REST_KID_SCHEMA, AT_REST_KIDS_KEY).await?;
-        let (fenced, raw, signer) = (Self::marker_fenced(marker.as_deref())?, st::host_get(&store, "busbar.keys", "keys.v1", b"table").await?, self.signer.load());
+        let Some(store) = locked(&self.store).clone() else {
+            return Ok(locked(&self.rows).iter().map(|k| k.id.clone()).collect());
+        };
+        let marker = st::host_get(
+            &store,
+            AT_REST_INSTANCE,
+            AT_REST_KID_SCHEMA,
+            AT_REST_KIDS_KEY,
+        )
+        .await?;
+        let (fenced, raw, signer) = (
+            Self::marker_fenced(marker.as_deref())?,
+            st::host_get(&store, "busbar.keys", "keys.v1", b"table").await?,
+            self.signer.load(),
+        );
         let sealers = signer.as_deref().map_or(&[][..], |s| s.sealers());
-        let (rows, _, _) = raw.as_deref().map(|b| decode_state(b, sealers, fenced)).transpose()?.unwrap_or_default();
+        let (rows, _, _) = raw
+            .as_deref()
+            .map(|b| decode_state(b, sealers, fenced))
+            .transpose()?
+            .unwrap_or_default();
         Ok(rows.into_iter().map(|k| k.id).collect())
     }
 
@@ -1813,7 +1876,14 @@ impl Keys {
         pub fn issue_self(&self, who: (&str, &str), grants: Vec<(String, String)>, group: String, exp: u64) -> Result<(Key, String), SelfMint> { self.issue_self_guarded(who, grants, group, exp, None) }
     }
 
-    pub fn issue_self_guarded(&self, (provider, subject): (&str, &str), grants: Vec<(String, String)>, group: String, exp: u64, group_guard: Option<st::HostCasGuard<'_>>) -> Result<(Key, String), SelfMint> {
+    pub fn issue_self_guarded(
+        &self,
+        (provider, subject): (&str, &str),
+        grants: Vec<(String, String)>,
+        group: String,
+        exp: u64,
+        group_guard: Option<st::HostCasGuard<'_>>,
+    ) -> Result<(Key, String), SelfMint> {
         let signer = self
             .signer("signed-token minting is unavailable")
             .map_err(SelfMint::Failed)?;
@@ -3239,8 +3309,16 @@ mod replay_and_adoption_tests {
     #[test]
     fn key_rotation_tracks_count_and_timestamp_and_revoke_delete_clear_enabled() {
         let keys = Keys::signed_by(crate::tokens::Signer::of_secret(&[7; 32]).ok());
-        let (k1, _) = keys.mint(Mint { name: "r".into(), ..Mint::default() }).expect("mint 1");
-        assert_eq!((k1.rotation_count, k1.rotated_at, k1.enabled), (0, None, true));
+        let (k1, _) = keys
+            .mint(Mint {
+                name: "r".into(),
+                ..Mint::default()
+            })
+            .expect("mint 1");
+        assert_eq!(
+            (k1.rotation_count, k1.rotated_at, k1.enabled),
+            (0, None, true)
+        );
         let (rot1, _) = keys.rotate(&k1.id).expect("rotate 1").expect("key 1");
         assert_eq!(rot1.rotation_count, 1);
         assert!(rot1.rotated_at.is_some());
@@ -3251,21 +3329,35 @@ mod replay_and_adoption_tests {
         // Revoke and delete both clear `enabled` and survive actual state encode/decode round-trip.
         let revoked = keys.revoke(&k1.id).expect("revoke").expect("revoked key");
         assert!(revoked.revoked && !revoked.enabled);
-        let (k2, _) = keys.mint(Mint { name: "d".into(), ..Mint::default() }).expect("mint 2");
+        let (k2, _) = keys
+            .mint(Mint {
+                name: "d".into(),
+                ..Mint::default()
+            })
+            .expect("mint 2");
         keys.delete_with(&k2.id, None).expect("delete");
         let got2 = keys.get(&k2.id).expect("tombstoned key");
         assert!(got2.deleted_at.is_some() && !got2.enabled);
         let encoded = encode_state(&keys.list(), &[], &[], None).expect("encode state");
         let (rt_keys, _, _) = decode_state(&encoded, &[], false).expect("decode state");
-        let rt1 = rt_keys.iter().find(|k| k.id == k1.id).expect("k1 round-trip");
+        let rt1 = rt_keys
+            .iter()
+            .find(|k| k.id == k1.id)
+            .expect("k1 round-trip");
         assert!(rt1.revoked && !rt1.enabled && rt1.rotation_count == 2 && rt1.rotated_at.is_some());
-        let rt2 = rt_keys.iter().find(|k| k.id == k2.id).expect("k2 round-trip");
+        let rt2 = rt_keys
+            .iter()
+            .find(|k| k.id == k2.id)
+            .expect("k2 round-trip");
         assert!(rt2.deleted_at.is_some() && !rt2.enabled);
 
         // Legacy persisted row with revoked:true, enabled:true normalizes to enabled:false on decode.
         let legacy = br#"{"keys":[{"id":"k_old","generation":"g1","revoked":true,"enabled":true,"rotation_count":3,"rotated_at":1234}],"revoked":[],"issued":[]}"#;
         let (decoded_keys, _, _) = decode_state(legacy, &[], false).expect("decode legacy");
         assert!(!decoded_keys[0].enabled);
-        assert_eq!((decoded_keys[0].rotation_count, decoded_keys[0].rotated_at), (3, Some(1234)));
+        assert_eq!(
+            (decoded_keys[0].rotation_count, decoded_keys[0].rotated_at),
+            (3, Some(1234))
+        );
     }
 }

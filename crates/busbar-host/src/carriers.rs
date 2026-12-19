@@ -545,13 +545,37 @@ where
     let thread = std::thread::Builder::new()
         .name(label.clone())
         .spawn(move || {
-            let Ok(runtime) = crate::rt::current_thread()
-                .map_err(|e| { let _ = ready_tx.send(Err(format!("cannot start {label} runtime: {e}"))); })
-            else { return; };
+            let Ok(runtime) = crate::rt::current_thread().map_err(|e| {
+                let _ = ready_tx.send(Err(format!("cannot start {label} runtime: {e}")));
+            }) else {
+                return;
+            };
             tokio::task::LocalSet::new().block_on(&runtime, async move {
                 let mut rxs = Vec::new();
-                for mut task in tasks() { let (tx, rx) = tokio::sync::oneshot::channel::<()>(); rxs.push(rx); tokio::task::spawn_local(async move { let mut tx = Some(tx); std::future::poll_fn(|cx| { let out = task.as_mut().poll(cx); if let Some(t) = tx.take() { let _ = t.send(()); } out }).await; }); }
-                for rx in rxs { if rx.await.is_err() { let _ = ready_tx.send(Err(format!("{label} task failed before startup completed"))); return; } } let _ = ready_tx.send(Ok(())); let _ = stopped.wait_for(|stop| *stop).await;
+                for mut task in tasks() {
+                    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+                    rxs.push(rx);
+                    tokio::task::spawn_local(async move {
+                        let mut tx = Some(tx);
+                        std::future::poll_fn(|cx| {
+                            let out = task.as_mut().poll(cx);
+                            if let Some(t) = tx.take() {
+                                let _ = t.send(());
+                            }
+                            out
+                        })
+                        .await;
+                    });
+                }
+                for rx in rxs {
+                    if rx.await.is_err() {
+                        let _ = ready_tx
+                            .send(Err(format!("{label} task failed before startup completed")));
+                        return;
+                    }
+                }
+                let _ = ready_tx.send(Ok(()));
+                let _ = stopped.wait_for(|stop| *stop).await;
             });
         })
         .map_err(|e| Refusal::new(BOOT_FATAL, format!("cannot start {name}: {e}")))?;
@@ -560,7 +584,12 @@ where
         let _ = thread.join();
         return Err(Refusal::new(BOOT_FATAL, why));
     }
-    Ok(Running { accept_stop: None, listeners_open: None, stop, threads: vec![thread] })
+    Ok(Running {
+        accept_stop: None,
+        listeners_open: None,
+        stop,
+        threads: vec![thread],
+    })
 }
 
 /// `task` run to its end on a runtime of its own, before anything is served (boot's one-off store reads).

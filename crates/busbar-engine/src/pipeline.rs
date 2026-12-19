@@ -76,7 +76,18 @@ pub(crate) struct LaneStats {
 
 /// Live per-lane routing status snapshot for admin views (`M7`).
 #[derive(Clone, Copy, Debug)]
-pub struct LaneStatus { pub usable: bool, pub cooldown_s: u64, pub available_concurrency: Option<u64>, pub inflight: usize, pub latency_us: Option<u64>, pub ok: u64, pub err: u64, pub dead: bool, pub trips: u64, pub last_trip_ms: Option<u64> }
+pub struct LaneStatus {
+    pub usable: bool,
+    pub cooldown_s: u64,
+    pub available_concurrency: Option<u64>,
+    pub inflight: usize,
+    pub latency_us: Option<u64>,
+    pub ok: u64,
+    pub err: u64,
+    pub dead: bool,
+    pub trips: u64,
+    pub last_trip_ms: Option<u64>,
+}
 
 impl LaneStats {
     impl_one! {
@@ -98,7 +109,9 @@ impl LaneStats {
             let next = now.saturating_add(doubled.min(max.max(1)).saturating_mul(1000));
             let (won, lost) = (Ordering::AcqRel, Ordering::Relaxed);
             if until.compare_exchange(prev, next, won, lost).is_ok() {
-                self.benched.fetch_add(1, Ordering::Relaxed); self.trips.fetch_add(1, Ordering::Relaxed); self.last_trip_s.store(now / 1000, Ordering::Relaxed);
+                self.benched.fetch_add(1, Ordering::Relaxed);
+                self.trips.fetch_add(1, Ordering::Relaxed);
+                self.last_trip_s.store(now / 1000, Ordering::Relaxed);
             }
         }
     }
@@ -702,7 +715,15 @@ pub trait Door: crate::authn::SenderConstraint + Send + Sync + std::fmt::Debug {
 /// The group tree a self-serve mint provisions its `user:<sub>` group in: the admin side's, so the ledger judges it.
 pub trait GroupTree: Send + Sync + std::fmt::Debug {
     /// Ensures `leaf` under `parent` and holds its pin across `run`, passing its group generation guard.
-    fn with_leaf(&self, leaf: &str, parent: &str, keys: &crate::authn::Keys, run: &mut dyn FnMut(Option<crate::store::HostCasGuard<'_>>) -> Result<(), crate::authn::SelfMint>) -> Result<(), crate::authn::SelfMint>;
+    fn with_leaf(
+        &self,
+        leaf: &str,
+        parent: &str,
+        keys: &crate::authn::Keys,
+        run: &mut dyn FnMut(
+            Option<crate::store::HostCasGuard<'_>>,
+        ) -> Result<(), crate::authn::SelfMint>,
+    ) -> Result<(), crate::authn::SelfMint>;
 }
 
 /// A door's whole answer: its status, content type, extra fields and body.

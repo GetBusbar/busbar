@@ -677,97 +677,62 @@ pub fn load_ready(
     admitted: &[Image],
     floors: &LoadFloors,
 ) -> Result<Vec<Image>, busbar_errors::Refusal> {
-    if !p.enabled {
-        return Ok(Vec::new());
-    }
-    let fail = |why: String| busbar_errors::Refusal::new(crate::image::PLUGIN_REFUSED, why);
-    let pol =
-        policy_with(p, &floors.high_water, floors.release_keys_floor, false).map_err(&fail)?;
-    let found = scan(&p.dir, &pol).map_err(&fail)?;
-    let conflict_msgs: Vec<String> = conflicts(&found).into_iter().map(|(msg, _)| msg).collect();
-    if !conflict_msgs.is_empty() {
-        return Err(fail(conflict_msgs.join("\n")));
-    }
-    let (mut loaded, mut slot) = (Vec::new(), start_slot);
-    for f in &found {
-        if let Err(Refused::Skipped(k, r)) = &f.verdict {
-            if matches!(
-                k,
-                RejectKind::AntiDowngrade
-                    | RejectKind::UntrustedFloored
-                    | RejectKind::ExternalCrypto
-                    | RejectKind::CryptoUnattested
-            ) || r.contains("keys-rollback")
-            {
-                return Err(fail(format!("plugin `{}` refused: {r}", f.file)));
+    admit_ready(p, start_slot, admitted, floors, false).map(|(imgs, _)| imgs)
+}
+
+/// Non-executing dry-run counterpart of [`load_ready`]: runs every manifest, signature, conflict, fetch-pin,
+/// bootstrap-pin, persisted-floor, and collision check WITHOUT calling `dlopen` (`H43`/`M26`).
+pub fn check_ready(
+    p: &Plugins,
+    admitted: &[Image],
+    floors: &LoadFloors,
+) -> Result<Vec<Manifest>, busbar_errors::Refusal> {
+    admit_ready(p, 0, admitted, floors, true).map(|(_, mans)| mans)
+}
+
+crate::impl_one! {
+    fn admit_ready(p: &Plugins, start_slot: u32, admitted: &[Image], floors: &LoadFloors, dry_run: bool) -> Result<(Vec<Image>, Vec<Manifest>), busbar_errors::Refusal> {
+        if !p.enabled { return Ok((Vec::new(), Vec::new())); }
+        let fail = |why: String| busbar_errors::Refusal::new(crate::image::PLUGIN_REFUSED, why);
+        let pol = policy_with(p, &floors.high_water, floors.release_keys_floor, false).map_err(&fail)?;
+        let found = scan(&p.dir, &pol).map_err(&fail)?;
+        let conflict_msgs: Vec<String> = conflicts(&found).into_iter().map(|(msg, _)| msg).collect();
+        if !conflict_msgs.is_empty() { return Err(fail(conflict_msgs.join("\n"))); }
+        let (mut loaded, mut mans, mut slot) = (Vec::new(), Vec::new(), start_slot);
+        for f in &found {
+            if let Err(Refused::Skipped(k, r)) = &f.verdict {
+                if matches!(k, RejectKind::AntiDowngrade | RejectKind::UntrustedFloored | RejectKind::ExternalCrypto | RejectKind::CryptoUnattested) || r.contains("keys-rollback") {
+                    return Err(fail(format!("plugin `{}` refused: {r}", f.file)));
+                }
+                continue;
             }
-            continue;
-        }
-        let (Ok(verdict), Some(manifest)) = (&f.verdict, &f.manifest) else {
-            continue;
-        };
-        if floors.kind_only.is_some_and(|only| manifest.kind != only) {
-            continue;
-        }
-        let pin = p
-            .fetch
-            .iter()
-            .find(|s| s.filename == f.file)
-            .and_then(|s| s.sha256.as_deref());
-        if let Some(pin) = pin {
-            if !f.archive_sha256.eq_ignore_ascii_case(pin) {
-                return Err(fail(format!(
-                    "plugin `{}` archive sha256 {} does not match plugins.fetch pin {pin}",
-                    f.file, f.archive_sha256
-                )));
+            let (Ok(verdict), Some(manifest)) = (&f.verdict, &f.manifest) else { continue; };
+            if floors.kind_only.is_some_and(|only| manifest.kind != only) { continue; }
+            let pin = p.fetch.iter().find(|s| s.filename == f.file).and_then(|s| s.sha256.as_deref());
+            if let Some(pin) = pin {
+                if !f.archive_sha256.eq_ignore_ascii_case(pin) {
+                    return Err(fail(format!("plugin `{}` archive sha256 {} does not match plugins.fetch pin {pin}", f.file, f.archive_sha256)));
+                }
+            } else if floors.require_fetch_pin {
+                return Err(fail(format!("bootstrap plugin `{}` ({}) requires an exact plugins.fetch[].sha256 pin before Store recovery", manifest.name, f.file)));
             }
-        } else if floors.require_fetch_pin {
-            return Err(fail(format!(
-                "bootstrap plugin `{}` ({}) requires an exact plugins.fetch[].sha256 pin before Store recovery",
-                manifest.name, f.file
-            )));
+            if floors.kind_only.is_none() && admitted.iter().any(|i| !i.bundled && ks(i.kind) == manifest.kind && i.name == manifest.name) { continue; }
+            if claimed_words(manifest).iter().any(|w| admitted.iter().any(|i| ks(i.kind) == manifest.kind && i.answers_to(w))) {
+                return Err(fail(format!("dropped-in plugin '{}' ({}) collides with a linked built-in plugin - remove it from '{}'", manifest.name, f.file, p.dir)));
+            }
+            if dry_run { mans.push(manifest.clone()); continue; }
+            let (trusted, first_party) = match verdict {
+                Verdict::Trusted { first_party, .. } => (true, *first_party),
+                Verdict::Allowed { .. } => (false, false),
+            };
+            let keys_version = first_party.then(|| { let (k, _) = read_seal(&manifest.signature)?.ok()?; json::parse_value(&k).ok()?.get("signed")?.get("version")?.as_u64() }).flatten();
+            let img = crate::image::stage::open_and_admit(&f.lib, manifest, slot, first_party, trusted, keys_version)?;
+            f.admitted(&manifest.name);
+            loaded.push(img);
+            slot = slot.saturating_add(1);
         }
-        if floors.kind_only.is_none()
-            && admitted
-                .iter()
-                .any(|i| !i.bundled && ks(i.kind) == manifest.kind && i.name == manifest.name)
-        {
-            continue;
-        }
-        if claimed_words(manifest).iter().any(|w| {
-            admitted
-                .iter()
-                .any(|i| ks(i.kind) == manifest.kind && i.answers_to(w))
-        }) {
-            return Err(fail(format!(
-                "dropped-in plugin '{}' ({}) collides with a linked built-in plugin - remove it from '{}'",
-                manifest.name, f.file, p.dir
-            )));
-        }
-        let (trusted, first_party) = match verdict {
-            Verdict::Trusted { first_party, .. } => (true, *first_party),
-            Verdict::Allowed { .. } => (false, false),
-        };
-        let keys_version = first_party
-            .then(|| {
-                let (k, _) = read_seal(&manifest.signature)?.ok()?;
-                let v = json::parse_value(&k).ok()?;
-                v.get("signed")?.get("version")?.as_u64()
-            })
-            .flatten();
-        let img = crate::image::stage::open_and_admit(
-            &f.lib,
-            manifest,
-            slot,
-            first_party,
-            trusted,
-            keys_version,
-        )?;
-        f.admitted(&manifest.name);
-        loaded.push(img);
-        slot = slot.saturating_add(1);
+        Ok((loaded, mans))
     }
-    Ok(loaded)
 }
 
 #[cfg(test)]

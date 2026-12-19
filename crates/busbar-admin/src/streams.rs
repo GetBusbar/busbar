@@ -46,8 +46,6 @@ pub(crate) enum Feed {
 
 impl_one! {
     fn expired_answer(oldest: &str) -> Answer { Answer::refuse_details(410, "cursor_expired", "stream position is no longer retained", format!(r#"{{"oldest_available":{}}}"#, crate::quote(oldest))) }
-}
-
 pub(crate) async fn open(node: &Node, route: &str, query: &str, resume_raw: Option<&[u8]>) -> Option<Answer> {
     if !matches!(route, "/audit/stream" | "/records/stream") { return None; }
     let resume = match resume_raw {
@@ -135,6 +133,7 @@ pub(crate) async fn serve<R: Respond>(node: &Node, feed: Feed, id: &str, out: &m
         }
     }
 }
+}
 
 #[cfg(test)]
 mod tests {
@@ -168,7 +167,10 @@ mod tests {
         for r in ["/audit/stream", "/records/stream"] {
             let bad_utf8 = open_sync(&node, r, "", Some(&[0xff, 0xfe])).expect("stream route");
             assert_eq!(bad_utf8.status, 400, "route {r}");
-            assert_eq!(bad_utf8.refusal.as_ref().map(|x| x.0), Some("malformed_cursor"));
+            assert_eq!(
+                bad_utf8.refusal.as_ref().map(|x| x.0),
+                Some("malformed_cursor")
+            );
             assert!(bad_utf8.stream.is_none());
         }
     }

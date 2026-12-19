@@ -970,9 +970,7 @@ impl<'s> Writer<'s> {
                 !self.own.contains_key(*r)
                     && match r {
                         Row::Meter(c) => c.day < self.evicted_meter_cutoff,
-                        Row::Use(u) => {
-                            u.window != 0 && u.window <= self.evicted_use_max
-                        }
+                        Row::Use(u) => u.window != 0 && u.window <= self.evicted_use_max,
                     }
             })
             .cloned()
