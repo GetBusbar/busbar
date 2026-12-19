@@ -70,7 +70,7 @@ fn issuer_refuses_without_at_rest_key_even_with_issuer_signing_key() {
     );
 }
 
-mod fixture {
+pub(crate) mod fixture {
     use std::collections::BTreeMap;
     use std::sync::{Arc, Mutex, PoisonError};
 

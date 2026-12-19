@@ -5,7 +5,7 @@
 //! rows in memory. It evaluates every commit (predicates, then mutations, whole or not at all), replays a sent
 //! attempt's verdict, and fails on demand: [`Kept::lose`] applies a commit and withholds that many answers,
 //! [`Kept::reads`] says which of the next reads fail, [`Kept::gate`] holds one commit until the test lets it go. Its
-//! `scan` answers an empty page.
+//! `scan` returns stored rows matching namespace, prefix, and continuation.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{mpsc, Arc, Mutex};
@@ -146,14 +146,67 @@ impl Store for Fixture {
         Ok(reply)
     }
 
-    async fn scan(&self, _h: &'static Host, _req: ChainBytes) -> Result<Reply, Fail> {
+    async fn scan(&self, _h: &'static Host, req: ChainBytes) -> Result<Reply, Fail> {
+        let kept = lock(&self.0);
+        let (ns, prefix, after, limit) = req.with(|request| {
+            let (mut ns, mut prefix, mut after, mut limit) = ([0u8; 16], Vec::new(), None, 0usize);
+            for rec in Records::new(request).flatten() {
+                match rec.tag {
+                    wire::tag::SCAN_HEAD => {
+                        if let Ok(h) = rec.pod::<wire::ScanHead>() {
+                            ns = h.namespace;
+                            limit = usize::try_from(h.max_rows).unwrap_or(0);
+                        }
+                    }
+                    wire::tag::SCAN_PREFIX => prefix = rec.body.to_vec(),
+                    wire::tag::SCAN_AFTER => after = Some(rec.body.to_vec()),
+                    _ => {}
+                }
+            }
+            (ns, prefix, after, limit)
+        });
+        let matched: Vec<(&[u8], &[u8])> = kept
+            .rows
+            .iter()
+            .filter(|((row_ns, key), _)| {
+                *row_ns == ns
+                    && key.starts_with(&prefix)
+                    && after.as_deref().is_none_or(|a| key.as_slice() > a)
+            })
+            .map(|((_, k), v)| (k.as_slice(), v.as_slice()))
+            .collect();
+        let truncated = limit > 0 && matched.len() > limit;
+        let page = if truncated {
+            &matched[..limit]
+        } else {
+            matched.as_slice()
+        };
         let mut reply = Reply::new();
         let done = wire::ScanDone {
             code: wire::SCAN_PAGE,
-            continuation: wire::SCAN_EXHAUSTED,
+            continuation: if truncated {
+                wire::SCAN_CONTINUE
+            } else {
+                wire::SCAN_EXHAUSTED
+            },
             generation: 0,
         };
         reply.put_pod(wire::tag::SCAN_DONE, &done)?;
+        for (key, val) in page {
+            let head = wire::RowRec {
+                key_len: u32::try_from(key.len()).unwrap_or(u32::MAX),
+                _r: 0,
+            };
+            let mut tail = Vec::with_capacity(key.len() + val.len());
+            tail.extend_from_slice(key);
+            tail.extend_from_slice(val);
+            reply.put_pod_tail(wire::tag::ROW, &head, &tail)?;
+        }
+        if truncated {
+            if let Some((last_key, _)) = page.last() {
+                reply.put_parts(wire::tag::NEXT, &[last_key])?;
+            }
+        }
         Ok(reply)
     }
 
