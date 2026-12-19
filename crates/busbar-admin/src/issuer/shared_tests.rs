@@ -1220,7 +1220,11 @@ fn durable_groups_and_generation_survive_restart() {
         };
         node1.keys().mint(asked).expect("mint")
     };
-    let call = |admin: &crate::Admin, rt: &tokio::runtime::Runtime, method: &str, path: &str, body: &[u8]| {
+    let call = |admin: &crate::Admin,
+                rt: &tokio::runtime::Runtime,
+                method: &str,
+                path: &str,
+                body: &[u8]| {
         let mut h = busbar_plugin_sdk::records::Reply::new();
         h.put_text(busbar_plugin_sdk::records::tag::H_METHOD, method)
             .expect("m");
