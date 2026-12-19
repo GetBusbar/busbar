@@ -34,7 +34,7 @@ pub(crate) static KEY_REPLAYS: LazyLock<Mutex<BTreeMap<(String, String), crate::
     LazyLock::new(Mutex::default);
 
 busbar_engine::impl_one! {
-    pub(crate) fn is_indeterminate(answer: &Answer) -> bool { answer.refusal.as_ref().is_some_and(|(r, _)| *r == "store_indeterminate") }
+    pub(crate) fn is_indeterminate(answer: &Answer) -> bool { answer.refusal.as_deref().is_some_and(|(r, _)| *r == "store_indeterminate") }
 }
 
 /// Computes the raw hex ETag digest over a key's mutable metadata fields (`DE-E13`), shared by HTTP `ETag` and body `etag`.
@@ -787,8 +787,8 @@ mod review_tests {
         let past = mint(&keys, &groups, br#"{"name":"k","expires_at":1}"#);
         assert_eq!(past.status, 400);
         assert_eq!(
-            past.refusal,
-            Some(("key_expiry_fields", "expires_at is in the past".to_owned()))
+            past.refusal.as_deref(),
+            Some(&("key_expiry_fields", "expires_at is in the past".to_owned()))
         );
         assert!(keys.list().is_empty());
         let at = busbar_engine::authn::now_s() + 600;

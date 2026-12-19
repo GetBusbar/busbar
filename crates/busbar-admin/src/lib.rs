@@ -73,7 +73,7 @@ const TEXT: &[u8] = b"text/plain; charset=utf-8";
 pub(crate) struct Answer {
     status: u16,
     body: Cow<'static, str>,
-    refusal: Option<(&'static str, String)>,
+    refusal: Option<Box<(&'static str, String)>>,
     etag: Option<Box<str>>,
     config_version: Option<u64>,
     /// A long-lived event stream served in place of a body.
@@ -116,7 +116,7 @@ impl Answer {
         details: String,
     ) -> Self {
         Self {
-            refusal: Some((reason, message.into())),
+            refusal: Some(Box::new((reason, message.into()))),
             ..Self::new(status, details)
         }
     }
@@ -882,7 +882,7 @@ impl Admin {
     }
 
     busbar_engine::impl_one! {
-        fn config_answer(&self) -> Answer { let snap = self.live(); Answer::new(200, format!(r#"{{"version":{},"config_generation":{},"config_digest":{},{},"reload_to_apply":[{}]}}"#, snap.version, snap.generation, quote(&snap.digest), &snap.configured, quoted_join(&snap.reload_to_apply))).tagged(self.etag_of(snap.generation)) }
+        fn config_answer(&self) -> Answer { let snap = self.live(); Answer::new(200, format!(r#"{{"version":{},"config_generation":{},"config_digest":{},{},"reload_to_apply":[{}]}}"#, snap.version, snap.generation, quote(&snap.digest), snap.configured, quoted_join(&snap.reload_to_apply))).tagged(self.etag_of(snap.generation)) }
     }
 
     fn flush_auth_cache(&self, who: &Who, body: &[u8]) -> Answer {
@@ -1632,7 +1632,7 @@ fn render_builtin_metrics(
 /// The envelope of a refused answer: its own body when it wrote one and named no reason, else rc1's envelope for its
 /// status with its reason and message (each status's own when it named none).
 fn refusal(answer: &Answer, id: &str) -> String {
-    let stale = matches!(answer.refusal, Some(("stale_if_match", _)));
+    let stale = matches!(answer.refusal.as_deref(), Some(("stale_if_match", _)));
     let row = match answer.status {
         400 => "BUSBAR-8105|invalid_request|malformed_body|the request body is not a valid JSON object for this resource",
         401 => "BUSBAR-8102|unauthorized|credential_invalid|missing or invalid admin credential (Bearer)",
@@ -1652,7 +1652,7 @@ fn refusal(answer: &Answer, id: &str) -> String {
     let (reason, message) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
     let (reason, message) = answer
         .refusal
-        .as_ref()
+        .as_deref()
         .map_or((reason, message), |(r, m)| (*r, m.as_str()));
     let details = (!answer.body.is_empty()).then_some(answer.body.as_ref());
     envelope(catalog, code, reason, message, id, details)
@@ -1772,7 +1772,7 @@ fn now_secs() -> u64 {
 busbar_engine::impl_one! {
     /// Recovers persisted groups overlay (or advances boot generation in `--config-only` mode) for admin-less boots.
     pub fn recover_groups(node: &Node, source: &str, config_only: bool) -> Result<(), String> { recover_groups_with(node, source, "", "{}", None, None, true, config_only).map(|_| ()) }
-    pub fn recover_groups_with(node: &Node, source: &str, providers: &str, root_settings_json: &str, boot_guard: Option<(Option<&[u8]>, Option<&[u8]>)>, tx_guard: Option<&[u8]>, allow_digest_replace: bool, config_only: bool) -> Result<BootRegistration, String> { let servings = node.servings(); let known_sets: Vec<&str> = servings.iter().flat_map(|s| s.snapshot.set_names()).collect(); let (g, reg) = groups::Groups::try_from_config_boot(source, source, providers, root_settings_json, boot_guard, tx_guard, allow_digest_replace, node.store().cloned(), config_only, &known_sets)?; g.publish_to(node.ledger()); Ok(reg) }
+    pub fn recover_groups_with(node: &Node, source: &str, providers: &str, root_settings_json: &str, boot_guard: Option<groups::BootGuard<'_>>, tx_guard: Option<&[u8]>, allow_digest_replace: bool, config_only: bool) -> Result<BootRegistration, String> { let servings = node.servings(); let known_sets: Vec<&str> = servings.iter().flat_map(|s| s.snapshot.set_names()).collect(); let (g, reg) = groups::Groups::try_from_config_boot(source, source, providers, root_settings_json, boot_guard, tx_guard, allow_digest_replace, node.store().cloned(), config_only, &known_sets)?; g.publish_to(node.ledger()); Ok(reg) }
 }
 
 fn is_key_mutation(method: &str, route: &str) -> bool {
@@ -1782,7 +1782,7 @@ fn is_key_mutation(method: &str, route: &str) -> bool {
 impl busbar_engine::pipeline::GroupTree for Admin {
     busbar_engine::impl_one! {
         /// Holds the provisioned personal group pin and its authoritative generation guard across self-service key issuance.
-        fn with_leaf(&self, leaf: &str, parent: &str, keys: &busbar_engine::authn::Keys, run: &mut dyn FnMut(Option<busbar_engine::store::HostCasGuard<'_>>) -> Result<(), busbar_engine::authn::SelfMint>) -> Result<(), busbar_engine::authn::SelfMint> { let fb = || "the group cannot be provisioned".to_owned(); let pin = self.groups.acquire_for_mint(leaf, Some(parent)).map_err(|r| busbar_engine::authn::SelfMint::Failed(r.refusal.map_or_else(fb, |(_, w)| w)))?; let (prov, cgen) = (pin.provisioned, pin.committed_gen); let res = run(pin.gen_guard()); let kept = matches!(&res, Ok(())) || matches!(&res, Err(busbar_engine::authn::SelfMint::Failed(why)) if why.starts_with("indeterminate:")); if kept { pin.commit(); if let Some(gen) = cgen.filter(|_| prov) { let _ = self.publish_group_event(gen, "system", Some(&format!("group.create group:{leaf}"))); self.node.ledger().admin_typed(&busbar_engine::audit::AdminRow { action: "group.create", resource: &format!("/groups/{leaf}"), outcome: "applied", actor: "system", config_generation: Some(gen), ..Default::default() }); } } else if let Ok(Some(rb_gen)) = pin.rollback(keys) { let _ = self.publish_group_event(rb_gen, "system", Some(&format!("group.delete group:{leaf}"))); self.node.ledger().admin_typed(&busbar_engine::audit::AdminRow { action: "group.delete", resource: &format!("/groups/{leaf}"), outcome: "applied", actor: "system", config_generation: Some(rb_gen), ..Default::default() }); } for (rb_name, rb_gen) in self.groups.drain_pending_rollbacks(keys) { let _ = self.publish_group_event(rb_gen, "system", Some(&format!("group.delete group:{rb_name}"))); self.node.ledger().admin_typed(&busbar_engine::audit::AdminRow { action: "group.delete", resource: &format!("/groups/{rb_name}"), outcome: "applied", actor: "system", config_generation: Some(rb_gen), ..Default::default() }); } self.meter_groups(); res }
+        fn with_leaf(&self, leaf: &str, parent: &str, keys: &busbar_engine::authn::Keys, run: &mut dyn FnMut(Option<busbar_engine::store::HostCasGuard<'_>>) -> Result<(), busbar_engine::authn::SelfMint>) -> Result<(), busbar_engine::authn::SelfMint> { let fb = || "the group cannot be provisioned".to_owned(); let pin = self.groups.acquire_for_mint(leaf, Some(parent)).map_err(|r| busbar_engine::authn::SelfMint::Failed(r.refusal.map_or_else(fb, |refusal| refusal.1)))?; let (prov, cgen) = (pin.provisioned, pin.committed_gen); let res = run(pin.gen_guard()); let kept = matches!(&res, Ok(())) || matches!(&res, Err(busbar_engine::authn::SelfMint::Failed(why)) if why.starts_with("indeterminate:")); if kept { pin.commit(); if let Some(gen) = cgen.filter(|_| prov) { let _ = self.publish_group_event(gen, "system", Some(&format!("group.create group:{leaf}"))); self.node.ledger().admin_typed(&busbar_engine::audit::AdminRow { action: "group.create", resource: &format!("/groups/{leaf}"), outcome: "applied", actor: "system", config_generation: Some(gen), ..Default::default() }); } } else if let Ok(Some(rb_gen)) = pin.rollback(keys) { let _ = self.publish_group_event(rb_gen, "system", Some(&format!("group.delete group:{leaf}"))); self.node.ledger().admin_typed(&busbar_engine::audit::AdminRow { action: "group.delete", resource: &format!("/groups/{leaf}"), outcome: "applied", actor: "system", config_generation: Some(rb_gen), ..Default::default() }); } for (rb_name, rb_gen) in self.groups.drain_pending_rollbacks(keys) { let _ = self.publish_group_event(rb_gen, "system", Some(&format!("group.delete group:{rb_name}"))); self.node.ledger().admin_typed(&busbar_engine::audit::AdminRow { action: "group.delete", resource: &format!("/groups/{rb_name}"), outcome: "applied", actor: "system", config_generation: Some(rb_gen), ..Default::default() }); } self.meter_groups(); res }
     }
 }
 
@@ -2259,7 +2259,7 @@ pub(crate) mod tests {
             "root overlay clear must refuse self-lockout: {cleared:?}"
         );
         assert_eq!(
-            cleared.refusal.as_ref().map(|(r, _)| *r),
+            cleared.refusal.as_deref().map(|(r, _)| *r),
             Some("lockout_self")
         );
         assert_eq!(
