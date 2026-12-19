@@ -92,6 +92,9 @@ fn admin(source: &str) -> Admin {
         issuer: None,
         budget: budget::Budget::default(),
         next_id: AtomicU64::new(1),
+        boot_reg: std::sync::Mutex::new((None, None)),
+        doc_stages: RwLock::new(Vec::new()),
+        prov_stages: RwLock::new(Vec::new()),
         exports: None,
         retired_header: None,
     }
@@ -104,6 +107,7 @@ fn who(principal: &str, scope: &str, verbs: Option<&[&str]>) -> Who {
         id: "admin-tokens".into(),
         scope: scope.into(),
         verbs: verbs.map(|v| v.iter().map(|s| (*s).to_owned()).collect()),
+        roles: Vec::new(),
     }
 }
 
