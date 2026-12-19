@@ -1239,4 +1239,36 @@ mod tests {
             "default /audit limit must be 200"
         );
     }
+
+    #[test]
+    fn config_generation_seals_in_audit_row_and_retired_summary_detects_single_chain_loss() {
+        // M11: applied config rows include decimal string config_generation covered by scheme-4 hash.
+        let spec = AdminRow {
+            action: "config.apply",
+            resource: "/config/apply",
+            outcome: "applied",
+            actor: "op",
+            config_generation: Some(42),
+            ..AdminRow::default()
+        };
+        let (row, hash) = build_row("admin".into(), 1, GENESIS, &spec, 5_000);
+        assert!(row.text.contains(r#""config_generation":"42""#), "{}", row.text);
+        let (got, _, _, _, _) = verify_row_body(&row.text, 1, Some(GENESIS), Some(("admin", "config.apply", "/config/apply")))
+            .expect("config_generation row verifies");
+        assert_eq!(got, hash);
+        let tampered = row.text.replace(r#""config_generation":"42""#, r#""config_generation":"43""#);
+        assert!(verify_row_body(&tampered, 1, Some(GENESIS), None).is_err(), "tampering config_generation must fail seal");
+
+        // M13: per-chain retired summary detects disappearing one of two retired chains.
+        let mut per_chain: BTreeMap<String, VecDeque<Row>> = BTreeMap::new();
+        for ch in ["ret-a", "ret-b"] {
+            let (r, _) = build_row(ch.into(), 1, GENESIS, &spec, 1_000);
+            per_chain.insert(ch.into(), VecDeque::from([r]));
+        }
+        let summary = retired_summary_of(&per_chain, &BTreeSet::new(), &BTreeMap::new());
+        let parsed = parse_retired_summary(&summary);
+        assert_eq!(parsed.len(), 2, "both retired chains must be recorded: {summary}");
+        assert!(parsed.contains_key(chain_tag("ret-a").as_str()));
+        assert!(parsed.contains_key(chain_tag("ret-b").as_str()));
+    }
 }

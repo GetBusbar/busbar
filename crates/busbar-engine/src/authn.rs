@@ -3217,4 +3217,31 @@ mod replay_and_adoption_tests {
             "failed store claim must release local replay entry"
         );
     }
+
+    #[test]
+    fn key_rotation_tracks_count_and_timestamp_and_revoke_delete_clear_enabled() {
+        let keys = Keys::signed_by(crate::tokens::Signer::of_secret(&[7; 32]).ok());
+        let (k1, _) = keys.mint(Mint { name: "r".into(), ..Mint::default() }).expect("mint 1");
+        assert_eq!((k1.rotation_count, k1.rotated_at, k1.enabled), (0, None, true));
+        let (rot1, _) = keys.rotate(&k1.id).expect("rotate 1").expect("key 1");
+        assert_eq!(rot1.rotation_count, 1);
+        assert!(rot1.rotated_at.is_some());
+        let (rot2, _) = keys.rotate(&k1.id).expect("rotate 2").expect("key 1");
+        assert_eq!(rot2.rotation_count, 2);
+        assert!(rot2.rotated_at >= rot1.rotated_at);
+
+        // Revoke and delete both clear `enabled` and survive state round-trip.
+        let revoked = keys.revoke(&k1.id).expect("revoke").expect("revoked key");
+        assert!(revoked.revoked && !revoked.enabled);
+        let (k2, _) = keys.mint(Mint { name: "d".into(), ..Mint::default() }).expect("mint 2");
+        keys.delete_with(&k2.id, None).expect("delete");
+        let got2 = keys.get(&k2.id).expect("tombstoned key");
+        assert!(got2.deleted_at.is_some() && !got2.enabled);
+
+        // Legacy persisted row with revoked:true, enabled:true normalizes to enabled:false on decode.
+        let legacy = br#"{"keys":[{"id":"k_old","generation":"g1","revoked":true,"enabled":true,"rotation_count":3,"rotated_at":1234}],"revoked":[],"issued":[]}"#;
+        let (decoded_keys, _, _) = decode_state(legacy, &[], false).expect("decode legacy");
+        assert!(!decoded_keys[0].enabled);
+        assert_eq!((decoded_keys[0].rotation_count, decoded_keys[0].rotated_at), (3, Some(1234)));
+    }
 }

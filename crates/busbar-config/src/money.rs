@@ -577,4 +577,46 @@ groups:
         );
         assert!(Limit::of_view(r#"{"metric":"amount","amount":10}"#).is_none());
     }
+
+    #[test]
+    fn member_set_and_pool_normalize_validate_and_reject_conflicts() {
+        let yaml = "\
+pools:
+  fast:
+    members: [{ model: m1 }]
+groups:
+  g:
+    limits:
+      - { budget: 100, per: day, pool: fast }
+      - { requests: 10, per: minute, member_set: fast }
+      - { tokens: 500, per: hour, pool: fast, member_set: fast }
+";
+        let doc = document(yaml).expect("yaml");
+        let mut refusals = Vec::new();
+        judge_groups(&doc, &mut refusals);
+        assert!(refusals.is_empty(), "valid pool/member_set refused: {refusals:?}");
+        let groups = parse_limit_groups(yaml);
+        assert_eq!(groups[0].limits.len(), 3);
+        for l in &groups[0].limits {
+            assert_eq!(l.member_set.as_deref(), Some("fast"));
+        }
+        let v_pool = Limit::of_view(r#"{"metric":"budget","amount":50,"per":"day","pool":"fast"}"#)
+            .expect("pool view");
+        let v_set = Limit::of_view(r#"{"metric":"budget","amount":50,"per":"day","member_set":"fast"}"#)
+            .expect("member_set view");
+        assert_eq!(v_pool.member_set.as_deref(), Some("fast"));
+        assert_eq!(v_pool, v_set);
+        assert!(Limit::of_view(r#"{"metric":"budget","amount":50,"pool":"a","member_set":"b"}"#).is_none());
+
+        for bad in [
+            "pools:\n  fast: { members: [{ model: m1 }] }\ngroups:\n  g:\n    limits:\n      - { budget: 10, pool: fast, member_set: other }\n",
+            "pools:\n  fast: { members: [{ model: m1 }] }\ngroups:\n  g:\n    limits:\n      - { budget: 10, member_set: unknown_pool }\n",
+            "groups:\n  g:\n    limits:\n      - { budget: 10, pool: \"\" }\n",
+        ] {
+            let d = document(bad).expect("bad yaml");
+            let mut r = Vec::new();
+            judge_groups(&d, &mut r);
+            assert!(!r.is_empty(), "must refuse invalid scope: {bad}");
+        }
+    }
 }

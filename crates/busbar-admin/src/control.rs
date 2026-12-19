@@ -610,7 +610,14 @@ impl Admin {
                 let cat = read_providers_disk(&prov_path)?;
                 (text, cat)
             }
-            None => (self.boot_source.clone(), read_providers_disk(&self.providers_path)?),
+            None => {
+                let base = if self.boot_source.is_empty() {
+                    self.live().source.0.clone()
+                } else {
+                    self.boot_source.clone()
+                };
+                (base, read_providers_disk(&self.providers_path)?)
+            }
         };
         let mut candidate = yaml::from_str::<Value>(&base_text).unwrap_or(Value::Null);
         if let Some(root) = ensure_map(&mut candidate) {
@@ -631,6 +638,13 @@ impl Admin {
             }
         }
         let text = to_json(&candidate);
+        let live_cat = rlock(&self.live_providers).clone();
+        if yaml::same_tree(&candidate, &self.live_doc()) && (disk_cat.is_empty() || same_catalog(&disk_cat, &live_cat)) {
+            let (gen, _) = self.groups.publish_with_overlay(None, &[], expected_gen).await?;
+            let ver = self.next_version();
+            self.publish_meta(gen, ver, None);
+            return Ok((gen, ver));
+        }
         let persist = self.node.store().is_some() && !self.locked;
         let overlay = persist.then_some(OverlayOp::Save {
             config: &text,
@@ -743,7 +757,7 @@ impl Admin {
     busbar_engine::impl_one! {
         pub(crate) fn get_settings(&self) -> Answer { let snap = self.live(); let s = to_json(&rlock(&self.root_config)); let rta = strings(&snap.reload_to_apply); Answer::new(200, format!(r#"{{"applied":false,"config_version":{},"settings":{s},"reload_to_apply":{rta}}}"#, snap.version)).tagged(self.etag_of(snap.generation)) }
         pub(crate) fn config_tree(&self, query: &str) -> Answer { let asked = |k: &str, ok: &str| crate::query_param(query, k).is_none_or(|v| v == ok); if !asked("view", "effective") || !asked("layer", "merged") || !asked("section", "") { return Answer::bad("invalid_query_value", "only `view=effective&layer=merged` of the whole tree is served"); } let snap = self.live(); Answer::new(200, format!(r#"{{"view":"effective","layer":"merged","config_version":{},"config_generation":{},"sections":{{{}}}}}"#, snap.version, snap.generation, &snap.configured)).tagged(self.etag_of(snap.generation)) }
-        fn split_settings_candidate(desired_doc: &Value, live_doc: &Value) -> (Value, Vec<String>) { let mut restart_fields = Vec::new(); let mut live_cand = desired_doc.clone(); if let Some(map) = live_cand.as_mapping_mut() { for &k in RESTART_TOP_KEYS { if !yaml::same_tree(desired_doc.get(k).unwrap_or(&Value::Null), live_doc.get(k).unwrap_or(&Value::Null)) { restart_fields.push(k.to_owned()); match live_doc.get(k) { Some(v) => { map.insert_key(Value::Text(k.into()), v.clone()); } None => map.retain(|(x, _)| x.as_str() != Some(k)) } } } } for &k in BOOT_LIMIT_KEYS { if !yaml::same_tree(desired_doc.get("limits").and_then(|l| l.get(k)).unwrap_or(&Value::Null), live_doc.get("limits").and_then(|l| l.get(k)).unwrap_or(&Value::Null)) { restart_fields.push(format!("limits.{k}")); } } (live_cand, restart_fields) }
+        fn split_settings_candidate(desired_doc: &Value, live_doc: &Value) -> (Value, Vec<String>) { let mut restart_fields = Vec::new(); let mut live_cand = desired_doc.clone(); if let Some(map) = live_cand.as_mapping_mut() { for &k in RESTART_TOP_KEYS { if !yaml::same_tree(desired_doc.get(k).unwrap_or(&Value::Null), live_doc.get(k).unwrap_or(&Value::Null)) { restart_fields.push(k.to_owned()); match live_doc.get(k) { Some(v) => { map.insert_key(Value::Text(k.into()), v.clone()); } None => map.retain(|(x, _)| x.as_str() != Some(k)) } } } } for &k in BOOT_LIMIT_KEYS { let want = desired_doc.get("limits").and_then(|l| l.get(k)); let cur = live_doc.get("limits").and_then(|l| l.get(k)); if !yaml::same_tree(want.unwrap_or(&Value::Null), cur.unwrap_or(&Value::Null)) { restart_fields.push(format!("limits.{k}")); if let Some(lim) = live_cand.as_mapping_mut().and_then(|m| m.iter_mut().find(|(x, _)| x.as_str() == Some("limits")).and_then(|(_, v)| v.as_mapping_mut())) { match cur { Some(v) => { lim.insert_key(Value::Text(k.into()), v.clone()); } None => lim.retain(|(x, _)| x.as_str() != Some(k)) } } } } (live_cand, restart_fields) }
     }
 
     /// `POST /commit-upgrade` (`CommitUpgradeReq`): commits the fleet to the release this node runs as one audit row,
@@ -801,7 +815,14 @@ impl Admin {
         // Separate restart-scoped fields (persisted in Store overlay, flagged in `reload_to_apply`) from live-mutable fields.
         let (live_candidate, restart_fields) = Self::split_settings_candidate(&desired_doc, &live_doc);
         let persist = self.node.store().is_some() && !self.locked;
-        let reload_to_apply = if persist { restart_fields } else { Vec::new() };
+        if !restart_fields.is_empty() && !persist {
+            return if self.locked {
+                Answer::conflict("config_locked", "cannot persist restart-scoped settings while config is locked")
+            } else {
+                Answer::conflict("restart_required", format!("changing {} requires a configured store or restart", restart_fields.join(", ")))
+            };
+        }
+        let reload_to_apply = restart_fields;
         let (gen, version) = if yaml::same_tree(&live_candidate, &live_doc) {
             let enc = persist.then(|| encode_overlay_bundle(&desired_text, (!disk.is_empty()).then_some(disk.as_str())));
             let entries: &[(&[u8], Option<&[u8]>)] = match enc.as_deref() {

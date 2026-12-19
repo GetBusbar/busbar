@@ -963,4 +963,60 @@ groups:
             .expect("group route");
         assert_eq!(bare_amount.status, 400);
     }
+
+    #[test]
+    fn groups_api_normalizes_pool_validates_known_sets_and_rejects_patch_clear_conflict() {
+        let groups = Groups::default();
+        let keys = Keys::signed_by(busbar_engine::tokens::Signer::of_secret(&[7; 32]).ok());
+        // M2: pool normalizes to member_set; conflicting pool+member_set or unknown set is refused 400.
+        let (ok, _) = groups
+            .route_write_checked(
+                &keys,
+                "POST",
+                "/groups",
+                br#"{"name":"scoped","config":{"limits":[{"budget":50,"per":"day","pool":"fast"}]}}"#,
+                None,
+                &["fast", "slow"],
+            )
+            .expect("route");
+        assert_eq!(ok.status, 201, "{}", ok.body);
+        assert!(ok.body.contains(r#""member_set":"fast""#), "{}", ok.body);
+
+        let (conflict, _) = groups
+            .route_write_checked(
+                &keys,
+                "POST",
+                "/groups",
+                br#"{"name":"bad-conflict","config":{"limits":[{"budget":50,"pool":"fast","member_set":"slow"}]}}"#,
+                None,
+                &["fast", "slow"],
+            )
+            .expect("route");
+        assert_eq!(conflict.status, 400, "{}", conflict.body);
+
+        let (unknown, _) = groups
+            .route_write_checked(
+                &keys,
+                "POST",
+                "/groups",
+                br#"{"name":"bad-set","config":{"limits":[{"budget":50,"member_set":"missing"}]}}"#,
+                None,
+                &["fast", "slow"],
+            )
+            .expect("route");
+        assert_eq!(unknown.status, 400, "{}", unknown.body);
+
+        // M3: PATCH setting a non-null field that is also listed in `clear` is rejected 400.
+        let (bad_patch, _) = groups
+            .route_write_checked(
+                &keys,
+                "PATCH",
+                "/groups/scoped",
+                br#"{"parent":"other","clear":["parent"]}"#,
+                None,
+                &[],
+            )
+            .expect("route");
+        assert_eq!(bad_patch.status, 400, "{}", bad_patch.body);
+    }
 }
