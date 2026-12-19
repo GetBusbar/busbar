@@ -891,6 +891,18 @@ pub fn write_back<S: Seal>(
     read: &str,
     open: impl FnOnce(&Path, &Path) -> Result<S, Refusal>,
 ) -> Result<Wrote, Refusal> {
+    write_back_committed(config, config_only, read, open).map(|r| if r.is_some() { Wrote::Stamped } else { Wrote::Nothing })
+}
+
+/// Like [`write_back`], returning `Ok(Some((committed_config, committed_catalog)))` when stamped (`H37`).
+#[cold]
+#[inline(never)]
+pub fn write_back_committed<S: Seal>(
+    config: &Path,
+    config_only: bool,
+    read: &str,
+    open: impl FnOnce(&Path, &Path) -> Result<S, Refusal>,
+) -> Result<Option<(String, String)>, Refusal> {
     let key = || {
         std::env::var_os(RECOVERY_KEY_ENV).ok_or_else(|| {
             fatal(format!(
@@ -902,16 +914,16 @@ pub fn write_back<S: Seal>(
     // overlay held beside it; an unstamped one is re-read under the lock, where a peer may have stamped it meanwhile.
     if unstamped(config)?.is_none() {
         let Some(overlay) = held_overlay(config) else {
-            return Ok(Wrote::Nothing);
+            return Ok(None);
         };
         let _held = lock(config)?;
         let sealer = open(config, Path::new(&key()?))?;
         retire_held(&sealer, &overlay)?;
-        return Ok(Wrote::Nothing);
+        return Ok(None);
     }
     let _held = lock(config)?;
     let Some((text, old)) = unstamped(config)? else {
-        return Ok(Wrote::Nothing);
+        return Ok(None);
     };
     let (interpolated, _) = busbar_config::load::interpolate(&text)?;
     let mut resolved = busbar_config::load::document(&interpolated)?;
@@ -1018,7 +1030,7 @@ pub fn write_back<S: Seal>(
     if let Some((path, _)) = &overlay {
         retire_held(&sealer, path)?;
     }
-    Ok(Wrote::Stamped)
+    Ok(Some((stamped, check_cat_text)))
 }
 
 /// Seals any plaintext password lifted by `upgrade::provider_userinfo` into a `0o600` `.busbar-sealed` file beside
