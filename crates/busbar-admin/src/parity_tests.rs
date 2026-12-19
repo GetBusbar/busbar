@@ -430,7 +430,16 @@ fn a_key_takes_allow_caller_credential_on_mint_and_patch() {
 
 #[test]
 fn an_operation_reads_by_its_idempotency_key_and_config_writes_honor_it() {
-    let admin = admin("");
+    let (store, _held) = crate::issuer::shared_tests::fixture::store("parity-op-idemp");
+    let settled =
+        busbar_config::load::read("config_version: 1\nproviders: {}\nauth: {chain: [anonymous]}\n")
+            .expect("settled");
+    let node = Arc::new(
+        Node::default()
+            .storing(Some(Arc::clone(&store)))
+            .signing(busbar_engine::tokens::Signer::of_secret(&[7; 32]).expect("signer")),
+    );
+    let admin = Admin::new(node, Chain(vec![Link::Keys]), &settled, "1.6.0", false);
     let op = who("op-ops", "full", None);
     let key = [("Idempotency-Key", "parity-op-1")];
     let first = call(&admin, &op, "DELETE", "/overlay/groups", &key, b"");

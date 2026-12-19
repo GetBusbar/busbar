@@ -1157,36 +1157,7 @@ fn a_bound_bearer_is_refused_and_every_other_head_goes_on_untouched() {
 fn durable_groups_and_generation_survive_restart() {
     use std::sync::Arc;
 
-    use busbar_host::carriers::{Exchange as _, Respond};
     use busbar_plugin_sdk::json::{self, JsonValueTrait as _};
-    use busbar_plugin_sdk::records::{Records, Writer as _};
-
-    #[derive(Default)]
-    struct Cap {
-        status: u32,
-        body: Vec<u8>,
-    }
-    impl Respond for Cap {
-        fn emit(&mut self, _: u32, _: u32, parts: &[&[u8]]) -> Result<(), String> {
-            if let Some(first) = parts.first() {
-                for rec in Records::new(first).flatten() {
-                    if rec.tag == busbar_plugin_sdk::records::tag::H_STATUS {
-                        if let Ok(s) = rec.pod::<busbar_plugin_sdk::records::U32Rec>() {
-                            self.status = s.value;
-                        }
-                    }
-                }
-            }
-            if let Some(body) = parts.get(1) {
-                self.body.extend_from_slice(body);
-            }
-            Ok(())
-        }
-        async fn flush(&mut self) -> Result<(), String> {
-            Ok(())
-        }
-        fn cut(&mut self) {}
-    }
 
     let (store, _held) = fixture::store("h3-h4-groups-gen-restart");
     let settled = busbar_config::load::read(concat!(
@@ -1220,43 +1191,19 @@ fn durable_groups_and_generation_survive_restart() {
         };
         node1.keys().mint(asked).expect("mint")
     };
-    let call = |admin: &crate::Admin,
-                rt: &tokio::runtime::Runtime,
-                method: &str,
-                path: &str,
-                body: &[u8]| {
-        let mut h = busbar_plugin_sdk::records::Reply::new();
-        h.put_text(busbar_plugin_sdk::records::tag::H_METHOD, method)
-            .expect("m");
-        h.put_text(busbar_plugin_sdk::records::tag::H_PATH, path)
-            .expect("p");
-        let auth = format!("Bearer {tok}");
-        h.put_pair(
-            busbar_plugin_sdk::records::tag::PAIR,
-            "Authorization",
-            auth.as_bytes(),
-        )
-        .expect("a");
-        let req = busbar_host::carriers::Request {
-            stream: 0,
-            head: h.as_bytes().to_vec(),
-            body: body.to_vec(),
-            ..busbar_host::carriers::Request::default()
-        };
-        let mut cap = Cap::default();
-        rt.block_on(admin.serve(&req, &mut cap));
-        (cap.status, String::from_utf8_lossy(&cap.body).into_owned())
-    };
     let rt = busbar_host::rt::current_thread().expect("rt");
-    let (st, created) = call(
+    let (st, created) = crate::tests::test_call(
         &admin1,
         &rt,
+        &tok,
         "POST",
         "/api/v1/admin/groups",
         br#"{"name":"team-persist","config":{"limits":[{"budget":500,"per":"day"}]}}"#,
     );
     assert_eq!(st, 201, "{created}");
-    let (_, info1) = call(&admin1, &rt, "GET", "/api/v1/admin/info", b"");
+    let (ist1, info1) =
+        crate::tests::test_call(&admin1, &rt, &tok, "GET", "/api/v1/admin/info", b"");
+    assert_eq!(ist1, 200, "{info1}");
     let gen_before = json::parse_value(info1.as_bytes())
         .ok()
         .and_then(|v| v.get("config_generation").and_then(|g| g.as_u64()))
@@ -1281,7 +1228,9 @@ fn durable_groups_and_generation_survive_restart() {
         "1.6.0",
         false,
     );
-    let (_, info2) = call(&admin2, &rt, "GET", "/api/v1/admin/info", b"");
+    let (ist2, info2) =
+        crate::tests::test_call(&admin2, &rt, &tok, "GET", "/api/v1/admin/info", b"");
+    assert_eq!(ist2, 200, "{info2}");
     let gen_after = json::parse_value(info2.as_bytes())
         .ok()
         .and_then(|v| v.get("config_generation").and_then(|g| g.as_u64()))
@@ -1290,9 +1239,10 @@ fn durable_groups_and_generation_survive_restart() {
         gen_after > gen_before,
         "generation must advance monotonically across restart (before={gen_before}, after={gen_after})",
     );
-    let (fst, fetched) = call(
+    let (fst, fetched) = crate::tests::test_call(
         &admin2,
         &rt,
+        &tok,
         "GET",
         "/api/v1/admin/groups/team-persist",
         b"",

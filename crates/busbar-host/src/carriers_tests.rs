@@ -504,8 +504,12 @@ fn collect_worker_ready_fails_when_any_worker_errors_or_drops() {
     assert!(err.contains("bind failed"), "{err}");
 
     let (tx2, rx2) = std::sync::mpsc::channel();
-    drop(tx2);
-    assert!(collect_worker_ready(1, &rx2).is_err());
+    let tx2_ok = tx2.clone();
+    let tx2_silent = tx2;
+    tx2_ok.send(Ok(())).expect("send ok");
+    drop(tx2_ok);
+    drop(tx2_silent);
+    assert!(collect_worker_ready(2, &rx2).is_err());
 
     let (tx3, rx3) = std::sync::mpsc::channel();
     tx3.send(Ok(())).expect("send ok");
