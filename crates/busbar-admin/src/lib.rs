@@ -1808,7 +1808,7 @@ pub(crate) mod tests {
                 .write_all(&[7; 32])
                 .expect("write test key");
             let source = format!(
-                "config_version: 1\nlisten: 127.0.0.1:8080\nproviders: {{}}\nauth:\n  chain: [keys]\n  admin_auth: [keys]\n  signing_key: {{ file: {} }}\n{extra}",
+                "config_version: 1\nlisten: 127.0.0.1:8080\nstore: {{ module: memory }}\nproviders: {{}}\nauth:\n  chain: [keys]\n  admin_auth: [keys]\n  signing_key: {{ file: {} }}\n{extra}",
                 quote(&key.to_string_lossy())
             );
             Self { source, key }
