@@ -147,28 +147,37 @@ impl Stored {
     /// rc1's `StoredRateCard` read back (`None`: it does not read).
     pub(super) fn parse(bytes: &[u8]) -> Option<Self> {
         let doc = json::parse_value(bytes).ok()?;
+        let _ = doc.as_object()?;
         let flat = match doc.get("rate_card").filter(|f| !f.is_null()) {
             Some(v) => Some(lanes_of(v)?),
             None => None,
         };
         let mut planes = BTreeMap::new();
-        if let Some(found) = doc.get("planes").and_then(json::Value::as_object) {
-            for (plane, at) in found.iter() {
-                let lanes = match at.get("rate_card") {
+        if let Some(found) = doc.get("planes").filter(|v| !v.is_null()) {
+            for (plane, at) in found.as_object()?.iter() {
+                let _ = at.as_object()?;
+                let lanes = match at.get("rate_card").filter(|v| !v.is_null()) {
                     Some(v) => Some(lanes_of(v)?),
                     None => None,
                 };
-                let fee = |f: &json::Value, k: &str| f.get(k).map_or(Some(0), json::Value::as_i64);
-                let fees = match at.get("fees") {
-                    Some(f) => Some((fee(f, "per_request")?, fee(f, "per_session")?)),
+                let fee = |f: &json::Value, k: &str| match f.get(k).filter(|v| !v.is_null()) {
+                    None => Some(0i64),
+                    Some(v) => v.as_u64().and_then(|n| i64::try_from(n).ok()),
+                };
+                let fees = match at.get("fees").filter(|v| !v.is_null()) {
+                    Some(f) => {
+                        let _ = f.as_object()?;
+                        Some((fee(f, "per_request")?, fee(f, "per_session")?))
+                    }
                     None => None,
                 };
                 planes.insert(plane.to_owned(), (lanes, fees));
             }
         }
-        let fee = doc
-            .get("per_request_fee")
-            .map_or(Some(0), json::Value::as_i64)?;
+        let fee = match doc.get("per_request_fee").filter(|v| !v.is_null()) {
+            None => 0i64,
+            Some(v) => v.as_u64().and_then(|n| i64::try_from(n).ok())?,
+        };
         Some(Self { flat, fee, planes })
     }
 
@@ -256,7 +265,7 @@ pub(super) fn stored_sheet(resolved: &[u8]) -> Option<Vec<u8>> {
 }
 
 impl_one! {
-    fn decode_cards(stored: &[u8]) -> Option<BTreeMap<String, RateCard>> { let parsed = Stored::parse(stored)?; let mut cards = BTreeMap::new(); for (plane, (lanes, fees)) in parsed.planes { let lanes = lanes.unwrap_or_default().into_iter().map(|(l, u)| (l, u.into_iter().collect())).collect(); let (fee, session_fee) = fees.unwrap_or((0, 0)); cards.insert(plane, RateCard { lanes, fee_minor: u128::try_from(fee).unwrap_or(0), session_fee_minor: u128::try_from(session_fee).unwrap_or(0) }); } Some(cards) }
+    fn decode_cards(stored: &[u8]) -> Option<BTreeMap<String, RateCard>> { let parsed = Stored::parse(stored)?; let mut cards = BTreeMap::new(); for (plane, (lanes, fees)) in parsed.planes { let lanes = lanes.unwrap_or_default().into_iter().map(|(l, u)| (l, u.into_iter().collect())).collect(); let (fee, session_fee) = fees.unwrap_or((0, 0)); cards.insert(plane, RateCard { lanes, fee_minor: u128::try_from(fee).ok()?, session_fee_minor: u128::try_from(session_fee).ok()? }); } Some(cards) }
     #[cfg(test)]
     pub(super) fn sheet_of(stored: &[u8], plane: &str) -> Option<RateCard> { decode_cards(stored)?.remove(plane) }
 }
@@ -325,18 +334,18 @@ pub(super) struct Book {
     pub(super) entries: Vec<Entry>,
     /// O(1) index from 24-hex entry id to `entries` position.
     by_id: HashMap<String, usize>,
-    /// Indices of non-voided amend entries in reverse key order.
-    amends: Vec<usize>,
+    /// Per-entry disjoint sorted amendment intervals `(from, until, amend_idx)` for O(log A) resolution (M9).
+    amends_for: Vec<Vec<(u64, u64, usize)>>,
     /// The scan generation the history was read at (rc1 reports it with every page).
     pub(super) generation: Option<u64>,
 }
 
 impl Book {
     impl_one! {
-        fn reindex(&mut self) { self.by_id.clear(); self.amends.clear(); for (i, e) in self.entries.iter().enumerate() { self.by_id.insert(e.id.clone(), i); } for (i, e) in self.entries.iter().enumerate().rev() { if !e.voided && e.amend() { self.amends.push(i); } } }
+        fn reindex(&mut self) { self.by_id.clear(); self.amends_for.clear(); for (i, e) in self.entries.iter().enumerate() { self.by_id.insert(e.id.clone(), i); } let amends: Vec<usize> = self.entries.iter().enumerate().rev().filter(|(_, e)| !e.voided && e.amend()).map(|(i, _)| i).collect(); self.amends_for.resize_with(self.entries.len(), Vec::new); if amends.is_empty() { return; } let mut pts = Vec::with_capacity(amends.len() * 2 + 1); for &ai in &amends { let a = &self.entries[ai]; pts.push(a.from); pts.push(a.until.unwrap_or(u64::MAX)); } pts.sort_unstable(); pts.dedup(); for (orig_i, orig) in self.entries.iter().enumerate() { let slot = &mut self.amends_for[orig_i]; for w in pts.windows(2) { let (from, until) = (w[0], w[1]); if from >= until { continue; } if let Some(&ai) = amends.iter().find(|&&ai| { let a = &self.entries[ai]; a.key > orig.key && a.covers(from) }) { if slot.last().is_some_and(|l| l.1 == from && l.2 == ai) { if let Some(l) = slot.last_mut() { l.1 = until; } } else { slot.push((from, until, ai)); } } } } }
         pub(super) fn load(rows: &[(Vec<u8>, Vec<u8>)]) -> Result<Self, String> { let corrupt = || "corrupt rate-card history row".to_owned(); let find = |tag: u8, key: &[u8]| rows.iter().find(|(at, _)| at.first() == Some(&tag) && at.get(1..21) == Some(key)).map(|(_, v)| v.as_slice()); let mut book = Self::default(); for (at, value) in rows.iter().filter(|(at, _)| at.first() == Some(&b'E')) { let key: [u8; 20] = at.get(1..).and_then(|k| k.try_into().ok()).ok_or_else(corrupt)?; let status = find(b'S', &key).ok_or_else(corrupt)?; if let Some(entry) = Entry::read(key, value, status)? { book.entries.push(entry); } } for (at, status) in rows.iter().filter(|(at, _)| at.first() == Some(&b'S')) { let key: [u8; 20] = at.get(1..).and_then(|k| k.try_into().ok()).ok_or_else(corrupt)?; if find(b'E', &key).is_none() { let state = json::parse_value(status).map_err(|_| corrupt())?; if state.get("phase").and_then(json::Value::as_str) == Some("active") { return Err(corrupt()); } } } book.entries.sort_by_key(|e| e.key); if let Some(winner) = book.entries.iter().position(Entry::opening) { book.entries.iter_mut().skip(winner + 1).filter(|e| e.opening()).for_each(|e| e.voided = true); } for (at, value) in rows.iter().filter(|(at, _)| at.first() == Some(&b'V')) { let rec = json::parse_value(value).map_err(|_| corrupt())?; let voided = rec.get("voided").and_then(json::Value::as_str).and_then(unhex::<20>); let target = book.entries.iter_mut().find(|e| Some(e.key) == voided && at.get(1..21) == Some(&e.key[..])); target.ok_or_else(corrupt)?.voided = true; } book.reindex(); Ok(book) }
-        pub(super) fn resolve_ref(&self, version: &str, wall: u64, plane: &str) -> Option<(Option<&RateCard>, [u8; 20])> { let wanted = version.strip_prefix(VERSION_PREFIX)?; let original = self.entries.get(*self.by_id.get(wanted)?)?; let chosen = self.amends.iter().filter_map(|&i| self.entries.get(i)).find(|e| e.key > original.key && e.covers(wall)).unwrap_or(original); Some((chosen.card(plane), chosen.key)) }
-        pub(super) fn at_boundary(&self, as_of: [u8; 20]) -> Option<Self> { self.entries.iter().any(|e| e.key == as_of).then(|| { let mut b = Self { entries: self.entries.iter().filter(|e| e.key <= as_of).cloned().collect(), by_id: HashMap::new(), amends: Vec::new(), generation: self.generation }; b.reindex(); b }) }
+        pub(super) fn resolve_ref(&self, version: &str, wall: u64, plane: &str) -> Option<(Option<&RateCard>, [u8; 20])> { let wanted = version.strip_prefix(VERSION_PREFIX)?; let orig_i = *self.by_id.get(wanted)?; let original = self.entries.get(orig_i)?; let spans = self.amends_for.get(orig_i).map(Vec::as_slice).unwrap_or(&[]); let pos = spans.partition_point(|&(from, _, _)| from <= wall); let chosen = pos.checked_sub(1).and_then(|k| spans.get(k)).filter(|&&(_, until, _)| wall < until).and_then(|&(_, _, ai)| self.entries.get(ai)).unwrap_or(original); Some((chosen.card(plane), chosen.key)) }
+        pub(super) fn at_boundary(&self, as_of: [u8; 20]) -> Option<Self> { self.entries.iter().any(|e| e.key == as_of).then(|| { let mut b = Self { entries: self.entries.iter().filter(|e| e.key <= as_of).cloned().collect(), by_id: HashMap::new(), amends_for: Vec::new(), generation: self.generation }; b.reindex(); b }) }
     }
 
     impl_one! {
@@ -350,8 +359,6 @@ impl Book {
     impl_one! {
         pub(super) fn has_key(&self, key: [u8; 20]) -> bool { self.by_id.contains_key(&id(&key)) }
         pub(super) fn resolve_at_ref(&self, wall: u64, plane: &str) -> Option<(Option<&RateCard>, [u8; 20])> { self.at(wall).map(|chosen| (chosen.card(plane), chosen.key)) }
-        #[cfg(test)]
-        pub(super) fn resolve(&self, version: &str, wall: u64, plane: &str) -> Option<(Option<RateCard>, [u8; 20])> { self.resolve_ref(version, wall, plane).map(|(c, k)| (c.cloned(), k)) }
         #[cfg(test)]
         pub(super) fn sheet(&self, version: &str, wall: u64, plane: &str) -> Option<RateCard> { self.resolve_ref(version, wall, plane).and_then(|(s, _)| s.cloned()) }
     }
@@ -895,18 +902,20 @@ async fn prepare(
     Ok(outcome == Outcome::Applied)
 }
 
-/// Recovers any unfinished own-flow rate-card activations (`prepared` or `activating`) in `store` before serving.
+/// Recovers unfinished own-flow rate-card activations already authorized (`own == true && phase == "activating"`)
+/// in `store` before serving; leaves unauthorized `prepared`, non-own, or terminal entries untouched (H5).
 pub(super) async fn recover_unfinished(store: &CoreStore) -> Result<(), String> {
     let page = store
         .scan_all_raw(PRICES, &[])
         .await
         .map_err(|e| format!("the rate-card history: the store answered {e:?}"))?;
     let rows: Vec<_> = page.rows.into_iter().map(|(k, v)| (k, v.as_slice().to_vec())).collect();
-    let mut pending: Vec<([u8; 20], Vec<u8>, u64)> = Vec::new();
+    let mut pending: Vec<([u8; 20], Vec<u8>, Vec<u8>, u64)> = Vec::new();
     for (at, status) in rows.iter().filter(|(at, _)| at.first() == Some(&b'S')) {
         let state = json::parse_value(status).map_err(|_| "corrupt rate-card status row".to_owned())?;
+        let own = state.get("own").and_then(json::Value::as_bool).unwrap_or(false);
         let phase = state.get("phase").and_then(json::Value::as_str).ok_or_else(|| "corrupt rate-card status phase".to_owned())?;
-        if !matches!(phase, "prepared" | "activating") {
+        if !own || phase != "activating" {
             continue;
         }
         let key: [u8; 20] = at.get(1..).and_then(|k| k.try_into().ok()).ok_or_else(|| "corrupt rate-card status key".to_owned())?;
@@ -915,18 +924,21 @@ pub(super) async fn recover_unfinished(store: &CoreStore) -> Result<(), String> 
         if digest != busbar_crypto::sha256(&value) {
             return Err(format!("unfinished rate-card entry {} digest mismatch", hex(&key)));
         }
-        let doc = json::parse_value(&value).map_err(|_| format!("corrupt unfinished rate-card entry {}", hex(&key)))?;
-        let from = state.get("activation").and_then(|a| a.get("effective_from")).and_then(json::Value::as_u64).or_else(|| doc.get("from").and_then(json::Value::as_u64)).ok_or_else(|| format!("unfinished rate-card entry {} missing from", hex(&key)))?;
-        pending.push((key, value, from));
+        let from = state.get("activation").and_then(|a| a.get("effective_from")).and_then(json::Value::as_u64).ok_or_else(|| format!("activating rate-card entry {} missing activation.effective_from", hex(&key)))?;
+        pending.push((key, value, status.clone(), from));
     }
-    pending.sort_by_key(|(k, _, _)| *k);
-    for (key, value, from) in pending {
-        finish_activate_raw(store, key, &value, from).await?;
+    pending.sort_by_key(|(k, _, _, _)| *k);
+    for (key, value, exact_status, from) in pending {
+        finish_activate_raw(store, key, &value, from, Some(&exact_status)).await?;
     }
     Ok(())
 }
 
-async fn finish_activate_raw(store: &CoreStore, key: [u8; 20], value: &[u8], from: u64) -> Result<(), String> {
+impl_one! {
+    fn status_phase_checked(raw: &[u8], value: &[u8]) -> Result<(bool, String), String> { let st = json::parse_value(raw).map_err(|_| "corrupt rate-card status".to_owned())?; let own = st.get("own").and_then(json::Value::as_bool).ok_or_else(|| "corrupt rate-card status own".to_owned())?; let phase = st.get("phase").and_then(json::Value::as_str).ok_or_else(|| "corrupt rate-card status phase".to_owned())?.to_owned(); let digest: Vec<u8> = st.get("digest").and_then(json::Value::as_array).ok_or_else(|| "corrupt rate-card status digest".to_owned())?.iter().map(|b| b.as_u64().and_then(|n| u8::try_from(n).ok())).collect::<Option<_>>().ok_or_else(|| "corrupt rate-card status digest".to_owned())?; if digest != busbar_crypto::sha256(value) { return Err("rate-card status digest mismatch".to_owned()); } Ok((own, phase)) }
+}
+
+async fn finish_activate_raw(store: &CoreStore, key: [u8; 20], value: &[u8], from: u64, recovery_exact: Option<&[u8]>) -> Result<(), String> {
     let (e, s) = ([b"E".as_slice(), &key].concat(), [b"S".as_slice(), &key].concat());
     let read = || {
         let at = [(PRICES, s.as_slice()), (PRICES, b"H".as_slice())];
@@ -937,14 +949,41 @@ async fn finish_activate_raw(store: &CoreStore, key: [u8; 20], value: &[u8], fro
         }
     };
     let (mut held, mut head) = read().await?;
-    for (phase, moves) in [("activating", false), ("active", true)] {
+    if let Some(exact) = recovery_exact {
+        if held.as_deref() != Some(exact) {
+            return match held.as_deref() {
+                Some(cur) => match status_phase_checked(cur, value)? {
+                    (true, p) if matches!(p.as_str(), "active" | "aborted" | "rolled_back") => Ok(()),
+                    _ => Err(format!("the rate-card entry {} changed disposition before recovery", hex(&key))),
+                },
+                None => Ok(()),
+            };
+        }
+    }
+    let steps: &[(&str, bool)] = if recovery_exact.is_some() { &[("active", true)] } else { &[("activating", false), ("active", true)] };
+    for &(phase, moves) in steps {
         let next = status_of(value, true, phase, Some(from));
-        if held.as_deref() == Some(next.as_slice())
-            || (phase == "activating" && held.as_deref().is_some_and(|h| h.windows(16).any(|w| w == br#""phase":"active""#)))
-        {
+        let Some(cur) = held.as_deref() else {
+            return Err(format!("the rate-card entry {} missing predecessor status", hex(&key)));
+        };
+        let (own, cur_phase) = status_phase_checked(cur, value)?;
+        if !own {
+            return Err(format!("the rate-card entry {} is not own-flow", hex(&key)));
+        }
+        if cur_phase == "active" {
+            return Ok(());
+        }
+        if matches!(cur_phase.as_str(), "aborted" | "rolled_back") {
+            return if recovery_exact.is_some() { Ok(()) } else { Err(format!("the rate-card entry {} is {cur_phase}", hex(&key))) };
+        }
+        let expected_prev = if phase == "activating" { "prepared" } else { "activating" };
+        if cur_phase == phase {
             continue;
         }
-        let mut guards = vec![(PRICES, e.clone(), Some(value)), (PRICES, s.clone(), held.as_deref())];
+        if cur_phase != expected_prev {
+            return Err(format!("the rate-card entry {} unexpected phase {cur_phase}", hex(&key)));
+        }
+        let mut guards = vec![(PRICES, e.clone(), Some(value)), (PRICES, s.clone(), Some(cur))];
         let mut writes = vec![(PRICES, s.clone(), Some(next.as_slice()))];
         if moves {
             guards.push((PRICES, b"H".to_vec(), head.as_deref()));
@@ -955,20 +994,19 @@ async fn finish_activate_raw(store: &CoreStore, key: [u8; 20], value: &[u8], fro
         let outcome = store.commit_raw(&guards, &writes).await.map_err(|e| format!("the rate-card history: {e:?}"))?;
         if outcome == Outcome::Conflict {
             (held, head) = read().await?;
-            if held.as_deref() != Some(next.as_slice()) {
-                return Err(format!("the rate-card entry {} moved under its activation", hex(&key)));
+            if let Some(now_s) = held.as_deref() {
+                let (o2, p2) = status_phase_checked(now_s, value)?;
+                if o2 && p2 == "active" { return Ok(()); }
+                if o2 && recovery_exact.is_some() && matches!(p2.as_str(), "aborted" | "rolled_back") { return Ok(()); }
+                if now_s == next.as_slice() { continue; }
             }
+            return Err(format!("the rate-card entry {} moved under its activation", hex(&key)));
         }
         held = Some(next);
     }
     Ok(())
 }
 
-/// rc1's own flow for a rate sheet this node resolved (prepare, authorize activation, activate): the entry prepared
-/// (status `own`, `prepared`) under the head and base as read, its activation authorized from `entry.from`
-/// (`activating`), then active with the head moved to it. Each step is one commit guarded by the rows the step before
-/// wrote; a step already taken (an earlier send that applied unseen) is read back and skipped. `Ok(false)`: the
-/// history moved before the entry was prepared.
 pub(super) async fn activate(
     store: &CoreStore,
     book: &Book,
@@ -983,7 +1021,7 @@ pub(super) async fn activate(
             return Ok(false);
         }
     }
-    finish_activate_raw(store, entry.key, &value, entry.from).await?;
+    finish_activate_raw(store, entry.key, &value, entry.from, None).await?;
     Ok(true)
 }
 

@@ -107,16 +107,10 @@ impl_one! {
     /// RECORD NEEDs, and how its open and CHECK name it.
     fn instance(plane: &busbar_config::Plane) -> &str { busbar_engine::audit::instance_of(&plane.term) }
     fn is_written(settled: &busbar_config::Settled, plane: &busbar_config::Plane) -> bool { settled.writes(&plane.term) || plane.adopts.iter().any(|k| settled.writes(k)) || (plane.legacy && settled.upgraded && !settled.providers.is_empty()) }
-}
-
-/// rc1's refusal list: the coded head line, then one `  - ` line per refusal.
-fn listed(code: u16, items: &[String]) -> String {
-    let mut out = format!("[error] {}", Refusal::new(code, "config validation failed"));
-    for item in items {
-        out.push_str("\n  - ");
-        out.push_str(item);
-    }
-    out
+    /// rc1's refusal list: the coded head line, then one `  - ` line per refusal.
+    fn listed(code: u16, items: &[String]) -> String { let mut out = format!("[error] {}", Refusal::new(code, "config validation failed")); for item in items { out.push_str("\n  - "); out.push_str(item); } out }
+    /// The transport acceptance an identity provider's block states (`identity-providers.<name>.insecure_transport`).
+    fn provider_accept(settled: &busbar_config::Settled) -> impl Fn(&str) -> u8 + '_ { move |name| settled.accept(&["identity-providers", name]) }
 }
 
 /// The linked planes, each with what its describe declares for its block, in table order; and every strategy word
@@ -149,11 +143,6 @@ fn declared(images: &[Image]) -> (Vec<(&Image, busbar_config::Plane)>, Vec<Strin
         }
     }
     (planes, words)
-}
-
-/// The transport acceptance an identity provider's block states (`identity-providers.<name>.insecure_transport`).
-fn provider_accept(settled: &busbar_config::Settled) -> impl Fn(&str) -> u8 + '_ {
-    move |name| settled.accept(&["identity-providers", name])
 }
 
 fn judge_config(
@@ -1011,7 +1000,7 @@ fn boot_with(
         return Err(Refused::Config(refusals));
     }
     // The client transport and the store open first (rc1): every later open answers its NEEDs over them.
-    let (client, store, opening, holds) = match opened_early {
+    let (mut client, mut store, mut opening, mut holds) = match opened_early {
         Some(opened) => opened,
         None => busbar_engine::store::opening_with(&images, &settled, preopened)?,
     };
@@ -1019,6 +1008,7 @@ fn boot_with(
     let disk_boot_source = settled.source.0.clone();
     let disk_read = settled.read.0.clone();
     let mut live_overlay_providers: Option<String> = None;
+    let mut reopen_store = false;
     if let Some(ref core_store) = store {
         busbar_engine::transition::check_boot_fence(core_store).map_err(boot_fatal)?;
         check_first_party_high_water(core_store, &images).map_err(boot_fatal)?;
@@ -1071,9 +1061,15 @@ fn boot_with(
                 })?;
                 busbar_host::needs::set_blocked_metadata_hosts(extra);
                 live_overlay_providers = Some(catalog);
+                reopen_store = busbar_config::load::document(&disk_boot_source).ok().and_then(|d| d.get("store").cloned())
+                    != busbar_config::load::document(&overlaid.source.0).ok().and_then(|d| d.get("store").cloned());
                 settled = overlaid;
             }
         }
+    }
+    if reopen_store {
+        (client, store, opening, holds) = busbar_engine::store::opening_with(&images, &settled, None)?;
+        publish_deployment_id(store.as_ref())?;
     }
     // Open `KindCode::Secret` custody (`secret-env`, `secret-file`, and operator `secrets:` instances).
     let custody = busbar_engine::secrets::SecretCustody::open(&images, &settled, &opening)?;

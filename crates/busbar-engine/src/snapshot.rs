@@ -1180,6 +1180,7 @@ impl Snapshot {
     impl_one! {
         /// Every name a caller may be granted here (each set and each member), sorted, once each.
         pub fn names(&self) -> Vec<&str> { let mut names: Vec<&str> = self.sets.iter().map(|s| s.name.as_str()).chain(self.members.iter().map(|m| m.name.as_str())).collect(); names.sort(); names.dedup(); names }
+        pub fn set_names(&self) -> Vec<&str> { let mut names: Vec<&str> = self.sets.iter().map(|s| s.name.as_str()).collect(); names.sort(); names.dedup(); names }
     }
 }
 

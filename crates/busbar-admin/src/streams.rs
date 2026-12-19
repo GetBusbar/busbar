@@ -63,6 +63,7 @@ pub(crate) async fn open(node: &Node, route: &str, query: &str, resume_raw: Opti
             let asked = match resume.map(|r| node.ledger().audit_position_checked(r, chain.as_deref())).transpose() { Ok(n) => n, Err((r, m)) => return Some(Answer::bad(r, m)) };
             let after = match node.ledger().audit_check_for_async(chain.as_deref(), asked).await {
                 Ok(n) => n,
+                Err(("cursor_key_unshared", msg)) => return Some(Answer::conflict("cursor_key_unshared", msg)),
                 Err(("cursor_expired", oldest)) => return Some(expired_answer(&oldest)),
                 Err((_, msg)) => return Some(Answer::refuse(503, "store_unavailable", msg)),
             };

@@ -673,7 +673,7 @@ struct Page {
 }
 
 impl_one! {
-    fn prune_live_use(live_use: &mut super::UseIndex, keep_a: &[u64], keep_b: &[u64], now: u64) { live_use.retain(|bucket, wins| { let period = bucket.split_once('@').map_or("", |(_, r)| r.split('#').next().unwrap_or("")); let span = match period { "minute" => 60, "hour" => 3600, "day" => 86_400, _ => 31 * 86_400 }; wins.retain(|w, _| *w == 0 || keep_a.contains(w) || keep_b.contains(w) || w.saturating_add(span) > now); !wins.is_empty() }); }
+    pub(super) fn prune_live_use(live_use: &mut super::UseIndex, keep_a: &[u64], keep_b: &[u64], now: u64) { live_use.retain(|bucket, wins| { let period = bucket.split_once('@').map_or("", |(_, r)| r.split('#').next().unwrap_or("")); let span = match period { "minute" => 60, "hour" => 3600, "day" => 86_400, _ => 31 * 86_400 }; wins.retain(|w, _| *w == 0 || keep_a.contains(w) || keep_b.contains(w) || w.saturating_add(span) > now); !wins.is_empty() }); }
 }
 
 impl Ledger {
@@ -1004,32 +1004,12 @@ impl Ledger {
         let now0 = now_ms() / 1000;
         let today0 = now0 - now0 % 86_400;
         let windows0 = self.budget_windows(now0);
-        if self.has_pending_rates() {
-            let mut state = self.state();
-            if now0 >= state.last_use_prune.saturating_add(60) {
-                prune_live_use(&mut state.live_use, &windows0, &windows0, now0);
-                state.last_use_prune = now0;
-            }
-            let has_pending = writer.has_pending() || !state.pending.is_empty();
-            return if has_pending { super::money::Tick::Held } else { super::money::Tick::Idle };
-        }
-        let (taken, has_write) = {
-            let mut state = self.state();
-            if now0 >= state.last_use_prune.saturating_add(60) {
-                prune_live_use(&mut state.live_use, &windows0, &windows0, now0);
-                state.last_use_prune = now0;
-            }
-            let taken = std::mem::take(&mut state.pending);
-            if !taken.is_empty() { self.latch.take(); }
-            let has_write = writer.has_pending() || !taken.is_empty();
-            if !has_write && state.evicted_before_day >= today0 { return super::money::Tick::Idle; }
-            let ev = state.evicted_before_day;
-            if has_write && (writer.has_pending_meter_before(ev) || taken.keys().any(|r| matches!(r, super::money::Row::Meter(c) if c.day < ev))) {
-                state.money_committing = true;
-                state.money_commit_epoch = state.money_commit_epoch.wrapping_add(1);
-            }
-            (taken, has_write)
+        let taken = match self.take_pending_if_rates_durable(now0, today0, &windows0, writer.has_pending(), |ev| writer.has_pending_meter_before(ev)) {
+            Err(true) => return super::money::Tick::Held,
+            Err(false) | Ok(None) => return super::money::Tick::Idle,
+            Ok(Some(taken)) => taken,
         };
+        let has_write = writer.has_pending() || !taken.is_empty();
         let (tick, adopted) = if has_write {
             let mut batch = Some(taken);
             let tick = writer.tick(|| batch.take().unwrap_or_default()).await;
@@ -1143,7 +1123,7 @@ impl Ledger {
 
     impl_one! {
         /// `GET /audit/keys` (rc1's `expose::keys_body`): paginated deployment verifying keys.
-        pub fn audit_keys_page(&self, limit: usize, after: Option<&str>) -> String { let mut all: Vec<(String, String)> = self.notary.get().map(|keys| { let p = keys.deployment.public_key(); (p.key_id.clone(), format!(r#"{{"key_id":{},"algorithm":"{ED25519}","public_key":"{}"}}"#, quote(&p.key_id), hex(&p.bytes))) }).into_iter().collect(); all.sort_by(|a, b| a.0.cmp(&b.0)); let mut page: Vec<_> = all.into_iter().filter(|(id, _)| after.is_none_or(|a| id.as_str() > a)).take(limit.saturating_add(1)).collect(); let more = page.len() > limit; if more { page.truncate(limit); } let next = page.last().filter(|_| more).map(|(id, _)| format!(r#""k1.audit-keys..{}""#, hex(id.as_bytes()))); let items: Vec<&str> = page.iter().map(|(_, j)| j.as_str()).collect(); format!(r#"{{"recipe":"{DIGEST_V7}","signature_domain":"{RECORD_SIGNED}","algorithm":"{ED25519}","items":[{}],"next_cursor":{}}}"#, items.join(","), next.as_deref().unwrap_or("null")) }
+        pub fn audit_keys_page(&self, limit: usize, after: Option<&str>) -> String { let mut all: Vec<(String, String)> = self.notary.get().map(|keys| { let p = keys.deployment.public_key(); (p.key_id.to_string(), format!(r#"{{"key_id":{},"algorithm":"{ED25519}","public_key":"{}"}}"#, quote(&p.key_id), hex(&p.bytes))) }).into_iter().collect(); all.sort_by(|a, b| a.0.cmp(&b.0)); let mut page: Vec<_> = all.into_iter().filter(|(id, _)| after.is_none_or(|a| id.as_str() > a)).take(limit.saturating_add(1)).collect(); let more = page.len() > limit; if more { page.truncate(limit); } let next = page.last().filter(|_| more).map(|(id, _)| format!(r#""k1.audit-keys..{}""#, hex(id.as_bytes()))); let items: Vec<&str> = page.iter().map(|(_, j)| j.as_str()).collect(); format!(r#"{{"recipe":"{DIGEST_V7}","signature_domain":"{RECORD_SIGNED}","algorithm":"{ED25519}","items":[{}],"next_cursor":{}}}"#, items.join(","), next.as_deref().unwrap_or("null")) }
         pub fn audit_keys(&self) -> String { self.audit_keys_page(200, None) }
     }
 
