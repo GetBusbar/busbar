@@ -519,13 +519,24 @@ fn collect_worker_ready_fails_when_any_worker_errors_or_drops() {
 
 #[test]
 fn background_waits_for_runtime_readiness_and_runs_task() {
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    };
+    let registered = Arc::new(AtomicBool::new(false));
+    let reg_in = Arc::clone(&registered);
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     let running = background("test-bg-ready", move || {
+        reg_in.store(true, Ordering::Release);
         vec![Box::pin(async move {
             let _ = tx.send(true);
         })]
     })
     .expect("background carrier must signal runtime readiness");
+    assert!(
+        registered.load(Ordering::Acquire),
+        "background() must not return before runtime init and task registration finish"
+    );
     assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(true));
     running.stop();
 }
