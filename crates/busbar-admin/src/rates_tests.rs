@@ -54,3 +54,24 @@ fn a_micro_rate_is_exact_nano_units() {
     assert_eq!(nanos("-1"), None);
     assert_eq!(nanos("0"), Some(0));
 }
+
+#[test]
+fn amend_rates_preserve_decimal_precision_without_binary64_rounding() {
+    let ok = judged(concat!(
+        r#"{"effective_from":0,"effective_until":86400000,"reason":"exact","#,
+        r#""rates":[{"lane":"m","class":"input","micro_per_unit":9007199254740.993}]}"#,
+    ))
+    .expect("exact 16-digit nano rate must succeed");
+    assert_eq!(
+        ok.cells,
+        [("m".to_owned(), "input".to_owned(), 9_007_199_254_740_993)]
+    );
+    assert!(
+        judged(concat!(
+            r#"{"effective_from":0,"effective_until":86400000,"reason":"subnano","#,
+            r#""rates":[{"lane":"m","class":"input","micro_per_unit":9007199254740.9921}]}"#,
+        ))
+        .is_none(),
+        "sub-nano precision hidden by binary64 rounding must be rejected"
+    );
+}
