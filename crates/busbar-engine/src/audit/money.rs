@@ -437,6 +437,8 @@ impl Latch {
         /// THE WRITER takes the request path's unsaved money: its stamp moves to the writer's.
         pub(super) fn take(&self) { self.holding(self.unsaved.swap(0, Ordering::AcqRel)); }
         pub(super) fn live(&self) -> bool { self.live.load(Ordering::Acquire) }
+        /// A batch committed at `now` while `carry` remains: advances progress without clearing `held` or `stalled`.
+        pub(super) fn progress(&self, now: u64) { self.committed.fetch_max(now, Ordering::AcqRel); }
         /// THE REQUEST PATH sealed money at `now` (ms), unless an older unsaved stamp stands.
         pub(super) fn stamp(&self, now: u64) { let _ = self.unsaved.compare_exchange(0, now.max(1), Ordering::AcqRel, Ordering::Acquire); }
     }
@@ -782,7 +784,11 @@ pub(super) struct Writer<'s> {
     refusals: u32,
     unexplained: u32,
     terminal: bool,
+    dropped_unbilled: bool,
     probe: bool,
+    evicted_meter_cutoff: u64,
+    evicted_use_max: u64,
+    adopted_meter: Vec<(Cell, u128)>,
 }
 
 /// What one send of the held batch came to.
@@ -835,7 +841,11 @@ impl<'s> Writer<'s> {
             refusals: 0,
             unexplained: 0,
             terminal: false,
+            dropped_unbilled: false,
             probe: false,
+            evicted_meter_cutoff: 0,
+            evicted_use_max: 0,
+            adopted_meter: Vec::new(),
         };
         for _ in 0..TAKE_ATTEMPTS {
             match store.redrive(&attempt).await {
@@ -950,6 +960,44 @@ impl<'s> Writer<'s> {
         }
     }
 
+    /// Rehydrates evicted own-node rows in `self.carry` before `self.batch()` computes cumulative replacements.
+    async fn rehydrate_evicted(&mut self) -> Result<(), ()> {
+        let missing: Vec<Row> = self
+            .carry
+            .keys()
+            .take(self.rows)
+            .filter(|r| {
+                !self.own.contains_key(*r)
+                    && match r {
+                        Row::Meter(c) => c.day < self.evicted_meter_cutoff,
+                        Row::Use(u) => {
+                            u.window != 0 && u.window <= self.evicted_use_max
+                        }
+                    }
+            })
+            .cloned()
+            .collect();
+        if missing.is_empty() {
+            return Ok(());
+        }
+        let enc: Vec<([u8; 16], Vec<u8>)> = missing
+            .iter()
+            .map(|r| (r.namespace(), r.key(self.node)))
+            .collect();
+        let reqs: Vec<([u8; 16], &[u8])> = enc.iter().map(|(ns, k)| (*ns, k.as_slice())).collect();
+        let found = self.store.read_raw(&reqs).await.map_err(drop)?;
+        if found.len() != missing.len() {
+            return Err(());
+        }
+        for (row, val) in missing.into_iter().zip(found) {
+            if let Some(bytes) = val {
+                let total = decode_total(row.counter(), bytes.as_slice()).ok_or(())?;
+                self.own.insert(row, total);
+            }
+        }
+        Ok(())
+    }
+
     /// One tick: the cells `take` hands over joined to the carry, then batches of at most [`Writer::rows`] cells, each
     /// guarded by the watermark the one before it set, until none is left or one is not decided. Exactly once: an
     /// uncertain answer keeps the identical attempt; a refusal reads `W` back.
@@ -972,6 +1020,9 @@ impl<'s> Writer<'s> {
                     } else {
                         Tick::Idle
                     };
+                }
+                if self.rehydrate_evicted().await.is_err() {
+                    return Tick::Held;
                 }
                 match self.batch() {
                     Ok(Some(held)) => self.held = Some(held),
@@ -1037,6 +1088,7 @@ impl<'s> Writer<'s> {
                             self.node
                         ));
                     }
+                    self.dropped_unbilled = true;
                     self.probe = true;
                     return Tick::Held;
                 }
@@ -1055,10 +1107,25 @@ impl<'s> Writer<'s> {
 
     fn adopt(&mut self) {
         if let Some(held) = self.held.take() {
+            for (row, delta) in &held.deltas {
+                if let Row::Meter(c) = row {
+                    if *delta > 0 {
+                        self.adopted_meter.push((c.clone(), delta.unsigned_abs()));
+                    }
+                }
+            }
             self.own.extend(held.totals);
             self.mark = held.next;
             (self.unexplained, self.refusals) = (0, 0);
         }
+    }
+
+    impl_one! {
+        pub(super) fn drain_adopted_meter(&mut self) -> Vec<(Cell, u128)> { std::mem::take(&mut self.adopted_meter) }
+        pub(super) fn is_terminal(&self) -> bool { self.terminal }
+        pub(super) fn has_unbilled(&self) -> bool { self.dropped_unbilled }
+        pub(super) fn has_pending(&self) -> bool { self.held.is_some() || !self.carry.is_empty() || self.probe }
+        pub(super) fn has_pending_meter_before(&self, cutoff: u64) -> bool { self.held.iter().flat_map(|h| h.deltas.keys()).chain(self.carry.keys()).any(|r| matches!(r, Row::Meter(c) if c.day < cutoff)) }
     }
 
     /// Drops committed historical day partitions (`day < cutoff`) and inactive budget windows from
@@ -1080,10 +1147,19 @@ impl<'s> Writer<'s> {
                     .chain(self.held.iter().flat_map(|h| h.deltas.keys()))
                     .any(|r| matches!(r, Row::Use(u) if u.window == win))
         };
+        let mut max_evicted_win = 0u64;
         self.own.retain(|row, _| match row {
             Row::Meter(c) => c.day >= cutoff,
-            Row::Use(u) => live_win(u.window),
+            Row::Use(u) => {
+                let keep = live_win(u.window);
+                if !keep {
+                    max_evicted_win = max_evicted_win.max(u.window);
+                }
+                keep
+            }
         });
+        self.evicted_meter_cutoff = self.evicted_meter_cutoff.max(cutoff);
+        self.evicted_use_max = self.evicted_use_max.max(max_evicted_win);
         cutoff
     }
 

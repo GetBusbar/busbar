@@ -8,10 +8,10 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use busbar_engine::store::{host_cas_batch_sync, host_get_sync, CoreStore};
+use busbar_engine::store::{host_cas_batch_sync, host_cas_guarded_sync, host_get_sync, CoreStore, HostCasGuard, Op, Outcome, Scope, StoreError};
 use busbar_engine::Keys;
 use busbar_plugin_sdk::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
 use busbar_plugin_sdk::yaml::{self, prelude::*};
@@ -120,48 +120,9 @@ impl Group {
         out
     }
 
-    fn encode_json(&self) -> String {
-        let mut out = format!(
-            r#"{{"parent":{},"enabled":{},"limits":[{}],"child_default":"#,
-            crate::opt_quote(self.parent.as_deref()),
-            self.enabled,
-            self.limits.join(",")
-        );
-        match &self.child_default {
-            Some(t) => {
-                let _ = write!(out, "[{}]", t.join(","));
-            }
-            None => out.push_str("null"),
-        }
-        out.push('}');
-        out
-    }
-
-    fn decode_json(v: &json::Value) -> Option<Self> {
-        let parent = match v.get("parent") {
-            None => None,
-            Some(p) if p.is_null() => None,
-            Some(p) => Some(p.as_str()?.to_owned()),
-        };
-        let enabled = v.get("enabled").and_then(|b| b.as_bool()).unwrap_or(true);
-        let read_lims = |arr: &json::Value| -> Option<Vec<String>> {
-            arr.as_array()?
-                .iter()
-                .map(|x| json::to_string(x).ok())
-                .collect()
-        };
-        let limits = v.get("limits").and_then(read_lims).unwrap_or_default();
-        let child_default = match v.get("child_default") {
-            None => None,
-            Some(c) if c.is_null() => None,
-            Some(c) => Some(read_lims(c)?),
-        };
-        Some(Self {
-            parent,
-            enabled,
-            limits,
-            child_default,
-        })
+    busbar_engine::impl_one! {
+        fn encode_json(&self) -> String { let mut out = format!(r#"{{"parent":{},"enabled":{},"limits":[{}],"child_default":"#, crate::opt_quote(self.parent.as_deref()), self.enabled, self.limits.join(",")); match &self.child_default { Some(t) => { let _ = write!(out, "[{}]", t.join(",")); } None => out.push_str("null") } out.push('}'); out }
+        fn decode_json(v: &json::Value) -> Option<Self> { let _ = v.as_object()?; let parent = match v.get("parent") { None => None, Some(p) if p.is_null() => None, Some(p) => Some(p.as_str()?.to_owned()) }; let enabled = v.get("enabled")?.as_bool()?; let read_lims = |arr: &json::Value| -> Option<Vec<String>> { arr.as_array()?.iter().map(|x| { let s = json::to_string(x).ok()?; busbar_config::Limit::of_view(&s)?; Some(s) }).collect() }; let limits = read_lims(v.get("limits")?)?; let child_default = match v.get("child_default") { None => None, Some(c) if c.is_null() => None, Some(c) => Some(read_lims(c)?) }; Some(Self { parent, enabled, limits, child_default }) }
     }
 }
 
@@ -233,9 +194,18 @@ pub(crate) struct Groups {
     rows: Mutex<BTreeMap<String, Group>>,
     /// Base groups defined by config.yaml's `groups:` (names + boot-identical metered/frozen parse).
     base: Mutex<BaseGroups>,
-    /// In-flight mint/patch references per group name: `(pin_count, pending_auto_provision)`. Always updated under `rows`.
-    pins: Mutex<BTreeMap<String, (usize, bool)>>,
+    /// In-flight mint/patch references per group name: `(pin_count, pending_auto_provision_group)`. Always updated under `rows`.
+    pins: Mutex<BTreeMap<String, (usize, Option<Group>)>>,
+    /// Unconfirmed auto-provisioned leaf rollbacks retained until Store deletion succeeds or group acquires dependants.
+    pending_rollbacks: Mutex<BTreeMap<String, Group>>,
+    /// Set whenever `rows` changes so `meter_groups()` always republishes even if generation was already bumped.
+    rows_dirty: AtomicBool,
     store: Option<Arc<CoreStore>>,
+}
+
+enum MutOut {
+    Apply(u16, String),
+    Noop(u16, String),
 }
 
 /// Active reference pinning a group across an in-flight key mutation so concurrent rollbacks or deletes cannot remove it.
@@ -243,38 +213,20 @@ pub(crate) struct GroupPin<'a> {
     groups: &'a Groups,
     name: String,
     pub(crate) provisioned: bool,
+    gen_raw: Option<Vec<u8>>,
     released: bool,
 }
 
 impl GroupPin<'_> {
     busbar_engine::impl_one! {
-        pub(crate) fn commit(mut self) { let _rows = self.groups.rows(); let _ = self.groups.unpin_locked(&self.name, true); self.released = true; }
-    }
-
-    pub(crate) fn rollback(mut self, keys: &Keys) {
-        let mut rows = self.groups.rows();
-        let (remaining, auto_uncommitted) = self.groups.unpin_locked(&self.name, false);
-        self.released = true;
-        if auto_uncommitted && remaining == 0 {
-            let in_use = rows
-                .values()
-                .any(|g| g.parent.as_deref() == Some(self.name.as_str()))
-                || keys.list().iter().any(|k| {
-                    k.deleted_at.is_none() && k.group.as_deref() == Some(self.name.as_str())
-                });
-            if !in_use && rows.contains_key(&self.name) {
-                let mut cand = rows.clone();
-                cand.remove(&self.name);
-                let base_names = crate::lock_of(&self.groups.base).0.clone();
-                let _ = self.groups.persist_cas(Some(&cand), &base_names);
-                rows.remove(&self.name);
-            }
-        }
+        pub(crate) fn gen_guard(&self) -> Option<HostCasGuard<'_>> { self.groups.store.is_some().then(|| (GEN_INSTANCE, GEN_SCHEMA, GEN_KEY, self.gen_raw.as_deref())) }
+        pub(crate) fn commit(mut self) { let _rows = self.groups.rows(); let _ = self.groups.unpin_locked(&self.name, true); crate::lock_of(&self.groups.pending_rollbacks).remove(&self.name); self.released = true; }
+        pub(crate) fn rollback(mut self, keys: &Keys) -> Result<(), Answer> { let mut rows = self.groups.rows(); let (rem, auto) = self.groups.unpin_locked(&self.name, false); self.released = true; let Some(expected) = auto.filter(|_| rem == 0) else { return Ok(()); }; let name = self.name.clone(); let (res, _) = self.groups.mutate_cas_guarded(&mut rows, None, Some(keys), None, |cand, auth| { let ks = auth.unwrap_or(&[]); if cand.get(&name) != Some(&expected) || cand.values().any(|g| g.parent.as_deref() == Some(name.as_str())) || ks.iter().any(|k| k.deleted_at.is_none() && k.group.as_deref() == Some(name.as_str())) { return Ok(MutOut::Noop(200, String::new())); } cand.remove(&name); if cand.iter().any(|(n, g)| tree_error(cand, n, g).is_some()) { return Ok(MutOut::Noop(200, String::new())); } Ok(MutOut::Apply(204, String::new())) }); if res.status >= 300 { crate::lock_of(&self.groups.pending_rollbacks).insert(name.clone(), expected); eprintln!("busbar: warning: failed to roll back auto-provisioned group `{name}` in store (status {}); queued for retry", res.status); return Err(res); } crate::lock_of(&self.groups.pending_rollbacks).remove(&name); Ok(()) }
     }
 }
 
 impl Drop for GroupPin<'_> {
-    busbar_engine::impl_one! { fn drop(&mut self) { if !self.released { let _rows = self.groups.rows(); let _ = self.groups.unpin_locked(&self.name, false); } } }
+    busbar_engine::impl_one! { fn drop(&mut self) { if !self.released { let _rows = self.groups.rows(); let (rem, auto) = self.groups.unpin_locked(&self.name, false); if let Some(expected) = auto.filter(|_| rem == 0) { crate::lock_of(&self.groups.pending_rollbacks).insert(self.name.clone(), expected); } } } }
 }
 
 busbar_engine::impl_one! {
@@ -283,171 +235,230 @@ busbar_engine::impl_one! {
     fn base_owned(name: &str) -> Answer { Answer::refuse(409, "base_defined", format!("group `{name}` is defined in the base config file; edit config.yaml (the API cannot silently shadow operator file config)")) }
 }
 
+busbar_engine::impl_one! {
+    fn parse_generation(raw: Option<&[u8]>) -> Result<u64, String> { match raw { None => Ok(0), Some(b) => std::str::from_utf8(b).map_err(|_| "corrupt durable config generation".to_owned())?.trim().parse::<u64>().map_err(|_| "corrupt durable config generation".to_owned()) } }
+    fn encode_overlay(map: &BTreeMap<String, Group>, base_names: &[String]) -> Vec<u8> { let mut out = String::from("{"); for (name, g) in map.iter().filter(|(n, _)| !base_names.iter().any(|b| b == *n)) { if out.len() > 1 { out.push(','); } let _ = write!(out, "{}:{}", quote(name), g.encode_json()); } out.push('}'); out.into_bytes() }
+    fn raw_overlay_non_empty(raw: &[u8]) -> Result<bool, String> { let val = json::parse_value(raw).map_err(|e| format!("corrupt durable groups overlay JSON: {e}"))?; let obj = val.as_object().ok_or_else(|| "corrupt durable groups overlay: expected JSON object".to_owned())?; Ok(!obj.is_empty()) }
+    fn decode_overlay_into(raw: &[u8], base_names: &[String], rows: &mut BTreeMap<String, Group>) -> Result<(), String> { let val = json::parse_value(raw).map_err(|e| format!("corrupt durable groups overlay JSON: {e}"))?; let obj = val.as_object().ok_or_else(|| "corrupt durable groups overlay: expected JSON object".to_owned())?; let mut added = Vec::new(); for (k, v) in obj.iter() { if base_names.iter().any(|b| b == k) { continue; } let g = Group::decode_json(v).ok_or_else(|| format!("corrupt durable group entry `{k}` in overlay"))?; rows.insert(k.to_owned(), g); added.push(k.to_owned()); } for name in &added { if let Some(why) = rows.get(name).and_then(|g| tree_error(rows, name, g)) { return Err(format!("corrupt durable group tree for `{name}`: {why}")); } } Ok(()) }
+    fn store_unavail(why: impl std::fmt::Display) -> Answer { Answer::refuse(503, "store_unavailable", format!("failed to persist configuration state: {why}")) }
+    fn store_indet(why: impl std::fmt::Display) -> Answer { Answer::refuse(503, "store_indeterminate", format!("configuration commit outcome unknown: {why}")) }
+    fn cas_err(why: String) -> Answer { if why.contains("Unavailable(") || why.contains("Corrupt") || why.contains("panicked") { store_indet(why) } else { store_unavail(why) } }
+    fn stale_gen() -> Answer { Answer::refuse(409, "stale_if_match", "configuration generation changed before this write") }
+}
+
 impl Groups {
-    busbar_engine::impl_one! { pub(crate) fn from_config(source: &str) -> Self { Self::from_config_in(source, None) } }
-
-    pub(crate) fn from_config_in(source: &str, store: Option<Arc<CoreStore>>) -> Self {
-        let doc = yaml::from_str::<Value>(source).unwrap_or(Value::Null);
-        let (mut rows, mut names) = (BTreeMap::new(), Vec::new());
-        let groups = doc.get("groups").and_then(Value::as_mapping);
-        for (name, cfg) in groups.into_iter().flatten() {
-            if let Some(name) = name.as_str() {
-                names.push(name.to_owned());
-                if let Ok(group) = Group::read(cfg) {
-                    rows.insert(name.to_owned(), group);
-                }
-            }
-        }
-        if let Some(ref s) = store {
-            if let Ok(Some(raw)) = host_get_sync(s, OVERLAY_INSTANCE, OVERLAY_SCHEMA, GROUPS_KEY) {
-                if let Ok(val) = json::parse_value(&raw) {
-                    if let Some(obj) = val.as_object() {
-                        for (k, v) in obj.iter() {
-                            if !names.iter().any(|b| b == k) {
-                                if let Some(g) = Group::decode_json(v) {
-                                    rows.insert(k.to_owned(), g);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        let mut out = Self {
-            generation: AtomicU64::new(0),
-            base: Mutex::new((
-                names,
-                busbar_config::parse_limit_groups(source),
-                busbar_config::parse_frozen_groups(source),
-            )),
-            rows: Mutex::new(rows),
-            pins: Mutex::default(),
-            store,
-        };
-        if out.store.is_some() {
-            if let Ok(gen) = out.persist_cas(None, &[]) {
-                out.generation = AtomicU64::new(gen);
-            }
-        }
-        out
-    }
-
-    fn rows(&self) -> Rows<'_> {
-        crate::lock_of(&self.rows)
-    }
-
-    /// The configuration generation in force.
-    pub(crate) fn generation(&self) -> u64 {
-        self.generation.load(Ordering::Acquire)
-    }
-
-    fn persist_cas(
-        &self,
-        overlay: Option<&BTreeMap<String, Group>>,
-        base_names: &[String],
-    ) -> Result<u64, Answer> {
-        let Some(ref store) = self.store else {
-            return Ok(self.generation.fetch_add(1, Ordering::AcqRel) + 1);
-        };
-        let overlay_bytes = overlay.map(|map| {
-            let mut out = String::from("{");
-            let mut first = true;
-            for (name, group) in map {
-                if base_names.iter().any(|b| b == name) {
-                    continue;
-                }
-                if !first {
-                    out.push(',');
-                }
-                first = false;
-                let _ = write!(out, "{}:{}", quote(name), group.encode_json());
-            }
-            out.push('}');
-            out.into_bytes()
-        });
-        let unavail = |why: String| {
-            Answer::refuse(
-                503,
-                "store_unavailable",
-                format!("failed to persist configuration state: {why}"),
-            )
-        };
-        for _ in 0..32 {
-            let gen_cur =
-                host_get_sync(store, GEN_INSTANCE, GEN_SCHEMA, GEN_KEY).map_err(&unavail)?;
-            let stored = gen_cur
-                .as_deref()
-                .and_then(|b| std::str::from_utf8(b).ok()?.trim().parse::<u64>().ok())
-                .unwrap_or(0);
-            let next = stored.max(self.generation()).saturating_add(1);
-            let next_bytes = next.to_string().into_bytes();
-            let grp_cur = if overlay_bytes.is_some() {
-                host_get_sync(store, OVERLAY_INSTANCE, OVERLAY_SCHEMA, GROUPS_KEY)
-                    .map_err(&unavail)?
-            } else {
-                None
-            };
-            let mut writes = vec![(
-                GEN_INSTANCE,
-                GEN_SCHEMA,
-                GEN_KEY,
-                gen_cur.as_deref(),
-                next_bytes.as_slice(),
-            )];
-            if let Some(ref bytes) = overlay_bytes {
-                writes.push((
-                    OVERLAY_INSTANCE,
-                    OVERLAY_SCHEMA,
-                    GROUPS_KEY,
-                    grp_cur.as_deref(),
-                    bytes.as_slice(),
-                ));
-            }
-            if host_cas_batch_sync(store, &writes).map_err(&unavail)? {
-                self.generation.store(next, Ordering::Release);
-                return Ok(next);
-            }
-        }
-        Err(unavail("CAS conflict after retries".to_owned()))
+    busbar_engine::impl_one! {
+        pub(crate) fn from_config(source: &str) -> Self { Self::from_config_in(source, None) }
+        pub(crate) fn from_config_in(source: &str, store: Option<Arc<CoreStore>>) -> Self { Self::try_from_config_in(source, store, false).unwrap_or_else(|why| panic!("{why}")) }
+        fn rows(&self) -> Rows<'_> { crate::lock_of(&self.rows) }
+        pub(crate) fn generation(&self) -> u64 { self.generation.load(Ordering::Acquire) }
     }
 
     busbar_engine::impl_one! {
-        pub(crate) fn try_publish(&self) -> Result<u64, Answer> { self.persist_cas(None, &[]) }
-        fn base(&self, name: &str) -> bool { crate::lock_of(&self.base).0.iter().any(|b| b == name) }
-        fn into_parts(self) -> (BTreeMap<String, Group>, BaseGroups) { (self.rows.into_inner().unwrap_or_else(PoisonError::into_inner), self.base.into_inner().unwrap_or_else(PoisonError::into_inner)) }
-        pub(crate) fn rebase(&self, source: &str) { let (next_rows, next_base) = Self::from_config(source).into_parts(); let (mut rows, mut base) = (self.rows(), crate::lock_of(&self.base)); for name in &base.0 { rows.remove(name); } rows.extend(next_rows); *base = next_base; }
+        pub(crate) fn try_from_config_in(source: &str, store: Option<Arc<CoreStore>>, config_only: bool) -> Result<Self, String> { let doc = yaml::from_str::<Value>(source).unwrap_or(Value::Null); let (mut base_rows, mut names) = (BTreeMap::new(), Vec::new()); for (name, cfg) in doc.get("groups").and_then(Value::as_mapping).into_iter().flatten() { if let Some(name) = name.as_str() { names.push(name.to_owned()); if let Ok(group) = Group::read(cfg) { base_rows.insert(name.to_owned(), group); } } } let (rows, boot_gen) = if let Some(ref s) = store { let mut loaded = None; for _ in 0..32 { let gen_cur = host_get_sync(s, GEN_INSTANCE, GEN_SCHEMA, GEN_KEY).map_err(|e| format!("failed to read durable config generation: {e}"))?; let stored = parse_generation(gen_cur.as_deref())?; let next = stored.saturating_add(1); let nb = next.to_string().into_bytes(); if config_only { if host_cas_batch_sync(s, &[(GEN_INSTANCE, GEN_SCHEMA, GEN_KEY, gen_cur.as_deref(), nb.as_slice())]).map_err(|e| format!("failed to advance boot config generation: {e}"))? { loaded = Some((base_rows.clone(), next)); break; } } else { let grp_cur = host_get_sync(s, OVERLAY_INSTANCE, OVERLAY_SCHEMA, GROUPS_KEY).map_err(|e| format!("failed to read durable groups overlay: {e}"))?; let mut cand = base_rows.clone(); if let Some(ref raw) = grp_cur { decode_overlay_into(raw, &names, &mut cand)?; } let keep_grp = grp_cur.as_deref().unwrap_or(b"{}"); if host_cas_batch_sync(s, &[(GEN_INSTANCE, GEN_SCHEMA, GEN_KEY, gen_cur.as_deref(), nb.as_slice()), (OVERLAY_INSTANCE, OVERLAY_SCHEMA, GROUPS_KEY, grp_cur.as_deref(), keep_grp)]).map_err(|e| format!("failed to advance boot config generation: {e}"))? { loaded = Some((cand, next)); break; } } } loaded.ok_or_else(|| "boot config generation CAS conflict after retries".to_owned())? } else { (base_rows, 0) }; Ok(Self { generation: AtomicU64::new(boot_gen), base: Mutex::new((names, busbar_config::parse_limit_groups(source), busbar_config::parse_frozen_groups(source))), rows: Mutex::new(rows), pins: Mutex::default(), pending_rollbacks: Mutex::default(), rows_dirty: AtomicBool::new(true), store }) }
     }
 
-    #[cfg(test)]
-    pub(crate) fn publish(&self) -> u64 {
-        self.try_publish().unwrap_or_else(|_| self.generation())
+    busbar_engine::impl_one! {
+        fn bump_local_gen(&self, expected_gen: Option<u64>) -> Result<u64, Answer> { match expected_gen { Some(exp) => self.generation.compare_exchange(exp, exp.saturating_add(1), Ordering::AcqRel, Ordering::Acquire).map(|p| p.saturating_add(1)).map_err(|_| stale_gen()), None => Ok(self.generation.fetch_add(1, Ordering::AcqRel).saturating_add(1)) } }
+        fn cas_gen_overlay(&self, overlay: Option<&[u8]>, expected_gen: Option<u64>) -> Result<u64, Answer> { let Some(ref store) = self.store else { return self.bump_local_gen(expected_gen); }; for _ in 0..32 { let gen_cur = host_get_sync(store, GEN_INSTANCE, GEN_SCHEMA, GEN_KEY).map_err(store_unavail)?; let stored = parse_generation(gen_cur.as_deref()).map_err(store_unavail)?; if expected_gen.is_some_and(|e| stored != e) { return Err(stale_gen()); } let next = stored.max(self.generation()).saturating_add(1); let nb = next.to_string().into_bytes(); let applied = if let Some(ob) = overlay { let grp_cur = host_get_sync(store, OVERLAY_INSTANCE, OVERLAY_SCHEMA, GROUPS_KEY).map_err(store_unavail)?; host_cas_batch_sync(store, &[(GEN_INSTANCE, GEN_SCHEMA, GEN_KEY, gen_cur.as_deref(), nb.as_slice()), (OVERLAY_INSTANCE, OVERLAY_SCHEMA, GROUPS_KEY, grp_cur.as_deref(), ob)]).map_err(cas_err)? } else { host_cas_batch_sync(store, &[(GEN_INSTANCE, GEN_SCHEMA, GEN_KEY, gen_cur.as_deref(), nb.as_slice())]).map_err(cas_err)? }; if applied { self.generation.fetch_max(next, Ordering::AcqRel); return Ok(next); } } Err(store_unavail("CAS conflict after retries")) }
+        pub(crate) fn try_publish_checked(&self, expected_gen: Option<u64>) -> Result<u64, Answer> { self.cas_gen_overlay(None, expected_gen) }
+    }
+
+    pub(crate) async fn verify_gen_noop(&self, expected_gen: Option<u64>) -> Result<u64, Answer> {
+        let Some(ref store) = self.store else {
+            let g = self.generation();
+            return if expected_gen.is_some_and(|e| g != e) { Err(stale_gen()) } else { Ok(g) };
+        };
+        let gs = Scope::host_private(GEN_INSTANCE).map_err(|e| store_unavail(format!("{e:?}")))?;
+        let cur = store.get(&gs, GEN_SCHEMA, GEN_KEY).await.map_err(|e| store_unavail(format!("{e:?}")))?;
+        let stored = parse_generation(cur.as_deref()).map_err(store_unavail)?;
+        if expected_gen.is_some_and(|e| stored != e) {
+            return Err(stale_gen());
+        }
+        self.generation.fetch_max(stored, Ordering::AcqRel);
+        Ok(stored)
+    }
+
+    /// Atomically commits overlay key writes/deletes together with the next configuration generation (H9 + RH5).
+    pub(crate) async fn publish_with_overlay(
+        &self,
+        entries: &[(&[u8], Option<&[u8]>)],
+        expected_gen: Option<u64>,
+    ) -> Result<u64, Answer> {
+        let Some(ref store) = self.store else {
+            return self.bump_local_gen(expected_gen);
+        };
+        let gs = Scope::host_private(GEN_INSTANCE).map_err(|e| store_unavail(format!("{e:?}")))?;
+        let os =
+            Scope::host_private(OVERLAY_INSTANCE).map_err(|e| store_unavail(format!("{e:?}")))?;
+        for _ in 0..32 {
+            let cur = store
+                .get(&gs, GEN_SCHEMA, GEN_KEY)
+                .await
+                .map_err(|e| store_unavail(format!("{e:?}")))?;
+            let stored = parse_generation(cur.as_deref()).map_err(store_unavail)?;
+            if expected_gen.is_some_and(|e| stored != e) {
+                return Err(stale_gen());
+            }
+            let next = stored.max(self.generation()).saturating_add(1);
+            let nb = next.to_string().into_bytes();
+            let mut ops = Vec::with_capacity(2 + entries.len());
+            ops.push(match cur.as_deref() {
+                Some(value) => Op::Exact {
+                    scope: &gs,
+                    schema: GEN_SCHEMA,
+                    key: GEN_KEY,
+                    value,
+                },
+                None => Op::Absent {
+                    scope: &gs,
+                    schema: GEN_SCHEMA,
+                    key: GEN_KEY,
+                },
+            });
+            ops.push(Op::Put {
+                scope: &gs,
+                schema: GEN_SCHEMA,
+                key: GEN_KEY,
+                value: &nb,
+            });
+            for &(key, val) in entries {
+                ops.push(match val {
+                    Some(value) => Op::Put {
+                        scope: &os,
+                        schema: OVERLAY_SCHEMA,
+                        key,
+                        value,
+                    },
+                    None => Op::Delete {
+                        scope: &os,
+                        schema: OVERLAY_SCHEMA,
+                        key,
+                    },
+                });
+            }
+            if store
+                .commit(&ops)
+                .await
+                .map_err(|e| if matches!(e, StoreError::Unavailable(_) | StoreError::Corrupt) { store_indet(format!("{e:?}")) } else { store_unavail(format!("{e:?}")) })?
+                == Outcome::Applied
+            {
+                self.generation.fetch_max(next, Ordering::AcqRel);
+                return Ok(next);
+            }
+        }
+        Err(store_unavail("CAS conflict after retries"))
+    }
+
+    /// Rebuilds the authoritative group overlay from Store on each CAS attempt, validates `expected_gen`,
+    /// applies `op`, atomically CAS-commits both overlay and generation, and installs `cand` directly (H7 + F7 + RH2/RH7/RM3).
+    fn mutate_cas_locked(
+        &self,
+        rows: &mut BTreeMap<String, Group>,
+        expected_gen: Option<u64>,
+        mut op: impl FnMut(&mut BTreeMap<String, Group>) -> Result<MutOut, Answer>,
+    ) -> (Answer, Option<u64>) {
+        self.mutate_cas_guarded(rows, expected_gen, None, None, |cand, _| op(cand))
+    }
+
+    fn mutate_cas_guarded(
+        &self,
+        rows: &mut BTreeMap<String, Group>,
+        expected_gen: Option<u64>,
+        keys_check: Option<&Keys>,
+        mut out_gen: Option<&mut Option<Vec<u8>>>,
+        mut op: impl FnMut(
+            &mut BTreeMap<String, Group>,
+            Option<&[busbar_engine::authn::Key]>,
+        ) -> Result<MutOut, Answer>,
+    ) -> (Answer, Option<u64>) {
+        let Some(ref store) = self.store else {
+            if expected_gen.is_some_and(|e| self.generation() != e) {
+                return (stale_gen(), None);
+            }
+            let auth = match keys_check.map(|k| k.authoritative_table_snapshot().map_err(store_unavail)).transpose() {
+                Ok(v) => v.map(|(ks, _)| ks),
+                Err(e) => return (e, None),
+            };
+            let mut cand = rows.clone();
+            return match op(&mut cand, auth.as_deref()) {
+                Ok(MutOut::Apply(st, view)) => match self.bump_local_gen(expected_gen) {
+                    Ok(next) => { *rows = cand; self.rows_dirty.store(true, Ordering::Release); (Answer::new(st, view), Some(next)) }
+                    Err(e) => (e, None),
+                },
+                Ok(MutOut::Noop(st, view)) => (Answer::new(st, view), None),
+                Err(refused) => (refused, None),
+            };
+        };
+        let base_names = crate::lock_of(&self.base).0.clone();
+        let base_rows: BTreeMap<String, Group> = rows.iter().filter(|(k, _)| base_names.iter().any(|b| b == *k)).map(|(k, v)| (k.clone(), v.clone())).collect();
+        let mut run = || -> Result<(Answer, Option<u64>), Answer> {
+            for _ in 0..32 {
+                let gen_cur = host_get_sync(store, GEN_INSTANCE, GEN_SCHEMA, GEN_KEY).map_err(store_unavail)?;
+                let stored = parse_generation(gen_cur.as_deref()).map_err(store_unavail)?;
+                if expected_gen.is_some_and(|e| stored != e) { return Err(stale_gen()); }
+                let grp_cur = host_get_sync(store, OVERLAY_INSTANCE, OVERLAY_SCHEMA, GROUPS_KEY).map_err(store_unavail)?;
+                let key_snap = keys_check.map(|k| k.authoritative_table_snapshot().map_err(store_unavail)).transpose()?;
+                let (auth_keys, key_guard_raw) = match key_snap {
+                    Some((ks, tr)) => (Some(ks), tr),
+                    None => (None, None),
+                };
+                let mut cand = base_rows.clone();
+                if let Some(ref raw) = grp_cur { decode_overlay_into(raw, &base_names, &mut cand).map_err(store_unavail)?; }
+                let (status, view) = match op(&mut cand, auth_keys.as_deref())? {
+                    MutOut::Apply(s, v) => (s, v),
+                    MutOut::Noop(s, v) => {
+                        let gen_after = host_get_sync(store, GEN_INSTANCE, GEN_SCHEMA, GEN_KEY).map_err(store_unavail)?;
+                        if gen_after != gen_cur { continue; }
+                        if *rows != cand { *rows = cand; self.rows_dirty.store(true, Ordering::Release); }
+                        self.generation.fetch_max(stored, Ordering::AcqRel);
+                        if let Some(slot) = out_gen.as_deref_mut() { *slot = gen_cur; }
+                        return Ok((Answer::new(s, v), None));
+                    }
+                };
+                let next = stored.max(self.generation()).saturating_add(1);
+                let nb = next.to_string().into_bytes();
+                let ob = encode_overlay(&cand, &base_names);
+                let writes = [
+                    (GEN_INSTANCE, GEN_SCHEMA, GEN_KEY, gen_cur.as_deref(), nb.as_slice()),
+                    (OVERLAY_INSTANCE, OVERLAY_SCHEMA, GROUPS_KEY, grp_cur.as_deref(), ob.as_slice()),
+                ];
+                let guards: Vec<HostCasGuard<'_>> = key_guard_raw.as_ref().map(|r| ("busbar.keys", "keys.v1", b"table".as_slice(), r.as_deref())).into_iter().collect();
+                if host_cas_guarded_sync(store, &guards, &writes).map_err(cas_err)? {
+                    *rows = cand;
+                    self.rows_dirty.store(true, Ordering::Release);
+                    self.generation.fetch_max(next, Ordering::AcqRel);
+                    if let Some(slot) = out_gen.as_deref_mut() { *slot = Some(nb); }
+                    return Ok((Answer::new(status, view), Some(next)));
+                }
+            }
+            Err(store_unavail("CAS conflict after retries"))
+        };
+        run().unwrap_or_else(|e| (e, None))
+    }
+
+    busbar_engine::impl_one! {
+        fn base(&self, name: &str) -> bool { crate::lock_of(&self.base).0.iter().any(|b| b == name) }
+        fn into_parts(self) -> (BTreeMap<String, Group>, BaseGroups) { (self.rows.into_inner().unwrap_or_else(PoisonError::into_inner), self.base.into_inner().unwrap_or_else(PoisonError::into_inner)) }
+        pub(crate) fn rebase(&self, source: &str) { let (next_rows, next_base) = Self::from_config(source).into_parts(); let (mut rows, mut base) = (self.rows(), crate::lock_of(&self.base)); for name in &base.0 { rows.remove(name); } rows.extend(next_rows); *base = next_base; self.rows_dirty.store(true, Ordering::Release); }
+        fn check_clear_allowed(&self, live_keys: &[busbar_engine::authn::Key], removed: &[&str]) -> Result<(), Answer> { let pins = crate::lock_of(&self.pins); for &name in removed { let p = pins.get(name).map_or(0, |(n, _)| *n); let b = live_keys.iter().filter(|k| !k.revoked && k.deleted_at.is_none() && k.group.as_deref() == Some(name)).count(); if p + b > 0 { return Err(Answer::conflict("bound_keys", format!("cannot clear groups overlay: group `{name}` still has {} bound or pinned key(s)", p + b))); } } Ok(()) }
+        pub(crate) fn clear_overlay_durable(&self, keys: &Keys, source: &str, expected_gen: Option<u64>) -> Result<(bool, u64), Answer> { let (next_rows, next_base) = Self::from_config(source).into_parts(); let (mut rows, mut base) = (self.rows(), crate::lock_of(&self.base)); let Some(ref store) = self.store else { if *rows == next_rows && *base == next_base { let g = self.generation(); return if expected_gen.is_some_and(|e| g != e) { Err(stale_gen()) } else { Ok((false, g)) }; } let removed: Vec<&str> = rows.keys().filter(|k| !next_base.0.iter().any(|b| b == *k)).map(String::as_str).collect(); let (auth_keys, _) = keys.authoritative_table_snapshot().map_err(store_unavail)?; self.check_clear_allowed(&auth_keys, &removed)?; let gen = self.bump_local_gen(expected_gen)?; (*rows, *base) = (next_rows, next_base); self.rows_dirty.store(true, Ordering::Release); return Ok((true, gen)); }; for _ in 0..32 { let gen_cur = host_get_sync(store, GEN_INSTANCE, GEN_SCHEMA, GEN_KEY).map_err(store_unavail)?; let stored = parse_generation(gen_cur.as_deref()).map_err(store_unavail)?; if expected_gen.is_some_and(|e| stored != e) { return Err(stale_gen()); } let grp_cur = host_get_sync(store, OVERLAY_INSTANCE, OVERLAY_SCHEMA, GROUPS_KEY).map_err(store_unavail)?; let raw_non_empty = grp_cur.as_deref().map(raw_overlay_non_empty).transpose().map_err(store_unavail)?.unwrap_or(false); let mut auth_rows = next_rows.clone(); if let Some(ref raw) = grp_cur { decode_overlay_into(raw, &next_base.0, &mut auth_rows).map_err(store_unavail)?; } if !raw_non_empty { let gen_after = host_get_sync(store, GEN_INSTANCE, GEN_SCHEMA, GEN_KEY).map_err(store_unavail)?; if gen_after != gen_cur { continue; } if *rows != next_rows || *base != next_base { (*rows, *base) = (next_rows, next_base); self.rows_dirty.store(true, Ordering::Release); } self.generation.fetch_max(stored, Ordering::AcqRel); return Ok((false, stored)); } let removed: Vec<&str> = auth_rows.keys().filter(|k| !next_base.0.iter().any(|b| b == *k)).map(String::as_str).collect(); let (auth_keys, table_raw) = keys.authoritative_table_snapshot().map_err(store_unavail)?; self.check_clear_allowed(&auth_keys, &removed)?; let next = stored.max(self.generation()).saturating_add(1); let nb = next.to_string().into_bytes(); let ob = encode_overlay(&next_rows, &next_base.0); let guards: Vec<HostCasGuard<'_>> = table_raw.as_ref().map(|r| ("busbar.keys", "keys.v1", b"table".as_slice(), r.as_deref())).into_iter().collect(); if host_cas_guarded_sync(store, &guards, &[(GEN_INSTANCE, GEN_SCHEMA, GEN_KEY, gen_cur.as_deref(), nb.as_slice()), (OVERLAY_INSTANCE, OVERLAY_SCHEMA, GROUPS_KEY, grp_cur.as_deref(), ob.as_slice())]).map_err(cas_err)? { (*rows, *base) = (next_rows, next_base); self.rows_dirty.store(true, Ordering::Release); self.generation.fetch_max(next, Ordering::AcqRel); return Ok((true, next)); } } Err(store_unavail("CAS conflict after retries")) }
+        pub(crate) fn route_query(&self, keys: &Keys, method: &str, route: &str, query: &str, body: &[u8]) -> Option<Answer> { if route == "/groups" { return match method { "GET" | "HEAD" => Some(self.list(query)), "POST" => Some(self.create(body, None).0), _ => None }; } let name = route.strip_prefix("/groups/").filter(|n| !n.contains('/'))?; match method { "GET" | "HEAD" => Some(self.rows().get(name).map_or_else(|| not_found(name), |g| Answer::new(200, g.view(name)))), "PUT" => Some(self.replace(name, body, None).0), "PATCH" => Some(self.patch(name, body, None).0), "DELETE" => Some(self.delete(keys, name, None).0), _ => None } }
+        pub(crate) fn route_write_checked(&self, keys: &Keys, method: &str, route: &str, body: &[u8], expected_gen: Option<u64>) -> Option<(Answer, Option<u64>)> { if route == "/groups" && method == "POST" { return Some(self.create(body, expected_gen)); } let name = route.strip_prefix("/groups/").filter(|n| !n.contains('/'))?; match method { "PUT" => Some(self.replace(name, body, expected_gen)), "PATCH" => Some(self.patch(name, body, expected_gen)), "DELETE" => Some(self.delete(keys, name, expected_gen)), _ => None } }
+        fn list(&self, query: &str) -> Answer { const PREFIX: &str = "k1.groups.."; let (limit, cursor) = match crate::parse_page_query(query, PREFIX, 200, &[]) { Ok(v) => v, Err(e) => return e }; let rows = self.rows(); let page: Vec<(&String, &Group)> = rows.iter().filter(|(n, _)| cursor.as_deref().is_none_or(|a| n.as_str() > a)).take(limit.saturating_add(1)).collect(); crate::finish_keyset_page(page, limit, PREFIX, |(n, _)| (*n).clone(), |(n, g)| g.view(n)) }
     }
 
     #[cfg(test)]
     pub(crate) fn clear_overlay(&self, source: &str) -> bool {
-        self.clear_overlay_durable(source).is_ok_and(|(c, _)| c)
+        self.clear_overlay_durable(&Keys::default(), source, None)
+            .is_ok_and(|(c, _)| c)
     }
 
-    pub(crate) fn clear_overlay_durable(&self, source: &str) -> Result<(bool, u64), Answer> {
-        let (next_rows, next_base) = Self::from_config(source).into_parts();
-        let (mut rows, mut base) = (self.rows(), crate::lock_of(&self.base));
-        let changed = *rows != next_rows || *base != next_base;
-        if !changed {
-            return Ok((false, self.generation()));
-        }
-        let gen = self.persist_cas(Some(&next_rows), &next_base.0)?;
-        (*rows, *base) = (next_rows, next_base);
-        Ok((true, gen))
-    }
-
-    /// Whether `group` exists.
     #[cfg(test)]
     pub(crate) fn exists(&self, group: &str) -> bool {
         self.rows().contains_key(group)
     }
 
-    /// The answer to `method` on `route` (below the mount) when it is a group route. `keys`: the key table a delete
-    /// counts the group's bound keys in.
     #[cfg(test)]
     pub(crate) fn route(
         &self,
@@ -459,125 +470,18 @@ impl Groups {
         self.route_query(keys, method, route, "", body)
     }
 
-    pub(crate) fn route_query(
-        &self,
-        keys: &Keys,
-        method: &str,
-        route: &str,
-        query: &str,
-        body: &[u8],
-    ) -> Option<Answer> {
-        if route == "/groups" {
-            return match method {
-                "GET" | "HEAD" => Some(self.list(query)),
-                "POST" => Some(self.create(body)),
-                _ => None,
-            };
-        }
-        let name = route
-            .strip_prefix("/groups/")
-            .filter(|n| !n.contains('/'))?;
-        match method {
-            "GET" | "HEAD" => Some(self.rows().get(name).map_or_else(
-                || not_found(name),
-                |group| Answer::new(200, group.view(name)),
-            )),
-            "PUT" => Some(self.write(name, |rows| self.replace(rows, name, body))),
-            "PATCH" => Some(self.write(name, |rows| self.patch(rows, name, body))),
-            "DELETE" => Some(self.write(name, |rows| self.delete(rows, keys, name))),
-            _ => None,
-        }
-    }
-
-    /// `GET /groups`: name-sorted groups with keyset pagination.
-    fn list(&self, query: &str) -> Answer {
-        const PREFIX: &str = "k1.groups..";
-        let (limit, cursor) = match crate::parse_page_query(query, PREFIX, 200, &[]) {
-            Ok(v) => v,
-            Err(e) => return e,
-        };
-        let rows = self.rows();
-        let mut page: Vec<(&String, &Group)> = rows
-            .iter()
-            .filter(|(name, _)| cursor.as_deref().is_none_or(|a| name.as_str() > a))
-            .take(limit.saturating_add(1))
-            .collect();
-        let more = page.len() > limit;
-        if more {
-            page.truncate(limit);
-        }
-        let next = page
-            .last()
-            .filter(|_| more)
-            .map(|(name, _)| crate::make_cursor(PREFIX, name));
-        let items: Vec<String> = page
-            .into_iter()
-            .map(|(name, group)| group.view(name))
-            .collect();
-        Answer::page_with(&items, next)
-    }
-
-    /// `POST /groups`: `{name, config}`. 201 with the group (200 when it replaced an API group of that name).
-    fn create(&self, body: &[u8]) -> Answer {
-        let Some(doc) = object(body) else {
-            return malformed("group", "expected a JSON object");
-        };
-        if let Some(k) = doc
-            .as_mapping()
-            .into_iter()
-            .flatten()
-            .filter_map(|(k, _)| k.as_str())
-            .find(|&k| k != "name" && k != "config")
-        {
-            let why = format!("unknown field `{k}`, expected `name` or `config`");
-            return malformed("group", &why);
-        }
-        let Some(name) = doc.get("name").and_then(Value::as_str) else {
-            return malformed("group", "missing field `name`");
-        };
-        if name.is_empty() || name.contains('/') {
-            return malformed("group", "invalid group `name`");
-        }
-        let Some(config) = doc.get("config") else {
-            return malformed("group", "missing field `config`");
-        };
-        let group = match Group::read(config) {
-            Ok(group) => group,
-            Err(why) => return malformed("group", &why),
-        };
-        let mut rows = self.rows();
-        if self.base(name) {
-            return base_owned(name);
-        }
-        let status = if rows.contains_key(name) { 200 } else { 201 };
-        self.install(&mut rows, name, group, status)
-    }
-
-    busbar_engine::impl_one! { fn write(&self, name: &str, op: impl FnOnce(Rows<'_>) -> Answer) -> Answer { let rows = self.rows(); if !rows.contains_key(name) { return not_found(name); } if self.base(name) { return base_owned(name); } op(rows) } }
-
-    /// `PUT /groups/{name}`: `{config}`, the whole replacement definition.
-    fn replace(&self, mut rows: Rows<'_>, name: &str, body: &[u8]) -> Answer {
-        let Some(doc) = object(body) else {
-            return malformed("group", "expected a JSON object");
-        };
-        let config = match doc.as_mapping().map(Vec::as_slice) {
-            Some([(key, config)]) if key.as_str() == Some("config") => config,
-            Some([]) => return malformed("group", "missing field `config`"),
-            _ => return malformed("group", "expected exactly the field `config`"),
-        };
-        match Group::read(config) {
-            Ok(group) => self.install(&mut rows, name, group, 200),
-            Err(why) => malformed("group", &why),
-        }
+    busbar_engine::impl_one! {
+        fn create(&self, body: &[u8], expected_gen: Option<u64>) -> (Answer, Option<u64>) { let Some(doc) = object(body) else { return (malformed("group", "expected a JSON object"), None); }; if let Some(k) = doc.as_mapping().into_iter().flatten().filter_map(|(k, _)| k.as_str()).find(|&k| k != "name" && k != "config") { return (malformed("group", &format!("unknown field `{k}`, expected `name` or `config`")), None); } let Some(name) = doc.get("name").and_then(Value::as_str) else { return (malformed("group", "missing field `name`"), None); }; if name.is_empty() || name.contains('/') { return (malformed("group", "invalid group `name`"), None); } let Some(config) = doc.get("config") else { return (malformed("group", "missing field `config`"), None); }; let group = match Group::read(config) { Ok(g) => g, Err(why) => return (malformed("group", &why), None) }; if self.base(name) { return (base_owned(name), None); } let mut rows = self.rows(); self.mutate_cas_locked(&mut rows, expected_gen, |cand| { if let Some(why) = tree_error(cand, name, &group) { return Err(Answer::refuse(400, "invalid_tree", why)); } let status = if cand.contains_key(name) { 200 } else { 201 }; let view = group.view(name); cand.insert(name.to_owned(), group.clone()); Ok(MutOut::Apply(status, view)) }) }
+        fn replace(&self, name: &str, body: &[u8], expected_gen: Option<u64>) -> (Answer, Option<u64>) { if self.base(name) { return (base_owned(name), None); } let Some(doc) = object(body) else { return (malformed("group", "expected a JSON object"), None); }; let config = match doc.as_mapping().map(Vec::as_slice) { Some([(k, c)]) if k.as_str() == Some("config") => c, Some([]) => return (malformed("group", "missing field `config`"), None), _ => return (malformed("group", "expected exactly the field `config`"), None) }; let group = match Group::read(config) { Ok(g) => g, Err(why) => return (malformed("group", &why), None) }; let mut rows = self.rows(); self.mutate_cas_locked(&mut rows, expected_gen, |cand| { if !cand.contains_key(name) { return Err(not_found(name)); } if let Some(why) = tree_error(cand, name, &group) { return Err(Answer::refuse(400, "invalid_tree", why)); } let view = group.view(name); cand.insert(name.to_owned(), group.clone()); Ok(MutOut::Apply(200, view)) }) }
     }
 
     /// `PATCH /groups/{name}`: the fields present replace their current values; `clear` names `parent` or
     /// `child_default` to remove.
-    fn patch(&self, mut rows: Rows<'_>, name: &str, body: &[u8]) -> Answer {
-        let Some(mut merged) = rows.get(name).cloned() else {
-            return not_found(name);
-        };
-        let refused = |why: &str| malformed("group patch", why);
+    fn patch(&self, name: &str, body: &[u8], expected_gen: Option<u64>) -> (Answer, Option<u64>) {
+        if self.base(name) {
+            return (base_owned(name), None);
+        }
+        let refused = |why: &str| (malformed("group patch", why), None);
         let Some(doc) = object(body) else {
             return refused("expected a JSON object");
         };
@@ -603,106 +507,76 @@ impl Groups {
             Ok(patch) => patch,
             Err(why) => return refused(why.as_str()),
         };
-        for (key, _) in &fields {
-            match key.as_str().unwrap_or_default() {
-                "parent" => merged.parent.clone_from(&patch.parent),
-                "enabled" => merged.enabled = patch.enabled,
-                "limits" => merged.limits.clone_from(&patch.limits),
-                _ => merged.child_default.clone_from(&patch.child_default),
+        let mut rows = self.rows();
+        self.mutate_cas_locked(&mut rows, expected_gen, |cand| {
+            let Some(mut merged) = cand.get(name).cloned() else {
+                return Err(not_found(name));
+            };
+            for (key, _) in &fields {
+                match key.as_str().unwrap_or_default() {
+                    "parent" => merged.parent.clone_from(&patch.parent),
+                    "enabled" => merged.enabled = patch.enabled,
+                    "limits" => merged.limits.clone_from(&patch.limits),
+                    _ => merged.child_default.clone_from(&patch.child_default),
+                }
             }
-        }
-        for word in clear {
-            if word == "parent" {
-                merged.parent = None;
-            } else {
-                merged.child_default = None;
+            for word in &clear {
+                if *word == "parent" {
+                    merged.parent = None;
+                } else {
+                    merged.child_default = None;
+                }
             }
-        }
-        self.install(&mut rows, name, merged, 200)
+            if let Some(why) = tree_error(cand, name, &merged) {
+                return Err(Answer::refuse(400, "invalid_tree", why));
+            }
+            let view = merged.view(name);
+            cand.insert(name.to_owned(), merged);
+            Ok(MutOut::Apply(200, view))
+        })
     }
 
     /// `DELETE /groups/{name}`: 204; refused while a live key is bound to it or another group names it as parent.
-    fn delete(&self, mut rows: Rows<'_>, keys: &Keys, name: &str) -> Answer {
-        let pins = crate::lock_of(&self.pins).get(name).map_or(0, |&(n, _)| n);
-        let bound = pins
-            + keys
-                .list()
-                .iter()
-                .filter(|k| {
-                    !k.revoked && k.deleted_at.is_none() && k.group.as_deref() == Some(name)
-                })
-                .count();
-        if bound > 0 {
-            return Answer::conflict("bound_keys", format!("cannot delete group `{name}`: {bound} key(s) are still bound to it; rebind those keys to another group (PATCH /api/v1/admin/keys/{{id}} with `group`) or delete them first"));
+    fn delete(&self, keys: &Keys, name: &str, expected_gen: Option<u64>) -> (Answer, Option<u64>) {
+        if self.base(name) {
+            return (base_owned(name), None);
         }
-        let errors: Vec<String> = rows
-            .iter()
-            .filter(|(_, g)| g.parent.as_deref() == Some(name))
-            .map(|(c, _)| format!("group `{c}` names unknown parent `{name}`"))
-            .collect();
-        if !errors.is_empty() {
-            return Answer::conflict("still_parent", format!("cannot delete group `{name}`: {} (re-parent or remove the referencing group first)", errors.join("; ")));
-        }
-        let base_names = crate::lock_of(&self.base).0.clone();
-        let mut cand = rows.clone();
-        cand.remove(name);
-        if let Err(err) = self.persist_cas(Some(&cand), &base_names) {
-            return err;
-        }
-        rows.remove(name);
-        Answer::new(204, "")
-    }
-
-    /// Installs `group` as `name` when the tree stays whole (every parent defined, no cycle); `status` and the
-    /// group's view on success.
-    fn install(
-        &self,
-        rows: &mut BTreeMap<String, Group>,
-        name: &str,
-        group: Group,
-        status: u16,
-    ) -> Answer {
-        if let Some(why) = tree_error(rows, name, &group) {
-            return Answer::refuse(400, "invalid_tree", why);
-        }
-        let view = group.view(name);
-        let base_names = crate::lock_of(&self.base).0.clone();
-        let mut cand = rows.clone();
-        cand.insert(name.to_owned(), group.clone());
-        if let Err(err) = self.persist_cas(Some(&cand), &base_names) {
-            return err;
-        }
-        rows.insert(name.to_owned(), group);
-        Answer::new(status, view)
-    }
-
-    /// The groups as the engine's ledger judges them: each one's parent and limits, and the frozen ones' names.
-    pub(crate) fn metered(&self) -> (Vec<busbar_config::Group>, Vec<String>) {
-        let (rows, base) = (self.rows(), crate::lock_of(&self.base));
-        let (mut groups, mut frozen) = (base.1.clone(), base.2.clone());
-        for (name, group) in &*rows {
-            if base.0.iter().any(|b| b == name) {
-                continue;
+        let mut rows = self.rows();
+        self.mutate_cas_guarded(&mut rows, expected_gen, Some(keys), None, |cand, auth| {
+            if !cand.contains_key(name) {
+                return Err(not_found(name));
             }
-            if !group.enabled {
-                frozen.push(name.clone());
+            let pins = crate::lock_of(&self.pins).get(name).map_or(0, |(n, _)| *n);
+            let bound = pins
+                + auth
+                    .unwrap_or(&[])
+                    .iter()
+                    .filter(|k| {
+                        !k.revoked && k.deleted_at.is_none() && k.group.as_deref() == Some(name)
+                    })
+                    .count();
+            if bound > 0 {
+                return Err(Answer::conflict("bound_keys", format!("cannot delete group `{name}`: {bound} key(s) are still bound to it; rebind those keys to another group (PATCH /api/v1/admin/keys/{{id}} with `group`) or delete them first")));
             }
-            let limits = group
-                .limits
+            let errors: Vec<String> = cand
                 .iter()
-                .filter_map(|v| busbar_config::Limit::of_view(v))
+                .filter(|(_, g)| g.parent.as_deref() == Some(name))
+                .map(|(c, _)| format!("group `{c}` names unknown parent `{name}`"))
                 .collect();
-            groups.push(busbar_config::Group {
-                name: name.clone(),
-                parent: group.parent.clone(),
-                limits,
-            });
-        }
-        (groups, frozen)
+            if !errors.is_empty() {
+                return Err(Answer::conflict("still_parent", format!("cannot delete group `{name}`: {} (re-parent or remove the referencing group first)", errors.join("; "))));
+            }
+            cand.remove(name);
+            Ok(MutOut::Apply(204, String::new()))
+        })
     }
 
     busbar_engine::impl_one! {
-        fn unpin_locked(&self, name: &str, commit: bool) -> (usize, bool) { let mut pins = crate::lock_of(&self.pins); let (count, auto) = pins.remove(name).unwrap_or((0, false)); let (auto, next) = (auto && !commit, count.saturating_sub(1)); if next > 0 { pins.insert(name.to_owned(), (next, auto)); } (next, next == 0 && auto) }
+        /// Serializes group projection capture and ledger installation under the group locks so concurrent writes never regress enforcement.
+        pub(crate) fn publish_to(&self, ledger: &busbar_engine::audit::Ledger) { if !self.rows_dirty.load(Ordering::Acquire) && self.generation() == ledger.generation() { return; } let (rows, base) = (self.rows(), crate::lock_of(&self.base)); let generation = self.generation(); if !self.rows_dirty.load(Ordering::Acquire) && generation == ledger.generation() { return; } self.rows_dirty.store(false, Ordering::Release); let (groups, frozen) = metered_from(&rows, &base); ledger.govern(generation, groups, frozen); }
+        #[cfg(test)]
+        pub(crate) fn metered(&self) -> (Vec<busbar_config::Group>, Vec<String>) { let (rows, base) = (self.rows(), crate::lock_of(&self.base)); metered_from(&rows, &base) }
+        fn unpin_locked(&self, name: &str, commit: bool) -> (usize, Option<Group>) { let mut pins = crate::lock_of(&self.pins); let (count, auto) = pins.remove(name).unwrap_or((0, None)); let (auto, next) = (if commit { None } else { auto }, count.saturating_sub(1)); if next > 0 { pins.insert(name.to_owned(), (next, auto)); (next, None) } else { (0, auto) } }
     }
 
     /// A mint's group: `Ok(true)` when `group` is to be auto-provisioned as a leaf under `parent`, `Ok(false)` when it
@@ -719,46 +593,63 @@ impl Groups {
         parent: Option<&str>,
     ) -> Result<GroupPin<'_>, Answer> {
         let mut rows = self.rows();
-        let created = plan_in(&rows, group, parent)?;
-        if created {
-            let parent = parent.unwrap_or_default();
-            let (mut template, mut at) = (None, Some(parent));
-            for _ in 0..=rows.len() {
-                let Some(ancestor) = at.take().and_then(|name| rows.get(name)) else {
-                    break;
-                };
-                if let Some(limits) = &ancestor.child_default {
-                    template = Some(limits.clone());
-                    break;
+        let (mut created, mut provisioned_group, mut gen_raw) = (false, None, None);
+        let (res, _) = self.mutate_cas_guarded(&mut rows, None, None, Some(&mut gen_raw), |cand, _| {
+            let need = plan_in(cand, group, parent)?;
+            created = need;
+            if need {
+                let p = parent.unwrap_or_default();
+                let (mut template, mut at) = (None, Some(p));
+                for _ in 0..=cand.len() {
+                    let Some(ancestor) = at.take().and_then(|name| cand.get(name)) else {
+                        break;
+                    };
+                    if let Some(limits) = &ancestor.child_default {
+                        template = Some(limits.clone());
+                        break;
+                    }
+                    at = ancestor.parent.as_deref();
                 }
-                at = ancestor.parent.as_deref();
+                let created_group = Group {
+                    parent: Some(p.to_owned()),
+                    limits: template.unwrap_or_default(),
+                    ..Group::default()
+                };
+                provisioned_group = Some(created_group.clone());
+                cand.insert(group.to_owned(), created_group);
+                Ok(MutOut::Apply(201, String::new()))
+            } else {
+                provisioned_group = None;
+                Ok(MutOut::Noop(200, String::new()))
             }
-            let created_group = Group {
-                parent: Some(parent.to_owned()),
-                limits: template.unwrap_or_default(),
-                ..Group::default()
-            };
-            let base_names = crate::lock_of(&self.base).0.clone();
-            let mut cand = rows.clone();
-            cand.insert(group.to_owned(), created_group.clone());
-            self.persist_cas(Some(&cand), &base_names)?;
-            rows.insert(group.to_owned(), created_group);
+        });
+        if res.status >= 300 {
+            return Err(res);
         }
         let mut pins = crate::lock_of(&self.pins);
-        let entry = pins.entry(group.to_owned()).or_insert((0, false));
+        let entry = pins.entry(group.to_owned()).or_insert((0, None));
         entry.0 += 1;
-        entry.1 |= created;
+        if let Some(cg) = provisioned_group {
+            entry.1 = Some(cg);
+        }
         Ok(GroupPin {
             groups: self,
             name: group.to_owned(),
             provisioned: created,
+            gen_raw,
             released: false,
         })
     }
 
     busbar_engine::impl_one! {
+        #[cfg(test)]
         pub(crate) fn provision(&self, group: &str, parent: &str) -> Result<bool, Answer> { let pin = self.acquire_for_mint(group, Some(parent))?; let ok = pin.provisioned; pin.commit(); Ok(ok) }
+        pub(crate) fn drain_pending_rollbacks(&self, keys: &Keys) { let todo: Vec<(String, Group)> = crate::lock_of(&self.pending_rollbacks).iter().map(|(k, v)| (k.clone(), v.clone())).collect(); if todo.is_empty() { return; } let mut rows = self.rows(); for (name, expected) in todo { if crate::lock_of(&self.pins).get(&name).is_some_and(|(n, _)| *n > 0) { continue; } let (res, _) = self.mutate_cas_guarded(&mut rows, None, Some(keys), None, |cand, auth| { let ks = auth.unwrap_or(&[]); if cand.get(&name) != Some(&expected) || cand.values().any(|g| g.parent.as_deref() == Some(name.as_str())) || ks.iter().any(|k| k.deleted_at.is_none() && k.group.as_deref() == Some(name.as_str())) { return Ok(MutOut::Noop(200, String::new())); } cand.remove(&name); if cand.iter().any(|(n, g)| tree_error(cand, n, g).is_some()) { return Ok(MutOut::Noop(200, String::new())); } Ok(MutOut::Apply(204, String::new())) }); if res.status < 300 { crate::lock_of(&self.pending_rollbacks).remove(&name); } } }
     }
+}
+
+busbar_engine::impl_one! {
+    fn metered_from(rows: &BTreeMap<String, Group>, base: &BaseGroups) -> (Vec<busbar_config::Group>, Vec<String>) { let (mut groups, mut frozen) = (base.1.clone(), base.2.clone()); for (name, group) in rows { if base.0.iter().any(|b| b == name) { continue; } if !group.enabled { frozen.push(name.clone()); } let limits = group.limits.iter().filter_map(|v| busbar_config::Limit::of_view(v)).collect(); groups.push(busbar_config::Group { name: name.clone(), parent: group.parent.clone(), limits }); } (groups, frozen) }
 }
 
 fn plan_in(
@@ -1074,13 +965,13 @@ mod tests {
             .expect("mint B validates and pins leaf");
         assert!(!pin_b.provisioned);
         // Mint A fails and rolls back while Mint B is still in flight -> leaf MUST remain.
-        pin_a.rollback(&keys);
+        pin_a.rollback(&keys).expect("rollback a");
         assert!(
             groups.exists("leaf"),
             "leaf must not be deleted while Mint B holds an in-flight pin"
         );
         // Mint B ALSO fails and rolls back -> last pin drops on uncommitted auto-provisioned leaf -> removed!
-        pin_b.rollback(&keys);
+        pin_b.rollback(&keys).expect("rollback b");
         assert!(
             !groups.exists("leaf"),
             "leaf must be cleaned up when both concurrent mints fail"
@@ -1090,14 +981,14 @@ mod tests {
             .acquire_for_mint("leaf-ok", Some("team-a"))
             .expect("a2");
         let pin_b2 = groups.acquire_for_mint("leaf-ok", None).expect("b2");
-        pin_a2.rollback(&keys);
+        pin_a2.rollback(&keys).expect("rollback a2");
         pin_b2.commit();
         assert!(groups.exists("leaf-ok"), "committed leaf must stay");
         // Standalone rollback with no remaining pin/key/child removes the leaf.
         let pin_c = groups
             .acquire_for_mint("leaf-2", Some("team-a"))
             .expect("mint C provisions leaf-2");
-        pin_c.rollback(&keys);
+        pin_c.rollback(&keys).expect("rollback c");
         assert!(
             !groups.exists("leaf-2"),
             "unreferenced provisioned leaf rolls back cleanly"

@@ -40,25 +40,9 @@ const METHODS: [(u32, &str); 5] = [
     (1 << 5, "DELETE"),
 ];
 
-/// rc1's `plane_kind`: the key folded to the kind grammar (lower-case alphanumerics and `_`, at most 32, a letter
-/// first).
+/// Shared canonical plane kind identifier (busbar-engine::audit::plane_kind).
 fn kind_of(key: &str) -> String {
-    let mut id: String = key
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() {
-                c.to_ascii_lowercase()
-            } else {
-                '_'
-            }
-        })
-        .take(32)
-        .collect();
-    if !id.starts_with(|c: char| c.is_ascii_lowercase()) {
-        id.insert(0, 'p');
-        id.truncate(32);
-    }
-    id
+    busbar_engine::audit::plane_kind(key)
 }
 
 /// The plane kinds of the linked `images`, in table order.
@@ -113,7 +97,7 @@ fn record_attributes(attributes: &[(String, &'static str)], out: &mut String) {
     out.push_str(r#"},"additionalProperties":false}"#);
 }
 
-/// A quoted strong entity tag of `text`: the first 32 hex digits of its SHA-256.
+// A quoted strong entity tag of `text`: the first 32 hex digits of its SHA-256.
 busbar_engine::impl_one! { fn etag(text: &str) -> String { quote(&format!("\"{}\"", hex(&busbar_crypto::sha256(text.as_bytes())).get(..32).unwrap_or_default())) } }
 
 /// The opened serving of `plane` in the generation in force.

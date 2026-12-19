@@ -298,10 +298,6 @@ version = "0.3.4"
 criteria = "safe-to-deploy"
 
 [[exemptions.granit-parser]]
-version = "2.1.0"
-criteria = "safe-to-deploy"
-
-[[exemptions.granit-parser]]
 version = "3.1.0"
 criteria = "safe-to-deploy"
 notes = "DEP-5 coordinator exemption for the published crates.io granit-parser 3.1.0 under serde-saphyr (the settled YAML stack, DEP-3), which carries the serde_yaml-compatibility parser option busbar formerly took from the MattJackson fork. Tracking: GetBusbar/busbar#429. No self-audit is claimed."
@@ -670,10 +666,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.serde]]
 version = "1.0.229"
-criteria = "safe-to-deploy"
-
-[[exemptions.serde-saphyr]]
-version = "2.1.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.serde-saphyr]]

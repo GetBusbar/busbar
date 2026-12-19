@@ -5,10 +5,10 @@
 //! one before it, read by `GET /audit` in rc1's `AuditEntry` and `AuditPageView` shapes. Held in memory for the
 //! process's life (the memory store's lifetime), oldest first.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::Write as _;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, RwLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock};
 
 use busbar_plugin_sdk::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
 
@@ -20,14 +20,18 @@ const ROWS_MAX: usize = 100_000;
 /// rc1's list page size, by default and at most.
 const LIMIT_DEFAULT: usize = 200;
 const LIMIT_MAX: usize = 1000;
+const CURSOR_MAX: usize = 11 * 1024;
+const CURSOR_KEYS_MAX: usize = 16;
 /// The hash the first row chains from.
 #[cfg(test)]
 const GENESIS: &str = "";
 
 /// One row: its position, and its `AuditEntry` text without the closing brace (the hash names the text).
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Row {
     seq: u64,
+    at_ms: u64,
+    hash: String,
     chain: String,
     action: String,
     resource: String,
@@ -48,141 +52,344 @@ struct AuditFilter {
 }
 
 impl Row {
-    /// Whether the filters admit the row: `action` names its action or its family (`key` admits `key.create`),
-    /// plus `resource`, `chain`, `severity`, `kind`, and `instance`.
+    // Whether the filters admit the row: `action` names its action or its family (`key` admits `key.create`),
+    // plus `resource`, `chain`, `severity`, `kind`, and `instance`.
     impl_one! {
         fn admitted(&self, f: &AuditFilter) -> bool { let family = f.actions.as_ref().is_none_or(|wants| wants.iter().any(|want| self.action == *want || self.action.strip_prefix(want.as_str()).is_some_and(|rest| rest.starts_with('.')))); family && f.resource.as_deref().is_none_or(|want| self.resource == want) && f.chain.as_deref().is_none_or(|want| self.chain == want) && f.severity.as_deref().is_none_or(|want| self.severity == want) && f.kind.as_deref().is_none_or(|want| self.kind == want) && f.instance.as_deref().is_none_or(|want| self.instance == want) }
     }
 }
 
-/// The position an audit stream's `Last-Event-ID` (or an `/audit` cursor) names: the row it follows.
 impl_one! {
-    pub fn audit_position(id: &str) -> Option<u64> { id.strip_prefix("a1.")?.parse().ok() }
+    /// The position an audit stream's `Last-Event-ID` (or an `/audit` cursor) names: `a1.<chain>.<seq>`.
+    pub fn audit_position(id: &str) -> Option<u64> { let (c, s) = id.strip_prefix("a1.")?.rsplit_once('.')?; (!c.is_empty()).then(|| s.parse().ok()).flatten() }
+    /// Parses a chain-bound audit position `a1.<chain>.<seq>`, distinguishing malformed syntax from another chain (`cursor_mismatch`).
+    pub fn audit_position_for(id: &str, expected_chain: &str) -> Result<u64, (&'static str, &'static str)> { let bad = ("malformed_cursor", "invalid pagination cursor"); let (c, s) = id.strip_prefix("a1.").and_then(|r| r.rsplit_once('.')).ok_or(bad)?; if c.is_empty() { return Err(bad); } let seq = s.parse::<u64>().map_err(|_| bad)?; if c != expected_chain { return Err(("cursor_mismatch", "cursor belongs to another audit chain")); } Ok(seq) }
+    fn sha256_hex(bytes: &[u8]) -> String { busbar_plugin_sdk::codec::hex_lower(&busbar_crypto::sha256(bytes)) }
 }
 
 pub(crate) const AUDIT_STORE_INSTANCE: &str = "busbar.audit-journal";
 const AUDIT_STORE_SCHEMA: &str = "journal.v1";
+const AUDIT_CHAINS_SCHEMA: &str = "journal.chains.v1";
+const BOOT_NODE_INSTANCE: &str = "busbar.boot";
+const BOOT_NODE_SCHEMA: &str = "busbar.node.v1";
 
-impl_one! { fn sha256_hex(bytes: &[u8]) -> String { busbar_plugin_sdk::codec::hex_lower(&busbar_crypto::sha256(bytes)) } }
+/// Retained staged append after an uncertain Store outcome so a retry reconciles the exact row before allocating a new seq.
+#[derive(Clone, Debug)]
+struct PendingWrite {
+    at_ms: u64,
+    prev_seq: u64,
+    prev_hash: String,
+    schema: String,
+    key: [u8; 8],
+    bytes: Vec<u8>,
+    row: Row,
+    hash: String,
+    stable_retry: bool,
+}
 
-/// The rows, and the hash of the newest.
+#[derive(Clone, Debug)]
+struct OwnedAdminRow {
+    action: String,
+    resource: String,
+    outcome: String,
+    actor: String,
+    request_id: Option<String>,
+    idempotency_key: Option<String>,
+    kind: Option<String>,
+    instance: Option<String>,
+    data: String,
+    severity: Option<String>,
+    message: String,
+}
+
+impl OwnedAdminRow {
+    impl_one! {
+        fn from_ref(r: &AdminRow<'_>) -> Self { Self { action: r.action.to_owned(), resource: r.resource.to_owned(), outcome: r.outcome.to_owned(), actor: r.actor.to_owned(), request_id: r.request_id.map(str::to_owned), idempotency_key: r.idempotency_key.map(str::to_owned), kind: r.kind.map(str::to_owned), instance: r.instance.map(str::to_owned), data: r.data.to_owned(), severity: r.severity.map(str::to_owned), message: r.message.to_owned() } }
+        fn as_ref(&self) -> AdminRow<'_> { AdminRow { action: &self.action, resource: &self.resource, outcome: &self.outcome, actor: &self.actor, request_id: self.request_id.as_deref(), idempotency_key: self.idempotency_key.as_deref(), kind: self.kind.as_deref(), instance: self.instance.as_deref(), data: &self.data, severity: self.severity.as_deref(), message: &self.message } }
+    }
+}
+
+enum JournalReply {
+    Sync(std::sync::mpsc::SyncSender<Result<(u64, u64, String), String>>),
+    Async(tokio::sync::oneshot::Sender<Result<(u64, u64, String), String>>),
+}
+
+impl JournalReply {
+    impl_one! { fn send(self, res: Result<(u64, u64, String), String>) { match self { Self::Sync(tx) => { let _ = tx.send(res); } Self::Async(tx) => { let _ = tx.send(res); } } } }
+}
+
+struct JournalReq {
+    row: OwnedAdminRow,
+    logical_id: Option<u64>,
+    reply: JournalReply,
+}
+
+const JOURNAL_QUEUE_MAX: usize = 1024;
+
+enum JournalCmd {
+    Append(Box<JournalReq>),
+    Drain(std::sync::mpsc::SyncSender<Result<(), String>>),
+}
+
+#[derive(Default)]
+struct JournalQueue {
+    state: Mutex<(VecDeque<JournalCmd>, bool)>,
+    not_empty: Condvar,
+    not_full: Condvar,
+    async_space: tokio::sync::Notify,
+}
+
+impl JournalQueue {
+    impl_one! {
+        fn close(&self) { lock(&self.state).1 = true; self.not_empty.notify_all(); self.not_full.notify_all(); self.async_space.notify_waiters(); }
+        fn pop(&self) -> Option<JournalCmd> { let mut g = lock(&self.state); while g.0.is_empty() && !g.1 { g = self.not_empty.wait(g).unwrap_or_else(std::sync::PoisonError::into_inner); } let item = g.0.pop_front()?; drop(g); self.not_full.notify_one(); self.async_space.notify_one(); Some(item) }
+        fn push_sync(&self, cmd: JournalCmd) -> Result<(), String> { let mut g = lock(&self.state); while g.0.len() >= JOURNAL_QUEUE_MAX && !g.1 { g = self.not_full.wait(g).unwrap_or_else(std::sync::PoisonError::into_inner); } if g.1 { return Err("audit journal worker stopped".to_owned()); } g.0.push_back(cmd); self.not_empty.notify_one(); Ok(()) }
+        fn push_deadline(&self, cmd: JournalCmd, deadline: std::time::Instant) -> Result<(), String> { let mut g = lock(&self.state); while g.0.len() >= JOURNAL_QUEUE_MAX && !g.1 { let left = deadline.saturating_duration_since(std::time::Instant::now()); if left.is_zero() { return Err("audit journal shutdown timed out while enqueuing barrier".to_owned()); } g = self.not_full.wait_timeout(g, left).unwrap_or_else(std::sync::PoisonError::into_inner).0; } if g.1 { return Err("audit journal worker stopped".to_owned()); } g.0.push_back(cmd); self.not_empty.notify_one(); Ok(()) }
+    }
+
+    async fn push_async(&self, cmd: JournalCmd) -> Result<(), String> {
+        let mut cmd = Some(cmd);
+        loop {
+            let notified = self.async_space.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            {
+                let mut g = lock(&self.state);
+                if g.1 { return Err("audit journal worker stopped".to_owned()); }
+                if g.0.len() < JOURNAL_QUEUE_MAX {
+                    if let Some(c) = cmd.take() { g.0.push_back(c); }
+                    self.not_empty.notify_one();
+                    return Ok(());
+                }
+            }
+            notified.await;
+        }
+    }
+}
+
+struct JournalWorker {
+    queue: Arc<JournalQueue>,
+    done: Arc<(Mutex<bool>, Condvar)>,
+    timed_out: Arc<AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl std::fmt::Debug for JournalWorker {
+    impl_one! { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("JournalWorker") } }
+}
+
+impl Drop for JournalWorker {
+    impl_one! { fn drop(&mut self) { self.queue.close(); if let Some(h) = self.handle.take() { if !self.timed_out.load(Ordering::Acquire) { let _ = h.join(); } } } }
+}
+
+#[derive(Default)]
+struct CursorKeys(Mutex<Vec<[u8; 32]>>);
+impl std::fmt::Debug for CursorKeys {
+    impl_one! { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("CursorKeys(<redacted>)") } }
+}
+
 #[derive(Debug, Default)]
-pub(super) struct Journal {
+struct JournalCore {
     rows: Mutex<(VecDeque<Row>, u64, String)>,
-    write_lock: tokio::sync::Mutex<()>,
     chain: RwLock<String>,
     store: Mutex<Option<Arc<CoreStore>>>,
+    next_op_id: AtomicU64,
+    pending_writes: Mutex<BTreeMap<u64, PendingWrite>>,
+    reconciled_receipts: Mutex<BTreeMap<u64, (u64, u64, String)>>,
+    unresolved_err: Mutex<Option<String>>,
     dirty_gen: AtomicU64,
     synced_gen: AtomicU64,
     notify: tokio::sync::Notify,
+    cursor_keys: CursorKeys,
+    cursor_key_configured: AtomicBool,
 }
 
-fn fold_resync_row(
-    state: &mut (VecDeque<Row>, u64, String),
-    last_known: u64,
-    kb: &[u8],
-    vb: &[u8],
-) -> Result<(), String> {
-    let seq = <[u8; 8]>::try_from(kb)
-        .map(u64::from_be_bytes)
-        .map_err(|_| format!("corrupt audit journal key length {}", kb.len()))?;
-    if seq <= last_known {
-        return Ok(());
-    }
-    let (row, hash) = parse_stored_row(kb, vb, &state.2)?;
-    if row.seq <= state.1 {
-        return Err(format!("corrupt audit journal: seq {}", row.seq));
-    }
-    push_row(state, row, hash);
-    Ok(())
+/// The rows, and the hash of the newest, backed by a dedicated writer worker when durable Store is attached.
+#[derive(Debug, Default)]
+pub(super) struct Journal {
+    core: Arc<JournalCore>,
+    worker: Mutex<Option<JournalWorker>>,
 }
 
-impl Journal {
+impl_one! {
+    fn fold_resync_row(expected_chain: &str, state: &mut (VecDeque<Row>, u64, String), last_known: u64, kb: &[u8], vb: &[u8]) -> Result<(), String> { let seq = <[u8; 8]>::try_from(kb).map(u64::from_be_bytes).map_err(|_| format!("corrupt audit journal key length {}", kb.len()))?; if seq <= last_known { return Ok(()); } let (row, hash) = parse_stored_row(expected_chain, kb, vb, &state.2)?; if row.seq <= state.1 { return Err(format!("corrupt audit journal: seq {}", row.seq)); } push_row(state, row, hash); Ok(()) }
+    fn random_cursor_key() -> Result<[u8; 32], (&'static str, String)> { busbar_crypto::random::<32>().map_err(|_| ("store_unavailable", "CSPRNG unavailable for audit cursor key".to_owned())) }
+    fn discover_boot_roster(store: &Arc<CoreStore>) -> Result<(BTreeSet<String>, BTreeSet<String>, usize), String> { let store = Arc::clone(store); block_on(move || async move { let now = store.now().await.map_err(|e| format!("store clock: {e:?}"))?.saturating_mul(1000); let init = (BTreeSet::new(), BTreeMap::new(), BTreeMap::new(), BTreeSet::new()); let (all, claims, leases, stops) = st::host_scan_fold(&store, BOOT_NODE_INSTANCE, BOOT_NODE_SCHEMA, init, |(all, claims, leases, stops), kb, vb| { if let Some(rest) = kb.strip_prefix(b"claim:") { if let Ok(s) = std::str::from_utf8(rest) { if !s.is_empty() { all.insert(s.to_owned()); if let Some(a) = super::restart::Assignment::parse(vb) { claims.insert(s.to_owned(), (a.id, a.epoch, a.writer)); } } } } else if kb.starts_with(b"stable:") { if let Ok(s) = std::str::from_utf8(vb) { if !s.is_empty() { all.insert(s.to_owned()); } } } else if let Some(rest) = kb.strip_prefix(b"stop:") { if let Ok(id) = <[u8; 8]>::try_from(rest).map(u64::from_be_bytes) { stops.insert(id); } } else if let Some(rest) = kb.strip_prefix(b"writer:") { if rest.len() == 24 { if let (Ok(ep), Ok(wr)) = (<[u8; 8]>::try_from(&rest[..8]).map(u64::from_be_bytes), <[u8; 16]>::try_from(&rest[8..24])) { if let Some(exp) = super::restart::lease_expiry(vb) { leases.insert((ep, wr), exp); } } } } Ok(()) }).await?; let (mut active, mut live) = (BTreeSet::new(), 0usize); for (ch, (id, ep, wr)) in claims { if !stops.contains(&id) && leases.get(&(ep, wr)).is_some_and(|&exp| exp > now) { active.insert(ch); live += 1; } } Ok((all, active, live)) }) }
+    fn register_chain_sync(store: &Arc<CoreStore>, chain: &str) -> Result<(), String> { match st::host_cas_batch_sync(store, &[(AUDIT_STORE_INSTANCE, AUDIT_CHAINS_SCHEMA, chain.as_bytes(), None, b"1")]) { Ok(true) => Ok(()), Ok(false) => if st::host_get_sync(store, AUDIT_STORE_INSTANCE, AUDIT_CHAINS_SCHEMA, chain.as_bytes())?.is_some() { Ok(()) } else { Err(format!("failed to confirm audit chain `{chain}` registration")) }, Err(why) => if matches!(st::host_get_sync(store, AUDIT_STORE_INSTANCE, AUDIT_CHAINS_SCHEMA, chain.as_bytes()), Ok(Some(_))) { Ok(()) } else { Err(format!("failed to register audit chain `{chain}`: {why}")) } } }
+}
+
+impl JournalCore {
     impl_one! {
+        fn alloc_op_id(&self) -> u64 { self.next_op_id.fetch_add(1, Ordering::Relaxed).saturating_add(1) }
         fn rows(&self) -> MutexGuard<'_, (VecDeque<Row>, u64, String)> { lock(&self.rows) }
-        pub(super) fn mark_dirty(&self) { self.dirty_gen.fetch_add(1, Ordering::AcqRel); }
+        fn mark_dirty(&self) { self.dirty_gen.fetch_add(1, Ordering::AcqRel); }
         fn is_dirty(&self) -> bool { self.dirty_gen.load(Ordering::Acquire) != self.synced_gen.load(Ordering::Acquire) }
         fn resync_if_dirty(&self) -> Result<(), String> { if !self.is_dirty() { return Ok(()); } block_on(move || self.resync_if_dirty_async()) }
-        pub(super) fn set_chain_name(&self, name: &str) { let mut guard = super::write(&self.chain); guard.clear(); guard.push_str(name); }
+        fn set_chain_name(&self, name: &str) { let mut guard = super::write(&self.chain); guard.clear(); guard.push_str(name); }
+        fn chain_name(&self) -> String { let g = super::read(&self.chain); if g.is_empty() { "admin".to_owned() } else { g.clone() } }
+        fn has_store(&self) -> bool { lock(&self.store).is_some() }
+        fn resync_prep(&self) -> Option<(u64, Arc<CoreStore>, String, String, u64, String)> { if !self.is_dirty() { return None; } let gen = self.dirty_gen.load(Ordering::Acquire); let Some(store) = lock(&self.store).clone() else { self.synced_gen.fetch_max(gen, Ordering::Release); return None; }; let chain = self.chain_name(); let schema = format!("{AUDIT_STORE_SCHEMA}.{chain}"); let g = self.rows(); Some((gen, store, chain, schema, g.1, g.2.clone())) }
+        fn record_unresolved(&self, msg: &str) { let mut g = lock(&self.unresolved_err); if g.is_none() { *g = Some(msg.to_owned()); } }
+        fn commit_staged(&self, prev_seq: u64, prev_hash: &str, row: Row, hash: String, has_store: bool) { let mut guard = self.rows(); if guard.1 == prev_seq && guard.2 == prev_hash { push_row(&mut guard, row, hash); drop(guard); self.notify.notify_waiters(); } else if has_store { self.mark_dirty(); } }
     }
 
-    fn apply_resync(&self, added: VecDeque<Row>, gen: u64) -> Result<(), String> {
-        let mut guard = self.rows();
-        let mut added_any = false;
-        for row in added {
-            if row.seq <= guard.1 {
-                continue;
-            }
-            let h = verify_row_body(
-                &row.text,
-                row.seq,
-                Some(&guard.2),
-                Some((&row.chain, &row.action, &row.resource)),
-            )?;
-            push_row(&mut guard, row, h);
-            added_any = true;
-        }
-        self.synced_gen.fetch_max(gen, Ordering::Release);
-        drop(guard);
-        if added_any {
-            self.notify.notify_waiters();
-        }
-        Ok(())
-    }
-
-    fn resync_prep(&self) -> Option<(u64, Arc<CoreStore>, String, u64, String)> {
-        if !self.is_dirty() {
-            return None;
-        }
-        let gen = self.dirty_gen.load(Ordering::Acquire);
-        let Some(store) = lock(&self.store).clone() else {
-            self.synced_gen.fetch_max(gen, Ordering::Release);
-            return None;
-        };
-        let schema = format!("{AUDIT_STORE_SCHEMA}.{}", self.chain_name());
-        let g = self.rows();
-        Some((gen, store, schema, g.1, g.2.clone()))
+    impl_one! {
+        fn apply_resync(&self, added: VecDeque<Row>, gen: u64) -> Result<(), String> { let mut guard = self.rows(); let mut added_any = false; for row in added { if row.seq <= guard.1 { continue; } let meta = Some((row.chain.as_str(), row.action.as_str(), row.resource.as_str())); let (h, _, _, _, _) = verify_row_body(&row.text, row.seq, Some(&guard.2), meta)?; push_row(&mut guard, row, h); added_any = true; } self.synced_gen.fetch_max(gen, Ordering::Release); drop(guard); if added_any { self.notify.notify_waiters(); } Ok(()) }
+        fn attach_store(&self, store: Arc<CoreStore>) -> Result<(), String> { let chain = self.chain_name(); let schema = format!("{AUDIT_STORE_SCHEMA}.{chain}"); let exp_chain = chain.clone(); let (scanned, scanned_last, scanned_head) = st::host_scan_fold_sync(&store, AUDIT_STORE_INSTANCE, &schema, (VecDeque::new(), 0u64, String::new()), move |state, kb, vb| fold_resync_row(&exp_chain, state, 0, kb, vb))?; let mut rows = self.rows(); let (held, last, head) = &mut *rows; for row in scanned { if held.len() >= ROWS_MAX { held.pop_front(); } held.push_back(row); } *last = (*last).max(scanned_last); if !scanned_head.is_empty() { *head = scanned_head; } drop(rows); register_chain_sync(&store, &chain)?; if let Ok((hist, _, _)) = discover_boot_roster(&store) { for name in hist { if name != chain { let sch = format!("{AUDIT_STORE_SCHEMA}.{name}"); if let Ok(Some(_)) = st::host_get_sync(&store, AUDIT_STORE_INSTANCE, &sch, &1u64.to_be_bytes()) { let _ = register_chain_sync(&store, &name); } } } } *lock(&self.store) = Some(store); Ok(()) }
+        fn begin_write(&self, row: &AdminRow<'_>) -> Result<Result<(u64, Arc<CoreStore>), (u64, u64, String)>, String> { validate_audit_data(row.data)?; let (at_ms, store) = (now_ms(), lock(&self.store).clone()); match store { Some(store) => Ok(Ok((at_ms, store))), None => { let chain = self.chain_name(); let mut guard = self.rows(); let seq = guard.1 + 1; let (r, hash) = build_row(chain, seq, &guard.2, row, at_ms); let out_hash = hash.clone(); push_row(&mut guard, r, hash); drop(guard); self.notify.notify_waiters(); Ok(Err((seq, at_ms, out_hash))) } } }
+        fn stage_audit_row(&self, spec: &AdminRow<'_>, at_ms: u64, has_store: bool) -> Result<PreparedAudit<'_>, String> { let chain = self.chain_name(); let (prev_seq, prev_hash) = { let guard = self.rows(); (guard.1, guard.2.clone()) }; let (row, hash) = build_row(chain, prev_seq + 1, &prev_hash, spec, at_ms); let schema = format!("{AUDIT_STORE_SCHEMA}.{}", row.chain); let (key, bytes) = (row.seq.to_be_bytes(), encode_stored_row(&row)?); Ok(PreparedAudit { journal: self, prev_seq, prev_hash, schema, key, bytes, has_store, row, hash }) }
     }
 
     async fn resync_if_dirty_async(&self) -> Result<(), String> {
-        let Some((gen, store, schema, last, head)) = self.resync_prep() else {
+        let Some((gen, store, chain, schema, last, head)) = self.resync_prep() else {
             return Ok(());
         };
         let init = (VecDeque::new(), last, head);
-        let fold = |st: &mut _, kb: &[u8], vb: &[u8]| fold_resync_row(st, last, kb, vb);
+        let fold = |st: &mut _, kb: &[u8], vb: &[u8]| fold_resync_row(&chain, st, last, kb, vb);
         let (added, _, _) =
             st::host_scan_fold(&store, AUDIT_STORE_INSTANCE, &schema, init, fold).await?;
         self.apply_resync(added, gen)
     }
 
-    impl_one! {
-        fn chain_name(&self) -> String { let g = super::read(&self.chain); if g.is_empty() { "admin".to_owned() } else { g.clone() } }
+    async fn reconcile_pending_for_shutdown(&self) -> Result<(), String> {
+        let pending_ids: Vec<u64> = lock(&self.pending_writes).keys().copied().collect();
+        if let Some(store) = (!pending_ids.is_empty()).then(|| lock(&self.store).clone()).flatten() {
+            let i = AUDIT_STORE_INSTANCE;
+            for pid in pending_ids {
+                let Some(p) = lock(&self.pending_writes).get(&pid).cloned() else { continue };
+                match st::host_get(&store, i, &p.schema, &p.key).await {
+                    Ok(Some(existing)) if existing == p.bytes => { self.commit_staged(p.prev_seq, &p.prev_hash, p.row, p.hash, true); lock(&self.pending_writes).remove(&pid); }
+                    Ok(Some(_)) => { self.mark_dirty(); return Err("audit journal shutdown found superseded pending write".to_owned()); }
+                    Ok(None) => match st::host_cas(&store, i, &p.schema, &p.key, None, &p.bytes).await {
+                        Ok(true) => { self.commit_staged(p.prev_seq, &p.prev_hash, p.row, p.hash, true); lock(&self.pending_writes).remove(&pid); }
+                        Ok(false) => { self.mark_dirty(); return Err("audit journal shutdown pending write conflicted".to_owned()); }
+                        Err(why) => { self.mark_dirty(); return Err(why); }
+                    },
+                    Err(why) => return Err(why),
+                }
+            }
+        } else if !pending_ids.is_empty() { lock(&self.pending_writes).clear(); }
+        if !lock(&self.pending_writes).is_empty() { return Err("audit journal shutdown ended with unconfirmed pending writes".to_owned()); }
+        if let Some(err) = lock(&self.unresolved_err).clone() { return Err(err); }
+        Ok(())
     }
 
-    pub(super) fn attach_store(&self, store: Arc<CoreStore>) -> Result<(), String> {
-        let schema = format!("{AUDIT_STORE_SCHEMA}.{}", self.chain_name());
-        let (scanned, scanned_last, scanned_head) = st::host_scan_fold_sync(
-            &store,
-            AUDIT_STORE_INSTANCE,
-            &schema,
-            (VecDeque::new(), 0u64, String::new()),
-            |state, kb, vb| fold_resync_row(state, 0, kb, vb),
-        )?;
-        let mut rows = self.rows();
-        let (held, last, head) = &mut *rows;
-        for row in scanned {
-            if held.len() >= ROWS_MAX {
-                held.pop_front();
+    async fn append_serialized(
+        &self,
+        row: &AdminRow<'_>,
+        logical_id: Option<u64>,
+    ) -> Result<(u64, u64, String), String> {
+        let (at_ms, store) = match self.begin_write(row)? {
+            Ok(pair) => pair,
+            Err(receipt) => return Ok(receipt),
+        };
+        let stable_retry = logical_id.is_some();
+        let op_id = logical_id.unwrap_or_else(|| self.alloc_op_id());
+        if stable_retry {
+            if let Some(receipt) = { lock(&self.reconciled_receipts).remove(&op_id) } {
+                return Ok(receipt);
             }
-            held.push_back(row);
         }
-        *last = (*last).max(scanned_last);
-        if !scanned_head.is_empty() {
-            *head = scanned_head;
+        let i = AUDIT_STORE_INSTANCE;
+        let pending_ids: Vec<u64> = lock(&self.pending_writes).keys().copied().collect();
+        let mut matched_receipt = None;
+        for pid in pending_ids {
+            let Some(p) = lock(&self.pending_writes).get(&pid).cloned() else { continue };
+            match st::host_get(&store, i, &p.schema, &p.key).await {
+                Ok(Some(existing)) if existing == p.bytes => {
+                    let receipt = (p.row.seq, p.at_ms, p.hash.clone());
+                    self.commit_staged(p.prev_seq, &p.prev_hash, p.row, p.hash, true);
+                    lock(&self.pending_writes).remove(&pid);
+                    if pid == op_id {
+                        matched_receipt = Some(receipt);
+                    } else if p.stable_retry {
+                        lock(&self.reconciled_receipts).insert(pid, receipt);
+                    }
+                }
+                Ok(Some(_)) => { lock(&self.pending_writes).remove(&pid); self.mark_dirty(); if pid != op_id { self.record_unresolved("audit journal found superseded pending write"); } }
+                Ok(None) if pid == op_id || p.stable_retry => {
+                    match st::host_cas(&store, i, &p.schema, &p.key, None, &p.bytes).await {
+                        Ok(true) => {
+                            let receipt = (p.row.seq, p.at_ms, p.hash.clone());
+                            self.commit_staged(p.prev_seq, &p.prev_hash, p.row, p.hash, true);
+                            lock(&self.pending_writes).remove(&pid);
+                            if pid == op_id { matched_receipt = Some(receipt); } else { lock(&self.reconciled_receipts).insert(pid, receipt); }
+                        }
+                        Ok(false) => { lock(&self.pending_writes).remove(&pid); self.mark_dirty(); if pid != op_id { self.record_unresolved("audit journal pending write conflicted"); } }
+                        Err(why) => { self.mark_dirty(); if !stable_retry { self.record_unresolved("audit journal pending reconcile CAS failed"); } return Err(why); }
+                    }
+                }
+                Ok(None) => { lock(&self.pending_writes).remove(&pid); self.record_unresolved("audit journal pending write was not persisted"); }
+                Err(why) => { if !stable_retry { self.record_unresolved("audit journal pending reconcile read failed"); } return Err(why); }
+            }
         }
-        drop(rows);
-        *lock(&self.store) = Some(store);
-        Ok(())
+        if let Some(receipt) = matched_receipt { return Ok(receipt); }
+        let mut unsure = DirtyOnDrop(self, true);
+        for _ in 0..8 {
+            if let Err(why) = self.resync_if_dirty_async().await { if !stable_retry { self.record_unresolved("audit journal resync failed"); } return Err(why); }
+            let s = self.stage_audit_row(row, at_ms, true)?;
+            lock(&self.pending_writes).insert(op_id, PendingWrite {
+                at_ms, prev_seq: s.prev_seq, prev_hash: s.prev_hash.clone(), schema: s.schema.clone(),
+                key: s.key, bytes: s.bytes.clone(), row: s.row.clone(), hash: s.hash.clone(), stable_retry,
+            });
+            match st::host_cas(&store, i, &s.schema, &s.key, None, &s.bytes).await {
+                Ok(true) => {
+                    let receipt = (s.row.seq, at_ms, s.hash.clone());
+                    s.commit(); lock(&self.pending_writes).remove(&op_id); unsure.1 = false;
+                    return Ok(receipt);
+                }
+                Ok(false) => {
+                    lock(&self.pending_writes).remove(&op_id);
+                    let seq = s.row.seq;
+                    match s.resync_if_present_async(&store).await {
+                        Ok(true) => {}
+                        Ok(false) => { if !stable_retry { self.record_unresolved("audit journal seq conflicted and missing"); } return Err(format!("audit journal seq {seq} conflicted but is missing")); }
+                        Err(why) => { if !stable_retry { self.record_unresolved("audit journal conflict resync failed"); } return Err(why); }
+                    }
+                }
+                Err(why) => match st::host_get(&store, i, &s.schema, &s.key).await {
+                    Ok(Some(existing)) if existing == s.bytes => {
+                        let receipt = (s.row.seq, at_ms, s.hash.clone());
+                        s.commit(); lock(&self.pending_writes).remove(&op_id); unsure.1 = false;
+                        return Ok(receipt);
+                    }
+                    Ok(Some(existing)) => { lock(&self.pending_writes).remove(&op_id); if let Err(e) = s.apply_existing(Some(existing)) { if !stable_retry { self.record_unresolved("audit journal conflict apply failed"); } return Err(e); } }
+                    Ok(None) => { lock(&self.pending_writes).remove(&op_id); unsure.1 = false; if !stable_retry { self.record_unresolved("audit journal write failed and was not persisted"); } return Err(why); }
+                    Err(_) => return Err(why),
+                },
+            }
+        }
+        if !stable_retry { self.record_unresolved("audit journal write conflict after retries"); }
+        Err("audit journal write conflict after retries".to_owned())
+    }
+
+    impl_one! {
+        fn set_cursor_keys(&self, keys: Option<&[[u8; 32]]>) { let mut slot = lock(&self.cursor_keys.0); if let Some(ks) = keys.filter(|k| !k.is_empty()) { let mut next: Vec<[u8; 32]> = ks.to_vec(); for k in slot.iter() { if !next.contains(k) { next.push(*k); } } next.truncate(CURSOR_KEYS_MAX); *slot = next; self.cursor_key_configured.store(true, Ordering::Release); } else { slot.clear(); self.cursor_key_configured.store(false, Ordering::Release); } }
+        fn cursor_keys(&self) -> Result<Vec<[u8; 32]>, (&'static str, String)> { let mut slot = lock(&self.cursor_keys.0); if slot.is_empty() { slot.push(random_cursor_key()?); } Ok(slot.clone()) }
+        fn configured_cursor_keys(&self) -> Option<Vec<[u8; 32]>> { self.cursor_key_configured.load(Ordering::Acquire).then(|| lock(&self.cursor_keys.0).clone()).filter(|v| !v.is_empty()) }
+        fn cursor_key_configured(&self) -> bool { self.cursor_key_configured.load(Ordering::Acquire) }
+        fn load_chain_rows(&self, chain: &str) -> Result<VecDeque<Row>, String> { if chain == self.chain_name() { return Ok(self.rows().0.clone()); } let Some(store) = lock(&self.store).clone() else { return Ok(VecDeque::new()); }; let schema = format!("{AUDIT_STORE_SCHEMA}.{chain}"); let exp_chain = chain.to_owned(); let (scanned, _, _) = st::host_scan_fold_sync(&store, AUDIT_STORE_INSTANCE, &schema, (VecDeque::new(), 0u64, String::new()), move |s, kb, vb| fold_resync_row(&exp_chain, s, 0, kb, vb))?; Ok(scanned) }
+        fn fleet_roster(&self) -> Result<(Vec<String>, BTreeSet<String>, usize), String> { let own = self.chain_name(); let (mut set, mut active, mut live) = (BTreeSet::from([own.clone()]), BTreeSet::from([own]), 1usize); if let Some(store) = lock(&self.store).clone() { let found = st::host_scan_fold_sync(&store, AUDIT_STORE_INSTANCE, AUDIT_CHAINS_SCHEMA, Vec::new(), |acc, kb, _| { if let Ok(s) = std::str::from_utf8(kb) { if !s.is_empty() { acc.push(s.to_owned()); } } Ok(()) })?; set.extend(found); let (boot_all, boot_active, boot_live) = discover_boot_roster(&store)?; set.extend(boot_all); active.extend(boot_active); live = boot_live.max(1); if !set.contains("admin") { set.insert("admin".to_owned()); } } Ok((set.into_iter().collect(), active, live)) }
+    }
+}
+
+impl Journal {
+    impl_one! {
+        fn alloc_op_id(&self) -> u64 { self.core.alloc_op_id() }
+        fn rows(&self) -> MutexGuard<'_, (VecDeque<Row>, u64, String)> { self.core.rows() }
+        fn resync_if_dirty(&self) -> Result<(), String> { self.core.resync_if_dirty() }
+        pub(super) fn set_chain_name(&self, name: &str) { self.core.set_chain_name(name); }
+        fn chain_name(&self) -> String { self.core.chain_name() }
+        fn has_store(&self) -> bool { self.core.has_store() }
+        pub(super) fn attach_store(&self, store: Arc<CoreStore>) -> Result<(), String> { self.core.attach_store(store) }
+        fn load_chain_rows(&self, chain: &str) -> Result<VecDeque<Row>, String> { self.core.load_chain_rows(chain) }
+        fn fleet_roster(&self) -> Result<(Vec<String>, BTreeSet<String>, usize), String> { self.core.fleet_roster() }
+        fn set_cursor_keys(&self, keys: Option<&[[u8; 32]]>) { self.core.set_cursor_keys(keys); }
+        fn cursor_keys(&self) -> Result<Vec<[u8; 32]>, (&'static str, String)> { self.core.cursor_keys() }
+        fn configured_cursor_keys(&self) -> Option<Vec<[u8; 32]>> { self.core.configured_cursor_keys() }
+        fn cursor_key_configured(&self) -> bool { self.core.cursor_key_configured() }
+        fn queue(&self) -> Result<Arc<JournalQueue>, String> { let mut slot = lock(&self.worker); if let Some(w) = slot.as_ref() { return Ok(Arc::clone(&w.queue)); } let queue = Arc::new(JournalQueue::default()); let done = Arc::new((Mutex::new(false), Condvar::new())); let timed_out = Arc::new(AtomicBool::new(false)); let (q_bg, d_bg, core) = (Arc::clone(&queue), Arc::clone(&done), Arc::clone(&self.core)); let handle = std::thread::Builder::new().name("busbar-audit-journal".into()).spawn(move || { struct Done(Arc<(Mutex<bool>, Condvar)>); impl Drop for Done { fn drop(&mut self) { *lock(&self.0.0) = true; self.0.1.notify_all(); } } let _done = Done(d_bg); let Ok(rt) = busbar_host::rt::current_thread() else { while let Some(cmd) = q_bg.pop() { match cmd { JournalCmd::Append(req) => req.reply.send(Err("store runtime failed".to_owned())), JournalCmd::Drain(rtx) => { let _ = rtx.send(Err("store runtime failed".to_owned())); } } } return; }; while let Some(cmd) = q_bg.pop() { match cmd { JournalCmd::Append(req) => { let res = rt.block_on(core.append_serialized(&req.row.as_ref(), req.logical_id)); req.reply.send(res); } JournalCmd::Drain(rtx) => { let _ = rtx.send(rt.block_on(core.reconcile_pending_for_shutdown())); } } } }).map_err(|e| format!("audit journal worker failed: {e}"))?; let cloned = Arc::clone(&queue); *slot = Some(JournalWorker { queue, done, timed_out, handle: Some(handle) }); Ok(cloned) }
+        pub(super) fn drain_pending(&self, deadline: std::time::Instant) -> Result<(), String> { let mut w = lock(&self.worker).as_ref().map(|w| (Arc::clone(&w.queue), Arc::clone(&w.done), Arc::clone(&w.timed_out))); if w.is_none() && (!lock(&self.core.pending_writes).is_empty() || lock(&self.core.unresolved_err).is_some()) { if std::time::Instant::now() >= deadline { return Err("audit journal shutdown reconciliation timed out".to_owned()); } let _ = self.queue()?; w = lock(&self.worker).as_ref().map(|w| (Arc::clone(&w.queue), Arc::clone(&w.done), Arc::clone(&w.timed_out))); } let Some((queue, done, timed_out)) = w else { return Ok(()); }; let (rtx, rrx) = std::sync::mpsc::sync_channel(1); if let Err(why) = queue.push_deadline(JournalCmd::Drain(rtx), deadline) { timed_out.store(true, Ordering::Release); queue.close(); return Err(why); } let left = deadline.saturating_duration_since(std::time::Instant::now()); let res = match rrx.recv_timeout(left) { Ok(r) => r, Err(_) => { timed_out.store(true, Ordering::Release); queue.close(); return Err("audit journal shutdown reconciliation timed out".to_owned()); } }; queue.close(); let mut g = lock(&done.0); while !*g { let left = deadline.saturating_duration_since(std::time::Instant::now()); if left.is_zero() { timed_out.store(true, Ordering::Release); return Err("audit journal worker did not stop within shutdown deadline".to_owned()); } g = done.1.wait_timeout(g, left).unwrap_or_else(std::sync::PoisonError::into_inner).0; } drop(g); if let Some(mut old) = lock(&self.worker).take() { if let Some(h) = old.handle.take() { let _ = h.join(); } } res }
     }
 }
 
@@ -331,6 +538,8 @@ fn build_row(chain: String, seq: u64, prev: &str, row: &AdminRow<'_>, at_ms: u64
     );
     let row = Row {
         seq,
+        at_ms,
+        hash: hash.clone(),
         chain,
         action: row.action.into(),
         resource: row.resource.into(),
@@ -403,7 +612,7 @@ fn verify_row_body(
     expected_seq: u64,
     expected_prev: Option<&str>,
     expected_meta: Option<(&str, &str, &str)>,
-) -> Result<String, String> {
+) -> Result<(String, u64, String, String, String), String> {
     const KNOWN_FIELDS: &str = "chain seq ts at_ms action resource outcome principal prev_hash scheme config_generation sections_changed request_id client_request_id idempotency_key operation_id trace_id on_behalf_of before_digest after_digest kind instance severity message unconditional data hash";
     let full = format!("{body}}}");
     let d = json::parse_value(full.as_bytes()).map_err(|e| format!("body: {e}"))?;
@@ -478,6 +687,9 @@ fn verify_row_body(
         Some(v) if v.is_null() => false,
         Some(v) => v.as_bool().ok_or("invalid unconditional")?,
     };
+    let kind = opt_s("kind")?;
+    let instance = opt_s("instance")?;
+    let severity = str_or("severity", "info")?;
     let seal = SealFields {
         prev,
         seq,
@@ -488,11 +700,11 @@ fn verify_row_body(
             opt_s("config_generation")?,
             opt_s("request_id")?,
             opt_s("idempotency_key")?,
-            opt_s("kind")?,
-            opt_s("instance")?,
+            kind,
+            instance,
         ],
         sections: &sections,
-        severity: str_or("severity", "info")?,
+        severity,
         message: str_or("message", "")?,
         data_canon: &data_canon,
         s4_opts: [
@@ -512,53 +724,23 @@ fn verify_row_body(
     if !legacy_ok && seal_hash(scheme, &seal)? != hash {
         return Err("hash mismatch".into());
     }
-    Ok(hash.to_owned())
-}
-
-fn parse_stored_row(
-    key_bytes: &[u8],
-    val_bytes: &[u8],
-    expected_prev: &str,
-) -> Result<(Row, String), String> {
-    let arr = <[u8; 8]>::try_from(key_bytes)
-        .map_err(|_| format!("corrupt audit journal key length {}", key_bytes.len()))?;
-    let seq = u64::from_be_bytes(arr);
-    let err = |why: &str| format!("corrupt audit journal row {seq}: {why}");
-    let doc =
-        busbar_plugin_sdk::json::parse_value(val_bytes).map_err(|e| err(&format!("JSON: {e}")))?;
-    check_no_dup_keys(val_bytes).map_err(|why| err(&why))?;
-    let (Some(ch), Some(act), Some(res), Some(body)) = (
-        json_str(&doc, "chain"),
-        json_str(&doc, "action"),
-        json_str(&doc, "resource"),
-        json_str(&doc, "text"),
-    ) else {
-        return Err(err("missing fields"));
-    };
-    let hash = verify_row_body(body, seq, Some(expected_prev), Some((ch, act, res)))
-        .map_err(|why| err(&why))?;
-    let full = format!("{body}}}");
-    let body_doc = json::parse_value(full.as_bytes()).unwrap_or_default();
-    let row = Row {
-        seq,
-        chain: ch.into(),
-        action: act.into(),
-        resource: res.into(),
-        severity: json_str(&body_doc, "severity").unwrap_or("info").into(),
-        kind: json_str(&body_doc, "kind").unwrap_or("").into(),
-        instance: json_str(&body_doc, "instance").unwrap_or("").into(),
-        text: body.into(),
-    };
-    Ok((row, hash))
+    Ok((
+        hash.to_owned(),
+        at_ms,
+        severity.to_owned(),
+        kind.unwrap_or("").to_owned(),
+        instance.unwrap_or("").to_owned(),
+    ))
 }
 
 impl_one! {
+    fn parse_stored_row(expected_chain: &str, key_bytes: &[u8], val_bytes: &[u8], expected_prev: &str) -> Result<(Row, String), String> { let seq = u64::from_be_bytes(<[u8; 8]>::try_from(key_bytes).map_err(|_| format!("corrupt audit journal key length {}", key_bytes.len()))?); let err = |why: &str| format!("corrupt audit journal row {seq}: {why}"); let doc = json::parse_value(val_bytes).map_err(|e| err(&format!("JSON: {e}")))?; check_no_dup_keys(val_bytes).map_err(|why| err(&why))?; let (Some(ch), Some(act), Some(res), Some(body)) = (json_str(&doc, "chain"), json_str(&doc, "action"), json_str(&doc, "resource"), json_str(&doc, "text")) else { return Err(err("missing fields")); }; if ch != expected_chain { return Err(err("chain mismatch")); } let (hash, at_ms, severity, kind, instance) = verify_row_body(body, seq, Some(expected_prev), Some((ch, act, res))).map_err(|why| err(&why))?; Ok((Row { seq, at_ms, hash: hash.clone(), chain: ch.into(), action: act.into(), resource: res.into(), severity, kind, instance, text: body.into() }, hash)) }
     fn push_row(state: &mut (VecDeque<Row>, u64, String), row: Row, hash: String) { if state.0.len() >= ROWS_MAX { state.0.pop_front(); } state.1 = row.seq; state.2 = hash; state.0.push_back(row); }
 }
 
 /// One staged audit row for atomic multi-record commit with a key mutation; holds no std mutex across store I/O.
 pub(crate) struct PreparedAudit<'a> {
-    journal: &'a Journal,
+    journal: &'a JournalCore,
     prev_seq: u64,
     prev_hash: String,
     pub(crate) schema: String,
@@ -571,26 +753,10 @@ pub(crate) struct PreparedAudit<'a> {
 
 impl PreparedAudit<'_> {
     impl_one! {
-        pub(crate) fn commit(self) { let mut guard = self.journal.rows(); if guard.1 == self.prev_seq && guard.2 == self.prev_hash { push_row(&mut guard, self.row, self.hash); drop(guard); self.journal.notify.notify_waiters(); } else if self.has_store { self.journal.mark_dirty(); } }
+        pub(crate) fn commit(self) { self.journal.commit_staged(self.prev_seq, &self.prev_hash, self.row, self.hash, self.has_store); }
         pub(crate) fn mark_dirty(self) { self.journal.mark_dirty(); }
         pub(crate) fn resync_if_present(self, store: &Arc<CoreStore>) -> Result<bool, String> { block_on(move || self.resync_if_present_async(store)) }
-    }
-
-    fn apply_existing(self, existing: Option<Vec<u8>>) -> Result<bool, String> {
-        let Some(existing) = existing else {
-            return Ok(false);
-        };
-        let mut guard = self.journal.rows();
-        if guard.1 >= self.row.seq {
-            return Ok(true);
-        }
-        if guard.1 != self.prev_seq || guard.2 != self.prev_hash {
-            self.journal.mark_dirty();
-            return Ok(true);
-        }
-        let (prior, prior_hash) = parse_stored_row(&self.key, &existing, &guard.2)?;
-        push_row(&mut guard, prior, prior_hash);
-        Ok(true)
+        fn apply_existing(self, existing: Option<Vec<u8>>) -> Result<bool, String> { let Some(existing) = existing else { return Ok(false); }; let mut guard = self.journal.rows(); if guard.1 >= self.row.seq { return Ok(true); } if guard.1 != self.prev_seq || guard.2 != self.prev_hash { self.journal.mark_dirty(); return Ok(true); } let (prior, prior_hash) = parse_stored_row(&self.row.chain, &self.key, &existing, &guard.2)?; push_row(&mut guard, prior, prior_hash); Ok(true) }
     }
 
     async fn resync_if_present_async(self, store: &CoreStore) -> Result<bool, String> {
@@ -610,8 +776,8 @@ fn block_on<T: Send, F: std::future::Future<Output = Result<T, String>>>(
         .map_err(|_| "store worker panicked".to_owned())?
 }
 
-/// Marks the journal dirty when dropped armed (an async append cancelled or failed after its CAS may have landed).
-struct DirtyOnDrop<'a>(&'a Journal, bool);
+/// Marks the journal dirty when dropped armed (an append failed after its CAS may have landed).
+struct DirtyOnDrop<'a>(&'a JournalCore, bool);
 
 impl Drop for DirtyOnDrop<'_> {
     impl_one! { fn drop(&mut self) { if self.1 { self.0.mark_dirty(); } } }
@@ -639,8 +805,54 @@ pub struct AdminRow<'a> {
     pub message: &'a str,
 }
 
+#[derive(Clone, Debug, Default)]
+struct ChainProg {
+    contig: u64,
+    late_until: u64,
+    extras: BTreeSet<u64>,
+}
+
+impl ChainProg {
+    impl_one! {
+        fn from_front(per_chain: &BTreeMap<String, VecDeque<Row>>, ch: &str, late_until: u64) -> Self { Self { contig: per_chain.get(ch).and_then(|r| r.front()).map_or(0, |f| f.seq.saturating_sub(1)), late_until, extras: BTreeSet::new() } }
+        fn seen(&self, seq: u64) -> bool { seq <= self.contig || self.extras.contains(&seq) }
+        fn mark(&mut self, seq: u64) { if seq <= self.contig { return; } if seq == self.contig.saturating_add(1) { self.contig = seq; while self.extras.remove(&self.contig.saturating_add(1)) { self.contig = self.contig.saturating_add(1); } } else { self.extras.insert(seq); } if self.late_until > 0 && self.contig >= self.late_until { self.late_until = 0; } }
+        fn resync_to_front(&mut self, front_seq: u64, back_seq: u64) { self.contig = front_seq.saturating_sub(1); self.extras.retain(|&s| s > self.contig); while self.extras.remove(&self.contig.saturating_add(1)) { self.contig = self.contig.saturating_add(1); } if back_seq > self.contig { self.late_until = self.late_until.max(back_seq); } }
+    }
+}
+
 impl_one! {
-    fn parse_filter(name: &str, value: &str, filter: &mut AuditFilter) -> bool { let bytes = busbar_plugin_sdk::codec::percent_decode_lossy(value.as_bytes(), true); let val = String::from_utf8_lossy(&bytes).into_owned(); match name { "action" => { let list: Vec<String> = val.split(',').filter(|s| !s.is_empty()).map(str::to_owned).collect(); if list.is_empty() { return false; } filter.actions = Some(list); true } "resource" => { filter.resource = Some(val); true } "chain" => { filter.chain = Some(val); true } "severity" => { filter.severity = Some(val); true } "kind" => { filter.kind = Some(val); true } "instance" => { filter.instance = Some(val); true } _ => false } }
+    fn hex_str(s: &str) -> String { busbar_plugin_sdk::codec::hex_lower(s.as_bytes()) }
+    fn unhex_str(h: &str) -> Option<String> { if !h.is_ascii() || h.len() % 2 != 0 { return None; } let mut out = Vec::with_capacity(h.len() / 2); for pair in h.as_bytes().chunks_exact(2) { let s = std::str::from_utf8(pair).ok()?; out.push(u8::from_str_radix(s, 16).ok()?); } String::from_utf8(out).ok() }
+    fn encode_wm(wm: &BTreeMap<String, ChainProg>) -> String { wm.iter().map(|(c, p)| { let mut s = format!("{}:{}", hex_str(c), p.contig); if p.late_until > 0 { let _ = write!(s, "!{}", p.late_until); } for e in &p.extras { let _ = write!(s, "~{e}"); } s }).collect::<Vec<_>>().join(",") }
+    fn parse_filter(name: &str, value: &str, filter: &mut AuditFilter) -> Result<bool, &'static str> { let bytes = busbar_plugin_sdk::codec::percent_decode_lossy(value.as_bytes(), true); let val = String::from_utf8_lossy(&bytes).into_owned(); let set = |slot: &mut Option<String>, v: String| { if slot.is_some() { return Err("duplicate query parameter"); } *slot = Some(v); Ok(true) }; match name { "action" => { if filter.actions.is_some() { return Err("duplicate `action` parameter"); } let list: Vec<String> = val.split(',').filter(|s| !s.is_empty()).map(str::to_owned).collect(); if list.is_empty() { return Err("`action` must not be empty"); } filter.actions = Some(list); Ok(true) } "resource" => set(&mut filter.resource, val), "chain" => set(&mut filter.chain, val), "severity" => { if !matches!(val.as_str(), "info" | "warning" | "error") { return Err("invalid `severity`: expected info, warning, or error"); } set(&mut filter.severity, val) } "kind" => set(&mut filter.kind, val), "instance" => set(&mut filter.instance, val), _ => Ok(false) } }
+    fn page_cursor_fp(f: &AuditFilter, descending: bool) -> String { let mut b = Vec::with_capacity(128); push_len(&mut b, b"audit"); b.push(u8::from(descending)); push_opt(&mut b, f.chain.as_deref().map(str::as_bytes)); let mut acts = f.actions.clone().unwrap_or_default(); acts.sort(); acts.dedup(); b.extend_from_slice(&(acts.len() as u64).to_be_bytes()); for a in &acts { push_len(&mut b, a.as_bytes()); } for o in [&f.resource, &f.severity, &f.kind, &f.instance] { push_opt(&mut b, o.as_deref().map(str::as_bytes)); } sha256_hex(&b)[..16].to_owned() }
+}
+
+enum AuditPagePos {
+    Single(u64),
+    Fleet {
+        ts: u64,
+        chain: String,
+        seq: u64,
+        retired: String,
+        wm: BTreeMap<String, ChainProg>,
+    },
+}
+
+impl_one! {
+    fn retired_digest_of(per_chain: &BTreeMap<String, VecDeque<Row>>, active: &BTreeSet<String>, wm: &BTreeMap<String, ChainProg>) -> String { let mut buf = Vec::new(); for (c, rows) in per_chain { if active.contains(c) || wm.contains_key(c) { continue; } if let (Some(f), Some(b)) = (rows.front(), rows.back()) { push_len(&mut buf, c.as_bytes()); buf.extend_from_slice(&f.seq.to_be_bytes()); buf.extend_from_slice(&b.seq.to_be_bytes()); push_len(&mut buf, b.hash.as_bytes()); } } if buf.is_empty() { String::new() } else { sha256_hex(&buf)[..16].to_owned() } }
+    fn encode_k2_cursor(key: &[u8; 32], fp: &str, payload: &str) -> Result<String, (&'static str, String)> { let tag = busbar_crypto::hmac_sha256_parts(key, &[b"k2.audit.", fp.as_bytes(), b".", payload.as_bytes()]).map_err(|_| ("store_unavailable", "audit cursor MAC failed".to_owned()))?; let mut raw = Vec::with_capacity(payload.len() + 32); raw.extend_from_slice(payload.as_bytes()); raw.extend_from_slice(&tag); let mut out = format!("k2.audit.{fp}."); busbar_plugin_sdk::codec::push_base64url(&mut out, &raw); if out.len() > CURSOR_MAX { return Err(("cursor_capacity", "fleet audit cursor exceeds 11 KiB limit; read individual chains with chain=".to_owned())); } Ok(out) }
+    fn parse_fleet_desc(pos_s: &str) -> Option<AuditPagePos> { let mut parts = pos_s.splitn(3, '.'); let (ts_s, seq_s, ch_h) = (parts.next()?, parts.next()?, parts.next()?); Some(AuditPagePos::Fleet { ts: ts_s.parse().ok()?, seq: seq_s.parse().ok()?, chain: unhex_str(ch_h)?, retired: String::new(), wm: BTreeMap::new() }) }
+    fn parse_fleet_asc(pos_s: &str) -> Option<AuditPagePos> { let mut parts = pos_s.splitn(5, '.'); let (ts_s, seq_s, ch_h, ret, wm_s) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?, parts.next()?); let (ts, seq, chain) = (ts_s.parse::<u64>().ok()?, seq_s.parse::<u64>().ok()?, unhex_str(ch_h)?); let mut wm = BTreeMap::new(); for item in wm_s.split(',').filter(|s| !s.is_empty()) { let (k_h, v_s) = item.split_once(':')?; let mut nums = v_s.split('~'); let base = nums.next()?; let (contig, late_until) = match base.split_once('!') { Some((c_s, l_s)) => (c_s.parse::<u64>().ok()?, l_s.parse::<u64>().ok()?), None => (base.parse::<u64>().ok()?, 0) }; let mut extras = BTreeSet::new(); for ex in nums { let s = ex.parse::<u64>().ok()?; if s <= contig { return None; } extras.insert(s); } wm.insert(unhex_str(k_h)?, ChainProg { contig, late_until, extras }); } Some(AuditPagePos::Fleet { ts, chain, seq, retired: ret.to_owned(), wm }) }
+    fn parse_single_rest(rest: &str) -> Option<(&str, AuditPagePos)> { let (ch, seq_s) = rest.rsplit_once('.')?; (!ch.is_empty()).then_some(())?; Some((ch, AuditPagePos::Single(seq_s.parse::<u64>().ok()?))) }
+    fn parse_page_cursor(raw: &str, keys: &[[u8; 32]], expected_fp: &str, expected_scope: &str, is_fleet: bool, descending: bool) -> Result<AuditPagePos, (&'static str, String)> { let bad = || ("malformed_cursor", "invalid pagination cursor".to_owned()); if raw.starts_with("k1.") { return Err(if !descending { ("k1_upgrade", String::new()) } else { bad() }); } let rest = raw.strip_prefix("k2.audit.").ok_or_else(bad)?; let (fp, b64) = rest.split_once('.').ok_or_else(bad)?; if fp.len() != 16 || !fp.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) { return Err(bad()); } let bytes = busbar_plugin_sdk::codec::base64url_decode(b64.as_bytes()).ok_or_else(bad)?; let slice = bytes.as_slice(); if slice.len() < 32 { return Err(bad()); } let (payload, tag) = slice.split_at(slice.len() - 32); if !keys.iter().any(|k| busbar_crypto::hmac_sha256_parts_verify(k, &[b"k2.audit.", fp.as_bytes(), b".", payload], tag).is_ok()) { return Err(bad()); } if fp != expected_fp { return Err(("cursor_mismatch", "cursor does not match this audit query".to_owned())); } let text = std::str::from_utf8(payload).map_err(|_| bad())?; let mismatch = || ("cursor_mismatch", "cursor does not match this audit query".to_owned()); if is_fleet { if descending { text.strip_prefix("fd.").and_then(parse_fleet_desc).ok_or_else(mismatch) } else { text.strip_prefix("fa.").and_then(parse_fleet_asc).ok_or_else(mismatch) } } else { let (ch, pos) = text.strip_prefix("s.").and_then(parse_single_rest).ok_or_else(mismatch)?; if ch != expected_scope { return Err(mismatch()); } Ok(pos) } }
+}
+
+type ParsedAuditQuery = (AuditFilter, usize, Option<String>, bool);
+
+impl_one! {
+    fn parse_audit_query(query: &str, page: bool) -> Result<ParsedAuditQuery, (&'static str, String)> { let (mut f, mut limit, mut cursor, mut order_seen, mut wait_seen, mut desc) = (AuditFilter::default(), None, None, false, false, true); let min_limit = usize::from(page); let err = |m: &str| ("invalid_query_value", m.to_owned()); for part in query.split('&').filter(|p| !p.is_empty()) { let Some((k, v)) = part.split_once('=') else { return Err(err("malformed query parameter")); }; if parse_filter(k, v, &mut f).map_err(err)? { continue; } match k { "limit" if limit.is_none() => { if v.is_empty() || !v.bytes().all(|b| b.is_ascii_digit()) { return Err(err("invalid `limit`")); } limit = Some(v.parse::<usize>().unwrap_or(LIMIT_MAX).clamp(min_limit, LIMIT_MAX)); } "cursor" if page && cursor.is_none() => { let bytes = busbar_plugin_sdk::codec::percent_decode_lossy(v.as_bytes(), false); cursor = Some(std::str::from_utf8(bytes.as_slice()).map(str::to_owned).map_err(|_| err("invalid `cursor`"))?); } "order" if page && !order_seen && matches!(v, "asc" | "desc") => { order_seen = true; desc = v == "desc"; } "wait" if page && !wait_seen => { wait_seen = true; v.parse::<u64>().ok().filter(|&w| w <= 30).ok_or_else(|| err("wait: expected 0..30 seconds"))?; } _ => return Err(err("invalid or duplicate query parameter")), } } Ok((f, limit.unwrap_or(LIMIT_DEFAULT), cursor, desc)) }
 }
 
 impl Ledger {
@@ -660,13 +872,30 @@ impl Ledger {
     }
 
     impl_one! {
+        pub(super) fn next_audit_op_id(&self) -> u64 { self.journal.alloc_op_id() }
         pub fn admin(&self, action: &str, resource: &str, outcome: &str, actor: &str) { self.admin_typed(&Self::admin_row(action, resource, outcome, actor)); }
         fn log_audit_err(action: &str, res: Result<(), String>) { if let Err(why) = res { eprintln!("busbar: audit journal persist failed for action '{action}': {why}"); } }
         pub fn admin_typed(&self, row: &AdminRow<'_>) { Self::log_audit_err(row.action, self.try_admin_typed(row)); }
-        pub(crate) fn journal_has_store(&self) -> bool { lock(&self.journal.store).is_some() }
-        /// Durable-checked [`Ledger::admin_typed`]: create-only CAS append; only advances in-memory state after durable
-        /// commit. It never waits on `write_lock` (a sync caller may block the runtime thread of the task holding it).
-        pub fn try_admin_typed(&self, row: &AdminRow<'_>) -> Result<(), String> { block_on(move || self.append(row)) }
+        pub fn set_cursor_keys(&self, keys: Option<&[[u8; 32]]>) { self.journal.set_cursor_keys(keys); }
+        pub(crate) fn configured_cursor_keys(&self) -> Option<Vec<[u8; 32]>> { self.journal.configured_cursor_keys() }
+        pub(super) fn cursor_key_configured(&self) -> bool { self.journal.cursor_key_configured() }
+        pub(crate) fn journal_has_store(&self) -> bool { self.journal.has_store() }
+        pub(super) fn try_admin_op(&self, row: &AdminRow<'_>, op_id: Option<u64>) -> Result<(), String> { self.append_sync(row, op_id).map(|_| ()) }
+        /// Durable-checked [`Ledger::admin_typed`]: create-only CAS append serialized on the dedicated journal writer.
+        pub fn try_admin_typed(&self, row: &AdminRow<'_>) -> Result<(), String> { self.try_admin_op(row, None) }
+        /// Like [`Ledger::try_admin`], returning `(seq, at_ms, hash)` of the committed row directly.
+        pub fn try_admin_receipt(&self, action: &str, resource: &str, outcome: &str, actor: &str) -> Result<(u64, u64, String), String> { let spec = Self::admin_row(action, resource, outcome, actor); self.append_sync(&spec, None) }
+    }
+
+    pub async fn try_admin_receipt_async(
+        &self,
+        action: &str,
+        resource: &str,
+        outcome: &str,
+        actor: &str,
+    ) -> Result<(u64, u64, String), String> {
+        let spec = Self::admin_row(action, resource, outcome, actor);
+        self.append(&spec, None).await
     }
 
     pub async fn admin_async(&self, action: &str, resource: &str, outcome: &str, actor: &str) {
@@ -680,217 +909,69 @@ impl Ledger {
         Self::log_audit_err(row.action, self.try_admin_typed_async(row).await);
     }
 
-    fn begin_write(&self, row: &AdminRow<'_>) -> Result<Option<(u64, Arc<CoreStore>)>, String> {
-        validate_audit_data(row.data)?;
-        let (at_ms, store) = (now_ms(), lock(&self.journal.store).clone());
-        match store {
-            Some(store) => Ok(Some((at_ms, store))),
-            None => {
-                let chain = self.journal.chain_name();
-                let mut guard = self.journal.rows();
-                let (r, hash) = build_row(chain, guard.1 + 1, &guard.2, row, at_ms);
-                push_row(&mut guard, r, hash);
-                drop(guard);
-                self.journal.notify.notify_waiters();
-                Ok(None)
-            }
-        }
+    impl_one! {
+        pub(crate) fn prepare_audit(&self, action: &str, resource: &str, actor: &str) -> Result<PreparedAudit<'_>, String> { let spec = Self::admin_row(action, resource, "applied", actor); validate_audit_data(spec.data)?; self.journal.resync_if_dirty()?; self.journal.core.stage_audit_row(&spec, now_ms(), self.journal_has_store()) }
+        fn append_sync(&self, row: &AdminRow<'_>, logical_id: Option<u64>) -> Result<(u64, u64, String), String> { if !self.journal_has_store() { if let Err(receipt) = self.journal.core.begin_write(row)? { return Ok(receipt); } } let q = self.journal.queue()?; let (rtx, rrx) = std::sync::mpsc::sync_channel(1); q.push_sync(JournalCmd::Append(Box::new(JournalReq { row: OwnedAdminRow::from_ref(row), logical_id, reply: JournalReply::Sync(rtx) })))?; rrx.recv().map_err(|_| "audit journal worker stopped".to_owned())? }
     }
 
-    pub(crate) fn prepare_audit(
+    pub(super) async fn try_admin_op_async(
         &self,
-        action: &str,
-        resource: &str,
-        actor: &str,
-    ) -> Result<PreparedAudit<'_>, String> {
-        let spec = Self::admin_row(action, resource, "applied", actor);
-        validate_audit_data(spec.data)?;
-        self.journal.resync_if_dirty()?;
-        self.stage_audit_row(&spec, now_ms(), self.journal_has_store())
+        row: &AdminRow<'_>,
+        op_id: Option<u64>,
+    ) -> Result<(), String> {
+        self.append(row, op_id).await.map(|_| ())
     }
 
-    fn stage_audit_row(
-        &self,
-        spec: &AdminRow<'_>,
-        at_ms: u64,
-        has_store: bool,
-    ) -> Result<PreparedAudit<'_>, String> {
-        let chain = self.journal.chain_name();
-        let (prev_seq, prev_hash) = {
-            let guard = self.journal.rows();
-            (guard.1, guard.2.clone())
-        };
-        let (row, hash) = build_row(chain, prev_seq + 1, &prev_hash, spec, at_ms);
-        let schema = format!("{AUDIT_STORE_SCHEMA}.{}", row.chain);
-        let (key, bytes) = (row.seq.to_be_bytes(), encode_stored_row(&row)?);
-        Ok(PreparedAudit {
-            journal: &self.journal,
-            prev_seq,
-            prev_hash,
-            schema,
-            key,
-            bytes,
-            has_store,
-            row,
-            hash,
-        })
-    }
-
-    /// Async durable-checked [`Ledger::admin_typed`]: serializes writers on `write_lock`, awaits create-only CAS
-    /// commit without holding std mutexes across I/O, and takes `rows` only for the final `push_row`.
+    /// Async durable-checked [`Ledger::admin_typed`]: dispatches to the dedicated journal writer worker so
+    /// caller `LocalSet` threads never hold a writer lock across Store awaits.
     pub async fn try_admin_typed_async(&self, row: &AdminRow<'_>) -> Result<(), String> {
-        let _write = self.journal.write_lock.lock().await;
-        self.append(row).await
+        self.append(row, None).await.map(|_| ())
     }
 
-    async fn append(&self, row: &AdminRow<'_>) -> Result<(), String> {
-        let Some((at_ms, store)) = self.begin_write(row)? else {
-            return Ok(());
-        };
-        // Dropped mid-CAS (cancelled), the row may be durable yet unpublished: the journal resyncs on next read.
-        let mut unsure = DirtyOnDrop(&self.journal, true);
-        for _ in 0..8 {
-            self.journal.resync_if_dirty_async().await?;
-            let s = self.stage_audit_row(row, at_ms, true)?;
-            let i = AUDIT_STORE_INSTANCE;
-            if st::host_cas(&store, i, &s.schema, &s.key, None, &s.bytes).await? {
-                s.commit();
-                unsure.1 = false;
-                return Ok(());
-            }
-            let seq = s.row.seq;
-            if !s.resync_if_present_async(&store).await? {
-                return Err(format!("audit journal seq {seq} conflicted but is missing"));
-            }
+    async fn append(&self, row: &AdminRow<'_>, logical_id: Option<u64>) -> Result<(u64, u64, String), String> {
+        if !self.journal_has_store() {
+            if let Err(receipt) = self.journal.core.begin_write(row)? { return Ok(receipt); }
         }
-        Err("audit journal write conflict after retries".to_owned())
+        let (q, (rtx, rrx)) = (self.journal.queue()?, tokio::sync::oneshot::channel());
+        q.push_async(JournalCmd::Append(Box::new(JournalReq { row: OwnedAdminRow::from_ref(row), logical_id, reply: JournalReply::Async(rtx) }))).await?;
+        rrx.await.map_err(|_| "audit journal worker stopped".to_owned())?
     }
 
-    pub fn verify(&self) -> String {
-        let mut findings: Vec<String> = self
-            .state()
-            .amendments
-            .verify()
-            .map(|b| format!("amendment chain: {b}"))
-            .into_iter()
-            .collect();
-        if let Err(why) = self.journal.resync_if_dirty() {
-            findings.push(format!("audit journal resync failed: {why}"));
-        }
-        let rows = self.journal.rows();
-        let mut prev = rows.0.front().is_some_and(|r| r.seq == 1).then(String::new);
-        for r in &rows.0 {
-            let meta = Some((r.chain.as_str(), r.action.as_str(), r.resource.as_str()));
-            match verify_row_body(&r.text, r.seq, prev.as_deref(), meta) {
-                Ok(hash) => prev = Some(hash),
-                Err(why) => {
-                    findings.push(format!("audit row {} failed verification: {why}", r.seq));
-                    prev = None;
-                }
-            }
-        }
-        drop(rows);
-        self.verify_chain(&mut findings);
-        let listed = findings
-            .iter()
-            .map(|f| quote(f))
-            .collect::<Vec<_>>()
-            .join(",");
-        format!(
-            r#"{{"checkpoints":0,"since":null,"book_verified":true,"findings":[{listed}],"identity_holds":true,"discrepancies":0,"ok":{}}}"#,
-            findings.is_empty()
-        )
+    impl_one! {
+        pub fn verify(&self) -> String { let mut findings: Vec<String> = self.state().amendments.verify().map(|b| format!("amendment chain: {b}")).into_iter().collect(); if let Err(why) = self.journal.resync_if_dirty() { findings.push(format!("audit journal resync failed: {why}")); } let rows = self.journal.rows(); let mut prev = rows.0.front().is_some_and(|r| r.seq == 1).then(String::new); for r in &rows.0 { let meta = Some((r.chain.as_str(), r.action.as_str(), r.resource.as_str())); match verify_row_body(&r.text, r.seq, prev.as_deref(), meta) { Ok((hash, _, _, _, _)) => prev = Some(hash), Err(why) => { findings.push(format!("audit row {} failed verification: {why}", r.seq)); prev = None; } } } drop(rows); self.verify_chain(&mut findings); let (_, refused) = self.reconciliation_and_totals(); let identity_holds = refused.is_empty(); for r in &refused { findings.push(format!("ledger reconciliation refused: {r}")); } let listed = findings.iter().map(|f| quote(f)).collect::<Vec<_>>().join(","); let ok = findings.is_empty() && identity_holds; format!(r#"{{"checkpoints":0,"since":null,"book_verified":false,"findings":[{listed}],"identity_holds":{identity_holds},"discrepancies":0,"ok":{ok}}}"#) }
     }
 
-    pub fn audit_check(&self, after: Option<u64>) -> Result<u64, (&'static str, String)> {
-        self.try_drain_plane_rows().map_err(|_| {
-            (
-                "store_unavailable",
-                "audit journal resync failed".to_owned(),
-            )
-        })?;
-        self.journal.resync_if_dirty().map_err(|_| {
-            (
-                "store_unavailable",
-                "audit journal resync failed".to_owned(),
-            )
-        })?;
-        let rows = self.journal.rows();
-        if let Some(a) = after {
-            if let Some(front) = rows.0.front() {
-                if front.seq > a.saturating_add(1) {
-                    return Err((
-                        "cursor_expired",
-                        format!("a1.{}", front.seq.saturating_sub(1)),
-                    ));
-                }
-            }
-            return Ok(a);
-        }
-        Ok(rows.0.front().map_or(0, |r| r.seq.saturating_sub(1)))
+    impl_one! {
+        fn prepare_audit_read(&self) -> Result<(), (&'static str, String)> { let err = |_| ("store_unavailable", "audit journal resync failed".to_owned()); self.try_drain_plane_rows().map_err(err)?; self.journal.resync_if_dirty().map_err(err) }
+        fn check_audit_retained(rows: &VecDeque<Row>, after: Option<u64>, chain: &str) -> Result<u64, (&'static str, String)> { if let Some(a) = after { if let Some(front) = rows.front() { if front.seq > a.saturating_add(1) { return Err(("cursor_expired", format!("a1.{chain}.{}", front.seq.saturating_sub(1)))); } } return Ok(a); } Ok(rows.front().map_or(0, |r| r.seq.saturating_sub(1))) }
+        pub fn audit_chain(&self) -> String { self.journal.chain_name() }
+        pub fn audit_position_checked(&self, id: &str, chain_filter: Option<&str>) -> Result<u64, (&'static str, &'static str)> { let expected = chain_filter.map_or_else(|| self.journal.chain_name(), str::to_owned); audit_position_for(id, &expected) }
+        pub fn validate_audit_stream_query(&self, query: &str) -> Result<(usize, Option<String>), (&'static str, String)> { let (f, limit, _, _) = parse_audit_query(query, false)?; Ok((limit, f.chain)) }
+        pub fn audit_check_for(&self, chain_filter: Option<&str>, after: Option<u64>) -> Result<u64, (&'static str, String)> { self.prepare_audit_read()?; let chain = chain_filter.map_or_else(|| self.journal.chain_name(), str::to_owned); let rows = self.journal.load_chain_rows(&chain).map_err(|_| ("store_unavailable", "audit journal read failed".to_owned()))?; Self::check_audit_retained(&rows, after, &chain) }
+        pub fn audit_check(&self, after: Option<u64>) -> Result<u64, (&'static str, String)> { self.audit_check_for(None, after) }
+        pub fn audit_from(&self, query: &str, after: u64, max: usize) -> Result<Vec<(u64, String, String)>, (&'static str, String)> { self.audit_from_scanned(query, after, max).map(|(_, rows)| rows) }
+        pub fn audit_checked(&self, query: &str) -> Result<String, (&'static str, String)> { self.audit_page(query).map(|(page, _, _)| page) }
+        /// `GET /audit`: one page of the admin chain's rows the query admits.
+        pub fn audit(&self, query: &str) -> Result<String, (&'static str, &'static str)> { self.audit_page(query).map(|(page, _, _)| page).map_err(|(code, _)| (code, "audit query refused")) }
     }
 
-    pub fn audit_from(
-        &self,
-        query: &str,
-        after: u64,
-        max: usize,
-    ) -> Result<Vec<(u64, String, String)>, (&'static str, String)> {
-        let mut f = AuditFilter::default();
-        for (k, v) in query
-            .split('&')
-            .filter(|p| !p.is_empty())
-            .filter_map(|p| p.split_once('='))
-        {
-            if !matches!(k, "limit" | "cursor") && !parse_filter(k, v, &mut f) {
-                return Err(("invalid_query_value", format!("unknown filter `{k}`")));
-            }
-        }
-        self.try_drain_plane_rows().map_err(|_| {
-            (
-                "store_unavailable",
-                "audit journal resync failed".to_owned(),
-            )
-        })?;
-        self.journal.resync_if_dirty().map_err(|_| {
-            (
-                "store_unavailable",
-                "audit journal resync failed".to_owned(),
-            )
-        })?;
-        let rows = self.journal.rows();
-        if after > 0 {
-            if let Some(front) = rows.0.front() {
-                if front.seq > after.saturating_add(1) {
-                    return Err((
-                        "cursor_expired",
-                        format!("a1.{}", front.seq.saturating_sub(1)),
-                    ));
-                }
-            }
-        }
-        Ok(rows
-            .0
-            .iter()
-            .filter(|r| r.seq > after && r.admitted(&f))
-            .take(max)
-            .map(|r| (r.seq, format!("a1.{}", r.seq), format!("{}}}", r.text)))
-            .collect())
+    impl_one! {
+        pub fn audit_from_scanned(&self, query: &str, after: u64, max: usize) -> Result<(u64, Vec<(u64, String, String)>), (&'static str, String)> { let (f, _, _, _) = parse_audit_query(query, false)?; self.prepare_audit_read()?; let chain = f.chain.clone().unwrap_or_else(|| self.journal.chain_name()); let rows = self.journal.load_chain_rows(&chain).map_err(|_| ("store_unavailable", "audit journal read failed".to_owned()))?; if after > 0 { Self::check_audit_retained(&rows, Some(after), &chain)?; } let (mut last_scanned, mut out) = (after, Vec::new()); for r in rows.iter().filter(|r| r.seq > after) { if out.len() >= max { break; } last_scanned = r.seq; if r.admitted(&f) { out.push((r.seq, format!("a1.{}.{}", r.chain, r.seq), format!("{}}}", r.text))); } } Ok((last_scanned, out)) }
     }
 
     pub async fn audit_wait(
         &self,
         query: &str,
         wait_secs: u64,
-    ) -> Result<String, (&'static str, &'static str)> {
+    ) -> Result<String, (&'static str, String)> {
         let deadline =
             tokio::time::Instant::now() + std::time::Duration::from_secs(wait_secs.min(30));
         loop {
-            let notified = self.journal.notify.notified();
+            let notified = self.journal.core.notify.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
-            let page = self.audit(query)?;
-            if !page.contains(r#""items":[]"#) || tokio::time::Instant::now() >= deadline {
+            let (page, count, descending) = self.audit_page(query)?;
+            if descending || count > 0 || tokio::time::Instant::now() >= deadline {
                 return Ok(page);
             }
             let left = deadline
@@ -900,104 +981,8 @@ impl Ledger {
         }
     }
 
-    /// `GET /audit`: one page of the admin chain's rows the query admits (`action`: comma-separated
-    /// actions or families, `resource`, `chain`, `severity`, `kind`, `instance`), in `order`
-    /// (`desc` by default), from its `cursor`, at most its `limit`.
-    pub fn audit(&self, query: &str) -> Result<String, (&'static str, &'static str)> {
-        let mut f = AuditFilter::default();
-        let (mut limit, mut after, mut descending) = (LIMIT_DEFAULT, None, true);
-        for pair in query.split('&').filter(|p| !p.is_empty()) {
-            let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
-            if parse_filter(name, value, &mut f) {
-                continue;
-            }
-            match name {
-                "order" if value == "desc" => descending = true,
-                "order" if value == "asc" => descending = false,
-                "order" => {
-                    return Err(("invalid_query_value", "invalid `order: expected asc|desc`"))
-                }
-                "limit" => {
-                    limit = value
-                        .parse::<usize>()
-                        .ok()
-                        .filter(|n| (1..=LIMIT_MAX).contains(n))
-                        .ok_or(("invalid_query_value", "invalid `limit`"))?;
-                }
-                "cursor" => {
-                    after = Some(
-                        audit_position(value)
-                            .ok_or(("malformed_cursor", "invalid pagination cursor"))?,
-                    );
-                }
-                "wait" => {
-                    let _ = value
-                        .parse::<u64>()
-                        .ok()
-                        .filter(|&w| w <= 30)
-                        .ok_or(("invalid_query_value", "wait: expected 0..30 seconds"))?;
-                }
-                _ => return Err(("invalid_query_value", "unknown query parameter")),
-            }
-        }
-        self.try_drain_plane_rows()
-            .map_err(|_| ("store_unavailable", "plane audit drain failed"))?;
-        if self.journal.resync_if_dirty().is_err() {
-            return Err(("store_unavailable", "audit journal resync failed"));
-        }
-        let rows = self.journal.rows();
-        let held = &rows.0;
-        let past =
-            |r: &Row| after.is_none_or(|at| if descending { r.seq < at } else { r.seq > at });
-        let (mut items, mut count, mut first, mut last, mut scanned, mut more) =
-            (String::new(), 0usize, None, None, None, false);
-        let mut take = |row: &Row| {
-            if !past(row) {
-                return true;
-            }
-            if !row.admitted(&f) {
-                scanned = Some(scanned.map_or(row.seq, |s: u64| s.max(row.seq)));
-                return true;
-            }
-            if count == limit {
-                more = true;
-                return false;
-            }
-            if count > 0 {
-                items.push(',');
-            }
-            items.push_str(&row.text);
-            items.push('}');
-            first = first.or(Some(row.seq));
-            last = Some(row.seq);
-            scanned = Some(scanned.map_or(row.seq, |s: u64| s.max(row.seq)));
-            count += 1;
-            true
-        };
-        if descending {
-            held.iter().rev().all(&mut take);
-        } else {
-            held.iter().all(&mut take);
-        }
-        let retained = (held.front().map(|r| r.seq), held.back().map(|r| r.seq));
-        drop(rows);
-        let text = |seq: Option<u64>| seq.map_or_else(|| "null".into(), |s| format!(r#""{s}""#));
-        let next_seq = if descending {
-            last.filter(|_| more)
-        } else if more {
-            last
-        } else {
-            last.or(scanned).or(after).or(Some(0))
-        };
-        let next = next_seq.map_or_else(|| "null".into(), |s| format!(r#""a1.{s}""#));
-        Ok(format!(
-            r#"{{"items":[{items}],"next_cursor":{next},"returned_from":{},"returned_to":{},"retained_from":{},"retained_to":{},"chains":[],"retention_limit":"{ROWS_MAX}","semantics":"exact","complete":{},"late":false,"late_rows":[],"overflow":false,"missing":[],"truncated":{more}}}"#,
-            text(first),
-            text(last),
-            text(retained.0),
-            text(retained.1),
-            !more,
-        ))
+    impl_one! {
+        fn audit_page(&self, query: &str) -> Result<(String, usize, bool), (&'static str, String)> { let (f, limit, cursor_raw, descending) = parse_audit_query(query, true)?; let fp = page_cursor_fp(&f, descending); let is_fleet = f.chain.is_none(); let scope = f.chain.as_deref().unwrap_or("fleet"); let ckeys = self.journal.cursor_keys()?; let sign_key = ckeys[0]; let store_err = |_| ("store_unavailable", "audit journal read failed".to_owned()); let (names, active_chains, live_nodes) = self.journal.fleet_roster().map_err(store_err)?; if !self.journal.cursor_key_configured() && live_nodes > 1 { return Err(("cursor_key_unshared", "multiple live nodes require auth.signing_key for /audit cursors".to_owned())); } let after = match cursor_raw.as_deref().map(|c| parse_page_cursor(c, &ckeys, &fp, scope, is_fleet, descending)) { Some(Err(("k1_upgrade", _))) => { self.prepare_audit_read()?; let oldest = if let Some(ref c) = f.chain { let rows = self.journal.load_chain_rows(c).map_err(store_err)?; encode_k2_cursor(&sign_key, &fp, &format!("s.{c}.{}", rows.front().map_or(0, |r| r.seq.saturating_sub(1))))? } else { encode_k2_cursor(&sign_key, &fp, "fa.0.0...")? }; return Err(("cursor_expired", oldest)); } Some(r) => Some(r?), None => None }; self.prepare_audit_read()?; let mut chain_spans = Vec::new(); let mut add_span = |ch: &str, rows: &VecDeque<Row>| { if let (Some(front), Some(back)) = (rows.front(), rows.back()) { chain_spans.push(format!(r#"{{"chain":{},"retained_from":"{}","retained_to":"{}","retained_count":"{}","head_hash":{}}}"#, quote(ch), front.seq, back.seq, rows.len(), quote(&back.hash))); } }; let text = |seq: Option<u64>| seq.map_or_else(|| "null".into(), |s| format!(r#""{s}""#)); let (mut items, mut count, mut first, mut last, mut more) = (String::new(), 0usize, None, None, false); let (mut late_count, mut missing) = (0usize, false); let (retained, next) = if let Some(ref c) = f.chain { let rows = self.journal.load_chain_rows(c).map_err(store_err)?; add_span(c, &rows); if !descending { if let Some(AuditPagePos::Single(a)) = after { if let Some(front) = rows.front() { if front.seq > a.saturating_add(1) { return Err(("cursor_expired", encode_k2_cursor(&sign_key, &fp, &format!("s.{c}.{}", front.seq.saturating_sub(1)))?)); } } } } let retained = (rows.front().map(|r| r.seq), rows.back().map(|r| r.seq)); let mut scanned_seq = None; let mut take = |row: &Row| { let pass = match after { None => true, Some(AuditPagePos::Single(at)) => if descending { row.seq < at } else { row.seq > at }, Some(AuditPagePos::Fleet { .. }) => false }; if !pass { return true; } if !row.admitted(&f) { scanned_seq = Some(row.seq); return true; } if count == limit { more = true; return false; } if count > 0 { items.push(','); } items.push_str(&row.text); items.push('}'); first = first.or(Some(row.seq)); last = Some(row.seq); scanned_seq = Some(row.seq); count += 1; true }; if descending { rows.iter().rev().all(&mut take); } else { rows.iter().all(&mut take); } let ns = if descending { last.filter(|_| more) } else if more { last } else { last.or(scanned_seq).or(match after { Some(AuditPagePos::Single(a)) => Some(a), _ => None }).or(Some(0)) }; let next_s = match ns { Some(s) => quote(&encode_k2_cursor(&sign_key, &fp, &format!("s.{c}.{s}"))?), None => "null".into() }; (retained, next_s) } else { let (mut per_chain, mut merged) = (BTreeMap::<String, VecDeque<Row>>::new(), Vec::new()); for ch in names { let rows = self.journal.load_chain_rows(&ch).map_err(store_err)?; add_span(&ch, &rows); merged.extend(rows.iter().cloned()); per_chain.insert(ch, rows); } merged.sort_by(|a, b| a.at_ms.cmp(&b.at_ms).then_with(|| a.chain.cmp(&b.chain)).then_with(|| a.seq.cmp(&b.seq))); let retained = (merged.first().map(|r| r.seq), merged.last().map(|r| r.seq)); if descending { let mut last_pos = None; let mut take = |row: &Row| { let pass = match &after { None => true, Some(AuditPagePos::Fleet { ts, chain, seq, .. }) => (row.at_ms, row.chain.as_str(), row.seq) < (*ts, chain.as_str(), *seq), Some(AuditPagePos::Single(_)) => false }; if !pass || !row.admitted(&f) { return true; } if count == limit { more = true; return false; } if count > 0 { items.push(','); } items.push_str(&row.text); items.push('}'); first = first.or(Some(row.seq)); last = Some(row.seq); last_pos = Some((row.at_ms, row.chain.clone(), row.seq)); count += 1; true }; merged.iter().rev().all(&mut take); let next = match last_pos.filter(|_| more) { Some((ts, ch, s)) => quote(&encode_k2_cursor(&sign_key, &fp, &format!("fd.{ts}.{s}.{}", hex_str(&ch)))?), None => "null".into() }; (retained, next) } else { let has_cursor = matches!(after, Some(AuditPagePos::Fleet { .. })); let (cur_ts, cur_ch, cur_seq, mut wm, folded_skip) = match after { Some(AuditPagePos::Fleet { ts, chain, seq, retired, mut wm }) => { for (c, prog) in &mut wm { match per_chain.get(c).and_then(|r| r.front().zip(r.back())) { Some((front, back)) if front.seq > prog.contig.saturating_add(1) => { missing = true; prog.resync_to_front(front.seq, back.seq); } None => missing = true, _ => {} } } let cur_ret = retired_digest_of(&per_chain, &active_chains, &wm); let unchanged = !retired.is_empty() && cur_ret == retired; if !retired.is_empty() && !unchanged { if cur_ret.is_empty() { missing = true; } for (c, rows) in &per_chain { if !active_chains.contains(c) && !wm.contains_key(c) { if let Some(back) = rows.back() { wm.insert(c.clone(), ChainProg::from_front(&per_chain, c, back.seq)); } } } } for (c, rows) in &per_chain { if active_chains.contains(c) || retired.is_empty() { if let Some(back) = rows.back() { wm.entry(c.clone()).or_insert_with(|| ChainProg::from_front(&per_chain, c, back.seq)); } } } (ts, chain, seq, wm, unchanged) } _ => { let mut init = BTreeMap::new(); for (c, rows) in &per_chain { if !rows.is_empty() { init.insert(c.clone(), ChainProg::from_front(&per_chain, c, 0)); } } (0, String::new(), 0, init, false) } }; let (mut late_rows, mut normal_rows) = (Vec::new(), Vec::new()); for row in &merged { if folded_skip && !active_chains.contains(&row.chain) && !wm.contains_key(&row.chain) { continue; } if wm.get(&row.chain).is_some_and(|p| p.seen(row.seq)) { continue; } let chain_late = wm.get(&row.chain).is_some_and(|p| p.late_until > 0 && row.seq <= p.late_until); if has_cursor && (chain_late || (row.at_ms, row.chain.as_str(), row.seq) <= (cur_ts, cur_ch.as_str(), cur_seq)) { late_rows.push(row); } else { normal_rows.push(row); } } late_rows.sort_by(|a, b| a.chain.cmp(&b.chain).then_with(|| a.seq.cmp(&b.seq)).then_with(|| a.hash.cmp(&b.hash))); let (mut next_ts, mut next_ch, mut next_seq) = (cur_ts, cur_ch, cur_seq); for (is_late, row) in late_rows.into_iter().map(|r| (true, r)).chain(normal_rows.into_iter().map(|r| (false, r))) { if !row.admitted(&f) { wm.entry(row.chain.clone()).or_insert_with(|| ChainProg::from_front(&per_chain, &row.chain, 0)).mark(row.seq); if !is_late { (next_ts, next_ch, next_seq) = (row.at_ms, row.chain.clone(), row.seq); } continue; } if count == limit { more = true; break; } if count > 0 { items.push(','); } items.push_str(&row.text); items.push('}'); first = first.or(Some(row.seq)); last = Some(row.seq); if is_late { late_count += 1; } else { (next_ts, next_ch, next_seq) = (row.at_ms, row.chain.clone(), row.seq); } wm.entry(row.chain.clone()).or_insert_with(|| ChainProg::from_front(&per_chain, &row.chain, 0)).mark(row.seq); count += 1; } for (c, p) in &mut wm { if p.extras.len() > 8 { p.extras.clear(); if let Some(b) = per_chain.get(c).and_then(|r| r.back()) { p.late_until = p.late_until.max(b.seq); } } } wm.retain(|c, p| active_chains.contains(c) || !p.extras.is_empty() || p.late_until > 0 || per_chain.get(c).and_then(|r| r.back()).is_some_and(|b| p.contig < b.seq)); let next_ret = retired_digest_of(&per_chain, &active_chains, &wm); (retained, quote(&encode_k2_cursor(&sign_key, &fp, &format!("fa.{next_ts}.{next_seq}.{}.{next_ret}.{}", hex_str(&next_ch), encode_wm(&wm)))?)) } }; let page = format!(r#"{{"items":[{items}],"next_cursor":{next},"returned_from":{},"returned_to":{},"retained_from":{},"retained_to":{},"chains":[{}],"retention_limit":"{ROWS_MAX}","semantics":"keyset","complete":{},"late":{},"late_rows":"{late_count}","overflow":false,"missing":{missing},"truncated":{more}}}"#, text(first), text(last), text(retained.0), text(retained.1), chain_spans.join(","), !descending && !more, late_count > 0); Ok((page, count, descending)) }
     }
 }
 
@@ -1018,21 +1003,26 @@ mod tests {
         let (r2, h2) = build_row("admin".into(), 2, &h1, &spec, 2_000);
         let (k1, v1) = (1u64.to_be_bytes(), encode_stored_row(&r1).expect("enc1"));
         let (k2, v2) = (2u64.to_be_bytes(), encode_stored_row(&r2).expect("enc2"));
-        let (p1, ph1) = parse_stored_row(&k1, &v1, GENESIS).expect("valid row 1");
+        let (p1, ph1) = parse_stored_row("admin", &k1, &v1, GENESIS).expect("valid row 1");
         assert_eq!((p1.seq, ph1.as_str()), (1, h1.as_str()));
-        let (p2, ph2) = parse_stored_row(&k2, &v2, &ph1).expect("valid row 2");
+        assert!(
+            parse_stored_row("other", &k1, &v1, GENESIS).is_err(),
+            "cross-chain namespace mismatch must fail closed"
+        );
+        let (p2, ph2) = parse_stored_row("admin", &k2, &v2, &ph1).expect("valid row 2");
         assert_eq!((p2.seq, ph2.as_str()), (2, h2.as_str()));
 
         assert!(
-            parse_stored_row(&[1, 2, 3], &v1, GENESIS).is_err(),
+            parse_stored_row("admin", &[1, 2, 3], &v1, GENESIS).is_err(),
             "short key"
         );
         assert!(
-            parse_stored_row(&k1, b"{bad-json", GENESIS).is_err(),
+            parse_stored_row("admin", &k1, b"{bad-json", GENESIS).is_err(),
             "bad json"
         );
         assert!(
             parse_stored_row(
+                "admin",
                 &k1,
                 br#"{"chain":"admin","action":"a","resource":"r"}"#,
                 GENESIS
@@ -1042,6 +1032,7 @@ mod tests {
         );
         assert!(
             parse_stored_row(
+                "admin",
                 &k1,
                 br#"{"chain":"admin","action":"a","resource":"r","text":"{\"seq\":1,\"prev_hash\":\"\",\"hash\":\"abcd\""}"#,
                 GENESIS
@@ -1050,7 +1041,7 @@ mod tests {
             "short non-64-hex hash"
         );
         assert!(
-            parse_stored_row(&k2, &v2, GENESIS).is_err(),
+            parse_stored_row("admin", &k2, &v2, GENESIS).is_err(),
             "broken prev_hash link"
         );
         let tampered = Row {
@@ -1059,25 +1050,22 @@ mod tests {
         };
         let tv = encode_stored_row(&tampered).expect("enc tampered");
         assert!(
-            parse_stored_row(&k1, &tv, GENESIS).is_err(),
+            parse_stored_row("admin", &k1, &tv, GENESIS).is_err(),
             "tampered body hash mismatch"
         );
         let mv = encode_stored_row(&Row {
-            seq: 2,
-            chain: "admin".into(),
             action: "group.delete".into(),
-            resource: "key:1".into(),
-            severity: r2.severity,
-            kind: r2.kind,
-            instance: r2.instance,
-            text: r2.text,
+            ..r2
         })
         .expect("enc meta");
         assert!(
-            parse_stored_row(&k2, &mv, &ph1).is_err(),
+            parse_stored_row("admin", &k2, &mv, &ph1).is_err(),
             "outer metadata mismatch must fail closed"
         );
-        assert!(parse_stored_row(&k2, &v1, GENESIS).is_err(), "seq mismatch");
+        assert!(
+            parse_stored_row("admin", &k2, &v1, GENESIS).is_err(),
+            "seq mismatch"
+        );
         let typed = AdminRow {
             data: r#"{"b":2,"a":1}"#,
             message: "minted",
@@ -1087,7 +1075,7 @@ mod tests {
         assert!(rt.text.contains(r#""scheme":4"#) && rt.text.contains(r#""data":{"a":1,"b":2}"#));
         let vt = encode_stored_row(&rt).expect("enc typed");
         assert_eq!(
-            parse_stored_row(&3u64.to_be_bytes(), &vt, &ph2)
+            parse_stored_row("admin", &3u64.to_be_bytes(), &vt, &ph2)
                 .expect("valid scheme 4")
                 .1,
             ht
@@ -1120,20 +1108,11 @@ mod tests {
         ] {
             let bv = encode_stored_row(&Row {
                 text: bad_text,
-                ..Row {
-                    seq: rt.seq,
-                    chain: rt.chain.clone(),
-                    action: rt.action.clone(),
-                    resource: rt.resource.clone(),
-                    severity: rt.severity.clone(),
-                    kind: rt.kind.clone(),
-                    instance: rt.instance.clone(),
-                    text: String::new(),
-                }
+                ..rt.clone()
             })
             .expect("enc bad");
             assert!(
-                parse_stored_row(&3u64.to_be_bytes(), &bv, &ph2).is_err(),
+                parse_stored_row("admin", &3u64.to_be_bytes(), &bv, &ph2).is_err(),
                 "tampered data/message/dup-key must fail closed"
             );
         }
@@ -1157,7 +1136,7 @@ mod tests {
         );
         let arr_v = encode_stored_row(&arr_row).expect("enc arr");
         assert_eq!(
-            parse_stored_row(&3u64.to_be_bytes(), &arr_v, &ph2)
+            parse_stored_row("admin", &3u64.to_be_bytes(), &arr_v, &ph2)
                 .expect("pre-upgrade non-object data replays")
                 .1,
             arr_hash
@@ -1168,7 +1147,9 @@ mod tests {
             r#""action":"forged","action":"#,
             1,
         );
-        assert!(parse_stored_row(&3u64.to_be_bytes(), dup_outer.as_bytes(), &ph2).is_err());
+        assert!(
+            parse_stored_row("admin", &3u64.to_be_bytes(), dup_outer.as_bytes(), &ph2).is_err()
+        );
         // R7-01: depth-128 data (129 with row envelope) is rejected on write; depth-127 succeeds and replays.
         let deep = |n: usize| format!(r#"{{"a":{}{}}}"#, "[".repeat(n), "]".repeat(n));
         assert!(ledger
@@ -1196,7 +1177,7 @@ mod tests {
         );
         let d_v = encode_stored_row(&d_row).expect("enc deep");
         assert_eq!(
-            parse_stored_row(&3u64.to_be_bytes(), &d_v, &ph2)
+            parse_stored_row("admin", &3u64.to_be_bytes(), &d_v, &ph2)
                 .expect("depth-127 data replays cleanly")
                 .1,
             d_hash
@@ -1206,6 +1187,8 @@ mod tests {
         let legacy_hash = sha256_hex(legacy_pre.as_bytes());
         let legacy_row = Row {
             seq: 1,
+            at_ms: 1000,
+            hash: legacy_hash.clone(),
             chain: "admin".into(),
             action: "key.create".into(),
             resource: "key:1".into(),
@@ -1216,7 +1199,7 @@ mod tests {
         };
         let lv = encode_stored_row(&legacy_row).expect("enc legacy");
         assert_eq!(
-            parse_stored_row(&k1, &lv, GENESIS)
+            parse_stored_row("admin", &k1, &lv, GENESIS)
                 .expect("legacy r3 row")
                 .1,
             legacy_hash
@@ -1226,11 +1209,13 @@ mod tests {
             ..legacy_row
         })
         .expect("enc bad legacy");
-        assert!(parse_stored_row(&k1, &bad_lv, GENESIS).is_err());
+        assert!(parse_stored_row("admin", &k1, &bad_lv, GENESIS).is_err());
         // Documented Scheme 1 pipe-delimited row also verifies.
         let s1_hash = sha256_hex(b"|1|1|key.create|key:1|applied|admin");
         let s1_v = encode_stored_row(&Row {
             seq: 1,
+            at_ms: 1000,
+            hash: s1_hash.clone(),
             chain: "admin".into(),
             action: "key.create".into(),
             resource: "key:1".into(),
@@ -1241,7 +1226,7 @@ mod tests {
         })
         .expect("enc s1");
         assert_eq!(
-            parse_stored_row(&k1, &s1_v, GENESIS)
+            parse_stored_row("admin", &k1, &s1_v, GENESIS)
                 .expect("scheme 1 row")
                 .1,
             s1_hash
@@ -1314,7 +1299,7 @@ mod tests {
         });
         arrived.recv().expect("commit reached store");
         assert!(
-            ledger.journal.rows.try_lock().is_ok(),
+            ledger.journal.core.rows.try_lock().is_ok(),
             "journal.rows mutex must not be held across store I/O"
         );
         assert!(
@@ -1374,7 +1359,7 @@ mod tests {
             actor: "k1",
             kind: Some("plane"),
             instance: Some("llm"),
-            severity: Some("warn"),
+            severity: Some("warning"),
             ..AdminRow::default()
         });
         ledger.admin_typed(&AdminRow {
@@ -1393,22 +1378,37 @@ mod tests {
         assert!(multi.contains("r:1") && multi.contains("r:2"), "{multi}");
 
         let filtered = ledger
-            .audit("severity=warn&kind=plane&instance=llm")
+            .audit("severity=warning&kind=plane&instance=llm")
             .expect("severity+kind+instance");
         assert!(
             filtered.contains("r:1") && !filtered.contains("r:2"),
             "{filtered}"
         );
 
-        let asc = ledger.audit("order=asc").expect("asc");
+        let asc = ledger.audit("order=asc&chain=admin").expect("asc");
+        let cur = json::parse_value(asc.as_bytes())
+            .expect("asc json")
+            .get("next_cursor")
+            .and_then(|v| v.as_str())
+            .map(str::to_owned)
+            .expect("asc next_cursor");
         assert!(
-            asc.contains(r#""next_cursor":"a1.2""#),
-            "ascending caught-up page must retain next_cursor: {asc}"
+            cur.starts_with("k2.audit."),
+            "{cur}"
         );
-        let asc_empty = ledger.audit("order=asc&cursor=a1.2").expect("asc empty");
+        let asc_empty = ledger
+            .audit(&format!("order=asc&chain=admin&cursor={cur}"))
+            .expect("asc empty");
         assert!(
-            asc_empty.contains(r#""next_cursor":"a1.2""#),
+            asc_empty.contains(&format!(r#""next_cursor":"{cur}""#)),
             "ascending empty page must retain next_cursor: {asc_empty}"
+        );
+        assert_eq!(
+            ledger
+                .audit(&format!("order=desc&chain=admin&cursor={cur}"))
+                .unwrap_err()
+                .0,
+            "cursor_mismatch"
         );
 
         let bulk = Ledger::default();

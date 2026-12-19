@@ -43,7 +43,7 @@ pub type Opened = (Arc<Instance>, Box<[Endpoint]>, Option<Vec<u8>>);
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 impl Image {
-    /// The image's D_METHODS and D_FACTS masks (0 for one it does not state, or when describe fails).
+    // The image's D_METHODS and D_FACTS masks (0 for one it does not state, or when describe fails).
     impl_one! { pub fn masks(&self) -> (u64, u64) { self.describe().map_or((0, 0), |items| masks(&items)) } }
 
     /// The listener slots (`listen`, `admin_listen`) this image serves as their transport (D_LISTENER_SLOT,

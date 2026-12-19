@@ -26,8 +26,8 @@ impl_one! {
     fn verified(result: Result<(), Error>) -> CryptoOut { CryptoOut::status(result.map_or_else(status, |()| cs::OK)) }
 }
 
-/// Whether `raw` is an Ed25519 public key that is a point on the curve (rc1's `signed::root_key` check): config judges a
-/// `trust:` root key with it at load, as the trust book reads it.
+// Whether `raw` is an Ed25519 public key that is a point on the curve (rc1's `signed::root_key` check): config judges a
+// `trust:` root key with it at load, as the trust book reads it.
 impl_one! { pub fn ed25519_point(raw: &[u8; 32]) -> bool { crypto::ed25519::validate_public_key(raw).is_ok() && crypto::ed25519::VerifyingKey::from_bytes(raw).is_ok() } }
 
 type Feed<'f> = dyn FnMut(&mut dyn FnMut(&[u8])) + 'f;

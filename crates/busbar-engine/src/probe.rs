@@ -73,7 +73,7 @@ async fn prober_loop(node: &Node) {
     let mut gen_ptr: usize = 0;
     let mut schedule: BTreeMap<(usize, usize), Instant> = BTreeMap::new();
     loop {
-        if node.stopping() {
+        if node.is_stopping() {
             return;
         }
         let servings = node.servings();
@@ -109,7 +109,7 @@ async fn prober_loop(node: &Node) {
             }
         }
         for (plane, at) in due {
-            if node.stopping() {
+            if node.is_stopping() {
                 return;
             }
             let Some(serving) = servings.get(plane) else {
@@ -132,7 +132,7 @@ async fn sighter(node: &Node) {
     let mut began = Instant::now();
     loop {
         carriers::sleep(SIGHT_EVERY.saturating_sub(began.elapsed())).await;
-        if node.stopping() {
+        if node.is_stopping() {
             return;
         }
         began = Instant::now();
@@ -164,7 +164,7 @@ async fn sighter(node: &Node) {
 async fn sweeper(node: &Node) {
     loop {
         carriers::sleep(SWEEP_EVERY).await;
-        if node.stopping() {
+        if node.is_stopping() {
             return;
         }
         node.sweep_unverified(false);

@@ -87,7 +87,7 @@ fn make_caller<'a>(
     }
 }
 
-/// A caller with an empty call stack ([`make_caller`] at `CallStack::default()`).
+// A caller with an empty call stack ([`make_caller`] at `CallStack::default()`).
 impl_one! { fn root_caller(inst: &Instance, kind: KindCode, deadline: std::time::Instant) -> Caller<'_> { make_caller(inst, kind, deadline, CallStack::default()) } }
 
 /// An opened transport instance: what a listener's sessions and the upstream dials begin on.
@@ -364,9 +364,11 @@ impl Session {
         ))
     }
 
-    /// Whether the session declared `S_MULTIPLEX` (carries multiplexed byte streams).
-    #[must_use]
-    impl_one! { pub fn multiplex(&self) -> bool { self.multiplex } }
+    impl_one! {
+        /// Whether the session declared `S_MULTIPLEX` (carries multiplexed byte streams).
+        #[must_use]
+        pub fn multiplex(&self) -> bool { self.multiplex }
+    }
 
     /// Hands the session the bytes read so far that it has not taken (empty = the peer closed).
     pub fn ingest(

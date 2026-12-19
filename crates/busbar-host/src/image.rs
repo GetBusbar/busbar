@@ -97,7 +97,7 @@ pub struct Image {
     pub(crate) admitted: Admitted,
 }
 
-/// A NUL-padded stamp text field.
+// A NUL-padded stamp text field.
 impl_one! { pub(crate) fn text(field: &[u8]) -> String { let end = field.iter().position(|b| *b == 0).unwrap_or(field.len()); String::from_utf8_lossy(&field[..end]).into_owned() } }
 
 pub(crate) fn parse_former_names(raw: &str) -> Vec<String> {

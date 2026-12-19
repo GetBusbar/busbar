@@ -530,16 +530,7 @@ pub fn serve<E: Exchange>(listeners: Vec<Listener>, exchange: Arc<E>) -> Result<
 }
 
 impl_one! {
-    fn collect_worker_ready(workers: usize, ready_rx: &std::sync::mpsc::Receiver<Result<(), String>>) -> Result<(), String> {
-        for _ in 0..workers {
-            match ready_rx.recv() {
-                Ok(Ok(())) => {}
-                Ok(Err(why)) => return Err(why),
-                Err(_) => return Err("worker stopped before confirming listener readiness".into()),
-            }
-        }
-        Ok(())
-    }
+    fn collect_worker_ready(workers: usize, ready_rx: &std::sync::mpsc::Receiver<Result<(), String>>) -> Result<(), String> { for _ in 0..workers { match ready_rx.recv() { Ok(Ok(())) => {} Ok(Err(why)) => return Err(why), Err(_) => return Err("worker stopped before confirming listener readiness".into()) } } Ok(()) }
 }
 
 /// A background task the node runs off the data path (the health probers): one thread `name` with its own
@@ -613,17 +604,20 @@ fn worker<E: Exchange>(
     listeners_open: Arc<std::sync::atomic::AtomicUsize>,
     ready: std::sync::mpsc::Sender<Result<(), String>>,
 ) {
-    let fail = |why: String| {
+    let mut ready = Some(ready);
+    let fail = |ready: &mut Option<std::sync::mpsc::Sender<Result<(), String>>>, why: String| {
         listeners_open.fetch_sub(1, std::sync::atomic::Ordering::Release);
-        let _ = ready.send(Err(why));
+        if let Some(tx) = ready.take() {
+            let _ = tx.send(Err(why));
+        }
     };
     let Ok(runtime) = crate::rt::current_thread()
-        .map_err(|e| fail(format!("cannot start a worker runtime: {e}")))
+        .map_err(|e| fail(&mut ready, format!("cannot start a worker runtime: {e}")))
     else {
         return;
     };
     let local = tokio::task::LocalSet::new();
-    local.block_on(&runtime, async move {
+    local.block_on(&runtime, async {
         let (active, drained) = (
             Rc::new(Cell::new(0usize)),
             Rc::new(tokio::sync::Notify::new()),
@@ -631,7 +625,7 @@ fn worker<E: Exchange>(
         let mut accept_handles: Vec<tokio::task::JoinHandle<()>> = Vec::with_capacity(share.len());
         for (socket, door) in share {
             let Ok(listener) = TcpListener::from_std(socket)
-                .map_err(|e| fail(format!("cannot register listener socket: {e}")))
+                .map_err(|e| fail(&mut ready, format!("cannot register listener socket: {e}")))
             else {
                 for handle in accept_handles {
                     handle.abort();
@@ -650,7 +644,9 @@ fn worker<E: Exchange>(
             );
             accept_handles.push(tokio::task::spawn_local(task));
         }
-        let _ = ready.send(Ok(()));
+        if let Some(tx) = ready.take() {
+            let _ = tx.send(Ok(()));
+        }
         let _ = accept_stopped.wait_for(|stop| *stop).await;
         for handle in accept_handles {
             handle.abort();

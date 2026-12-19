@@ -961,6 +961,11 @@ def _image_boot_log(ctx, args: list) -> str:
     raise RowFailure("the image did not remain running and report listening:\n%s" % blob.strip()[-1500:])
 
 
+_PROBE_ADMIN_TOKEN_ENV = (
+    "BUSBAR_ADMIN_TOKEN_SHA256=" + hashlib.sha256(b"verify-artifact-probe").hexdigest()
+)
+
+
 def row_image_boots_documented_quickstart(ctx) -> str:
     """Run the image the way the docs tell a user to run it, and require it to serve."""
     ref = _image_ref(ctx)
@@ -972,7 +977,7 @@ def row_image_boots_documented_quickstart(ctx) -> str:
         ctx,
         [
             "-e",
-            "BUSBAR_ADMIN_TOKEN_SHA256=" + hashlib.sha256(b"verify-artifact-probe").hexdigest(),
+            _PROBE_ADMIN_TOKEN_ENV,
             "-e",
             "ANTHROPIC_KEY=verify-artifact-probe",
             ref,
@@ -1077,8 +1082,7 @@ def row_image_release_pubkey(ctx) -> str:
         )
     # Subordinate, and deliberately not the verdict: it is a runtime cross-check, and with an empty
     # plugin directory it has nothing to say either way.
-    tok_sha = "BUSBAR_ADMIN_TOKEN_SHA256=" + hashlib.sha256(b"verify-artifact-probe").hexdigest()
-    out = _docker(ctx, ["-e", tok_sha, ref, "--list-plugins"])
+    out = _docker(ctx, ["-e", _PROBE_ADMIN_TOKEN_ENV, ref, "--list-plugins"])
     runtime = (out.stdout or "") + (out.stderr or "")
     if "embeds no busbar release key" in runtime:
         raise AssertionError(
@@ -1093,8 +1097,7 @@ def row_image_release_pubkey(ctx) -> str:
 def row_image_version_anchored(ctx) -> str:
     """Read the version from the RUNNING image, anchored, so 1.5.4 is not satisfied by 1.5.40."""
     ref = _image_ref(ctx)
-    tok_sha = "BUSBAR_ADMIN_TOKEN_SHA256=" + hashlib.sha256(b"verify-artifact-probe").hexdigest()
-    out = _docker(ctx, ["-e", tok_sha, ref, "--version"])
+    out = _docker(ctx, ["-e", _PROBE_ADMIN_TOKEN_ENV, ref, "--version"])
     text = (out.stdout or "").strip()
     reported = re.search(r"(?m)^busbar ([^\s]+)(?:[ \t].*)?$", text)
     if out.returncode != 0 or not reported or reported.group(1) != ctx.version:
@@ -1163,7 +1166,7 @@ def row_image_dropin_loads(ctx) -> str:
             os.chmod(os.path.join(root, f), 0o644)
     _image_boot_log(ctx, [
         "-e",
-        "BUSBAR_ADMIN_TOKEN_SHA256=" + hashlib.sha256(b"verify-artifact-probe").hexdigest(),
+        _PROBE_ADMIN_TOKEN_ENV,
         "-e",
         "ANTHROPIC_KEY=verify-artifact-probe",
         "-v", "%s:/etc/busbar/config.yaml:ro" % os.path.join(work, "config.yaml"),

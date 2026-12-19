@@ -692,8 +692,8 @@ pub trait Door: crate::authn::SenderConstraint + Send + Sync + std::fmt::Debug {
 
 /// The group tree a self-serve mint provisions its `user:<sub>` group in: the admin side's, so the ledger judges it.
 pub trait GroupTree: Send + Sync + std::fmt::Debug {
-    /// `leaf` as a group under `parent` (kept when it is one already; one under another parent refuses).
-    fn ensure_leaf(&self, leaf: &str, parent: &str) -> Result<(), String>;
+    /// Ensures `leaf` under `parent` and holds its pin across `run`, passing its group generation guard.
+    fn with_leaf(&self, leaf: &str, parent: &str, keys: &crate::authn::Keys, run: &mut dyn FnMut(Option<crate::store::HostCasGuard<'_>>) -> Result<(), crate::authn::SelfMint>) -> Result<(), crate::authn::SelfMint>;
 }
 
 /// A door's whole answer: its status, content type, extra fields and body.
@@ -804,7 +804,7 @@ impl Node {
 
     impl_one! {
         /// A node serving the plane routes of `servings`.
-        pub fn new(servings: Vec<Serving>) -> Self { let connections = servings.iter().find_map(|s| s.connections.clone()); Self { servings: ArcSwap::from_pointee(ServingSet(servings)), connections: ArcSwap::from_pointee(connections),..Self::default() } }
+        pub fn new(servings: Vec<Serving>) -> Self { let connections = servings.iter().find_map(|s| s.connections.clone()); let active: Vec<String> = servings.iter().map(|s| crate::audit::instance_of(&s.snapshot.term).to_owned()).collect(); let node = Self { servings: ArcSwap::from_pointee(ServingSet(servings)), connections: ArcSwap::from_pointee(connections), ..Self::default() }; node.ledger.set_instances(active); node }
         /// Attaches the directory provisioning hold set (`CA-5`) to reject held subjects on inbound auth.
         #[must_use]
         pub fn holding(mut self, holds: Option<Arc<crate::directory::HoldSet>>) -> Self { self.holds = holds; self }
@@ -844,7 +844,7 @@ impl Node {
         pub(crate) fn bound(&self, member: &str, roles: &[String]) -> Option<(Grants, Vec<String>)> { let bindings = self.bindings.load(); let granting = granting(&bindings, member, roles); let names = granting.iter().map(|(_, role, _)| role.clone()).collect(); let grants: Vec<Grants> = granting.into_iter().map(|(_, _, g)| g.clone()).collect(); (!grants.is_empty()).then(|| (Grants::union(grants), names)) }
         /// This node's key tokens signed by `signer` (`auth.signing_key`).
         #[must_use]
-        pub fn signing(mut self, signer: crate::tokens::Signer) -> Self { self.keys = Arc::new(Keys::signed_by(Some(signer))); self }
+        pub fn signing(mut self, signer: crate::tokens::Signer) -> Self { self.ledger.set_cursor_keys(Some(signer.cursor_keys())); self.keys = Arc::new(Keys::signed_by(Some(signer))); self }
         /// This node stating `Server-Timing: busbar;dur=<ms>` on every answer when `on`.
         #[must_use]
         pub fn timed(self, on: bool) -> Self { self.retime(on); self }
@@ -869,7 +869,7 @@ impl Node {
         /// This node pricing its units on each opened plane's rate card in `settled`, holding them to its `groups:`
         /// limits and sealing them.
         #[must_use]
-        pub fn metering(mut self, settled: &busbar_config::Settled) -> Self { self.node_id = settled.node_id(); self.ledger = Arc::new(crate::audit::Ledger::new(Vec::new(), Vec::new())); self.apply_pricing(settled, "boot"); self.ledger.govern(0, settled.limit_groups(), settled.frozen_groups()); self }
+        pub fn metering(mut self, settled: &busbar_config::Settled) -> Self { self.node_id = settled.node_id(); let prev_ckeys = self.ledger.configured_cursor_keys(); let active: Vec<String> = self.servings.load().iter().map(|s| crate::audit::instance_of(&s.snapshot.term).to_owned()).collect(); self.ledger = Arc::new(crate::audit::Ledger::new(Vec::new(), Vec::new())); if let Some(ks) = prev_ckeys { self.ledger.set_cursor_keys(Some(&ks)); } self.ledger.set_instances(active); self.apply_pricing(settled, "boot"); self.ledger.govern(0, settled.limit_groups(), settled.frozen_groups()); self }
         /// An apply or reload: units sealed from now on are priced on the rate cards `settled` states for the planes in
         /// force (call after [`Node::swap`]); the sealed units and the counters are kept.
         pub fn remeter(&self, settled: &busbar_config::Settled) { self.apply_pricing(settled, "config"); }
@@ -887,8 +887,6 @@ impl Node {
         pub(crate) fn ledger_arc(&self) -> Arc<crate::audit::Ledger> { Arc::clone(&self.ledger) }
         /// Shutdown began: readiness closes and `/healthz` says the node is draining.
         pub fn stop(&self) { self.stopping.store(true, Ordering::Release); }
-        /// Whether shutdown began.
-        pub(crate) fn stopping(&self) -> bool { self.stopping.load(Ordering::Acquire) }
         /// The inbound cap in force.
         fn cap(&self) -> usize { match self.cap.load(Ordering::Acquire) { 0 => INBOUND_MAX, stated => stated - 1 } }
         /// What every opened plane's routes are served with, in the generation in force.
@@ -1211,9 +1209,14 @@ impl Node {
                 legacy.snapshot.term,
             );
         }
+        let active: Vec<String> = next
+            .iter()
+            .map(|s| crate::audit::instance_of(&s.snapshot.term).to_owned())
+            .collect();
         let connections = next.iter().find_map(|s| s.connections.clone());
         self.connections.store(Arc::new(connections));
         self.servings.store(Arc::new(ServingSet(next)));
+        self.ledger.set_instances(active);
     }
 
     /// A delegated token's grant on `route`: the names its scope of the route's walk kind lists that its root key's
@@ -1440,11 +1443,12 @@ impl Node {
         Cow::Owned(found.unwrap_or_default())
     }
 
-    /// Conditions currently holding this node back from readiness (empty iff `GET /readyz` returns 200).
+    /// Whether shutdown began.
     pub fn is_stopping(&self) -> bool {
         self.stopping.load(Ordering::Acquire)
     }
 
+    /// Conditions currently holding this node back from readiness (empty iff `GET /readyz` returns 200).
     pub fn readiness_reasons(&self) -> Vec<&'static str> {
         let mut reasons = Vec::new();
         if self.stopping.load(Ordering::Acquire) {
