@@ -2625,4 +2625,113 @@ mod tests {
             "GET /audit must wait for an in-flight notary plane_rows write: {page}"
         );
     }
+
+    #[test]
+    fn key_usage_reprices_single_day_amendment_via_use_era() {
+        let (store, _held) = crate::journal::fixture::store("h1-use-era-amend");
+        let ledger = Ledger::new(
+            vec![(
+                "llm".into(),
+                RateCard {
+                    lanes: vec![("m".into(), vec![("input".into(), 10_000_000)])],
+                    fee_minor: 0,
+                    session_fee_minor: 0,
+                },
+            )],
+            Vec::new(),
+        );
+        ledger.declare(vec![("llm".into(), "input".into())]);
+        let resolved = concat!(
+            r#"{"pools":{"fees":{"per_request":0,"per_session":0},"#,
+            r#""rate_card":{"m":{"input":10000000}}}}"#
+        )
+        .as_bytes();
+        let sheet = prices::stored_sheet(resolved).expect("stored sheet");
+        let book = prices::Book::default();
+        ledger.stage(&book, sheet, "boot");
+        let entry = lock(&ledger.staged).remove(0);
+        crate::journal::fixture::run(async {
+            assert!(prices::activate(&store, &book, &entry).await.expect("act"));
+            ledger.reprice(&store).await;
+        });
+        let day1 = 86_400_000u64;
+        let day2 = 2 * day1;
+        let make_day = |arrived_ms| Unit {
+            instance: "llm".into(),
+            member: Some("m".into()),
+            key: Some("vk_h1".into()),
+            money: true,
+            status: 200,
+            arrived_ms,
+            classes: vec![("input".into(), 1_000_000)],
+            ..Unit::default()
+        };
+        ledger.seal(make_day(day1 + 1_000));
+        ledger.seal(make_day(day2 + 1_000));
+        let corr = prices::Correction {
+            from_ms: day1,
+            until_ms: day2,
+            reason: "reprice day1".into(),
+            per_request_fee: None,
+            plane: Some("llm".into()),
+            cells: vec![("llm\u{1f}m".into(), "input".into(), 30_000_000)],
+        };
+        crate::journal::fixture::run(ledger.amend_prices(&store, &corr, "admin"))
+            .expect("amend");
+        let usage = ledger.key_usage("vk_h1", None);
+        assert!(
+            usage.contains(r#""spend_cents":4,"#),
+            "expected day1 amended (3c) + day2 original (1c) = 4c, got: {usage}"
+        );
+    }
+
+    #[test]
+    fn per_request_does_not_substitute_session_fee_when_fee_minor_is_zero() {
+        let sheet = RateCard {
+            lanes: vec![("m".into(), Vec::new())],
+            fee_minor: 0,
+            session_fee_minor: 25,
+        };
+        let ledger = Ledger::new(vec![("llm".into(), sheet)], Vec::new());
+        let mut u = Unit {
+            instance: "llm".into(),
+            member: Some("m".into()),
+            key: Some("vk_h2".into()),
+            money: true,
+            status: 200,
+            arrived_ms: now_ms(),
+            ..Unit::default()
+        };
+        u.ledger("per_request", MICROS as u64);
+        u.ledger("per_session", MICROS as u64);
+        ledger.seal(u);
+        let usage = ledger.usage(&|_| Some("h2".into()));
+        let key_u = ledger.key_usage("vk_h2", None);
+        assert!(
+            usage.contains(r#""spend_micros":250000,"#),
+            "expected 25c total spend_micros=250000, got: {usage}"
+        );
+        assert!(
+            key_u.contains(r#""spend_cents":25,"#),
+            "expected 25c key spend, got: {key_u}"
+        );
+    }
+
+    #[test]
+    fn group_usage_reports_named_unit_caps_alongside_tokens() {
+        let pts = Limit::on_unit("points", 500, Some(Per::Day));
+        let tok = Limit::new(Metric::Tokens, 1000, Some(Per::Day));
+        let group = Group {
+            name: "g".into(),
+            parent: None,
+            limits: vec![tok, pts],
+        };
+        let ledger = Ledger::new(Vec::new(), vec![group]);
+        let usage = ledger.group_usage("g").expect("group usage");
+        assert!(
+            usage.contains(r#"{"unit":"tokens","cap":1000}"#)
+                && usage.contains(r#"{"unit":"points","cap":500}"#),
+            "expected both tokens and named-unit caps in unit_caps, got: {usage}"
+        );
+    }
 }
