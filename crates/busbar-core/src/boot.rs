@@ -1320,8 +1320,7 @@ fn boot_with(
                 if preflight_ok && cand.plugins.enabled {
                     let floors = match val_store.as_ref() { Some(s) => match read_plugin_floors(s) { Ok(f) => Some(f), Err(why) => { errs.push(why); None } }, None => Some(busbar_host::image::dir::LoadFloors::default()) };
                     if let Some(mut fl) = floors {
-                        let need_store = cand.store_config().0 != "memory" && !linked_only.iter().any(|i| i.kind == KindCode::Store && i.answers_to(&cand.store_config().0));
-                        fl.require_fetch_pin = need_store && val_store.is_none();
+                        fl.require_fetch_pin = val_store.is_none() && busbar_host::image::dir::needs_store_image(&cand.plugins, linked_only);
                         match busbar_host::image::dir::check_ready(&cand.plugins, linked_only, &fl) {
                             Ok(mans) if cand.plugins != boot_plugins => {
                                 let unverified: Vec<String> = mans.iter().filter(|m| !val_images.iter().any(|i| !i.bundled && i.name == m.name && i.version == m.version)).map(|m| format!("{}@{}", m.name, m.version)).collect();
