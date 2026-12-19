@@ -30,7 +30,7 @@ mod restart;
 
 pub use amend::{hook_fields, Unconfirmed};
 pub(crate) use journal::AUDIT_STORE_INSTANCE;
-pub use journal::{audit_position, audit_position_for, AdminRow};
+pub use journal::{audit_position, audit_position_for, has_live_peers_sync, AdminRow};
 pub(crate) use money::bucket_id;
 pub use prices::{Amended, Correction};
 
@@ -3298,40 +3298,64 @@ mod tests {
         let (store, held) = crate::journal::fixture::store("h13-price-consistent-scan");
         let ledger = Ledger::default();
         let resolved1 = br#"{"pools":{"fees":{"per_request":0,"per_session":0},"rate_card":{"m":{"input":1000}}}}"#;
+        let resolved2 = br#"{"pools":{"fees":{"per_request":0,"per_session":0},"rate_card":{"m":{"input":2000}}}}"#;
         ledger.rated(resolved1, "boot");
         let book1 = crate::journal::fixture::run(async {
             ledger.record_rates(&store).await.expect("record 1");
             prices::read_cached(&store, None).await.expect("initial read")
         });
         assert_eq!(book1.entries.len(), 1);
-        // Force multi-page scans (1 row per page) and inject a second active entry+status pair on the continuation page.
+        let opening_key = book1.entries[0].key;
+        // Materialize a real Author::Change entry (input: 2000), then remove it before the mid-scan test.
+        ledger.rated(resolved2, "op");
+        let (change_ev, change_sv) = crate::journal::fixture::run(async {
+            ledger.record_rates(&store).await.expect("record 2");
+            let b = prices::read_cached(&store, None).await.expect("two entries");
+            assert_eq!(b.entries.len(), 2);
+            let ch_key = b.entries.iter().find(|e| e.key != opening_key).expect("change key").key;
+            let mut k = lock(&held);
+            let ns = k.rows.keys().next().map(|(n, _)| *n).unwrap_or([0; 16]);
+            let mut ek = vec![b'E']; ek.extend_from_slice(&ch_key);
+            let mut sk = vec![b'S']; sk.extend_from_slice(&ch_key);
+            let ev = k.rows.remove(&(ns, ek)).expect("remove E");
+            let sv = k.rows.remove(&(ns, sk)).expect("remove S");
+            (ev, sv)
+        });
+        // Force 1-row pages; on the continuation page (after opening E was consumed), inject the Author::Change entry
+        // at key [0u8; 20] (strictly BEFORE opening_key so E||[0;20] is behind the consumed cursor while S||[0;20] is ahead).
+        let back_key = [0u8; 20];
+        assert!(back_key < opening_key, "injected key must sort behind consumed opening entry");
         let injected = Arc::new(AtomicBool::new(false));
         let inj_cb = Arc::clone(&injected);
         {
             let mut k = lock(&held);
             k.page_cap = Some(1);
-            let k1_rows = k.rows.clone();
+            k.stale_scans = 0;
+            k.first_page_scans = 0;
             k.on_scan = Some(Box::new(move |st| {
-                let mut e_key = vec![b'E'];
-                e_key.extend_from_slice(&[9u8; 20]);
-                let mut s_key = vec![b'S'];
-                s_key.extend_from_slice(&[9u8; 20]);
-                if let Some(((_, _), ev)) = k1_rows.iter().find(|((_, rk), _)| rk.first() == Some(&b'E')) {
-                    if let Some(((_, _), sv)) = k1_rows.iter().find(|((_, rk), _)| rk.first() == Some(&b'S')) {
-                        let ns = st.rows.keys().next().map(|(n, _)| *n).unwrap_or([0; 16]);
-                        st.rows.insert((ns, e_key), ev.clone());
-                        st.rows.insert((ns, s_key), sv.clone());
-                        st.generation = st.generation.saturating_add(1);
-                        inj_cb.store(true, Ordering::Release);
-                    }
-                }
+                let ns = st.rows.keys().next().map(|(n, _)| *n).unwrap_or([0; 16]);
+                let mut e_key = vec![b'E']; e_key.extend_from_slice(&back_key);
+                let mut s_key = vec![b'S']; s_key.extend_from_slice(&back_key);
+                st.rows.insert((ns, e_key), change_ev.clone());
+                st.rows.insert((ns, s_key), change_sv.clone());
+                st.generation = st.generation.saturating_add(1);
+                inj_cb.store(true, Ordering::Release);
             }));
         }
         let book2 = crate::journal::fixture::run(async {
             prices::read_cached(&store, None).await.expect("consistent retry must not report corrupt")
         });
         assert!(injected.load(Ordering::Acquire), "mid-scan injection must have fired on continuation page");
+        {
+            let k = lock(&held);
+            assert!(k.stale_scans >= 1, "pinned continuation must have hit SCAN_STALE, got {}", k.stale_scans);
+            assert!(k.first_page_scans >= 2, "stale continuation must have restarted from first page, got {}", k.first_page_scans);
+        }
         assert_eq!(book2.entries.len(), 2, "retried consistent scan must see both entries");
+        assert!(book2.entries.iter().all(|e| !e.voided), "neither opening nor change entry may be voided");
+        let change_ver = format!("{}{}", prices::VERSION_PREFIX, prices::id(&back_key));
+        let card = book2.sheet(&change_ver, u64::MAX, "pools").expect("recovered change entry must price");
+        assert_eq!(card.lane("m"), Some(&[("input".to_owned(), 2_000_000u128)][..]));
         // Verify unchanged-generation cache reuse (M25).
         let book3 = crate::journal::fixture::run(async {
             prices::read_cached(&store, Some(&book2)).await.expect("cached reuse")

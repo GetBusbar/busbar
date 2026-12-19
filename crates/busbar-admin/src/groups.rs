@@ -174,7 +174,7 @@ impl Groups {
     }
 
     busbar_engine::impl_one! {
-        pub(crate) fn try_from_config_in(source: &str, desired_source: &str, providers: &str, root_settings_json: &str, boot_guard: Option<(Option<&[u8]>, Option<&[u8]>)>, allow_digest_replace: bool, store: Option<Arc<CoreStore>>, config_only: bool, known_sets: &[&str]) -> Result<Self, String> { let doc = yaml::from_str::<Value>(source).unwrap_or(Value::Null); let (mut base_rows, mut names) = (BTreeMap::new(), Vec::new()); for (name, cfg) in doc.get("groups").and_then(Value::as_mapping).into_iter().flatten() { if let Some(name) = name.as_str() { names.push(name.to_owned()); if let Ok(group) = Group::read(cfg) { base_rows.insert(name.to_owned(), group); } } } let local_digest = config_identity(desired_source, providers, root_settings_json); let (rows, boot_gen) = if let Some(ref s) = store { let mut loaded = None; for _ in 0..32 { let gen_cur = host_get_sync(s, GEN_INSTANCE, GEN_SCHEMA, GEN_KEY).map_err(|e| format!("failed to read durable config generation: {e}"))?; let dig_cur = host_get_sync(s, OVERLAY_INSTANCE, OVERLAY_SCHEMA, CONFIG_DIGEST_KEY).map_err(|e| format!("failed to read durable config digest: {e}"))?; let cfg_cur = host_get_sync(s, OVERLAY_INSTANCE, OVERLAY_SCHEMA, b"config").map_err(|e| format!("failed to read durable config overlay: {e}"))?; if let Some((exp_cfg, exp_gen)) = boot_guard { if cfg_cur.as_deref() != exp_cfg { return Err("config overlay changed concurrently during boot; retry".to_owned()); } if dig_cur.as_deref().is_some_and(|d| d != local_digest.as_bytes()) && (gen_cur.as_deref() != exp_gen || !allow_digest_replace) { return Err("authoritative config digest in Store differs from boot config; sync config.yaml or reload".to_owned()); } } let stored = parse_generation(gen_cur.as_deref())?; let next = stored.saturating_add(1); let nb = next.to_string().into_bytes(); if config_only { let guards = [(OVERLAY_INSTANCE, OVERLAY_SCHEMA, b"config".as_slice(), cfg_cur.as_deref()), (OVERLAY_INSTANCE, OVERLAY_SCHEMA, CONFIG_DIGEST_KEY, dig_cur.as_deref())]; if host_cas_guarded_sync(s, &guards, &[(GEN_INSTANCE, GEN_SCHEMA, GEN_KEY, gen_cur.as_deref(), nb.as_slice())]).map_err(|e| format!("failed to advance boot config generation: {e}"))? { loaded = Some((base_rows.clone(), next)); break; } } else { let guards = [(OVERLAY_INSTANCE, OVERLAY_SCHEMA, b"config".as_slice(), cfg_cur.as_deref())]; let grp_cur = host_get_sync(s, OVERLAY_INSTANCE, OVERLAY_SCHEMA, GROUPS_KEY).map_err(|e| format!("failed to read durable groups overlay: {e}"))?; let mut cand = base_rows.clone(); if let Some(ref raw) = grp_cur { decode_overlay_into(raw, &names, &mut cand)?; check_overlay_sets(&cand, known_sets)?; } let keep_grp = grp_cur.as_deref().unwrap_or(b"{}"); if host_cas_guarded_sync(s, &guards, &[(GEN_INSTANCE, GEN_SCHEMA, GEN_KEY, gen_cur.as_deref(), nb.as_slice()), (OVERLAY_INSTANCE, OVERLAY_SCHEMA, GROUPS_KEY, grp_cur.as_deref(), keep_grp), (OVERLAY_INSTANCE, OVERLAY_SCHEMA, CONFIG_DIGEST_KEY, dig_cur.as_deref(), local_digest.as_bytes())]).map_err(|e| format!("failed to advance boot config generation: {e}"))? { loaded = Some((cand, next)); break; } } } loaded.ok_or_else(|| "boot config generation CAS conflict after retries".to_owned())? } else { (base_rows, 0) }; Ok(Self { generation: AtomicU64::new(boot_gen), committed_gen: AtomicU64::new(boot_gen), rows_gen: AtomicU64::new(boot_gen), base: Mutex::new((names, busbar_config::parse_limit_groups(source), busbar_config::parse_frozen_groups(source))), local_digest: Mutex::new(local_digest), rows: Mutex::new(rows), pins: Mutex::default(), pending_rollbacks: Mutex::default(), rows_dirty: AtomicBool::new(true), store }) }
+        pub(crate) fn try_from_config_in(source: &str, desired_source: &str, providers: &str, root_settings_json: &str, boot_guard: Option<(Option<&[u8]>, Option<&[u8]>)>, allow_digest_replace: bool, store: Option<Arc<CoreStore>>, config_only: bool, known_sets: &[&str]) -> Result<Self, String> { let doc = yaml::from_str::<Value>(source).unwrap_or(Value::Null); let (mut base_rows, mut names) = (BTreeMap::new(), Vec::new()); for (name, cfg) in doc.get("groups").and_then(Value::as_mapping).into_iter().flatten() { if let Some(name) = name.as_str() { names.push(name.to_owned()); if let Ok(group) = Group::read(cfg) { base_rows.insert(name.to_owned(), group); } } } let local_digest = config_identity(desired_source, providers, root_settings_json); let (rows, boot_gen) = if let Some(ref s) = store { let mut loaded = None; for _ in 0..32 { let gen_cur = host_get_sync(s, GEN_INSTANCE, GEN_SCHEMA, GEN_KEY).map_err(|e| format!("failed to read durable config generation: {e}"))?; let dig_cur = host_get_sync(s, OVERLAY_INSTANCE, OVERLAY_SCHEMA, CONFIG_DIGEST_KEY).map_err(|e| format!("failed to read durable config digest: {e}"))?; let cfg_cur = host_get_sync(s, OVERLAY_INSTANCE, OVERLAY_SCHEMA, b"config").map_err(|e| format!("failed to read durable config overlay: {e}"))?; if let Some((exp_cfg, exp_gen)) = boot_guard { if cfg_cur.as_deref() != exp_cfg { return Err("config overlay changed concurrently during boot; retry".to_owned()); } if dig_cur.as_deref().is_some_and(|d| d != local_digest.as_bytes()) { let live = cfg_cur.is_none() && busbar_engine::audit::has_live_peers_sync(s).unwrap_or(true); if gen_cur.as_deref() != exp_gen || !allow_digest_replace || live { return Err("authoritative config digest in Store differs from boot config; sync config.yaml or reload".to_owned()); } } } let stored = parse_generation(gen_cur.as_deref())?; let next = stored.saturating_add(1); let nb = next.to_string().into_bytes(); if config_only { let guards = [(OVERLAY_INSTANCE, OVERLAY_SCHEMA, b"config".as_slice(), cfg_cur.as_deref()), (OVERLAY_INSTANCE, OVERLAY_SCHEMA, CONFIG_DIGEST_KEY, dig_cur.as_deref())]; if host_cas_guarded_sync(s, &guards, &[(GEN_INSTANCE, GEN_SCHEMA, GEN_KEY, gen_cur.as_deref(), nb.as_slice())]).map_err(|e| format!("failed to advance boot config generation: {e}"))? { loaded = Some((base_rows.clone(), next)); break; } } else { let guards = [(OVERLAY_INSTANCE, OVERLAY_SCHEMA, b"config".as_slice(), cfg_cur.as_deref())]; let grp_cur = host_get_sync(s, OVERLAY_INSTANCE, OVERLAY_SCHEMA, GROUPS_KEY).map_err(|e| format!("failed to read durable groups overlay: {e}"))?; let mut cand = base_rows.clone(); if let Some(ref raw) = grp_cur { decode_overlay_into(raw, &names, &mut cand)?; check_overlay_sets(&cand, known_sets)?; } let keep_grp = grp_cur.as_deref().unwrap_or(b"{}"); if host_cas_guarded_sync(s, &guards, &[(GEN_INSTANCE, GEN_SCHEMA, GEN_KEY, gen_cur.as_deref(), nb.as_slice()), (OVERLAY_INSTANCE, OVERLAY_SCHEMA, GROUPS_KEY, grp_cur.as_deref(), keep_grp), (OVERLAY_INSTANCE, OVERLAY_SCHEMA, CONFIG_DIGEST_KEY, dig_cur.as_deref(), local_digest.as_bytes())]).map_err(|e| format!("failed to advance boot config generation: {e}"))? { loaded = Some((cand, next)); break; } } } loaded.ok_or_else(|| "boot config generation CAS conflict after retries".to_owned())? } else { (base_rows, 0) }; Ok(Self { generation: AtomicU64::new(boot_gen), committed_gen: AtomicU64::new(boot_gen), rows_gen: AtomicU64::new(boot_gen), base: Mutex::new((names, busbar_config::parse_limit_groups(source), busbar_config::parse_frozen_groups(source))), local_digest: Mutex::new(local_digest), rows: Mutex::new(rows), pins: Mutex::default(), pending_rollbacks: Mutex::default(), rows_dirty: AtomicBool::new(true), store }) }
     }
 
     busbar_engine::impl_one! {
@@ -206,8 +206,10 @@ impl Groups {
         next_identity: Option<(&str, &str, &str)>,
         require_local_digest: bool,
         known_sets: &[&str],
+        guards: &[(&[u8], Option<&[u8]>)],
         entries: &[(&[u8], Option<&[u8]>)],
         expected_gen: Option<u64>,
+        expected_gen_raw: Option<Option<&[u8]>>,
     ) -> Result<(u64, Option<RebasedGroups>), Answer> {
         let parsed_next = next_source.map(|src| Self::from_config(src).into_parts());
         let next_dig_str = next_identity.map(|(d, p, r)| config_identity(d, p, r));
@@ -250,9 +252,16 @@ impl Groups {
             if expected_gen.is_some_and(|e| stored != e) {
                 return Err(stale_gen());
             }
+            if expected_gen_raw.is_some_and(|e| cur.as_deref() != e) {
+                return Err(stale_cfg());
+            }
             let dig_cur = store.get(&os, OVERLAY_SCHEMA, CONFIG_DIGEST_KEY).await.map_err(|e| store_unavail(format!("{e:?}")))?;
             if require_local_digest && dig_cur.as_deref().is_some_and(|d| d != cur_local_digest.as_bytes()) {
                 return Err(stale_cfg());
+            }
+            for &(gk, gv) in guards {
+                let actual = store.get(&os, OVERLAY_SCHEMA, gk).await.map_err(|e| store_unavail(format!("{e:?}")))?;
+                if actual.as_deref() != gv { return Err(stale_cfg()); }
             }
             let (grp_cur, rebased) = if let Some((ref next_base_rows, ref next_base)) = parsed_next {
                 let raw = store.get(&os, OVERLAY_SCHEMA, GROUPS_KEY).await.map_err(|e| store_unavail(format!("{e:?}")))?;
@@ -273,7 +282,7 @@ impl Groups {
             };
             let next = stored.max(self.committed_gen.load(Ordering::Acquire)).saturating_add(1);
             let nb = next.to_string().into_bytes();
-            let mut ops = Vec::with_capacity(5 + entries.len());
+            let mut ops = Vec::with_capacity(5 + guards.len() + entries.len());
             ops.push(match cur.as_deref() {
                 Some(value) => Op::Exact { scope: &gs, schema: GEN_SCHEMA, key: GEN_KEY, value },
                 None => Op::Absent { scope: &gs, schema: GEN_SCHEMA, key: GEN_KEY },
@@ -282,6 +291,12 @@ impl Groups {
                 Some(value) => Op::Exact { scope: &os, schema: OVERLAY_SCHEMA, key: CONFIG_DIGEST_KEY, value },
                 None => Op::Absent { scope: &os, schema: OVERLAY_SCHEMA, key: CONFIG_DIGEST_KEY },
             });
+            for &(gk, gv) in guards {
+                ops.push(match gv {
+                    Some(value) => Op::Exact { scope: &os, schema: OVERLAY_SCHEMA, key: gk, value },
+                    None => Op::Absent { scope: &os, schema: OVERLAY_SCHEMA, key: gk },
+                });
+            }
             if let Some(ref raw_opt) = grp_cur {
                 ops.push(match raw_opt.as_deref() {
                     Some(value) => Op::Exact { scope: &os, schema: OVERLAY_SCHEMA, key: GROUPS_KEY, value },

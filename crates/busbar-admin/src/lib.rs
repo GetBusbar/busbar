@@ -399,7 +399,7 @@ pub struct Admin {
     /// The admin chain booted from config.yaml (restored by `DELETE /overlay/root`, updated by `/config/reload`).
     boot_chain: RwLock<Arc<Chain>>,
     /// The initial config.yaml source text (restored by `DELETE /overlay/{root,hooks}`).
-    boot_source: String,
+    boot_source: RwLock<String>,
     /// The provider catalog text currently serving (from overlay or disk).
     live_providers: RwLock<String>,
     /// Every auth plugin instance the live admin chain holds (refreshed on apply/reload).
@@ -492,7 +492,7 @@ impl Admin {
                 let lck = yaml::from_str::<Value>(&ctx.disk_boot_source).ok().and_then(|v| v.at_bool("config", "locked")) == Some(true);
                 let eff_prov = ctx.effective_providers.unwrap_or_else(|| settled.providers_source.0.clone());
                 let (rv, rj) = match ctx.root_settings_json {
-                    Some(raw) => { let v = yaml::from_str::<Value>(&raw).ok().filter(Value::is_mapping).ok_or_else(|| "boot overlay has malformed `root_settings` mapping".to_owned())?; let j = control::validate_root_settings(&v, &settled.source.0)?; (v, j) }
+                    Some(raw) => { let v = yaml::from_str::<Value>(&raw).ok().filter(Value::is_mapping).ok_or_else(|| "boot overlay has malformed `root_settings` mapping".to_owned())?; let j = control::validate_root_settings(&v, &settled.source.0, &eff_prov)?; (v, j) }
                     None => (Value::Map(Vec::new()), "{}".to_owned()),
                 };
                 (ctx.disk_boot_source, lck, eff_prov, rv, rj, Some(ctx.expected_overlay_cfg), Some(ctx.expected_boot_gen), ctx.allow_digest_replace)
@@ -514,7 +514,7 @@ impl Admin {
         (init_live.root_settings, init_live.root_settings_json) = (root_val, root_json);
         let admin = Self {
             node, chain: RwLock::new(active), admin_auth_lock: tokio::sync::Mutex::new(()), key_write_lock: std::sync::Mutex::new(()), publish_lock: std::sync::Mutex::new(()),
-            boot_chain: RwLock::new(init_chain), boot_source, live_providers: RwLock::new(prov), verifiers: RwLock::new(verifiers), groups,
+            boot_chain: RwLock::new(init_chain), boot_source: RwLock::new(boot_source), live_providers: RwLock::new(prov), verifiers: RwLock::new(verifiers), groups,
             config_version: AtomicU64::new(0), live: RwLock::new(Arc::new(init_live)), desired_source: RwLock::new(settled.source.0.clone()),
             providers_path: RwLock::new(settled.providers_path.clone()), overlay_remerged: AtomicBool::new(!config_only), rebuild: None, validator: None, files: None,
             instances: Vec::new(), planes: Vec::new(), release, config_only, locked, hooks_store: RwLock::new(init_hooks), started_at_ms, incarnation, node_id,
@@ -535,7 +535,7 @@ impl Admin {
     ) -> Self {
         let d = yaml::from_str::<Value>(&source).ok();
         self.locked = d.and_then(|v| v.at_bool("config", "locked")) == Some(true);
-        self.boot_source = source;
+        *wlock(&self.boot_source) = source;
         if let Some(p) = live_providers {
             *wlock(&self.live_providers) = p;
         }
@@ -937,7 +937,7 @@ impl Admin {
                     .or_else(|| self.route_hooks(m, r, body).map(tagged))
                     .or_else(|| self.route_overlay_and_plugins(m, r, body))
                     .or_else(|| planes::instances(&self.planes, &self.node.servings(), m, r, q))
-                    .or_else(|| control::kinds(&self.instances, &self.node.servings(), self.started_at_ms, m, r, q))
+                    .or_else(|| self.route_kinds(m, r, q))
                 {
                     return a;
                 }
@@ -1628,13 +1628,12 @@ pub(crate) fn check_etag(
     if raw == "*" {
         return Ok(());
     }
-    let bare = raw.strip_prefix("W/").unwrap_or(raw);
-    if !(bare.len() >= 2 && bare.starts_with('"') && bare.ends_with('"')) {
-        let msg = format!("malformed If-Match: expected the quoted {kind} ETag or *");
+    if raw.starts_with("W/") || !(raw.len() >= 2 && raw.starts_with('"') && raw.ends_with('"')) {
+        let msg = format!("malformed If-Match: expected a strong quoted {kind} ETag or *");
         return Err(Answer::bad("malformed_if_match", msg));
     }
-    if let Some(cur) = current().filter(|c| bare != c) {
-        let msg = format!("If-Match {bare} is stale (current is {cur})");
+    if let Some(cur) = current().filter(|c| raw != c) {
+        let msg = format!("If-Match {raw} is stale (current is {cur})");
         return Err(Answer::conflict("stale_if_match", msg));
     }
     Ok(())
@@ -1684,7 +1683,7 @@ pub(crate) mod tests {
             key_write_lock: std::sync::Mutex::new(()),
             publish_lock: std::sync::Mutex::new(()),
             boot_chain: RwLock::new(initial_chain),
-            boot_source: String::new(),
+            boot_source: RwLock::new(String::new()),
             desired_source: RwLock::new(String::new()),
             live_providers: RwLock::new(String::new()),
             verifiers: RwLock::new(Vec::new()),
@@ -2931,7 +2930,7 @@ pub(crate) mod tests {
         // H1: replacing base config removing `parent-g` must fail closed with 409 invalid_tree.
         let orphan_base = "config_version: 1\nproviders: {}\nauth: {chain: [anonymous]}\ngroups: {}\n";
         let err = rt
-            .block_on(a1.groups.publish_with_overlay(Some(orphan_base), None, false, &[], &[], None))
+            .block_on(a1.groups.publish_with_overlay(Some(orphan_base), None, false, &[], &[], &[], None, None))
             .expect_err("removing parent of durable overlay child must be refused");
         assert_eq!(err.status, 409, "{err:?}");
         assert_eq!(err.refusal.as_ref().map(|r| r.0), Some("invalid_tree"));
