@@ -254,7 +254,7 @@ impl Admin {
                 .await;
             return unknown(version);
         };
-        let next = match Box::pin(self.restore_hooks(&target.hooks, expected_gen)).await {
+        let (gen, next) = match Box::pin(self.restore_hooks(&target.hooks, &target.global_hooks, expected_gen)).await {
             Ok(v) => v,
             Err(refused) => {
                 self.node.ledger().admin_async("config.rollback", &resource, if crate::keys::is_indeterminate(&refused) { "degraded" } else { "rejected" }, &who.principal).await;
@@ -263,7 +263,7 @@ impl Admin {
         };
         self.node
             .ledger()
-            .admin_async("config.rollback", &resource, "applied", &who.principal)
+            .admin_config_async("config.rollback", &resource, "applied", &who.principal, Some(gen))
             .await;
         self.versions.record_with(
             next,
@@ -273,11 +273,11 @@ impl Admin {
             target.global_hooks,
         );
         let body = format!(r#"{{"restored_version":{version},"config_version":{next}}}"#);
-        Answer::new(200, body).tagged(self.etag_of(next))
+        Answer::new(200, body).tagged(self.etag_of(gen))
     }
 
     busbar_engine::impl_one! {
-        pub(crate) fn hooks(&self) -> Answer { let items: Vec<_> = crate::rlock(&self.hooks_store).iter().map(|(n, c)| crate::control::hook_item_json(n, c)).collect(); Answer::page(&items) }
+        pub(crate) fn hooks(&self, query: &str) -> Answer { const PREFIX: &str = "k1.hooks.."; let (limit, cursor) = match crate::parse_page_query(query, PREFIX, 200, &[]) { Ok(v) => v, Err(e) => return e }; let store = crate::rlock(&self.hooks_store); let mut items: Vec<(&String, &Value)> = store.iter().filter(|(n, _)| cursor.as_deref().is_none_or(|a| n.as_str() > a)).collect(); items.sort_by(|a, b| a.0.cmp(b.0)); items.truncate(limit.saturating_add(1)); crate::finish_keyset_page(items, limit, PREFIX, |(n, _)| (*n).clone(), |(n, c)| crate::control::hook_item_json(n, c)) }
     }
 }
 

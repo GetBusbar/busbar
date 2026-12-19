@@ -31,7 +31,7 @@ const MAX_NAME: usize = 256;
 const FIELDS: &str = "`parent`, `enabled`, `limits`, `child_default`";
 /// The words of a limit that qualify its metric rather than name it.
 const QUALIFIERS: &str =
-    "per of member_set on_exhaust on_exhaustion downgrade_to on_session_exhaust";
+    "per of member_set pool on_exhaust on_exhaustion downgrade_to on_session_exhaust";
 /// Non-metric tuning keys ignored when locating a limit's metric key.
 const LIMIT_META: &str = "hard soft burst reserve action on_exceeded mode window currency";
 /// The locked group table.
@@ -60,50 +60,9 @@ impl Default for Group {
 }
 
 impl Group {
-    /// A definition as rc1's `GroupCfg` reads it; the error is serde's words for what is wrong.
-    fn read(value: &Value) -> Result<Self, String> {
-        let mut group = Self::default();
-        if value.is_null() {
-            return Ok(group);
-        }
-        let pairs = value
-            .as_mapping()
-            .ok_or("invalid type: expected struct GroupCfg")?;
-        for (key, value) in pairs {
-            match key.as_str().unwrap_or_default() {
-                "parent" if value.is_null() => group.parent = None,
-                "parent" => {
-                    let s = value
-                        .as_str()
-                        .ok_or("invalid type for `parent`: expected a string")?;
-                    group.parent = Some(s.to_owned());
-                }
-                "enabled" => {
-                    group.enabled = value
-                        .as_bool()
-                        .ok_or("invalid type for `enabled`: expected a boolean")?
-                }
-                "limits" => group.limits = limits(value)?,
-                "child_default" if value.is_null() => group.child_default = None,
-                "child_default" => {
-                    let pairs = value
-                        .as_mapping()
-                        .ok_or("invalid type for `child_default`: expected struct ChildDefault")?;
-                    let mut template = Vec::new();
-                    for (k, v) in pairs {
-                        match k.as_str().unwrap_or_default() {
-                            "limits" => template = limits(v)?,
-                            other => {
-                                return Err(format!("unknown field `{other}`, expected `limits`"))
-                            }
-                        }
-                    }
-                    group.child_default = Some(template);
-                }
-                other => return Err(format!("unknown field `{other}`, expected one of {FIELDS}")),
-            }
-        }
-        Ok(group)
+    busbar_engine::impl_one! {
+        fn read(value: &Value) -> Result<Self, String> { Self::read_with_sets(value, &[]) }
+        fn read_with_sets(value: &Value, known_sets: &[&str]) -> Result<Self, String> { let mut group = Self::default(); if value.is_null() { return Ok(group); } let pairs = value.as_mapping().ok_or("invalid type: expected struct GroupCfg")?; for (key, value) in pairs { match key.as_str().unwrap_or_default() { "parent" if value.is_null() => group.parent = None, "parent" => { group.parent = Some(value.as_str().ok_or("invalid type for `parent`: expected a string")?.to_owned()); } "enabled" => { group.enabled = value.as_bool().ok_or("invalid type for `enabled`: expected a boolean")?; } "limits" => group.limits = limits(value, known_sets)?, "child_default" if value.is_null() => group.child_default = None, "child_default" => { let pairs = value.as_mapping().ok_or("invalid type for `child_default`: expected struct ChildDefault")?; let mut template = Vec::new(); for (k, v) in pairs { match k.as_str().unwrap_or_default() { "limits" => template = limits(v, known_sets)?, other => return Err(format!("unknown field `{other}`, expected `limits`")) } } group.child_default = Some(template); } other => return Err(format!("unknown field `{other}`, expected one of {FIELDS}")) } } Ok(group) }
     }
 
     fn view(&self, name: &str) -> String {
@@ -126,63 +85,8 @@ impl Group {
     }
 }
 
-fn limits(value: &Value) -> Result<Vec<String>, String> {
-    if value.is_null() {
-        return Ok(Vec::new());
-    }
-    let items = value
-        .as_sequence()
-        .ok_or("invalid type for `limits`: expected a sequence")?;
-    let mut out = Vec::with_capacity(items.len());
-    for item in items {
-        let pairs = item
-            .as_mapping()
-            .ok_or("invalid type for a limit: expected a mapping")?;
-        let mut metrics = pairs.iter().filter_map(|(k, v)| {
-            k.as_str()
-                .filter(|k| {
-                    !QUALIFIERS.split(' ').any(|w| w == *k)
-                        && !LIMIT_META.split(' ').any(|w| w == *k)
-                })
-                .map(|k| (k, v))
-        });
-        let Some((metric, amount)) = metrics.next().and_then(|(k, v)| Some((k, v.as_u64()?)))
-        else {
-            return Err("a limit names no metric with an amount".into());
-        };
-        if metrics.next().is_some() {
-            return Err("a limit must name at most one metric".into());
-        }
-        let field = |w: &str| {
-            pairs
-                .iter()
-                .find(|(k, _)| k.as_str() == Some(w))
-                .map(|(_, v)| v)
-        };
-        if field("per").is_some_and(|v| {
-            !v.is_null() && v.as_str().and_then(busbar_config::Per::parse).is_none()
-        }) {
-            return Err("invalid `per`: expected minute, hour, day, month, or total".into());
-        }
-        let qualifier = |w: &str| field(w).and_then(Value::as_str);
-        let of = qualifier("of").filter(|s| !s.is_empty());
-        if metric == "amount" && of.is_none() {
-            return Err("a limit using `amount` requires a non-empty `of`".into());
-        }
-        let mut view = format!(r#"{{"metric":{}"#, quote(metric));
-        if let Some(of) = of {
-            let _ = write!(view, r#","of":{}"#, quote(of));
-        }
-        let _ = write!(view, r#","amount":{amount}"#);
-        for word in QUALIFIERS.split(' ').filter(|w| *w != "of") {
-            if let Some(text) = qualifier(word) {
-                let _ = write!(view, r#",{}:{}"#, quote(word), quote(text));
-            }
-        }
-        view.push('}');
-        out.push(view);
-    }
-    Ok(out)
+busbar_engine::impl_one! {
+    fn limits(value: &Value, known_sets: &[&str]) -> Result<Vec<String>, String> { if value.is_null() { return Ok(Vec::new()); } let items = value.as_sequence().ok_or("invalid type for `limits`: expected a sequence")?; let mut out = Vec::with_capacity(items.len()); for item in items { let pairs = item.as_mapping().ok_or("invalid type for a limit: expected a mapping")?; let mut metrics = pairs.iter().filter_map(|(k, v)| k.as_str().filter(|k| !QUALIFIERS.split(' ').any(|w| w == *k) && !LIMIT_META.split(' ').any(|w| w == *k)).map(|k| (k, v))); let Some((metric, amount)) = metrics.next().and_then(|(k, v)| Some((k, v.as_u64()?))) else { return Err("a limit names no metric with an amount".into()); }; if metrics.next().is_some() { return Err("a limit must name at most one metric".into()); } let field = |w: &str| pairs.iter().find(|(k, _)| k.as_str() == Some(w)).map(|(_, v)| v); if field("per").is_some_and(|v| !v.is_null() && v.as_str().and_then(busbar_config::Per::parse).is_none()) { return Err("invalid `per`: expected minute, hour, day, month, or total".into()); } let str_opt = |w: &str| -> Result<Option<&str>, String> { match field(w).filter(|v| !v.is_null()) { None => Ok(None), Some(v) => v.as_str().filter(|s| !s.is_empty()).map(Some).ok_or_else(|| format!("`{w}` must be a non-empty string")) } }; let scope = match (str_opt("member_set")?, str_opt("pool")?) { (Some(a), Some(b)) if a != b => return Err("`member_set` and `pool` conflict".into()), (a, b) => a.or(b) }; if let Some(set) = scope { if !known_sets.is_empty() && !known_sets.contains(&set) { return Err(format!("unknown member_set `{set}`")); } } let qualifier = |w: &str| field(w).and_then(Value::as_str); let of = qualifier("of").filter(|s| !s.is_empty()); if metric == "amount" && of.is_none() { return Err("a limit using `amount` requires a non-empty `of`".into()); } let mut view = format!(r#"{{"metric":{}"#, quote(metric)); if let Some(of) = of { let _ = write!(view, r#","of":{}"#, quote(of)); } let _ = write!(view, r#","amount":{amount}"#); for word in QUALIFIERS.split(' ').filter(|w| !matches!(*w, "of" | "member_set" | "pool")) { if let Some(text) = qualifier(word) { let _ = write!(view, r#",{}:{}"#, quote(word), quote(text)); } } if let Some(set) = scope { let _ = write!(view, r#","member_set":{}"#, quote(set)); } view.push('}'); out.push(view); } Ok(out) }
 }
 
 type BaseGroups = (Vec<String>, Vec<busbar_config::Group>, Vec<String>);
@@ -191,6 +95,8 @@ type BaseGroups = (Vec<String>, Vec<busbar_config::Group>, Vec<String>);
 #[derive(Debug, Default)]
 pub(crate) struct Groups {
     generation: AtomicU64,
+    /// Monotonic floor of generations committed in Store (updated on CAS commit before snapshot publish).
+    committed_gen: AtomicU64,
     rows: Mutex<BTreeMap<String, Group>>,
     /// Base groups defined by config.yaml's `groups:` (names + boot-identical metered/frozen parse).
     base: Mutex<BaseGroups>,
@@ -252,15 +158,17 @@ impl Groups {
         pub(crate) fn from_config_in(source: &str, store: Option<Arc<CoreStore>>) -> Self { Self::try_from_config_in(source, store, false).unwrap_or_else(|why| panic!("{why}")) }
         fn rows(&self) -> Rows<'_> { crate::lock_of(&self.rows) }
         pub(crate) fn generation(&self) -> u64 { self.generation.load(Ordering::Acquire) }
+        pub(crate) fn publish_generation(&self, next: u64) { self.committed_gen.fetch_max(next, Ordering::AcqRel); self.generation.fetch_max(next, Ordering::AcqRel); }
+        pub(crate) fn install_rebased(&self, rebased: Option<(BTreeMap<String, Group>, BaseGroups)>, next_gen: u64) { if let Some((next_rows, next_base)) = rebased { let (mut rows, mut base) = (self.rows(), crate::lock_of(&self.base)); *rows = next_rows; *base = next_base; self.rows_dirty.store(true, Ordering::Release); } self.publish_generation(next_gen); }
     }
 
     busbar_engine::impl_one! {
-        pub(crate) fn try_from_config_in(source: &str, store: Option<Arc<CoreStore>>, config_only: bool) -> Result<Self, String> { let doc = yaml::from_str::<Value>(source).unwrap_or(Value::Null); let (mut base_rows, mut names) = (BTreeMap::new(), Vec::new()); for (name, cfg) in doc.get("groups").and_then(Value::as_mapping).into_iter().flatten() { if let Some(name) = name.as_str() { names.push(name.to_owned()); if let Ok(group) = Group::read(cfg) { base_rows.insert(name.to_owned(), group); } } } let (rows, boot_gen) = if let Some(ref s) = store { let mut loaded = None; for _ in 0..32 { let gen_cur = host_get_sync(s, GEN_INSTANCE, GEN_SCHEMA, GEN_KEY).map_err(|e| format!("failed to read durable config generation: {e}"))?; let stored = parse_generation(gen_cur.as_deref())?; let next = stored.saturating_add(1); let nb = next.to_string().into_bytes(); if config_only { if host_cas_batch_sync(s, &[(GEN_INSTANCE, GEN_SCHEMA, GEN_KEY, gen_cur.as_deref(), nb.as_slice())]).map_err(|e| format!("failed to advance boot config generation: {e}"))? { loaded = Some((base_rows.clone(), next)); break; } } else { let grp_cur = host_get_sync(s, OVERLAY_INSTANCE, OVERLAY_SCHEMA, GROUPS_KEY).map_err(|e| format!("failed to read durable groups overlay: {e}"))?; let mut cand = base_rows.clone(); if let Some(ref raw) = grp_cur { decode_overlay_into(raw, &names, &mut cand)?; } let keep_grp = grp_cur.as_deref().unwrap_or(b"{}"); if host_cas_batch_sync(s, &[(GEN_INSTANCE, GEN_SCHEMA, GEN_KEY, gen_cur.as_deref(), nb.as_slice()), (OVERLAY_INSTANCE, OVERLAY_SCHEMA, GROUPS_KEY, grp_cur.as_deref(), keep_grp)]).map_err(|e| format!("failed to advance boot config generation: {e}"))? { loaded = Some((cand, next)); break; } } } loaded.ok_or_else(|| "boot config generation CAS conflict after retries".to_owned())? } else { (base_rows, 0) }; Ok(Self { generation: AtomicU64::new(boot_gen), base: Mutex::new((names, busbar_config::parse_limit_groups(source), busbar_config::parse_frozen_groups(source))), rows: Mutex::new(rows), pins: Mutex::default(), pending_rollbacks: Mutex::default(), rows_dirty: AtomicBool::new(true), store }) }
+        pub(crate) fn try_from_config_in(source: &str, store: Option<Arc<CoreStore>>, config_only: bool) -> Result<Self, String> { let doc = yaml::from_str::<Value>(source).unwrap_or(Value::Null); let (mut base_rows, mut names) = (BTreeMap::new(), Vec::new()); for (name, cfg) in doc.get("groups").and_then(Value::as_mapping).into_iter().flatten() { if let Some(name) = name.as_str() { names.push(name.to_owned()); if let Ok(group) = Group::read(cfg) { base_rows.insert(name.to_owned(), group); } } } let (rows, boot_gen) = if let Some(ref s) = store { let mut loaded = None; for _ in 0..32 { let gen_cur = host_get_sync(s, GEN_INSTANCE, GEN_SCHEMA, GEN_KEY).map_err(|e| format!("failed to read durable config generation: {e}"))?; let stored = parse_generation(gen_cur.as_deref())?; let next = stored.saturating_add(1); let nb = next.to_string().into_bytes(); if config_only { if host_cas_batch_sync(s, &[(GEN_INSTANCE, GEN_SCHEMA, GEN_KEY, gen_cur.as_deref(), nb.as_slice())]).map_err(|e| format!("failed to advance boot config generation: {e}"))? { loaded = Some((base_rows.clone(), next)); break; } } else { let grp_cur = host_get_sync(s, OVERLAY_INSTANCE, OVERLAY_SCHEMA, GROUPS_KEY).map_err(|e| format!("failed to read durable groups overlay: {e}"))?; let mut cand = base_rows.clone(); if let Some(ref raw) = grp_cur { decode_overlay_into(raw, &names, &mut cand)?; } let keep_grp = grp_cur.as_deref().unwrap_or(b"{}"); if host_cas_batch_sync(s, &[(GEN_INSTANCE, GEN_SCHEMA, GEN_KEY, gen_cur.as_deref(), nb.as_slice()), (OVERLAY_INSTANCE, OVERLAY_SCHEMA, GROUPS_KEY, grp_cur.as_deref(), keep_grp)]).map_err(|e| format!("failed to advance boot config generation: {e}"))? { loaded = Some((cand, next)); break; } } } loaded.ok_or_else(|| "boot config generation CAS conflict after retries".to_owned())? } else { (base_rows, 0) }; Ok(Self { generation: AtomicU64::new(boot_gen), committed_gen: AtomicU64::new(boot_gen), base: Mutex::new((names, busbar_config::parse_limit_groups(source), busbar_config::parse_frozen_groups(source))), rows: Mutex::new(rows), pins: Mutex::default(), pending_rollbacks: Mutex::default(), rows_dirty: AtomicBool::new(true), store }) }
     }
 
     busbar_engine::impl_one! {
-        fn bump_local_gen(&self, expected_gen: Option<u64>) -> Result<u64, Answer> { match expected_gen { Some(exp) => self.generation.compare_exchange(exp, exp.saturating_add(1), Ordering::AcqRel, Ordering::Acquire).map(|p| p.saturating_add(1)).map_err(|_| stale_gen()), None => Ok(self.generation.fetch_add(1, Ordering::AcqRel).saturating_add(1)) } }
-        fn cas_gen_overlay(&self, overlay: Option<&[u8]>, expected_gen: Option<u64>) -> Result<u64, Answer> { let Some(ref store) = self.store else { return self.bump_local_gen(expected_gen); }; for _ in 0..32 { let gen_cur = host_get_sync(store, GEN_INSTANCE, GEN_SCHEMA, GEN_KEY).map_err(store_unavail)?; let stored = parse_generation(gen_cur.as_deref()).map_err(store_unavail)?; if expected_gen.is_some_and(|e| stored != e) { return Err(stale_gen()); } let next = stored.max(self.generation()).saturating_add(1); let nb = next.to_string().into_bytes(); let applied = if let Some(ob) = overlay { let grp_cur = host_get_sync(store, OVERLAY_INSTANCE, OVERLAY_SCHEMA, GROUPS_KEY).map_err(store_unavail)?; host_cas_batch_sync(store, &[(GEN_INSTANCE, GEN_SCHEMA, GEN_KEY, gen_cur.as_deref(), nb.as_slice()), (OVERLAY_INSTANCE, OVERLAY_SCHEMA, GROUPS_KEY, grp_cur.as_deref(), ob)]).map_err(cas_err)? } else { host_cas_batch_sync(store, &[(GEN_INSTANCE, GEN_SCHEMA, GEN_KEY, gen_cur.as_deref(), nb.as_slice())]).map_err(cas_err)? }; if applied { self.generation.fetch_max(next, Ordering::AcqRel); return Ok(next); } } Err(store_unavail("CAS conflict after retries")) }
+        fn bump_local_gen(&self, expected_gen: Option<u64>) -> Result<u64, Answer> { match expected_gen { Some(exp) => self.committed_gen.compare_exchange(exp, exp.saturating_add(1), Ordering::AcqRel, Ordering::Acquire).map(|p| p.saturating_add(1)).map_err(|_| stale_gen()), None => Ok(self.committed_gen.fetch_add(1, Ordering::AcqRel).saturating_add(1)) } }
+        fn cas_gen_overlay(&self, overlay: Option<&[u8]>, expected_gen: Option<u64>) -> Result<u64, Answer> { let Some(ref store) = self.store else { let next = self.bump_local_gen(expected_gen)?; self.generation.fetch_max(next, Ordering::AcqRel); return Ok(next); }; for _ in 0..32 { let gen_cur = host_get_sync(store, GEN_INSTANCE, GEN_SCHEMA, GEN_KEY).map_err(store_unavail)?; let stored = parse_generation(gen_cur.as_deref()).map_err(store_unavail)?; if expected_gen.is_some_and(|e| stored != e) { return Err(stale_gen()); } let next = stored.max(self.committed_gen.load(Ordering::Acquire)).saturating_add(1); let nb = next.to_string().into_bytes(); let applied = if let Some(ob) = overlay { let grp_cur = host_get_sync(store, OVERLAY_INSTANCE, OVERLAY_SCHEMA, GROUPS_KEY).map_err(store_unavail)?; host_cas_batch_sync(store, &[(GEN_INSTANCE, GEN_SCHEMA, GEN_KEY, gen_cur.as_deref(), nb.as_slice()), (OVERLAY_INSTANCE, OVERLAY_SCHEMA, GROUPS_KEY, grp_cur.as_deref(), ob)]).map_err(cas_err)? } else { host_cas_batch_sync(store, &[(GEN_INSTANCE, GEN_SCHEMA, GEN_KEY, gen_cur.as_deref(), nb.as_slice())]).map_err(cas_err)? }; if applied { self.publish_generation(next); return Ok(next); } } Err(store_unavail("CAS conflict after retries")) }
         pub(crate) fn try_publish_checked(&self, expected_gen: Option<u64>) -> Result<u64, Answer> { self.cas_gen_overlay(None, expected_gen) }
     }
 
@@ -279,62 +187,77 @@ impl Groups {
         Ok(stored)
     }
 
-    /// Atomically commits overlay key writes/deletes together with the next configuration generation (H9 + RH5).
+    /// Atomically validates candidate base groups against durable overlay (H1), commits overlay writes/deletes and
+    /// generation CAS without prematurely advancing the reader-visible generation (H3).
     pub(crate) async fn publish_with_overlay(
         &self,
+        next_source: Option<&str>,
         entries: &[(&[u8], Option<&[u8]>)],
         expected_gen: Option<u64>,
-    ) -> Result<u64, Answer> {
+    ) -> Result<(u64, Option<(BTreeMap<String, Group>, BaseGroups)>), Answer> {
+        let parsed_next = next_source.map(|src| Self::from_config(src).into_parts());
         let Some(ref store) = self.store else {
-            return self.bump_local_gen(expected_gen);
+            let rebased = if let Some((next_base_rows, next_base)) = parsed_next {
+                let (rows, base) = (self.rows(), crate::lock_of(&self.base));
+                let mut cand = next_base_rows;
+                for (name, g) in rows.iter() {
+                    if !base.0.iter().any(|b| b == name) && !next_base.0.iter().any(|b| b == name) {
+                        cand.insert(name.clone(), g.clone());
+                    }
+                }
+                for (name, g) in &cand {
+                    if let Some(why) = tree_error(&cand, name, g) {
+                        return Err(Answer::conflict("invalid_tree", format!("candidate config would orphan or break group overlay: {why}")));
+                    }
+                }
+                Some((cand, next_base))
+            } else {
+                None
+            };
+            let next = self.bump_local_gen(expected_gen)?;
+            return Ok((next, rebased));
         };
         let gs = Scope::host_private(GEN_INSTANCE).map_err(|e| store_unavail(format!("{e:?}")))?;
-        let os =
-            Scope::host_private(OVERLAY_INSTANCE).map_err(|e| store_unavail(format!("{e:?}")))?;
+        let os = Scope::host_private(OVERLAY_INSTANCE).map_err(|e| store_unavail(format!("{e:?}")))?;
         for _ in 0..32 {
-            let cur = store
-                .get(&gs, GEN_SCHEMA, GEN_KEY)
-                .await
-                .map_err(|e| store_unavail(format!("{e:?}")))?;
+            let cur = store.get(&gs, GEN_SCHEMA, GEN_KEY).await.map_err(|e| store_unavail(format!("{e:?}")))?;
             let stored = parse_generation(cur.as_deref()).map_err(store_unavail)?;
             if expected_gen.is_some_and(|e| stored != e) {
                 return Err(stale_gen());
             }
-            let next = stored.max(self.generation()).saturating_add(1);
+            let (grp_cur, rebased) = if let Some((ref next_base_rows, ref next_base)) = parsed_next {
+                let raw = store.get(&os, OVERLAY_SCHEMA, GROUPS_KEY).await.map_err(|e| store_unavail(format!("{e:?}")))?;
+                let mut cand = next_base_rows.clone();
+                if let Some(ref b) = raw {
+                    decode_overlay_into(b, &next_base.0, &mut cand).map_err(|why| Answer::conflict("invalid_tree", format!("candidate config would orphan or break durable group overlay: {why}")))?;
+                }
+                for (name, g) in next_base_rows {
+                    if let Some(why) = tree_error(&cand, name, g) {
+                        return Err(Answer::conflict("invalid_tree", why));
+                    }
+                }
+                (Some(raw), Some((cand, next_base.clone())))
+            } else {
+                (None, None)
+            };
+            let next = stored.max(self.committed_gen.load(Ordering::Acquire)).saturating_add(1);
             let nb = next.to_string().into_bytes();
-            let mut ops = Vec::with_capacity(2 + entries.len());
+            let mut ops = Vec::with_capacity(3 + entries.len());
             ops.push(match cur.as_deref() {
-                Some(value) => Op::Exact {
-                    scope: &gs,
-                    schema: GEN_SCHEMA,
-                    key: GEN_KEY,
-                    value,
-                },
-                None => Op::Absent {
-                    scope: &gs,
-                    schema: GEN_SCHEMA,
-                    key: GEN_KEY,
-                },
+                Some(value) => Op::Exact { scope: &gs, schema: GEN_SCHEMA, key: GEN_KEY, value },
+                None => Op::Absent { scope: &gs, schema: GEN_SCHEMA, key: GEN_KEY },
             });
-            ops.push(Op::Put {
-                scope: &gs,
-                schema: GEN_SCHEMA,
-                key: GEN_KEY,
-                value: &nb,
-            });
+            if let Some(ref raw_opt) = grp_cur {
+                ops.push(match raw_opt.as_deref() {
+                    Some(value) => Op::Exact { scope: &os, schema: OVERLAY_SCHEMA, key: GROUPS_KEY, value },
+                    None => Op::Absent { scope: &os, schema: OVERLAY_SCHEMA, key: GROUPS_KEY },
+                });
+            }
+            ops.push(Op::Put { scope: &gs, schema: GEN_SCHEMA, key: GEN_KEY, value: &nb });
             for &(key, val) in entries {
                 ops.push(match val {
-                    Some(value) => Op::Put {
-                        scope: &os,
-                        schema: OVERLAY_SCHEMA,
-                        key,
-                        value,
-                    },
-                    None => Op::Delete {
-                        scope: &os,
-                        schema: OVERLAY_SCHEMA,
-                        key,
-                    },
+                    Some(value) => Op::Put { scope: &os, schema: OVERLAY_SCHEMA, key, value },
+                    None => Op::Delete { scope: &os, schema: OVERLAY_SCHEMA, key },
                 });
             }
             if store
@@ -343,8 +266,8 @@ impl Groups {
                 .map_err(|e| if matches!(e, StoreError::Unavailable(_) | StoreError::Corrupt) { store_indet(format!("{e:?}")) } else { store_unavail(format!("{e:?}")) })?
                 == Outcome::Applied
             {
-                self.generation.fetch_max(next, Ordering::AcqRel);
-                return Ok(next);
+                self.committed_gen.fetch_max(next, Ordering::AcqRel);
+                return Ok((next, rebased));
             }
         }
         Err(store_unavail("CAS conflict after retries"))
@@ -383,7 +306,7 @@ impl Groups {
             let mut cand = rows.clone();
             return match op(&mut cand, auth.as_deref()) {
                 Ok(MutOut::Apply(st, view)) => match self.bump_local_gen(expected_gen) {
-                    Ok(next) => { *rows = cand; self.rows_dirty.store(true, Ordering::Release); (Answer::new(st, view), Some(next)) }
+                    Ok(next) => { *rows = cand; self.rows_dirty.store(true, Ordering::Release); self.publish_generation(next); (Answer::new(st, view), Some(next)) }
                     Err(e) => (e, None),
                 },
                 Ok(MutOut::Noop(st, view)) => (Answer::new(st, view), None),
@@ -416,7 +339,7 @@ impl Groups {
                         return Ok((Answer::new(s, v), None));
                     }
                 };
-                let next = stored.max(self.generation()).saturating_add(1);
+                let next = stored.max(self.committed_gen.load(Ordering::Acquire)).saturating_add(1);
                 let nb = next.to_string().into_bytes();
                 let ob = encode_overlay(&cand, &base_names);
                 let writes = [
@@ -427,7 +350,7 @@ impl Groups {
                 if host_cas_guarded_sync(store, &guards, &writes).map_err(cas_err)? {
                     *rows = cand;
                     self.rows_dirty.store(true, Ordering::Release);
-                    self.generation.fetch_max(next, Ordering::AcqRel);
+                    self.publish_generation(next);
                     if let Some(slot) = out_gen.as_deref_mut() { *slot = Some(nb); }
                     return Ok((Answer::new(status, view), Some(next)));
                 }
@@ -442,9 +365,9 @@ impl Groups {
         fn into_parts(self) -> (BTreeMap<String, Group>, BaseGroups) { (self.rows.into_inner().unwrap_or_else(PoisonError::into_inner), self.base.into_inner().unwrap_or_else(PoisonError::into_inner)) }
         pub(crate) fn rebase(&self, source: &str) { let (next_rows, next_base) = Self::from_config(source).into_parts(); let (mut rows, mut base) = (self.rows(), crate::lock_of(&self.base)); for name in &base.0 { rows.remove(name); } rows.extend(next_rows); *base = next_base; self.rows_dirty.store(true, Ordering::Release); }
         fn check_clear_allowed(&self, live_keys: &[busbar_engine::authn::Key], removed: &[&str]) -> Result<(), Answer> { let pins = crate::lock_of(&self.pins); for &name in removed { let p = pins.get(name).map_or(0, |(n, _)| *n); let b = live_keys.iter().filter(|k| !k.revoked && k.deleted_at.is_none() && k.group.as_deref() == Some(name)).count(); if p + b > 0 { return Err(Answer::conflict("bound_keys", format!("cannot clear groups overlay: group `{name}` still has {} bound or pinned key(s)", p + b))); } } Ok(()) }
-        pub(crate) fn clear_overlay_durable(&self, keys: &Keys, source: &str, expected_gen: Option<u64>) -> Result<(bool, u64), Answer> { let (next_rows, next_base) = Self::from_config(source).into_parts(); let (mut rows, mut base) = (self.rows(), crate::lock_of(&self.base)); let Some(ref store) = self.store else { if *rows == next_rows && *base == next_base { let g = self.generation(); return if expected_gen.is_some_and(|e| g != e) { Err(stale_gen()) } else { Ok((false, g)) }; } let removed: Vec<&str> = rows.keys().filter(|k| !next_base.0.iter().any(|b| b == *k)).map(String::as_str).collect(); let (auth_keys, _) = keys.authoritative_table_snapshot().map_err(store_unavail)?; self.check_clear_allowed(&auth_keys, &removed)?; let gen = self.bump_local_gen(expected_gen)?; (*rows, *base) = (next_rows, next_base); self.rows_dirty.store(true, Ordering::Release); return Ok((true, gen)); }; for _ in 0..32 { let gen_cur = host_get_sync(store, GEN_INSTANCE, GEN_SCHEMA, GEN_KEY).map_err(store_unavail)?; let stored = parse_generation(gen_cur.as_deref()).map_err(store_unavail)?; if expected_gen.is_some_and(|e| stored != e) { return Err(stale_gen()); } let grp_cur = host_get_sync(store, OVERLAY_INSTANCE, OVERLAY_SCHEMA, GROUPS_KEY).map_err(store_unavail)?; let raw_non_empty = grp_cur.as_deref().map(raw_overlay_non_empty).transpose().map_err(store_unavail)?.unwrap_or(false); let mut auth_rows = next_rows.clone(); if let Some(ref raw) = grp_cur { decode_overlay_into(raw, &next_base.0, &mut auth_rows).map_err(store_unavail)?; } if !raw_non_empty { let gen_after = host_get_sync(store, GEN_INSTANCE, GEN_SCHEMA, GEN_KEY).map_err(store_unavail)?; if gen_after != gen_cur { continue; } if *rows != next_rows || *base != next_base { (*rows, *base) = (next_rows, next_base); self.rows_dirty.store(true, Ordering::Release); } self.generation.fetch_max(stored, Ordering::AcqRel); return Ok((false, stored)); } let removed: Vec<&str> = auth_rows.keys().filter(|k| !next_base.0.iter().any(|b| b == *k)).map(String::as_str).collect(); let (auth_keys, table_raw) = keys.authoritative_table_snapshot().map_err(store_unavail)?; self.check_clear_allowed(&auth_keys, &removed)?; let next = stored.max(self.generation()).saturating_add(1); let nb = next.to_string().into_bytes(); let ob = encode_overlay(&next_rows, &next_base.0); let guards: Vec<HostCasGuard<'_>> = table_raw.as_ref().map(|r| ("busbar.keys", "keys.v1", b"table".as_slice(), r.as_deref())).into_iter().collect(); if host_cas_guarded_sync(store, &guards, &[(GEN_INSTANCE, GEN_SCHEMA, GEN_KEY, gen_cur.as_deref(), nb.as_slice()), (OVERLAY_INSTANCE, OVERLAY_SCHEMA, GROUPS_KEY, grp_cur.as_deref(), ob.as_slice())]).map_err(cas_err)? { (*rows, *base) = (next_rows, next_base); self.rows_dirty.store(true, Ordering::Release); self.generation.fetch_max(next, Ordering::AcqRel); return Ok((true, next)); } } Err(store_unavail("CAS conflict after retries")) }
-        pub(crate) fn route_query(&self, keys: &Keys, method: &str, route: &str, query: &str, body: &[u8]) -> Option<Answer> { if route == "/groups" { return match method { "GET" | "HEAD" => Some(self.list(query)), "POST" => Some(self.create(body, None).0), _ => None }; } let name = route.strip_prefix("/groups/").filter(|n| !n.contains('/'))?; match method { "GET" | "HEAD" => Some(self.rows().get(name).map_or_else(|| not_found(name), |g| Answer::new(200, g.view(name)))), "PUT" => Some(self.replace(name, body, None).0), "PATCH" => Some(self.patch(name, body, None).0), "DELETE" => Some(self.delete(keys, name, None).0), _ => None } }
-        pub(crate) fn route_write_checked(&self, keys: &Keys, method: &str, route: &str, body: &[u8], expected_gen: Option<u64>) -> Option<(Answer, Option<u64>)> { if route == "/groups" && method == "POST" { return Some(self.create(body, expected_gen)); } let name = route.strip_prefix("/groups/").filter(|n| !n.contains('/'))?; match method { "PUT" => Some(self.replace(name, body, expected_gen)), "PATCH" => Some(self.patch(name, body, expected_gen)), "DELETE" => Some(self.delete(keys, name, expected_gen)), _ => None } }
+        pub(crate) fn clear_overlay_durable(&self, keys: &Keys, source: &str, expected_gen: Option<u64>) -> Result<(bool, u64), Answer> { let (next_rows, next_base) = Self::from_config(source).into_parts(); let (mut rows, mut base) = (self.rows(), crate::lock_of(&self.base)); let Some(ref store) = self.store else { if *rows == next_rows && *base == next_base { let g = self.generation(); return if expected_gen.is_some_and(|e| g != e) { Err(stale_gen()) } else { Ok((false, g)) }; } let removed: Vec<&str> = rows.keys().filter(|k| !next_base.0.iter().any(|b| b == *k)).map(String::as_str).collect(); let (auth_keys, _) = keys.authoritative_table_snapshot().map_err(store_unavail)?; self.check_clear_allowed(&auth_keys, &removed)?; let gen = self.bump_local_gen(expected_gen)?; (*rows, *base) = (next_rows, next_base); self.rows_dirty.store(true, Ordering::Release); self.publish_generation(gen); return Ok((true, gen)); }; for _ in 0..32 { let gen_cur = host_get_sync(store, GEN_INSTANCE, GEN_SCHEMA, GEN_KEY).map_err(store_unavail)?; let stored = parse_generation(gen_cur.as_deref()).map_err(store_unavail)?; if expected_gen.is_some_and(|e| stored != e) { return Err(stale_gen()); } let grp_cur = host_get_sync(store, OVERLAY_INSTANCE, OVERLAY_SCHEMA, GROUPS_KEY).map_err(store_unavail)?; let raw_non_empty = grp_cur.as_deref().map(raw_overlay_non_empty).transpose().map_err(store_unavail)?.unwrap_or(false); let mut auth_rows = next_rows.clone(); if let Some(ref raw) = grp_cur { decode_overlay_into(raw, &next_base.0, &mut auth_rows).map_err(store_unavail)?; } if !raw_non_empty { let gen_after = host_get_sync(store, GEN_INSTANCE, GEN_SCHEMA, GEN_KEY).map_err(store_unavail)?; if gen_after != gen_cur { continue; } if *rows != next_rows || *base != next_base { (*rows, *base) = (next_rows, next_base); self.rows_dirty.store(true, Ordering::Release); } self.publish_generation(stored); return Ok((false, stored)); } let removed: Vec<&str> = auth_rows.keys().filter(|k| !next_base.0.iter().any(|b| b == *k)).map(String::as_str).collect(); let (auth_keys, table_raw) = keys.authoritative_table_snapshot().map_err(store_unavail)?; self.check_clear_allowed(&auth_keys, &removed)?; let next = stored.max(self.committed_gen.load(Ordering::Acquire)).saturating_add(1); let nb = next.to_string().into_bytes(); let ob = encode_overlay(&next_rows, &next_base.0); let guards: Vec<HostCasGuard<'_>> = table_raw.as_ref().map(|r| ("busbar.keys", "keys.v1", b"table".as_slice(), r.as_deref())).into_iter().collect(); if host_cas_guarded_sync(store, &guards, &[(GEN_INSTANCE, GEN_SCHEMA, GEN_KEY, gen_cur.as_deref(), nb.as_slice()), (OVERLAY_INSTANCE, OVERLAY_SCHEMA, GROUPS_KEY, grp_cur.as_deref(), ob.as_slice())]).map_err(cas_err)? { (*rows, *base) = (next_rows, next_base); self.rows_dirty.store(true, Ordering::Release); self.publish_generation(next); return Ok((true, next)); } } Err(store_unavail("CAS conflict after retries")) }
+        pub(crate) fn route_query(&self, keys: &Keys, method: &str, route: &str, query: &str, body: &[u8]) -> Option<Answer> { if route == "/groups" { return match method { "GET" | "HEAD" => Some(self.list(query)), "POST" => Some(self.create(body, None, &[]).0), _ => None }; } let name = route.strip_prefix("/groups/").filter(|n| !n.contains('/'))?; match method { "GET" | "HEAD" => Some(self.rows().get(name).map_or_else(|| not_found(name), |g| Answer::new(200, g.view(name)))), "PUT" => Some(self.replace(name, body, None, &[]).0), "PATCH" => Some(self.patch(name, body, None, &[]).0), "DELETE" => Some(self.delete(keys, name, None).0), _ => None } }
+        pub(crate) fn route_write_checked(&self, keys: &Keys, method: &str, route: &str, body: &[u8], expected_gen: Option<u64>, known_sets: &[&str]) -> Option<(Answer, Option<u64>)> { if route == "/groups" && method == "POST" { return Some(self.create(body, expected_gen, known_sets)); } let name = route.strip_prefix("/groups/").filter(|n| !n.contains('/'))?; match method { "PUT" => Some(self.replace(name, body, expected_gen, known_sets)), "PATCH" => Some(self.patch(name, body, expected_gen, known_sets)), "DELETE" => Some(self.delete(keys, name, expected_gen)), _ => None } }
         fn list(&self, query: &str) -> Answer { const PREFIX: &str = "k1.groups.."; let (limit, cursor) = match crate::parse_page_query(query, PREFIX, 200, &[]) { Ok(v) => v, Err(e) => return e }; let rows = self.rows(); let page: Vec<(&String, &Group)> = rows.iter().filter(|(n, _)| cursor.as_deref().is_none_or(|a| n.as_str() > a)).take(limit.saturating_add(1)).collect(); crate::finish_keyset_page(page, limit, PREFIX, |(n, _)| (*n).clone(), |(n, g)| g.view(n)) }
     }
 
@@ -471,69 +394,12 @@ impl Groups {
     }
 
     busbar_engine::impl_one! {
-        fn create(&self, body: &[u8], expected_gen: Option<u64>) -> (Answer, Option<u64>) { let Some(doc) = object(body) else { return (malformed("group", "expected a JSON object"), None); }; if let Some(k) = doc.as_mapping().into_iter().flatten().filter_map(|(k, _)| k.as_str()).find(|&k| k != "name" && k != "config") { return (malformed("group", &format!("unknown field `{k}`, expected `name` or `config`")), None); } let Some(name) = doc.get("name").and_then(Value::as_str) else { return (malformed("group", "missing field `name`"), None); }; if name.is_empty() || name.contains('/') { return (malformed("group", "invalid group `name`"), None); } let Some(config) = doc.get("config") else { return (malformed("group", "missing field `config`"), None); }; let group = match Group::read(config) { Ok(g) => g, Err(why) => return (malformed("group", &why), None) }; if self.base(name) { return (base_owned(name), None); } let mut rows = self.rows(); self.mutate_cas_locked(&mut rows, expected_gen, |cand| { if let Some(why) = tree_error(cand, name, &group) { return Err(Answer::refuse(400, "invalid_tree", why)); } let status = if cand.contains_key(name) { 200 } else { 201 }; let view = group.view(name); cand.insert(name.to_owned(), group.clone()); Ok(MutOut::Apply(status, view)) }) }
-        fn replace(&self, name: &str, body: &[u8], expected_gen: Option<u64>) -> (Answer, Option<u64>) { if self.base(name) { return (base_owned(name), None); } let Some(doc) = object(body) else { return (malformed("group", "expected a JSON object"), None); }; let config = match doc.as_mapping().map(Vec::as_slice) { Some([(k, c)]) if k.as_str() == Some("config") => c, Some([]) => return (malformed("group", "missing field `config`"), None), _ => return (malformed("group", "expected exactly the field `config`"), None) }; let group = match Group::read(config) { Ok(g) => g, Err(why) => return (malformed("group", &why), None) }; let mut rows = self.rows(); self.mutate_cas_locked(&mut rows, expected_gen, |cand| { if !cand.contains_key(name) { return Err(not_found(name)); } if let Some(why) = tree_error(cand, name, &group) { return Err(Answer::refuse(400, "invalid_tree", why)); } let view = group.view(name); cand.insert(name.to_owned(), group.clone()); Ok(MutOut::Apply(200, view)) }) }
+        fn create(&self, body: &[u8], expected_gen: Option<u64>, known_sets: &[&str]) -> (Answer, Option<u64>) { let Some(doc) = object(body) else { return (malformed("group", "expected a JSON object"), None); }; if let Some(k) = doc.as_mapping().into_iter().flatten().filter_map(|(k, _)| k.as_str()).find(|&k| k != "name" && k != "config") { return (malformed("group", &format!("unknown field `{k}`, expected `name` or `config`")), None); } let Some(name) = doc.get("name").and_then(Value::as_str) else { return (malformed("group", "missing field `name`"), None); }; if name.is_empty() || name.contains('/') { return (malformed("group", "invalid group `name`"), None); } let Some(config) = doc.get("config") else { return (malformed("group", "missing field `config`"), None); }; let group = match Group::read_with_sets(config, known_sets) { Ok(g) => g, Err(why) => return (malformed("group", &why), None) }; if self.base(name) { return (base_owned(name), None); } let mut rows = self.rows(); self.mutate_cas_locked(&mut rows, expected_gen, |cand| { if let Some(why) = tree_error(cand, name, &group) { return Err(Answer::refuse(400, "invalid_tree", why)); } let status = if cand.contains_key(name) { 200 } else { 201 }; let view = group.view(name); cand.insert(name.to_owned(), group.clone()); Ok(MutOut::Apply(status, view)) }) }
+        fn replace(&self, name: &str, body: &[u8], expected_gen: Option<u64>, known_sets: &[&str]) -> (Answer, Option<u64>) { if self.base(name) { return (base_owned(name), None); } let Some(doc) = object(body) else { return (malformed("group", "expected a JSON object"), None); }; let config = match doc.as_mapping().map(Vec::as_slice) { Some([(k, c)]) if k.as_str() == Some("config") => c, Some([]) => return (malformed("group", "missing field `config`"), None), _ => return (malformed("group", "expected exactly the field `config`"), None) }; let group = match Group::read_with_sets(config, known_sets) { Ok(g) => g, Err(why) => return (malformed("group", &why), None) }; let mut rows = self.rows(); self.mutate_cas_locked(&mut rows, expected_gen, |cand| { if !cand.contains_key(name) { return Err(not_found(name)); } if let Some(why) = tree_error(cand, name, &group) { return Err(Answer::refuse(400, "invalid_tree", why)); } let view = group.view(name); cand.insert(name.to_owned(), group.clone()); Ok(MutOut::Apply(200, view)) }) }
     }
 
-    /// `PATCH /groups/{name}`: the fields present replace their current values; `clear` names `parent` or
-    /// `child_default` to remove.
-    fn patch(&self, name: &str, body: &[u8], expected_gen: Option<u64>) -> (Answer, Option<u64>) {
-        if self.base(name) {
-            return (base_owned(name), None);
-        }
-        let refused = |why: &str| (malformed("group patch", why), None);
-        let Some(doc) = object(body) else {
-            return refused("expected a JSON object");
-        };
-        let (mut fields, mut clear) = (Vec::new(), Vec::new());
-        for (key, value) in doc.as_mapping().into_iter().flatten() {
-            match key.as_str().unwrap_or_default() {
-                "clear" if !value.is_null() => {
-                    let Some(words) = value.as_sequence() else {
-                        return refused("`clear` must be an array");
-                    };
-                    for word in words {
-                        match word.as_str() {
-                            Some(w @ ("parent" | "child_default")) => clear.push(w),
-                            _ => return refused("`clear` names `parent` or `child_default`"),
-                        }
-                    }
-                }
-                _ if value.is_null() => {}
-                _ => fields.push((key.clone(), value.clone())),
-            }
-        }
-        let patch = match Group::read(&Value::Map(fields.clone())) {
-            Ok(patch) => patch,
-            Err(why) => return refused(why.as_str()),
-        };
-        let mut rows = self.rows();
-        self.mutate_cas_locked(&mut rows, expected_gen, |cand| {
-            let Some(mut merged) = cand.get(name).cloned() else {
-                return Err(not_found(name));
-            };
-            for (key, _) in &fields {
-                match key.as_str().unwrap_or_default() {
-                    "parent" => merged.parent.clone_from(&patch.parent),
-                    "enabled" => merged.enabled = patch.enabled,
-                    "limits" => merged.limits.clone_from(&patch.limits),
-                    _ => merged.child_default.clone_from(&patch.child_default),
-                }
-            }
-            for word in &clear {
-                if *word == "parent" {
-                    merged.parent = None;
-                } else {
-                    merged.child_default = None;
-                }
-            }
-            if let Some(why) = tree_error(cand, name, &merged) {
-                return Err(Answer::refuse(400, "invalid_tree", why));
-            }
-            let view = merged.view(name);
-            cand.insert(name.to_owned(), merged);
-            Ok(MutOut::Apply(200, view))
-        })
+    busbar_engine::impl_one! {
+        fn patch(&self, name: &str, body: &[u8], expected_gen: Option<u64>, known_sets: &[&str]) -> (Answer, Option<u64>) { if self.base(name) { return (base_owned(name), None); } let refused = |why: &str| (malformed("group patch", why), None); let Some(doc) = object(body) else { return refused("expected a JSON object"); }; let (mut fields, mut clear) = (Vec::new(), Vec::new()); for (key, value) in doc.as_mapping().into_iter().flatten() { match key.as_str().unwrap_or_default() { "clear" if !value.is_null() => { let Some(words) = value.as_sequence() else { return refused("`clear` must be an array"); }; for word in words { match word.as_str() { Some(w @ ("parent" | "child_default")) => clear.push(w), _ => return refused("`clear` names `parent` or `child_default`") } } } _ if value.is_null() => {} _ => fields.push((key.clone(), value.clone())) } } for &word in &clear { if fields.iter().any(|(k, _)| k.as_str() == Some(word)) { return refused(&format!("field `{word}` cannot be both set to a non-null value and named in `clear`")); } } let patch = match Group::read_with_sets(&Value::Map(fields.clone()), known_sets) { Ok(patch) => patch, Err(why) => return refused(why.as_str()) }; let mut rows = self.rows(); self.mutate_cas_locked(&mut rows, expected_gen, |cand| { let Some(mut merged) = cand.get(name).cloned() else { return Err(not_found(name)); }; for (key, _) in &fields { match key.as_str().unwrap_or_default() { "parent" => merged.parent.clone_from(&patch.parent), "enabled" => merged.enabled = patch.enabled, "limits" => merged.limits.clone_from(&patch.limits), _ => merged.child_default.clone_from(&patch.child_default) } } for word in &clear { if *word == "parent" { merged.parent = None; } else { merged.child_default = None; } } if let Some(why) = tree_error(cand, name, &merged) { return Err(Answer::refuse(400, "invalid_tree", why)); } let view = merged.view(name); cand.insert(name.to_owned(), merged); Ok(MutOut::Apply(200, view)) }) }
     }
 
     /// `DELETE /groups/{name}`: 204; refused while a live key is bound to it or another group names it as parent.

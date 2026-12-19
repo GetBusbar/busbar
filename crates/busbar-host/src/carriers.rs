@@ -540,27 +540,27 @@ where
     F: FnOnce() -> Vec<std::pin::Pin<Box<dyn Future<Output = ()>>>> + Send + 'static,
 {
     let (stop, mut stopped) = watch::channel(false);
+    let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<(), String>>(1);
+    let label = name.to_owned();
     let thread = std::thread::Builder::new()
-        .name(name.to_owned())
+        .name(label.clone())
         .spawn(move || {
-            let Ok(runtime) = crate::rt::current_thread() else {
-                return;
-            };
-            let local = tokio::task::LocalSet::new();
-            local.block_on(&runtime, async move {
-                for task in tasks() {
-                    tokio::task::spawn_local(task);
-                }
+            let Ok(runtime) = crate::rt::current_thread()
+                .map_err(|e| { let _ = ready_tx.send(Err(format!("cannot start {label} runtime: {e}"))); })
+            else { return; };
+            tokio::task::LocalSet::new().block_on(&runtime, async move {
+                for task in tasks() { tokio::task::spawn_local(task); }
+                let _ = ready_tx.send(Ok(()));
                 let _ = stopped.wait_for(|stop| *stop).await;
             });
         })
         .map_err(|e| Refusal::new(BOOT_FATAL, format!("cannot start {name}: {e}")))?;
-    Ok(Running {
-        accept_stop: None,
-        listeners_open: None,
-        stop,
-        threads: vec![thread],
-    })
+    if let Err(why) = collect_worker_ready(1, &ready_rx) {
+        let _ = stop.send(true);
+        let _ = thread.join();
+        return Err(Refusal::new(BOOT_FATAL, why));
+    }
+    Ok(Running { accept_stop: None, listeners_open: None, stop, threads: vec![thread] })
 }
 
 /// `task` run to its end on a runtime of its own, before anything is served (boot's one-off store reads).

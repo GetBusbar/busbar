@@ -17,7 +17,7 @@
 //! resolves as rc1's history does: at an instant, the newest live entry covering it; an amend covering the instance
 //! overrides the era an earlier entry opened; of several openings the oldest wins.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 
 use busbar_config::RateCard;
@@ -47,6 +47,7 @@ pub(super) enum Author {
 #[derive(Clone, Debug)]
 pub(super) struct Entry {
     pub(super) key: [u8; 20],
+    pub(super) id: String,
     pub(super) from: u64,
     pub(super) until: Option<u64>,
     pub(super) appended_at: u64,
@@ -56,6 +57,7 @@ pub(super) struct Entry {
     pub(super) writer: u64,
     pub(super) set: Vec<String>,
     pub(super) sheet: Vec<u8>,
+    pub(super) cards: BTreeMap<String, RateCard>,
     pub(super) voided: bool,
     /// Its entry and status rows as stored (empty for one not written yet): what a guard on it names.
     stored: (Vec<u8>, Vec<u8>),
@@ -253,19 +255,10 @@ pub(super) fn stored_sheet(resolved: &[u8]) -> Option<Vec<u8>> {
     Some(stored.bytes())
 }
 
-/// The sheet of plane instance `plane` a stored rate sheet prices by (`None`: it names no such plane).
-pub(super) fn sheet_of(stored: &[u8], plane: &str) -> Option<RateCard> {
-    let (lanes, fees) = Stored::parse(stored)?.planes.remove(plane)?;
-    let lanes = lanes
-        .unwrap_or_default()
-        .into_iter()
-        .map(|(lane, units)| (lane, units.into_iter().collect()));
-    let (fee, session_fee) = fees.unwrap_or((0, 0));
-    Some(RateCard {
-        lanes: lanes.collect(),
-        fee_minor: u128::try_from(fee).unwrap_or(0),
-        session_fee_minor: u128::try_from(session_fee).unwrap_or(0),
-    })
+impl_one! {
+    fn decode_cards(stored: &[u8]) -> Option<BTreeMap<String, RateCard>> { let parsed = Stored::parse(stored)?; let mut cards = BTreeMap::new(); for (plane, (lanes, fees)) in parsed.planes { let lanes = lanes.unwrap_or_default().into_iter().map(|(l, u)| (l, u.into_iter().collect())).collect(); let (fee, session_fee) = fees.unwrap_or((0, 0)); cards.insert(plane, RateCard { lanes, fee_minor: u128::try_from(fee).unwrap_or(0), session_fee_minor: u128::try_from(session_fee).unwrap_or(0) }); } Some(cards) }
+    #[cfg(test)]
+    pub(super) fn sheet_of(stored: &[u8], plane: &str) -> Option<RateCard> { decode_cards(stored)?.remove(plane) }
 }
 
 impl Entry {
@@ -295,61 +288,10 @@ impl Entry {
         .into_bytes()
     }
 
-    /// An entry read back with its status: `None` unless both read, the status names this entry's bytes, and the
-    /// entry is active (rc1 reads only active entries into the history).
-    fn read(key: [u8; 20], value: &[u8], status: &[u8]) -> Option<Self> {
-        let doc = json::parse_value(value).ok()?;
-        let state = json::parse_value(status).ok()?;
-        let digest: Vec<u8> = state
-            .get("digest")?
-            .as_array()?
-            .iter()
-            .map(|byte| byte.as_u64().and_then(|byte| u8::try_from(byte).ok()))
-            .collect::<Option<_>>()?;
-        let active = state.get("phase")?.as_str()? == "active";
-        let activation = state
-            .get("activation")
-            .and_then(|a| a.get("effective_from"))
-            .and_then(json::Value::as_u64);
-        if !active
-            || digest != busbar_crypto::sha256(value)
-            || !matches!(doc.get("v")?.as_u64()?, 1 | 2)
-        {
-            return None;
-        }
-        let author = doc.get("author")?;
-        let author = match author.get("kind")?.as_str()? {
-            "opening" => Author::Opening,
-            "change" => Author::Change,
-            "amend" => Author::Amend(author.get("reason")?.as_str()?.to_owned()),
-            "migrated" => Author::Migrated(json::to_string(author).ok()?),
-            _ => return None,
-        };
-        let text = |name| {
-            doc.get(name)
-                .and_then(json::Value::as_str)
-                .map(str::to_owned)
-        };
-        let raw_sheet = json::to_vec(doc.get("rate_card")?).ok()?;
-        let sheet = Stored::parse(&raw_sheet).map_or(raw_sheet, |s| s.bytes());
-        let entry = Self {
-            key,
-            from: activation.or_else(|| doc.get("from")?.as_u64())?,
-            until: doc.get("until").and_then(json::Value::as_u64),
-            appended_at: doc.get("appended_at")?.as_u64()?,
-            author,
-            actor: text("actor")?,
-            base: text("base").and_then(|base| unhex(&base)),
-            writer: doc.get("writer")?.as_u64()?,
-            set: Vec::new(),
-            sheet,
-            voided: false,
-            stored: (value.to_vec(), status.to_vec()),
-        };
-        (entry.until.is_none_or(|until| until > entry.from)).then_some(entry)
-    }
-
     impl_one! {
+        /// An entry read back with its status: `Ok(None)` only for legitimately inactive entries (`prepared`/`activating`/`aborted`), `Err` for any corrupt active entry or corrupt status row.
+        fn read(key: [u8; 20], value: &[u8], status: &[u8]) -> Result<Option<Self>, String> { let bad = |why: &str| format!("corrupt rate-card history entry {}: {why}", hex(&key)); let state = json::parse_value(status).map_err(|_| bad("malformed status JSON"))?; let phase = state.get("phase").and_then(json::Value::as_str).ok_or_else(|| bad("missing status phase"))?; if matches!(phase, "prepared" | "activating" | "aborted" | "rolled_back") { return Ok(None); } if phase != "active" { return Err(bad("unknown status phase")); } let digest: Vec<u8> = state.get("digest").and_then(json::Value::as_array).ok_or_else(|| bad("missing status digest"))?.iter().map(|b| b.as_u64().and_then(|n| u8::try_from(n).ok())).collect::<Option<_>>().ok_or_else(|| bad("invalid status digest"))?; if digest != busbar_crypto::sha256(value) { return Err(bad("status digest mismatch")); } let doc = json::parse_value(value).map_err(|_| bad("malformed entry JSON"))?; if !matches!(doc.get("v").and_then(json::Value::as_u64), Some(1 | 2)) { return Err(bad("unsupported entry version")); } let activation = match state.get("activation") { None => None, Some(a) if a.is_null() => None, Some(a) => Some(a.get("effective_from").and_then(json::Value::as_u64).ok_or_else(|| bad("invalid activation"))?) }; let author = doc.get("author").ok_or_else(|| bad("missing author"))?; let author = match author.get("kind").and_then(json::Value::as_str) { Some("opening") => Author::Opening, Some("change") => Author::Change, Some("amend") => Author::Amend(author.get("reason").and_then(json::Value::as_str).ok_or_else(|| bad("missing amend reason"))?.to_owned()), Some("migrated") => Author::Migrated(json::to_string(author).map_err(|_| bad("migrated author"))?), _ => return Err(bad("unknown author kind")) }; let req_u64 = |k| doc.get(k).and_then(json::Value::as_u64).ok_or_else(|| bad(k)); let req_str = |k| doc.get(k).and_then(json::Value::as_str).map(str::to_owned).ok_or_else(|| bad(k)); let from = match activation { Some(f) => f, None => req_u64("from")? }; let until = match doc.get("until") { None => None, Some(v) if v.is_null() => None, Some(v) => Some(v.as_u64().ok_or_else(|| bad("invalid until"))?) }; if until.is_some_and(|u| u <= from) { return Err(bad("until <= from")); } let base = match doc.get("base") { None => None, Some(v) if v.is_null() => None, Some(v) => Some(v.as_str().and_then(unhex::<20>).ok_or_else(|| bad("invalid base"))?) }; let raw_sheet = json::to_vec(doc.get("rate_card").ok_or_else(|| bad("missing rate_card"))?).map_err(|_| bad("rate_card encode"))?; let sheet = Stored::parse(&raw_sheet).ok_or_else(|| bad("corrupt rate_card"))?.bytes(); let cards = decode_cards(&sheet).ok_or_else(|| bad("corrupt rate_card"))?; Ok(Some(Self { key, id: id(&key), from, until, appended_at: req_u64("appended_at")?, author, actor: req_str("actor")?, base, writer: req_u64("writer")?, set: Vec::new(), sheet, cards, voided: false, stored: (value.to_vec(), status.to_vec()) })) }
+        pub(super) fn card(&self, plane: &str) -> Option<&RateCard> { self.cards.get(plane) }
         fn opening(&self) -> bool { self.author == Author::Opening || matches!(&self.author, Author::Migrated(raw) if raw.contains(r#""opening":true"#)) }
         fn amend(&self) -> bool { matches!(self.author, Author::Amend(_)) || matches!(&self.author, Author::Migrated(raw) if raw.contains(r#""reason":""#)) }
         fn covers(&self, at: u64) -> bool { !self.voided && at >= self.from && self.until.is_none_or(|until| at < until) }
@@ -381,51 +323,20 @@ fn status_of(value: &[u8], own: bool, phase: &str, activation: Option<u64>) -> V
 #[derive(Clone, Debug, Default)]
 pub(super) struct Book {
     pub(super) entries: Vec<Entry>,
+    /// O(1) index from 24-hex entry id to `entries` position.
+    by_id: HashMap<String, usize>,
+    /// Indices of non-voided amend entries in reverse key order.
+    amends: Vec<usize>,
     /// The scan generation the history was read at (rc1 reports it with every page).
     pub(super) generation: Option<u64>,
 }
 
 impl Book {
-    /// Every `busbar.prices1` row `(key, value)` read into the history. `Err`: a row that does not read.
-    pub(super) fn load(rows: &[(Vec<u8>, Vec<u8>)]) -> Result<Self, String> {
-        let corrupt = || "a rate-card history row does not read".to_owned();
-        let find = |tag: u8, key: &[u8]| {
-            rows.iter()
-                .find(|(at, _)| at.first() == Some(&tag) && at.get(1..21) == Some(key))
-                .map(|(_, v)| v.as_slice())
-        };
-        let mut book = Self::default();
-        for (at, value) in rows.iter().filter(|(at, _)| at.first() == Some(&b'E')) {
-            let key: [u8; 20] = at
-                .get(1..)
-                .and_then(|k| k.try_into().ok())
-                .ok_or_else(corrupt)?;
-            let status = find(b'S', &key).ok_or_else(corrupt)?;
-            if let Some(entry) = Entry::read(key, value, status) {
-                book.entries.push(entry);
-            }
-        }
-        book.entries.sort_by_key(|e| e.key);
-        if let Some(winner) = book.entries.iter().position(Entry::opening) {
-            book.entries
-                .iter_mut()
-                .skip(winner + 1)
-                .filter(|e| e.opening())
-                .for_each(|e| e.voided = true);
-        }
-        for (at, value) in rows.iter().filter(|(at, _)| at.first() == Some(&b'V')) {
-            let rec = json::parse_value(value).map_err(|_| corrupt())?;
-            let voided = rec
-                .get("voided")
-                .and_then(json::Value::as_str)
-                .and_then(unhex::<20>);
-            let target = book
-                .entries
-                .iter_mut()
-                .find(|e| Some(e.key) == voided && at.get(1..21) == Some(&e.key[..]));
-            target.ok_or_else(corrupt)?.voided = true;
-        }
-        Ok(book)
+    impl_one! {
+        fn reindex(&mut self) { self.by_id.clear(); self.amends.clear(); for (i, e) in self.entries.iter().enumerate() { self.by_id.insert(e.id.clone(), i); } for (i, e) in self.entries.iter().enumerate().rev() { if !e.voided && e.amend() { self.amends.push(i); } } }
+        pub(super) fn load(rows: &[(Vec<u8>, Vec<u8>)]) -> Result<Self, String> { let corrupt = || "corrupt rate-card history row".to_owned(); let find = |tag: u8, key: &[u8]| rows.iter().find(|(at, _)| at.first() == Some(&tag) && at.get(1..21) == Some(key)).map(|(_, v)| v.as_slice()); let mut book = Self::default(); for (at, value) in rows.iter().filter(|(at, _)| at.first() == Some(&b'E')) { let key: [u8; 20] = at.get(1..).and_then(|k| k.try_into().ok()).ok_or_else(corrupt)?; let status = find(b'S', &key).ok_or_else(corrupt)?; if let Some(entry) = Entry::read(key, value, status)? { book.entries.push(entry); } } for (at, status) in rows.iter().filter(|(at, _)| at.first() == Some(&b'S')) { let key: [u8; 20] = at.get(1..).and_then(|k| k.try_into().ok()).ok_or_else(corrupt)?; if find(b'E', &key).is_none() { let state = json::parse_value(status).map_err(|_| corrupt())?; if state.get("phase").and_then(json::Value::as_str) == Some("active") { return Err(corrupt()); } } } book.entries.sort_by_key(|e| e.key); if let Some(winner) = book.entries.iter().position(Entry::opening) { book.entries.iter_mut().skip(winner + 1).filter(|e| e.opening()).for_each(|e| e.voided = true); } for (at, value) in rows.iter().filter(|(at, _)| at.first() == Some(&b'V')) { let rec = json::parse_value(value).map_err(|_| corrupt())?; let voided = rec.get("voided").and_then(json::Value::as_str).and_then(unhex::<20>); let target = book.entries.iter_mut().find(|e| Some(e.key) == voided && at.get(1..21) == Some(&e.key[..])); target.ok_or_else(corrupt)?.voided = true; } book.reindex(); Ok(book) }
+        pub(super) fn resolve_ref(&self, version: &str, wall: u64, plane: &str) -> Option<(Option<&RateCard>, [u8; 20])> { let wanted = version.strip_prefix(VERSION_PREFIX)?; let original = self.entries.get(*self.by_id.get(wanted)?)?; let chosen = self.amends.iter().filter_map(|&i| self.entries.get(i)).find(|e| e.key > original.key && e.covers(wall)).unwrap_or(original); Some((chosen.card(plane), chosen.key)) }
+        pub(super) fn at_boundary(&self, as_of: [u8; 20]) -> Option<Self> { self.entries.iter().any(|e| e.key == as_of).then(|| { let mut b = Self { entries: self.entries.iter().filter(|e| e.key <= as_of).cloned().collect(), by_id: HashMap::new(), amends: Vec::new(), generation: self.generation }; b.reindex(); b }) }
     }
 
     impl_one! {
@@ -436,43 +347,13 @@ impl Book {
         pub(super) fn era(&self, at: u64) -> Option<(u64, String)> { self.at(at).map(|entry| (entry.from, format!("{VERSION_PREFIX}{}", id(&entry.key)))) }
     }
 
-    /// Resolves the active entry for era `version` at `wall` (ms), returning `None` only when the era is absent
-    /// from this book; `Some((sheet, key))` distinguishes a selected entry with no sheet for `plane` (`sheet == None`)
-    /// from an absent historical entry.
-    pub(super) fn resolve(
-        &self,
-        version: &str,
-        wall: u64,
-        plane: &str,
-    ) -> Option<(Option<RateCard>, [u8; 20])> {
-        let wanted = version.strip_prefix(VERSION_PREFIX)?;
-        let original = self.entries.iter().find(|entry| id(&entry.key) == wanted)?;
-        let amended = self
-            .entries
-            .iter()
-            .rev()
-            .find(|e| e.amend() && e.covers(wall) && e.key > original.key);
-        let chosen = amended.unwrap_or(original);
-        Some((sheet_of(&chosen.sheet, plane), chosen.key))
-    }
-
     impl_one! {
-        pub(super) fn has_key(&self, key: [u8; 20]) -> bool { self.entries.iter().any(|e| e.key == key) }
-        pub(super) fn resolve_at(&self, wall: u64, plane: &str) -> Option<(Option<RateCard>, [u8; 20])> { self.at(wall).map(|chosen| (sheet_of(&chosen.sheet, plane), chosen.key)) }
+        pub(super) fn has_key(&self, key: [u8; 20]) -> bool { self.by_id.contains_key(&id(&key)) }
+        pub(super) fn resolve_at_ref(&self, wall: u64, plane: &str) -> Option<(Option<&RateCard>, [u8; 20])> { self.at(wall).map(|chosen| (chosen.card(plane), chosen.key)) }
         #[cfg(test)]
-        pub(super) fn sheet(&self, version: &str, wall: u64, plane: &str) -> Option<RateCard> { self.resolve(version, wall, plane).and_then(|(sheet, _)| sheet) }
-    }
-
-    pub(super) fn at_boundary(&self, as_of: [u8; 20]) -> Option<Self> {
-        self.entries.iter().any(|e| e.key == as_of).then(|| Self {
-            entries: self
-                .entries
-                .iter()
-                .filter(|e| e.key <= as_of)
-                .cloned()
-                .collect(),
-            generation: self.generation,
-        })
+        pub(super) fn resolve(&self, version: &str, wall: u64, plane: &str) -> Option<(Option<RateCard>, [u8; 20])> { self.resolve_ref(version, wall, plane).map(|(c, k)| (c.cloned(), k)) }
+        #[cfg(test)]
+        pub(super) fn sheet(&self, version: &str, wall: u64, plane: &str) -> Option<RateCard> { self.resolve_ref(version, wall, plane).and_then(|(s, _)| s.cloned()) }
     }
 
     /// The spans each entry is the one in force over (rc1's `in_force`): every boundary of a live entry, each run of
@@ -749,6 +630,7 @@ pub(super) fn change(
     let opening = book.entries.is_empty();
     Some(Entry {
         key,
+        id: id(&key),
         from: if opening { 0 } else { now_ms },
         until: None,
         appended_at: now_ms,
@@ -763,6 +645,7 @@ pub(super) fn change(
         set: previous
             .map(|entry| differing(&entry.sheet, sheet))
             .unwrap_or_default(),
+        cards: decode_cards(sheet).unwrap_or_default(),
         sheet: sheet.to_vec(),
         voided: false,
         stored: (Vec::new(), Vec::new()),
@@ -948,6 +831,7 @@ pub(super) fn amend(
     let base = book.sole(from, until).ok_or("stale_amendment")?;
     Ok(Entry {
         key,
+        id: id(&key),
         from,
         until: Some(until),
         appended_at: now_ms,
@@ -956,6 +840,7 @@ pub(super) fn amend(
         base: Some(base.key),
         writer: node,
         set: Vec::new(),
+        cards: decode_cards(&sheet).unwrap_or_default(),
         sheet,
         voided: false,
         stored: (Vec::new(), Vec::new()),
@@ -1010,6 +895,75 @@ async fn prepare(
     Ok(outcome == Outcome::Applied)
 }
 
+/// Recovers any unfinished own-flow rate-card activations (`prepared` or `activating`) in `store` before serving.
+pub(super) async fn recover_unfinished(store: &CoreStore) -> Result<(), String> {
+    let page = store
+        .scan_all_raw(PRICES, &[])
+        .await
+        .map_err(|e| format!("the rate-card history: the store answered {e:?}"))?;
+    let rows: Vec<_> = page.rows.into_iter().map(|(k, v)| (k, v.as_slice().to_vec())).collect();
+    let mut pending: Vec<([u8; 20], Vec<u8>, u64)> = Vec::new();
+    for (at, status) in rows.iter().filter(|(at, _)| at.first() == Some(&b'S')) {
+        let state = json::parse_value(status).map_err(|_| "corrupt rate-card status row".to_owned())?;
+        let phase = state.get("phase").and_then(json::Value::as_str).ok_or_else(|| "corrupt rate-card status phase".to_owned())?;
+        if !matches!(phase, "prepared" | "activating") {
+            continue;
+        }
+        let key: [u8; 20] = at.get(1..).and_then(|k| k.try_into().ok()).ok_or_else(|| "corrupt rate-card status key".to_owned())?;
+        let value = rows.iter().find(|(k, _)| k.first() == Some(&b'E') && k.get(1..21) == Some(&key[..])).map(|(_, v)| v.clone()).ok_or_else(|| format!("unfinished rate-card entry {} missing E row", hex(&key)))?;
+        let digest: Vec<u8> = state.get("digest").and_then(json::Value::as_array).ok_or_else(|| "corrupt unfinished status digest".to_owned())?.iter().map(|b| b.as_u64().and_then(|n| u8::try_from(n).ok())).collect::<Option<_>>().ok_or_else(|| "corrupt unfinished status digest".to_owned())?;
+        if digest != busbar_crypto::sha256(&value) {
+            return Err(format!("unfinished rate-card entry {} digest mismatch", hex(&key)));
+        }
+        let doc = json::parse_value(&value).map_err(|_| format!("corrupt unfinished rate-card entry {}", hex(&key)))?;
+        let from = state.get("activation").and_then(|a| a.get("effective_from")).and_then(json::Value::as_u64).or_else(|| doc.get("from").and_then(json::Value::as_u64)).ok_or_else(|| format!("unfinished rate-card entry {} missing from", hex(&key)))?;
+        pending.push((key, value, from));
+    }
+    pending.sort_by_key(|(k, _, _)| *k);
+    for (key, value, from) in pending {
+        finish_activate_raw(store, key, &value, from).await?;
+    }
+    Ok(())
+}
+
+async fn finish_activate_raw(store: &CoreStore, key: [u8; 20], value: &[u8], from: u64) -> Result<(), String> {
+    let (e, s) = ([b"E".as_slice(), &key].concat(), [b"S".as_slice(), &key].concat());
+    let read = || {
+        let at = [(PRICES, s.as_slice()), (PRICES, b"H".as_slice())];
+        async move {
+            let rows = store.read_raw(&at).await.map_err(|e| format!("the rate-card history: {e:?}"))?;
+            let mut rows = rows.into_iter().map(|r| r.map(|r| r.as_slice().to_vec()));
+            Ok::<_, String>((rows.next().flatten(), rows.next().flatten()))
+        }
+    };
+    let (mut held, mut head) = read().await?;
+    for (phase, moves) in [("activating", false), ("active", true)] {
+        let next = status_of(value, true, phase, Some(from));
+        if held.as_deref() == Some(next.as_slice())
+            || (phase == "activating" && held.as_deref().is_some_and(|h| h.windows(16).any(|w| w == br#""phase":"active""#)))
+        {
+            continue;
+        }
+        let mut guards = vec![(PRICES, e.clone(), Some(value)), (PRICES, s.clone(), held.as_deref())];
+        let mut writes = vec![(PRICES, s.clone(), Some(next.as_slice()))];
+        if moves {
+            guards.push((PRICES, b"H".to_vec(), head.as_deref()));
+            if head.as_deref().is_none_or(|h| key.as_slice() > h) {
+                writes.push((PRICES, b"H".to_vec(), Some(&key[..])));
+            }
+        }
+        let outcome = store.commit_raw(&guards, &writes).await.map_err(|e| format!("the rate-card history: {e:?}"))?;
+        if outcome == Outcome::Conflict {
+            (held, head) = read().await?;
+            if held.as_deref() != Some(next.as_slice()) {
+                return Err(format!("the rate-card entry {} moved under its activation", hex(&key)));
+            }
+        }
+        held = Some(next);
+    }
+    Ok(())
+}
+
 /// rc1's own flow for a rate sheet this node resolved (prepare, authorize activation, activate): the entry prepared
 /// (status `own`, `prepared`) under the head and base as read, its activation authorized from `entry.from`
 /// (`activating`), then active with the head moved to it. Each step is one commit guarded by the rows the step before
@@ -1021,71 +975,15 @@ pub(super) async fn activate(
     entry: &Entry,
 ) -> Result<bool, String> {
     let value = entry.value();
-    let (e, s) = (
-        [b"E".as_slice(), &entry.key].concat(),
-        [b"S".as_slice(), &entry.key].concat(),
-    );
-    let read = || {
-        let at = [(PRICES, s.as_slice()), (PRICES, b"H".as_slice())];
-        async move {
-            let rows = store
-                .read_raw(&at)
-                .await
-                .map_err(|e| format!("the rate-card history: {e:?}"))?;
-            let mut rows = rows
-                .into_iter()
-                .map(|row| row.map(|row| row.as_slice().to_vec()));
-            Ok::<_, String>((rows.next().flatten(), rows.next().flatten()))
-        }
-    };
-    let (mut held, mut head) = read().await?;
-    if held.is_none() {
+    let s = [b"S".as_slice(), &entry.key].concat();
+    let rows = store.read_raw(&[(PRICES, s.as_slice())]).await.map_err(|e| format!("the rate-card history: {e:?}"))?;
+    if rows.into_iter().next().flatten().is_none() {
         let prepared = status_of(&value, true, "prepared", None);
         if !prepare(store, book, entry, &prepared, false).await? {
             return Ok(false);
         }
-        held = Some(prepared);
     }
-    for (phase, moves) in [("activating", false), ("active", true)] {
-        let next = status_of(&value, true, phase, Some(entry.from));
-        if held.as_deref() == Some(next.as_slice())
-            || (phase == "activating"
-                && held.as_deref().is_some_and(|h| {
-                    h.ends_with(br#""phase":"active","activation":{"effective_from":"#.as_slice())
-                        || h.windows(16).any(|w| w == br#""phase":"active""#)
-                }))
-        {
-            continue;
-        }
-        let mut guards = vec![
-            (PRICES, e.clone(), Some(value.as_slice())),
-            (PRICES, s.clone(), held.as_deref()),
-        ];
-        let mut writes = vec![(PRICES, s.clone(), Some(next.as_slice()))];
-        if moves {
-            guards.push((PRICES, b"H".to_vec(), head.as_deref()));
-            if head
-                .as_deref()
-                .is_none_or(|head| entry.key.as_slice() > head)
-            {
-                writes.push((PRICES, b"H".to_vec(), Some(&entry.key[..])));
-            }
-        }
-        let outcome = store
-            .commit_raw(&guards, &writes)
-            .await
-            .map_err(|e| format!("the rate-card history: {e:?}"))?;
-        if outcome == Outcome::Conflict {
-            (held, head) = read().await?;
-            if held.as_deref() != Some(next.as_slice()) {
-                return Err(format!(
-                    "the rate-card entry {} moved under its activation",
-                    hex(&entry.key)
-                ));
-            }
-        }
-        held = Some(next);
-    }
+    finish_activate_raw(store, entry.key, &value, entry.from).await?;
     Ok(true)
 }
 

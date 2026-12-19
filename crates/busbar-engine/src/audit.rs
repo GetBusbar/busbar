@@ -98,7 +98,10 @@ impl_one! {
     /// A budget cell's requests.
     fn requests_of(cell: &money::Use, n: u128) -> u128 { n * u128::from(cell.counter == money::Counter::Requests) }
     /// The bucket `limit` of `group` counts in (a limit with no window word counts for all time).
-    fn bucket_of(group: &Group, limit: &Limit) -> String { bucket_id(&group.name, limit.per.unwrap_or(Per::Total).word(), None) }
+    fn bucket_of(group: &Group, limit: &Limit) -> String { bucket_id(&group.name, limit.per.unwrap_or(Per::Total).word(), limit.member_set.as_deref().map(|s| ("pool", s))) }
+    fn concurrent_key(group: &Group, limit: &Limit) -> String { match &limit.member_set { Some(s) => format!("{}#pool:{s}", group.name), None => group.name.clone() } }
+    fn reserve_key(group: &Group, limit: &Limit) -> String { format!("{}:{}", bucket_of(group, limit), limit.unit.as_deref().unwrap_or("$")) }
+    fn limit_matches(limit: &Limit, member_set: Option<&str>) -> bool { limit.member_set.as_deref().is_none_or(|s| member_set == Some(s)) }
     /// A JSON string, or `null`.
     fn opt(text: Option<&str>) -> String { text.map_or_else(|| "null".to_owned(), quote) }
 }
@@ -327,12 +330,14 @@ struct State {
     money_committing: bool,
     /// Bumped on every money commit/eviction state change so historical usage reads detect transitions (RH15).
     money_commit_epoch: u64,
-    /// Each `requests` limit's window start and count, indexed by group name then limit position.
-    admitted: BTreeMap<String, Vec<(u64, u128)>>,
-    /// Each group's requests in flight.
+    /// Last epoch second when expired `live_use` windows were pruned.
+    last_use_prune: u64,
+    /// Each `requests` limit's window start and count, keyed by stable enforcement bucket id.
+    admitted: BTreeMap<String, (u64, u128)>,
+    /// Each group (or scoped group) concurrent requests in flight.
     inflight: BTreeMap<String, u128>,
-    /// In-flight unit budget reservations `group -> limit_index -> (window_start, micros)`.
-    reserved: BTreeMap<String, Vec<(u64, u128)>>,
+    /// In-flight unit/money budget reservations keyed by stable bucket + unit id.
+    reserved: BTreeMap<String, (u64, u128)>,
     /// The audit chain every sealed unit links a line to.
     chain: chain::Chain,
     /// The amendment chain: every content access by a hook or an export.
@@ -429,6 +434,8 @@ pub struct Ledger {
     /// The rate-sheet price history as last read (rc1's `busbar.prices1`), and the rate sheet the configuration resolved
     /// last with who resolved it, until the money task records it.
     prices: RwLock<prices::Book>,
+    /// Last observed price-history corruption error (`Some` refuses affected accounting reads).
+    prices_error: RwLock<Option<String>>,
     rated: Mutex<Option<(Vec<u8>, String)>>,
     /// The entries this node resolved and has not activated yet, oldest first (rc1's own pending entries): units sealed
     /// from a swap on carry the newest one's era.
@@ -448,15 +455,15 @@ pub struct Ledger {
 pub struct Hold<'l> {
     ledger: &'l Ledger,
     held: Vec<String>,
-    reserved: Vec<(String, usize, u64, u128)>,
-    admitted: Vec<(String, usize, u64)>,
+    reserved: Vec<(String, u64, u128)>,
+    admitted: Vec<(String, u64)>,
     plane_reserved: usize,
 }
 
 impl Hold<'_> {
     impl_one! {
         /// Refunds request-count admissions when a hook gate vetoes the unit before money moves.
-        pub fn refund(&mut self) { if self.admitted.is_empty() { return; } let mut state = self.ledger.state(); for (group, at, start) in self.admitted.drain(..) { if let Some((since, count)) = state.admitted.get_mut(group.as_str()).and_then(|slots| slots.get_mut(at)) { if *since == start { *count = count.saturating_sub(1); } } } }
+        pub fn refund(&mut self) { if self.admitted.is_empty() { return; } let mut state = self.ledger.state(); for (key, start) in self.admitted.drain(..) { if let Some((since, count)) = state.admitted.get_mut(&key) { if *since == start { *count = count.saturating_sub(1); } } } }
         /// Transfers the initial plane-audit reservation slot out of this hold so the producer consumes it for its first row.
         pub(crate) fn take_plane_reserved(&mut self) -> usize { std::mem::take(&mut self.plane_reserved) }
         /// Converts a borrowed hold into an owned hold for a spawned long-lived session.
@@ -469,7 +476,7 @@ impl Hold<'_> {
 pub struct OwnedHold {
     ledger: Arc<Ledger>,
     held: Vec<String>,
-    reserved: Vec<(String, usize, u64, u128)>,
+    reserved: Vec<(String, u64, u128)>,
     plane_reserved: usize,
     extra_plane_slots: usize,
 }
@@ -488,7 +495,7 @@ impl Drop for OwnedHold {
 }
 
 impl_one! {
-    fn release_hold(ledger: &Ledger, held: &[String], reserved: &[(String, usize, u64, u128)], plane_reserved: usize) { if plane_reserved > 0 { let mut q = lock(&ledger.plane_audit.0); q.reserved_slots = q.reserved_slots.saturating_sub(plane_reserved); } if held.is_empty() && reserved.is_empty() { return; } let mut state = ledger.state(); for group in held { if let Some(count) = state.inflight.get_mut(group) { *count = count.saturating_sub(1); } } for (group, at, start, micros) in reserved { if let Some((since, held_amt)) = state.reserved.get_mut(group.as_str()).and_then(|slots| slots.get_mut(*at)) { if *since == *start { *held_amt = held_amt.saturating_sub(*micros); } } } }
+    fn release_hold(ledger: &Ledger, held: &[String], reserved: &[(String, u64, u128)], plane_reserved: usize) { if plane_reserved > 0 { let mut q = lock(&ledger.plane_audit.0); q.reserved_slots = q.reserved_slots.saturating_sub(plane_reserved); } if held.is_empty() && reserved.is_empty() { return; } let mut state = ledger.state(); for key in held { if let Some(count) = state.inflight.get_mut(key) { *count = count.saturating_sub(1); } } for (key, start, micros) in reserved { if let Some((since, held_amt)) = state.reserved.get_mut(key) { if *since == *start { *held_amt = held_amt.saturating_sub(*micros); } } } }
 }
 
 impl Drop for Hold<'_> {
@@ -593,8 +600,8 @@ fn emit_unit_traces(hub: &crate::export::ExportHub, unit: &Unit) {
 }
 
 impl_one! {
-    fn win_get(map: &BTreeMap<String, Vec<(u64, u128)>>, g: &str, at: usize, start: u64) -> u128 { map.get(g).and_then(|s| s.get(at)).filter(|(since, _)| *since == start).map_or(0, |(_, v)| *v) }
-    fn win_add(map: &mut BTreeMap<String, Vec<(u64, u128)>>, g: &str, at: usize, start: u64, delta: u128) { let slots = match map.get_mut(g) { Some(s) => s, None => map.entry(g.to_owned()).or_default() }; if slots.len() <= at { slots.resize(at + 1, (0, 0)); } let slot = &mut slots[at]; if slot.0 != start { *slot = (start, 0); } slot.1 = slot.1.saturating_add(delta); }
+    fn win_get(map: &BTreeMap<String, (u64, u128)>, key: &str, start: u64) -> u128 { map.get(key).filter(|(since, _)| *since == start).map_or(0, |(_, v)| *v) }
+    fn win_add(map: &mut BTreeMap<String, (u64, u128)>, key: &str, start: u64, delta: u128) { let slot = map.entry(key.to_owned()).or_insert((start, 0)); if slot.0 != start { *slot = (start, 0); } slot.1 = slot.1.saturating_add(delta); }
 }
 
 impl Ledger {
@@ -746,16 +753,22 @@ impl Ledger {
     impl_one! {
         /// Publishes a freshly read price book without allowing an older refresh to regress shared history (P2-M12).
         pub(super) fn publish_prices(&self, fresh: prices::Book) { let mut guard = write(&self.prices); let newer = match (guard.generation, fresh.generation) { (Some(old), Some(new)) => new >= old, (None, _) => true, (Some(_), None) => fresh.entries.len() >= guard.entries.len() }; if newer { *guard = fresh; } }
+        pub(super) fn note_prices_error(&self, why: &str) { if why.contains("corrupt") { *write(&self.prices_error) = Some(why.to_owned()); } }
+        pub(super) fn clear_prices_error(&self) { *write(&self.prices_error) = None; }
+        fn check_prices_ok(&self) -> Result<(), (&'static str, String)> { match read(&self.prices_error).as_ref() { Some(why) => Err(("price_history_corrupt", why.clone())), None => Ok(()) } }
+        pub(super) fn has_pending_rates(&self) -> bool { self.rates_dirty.load(Ordering::Acquire) || lock(&self.rated).is_some() || !lock(&self.staged).is_empty() }
     }
 
     /// The price history read again from the store; returns `true` when refreshed.
     async fn reprice(&self, store: &crate::store::CoreStore) -> bool {
         match prices::read(store).await {
             Ok(book) => {
+                self.clear_prices_error();
                 self.publish_prices(book);
                 true
             }
             Err(why) => {
+                self.note_prices_error(&why);
                 crate::pipeline::warn(&why);
                 false
             }
@@ -766,11 +779,10 @@ impl Ledger {
 
     /// THE MONEY TASK'S PRICE STEP (rc1's own flow): a rate sheet resolved before the history was read is staged now;
     /// then each staged entry in turn is prepared, its activation authorized and activated, and the history read
-    /// again. One the history moved under is rebased onto the entry now in force, keeping its key (units already name
-    /// it), and tried again next tick. Staged entries stay visible until the published book contains their key.
-    async fn record_rates(&self, store: &crate::store::CoreStore) {
-        if !self.rates_dirty.load(Ordering::Acquire) {
-            return;
+    /// again. Returns `Ok(())` only once every staged entry is durably active in the published book.
+    async fn record_rates(&self, store: &crate::store::CoreStore) -> Result<(), String> {
+        if !self.has_pending_rates() {
+            return Ok(());
         }
         let due = lock(&self.rated).take();
         if let Some((sheet, actor)) = due {
@@ -788,8 +800,9 @@ impl Ledger {
                     let rated = lock(&self.rated);
                     if rated.is_none() {
                         self.rates_dirty.store(false, Ordering::Release);
+                        return Ok(());
                     }
-                    return;
+                    return Err("new rate sheet arrived during activation".to_owned());
                 };
                 front
             };
@@ -806,7 +819,7 @@ impl Ledger {
                         }
                     } else {
                         self.rates_dirty.store(true, Ordering::Release);
-                        return;
+                        return Err("activated rate card not yet visible in refreshed history".to_owned());
                     }
                 }
                 Ok(false) => {
@@ -818,16 +831,17 @@ impl Ledger {
                         if let Some(first) = staged.first_mut() {
                             prices::rebase(first, &book);
                         }
-                        return;
+                        self.rates_dirty.store(true, Ordering::Release);
+                        return Err("rate card history moved; rebased for retry".to_owned());
                     } else {
                         self.rates_dirty.store(true, Ordering::Release);
-                        return;
+                        return Err("rate card history refresh failed after conflict".to_owned());
                     }
                 }
                 Err(why) => {
                     crate::pipeline::warn(&why);
                     self.rates_dirty.store(true, Ordering::Release);
-                    return;
+                    return Err(why);
                 }
             }
         }
@@ -838,9 +852,11 @@ impl Ledger {
     fn stage(&self, book: &prices::Book, sheet: Vec<u8>, actor: &str) {
         let mut staged = lock(&self.staged);
         let key = self.entry_key(book);
-        let after = staged.last().map(|last| prices::Book {
-            entries: vec![last.clone()],
-            generation: book.generation,
+        let after = staged.last().map(|last| {
+            let mut b = prices::Book::default();
+            b.entries.push(last.clone());
+            b.generation = book.generation;
+            b
         });
         if let Some(entry) = prices::change(
             after.as_ref().unwrap_or(book),
@@ -866,12 +882,13 @@ impl Ledger {
         pub(crate) fn release_plane_slots(&self, n: usize) { if n > 0 { let mut q = lock(&self.plane_audit.0); q.reserved_slots = q.reserved_slots.saturating_sub(n); } }
         pub(crate) fn record_plane_audit_overflow(&self, n: usize) { if n > 0 { let mut q = lock(&self.plane_audit.0); q.unpersisted_overflow = q.unpersisted_overflow.saturating_add(n); } }
         pub fn money_unavailable(&self) -> bool { self.money_terminal.load(Ordering::Acquire) || self.latch.stalled(self.latch.unsaved(), now_ms()) }
-        pub fn admit(&self, group: Option<&str>, money: bool) -> Result<Hold<'_>, Refused> { self.admit_with_slots(group, money, 0) }
+        pub fn admit(&self, group: Option<&str>, money: bool) -> Result<Hold<'_>, Refused> { self.admit_with_slots(group, None, money, 0) }
+        pub fn admit_for(&self, group: Option<&str>, member_set: Option<&str>, money: bool) -> Result<Hold<'_>, Refused> { self.admit_with_slots(group, member_set, money, 0) }
     }
 
     impl_one! {
         /// Whether `unit`'s cumulative spend (plus already-settled spend) has reached any hard budget on `group`.
-        pub fn budget_dried(&self, group: Option<&str>, unit: &Unit) -> bool { if !unit.money || group.is_none() { return false; } let mut flushes = 0; let (tree, staged, book, state) = loop { let tree = self.tree(); let has_hard = chain(&tree.groups, group).iter().any(|g| g.limits.iter().any(|l| !l.finish_on_exhaustion && l.metric == Metric::Budget && l.unit.is_none())); if !has_hard { return false; } let (staged, book, state) = (lock(&self.staged), read(&self.prices), self.state()); if !self.intake_pending(&mut flushes) { break (tree, staged, book, state); } drop((state, book, staged, tree)); self.flush_intake(); }; let chain = chain(&tree.groups, group); let now = now_ms() / 1000; let cards = read(&self.cards); let (_, costs) = price_with(&cards, unit); let Some((_, unit_total)) = costs else { return true; }; for g in &chain { for limit in &g.limits { if limit.finish_on_exhaustion { continue; } if limit.metric == Metric::Budget && limit.unit.is_none() { let start = bounds(limit.per, now).map_or(0, |(start, _)| start); let bucket = bucket_of(g, limit); let Ok(spent) = try_use_sum_priced(&state, &bucket, start, true, &book, &staged, &cards) else { return true; }; if spent.saturating_add(unit_total) >= limit.amount * NANOS_PER_MINOR { return true; } } } } false }
+        pub fn budget_dried(&self, group: Option<&str>, unit: &Unit) -> bool { if !unit.money || group.is_none() { return false; } if self.check_prices_ok().is_err() { return true; } let mut flushes = 0; let (tree, staged, book, state) = loop { let tree = self.tree(); let has_hard = chain(&tree.groups, group).iter().any(|g| g.limits.iter().any(|l| !l.finish_on_exhaustion && l.metric == Metric::Budget && l.unit.is_none() && limit_matches(l, unit.named.as_deref()))); if !has_hard { return false; } let (staged, book, state) = (lock(&self.staged), read(&self.prices), self.state()); if !self.intake_pending(&mut flushes) { break (tree, staged, book, state); } drop((state, book, staged, tree)); self.flush_intake(); }; let chain = chain(&tree.groups, group); let now = now_ms() / 1000; let cards = read(&self.cards); let (_, costs) = price_with(&cards, unit); let Some((_, unit_total)) = costs else { return true; }; for g in &chain { for limit in &g.limits { if limit.finish_on_exhaustion || !limit_matches(limit, unit.named.as_deref()) { continue; } if limit.metric == Metric::Budget && limit.unit.is_none() { let start = bounds(limit.per, now).map_or(0, |(start, _)| start); let bucket = bucket_of(g, limit); let Ok(spent) = try_use_sum_priced(&state, &bucket, start, true, &book, &staged, &cards) else { return true; }; if spent.saturating_add(unit_total) >= limit.amount * NANOS_PER_MINOR { return true; } } } } false }
     }
 
     /// Admit: the unit of a key in `group` on a route that moves money (`money`) or not is refused when the group or
@@ -880,6 +897,7 @@ impl Ledger {
     pub(crate) fn admit_with_slots(
         &self,
         group: Option<&str>,
+        member_set: Option<&str>,
         money: bool,
         already_reserved: usize,
     ) -> Result<Hold<'_>, Refused> {
@@ -993,16 +1011,18 @@ impl Ledger {
             }
         };
         for g in &chain {
-            for (at, limit) in g.limits.iter().enumerate() {
+            for limit in g.limits.iter().filter(|l| limit_matches(l, member_set)) {
                 let start = bounds(limit.per, now).map_or(0, |(s, _)| s);
                 let bucket = bucket_of(g, limit);
+                let rkey = reserve_key(g, limit);
                 let over = match limit.metric {
                     Metric::Concurrent => {
-                        state.inflight.get(&g.name).copied().unwrap_or(0) >= limit.amount
+                        let ck = concurrent_key(g, limit);
+                        state.inflight.get(&ck).copied().unwrap_or(0) >= limit.amount
                     }
                     Metric::Requests => {
                         // This process's admissions, and every other node's committed requests of the window.
-                        win_get(&state.admitted, &g.name, at, start)
+                        win_get(&state.admitted, &bucket, start)
                             + use_sum(&state, &bucket, start, false, &requests_of)
                             >= limit.amount
                     }
@@ -1013,12 +1033,15 @@ impl Ledger {
                         });
                         over_cap(
                             used,
-                            win_get(&state.reserved, &g.name, at, start),
+                            win_get(&state.reserved, &rkey, start),
                             estimate_of(word),
                             limit.amount * MICROS,
                         )
                     }
                     Metric::Budget if money => {
+                        if let Err((_, why)) = self.check_prices_ok() {
+                            return fail(Metric::Budget, format!("cannot establish monetary budget spend: {why}"), false, true);
+                        }
                         let empty = prices::Book::default();
                         let spent = match try_use_sum_priced(
                             &state,
@@ -1041,7 +1064,7 @@ impl Ledger {
                         };
                         over_cap(
                             spent,
-                            win_get(&state.reserved, &g.name, at, start),
+                            win_get(&state.reserved, &rkey, start),
                             fee_est,
                             limit.amount * NANOS_PER_MINOR,
                         )
@@ -1061,121 +1084,38 @@ impl Ledger {
             }
         }
         for g in &chain {
-            for (at, limit) in g.limits.iter().enumerate() {
+            for limit in g.limits.iter().filter(|l| limit_matches(l, member_set)) {
                 let start = bounds(limit.per, now).map_or(0, |(s, _)| s);
                 if limit.metric == Metric::Requests {
-                    win_add(&mut state.admitted, &g.name, at, start, 1);
-                    hold.admitted.push((g.name.clone(), at, start));
+                    let bucket = bucket_of(g, limit);
+                    win_add(&mut state.admitted, &bucket, start, 1);
+                    hold.admitted.push((bucket, start));
                 } else if limit.metric == Metric::Budget {
                     let est = limit
                         .unit
                         .as_deref()
                         .map_or(if money { fee_est } else { 0 }, estimate_of);
                     if est > 0 {
-                        win_add(&mut state.reserved, &g.name, at, start, est);
-                        hold.reserved.push((g.name.clone(), at, start, est));
+                        let rkey = reserve_key(g, limit);
+                        win_add(&mut state.reserved, &rkey, start, est);
+                        hold.reserved.push((rkey, start, est));
+                    }
+                } else if limit.metric == Metric::Concurrent {
+                    let ck = concurrent_key(g, limit);
+                    if !hold.held.contains(&ck) {
+                        *state.inflight.entry(ck.clone()).or_insert(0) += 1;
+                        hold.held.push(ck);
                     }
                 }
-            }
-            if g.limits.iter().any(|l| l.metric == Metric::Concurrent) {
-                *state.inflight.entry(g.name.clone()).or_insert(0) += 1;
-                hold.held.push(g.name.clone());
             }
         }
         drop(state);
         Ok(hold)
     }
 
-    /// `GET /groups/{name}/usage` (rc1's `GroupUsageView`): returns `Ok(None)` when no such group exists,
-    /// `Err(("unpriced_class", msg))` when a configured rate card cannot price usage reached by the group.
-    pub fn try_group_usage(&self, name: &str) -> Result<Option<String>, (&'static str, String)> {
-        self.flush_intake();
-        let now = now_ms() / 1000;
-        let tree = self.tree();
-        let Some(group) = tree.groups.iter().find(|g| g.name == name) else {
-            return Ok(None);
-        };
-        let mut windows: Vec<Per> = Vec::new();
-        for limit in group
-            .limits
-            .iter()
-            .filter(|l| l.metric != Metric::Concurrent)
-        {
-            let window = limit.per.unwrap_or(Per::Total);
-            if !windows.contains(&window) {
-                windows.push(window);
-            }
-        }
-        let enabled = !tree.frozen.iter().any(|frozen| frozen == name);
-        let named = quote(name);
-        let mut out = format!(r#"{{"group":{named},"enabled":{enabled},"buckets":["#);
-        // Lock order everywhere: tree, sums, staged, prices, state, cards.
-        let (sums, staged, book, state, cards) = (
-            self.sums(),
-            lock(&self.staged),
-            read(&self.prices),
-            self.state(),
-            read(&self.cards),
-        );
-        for (n, window) in windows.into_iter().enumerate() {
-            let start = bounds(Some(window), now).map_or(0, |(s, _)| s);
-            let bucket = bucket_id(name, window.word(), None);
-            // Every node's committed usage of the window and this process's (rc1's budget cells), priced at read.
-            let spent = try_use_sum_priced(&state, &bucket, start, true, &book, &staged, &cards)?;
-            let requests = u64::try_from(use_sum(&state, &bucket, start, true, &requests_of))
-                .unwrap_or(u64::MAX);
-            let cents = spent / NANOS_PER_MINOR;
-            // A unit limit (`{budget: 400, of: points}`) is no money, request or token cap.
-            let cap_of = |metric: Metric| {
-                let cap = |l: &&Limit| l.metric == metric && l.unit.is_none();
-                let mut caps = group.limits.iter().filter(cap);
-                caps.find(|l| l.per.unwrap_or(Per::Total) == window)
-                    .map(|l| l.amount)
-            };
-            let _ = write!(
-                out,
-                r#"{}{{"window":{},"requests":{requests},"units":"#,
-                if n == 0 { "" } else { "," },
-                quote(window.word())
-            );
-            units(&mut out, &sums, |unit| {
-                use_sum(&state, &bucket, start, true, &|c, n| {
-                    units_in(&sums, c, n, unit)
-                })
-            });
-            let _ = write!(out, r#","spend_cents":{cents}"#);
-            if let Some(cap) = cap_of(Metric::Requests) {
-                let _ = write!(out, r#","requests_cap":{cap}"#);
-            }
-            out.push_str(r#","unit_caps":["#);
-            let mut first_cap = true;
-            for l in group.limits.iter().filter(|l| {
-                l.per.unwrap_or(Per::Total) == window
-                    && (matches!(l.metric, Metric::Tokens | Metric::Unit)
-                        || (l.metric == Metric::Budget && l.unit.is_some()))
-            }) {
-                let comma = if first_cap { "" } else { "," };
-                first_cap = false;
-                let _ = write!(
-                    out,
-                    r#"{comma}{{"unit":{},"cap":{}}}"#,
-                    quote(l.word()),
-                    l.amount
-                );
-            }
-            out.push(']');
-            if let Some(cap) = cap_of(Metric::Budget) {
-                let _ = write!(
-                    out,
-                    r#","budget_cap":{cap},"budget_remaining_cents":{}"#,
-                    cap.saturating_sub(cents)
-                );
-            }
-            out.push('}');
-        }
-        drop((cards, state, book, staged, sums));
-        let _ = write!(out, r#"],"as_of":{now}}}"#);
-        Ok(Some(out))
+    impl_one! {
+        /// `GET /groups/{name}/usage` (rc1's `GroupUsageView`): returns `Ok(None)` when no such group exists, `Err(...)` when a configured rate card cannot price usage or price history is corrupt.
+        pub fn try_group_usage(&self, name: &str) -> Result<Option<String>, (&'static str, String)> { self.check_prices_ok()?; self.flush_intake(); let now = now_ms() / 1000; let tree = self.tree(); let Some(group) = tree.groups.iter().find(|g| g.name == name) else { return Ok(None); }; let mut scopes: Vec<(Per, Option<String>)> = Vec::new(); for limit in group.limits.iter().filter(|l| l.metric != Metric::Concurrent) { let key = (limit.per.unwrap_or(Per::Total), limit.member_set.clone()); if !scopes.contains(&key) { scopes.push(key); } } let enabled = !tree.frozen.iter().any(|frozen| frozen == name); let mut out = format!(r#"{{"group":{},"enabled":{enabled},"buckets":["#, quote(name)); let (sums, staged, book, state, cards) = (self.sums(), lock(&self.staged), read(&self.prices), self.state(), read(&self.cards)); for (n, (window, member_set)) in scopes.into_iter().enumerate() { let start = bounds(Some(window), now).map_or(0, |(s, _)| s); let bucket = bucket_id(name, window.word(), member_set.as_deref().map(|s| ("pool", s))); let spent = try_use_sum_priced(&state, &bucket, start, true, &book, &staged, &cards)?; let requests = u64::try_from(use_sum(&state, &bucket, start, true, &requests_of)).unwrap_or(u64::MAX); let cents = spent / NANOS_PER_MINOR; let cap_of = |metric: Metric| group.limits.iter().find(|l| l.metric == metric && l.unit.is_none() && l.per.unwrap_or(Per::Total) == window && l.member_set == member_set).map(|l| l.amount); let _ = write!(out, r#"{}{{"window":{},"requests":{requests},"units":"#, if n == 0 { "" } else { "," }, quote(window.word())); units(&mut out, &sums, |unit| use_sum(&state, &bucket, start, true, &|c, n| units_in(&sums, c, n, unit))); let _ = write!(out, r#","spend_cents":{cents}"#); if let Some(ref ms) = member_set { let _ = write!(out, r#","member_set":{}"#, quote(ms)); } if let Some(cap) = cap_of(Metric::Requests) { let _ = write!(out, r#","requests_cap":{cap}"#); } out.push_str(r#","unit_caps":["#); let mut first_cap = true; for l in group.limits.iter().filter(|l| l.per.unwrap_or(Per::Total) == window && l.member_set == member_set && (matches!(l.metric, Metric::Tokens | Metric::Unit) || (l.metric == Metric::Budget && l.unit.is_some()))) { let comma = if first_cap { "" } else { "," }; first_cap = false; let _ = write!(out, r#"{comma}{{"unit":{},"cap":{}}}"#, quote(l.word()), l.amount); } out.push(']'); if let Some(cap) = cap_of(Metric::Budget) { let _ = write!(out, r#","budget_cap":{cap},"budget_remaining_cents":{}"#, cap.saturating_sub(cents)); } out.push('}'); } drop((cards, state, book, staged, sums)); let _ = write!(out, r#"],"as_of":{now}}}"#); Ok(Some(out)) }
     }
 
     impl_one! {
@@ -1380,7 +1320,7 @@ impl Ledger {
     impl_one! {
         fn record_money_rows(&self, state: &mut State, cells: Vec<(money::Cell, i128)>, uses: Vec<(money::Use, i128)>, unit_day: u64, era: &Option<(u64, String)>, linked_ms: u64, store: bool) { for (mut c, d) in cells { if let Some((from, version)) = era { (c.priced_from_ms, c.version) = (*from, version.clone()); } let live = state.live_meter.entry(c.clone()).or_default(); *live = live.saturating_add(d.unsigned_abs()); if store { let slot = state.pending.entry(money::Row::Meter(c)).or_default(); *slot = slot.saturating_add(d); self.latch.stamp(linked_ms); } } for (mut c, d) in uses { if c.counter != money::Counter::Requests { if let Some((_, version)) = era { c.era = format!("{unit_day}@{version}"); } } let live = state.live_use.entry(c.bucket.clone()).or_default().entry(c.window).or_default().entry(c.clone()).or_default(); *live = live.saturating_add(d.unsigned_abs()); if store { let slot = state.pending.entry(money::Row::Use(c)).or_default(); *slot = slot.saturating_add(d); self.latch.stamp(linked_ms); } } }
         /// Atomically checks billing availability, invokes `claim` to take one-time `RunUsage` ownership, and meters its rows under the ledger state lock.
-        pub(crate) fn try_admit_and_meter_run(&self, claim: impl FnOnce() -> Option<(Unit, Vec<(String, u64)>)>) -> Result<(), ()> { let (tree, staged, book, mut state) = (self.tree(), lock(&self.staged), read(&self.prices), self.state()); if self.money_unavailable() { return Err(()); } let Some((unit, classes)) = claim() else { return Ok(()); }; let cells = money::run_cells_of(&unit, &classes); let buckets = budget_buckets(&tree.groups, unit.group.as_deref(), unit.key.as_deref(), unit.arrived_ms / 1000); let uses = money::run_uses_of(&unit, &classes, &buckets); if cells.is_empty() && uses.is_empty() { return Ok(()); } let linked_ms = now_ms(); let price_ms = if unit.arrived_ms != 0 { unit.arrived_ms } else { linked_ms }; let unit_day = (unit.arrived_ms / 1000) / DAY_S * DAY_S; let era = Self::entry_at(&staged, &book, price_ms).map(|e| (e.from, format!("{}{}", prices::VERSION_PREFIX, prices::id(&e.key)))); self.record_money_rows(&mut state, cells, uses, unit_day, &era, linked_ms, self.latch.live()); Ok(()) }
+        pub(crate) fn try_admit_and_meter_run(&self, claim: impl FnOnce() -> Option<(Unit, Vec<(String, u64)>)>) -> Result<(), ()> { let (tree, staged, book, mut state) = (self.tree(), lock(&self.staged), read(&self.prices), self.state()); if self.money_unavailable() { return Err(()); } let Some((unit, classes)) = claim() else { return Ok(()); }; let cells = money::run_cells_of(&unit, &classes); let buckets = budget_buckets(&tree.groups, unit.group.as_deref(), unit.key.as_deref(), unit.named.as_deref(), unit.arrived_ms / 1000); let uses = money::run_uses_of(&unit, &classes, &buckets); if cells.is_empty() && uses.is_empty() { return Ok(()); } let linked_ms = now_ms(); let price_ms = if unit.arrived_ms != 0 { unit.arrived_ms } else { linked_ms }; let unit_day = (unit.arrived_ms / 1000) / DAY_S * DAY_S; let era = Self::entry_at(&staged, &book, price_ms).map(|e| (e.from, format!("{}{}", prices::VERSION_PREFIX, prices::id(&e.key)))); self.record_money_rows(&mut state, cells, uses, unit_day, &era, linked_ms, self.latch.live()); Ok(()) }
     }
 
     /// Prices, links, meters, and records a batch of ended units under a single `state` lock acquisition.
@@ -1420,6 +1360,7 @@ impl Ledger {
                 &tree.groups,
                 unit.group.as_deref(),
                 unit.key.as_deref(),
+                unit.named.as_deref(),
                 unit.arrived_ms / 1000,
             );
             prepared.push((
@@ -1719,8 +1660,9 @@ impl Ledger {
             }
         }
         drop((state, book, staged));
+        let dep_id = opt(busbar_host::deployment_id().as_deref());
         let page = format!(
-            r#"{{"source":{{"deployment_id":null,"node_id":"node_{:016x}","process_boot_nonce":"{:032x}"}},"items":[{items}],"next_cursor":"rc1.{:016x}.{next}","complete":{complete}}}"#,
+            r#"{{"source":{{"deployment_id":{dep_id},"node_id":"node_{:016x}","process_boot_nonce":"{:032x}"}},"items":[{items}],"next_cursor":"rc1.{:016x}.{next}","complete":{complete}}}"#,
             self.node, self.boot_nonce, self.node
         );
         Ok((page, count))
@@ -1830,7 +1772,7 @@ impl Ledger {
     }
 
     impl_one! {
-        fn record(&self, out: &mut String, sealed: &Sealed, meta: Option<&SealedMeta>, book: &prices::Book, staged: &[prices::Entry]) { let unit = &sealed.unit; let sealed_rate_ver = meta.and_then(|m| m.rate_ver.as_deref()); let (fee_count, spend_total, priced_by, is_priced) = if let Some((ver, wall)) = unit.money.then(|| meta.and_then(|m| m.era_ver.as_deref().map(|v| (v, m.era_wall)))).flatten() { match lookup_sheet(book, staged, ver, wall, &unit.instance) { SheetLookup::Sheet(sheet, key) => { let (_, costs) = price_with(&[(unit.instance.clone(), sheet)], unit); (sealed.fee_count, costs.as_ref().map(|(_, t)| *t), costs.as_ref().map(|_| body::hex(&key)), costs.is_some()) } SheetLookup::UnpricedPlane(_) => (sealed.fee_count, None, None, false), SheetLookup::NoHistory => (sealed.fee_count, sealed.costs.as_ref().map(|(_, t)| *t), sealed_rate_ver.filter(|_| sealed.costs.is_some()).map(str::to_owned), sealed.costs.is_some()) } } else { (sealed.fee_count, sealed.costs.as_ref().map(|(_, t)| *t), sealed_rate_ver.filter(|_| sealed.costs.is_some()).map(str::to_owned), sealed.costs.is_some()) }; let chain_seq = meta.map_or(sealed.seq, |m| m.chain_seq); let body = self.record_body(sealed, chain_seq, fee_count, spend_total, sealed_rate_ver, priced_by.as_deref(), is_priced); let hash = meta.map_or_else(|| body::hex(&busbar_crypto::sha256(body.as_bytes())), |m| m.hash.clone()); let _ = write!(out, r#"{body},"hash":"{hash}"}}"#); }
+        fn record(&self, out: &mut String, sealed: &Sealed, meta: Option<&SealedMeta>, book: &prices::Book, staged: &[prices::Entry]) { let unit = &sealed.unit; let sealed_rate_ver = meta.and_then(|m| m.rate_ver.as_deref()); let (fee_count, spend_total, priced_by, is_priced) = if let Some((ver, wall)) = unit.money.then(|| meta.and_then(|m| m.era_ver.as_deref().map(|v| (v, m.era_wall)))).flatten() { match lookup_sheet(book, staged, ver, wall, &unit.instance) { SheetLookup::Sheet(sheet, key) => { let (_, costs) = price_with_sheet(Some(sheet), unit); (sealed.fee_count, costs.as_ref().map(|(_, t)| *t), costs.as_ref().map(|_| body::hex(&key)), costs.is_some()) } SheetLookup::UnpricedPlane(_) => (sealed.fee_count, None, None, false), SheetLookup::NoHistory => (sealed.fee_count, sealed.costs.as_ref().map(|(_, t)| *t), sealed_rate_ver.filter(|_| sealed.costs.is_some()).map(str::to_owned), sealed.costs.is_some()) } } else { (sealed.fee_count, sealed.costs.as_ref().map(|(_, t)| *t), sealed_rate_ver.filter(|_| sealed.costs.is_some()).map(str::to_owned), sealed.costs.is_some()) }; let chain_seq = meta.map_or(sealed.seq, |m| m.chain_seq); let body = self.record_body(sealed, chain_seq, fee_count, spend_total, sealed_rate_ver, priced_by.as_deref(), is_priced); let hash = meta.map_or_else(|| body::hex(&busbar_crypto::sha256(body.as_bytes())), |m| m.hash.clone()); let _ = write!(out, r#"{body},"hash":"{hash}"}}"#); }
     }
 
     impl_one! {
@@ -1855,19 +1797,29 @@ impl Ledger {
         // and resolve bounded queries against the freshly loaded request-local snapshot.
         let bounded_book = match (as_of, store) {
             (Some(key), Some(store)) => {
-                let fresh = prices::read(store).await.map_err(|_| {
-                    ("store_unavailable", "failed to load rate-card history".to_owned())
-                })?;
+                let fresh = match prices::read(store).await {
+                    Ok(p) => { self.clear_prices_error(); p }
+                    Err(why) => {
+                        self.note_prices_error(&why);
+                        return Err((if why.contains("corrupt") { "price_history_corrupt" } else { "store_unavailable" }, why));
+                    }
+                };
                 let bounded_book = fresh.at_boundary(key).ok_or_else(|| {
                     ("invalid_query_value", "as_of: unknown rate-card history key".to_owned())
                 })?;
                 self.publish_prices(fresh);
                 Some(bounded_book)
             }
-            (Some(key), None) => Some(read(&self.prices).at_boundary(key).ok_or_else(|| {
-                ("invalid_query_value", "as_of: unknown rate-card history key".to_owned())
-            })?),
-            (None, _) => None,
+            (Some(key), None) => {
+                self.check_prices_ok()?;
+                Some(read(&self.prices).at_boundary(key).ok_or_else(|| {
+                    ("invalid_query_value", "as_of: unknown rate-card history key".to_owned())
+                })?)
+            }
+            (None, _) => {
+                self.check_prices_ok()?;
+                None
+            }
         };
         let mut cells: Option<Vec<(money::Cell, u128)>> = None;
         for _ in 0..4 {
@@ -2047,29 +1999,41 @@ impl Ledger {
     }
 
     impl_one! {
-        pub fn try_key_usage(&self, id: &str, group: Option<&str>) -> Result<String, (&'static str, String)> { self.flush_intake(); let (sums, staged, book, state, cards) = (self.sums(), lock(&self.staged), read(&self.prices), self.state(), read(&self.cards)); let spend = try_use_sum_priced(&state, id, 0, true, &book, &staged, &cards)?; drop((cards, book, staged)); let requests = use_sum(&state, id, 0, true, &requests_of); let mut out = format!(r#"{{"id":{},"budget_period":"total","window_start":0,"as_of":{},"group":{},"spend_cents":{},"units":"#, quote(id), now_ms() / 1000, opt(group), spend / NANOS_PER_MINOR); units(&mut out, &sums, |unit| use_sum(&state, id, 0, true, &|c, n| units_in(&sums, c, n, unit))); drop((state, sums)); let _ = write!(out, r#","requests":{requests},"rate_headroom":null}}"#); Ok(out) }
+        pub fn try_key_usage(&self, id: &str, group: Option<&str>) -> Result<String, (&'static str, String)> { self.check_prices_ok()?; self.flush_intake(); let (sums, staged, book, state, cards) = (self.sums(), lock(&self.staged), read(&self.prices), self.state(), read(&self.cards)); let spend = try_use_sum_priced(&state, id, 0, true, &book, &staged, &cards)?; drop((cards, book, staged)); let requests = use_sum(&state, id, 0, true, &requests_of); let mut out = format!(r#"{{"id":{},"budget_period":"total","window_start":0,"as_of":{},"group":{},"spend_cents":{},"units":"#, quote(id), now_ms() / 1000, opt(group), spend / NANOS_PER_MINOR); units(&mut out, &sums, |unit| use_sum(&state, id, 0, true, &|c, n| units_in(&sums, c, n, unit))); drop((state, sums)); let _ = write!(out, r#","requests":{requests},"rate_headroom":null}}"#); Ok(out) }
         pub fn key_usage(&self, id: &str, group: Option<&str>) -> String { self.try_key_usage(id, group).unwrap_or_default() }
         pub fn ledger_totals(&self) -> String { let (rows, refused) = self.reconciliation_and_totals(); format!(r#"{{"rows":[{}],"refused":[{}]}}"#, rows.join(","), refused.join(",")) }
         pub fn ledger_reconciliation(&self) -> String { let (_, refused) = self.reconciliation_and_totals(); format!(r#"{{"holds":{},"discrepancies":[],"refused":[{}]}}"#, refused.is_empty(), refused.join(",")) }
     }
 
     impl_one! {
-        pub(super) fn reconciliation_and_totals(&self) -> (Vec<String>, Vec<String>) { self.flush_intake(); let (staged, book, state, cards) = (lock(&self.staged), read(&self.prices), self.state(), read(&self.cards)); let mut buckets: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new(); for (b, wins) in state.budgets.iter().chain(state.live_use.iter()) { if !b.starts_with("group:") && wins.contains_key(&0) { buckets.insert(b.as_str()); } } let (mut rows, mut refused) = (Vec::new(), Vec::new()); for bucket in buckets { let (mut nanos, mut rem, mut fees, mut bad) = (0u128, 0u128, 0u64, None::<(&str, String)>); let iter = state.budgets.get(bucket).and_then(|w| w.get(&0)).into_iter().flatten().chain(state.live_use.get(bucket).and_then(|w| w.get(&0)).into_iter().flatten()); for (c, &n) in iter { match &c.counter { money::Counter::Requests => {} money::Counter::Billable => { fees = fees.saturating_add(u64::try_from(n).unwrap_or(u64::MAX)); let (i, m) = c.member(); if let Some(s) = use_sheet(&book, &staged, &cards, c, i) { if let Ok(sc) = try_price_scaled(&s, i, m, &c.counter, n) { add_scaled(&mut nanos, &mut rem, sc); } } } money::Counter::Unit(cls) if c.member().1.is_empty() && matches!(cls.as_str(), "per_request" | "per_session") => { fees = fees.saturating_add(u64::try_from(n / MICROS).unwrap_or(u64::MAX)); let (i, m) = c.member(); if let Some(s) = use_sheet(&book, &staged, &cards, c, i) { if let Ok(sc) = try_price_scaled(&s, i, m, &c.counter, n) { add_scaled(&mut nanos, &mut rem, sc); } } } money::Counter::Unit(_) => { let (instance, member) = c.member(); if let Err((_, why)) = check_memberless(instance, member, &c.counter, n) { bad.get_or_insert_with(|| (member, why)); } else if let Some(sheet) = use_sheet(&book, &staged, &cards, c, instance) { match try_price_scaled(&sheet, instance, member, &c.counter, n) { Ok(sc) => add_scaled(&mut nanos, &mut rem, sc), Err((_, why)) => { bad.get_or_insert_with(|| (member, why)); } } } } } } if let Some((lane, why)) = bad { refused.push(format!(r#"{{"bucket":{},"dimension":"nano-units","scope":"total","day":0,"lane":{},"refusal":{}}}"#, quote(bucket), quote(lane), quote(&why))); } else { let micros = nanos / 1000; if micros > 0 || nanos > 0 || fees > 0 { let pn = micros.saturating_mul(1000); rows.push(format!(r#"{{"bucket":{},"day":0,"lane":"","provider":"","priced_nanos":"{pn}","priced_micros":"{micros}","fee_count":{fees}}}"#, quote(bucket))); } } } (rows, refused) }
+        pub(super) fn reconciliation_and_totals(&self) -> (Vec<String>, Vec<String>) { self.flush_intake(); let (staged, book, state, cards) = (lock(&self.staged), read(&self.prices), self.state(), read(&self.cards)); let price_err = read(&self.prices_error).clone(); let mut buckets: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new(); for (b, wins) in state.budgets.iter().chain(state.live_use.iter()) { if !b.starts_with("group:") && wins.contains_key(&0) { buckets.insert(b.as_str()); } } let (mut rows, mut refused) = (Vec::new(), Vec::new()); if let Some(ref why) = price_err { refused.push(format!(r#"{{"bucket":"","dimension":"nano-units","scope":"total","day":0,"lane":"","refusal":{}}}"#, quote(why))); return (rows, refused); } for bucket in buckets { let (mut nanos, mut rem, mut fees, mut bad) = (0u128, 0u128, 0u64, std::collections::BTreeSet::<(&str, String)>::new()); let iter = state.budgets.get(bucket).and_then(|w| w.get(&0)).into_iter().flatten().chain(state.live_use.get(bucket).and_then(|w| w.get(&0)).into_iter().flatten()); for (c, &n) in iter { match &c.counter { money::Counter::Requests => {} money::Counter::Billable => { fees = fees.saturating_add(u64::try_from(n).unwrap_or(u64::MAX)); let (i, m) = c.member(); if let Some(s) = use_sheet(&book, &staged, &cards, c, i) { if let Ok(sc) = try_price_scaled(s, i, m, &c.counter, n) { add_scaled(&mut nanos, &mut rem, sc); } } } money::Counter::Unit(cls) if c.member().1.is_empty() && matches!(cls.as_str(), "per_request" | "per_session") => { fees = fees.saturating_add(u64::try_from(n / MICROS).unwrap_or(u64::MAX)); let (i, m) = c.member(); if let Some(s) = use_sheet(&book, &staged, &cards, c, i) { if let Ok(sc) = try_price_scaled(s, i, m, &c.counter, n) { add_scaled(&mut nanos, &mut rem, sc); } } } money::Counter::Unit(_) => { let (instance, member) = c.member(); if let Err((_, why)) = check_memberless(instance, member, &c.counter, n) { bad.insert((member, why)); } else if let Some(sheet) = use_sheet(&book, &staged, &cards, c, instance) { match try_price_scaled(sheet, instance, member, &c.counter, n) { Ok(sc) => add_scaled(&mut nanos, &mut rem, sc), Err((_, why)) => { bad.insert((member, why)); } } } } } } if !bad.is_empty() { for (lane, why) in bad { refused.push(format!(r#"{{"bucket":{},"dimension":"nano-units","scope":"total","day":0,"lane":{},"refusal":{}}}"#, quote(bucket), quote(lane), quote(&why))); } } else { let micros = nanos / 1000; if micros > 0 || nanos > 0 || fees > 0 { let pn = micros.saturating_mul(1000); rows.push(format!(r#"{{"bucket":{},"day":0,"lane":"","provider":"","priced_nanos":"{pn}","priced_micros":"{micros}","fee_count":{fees}}}"#, quote(bucket))); } } } (rows, refused) }
     }
 }
 
-enum SheetLookup {
-    Sheet(RateCard, [u8; 20]),
+enum SheetLookup<'a> {
+    Sheet(&'a RateCard, [u8; 20]),
     UnpricedPlane([u8; 20]),
     NoHistory,
 }
 
+fn lookup_sheet<'a>(book: &'a prices::Book, staged: &'a [prices::Entry], version: &str, wall: u64, instance: &str) -> SheetLookup<'a> {
+    if let Some((sheet, key)) = book.resolve_ref(version, wall, instance) {
+        return match sheet { Some(s) => SheetLookup::Sheet(s, key), None => SheetLookup::UnpricedPlane(key) };
+    }
+    if let Some(wanted) = version.strip_prefix(prices::VERSION_PREFIX) {
+        if let Some(entry) = staged.iter().find(|e| e.id == wanted) {
+            return match entry.card(instance) { Some(s) => SheetLookup::Sheet(s, entry.key), None => SheetLookup::UnpricedPlane(entry.key) };
+        }
+    }
+    SheetLookup::NoHistory
+}
+
 impl_one! {
-    fn seal_arrival_price(unit: &mut Unit, arrival_entry: Option<&prices::Entry>, cards: &[(String, RateCard)]) -> (u32, Option<(Vec<u128>, u128)>, Option<String>) { if !unit.money { return (0, Some((vec![0; unit.classes.len()], 0)), None); } if let Some(entry) = arrival_entry { let key_hex = body::hex(&entry.key); return match prices::sheet_of(&entry.sheet, &unit.instance) { Some(sheet) => { let (req_fee, fc, cs) = price_with_req(&[(unit.instance.clone(), sheet)], unit); unit.request_fees = Some(req_fee); (fc, cs, Some(key_hex)) } None => { let req_fee = unit.request_fees.unwrap_or(0); unit.request_fees = Some(req_fee); (req_fee.saturating_add(unit.session_fees), None, Some(key_hex)) } }; } let (req_fee, fc, cs) = price_with_req(cards, unit); unit.request_fees = Some(req_fee); (fc, cs, None) }
-    fn price_usage_cell(book: &prices::Book, staged: &[prices::Entry], cards: &[(String, RateCard)], bounded: bool, cell: &money::Cell, wall: u64, n: u128, max_key: &mut Option<[u8; 20]>) -> Result<(u128, u128), (&'static str, String)> { let (instance, member, _) = cell.member(); check_memberless(instance, member, &cell.counter, n)?; let mut bump = |k: [u8; 20]| *max_key = Some(max_key.map_or(k, |p| p.max(k))); let unpriced = |msg: String| if n > 0 && !matches!(cell.counter, money::Counter::Requests) { Err(("unpriced_class", msg)) } else { Ok((0, 0)) }; match lookup_sheet(book, staged, &cell.version, wall, instance) { SheetLookup::Sheet(sheet, k) => { bump(k); try_price_scaled(&sheet, instance, member, &cell.counter, n) } SheetLookup::UnpricedPlane(k) => { bump(k); if bounded { unpriced(format!("historical rate card at as_of has no sheet for `{instance}`")) } else { Ok((0, 0)) } } SheetLookup::NoHistory if bounded => match book.resolve_at(wall, instance) { Some((Some(sheet), k)) => { bump(k); try_price_scaled(&sheet, instance, member, &cell.counter, n) } Some((None, k)) => { bump(k); unpriced(format!("historical rate card at as_of has no sheet for `{instance}`")) } None => unpriced(format!("historical rate card at as_of has no entry for `{instance}`")) }, SheetLookup::NoHistory => try_price_cards_scaled(cards, instance, member, &cell.counter, n) } }
-    fn lookup_sheet(book: &prices::Book, staged: &[prices::Entry], version: &str, wall: u64, instance: &str) -> SheetLookup { if let Some((sheet, key)) = book.resolve(version, wall, instance) { return match sheet { Some(s) => SheetLookup::Sheet(s, key), None => SheetLookup::UnpricedPlane(key) }; } if let Some(wanted) = version.strip_prefix(prices::VERSION_PREFIX) { if let Some(entry) = staged.iter().find(|e| prices::id(&e.key) == wanted) { return match prices::sheet_of(&entry.sheet, instance) { Some(s) => SheetLookup::Sheet(s, entry.key), None => SheetLookup::UnpricedPlane(entry.key) }; } } SheetLookup::NoHistory }
-    /// Prices `unit` against a pre-locked slice of rate `cards`, returning `(req_fee, fee_count, costs)`; rejects nonzero class usage when no lane/class price exists.
-    fn price_with_req(cards: &[(String, RateCard)], unit: &Unit) -> (u32, u32, Option<(Vec<u128>, u128)>) { if !unit.money { return (0, 0, Some((vec![0; unit.classes.len()], 0))); } let sheet = cards.iter().find(|(i, _)| *i == unit.instance).map(|(_, s)| s); let req_fee = unit.request_fees.unwrap_or_else(|| u32::from(matches!(unit.end, End::Completed | End::CallerGone) && unit.status < 400 && sheet.is_some_and(|s| s.fee_minor > 0))); let sess_fee = unit.session_fees; let fee_count = req_fee.saturating_add(sess_fee); let fee = |n: u32, m: u128| u128::from(n).saturating_mul(m).saturating_mul(NANOS_PER_MINOR); let fee_total = sheet.map_or(0, |c| fee(req_fee, c.fee_minor).saturating_add(fee(sess_fee, c.session_fee_minor))); let Some(s) = sheet else { return (req_fee, fee_count, None); }; let has_nonzero = unit.classes.iter().any(|(_, m)| *m > 0); let Some(lane) = unit.member.as_deref().and_then(|m| s.lane(m)) else { return (req_fee, fee_count, (!has_nonzero && fee_total > 0).then(|| (vec![0; unit.classes.len()], fee_total))); }; let (mut costs, mut total, mut rem) = (Vec::with_capacity(unit.classes.len()), fee_total, 0u128); for (c, m) in &unit.classes { if *m == 0 { costs.push(0); continue; } let Some(&(_, rate)) = lane.iter().find(|(k, _)| k == c) else { return (req_fee, fee_count, None); }; let n = u128::from(*m); let (q, rp) = ((n / MICROS).saturating_mul(rate), (n % MICROS).saturating_mul(rate)); let sc = (q.saturating_add(rp / MICROS), rp % MICROS); costs.push(sc.0); add_scaled(&mut total, &mut rem, sc); } (req_fee, fee_count, Some((costs, total))) }
+    fn seal_arrival_price(unit: &mut Unit, arrival_entry: Option<&prices::Entry>, cards: &[(String, RateCard)]) -> (u32, Option<(Vec<u128>, u128)>, Option<String>) { if !unit.money { return (0, Some((vec![0; unit.classes.len()], 0)), None); } if let Some(entry) = arrival_entry { let key_hex = body::hex(&entry.key); return match entry.card(&unit.instance) { Some(sheet) => { let (req_fee, fc, cs) = price_with_req_sheet(Some(sheet), unit); unit.request_fees = Some(req_fee); (fc, cs, Some(key_hex)) } None => { let req_fee = unit.request_fees.unwrap_or(0); unit.request_fees = Some(req_fee); (req_fee.saturating_add(unit.session_fees), None, Some(key_hex)) } }; } let (req_fee, fc, cs) = price_with_req(cards, unit); unit.request_fees = Some(req_fee); (fc, cs, None) }
+    fn price_usage_cell(book: &prices::Book, staged: &[prices::Entry], cards: &[(String, RateCard)], bounded: bool, cell: &money::Cell, wall: u64, n: u128, max_key: &mut Option<[u8; 20]>) -> Result<(u128, u128), (&'static str, String)> { let (instance, member, _) = cell.member(); check_memberless(instance, member, &cell.counter, n)?; let mut bump = |k: [u8; 20]| *max_key = Some(max_key.map_or(k, |p| p.max(k))); let unpriced = |msg: String| if n > 0 && !matches!(cell.counter, money::Counter::Requests) { Err(("unpriced_class", msg)) } else { Ok((0, 0)) }; match lookup_sheet(book, staged, &cell.version, wall, instance) { SheetLookup::Sheet(sheet, k) => { bump(k); try_price_scaled(sheet, instance, member, &cell.counter, n) } SheetLookup::UnpricedPlane(k) => { bump(k); if bounded { unpriced(format!("historical rate card at as_of has no sheet for `{instance}`")) } else { Ok((0, 0)) } } SheetLookup::NoHistory if bounded => match book.resolve_at_ref(wall, instance) { Some((Some(sheet), k)) => { bump(k); try_price_scaled(sheet, instance, member, &cell.counter, n) } Some((None, k)) => { bump(k); unpriced(format!("historical rate card at as_of has no sheet for `{instance}`")) } None => unpriced(format!("historical rate card at as_of has no entry for `{instance}`")) }, SheetLookup::NoHistory => try_price_cards_scaled(cards, instance, member, &cell.counter, n) } }
+    fn price_with_req_sheet(sheet: Option<&RateCard>, unit: &Unit) -> (u32, u32, Option<(Vec<u128>, u128)>) { if !unit.money { return (0, 0, Some((vec![0; unit.classes.len()], 0))); } let req_fee = unit.request_fees.unwrap_or_else(|| u32::from(matches!(unit.end, End::Completed | End::CallerGone) && unit.status < 400 && sheet.is_some_and(|s| s.fee_minor > 0))); let sess_fee = unit.session_fees; let fee_count = req_fee.saturating_add(sess_fee); let fee = |n: u32, m: u128| u128::from(n).saturating_mul(m).saturating_mul(NANOS_PER_MINOR); let fee_total = sheet.map_or(0, |c| fee(req_fee, c.fee_minor).saturating_add(fee(sess_fee, c.session_fee_minor))); let Some(s) = sheet else { return (req_fee, fee_count, None); }; let has_nonzero = unit.classes.iter().any(|(_, m)| *m > 0); let Some(lane) = unit.member.as_deref().and_then(|m| s.lane(m)) else { return (req_fee, fee_count, (!has_nonzero && fee_total > 0).then(|| (vec![0; unit.classes.len()], fee_total))); }; let (mut costs, mut total, mut rem) = (Vec::with_capacity(unit.classes.len()), fee_total, 0u128); for (c, m) in &unit.classes { if *m == 0 { costs.push(0); continue; } let Some(&(_, rate)) = lane.iter().find(|(k, _)| k == c) else { return (req_fee, fee_count, None); }; let n = u128::from(*m); let (q, rp) = ((n / MICROS).saturating_mul(rate), (n % MICROS).saturating_mul(rate)); let sc = (q.saturating_add(rp / MICROS), rp % MICROS); costs.push(sc.0); add_scaled(&mut total, &mut rem, sc); } (req_fee, fee_count, Some((costs, total))) }
+    fn price_with_req(cards: &[(String, RateCard)], unit: &Unit) -> (u32, u32, Option<(Vec<u128>, u128)>) { let sheet = cards.iter().find(|(i, _)| *i == unit.instance).map(|(_, s)| s); price_with_req_sheet(sheet, unit) }
+    fn price_with_sheet(sheet: Option<&RateCard>, unit: &Unit) -> (u32, Option<(Vec<u128>, u128)>) { let (_, fc, costs) = price_with_req_sheet(sheet, unit); (fc, costs) }
     fn price_with(cards: &[(String, RateCard)], unit: &Unit) -> (u32, Option<(Vec<u128>, u128)>) { let (_, fc, costs) = price_with_req(cards, unit); (fc, costs) }
 }
 
@@ -2172,20 +2136,34 @@ impl_one! {
     #[cfg(test)]
     fn priced_use(cards: &[(String, RateCard)], cell: &money::Use, n: u128) -> u128 {
         use_sheet(&prices::Book::default(), &[], cards, cell, cell.member().0)
-            .and_then(|s| try_price_scaled(&s, cell.member().0, cell.member().1, &cell.counter, n).ok())
+            .and_then(|s| try_price_scaled(s, cell.member().0, cell.member().1, &cell.counter, n).ok())
             .map_or(0, |(q, _)| q)
     }
 }
 
+fn use_sheet<'a>(book: &'a prices::Book, staged: &'a [prices::Entry], cards: &'a [(String, RateCard)], cell: &money::Use, instance: &str) -> Option<&'a RateCard> {
+    if !cell.era.is_empty() {
+        let (wall, ver) = match cell.era.split_once('@') {
+            Some((day, ver)) => (day.parse::<u64>().unwrap_or(0).saturating_mul(1000), ver),
+            None => (cell.window.saturating_mul(1000), cell.era.as_str()),
+        };
+        match lookup_sheet(book, staged, ver, wall, instance) {
+            SheetLookup::Sheet(sheet, _) => return Some(sheet),
+            SheetLookup::UnpricedPlane(_) => return None,
+            SheetLookup::NoHistory => {}
+        }
+    }
+    cards.iter().find(|(at, _)| at == instance).map(|(_, sheet)| sheet)
+}
+
 impl_one! {
-    fn use_sheet(book: &prices::Book, staged: &[prices::Entry], cards: &[(String, RateCard)], cell: &money::Use, instance: &str) -> Option<RateCard> { if !cell.era.is_empty() { let (wall, ver) = match cell.era.split_once('@') { Some((day, ver)) => (day.parse::<u64>().unwrap_or(0).saturating_mul(1000), ver), None => (cell.window.saturating_mul(1000), cell.era.as_str()) }; match lookup_sheet(book, staged, ver, wall, instance) { SheetLookup::Sheet(sheet, _) => return Some(sheet), SheetLookup::UnpricedPlane(_) => return None, SheetLookup::NoHistory => {} } } cards.iter().find(|(at, _)| at == instance).map(|(_, sheet)| sheet.clone()) }
     fn budget_windows(groups: &[Group], now: u64) -> Vec<u64> { let mut out = vec![0]; for limit in groups.iter().flat_map(|g| &g.limits).filter(|l| l.metric != Metric::Concurrent) { let start = bounds(limit.per, now).map_or(0, |(start, _)| start); if !out.contains(&start) { out.push(start); } } out }
 }
 
 impl_one! {
     fn check_memberless(instance: &str, member: &str, counter: &money::Counter, n: u128) -> Result<(), (&'static str, String)> { if n > 0 && member.is_empty() { if let money::Counter::Unit(class) = counter { if !matches!(class.as_str(), "per_request" | "per_session") { return Err(("unpriced_class", format!("memberless class `{class}` on `{instance}` cannot be priced"))); } } } Ok(()) }
     fn add_scaled(whole: &mut u128, rem: &mut u128, (q, r): (u128, u128)) { let s = *rem + r; *whole = whole.saturating_add(q).saturating_add(s / MICROS); *rem = s % MICROS; }
-    fn try_use_sum_priced(state: &State, bucket: &str, window: u64, with_live: bool, book: &prices::Book, staged: &[prices::Entry], cards: &[(String, RateCard)]) -> Result<u128, (&'static str, String)> { let (mut sum, mut rem) = (0u128, 0u128); for map in [Some(&state.budgets), with_live.then_some(&state.live_use)].into_iter().flatten() { if let Some(cells) = map.get(bucket).and_then(|w| w.get(&window)) { for (cell, &n) in cells { let (i, m) = cell.member(); check_memberless(i, m, &cell.counter, n)?; if let Some(s) = use_sheet(book, staged, cards, cell, i) { add_scaled(&mut sum, &mut rem, try_price_scaled(&s, i, m, &cell.counter, n)?); } } } } Ok(sum) }
+    fn try_use_sum_priced(state: &State, bucket: &str, window: u64, with_live: bool, book: &prices::Book, staged: &[prices::Entry], cards: &[(String, RateCard)]) -> Result<u128, (&'static str, String)> { let (mut sum, mut rem) = (0u128, 0u128); let mut cache: std::collections::HashMap<(&str, &str), Option<&RateCard>> = std::collections::HashMap::new(); for map in [Some(&state.budgets), with_live.then_some(&state.live_use)].into_iter().flatten() { if let Some(cells) = map.get(bucket).and_then(|w| w.get(&window)) { for (cell, &n) in cells { let (i, m) = cell.member(); check_memberless(i, m, &cell.counter, n)?; let sheet = *cache.entry((cell.era.as_str(), i)).or_insert_with(|| use_sheet(book, staged, cards, cell, i)); if let Some(s) = sheet { add_scaled(&mut sum, &mut rem, try_price_scaled(s, i, m, &cell.counter, n)?); } } } } Ok(sum) }
     fn try_price_cards_scaled(cards: &[(String, RateCard)], instance: &str, member: &str, counter: &money::Counter, n: u128) -> Result<(u128, u128), (&'static str, String)> { check_memberless(instance, member, counter, n)?; match cards.iter().find(|(at, _)| at == instance) { Some((_, s)) => try_price_scaled(s, instance, member, counter, n), None => Ok((0, 0)) } }
     /// Exact fixed-point pricing `(whole_nanos, rem_over_micros)` that rejects both missing lanes and missing reached classes.
     fn try_price_scaled(sheet: &RateCard, instance: &str, member: &str, counter: &money::Counter, n: u128) -> Result<(u128, u128), (&'static str, String)> { check_memberless(instance, member, counter, n)?; let base_fee = if sheet.fee_minor > 0 { sheet.fee_minor } else { sheet.session_fee_minor }; match counter { money::Counter::Requests => Ok((0, 0)), money::Counter::Billable => Ok((n.saturating_mul(base_fee).saturating_mul(NANOS_PER_MINOR), 0)), money::Counter::Unit(class) if member.is_empty() && matches!(class.as_str(), "per_request" | "per_session") => { let fee = if class == "per_session" { sheet.session_fee_minor } else { sheet.fee_minor }; let rate = fee.saturating_mul(NANOS_PER_MINOR); let q = (n / MICROS).saturating_mul(rate); let rp = (n % MICROS).saturating_mul(rate); Ok((q.saturating_add(rp / MICROS), rp % MICROS)) } money::Counter::Unit(class) => { if n == 0 { return Ok((0, 0)); } let Some(lane) = sheet.lane(member) else { return Err(("unpriced_class", format!("rate card for `{instance}` has no lane for `{member}`"))); }; let Some(&(_, rate)) = lane.iter().find(|(c, _)| c == class) else { return Err(("unpriced_class", format!("rate card for `{instance}` lane `{member}` has no price for class `{class}`"))); }; let q = (n / MICROS).saturating_mul(rate); let rp = (n % MICROS).saturating_mul(rate); Ok((q.saturating_add(rp / MICROS), rp % MICROS)) } } }
@@ -2215,11 +2193,16 @@ fn budget_buckets(
     groups: &[Group],
     group: Option<&str>,
     key: Option<&str>,
+    member_set: Option<&str>,
     now: u64,
 ) -> Vec<(String, u64)> {
     let mut out: Vec<(String, u64)> = key.map(|key| (key.to_owned(), 0)).into_iter().collect();
     for g in chain(groups, group) {
-        for limit in g.limits.iter().filter(|l| l.metric != Metric::Concurrent) {
+        for limit in g
+            .limits
+            .iter()
+            .filter(|l| l.metric != Metric::Concurrent && limit_matches(l, member_set))
+        {
             let start = bounds(limit.per, now).map_or(0, |(start, _)| start);
             let at = (bucket_of(g, limit), start);
             if !out.contains(&at) {
@@ -2377,6 +2360,7 @@ mod tests {
             per: Some(Per::Day),
             per_s: Some(DAY_S),
             finish_on_exhaustion: false,
+            member_set: None,
         });
         assert!(ledger.admit(Some("g"), true).is_ok());
         ledger.seal(unit(true));
@@ -2394,6 +2378,7 @@ mod tests {
             per: Some(Per::Day),
             per_s: Some(DAY_S),
             finish_on_exhaustion: false,
+            member_set: None,
         });
         assert!(ledger.admit(Some("g"), false).is_ok());
         assert_eq!(
@@ -2410,6 +2395,7 @@ mod tests {
             per: None,
             per_s: None,
             finish_on_exhaustion: false,
+            member_set: None,
         });
         let held = ledger.admit(Some("g"), true).expect("the one place");
         assert!(ledger.admit(Some("g"), true).is_err());

@@ -672,6 +672,10 @@ struct Page {
     missing: Vec<u64>,
 }
 
+impl_one! {
+    fn prune_live_use(live_use: &mut super::UseIndex, keep_a: &[u64], keep_b: &[u64], now: u64) { live_use.retain(|bucket, wins| { let period = bucket.split_once('@').map_or("", |(_, r)| r.split('#').next().unwrap_or("")); let span = match period { "minute" => 60, "hour" => 3600, "day" => 86_400, _ => 31 * 86_400 }; wins.retain(|w, _| *w == 0 || keep_a.contains(w) || keep_b.contains(w) || w.saturating_add(span) > now); !wins.is_empty() }); }
+}
+
 impl Ledger {
     /// Binds this boot's audit keys and starts the notary (rc1's `keyset::bind_split`, then its notary). The
     /// deployment key is the one the node's store keeps ([`super::keyset::deployment`]; minted for this process
@@ -963,7 +967,10 @@ impl Ledger {
         let windows = self.budget_windows(now);
         let (past, budgets) =
             super::money::hydrate(store, (now - now % 86_400, &windows), self.node).await?;
-        let fresh_prices = super::prices::read(store).await?;
+        let fresh_prices = match super::prices::read(store).await {
+            Ok(p) => { self.clear_prices_error(); p }
+            Err(why) => { self.note_prices_error(&why); return Err(why); }
+        };
         self.publish_prices(fresh_prices);
         let mut indexed = super::UseIndex::new();
         for (cell, n) in budgets {
@@ -978,24 +985,8 @@ impl Ledger {
         let current = self.budget_windows(now2);
         let mut state = self.state();
         (state.past, state.budgets) = (past, indexed);
-        state.live_use.retain(|bucket, wins| {
-            let period = bucket
-                .split_once('@')
-                .map_or("", |(_, r)| r.split('#').next().unwrap_or(""));
-            let span = match period {
-                "minute" => 60,
-                "hour" => 3600,
-                "day" => 86_400,
-                _ => 31 * 86_400,
-            };
-            wins.retain(|w, _| {
-                *w == 0
-                    || windows.contains(w)
-                    || current.contains(w)
-                    || w.saturating_add(span) > now2
-            });
-            !wins.is_empty()
-        });
+        prune_live_use(&mut state.live_use, &windows, &current, now2);
+        state.last_use_prune = now2;
         Ok(())
     }
 
@@ -1012,8 +1003,22 @@ impl Ledger {
         }
         let now0 = now_ms() / 1000;
         let today0 = now0 - now0 % 86_400;
+        let windows0 = self.budget_windows(now0);
+        if self.has_pending_rates() {
+            let mut state = self.state();
+            if now0 >= state.last_use_prune.saturating_add(60) {
+                prune_live_use(&mut state.live_use, &windows0, &windows0, now0);
+                state.last_use_prune = now0;
+            }
+            let has_pending = writer.has_pending() || !state.pending.is_empty();
+            return if has_pending { super::money::Tick::Held } else { super::money::Tick::Idle };
+        }
         let (taken, has_write) = {
             let mut state = self.state();
+            if now0 >= state.last_use_prune.saturating_add(60) {
+                prune_live_use(&mut state.live_use, &windows0, &windows0, now0);
+                state.last_use_prune = now0;
+            }
             let taken = std::mem::take(&mut state.pending);
             if !taken.is_empty() { self.latch.take(); }
             let has_write = writer.has_pending() || !taken.is_empty();
@@ -1136,22 +1141,10 @@ impl Ledger {
         true
     }
 
-    /// `GET /audit/keys` (rc1's `expose::keys_body`): the deployment key a third party verifies the chain under.
-    pub fn audit_keys(&self) -> String {
-        let mut out = format!(
-            r#"{{"recipe":"{DIGEST_V7}","signature_domain":"{RECORD_SIGNED}","algorithm":"{ED25519}","items":["#
-        );
-        if let Some(keys) = self.notary.get() {
-            let public = keys.deployment.public_key();
-            let _ = write!(
-                out,
-                r#"{{"key_id":{},"algorithm":"{ED25519}","public_key":"{}"}}"#,
-                quote(&public.key_id),
-                hex(&public.bytes)
-            );
-        }
-        out.push_str("]}");
-        out
+    impl_one! {
+        /// `GET /audit/keys` (rc1's `expose::keys_body`): paginated deployment verifying keys.
+        pub fn audit_keys_page(&self, limit: usize, after: Option<&str>) -> String { let mut all: Vec<(String, String)> = self.notary.get().map(|keys| { let p = keys.deployment.public_key(); (p.key_id.clone(), format!(r#"{{"key_id":{},"algorithm":"{ED25519}","public_key":"{}"}}"#, quote(&p.key_id), hex(&p.bytes))) }).into_iter().collect(); all.sort_by(|a, b| a.0.cmp(&b.0)); let mut page: Vec<_> = all.into_iter().filter(|(id, _)| after.is_none_or(|a| id.as_str() > a)).take(limit.saturating_add(1)).collect(); let more = page.len() > limit; if more { page.truncate(limit); } let next = page.last().filter(|_| more).map(|(id, _)| format!(r#""k1.audit-keys..{}""#, hex(id.as_bytes()))); let items: Vec<&str> = page.iter().map(|(_, j)| j.as_str()).collect(); format!(r#"{{"recipe":"{DIGEST_V7}","signature_domain":"{RECORD_SIGNED}","algorithm":"{ED25519}","items":[{}],"next_cursor":{}}}"#, items.join(","), next.as_deref().unwrap_or("null")) }
+        pub fn audit_keys(&self) -> String { self.audit_keys_page(200, None) }
     }
 
     /// `GET /audit/head` (rc1's `expose::head_body`): the chain's tip and the next position.
@@ -2067,6 +2060,10 @@ async fn money_task(
         return;
     };
     let refuse = |why: String| Refusal::new(BOOT_FATAL, format!("the money writer: {why}"));
+    if let Err(why) = super::prices::recover_unfinished(&store).await {
+        let _ = opened.send(Err(refuse(why)));
+        return;
+    }
     let writer = match ledger.cold_read(&store).await {
         Ok(()) => super::money::Writer::open(&store, ledger.node).await,
         Err(why) => Err(why),
@@ -2078,10 +2075,22 @@ async fn money_task(
             return;
         }
     };
-    // The price history, read before the node serves, and the boot's rate card recorded in it: every unit the node
-    // seals is metered under its era.
-    ledger.reprice(&store).await;
-    ledger.record_rates(&store).await;
+    // The price history, read before the node serves, and the boot's rate card durably activated before serving.
+    if !ledger.reprice(&store).await {
+        let _ = opened.send(Err(refuse("failed to read rate-card history at boot".into())));
+        return;
+    }
+    let mut boot_rate_err = None;
+    for _ in 0..8 {
+        match ledger.record_rates(&store).await {
+            Ok(()) => { boot_rate_err = None; break; }
+            Err(why) => boot_rate_err = Some(why),
+        }
+    }
+    if let Some(why) = boot_rate_err {
+        let _ = opened.send(Err(refuse(format!("failed to activate boot rate card: {why}"))));
+        return;
+    }
     ledger
         .latch
         .open(now_ms(), super::money::stall_limit(every_ms));
@@ -2093,7 +2102,7 @@ async fn money_task(
     while !ledger.finishing.load(Ordering::Acquire) {
         carriers::sleep(every).await;
         ledger.flush_intake();
-        ledger.record_rates(&store).await;
+        let _ = ledger.record_rates(&store).await;
         ledger.money_tick(&mut writer).await;
         // On a durable shared store, refresh sibling nodes' committed money periodically (skip on single-process Ephemeral).
         if !ephemeral && last_cold.elapsed() >= Duration::from_millis(250) {
@@ -2113,8 +2122,7 @@ async fn money_task(
         }
     }
     ledger.flush_intake();
-    // Shutdown: what the drain sealed is committed, a held batch first, backing off between attempts (rc1's 50 ms to
-    // 1 s); what is still not committed is coded once, cell by cell (BUSBAR-8036).
+    // Shutdown: activate pending rate cards first, then commit what the drain sealed (backing off 50 ms to 1 s).
     let (mut backoff, mut money_res, deadline, mut held_attempts) = (
         Duration::from_millis(50),
         Ok(()),
@@ -2122,17 +2130,20 @@ async fn money_task(
         0u32,
     );
     loop {
+        if ledger.has_pending_rates() {
+            let _ = ledger.record_rates(&store).await;
+        }
         match ledger.money_tick(&mut writer).await {
             super::money::Tick::Terminal => {
                 ledger.log_pending_unbilled();
                 money_res = Err("money writer stopped with unbilled cells".to_owned());
                 break;
             }
-            super::money::Tick::Idle if !writer.has_pending() && !ledger.has_pending_money() => break,
-            super::money::Tick::Idle => {}
+            super::money::Tick::Idle if !ledger.has_pending_rates() && !writer.has_pending() && !ledger.has_pending_money() => break,
+            super::money::Tick::Idle => held_attempts += u32::from(ledger.has_pending_rates()),
             super::money::Tick::Committed => {
                 (held_attempts, backoff) = (0, Duration::from_millis(50));
-                if !writer.has_pending() && !ledger.has_pending_money() { break; }
+                if !ledger.has_pending_rates() && !writer.has_pending() && !ledger.has_pending_money() { break; }
                 if std::time::Instant::now() < deadline { continue; }
             }
             super::money::Tick::Held => held_attempts += 1,
@@ -2140,7 +2151,11 @@ async fn money_task(
         if held_attempts >= 8 || std::time::Instant::now() >= deadline {
             writer.unbilled();
             ledger.log_pending_unbilled();
-            money_res = Err("money writer ended shutdown with unbilled cells".to_owned());
+            money_res = Err(if ledger.has_pending_rates() {
+                "money writer ended shutdown with unactivated rate cards".to_owned()
+            } else {
+                "money writer ended shutdown with unbilled cells".to_owned()
+            });
             break;
         }
         carriers::sleep(backoff).await;

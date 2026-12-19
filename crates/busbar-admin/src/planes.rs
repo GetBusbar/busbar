@@ -105,32 +105,9 @@ fn opened<'s>(plane: &PlaneKind, servings: &'s [Serving]) -> Option<&'s Serving>
     servings.iter().find(|s| s.snapshot.term == plane.term)
 }
 
-/// `GET /kinds[?category=plane]`: one row per linked plane kind. Another category lists no plane.
-pub(crate) fn list(planes: &[PlaneKind], servings: &[Serving], query: &str) -> Answer {
-    let category = crate::query_param(query, "category");
-    let mut rows = Vec::new();
-    for plane in planes
-        .iter()
-        .filter(|_| category.is_none_or(|c| c == "plane"))
-    {
-        let count = usize::from(opened(plane, servings).is_some());
-        let mut row = String::with_capacity(512);
-        let _ = write!(
-            row,
-            r#"{{"kind":{kind},"category":"plane","plane":{key},"root_term":{term},"grant_field":{grant},"served":{served},"display":{{"label":{kind},"plural":{kind},"description":{kind}}},"instance_count":{count},"views":[],"record_attributes":"#,
-            kind = quote(&plane.kind),
-            key = quote(busbar_engine::audit::instance_of(&plane.term)),
-            term = quote(&plane.term),
-            grant = quote(&format!("allowed_{}", plane.term)),
-            served = count > 0,
-        );
-        record_attributes(&plane.attributes, &mut row);
-        row.push_str(r#","descriptors_uniform":true"#);
-        let tag = etag(&row);
-        let _ = write!(row, r#","etag":{tag}}}"#);
-        rows.push(row);
-    }
-    Answer::page(&rows)
+busbar_engine::impl_one! {
+    /// `GET /kinds[?category=plane]`: one row per linked plane kind, keyset-paginated and bound to `category`.
+    pub(crate) fn list(planes: &[PlaneKind], servings: &[Serving], query: &str) -> Answer { let category = crate::query_param(query, "category"); let fhash = hex(&busbar_crypto::sha256(category.unwrap_or("").as_bytes())[..8]); let prefix = format!("k1.kinds.{fhash}.."); let (limit, cursor) = match crate::parse_page_query(query, &prefix, 200, &["category"]) { Ok(v) => v, Err(e) => return e }; let mut matched: Vec<&PlaneKind> = planes.iter().filter(|p| category.is_none_or(|c| c == "plane") && cursor.as_deref().is_none_or(|a| p.kind.as_str() > a)).collect(); matched.sort_by(|a, b| a.kind.cmp(&b.kind)); matched.truncate(limit.saturating_add(1)); crate::finish_keyset_page(matched, limit, &prefix, |p| p.kind.clone(), |plane| { let count = usize::from(opened(plane, servings).is_some()); let mut row = String::with_capacity(512); let _ = write!(row, r#"{{"kind":{kind},"category":"plane","plane":{key},"root_term":{term},"grant_field":{grant},"served":{served},"display":{{"label":{kind},"plural":{kind},"description":{kind}}},"instance_count":{count},"views":[],"record_attributes":"#, kind = quote(&plane.kind), key = quote(busbar_engine::audit::instance_of(&plane.term)), term = quote(&plane.term), grant = quote(&format!("allowed_{}", plane.term)), served = count > 0); record_attributes(&plane.attributes, &mut row); row.push_str(r#","descriptors_uniform":true"#); let tag = etag(&row); let _ = write!(row, r#","etag":{tag}}}"#); row }) }
 }
 
 /// The instance row of `plane` (its id is its instance key).
@@ -177,6 +154,7 @@ pub(crate) fn instances(
     servings: &[Serving],
     method: &str,
     route: &str,
+    query: &str,
 ) -> Option<Answer> {
     if !matches!(method, "GET" | "HEAD") {
         return None;
@@ -187,14 +165,31 @@ pub(crate) fn instances(
     let serving = opened(plane, servings);
     let id = busbar_engine::audit::instance_of(&plane.term);
     if rest.is_empty() {
-        let mut row = String::from("{");
-        if serving.is_some() {
-            instance_row(plane, &mut row);
-            let tag = etag(&row);
-            let _ = write!(row, r#","etag":{tag}}}"#);
-        }
-        let items: Vec<String> = serving.is_some().then_some(row).into_iter().collect();
-        return Some(Answer::page(&items));
+        let prefix = format!("k1.instances.{kind}..");
+        let (limit, cursor) = match crate::parse_page_query(query, &prefix, 200, &[]) {
+            Ok(v) => v,
+            Err(e) => return Some(e),
+        };
+        let page: Vec<&str> = serving
+            .is_some()
+            .then_some(id)
+            .filter(|i| cursor.as_deref().is_none_or(|a| *i > a))
+            .into_iter()
+            .take(limit.saturating_add(1))
+            .collect();
+        return Some(crate::finish_keyset_page(
+            page,
+            limit,
+            &prefix,
+            |i| (*i).to_owned(),
+            |_| {
+                let mut row = String::from("{");
+                instance_row(plane, &mut row);
+                let tag = etag(&row);
+                let _ = write!(row, r#","etag":{tag}}}"#);
+                row
+            },
+        ));
     }
     let Some(serving) = serving.filter(|_| rest.strip_prefix('/') == Some(id)) else {
         return Some(Answer::unknown(format!(
