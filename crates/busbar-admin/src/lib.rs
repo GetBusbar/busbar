@@ -1792,6 +1792,35 @@ pub(crate) mod tests {
     use busbar_engine::authn::Mint;
     use busbar_plugin_sdk::records::{Reply, Writer as _};
 
+    /// Config writes re-authenticate the caller against the candidate's configured signer.
+    pub(crate) struct WriteConfig {
+        pub(crate) source: String,
+        key: PathBuf,
+    }
+
+    impl WriteConfig {
+        pub(crate) fn new(extra: &str) -> Self {
+            use std::io::Write as _;
+            let id = hex(&busbar_crypto::random::<16>().expect("fixture id"));
+            let key = std::env::temp_dir().join(format!("admin-config-{id}.key"));
+            std::fs::File::create_new(&key)
+                .expect("create test key")
+                .write_all(&[7; 32])
+                .expect("write test key");
+            let source = format!(
+                "config_version: 1\nlisten: 127.0.0.1:8080\nproviders: {{}}\nauth:\n  chain: [keys]\n  admin_auth: [keys]\n  signing_key: {{ file: {} }}\n{extra}",
+                quote(&key.to_string_lossy())
+            );
+            Self { source, key }
+        }
+    }
+
+    impl Drop for WriteConfig {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.key);
+        }
+    }
+
     fn admin(chain: Chain, config_only: bool) -> Admin {
         let initial_chain = Arc::new(chain);
         Admin {
@@ -2980,10 +3009,8 @@ pub(crate) mod tests {
     fn conditional_config_write_idempotency_replay_succeeds_after_etag_advances() {
         let rt = busbar_host::rt::current_thread().expect("rt");
         let (store, _held) = crate::issuer::shared_tests::fixture::store("cfg-idemp-retry");
-        let settled = busbar_config::load::read(
-            "config_version: 1\nlisten: 127.0.0.1:8080\nproviders: {}\nauth: {chain: [anonymous]}\n",
-        )
-        .expect("settled");
+        let config = WriteConfig::new("");
+        let settled = busbar_config::load::read(&config.source).expect("settled");
         let node = Arc::new(
             Node::default()
                 .storing(Some(Arc::clone(&store)))
@@ -3028,7 +3055,8 @@ pub(crate) mod tests {
         use busbar_plugin_sdk::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
         let rt = busbar_host::rt::current_thread().expect("rt");
         let (store, _held) = crate::issuer::shared_tests::fixture::store("cfg-v-m4-m5-h1");
-        let base_yaml = "config_version: 1\nlisten: \"127.0.0.1:8080\"\nproviders: {}\nauth: {chain: [anonymous]}\ngroups:\n  parent-g: {}\n";
+        let config = WriteConfig::new("groups:\n  parent-g: {}\n");
+        let base_yaml = config.source.as_str();
         let settled = busbar_config::load::read(base_yaml).expect("settled");
         let make_admin = |s: &Arc<busbar_engine::store::CoreStore>| {
             let node = Arc::new(
