@@ -417,11 +417,7 @@ pub struct OwnedHold {
     reserved: Vec<(String, usize, u64, u128)>,
 }
 
-impl Drop for OwnedHold {
-    fn drop(&mut self) {
-        release_hold(&self.ledger, &self.held, &self.reserved);
-    }
-}
+impl Drop for OwnedHold { impl_one! { fn drop(&mut self) { release_hold(&self.ledger, &self.held, &self.reserved); } } }
 
 fn release_hold(ledger: &Ledger, held: &[String], reserved: &[(String, usize, u64, u128)]) {
     if held.is_empty() && reserved.is_empty() {
@@ -446,11 +442,7 @@ fn release_hold(ledger: &Ledger, held: &[String], reserved: &[(String, usize, u6
     }
 }
 
-impl Drop for Hold<'_> {
-    fn drop(&mut self) {
-        release_hold(self.ledger, &self.held, &self.reserved);
-    }
-}
+impl Drop for Hold<'_> { impl_one! { fn drop(&mut self) { release_hold(self.ledger, &self.held, &self.reserved); } } }
 
 fn next_trace_id() -> u64 {
     static SEED: std::sync::LazyLock<u64> = std::sync::LazyLock::new(|| {
@@ -705,10 +697,7 @@ impl Ledger {
         }
     }
 
-    fn entry_key(&self, book: &prices::Book) -> [u8; 20] {
-        let counter = self.entries.1.fetch_add(1, Ordering::Relaxed);
-        prices::next_key(book, self.entries.0, counter, now_ms())
-    }
+    impl_one! { fn entry_key(&self, book: &prices::Book) -> [u8; 20] { let counter = self.entries.1.fetch_add(1, Ordering::Relaxed); prices::next_key(book, self.entries.0, counter, now_ms()) } }
 
     /// THE MONEY TASK'S PRICE STEP (rc1's own flow): a rate sheet resolved before the history was read is staged now;
     /// then each staged entry in turn is prepared, its activation authorized and activated, and the history read
@@ -782,21 +771,9 @@ impl Ledger {
 
     impl_one! {
         fn sums(&self) -> RwLockReadGuard<'_, Vec<UnitSum>> { read(&self.sums) }
-        /// The admin generation the group tree was last taken at.
         pub fn generation(&self) -> u64 { self.tree().generation }
-    }
-
-    impl_one! {
-        /// Admit judges against `groups` from now on, `frozen` refused outright (taken at admin `generation`).
-        pub fn govern(&self, generation: u64, groups: Vec<Group>, frozen: Vec<String>) { let mut tree = write(&self.tree); *tree = Tree { generation, groups, frozen, }; }
-    }
-
-    /// Whether units are still queued or draining, re-checked under the state lock; bounded to 4 flushes so a
-    /// steady stream of concurrent seals cannot starve the caller (those are concurrent with it anyway).
-    fn intake_pending(&self, flushes: &mut u32) -> bool {
-        *flushes += 1;
-        let queued = self.intake_len.load(Ordering::Acquire) > 0;
-        *flushes <= 4 && (queued || self.intake_draining.load(Ordering::Acquire))
+        pub fn govern(&self, generation: u64, groups: Vec<Group>, frozen: Vec<String>) { *write(&self.tree) = Tree { generation, groups, frozen }; }
+        fn intake_pending(&self, flushes: &mut u32) -> bool { *flushes += 1; *flushes <= 4 && (self.intake_len.load(Ordering::Acquire) > 0 || self.intake_draining.load(Ordering::Acquire)) }
     }
 
     /// Whether `unit`'s cumulative spend (plus already-settled spend) has reached any hard budget on `group`.
@@ -974,8 +951,8 @@ impl Ledger {
                     Metric::Budget if money => {
                         let spent = use_sum(&state, &bucket, start, true, &|c, n| {
                             cards.as_deref().map_or(0, |k| {
-                                book.as_deref()
-                                    .map_or_else(|| priced_use_in(&prices::Book::default(), k, c, n), |b| priced_use_in(b, k, c, n))
+                                let empty = prices::Book::default();
+                                priced_use_in(book.as_deref().unwrap_or(&empty), k, c, n)
                             })
                         });
                         over_cap(
@@ -1112,16 +1089,8 @@ impl Ledger {
         Some(out)
     }
 
-    /// Whether `instance` has a non-empty rate sheet in force without a lane for `name`.
-    pub fn unpriced(&self, instance: &str, name: &str) -> bool {
-        if !self.has_cards.load(Ordering::Acquire) {
-            return false;
-        }
-        let cards = read(&self.cards);
-        cards
-            .iter()
-            .find(|(inst, _)| inst == instance)
-            .is_some_and(|(_, sheet)| !sheet.lanes.is_empty() && sheet.lane(name).is_none())
+    impl_one! {
+        pub fn unpriced(&self, instance: &str, name: &str) -> bool { self.has_cards.load(Ordering::Acquire) && read(&self.cards).iter().find(|(i, _)| i == instance).is_some_and(|(_, s)| !s.lanes.is_empty() && s.lane(name).is_none()) }
     }
 
     /// The unit's fee count and price: a route that moves no money is priced at nothing; one that does is billed
@@ -1132,42 +1101,10 @@ impl Ledger {
     }
 
     impl_one! {
-        /// An admin write that changed state: one sealed unit of the `admin` instance, answered `status`.
         pub fn seal_admin(&self, status: u16) { self.seal(Unit { arrived_ms: now_ms(), instance: ADMIN.to_owned(), status, ..Unit::default() }); }
-    }
-
-    /// Validates the same node-bound cursor for pagination and stream resumption.
-    pub fn record_position(&self, cursor: &str) -> Result<u64, (&'static str, &'static str)> {
-        let bad = ("malformed_cursor", "the cursor is malformed");
-        let (node, next) = cursor
-            .strip_prefix("rc1.")
-            .and_then(|c| c.split_once('.'))
-            .ok_or(bad)?;
-        let node = u64::from_str_radix(node, 16).map_err(|_| bad)?;
-        let next = next.parse().map_err(|_| bad)?;
-        if node != self.node {
-            return Err(("cursor_mismatch", "the cursor belongs to another node"));
-        }
-        Ok(next)
-    }
-
-    /// Checks retained record window bounds for stream/cursor resumption.
-    pub fn records_check(&self, from: Option<u64>) -> Result<u64, (&'static str, String)> {
-        self.flush_intake();
-        let state = self.state();
-        let oldest = state.sealed.front().map_or(1, |s| s.seq);
-        if let Some(pos) = from {
-            if pos < oldest {
-                return Err(("cursor_expired", format!("rc1.{:016x}.{oldest}", self.node)));
-            }
-            return Ok(pos);
-        }
-        Ok(oldest)
-    }
-
-    /// Validates a records query (`query`) and parses pagination + filter predicates.
-    pub fn validate_records_query(&self, query: &str, allow_wait: bool) -> Result<usize, (&'static str, &'static str)> {
-        self.parse_records_query(query, allow_wait).map(|(limit, _, _)| limit)
+        pub fn record_position(&self, cursor: &str) -> Result<u64, (&'static str, &'static str)> { let bad = ("malformed_cursor", "the cursor is malformed"); let (node, next) = cursor.strip_prefix("rc1.").and_then(|c| c.split_once('.')).ok_or(bad)?; let node = u64::from_str_radix(node, 16).map_err(|_| bad)?; let next = next.parse().map_err(|_| bad)?; if node != self.node { return Err(("cursor_mismatch", "the cursor belongs to another node")); } Ok(next) }
+        pub fn records_check(&self, from: Option<u64>) -> Result<u64, (&'static str, String)> { self.flush_intake(); let oldest = self.state().sealed.front().map_or(1, |s| s.seq); if let Some(pos) = from { if pos < oldest { return Err(("cursor_expired", format!("rc1.{:016x}.{oldest}", self.node))); } return Ok(pos); } Ok(oldest) }
+        pub fn validate_records_query(&self, query: &str, allow_wait: bool) -> Result<usize, (&'static str, &'static str)> { self.parse_records_query(query, allow_wait).map(|(limit, _, _)| limit) }
     }
 
     fn parse_records_query<'a>(
@@ -1316,12 +1253,7 @@ impl Ledger {
             return;
         }
         struct Done<'a>(&'a (Mutex<usize>, std::sync::Condvar));
-        impl Drop for Done<'_> {
-            fn drop(&mut self) {
-                *lock(&self.0 .0) -= 1;
-                self.0 .1.notify_all();
-            }
-        }
+        impl Drop for Done<'_> { impl_one! { fn drop(&mut self) { *lock(&self.0 .0) -= 1; self.0 .1.notify_all(); } } }
         let _done = Done(&self.plane_draining);
         for (idx, row) in rows.iter().enumerate() {
             if let Err(why) = self.try_admin_typed_async(&plane_row(row)).await {
@@ -1969,10 +1901,13 @@ impl Ledger {
         drop(declared);
         let mut sorted_keys: Vec<_> = keys.into_iter().collect();
         if sorted_keys.len() > 1000 {
-            sorted_keys.sort_by(|(ka, ta), (kb, tb)| tb.spend.cmp(&ta.spend).then_with(|| ka.cmp(kb)));
+            sorted_keys
+                .sort_by(|(ka, ta), (kb, tb)| tb.spend.cmp(&ta.spend).then_with(|| ka.cmp(kb)));
         }
         let truncated = sorted_keys.len() > 1000;
-        let tail = if truncated { sorted_keys.split_off(1000) } else { Vec::new() };
+        let tail = truncated
+            .then(|| sorted_keys.split_off(1000))
+            .unwrap_or_default();
         out.push_str(r#"],"by_key":["#);
         for (n, (key, tally)) in sorted_keys.iter().enumerate() {
             let _ = write!(
@@ -2203,11 +2138,8 @@ impl Tally {
         }
     }
 
-    /// `{requests, spend_micros, classes}` as one object.
-    fn write(&self, out: &mut String) {
-        out.push('{');
-        self.write_members(out);
-        out.push('}');
+    impl_one! {
+        fn write(&self, out: &mut String) { out.push('{'); self.write_members(out); out.push('}'); }
     }
 
     /// The members of [`Tally::write`], without the braces.
@@ -2247,13 +2179,8 @@ struct RecordFilters<'a> {
     exact: Vec<(&'a str, &'a str)>,
 }
 
-fn record_reason(end: End) -> Option<&'static str> {
-    match end {
-        End::Completed => None,
-        End::Refused(code) => Some(code),
-        End::Failed => Some("upstream_failed"),
-        End::CallerGone => Some("caller_gone"),
-    }
+impl_one! {
+    fn record_reason(end: End) -> Option<&'static str> { match end { End::Completed => None, End::Refused(c) => Some(c), End::Failed => Some("upstream_failed"), End::CallerGone => Some("caller_gone") } }
 }
 
 fn parse_usage_query(
@@ -2389,15 +2316,8 @@ fn use_sheet(
         .map(|(_, sheet)| sheet.clone())
 }
 
-fn priced_use_in(
-    book: &prices::Book,
-    cards: &[(String, RateCard)],
-    cell: &money::Use,
-    n: u128,
-) -> u128 {
-    let (instance, member) = cell.member();
-    use_sheet(book, cards, cell, instance)
-        .map_or(0, |sheet| price_sheet(&sheet, member, &cell.counter, n))
+impl_one! {
+    fn priced_use_in(book: &prices::Book, cards: &[(String, RateCard)], cell: &money::Use, n: u128) -> u128 { use_sheet(book, cards, cell, cell.member().0).map_or(0, |s| price_sheet(&s, cell.member().1, &cell.counter, n)) }
 }
 
 /// What `n` of `counter` on plane `instance`'s lane of `member` costs (nano-units; 0 unpriced): a fee unit on the fee
@@ -2558,40 +2478,12 @@ fn refused(group: &Group, limit: &Limit, now: u64) -> Refused {
     }
 }
 
-/// A unit's record attributes as one JSON object, in declared order.
-fn attributes(unit: &Unit) -> String {
-    let mut out = String::from("{");
-    for (n, (name, value)) in unit.attributes.iter().enumerate() {
-        let sep = if n == 0 { "" } else { "," };
-        let _ = write!(out, "{sep}{}:{}", quote(name), quote(value));
-    }
-    out.push('}');
-    out
-}
-
-/// The lane a unit walked: `<instance>\u{1f}<member>`, or `<instance>\u{1f}` for a plane-answered unit.
-fn target(unit: &Unit) -> Option<String> {
-    if let Some(member) = &unit.member {
-        Some(format!("{}\u{1f}{member}", unit.instance))
-    } else if !unit.instance.is_empty() && unit.attempts == 0 && unit.end == End::Completed {
-        Some(format!("{}\u{1f}", unit.instance))
-    } else {
-        None
-    }
-}
-
-impl_one! { fn outcome(end: End) -> &'static str { match end { End::Completed => "completed", End::Refused(_) => "refused", End::Failed => "failed", End::CallerGone => "aborted", } } }
-
-impl_one! { fn finish(end: End) -> &'static str { match end { End::Completed => "complete", End::CallerGone => "partial", End::Refused(_) | End::Failed => "error", } } }
-
-/// The delivery state and reason.
-fn delivery(unit: &Unit) -> (&'static str, Option<&'static str>) {
-    match unit.end {
-        End::CallerGone if unit.body_bytes > 0 => ("part", Some("caller_gone")),
-        End::CallerGone => ("none", Some("caller_gone")),
-        _ if unit.status == 0 => ("none", Some("transport_fault")),
-        _ => ("whole", None),
-    }
+impl_one! {
+    fn attributes(unit: &Unit) -> String { let mut out = String::from("{"); for (n, (name, value)) in unit.attributes.iter().enumerate() { let sep = if n == 0 { "" } else { "," }; let _ = write!(out, "{sep}{}:{}", quote(name), quote(value)); } out.push('}'); out }
+    fn target(unit: &Unit) -> Option<String> { if let Some(m) = &unit.member { Some(format!("{}\u{1f}{m}", unit.instance)) } else if !unit.instance.is_empty() && unit.attempts == 0 && unit.end == End::Completed { Some(format!("{}\u{1f}", unit.instance)) } else { None } }
+    fn outcome(end: End) -> &'static str { match end { End::Completed => "completed", End::Refused(_) => "refused", End::Failed => "failed", End::CallerGone => "aborted" } }
+    fn finish(end: End) -> &'static str { match end { End::Completed => "complete", End::CallerGone => "partial", End::Refused(_) | End::Failed => "error" } }
+    fn delivery(unit: &Unit) -> (&'static str, Option<&'static str>) { match unit.end { End::CallerGone if unit.body_bytes > 0 => ("part", Some("caller_gone")), End::CallerGone => ("none", Some("caller_gone")), _ if unit.status == 0 => ("none", Some("transport_fault")), _ => ("whole", None) } }
 }
 
 /// `value / scale` as exact decimal text (`7`, `7.5`).

@@ -36,14 +36,7 @@ pub struct ProvisioningPolicy {
 }
 
 impl Default for ProvisioningPolicy {
-    fn default() -> Self {
-        Self {
-            max_subjects: DEFAULT_MAX_SUBJECTS,
-            max_groups: DEFAULT_MAX_GROUPS,
-            guard_max_deprovisions: 0,
-            guard_window_s: 3600,
-        }
-    }
+    impl_one! { fn default() -> Self { Self { max_subjects: DEFAULT_MAX_SUBJECTS, max_groups: DEFAULT_MAX_GROUPS, guard_max_deprovisions: 0, guard_window_s: 3600 } } }
 }
 
 /// Lock-free hot-path CA-5 hold set: 1 Acquire atomic load when empty.
@@ -56,35 +49,11 @@ pub struct HoldSet {
 
 impl HoldSet {
     impl_one! {
-        /// Returns `true` when `(provider, subject)` is currently held/deprovisioned.
         pub fn holds(&self, provider: &str, subject: &str) -> bool { self.len.load(Ordering::Acquire) != 0 && self.set.load().contains(&*format!("{provider}\0{subject}")) }
-        /// Inserts `(provider, subject)` into the hold set.
         pub fn hold(&self, provider: &str, subject: &str) { self.write_with(|s| s.insert(format!("{provider}\0{subject}").into())); }
-    }
-
-    fn write_with(&self, f: impl FnOnce(&mut HashSet<Box<str>>) -> bool) {
-        let _g = crate::lock_of(&self.write);
-        let mut next = (**self.set.load()).clone();
-        if f(&mut next) {
-            let count = u32::try_from(next.len()).unwrap_or(u32::MAX);
-            self.set.store(Arc::new(next));
-            self.len.store(count, Ordering::Release);
-        }
-    }
-
-    /// Replaces the entire hold set atomically.
-    pub fn replace(&self, items: HashSet<Box<str>>) {
-        let _g = crate::lock_of(&self.write);
-        let count = u32::try_from(items.len()).unwrap_or(u32::MAX);
-        self.set.store(Arc::new(items));
-        self.len.store(count, Ordering::Release);
-    }
-
-    /// Releases `(provider, subject)` from the hold set.
-    pub fn release(&self, provider: &str, subject: &str) {
-        if self.len.load(Ordering::Acquire) != 0 {
-            self.write_with(|s| s.remove(&*format!("{provider}\0{subject}")));
-        }
+        fn write_with(&self, f: impl FnOnce(&mut HashSet<Box<str>>) -> bool) { let _g = crate::lock_of(&self.write); let mut next = (**self.set.load()).clone(); if f(&mut next) { let count = u32::try_from(next.len()).unwrap_or(u32::MAX); self.set.store(Arc::new(next)); self.len.store(count, Ordering::Release); } }
+        pub fn replace(&self, items: HashSet<Box<str>>) { let _g = crate::lock_of(&self.write); let count = u32::try_from(items.len()).unwrap_or(u32::MAX); self.set.store(Arc::new(items)); self.len.store(count, Ordering::Release); }
+        pub fn release(&self, provider: &str, subject: &str) { if self.len.load(Ordering::Acquire) != 0 { self.write_with(|s| s.remove(&*format!("{provider}\0{subject}"))); } }
     }
 }
 
@@ -138,58 +107,15 @@ fn dir_scope(plugin: &str, name: &str) -> Result<Scope, NeedErr> {
     Scope::host_private(&label).map_err(|_| NeedErr::Invalid)
 }
 
-fn facts_bytes(state: u32, more: u32, active: u64) -> [u8; 16] {
-    let mut out = [0u8; 16];
-    out[0..4].copy_from_slice(&state.to_ne_bytes());
-    out[4..8].copy_from_slice(&more.to_ne_bytes());
-    out[8..16].copy_from_slice(&active.to_ne_bytes());
-    out
-}
-
-fn map_store_err(err: StoreError) -> NeedErr {
-    match err {
-        StoreError::Unavailable(_) | StoreError::Busy => NeedErr::Unavailable,
-        StoreError::Refused(_) | StoreError::Corrupt | StoreError::Invalid => NeedErr::Invalid,
-    }
-}
-
-fn entity_key(kind: u32, id: &str) -> Option<Vec<u8>> {
-    let tag = match kind {
-        dir::SUBJECT => b'S',
-        dir::GROUP => b'G',
-        _ => return None,
-    };
-    let mut out = Vec::with_capacity(1 + id.len());
-    out.push(tag);
-    out.extend_from_slice(id.as_bytes());
-    Some(out)
-}
-
-fn index_key(kind: u32, name: &str, value: &[u8]) -> Option<Vec<u8>> {
-    let k = u8::try_from(kind).ok()?;
-    let nlen = u16::try_from(name.len()).ok()?;
-    let mut out = Vec::with_capacity(4 + name.len() + value.len());
-    out.push(b'I');
-    out.push(k);
-    out.extend_from_slice(&nlen.to_be_bytes());
-    out.extend_from_slice(name.as_bytes());
-    out.extend_from_slice(value);
-    Some(out)
-}
-
-fn member_key(gid: &str, mid: &str) -> Option<Vec<u8>> {
-    let glen = u16::try_from(gid.len()).ok()?;
-    let mut out = Vec::with_capacity(3 + gid.len() + mid.len());
-    out.push(b'M');
-    out.extend_from_slice(&glen.to_be_bytes());
-    out.extend_from_slice(gid.as_bytes());
-    out.extend_from_slice(mid.as_bytes());
-    Some(out)
-}
-
 impl_one! {
+    fn facts_bytes(state: u32, more: u32, active: u64) -> [u8; 16] { let mut out = [0u8; 16]; out[0..4].copy_from_slice(&state.to_ne_bytes()); out[4..8].copy_from_slice(&more.to_ne_bytes()); out[8..16].copy_from_slice(&active.to_ne_bytes()); out }
+    fn map_store_err(err: StoreError) -> NeedErr { match err { StoreError::Unavailable(_) | StoreError::Busy => NeedErr::Unavailable, StoreError::Refused(_) | StoreError::Corrupt | StoreError::Invalid => NeedErr::Invalid } }
+    fn entity_key(kind: u32, id: &str) -> Option<Vec<u8>> { let tag = match kind { dir::SUBJECT => b'S', dir::GROUP => b'G', _ => return None }; let mut out = Vec::with_capacity(1 + id.len()); out.push(tag); out.extend_from_slice(id.as_bytes()); Some(out) }
+    fn index_key(kind: u32, name: &str, value: &[u8]) -> Option<Vec<u8>> { let (k, nlen) = (u8::try_from(kind).ok()?, u16::try_from(name.len()).ok()?); let mut out = Vec::with_capacity(4 + name.len() + value.len()); out.push(b'I'); out.push(k); out.extend_from_slice(&nlen.to_be_bytes()); out.extend_from_slice(name.as_bytes()); out.extend_from_slice(value); Some(out) }
+    fn member_key(gid: &str, mid: &str) -> Option<Vec<u8>> { let glen = u16::try_from(gid.len()).ok()?; let mut out = Vec::with_capacity(3 + gid.len() + mid.len()); out.push(b'M'); out.extend_from_slice(&glen.to_be_bytes()); out.extend_from_slice(gid.as_bytes()); out.extend_from_slice(mid.as_bytes()); Some(out) }
     fn count_key(kind: u32) -> [u8; 2] { [b'C', u8::try_from(kind).unwrap_or(0)] }
     fn active_key() -> [u8; 1] { *b"A" }
+}
     fn read_u64(raw: Option<&[u8]>) -> u64 { raw.and_then(|b| b.get(..8)).and_then(|b| <[u8; 8]>::try_from(b).ok()).map_or(0, u64::from_be_bytes) }
 }
 

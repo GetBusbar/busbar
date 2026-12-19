@@ -173,11 +173,7 @@ impl BodyCharge {
     impl_one! { fn release(&mut self) { let bytes = std::mem::take(&mut self.bytes); peer_hold(self.peer.take(), 0, bytes); if let Some(budget) = self.budget.take() { budget.release(bytes); } } }
 }
 
-impl Drop for BodyCharge {
-    fn drop(&mut self) {
-        self.release();
-    }
-}
+impl Drop for BodyCharge { impl_one! { fn drop(&mut self) { self.release(); } } }
 
 /// One request the transport framed, read to its end.
 #[derive(Debug, Default)]
@@ -255,9 +251,7 @@ impl Tls {
 }
 
 impl std::fmt::Debug for Tls {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Tls(..)")
-    }
+    impl_one! { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("Tls(..)") } }
 }
 
 /// Standard security response headers (`telemetry.response_headers`: HSTS over TLS, `nosniff`).
@@ -492,36 +486,34 @@ pub fn serve<E: Exchange>(listeners: Vec<Listener>, exchange: Arc<E>) -> Result<
     let listeners_open = Arc::new(std::sync::atomic::AtomicUsize::new(workers));
     let mut threads = Vec::with_capacity(workers);
     let (ready_tx, ready_rx) = std::sync::mpsc::channel();
-    let abort_workers = |threads: Vec<std::thread::JoinHandle<()>>| {
-        let _ = accept_stop.send(true);
-        let _ = stop.send(true);
-        for t in threads {
+    let abort = |threads: Vec<std::thread::JoinHandle<()>>| {
+        let _ = (accept_stop.send(true), stop.send(true));
+        threads.into_iter().for_each(|t| {
             let _ = t.join();
-        }
+        });
     };
     for (n, share) in shares.into_iter().enumerate() {
-        let (exchange, accept_stopped, stopped, open, tx) = (
+        let (ex, a_s, s, o, tx) = (
             Arc::clone(&exchange),
             accept_stopped.clone(),
             stopped.clone(),
             Arc::clone(&listeners_open),
             ready_tx.clone(),
         );
-        let thread = match std::thread::Builder::new()
+        let thread = std::thread::Builder::new()
             .name(format!("busbar-worker-{n}"))
-            .spawn(move || worker(share, exchange, accept_stopped, stopped, open, tx))
-        {
-            Ok(thread) => thread,
+            .spawn(move || worker(share, ex, a_s, s, o, tx));
+        match thread {
+            Ok(t) => threads.push(t),
             Err(e) => {
-                abort_workers(threads);
+                abort(threads);
                 return Err(Refusal::new(BOOT_FATAL, format!("cannot start a worker: {e}")));
             }
-        };
-        threads.push(thread);
+        }
     }
     drop(ready_tx);
     if let Err(why) = collect_worker_ready(workers, &ready_rx) {
-        abort_workers(threads);
+        abort(threads);
         return Err(Refusal::new(BOOT_FATAL, why));
     }
     Ok(Running {
@@ -532,18 +524,17 @@ pub fn serve<E: Exchange>(listeners: Vec<Listener>, exchange: Arc<E>) -> Result<
     })
 }
 
-fn collect_worker_ready(
-    workers: usize,
-    ready_rx: &std::sync::mpsc::Receiver<Result<(), String>>,
-) -> Result<(), String> {
-    for _ in 0..workers {
-        match ready_rx.recv() {
-            Ok(Ok(())) => {}
-            Ok(Err(why)) => return Err(why),
-            Err(_) => return Err("worker stopped before confirming listener readiness".to_owned()),
+impl_one! {
+    fn collect_worker_ready(workers: usize, ready_rx: &std::sync::mpsc::Receiver<Result<(), String>>) -> Result<(), String> {
+        for _ in 0..workers {
+            match ready_rx.recv() {
+                Ok(Ok(())) => {}
+                Ok(Err(why)) => return Err(why),
+                Err(_) => return Err("worker stopped before confirming listener readiness".into()),
+            }
         }
+        Ok(())
     }
-    Ok(())
 }
 
 /// A background task the node runs off the data path (the health probers): one thread `name` with its own
@@ -617,33 +608,30 @@ fn worker<E: Exchange>(
     listeners_open: Arc<std::sync::atomic::AtomicUsize>,
     ready: std::sync::mpsc::Sender<Result<(), String>>,
 ) {
-    let runtime = match crate::rt::current_thread() {
-        Ok(rt) => rt,
-        Err(e) => {
-            listeners_open.fetch_sub(1, std::sync::atomic::Ordering::Release);
-            let _ = ready.send(Err(format!("cannot start a worker runtime: {e}")));
-            return;
-        }
+    let fail = |why: String| {
+        listeners_open.fetch_sub(1, std::sync::atomic::Ordering::Release);
+        let _ = ready.send(Err(why));
+    };
+    let Ok(runtime) = crate::rt::current_thread()
+        .map_err(|e| fail(format!("cannot start a worker runtime: {e}")))
+    else {
+        return;
     };
     let local = tokio::task::LocalSet::new();
     local.block_on(&runtime, async move {
-        let active = Rc::new(Cell::new(0usize));
-        let drained = Rc::new(tokio::sync::Notify::new());
+        let (active, drained) = (Rc::new(Cell::new(0usize)), Rc::new(tokio::sync::Notify::new()));
         let mut accept_handles: Vec<tokio::task::JoinHandle<()>> = Vec::with_capacity(share.len());
         for (socket, door) in share {
-            let listener = match TcpListener::from_std(socket) {
-                Ok(listener) => listener,
-                Err(e) => {
-                    for handle in accept_handles {
-                        handle.abort();
-                        let _ = handle.await;
-                    }
-                    listeners_open.fetch_sub(1, std::sync::atomic::Ordering::Release);
-                    let _ = ready.send(Err(format!("cannot register listener socket: {e}")));
-                    return;
+            let Ok(listener) = TcpListener::from_std(socket)
+                .map_err(|e| fail(format!("cannot register listener socket: {e}")))
+            else {
+                for handle in accept_handles {
+                    handle.abort();
+                    let _ = handle.await;
                 }
+                return;
             };
-            accept_handles.push(tokio::task::spawn_local(accept(
+            let task = accept(
                 listener,
                 door,
                 Arc::clone(&exchange),
@@ -651,7 +639,8 @@ fn worker<E: Exchange>(
                 stopped.clone(),
                 Rc::clone(&active),
                 Rc::clone(&drained),
-            )));
+            );
+            accept_handles.push(tokio::task::spawn_local(task));
         }
         let _ = ready.send(Ok(()));
         let _ = accept_stopped.wait_for(|stop| *stop).await;
@@ -784,11 +773,7 @@ impl Slot {
     impl_one! { fn take(gate: &Arc<Gate>) -> Option<Self> { gate.live.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| { (n < gate.max).then_some(n + 1) }).ok().map(|_| Self(Arc::clone(gate))) } }
 }
 
-impl Drop for Slot {
-    fn drop(&mut self) {
-        self.0.live.fetch_sub(1, Ordering::AcqRel);
-    }
-}
+impl Drop for Slot { impl_one! { fn drop(&mut self) { self.0.live.fetch_sub(1, Ordering::AcqRel); } } }
 
 struct OpenReq {
     req: Request,
@@ -1053,9 +1038,7 @@ struct InputBuf {
 }
 
 impl InputBuf {
-    fn is_empty(&self) -> bool {
-        self.buf.is_empty()
-    }
+    impl_one! { fn is_empty(&self) -> bool { self.buf.is_empty() } }
 
     fn stage(&mut self, incoming: &[u8]) -> Result<usize, &'static str> {
         if self.buf.is_empty() {
@@ -1706,11 +1689,7 @@ impl H2Shared {
 }
 
 struct H2Drop<F: FnMut()>(F);
-impl<F: FnMut()> Drop for H2Drop<F> {
-    fn drop(&mut self) {
-        (self.0)();
-    }
-}
+impl<F: FnMut()> Drop for H2Drop<F> { impl_one! { fn drop(&mut self) { (self.0)(); } } }
 
 struct H2Answer {
     shared: Rc<RefCell<H2Shared>>,
@@ -2153,11 +2132,7 @@ impl std::fmt::Display for DialError {
     }
 }
 
-impl From<String> for DialError {
-    fn from(why: String) -> Self {
-        Self::Unreachable(why)
-    }
-}
+impl From<String> for DialError { impl_one! { fn from(why: String) -> Self { Self::Unreachable(why) } } }
 
 /// One upstream connection: a dialled socket (TLS over it for an `https` member) and its client transport
 /// session, carrying one exchange (one stream) at a time.
@@ -2676,9 +2651,7 @@ struct Signals;
 
 #[cfg(not(unix))]
 impl Signals {
-    fn new() -> std::io::Result<Self> {
-        Ok(Self)
-    }
+    impl_one! { fn new() -> std::io::Result<Self> { Ok(Self) } }
 
     async fn recv(&mut self) {
         let _ = tokio::signal::ctrl_c().await;

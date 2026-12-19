@@ -56,24 +56,11 @@ pub enum StoreError {
 }
 
 impl From<Failure> for StoreError {
-    fn from(failure: Failure) -> Self {
-        match failure {
-            Failure::Unknown(why) => Self::Unavailable(why),
-            Failure::Refused(code) => Self::Refused(code),
-            Failure::Corrupt => Self::Corrupt,
-        }
-    }
+    impl_one! { fn from(failure: Failure) -> Self { match failure { Failure::Unknown(why) => Self::Unavailable(why), Failure::Refused(code) => Self::Refused(code), Failure::Corrupt => Self::Corrupt } } }
 }
 
-/// rc1's `keys::framed`: `tag ‖ (u32 BE length ‖ part)*`.
-pub(crate) fn framed(tag: u8, parts: &[&[u8]]) -> Result<Vec<u8>, StoreError> {
-    let mut key = vec![tag];
-    for part in parts {
-        let len = u32::try_from(part.len()).map_err(|_| StoreError::Invalid)?;
-        key.extend_from_slice(&len.to_be_bytes());
-        key.extend_from_slice(part);
-    }
-    Ok(key)
+impl_one! {
+    pub(crate) fn framed(tag: u8, parts: &[&[u8]]) -> Result<Vec<u8>, StoreError> { let mut key = vec![tag]; for part in parts { key.extend_from_slice(&u32::try_from(part.len()).map_err(|_| StoreError::Invalid)?.to_be_bytes()); key.extend_from_slice(part); } Ok(key) }
 }
 
 /// rc1's `partition::namespace`.
@@ -110,33 +97,12 @@ pub struct Scope {
 }
 
 impl Scope {
-    fn new(owner: [u8; 16], instance: &str) -> Result<Self, StoreError> {
-        let len = u16::try_from(instance.len()).map_err(|_| StoreError::Invalid)?;
-        let mut scope = len.to_be_bytes().to_vec();
-        scope.extend_from_slice(instance.as_bytes());
-        Ok(Self { owner, scope })
-    }
-
     impl_one! {
-        /// `instance`'s scope in core's host-private namespace (rc1 `ScopedStore::host_private`).
+        fn new(owner: [u8; 16], instance: &str) -> Result<Self, StoreError> { let len = u16::try_from(instance.len()).map_err(|_| StoreError::Invalid)?; let mut scope = len.to_be_bytes().to_vec(); scope.extend_from_slice(instance.as_bytes()); Ok(Self { owner, scope }) }
         pub fn host_private(instance: &str) -> Result<Self, StoreError> { Self::new(HOST_RECORDS, instance) }
-        /// A plugin instance's records (rc1 `plugin_records::store::label`): `<len>:<stamp name>/<instance name>`.
         pub fn plugin(stamp: &str, instance: &str) -> Result<Self, StoreError> { Self::host_private(&format!("{}:{stamp}/{instance}", stamp.len())) }
-    }
-
-    /// The native namespace and the key prefix every record of `schema` here has.
-    fn frame(&self, schema: &str) -> Result<([u8; 16], Vec<u8>), StoreError> {
-        let namespace = partition(&self.owner, &[schema.as_bytes(), &self.scope]);
-        let mut prefix = framed(b'R', &[&self.owner, schema.as_bytes()])?;
-        prefix.extend_from_slice(&self.scope);
-        Ok((namespace, prefix))
-    }
-
-    /// The native address of record `key` of `schema` here.
-    pub fn address(&self, schema: &str, key: &[u8]) -> Result<([u8; 16], Vec<u8>), StoreError> {
-        let (namespace, mut at) = self.frame(schema)?;
-        at.extend_from_slice(key);
-        Ok((namespace, at))
+        fn frame(&self, schema: &str) -> Result<([u8; 16], Vec<u8>), StoreError> { let namespace = partition(&self.owner, &[schema.as_bytes(), &self.scope]); let mut prefix = framed(b'R', &[&self.owner, schema.as_bytes()])?; prefix.extend_from_slice(&self.scope); Ok((namespace, prefix)) }
+        pub fn address(&self, schema: &str, key: &[u8]) -> Result<([u8; 16], Vec<u8>), StoreError> { let (namespace, mut at) = self.frame(schema)?; at.extend_from_slice(key); Ok((namespace, at)) }
     }
 }
 
@@ -170,13 +136,7 @@ pub fn plugin_key(caller: Option<&[u8; 32]>, key: &[u8]) -> Vec<u8> {
     out
 }
 
-fn pack_envelope(ver: u8, expires_at: u64, body: &[u8]) -> SecureVec {
-    let mut out = SecureVec::default();
-    out.extend_from_slice(&[ver]);
-    out.extend_from_slice(&expires_at.to_be_bytes());
-    out.extend_from_slice(body);
-    out
-}
+impl_one! { fn pack_envelope(ver: u8, expires_at: u64, body: &[u8]) -> SecureVec { let mut out = SecureVec::default(); out.extend_from_slice(&[ver]); out.extend_from_slice(&expires_at.to_be_bytes()); out.extend_from_slice(body); out } }
 
 /// A stored plugin record opened (rc1 `opened`): `(expires_at, sealed, body)`; `None` for bytes no owner of the
 /// envelope wrote.
@@ -216,11 +176,7 @@ pub struct RowSeal {
     mac: SecureVec,
 }
 
-impl std::fmt::Debug for RowSeal {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("RowSeal(..)")
-    }
-}
+impl std::fmt::Debug for RowSeal { impl_one! { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("RowSeal(..)") } } }
 
 impl RowSeal {
     /// The seal under `label` of `at_rest_key` (at least 32 bytes).
@@ -255,15 +211,7 @@ impl RowSeal {
     }
 }
 
-/// rc1's `row_seal::framed`: each field as `u32 BE length ‖ field`.
-pub fn framed_fields(fields: &[&[u8]]) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    for field in fields {
-        out.extend_from_slice(&u32::try_from(field.len()).ok()?.to_be_bytes());
-        out.extend_from_slice(field);
-    }
-    Some(out)
-}
+impl_one! { pub fn framed_fields(fields: &[&[u8]]) -> Option<Vec<u8>> { let mut out = Vec::new(); for field in fields { out.extend_from_slice(&u32::try_from(field.len()).ok()?.to_be_bytes()); out.extend_from_slice(field); } Some(out) } }
 
 /// What a sealed plugin record's MAC binds (rc1 `sealed_binding` then `bound_at`): `record`, the stamp name, the
 /// instance name, the record's scope (`0` or `1 ‖ SHA-256(subject)`) and key, length-framed, then its expiry.
@@ -534,20 +482,9 @@ impl CoreStore {
     /// minted and its rows kept, so [`CoreStore::redrive`] re-sends the IDENTICAL attempt after an uncertain answer.
     /// The attempt holds its slot until it is dropped; dropped undecided, the slot goes back at the next sequence, so
     /// no later commit is read as this one.
-    pub fn commit_attempt(&self, ops: &[Op<'_>]) -> Result<Attempt<'_>, StoreError> {
-        let (conditions, writes) = rows_of(ops)?;
-        self.attempt(conditions, writes)
-    }
-
-    /// [`CoreStore::commit_attempt`] at native addresses (core's fixed-layout owners: the money writer): `conditions`
-    /// (namespace, key, the value it must hold, or `None` for absent) and `writes` (namespace, key, the value, or
-    /// `None` to delete).
-    pub(crate) fn commit_attempt_raw(
-        &self,
-        conditions: Vec<([u8; 16], Vec<u8>, Option<SecureVec>)>,
-        writes: Vec<([u8; 16], Vec<u8>, Option<SecureVec>)>,
-    ) -> Result<Attempt<'_>, StoreError> {
-        self.attempt(conditions, writes)
+    impl_one! {
+        pub fn commit_attempt(&self, ops: &[Op<'_>]) -> Result<Attempt<'_>, StoreError> { let (c, w) = rows_of(ops)?; self.attempt(c, w) }
+        pub(crate) fn commit_attempt_raw(&self, conditions: Vec<([u8; 16], Vec<u8>, Option<SecureVec>)>, writes: Vec<([u8; 16], Vec<u8>, Option<SecureVec>)>) -> Result<Attempt<'_>, StoreError> { self.attempt(conditions, writes) }
     }
 
     /// One send of `attempt`, identical every time (the same slot, sequence, operation and rows): its decision, or
@@ -878,16 +815,8 @@ impl CoreStore {
     }
 }
 
-/// A store verdict as the commit outcome callers see: a refused capacity is the budget refusal, anything else unknown is corrupt.
-fn outcome_of(verdict: Verdict) -> Result<Outcome, StoreError> {
-    match verdict {
-        Verdict::Applied => Ok(Outcome::Applied),
-        Verdict::ConditionConflict => Ok(Outcome::Conflict),
-        Verdict::CapacityRefused { .. } => Err(StoreError::Refused(
-            busbar_plugin_sdk::fail::refused::R_BUDGET,
-        )),
-        _ => Err(StoreError::Corrupt),
-    }
+impl_one! {
+    fn outcome_of(verdict: Verdict) -> Result<Outcome, StoreError> { match verdict { Verdict::Applied => Ok(Outcome::Applied), Verdict::ConditionConflict => Ok(Outcome::Conflict), Verdict::CapacityRefused { .. } => Err(StoreError::Refused(busbar_plugin_sdk::fail::refused::R_BUDGET)), _ => Err(StoreError::Corrupt) } }
 }
 
 /// A claim attempt kept across a cancelled or uncertain send: its identity (leased slot, sequence, operation, time
@@ -901,12 +830,7 @@ struct Parked {
 }
 
 impl std::fmt::Debug for Parked {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Parked")
-            .field("slot", &self.head.slot)
-            .field("seq", &self.head.seq)
-            .finish()
-    }
+    impl_one! { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.debug_struct("Parked").field("slot", &self.head.slot).field("seq", &self.head.seq).finish() } }
 }
 
 /// A kept attempt marked in flight; dropped (decided, uncertain or cancelled), it is free to be sent again.
@@ -916,12 +840,7 @@ struct Sending<'s> {
 }
 
 impl Drop for Sending<'_> {
-    fn drop(&mut self) {
-        let mut parked = crate::lock_of(self.parked);
-        if let Some(p) = parked.get_mut(&self.logical) {
-            p.sending = false;
-        }
-    }
+    impl_one! { fn drop(&mut self) { if let Some(p) = crate::lock_of(self.parked).get_mut(&self.logical) { p.sending = false; } } }
 }
 
 /// rc1's logical claim digest: SHA-256(`busbar.claim-attempt.v1` ‖ (u64 BE len ‖ owner, kind, token) ‖ expiry BE).

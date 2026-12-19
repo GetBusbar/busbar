@@ -48,15 +48,7 @@ pub(super) struct Assignment {
 }
 
 impl Assignment {
-    pub(super) fn bytes(self) -> Vec<u8> {
-        [
-            ASSIGNMENT_MAGIC.as_slice(),
-            &self.id.to_be_bytes(),
-            &self.epoch.to_be_bytes(),
-            &self.writer,
-        ]
-        .concat()
-    }
+    impl_one! { pub(super) fn bytes(self) -> Vec<u8> { [ASSIGNMENT_MAGIC.as_slice(), &self.id.to_be_bytes(), &self.epoch.to_be_bytes(), &self.writer].concat() } }
 
     pub(super) fn parse(bytes: &[u8]) -> Option<Self> {
         let value = Self {
@@ -83,14 +75,8 @@ impl_one! {
     fn plain(row: Option<&Option<SecureVec>>) -> Option<Vec<u8>> { row.and_then(Option::as_ref).map(|row| row.as_slice().to_vec()) }
 }
 
-/// A fence mark (rc1's `FenceMark`, `BBFENCE1 ‖ lease expiry ‖ sealed nodes ascending`, BE): the fenced writer's
-/// last lease expiry and its nodes sealed since.
-pub(super) fn fence_mark(lease_expires_ms: u64, sealed: &[u64]) -> Vec<u8> {
-    let mut out = [FENCE_MAGIC.as_slice(), &lease_expires_ms.to_be_bytes()].concat();
-    for id in sealed {
-        out.extend_from_slice(&id.to_be_bytes());
-    }
-    out
+impl_one! {
+    pub(super) fn fence_mark(lease_expires_ms: u64, sealed: &[u64]) -> Vec<u8> { let mut out = [FENCE_MAGIC.as_slice(), &lease_expires_ms.to_be_bytes()].concat(); for id in sealed { out.extend_from_slice(&id.to_be_bytes()); } out }
 }
 
 pub(super) fn parse_fence(bytes: &[u8]) -> Option<(u64, Vec<u64>)> {

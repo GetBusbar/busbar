@@ -62,13 +62,9 @@ pub(super) struct Entry {
 }
 
 /// An entry key's id as metering rows name it (rc1's `EntryId`): the first 12 bytes of its SHA-256, hex.
-pub(super) fn id(key: &[u8; 20]) -> String {
-    hex(busbar_crypto::sha256(key).get(..12).unwrap_or_default())
-}
-
-/// An entry key spelled in hex.
-pub(super) fn parse_key(text: &str) -> Option<[u8; 20]> {
-    unhex(text)
+impl_one! {
+    pub(super) fn id(key: &[u8; 20]) -> String { hex(busbar_crypto::sha256(key).get(..12).unwrap_or_default()) }
+    pub(super) fn parse_key(text: &str) -> Option<[u8; 20]> { unhex(text) }
 }
 
 fn unhex<const N: usize>(text: &str) -> Option<[u8; N]> {
@@ -353,25 +349,14 @@ impl Entry {
         (entry.until.is_none_or(|until| until > entry.from)).then_some(entry)
     }
 
-    fn opening(&self) -> bool {
-        self.author == Author::Opening
-            || matches!(&self.author, Author::Migrated(raw) if raw.contains(r#""opening":true"#))
-    }
-
-    fn amend(&self) -> bool {
-        matches!(self.author, Author::Amend(_))
-            || matches!(&self.author, Author::Migrated(raw) if raw.contains(r#""reason":""#))
-    }
-
-    fn covers(&self, at: u64) -> bool {
-        !self.voided && at >= self.from && self.until.is_none_or(|until| at < until)
+    impl_one! {
+        fn opening(&self) -> bool { self.author == Author::Opening || matches!(&self.author, Author::Migrated(raw) if raw.contains(r#""opening":true"#)) }
+        fn amend(&self) -> bool { matches!(self.author, Author::Amend(_)) || matches!(&self.author, Author::Migrated(raw) if raw.contains(r#""reason":""#)) }
+        fn covers(&self, at: u64) -> bool { !self.voided && at >= self.from && self.until.is_none_or(|until| at < until) }
     }
 }
 
-/// An entry's status row (rc1's `Status` of an entry complete when written).
-fn status(value: &[u8]) -> Vec<u8> {
-    status_of(value, false, "active", None)
-}
+impl_one! { fn status(value: &[u8]) -> Vec<u8> { status_of(value, false, "active", None) } }
 
 /// An entry's status row in `phase` (rc1's `Status`): `own` for an entry its writer activates itself, with its
 /// activation once authorized.
@@ -443,31 +428,11 @@ impl Book {
         Ok(book)
     }
 
-    fn head(&self) -> Option<[u8; 20]> {
-        self.entries.last().map(|entry| entry.key)
-    }
-
-    /// The one entry in force over the whole of `[from, until)` (rc1's `sole_entry_over`): the one in force at `from`,
-    /// reaching `until`, with no newer live entry over any of the window.
-    fn sole(&self, from: u64, until: u64) -> Option<&Entry> {
-        let base = self.at(from)?;
-        let reaches = base.until.is_none_or(|end| until <= end);
-        let outranked = self
-            .entries
-            .iter()
-            .any(|e| e.key > base.key && !e.voided && e.covers_any(from, until));
-        (reaches && !outranked).then_some(base)
-    }
-
-    /// The newest live entry covering instant `at` (ms; rc1's `entry_at`).
-    fn at(&self, at: u64) -> Option<&Entry> {
-        self.entries.iter().rev().find(|entry| entry.covers(at))
-    }
-
-    /// The era in force at `at` (ms): its effective start and the version a metering row names it by.
-    pub(super) fn era(&self, at: u64) -> Option<(u64, String)> {
-        self.at(at)
-            .map(|entry| (entry.from, format!("{VERSION_PREFIX}{}", id(&entry.key))))
+    impl_one! {
+        fn head(&self) -> Option<[u8; 20]> { self.entries.last().map(|entry| entry.key) }
+        fn sole(&self, from: u64, until: u64) -> Option<&Entry> { let base = self.at(from)?; let reaches = base.until.is_none_or(|end| until <= end); let outranked = self.entries.iter().any(|e| e.key > base.key && !e.voided && e.covers_any(from, until)); (reaches && !outranked).then_some(base) }
+        fn at(&self, at: u64) -> Option<&Entry> { self.entries.iter().rev().find(|entry| entry.covers(at)) }
+        pub(super) fn era(&self, at: u64) -> Option<(u64, String)> { self.at(at).map(|entry| (entry.from, format!("{VERSION_PREFIX}{}", id(&entry.key)))) }
     }
 
     /// The sheet of plane `plane` a metering row of era `version` is priced by at `wall` (ms; rc1's
@@ -489,10 +454,7 @@ impl Book {
         sheet_of(&chosen.sheet, plane).map(|sheet| (sheet, chosen.key))
     }
 
-    pub(super) fn sheet(&self, version: &str, wall: u64, plane: &str) -> Option<RateCard> {
-        self.sheet_with_key(version, wall, plane)
-            .map(|(sheet, _)| sheet)
-    }
+    impl_one! { pub(super) fn sheet(&self, version: &str, wall: u64, plane: &str) -> Option<RateCard> { self.sheet_with_key(version, wall, plane).map(|(sheet, _)| sheet) } }
 
     pub(super) fn at_boundary(&self, as_of: [u8; 20]) -> Option<Self> {
         self.entries.iter().any(|e| e.key == as_of).then(|| Self {
@@ -572,17 +534,9 @@ impl Book {
 }
 
 /// The keyset cursor rc1's admin mints for the history (`k1.ledger-rate-history..<hex of the last key's hex>`).
-pub(super) fn cursor(last: &str) -> String {
-    format!("k1.ledger-rate-history..{}", hex(last.as_bytes()))
-}
-
-/// The last key (hex) a cursor names; `None` for a cursor of another list or not one at all.
-pub(super) fn after(cursor: &str) -> Option<String> {
-    let encoded = cursor.strip_prefix("k1.ledger-rate-history..")?;
-    let bytes = busbar_plugin_sdk::codec::hex_decode(encoded.as_bytes())?;
-    String::from_utf8(bytes.as_slice().to_vec())
-        .ok()
-        .filter(|key| unhex::<20>(key).is_some())
+impl_one! {
+    pub(super) fn cursor(last: &str) -> String { format!("k1.ledger-rate-history..{}", hex(last.as_bytes())) }
+    pub(super) fn after(cursor: &str) -> Option<String> { let enc = cursor.strip_prefix("k1.ledger-rate-history..")?; let bytes = busbar_plugin_sdk::codec::hex_decode(enc.as_bytes())?; String::from_utf8(bytes.as_slice().to_vec()).ok().filter(|key| unhex::<20>(key).is_some()) }
 }
 
 /// One history row (rc1's `RateHistoryEntry`), from the entry as stored.
@@ -940,12 +894,8 @@ pub(super) fn correct(
 }
 
 /// A staged entry the history moved under, rebased onto the entry now in force at its start (its key kept).
-pub(super) fn rebase(entry: &mut Entry, book: &Book) {
-    let base = book.at(entry.from).filter(|base| base.key != entry.key);
-    entry.set = base
-        .map(|base| differing(&base.sheet, &entry.sheet))
-        .unwrap_or_default();
-    entry.base = base.map(|base| base.key);
+impl_one! {
+    pub(super) fn rebase(entry: &mut Entry, book: &Book) { let base = book.at(entry.from).filter(|b| b.key != entry.key); entry.set = base.map(|b| differing(&b.sheet, &entry.sheet)).unwrap_or_default(); entry.base = base.map(|b| b.key); }
 }
 
 /// The fields two stored rate cards differ in (rc1's `differing_fields`): per plane its `rate_card` and its `fees`.
@@ -1005,9 +955,7 @@ pub(super) fn amend(
 }
 
 impl Entry {
-    fn covers_any(&self, from: u64, until: u64) -> bool {
-        self.from < until && self.until.is_none_or(|end| from < end)
-    }
+    impl_one! { fn covers_any(&self, from: u64, until: u64) -> bool { self.from < until && self.until.is_none_or(|end| from < end) } }
 }
 
 /// Commits `entry` (rc1's `prepare` of an entry complete when written): its entry and status rows, absent before,

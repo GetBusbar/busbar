@@ -97,11 +97,7 @@ impl Answer {
         pub(crate) fn bad(reason: &'static str, message: impl Into<String>) -> Self { Self::refuse(400, reason, message) }
         pub(crate) fn unknown(message: impl Into<String>) -> Self { Self::refuse(404, "unknown_resource", message) }
         pub(crate) fn page(items: &[String]) -> Self { Self::page_with(items, None) }
-        pub(crate) fn page_with(items: &[String], next: Option<String>) -> Self {
-            let items = items.join(",");
-            let next = crate::opt_quote(next.as_deref());
-            Self::new(200, format!(r#"{{"items":[{items}],"next_cursor":{next}}}"#))
-        }
+        pub(crate) fn page_with(items: &[String], next: Option<String>) -> Self { Self::new(200, format!(r#"{{"items":[{}],"next_cursor":{}}}"#, items.join(","), crate::opt_quote(next.as_deref()))) }
         pub(crate) fn conflict(reason: &'static str, message: impl Into<String>) -> Self { Self::refuse(409, reason, message) }
         pub(crate) fn tagged(mut self, etag: String) -> Self { self.etag = Some(etag.into_boxed_str()); self }
     }
@@ -639,29 +635,9 @@ impl Admin {
         rlock(&self.live)
     }
 
-    /// The admin chain in force.
-    fn chain(&self) -> Arc<Chain> {
-        Arc::clone(&rlock(&self.chain))
-    }
-
-    #[cfg(test)]
-    fn route(&self, who: &Who, method: &str, route: &str, request: &Request) -> Answer {
-        busbar_host::rt::current_thread()
-            .expect("test rt")
-            .block_on(self.route_async(who, method, route, request))
-    }
-
-    /// Who the admin chain says the caller of `head` is, when it may use the admin API.
-    #[cfg(test)]
-    fn who(&self, head: Records<'_>) -> Option<Who> {
-        self.who_with(head, "", &[])
-    }
-
-    /// Who the admin chain says the caller of `request` is, threading live peer IP and mTLS leaf cert.
-    fn who_req(&self, request: &Request) -> Option<Who> {
-        let peer_text = request.peer.map(|ip| ip.to_string()).unwrap_or_default();
-        let peer_cert = request.tls_peer_cert.as_deref().unwrap_or(&[]);
-        self.who_with(Records::new(&request.head), &peer_text, peer_cert)
+    busbar_engine::impl_one! {
+        fn chain(&self) -> Arc<Chain> { Arc::clone(&rlock(&self.chain)) }
+        fn who_req(&self, request: &Request) -> Option<Who> { self.who_with(Records::new(&request.head), &request.peer.map(|ip| ip.to_string()).unwrap_or_default(), request.tls_peer_cert.as_deref().unwrap_or(&[])) }
     }
 
     fn who_with(&self, head: Records<'_>, peer: &str, tls_peer_cert: &[u8]) -> Option<Who> {
@@ -726,31 +702,23 @@ impl Admin {
     }
 
     /// The engine's ledger judges the group tree in force: taken again after a write published a generation.
-    fn meter_groups(&self) {
-        let (generation, ledger) = (self.groups.generation(), self.node.ledger());
-        if ledger.generation() != generation {
-            let (groups, frozen) = self.groups.metered();
-            ledger.govern(generation, groups, frozen);
-        }
+    #[cfg(test)]
+    fn route(&self, who: &Who, method: &str, route: &str, request: &Request) -> Answer {
+        busbar_host::rt::current_thread()
+            .expect("test rt")
+            .block_on(self.route_async(who, method, route, request))
     }
 
-    /// The config ETag of the generation in force (rc1's `"<deployment_id>.<config_generation>"`).
-    fn etag(&self) -> String {
-        let dep = busbar_host::deployment_id().unwrap_or_else(|| NO_DEPLOYMENT.to_owned());
-        format!("\"{dep}.{}\"", self.groups.generation())
+    #[cfg(test)]
+    fn who(&self, head: Records<'_>) -> Option<Who> {
+        self.who_with(head, "", &[])
     }
 
-    fn config_digest(&self) -> String {
-        hex(&busbar_crypto::sha256(self.live().source.0.as_bytes()))
-    }
-
-    /// rc1's `If-Match` precondition on a config write: absent or `*` passes; anything but the quoted config ETag in
-    /// force is refused.
-    fn precondition(&self, head: Records<'_>) -> Result<(), Answer> {
-        let req = self.live().require_if_match;
-        check_etag(header(head, "if-match"), req, "config", || {
-            Some(self.etag())
-        })
+    busbar_engine::impl_one! {
+        fn meter_groups(&self) { let (generation, ledger) = (self.groups.generation(), self.node.ledger()); if ledger.generation() != generation { let (groups, frozen) = self.groups.metered(); ledger.govern(generation, groups, frozen); } }
+        fn etag(&self) -> String { format!("\"{}.{}\"", busbar_host::deployment_id().unwrap_or_else(|| NO_DEPLOYMENT.to_owned()), self.groups.generation()) }
+        fn config_digest(&self) -> String { hex(&busbar_crypto::sha256(self.live().source.0.as_bytes())) }
+        fn precondition(&self, head: Records<'_>) -> Result<(), Answer> { check_etag(header(head, "if-match"), self.live().require_if_match, "config", || Some(self.etag())) }
     }
 
     /// `GET /info`: live `InfoView` with real deployment/node identity, Ed25519 engine identity proof,
@@ -793,10 +761,8 @@ impl Admin {
         )
     }
 
-    fn config(&self) -> String {
-        let (gen, dig) = (self.groups.generation(), quote(&self.config_digest()));
-        let cfg = &self.live().configured;
-        format!(r#"{{"version":1,"config_generation":{gen},"config_digest":{dig},{cfg}}}"#)
+    busbar_engine::impl_one! {
+        fn config(&self) -> String { format!(r#"{{"version":1,"config_generation":{},"config_digest":{},{}}}"#, self.groups.generation(), quote(&self.config_digest()), &self.live().configured) }
     }
 
     fn flush_auth_cache(&self, who: &Who, body: &[u8]) -> Answer {
@@ -1484,30 +1450,19 @@ fn refusal(answer: &Answer, id: &str) -> String {
     envelope(catalog, code, reason, message, id, details)
 }
 
-fn opt_quote(s: Option<&str>) -> String {
-    s.map_or_else(|| "null".to_owned(), quote)
+busbar_engine::impl_one! {
+    fn opt_quote(s: Option<&str>) -> String { s.map_or_else(|| "null".to_owned(), quote) }
+    pub(crate) fn object(body: &[u8]) -> Option<Value> { yaml::from_str::<Value>(std::str::from_utf8(body).ok()?).ok().filter(Value::is_mapping) }
+    fn hex(bytes: &[u8]) -> String { busbar_plugin_sdk::codec::hex_lower(bytes) }
+    pub(crate) fn make_cursor(prefix: &str, last: &str) -> String { format!("{prefix}{}", hex(last.as_bytes())) }
+    fn envelope(cat: &str, code: &str, rsn: &str, msg: &str, id: &str, det: Option<&str>) -> String { let retry = matches!(code, "unavailable" | "rate_limited"); format!(r#"{{"code":"{cat}","error":{{"code":"{code}","reason":{},"message":{},"request_id":"{id}","retryable":{retry},"details":{}}}}}"#, opt_quote((!rsn.is_empty()).then_some(rsn)), quote(msg), det.unwrap_or("{}")) }
+    fn configured(settled: &Settled) -> String { let mut out = String::from(r#""auth":{},"planes":["#); if let Some(inst) = busbar_engine::audit::first_plane_term() { let bag = settled.block_json(inst); if bag != "{}" { let _ = write!(out, r#"{{"instance":{},"settings":{bag}}}"#, quote(inst)); } } out.push_str(r#"],"providers":["#); for (n, p) in settled.providers.iter().enumerate() { let sep = if n == 0 { "" } else { "," }; let _ = write!(out, r#"{sep}{{"name":{},"protocol":{},"base_url":{}}}"#, quote(&p.name), quote(&p.protocol), quote(&p.base_url)); } let hooks = settled.hooks(); let h = hooks.iter().map(|h| quote(&h.name)).collect::<Vec<_>>().join(","); let g = hooks.iter().filter(|h| h.global).map(|h| quote(&h.name)).collect::<Vec<_>>().join(","); let _ = write!(out, r#"],"library":[],"hooks":[{h}],"global_hooks":[{g}],"reload_to_apply":[]"#); out }
 }
 
-/// Each item quoted, comma-joined (a JSON array body without its brackets).
 fn quoted_join<S: AsRef<str>>(items: &[S]) -> String {
-    items
-        .iter()
-        .map(|s| quote(s.as_ref()))
-        .collect::<Vec<_>>()
-        .join(",")
+    items.iter().map(|s| quote(s.as_ref())).collect::<Vec<_>>().join(",")
 }
 
-/// rc1's admin error envelope: the catalog code beside the error object.
-fn envelope(cat: &str, code: &str, rsn: &str, msg: &str, id: &str, det: Option<&str>) -> String {
-    let retry = matches!(code, "unavailable" | "rate_limited");
-    let r = opt_quote((!rsn.is_empty()).then_some(rsn));
-    let (m, d) = (quote(msg), det.unwrap_or("{}"));
-    format!(
-        r#"{{"code":"{cat}","error":{{"code":"{code}","reason":{r},"message":{m},"request_id":"{id}","retryable":{retry},"details":{d}}}}}"#
-    )
-}
-
-/// The raw bytes of the first `name` header (any case) of `head`.
 fn raw_header<'h>(head: Records<'h>, name: &str) -> Option<&'h [u8]> {
     head.flatten().find_map(|rec| {
         let (k, v) = (rec.tag == g::PAIR).then(|| rec.pair().ok())??;
@@ -1515,58 +1470,8 @@ fn raw_header<'h>(head: Records<'h>, name: &str) -> Option<&'h [u8]> {
     })
 }
 
-/// The value of the first `name` header (any case) of `head`.
 fn header<'h>(head: Records<'h>, name: &str) -> Option<&'h str> {
     raw_header(head, name).and_then(|v| std::str::from_utf8(v).ok())
-}
-
-/// A request body as one JSON object.
-pub(crate) fn object(body: &[u8]) -> Option<Value> {
-    let t = std::str::from_utf8(body).ok()?;
-    yaml::from_str::<Value>(t).ok().filter(Value::is_mapping)
-}
-
-/// `GET /config`'s members after `config_digest`: the plane instances and settings, the provider library and
-/// the lists this core does not populate yet.
-fn configured(settled: &Settled) -> String {
-    let mut out = String::from(r#""auth":{},"planes":["#);
-    if let Some(inst) = busbar_engine::audit::first_plane_term() {
-        let bag = settled.block_json(inst);
-        if bag != "{}" {
-            let _ = write!(out, r#"{{"instance":{},"settings":{bag}}}"#, quote(inst));
-        }
-    }
-    out.push_str(r#"],"providers":["#);
-    for (n, p) in settled.providers.iter().enumerate() {
-        let sep = if n == 0 { "" } else { "," };
-        let (pn, pp, pu) = (quote(&p.name), quote(&p.protocol), quote(&p.base_url));
-        let _ = write!(
-            out,
-            r#"{sep}{{"name":{pn},"protocol":{pp},"base_url":{pu}}}"#
-        );
-    }
-    let hooks = settled.hooks();
-    let hn: Vec<_> = hooks.iter().map(|h| quote(&h.name)).collect();
-    let gn: Vec<_> = hooks
-        .iter()
-        .filter(|h| h.global)
-        .map(|h| quote(&h.name))
-        .collect();
-    let (h, g) = (hn.join(","), gn.join(","));
-    let _ = write!(
-        out,
-        r#"],"library":[],"hooks":[{h}],"global_hooks":[{g}],"reload_to_apply":[]"#
-    );
-    out
-}
-
-/// Lower-case hex.
-fn hex(bytes: &[u8]) -> String {
-    busbar_plugin_sdk::codec::hex_lower(bytes)
-}
-
-pub(crate) fn make_cursor(prefix: &str, last: &str) -> String {
-    format!("{prefix}{}", hex(last.as_bytes()))
 }
 
 pub(crate) fn parse_page_query(

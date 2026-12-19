@@ -228,9 +228,7 @@ pub fn judge(settled: &Settled) -> Vec<String> {
 }
 
 /// One line on stderr in rc1's `LEVEL target: message` shape.
-fn say(level: &str, line: &str) {
-    eprintln!("{level:>5} busbar: core issuer: {line}");
-}
+busbar_engine::impl_one! { fn say(level: &str, line: &str) { eprintln!("{level:>5} busbar: core issuer: {line}"); } }
 
 /// The issuer of a deployment whose preconditions hold.
 pub struct Issuer {
@@ -261,11 +259,7 @@ pub struct Issuer {
     debug: bool,
 }
 
-impl std::fmt::Debug for Issuer {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Issuer")
-    }
-}
+impl std::fmt::Debug for Issuer { busbar_engine::impl_one! { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("Issuer") } } }
 
 /// The route audiences of `node`'s served routes, as the document binds them (`<term>.routes.<id>.audience`), in
 /// plane and document order, each once.
@@ -688,11 +682,7 @@ impl Door for Issuer {
         Some(Box::pin(self.through(method, target, request, None)))
     }
 
-    fn issues_for(&self, audience: &str) -> Option<&str> {
-        let resources = self.server.config().protected_resources.as_deref()?;
-        let served = resources.iter().any(|r| r == audience);
-        served.then_some(self.origin.as_str())
-    }
+    busbar_engine::impl_one! { fn issues_for(&self, audience: &str) -> Option<&str> { self.server.config().protected_resources.as_deref()?.iter().any(|r| r == audience).then_some(self.origin.as_str()) } }
 
     fn verify<'a>(
         &'a self,
@@ -708,9 +698,7 @@ impl Door for Issuer {
 }
 
 /// rc1's answer on an issuer path nothing serves.
-pub fn not_found() -> Opened {
-    json_opened(404, r#"{"error":"not_found"}"#)
-}
+busbar_engine::impl_one! { pub fn not_found() -> Opened { json_opened(404, r#"{"error":"not_found"}"#) } }
 
 /// rc1's `sweep_on_clock`: the store's lapsed records (and a registered client idle for a day) swept every
 /// [`SWEEP_EVERY`], off the request path, on a thread of its own that ends with the server's last holder (a reload's

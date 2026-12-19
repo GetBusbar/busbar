@@ -44,38 +44,15 @@ const TAKE_ATTEMPTS: usize = 8;
 /// refused twice for its size is halved.
 const CHUNK_ROWS: usize = 256;
 
-/// A framed key (rc1's `keys::framed`): the tag, then each part as its u32 BE length and its bytes.
-pub(super) fn framed(tag: u8, parts: &[&[u8]]) -> Vec<u8> {
-    let mut key = vec![tag];
-    for part in parts {
-        key.extend_from_slice(&u32::try_from(part.len()).unwrap_or(u32::MAX).to_be_bytes());
-        key.extend_from_slice(part);
-    }
-    key
-}
-
 impl_one! {
-    /// A key part read as text, or as a big-endian number.
+    pub(super) fn framed(tag: u8, parts: &[&[u8]]) -> Vec<u8> { let mut key = vec![tag]; for part in parts { key.extend_from_slice(&u32::try_from(part.len()).unwrap_or(u32::MAX).to_be_bytes()); key.extend_from_slice(part); } key }
     fn text(bytes: &[u8]) -> Option<String> { std::str::from_utf8(bytes).ok().map(str::to_owned) }
     fn number(bytes: &[u8]) -> Option<u64> { Some(u64::from_be_bytes(bytes.try_into().ok()?)) }
-    /// A row's value: `0x01 ‖ scale ‖ total (i128 BE)`.
     pub(super) fn encode_total(counter: &Counter, total: i128) -> Vec<u8> { [[1, counter.scale()].as_slice(), &total.to_be_bytes()].concat() }
-    /// `count` fees as `per_request` micro-units.
     fn fees(count: u32) -> i128 { i128::from(count) * 1_000_000 }
     fn whole(at: &json::Value, name: &str) -> Option<i128> { at.get(name).map_or(Some(0), |n| n.as_u64().map(i128::from)) }
-    /// rc1's horizon rule: the lifetime window 0 is never pruned; any other window strictly before `before` is.
     pub(super) fn expired(window: u64, before: u64) -> bool { window != 0 && window < before }
-}
-
-fn components(key: &[u8], tag: u8) -> Option<Vec<&[u8]>> {
-    let mut rest = key.strip_prefix(&[tag])?;
-    let mut parts = Vec::new();
-    while !rest.is_empty() {
-        let len = u32::from_be_bytes(rest.get(..4)?.try_into().ok()?) as usize;
-        parts.push(rest.get(4..4 + len)?);
-        rest = rest.get(4 + len..)?;
-    }
-    Some(parts)
+    fn components(key: &[u8], tag: u8) -> Option<Vec<&[u8]>> { let mut rest = key.strip_prefix(&[tag])?; let mut parts = Vec::new(); while !rest.is_empty() { let len = u32::from_be_bytes(rest.get(..4)?.try_into().ok()?) as usize; parts.push(rest.get(4..4 + len)?); rest = rest.get(4 + len..)?; } Some(parts) }
 }
 
 /// What one row counts (rc1's `Counter`).
@@ -90,27 +67,10 @@ pub(super) enum Counter {
 }
 
 impl Counter {
-    fn bytes(&self) -> Vec<u8> {
-        match self {
-            Self::Requests => b"R".to_vec(),
-            Self::Billable => b"B".to_vec(),
-            Self::Unit(name) => [b"U", name.as_bytes()].concat(),
-        }
-    }
-
-    fn parse(bytes: &[u8]) -> Option<Self> {
-        match bytes {
-            b"R" => Some(Self::Requests),
-            b"B" => Some(Self::Billable),
-            [b'U', name @ ..] if !name.is_empty() => {
-                Some(Self::Unit(std::str::from_utf8(name).ok()?.to_owned()))
-            }
-            _ => None,
-        }
-    }
-
-    fn scale(&self) -> u8 {
-        6 * u8::from(matches!(self, Self::Unit(_)))
+    impl_one! {
+        fn bytes(&self) -> Vec<u8> { match self { Self::Requests => b"R".to_vec(), Self::Billable => b"B".to_vec(), Self::Unit(name) => [b"U", name.as_bytes()].concat() } }
+        fn parse(bytes: &[u8]) -> Option<Self> { match bytes { b"R" => Some(Self::Requests), b"B" => Some(Self::Billable), [b'U', name @ ..] if !name.is_empty() => Some(Self::Unit(std::str::from_utf8(name).ok()?.to_owned())), _ => None } }
+        fn scale(&self) -> u8 { 6 * u8::from(matches!(self, Self::Unit(_))) }
     }
 }
 
@@ -169,25 +129,13 @@ impl Cell {
         canonical.then_some((cell, node))
     }
 
-    /// The plane instance, member and serving provider its lane meters (rc1's `metering_columns` read back).
-    pub(super) fn member(&self) -> (&str, &str, &str) {
-        match self.lane.split_once(LANE_SEP) {
-            Some((instance, member)) => (instance, member, &self.provider),
-            None => (&self.provider, &self.lane, ""),
-        }
+    impl_one! {
+        pub(super) fn member(&self) -> (&str, &str, &str) { match self.lane.split_once(LANE_SEP) { Some((instance, member)) => (instance, member, &self.provider), None => (&self.provider, &self.lane, "") } }
     }
 }
 
-pub(super) fn decode_total(counter: &Counter, bytes: &[u8]) -> Option<i128> {
-    let [1, scale, rest @ ..] = bytes else {
-        return None;
-    };
-    (*scale == counter.scale())
-        .then(|| rest.try_into().ok().map(i128::from_be_bytes))
-        .flatten()
-}
-
 impl_one! {
+    pub(super) fn decode_total(counter: &Counter, bytes: &[u8]) -> Option<i128> { let [1, scale, rest @ ..] = bytes else { return None; }; (*scale == counter.scale()).then(|| rest.try_into().ok().map(i128::from_be_bytes)).flatten() }
     fn index_key(day: u64) -> Vec<u8> { framed(b'P', &[&day.to_be_bytes()]) }
     fn index_value(day: u64) -> Vec<u8> { [[1].as_slice(), &day.to_be_bytes()].concat() }
 }
@@ -200,39 +148,16 @@ pub(super) struct Watermark {
 }
 
 impl Watermark {
-    pub(super) fn encode(self, node: u64) -> Vec<u8> {
-        [
-            [1].as_slice(),
-            &node.to_be_bytes(),
-            &self.seq.to_be_bytes(),
-            &self.digest,
-        ]
-        .concat()
-    }
-
-    pub(super) fn decode(node: u64, bytes: &[u8]) -> Option<Self> {
-        let number = |at: usize| Some(u64::from_be_bytes(bytes.get(at..at + 8)?.try_into().ok()?));
-        let sane = bytes.len() == 49 && bytes.first() == Some(&1) && number(1)? == node;
-        sane.then_some(Self {
-            seq: number(9)?,
-            digest: bytes.get(17..49)?.try_into().ok()?,
-        })
+    impl_one! {
+        pub(super) fn encode(self, node: u64) -> Vec<u8> { [[1].as_slice(), &node.to_be_bytes(), &self.seq.to_be_bytes(), &self.digest].concat() }
+        pub(super) fn decode(node: u64, bytes: &[u8]) -> Option<Self> { let number = |at: usize| Some(u64::from_be_bytes(bytes.get(at..at + 8)?.try_into().ok()?)); (bytes.len() == 49 && bytes.first() == Some(&1) && number(1)? == node).then_some(Self { seq: number(9)?, digest: bytes.get(17..49)?.try_into().ok()? }) }
     }
 }
 
 impl_one! {
     fn watermark_key(node: u64) -> Vec<u8> { framed(b'W', &[&node.to_be_bytes()]) }
-    /// Shared eligibility rule for metering and budgets: an unattempted refusal moves nothing;
-    /// a mid-session refusal (`attempts > 0`, e.g. budget cut) keeps the upstream cost already incurred.
     fn refused_unbilled(unit: &super::Unit) -> bool { matches!(unit.end, End::Refused(_)) && unit.attempts == 0 }
-}
-
-fn unit_lane_provider(unit: &super::Unit) -> (String, String) {
-    let member = unit.member.clone().unwrap_or_default();
-    match unit.provider.clone().filter(|p| !p.is_empty()) {
-        Some(provider) => (format!("{}{LANE_SEP}{member}", unit.instance), provider),
-        None => (member, unit.instance.clone()),
-    }
+    fn unit_lane_provider(unit: &super::Unit) -> (String, String) { let m = unit.member.clone().unwrap_or_default(); match unit.provider.clone().filter(|p| !p.is_empty()) { Some(p) => (format!("{}{LANE_SEP}{m}", unit.instance), p), None => (m, unit.instance.clone()) } }
 }
 
 fn make_cell(
@@ -308,11 +233,8 @@ pub(super) fn run_cells_of(unit: &super::Unit, classes: &[(String, u64)]) -> Vec
         .collect()
 }
 
-/// The budget bucket of group `name` at window word `per` (rc1's `group_bucket_id`), of the member set `scope` (kind, name)
-/// when its limit is scoped to one. A key's own bucket is its id.
-pub(crate) fn bucket_id(name: &str, per: &str, scope: Option<(&str, &str)>) -> String {
-    let scope = scope.map_or_else(String::new, |(kind, value)| format!("#{kind}:{value}"));
-    format!("group:{name}@{per}{scope}")
+impl_one! {
+    pub(crate) fn bucket_id(name: &str, per: &str, scope: Option<(&str, &str)>) -> String { format!("group:{name}@{per}{}", scope.map_or_else(String::new, |(k, v)| format!("#{k}:{v}"))) }
 }
 
 /// One usage cell (rc1's `UsageCell`): a budget bucket's window, its lane (empty for the bucket-level request and
@@ -365,10 +287,7 @@ impl Use {
         (family == USAGE.as_slice() && valid && cell.key(node) == key).then_some((cell, node))
     }
 
-    /// The plane instance and member of its lane (`("", "")` for a bucket-level counter).
-    pub(super) fn member(&self) -> (&str, &str) {
-        self.lane.split_once(LANE_SEP).unwrap_or(("", ""))
-    }
+    impl_one! { pub(super) fn member(&self) -> (&str, &str) { self.lane.split_once(LANE_SEP).unwrap_or(("", "")) } }
 }
 
 /// One row the writer keeps: a metering or a usage cell.
@@ -379,25 +298,10 @@ pub(super) enum Row {
 }
 
 impl Row {
-    fn counter(&self) -> &Counter {
-        match self {
-            Self::Meter(cell) => &cell.counter,
-            Self::Use(cell) => &cell.counter,
-        }
-    }
-
-    /// Its family and the time its partition and index row are keyed by.
-    fn family(&self) -> ([u8; 16], u64) {
-        match self {
-            Self::Meter(cell) => (METERING, cell.day),
-            Self::Use(cell) => (USAGE, cell.window),
-        }
-    }
-
-    /// Its partition: the family's, of its time.
-    fn namespace(&self) -> [u8; 16] {
-        let (family, time) = self.family();
-        partition(&family, &[&time.to_be_bytes()])
+    impl_one! {
+        fn counter(&self) -> &Counter { match self { Self::Meter(cell) => &cell.counter, Self::Use(cell) => &cell.counter } }
+        fn family(&self) -> ([u8; 16], u64) { match self { Self::Meter(cell) => (METERING, cell.day), Self::Use(cell) => (USAGE, cell.window) } }
+        fn namespace(&self) -> [u8; 16] { let (family, time) = self.family(); partition(&family, &[&time.to_be_bytes()]) }
     }
 
     fn key(&self, node: u64) -> Vec<u8> {

@@ -73,11 +73,7 @@ pub(crate) struct SignalHub {
     subs: Mutex<HashMap<Vec<u8>, Vec<SignalSub>>>,
 }
 
-impl std::fmt::Debug for SignalHub {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("SignalHub(..)")
-    }
-}
+impl std::fmt::Debug for SignalHub { impl_one! { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("SignalHub(..)") } } }
 
 impl SignalHub {
     pub(crate) fn register(self: &Arc<Self>, key: Vec<u8>, subject: Option<&str>) -> SignalGuard {
@@ -98,13 +94,9 @@ impl SignalHub {
         }
     }
 
-    pub(crate) fn signal(&self, flags: u32, key: &[u8], caller_subject: Option<&str>) {
-        let caller_only = flags & p::LK_CALLER != 0;
-        self.deliver(key, p::P_SIGNAL, key, caller_only.then_some(caller_subject));
-    }
-
-    pub(crate) fn broadcast(&self, key: &[u8], msg: &[u8], per_caller: Option<&str>) {
-        self.deliver(key, p::P_SIGNAL | p::P_TEXT, msg, per_caller.map(Some));
+    impl_one! {
+        pub(crate) fn signal(&self, flags: u32, key: &[u8], caller_subject: Option<&str>) { self.deliver(key, p::P_SIGNAL, key, (flags & p::LK_CALLER != 0).then_some(caller_subject)); }
+        pub(crate) fn broadcast(&self, key: &[u8], msg: &[u8], per_caller: Option<&str>) { self.deliver(key, p::P_SIGNAL | p::P_TEXT, msg, per_caller.map(Some)); }
     }
 
     fn deliver(
@@ -142,16 +134,7 @@ impl SignalHub {
         }
     }
 
-    fn unregister(&self, key: &[u8], id: u64) {
-        if let Ok(mut map) = self.subs.lock() {
-            if let Some(list) = map.get_mut(key) {
-                list.retain(|sub| sub.id != id);
-                if list.is_empty() {
-                    map.remove(key);
-                }
-            }
-        }
-    }
+    impl_one! { fn unregister(&self, key: &[u8], id: u64) { if let Ok(mut map) = self.subs.lock() { if let Some(list) = map.get_mut(key) { list.retain(|sub| sub.id != id); if list.is_empty() { map.remove(key); } } } } }
 }
 
 /// Active `DETACH` registration; unregisters automatically on drop.
@@ -168,11 +151,7 @@ impl SignalGuard {
     }
 }
 
-impl Drop for SignalGuard {
-    fn drop(&mut self) {
-        self.hub.unregister(&self.key, self.id);
-    }
-}
+impl Drop for SignalGuard { impl_one! { fn drop(&mut self) { self.hub.unregister(&self.key, self.id); } } }
 
 struct ChannelEntry {
     generation: u64,
@@ -202,29 +181,11 @@ pub(crate) struct ChannelHub {
     entries: Mutex<HashMap<ChanKey, ChannelEntry>>,
 }
 
-impl std::fmt::Debug for ChannelHub {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("ChannelHub(..)")
-    }
-}
+impl std::fmt::Debug for ChannelHub { impl_one! { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("ChannelHub(..)") } } }
 
-fn kill_child(child_arc: Option<Arc<Mutex<Option<Child>>>>) {
-    if let Some(mut c) = child_arc.and_then(|a| a.lock().ok()?.take()) {
-        let _ = c.kill();
-        let _ = c.wait();
-    }
-}
+impl_one! { fn kill_child(child_arc: Option<Arc<Mutex<Option<Child>>>>) { if let Some(mut c) = child_arc.and_then(|a| a.lock().ok()?.take()) { let _ = c.kill(); let _ = c.wait(); } } }
 
-impl Drop for ChannelHub {
-    fn drop(&mut self) {
-        if let Ok(mut map) = self.entries.lock() {
-            for (_, entry) in map.drain() {
-                drop(entry.writer);
-                kill_child(entry.child);
-            }
-        }
-    }
-}
+impl Drop for ChannelHub { impl_one! { fn drop(&mut self) { if let Ok(mut map) = self.entries.lock() { for (_, entry) in map.drain() { drop(entry.writer); kill_child(entry.child); } } } } }
 
 /// One session's attachment to a channel in [`ChannelHub`].
 pub(crate) struct Attachment {
@@ -1079,15 +1040,9 @@ impl ChannelHub {
             .map(f)
     }
 
-    fn mark_ready(&self, chan_key: &ChanKey, generation: u64, tail: Vec<u8>) {
-        self.with_entry(chan_key, generation, |entry| {
-            entry.greet_slot = None;
-            let _ = entry.ready_tx.send(Some(Ok(tail)));
-        });
-    }
-
-    fn push_ask(&self, chan_key: &ChanKey, generation: u64, slot: u64) {
-        self.with_entry(chan_key, generation, |entry| entry.ask_line.push_back(slot));
+    impl_one! {
+        fn mark_ready(&self, chan_key: &ChanKey, generation: u64, tail: Vec<u8>) { self.with_entry(chan_key, generation, |e| { e.greet_slot = None; let _ = e.ready_tx.send(Some(Ok(tail))); }); }
+        fn push_ask(&self, chan_key: &ChanKey, generation: u64, slot: u64) { self.with_entry(chan_key, generation, |e| e.ask_line.push_back(slot)); }
     }
 
     fn reap_if<'a>(
@@ -1121,12 +1076,8 @@ impl ChannelHub {
         kill_child(child_to_kill);
     }
 
-    fn release_waiter(&self, chan_key: &ChanKey, generation: u64) {
-        self.reap_if(chan_key, generation, |e| {
-            e.waiters = e.waiters.saturating_sub(1);
-            (e.slots.is_empty() && e.watch_count == 0 && e.waiters == 0)
-                .then_some("all channel attachments detached")
-        });
+    impl_one! {
+        fn release_waiter(&self, chan_key: &ChanKey, generation: u64) { self.reap_if(chan_key, generation, |e| { e.waiters = e.waiters.saturating_sub(1); (e.slots.is_empty() && e.watch_count == 0 && e.waiters == 0).then_some("all channel attachments detached") }); }
     }
 
     fn detach(&self, chan_key: &ChanKey, generation: u64, slot: u64, watch_only: bool) {
@@ -1146,9 +1097,7 @@ impl ChannelHub {
         });
     }
 
-    fn mark_dead(&self, chan_key: &ChanKey, generation: u64, why: &str) {
-        self.reap_if(chan_key, generation, |_| Some(why));
-    }
+    impl_one! { fn mark_dead(&self, chan_key: &ChanKey, generation: u64, why: &str) { self.reap_if(chan_key, generation, |_| Some(why)); } }
 }
 
 /// Maximum single line / event size for stdio, NDJSON, and SSE channel framers (4 MiB).

@@ -47,39 +47,12 @@ pub(crate) struct Held {
 }
 
 impl Held {
-    fn stub(at: u64, digest: [u8; 32], status: u16) -> Self {
-        Self {
-            at,
-            digest,
-            status,
-            body: String::new(),
-            fields: Vec::new(),
-        }
-    }
-
-    pub(crate) fn pending(at: u64, digest: [u8; 32]) -> Self {
-        Self::stub(at, digest, 0)
-    }
-
-    /// Sentinel status for an indeterminate/5xx write whose outcome cannot be proven applied or rolled back.
-    pub(crate) fn indeterminate(at: u64, digest: [u8; 32]) -> Self {
-        Self::stub(at, digest, 1)
-    }
-
-    pub(crate) fn from_answer(at: u64, digest: [u8; 32], answer: &Answer) -> Self {
-        Self {
-            at,
-            digest,
-            status: answer.status,
-            body: answer.body.to_string(),
-            fields: answer.fields.clone(),
-        }
-    }
-
-    pub(crate) fn replay(&self) -> Answer {
-        let mut answer = Answer::new(self.status, self.body.clone());
-        answer.fields.clone_from(&self.fields);
-        answer.with(REPLAYED, "true")
+    busbar_engine::impl_one! {
+        fn stub(at: u64, digest: [u8; 32], status: u16) -> Self { Self { at, digest, status, body: String::new(), fields: Vec::new() } }
+        pub(crate) fn pending(at: u64, digest: [u8; 32]) -> Self { Self::stub(at, digest, 0) }
+        pub(crate) fn indeterminate(at: u64, digest: [u8; 32]) -> Self { Self::stub(at, digest, 1) }
+        pub(crate) fn from_answer(at: u64, digest: [u8; 32], answer: &Answer) -> Self { Self { at, digest, status: answer.status, body: answer.body.to_string(), fields: answer.fields.clone() } }
+        pub(crate) fn replay(&self) -> Answer { let mut answer = Answer::new(self.status, self.body.clone()); answer.fields.clone_from(&self.fields); answer.with(REPLAYED, "true") }
     }
 }
 
@@ -328,20 +301,11 @@ pub(crate) struct By<'a> {
 }
 
 impl<'a> By<'a> {
-    /// `actor` deciding on `node` under `request`'s `Idempotency-Key` (an empty one is none).
-    pub(crate) fn of(node: &'a Node, actor: &'a str, request: &'a Request) -> Self {
-        let operation = header(Records::new(&request.head), "idempotency-key");
-        let operation = operation.filter(|key| !key.is_empty());
-        Self {
-            node,
-            actor,
-            operation,
-        }
+    busbar_engine::impl_one! {
+        pub(crate) fn of(node: &'a Node, actor: &'a str, request: &'a Request) -> Self { let operation = header(Records::new(&request.head), "idempotency-key").filter(|k| !k.is_empty()); Self { node, actor, operation } }
     }
 }
 
-/// What a decision was asked about, for its audit row (rc1's `DecisionAttempt`): the key, its instance, counterparty
-/// and item as resolved (empty while unresolved), and the digest the operator reviewed (`None`: never sighted).
 struct Asked<'a> {
     key: &'a str,
     instance: &'a str,
@@ -350,18 +314,9 @@ struct Asked<'a> {
     reviewed: Reviewed<'a>,
 }
 
-/// `text` as a JSON string, or null.
-fn opt(text: Option<&str>) -> String {
-    text.map_or_else(|| "null".to_owned(), quote)
-}
-
-/// The action and path a decision is audited under (a member approval is the book's approve decision).
-fn audited_as(approve: bool) -> (&'static str, &'static str) {
-    if approve {
-        ("trust_approve", "/api/v1/admin/trust/approve")
-    } else {
-        ("trust_revoke", "/api/v1/admin/trust/revoke")
-    }
+busbar_engine::impl_one! {
+    fn opt(text: Option<&str>) -> String { text.map_or_else(|| "null".to_owned(), quote) }
+    fn audited_as(approve: bool) -> (&'static str, &'static str) { if approve { ("trust_approve", "/api/v1/admin/trust/approve") } else { ("trust_revoke", "/api/v1/admin/trust/revoke") } }
 }
 
 /// One typed trust row (rc1's `trust_audit_row`: kind `core`, instance `trust`, the request's `Idempotency-Key`).

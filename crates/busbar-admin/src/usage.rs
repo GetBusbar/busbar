@@ -10,12 +10,8 @@ use busbar_plugin_sdk::records::Records;
 
 use crate::Answer;
 
-fn page_answer(res: Result<String, (&'static str, &'static str)>) -> Answer {
-    match res {
-        Ok(page) => Answer::new(200, page),
-        Err(("store_unavailable", m)) => Answer::refuse(503, "store_unavailable", m),
-        Err((reason, message)) => Answer::refuse(400, reason, message),
-    }
+busbar_engine::impl_one! {
+    fn page_answer(res: Result<String, (&'static str, &'static str)>) -> Answer { match res { Ok(page) => Answer::new(200, page), Err(("store_unavailable", m)) => Answer::refuse(503, "store_unavailable", m), Err((r, m)) => Answer::refuse(400, r, m) } }
 }
 
 /// `GET /audit/range` (its `query`): one page, which may be scanned from the node's journal.

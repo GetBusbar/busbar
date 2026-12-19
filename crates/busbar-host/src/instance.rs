@@ -44,9 +44,7 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 impl Image {
     /// The image's D_METHODS and D_FACTS masks (0 for one it does not state, or when describe fails).
-    pub fn masks(&self) -> (u64, u64) {
-        self.describe().map_or((0, 0), |items| masks(&items))
-    }
+    impl_one! { pub fn masks(&self) -> (u64, u64) { self.describe().map_or((0, 0), |items| masks(&items)) } }
 
     /// The listener slots (`listen`, `admin_listen`) this image serves as their transport (D_LISTENER_SLOT,
     /// judged by the SDK); empty for any other kind or a declaration the SDK refuses.
@@ -598,9 +596,7 @@ thread_local! {
     static ASKED: Cell<bool> = const { Cell::new(false) };
 }
 
-fn asked() {
-    ASKED.set(true);
-}
+impl_one! { fn asked() { ASKED.set(true); } }
 
 extern "C" fn clock(_: Ctx<'_>) -> u64 {
     asked();

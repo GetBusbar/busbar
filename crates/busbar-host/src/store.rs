@@ -54,11 +54,7 @@ pub struct Store {
     blocking: bool,
 }
 
-impl std::fmt::Debug for Store {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Store").field("info", &self.info).finish()
-    }
-}
+impl std::fmt::Debug for Store { impl_one! { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.debug_struct("Store").field("info", &self.info).finish() } } }
 
 macro_rules! store_call {
     ($self:expr, $op:ident, $req:expr) => {
@@ -171,9 +167,7 @@ impl Store {
         pub fn max_out(&self) -> usize { self.max_out }
     }
 
-    fn caller(&self) -> Caller<'_> {
-        caller_of(self.proxy.instance())
-    }
+    impl_one! { fn caller(&self) -> Caller<'_> { caller_of(self.proxy.instance()) } }
 
     /// A request buffer, `encode` written into it.
     fn request(

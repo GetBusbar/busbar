@@ -108,16 +108,9 @@ pub fn load_persisted_config_overlay(
     Ok(Some((text.to_owned(), legacy_prov)))
 }
 
-fn str_list(v: &Value) -> Option<Vec<String>> {
-    v.as_sequence()?
-        .iter()
-        .map(|i| i.as_str().map(str::to_owned))
-        .collect()
-}
-
-fn parse_admin_auth_overlay(bytes: &[u8]) -> Option<Vec<String>> {
-    let text = std::str::from_utf8(bytes).ok()?;
-    str_list(&yaml::from_str::<Value>(text).ok()?).filter(|v| !v.is_empty())
+busbar_engine::impl_one! {
+    fn str_list(v: &Value) -> Option<Vec<String>> { v.as_sequence()?.iter().map(|i| i.as_str().map(str::to_owned)).collect() }
+    fn parse_admin_auth_overlay(bytes: &[u8]) -> Option<Vec<String>> { str_list(&yaml::from_str::<Value>(std::str::from_utf8(bytes).ok()?).ok()?).filter(|v| !v.is_empty()) }
 }
 
 /// Loads a persisted `PUT /admin-auth` overlay from the configured store on boot, rebuilding the admin chain
@@ -163,17 +156,9 @@ fn build_chain(asked: &[&str], verifiers: &[crate::Verifier]) -> Result<Chain, S
         .map(Chain)
 }
 
-fn same_catalog(a: &str, b: &str) -> bool {
-    match (yaml::from_str::<Value>(a), yaml::from_str::<Value>(b)) {
-        (Ok(va), Ok(vb)) => yaml::same_tree(&va, &vb),
-        _ => a.trim() == b.trim(),
-    }
-}
-
-pub(crate) fn to_json(v: &Value) -> String {
-    let mut out = String::new();
-    busbar_config::load::json(v, &mut out);
-    out
+busbar_engine::impl_one! {
+    fn same_catalog(a: &str, b: &str) -> bool { match (yaml::from_str::<Value>(a), yaml::from_str::<Value>(b)) { (Ok(va), Ok(vb)) => yaml::same_tree(&va, &vb), _ => a.trim() == b.trim() } }
+    pub(crate) fn to_json(v: &Value) -> String { let mut out = String::new(); busbar_config::load::json(v, &mut out); out }
 }
 
 pub(crate) fn unknown_field<'a>(doc: &'a Value, allowed: &[&str]) -> Option<&'a str> {
@@ -196,10 +181,7 @@ fn names(chain: &Chain) -> Vec<String> {
         .collect()
 }
 
-/// A JSON array of strings.
-fn strings(items: &[String]) -> String {
-    format!("[{}]", crate::quoted_join(items))
-}
+busbar_engine::impl_one! { fn strings(items: &[String]) -> String { format!("[{}]", crate::quoted_join(items)) } }
 
 impl Admin {
     /// `GET /admin-auth`: the admin chain in force.
@@ -563,13 +545,9 @@ impl Admin {
     }
 }
 
-/// A configuration that does not settle: refused, nothing changed.
-fn invalid(why: String) -> Answer {
-    Answer::refuse(400, "invalid_config", why)
-}
-
-fn malformed_body() -> Answer {
-    Answer::refuse(400, "malformed_body", "expected a JSON object")
+busbar_engine::impl_one! {
+    fn invalid(why: String) -> Answer { Answer::refuse(400, "invalid_config", why) }
+    fn malformed_body() -> Answer { Answer::refuse(400, "malformed_body", "expected a JSON object") }
 }
 
 pub(crate) fn overlay_caches(doc: &Value, keys: &[&str]) -> (Value, Vec<(String, Value)>) {
@@ -586,21 +564,10 @@ pub(crate) fn overlay_caches(doc: &Value, keys: &[&str]) -> (Value, Vec<(String,
     (Value::Map(settings), hooks)
 }
 
-fn split_hook_route(route: &str) -> Option<(&str, Option<&str>)> {
-    let rest = route.strip_prefix("/hooks/").filter(|s| !s.is_empty())?;
-    Some(
-        rest.split_once('/')
-            .map_or((rest, None), |(n, s)| (n, Some(s))),
-    )
-}
-
-fn missing_hook(name: &str) -> Answer {
-    Answer::refuse(404, "not_found", format!("hook `{name}` not found"))
-}
-
-/// rc1's list of config refusals.
-fn listed(refusals: &[String]) -> String {
-    format!("config errors:\n  - {}", refusals.join("\n  - "))
+busbar_engine::impl_one! {
+    fn split_hook_route(route: &str) -> Option<(&str, Option<&str>)> { let rest = route.strip_prefix("/hooks/").filter(|s| !s.is_empty())?; Some(rest.split_once('/').map_or((rest, None), |(n, s)| (n, Some(s)))) }
+    fn missing_hook(name: &str) -> Answer { Answer::refuse(404, "not_found", format!("hook `{name}` not found")) }
+    fn listed(refusals: &[String]) -> String { format!("config errors:\n  - {}", refusals.join("\n  - ")) }
 }
 
 /// A configuration other than the one this node runs: refused, nothing changed.
@@ -723,11 +690,8 @@ pub(crate) const NO_BREAK: &str = "this engine's audit chain is append-only: no 
     recorded or served; nothing was changed";
 
 impl Admin {
-    /// `GET /config/settings` (`ConfigSettingsView`): the live root settings, a read (`applied: false`).
-    pub(crate) fn get_settings(&self) -> Answer {
-        let (v, s) = (self.groups.generation(), to_json(&rlock(&self.root_config)));
-        let body = format!(r#"{{"applied":false,"config_version":{v},"settings":{s}}}"#);
-        Answer::new(200, body)
+    busbar_engine::impl_one! {
+        pub(crate) fn get_settings(&self) -> Answer { let (v, s) = (self.groups.generation(), to_json(&rlock(&self.root_config))); Answer::new(200, format!(r#"{{"applied":false,"config_version":{v},"settings":{s}}}"#)) }
     }
 
     /// `GET /config/tree` (`ConfigTreeView`): the effective, merged generation in force, its sections `GET /config`'s
@@ -1210,12 +1174,9 @@ impl Admin {
     }
 }
 
-fn store_err(msg: &str, e: impl std::fmt::Debug) -> Answer {
-    Answer::refuse(503, "store_unavailable", format!("{msg}: {e:?}"))
-}
-
-fn overlay_scope() -> Result<Scope, Answer> {
-    Scope::host_private("admin-overlay").map_err(|e| store_err("invalid overlay scope", e))
+busbar_engine::impl_one! {
+    fn store_err(msg: &str, e: impl std::fmt::Debug) -> Answer { Answer::refuse(503, "store_unavailable", format!("{msg}: {e:?}")) }
+    fn overlay_scope() -> Result<Scope, Answer> { Scope::host_private("admin-overlay").map_err(|e| store_err("invalid overlay scope", e)) }
 }
 
 async fn read_overlay_key(store: &CoreStore, key: &[u8]) -> Result<Option<Vec<u8>>, Answer> {
@@ -1262,9 +1223,8 @@ enum OverlayOp<'a> {
     Clear,
 }
 
-fn encode_overlay_bundle(cfg: &str, prov: Option<&str>) -> Vec<u8> {
-    let (c, p) = (quote(cfg), crate::opt_quote(prov));
-    format!(r#"{{"__busbar_overlay_bundle":1,"config":{c},"providers":{p}}}"#).into_bytes()
+busbar_engine::impl_one! {
+    fn encode_overlay_bundle(cfg: &str, prov: Option<&str>) -> Vec<u8> { format!(r#"{{"__busbar_overlay_bundle":1,"config":{},"providers":{}}}"#, quote(cfg), crate::opt_quote(prov)).into_bytes() }
 }
 
 fn restart_required_reason(
@@ -1306,32 +1266,11 @@ fn restart_required_reason(
     }
 }
 
-fn settled_err(s: &busbar_config::Settled) -> Option<Answer> {
-    s.unset
-        .first()
-        .map(|n| invalid(format!("config.yaml: unset environment variable: {n}")))
-        .or_else(|| (!s.refusals.is_empty()).then(|| invalid(listed(&s.refusals))))
-}
-
-fn hooks_map_mut(doc: &mut Value) -> Option<&mut Vec<(Value, Value)>> {
-    doc.as_mapping_mut()
-        .and_then(|r| r.get_key_mut("hooks"))
-        .and_then(Value::as_mapping_mut)
-}
-
-fn ensure_map(v: &mut Value) -> Option<&mut Vec<(Value, Value)>> {
-    if !v.is_mapping() {
-        *v = Value::Map(Vec::new());
-    }
-    v.as_mapping_mut()
-}
-
-fn set_hook_in_doc(doc: &mut Value, name: &str, cfg: Value) {
-    if let Some(map) = ensure_map(doc)
-        .and_then(|r| ensure_map(r.entry_or_insert_with("hooks", || Value::Map(Vec::new()))))
-    {
-        map.insert_key(Value::Text(name.to_owned()), cfg);
-    }
+busbar_engine::impl_one! {
+    fn settled_err(s: &busbar_config::Settled) -> Option<Answer> { s.unset.first().map(|n| invalid(format!("config.yaml: unset environment variable: {n}"))).or_else(|| (!s.refusals.is_empty()).then(|| invalid(listed(&s.refusals)))) }
+    fn hooks_map_mut(doc: &mut Value) -> Option<&mut Vec<(Value, Value)>> { doc.as_mapping_mut().and_then(|r| r.get_key_mut("hooks")).and_then(Value::as_mapping_mut) }
+    fn ensure_map(v: &mut Value) -> Option<&mut Vec<(Value, Value)>> { if !v.is_mapping() { *v = Value::Map(Vec::new()); } v.as_mapping_mut() }
+    fn set_hook_in_doc(doc: &mut Value, name: &str, cfg: Value) { if let Some(map) = ensure_map(doc).and_then(|r| ensure_map(r.entry_or_insert_with("hooks", || Value::Map(Vec::new())))) { map.insert_key(Value::Text(name.to_owned()), cfg); } }
 }
 
 /// Puts hook `name` at place `at` (`None`: detaches it) of the `hooks:` list of `target` (dotted: `<section>`,
@@ -1372,19 +1311,9 @@ fn patch_hook_settings_in_doc(doc: &mut Value, name: &str, patch: &Value, replac
     true
 }
 
-fn settings_keys_json(cfg: &Value) -> String {
-    let mut keys: Vec<&str> = cfg
-        .map_of("settings")
-        .map(|m| m.iter().filter_map(|(k, _)| k.as_str()).collect())
-        .unwrap_or_default();
-    keys.sort();
-    crate::quoted_join(&keys)
-}
-
-/// A definition member's strings: each string of a list, or the member itself when it is one.
-fn strs_of(member: Option<&Value>) -> Vec<&str> {
-    let list = member.and_then(Value::as_sequence).into_iter().flatten();
-    list.chain(member).filter_map(Value::as_str).collect()
+busbar_engine::impl_one! {
+    fn settings_keys_json(cfg: &Value) -> String { let mut keys: Vec<&str> = cfg.map_of("settings").map(|m| m.iter().filter_map(|(k, _)| k.as_str()).collect()).unwrap_or_default(); keys.sort(); crate::quoted_join(&keys) }
+    fn strs_of(member: Option<&Value>) -> Vec<&str> { member.and_then(Value::as_sequence).into_iter().flatten().chain(member).filter_map(Value::as_str).collect() }
 }
 
 /// Renders one hook as the admin API's flat `HookView`: its definition as the runtime reads it

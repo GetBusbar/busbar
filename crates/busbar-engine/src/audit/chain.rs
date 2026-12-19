@@ -73,15 +73,7 @@ pub(super) struct Line {
 }
 
 impl Line {
-    /// Returns the cached published JSON text, or renders it from the journaled binary `body` on demand.
-    fn rendered_text(&self) -> Arc<str> {
-        if let Some(text) = &self.text {
-            return Arc::clone(text);
-        }
-        line_from_body(&self.body, self.at)
-            .and_then(|line| line.text)
-            .unwrap_or_else(|| Arc::from(""))
-    }
+    impl_one! { fn rendered_text(&self) -> Arc<str> { self.text.as_ref().map_or_else(|| line_from_body(&self.body, self.at).and_then(|l| l.text).unwrap_or_else(|| Arc::from("")), Arc::clone) } }
 }
 
 /// One page stamp: its journal position, the lines it vouches for, its kind, when it was signed, its signature and
@@ -282,26 +274,10 @@ impl Framer {
         }
     }
 
-    impl_one! { fn frame(&mut self, bytes: &[u8]) { self.hash.update(&length(bytes)); self.hash.update(bytes); } }
-
-    fn text(&mut self, name: &str, value: &str) {
-        self.frame(value.as_bytes());
-        if let Some(json) = &mut self.json {
-            if json.len() > 1 {
-                json.push(',');
-            }
-            let _ = write!(json, "{}:{}", quote(name), quote(value));
-        }
-    }
-
-    fn number(&mut self, name: &str, value: u64) {
-        self.frame(&value.to_be_bytes());
-        if let Some(json) = &mut self.json {
-            if json.len() > 1 {
-                json.push(',');
-            }
-            let _ = write!(json, r#"{}:"{value}""#, quote(name));
-        }
+    impl_one! {
+        fn frame(&mut self, bytes: &[u8]) { self.hash.update(&length(bytes)); self.hash.update(bytes); }
+        fn text(&mut self, name: &str, value: &str) { self.frame(value.as_bytes()); if let Some(json) = &mut self.json { if json.len() > 1 { json.push(','); } let _ = write!(json, "{}:{}", quote(name), quote(value)); } }
+        fn number(&mut self, name: &str, value: u64) { self.frame(&value.to_be_bytes()); if let Some(json) = &mut self.json { if json.len() > 1 { json.push(','); } let _ = write!(json, r#"{}:"{value}""#, quote(name)); } }
     }
 
     /// The link (positions 76 to 78), absorbed last, then the seal members rc1 prints after the fields: the line's
@@ -1720,18 +1696,9 @@ fn group(
     Some(())
 }
 
-fn member_text(f: &mut Framer, sep: &str, name: &str, value: &str) {
-    f.frame(value.as_bytes());
-    if let Some(json) = &mut f.json {
-        let _ = write!(json, "{sep}{}:{}", quote(name), quote(value));
-    }
-}
-
-fn member_num_end(f: &mut Framer, name: &str, value: u64) {
-    f.frame(&value.to_be_bytes());
-    if let Some(json) = &mut f.json {
-        let _ = write!(json, r#",{}:"{value}"}}"#, quote(name));
-    }
+impl_one! {
+    fn member_text(f: &mut Framer, sep: &str, name: &str, value: &str) { f.frame(value.as_bytes()); if let Some(json) = &mut f.json { let _ = write!(json, "{sep}{}:{}", quote(name), quote(value)); } }
+    fn member_num_end(f: &mut Framer, name: &str, value: u64) { f.frame(&value.to_be_bytes()); if let Some(json) = &mut f.json { let _ = write!(json, r#",{}:"{value}"}}"#, quote(name)); } }
 }
 
 /// A link line's content (rc1's journal body from the subject on) published as the line rc1's range read prints:

@@ -42,9 +42,7 @@ use crate::needs::Opening;
 pub use busbar_plugin_sdk::host_side::{answer::Answer, codec::auth::AuthIn};
 pub use busbar_plugin_sdk::transport::{ROLE_CLIENT, ROLE_SERVER};
 
-fn refused(msg: impl Into<String>) -> Refusal {
-    Refusal::new(PLUGIN_REFUSED, msg.into())
-}
+impl_one! { fn refused(msg: impl Into<String>) -> Refusal { Refusal::new(PLUGIN_REFUSED, msg.into()) } }
 
 fn describe_kind(image: &Image, kind: KindCode, label: &str) -> Result<Vec<u8>, Refusal> {
     if image.kind != kind {
@@ -90,9 +88,7 @@ fn make_caller<'a>(
 }
 
 /// A caller with an empty call stack ([`make_caller`] at `CallStack::default()`).
-fn root_caller(inst: &Instance, kind: KindCode, deadline: std::time::Instant) -> Caller<'_> {
-    make_caller(inst, kind, deadline, CallStack::default())
-}
+impl_one! { fn root_caller(inst: &Instance, kind: KindCode, deadline: std::time::Instant) -> Caller<'_> { make_caller(inst, kind, deadline, CallStack::default()) } }
 
 /// An opened transport instance: what a listener's sessions and the upstream dials begin on.
 pub struct Transport {
@@ -370,9 +366,7 @@ impl Session {
 
     /// Whether the session declared `S_MULTIPLEX` (carries multiplexed byte streams).
     #[must_use]
-    pub fn multiplex(&self) -> bool {
-        self.multiplex
-    }
+    impl_one! { pub fn multiplex(&self) -> bool { self.multiplex } }
 
     /// Hands the session the bytes read so far that it has not taken (empty = the peer closed).
     pub fn ingest(
