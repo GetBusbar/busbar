@@ -2921,4 +2921,79 @@ mod tests {
             "expected both tokens and named-unit caps in unit_caps, got: {usage}"
         );
     }
+
+    #[test]
+    fn usage_query_validates_window_and_as_of_and_reloads_evicted_history() {
+        let (store, _held) = crate::journal::fixture::store("m4-m14-usage-query");
+        let ledger = Ledger::new(
+            vec![(
+                "llm".into(),
+                RateCard {
+                    lanes: vec![("m".into(), vec![("input".into(), 10_000_000)])],
+                    fee_minor: 0,
+                    session_fee_minor: 0,
+                },
+            )],
+            Vec::new(),
+        );
+        let resolved = concat!(
+            r#"{"pools":{"fees":{"per_request":0,"per_session":0},"#,
+            r#""rate_card":{"m":{"input":10000000}}}}"#
+        )
+        .as_bytes();
+        let sheet = prices::stored_sheet(resolved).expect("sheet");
+        let book = prices::Book::default();
+        ledger.stage(&book, sheet, "boot");
+        let e1 = lock(&ledger.staged).remove(0);
+        let e1_hex = body::hex(&e1.key);
+        let mut unit_past = Unit {
+            instance: "llm".into(),
+            member: Some("m".into()),
+            key: Some("vk_m4".into()),
+            money: true,
+            status: 200,
+            arrived_ms: 86_400_000 + 5_000,
+            classes: vec![("input".into(), 1_000_000)],
+            ..Unit::default()
+        };
+        unit_past.request_fees = Some(0);
+        let mut writer = crate::journal::fixture::run(async {
+            assert!(prices::activate(&store, &book, &e1).await.expect("act"));
+            ledger.reprice(&store).await;
+            money::Writer::open(&store, ledger.node)
+                .await
+                .expect("writer")
+        });
+        ledger.latch.open(now_ms(), 60_000);
+        ledger.seal(unit_past);
+        let page = crate::journal::fixture::run(async {
+            ledger.money_tick(&mut writer).await;
+            assert!(ledger.state().live_meter.is_empty(), "historical partition evicted");
+            let future = (now_ms() / 1000 / DAY_S + 2) * DAY_S;
+            assert!(ledger
+                .usage_query(Some(&store), &format!("window={future}"), &|_| None)
+                .await
+                .is_err());
+            assert!(ledger
+                .usage_query(Some(&store), "window=86401", &|_| None)
+                .await
+                .is_err());
+            let bad_as_of = format!("as_of={}", "0".repeat(40));
+            assert!(ledger
+                .usage_query(Some(&store), &bad_as_of, &|_| None)
+                .await
+                .is_err());
+            ledger
+                .usage_query(
+                    Some(&store),
+                    &format!("window=86400&as_of={e1_hex}"),
+                    &|_| Some("m4".into()),
+                )
+                .await
+                .expect("historical window")
+        });
+        assert!(page.contains(r#""window":{"start":86400,"end":172800}"#), "{page}");
+        assert!(page.contains(&format!(r#""rate_card_version":"{e1_hex}""#)), "{page}");
+        assert!(page.contains(r#""spend_micros":10000"#), "{page}");
+    }
 }
