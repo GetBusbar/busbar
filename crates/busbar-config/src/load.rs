@@ -465,6 +465,22 @@ impl_one! {
 }
 
 /// Settles an in-memory planned 1.5.5 -> 1.6.0 config document for `path` without writing to disk.
+/// Removes removed 1.5.5 `notes:` fields from catalog entries (`true` when any changed).
+pub fn strip_legacy_catalog_notes(catalog: &mut Value) -> bool {
+    let Value::Map(entries) = catalog else {
+        return false;
+    };
+    let mut changed = false;
+    for (_, v) in entries.iter_mut() {
+        if let Value::Map(fields) = v {
+            if fields.remove_key("notes").is_some() {
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
 pub fn load_planned(
     path: &Path,
     text: String,
@@ -473,7 +489,14 @@ pub fn load_planned(
     read: String,
 ) -> Result<Settled, Refusal> {
     let doc = document(&text)?;
-    let (catalog, catalog_path) = resolve_catalog(path, &doc, None)?;
+    let (mut catalog, catalog_path) = resolve_catalog(path, &doc, None)?;
+    if let Ok(mut cat_doc) = yaml::from_str::<Value>(&catalog) {
+        if strip_legacy_catalog_notes(&mut cat_doc) {
+            if let Ok(cleaned) = yaml::to_string(&cat_doc) {
+                catalog = cleaned;
+            }
+        }
+    }
     let mut settled = settle(&doc, text, unset, &catalog, catalog_path)?;
     settled.migration.append(&mut report);
     settled.read = Source(read);

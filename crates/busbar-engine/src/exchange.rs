@@ -188,10 +188,9 @@ pub(crate) async fn run<R: Respond>(
     if served.is_ok() && client.error.is_none() {
         let _ = drain_output_gate(serving, serving.snapshot.term.as_str(), &mut client).await;
     }
-    if served.is_ok() && client.error.is_none() {
-        let _ = admit_run_usage(serving, &mut client);
-    }
-    if served.is_ok() && client.error.is_none() {
+    let clean = served.is_ok() && client.error.is_none();
+    finish_client_runs(&serving.works, clean, &mut client);
+    if clean && client.error.is_none() {
         client.settle().await;
     } else {
         client.writes.clear();
@@ -1037,10 +1036,11 @@ async fn exchange<'m, R: Respond>(
 
 impl_one! {
 /// Atomically admits and meters every staged `RunUsage` batch before effects or response completion (`E_END`).
-fn admit_run_usage<R: Respond>(serving: &Serving, client: &mut ToClient<'_, R>) -> Result<(), String> {
+fn admit_run_usage<R: Respond>(serving: &Serving, client: &mut ToClient<'_, R>) -> Result<(), String> { admit_run_usage_with(&serving.works, client) }
+fn admit_run_usage_with<R: Respond>(works: &crate::pipeline::WorkBook, client: &mut ToClient<'_, R>) -> Result<(), String> {
     let Some(ledger) = client.extra_plane_slots.0 else { client.pending_runs.clear(); return Ok(()); };
     while let Some((run_ref, run_classes)) = client.pending_runs.first().cloned() {
-        if ledger.try_admit_and_meter_run(|| apply_run_usage_classes(&serving.works, client.subject, &run_ref, run_classes, &client.unit)).is_err() {
+        if ledger.try_admit_and_meter_run(|| apply_run_usage_classes(works, client.subject, &run_ref, run_classes, &client.unit)).is_err() {
             client.pending_runs.clear();
             client.billing_unavailable = true;
             let why = "money billing durability unavailable".to_owned();
@@ -1050,6 +1050,14 @@ fn admit_run_usage<R: Respond>(serving: &Serving, client: &mut ToClient<'_, R>) 
         client.pending_runs.remove(0);
     }
     Ok(())
+}
+/// Admits staged `RunUsage` before clearing non-billing writes when `served` failed after disconnect accounting (`H2`).
+fn finish_client_runs<R: Respond>(works: &crate::pipeline::WorkBook, ok: bool, client: &mut ToClient<'_, R>) {
+    let _ = admit_run_usage_with(works, client);
+    if !ok {
+        client.writes.clear();
+        client.pending_runs.clear();
+    }
 }
 
 fn refuse_exhausted<R: Respond>((plane, session, buf, client): (&Plane, &mut SessionHandle, &mut HostOut, &mut ToClient<'_, R>), over: &crate::audit::Refused) {
@@ -3404,7 +3412,11 @@ async fn exchanges<R: Respond>(
                     // already spent (its estimate where the final usage never came) before the exchange ends.
                     if flushed.is_err() {
                         let p = (p::FROM_CORE, p::P_CLIENT_GONE);
-                        let _ = relay.feed_from(plane, session, buf, client, p, &[]);
+                        if relay.feed_from(plane, session, buf, client, p, &[]).is_ok()
+                            && !client.pending_runs.is_empty()
+                        {
+                            let _ = admit_run_usage(serving, client);
+                        }
                     }
                     flushed?;
                 } else if let Some(st) = standing.as_ref() {
