@@ -795,23 +795,10 @@ fn sanitize_providers_file(
     let Some(raw) = raw_opt else {
         return Ok(None);
     };
-    let Ok(catalog) = busbar_plugin_sdk::yaml::from_str::<Value>(raw) else {
+    let Ok(mut catalog) = busbar_plugin_sdk::yaml::from_str::<Value>(raw) else {
         return Ok(None);
     };
-    let Value::Map(entries) = catalog else {
-        return Ok(None);
-    };
-    let mut changed = false;
-    let mut cleaned = Vec::with_capacity(entries.len());
-    for (k, mut v) in entries {
-        if let Value::Map(ref mut fields) = v {
-            if fields.remove_key("notes").is_some() {
-                changed = true;
-            }
-        }
-        cleaned.push((k, v));
-    }
-    if !changed {
+    if !busbar_config::load::strip_legacy_catalog_notes(&mut catalog) {
         return Ok(None);
     }
     if env_override.is_some() {
@@ -823,7 +810,7 @@ fn sanitize_providers_file(
     }
     let out_name = "providers.busbar-1.6.yaml";
     let out_path = dir.join(out_name);
-    let rendered = busbar_plugin_sdk::yaml::to_string(&Value::Map(cleaned))
+    let rendered = busbar_plugin_sdk::yaml::to_string(&catalog)
         .map_err(|e| fatal(format!("CATALOG: cannot serialize cleaned catalog: {e}")))?;
     if let Some(root) = doc.as_mapping_mut() {
         root.insert_key(

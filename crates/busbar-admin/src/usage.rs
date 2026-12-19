@@ -77,7 +77,7 @@ pub(crate) async fn route(node: &Node, route: &str, request: &Request) -> Option
                     }
                 }
             }
-            return Some(page_answer(ledger.audit_checked(&eff)));
+            return Some(page_answer(ledger.audit_checked_async(&eff).await));
         }
         "/records" => {
             if let Some(raw) = crate::query_param(query, "wait") {
