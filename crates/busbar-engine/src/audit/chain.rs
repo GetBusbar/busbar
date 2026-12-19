@@ -975,7 +975,7 @@ impl Ledger {
 
     /// One money tick (rc1's money flusher): the cells sealed since the last are handed to the writer, which marks the
     /// latch with how long they are unsaved; a committed batch clears it.
-    async fn money_tick(&self, writer: &mut super::money::Writer<'_>) -> super::money::Tick {
+    pub(super) async fn money_tick(&self, writer: &mut super::money::Writer<'_>) -> super::money::Tick {
         let tick = writer
             .tick(|| {
                 let mut state = self.state();
@@ -985,6 +985,26 @@ impl Ledger {
             .await;
         if tick == super::money::Tick::Committed {
             self.latch.committed(now_ms());
+        }
+        if matches!(
+            tick,
+            super::money::Tick::Committed | super::money::Tick::Idle
+        ) {
+            let now = now_ms() / 1000;
+            let today = now - now % 86_400;
+            let windows = self.budget_windows(now);
+            let cutoff = writer.evict_inactive(today, &windows);
+            let mut state = self.state();
+            let pending_floor = state
+                .pending
+                .keys()
+                .filter_map(|r| match r {
+                    super::money::Row::Meter(c) if c.day < cutoff => Some(c.day),
+                    _ => None,
+                })
+                .min()
+                .unwrap_or(cutoff);
+            state.live_meter.retain(|c, _| c.day >= pending_floor);
         }
         tick
     }

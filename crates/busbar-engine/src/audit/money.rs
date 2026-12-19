@@ -791,6 +791,24 @@ fn clamped<K: Ord>(sums: BTreeMap<K, i128>) -> BTreeMap<K, u128> {
         .collect()
 }
 
+pub(super) async fn hydrate_day(
+    store: &CoreStore,
+    day: u64,
+    own: u64,
+) -> Result<BTreeMap<Cell, u128>, String> {
+    let corrupt = || "a shared ledger row does not read".to_owned();
+    let mut meters = sum(
+        &family(store, METERING, b'N', &[day]).await?,
+        Cell::parse,
+        |cell| &cell.counter,
+        own,
+    )?;
+    for (key, value) in family(store, SHARED_METERING, b'M', &[day]).await? {
+        add(&mut meters, shared_meter(&key, &value).ok_or_else(corrupt)?)?;
+    }
+    Ok(clamped(meters))
+}
+
 /// BOOT'S READ (rc1's readers, one read at boot): the metering of day `day` and the budget cells of the windows
 /// `windows` (those current at boot; a key's lifetime window is 0), each the frozen shared base plus every node's rows,
 /// summed per cell. Rows of node `own` are left out: this node's own cells are the reader's from memory (rc1's
@@ -802,15 +820,7 @@ pub(super) async fn hydrate(
     own: u64,
 ) -> Result<(BTreeMap<Cell, u128>, BTreeMap<Use, u128>), String> {
     let corrupt = || "a shared ledger row does not read".to_owned();
-    let mut meters = sum(
-        &family(store, METERING, b'N', &[day]).await?,
-        Cell::parse,
-        |cell| &cell.counter,
-        own,
-    )?;
-    for (key, value) in family(store, SHARED_METERING, b'M', &[day]).await? {
-        add(&mut meters, shared_meter(&key, &value).ok_or_else(corrupt)?)?;
-    }
+    let meters = hydrate_day(store, day, own).await?;
     let mut uses = sum(
         &family(store, USAGE, b'N', windows).await?,
         Use::parse,
@@ -820,7 +830,7 @@ pub(super) async fn hydrate(
     for (key, value) in family(store, SHARED_USAGE, b'U', windows).await? {
         add(&mut uses, shared_use(&key, &value).ok_or_else(corrupt)?)?;
     }
-    Ok((clamped(meters), clamped(uses)))
+    Ok((meters, clamped(uses)))
 }
 
 fn add<K: Ord>(sums: &mut BTreeMap<K, i128>, cells: Vec<(K, i128)>) -> Result<(), String> {
@@ -1145,6 +1155,32 @@ impl<'s> Writer<'s> {
             self.mark = held.next;
             (self.unexplained, self.refusals) = (0, 0);
         }
+    }
+
+    /// Drops committed historical day partitions (`day < cutoff`) and inactive budget windows from
+    /// `self.own`, returning the minimum day `< today` still held or carried (or `today`).
+    pub(super) fn evict_inactive(&mut self, today: u64, active_windows: &[u64]) -> u64 {
+        let held = self.held.iter().flat_map(|h| h.deltas.keys());
+        let mut cutoff = today;
+        for row in self.carry.keys().chain(held) {
+            if let Row::Meter(c) = row {
+                cutoff = cutoff.min(c.day);
+            }
+        }
+        let live_win = |win: u64| {
+            win == 0
+                || active_windows.contains(&win)
+                || self
+                    .carry
+                    .keys()
+                    .chain(self.held.iter().flat_map(|h| h.deltas.keys()))
+                    .any(|r| matches!(r, Row::Use(u) if u.window == win))
+        };
+        self.own.retain(|row, _| match row {
+            Row::Meter(c) => c.day >= cutoff,
+            Row::Use(u) => live_win(u.window),
+        });
+        cutoff
     }
 
     /// Stopped for good: every cell the writer holds or carries is coded once with its change (BUSBAR-8036) so the

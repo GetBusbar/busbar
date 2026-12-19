@@ -67,7 +67,6 @@ pub(super) fn id(key: &[u8; 20]) -> String {
 }
 
 /// An entry key spelled in hex.
-#[cfg(test)]
 pub(super) fn parse_key(text: &str) -> Option<[u8; 20]> {
     unhex(text)
 }
@@ -472,17 +471,39 @@ impl Book {
     }
 
     /// The sheet of plane `plane` a metering row of era `version` is priced by at `wall` (ms; rc1's
-    /// `rate_card_for_raw_era`): the era's entry, or a newer amend covering `wall`. `None`: an era this history does
-    /// not hold (priced at the sheet in force).
-    pub(super) fn sheet(&self, version: &str, wall: u64, plane: &str) -> Option<RateCard> {
+    /// `rate_card_for_raw_era`): the era's entry, or a newer amend covering `wall`, plus the selected entry's key.
+    pub(super) fn sheet_with_key(
+        &self,
+        version: &str,
+        wall: u64,
+        plane: &str,
+    ) -> Option<(RateCard, [u8; 20])> {
         let wanted = version.strip_prefix(VERSION_PREFIX)?;
         let original = self.entries.iter().find(|entry| id(&entry.key) == wanted)?;
-        let amended = self
+        let chosen = self
             .entries
             .iter()
             .rev()
-            .find(|e| e.amend() && e.covers(wall) && e.key > original.key);
-        sheet_of(&amended.unwrap_or(original).sheet, plane)
+            .find(|e| e.amend() && e.covers(wall) && e.key > original.key)
+            .unwrap_or(original);
+        sheet_of(&chosen.sheet, plane).map(|sheet| (sheet, chosen.key))
+    }
+
+    pub(super) fn sheet(&self, version: &str, wall: u64, plane: &str) -> Option<RateCard> {
+        self.sheet_with_key(version, wall, plane)
+            .map(|(sheet, _)| sheet)
+    }
+
+    pub(super) fn at_boundary(&self, as_of: [u8; 20]) -> Option<Self> {
+        self.entries.iter().any(|e| e.key == as_of).then(|| Self {
+            entries: self
+                .entries
+                .iter()
+                .filter(|e| e.key <= as_of)
+                .cloned()
+                .collect(),
+            generation: self.generation,
+        })
     }
 
     /// The spans each entry is the one in force over (rc1's `in_force`): every boundary of a live entry, each run of

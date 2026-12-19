@@ -920,9 +920,13 @@ impl Admin {
                     .or_else(|| planes::instances(&self.planes, &self.node.servings(), m, r))
                     .or_else(|| control::kinds(&self.instances, self.started_at_ms, m, r))
                     .or_else(|| streams::open(&self.node, r, q, lei).filter(|_| read))
-                    .or_else(|| usage::route(&self.node, r, request).filter(|_| read))
                 {
                     return a;
+                }
+                if read {
+                    if let Some(a) = usage::route(&self.node, r, request).await {
+                        return a;
+                    }
                 }
                 if let Some(answer) = g.route(k, m, r, body) {
                     let ok = answer.status < 300;
