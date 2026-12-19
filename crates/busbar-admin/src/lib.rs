@@ -3244,6 +3244,98 @@ pub(crate) mod tests {
         assert_eq!(st, 200, "{usage}");
         assert!(usage.contains(&format!(r#""id":{},"name":null"#, quote(&del_id))), "{usage}");
     }
+
+    #[test]
+    fn delete_overlay_root_empty_matches_peer_boot_digest_and_config_clear_updates_desired_source() {
+        let rt = busbar_host::rt::current_thread().expect("rt");
+        let (store, _held) = crate::issuer::shared_tests::fixture::store("overlay-clear-parity");
+        let cfg = WriteConfig::new("limits:\n  request_body_read_timeout_secs: 15\n");
+        let base_yaml = cfg.source.as_str();
+        let settled = busbar_config::load::read_with(base_yaml, "", PathBuf::new()).expect("settled");
+        let signer = busbar_engine::tokens::Signer::of_secret(&[7; 32]).expect("signer");
+        let node = Arc::new(Node::default().storing(Some(Arc::clone(&store))).signing(signer));
+        let boot_ctx = BootOverlayContext {
+            disk_boot_source: base_yaml.to_owned(),
+            disk_boot_providers: None,
+            effective_providers: None,
+            root_settings_json: None,
+            expected_overlay_cfg: None,
+            expected_boot_gen: None,
+            transition_guard: None,
+            allow_digest_replace: true,
+        };
+        let a = Admin::try_new_boot(node, Chain(vec![Link::Keys]), &settled, "1.6.0", false, Some(boot_ctx))
+            .expect("boot admin")
+            .rebuilding(|cand| {
+                let s = busbar_engine::tokens::Signer::configured(cand).map_err(|e| vec![e])?;
+                let _ = s;
+                Ok((Vec::new(), busbar_engine::Chain(Vec::new()), Chain(vec![Link::Keys])))
+            });
+        let (_, tok) = mint(&a, Some("full"));
+
+        // 1) Persist a restart-only root override (`listen`), then clear it with DELETE /overlay/root.
+        let (st, put_b) = test_call(
+            &a,
+            &rt,
+            &tok,
+            "PUT",
+            "/api/v1/admin/config/settings",
+            br#"{"listen":"127.0.0.1:9090"}"#,
+        );
+        assert_eq!(st, 200, "{put_b}");
+        let (st, clr_b) = test_call(&a, &rt, &tok, "DELETE", "/api/v1/admin/overlay/root", b"");
+        assert_eq!(st, 200, "{clr_b}");
+        assert!(clr_b.contains(r#""cleared":true"#), "{clr_b}");
+
+        // A joining peer booting from base YAML with allow_digest_replace=false must accept the digest.
+        let loaded = control::load_persisted_config_overlay_raw(&store, base_yaml).expect("overlay raw");
+        assert!(loaded.overlay.is_none(), "empty overlay must be deleted");
+        let n_peer = Arc::new(
+            Node::default()
+                .storing(Some(Arc::clone(&store)))
+                .signing(busbar_engine::tokens::Signer::of_secret(&[7; 32]).expect("signer")),
+        );
+        let peer_ctx = BootOverlayContext {
+            disk_boot_source: base_yaml.to_owned(),
+            disk_boot_providers: None,
+            effective_providers: None,
+            root_settings_json: None,
+            expected_overlay_cfg: loaded.cfg_raw,
+            expected_boot_gen: loaded.gen_raw,
+            transition_guard: None,
+            allow_digest_replace: false,
+        };
+        Admin::try_new_boot(n_peer, Chain(vec![Link::Keys]), &settled, "1.6.0", false, Some(peer_ctx))
+            .expect("peer boot with identical base YAML must accept cleared overlay digest");
+
+        // 2) Apply a live document patch, then DELETE /overlay/config (changed-live branch),
+        // and verify a subsequent PUT /config/settings does not resurrect the cleared setting.
+        let (st, dp_b) = test_call(
+            &a,
+            &rt,
+            &tok,
+            "PUT",
+            "/api/v1/admin/config/settings",
+            br#"{"document_patch":{"set":{"/limits/request_body_read_timeout_secs":45}}}"#,
+        );
+        assert_eq!(st, 200, "{dp_b}");
+        let (st, del_cfg) = test_call(&a, &rt, &tok, "DELETE", "/api/v1/admin/overlay/config", b"");
+        assert_eq!(st, 200, "{del_cfg}");
+        let (st, after_s) = test_call(
+            &a,
+            &rt,
+            &tok,
+            "PUT",
+            "/api/v1/admin/config/settings",
+            br#"{"listen":"127.0.0.1:9092"}"#,
+        );
+        assert_eq!(st, 200, "{after_s}");
+        assert!(
+            !rlock(&a.desired_source).contains("45"),
+            "cleared live overlay setting 45 must not resurrect into desired_source: {}",
+            rlock(&a.desired_source)
+        );
+    }
     }
 }
 #[cfg(test)]

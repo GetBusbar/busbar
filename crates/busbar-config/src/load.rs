@@ -1101,4 +1101,45 @@ mod tests {
             std::time::Duration::from_secs(12)
         );
     }
+
+    #[test]
+    fn load_planned_normalizes_legacy_catalog_notes() {
+        let dir = std::env::temp_dir().join(format!(
+            "busbar-config-planned-notes-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let cfg = dir.join("config.yaml");
+        let cat = dir.join("providers.yaml");
+        std::fs::write(
+            &cat,
+            "openai:\n  protocol: openai\n  base_url: https://api.openai.com/v1\n  notes: legacy-note\n",
+        )
+        .expect("write cat");
+        let cfg_text = "config_version: 1\nproviders:\n  openai:\n    api_key: {env: OPENAI_KEY}\n";
+        let settled = load_planned(
+            &cfg,
+            cfg_text.to_owned(),
+            Vec::new(),
+            Vec::new(),
+            cfg_text.to_owned(),
+        )
+        .expect("planned config settles");
+        let cleaned = "openai:\n  protocol: openai\n  base_url: https://api.openai.com/v1\n";
+        let eff = read_with(
+            &settled.source.0,
+            cleaned,
+            dir.join("providers.busbar-1.6.yaml"),
+        )
+        .expect("cleaned catalog settles");
+        assert_eq!(eff.providers, settled.providers);
+        assert!(
+            !settled
+                .providers
+                .iter()
+                .any(|p| p.extra.contains_key("notes")),
+            "legacy notes must be stripped during planning"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

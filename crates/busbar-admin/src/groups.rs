@@ -1215,4 +1215,57 @@ groups:
             .expect("route");
         assert_eq!(bad_patch.status, 400, "{}", bad_patch.body);
     }
+
+    #[test]
+    fn transition_rollback_and_expired_recovery_fence_committed_notary_state_atomically() {
+        let (store, _held) = crate::issuer::shared_tests::fixture::store("atomic-tx-rollback");
+        let tx = begin_store_transition(&store, 7).expect("begin transition");
+
+        // Simulate committed notary state inside one of the snapshotted namespaces (`busbar.boot/busbar.node.v1`),
+        // then finalize the transition (`commit_store_transition`).
+        busbar_engine::store::run_sync(&store, |s| async move {
+            let boot_sc = Scope::host_private("busbar.boot").expect("boot scope");
+            assert_eq!(
+                s.commit(&[Op::Put {
+                    scope: &boot_sc,
+                    schema: "busbar.node.v1",
+                    key: b"committed",
+                    value: b"finalized-row",
+                }])
+                .await
+                .expect("put notary"),
+                Outcome::Applied
+            );
+            Ok::<_, String>(())
+        })
+        .expect("seed committed notary");
+        commit_store_transition(&store, &tx, None, &[], None, None).expect("commit transition");
+
+        // Both abort_store_transition and a racing recover_expired_transition (with expired timestamp)
+        // must fail or no-op atomically on the cleared transition fence WITHOUT deleting `committed`.
+        assert!(abort_store_transition(&store, &tx).is_err());
+        let (_, _, prev, stg, pn) = decode_tx(&tx.payload).expect("decode tx");
+        let expired_raw = encode_tx(
+            "deadbeef",
+            0,
+            [
+                prev[0].as_deref(),
+                prev[1].as_deref(),
+                prev[2].as_deref(),
+                prev[3].as_deref(),
+            ],
+            [stg[0].as_deref(), stg[1].as_deref(), stg[2].as_deref()],
+            &pn,
+        );
+        assert!(
+            recover_expired_transition(&store, &expired_raw).expect("recovery ignores lost fence")
+        );
+        let kept = host_get_sync(&store, "busbar.boot", "busbar.node.v1", b"committed")
+            .expect("read committed");
+        assert_eq!(
+            kept.as_deref(),
+            Some(&b"finalized-row"[..]),
+            "committed notary row must survive stale rollback"
+        );
+    }
 }
