@@ -230,10 +230,11 @@ impl Admin {
     pub(crate) async fn rollback(
         &self,
         who: &Who,
-        body: &[u8],
+        request: &busbar_host::carriers::Request,
         expected_gen: Option<u64>,
         meta: (Option<&str>, Option<&str>, Option<&str>, Option<bool>),
     ) -> Answer {
+        let body = request.body.as_slice();
         let bad_why = match object(body) {
             None => Some("expected a JSON object".to_owned()),
             Some(ref doc) => if let Some(k) = crate::control::unknown_field(doc, &["version"]) {
@@ -254,7 +255,7 @@ impl Admin {
             self.node.ledger().admin_config_meta_async("config.rollback", &resource, "rejected", &who.principal, None, meta).await;
             return unknown(version);
         };
-        let (gen, next) = match Box::pin(self.restore_hooks(&target.hooks, &target.global_hooks, expected_gen)).await {
+        let (gen, next) = match Box::pin(self.restore_hooks(&target.hooks, &target.global_hooks, Some(request), expected_gen)).await {
             Ok(v) => v,
             Err(refused) => {
                 let out = if crate::keys::is_indeterminate(&refused) { "degraded" } else { "rejected" };

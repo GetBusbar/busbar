@@ -78,7 +78,10 @@ pub(crate) fn self_test_passed() {
 pub type PlannedUpgrade = (String, Vec<String>, Vec<String>, String);
 pub type PlanUpgradeFn = fn(&Path, Option<&str>, bool) -> Result<Option<PlannedUpgrade>, Refusal>;
 
-pub type WriteBackFn = fn(&Path, bool, &str) -> Result<Option<(String, String)>, Refusal>;
+/// Committed migration write-back result: `(committed_config, committed_catalog, committed_catalog_path)`.
+pub type CommittedMigration = (String, String, std::path::PathBuf);
+/// Returns `Ok(Some(CommittedMigration))` when an unstamped config was atomically stamped, or `Ok(None)` otherwise.
+pub type WriteBackFn = fn(&Path, bool, &str) -> Result<Option<CommittedMigration>, Refusal>;
 
 /// 1.5.5 -> 1.6.0 config migration hooks supplied by the `busbar` binary entrypoints.
 #[derive(Clone, Copy)]

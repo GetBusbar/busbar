@@ -465,7 +465,7 @@ fn carry_acceptances(resolved: &Value, new: &mut Value) {
 }
 
 /// What boot read, as [`write_back`] compares it under the lock (rc1's plan digest, kept as the bytes): config.yaml's
-/// text, then the 1.5.5 overlay the plan of an unstamped `doc` folds.
+/// text, the 1.5.5 overlay the plan of an unstamped `doc` folds, and the resolved provider catalog path + bytes (`H38`).
 pub fn read_set(config: &Path, raw: &str, doc: &Value) -> String {
     let mut read = raw.to_owned();
     if !crate::upgrade::stamped(doc) {
@@ -473,6 +473,15 @@ pub fn read_set(config: &Path, raw: &str, doc: &Value) -> String {
             read.push('\0');
             let source = crate::upgrade::source(&overlay);
             read.push_str(&fs::read_to_string(source).unwrap_or_default());
+        }
+        let env_cat = busbar_config::retired::providers_path();
+        let named = doc.get("providers_file").and_then(Value::as_str);
+        let cat_path = resolve_catalog_path(config, env_cat.as_deref(), named);
+        read.push('\0');
+        read.push_str(&cat_path.to_string_lossy());
+        read.push('\0');
+        if let Ok(cat_text) = fs::read_to_string(&cat_path) {
+            read.push_str(&cat_text);
         }
     }
     read
@@ -894,7 +903,7 @@ pub fn write_back<S: Seal>(
     write_back_committed(config, config_only, read, open).map(|r| if r.is_some() { Wrote::Stamped } else { Wrote::Nothing })
 }
 
-/// Like [`write_back`], returning `Ok(Some((committed_config, committed_catalog)))` when stamped (`H37`).
+/// Like [`write_back`], returning `Ok(Some((committed_config, committed_catalog, committed_catalog_path)))` when stamped (`H37`/`H38`).
 #[cold]
 #[inline(never)]
 pub fn write_back_committed<S: Seal>(
@@ -902,7 +911,7 @@ pub fn write_back_committed<S: Seal>(
     config_only: bool,
     read: &str,
     open: impl FnOnce(&Path, &Path) -> Result<S, Refusal>,
-) -> Result<Option<(String, String)>, Refusal> {
+) -> Result<Option<(String, String, PathBuf)>, Refusal> {
     let key = || {
         std::env::var_os(RECOVERY_KEY_ENV).ok_or_else(|| {
             fatal(format!(
@@ -997,7 +1006,7 @@ pub fn write_back_committed<S: Seal>(
     seal_lifted_credentials(&mut new, config, &sealer)?;
     let stamped = crate::edit::patch(&text, &old, &new, Some(FORMAT))
         .map_err(|why| fatal(format!("VERIFY: {why}; nothing was written")))?;
-    busbar_config::load::read_with(&stamped, &check_cat_text, check_cat_path).map_err(|r| {
+    busbar_config::load::read_with(&stamped, &check_cat_text, check_cat_path.clone()).map_err(|r| {
         fatal(format!(
             "VERIFY: migrated config fails to parse: {r}; nothing was written"
         ))
@@ -1030,7 +1039,7 @@ pub fn write_back_committed<S: Seal>(
     if let Some((path, _)) = &overlay {
         retire_held(&sealer, path)?;
     }
-    Ok(Some((stamped, check_cat_text)))
+    Ok(Some((stamped, check_cat_text, check_cat_path)))
 }
 
 /// Seals any plaintext password lifted by `upgrade::provider_userinfo` into a `0o600` `.busbar-sealed` file beside
@@ -1393,7 +1402,9 @@ mod tests {
         let prior_key = std::env::var_os(RECOVERY_KEY_ENV);
         std::env::set_var("BUSBAR_PROVIDERS", "fleet-providers.yaml");
         std::env::set_var(RECOVERY_KEY_ENV, &key);
-        let res = write_back(&cfg, false, raw, |_, _| Ok(PassSeal));
+        let doc = busbar_config::load::document(raw).expect("doc");
+        let rs = read_set(&cfg, raw, &doc);
+        let res = write_back(&cfg, false, &rs, |_, _| Ok(PassSeal));
         match prior_prov {
             Some(v) => std::env::set_var("BUSBAR_PROVIDERS", v),
             None => std::env::remove_var("BUSBAR_PROVIDERS"),
