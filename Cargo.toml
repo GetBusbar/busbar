@@ -118,7 +118,7 @@ serde_json = { version = "1", features = ["arbitrary_precision"] }
 # YAML is serde-saphyr (YAML 1.2, forbid(unsafe_code)) behind `busbar_contract::yaml`, which pins
 # its options to 1.5.5's meaning; the untyped tree is ciborium's `Value` (ordered pairs, no unsafe).
 # busbar-contract's git consumers (the plugins) inherit both through these rows.
-serde-saphyr = { version = "2.1.1", default-features = false, features = ["deserialize", "serialize"] }
+serde-saphyr = { version = "3.1.0", default-features = false, features = ["deserialize", "serialize"] }
 ciborium = "0.2.2"
 # Names the failing node's path in a YAML error (`a.b[0].c: ...`), as serde_yaml did.
 serde_path_to_error = "0.1.20"
@@ -228,20 +228,6 @@ hyper = { git = "https://github.com/MattJackson/hyper", rev = "8ad13d0ffb92f7798
 # upstream: https://github.com/snapview/tungstenite-rs/pull/574
 # release: 0.30.1
 tungstenite = { git = "https://github.com/MattJackson/tungstenite-rs", rev = "357a1896b7bb87f4c446262d0cb48272de8c0c46" }
-# YAML: serde-saphyr and granit-parser carry busbar's opt-in serde_yaml-compatibility options
-# (null_scalars_as_text, lowercase_radix_prefixes_only, bom_inside_document_as_content), offered
-# upstream; forks of the exact published versions (2.2.0) plus those commits.
-# upstream: https://github.com/bourumir-wyngs/serde-saphyr/pull/282
-# upstream: https://github.com/bourumir-wyngs/serde-saphyr/pull/291
-# upstream: https://github.com/bourumir-wyngs/serde-saphyr/pull/294
-# upstream: https://github.com/bourumir-wyngs/serde-saphyr/pull/295
-# upstream: https://github.com/bourumir-wyngs/serde-saphyr/pull/296
-# upstream: pending null_scalars_as_text is not proposed yet; busbar_contract::yaml moves to the 3.0 option set
-# release: 3.0.0
-serde-saphyr = { git = "https://github.com/MattJackson/serde-saphyr", rev = "cda48920bb6a79b12fb9bc92164da5defe598782" }
-# upstream: https://github.com/bourumir-wyngs/granit-parser/pull/59
-# release: 3.0.0
-granit-parser = { git = "https://github.com/MattJackson/granit-parser", rev = "6597ae7f5622872c6e242af590342de05300d601" }
 # JSON (SERDE-NUMBERS r17 P0-P3): sonic-rs 0.5.11 plus exact numbers through foreign deserializers
 # (serde buffering, YAML) and an authenticated Value hand-off, offered upstream (cloudwego/sonic-rs).
 # upstream: https://github.com/cloudwego/sonic-rs/pull/278
