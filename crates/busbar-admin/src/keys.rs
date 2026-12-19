@@ -340,7 +340,6 @@ pub(crate) fn mint_issuing_audited(
     match minted {
         Ok((key, token, credential)) => {
             let _ = finish_pin(pin, keys, true);
-            groups.drain_pending_rollbacks(keys);
             if let (Some(gname), Some(gen)) = (group.as_ref().filter(|_| provision), provisioned_gen) {
                 if let Some(slot) = provisioned_out {
                     *slot = Some((gname.clone(), gen, true));
@@ -480,7 +479,6 @@ fn patch(
     if let Err(rb_err) = finish_pin(group_pin, keys, commit) {
         return rb_err;
     }
-    groups.drain_pending_rollbacks(keys);
     match changed {
         Ok(Some(Ok(key))) => Answer::new(200, view(&key, None)).tagged(key_etag(&key)),
         Ok(Some(Err(why))) => Answer::conflict("state_conflict", why),

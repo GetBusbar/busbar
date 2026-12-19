@@ -345,21 +345,15 @@ pub(super) struct Book {
 impl Book {
     impl_one! {
         fn reindex(&mut self) { self.by_id.clear(); self.amend_spans.clear(); for (i, e) in self.entries.iter().enumerate() { self.by_id.insert(e.id.clone(), i); } let mut evs: Vec<(u64, bool, usize)> = Vec::new(); for (i, e) in self.entries.iter().enumerate() { if !e.voided && e.amend() && e.until.is_none_or(|u| e.from < u) { evs.push((e.from, true, i)); if let Some(u) = e.until { evs.push((u, false, i)); } } } if evs.is_empty() { return; } evs.sort_unstable_by_key(|&(t, _, _)| t); let (mut active, mut heap, mut prev_t, mut prev_w, mut k) = (vec![false; self.entries.len()], BinaryHeap::new(), 0u64, None::<usize>, 0usize); while k < evs.len() { let t = evs[k].0; if let Some(w) = prev_w.filter(|_| t > prev_t) { if self.amend_spans.last().is_some_and(|l| l.1 == Some(prev_t) && l.2 == w) { if let Some(l) = self.amend_spans.last_mut() { l.1 = Some(t); } } else { self.amend_spans.push((prev_t, Some(t), w)); } } while k < evs.len() && evs[k].0 == t { let (_, on, ai) = evs[k]; active[ai] = on; if on { heap.push(ai); } k += 1; } while heap.peek().is_some_and(|&top| !active[top]) { heap.pop(); } prev_w = heap.peek().copied(); prev_t = t; } if let Some(w) = prev_w { if self.amend_spans.last().is_some_and(|l| l.1 == Some(prev_t) && l.2 == w) { if let Some(l) = self.amend_spans.last_mut() { l.1 = None; } } else { self.amend_spans.push((prev_t, None, w)); } } }
-        pub(super) fn load(rows: &[(Vec<u8>, Vec<u8>)]) -> Result<Self, String> { let corrupt = || "corrupt rate-card history row".to_owned(); let find = |tag: u8, key: &[u8]| rows.iter().find(|(at, _)| at.first() == Some(&tag) && at.get(1..21) == Some(key)).map(|(_, v)| v.as_slice()); let mut book = Self::default(); for (at, value) in rows.iter().filter(|(at, _)| at.first() == Some(&b'E')) { let key: [u8; 20] = at.get(1..).and_then(|k| k.try_into().ok()).ok_or_else(corrupt)?; let status = find(b'S', &key).ok_or_else(corrupt)?; if let Some(entry) = Entry::read(key, value, status)? { book.entries.push(entry); } } for (at, status) in rows.iter().filter(|(at, _)| at.first() == Some(&b'S')) { let key: [u8; 20] = at.get(1..).and_then(|k| k.try_into().ok()).ok_or_else(corrupt)?; if find(b'E', &key).is_none() { let state = json::parse_value(status).map_err(|_| corrupt())?; if state.get("phase").and_then(json::Value::as_str) == Some("active") { return Err(corrupt()); } } } book.entries.sort_by_key(|e| e.key); if let Some(winner) = book.entries.iter().position(Entry::opening) { book.entries.iter_mut().skip(winner + 1).filter(|e| e.opening()).for_each(|e| e.voided = true); } for (at, value) in rows.iter().filter(|(at, _)| at.first() == Some(&b'V')) { let rec = json::parse_value(value).map_err(|_| corrupt())?; let voided = rec.get("voided").and_then(json::Value::as_str).and_then(unhex::<20>); let target = book.entries.iter_mut().find(|e| Some(e.key) == voided && at.get(1..21) == Some(&e.key[..])); target.ok_or_else(corrupt)?.voided = true; } book.reindex(); Ok(book) }
+        pub(super) fn load(rows: &[(Vec<u8>, Vec<u8>)]) -> Result<Self, String> { let corrupt = || "corrupt rate-card history row".to_owned(); let (mut e_rows, mut s_rows, mut v_rows) = (Vec::new(), HashMap::<[u8; 20], &[u8]>::new(), Vec::new()); for (at, value) in rows { match at.first() { Some(&b'E') => { let key: [u8; 20] = at.get(1..).and_then(|k| k.try_into().ok()).ok_or_else(corrupt)?; e_rows.push((key, value.as_slice())); } Some(&b'S') => { let key: [u8; 20] = at.get(1..).and_then(|k| k.try_into().ok()).ok_or_else(corrupt)?; s_rows.insert(key, value.as_slice()); } Some(&b'V') => { let key: [u8; 20] = at.get(1..21).and_then(|k| k.try_into().ok()).ok_or_else(corrupt)?; v_rows.push((key, value.as_slice())); } _ => {} } } let mut book = Self::default(); let mut seen_e = std::collections::HashSet::with_capacity(e_rows.len()); for (key, value) in e_rows { let status = s_rows.get(&key).copied().ok_or_else(corrupt)?; seen_e.insert(key); if let Some(entry) = Entry::read(key, value, status)? { book.entries.push(entry); } } for (key, status) in s_rows { if !seen_e.contains(&key) { let state = json::parse_value(status).map_err(|_| corrupt())?; if state.get("phase").and_then(json::Value::as_str) == Some("active") { return Err(corrupt()); } } } book.entries.sort_by_key(|e| e.key); if let Some(winner) = book.entries.iter().position(Entry::opening) { book.entries.iter_mut().skip(winner + 1).filter(|e| e.opening()).for_each(|e| e.voided = true); } let key_idx: HashMap<[u8; 20], usize> = book.entries.iter().enumerate().map(|(i, e)| (e.key, i)).collect(); for (key, value) in v_rows { let rec = json::parse_value(value).map_err(|_| corrupt())?; let voided = rec.get("voided").and_then(json::Value::as_str).and_then(unhex::<20>); if voided != Some(key) { return Err(corrupt()); } let idx = *key_idx.get(&key).ok_or_else(corrupt)?; book.entries[idx].voided = true; } book.reindex(); Ok(book) }
         pub(super) fn has_version(&self, version: &str) -> bool { version.strip_prefix(VERSION_PREFIX).is_some_and(|w| self.by_id.contains_key(w)) }
         pub(super) fn resolve_ref(&self, version: &str, wall: u64, plane: &str) -> Option<(Option<&RateCard>, [u8; 20])> { let wanted = version.strip_prefix(VERSION_PREFIX)?; let orig_i = *self.by_id.get(wanted)?; let original = self.entries.get(orig_i)?; let pos = self.amend_spans.partition_point(|&(from, _, _)| from <= wall); let chosen = pos.checked_sub(1).and_then(|k| self.amend_spans.get(k)).filter(|&&(_, until, ai)| until.is_none_or(|u| wall < u) && ai > orig_i).and_then(|&(_, _, ai)| self.entries.get(ai)).unwrap_or(original); Some((chosen.card(plane), chosen.key)) }
         pub(super) fn at_boundary(&self, as_of: [u8; 20]) -> Option<Self> { self.entries.iter().any(|e| e.key == as_of).then(|| { let mut b = Self { entries: self.entries.iter().filter(|e| e.key <= as_of).cloned().collect(), by_id: HashMap::new(), amend_spans: Vec::new(), generation: self.generation }; b.reindex(); b }) }
-    }
-
-    impl_one! {
         fn head(&self) -> Option<[u8; 20]> { self.entries.last().map(|entry| entry.key) }
         fn sole(&self, from: u64, until: u64) -> Option<&Entry> { let base = self.at(from)?; let reaches = base.until.is_none_or(|end| until <= end); let outranked = self.entries.iter().any(|e| e.key > base.key && !e.voided && e.covers_any(from, until)); (reaches && !outranked).then_some(base) }
         pub(super) fn at(&self, at: u64) -> Option<&Entry> { self.entries.iter().rev().find(|entry| entry.covers(at)) }
         #[cfg(test)]
         pub(super) fn era(&self, at: u64) -> Option<(u64, String)> { self.at(at).map(|entry| (entry.from, format!("{VERSION_PREFIX}{}", id(&entry.key)))) }
-    }
-
-    impl_one! {
         pub(super) fn has_key(&self, key: [u8; 20]) -> bool { self.by_id.contains_key(&id(&key)) }
         pub(super) fn resolve_at_ref(&self, wall: u64, plane: &str) -> Option<(Option<&RateCard>, [u8; 20])> { self.at(wall).map(|chosen| (chosen.card(plane), chosen.key)) }
         #[cfg(test)]
@@ -590,8 +584,17 @@ fn sheet_row(out: &mut String, stored: &[u8]) {
     out.push_str(r#"],"measurements":[]}"#);
 }
 
-/// Every `busbar.prices1` row, every page; reuses `prev` without re-parsing when the Store generation is unchanged (M20).
+/// Every `busbar.prices1` row, every page; probes Store generation via single-row `H` scan before full scan (M20 + M24).
 pub(super) async fn read_cached(store: &CoreStore, prev: Option<&Arc<Book>>) -> Result<Arc<Book>, String> {
+    if let Some(existing) = prev.filter(|b| b.generation.is_some()) {
+        let probe = store
+            .scan_raw(PRICES, b"H", None)
+            .await
+            .map_err(|e| format!("the rate-card history: the store answered {e:?}"))?;
+        if Some(probe.generation) == existing.generation {
+            return Ok(Arc::clone(existing));
+        }
+    }
     let page = store
         .scan_all_raw(PRICES, &[])
         .await

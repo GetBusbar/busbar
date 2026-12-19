@@ -549,7 +549,7 @@ where
                 .map_err(|e| { let _ = ready_tx.send(Err(format!("cannot start {label} runtime: {e}"))); })
             else { return; };
             tokio::task::LocalSet::new().block_on(&runtime, async move {
-                for task in tasks() { tokio::task::spawn_local(task); }
+                for task in tasks() { tokio::task::spawn_local(task); } tokio::task::yield_now().await;
                 let _ = ready_tx.send(Ok(()));
                 let _ = stopped.wait_for(|stop| *stop).await;
             });

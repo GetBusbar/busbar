@@ -2038,7 +2038,7 @@ impl Keys {
     ) -> Result<Option<Result<Key, E>>, String> {
         let res = format!("key:{id}");
         self.mutate_guarded(
-            audit.map(|(l, a)| (l, action, res.as_str(), a)),
+            audit.map(|(l, a)| (l, action, res.as_str(), a, None)),
             guard,
             |rows, _, _| {
                 let Some(key) = rows
@@ -3230,13 +3230,19 @@ mod replay_and_adoption_tests {
         assert_eq!(rot2.rotation_count, 2);
         assert!(rot2.rotated_at >= rot1.rotated_at);
 
-        // Revoke and delete both clear `enabled` and survive state round-trip.
+        // Revoke and delete both clear `enabled` and survive actual state encode/decode round-trip.
         let revoked = keys.revoke(&k1.id).expect("revoke").expect("revoked key");
         assert!(revoked.revoked && !revoked.enabled);
         let (k2, _) = keys.mint(Mint { name: "d".into(), ..Mint::default() }).expect("mint 2");
         keys.delete_with(&k2.id, None).expect("delete");
         let got2 = keys.get(&k2.id).expect("tombstoned key");
         assert!(got2.deleted_at.is_some() && !got2.enabled);
+        let encoded = encode_state(&keys.list(), &[], &[], None).expect("encode state");
+        let (rt_keys, _, _) = decode_state(&encoded, &[], false).expect("decode state");
+        let rt1 = rt_keys.iter().find(|k| k.id == k1.id).expect("k1 round-trip");
+        assert!(rt1.revoked && !rt1.enabled && rt1.rotation_count == 2 && rt1.rotated_at.is_some());
+        let rt2 = rt_keys.iter().find(|k| k.id == k2.id).expect("k2 round-trip");
+        assert!(rt2.deleted_at.is_some() && !rt2.enabled);
 
         // Legacy persisted row with revoked:true, enabled:true normalizes to enabled:false on decode.
         let legacy = br#"{"keys":[{"id":"k_old","generation":"g1","revoked":true,"enabled":true,"rotation_count":3,"rotated_at":1234}],"revoked":[],"issued":[]}"#;
