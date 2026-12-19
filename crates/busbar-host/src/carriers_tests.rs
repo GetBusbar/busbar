@@ -534,3 +534,14 @@ fn background_waits_for_runtime_readiness_and_runs_task() {
     assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(true));
     running.stop();
 }
+
+#[test]
+fn background_reports_error_when_task_panics_on_first_poll() {
+    let err = background("test-bg-panic", || {
+        vec![Box::pin(async {
+            panic!("boom on first poll");
+        })]
+    })
+    .expect_err("first-poll panic must fail startup instead of hanging");
+    assert!(err.text.contains("failed before startup"), "{err}");
+}

@@ -26,6 +26,7 @@ const AUTHORITY: [u8; 16] = [3; 16];
 const OBSERVED_AT: u64 = 1_800_000_000;
 
 type Gate = (mpsc::Sender<()>, mpsc::Receiver<()>);
+type ScanHook = Box<dyn FnMut(&mut Kept) + Send>;
 
 /// What one store holds, and what it is told to do next.
 #[derive(Default)]
@@ -33,7 +34,9 @@ pub(crate) struct Kept {
     pub(crate) rows: BTreeMap<([u8; 16], Vec<u8>), Vec<u8>>,
     pub(crate) generation: u64,
     pub(crate) page_cap: Option<usize>,
-    pub(crate) on_scan: Option<Box<dyn FnMut(&mut Self) + Send>>,
+    pub(crate) on_scan: Option<ScanHook>,
+    pub(crate) stale_scans: usize,
+    pub(crate) first_page_scans: usize,
     verdicts: BTreeMap<(u32, u64), u32>,
     /// Commit answers still to withhold (a commit is sent three times before it is given up).
     pub(crate) lose: u32,
@@ -173,15 +176,16 @@ impl Store for Fixture {
             }
             (ns, prefix, after, limit, flags, req_gen)
         });
-        if after.is_some() {
-            if let Some(mut cb) = kept.on_scan.take() {
-                cb(&mut kept);
-            }
+        if after.is_none() {
+            kept.first_page_scans = kept.first_page_scans.saturating_add(1);
+        } else if let Some(mut cb) = kept.on_scan.take() {
+            cb(&mut kept);
         }
         if (flags & wire::SCAN_FLAG_GENERATION) != 0
             && (flags & wire::SCAN_FLAG_ALLOW_CHANGE) == 0
             && req_gen != kept.generation
         {
+            kept.stale_scans = kept.stale_scans.saturating_add(1);
             let mut reply = Reply::new();
             let done = wire::ScanDone {
                 code: wire::SCAN_STALE,
