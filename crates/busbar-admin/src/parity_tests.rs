@@ -35,15 +35,17 @@ fn admin(source: &str) -> Admin {
         admin_auth_lock: tokio::sync::Mutex::new(()),
         key_write_lock: std::sync::Mutex::new(()),
         boot_chain: RwLock::new(chain),
-        boot_source: String::new(),
+        boot_source: source.to_owned(),
+        desired_source: RwLock::new(source.to_owned()),
         live_providers: RwLock::new(String::new()),
         verifiers: RwLock::new(Vec::new()),
         groups: Groups::default(),
-        live: RwLock::new(Live {
+        live: RwLock::new(Arc::new(Live {
             source: busbar_config::Source(source.to_owned()),
             configured: String::from(r#""planes":[]"#),
             ..Live::default()
-        }),
+        })),
+        config_version: AtomicU64::new(0),
         providers_path: PathBuf::new(),
         rebuild: None,
         files: None,
