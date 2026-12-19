@@ -245,6 +245,24 @@ impl Chain {
         }
     }
 
+    /// Revalidates an already-admitted admin request without consuming a second replay claim (`M48`).
+    pub fn authenticate_for_recheck(
+        &self,
+        head: Records<'_>,
+        body: &[u8],
+        peer: &str,
+        tls_peer_cert: &[u8],
+        keys: &Keys,
+        signer: Option<&Option<crate::tokens::Signer>>,
+    ) -> Outcome {
+        let mut claim = None;
+        let outcome = self.walk(head, body, peer, tls_peer_cert, keys, signer, &mut claim);
+        match claim {
+            Some((_, _, _, kind, subject)) => key_outcome(keys, keys.issued_owner(kind, &subject)),
+            None => outcome,
+        }
+    }
+
     /// The data path's walk: an issued credential's replay claim awaits the Store, never blocking a worker.
     pub async fn authenticate_async(
         &self,
