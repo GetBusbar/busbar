@@ -360,7 +360,12 @@ fn a_hook_reads_with_the_config_etag_and_states_its_status_view() {
 #[test]
 fn a_hook_write_answers_the_hook_view() {
     let config = crate::tests::WriteConfig::new("");
-    let admin = admin(&config.source)
+    let settled = busbar_config::load::read(&config.source).expect("settled hook fixture");
+    let node = Arc::new(
+        Node::default()
+            .signing(busbar_engine::tokens::Signer::of_secret(&[7; 32]).expect("a signer")),
+    );
+    let admin = Admin::new(node, Chain(vec![Link::Keys]), &settled, "1.6.0", false)
         .rebuilding(|_| Ok((Vec::new(), Chain(vec![Link::Keys]), Chain(vec![Link::Keys]))));
     let op = who("op", "full", None);
     let view_of = |answer: &Answer| {
@@ -374,7 +379,7 @@ fn a_hook_write_answers_the_hook_view() {
     };
     let posted = br#"{"name":"h","config":{"module":"m","settings":{"a":1}}}"#;
     let created = call(&admin, &op, "POST", "/hooks", &[], posted);
-    assert_eq!(created.status, 201, "{}", created.body);
+    assert_eq!(created.status, 201, "{created:?}");
     view_of(&created);
     let upserted = call(&admin, &op, "POST", "/hooks", &[], posted);
     assert_eq!(upserted.status, 200, "{}", upserted.body);
