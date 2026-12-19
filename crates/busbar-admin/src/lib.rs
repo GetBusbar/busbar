@@ -3337,6 +3337,31 @@ pub(crate) mod tests {
         );
     }
     }
+
+    #[test]
+    fn project_public_config_preserves_pools_models() {
+        let src = concat!(
+            "config_version: 1\n",
+            "pools:\n",
+            "  models:\n",
+            "    interpref-model:\n",
+            "      provider: interpref\n",
+        );
+        let doc = yaml::from_str::<Value>(src).expect("yaml");
+        let projected = control::project_public_config(&doc, None);
+        let provider = projected
+            .get("pools")
+            .and_then(|p| p.get("definitions"))
+            .and_then(|d| d.get("models"))
+            .and_then(|m| m.get("interpref-model"))
+            .and_then(|e| e.str_of("provider"));
+        assert_eq!(
+            provider,
+            Some("interpref"),
+            "pools.models must project member names and providers: {}",
+            control::to_json(&projected)
+        );
+    }
 }
 #[cfg(test)]
 mod budget_tests;

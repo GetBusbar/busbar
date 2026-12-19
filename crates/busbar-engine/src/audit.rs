@@ -3042,4 +3042,182 @@ mod tests {
     #[test]
     fn scoped_monetary_budget_isolates_candidate_member_sets() { let mut lim_exp = Limit::new(Metric::Budget, 1, Some(Per::Day)); lim_exp.member_set = Some("expensive".into()); let mut lim_cheap = Limit::new(Metric::Budget, 1, Some(Per::Day)); lim_cheap.member_set = Some("cheap".into()); let ledger = Ledger::new( vec![( "llm".into(), RateCard { lanes: vec![ ("m-exp".into(), vec![("input".into(), 5_000_000)]), ("m-cheap".into(), vec![("input".into(), 1_000_000)]), ], fee_minor: 0, session_fee_minor: 0, }, )], vec![Group { name: "g".into(), parent: None, limits: vec![lim_exp, lim_cheap], }], ); ledger.set_expected(vec![("input".into(), 2)]); ledger.set_member_sets(vec![ ("expensive".into(), vec!["m-exp".into()]), ("cheap".into(), vec!["m-cheap".into()]), ]); let _h_exp = ledger.admit_for(Some("g"), Some("expensive"), true).expect("expensive fits once"); assert!(ledger.admit_for(Some("g"), Some("expensive"), true).is_err(), "second expensive hold blocked"); let _h_cheap = ledger.admit_for(Some("g"), Some("cheap"), true).expect("cheap set uses its own 2M lane estimate"); }
     }
+
+    #[test]
+    fn by_member_suppresses_zero_fee_row_and_keeps_positive_fee_row() {
+        use busbar_plugin_sdk::json::{self, JsonContainerTrait as _, JsonValueTrait as _};
+        let ledger = Ledger::new(
+            vec![(
+                "llm".into(),
+                RateCard {
+                    lanes: vec![("m1".into(), vec![("input".into(), 1_000)])],
+                    ..RateCard::default()
+                },
+            )],
+            Vec::new(),
+        );
+        ledger.seal(Unit {
+            arrived_ms: now_ms(),
+            instance: "llm".into(),
+            key: Some("vk_1".into()),
+            member: Some("m1".into()),
+            provider: Some("p1".into()),
+            money: true,
+            classes: vec![("input".into(), 1_000_000)],
+            request_fees: Some(1),
+            status: 200,
+            ..Unit::default()
+        });
+        let usage = ledger.usage(&|_| None);
+        let doc = json::parse_value(usage.as_bytes()).expect("usage json");
+        let rows = doc
+            .get("by_member")
+            .and_then(|v| v.as_array())
+            .expect("by_member array");
+        assert!(
+            rows.iter()
+                .any(|r| r.get("member").and_then(|m| m.as_str()) == Some("m1")),
+            "expected m1 row in by_member: {usage}"
+        );
+        assert!(
+            rows.iter()
+                .all(|r| r.get("member").and_then(|m| m.as_str()) != Some("")),
+            "zero-cost fee lane must not create phantom empty by_member row: {usage}"
+        );
+
+        let fee_ledger = Ledger::new(
+            vec![(
+                "llm".into(),
+                RateCard {
+                    lanes: vec![("m1".into(), vec![("input".into(), 1_000)])],
+                    fee_minor: 5,
+                    ..RateCard::default()
+                },
+            )],
+            Vec::new(),
+        );
+        fee_ledger.seal(Unit {
+            arrived_ms: now_ms(),
+            instance: "llm".into(),
+            key: Some("vk_1".into()),
+            member: Some("m1".into()),
+            provider: Some("p1".into()),
+            money: true,
+            classes: vec![("input".into(), 1_000_000)],
+            request_fees: Some(1),
+            status: 200,
+            ..Unit::default()
+        });
+        let fee_usage = fee_ledger.usage(&|_| None);
+        let fee_doc = json::parse_value(fee_usage.as_bytes()).expect("fee usage json");
+        let fee_rows = fee_doc
+            .get("by_member")
+            .and_then(|v| v.as_array())
+            .expect("fee by_member array");
+        let empty_row = fee_rows
+            .iter()
+            .find(|r| r.get("member").and_then(|m| m.as_str()) == Some(""))
+            .expect("positive fee attribution must remain visible on empty-member lane");
+        assert_eq!(
+            empty_row.get("spend_micros").and_then(|v| v.as_u64()),
+            Some(50_000),
+            "expected 5 minor units = 50_000 micros on fee row: {fee_usage}"
+        );
+    }
+
+    #[test]
+    fn budget_dried_handles_fresh_and_zero_priced_sessions() {
+        let group = Group {
+            name: "g".into(),
+            parent: None,
+            limits: vec![Limit::new(Metric::Budget, 100, Some(Per::Day))],
+        };
+        let ledger = Ledger::new(
+            vec![(
+                "llm".into(),
+                RateCard {
+                    lanes: vec![("m1".into(), vec![("input".into(), 1_000)])],
+                    ..RateCard::default()
+                },
+            )],
+            vec![group.clone()],
+        );
+        let fresh = Unit {
+            instance: "llm".into(),
+            money: true,
+            ..Unit::default()
+        };
+        assert!(!ledger.budget_dried(Some("g"), &fresh));
+        let zero_fee = Unit {
+            instance: "llm".into(),
+            money: true,
+            session_fees: 1,
+            ..Unit::default()
+        };
+        assert!(!ledger.budget_dried(Some("g"), &zero_fee));
+        let assigned_zero_fee = Unit {
+            instance: "llm".into(),
+            member: Some("unlisted-session".into()),
+            money: true,
+            session_fees: 1,
+            ..Unit::default()
+        };
+        assert!(!ledger.budget_dried(Some("g"), &assigned_zero_fee));
+        let unpriced = Unit {
+            instance: "llm".into(),
+            member: Some("unlisted-session".into()),
+            money: true,
+            classes: vec![("input".into(), 1_000_000)],
+            ..Unit::default()
+        };
+        assert!(ledger.budget_dried(Some("g"), &unpriced));
+        let fee_ledger = Ledger::new(
+            vec![(
+                "llm".into(),
+                RateCard {
+                    lanes: vec![("m1".into(), vec![("input".into(), 1_000)])],
+                    session_fee_minor: 100,
+                    ..RateCard::default()
+                },
+            )],
+            vec![group],
+        );
+        assert!(fee_ledger.budget_dried(Some("g"), &zero_fee));
+    }
+
+    #[test]
+    fn monetary_admission_refuses_unpriced_expected_class() {
+        let ledger = Ledger::new(
+            vec![(
+                "llm".into(),
+                RateCard {
+                    lanes: vec![("m1".into(), vec![("output".into(), 1_000)])],
+                    ..RateCard::default()
+                },
+            )],
+            vec![Group {
+                name: "g".into(),
+                parent: None,
+                limits: vec![Limit::new(Metric::Budget, 100, Some(Per::Day))],
+            }],
+        );
+        ledger.set_expected(vec![("input".into(), 2)]);
+        assert!(
+            ledger.admit(Some("g"), true).is_err(),
+            "monetary admission must refuse when an expected class is unpriced"
+        );
+    }
+
+    #[test]
+    fn historical_zero_only_fee_sheet_is_preserved() {
+        let settled = busbar_config::load::read("config_version: 1\nauth: {chain: [anonymous]}\n")
+            .expect("settles");
+        let resolved = settled.rate_card_bytes(&["pools"]);
+        let stored = prices::stored_sheet(&resolved).expect("zero-only fee sheet must store");
+        let decoded = prices::sheet_of(&stored, instance_of("pools"))
+            .expect("zero-only fee sheet must survive historical storage");
+        assert!(decoded.lanes.is_empty());
+        assert_eq!(decoded.fee_minor, 0);
+        assert_eq!(decoded.session_fee_minor, 0);
+    }
 }

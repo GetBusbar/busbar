@@ -48,3 +48,77 @@ fn the_bytes_name_each_planes_card_and_fees_in_order() {
         r#"{"pools":{"fees":{"per_request":4,"per_session":0},"rate_card":{"m":{"input":300}}},"tools":{"fees":{"per_request":0,"per_session":0},"rate_card":{}}}"#
     );
 }
+
+#[test]
+fn fractional_expected_units_oversized_rates_oversized_fees_and_legacy_invalid_cache_write() {
+    let yaml = concat!(
+        "config_version: 1\n",
+        "auth: {chain: [anonymous]}\n",
+        "pools:\n",
+        "  expected_units:\n",
+        "    input: 0.5\n",
+        "    output: 1.2\n",
+        "    bad: -1\n",
+        "  rate_card:\n",
+        "    legacy_m:\n",
+        "      input_utok: 0\n",
+        "      cache_write_utok: -1\n",
+        "    huge_m:\n",
+        "      units:\n",
+        "        input: 18446744073709552\n",
+        "  fees:\n",
+        "    per_session: 9223372036854775808\n",
+        "    per_request: null\n",
+    );
+    let settled = crate::load::read(yaml).expect("settles");
+    let exp = settled.expected_units("pools");
+    assert!(
+        exp.iter().any(|(c, n)| c == "input" && *n == 1),
+        "0.5 must round up to 1: {exp:?}"
+    );
+    assert!(
+        exp.iter().any(|(c, n)| c == "output" && *n == 2),
+        "1.2 must round up to 2: {exp:?}"
+    );
+    assert!(
+        exp.iter().all(|(c, _)| c != "bad"),
+        "negative expected_units must not be admitted: {exp:?}"
+    );
+    let card = settled.rate_card("pools", true);
+    let legacy = card.lane("legacy_m").expect("legacy_m");
+    assert!(
+        legacy.iter().all(|(c, _)| c != "cache_write"),
+        "invalid authored cache_write_utok must not be overwritten by lift_1_5_5: {legacy:?}"
+    );
+    let huge = card.lane("huge_m").expect("huge_m");
+    assert!(
+        huge.iter().all(|(c, _)| c != "input"),
+        "rate overflowing u64 nanos must stay unpriced: {huge:?}"
+    );
+    let plane = crate::planes::Plane {
+        term: "pools".into(),
+        members: Vec::new(),
+        ..Default::default()
+    };
+    let priced = crate::money::Priced {
+        term: "pools".into(),
+        things: vec!["input".into(), "output".into(), "cache_write".into()],
+        legacy: true,
+        ..Default::default()
+    };
+    let errs = settled.judge_rate_cards(&[plane], &[priced]);
+    assert!(
+        errs.iter().any(|e| e.contains("expected_units.bad")),
+        "{errs:?}"
+    );
+    assert!(errs.iter().any(|e| e.contains("per_session")), "{errs:?}");
+    assert!(errs.iter().any(|e| e.contains("per_request")), "{errs:?}");
+    assert!(
+        errs.iter().any(|e| e.contains("huge_m.units.input")),
+        "{errs:?}"
+    );
+    assert!(
+        errs.iter().any(|e| e.contains("legacy_m.cache_write_utok")),
+        "{errs:?}"
+    );
+}
