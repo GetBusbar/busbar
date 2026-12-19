@@ -520,11 +520,12 @@ fn collect_worker_ready_fails_when_any_worker_errors_or_drops() {
 #[test]
 fn background_waits_for_runtime_readiness_and_runs_task() {
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    let stop = background("test-bg-ready", move |stop| async move {
-        let _ = tx.send(true);
-        stop.await;
+    let running = background("test-bg-ready", move || {
+        vec![Box::pin(async move {
+            let _ = tx.send(true);
+        })]
     })
     .expect("background carrier must signal runtime readiness");
     assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(true));
-    drop(stop);
+    running.stop();
 }

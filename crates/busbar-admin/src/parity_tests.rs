@@ -26,6 +26,7 @@ fn admin(source: &str) -> Admin {
     let chain = Arc::new(Chain(vec![Link::Keys]));
     let parsed = yaml::from_str::<yaml::Value>(source).unwrap_or(yaml::Value::Null);
     let (settings, hooks) = crate::control::overlay_caches(&parsed, &["security"]);
+    let settings_json = crate::control::to_json(&settings);
     Admin {
         node: Arc::new(
             Node::default()
@@ -43,6 +44,8 @@ fn admin(source: &str) -> Admin {
         live: RwLock::new(Arc::new(Live {
             source: busbar_config::Source(source.to_owned()),
             configured: String::from(r#""planes":[]"#),
+            root_settings: settings,
+            root_settings_json: settings_json,
             ..Live::default()
         })),
         config_version: AtomicU64::new(0),
@@ -59,7 +62,6 @@ fn admin(source: &str) -> Admin {
         release: "1.6.0",
         config_only: false,
         locked: false,
-        root_config: RwLock::new(settings),
         hooks_store: RwLock::new(hooks),
         started_at_ms: 7,
         incarnation: None,
@@ -208,25 +210,27 @@ fn whoami_states_the_callers_sorted_verbs_and_its_rate() {
 fn the_plugin_list_is_a_plugin_view_page_filtered_by_type() {
     let admin = admin("");
     let op = who("op", "full", None);
-    let all = call(&admin, &op, "GET", "/plugins", &[], b"");
-    assert_eq!(all.status, 200, "{}", all.body);
-    let page = parsed(&all);
-    assert!(page.get("next_cursor").is_some(), "{}", all.body);
+    let missing = call(&admin, &op, "GET", "/plugins", &[], b"");
+    assert_eq!(missing.status, 400, "{}", missing.body);
+
+    let hooks = call(&admin, &op, "GET", "/plugins?type=hooks", &[], b"");
+    assert_eq!(hooks.status, 200, "{}", hooks.body);
+    let page = parsed(&hooks);
+    assert!(page.get("next_cursor").is_some(), "{}", hooks.body);
     let items: Vec<&Value> = page["items"].as_array().expect("items").iter().collect();
-    assert_eq!(items.len(), 2, "{}", all.body);
-    for item in &items {
-        has_all(
-            item,
-            &["name", "type", "loader", "active", "target", "has_schema"],
-            &all.body,
-        );
-    }
+    assert_eq!(items.len(), 1, "{}", hooks.body);
+    has_all(
+        items[0],
+        &["name", "type", "loader", "active", "target", "has_schema"],
+        &hooks.body,
+    );
     assert_eq!(items[0]["type"].as_str(), Some("hook"));
     assert_eq!(items[0]["loader"].as_str(), Some("plugin"));
     assert_eq!(items[0]["target"].as_str(), Some("hook-a"));
     assert_eq!(items[0]["has_schema"].as_bool(), Some(false));
 
     let stores = call(&admin, &op, "GET", "/plugins?type=store", &[], b"");
+    assert_eq!(stores.status, 200, "{}", stores.body);
     let page = parsed(&stores);
     let items: Vec<&Value> = page["items"].as_array().expect("items").iter().collect();
     assert_eq!(items.len(), 1, "{}", stores.body);
