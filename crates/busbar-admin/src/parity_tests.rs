@@ -35,6 +35,7 @@ fn admin(source: &str) -> Admin {
         chain: RwLock::new(Arc::clone(&chain)),
         admin_auth_lock: tokio::sync::Mutex::new(()),
         key_write_lock: std::sync::Mutex::new(()),
+        publish_lock: std::sync::Mutex::new(()),
         boot_chain: RwLock::new(chain),
         boot_source: source.to_owned(),
         desired_source: RwLock::new(source.to_owned()),
