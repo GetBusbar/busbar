@@ -158,7 +158,8 @@ impl Store for Fixture {
     async fn scan(&self, _h: &'static Host, req: ChainBytes) -> Result<Reply, Fail> {
         let mut kept = lock(&self.0);
         let (ns, prefix, after, mut limit, flags, req_gen) = req.with(|request| {
-            let (mut ns, mut prefix, mut after, mut limit, mut flags, mut req_gen) = ([0u8; 16], Vec::new(), None, 0usize, 0u32, 0u64);
+            let (mut ns, mut prefix, mut after, mut limit, mut flags, mut req_gen) =
+                ([0u8; 16], Vec::new(), None, 0usize, 0u32, 0u64);
             for rec in Records::new(request).flatten() {
                 match rec.tag {
                     wire::tag::SCAN_HEAD => {

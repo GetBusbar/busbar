@@ -519,12 +519,21 @@ fn collect_worker_ready_fails_when_any_worker_errors_or_drops() {
 
 #[test]
 fn background_waits_for_runtime_readiness_and_runs_task() {
-    use std::sync::{atomic::{AtomicBool, Ordering}, Arc};
-    let (polled, (tx, rx)) = (Arc::new(AtomicBool::new(false)), std::sync::mpsc::sync_channel(1));
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    };
+    let (polled, (tx, rx)) = (
+        Arc::new(AtomicBool::new(false)),
+        std::sync::mpsc::sync_channel(1),
+    );
     let polled_chk = Arc::clone(&polled);
     let running = background("test-bg-ready", move || {
         vec![Box::pin(async move {
-            polled_chk.store(tokio::runtime::Handle::try_current().is_ok(), Ordering::Release);
+            polled_chk.store(
+                tokio::runtime::Handle::try_current().is_ok(),
+                Ordering::Release,
+            );
             tokio::task::yield_now().await;
             let _ = tx.send(true);
         })]
