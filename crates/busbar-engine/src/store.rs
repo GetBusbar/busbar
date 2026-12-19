@@ -598,9 +598,9 @@ impl CoreStore {
         /// Raw namespaces written during `Ledger::notarize` (`bind` + `money`) for transition rollback (`H10`).
         pub fn notary_namespaces(node: u64) -> Vec<[u8; 16]> { let mut nss = vec![*b"busbar.prices1\0\0", *b"busbar.moneywm1\0", partition(b"busbar.audhead1\0", &[&node.to_be_bytes()]), partition(b"busbar.journal4\0", &[&node.to_be_bytes()])]; if let Ok(sc) = Scope::host_private("busbar.boot") { for sch in ["busbar.keyset.v1", crate::atrest::AT_REST_KID_SCHEMA, "busbar.node.v1"] { if let Ok((ns, _)) = sc.frame(sch) { nss.push(ns); } } } nss }
         /// Snapshots all raw rows across `nss` for store-transition rollback coverage (`H10`).
-        pub async fn snapshot_raw_ns(&self, nss: &[[u8; 16]]) -> Result<Vec<([u8; 16], Vec<(Vec<u8>, Vec<u8>)>)>, StoreError> { let mut out = Vec::with_capacity(nss.len()); for &ns in nss { let page = self.scan_all_raw(ns, &[]).await?; out.push((ns, page.rows.into_iter().map(|(k, v)| (k, v.as_slice().to_vec())).collect())); } Ok(out) }
+        pub async fn snapshot_raw_ns(&self, nss: &[[u8; 16]]) -> Result<Vec<NamespaceSnapshot>, StoreError> { let mut out = Vec::with_capacity(nss.len()); for &ns in nss { let page = self.scan_all_raw(ns, &[]).await?; out.push((ns, page.rows.into_iter().map(|(k, v)| (k, v.as_slice().to_vec())).collect())); } Ok(out) }
         /// Restores raw rows across each snapshotted namespace to `prev` with exact current-state guards (`H10`).
-        pub async fn restore_raw_ns(&self, prev: &[([u8; 16], Vec<(Vec<u8>, Vec<u8>)>)]) -> Result<(), StoreError> { let nss: Vec<[u8; 16]> = prev.iter().map(|(ns, _)| *ns).collect(); let cur = self.snapshot_raw_ns(&nss).await?; if cur == prev { return Ok(()); } let (mut conds, mut writes) = (Vec::new(), Vec::new()); for ((ns, cur_rows), (_, prev_rows)) in cur.iter().zip(prev.iter()) { for (ck, cv) in cur_rows { match prev_rows.iter().find(|(pk, _)| pk == ck) { Some((_, pv)) if pv == cv => {} Some((_, pv)) => { conds.push((*ns, ck.clone(), Some(cv.as_slice()))); writes.push((*ns, ck.clone(), Some(pv.as_slice()))); } None => { conds.push((*ns, ck.clone(), Some(cv.as_slice()))); writes.push((*ns, ck.clone(), None)); } } } for (pk, pv) in prev_rows { if !cur_rows.iter().any(|(ck, _)| ck == pk) { conds.push((*ns, pk.clone(), None)); writes.push((*ns, pk.clone(), Some(pv.as_slice()))); } } } match self.commit_raw(&conds, &writes).await? { Outcome::Applied => Ok(()), Outcome::Conflict => Err(StoreError::Unavailable("notary rollback conflicted".into())) } }
+        pub async fn restore_raw_ns(&self, prev: &[NamespaceSnapshot]) -> Result<(), StoreError> { let nss: Vec<[u8; 16]> = prev.iter().map(|(ns, _)| *ns).collect(); let cur = self.snapshot_raw_ns(&nss).await?; if cur == prev { return Ok(()); } let (mut conds, mut writes) = (Vec::new(), Vec::new()); for ((ns, cur_rows), (_, prev_rows)) in cur.iter().zip(prev.iter()) { for (ck, cv) in cur_rows { match prev_rows.iter().find(|(pk, _)| pk == ck) { Some((_, pv)) if pv == cv => {} Some((_, pv)) => { conds.push((*ns, ck.clone(), Some(cv.as_slice()))); writes.push((*ns, ck.clone(), Some(pv.as_slice()))); } None => { conds.push((*ns, ck.clone(), Some(cv.as_slice()))); writes.push((*ns, ck.clone(), None)); } } } for (pk, pv) in prev_rows { if !cur_rows.iter().any(|(ck, _)| ck == pk) { conds.push((*ns, pk.clone(), None)); writes.push((*ns, pk.clone(), Some(pv.as_slice()))); } } } match self.commit_raw(&conds, &writes).await? { Outcome::Applied => Ok(()), Outcome::Conflict => Err(StoreError::Unavailable("notary rollback conflicted".into())) } }
     }
 
     /// `attempt` sent, and re-sent identically after an uncertain answer, up to [`REDRIVES`] times: its verdict.
@@ -937,6 +937,8 @@ fn rows_of(ops: &[Op<'_>]) -> Result<(Vec<Row>, Vec<Row>), StoreError> {
     }
     Ok((conditions, writes))
 }
+
+type NamespaceSnapshot = ([u8; 16], Vec<(Vec<u8>, Vec<u8>)>);
 
 /// One native row of an attempt: its namespace, key and value (`None`: absent, or a delete).
 type Row = ([u8; 16], Vec<u8>, Option<SecureVec>);
