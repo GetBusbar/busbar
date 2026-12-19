@@ -140,7 +140,7 @@ fn call(
     pairs: &[(&str, &str)],
     body: &[u8],
 ) -> Answer {
-    let mut owned_auth = None;
+    let owned_auth;
     let mut hdrs = pairs.to_vec();
     if !pairs
         .iter()
@@ -157,10 +157,8 @@ fn call(
                 ..Default::default()
             })
             .expect("mint parity key");
-        owned_auth = Some(format!("Bearer {tok}"));
-        if let Some(ref auth) = owned_auth {
-            hdrs.push(("Authorization", auth.as_str()));
-        }
+        owned_auth = format!("Bearer {tok}");
+        hdrs.push(("Authorization", owned_auth.as_str()));
     }
     let req = request(method, target, &hdrs, body);
     let route = target.split_once('?').map_or(target, |(r, _)| r);
