@@ -84,11 +84,6 @@ impl Versions {
         pub(crate) fn get(&self, version: u64) -> Option<Version> { crate::lock_of(&self.0).iter().find(|v| v.version == version).cloned() }
     }
 
-    #[cfg(test)]
-    pub(crate) fn list(&self) -> Answer {
-        self.list_query("")
-    }
-
     pub(crate) fn list_query(&self, query: &str) -> Answer {
         const PREFIX: &str = "k1.config-versions..";
         let (limit, cursor) = match crate::parse_page_query(query, PREFIX, 100, &[]) {
