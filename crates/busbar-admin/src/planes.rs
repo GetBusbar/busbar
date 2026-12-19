@@ -23,10 +23,10 @@ use crate::{hex, quote, Answer};
 /// FK_CORE_SERVED or FK_CORE_NAMED: name and source), in declared order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PlaneKind {
-    kind: String,
-    term: String,
-    plugin: String,
-    version: String,
+    pub(crate) kind: String,
+    pub(crate) term: String,
+    pub(crate) plugin: String,
+    pub(crate) version: String,
     attributes: Vec<(String, &'static str)>,
     things: Vec<String>,
 }
@@ -98,7 +98,10 @@ fn record_attributes(attributes: &[(String, &'static str)], out: &mut String) {
 }
 
 // A quoted strong entity tag of `text`: the first 32 hex digits of its SHA-256.
-busbar_engine::impl_one! { fn etag(text: &str) -> String { quote(&format!("\"{}\"", hex(&busbar_crypto::sha256(text.as_bytes())).get(..32).unwrap_or_default())) } }
+busbar_engine::impl_one! {
+    fn etag(text: &str) -> String { quote(&format!("\"{}\"", hex(&busbar_crypto::sha256(text.as_bytes())).get(..32).unwrap_or_default())) }
+    pub(crate) fn instance_rev(plane: &PlaneKind, des: &busbar_plugin_sdk::yaml::Value) -> String { let id = busbar_engine::audit::instance_of(&plane.term); let cfg = des.get(&plane.term).map(crate::control::to_json).unwrap_or_default(); hex(&busbar_crypto::sha256(format!("{}\n{id}\n{}\n{}\n{cfg}", plane.kind, plane.plugin, plane.version).as_bytes())).get(..32).unwrap_or_default().to_owned() }
+}
 
 /// The opened serving of `plane` in the generation in force.
 fn opened<'s>(plane: &PlaneKind, servings: &'s [Serving]) -> Option<&'s Serving> {
@@ -152,6 +155,7 @@ fn route_row(route: &Route, out: &mut String) {
 pub(crate) fn instances(
     planes: &[PlaneKind],
     servings: &[Serving],
+    desired_doc: &busbar_plugin_sdk::yaml::Value,
     method: &str,
     route: &str,
     query: &str,
@@ -185,7 +189,7 @@ pub(crate) fn instances(
             |_| {
                 let mut row = String::from("{");
                 instance_row(plane, &mut row);
-                let tag = etag(&row);
+                let tag = quote(&format!("\"{}\"", instance_rev(plane, desired_doc)));
                 let _ = write!(row, r#","etag":{tag}}}"#);
                 row
             },

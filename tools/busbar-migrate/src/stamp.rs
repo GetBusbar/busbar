@@ -464,9 +464,7 @@ fn carry_acceptances(resolved: &Value, new: &mut Value) {
     }
 }
 
-/// What boot read, as [`write_back`] compares it under the lock (rc1's plan digest, kept as the bytes): config.yaml's
-/// text, the 1.5.5 overlay the plan of an unstamped `doc` folds, and the resolved provider catalog path + bytes (`H38`).
-pub fn read_set(config: &Path, raw: &str, doc: &Value) -> String {
+fn read_set_with_cat(config: &Path, raw: &str, doc: &Value, cat_path: &Path, cat_text: Option<&str>) -> String {
     let mut read = raw.to_owned();
     if !crate::upgrade::stamped(doc) {
         if let Some(overlay) = crate::upgrade::folded(doc, config) {
@@ -474,17 +472,24 @@ pub fn read_set(config: &Path, raw: &str, doc: &Value) -> String {
             let source = crate::upgrade::source(&overlay);
             read.push_str(&fs::read_to_string(source).unwrap_or_default());
         }
-        let env_cat = busbar_config::retired::providers_path();
-        let named = doc.get("providers_file").and_then(Value::as_str);
-        let cat_path = resolve_catalog_path(config, env_cat.as_deref(), named);
         read.push('\0');
         read.push_str(&cat_path.to_string_lossy());
         read.push('\0');
-        if let Ok(cat_text) = fs::read_to_string(&cat_path) {
-            read.push_str(&cat_text);
+        if let Some(text) = cat_text {
+            read.push_str(text);
         }
     }
     read
+}
+
+/// What boot read, as [`write_back`] compares it under the lock (rc1's plan digest, kept as the bytes): config.yaml's
+/// text, the 1.5.5 overlay the plan of an unstamped `doc` folds, and the resolved provider catalog path + bytes (`H38`).
+pub fn read_set(config: &Path, raw: &str, doc: &Value) -> String {
+    let env_cat = busbar_config::retired::providers_path();
+    let named = doc.get("providers_file").and_then(Value::as_str);
+    let cat_path = resolve_catalog_path(config, env_cat.as_deref(), named);
+    let cat_text = fs::read_to_string(&cat_path).ok();
+    read_set_with_cat(config, raw, doc, &cat_path, cat_text.as_deref())
 }
 
 fn invalid(path: &Path) -> Refusal {
@@ -775,20 +780,16 @@ fn resolve_catalog_path(config: &Path, env_override: Option<&str>, named: Option
 /// `config.yaml` and updating `providers_file:` so the original catalog stays intact for rollback.
 fn sanitize_providers_file(
     doc: &mut Value,
-    resolved: &Value,
+    source: &Path,
+    raw_opt: Option<&str>,
     config: &Path,
 ) -> Result<Option<(PathBuf, PathBuf, String)>, Refusal> {
     let dir = directory(config);
     let env_override = busbar_config::retired::providers_path();
-    let source = resolve_catalog_path(
-        config,
-        env_override.as_deref(),
-        resolved.get("providers_file").and_then(Value::as_str),
-    );
-    let Ok(raw) = fs::read_to_string(&source) else {
+    let Some(raw) = raw_opt else {
         return Ok(None);
     };
-    let Ok(catalog) = busbar_plugin_sdk::yaml::from_str::<Value>(&raw) else {
+    let Ok(catalog) = busbar_plugin_sdk::yaml::from_str::<Value>(raw) else {
         return Ok(None);
     };
     let Value::Map(entries) = catalog else {
@@ -824,7 +825,7 @@ fn sanitize_providers_file(
             Value::Text(out_name.into()),
         );
     }
-    Ok(Some((source, out_path, rendered)))
+    Ok(Some((source.to_path_buf(), out_path, rendered)))
 }
 
 /// Converts 1.5.5 `jwt-bearer` provider credentials whose `api_key: { env: VAR }` resolves to a
@@ -936,9 +937,23 @@ pub fn write_back_committed<S: Seal>(
     };
     let (interpolated, _) = busbar_config::load::interpolate(&text)?;
     let mut resolved = busbar_config::load::document(&interpolated)?;
-    if read_set(config, &text, &resolved) != read {
+    let env_cat = busbar_config::retired::providers_path();
+    let named_cat = resolved.get("providers_file").and_then(Value::as_str);
+    let explicit_cat = env_cat.is_some() || named_cat.is_some();
+    let snap_cat_path = resolve_catalog_path(config, env_cat.as_deref(), named_cat);
+    let snap_cat_raw = match fs::read_to_string(&snap_cat_path) {
+        Ok(t) => Some(t),
+        Err(e) if e.kind() == ErrorKind::NotFound && !explicit_cat => None,
+        Err(e) => {
+            return Err(fatal(format!(
+                "VERIFY: cannot read provider catalog {}: {e}; nothing was written",
+                snap_cat_path.display()
+            )))
+        }
+    };
+    if read_set_with_cat(config, &text, &resolved, &snap_cat_path, snap_cat_raw.as_deref()) != read {
         return Err(fatal(format!(
-            "LIVE_WRITER: {} or the 1.5.5 overlay changed between the plan and the write: stop every 1.5.5 instance \
+            "LIVE_WRITER: {} or the 1.5.5 overlay/catalog changed between the plan and the write: stop every 1.5.5 instance \
              and every other writer of these files, then boot again; nothing was written",
             config.display()
         )));
@@ -955,26 +970,10 @@ pub fn write_back_committed<S: Seal>(
     carry_acceptances(&resolved, &mut new);
     written_moves(&mut new);
     convert_legacy_key_files(&mut new, &resolved, config)?;
-    let staged_catalog = sanitize_providers_file(&mut new, &resolved, config)?;
+    let staged_catalog = sanitize_providers_file(&mut new, &snap_cat_path, snap_cat_raw.as_deref(), config)?;
     let (check_cat_text, check_cat_path) = match &staged_catalog {
         Some((_, p, t)) => (t.clone(), p.clone()),
-        None => {
-            let env_cat = busbar_config::retired::providers_path();
-            let named = resolved.get("providers_file").and_then(Value::as_str);
-            let explicit = env_cat.is_some() || named.is_some();
-            let p = resolve_catalog_path(config, env_cat.as_deref(), named);
-            let text = match fs::read_to_string(&p) {
-                Ok(t) => t,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound && !explicit => String::new(),
-                Err(e) => {
-                    return Err(fatal(format!(
-                        "VERIFY: cannot read provider catalog {}: {e}; nothing was written",
-                        p.display()
-                    )))
-                }
-            };
-            (text, p)
-        }
+        None => (snap_cat_raw.unwrap_or_default(), snap_cat_path),
     };
     let preview = crate::edit::patch(&text, &old, &new, Some(FORMAT))
         .map_err(|why| fatal(format!("VERIFY: {why}; nothing was written")))?;
