@@ -115,6 +115,7 @@ impl_one! {
     fn verify_hop_guards(hops: &[HopGuard], disk_boot_source: &str) -> Result<(), Refusal> { for (hs, exp_c, exp_g) in hops { let cur = busbar_admin::load_persisted_config_overlay_raw(hs, disk_boot_source).map_err(boot_fatal)?; if cur.cfg_raw != *exp_c || cur.gen_raw != *exp_g { return Err(boot_fatal("bootstrap store overlay changed concurrently during store transition; retry")); } } Ok(()) }
 }
 
+type FloorUpdates = (Vec<busbar_admin::HighWaterUpdate>, Option<(u64, u64)>);
 type HopGuard = (
     Arc<busbar_engine::store::CoreStore>,
     Option<Vec<u8>>,
@@ -952,7 +953,7 @@ fn boot_with(
     let (mut live_overlay_providers, mut live_overlay_root) = (None::<String>, None::<String>);
     let (mut expected_overlay_cfg, mut expected_boot_gen, mut active_ov) = (None, None, None);
     let mut hop_guards: Vec<HopGuard> = Vec::new();
-    if let Some(ref cs) = store.as_ref().filter(|_| !argv.config_only) {
+    if let Some(cs) = store.as_ref().filter(|_| !argv.config_only) {
         let ld = busbar_admin::load_persisted_config_overlay_raw(cs, &disk_boot_source).map_err(boot_fatal)?;
         (expected_overlay_cfg, expected_boot_gen, active_ov) = (ld.cfg_raw, ld.gen_raw, ld.overlay);
     }
@@ -1505,7 +1506,7 @@ fn publish_deployment_id(store: Option<&Arc<busbar_engine::store::CoreStore>>, p
 /// Reads persisted plugin high-water marks and the release-keys rollback floor from `store`.
 fn read_plugin_floors(store: &Arc<busbar_engine::store::CoreStore>) -> Result<busbar_host::image::dir::LoadFloors, String> { use busbar_engine::store as es; let high_water = es::host_scan_fold_sync(store, "plugins", "high_water", std::collections::BTreeMap::new(), |m, k, v| { let n = String::from_utf8(k.to_vec()).map_err(|_| "corrupt high-water name".to_owned())?; let ver = String::from_utf8(v.to_vec()).map_err(|_| format!("corrupt high-water version for `{n}`"))?; m.insert(n, ver); Ok(()) })?; let release_keys_floor = es::host_get_sync(store, "plugins", "keys_floor", b"release")?.map(|b| std::str::from_utf8(&b).ok().and_then(|s| s.trim().parse::<u64>().ok()).ok_or_else(|| "corrupt release-keys floor record".to_owned())).transpose()?.unwrap_or(0); Ok(busbar_host::image::dir::LoadFloors { high_water, release_keys_floor, ..Default::default() }) }
 /// Persists and enforces anti-downgrade high-water marks (first- and third-party trusted plugins) and the release-keys rollback floor.
-fn check_first_party_high_water(store: &Arc<busbar_engine::store::CoreStore>, images: &[Image], persist: bool) -> Result<(Vec<busbar_admin::HighWaterUpdate>, Option<(u64, u64)>), String> {
+fn check_first_party_high_water(store: &Arc<busbar_engine::store::CoreStore>, images: &[Image], persist: bool) -> Result<FloorUpdates, String> {
     use busbar_engine::store::{self as es, Op, Outcome, Scope};
     let mut updates: Vec<busbar_admin::HighWaterUpdate> = Vec::new();
     for img in images.iter().filter(|i| !i.bundled && i.trusted && !i.version.is_empty()) {
