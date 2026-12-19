@@ -3048,4 +3048,98 @@ mod tests {
             "uncertain requeue recovery must commit exactly once: {page2}"
         );
     }
+
+    #[test]
+    fn limit_reordering_preserves_accounting_and_member_set_scoping_isolates_buckets() {
+        let mut req_fast = Limit::new(Metric::Requests, 1, Some(Per::Minute));
+        req_fast.member_set = Some("fast".into());
+        let mut req_slow = Limit::new(Metric::Requests, 1, Some(Per::Minute));
+        req_slow.member_set = Some("slow".into());
+        let req_all = Limit::new(Metric::Requests, 5, Some(Per::Day));
+        let ledger = Ledger::new(Vec::new(), Vec::new());
+        ledger.govern(
+            1,
+            vec![Group {
+                name: "g".into(),
+                parent: None,
+                limits: vec![req_fast.clone(), req_slow.clone(), req_all.clone()],
+            }],
+            Vec::new(),
+        );
+        // M2: fast and slow member_set limits enforce independently.
+        let mut h_fast = ledger.admit_for(Some("g"), Some("fast"), false).expect("fast 1");
+        assert!(ledger.admit_for(Some("g"), Some("fast"), false).is_err(), "fast cap reached");
+        let _h_slow = ledger.admit_for(Some("g"), Some("slow"), false).expect("slow unaffected by fast");
+
+        // M1: reorder limits across remeter; refund + re-admit must still target the exact limit key.
+        ledger.govern(
+            2,
+            vec![Group {
+                name: "g".into(),
+                parent: None,
+                limits: vec![req_all, req_slow, req_fast],
+            }],
+            Vec::new(),
+        );
+        assert!(ledger.admit_for(Some("g"), Some("fast"), false).is_err(), "fast count must survive reorder");
+        h_fast.refund();
+        let _h_fast2 = ledger.admit_for(Some("g"), Some("fast"), false).expect("refund after reorder must free exact bucket");
+
+        // M2: group usage reports member_set on scoped buckets and omits it on group-wide buckets.
+        let usage = ledger.try_group_usage("g").expect("usage").expect("group exists");
+        assert!(usage.contains(r#""member_set":"fast""#), "{usage}");
+        assert!(usage.contains(r#""member_set":"slow""#), "{usage}");
+    }
+
+    #[test]
+    fn corrupt_prices_fail_closed_and_reconciliation_reports_all_refused_lanes() {
+        let ledger = Ledger::new(Vec::new(), Vec::new());
+        ledger.govern(
+            1,
+            vec![Group {
+                name: "g".into(),
+                parent: None,
+                limits: vec![Limit::new(Metric::Budget, 100, Some(Per::Day))],
+            }],
+            Vec::new(),
+        );
+        // H4: note_prices_error refuses accounting reads and admission until cleared.
+        ledger.note_prices_error("corrupt active price row");
+        assert!(ledger.admit(Some("g"), true).is_err());
+        assert_eq!(ledger.try_group_usage("g").unwrap_err().0, "price_history_corrupt");
+        assert_eq!(ledger.try_key_usage("k1").unwrap_err().0, "price_history_corrupt");
+        let (_, refused_corrupt) = ledger.reconciliation_and_totals();
+        assert!(!refused_corrupt.is_empty());
+        ledger.clear_prices_error();
+        assert!(ledger.try_group_usage("g").is_ok());
+
+        // M15: reconciliation reports ALL distinct refused lanes per key, not only the first.
+        ledger.recard(
+            vec![(
+                "llm".into(),
+                RateCard {
+                    lanes: vec![("priced".into(), vec![("input".into(), 1_000)])],
+                    fee_minor: 0,
+                    session_fee_minor: 0,
+                },
+            )],
+            Vec::new(),
+            Vec::new(),
+        );
+        for model in ["unpriced_a", "unpriced_b"] {
+            ledger.seal(Unit {
+                arrived_ms: now_ms(),
+                instance: "llm".into(),
+                key: Some("vk_1".into()),
+                member: Some(model.into()),
+                money: true,
+                classes: vec![("input".into(), MICROS)],
+                status: 200,
+                ..Unit::default()
+            });
+        }
+        let (_, refused) = ledger.reconciliation_and_totals();
+        assert!(refused.iter().any(|r| r.contains("unpriced_a")), "{refused:?}");
+        assert!(refused.iter().any(|r| r.contains("unpriced_b")), "{refused:?}");
+    }
 }
