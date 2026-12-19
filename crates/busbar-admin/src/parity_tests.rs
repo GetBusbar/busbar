@@ -229,9 +229,18 @@ fn whoami_states_the_callers_sorted_verbs_and_its_rate() {
 
     let listed = who("k", "full", Some(&["post_keys", "get_keys"]));
     let only = call(&admin, &listed, "GET", "/whoami", &[], b"");
+    let listed_view = parsed(&only);
+    assert_eq!(listed_view["verbs_all"].as_bool(), Some(false));
+    // Whoami lists every callable operation, including the three built-in discovery verbs.
     assert_eq!(
-        strs(&parsed(&only), "verbs"),
-        ["get_keys", "post_keys"],
+        strs(&listed_view, "verbs"),
+        [
+            "get_keys",
+            "get_openapi_json",
+            "get_operations_key",
+            "get_whoami",
+            "post_keys",
+        ],
         "{}",
         only.body
     );
@@ -350,7 +359,8 @@ fn a_hook_reads_with_the_config_etag_and_states_its_status_view() {
 
 #[test]
 fn a_hook_write_answers_the_hook_view() {
-    let admin = admin("config_version: 1\nauth:\n  chain: [keys]\n  admin_auth: [keys]\n")
+    let config = crate::tests::WriteConfig::new("");
+    let admin = admin(&config.source)
         .rebuilding(|_| Ok((Vec::new(), Chain(vec![Link::Keys]), Chain(vec![Link::Keys]))));
     let op = who("op", "full", None);
     let view_of = |answer: &Answer| {
@@ -393,7 +403,9 @@ fn a_hook_write_answers_the_hook_view() {
 
 #[test]
 fn a_hook_attachment_is_put_and_deleted_through_its_routes() {
-    let admin = admin(HOOKS);
+    let config = crate::tests::WriteConfig::new(HOOKS);
+    let admin = admin(&config.source)
+        .rebuilding(|_| Ok((Vec::new(), Chain(vec![Link::Keys]), Chain(vec![Link::Keys]))));
     let op = who("op", "full", None);
     let last = br#"{"position":"last"}"#;
     let put = call(&admin, &op, "PUT", "/hooks/h/attachments/pools", &[], last);
@@ -579,7 +591,10 @@ fn the_config_tree_and_the_release_and_plugin_verbs_are_served() {
 
 #[test]
 fn a_settings_put_keeps_a_section_stated_null() {
-    let admin = admin("security:\n  blocked_metadata_hosts: [a.example]\n");
+    let config =
+        crate::tests::WriteConfig::new("security:\n  blocked_metadata_hosts: [a.example]\n");
+    let admin = admin(&config.source)
+        .rebuilding(|_| Ok((Vec::new(), Chain(vec![Link::Keys]), Chain(vec![Link::Keys]))));
     let put = call(
         &admin,
         &who("op", "full", None),
