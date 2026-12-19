@@ -50,22 +50,8 @@ struct AuditFilter {
 impl Row {
     /// Whether the filters admit the row: `action` names its action or its family (`key` admits `key.create`),
     /// plus `resource`, `chain`, `severity`, `kind`, and `instance`.
-    fn admitted(&self, f: &AuditFilter) -> bool {
-        let family = f.actions.as_ref().is_none_or(|wants| {
-            wants.iter().any(|want| {
-                self.action == *want
-                    || self
-                        .action
-                        .strip_prefix(want.as_str())
-                        .is_some_and(|rest| rest.starts_with('.'))
-            })
-        });
-        family
-            && f.resource.as_deref().is_none_or(|want| self.resource == want)
-            && f.chain.as_deref().is_none_or(|want| self.chain == want)
-            && f.severity.as_deref().is_none_or(|want| self.severity == want)
-            && f.kind.as_deref().is_none_or(|want| self.kind == want)
-            && f.instance.as_deref().is_none_or(|want| self.instance == want)
+    impl_one! {
+        fn admitted(&self, f: &AuditFilter) -> bool { let family = f.actions.as_ref().is_none_or(|wants| wants.iter().any(|want| self.action == *want || self.action.strip_prefix(want.as_str()).is_some_and(|rest| rest.starts_with('.')))); family && f.resource.as_deref().is_none_or(|want| self.resource == want) && f.chain.as_deref().is_none_or(|want| self.chain == want) && f.severity.as_deref().is_none_or(|want| self.severity == want) && f.kind.as_deref().is_none_or(|want| self.kind == want) && f.instance.as_deref().is_none_or(|want| self.instance == want) }
     }
 }
 
@@ -627,22 +613,12 @@ fn block_on<T: Send, F: std::future::Future<Output = Result<T, String>>>(
 /// Marks the journal dirty when dropped armed (an async append cancelled or failed after its CAS may have landed).
 struct DirtyOnDrop<'a>(&'a Journal, bool);
 
-impl Drop for DirtyOnDrop<'_> { impl_one! { fn drop(&mut self) { if self.1 { self.0.mark_dirty(); } } } }
+impl Drop for DirtyOnDrop<'_> {
+    impl_one! { fn drop(&mut self) { if self.1 { self.0.mark_dirty(); } } }
+}
 
-fn validate_audit_data(data: &str) -> Result<(), String> {
-    if data.is_empty() {
-        return Ok(());
-    }
-    let raw = data.as_bytes();
-    if json::exceeds_max_depth(raw, 127) {
-        return Err("audit data nesting exceeds limit".into());
-    }
-    let v = json::parse_value(raw).map_err(|e| format!("audit data JSON: {e}"))?;
-    check_no_dup_keys(raw)?;
-    if v.as_object().is_none() {
-        return Err("audit data must be a JSON object".into());
-    }
-    Ok(())
+impl_one! {
+    fn validate_audit_data(data: &str) -> Result<(), String> { if data.is_empty() { return Ok(()); } let raw = data.as_bytes(); if json::exceeds_max_depth(raw, 127) { return Err("audit data nesting exceeds limit".into()); } let v = json::parse_value(raw).map_err(|e| format!("audit data JSON: {e}"))?; check_no_dup_keys(raw)?; if v.as_object().is_none() { return Err("audit data must be a JSON object".into()); } Ok(()) }
 }
 
 /// One typed admin audit row ([`Ledger::admin_typed`]).
@@ -663,44 +639,8 @@ pub struct AdminRow<'a> {
     pub message: &'a str,
 }
 
-fn parse_filter(name: &str, value: &str, filter: &mut AuditFilter) -> bool {
-    let bytes = busbar_plugin_sdk::codec::percent_decode_lossy(value.as_bytes(), true);
-    let val = String::from_utf8_lossy(&bytes).into_owned();
-    match name {
-        "action" => {
-            let list: Vec<String> = val
-                .split(',')
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .collect();
-            if list.is_empty() {
-                return false;
-            }
-            filter.actions = Some(list);
-            true
-        }
-        "resource" => {
-            filter.resource = Some(val);
-            true
-        }
-        "chain" => {
-            filter.chain = Some(val);
-            true
-        }
-        "severity" => {
-            filter.severity = Some(val);
-            true
-        }
-        "kind" => {
-            filter.kind = Some(val);
-            true
-        }
-        "instance" => {
-            filter.instance = Some(val);
-            true
-        }
-        _ => false,
-    }
+impl_one! {
+    fn parse_filter(name: &str, value: &str, filter: &mut AuditFilter) -> bool { let bytes = busbar_plugin_sdk::codec::percent_decode_lossy(value.as_bytes(), true); let val = String::from_utf8_lossy(&bytes).into_owned(); match name { "action" => { let list: Vec<String> = val.split(',').filter(|s| !s.is_empty()).map(str::to_owned).collect(); if list.is_empty() { return false; } filter.actions = Some(list); true } "resource" => { filter.resource = Some(val); true } "chain" => { filter.chain = Some(val); true } "severity" => { filter.severity = Some(val); true } "kind" => { filter.kind = Some(val); true } "instance" => { filter.instance = Some(val); true } _ => false } }
 }
 
 impl Ledger {
@@ -863,16 +803,26 @@ impl Ledger {
     }
 
     pub fn audit_check(&self, after: Option<u64>) -> Result<u64, (&'static str, String)> {
-        self.try_drain_plane_rows()
-            .map_err(|_| ("store_unavailable", "audit journal resync failed".to_owned()))?;
-        self.journal
-            .resync_if_dirty()
-            .map_err(|_| ("store_unavailable", "audit journal resync failed".to_owned()))?;
+        self.try_drain_plane_rows().map_err(|_| {
+            (
+                "store_unavailable",
+                "audit journal resync failed".to_owned(),
+            )
+        })?;
+        self.journal.resync_if_dirty().map_err(|_| {
+            (
+                "store_unavailable",
+                "audit journal resync failed".to_owned(),
+            )
+        })?;
         let rows = self.journal.rows();
         if let Some(a) = after {
             if let Some(front) = rows.0.front() {
                 if front.seq > a.saturating_add(1) {
-                    return Err(("cursor_expired", format!("a1.{}", front.seq.saturating_sub(1))));
+                    return Err((
+                        "cursor_expired",
+                        format!("a1.{}", front.seq.saturating_sub(1)),
+                    ));
                 }
             }
             return Ok(a);
@@ -887,21 +837,35 @@ impl Ledger {
         max: usize,
     ) -> Result<Vec<(u64, String, String)>, (&'static str, String)> {
         let mut f = AuditFilter::default();
-        for (k, v) in query.split('&').filter(|p| !p.is_empty()).filter_map(|p| p.split_once('=')) {
+        for (k, v) in query
+            .split('&')
+            .filter(|p| !p.is_empty())
+            .filter_map(|p| p.split_once('='))
+        {
             if !matches!(k, "limit" | "cursor") && !parse_filter(k, v, &mut f) {
                 return Err(("invalid_query_value", format!("unknown filter `{k}`")));
             }
         }
-        self.try_drain_plane_rows()
-            .map_err(|_| ("store_unavailable", "audit journal resync failed".to_owned()))?;
-        self.journal
-            .resync_if_dirty()
-            .map_err(|_| ("store_unavailable", "audit journal resync failed".to_owned()))?;
+        self.try_drain_plane_rows().map_err(|_| {
+            (
+                "store_unavailable",
+                "audit journal resync failed".to_owned(),
+            )
+        })?;
+        self.journal.resync_if_dirty().map_err(|_| {
+            (
+                "store_unavailable",
+                "audit journal resync failed".to_owned(),
+            )
+        })?;
         let rows = self.journal.rows();
         if after > 0 {
             if let Some(front) = rows.0.front() {
                 if front.seq > after.saturating_add(1) {
-                    return Err(("cursor_expired", format!("a1.{}", front.seq.saturating_sub(1))));
+                    return Err((
+                        "cursor_expired",
+                        format!("a1.{}", front.seq.saturating_sub(1)),
+                    ));
                 }
             }
         }
@@ -1431,7 +1395,10 @@ mod tests {
         let filtered = ledger
             .audit("severity=warn&kind=plane&instance=llm")
             .expect("severity+kind+instance");
-        assert!(filtered.contains("r:1") && !filtered.contains("r:2"), "{filtered}");
+        assert!(
+            filtered.contains("r:1") && !filtered.contains("r:2"),
+            "{filtered}"
+        );
 
         let asc = ledger.audit("order=asc").expect("asc");
         assert!(

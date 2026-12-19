@@ -176,7 +176,9 @@ pub struct RowSeal {
     mac: SecureVec,
 }
 
-impl std::fmt::Debug for RowSeal { impl_one! { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("RowSeal(..)") } } }
+impl std::fmt::Debug for RowSeal {
+    impl_one! { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("RowSeal(..)") } }
+}
 
 impl RowSeal {
     /// The seal under `label` of `at_rest_key` (at least 32 bytes).

@@ -259,7 +259,9 @@ pub struct Issuer {
     debug: bool,
 }
 
-impl std::fmt::Debug for Issuer { busbar_engine::impl_one! { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("Issuer") } } }
+impl std::fmt::Debug for Issuer {
+    busbar_engine::impl_one! { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("Issuer") } }
+}
 
 /// The route audiences of `node`'s served routes, as the document binds them (`<term>.routes.<id>.audience`), in
 /// plane and document order, each once.

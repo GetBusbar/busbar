@@ -417,7 +417,9 @@ pub struct OwnedHold {
     reserved: Vec<(String, usize, u64, u128)>,
 }
 
-impl Drop for OwnedHold { impl_one! { fn drop(&mut self) { release_hold(&self.ledger, &self.held, &self.reserved); } } }
+impl Drop for OwnedHold {
+    impl_one! { fn drop(&mut self) { release_hold(&self.ledger, &self.held, &self.reserved); } }
+}
 
 fn release_hold(ledger: &Ledger, held: &[String], reserved: &[(String, usize, u64, u128)]) {
     if held.is_empty() && reserved.is_empty() {
@@ -442,7 +444,9 @@ fn release_hold(ledger: &Ledger, held: &[String], reserved: &[(String, usize, u6
     }
 }
 
-impl Drop for Hold<'_> { impl_one! { fn drop(&mut self) { release_hold(self.ledger, &self.held, &self.reserved); } } }
+impl Drop for Hold<'_> {
+    impl_one! { fn drop(&mut self) { release_hold(self.ledger, &self.held, &self.reserved); } }
+}
 
 fn next_trace_id() -> u64 {
     static SEED: std::sync::LazyLock<u64> = std::sync::LazyLock::new(|| {
@@ -886,8 +890,11 @@ impl Ledger {
                     .iter()
                     .any(|l| !matches!(l.metric, Metric::Concurrent | Metric::Requests))
             });
-            let (book, expected, state) =
-                (money.then(|| read(&self.prices)), read(&self.expected), self.state());
+            let (book, expected, state) = (
+                money.then(|| read(&self.prices)),
+                read(&self.expected),
+                self.state(),
+            );
             if !needs_usage || !self.intake_pending(&mut flushes) {
                 break (tree, sums, book, expected, state);
             }
@@ -1072,7 +1079,12 @@ impl Ledger {
             }) {
                 let comma = if first_cap { "" } else { "," };
                 first_cap = false;
-                let _ = write!(out, r#"{comma}{{"unit":{},"cap":{}}}"#, quote(l.word()), l.amount);
+                let _ = write!(
+                    out,
+                    r#"{comma}{{"unit":{},"cap":{}}}"#,
+                    quote(l.word()),
+                    l.amount
+                );
             }
             out.push(']');
             if let Some(cap) = cap_of(Metric::Budget) {
@@ -1114,7 +1126,10 @@ impl Ledger {
     ) -> Result<(usize, Option<u64>, RecordFilters<'a>), (&'static str, &'static str)> {
         let mut f = RecordFilters::default();
         let (mut limit, mut cursor) = (LIMIT_DEFAULT, None);
-        let bad_num = ("invalid_query_value", "a numeric query parameter is not an integer in its range");
+        let bad_num = (
+            "invalid_query_value",
+            "a numeric query parameter is not an integer in its range",
+        );
         for pair in query.split('&').filter(|p| !p.is_empty()) {
             let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
             match name {
@@ -1129,7 +1144,11 @@ impl Ledger {
                 "from_ms" => f.from_ms = Some(value.parse::<u64>().map_err(|_| bad_num)?),
                 "to_ms" => f.to_ms = Some(value.parse::<u64>().map_err(|_| bad_num)?),
                 "wait" if allow_wait => {
-                    let _ = value.parse::<u64>().ok().filter(|&w| w <= 30).ok_or(bad_num)?;
+                    let _ = value
+                        .parse::<u64>()
+                        .ok()
+                        .filter(|&w| w <= 30)
+                        .ok_or(bad_num)?;
                 }
                 "key" | "instance" | "group" | "target" | "outcome" | "kind" | "provider"
                 | "reason" | "unit" => f.exact.push((name, value)),
@@ -1253,7 +1272,9 @@ impl Ledger {
             return;
         }
         struct Done<'a>(&'a (Mutex<usize>, std::sync::Condvar));
-        impl Drop for Done<'_> { impl_one! { fn drop(&mut self) { *lock(&self.0 .0) -= 1; self.0 .1.notify_all(); } } }
+        impl Drop for Done<'_> {
+            impl_one! { fn drop(&mut self) { *lock(&self.0 .0) -= 1; self.0 .1.notify_all(); } }
+        }
         let _done = Done(&self.plane_draining);
         for (idx, row) in rows.iter().enumerate() {
             if let Err(why) = self.try_admin_typed_async(&plane_row(row)).await {
@@ -1791,9 +1812,10 @@ impl Ledger {
         let book = {
             let guard = read(&self.prices);
             match as_of {
-                Some(key) => guard
-                    .at_boundary(key)
-                    .ok_or(("invalid_query_value", "as_of: unknown rate-card history key"))?,
+                Some(key) => guard.at_boundary(key).ok_or((
+                    "invalid_query_value",
+                    "as_of: unknown rate-card history key",
+                ))?,
                 None => guard.clone(),
             }
         };
@@ -1820,9 +1842,12 @@ impl Ledger {
         if start < current_day {
             if let Some(store) = store {
                 let own = if has_own { self.node } else { 0 };
-                let stored = money::hydrate_day(store, start, own)
-                    .await
-                    .map_err(|_| ("store_unavailable", "failed to load historical metering day"))?;
+                let stored = money::hydrate_day(store, start, own).await.map_err(|_| {
+                    (
+                        "store_unavailable",
+                        "failed to load historical metering day",
+                    )
+                })?;
                 let mut merged: BTreeMap<money::Cell, u128> = stored;
                 for (c, n) in cells {
                     let slot = merged.entry(c).or_default();
@@ -1851,17 +1876,14 @@ impl Ledger {
         for (cell, n) in cells {
             let n = *n;
             let (instance, member, provider) = cell.member();
-            let cost = match book.sheet_with_key(
-                &cell.version,
-                cell.day.saturating_mul(1000),
-                instance,
-            ) {
-                Some((sheet, entry_key)) => {
-                    max_key = Some(max_key.map_or(entry_key, |prev| prev.max(entry_key)));
-                    price_sheet(&sheet, member, &cell.counter, n)
-                }
-                None => priced(cards, cell, n),
-            };
+            let cost =
+                match book.sheet_with_key(&cell.version, cell.day.saturating_mul(1000), instance) {
+                    Some((sheet, entry_key)) => {
+                        max_key = Some(max_key.map_or(entry_key, |prev| prev.max(entry_key)));
+                        price_sheet(&sheet, member, &cell.counter, n)
+                    }
+                    None => priced(cards, cell, n),
+                };
             total.add_cell(cell, n, cost);
             if !member.is_empty() {
                 let at = (instance.to_owned(), member.to_owned(), provider.to_owned());
@@ -2006,14 +2028,16 @@ impl Ledger {
                     money::Counter::Unit(_) => {
                         let (instance, member) = c.member();
                         let sheet = use_sheet(&book, &cards, c, instance);
-                        let missing = sheet.as_ref().is_some_and(|s| {
-                            !s.lanes.is_empty() && s.lane(member).is_none()
-                        });
+                        let missing = sheet
+                            .as_ref()
+                            .is_some_and(|s| !s.lanes.is_empty() && s.lane(member).is_none());
                         if n > 0 && missing {
                             bad.get_or_insert_with(|| {
                                 (
                                     member,
-                                    format!("rate card for `{instance}` has no lane for `{member}`"),
+                                    format!(
+                                        "rate card for `{instance}` has no lane for `{member}`"
+                                    ),
                                 )
                             });
                         } else if let Some(s) = sheet {
@@ -2983,8 +3007,7 @@ mod tests {
             plane: Some("llm".into()),
             cells: vec![("llm\u{1f}m".into(), "input".into(), 30_000_000)],
         };
-        crate::journal::fixture::run(ledger.amend_prices(&store, &corr, "admin"))
-            .expect("amend");
+        crate::journal::fixture::run(ledger.amend_prices(&store, &corr, "admin")).expect("amend");
         let usage = ledger.key_usage("vk_h1", None);
         assert!(
             usage.contains(r#""spend_cents":4,"#),
@@ -3088,7 +3111,10 @@ mod tests {
         ledger.seal(unit_past);
         let page = crate::journal::fixture::run(async {
             ledger.money_tick(&mut writer).await;
-            assert!(ledger.state().live_meter.is_empty(), "historical partition evicted");
+            assert!(
+                ledger.state().live_meter.is_empty(),
+                "historical partition evicted"
+            );
             let future = (now_ms() / 1000 / DAY_S + 2) * DAY_S;
             assert!(ledger
                 .usage_query(Some(&store), &format!("window={future}"), &|_| None)
@@ -3112,7 +3138,10 @@ mod tests {
                 .await
                 .expect("historical window")
         });
-        assert!(page.contains(r#""window":{"start":86400,"end":172800}"#), "{page}");
+        assert!(
+            page.contains(r#""window":{"start":86400,"end":172800}"#),
+            "{page}"
+        );
         assert!(page.contains(&format!(r#""rate_card_version":"{e1_hex}""#)), "{page}");
         assert!(page.contains(r#""spend_micros":10000"#), "{page}");
     }
@@ -3150,7 +3179,10 @@ mod tests {
 
         let by_reason = ledger.records("reason=rate_limited").expect("reason");
         assert!(by_reason.contains(r#""provider":"openai""#), "{by_reason}");
-        assert!(!by_reason.contains(r#""provider":"anthropic""#), "{by_reason}");
+        assert!(
+            !by_reason.contains(r#""provider":"anthropic""#),
+            "{by_reason}"
+        );
 
         let unit_id = format!("node_{:016x}.{:032x}.11", ledger.node, ledger.boot_nonce);
         let by_unit = ledger.records(&format!("unit={unit_id}")).expect("unit");

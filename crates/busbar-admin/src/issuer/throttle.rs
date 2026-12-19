@@ -132,7 +132,9 @@ struct Answering {
     held: Cell<bool>,
 }
 
-impl Drop for Answering { busbar_engine::impl_one! { fn drop(&mut self) { if self.held.get() { self.budget.release(self.source); } } } }
+impl Drop for Answering {
+    busbar_engine::impl_one! { fn drop(&mut self) { if self.held.get() { self.budget.release(self.source); } } }
+}
 
 /// `answer` run as one registration from `source`, charged to `budget`.
 pub(super) async fn registering<F: std::future::Future>(

@@ -73,7 +73,9 @@ pub(crate) struct SignalHub {
     subs: Mutex<HashMap<Vec<u8>, Vec<SignalSub>>>,
 }
 
-impl std::fmt::Debug for SignalHub { impl_one! { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("SignalHub(..)") } } }
+impl std::fmt::Debug for SignalHub {
+    impl_one! { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("SignalHub(..)") } }
+}
 
 impl SignalHub {
     pub(crate) fn register(self: &Arc<Self>, key: Vec<u8>, subject: Option<&str>) -> SignalGuard {
@@ -151,7 +153,9 @@ impl SignalGuard {
     }
 }
 
-impl Drop for SignalGuard { impl_one! { fn drop(&mut self) { self.hub.unregister(&self.key, self.id); } } }
+impl Drop for SignalGuard {
+    impl_one! { fn drop(&mut self) { self.hub.unregister(&self.key, self.id); } }
+}
 
 struct ChannelEntry {
     generation: u64,
@@ -181,11 +185,15 @@ pub(crate) struct ChannelHub {
     entries: Mutex<HashMap<ChanKey, ChannelEntry>>,
 }
 
-impl std::fmt::Debug for ChannelHub { impl_one! { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("ChannelHub(..)") } } }
+impl std::fmt::Debug for ChannelHub {
+    impl_one! { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("ChannelHub(..)") } }
+}
 
 impl_one! { fn kill_child(child_arc: Option<Arc<Mutex<Option<Child>>>>) { if let Some(mut c) = child_arc.and_then(|a| a.lock().ok()?.take()) { let _ = c.kill(); let _ = c.wait(); } } }
 
-impl Drop for ChannelHub { impl_one! { fn drop(&mut self) { if let Ok(mut map) = self.entries.lock() { for (_, entry) in map.drain() { drop(entry.writer); kill_child(entry.child); } } } } }
+impl Drop for ChannelHub {
+    impl_one! { fn drop(&mut self) { if let Ok(mut map) = self.entries.lock() { for (_, entry) in map.drain() { drop(entry.writer); kill_child(entry.child); } } } }
+}
 
 /// One session's attachment to a channel in [`ChannelHub`].
 pub(crate) struct Attachment {

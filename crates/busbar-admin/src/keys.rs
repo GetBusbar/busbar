@@ -510,9 +510,7 @@ fn list_page(keys: &Keys, query: &str) -> Answer {
         }
     }
     labels.sort();
-    let fkey = format!(
-        "{enabled:?}|{prefix:?}|{group:?}|{tombstoned}|{labels:?}"
-    );
+    let fkey = format!("{enabled:?}|{prefix:?}|{group:?}|{tombstoned}|{labels:?}");
     let fhash = hex(&busbar_crypto::sha256(fkey.as_bytes())[..8]);
     let cur_prefix = format!("k1.keys.{fhash}..");
     let allowed = ["enabled", "prefix", "group", "include", "label"];
@@ -527,7 +525,9 @@ fn list_page(keys: &Keys, query: &str) -> Answer {
             (tombstoned || key.deleted_at.is_none())
                 && enabled.is_none_or(|e| key.enabled == e)
                 && prefix.as_deref().is_none_or(|p| key.id.starts_with(p))
-                && group.as_deref().is_none_or(|g| key.group.as_deref() == Some(g))
+                && group
+                    .as_deref()
+                    .is_none_or(|g| key.group.as_deref() == Some(g))
                 && labels.iter().all(|(k, v)| key.labels.get(k) == Some(v))
         })
         .collect();
