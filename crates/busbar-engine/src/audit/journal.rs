@@ -70,16 +70,14 @@ impl Row {
 }
 
 /// The position an audit stream's `Last-Event-ID` (or an `/audit` cursor) names: the row it follows.
-pub fn audit_position(id: &str) -> Option<u64> {
-    id.strip_prefix("a1.")?.parse().ok()
+impl_one! {
+    pub fn audit_position(id: &str) -> Option<u64> { id.strip_prefix("a1.")?.parse().ok() }
 }
 
 pub(crate) const AUDIT_STORE_INSTANCE: &str = "busbar.audit-journal";
 const AUDIT_STORE_SCHEMA: &str = "journal.v1";
 
-fn sha256_hex(bytes: &[u8]) -> String {
-    busbar_plugin_sdk::codec::hex_lower(&busbar_crypto::sha256(bytes))
-}
+impl_one! { fn sha256_hex(bytes: &[u8]) -> String { busbar_plugin_sdk::codec::hex_lower(&busbar_crypto::sha256(bytes)) } }
 
 /// The rows, and the hash of the newest.
 #[derive(Debug, Default)]
@@ -171,13 +169,8 @@ impl Journal {
         self.apply_resync(added, gen)
     }
 
-    fn chain_name(&self) -> String {
-        let guard = super::read(&self.chain);
-        if guard.is_empty() {
-            "admin".to_owned()
-        } else {
-            guard.clone()
-        }
+    impl_one! {
+        fn chain_name(&self) -> String { let g = super::read(&self.chain); if g.is_empty() { "admin".to_owned() } else { g.clone() } }
     }
 
     pub(super) fn attach_store(&self, store: Arc<CoreStore>) -> Result<(), String> {
@@ -207,29 +200,10 @@ impl Journal {
     }
 }
 
-fn encode_stored_row(row: &Row) -> Result<Vec<u8>, String> {
-    let payload = json::json!({
-        "chain": row.chain,
-        "action": row.action,
-        "resource": row.resource,
-        "text": row.text,
-    });
-    json::to_vec(&payload).map_err(|e| format!("audit journal encode failed: {e}"))
-}
-
-fn push_len(b: &mut Vec<u8>, bytes: &[u8]) {
-    b.extend_from_slice(&(bytes.len() as u64).to_be_bytes());
-    b.extend_from_slice(bytes);
-}
-
-fn push_opt(b: &mut Vec<u8>, opt: Option<&[u8]>) {
-    match opt {
-        Some(bytes) => {
-            b.push(1);
-            push_len(b, bytes);
-        }
-        None => b.push(0),
-    }
+impl_one! {
+    fn encode_stored_row(row: &Row) -> Result<Vec<u8>, String> { json::to_vec(&json::json!({"chain": row.chain, "action": row.action, "resource": row.resource, "text": row.text})).map_err(|e| format!("audit journal encode failed: {e}")) }
+    fn push_len(b: &mut Vec<u8>, bytes: &[u8]) { b.extend_from_slice(&(bytes.len() as u64).to_be_bytes()); b.extend_from_slice(bytes); }
+    fn push_opt(b: &mut Vec<u8>, opt: Option<&[u8]>) { match opt { Some(bytes) => { b.push(1); push_len(b, bytes); } None => b.push(0), } }
 }
 
 fn canonical_val(v: &json::Value, out: &mut String) -> Result<(), String> {
@@ -261,12 +235,7 @@ fn canonical_val(v: &json::Value, out: &mut String) -> Result<(), String> {
     Ok(())
 }
 
-fn canonical_json(raw: &str) -> Result<String, String> {
-    let val = json::parse_value(raw.as_bytes()).map_err(|e| format!("audit data: {e}"))?;
-    let mut out = String::new();
-    canonical_val(&val, &mut out)?;
-    Ok(out)
-}
+impl_one! { fn canonical_json(raw: &str) -> Result<String, String> { let val = json::parse_value(raw.as_bytes()).map_err(|e| format!("audit data: {e}"))?; let mut out = String::new(); canonical_val(&val, &mut out)?; Ok(out) } }
 
 struct SealFields<'a> {
     prev: &'a str,
@@ -597,13 +566,8 @@ fn parse_stored_row(
     Ok((row, hash))
 }
 
-fn push_row(state: &mut (VecDeque<Row>, u64, String), row: Row, hash: String) {
-    if state.0.len() >= ROWS_MAX {
-        state.0.pop_front();
-    }
-    state.1 = row.seq;
-    state.2 = hash;
-    state.0.push_back(row);
+impl_one! {
+    fn push_row(state: &mut (VecDeque<Row>, u64, String), row: Row, hash: String) { if state.0.len() >= ROWS_MAX { state.0.pop_front(); } state.1 = row.seq; state.2 = hash; state.0.push_back(row); }
 }
 
 /// One staged audit row for atomic multi-record commit with a key mutation; holds no std mutex across store I/O.
@@ -620,18 +584,8 @@ pub(crate) struct PreparedAudit<'a> {
 }
 
 impl PreparedAudit<'_> {
-    pub(crate) fn commit(self) {
-        let mut guard = self.journal.rows();
-        if guard.1 == self.prev_seq && guard.2 == self.prev_hash {
-            push_row(&mut guard, self.row, self.hash);
-            drop(guard);
-            self.journal.notify.notify_waiters();
-        } else if self.has_store {
-            self.journal.mark_dirty();
-        }
-    }
-
     impl_one! {
+        pub(crate) fn commit(self) { let mut guard = self.journal.rows(); if guard.1 == self.prev_seq && guard.2 == self.prev_hash { push_row(&mut guard, self.row, self.hash); drop(guard); self.journal.notify.notify_waiters(); } else if self.has_store { self.journal.mark_dirty(); } }
         pub(crate) fn mark_dirty(self) { self.journal.mark_dirty(); }
         pub(crate) fn resync_if_present(self, store: &Arc<CoreStore>) -> Result<bool, String> { block_on(move || self.resync_if_present_async(store)) }
     }
@@ -673,13 +627,7 @@ fn block_on<T: Send, F: std::future::Future<Output = Result<T, String>>>(
 /// Marks the journal dirty when dropped armed (an async append cancelled or failed after its CAS may have landed).
 struct DirtyOnDrop<'a>(&'a Journal, bool);
 
-impl Drop for DirtyOnDrop<'_> {
-    fn drop(&mut self) {
-        if self.1 {
-            self.0.mark_dirty();
-        }
-    }
-}
+impl Drop for DirtyOnDrop<'_> { impl_one! { fn drop(&mut self) { if self.1 { self.0.mark_dirty(); } } } }
 
 fn validate_audit_data(data: &str) -> Result<(), String> {
     if data.is_empty() {
@@ -786,15 +734,7 @@ impl Ledger {
             .await;
     }
 
-    pub fn try_admin(
-        &self,
-        action: &str,
-        resource: &str,
-        outcome: &str,
-        actor: &str,
-    ) -> Result<(), String> {
-        self.try_admin_typed(&Self::admin_row(action, resource, outcome, actor))
-    }
+    impl_one! { pub fn try_admin(&self, action: &str, resource: &str, outcome: &str, actor: &str) -> Result<(), String> { self.try_admin_typed(&Self::admin_row(action, resource, outcome, actor)) } }
 
     pub async fn admin_typed_async(&self, row: &AdminRow<'_>) {
         Self::log_audit_err(row.action, self.try_admin_typed_async(row).await);

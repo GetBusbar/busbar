@@ -74,20 +74,9 @@ impl Versions {
         });
     }
 
-    /// Records `version`, preserving the previous recorded hook snapshot.
-    pub(crate) fn record(&self, version: u64, principal: &str, summary: &str) {
-        let (hooks, global_hooks) = {
-            let kept = crate::lock_of(&self.0);
-            kept.back()
-                .map(|v| (v.hooks.clone(), v.global_hooks.clone()))
-                .unwrap_or_default()
-        };
-        self.record_with(version, principal, summary, hooks, global_hooks);
-    }
-
-    pub(crate) fn get(&self, version: u64) -> Option<Version> {
-        let kept = crate::lock_of(&self.0);
-        kept.iter().find(|v| v.version == version).cloned()
+    busbar_engine::impl_one! {
+        pub(crate) fn record(&self, version: u64, principal: &str, summary: &str) { let (hooks, global_hooks) = { let kept = crate::lock_of(&self.0); kept.back().map(|v| (v.hooks.clone(), v.global_hooks.clone())).unwrap_or_default() }; self.record_with(version, principal, summary, hooks, global_hooks); }
+        pub(crate) fn get(&self, version: u64) -> Option<Version> { crate::lock_of(&self.0).iter().find(|v| v.version == version).cloned() }
     }
 
     #[cfg(test)]
@@ -221,9 +210,8 @@ impl Versions {
     }
 }
 
-fn unknown(version: u64) -> Answer {
-    let what = format!("config version {version} (pruned or never recorded)");
-    Answer::unknown(what)
+busbar_engine::impl_one! {
+    fn unknown(version: u64) -> Answer { Answer::unknown(format!("config version {version} (pruned or never recorded)")) }
 }
 
 impl Admin {
@@ -285,12 +273,8 @@ impl Admin {
         Answer::new(200, body).tagged(self.etag())
     }
 
-    pub(crate) fn hooks(&self) -> Answer {
-        let items: Vec<_> = crate::rlock(&self.hooks_store)
-            .iter()
-            .map(|(n, c)| crate::control::hook_item_json(n, c))
-            .collect();
-        Answer::page(&items)
+    busbar_engine::impl_one! {
+        pub(crate) fn hooks(&self) -> Answer { let items: Vec<_> = crate::rlock(&self.hooks_store).iter().map(|(n, c)| crate::control::hook_item_json(n, c)).collect(); Answer::page(&items) }
     }
 }
 

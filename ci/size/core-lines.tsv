@@ -334,24 +334,28 @@
 # dead plugin-loader helpers cut once; the core issuer's RFC 9449 resource seam): shipped 161100 -> 160695 (RC3 60429 / 60500);
 # with the RC3 FIPS-parity callouts and the RFC 8842 s6 DTLS path migration folded in: shipped 161100 -> 160688 (RC3 60422 / 60500).
 # with the idle-cache peer-close probe and the dialled transport's head defaults folded in: shipped 161100 -> 160687 (RC3 60421 / 60500).
+# Engine 2a security/correctness closure (deployment CAS, worker bind ack, era repricing, fee isolation, /usage window/as_of,
+# durable groups/generation, decimal amend rates, /ledger/*, keyset pagination, replay precondition, stream/record filters & cursors,
+# audit asc/wait/resync, plane requeue, stopping state, default limit 200, OpenAPI requestBody diff, unit_caps):
+# shipped 160632 -> 160568 (RC3 60305 / 60500).
 # crate	lines
 
 busbar	18
-busbar-admin	9480
+busbar-admin	9465
 busbar-artifact-metadata	788
 busbar-artifact-verifier	3974
-busbar-config	5551
+busbar-config	5549
 busbar-contract	20428
-busbar-core	1876
+busbar-core	1873
 busbar-crypto	3452
 busbar-crypto-backend	1797
-busbar-engine	33574
+busbar-engine	33564
 busbar-errors	48
 busbar-ffi	5104
-busbar-host	9837
+busbar-host	9806
 busbar-kernel-breaker	1736
 busbar-plugin-sdk	39189
 busbar-ports	2733
 busbar-seal	41
-plugin-loader	21006
-total	160632
+plugin-loader	21003
+total	160568

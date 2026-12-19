@@ -318,15 +318,11 @@ pub struct Client {
 }
 
 impl std::fmt::Debug for Client {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Client(..)")
-    }
+    impl_one! { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("Client(..)") } }
 }
 
 impl PartialEq for Client {
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.config, &other.config)
-    }
+    impl_one! { fn eq(&self, other: &Self) -> bool { Arc::ptr_eq(&self.config, &other.config) } }
 }
 
 impl Eq for Client {}
@@ -380,9 +376,7 @@ impl EndPointBinding {
         out
     }
 
-    pub fn as_bytes(&self) -> &[u8] {
-        self.digest.get(..self.len).unwrap_or_default()
-    }
+    impl_one! { pub fn as_bytes(&self) -> &[u8] { self.digest.get(..self.len).unwrap_or_default() } }
 }
 
 /// Result of a verified client TLS handshake (OPEN or STARTTLS).
@@ -776,9 +770,7 @@ fn load_system_roots(store: &mut RootCertStore) -> Result<(), String> {
 
 /// Validates that a DER trust anchor is a CA (`BasicConstraints cA=TRUE`) and not expired at `now_secs`.
 fn validate_anchor_der(cert: &[u8], now_secs: u64) -> Result<(), String> {
-    fn bad() -> String {
-        "a trust anchor has malformed DER".to_owned()
-    }
+    impl_one! { fn bad() -> String { "a trust anchor has malformed DER".to_owned() } }
     fn step<'a>(r: &mut &'a [u8]) -> Result<(u8, &'a [u8]), String> {
         let (t, e) = element(r).ok_or_else(bad)?;
         *r = r.get(e.len()..).ok_or_else(bad)?;
@@ -912,10 +904,7 @@ fn element(buf: &[u8]) -> Option<(u8, &[u8])> {
 }
 
 /// The SEQUENCE off the front of `buf`, whole.
-fn sequence(buf: &[u8]) -> Option<&[u8]> {
-    let (tag, whole) = element(buf)?;
-    (tag == 0x30).then_some(whole)
-}
+impl_one! { fn sequence(buf: &[u8]) -> Option<&[u8]> { let (tag, whole) = element(buf)?; (tag == 0x30).then_some(whole) } }
 
 /// The contents of one whole DER element.
 fn contents(whole: &[u8]) -> Option<&[u8]> {

@@ -247,22 +247,16 @@ pub(crate) struct GroupPin<'a> {
 }
 
 impl GroupPin<'_> {
-    /// Marks the pinned group committed so later failed pins do not auto-remove it, and releases this pin.
-    pub(crate) fn commit(mut self) {
-        let _rows = self.groups.rows();
-        let _ = self.groups.unpin_locked(&self.name, true);
-        self.released = true;
+    busbar_engine::impl_one! {
+        pub(crate) fn commit(mut self) { let _rows = self.groups.rows(); let _ = self.groups.unpin_locked(&self.name, true); self.released = true; }
     }
 
-    /// Releases this pin and deletes an uncommitted auto-provisioned group once the last pin drops and nothing references it.
     pub(crate) fn rollback(mut self, keys: &Keys) {
         let mut rows = self.groups.rows();
         let (remaining, auto_uncommitted) = self.groups.unpin_locked(&self.name, false);
         self.released = true;
         if auto_uncommitted && remaining == 0 {
-            let in_use = rows
-                .values()
-                .any(|g| g.parent.as_deref() == Some(self.name.as_str()))
+            let in_use = rows.values().any(|g| g.parent.as_deref() == Some(self.name.as_str()))
                 || keys.list().iter().any(|k| {
                     k.deleted_at.is_none() && k.group.as_deref() == Some(self.name.as_str())
                 });
@@ -277,33 +271,16 @@ impl GroupPin<'_> {
     }
 }
 
-impl Drop for GroupPin<'_> {
-    fn drop(&mut self) {
-        if !self.released {
-            let _rows = self.groups.rows();
-            let _ = self.groups.unpin_locked(&self.name, false);
-        }
-    }
-}
+impl Drop for GroupPin<'_> { busbar_engine::impl_one! { fn drop(&mut self) { if !self.released { let _rows = self.groups.rows(); let _ = self.groups.unpin_locked(&self.name, false); } } } }
 
-fn malformed(what: &str, why: &str) -> Answer {
-    let msg = format!("malformed {what} body: {why}");
-    Answer::refuse(400, "malformed_body", msg)
-}
-
-fn not_found(name: &str) -> Answer {
-    Answer::refuse(404, "unknown_resource", format!("group `{name}` not found"))
-}
-
-fn base_owned(name: &str) -> Answer {
-    Answer::refuse(409, "base_defined", format!("group `{name}` is defined in the base config file; edit config.yaml (the API cannot silently shadow operator file config)"))
+busbar_engine::impl_one! {
+    fn malformed(what: &str, why: &str) -> Answer { Answer::refuse(400, "malformed_body", format!("malformed {what} body: {why}")) }
+    fn not_found(name: &str) -> Answer { Answer::refuse(404, "unknown_resource", format!("group `{name}` not found")) }
+    fn base_owned(name: &str) -> Answer { Answer::refuse(409, "base_defined", format!("group `{name}` is defined in the base config file; edit config.yaml (the API cannot silently shadow operator file config)")) }
 }
 
 impl Groups {
-    /// The groups config.yaml's `groups:` block defines (`source`: the config text).
-    pub(crate) fn from_config(source: &str) -> Self {
-        Self::from_config_in(source, None)
-    }
+    busbar_engine::impl_one! { pub(crate) fn from_config(source: &str) -> Self { Self::from_config_in(source, None) } }
 
     pub(crate) fn from_config_in(source: &str, store: Option<Arc<CoreStore>>) -> Self {
         let doc = yaml::from_str::<Value>(source).unwrap_or(Value::Null);
@@ -430,37 +407,16 @@ impl Groups {
         Err(unavail("CAS conflict after retries".to_owned()))
     }
 
-    pub(crate) fn try_publish(&self) -> Result<u64, Answer> {
-        self.persist_cas(None, &[])
+    busbar_engine::impl_one! {
+        pub(crate) fn try_publish(&self) -> Result<u64, Answer> { self.persist_cas(None, &[]) }
+        fn base(&self, name: &str) -> bool { crate::lock_of(&self.base).0.iter().any(|b| b == name) }
+        fn into_parts(self) -> (BTreeMap<String, Group>, BaseGroups) { (self.rows.into_inner().unwrap_or_else(PoisonError::into_inner), self.base.into_inner().unwrap_or_else(PoisonError::into_inner)) }
+        pub(crate) fn rebase(&self, source: &str) { let (next_rows, next_base) = Self::from_config(source).into_parts(); let (mut rows, mut base) = (self.rows(), crate::lock_of(&self.base)); for name in &base.0 { rows.remove(name); } rows.extend(next_rows); *base = next_base; }
     }
 
     #[cfg(test)]
     pub(crate) fn publish(&self) -> u64 {
         self.try_publish().unwrap_or_else(|_| self.generation())
-    }
-
-    fn base(&self, name: &str) -> bool {
-        crate::lock_of(&self.base).0.iter().any(|b| b == name)
-    }
-
-    fn into_parts(self) -> (BTreeMap<String, Group>, BaseGroups) {
-        let (rows, base) = (self.rows, self.base);
-        (
-            rows.into_inner().unwrap_or_else(PoisonError::into_inner),
-            base.into_inner().unwrap_or_else(PoisonError::into_inner),
-        )
-    }
-
-    /// An apply or reload: config.yaml's `groups:` in `source` replace the base groups (a base group wins over an
-    /// API group of its name); the groups the API created are kept.
-    pub(crate) fn rebase(&self, source: &str) {
-        let (next_rows, next_base) = Self::from_config(source).into_parts();
-        let (mut rows, mut base) = (self.rows(), crate::lock_of(&self.base));
-        for name in &base.0 {
-            rows.remove(name);
-        }
-        rows.extend(next_rows);
-        *base = next_base;
     }
 
     #[cfg(test)]
@@ -593,17 +549,7 @@ impl Groups {
         self.install(&mut rows, name, group, status)
     }
 
-    /// `op` on the locked table when `name` is an API group; else its refusal.
-    fn write(&self, name: &str, op: impl FnOnce(Rows<'_>) -> Answer) -> Answer {
-        let rows = self.rows();
-        if !rows.contains_key(name) {
-            return not_found(name);
-        }
-        if self.base(name) {
-            return base_owned(name);
-        }
-        op(rows)
-    }
+    busbar_engine::impl_one! { fn write(&self, name: &str, op: impl FnOnce(Rows<'_>) -> Answer) -> Answer { let rows = self.rows(); if !rows.contains_key(name) { return not_found(name); } if self.base(name) { return base_owned(name); } op(rows) } }
 
     /// `PUT /groups/{name}`: `{config}`, the whole replacement definition.
     fn replace(&self, mut rows: Rows<'_>, name: &str, body: &[u8]) -> Answer {
@@ -751,14 +697,8 @@ impl Groups {
         (groups, frozen)
     }
 
-    fn unpin_locked(&self, name: &str, commit: bool) -> (usize, bool) {
-        let mut pins = crate::lock_of(&self.pins);
-        let (count, auto) = pins.remove(name).unwrap_or((0, false));
-        let (auto, next) = (auto && !commit, count.saturating_sub(1));
-        if next > 0 {
-            pins.insert(name.to_owned(), (next, auto));
-        }
-        (next, next == 0 && auto)
+    busbar_engine::impl_one! {
+        fn unpin_locked(&self, name: &str, commit: bool) -> (usize, bool) { let mut pins = crate::lock_of(&self.pins); let (count, auto) = pins.remove(name).unwrap_or((0, false)); let (auto, next) = (auto && !commit, count.saturating_sub(1)); if next > 0 { pins.insert(name.to_owned(), (next, auto)); } (next, next == 0 && auto) }
     }
 
     /// A mint's group: `Ok(true)` when `group` is to be auto-provisioned as a leaf under `parent`, `Ok(false)` when it
@@ -812,12 +752,8 @@ impl Groups {
         })
     }
 
-    /// Creates `group` as a leaf under `parent`, its limits the nearest ancestor's `child_default`.
-    pub(crate) fn provision(&self, group: &str, parent: &str) -> Result<bool, Answer> {
-        let pin = self.acquire_for_mint(group, Some(parent))?;
-        let ok = pin.provisioned;
-        pin.commit();
-        Ok(ok)
+    busbar_engine::impl_one! {
+        pub(crate) fn provision(&self, group: &str, parent: &str) -> Result<bool, Answer> { let pin = self.acquire_for_mint(group, Some(parent))?; let ok = pin.provisioned; pin.commit(); Ok(ok) }
     }
 }
 

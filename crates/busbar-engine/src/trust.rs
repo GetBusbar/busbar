@@ -76,17 +76,9 @@ fn configured<'a>(declared: &'a Approval, item: &str) -> Option<&'a str> {
 }
 
 impl Party {
-    fn approval(&self, item: &str) -> Option<&str> {
-        match self.granted.get(item) {
-            Some(decided) => decided.as_deref(),
-            None => configured(&self.declared, item),
-        }
-    }
-
     impl_one! {
-        /// Whether it is declared under the pin of `approval` (rc1's `DeclaredPin`: all but the item approvals).
+        fn approval(&self, item: &str) -> Option<&str> { match self.granted.get(item) { Some(decided) => decided.as_deref(), None => configured(&self.declared, item) } }
         fn pinned_as(&self, approval: &Approval) -> bool { declared_json(&self.declared) == declared_json(approval) }
-        /// rc1's `is_due` under the zero cadence every approval has: never sighted, or the clock went backwards since.
         fn due(&self, now_ms: u64) -> bool { self.last_checked_ms.is_none_or(|at| now_ms < at) }
         fn unapproved(&self) -> bool { self.pinned.is_none() || self.revoked || self.pending }
     }
@@ -148,30 +140,13 @@ impl Party {
         }
     }
 
-    /// Every item it holds a sighting, a ruling or a configured approval of, in name order.
-    fn names(&self) -> BTreeSet<&str> {
-        let mut names: BTreeSet<&str> = self.items.keys().map(String::as_str).collect();
-        names.extend(self.granted.keys().map(String::as_str));
-        names.extend(self.declared.items.iter().map(|(n, _)| n.as_str()));
-        names
-    }
+    impl_one! { fn names(&self) -> BTreeSet<&str> { let mut n: BTreeSet<&str> = self.items.keys().map(String::as_str).collect(); n.extend(self.granted.keys().map(String::as_str)); n.extend(self.declared.items.iter().map(|(k, _)| k.as_str())); n } }
 }
 
 impl_one! {
-    /// One trust action of the book (rc1's `TrustAudit`, the `busbar::audit` target): names and verdict numbers only,
-    /// never a payload.
     fn audit(action: &str, party: &str, detail: &str) { eprintln!(" INFO busbar::audit: {action} party={party} detail={detail}"); }
-    /// `sha256:<hex>` of a digest.
     fn text(digest: &[u8; 32]) -> String { format!("sha256:{}", codec::hex_lower(digest)) }
-}
-
-/// The digest of a `sha256:<hex>` text.
-fn digest(text: &str) -> Option<[u8; 32]> {
-    let hex = text.strip_prefix("sha256:")?;
-    codec::hex_decode(hex.as_bytes())?
-        .as_slice()
-        .try_into()
-        .ok()
+    fn digest(text: &str) -> Option<[u8; 32]> { codec::hex_decode(text.strip_prefix("sha256:")?.as_bytes())?.as_slice().try_into().ok() }
 }
 
 /// One item of a TRUST_STATE answer: its name, verdict, approved and sighted digests.
@@ -318,25 +293,9 @@ impl TrustBook {
         *held = next;
     }
 
-    /// Whether `party` is one of this book's counterparties.
-    pub fn holds(&self, party: &str) -> bool {
-        if !self.has_parties.load(Ordering::Acquire) {
-            return false;
-        }
-        self.lock().contains_key(party)
-    }
-
-    /// SIGHT (rc1's `sight` and `sight_item`): the catalogue hash and each item's digest the plane saw at `party`.
-    /// A catalogue off its approved pin quarantines the counterparty, one back at it clears the quarantine (the
-    /// recovery backoff of an approval is zero); an item off its approval is demoted until the operator decides it.
-    /// False when it was not recorded whole: no such counterparty, or an item it may not hold (which ends it).
-    pub fn sight(
-        &self,
-        party: &str,
-        catalog: Option<[u8; 32]>,
-        items: &[(&str, [u8; 32])],
-    ) -> bool {
-        self.sight_at(party, catalog, items, now_ms())
+    impl_one! {
+        pub fn holds(&self, party: &str) -> bool { self.has_parties.load(Ordering::Acquire) && self.lock().contains_key(party) }
+        pub fn sight(&self, party: &str, catalog: Option<[u8; 32]>, items: &[(&str, [u8; 32])]) -> bool { self.sight_at(party, catalog, items, now_ms()) }
     }
 
     fn sight_at(
@@ -417,9 +376,8 @@ impl TrustBook {
         whole
     }
 
-    /// Whether `party` is due a sighting at `now_ms` (rc1's `due_one`, which the probers ask on each tick).
-    pub fn due(&self, party: &str, now_ms: u64) -> bool {
-        self.lock().get(party).is_some_and(|s| s.due(now_ms))
+    impl_one! {
+        pub fn due(&self, party: &str, now_ms: u64) -> bool { self.lock().get(party).is_some_and(|s| s.due(now_ms)) }
     }
 
     /// Every counterparty's trust facts, in name order (rc1's `counterparties`).
@@ -440,15 +398,8 @@ impl TrustBook {
         parties.iter().map(subject).collect()
     }
 
-    /// TRUST_SERVES (rc1's `judge`): DISTRUST_NONE or the verdict that refuses `item` (with the digest it is offered
-    /// at now, else its last sighting), or the counterparty as a whole.
-    pub fn serves(&self, party: &str, item: Option<(&str, Option<[u8; 32]>)>) -> u32 {
-        let parties = self.lock();
-        let Some(s) = parties.get(party) else {
-            return DISTRUST_UNKNOWN;
-        };
-        let offered = item.and_then(|(_, at)| at).map(|at| text(&at));
-        Self::judge(s, item.map(|(name, _)| name), offered.as_deref())
+    impl_one! {
+        pub fn serves(&self, party: &str, item: Option<(&str, Option<[u8; 32]>)>) -> u32 { let parties = self.lock(); let Some(s) = parties.get(party) else { return DISTRUST_UNKNOWN; }; let offered = item.and_then(|(_, at)| at).map(|at| text(&at)); Self::judge(s, item.map(|(n, _)| n), offered.as_deref()) }
     }
 
     fn judge(s: &Party, item: Option<&str>, offered: Option<&str>) -> u32 {

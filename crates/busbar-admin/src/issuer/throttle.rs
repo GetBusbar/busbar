@@ -102,20 +102,9 @@ impl Registrations {
         RateLimitDecision::Allow
     }
 
-    fn admitted(&self) {
-        if let Ok(source) = REGISTERING.try_with(|a| a.source) {
-            *self.window().admitted.entry(source).or_insert(0) += 1;
-        }
-    }
-
-    fn release(&self, source: Source) {
-        let mut w = self.window();
-        if let Some(count) = w.in_flight.get_mut(&source) {
-            *count = count.saturating_sub(1);
-            if *count == 0 {
-                w.in_flight.remove(&source);
-            }
-        }
+    busbar_engine::impl_one! {
+        fn admitted(&self) { if let Ok(source) = REGISTERING.try_with(|a| a.source) { *self.window().admitted.entry(source).or_insert(0) += 1; } }
+        fn release(&self, source: Source) { let mut w = self.window(); if let Some(count) = w.in_flight.get_mut(&source) { *count = count.saturating_sub(1); if *count == 0 { w.in_flight.remove(&source); } } }
     }
 }
 
@@ -126,21 +115,9 @@ pub(super) struct Throttle {
 }
 
 impl RateLimiter for Throttle {
-    fn check(&self, attempt: Attempt<'_>) -> RateLimitDecision {
-        if let Attempt::ClientRegistration = attempt {
-            return self.registrations.check();
-        }
-        self.limiter.check(attempt)
-    }
-
-    fn record(&self, attempt: Attempt<'_>, outcome: AttemptOutcome) {
-        if let Attempt::ClientRegistration = attempt {
-            if outcome == AttemptOutcome::Succeeded {
-                self.registrations.admitted();
-            }
-            return;
-        }
-        self.limiter.record(attempt, outcome);
+    busbar_engine::impl_one! {
+        fn check(&self, attempt: Attempt<'_>) -> RateLimitDecision { if let Attempt::ClientRegistration = attempt { return self.registrations.check(); } self.limiter.check(attempt) }
+        fn record(&self, attempt: Attempt<'_>, outcome: AttemptOutcome) { if let Attempt::ClientRegistration = attempt { if outcome == AttemptOutcome::Succeeded { self.registrations.admitted(); } return; } self.limiter.record(attempt, outcome); }
     }
 }
 
@@ -155,13 +132,7 @@ struct Answering {
     held: Cell<bool>,
 }
 
-impl Drop for Answering {
-    fn drop(&mut self) {
-        if self.held.get() {
-            self.budget.release(self.source);
-        }
-    }
-}
+impl Drop for Answering { busbar_engine::impl_one! { fn drop(&mut self) { if self.held.get() { self.budget.release(self.source); } } } }
 
 /// `answer` run as one registration from `source`, charged to `budget`.
 pub(super) async fn registering<F: std::future::Future>(

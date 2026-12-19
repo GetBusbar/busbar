@@ -33,11 +33,8 @@ const KEY_REPLAY_SECS: u64 = 600;
 pub(crate) static KEY_REPLAYS: LazyLock<Mutex<BTreeMap<(String, String), crate::trust::Held>>> =
     LazyLock::new(Mutex::default);
 
-pub(crate) fn is_indeterminate(answer: &Answer) -> bool {
-    answer
-        .refusal
-        .as_ref()
-        .is_some_and(|(r, _)| *r == "store_indeterminate")
+busbar_engine::impl_one! {
+    pub(crate) fn is_indeterminate(answer: &Answer) -> bool { answer.refusal.as_ref().is_some_and(|(r, _)| *r == "store_indeterminate") }
 }
 
 /// Computes the raw hex ETag digest over a key's mutable metadata fields (`DE-E13`), shared by HTTP `ETag` and body `etag`.
@@ -63,21 +60,9 @@ fn key_etag_raw(key: &Key) -> String {
     hex(&busbar_crypto::sha256(raw.as_bytes())[..16])
 }
 
-/// Computes a stable quoted ETag over a key's mutable metadata fields (`DE-E13`).
-pub(crate) fn key_etag(key: &Key) -> String {
-    format!("\"{}\"", key_etag_raw(key))
-}
-
-/// Enforces `If-Match` against a single key's ETag for `PATCH`/`DELETE /keys/{id}`.
-pub(crate) fn check_key_if_match(
-    keys: &Keys,
-    id: &str,
-    if_match: Option<&str>,
-    require_if_match: bool,
-) -> Result<(), Answer> {
-    crate::check_etag(if_match, require_if_match, "key", || {
-        keys.get(id).map(|k| key_etag(&k))
-    })
+busbar_engine::impl_one! {
+    pub(crate) fn key_etag(key: &Key) -> String { format!("\"{}\"", key_etag_raw(key)) }
+    pub(crate) fn check_key_if_match(keys: &Keys, id: &str, if_match: Option<&str>, require_if_match: bool) -> Result<(), Answer> { crate::check_etag(if_match, require_if_match, "key", || keys.get(id).map(|k| key_etag(&k))) }
 }
 
 /// Honors `Idempotency-Key` on `POST /keys` and `POST /keys/{id}/rotate` (docs/admin-api.md).
@@ -129,18 +114,9 @@ pub(crate) async fn with_idempotency(
     (ans, replayed.is_some())
 }
 
-fn key_not_found(id: &str) -> Answer {
-    Answer::refuse(404, "unknown_resource", format!("key `{id}` not found"))
-}
-
-fn finish_pin(pin: Option<crate::groups::GroupPin<'_>>, keys: &Keys, commit: bool) {
-    if let Some(p) = pin {
-        if commit {
-            p.commit();
-        } else {
-            p.rollback(keys);
-        }
-    }
+busbar_engine::impl_one! {
+    fn key_not_found(id: &str) -> Answer { Answer::refuse(404, "unknown_resource", format!("key `{id}` not found")) }
+    fn finish_pin(pin: Option<crate::groups::GroupPin<'_>>, keys: &Keys, commit: bool) { if let Some(p) = pin { if commit { p.commit(); } else { p.rollback(keys); } } }
 }
 
 /// The answer to `method` on `route` (below the mount) with raw URL `query` when it is a key route.
@@ -463,9 +439,8 @@ fn patch(
     }
 }
 
-/// rc1's refusal of a key expiry that has already passed.
-fn past() -> Answer {
-    Answer::refuse(400, "key_expiry_fields", "expires_at is in the past")
+busbar_engine::impl_one! {
+    fn past() -> Answer { Answer::refuse(400, "key_expiry_fields", "expires_at is in the past") }
 }
 
 /// A duration as rc1 writes one (`3600s`, `30m`, `24h`, `7d`), in seconds; `None` for anything else or zero.
@@ -481,21 +456,9 @@ fn lifetime(span: &str) -> Option<u64> {
     count.checked_mul(unit).filter(|secs| *secs > 0)
 }
 
-/// Whether a key body's `field` is a grant: an `allowed_<term>` list or `allow_caller_credential`.
-fn is_grant(field: &str) -> bool {
-    field.starts_with("allowed_") || field == busbar_config::CALLER_GRANT
-}
-
-/// Whether a mint body states a grant field (`allowed_*`) that is none of `grants` (each linked plane's
-/// `allowed_<root term>`, the term exactly as the plane declares it): rc1 refuses it 400 and mints nothing.
-pub(crate) fn misnamed_grant(grants: &[String], body: &[u8]) -> bool {
-    crate::object(body)
-        .as_ref()
-        .and_then(Value::as_mapping)
-        .into_iter()
-        .flatten()
-        .filter_map(|(field, _)| field.as_str())
-        .any(|field| field.starts_with("allowed_") && !grants.iter().any(|g| g == field))
+busbar_engine::impl_one! {
+    fn is_grant(field: &str) -> bool { field.starts_with("allowed_") || field == busbar_config::CALLER_GRANT }
+    pub(crate) fn misnamed_grant(grants: &[String], body: &[u8]) -> bool { crate::object(body).as_ref().and_then(Value::as_mapping).into_iter().flatten().filter_map(|(f, _)| f.as_str()).any(|f| f.starts_with("allowed_") && !grants.iter().any(|g| g == f)) }
 }
 
 /// Parses a `labels` object (or absent/`null` -> empty map). Refuses non-string keys or values.
@@ -512,10 +475,8 @@ fn parse_labels(value: Option<&Value>) -> Result<BTreeMap<String, String>, ()> {
         .ok_or(())
 }
 
-/// Decodes percent-escapes in a query parameter value (`%3A` -> `:`, `+` -> ` `).
-fn decode_query(raw: &str) -> String {
-    let bytes = busbar_plugin_sdk::codec::percent_decode_lossy(raw.as_bytes(), true);
-    String::from_utf8_lossy(&bytes).into_owned()
+busbar_engine::impl_one! {
+    fn decode_query(raw: &str) -> String { String::from_utf8_lossy(&busbar_plugin_sdk::codec::percent_decode_lossy(raw.as_bytes(), true)).into_owned() }
 }
 
 /// `GET /keys`: id-sorted matching keys with strict filters and keyset pagination.

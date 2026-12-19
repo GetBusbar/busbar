@@ -114,10 +114,7 @@ fn record_attributes(attributes: &[(String, &'static str)], out: &mut String) {
 }
 
 /// A quoted strong entity tag of `text`: the first 32 hex digits of its SHA-256.
-fn etag(text: &str) -> String {
-    let digest = hex(&busbar_crypto::sha256(text.as_bytes()));
-    quote(&format!("\"{}\"", digest.get(..32).unwrap_or_default()))
-}
+busbar_engine::impl_one! { fn etag(text: &str) -> String { quote(&format!("\"{}\"", hex(&busbar_crypto::sha256(text.as_bytes())).get(..32).unwrap_or_default())) } }
 
 /// The opened serving of `plane` in the generation in force.
 fn opened<'s>(plane: &PlaneKind, servings: &'s [Serving]) -> Option<&'s Serving> {

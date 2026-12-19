@@ -34,9 +34,7 @@ pub use image::{admit, Declared, Image, Linked, HOST};
 impl_one! { pub fn is_fips_active() -> bool { busbar_artifact_verifier::sign::is_fips_active() } }
 
 /// Publishes the process-wide 16-byte deployment identity into the plugin host vtable once at boot.
-pub fn set_deployment(id: [u8; 16]) {
-    busbar_plugin_sdk::host_side::host_vt::set_deployment(id);
-}
+impl_one! { pub fn set_deployment(id: [u8; 16]) { busbar_plugin_sdk::host_side::host_vt::set_deployment(id); } }
 
 /// Returns the process-wide deployment id (`dep_` + 32 lowercase hex) once published at boot, or `None` if unset.
 pub fn deployment_id() -> Option<String> {

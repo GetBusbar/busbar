@@ -85,11 +85,7 @@ pub struct Minter {
     challenge: bool,
 }
 
-impl std::fmt::Debug for Minter {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Minter").field("name", &self.name).finish()
-    }
-}
+impl std::fmt::Debug for Minter { impl_one! { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.debug_struct("Minter").field("name", &self.name).finish() } } }
 
 #[derive(Default)]
 struct Held {

@@ -158,13 +158,8 @@ fn refused(word: &str) -> Answer {
 }
 
 /// A replayed amend's audit row.
-fn replayed(by: &By<'_>, _verb: &str, first: &Held) {
-    let outcome = if (200..300).contains(&first.status) {
-        "applied"
-    } else {
-        "rejected"
-    };
-    by.node.ledger().admin(ACTION, TEMPLATE, outcome, by.actor);
+busbar_engine::impl_one! {
+    fn replayed(by: &By<'_>, _verb: &str, first: &Held) { let outcome = if (200..300).contains(&first.status) { "applied" } else { "rejected" }; by.node.ledger().admin(ACTION, TEMPLATE, outcome, by.actor); }
 }
 
 /// The answer to `method` on `route` when it is a rate-history verb, for the admin principal `actor` (`full`: of full

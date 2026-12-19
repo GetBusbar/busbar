@@ -22,14 +22,7 @@ pub(crate) enum Class {
 }
 
 impl Class {
-    fn info(self) -> (u32, &'static str) {
-        match self {
-            Class::Config => (10, "config"),
-            Class::Crud => (60, "crud"),
-            Class::PluginInspect => (30, "plugin-inspect"),
-            Class::Forbidden => (0, "forbidden"),
-        }
-    }
+    busbar_engine::impl_one! { fn info(self) -> (u32, &'static str) { match self { Class::Config => (10, "config"), Class::Crud => (60, "crud"), Class::PluginInspect => (30, "plugin-inspect"), Class::Forbidden => (0, "forbidden") } } }
 }
 
 /// The paths rc1 classes `config` (`CONFIG_CLASS_RULES`): `(prefix, exact)`.

@@ -48,13 +48,8 @@ pub(crate) enum Feed {
     AuditWait { query: String, wait_secs: u64 },
 }
 
-fn expired_answer(oldest: &str) -> Answer {
-    Answer::refuse_details(
-        410,
-        "cursor_expired",
-        "stream position is no longer retained",
-        format!(r#"{{"oldest_available":{}}}"#, crate::quote(oldest)),
-    )
+busbar_engine::impl_one! {
+    fn expired_answer(oldest: &str) -> Answer { Answer::refuse_details(410, "cursor_expired", "stream position is no longer retained", format!(r#"{{"oldest_available":{}}}"#, crate::quote(oldest))) }
 }
 
 /// The answer to opening the stream at `route` (below the mount), when it is one: the stream, or the refusal of a
@@ -163,53 +158,25 @@ pub(crate) async fn serve<R: Respond>(node: &Node, feed: Feed, id: &str, out: &m
             close_stream(out, "draining", Some("node is shutting down")).await;
             return;
         }
-        let (name, rows) = match &mut feed {
-            Feed::Audit {
-                query,
-                after,
-                limit,
-            } => {
-                let batch = PAGE.min(*limit);
-                match node.ledger().audit_from(query, *after, batch) {
-                    Ok(rows) => {
-                        if let Some((at, _, _)) = rows.last() {
-                            *after = *at;
-                        }
-                        ("audit", rows)
-                    }
-                    Err(("cursor_expired", oldest)) => {
-                        let msg = format!("position no longer retained (oldest: {oldest})");
-                        close_stream(out, "cursor_expired", Some(&msg)).await;
-                        return;
-                    }
-                    Err((_, msg)) => {
-                        close_stream(out, "unavailable", Some(&msg)).await;
-                        return;
-                    }
-                }
-            }
-            Feed::Records { query, from, limit } => {
-                let batch = PAGE.min(*limit);
-                match node.ledger().records_from(query, *from, batch) {
-                    Ok(rows) => {
-                        if let Some((at, _, _)) = rows.last() {
-                            *from = *at;
-                        }
-                        ("record", rows)
-                    }
-                    Err(("cursor_expired", oldest)) => {
-                        let msg = format!("position no longer retained (oldest: {oldest})");
-                        close_stream(out, "cursor_expired", Some(&msg)).await;
-                        return;
-                    }
-                    Err((_, msg)) => {
-                        close_stream(out, "unavailable", Some(&msg)).await;
-                        return;
-                    }
-                }
-            }
-            // Answered whole before any stream opens (`crate::usage::range`, `records_wait`, `audit_wait`).
+        let (name, res, cur) = match &mut feed {
+            Feed::Audit { query, after, limit } => ("audit", node.ledger().audit_from(query, *after, PAGE.min(*limit)), after),
+            Feed::Records { query, from, limit } => ("record", node.ledger().records_from(query, *from, PAGE.min(*limit)), from),
             Feed::Range { .. } | Feed::RecordsWait { .. } | Feed::AuditWait { .. } => return,
+        };
+        let rows = match res {
+            Ok(rows) => {
+                if let Some((at, _, _)) = rows.last() { *cur = *at; }
+                rows
+            }
+            Err(("cursor_expired", oldest)) => {
+                let msg = format!("position no longer retained (oldest: {oldest})");
+                close_stream(out, "cursor_expired", Some(&msg)).await;
+                return;
+            }
+            Err((_, msg)) => {
+                close_stream(out, "unavailable", Some(&msg)).await;
+                return;
+            }
         };
         let mut text = String::new();
         for (_, event, data) in &rows {
