@@ -277,7 +277,7 @@ impl Admin {
     }
 
     busbar_engine::impl_one! {
-        pub(crate) fn hooks(&self, query: &str) -> Answer { const PREFIX: &str = "k1.hooks.."; let (limit, cursor) = match crate::parse_page_query(query, PREFIX, 200, &[]) { Ok(v) => v, Err(e) => return e }; let store = crate::rlock(&self.hooks_store); let mut items: Vec<(&String, &Value)> = store.iter().filter(|(n, _)| cursor.as_deref().is_none_or(|a| n.as_str() > a)).collect(); items.sort_by(|a, b| a.0.cmp(b.0)); items.truncate(limit.saturating_add(1)); crate::finish_keyset_page(items, limit, PREFIX, |(n, _)| (*n).clone(), |(n, c)| crate::control::hook_item_json(n, c)) }
+        pub(crate) fn hooks(&self, query: &str) -> Answer { const PREFIX: &str = "k1.hooks.."; let (limit, cursor) = match crate::parse_page_query(query, PREFIX, 200, &[]) { Ok(v) => v, Err(e) => return e }; let store = crate::rlock(&self.hooks_store); let mut items: Vec<(&String, &Value)> = store.iter().filter(|(n, _)| cursor.as_deref().is_none_or(|a| n.as_str() > a)).map(|(n, c)| (n, c)).collect(); items.sort_by(|a, b| a.0.cmp(b.0)); items.truncate(limit.saturating_add(1)); crate::finish_keyset_page(items, limit, PREFIX, |(n, _)| (*n).clone(), |(n, c)| crate::control::hook_item_json(n, c)) }
     }
 }
 

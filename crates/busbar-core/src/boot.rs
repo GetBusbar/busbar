@@ -1005,25 +1005,34 @@ fn boot_with(
         Some(opened) => opened,
         None => busbar_engine::store::opening_with(&images, &settled, preopened)?,
     };
-    let disk_boot_source = settled.source.0.clone();
-    let disk_read = settled.read.0.clone();
+    let (disk_boot_source, disk_read) = (settled.source.0.clone(), settled.read.0.clone());
     let (mut live_overlay_providers, mut live_overlay_root) = (None::<String>, None::<String>);
-    let first_ov = match (!argv.config_only).then(|| store.as_ref()).flatten() {
-        Some(core_store) => busbar_admin::load_persisted_config_overlay(core_store, &disk_boot_source).map_err(boot_fatal)?,
-        None => None,
-    };
-    if let Some(mut active_ov) = first_ov {
-        if !busbar_config::load::same_section(&disk_boot_source, &active_ov.0, "store") {
-            let store_cand = busbar_config::load::read_with(&active_ov.0, "", settled.providers_path.clone())
-                .map_err(|r| Refused::Config(vec![r.to_string()]))?;
-            (client, store, opening, holds) = busbar_engine::store::opening_with(&images, &store_cand, None)?;
-            if let Some(ref next_store) = store {
-                if let Some(second_ov) = busbar_admin::load_persisted_config_overlay(next_store, &disk_boot_source).map_err(boot_fatal)? {
-                    active_ov = second_ov;
-                }
-            }
+    let (mut expected_overlay_cfg, mut expected_boot_gen, mut active_ov) = (None, None, None);
+    if let Some(ref cs) = store.as_ref().filter(|_| !argv.config_only) {
+        let ld = busbar_admin::load_persisted_config_overlay_raw(cs, &disk_boot_source).map_err(boot_fatal)?;
+        (expected_overlay_cfg, expected_boot_gen, active_ov) = (ld.cfg_raw, ld.gen_raw, ld.overlay);
+    }
+    let (mut seen_stores, mut active_store_src) = (vec![disk_boot_source.clone()], disk_boot_source.clone());
+    for hop in 0..=4u8 {
+        let Some(ref ov) = active_ov else { break; };
+        if busbar_config::load::same_section(&active_store_src, &ov.0, "store") { break; }
+        if seen_stores.iter().any(|s| busbar_config::load::same_section(s, &ov.0, "store")) {
+            return Err(boot_fatal("config overlay store transition cycle detected; update config.yaml `store:` to the target store or boot with --config-only").into());
         }
-        let (overlay_text, overlay_providers, overlay_root) = active_ov;
+        if hop == 4 { return Err(boot_fatal("config overlay exceeded maximum store transition hops; update config.yaml `store:` to the target store").into()); }
+        let next_src = ov.0.clone();
+        let store_cand = busbar_config::load::read_with(&next_src, "", settled.providers_path.clone()).map_err(|r| Refused::Config(vec![r.to_string()]))?;
+        (client, store, opening, holds) = busbar_engine::store::opening_with(&images, &store_cand, None)?;
+        seen_stores.push(next_src.clone());
+        active_store_src = next_src;
+        (expected_overlay_cfg, expected_boot_gen) = (None, None);
+        if let Some(ref ns) = store {
+            let nl = busbar_admin::load_persisted_config_overlay_raw(ns, &disk_boot_source).map_err(boot_fatal)?;
+            (expected_overlay_cfg, expected_boot_gen) = (nl.cfg_raw, nl.gen_raw);
+            if let Some(next_ov) = nl.overlay { active_ov = Some(next_ov); }
+        }
+    }
+    if let Some((overlay_text, overlay_providers, overlay_root)) = active_ov {
         let catalog = match overlay_providers {
             Some(text) => text,
             None => match std::fs::read_to_string(&settled.providers_path) {
@@ -1032,22 +1041,16 @@ fn boot_with(
                 Err(e) => return Err(boot_fatal(format!("cannot read providers catalog `{}` for Store overlay: {e}", settled.providers_path.display())).into()),
             },
         };
-        let overlaid = busbar_config::load::read_with(&overlay_text, &catalog, settled.providers_path.clone())
-            .map_err(|r| Refused::Config(vec![r.to_string()]))?;
+        let overlaid = busbar_config::load::read_with(&overlay_text, &catalog, settled.providers_path.clone()).map_err(|r| Refused::Config(vec![r.to_string()]))?;
         let mut o_refusals = overlaid.refusals.clone();
-        if !busbar_config::load::document(&overlaid.source.0).is_ok_and(|d| busbar_config::load::DocExt::u64_of(&d, "config_version") == Some(1)) {
-            o_refusals.push("config overlay: missing required `config_version: 1`".into());
-        }
+        if !busbar_config::load::document(&overlaid.source.0).is_ok_and(|d| busbar_config::load::DocExt::u64_of(&d, "config_version") == Some(1)) { o_refusals.push("config overlay: missing required `config_version: 1`".into()); }
         o_refusals.extend(overlaid.unset.iter().map(|u| format!("config overlay: unset environment variable: {u}")));
         o_refusals.extend(judge_config(&images, &overlaid, &specs, &words));
         o_refusals.extend(busbar_admin::issuer::judge(&overlaid));
         if !o_refusals.is_empty() { return Err(Refused::Config(o_refusals)); }
-        let extra = busbar_admin::blocked_hosts(&overlaid.source.0)
-            .ok_or_else(|| boot_fatal("config overlay: invalid document while parsing security.blocked_metadata_hosts"))?;
+        let extra = busbar_admin::blocked_hosts(&overlaid.source.0).ok_or_else(|| boot_fatal("config overlay: invalid document while parsing security.blocked_metadata_hosts"))?;
         busbar_host::needs::set_blocked_metadata_hosts(extra);
-        live_overlay_providers = Some(catalog);
-        live_overlay_root = overlay_root;
-        settled = overlaid;
+        (live_overlay_providers, live_overlay_root, settled) = (Some(catalog), overlay_root, overlaid);
     }
     publish_deployment_id(store.as_ref())?;
     if let Some(ref core_store) = store {
@@ -1289,20 +1292,16 @@ fn boot_with(
         .map_err(boot_fatal)?;
     let admin = if admin_listeners.is_empty() {
         if node.store().is_some() {
-            busbar_admin::recover_groups(&node, &settled.source.0, argv.config_only).map_err(boot_fatal)?;
+            let eff_prov = live_overlay_providers.unwrap_or_else(|| std::fs::read_to_string(&settled.providers_path).unwrap_or_default());
+            let guard = (!argv.config_only).then_some((expected_overlay_cfg.as_deref(), expected_boot_gen.as_deref()));
+            busbar_admin::recover_groups_with(&node, &settled.source.0, &eff_prov, live_overlay_root.as_deref().unwrap_or("{}"), guard, argv.config_only).map_err(boot_fatal)?;
         }
         None
     } else {
-        let admin = busbar_admin::Admin::try_new(
-            Arc::clone(&node),
-            admin_chain,
-            &settled,
-            release,
-            argv.config_only,
-        )
-        .map_err(boot_fatal)?
-        .with_boot_source(disk_boot_source, live_overlay_providers, live_overlay_root)
-        .with_images(&images)
+        let boot_ctx = (!argv.config_only).then_some(busbar_admin::BootOverlayContext { disk_boot_source, effective_providers: live_overlay_providers, root_settings_json: live_overlay_root, expected_overlay_cfg, expected_boot_gen });
+        let admin = busbar_admin::Admin::try_new_boot(Arc::clone(&node), admin_chain, &settled, release, argv.config_only, boot_ctx)
+            .map_err(boot_fatal)?
+            .with_images(&images)
         .with_retired_header(build.retired_header)
         .issuing(issuer)
         .exporting(Arc::clone(&exports))
