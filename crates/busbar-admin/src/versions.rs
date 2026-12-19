@@ -232,39 +232,31 @@ impl Admin {
         who: &Who,
         body: &[u8],
         expected_gen: Option<u64>,
+        meta: (Option<&str>, Option<&str>, Option<&str>, Option<bool>),
     ) -> Answer {
         let invalid = |why: &str| Answer::bad("malformed_body", format!("invalid body: {why}"));
-        let Some(doc) = object(body) else {
-            return invalid("expected a JSON object");
-        };
+        let Some(doc) = object(body) else { return invalid("expected a JSON object"); };
         if let Some(k) = crate::control::unknown_field(&doc, &["version"]) {
             return invalid(&format!("unknown field `{k}`, expected `version`"));
         }
-        let Some(v) = doc.get("version") else {
-            return invalid("missing field `version`");
-        };
+        let Some(v) = doc.get("version") else { return invalid("missing field `version`"); };
         let Some(version) = v.as_u64() else {
             return invalid("invalid type for `version`: expected a non-negative integer");
         };
         let resource = format!("config:v{version}");
         let Some(target) = self.versions.get(version) else {
-            self.node
-                .ledger()
-                .admin_async("config.rollback", &resource, "rejected", &who.principal)
-                .await;
+            self.node.ledger().admin_config_meta_async("config.rollback", &resource, "rejected", &who.principal, None, meta).await;
             return unknown(version);
         };
         let (gen, next) = match Box::pin(self.restore_hooks(&target.hooks, &target.global_hooks, expected_gen)).await {
             Ok(v) => v,
             Err(refused) => {
-                self.node.ledger().admin_async("config.rollback", &resource, if crate::keys::is_indeterminate(&refused) { "degraded" } else { "rejected" }, &who.principal).await;
+                let out = if crate::keys::is_indeterminate(&refused) { "degraded" } else { "rejected" };
+                self.node.ledger().admin_config_meta_async("config.rollback", &resource, out, &who.principal, None, meta).await;
                 return refused;
             }
         };
-        self.node
-            .ledger()
-            .admin_config_async("config.rollback", &resource, "applied", &who.principal, Some(gen))
-            .await;
+        self.node.ledger().admin_config_meta_async("config.rollback", &resource, "applied", &who.principal, Some(gen), meta).await;
         self.versions.record_with(
             next,
             &who.principal,

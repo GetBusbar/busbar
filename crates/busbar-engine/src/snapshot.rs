@@ -108,6 +108,8 @@ pub struct Member {
     pub probe: Option<std::time::Duration>,
     /// Its lifetime request budget (`max_requests`), when it states a non-negative one.
     pub max_requests: Option<u64>,
+    /// Its configured concurrency cap (`max_concurrent`), when stated.
+    pub max_concurrent: Option<u64>,
     /// The client config an `https` member is dialled with: the outbound store's trust for its host, its provider
     /// entry's (or its registration's) own `tls:` on top. `None` for `http`.
     pub tls: Option<busbar_host::tls::Client>,
@@ -433,6 +435,7 @@ impl Snapshot {
             protocol,
             upstream: entry.name.clone(),
             max_requests,
+            max_concurrent: entry.max_concurrent,
             upstream_name: entry.upstream_name.clone(),
             provider_json: "{}".to_owned(),
             params: entry.params.clone(),
@@ -911,6 +914,7 @@ impl Snapshot {
                     .filter(|_| provider.api_key != Some(busbar_config::Key::None))
                     .map(std::time::Duration::from_secs),
                 max_requests,
+                max_concurrent: entry.max_concurrent,
                 tls,
                 accepts_plaintext: provider.accepts_plaintext
                     || (settled.accept(&[term]) & 1 != 0)
@@ -2705,6 +2709,7 @@ mod binding_tests {
             connect_callback: None,
             probe: None,
             max_requests: None,
+            max_concurrent: None,
             tls: None,
             accepts_plaintext,
             upstream_name: None,
