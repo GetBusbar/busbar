@@ -337,7 +337,7 @@ impl Settled {
         pub fn max_inbound(&self) -> Option<usize> { usize::try_from(self.document().at_u64("limits", "max_inbound_concurrent")?).ok() }
         /// `limits.request_body_max_bytes`: the data listener's request body size cap, when stated.
         pub fn max_request_body(&self) -> Option<usize> { usize::try_from(self.document().at_u64("limits", "request_body_max_bytes")?).ok() }
-        /// Judges `groups.*.limits` `member_set`/`pool` scopes against `known_sets` (`H15`/`M26`).
+        /// Judges `groups.*.limits` member-set scopes and their legacy alias against `known_sets` (`H15`/`M26`).
         pub fn judge_group_sets(&self, known_sets: &[&str]) -> Vec<String> { let mut out = Vec::new(); crate::money::judge_group_sets(&self.document(), known_sets, &mut out); out }
     }
 

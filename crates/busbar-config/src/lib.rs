@@ -18,6 +18,11 @@ mod exports;
 mod hooks;
 mod launch;
 pub mod load;
+// The config crate owns decoding. Share the shape-checked wire table with its consumers
+// without introducing an engine dependency or a second copy of the compatibility labels.
+#[doc(hidden)]
+#[path = "../../busbar-engine/src/frozen_customer_text.rs"]
+pub mod frozen_customer_text;
 mod money;
 pub mod node;
 pub mod open_refusal;

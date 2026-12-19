@@ -111,7 +111,7 @@ pub struct Limit {
     pub per_s: Option<u64>,
     /// `on_exhaustion: finish`: let an already-admitted live session finish instead of cutting mid-stream.
     pub finish_on_exhaustion: bool,
-    /// Optional member-set scope (`member_set` or legacy `pool` alias): accounts and enforces only that set's traffic.
+    /// Optional member-set scope (`member_set` or its legacy alias): accounts and enforces only that set's traffic.
     pub member_set: Option<String>,
 }
 
@@ -159,7 +159,7 @@ impl Limit {
 }
 
 impl_one! {
-    fn parse_scope_field(v: &Value) -> Result<Option<String>, &'static str> { let read = |k: &str| match v.get(k).filter(|x| !x.is_null()) { None => Ok(None), Some(x) => x.as_str().filter(|s| !s.is_empty()).map(Some).ok_or("`member_set`/`pool` must be a non-empty string") }; match (read("member_set")?, read("pool")?) { (Some(a), Some(b)) if a != b => Err("`member_set` and `pool` conflict"), (a, b) => Ok(a.or(b).map(str::to_owned)) } }
+    fn parse_scope_field(v: &Value) -> Result<Option<String>, String> { let alias = crate::frozen_customer_text::METRIC_LABEL_GROUP; let read = |k: &str| match v.get(k).filter(|x| !x.is_null()) { None => Ok(None), Some(x) => x.as_str().filter(|s| !s.is_empty()).map(Some).ok_or_else(|| format!("`member_set`/`{alias}` must be a non-empty string")) }; match (read("member_set")?, read(alias)?) { (Some(a), Some(b)) if a != b => Err(format!("`member_set` and `{alias}` conflict")), (a, b) => Ok(a.or(b).map(str::to_owned)) } }
     pub(crate) fn judge_group_sets(doc: &Value, known_sets: &[&str], out: &mut Vec<String>) { for (name, entry) in doc.map_of("groups").into_iter().flatten() { let Some(name) = name.as_str() else { continue }; let child = entry.get("child_default").and_then(|c| c.seq_of("limits")); for limit in entry.seq_of("limits").into_iter().flatten().chain(child.into_iter().flatten()) { if let Ok(Some(ref set)) = parse_scope_field(limit) { if !known_sets.contains(&set.as_str()) { let msg = format!("groups.{name}.limits: unknown member_set `{set}`"); if !out.contains(&msg) { out.push(msg); } } } } } }
     pub(crate) fn judge_groups(doc: &Value, out: &mut Vec<String>) { let bad = |v: &Value| !v.is_null() && v.as_str().and_then(Per::parse).is_none(); for (name, entry) in doc.map_of("groups").into_iter().flatten() { let Some(name) = name.as_str() else { continue }; let child = entry.get("child_default").and_then(|c| c.seq_of("limits")); for limit in entry.seq_of("limits").into_iter().flatten().chain(child.into_iter().flatten()) { out.extend(limit.get("per").is_some_and(bad).then(|| format!("groups.{name}.limits: invalid `per` (expected minute, hour, day, month, or total)"))); out.extend(parse_scope_field(limit).err().map(|why| format!("groups.{name}.limits: {why}"))); out.extend((METRICS[..4].iter().filter(|(_, w)| limit.get(*w).is_some()).count() > 1).then(|| format!("groups.{name}.limits: an entry names more than one of requests, tokens, budget and concurrent; write one entry per limit"))); } } }
 }
@@ -361,11 +361,16 @@ pub fn parse_frozen_groups(text: &str) -> Vec<String> {
 }
 
 /// The `groups.*.limits` keys [`parse_limit_groups`] reads as a limit's shape, never as a unit name.
-const LIMIT_META: &str = "per action on_exceeded on_exhaust on_exhaustion on_session_exhaust downgrade_to member_set pool reserve of amount hard soft burst mode window currency";
+const LIMIT_META: &str = "per action on_exceeded on_exhaust on_exhaustion on_session_exhaust downgrade_to member_set reserve of amount hard soft burst mode window currency";
+
+fn limit_meta(key: &str) -> bool {
+    key == crate::frozen_customer_text::METRIC_LABEL_GROUP
+        || LIMIT_META.split(' ').any(|w| w == key)
+}
 
 /// Whether [`parse_limit_groups`] reads `key` itself (a metric word or [`LIMIT_META`]); any other key names a unit.
 pub fn limit_word(key: &str) -> bool {
-    Metric::of(key).is_some() || LIMIT_META.split(' ').any(|w| w == key)
+    Metric::of(key).is_some() || limit_meta(key)
 }
 
 /// [`Settled::limit_groups`] of the config document `text`.
@@ -408,11 +413,7 @@ pub fn parse_limit_groups(text: &str) -> Vec<Group> {
                 limit.as_mapping().and_then(|map| {
                     map.iter().find_map(|(k, v)| {
                         let k = k.as_str()?;
-                        (!LIMIT_META.split(' ').any(|w| w == k)).then_some(Limit::on_unit(
-                            k,
-                            v.as_u64()?,
-                            per,
-                        ))
+                        (!limit_meta(k)).then_some(Limit::on_unit(k, v.as_u64()?, per))
                     })
                 })
             };
