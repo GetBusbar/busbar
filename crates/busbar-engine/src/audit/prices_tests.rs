@@ -16,6 +16,7 @@ fn key(t_ms: u64) -> [u8; 20] {
 fn entry(key: [u8; 20], from: u64, until: Option<u64>, author: Author, card: &[u8]) -> Entry {
     Entry {
         key,
+        id: id(&key),
         from,
         until,
         appended_at: from,
@@ -25,6 +26,7 @@ fn entry(key: [u8; 20], from: u64, until: Option<u64>, author: Author, card: &[u
         writer: 7,
         set: Vec::new(),
         sheet: card.to_vec(),
+        cards: decode_cards(card).unwrap_or_default(),
         voided: false,
         stored: (Vec::new(), Vec::new()),
     }
@@ -332,6 +334,37 @@ fn a_correction_may_price_a_class_or_sum_its_lanes_plane_declares() {
         card.lanes[0].1,
         vec![("input".to_owned(), 1_000), ("output".to_owned(), 4_000)]
     );
+}
+
+#[test]
+fn book_load_fails_closed_on_corrupt_active_rows_and_resolves_indexed_refs() {
+    let e = entry(key(1), 0, None, Author::Opening, &card(1_000));
+    let val = e.value();
+    let ok_s = status(&val);
+
+    // Corrupt status JSON, digest mismatch, unknown phase, corrupt active entry JSON, stray active S row -> Err.
+    assert!(Book::load(&[([b"E".as_slice(), &e.key].concat(), val.clone()), ([b"S".as_slice(), &e.key].concat(), b"{bad".to_vec())]).is_err());
+    let wrong_digest = status(b"{}");
+    assert!(Book::load(&[([b"E".as_slice(), &e.key].concat(), val.clone()), ([b"S".as_slice(), &e.key].concat(), wrong_digest)]).is_err());
+    let bad_phase = status_of(&val, true, "bogus", None);
+    assert!(Book::load(&[([b"E".as_slice(), &e.key].concat(), val.clone()), ([b"S".as_slice(), &e.key].concat(), bad_phase)]).is_err());
+    let bad_entry = b"{not-json".to_vec();
+    assert!(Book::load(&[([b"E".as_slice(), &e.key].concat(), bad_entry.clone()), ([b"S".as_slice(), &e.key].concat(), status(&bad_entry))]).is_err());
+    assert!(Book::load(&[([b"S".as_slice(), &e.key].concat(), ok_s.clone())]).is_err(), "stray active S without E must fail");
+
+    // Inactive phases (aborted / rolled_back / activating) remain skipped cleanly.
+    for phase in ["prepared", "activating", "aborted", "rolled_back"] {
+        let s = status_of(&val, true, phase, None);
+        let b = Book::load(&[([b"E".as_slice(), &e.key].concat(), val.clone()), ([b"S".as_slice(), &e.key].concat(), s)]).expect(phase);
+        assert!(b.entries.is_empty(), "{phase} must not activate");
+    }
+
+    // M9: indexed resolve_ref / resolve_at_ref returns pre-decoded &RateCard matching sheet().
+    let loaded = Book::load(&[([b"E".as_slice(), &e.key].concat(), val), ([b"S".as_slice(), &e.key].concat(), ok_s)]).expect("valid");
+    let ver = format!("{VERSION_PREFIX}{}", id(&e.key));
+    let got = loaded.resolve_ref(&ver, "llm").expect("indexed ref");
+    assert_eq!(got.lanes[0].1[0].1, 1_000);
+    assert_eq!(loaded.resolve_at_ref(&ver, 500, "llm"), Some(got));
 }
 
 #[test]

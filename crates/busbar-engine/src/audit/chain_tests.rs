@@ -480,3 +480,31 @@ fn a_line_the_full_journal_refuses_never_resends_the_previous_position() {
         "a unit the journal refused must not export the previous position again"
     );
 }
+
+#[test]
+fn prune_live_use_evicts_expired_windows_and_audit_keys_page_includes_next_cursor() {
+    // M8: expired minute/day windows are pruned while active windows and lifetime 0 survive.
+    let mut live_use = super::super::UseIndex::new();
+    let u = money::Use {
+        bucket: "g@minute".into(),
+        window: 60,
+        member: "llm\u{1f}m".into(),
+        counter: money::Counter::Requests,
+        era: String::new(),
+    };
+    live_use.entry("g@minute".into()).or_default().entry(60).or_default().insert(u.clone(), 1);
+    live_use.entry("g@minute".into()).or_default().entry(1_020).or_default().insert(money::Use { window: 1_020, ..u.clone() }, 1);
+    live_use.entry("vk_1".into()).or_default().entry(0).or_default().insert(money::Use { bucket: "vk_1".into(), window: 0, ..u }, 1);
+    prune_live_use(&mut live_use, &[0], &[], 1_050);
+    assert!(!live_use["g@minute"].contains_key(&60), "expired minute window must be pruned");
+    assert!(live_use["g@minute"].contains_key(&1_020), "active minute window must stay");
+    assert!(live_use["vk_1"].contains_key(&0), "lifetime window 0 must stay");
+
+    // M7: audit_keys_page returns next_cursor field and honors after filter.
+    let node = Node::default();
+    crate::journal::fixture::run(bind(&node, 1_000, None)).expect("bind");
+    let page = node.ledger().audit_keys_page(200, None);
+    assert!(page.contains(r#""next_cursor":null"#), "{page}");
+    let after_end = node.ledger().audit_keys_page(200, Some("zzzz"));
+    assert!(after_end.contains(r#""items":[]"#) && after_end.contains(r#""next_cursor":null"#), "{after_end}");
+}
