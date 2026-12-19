@@ -26,16 +26,8 @@ url = "https://raw.githubusercontent.com/zcash/rust-ecosystem/main/supply-chain/
 audit-as-crates-io = true
 notes = "MattJackson/dimpl fork at 472c6c5 (branch pin/0.9.0-backports): dimpl 0.9.0 (tag c17b3b8) plus three upstream changes merged after it (algesten/dimpl#217, #218, #219), the last of them every random byte drawn through the crypto provider's SecureRandom and rand optional behind _seeded-rng (and the rust-crypto provider, whose SecureRandom is rand's SysRng), neither of which Busbar enables (core #288, DATAGRAM-CARRIER D3); all three are unreleased. See the dimpl exemption."
 
-[policy.granit-parser]
-audit-as-crates-io = true
-notes = "DEP-5: this exact Git revision requires imported coverage or a separately justified exemption. Superseded local reviews are historical evidence only; they do not attest the Git revision or its registry base. See supply-chain/history/README.md at the repository root."
-
 [policy.h2]
 audit-as-crates-io = true
-
-[policy.http]
-audit-as-crates-io = true
-notes = "Exact-revision adopted native HTTP fork; its explicit exemption is not an imported or self-authored audit."
 
 [policy.hyper]
 audit-as-crates-io = true
@@ -48,10 +40,6 @@ notes = "Unchanged is 0.11.1 from the MattJackson/str0m fork repository; see the
 [policy.rustls]
 audit-as-crates-io = true
 notes = "Exact-revision adopted funded TLS output/ticket source; its explicit exemption is not an imported or self-authored audit."
-
-[policy.serde-saphyr]
-audit-as-crates-io = true
-notes = "DEP-5: this exact Git revision requires imported coverage or a separately justified exemption. Superseded local reviews are historical evidence only; they do not attest the Git revision or its registry base. See supply-chain/history/README.md at the repository root."
 
 [policy.sonic-number]
 audit-as-crates-io = true
@@ -373,9 +361,9 @@ version = "0.3.4"
 criteria = "safe-to-deploy"
 
 [[exemptions.granit-parser]]
-version = "2.2.0@git:6597ae7f5622872c6e242af590342de05300d601"
+version = "3.1.0"
 criteria = "safe-to-deploy"
-notes = "DEP-5 coordinator exemption for the allow-listed MattJackson/granit-parser fork revision under serde-saphyr (the settled YAML stack, DEP-3), carrying the opt-in serde_yaml-compatibility patches offered upstream. Tracking: GetBusbar/busbar#429. No self-audit is claimed."
+notes = "DEP-5 coordinator exemption for the published crates.io granit-parser 3.1.0 under serde-saphyr (the settled YAML stack, DEP-3), which carries the serde_yaml-compatibility parser option busbar formerly took from the MattJackson fork. Tracking: GetBusbar/busbar#429. No self-audit is claimed."
 
 [[exemptions.h2]]
 version = "0.4.21@git:517716ab51dc0113e67d46496de1d622f8042b01"
@@ -399,9 +387,9 @@ version = "0.5.2"
 criteria = "safe-to-deploy"
 
 [[exemptions.http]]
-version = "1.5.0@git:7e71322105371bae475f8e68d86324e73f4a11c9"
+version = "1.6.0"
 criteria = "safe-to-deploy"
-notes = "DEP-5 coordinator exemption for this exact adopted fork revision: HTTP-PROJECTION-PRODUCER r2 requires library-owned allocation quotation and shared method/header backing; full-map replacement regressions are included. Trusted imported audits do not cover these local deltas. Source selection and approval are recorded in house-recovery-execution/w07/SOURCE.md; remote qualification and owner-reviewed upstream publication remain required. No self-audit is claimed."
+notes = "crates.io http 1.6.0 replaces the MattJackson/http fork revision 7e713221 (HeaderMapPlan and the shared name/method constructors, upstream PRs hyperium/http#901 and #902 closed; no busbar caller). No imported audit covers 1.6.0. No self-audit is claimed."
 
 [[exemptions.http-body]]
 version = "1.1.0"
@@ -877,9 +865,9 @@ version = "1.0.229"
 criteria = "safe-to-deploy"
 
 [[exemptions.serde-saphyr]]
-version = "2.2.0@git:cda48920bb6a79b12fb9bc92164da5defe598782"
+version = "3.1.0"
 criteria = "safe-to-deploy"
-notes = "DEP-5 coordinator exemption for the allow-listed MattJackson/serde-saphyr fork revision used by busbar-contract (the settled YAML stack, DEP-3), with the opt-in serde_yaml-compatibility patches offered upstream. Tracking: GetBusbar/busbar#429. No self-audit is claimed."
+notes = "DEP-5 coordinator exemption for the published crates.io serde-saphyr 3.1.0 used by busbar-contract (the settled YAML stack, DEP-3), which carries the serde_yaml-compatibility options busbar formerly took from the MattJackson fork. Tracking: GetBusbar/busbar#429. No self-audit is claimed."
 
 [[exemptions.serde_core]]
 version = "1.0.229"

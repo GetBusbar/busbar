@@ -245,6 +245,24 @@ impl Chain {
         }
     }
 
+    /// Revalidates an already-admitted admin request without consuming a second replay claim (`M48`).
+    pub fn authenticate_for_recheck(
+        &self,
+        head: Records<'_>,
+        body: &[u8],
+        peer: &str,
+        tls_peer_cert: &[u8],
+        keys: &Keys,
+        signer: Option<&Option<crate::tokens::Signer>>,
+    ) -> Outcome {
+        let mut claim = None;
+        let outcome = self.walk(head, body, peer, tls_peer_cert, keys, signer, &mut claim);
+        match claim {
+            Some((_, _, _, kind, subject)) => key_outcome(keys, keys.issued_owner(kind, &subject)),
+            None => outcome,
+        }
+    }
+
     /// The data path's walk: an issued credential's replay claim awaits the Store, never blocking a worker.
     pub async fn authenticate_async(
         &self,
@@ -753,6 +771,10 @@ pub struct Key {
     pub idp: Option<(String, String)>,
     /// The generation its tokens are minted against (rc1's `g`); a rotation stamps a new one.
     generation: String,
+    /// Unix seconds of the last rotation (`None` until first rotated).
+    pub rotated_at: Option<u64>,
+    /// Number of completed rotations (`0` on mint; `generation` view is `rotation_count + 1`).
+    pub rotation_count: u64,
 }
 
 impl Key {
@@ -1052,6 +1074,7 @@ impl Drop for LocalClaim<'_> {
     }
 }
 
+type TableSnapshot = (Vec<Key>, Option<Option<Vec<u8>>>);
 type ReplayPrep = (Arc<st::CoreStore>, [u8; 32], u64, u64, Vec<([u8; 32], u64)>);
 
 impl Keys {
@@ -1109,6 +1132,8 @@ impl Keys {
         pub fn get(&self, id: &str) -> Option<Key> { let _ = self.resync_if_dirty(); self.index.load().get(id).map(|e| e.key.clone()) }
         /// Every key, oldest first.
         pub fn list(&self) -> Vec<Key> { let _ = self.resync_if_dirty(); locked(&self.rows).clone() }
+        /// Fail-closed authoritative snapshot of the key table `(keys, store_table_bytes)` directly from Store when attached (`None` = no store).
+        pub fn authoritative_table_snapshot(&self) -> Result<TableSnapshot, String> { let Some(store) = locked(&self.store).clone() else { return Ok((locked(&self.rows).clone(), None)); }; let fenced = Self::is_fenced(&store)?; let signer = self.signer.load(); let sealers = signer.as_deref().map_or(&[][..], |s| s.sealers()); let raw = st::host_get_sync(&store, "busbar.keys", "keys.v1", b"table")?; let (rows, _, _) = raw.as_deref().map(|b| decode_state(b, sealers, fenced)).transpose()?.unwrap_or_default(); Ok((rows, Some(raw))) }
         /// Revokes the key `id`: its token is refused from now on. The key as revoked, when it exists.
         pub fn revoke(&self, id: &str) -> Result<Option<Key>, String> { self.revoke_with(id, None) }
         /// Rotates the key `id` (not revoked): a new generation and its token, every earlier token (and every delegate of
@@ -1124,6 +1149,35 @@ impl Keys {
         /// When the key `id`'s row stops standing by time alone (its `expires_at`); a credential's own expiry is the
         /// answer's to hold.
         pub(crate) fn deadline(&self, id: &str) -> Option<u64> { self.index.load().get(id).and_then(|e| e.key.expires_at) }
+    }
+
+    /// Bounded keyset page in ascending `id` order, cloning at most `limit + 1` matching keys.
+    pub fn page(
+        &self,
+        limit: usize,
+        cursor: Option<&str>,
+        pred: impl Fn(&Key) -> bool,
+    ) -> Vec<Key> {
+        let _ = self.resync_if_dirty();
+        let cap = limit.saturating_add(1);
+        let rows = locked(&self.rows);
+        let mut top = std::collections::BTreeMap::<&str, &Key>::new();
+        for key in rows.iter() {
+            if cursor.is_some_and(|a| key.id.as_str() <= a) || !pred(key) {
+                continue;
+            }
+            if top.len() < cap
+                || top
+                    .last_key_value()
+                    .is_some_and(|(max_id, _)| key.id.as_str() < *max_id)
+            {
+                top.insert(key.id.as_str(), key);
+                if top.len() > cap {
+                    top.pop_last();
+                }
+            }
+        }
+        top.into_values().cloned().collect()
     }
 
     fn finish_resync(&self, raw: Option<Vec<u8>>, fenced: bool, gen: u64) -> Result<bool, String> {
@@ -1322,6 +1376,19 @@ impl Keys {
     fn mutate_with<R>(
         &self,
         audit: Option<(&crate::audit::Ledger, &str, &str, &str)>,
+        apply: impl FnMut(
+            &mut Vec<Key>,
+            &mut Vec<(String, u64)>,
+            &mut Vec<Issued>,
+        ) -> Result<(R, bool), String>,
+    ) -> Result<R, String> {
+        self.mutate_guarded(audit.map(|(l, a, r, p)| (l, a, r, p, None)), None, apply)
+    }
+
+    fn mutate_guarded<R>(
+        &self,
+        audit: Option<(&crate::audit::Ledger, &str, &str, &str, Option<u64>)>,
+        extra_guard: Option<st::HostCasGuard<'_>>,
         mut apply: impl FnMut(
             &mut Vec<Key>,
             &mut Vec<(String, u64)>,
@@ -1341,8 +1408,15 @@ impl Keys {
             let (mut rows, mut rev, mut iss) = snap();
             let (out, changed) = apply(&mut rows, &mut rev, &mut iss)?;
             if changed {
-                if let Some((l, act, res, actor)) = audit {
-                    l.try_admin(act, res, "applied", actor)?;
+                if let Some((l, act, res, actor, cg)) = audit {
+                    l.try_admin_typed(&crate::audit::AdminRow {
+                        action: act,
+                        resource: res,
+                        outcome: "applied",
+                        actor,
+                        config_generation: cg,
+                        ..Default::default()
+                    })?;
                 }
                 self.commit_mem(rows, rev, iss, None);
             }
@@ -1384,7 +1458,7 @@ impl Keys {
             let next = encode_state(&rows, &rev, &iss, sealers.first())?;
             let mut staged = audit
                 .filter(|(l, ..)| l.journal_has_store())
-                .map(|(l, a, r, p)| l.prepare_audit(a, r, p))
+                .map(|(l, a, r, p, cg)| l.prepare_audit_with(a, r, p, cg))
                 .transpose()?;
             let mut batch = vec![(
                 "busbar.keys",
@@ -1413,9 +1487,23 @@ impl Keys {
                     s.bytes.as_slice(),
                 ));
             }
-            let write_res = st::host_cas_batch_sync(&store, &batch);
+            let write_res = match extra_guard {
+                Some(g) => st::host_cas_guarded_sync(&store, &[g], &batch),
+                None => st::host_cas_batch_sync(&store, &batch),
+            };
             let applied = match write_res {
-                Ok(applied) => applied,
+                Ok(false) => {
+                    if let Some(g) = extra_guard {
+                        if st::host_get_sync(&store, g.0, g.1, g.2)?.as_deref() != g.3 {
+                            return Err(
+                                "group_changed: group configuration changed during key mutation"
+                                    .to_owned(),
+                            );
+                        }
+                    }
+                    false
+                }
+                Ok(true) => true,
                 Err(why) => {
                     let mut outcome = None;
                     for probe in 0..3 {
@@ -1472,8 +1560,15 @@ impl Keys {
             if applied {
                 if let Some(s) = staged.take() {
                     s.commit();
-                } else if let Some((l, act, res, actor)) = audit {
-                    let _ = l.try_admin(act, res, "applied", actor);
+                } else if let Some((l, act, res, actor, cg)) = audit {
+                    let _ = l.try_admin_typed(&crate::audit::AdminRow {
+                        action: act,
+                        resource: res,
+                        outcome: "applied",
+                        actor,
+                        config_generation: cg,
+                        ..Default::default()
+                    });
                 }
                 self.publish_mem(rows, rev, iss, &expected, next);
                 return Ok(out);
@@ -1610,55 +1705,18 @@ impl Keys {
             deleted_at: None,
             idp: None,
             generation: generation()?,
+            rotated_at: None,
+            rotation_count: 0,
         };
         let token = signer.mint_for(&key.id, exp, &key.generation, key.audience.as_deref());
         Ok((key, token))
     }
 
-    /// Mints a key (with optional core-issued credential `issue`) and optional atomic admin audit row.
-    pub fn mint_audited(
-        &self,
-        mint: Mint,
-        issue: Option<(
-            &str,
-            &busbar_plugin_sdk::host_side::codec::auth::IssuedShape,
-        )>,
-        audit: Option<KeyAudit<'_>>,
-    ) -> Result<MintOutcome, String> {
-        let drawn = match issue {
-            Some((kind, shape)) => {
-                let mut public_id = shape.id_prefix.to_string();
-                public_id.push_str(&draw(
-                    &shape.id_alphabet,
-                    shape.id_len.saturating_sub(public_id.len()),
-                )?);
-                Some((
-                    kind,
-                    public_id,
-                    draw(&shape.secret_alphabet, shape.secret_len)?,
-                ))
-            }
-            None => None,
-        };
-        let (key, token) = self.build_key(mint)?;
-        let cred = drawn.as_ref().map(|(kind, public_id, secret)| Issued {
-            key: key.id.clone(),
-            kind: (*kind).to_owned(),
-            public_id: public_id.clone(),
-            secret: SecureVec(secret.clone().into_bytes()),
-        });
-        let res = format!("key:{}", key.id);
-        self.mutate_with(
-            audit.map(|(l, a)| (l, "key.create", res.as_str(), a)),
-            |rows, _, issued| {
-                rows.push(key.clone());
-                if let Some(c) = &cred {
-                    issued.push(c.clone());
-                }
-                Ok(((), true))
-            },
-        )?;
-        Ok((key, token, drawn.map(|(_, id, sec)| (id, sec))))
+    impl_one! {
+        /// Mints a key (with optional core-issued credential `issue`) and optional atomic admin audit row.
+        pub fn mint_audited(&self, mint: Mint, issue: Option<(&str, &busbar_plugin_sdk::host_side::codec::auth::IssuedShape)>, audit: Option<KeyAudit<'_>>) -> Result<MintOutcome, String> { self.mint_audited_guarded(mint, issue, audit, None, None) }
+        /// [`Self::mint_audited`] with an additional read-only Store precondition and optional provisioned config generation (M11).
+        pub fn mint_audited_guarded(&self, mint: Mint, issue: Option<(&str, &busbar_plugin_sdk::host_side::codec::auth::IssuedShape)>, audit: Option<KeyAudit<'_>>, guard: Option<st::HostCasGuard<'_>>, config_generation: Option<u64>) -> Result<MintOutcome, String> { let drawn = match issue { Some((kind, shape)) => { let mut public_id = shape.id_prefix.to_string(); public_id.push_str(&draw(&shape.id_alphabet, shape.id_len.saturating_sub(public_id.len()))?); Some((kind, public_id, draw(&shape.secret_alphabet, shape.secret_len)?)) } None => None }; let (key, token) = self.build_key(mint)?; let cred = drawn.as_ref().map(|(kind, public_id, secret)| Issued { key: key.id.clone(), kind: (*kind).to_owned(), public_id: public_id.clone(), secret: SecureVec(secret.clone().into_bytes()) }); let res = format!("key:{}", key.id); self.mutate_guarded(audit.map(|(l, a)| (l, "key.create", res.as_str(), a, config_generation)), guard, |rows, _, issued| { rows.push(key.clone()); if let Some(c) = &cred { issued.push(c.clone()); } Ok(((), true)) })?; Ok((key, token, drawn.map(|(_, id, sec)| (id, sec)))) }
     }
 
     /// [`Self::verify`], with what the token was verified at.
@@ -1788,16 +1846,44 @@ impl Keys {
             .map_err(|e| format!("delegate revoke task failed: {e}"))?
     }
 
-    /// rc1's self-serve mint (`issue_self_scoped`): the ONE key of `subject` as `provider` verified it, its grant
-    /// `grants` and its personal `group`, with a token expiring at `exp`. A re-login returns the same key, its grant
-    /// brought to the binding's and a fresh token at its generation. A key of the subject another provider minted, or
-    /// one an administrator revoked or disabled, is held: its refusal's words.
-    pub fn issue_self(
+    /// Fail-closed async authoritative key ID list directly from Store when attached.
+    pub async fn authoritative_key_ids_async(&self) -> Result<Vec<String>, String> {
+        let Some(store) = locked(&self.store).clone() else {
+            return Ok(locked(&self.rows).iter().map(|k| k.id.clone()).collect());
+        };
+        let marker = st::host_get(
+            &store,
+            AT_REST_INSTANCE,
+            AT_REST_KID_SCHEMA,
+            AT_REST_KIDS_KEY,
+        )
+        .await?;
+        let (fenced, raw, signer) = (
+            Self::marker_fenced(marker.as_deref())?,
+            st::host_get(&store, "busbar.keys", "keys.v1", b"table").await?,
+            self.signer.load(),
+        );
+        let sealers = signer.as_deref().map_or(&[][..], |s| s.sealers());
+        let (rows, _, _) = raw
+            .as_deref()
+            .map(|b| decode_state(b, sealers, fenced))
+            .transpose()?
+            .unwrap_or_default();
+        Ok(rows.into_iter().map(|k| k.id).collect())
+    }
+
+    impl_one! {
+        /// rc1's self-serve mint (`issue_self_scoped`): the ONE key of `subject` as `provider` verified it.
+        pub fn issue_self(&self, who: (&str, &str), grants: Vec<(String, String)>, group: String, exp: u64) -> Result<(Key, String), SelfMint> { self.issue_self_guarded(who, grants, group, exp, None) }
+    }
+
+    pub fn issue_self_guarded(
         &self,
         (provider, subject): (&str, &str),
         grants: Vec<(String, String)>,
         group: String,
         exp: u64,
+        group_guard: Option<st::HostCasGuard<'_>>,
     ) -> Result<(Key, String), SelfMint> {
         let signer = self
             .signer("signed-token minting is unavailable")
@@ -1808,7 +1894,7 @@ impl Keys {
         let new_id = format!("{KEY_ID_PREFIX}{}", hex_lower(&id));
         let mut held: Option<&'static str> = None;
         let issued = self
-            .mutate(|rows, _, _| {
+            .mutate_guarded(None, group_guard, |rows, _, _| {
                 held = None;
                 let mine = |key: &&mut Key| {
                     key.deleted_at.is_none()
@@ -1860,6 +1946,8 @@ impl Keys {
                             deleted_at: None,
                             idp: Some((provider.to_owned(), subject.to_owned())),
                             generation: fresh.clone(),
+                            rotated_at: None,
+                            rotation_count: 0,
                         };
                         let token = signer.mint(&key.id, exp, &key.generation);
                         rows.push(key.clone());
@@ -2023,6 +2111,7 @@ impl Keys {
                     return Ok((None, false));
                 };
                 key.revoked = true;
+                key.enabled = false;
                 Ok((Some(key.clone()), true))
             },
         )
@@ -2033,11 +2122,13 @@ impl Keys {
         id: &str,
         action: &str,
         audit: Option<KeyAudit<'_>>,
+        guard: Option<st::HostCasGuard<'_>>,
         mut change: impl FnMut(&mut Key) -> Result<(), E>,
     ) -> Result<Option<Result<Key, E>>, String> {
         let res = format!("key:{id}");
-        self.mutate_with(
-            audit.map(|(l, a)| (l, action, res.as_str(), a)),
+        self.mutate_guarded(
+            audit.map(|(l, a)| (l, action, res.as_str(), a, None)),
+            guard,
             |rows, _, _| {
                 let Some(key) = rows
                     .iter_mut()
@@ -2059,16 +2150,17 @@ impl Keys {
         id: &str,
         change: impl FnMut(&mut Key) -> Result<(), E>,
     ) -> Result<Option<Result<Key, E>>, String> {
-        self.change_key(id, "key.update", None, change)
+        self.change_key(id, "key.update", None, None, change)
     }
 
-    pub fn try_change_with<E>(
+    pub fn try_change_guarded<E>(
         &self,
         id: &str,
         audit: Option<KeyAudit<'_>>,
+        guard: Option<st::HostCasGuard<'_>>,
         change: impl FnMut(&mut Key) -> Result<(), E>,
     ) -> Result<Option<Result<Key, E>>, String> {
-        self.change_key(id, "key.update", audit, change)
+        self.change_key(id, "key.update", audit, guard, change)
     }
 
     /// Applies `change` to the key `id` (not deleted). The key as changed, when it exists.
@@ -2100,6 +2192,7 @@ impl Keys {
                     return Ok((None, false));
                 };
                 k.deleted_at = Some(now_s());
+                k.enabled = false;
                 issued.retain(|i| i.key != id);
                 Ok((Some(k.clone()), true))
             },
@@ -2125,9 +2218,12 @@ impl Keys {
                 };
                 let signer = self.signer("cannot rotate a signed-token key")?;
                 key.generation.clone_from(&fresh_gen);
+                let now = now_s();
+                key.rotated_at = Some(now);
+                key.rotation_count = key.rotation_count.saturating_add(1);
                 let token = signer.mint_for(
                     &key.id,
-                    now_s().saturating_add(KEY_TTL_S),
+                    now.saturating_add(KEY_TTL_S),
                     &key.generation,
                     key.audience.as_deref(),
                 );
@@ -2291,6 +2387,7 @@ fn encode_state(
                     "group": k.group, "audience": k.audience, "grants": grants, "labels": k.labels,
                     "created_at": k.created_at, "revoked": k.revoked, "enabled": k.enabled,
                     "expires_at": k.expires_at, "deleted_at": k.deleted_at, "idp": idp, "generation": k.generation,
+                    "rotated_at": k.rotated_at, "rotation_count": k.rotation_count,
                 })
             })
             .collect();
@@ -2399,6 +2496,9 @@ fn decode_state(
                 .and_then(json::Value::as_bool)
                 .ok_or_else(|| format!("corrupt key row: {f}"))
         };
+        let revoked = req_bool("revoked")?;
+        let deleted_at = opt_u64(item, "deleted_at")?;
+        let enabled = req_bool("enabled")? && !revoked && deleted_at.is_none();
         out.push(Key {
             id: req_str(item.get("id"), "id")?,
             name: opt_str(item, "name")?.unwrap_or_default(),
@@ -2409,12 +2509,14 @@ fn decode_state(
             grants,
             labels,
             created_at: opt_u64(item, "created_at")?.unwrap_or(0),
-            revoked: req_bool("revoked")?,
-            enabled: req_bool("enabled")?,
+            revoked,
+            enabled,
             expires_at: opt_u64(item, "expires_at")?,
-            deleted_at: opt_u64(item, "deleted_at")?,
+            deleted_at,
             idp,
             generation: req_str(item.get("generation"), "generation")?,
+            rotated_at: opt_u64(item, "rotated_at")?,
+            rotation_count: opt_u64(item, "rotation_count")?.unwrap_or(0),
         });
     }
     let revoked = rev_arr
@@ -3202,6 +3304,61 @@ mod replay_and_adoption_tests {
             crate::journal::fixture::run(keys.claim_replay_async("oidc", b"jti-fail-1", 60)),
             Some(true),
             "failed store claim must release local replay entry"
+        );
+    }
+
+    #[test]
+    fn key_rotation_tracks_count_and_timestamp_and_revoke_delete_clear_enabled() {
+        let keys = Keys::signed_by(crate::tokens::Signer::of_secret(&[7; 32]).ok());
+        let (k1, _) = keys
+            .mint(Mint {
+                name: "r".into(),
+                ..Mint::default()
+            })
+            .expect("mint 1");
+        assert_eq!(
+            (k1.rotation_count, k1.rotated_at, k1.enabled),
+            (0, None, true)
+        );
+        let (rot1, _) = keys.rotate(&k1.id).expect("rotate 1").expect("key 1");
+        assert_eq!(rot1.rotation_count, 1);
+        assert!(rot1.rotated_at.is_some());
+        let (rot2, _) = keys.rotate(&k1.id).expect("rotate 2").expect("key 1");
+        assert_eq!(rot2.rotation_count, 2);
+        assert!(rot2.rotated_at >= rot1.rotated_at);
+
+        // Revoke and delete both clear `enabled` and survive actual state encode/decode round-trip.
+        let revoked = keys.revoke(&k1.id).expect("revoke").expect("revoked key");
+        assert!(revoked.revoked && !revoked.enabled);
+        let (k2, _) = keys
+            .mint(Mint {
+                name: "d".into(),
+                ..Mint::default()
+            })
+            .expect("mint 2");
+        keys.delete_with(&k2.id, None).expect("delete");
+        let got2 = keys.get(&k2.id).expect("tombstoned key");
+        assert!(got2.deleted_at.is_some() && !got2.enabled);
+        let encoded = encode_state(&keys.list(), &[], &[], None).expect("encode state");
+        let (rt_keys, _, _) = decode_state(&encoded, &[], false).expect("decode state");
+        let rt1 = rt_keys
+            .iter()
+            .find(|k| k.id == k1.id)
+            .expect("k1 round-trip");
+        assert!(rt1.revoked && !rt1.enabled && rt1.rotation_count == 2 && rt1.rotated_at.is_some());
+        let rt2 = rt_keys
+            .iter()
+            .find(|k| k.id == k2.id)
+            .expect("k2 round-trip");
+        assert!(rt2.deleted_at.is_some() && !rt2.enabled);
+
+        // Legacy persisted row with revoked:true, enabled:true normalizes to enabled:false on decode.
+        let legacy = br#"{"keys":[{"id":"k_old","generation":"g1","revoked":true,"enabled":true,"rotation_count":3,"rotated_at":1234}],"revoked":[],"issued":[]}"#;
+        let (decoded_keys, _, _) = decode_state(legacy, &[], false).expect("decode legacy");
+        assert!(!decoded_keys[0].enabled);
+        assert_eq!(
+            (decoded_keys[0].rotation_count, decoded_keys[0].rotated_at),
+            (3, Some(1234))
         );
     }
 }

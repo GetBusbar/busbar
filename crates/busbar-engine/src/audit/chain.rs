@@ -73,15 +73,7 @@ pub(super) struct Line {
 }
 
 impl Line {
-    /// Returns the cached published JSON text, or renders it from the journaled binary `body` on demand.
-    fn rendered_text(&self) -> Arc<str> {
-        if let Some(text) = &self.text {
-            return Arc::clone(text);
-        }
-        line_from_body(&self.body, self.at)
-            .and_then(|line| line.text)
-            .unwrap_or_else(|| Arc::from(""))
-    }
+    impl_one! { fn rendered_text(&self) -> Arc<str> { self.text.as_ref().map_or_else(|| line_from_body(&self.body, self.at).and_then(|l| l.text).unwrap_or_else(|| Arc::from("")), Arc::clone) } }
 }
 
 /// One page stamp: its journal position, the lines it vouches for, its kind, when it was signed, its signature and
@@ -282,26 +274,10 @@ impl Framer {
         }
     }
 
-    impl_one! { fn frame(&mut self, bytes: &[u8]) { self.hash.update(&length(bytes)); self.hash.update(bytes); } }
-
-    fn text(&mut self, name: &str, value: &str) {
-        self.frame(value.as_bytes());
-        if let Some(json) = &mut self.json {
-            if json.len() > 1 {
-                json.push(',');
-            }
-            let _ = write!(json, "{}:{}", quote(name), quote(value));
-        }
-    }
-
-    fn number(&mut self, name: &str, value: u64) {
-        self.frame(&value.to_be_bytes());
-        if let Some(json) = &mut self.json {
-            if json.len() > 1 {
-                json.push(',');
-            }
-            let _ = write!(json, r#"{}:"{value}""#, quote(name));
-        }
+    impl_one! {
+        fn frame(&mut self, bytes: &[u8]) { self.hash.update(&length(bytes)); self.hash.update(bytes); }
+        fn text(&mut self, name: &str, value: &str) { self.frame(value.as_bytes()); if let Some(json) = &mut self.json { if json.len() > 1 { json.push(','); } let _ = write!(json, "{}:{}", quote(name), quote(value)); } }
+        fn number(&mut self, name: &str, value: u64) { self.frame(&value.to_be_bytes()); if let Some(json) = &mut self.json { if json.len() > 1 { json.push(','); } let _ = write!(json, r#"{}:"{value}""#, quote(name)); } }
     }
 
     /// The link (positions 76 to 78), absorbed last, then the seal members rc1 prints after the fields: the line's
@@ -378,8 +354,13 @@ impl Chain {
 
     /// Links the line of the sealed unit `sealed` of node `node`, at `linked_ms`: encodes the journaled content
     /// (`audit.link_line.v1`) and frames the fingerprint in one pass with reused buffers, matching `publish` byte
-    /// for byte. The frame waits in [`Chain::pending`] for the group commit. `false`: the journal refused it (full).
-    pub(super) fn link_unit(&mut self, sealed: &Sealed, node: u64, linked_ms: u64) -> bool {
+    /// for byte. The frame waits in [`Chain::pending`] for the group commit. `None`: the journal refused it (full).
+    pub(super) fn link_unit(
+        &mut self,
+        sealed: &Sealed,
+        node: u64,
+        linked_ms: u64,
+    ) -> Option<(u64, [u8; 32])> {
         struct Both<'a>(&'a mut Writer, Framer);
         impl Both<'_> {
             impl_one! {
@@ -506,11 +487,12 @@ impl Chain {
         let body: Arc<[u8]> = Arc::from(self.frame.as_slice());
         line.body = Arc::clone(&body);
         line.at = self.journal(body, linked_ms);
-        let chained = line.at != 0;
-        if chained {
-            self.push(line);
+        if line.at == 0 {
+            return None;
         }
-        chained
+        let linked = (line.seq, line.hash);
+        self.push(line);
+        Some(linked)
     }
 
     /// Queues one Transaction frame (rc1 journals every audit row as one, at its date's seconds), taking the next
@@ -690,6 +672,10 @@ struct Page {
     missing: Vec<u64>,
 }
 
+impl_one! {
+    pub(super) fn prune_live_use(live_use: &mut super::UseIndex, keep_a: &[u64], keep_b: &[u64], now: u64) { live_use.retain(|bucket, wins| { let period = bucket.split_once('@').map_or("", |(_, r)| r.split('#').next().unwrap_or("")); let span = match period { "minute" => 60, "hour" => 3600, "day" => 86_400, _ => 31 * 86_400 }; wins.retain(|w, _| *w == 0 || keep_a.contains(w) || keep_b.contains(w) || w.saturating_add(span) > now); !wins.is_empty() }); }
+}
+
 impl Ledger {
     /// Binds this boot's audit keys and starts the notary (rc1's `keyset::bind_split`, then its notary). The
     /// deployment key is the one the node's store keeps ([`super::keyset::deployment`]; minted for this process
@@ -710,6 +696,12 @@ impl Ledger {
         let (bound, answer) = std::sync::mpsc::channel();
         let (opened, opening) = std::sync::mpsc::channel();
         let (drained, finished) = std::sync::mpsc::channel();
+        if !node.ledger().cursor_key_configured() {
+            if let Some(k) = at_rest_key.as_deref() {
+                let dk = busbar_crypto::sha256_parts(&[b"busbar.audit.cursor.v2\0", k]);
+                node.ledger().set_cursor_keys(Some(&[dk]));
+            }
+        }
         *lock(&node.ledger().drained) = Some(finished);
         let node = Arc::clone(node);
         let running = carriers::background("busbar-notary", move || {
@@ -737,9 +729,27 @@ impl Ledger {
                         node.ledger().registry_step(false).await;
                     }
                 }
-                // The data plane drained: every line it linked is vouched for by the final page, committed before boot
-                // stops this thread.
-                node.ledger().drain_intake().await;
+                // RH8 + P2-H7: drain ALL queued plane audit rows while progress continues; fail shutdown if evidence remains.
+                let mut last_progress = std::time::Instant::now();
+                let max_deadline = last_progress + Duration::from_secs(60);
+                while !node.ledger().plane_rows_drained()
+                    && last_progress.elapsed() < Duration::from_secs(8)
+                    && std::time::Instant::now() < max_deadline
+                {
+                    let (ok, count) = node.ledger().drain_intake_step().await;
+                    if count > 0 {
+                        last_progress = std::time::Instant::now();
+                    }
+                    if !ok || count == 0 {
+                        carriers::sleep(Duration::from_millis(50)).await;
+                    }
+                }
+                let mut notary_res = Ok(());
+                if !node.ledger().plane_rows_drained() {
+                    let msg = "shutdown ended with unpersisted plane audit rows".to_owned();
+                    warn(&msg);
+                    notary_res = Err(msg);
+                }
                 let _ = node.ledger().flush().await;
                 let stamped = node.ledger().stamp_final() || {
                     let _ = node.ledger().flush().await;
@@ -747,9 +757,12 @@ impl Ledger {
                 };
                 if stamped && node.ledger().flush().await {
                     node.ledger().registry_step(true).await;
+                } else if notary_res.is_ok() {
+                    notary_res =
+                        Err("shutdown ended with unpersisted audit chain frames".to_owned());
                 }
                 node.ledger().notary_live.store(false, Ordering::Release);
-                let _ = drained.send(());
+                let _ = drained.send(notary_res);
             };
             vec![
                 Box::pin(task) as std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>,
@@ -948,12 +961,25 @@ impl Ledger {
     }
 
     /// rc1's readers' read of the store: the day's metering and the current budget windows of every other node, and the
-    /// frozen shared base, replacing what the last read found.
+    /// frozen shared base, replacing what the last read found. Also refreshes shared rate-card history (RM15) and
+    /// retains unexpired local budget windows across config removals/reactivations (RH14).
     async fn cold_read(&self, store: &crate::store::CoreStore) -> Result<(), String> {
         let now = now_ms() / 1000;
         let windows = self.budget_windows(now);
         let (past, budgets) =
             super::money::hydrate(store, (now - now % 86_400, &windows), self.node).await?;
+        let cur_prices = Arc::clone(&super::read(&self.prices));
+        let fresh_prices = match super::prices::read_cached(store, Some(&cur_prices)).await {
+            Ok(p) => {
+                self.clear_prices_error();
+                p
+            }
+            Err(why) => {
+                self.note_prices_error(&why);
+                return Err(why);
+            }
+        };
+        self.publish_prices(fresh_prices);
         let mut indexed = super::UseIndex::new();
         for (cell, n) in budgets {
             indexed
@@ -963,48 +989,113 @@ impl Ledger {
                 .or_default()
                 .insert(cell, n);
         }
-        let current = self.budget_windows(now_ms() / 1000);
+        let now2 = now_ms() / 1000;
+        let current = self.budget_windows(now2);
         let mut state = self.state();
         (state.past, state.budgets) = (past, indexed);
-        state.live_use.retain(|_, wins| {
-            wins.retain(|w, _| *w == 0 || windows.contains(w) || current.contains(w));
-            !wins.is_empty()
-        });
+        prune_live_use(&mut state.live_use, &windows, &current, now2);
+        state.last_use_prune = now2;
         Ok(())
     }
 
     /// One money tick (rc1's money flusher): the cells sealed since the last are handed to the writer, which marks the
     /// latch with how long they are unsaved; a committed batch clears it.
-    async fn money_tick(&self, writer: &mut super::money::Writer<'_>) -> super::money::Tick {
-        let tick = writer
-            .tick(|| {
-                let mut state = self.state();
-                self.latch.take();
-                std::mem::take(&mut state.pending)
-            })
-            .await;
-        if tick == super::money::Tick::Committed {
-            self.latch.committed(now_ms());
+    pub(super) async fn money_tick(
+        &self,
+        writer: &mut super::money::Writer<'_>,
+    ) -> super::money::Tick {
+        if writer.is_terminal() {
+            let _s = self.state();
+            self.money_terminal.store(true, Ordering::Release);
+            return super::money::Tick::Terminal;
+        }
+        let now0 = now_ms() / 1000;
+        let today0 = now0 - now0 % 86_400;
+        let windows0 = self.budget_windows(now0);
+        let taken = match self.take_pending_if_rates_durable(
+            now0,
+            today0,
+            &windows0,
+            writer.has_pending(),
+            |ev| writer.has_pending_meter_before(ev),
+        ) {
+            Err(true) => return super::money::Tick::Held,
+            Err(false) | Ok(None) => return super::money::Tick::Idle,
+            Ok(Some(taken)) => taken,
+        };
+        let has_write = writer.has_pending() || !taken.is_empty();
+        let (tick, adopted) = if has_write {
+            let mut batch = Some(taken);
+            let tick = writer.tick(|| batch.take().unwrap_or_default()).await;
+            let adopted = writer.drain_adopted_meter();
+            if tick == super::money::Tick::Terminal {
+                let _s = self.state();
+                self.money_terminal.store(true, Ordering::Release);
+            } else if tick == super::money::Tick::Committed {
+                if writer.has_pending() {
+                    self.latch.progress(now_ms());
+                } else {
+                    self.latch.committed(now_ms());
+                }
+            }
+            (tick, adopted)
+        } else {
+            (super::money::Tick::Idle, Vec::new())
+        };
+        let now = now_ms() / 1000;
+        let today = now - now % 86_400;
+        let windows = self.budget_windows(now);
+        let cutoff = matches!(
+            tick,
+            super::money::Tick::Committed | super::money::Tick::Idle
+        )
+        .then(|| writer.evict_inactive(today, &windows));
+        let mut state = self.state();
+        let mut changed = !adopted.is_empty();
+        let prev_ev = state.evicted_before_day;
+        for (cell, delta) in adopted {
+            if cell.day < prev_ev {
+                if let Some(live) = state.live_meter.get_mut(&cell) {
+                    *live = live.saturating_sub(delta);
+                    if *live == 0 {
+                        state.live_meter.remove(&cell);
+                    }
+                }
+            }
+        }
+        if let Some(cutoff) = cutoff {
+            let pending_floor = state
+                .pending
+                .keys()
+                .filter_map(|r| match r {
+                    super::money::Row::Meter(c) if c.day < cutoff => Some(c.day),
+                    _ => None,
+                })
+                .min()
+                .unwrap_or(cutoff);
+            let new_ev = prev_ev.max(pending_floor);
+            if new_ev > prev_ev {
+                state.evicted_before_day = new_ev;
+                state
+                    .live_meter
+                    .retain(|c, _| c.day < prev_ev || c.day >= new_ev);
+                changed = true;
+            }
+        }
+        let still_committing = writer.has_pending_meter_before(state.evicted_before_day);
+        if state.money_committing != still_committing {
+            state.money_committing = still_committing;
+            changed = true;
+        }
+        if changed {
+            state.money_commit_epoch = state.money_commit_epoch.wrapping_add(1);
         }
         tick
     }
 
-    /// Shutdown, after the data plane drained: waits (at most 10 seconds) for the notary to commit the final page.
-    pub fn drain_journal(&self) {
-        self.flush_intake();
-        self.finishing.store(true, Ordering::Release);
-        let finished = lock(&self.drained).take();
-        // Two answers: the notary's final page, and the money task's last commit.
-        if let Some(finished) = finished {
-            let deadline = std::time::Instant::now() + Duration::from_secs(10);
-            for _ in 0..2 {
-                let left = deadline.saturating_duration_since(std::time::Instant::now());
-                if finished.recv_timeout(left).is_err() {
-                    warn("the audit notary or the money writer did not finish within 10 seconds");
-                    break;
-                }
-            }
-        }
+    impl_one! {
+        /// Shutdown, after the data plane drained: waits for the notary, money writer, and audit journal worker to finish cleanly.
+        pub fn drain_journal(&self) -> Result<(), String> { self.flush_intake(); self.finishing.store(true, Ordering::Release); let finished = lock(&self.drained).take(); let mut first_err: Option<String> = None; let deadline = std::time::Instant::now() + Duration::from_secs(65); if let Some(finished) = finished { for _ in 0..2 { let left = deadline.saturating_duration_since(std::time::Instant::now()); match finished.recv_timeout(left) { Ok(Ok(())) => {} Ok(Err(why)) => { first_err.get_or_insert(why); } Err(_) => { let msg = "the audit notary or the money writer did not finish within shutdown deadline".to_owned(); warn(&msg); first_err.get_or_insert(msg); break; } } } } let jres = self.journal.drain_pending(deadline); if let Err(why) = jres { first_err.get_or_insert(why); } match first_err { Some(err) => Err(err), None if !self.plane_rows_drained() => Err("plane audit rows remained unpersisted at shutdown".to_owned()), None => Ok(()) } }
     }
 
     /// Signs one page of `kind` over the lines linked since the last stamp; nothing when none are new, the final
@@ -1068,22 +1159,10 @@ impl Ledger {
         true
     }
 
-    /// `GET /audit/keys` (rc1's `expose::keys_body`): the deployment key a third party verifies the chain under.
-    pub fn audit_keys(&self) -> String {
-        let mut out = format!(
-            r#"{{"recipe":"{DIGEST_V7}","signature_domain":"{RECORD_SIGNED}","algorithm":"{ED25519}","items":["#
-        );
-        if let Some(keys) = self.notary.get() {
-            let public = keys.deployment.public_key();
-            let _ = write!(
-                out,
-                r#"{{"key_id":{},"algorithm":"{ED25519}","public_key":"{}"}}"#,
-                quote(&public.key_id),
-                hex(&public.bytes)
-            );
-        }
-        out.push_str("]}");
-        out
+    impl_one! {
+        /// `GET /audit/keys` (rc1's `expose::keys_body`): paginated deployment verifying keys.
+        pub fn audit_keys_page(&self, limit: usize, after: Option<&str>) -> String { let mut all: Vec<(String, String)> = self.notary.get().map(|keys| { let p = keys.deployment.public_key(); (p.key_id.to_string(), format!(r#"{{"key_id":{},"algorithm":"{ED25519}","public_key":"{}"}}"#, quote(&p.key_id), hex(&p.bytes))) }).into_iter().collect(); all.sort_by(|a, b| a.0.cmp(&b.0)); let mut page: Vec<_> = all.into_iter().filter(|(id, _)| after.is_none_or(|a| id.as_str() > a)).take(limit.saturating_add(1)).collect(); let more = page.len() > limit; if more { page.truncate(limit); } let next = page.last().filter(|_| more).map(|(id, _)| format!(r#""k1.audit-keys..{}""#, hex(id.as_bytes()))); let items: Vec<&str> = page.iter().map(|(_, j)| j.as_str()).collect(); format!(r#"{{"recipe":"{DIGEST_V7}","signature_domain":"{RECORD_SIGNED}","algorithm":"{ED25519}","items":[{}],"next_cursor":{}}}"#, items.join(","), next.as_deref().unwrap_or("null")) }
+        pub fn audit_keys(&self) -> String { self.audit_keys_page(200, None) }
     }
 
     /// `GET /audit/head` (rc1's `expose::head_body`): the chain's tip and the next position.
@@ -1700,18 +1779,9 @@ fn group(
     Some(())
 }
 
-fn member_text(f: &mut Framer, sep: &str, name: &str, value: &str) {
-    f.frame(value.as_bytes());
-    if let Some(json) = &mut f.json {
-        let _ = write!(json, "{sep}{}:{}", quote(name), quote(value));
-    }
-}
-
-fn member_num_end(f: &mut Framer, name: &str, value: u64) {
-    f.frame(&value.to_be_bytes());
-    if let Some(json) = &mut f.json {
-        let _ = write!(json, r#",{}:"{value}"}}"#, quote(name));
-    }
+impl_one! {
+    fn member_text(f: &mut Framer, sep: &str, name: &str, value: &str) { f.frame(value.as_bytes()); if let Some(json) = &mut f.json { let _ = write!(json, "{sep}{}:{}", quote(name), quote(value)); } }
+    fn member_num_end(f: &mut Framer, name: &str, value: u64) { f.frame(&value.to_be_bytes()); if let Some(json) = &mut f.json { let _ = write!(json, r#",{}:"{value}"}}"#, quote(name)); } }
 }
 
 /// A link line's content (rc1's journal body from the subject on) published as the line rc1's range read prints:
@@ -1999,15 +2069,19 @@ async fn money_task(
     node: Arc<Node>,
     every_ms: u64,
     opened: std::sync::mpsc::Sender<Result<(), Refusal>>,
-    drained: std::sync::mpsc::Sender<()>,
+    drained: std::sync::mpsc::Sender<Result<(), String>>,
 ) {
     let ledger = node.ledger();
     let Some(store) = node.store().cloned() else {
         let _ = opened.send(Ok(()));
-        let _ = drained.send(());
+        let _ = drained.send(Ok(()));
         return;
     };
     let refuse = |why: String| Refusal::new(BOOT_FATAL, format!("the money writer: {why}"));
+    if let Err(why) = super::prices::recover_unfinished(&store).await {
+        let _ = opened.send(Err(refuse(why)));
+        return;
+    }
     let writer = match ledger.cold_read(&store).await {
         Ok(()) => super::money::Writer::open(&store, ledger.node).await,
         Err(why) => Err(why),
@@ -2019,10 +2093,29 @@ async fn money_task(
             return;
         }
     };
-    // The price history, read before the node serves, and the boot's rate card recorded in it: every unit the node
-    // seals is metered under its era.
-    ledger.reprice(&store).await;
-    ledger.record_rates(&store).await;
+    // The price history, read before the node serves, and the boot's rate card durably activated before serving.
+    if !ledger.reprice(&store).await {
+        let _ = opened.send(Err(refuse(
+            "failed to read rate-card history at boot".into(),
+        )));
+        return;
+    }
+    let mut boot_rate_err = None;
+    for _ in 0..8 {
+        match ledger.record_rates(&store).await {
+            Ok(()) => {
+                boot_rate_err = None;
+                break;
+            }
+            Err(why) => boot_rate_err = Some(why),
+        }
+    }
+    if let Some(why) = boot_rate_err {
+        let _ = opened.send(Err(refuse(format!(
+            "failed to activate boot rate card: {why}"
+        ))));
+        return;
+    }
     ledger
         .latch
         .open(now_ms(), super::money::stall_limit(every_ms));
@@ -2034,7 +2127,7 @@ async fn money_task(
     while !ledger.finishing.load(Ordering::Acquire) {
         carriers::sleep(every).await;
         ledger.flush_intake();
-        ledger.record_rates(&store).await;
+        let _ = ledger.record_rates(&store).await;
         ledger.money_tick(&mut writer).await;
         // On a durable shared store, refresh sibling nodes' committed money periodically (skip on single-process Ephemeral).
         if !ephemeral && last_cold.elapsed() >= Duration::from_millis(250) {
@@ -2054,23 +2147,62 @@ async fn money_task(
         }
     }
     ledger.flush_intake();
-    // Shutdown: what the drain sealed is committed, a held batch first, backing off between attempts (rc1's 50 ms to
-    // 1 s); what is still not committed is coded once, cell by cell (BUSBAR-8036).
-    let mut backoff = Duration::from_millis(50);
-    for attempt in 0..8 {
-        if attempt > 0 {
-            carriers::sleep(backoff).await;
-            backoff = (backoff * 2).min(Duration::from_secs(1));
+    // Shutdown: activate pending rate cards first, then commit what the drain sealed (backing off 50 ms to 1 s).
+    let (mut backoff, mut money_res, deadline, mut held_attempts) = (
+        Duration::from_millis(50),
+        Ok(()),
+        std::time::Instant::now() + Duration::from_secs(15),
+        0u32,
+    );
+    loop {
+        if ledger.has_pending_rates() {
+            let _ = ledger.record_rates(&store).await;
         }
         match ledger.money_tick(&mut writer).await {
+            super::money::Tick::Terminal => {
+                ledger.log_pending_unbilled();
+                money_res = Err("money writer stopped with unbilled cells".to_owned());
+                break;
+            }
             super::money::Tick::Idle
-            | super::money::Tick::Committed
-            | super::money::Tick::Terminal => break,
-            super::money::Tick::Held if attempt == 7 => writer.unbilled(),
-            super::money::Tick::Held => {}
+                if !ledger.has_pending_rates()
+                    && !writer.has_pending()
+                    && !ledger.has_pending_money() =>
+            {
+                break
+            }
+            super::money::Tick::Idle => held_attempts += u32::from(ledger.has_pending_rates()),
+            super::money::Tick::Committed => {
+                (held_attempts, backoff) = (0, Duration::from_millis(50));
+                if !ledger.has_pending_rates()
+                    && !writer.has_pending()
+                    && !ledger.has_pending_money()
+                {
+                    break;
+                }
+                if std::time::Instant::now() < deadline {
+                    continue;
+                }
+            }
+            super::money::Tick::Held => held_attempts += 1,
         }
+        if held_attempts >= 8 || std::time::Instant::now() >= deadline {
+            writer.unbilled();
+            ledger.log_pending_unbilled();
+            money_res = Err(if ledger.has_pending_rates() {
+                "money writer ended shutdown with unactivated rate cards".to_owned()
+            } else {
+                "money writer ended shutdown with unbilled cells".to_owned()
+            });
+            break;
+        }
+        carriers::sleep(backoff).await;
+        backoff = (backoff * 2).min(Duration::from_secs(1));
     }
-    let _ = drained.send(());
+    if money_res.is_ok() && writer.has_unbilled() {
+        money_res = Err("money writer dropped capacity-refused unbilled cells".to_owned());
+    }
+    let _ = drained.send(money_res);
 }
 
 /// Binds `node`'s audit keys (rc1's `bind_split`): the deployment key its store keeps, a fresh notary key, both

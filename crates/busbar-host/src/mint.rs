@@ -86,9 +86,7 @@ pub struct Minter {
 }
 
 impl std::fmt::Debug for Minter {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Minter").field("name", &self.name).finish()
-    }
+    impl_one! { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.debug_struct("Minter").field("name", &self.name).finish() } }
 }
 
 #[derive(Default)]

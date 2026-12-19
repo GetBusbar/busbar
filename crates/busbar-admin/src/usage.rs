@@ -4,65 +4,88 @@
 //! The money reads (rc1's `GET /usage`, `/records`, `/audit`, `/keys/{id}/usage` and `/groups/{name}/usage`): the node's ledger
 //! ([`busbar_engine::audit::Ledger`]) in rc1's shapes.
 
+use busbar_engine::audit::RecordErr;
 use busbar_engine::Node;
 use busbar_host::carriers::Request;
 use busbar_plugin_sdk::records::Records;
 
 use crate::Answer;
 
-fn page_answer(res: Result<String, (&'static str, &'static str)>) -> Answer {
-    match res {
-        Ok(page) => Answer::new(200, page),
-        Err(("store_unavailable", m)) => Answer::refuse(503, "store_unavailable", m),
-        Err((reason, message)) => Answer::refuse(400, reason, message),
-    }
-}
+busbar_engine::impl_one! {
+    fn page_answer(res: Result<String, (&'static str, String)>) -> Answer { match res { Ok(p) => Answer::new(200, p), Err((r @ ("store_unavailable" | "price_history_corrupt"), m)) => Answer::refuse(503, r, m), Err((r @ ("unpriced_class" | "cursor_capacity" | "cursor_key_unshared"), m)) => Answer::conflict(r, m), Err(("cursor_expired", o)) => Answer::refuse_details(410, "cursor_expired", "cursor is no longer retained", format!(r#"{{"oldest_available":{}}}"#, crate::quote(&o))), Err((r, m)) => Answer::refuse(400, r, m) } }
+    pub(crate) fn record_err_answer(err: RecordErr) -> Answer { match err { RecordErr::Malformed(m) => Answer::bad("malformed_cursor", m), RecordErr::InvalidQuery(m) => Answer::bad("invalid_query_value", m), RecordErr::Mismatch { cursor_node_id } => Answer::refuse_details(400, "cursor_mismatch", "the cursor belongs to another node", format!(r#"{{"cursor_node_id":{}}}"#, crate::quote(&cursor_node_id))), RecordErr::Expired { oldest } => Answer::refuse_details(410, "cursor_expired", "cursor is no longer retained", format!(r#"{{"oldest_available":{}}}"#, crate::quote(&oldest))) } }
+    fn record_page_answer(res: Result<String, RecordErr>) -> Answer { res.map_or_else(record_err_answer, |p| Answer::new(200, p)) }
 
-/// `GET /audit/range` (its `query`): one page, which may be scanned from the node's journal.
-pub(crate) async fn range(node: &Node, query: &str) -> Answer {
-    page_answer(node.ledger().audit_range(query).await)
-}
-
-/// `GET /records?wait=N` (its `query`): long-polls up to `wait_secs` for matching sealed records.
-pub(crate) async fn records_wait(node: &Node, query: &str, wait_secs: u64) -> Answer {
-    page_answer(node.ledger().records_wait(query, wait_secs).await)
-}
-
-pub(crate) fn route(node: &Node, route: &str, request: &Request) -> Option<Answer> {
+pub(crate) async fn route(node: &Node, route: &str, request: &Request) -> Option<Answer> {
     let ledger = node.ledger();
     let query = crate::query_of(Records::new(&request.head));
     match route {
         "/verify" => return Some(Answer::new(200, ledger.verify())),
         "/ledger/checkpoints" => return Some(Answer::new(200, r#"{"checkpoints":[]}"#)),
-        "/usage" => {
-            let name_of = |id: &str| node.keys().get(id).map(|k| k.name);
-            return Some(Answer::new(200, ledger.usage(&name_of)));
+        "/ledger/migration" => {
+            return Some(Answer::new(200, r#"{"migrated":false,"marker":null}"#));
         }
-        "/audit/keys" => return Some(Answer::new(200, ledger.audit_keys())),
+        "/ledger/reconciliation" => return Some(page_answer(ledger.try_ledger_reconciliation())),
+        "/ledger/totals" => return Some(page_answer(ledger.try_ledger_totals())),
+        "/usage" => {
+            let name_of = |id: &str| node.keys().get(id).filter(|k| k.deleted_at.is_none()).map(|k| k.name);
+            let store = node.store().map(std::sync::Arc::as_ref);
+            return Some(page_answer(
+                ledger.usage_query(store, query, &name_of).await,
+            ));
+        }
+        "/audit/keys" => {
+            let (limit, cursor) = match crate::parse_page_query(query, "k1.audit-keys..", 200, &[]) {
+                Ok(v) => v,
+                Err(e) => return Some(e),
+            };
+            return Some(Answer::new(200, ledger.audit_keys_page(limit, cursor.as_deref())));
+        }
         "/audit/head" => return Some(Answer::new(200, ledger.audit_head())),
         "/audit/range" => {
-            return Some(Answer::streamed(crate::streams::Feed::Range {
-                query: query.to_owned(),
-            }))
+            return Some(page_answer(
+                ledger
+                    .audit_range(query)
+                    .await
+                    .map_err(|(r, m)| (r, m.to_owned())),
+            ));
         }
         "/audit" => {
-            let cur = crate::header(Records::new(&request.head), "x-busbar-cursor")
-                .filter(|_| !query.split('&').any(|p| p.starts_with("cursor=")));
-            let eff = match cur {
-                Some(c) if query.is_empty() => format!("cursor={c}"),
-                Some(c) => format!("{query}&cursor={c}"),
+            let raw_hdr = crate::raw_header(Records::new(&request.head), "x-busbar-cursor");
+            let qcur = query.split('&').find_map(|p| p.strip_prefix("cursor="));
+            if raw_hdr.is_some() && qcur.is_some() { return Some(Answer::bad("malformed_cursor", "send the pagination cursor in `cursor` or `X-Busbar-Cursor`, not both")); }
+            if qcur.is_some_and(|v| v.len() > 2048) { return Some(Answer::bad("malformed_cursor", "a pagination cursor longer than 2048 bytes must use `X-Busbar-Cursor`")); }
+            let hdr = match raw_hdr {
+                Some(b) if b.len() > 11 * 1024 + 512 => return Some(Answer::bad("malformed_cursor", "cursor exceeds X-Busbar-Cursor 11.5 KiB limit")),
+                Some(b) => match std::str::from_utf8(b) { Ok(s) => Some(s), Err(_) => return Some(Answer::bad("malformed_cursor", "X-Busbar-Cursor must be valid UTF-8")) },
+                None => None,
+            };
+            let eff = match hdr {
+                Some(c) => { let e = c.replace('%', "%25").replace('&', "%26").replace('=', "%3D"); if query.is_empty() { format!("cursor={e}") } else { format!("{query}&cursor={e}") } }
                 None => query.to_owned(),
             };
-            return Some(page_answer(ledger.audit(&eff)));
+            if let Some(raw) = crate::query_param(&eff, "wait") {
+                match raw.parse::<u64>() {
+                    Ok(n @ 1..=30) => return Some(page_answer(ledger.audit_wait(&eff, n).await)),
+                    Ok(0) => {}
+                    _ => {
+                        return Some(Answer::refuse(
+                            400,
+                            "invalid_query_value",
+                            "wait: expected 0..30 seconds",
+                        ))
+                    }
+                }
+            }
+            return Some(page_answer(ledger.audit_checked_async(&eff).await));
         }
         "/records" => {
             if let Some(raw) = crate::query_param(query, "wait") {
                 match raw.parse::<u64>() {
                     Ok(n @ 1..=30) => {
-                        return Some(Answer::streamed(crate::streams::Feed::RecordsWait {
-                            query: query.to_owned(),
-                            wait_secs: n,
-                        }))
+                        return Some(record_page_answer(
+                            ledger.records_wait_checked(query, n).await,
+                        ));
                     }
                     Ok(0) => {}
                     _ => {
@@ -74,7 +97,7 @@ pub(crate) fn route(node: &Node, route: &str, request: &Request) -> Option<Answe
                     }
                 }
             }
-            return Some(page_answer(ledger.records(query)));
+            return Some(record_page_answer(ledger.records_checked(query)));
         }
         _ => {}
     }
@@ -82,14 +105,16 @@ pub(crate) fn route(node: &Node, route: &str, request: &Request) -> Option<Answe
         .strip_prefix("/groups/")
         .and_then(|r| r.strip_suffix("/usage"))
     {
-        return Some(ledger.group_usage(g).map_or_else(
-            || Answer::refuse(404, "unknown_resource", format!("group `{g}` not found")),
-            |u| Answer::new(200, u),
-        ));
+        return Some(match ledger.try_group_usage(g) {
+            Ok(Some(u)) => Answer::new(200, u),
+            Ok(None) => Answer::refuse(404, "unknown_resource", format!("group `{g}` not found")),
+            Err(e) => page_answer(Err(e)),
+        });
     }
     let id = route.strip_prefix("/keys/")?.strip_suffix("/usage")?;
     Some(match node.keys().get(id) {
-        Some(key) => Answer::new(200, ledger.key_usage(id, key.group.as_deref())),
+        Some(key) => page_answer(ledger.try_key_usage(id, key.group.as_deref())),
         None => Answer::refuse(404, "unknown_resource", format!("key `{id}` not found")),
     })
+}
 }

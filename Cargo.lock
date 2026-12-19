@@ -189,6 +189,7 @@ version = "1.6.0"
 dependencies = [
  "busbar-core",
  "busbar-crypto",
+ "busbar-ffi",
  "busbar-host",
  "busbar-migrate",
  "tikv-jemallocator",
@@ -1098,8 +1099,9 @@ dependencies = [
 
 [[package]]
 name = "granit-parser"
-version = "2.2.0"
-source = "git+https://github.com/MattJackson/granit-parser?rev=6597ae7f5622872c6e242af590342de05300d601#6597ae7f5622872c6e242af590342de05300d601"
+version = "3.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bfca8de6ceb4723d6793dd7af8e5afbcff4232e619b4314bb060ed80e36e477c"
 dependencies = [
  "arraydeque",
  "smallvec",
@@ -1160,8 +1162,9 @@ checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
 name = "http"
-version = "1.5.0"
-source = "git+https://github.com/MattJackson/http?rev=7e71322105371bae475f8e68d86324e73f4a11c9#7e71322105371bae475f8e68d86324e73f4a11c9"
+version = "1.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a07dc2d082802d1782faa5b3c8ac252f3a4fc89f51e76c3f37dc2d1a5b857c05"
 dependencies = [
  "bytes",
  "itoa",
@@ -1985,8 +1988,9 @@ dependencies = [
 
 [[package]]
 name = "serde-saphyr"
-version = "2.2.0"
-source = "git+https://github.com/MattJackson/serde-saphyr?rev=cda48920bb6a79b12fb9bc92164da5defe598782#cda48920bb6a79b12fb9bc92164da5defe598782"
+version = "3.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5587fbafefea75483aab6909a20bb990d235b20b98e9d021e41c761cc9b38d02"
 dependencies = [
  "annotate-snippets",
  "base64",

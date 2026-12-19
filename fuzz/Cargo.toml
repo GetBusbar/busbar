@@ -100,8 +100,7 @@ busbar-crypto-backend = { path = "../crates/busbar-crypto-backend" }
 [patch.crates-io]
 # upstream: pending write tracking, bounded output and ticket storage (issue proposals, VecInput release PR) plus the TLS conformance carriers 5c5fe531 (record-layer alerts, Finished decode_error, RFC 7507 SCSV; PR text in W-FORK-ENGINE) fe0faaf0 (TLS 1.3 hello refusals, branch upstream/tls13-hello-refusals 18ff3fe2) 6d289cde and 923985ae (TLSfuzzer wrong-alert fixes, branch busbar/pin-tlsfuzzer-rc1, upstream branch upstream/tlsfuzzer-alerts) 17067424 (handshake cap on payload not framing, ClientHello structural cap, record_overflow for plaintext over 2^14, rejected early data skipped once; branch busbar/tls-new-bugs, upstream text RUSTLS-UPSTREAM-NEW), eaa2996d (TLS 1.2 ServerKeyExchange: an ECDSA key signs with any offered SHA-256/384/512 ECDSA scheme, RFC 5246 7.4.1.4.1; branch busbar/tls12-ecdsa-hash) db9237cb (RFC 7507 SCSV first, obsolete groups only in TLS 1.3-only hellos, decode_error for an undecodable key exchange, one KeyUpdate answer per application-data window; branch busbar/tls-fallback-groups) and 3282eedb (an ECH extension whose body decodes with bytes over is ignored like one that does not decode, RFC 8446 4.2; branch busbar/ech-trailing-ignored), all prepared on MattJackson/rustls upstream/* branches (owner files them; FORKS-RETIRE.md); drop each carrier once a rustls 0.23.x release contains it
 rustls = { git = "https://github.com/MattJackson/rustls", rev = "3282eedb64b4c3d8979d556bf620047f2b3f9e25" }
-# upstream: pending HeaderMapPlan / try_from_plan and the shared name/method constructors, PRs prepared on MattJackson/http upstream/* branches (owner files them)
-http = { git = "https://github.com/MattJackson/http", rev = "7e71322105371bae475f8e68d86324e73f4a11c9" }
+# http comes from crates.io (http 1.6.0); h2 and hyper forks remain patched until busbar-transport-http/grpc migrate off hyper::serialization (E2b).
 # upstream: pending peer-byte wipe and serialization labels, PRs prepared on MattJackson/h2 upstream/* branches (owner files them)
 h2 = { git = "https://github.com/MattJackson/h2", rev = "517716ab51dc0113e67d46496de1d622f8042b01" }
 # upstream: pending h1 peer-byte wipe, serialization labels and Incoming wire stream, PRs prepared on MattJackson/hyper upstream/* branches (owner files them)
@@ -111,17 +110,6 @@ hyper = { git = "https://github.com/MattJackson/hyper", rev = "8ad13d0ffb92f7798
 # upstream: https://github.com/snapview/tungstenite-rs/pull/574
 # release: 0.30.1
 tungstenite = { git = "https://github.com/MattJackson/tungstenite-rs", rev = "357a1896b7bb87f4c446262d0cb48272de8c0c46" }
-# upstream: https://github.com/bourumir-wyngs/serde-saphyr/pull/282
-# upstream: https://github.com/bourumir-wyngs/serde-saphyr/pull/291
-# upstream: https://github.com/bourumir-wyngs/serde-saphyr/pull/294
-# upstream: https://github.com/bourumir-wyngs/serde-saphyr/pull/295
-# upstream: https://github.com/bourumir-wyngs/serde-saphyr/pull/296
-# upstream: pending null_scalars_as_text is not proposed yet; busbar_contract::yaml moves to the 3.0 option set
-# release: 3.0.0
-serde-saphyr = { git = "https://github.com/MattJackson/serde-saphyr", rev = "cda48920bb6a79b12fb9bc92164da5defe598782" }
-# upstream: https://github.com/bourumir-wyngs/granit-parser/pull/59
-# release: 3.0.0
-granit-parser = { git = "https://github.com/MattJackson/granit-parser", rev = "6597ae7f5622872c6e242af590342de05300d601" }
 # upstream: https://github.com/cloudwego/sonic-rs/pull/278
 # upstream: https://github.com/cloudwego/sonic-rs/pull/279
 # upstream: https://github.com/cloudwego/sonic-rs/pull/270

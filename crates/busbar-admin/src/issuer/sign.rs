@@ -17,37 +17,13 @@ static ES256: Es256Verifier = Es256Verifier;
 static PS256: Ps256Verifier = Ps256Verifier;
 
 impl CryptoProvider for Facade {
-    fn validate(&self) -> Result<(), CryptoError> {
-        busbar_crypto::self_test().map_err(|e| match e {
-            busbar_crypto::Error::Unsupported(u) => CryptoError::UnsupportedAlgorithm(u.alg),
-            _ => CryptoError::MissingProvider,
-        })
-    }
-
-    busbar_engine::impl_one! { fn sha256(&self, input: &[u8]) -> [u8; 32] { busbar_crypto::sha256(input) } }
-
-    fn hmac_sha256(&self, key: &[u8], message: &[u8]) -> [u8; 32] {
-        match busbar_crypto::hmac_sha256(key, message) {
-            Ok(tag) => tag,
-            Err(e) => panic!(
-                "crypto backend {} refused HMAC-SHA256: {e}",
-                busbar_crypto::BACKEND
-            ),
-        }
-    }
-
-    fn fill_random(&self, output: &mut [u8]) -> Result<(), CryptoError> {
-        busbar_crypto::fill(output).map_err(|_| CryptoError::EntropyUnavailable)
-    }
-
-    busbar_engine::impl_one! { fn ct_eq(&self, a: &[u8], b: &[u8]) -> bool { busbar_crypto::ct_eq(a, b) } }
-
-    fn verifier(&self, alg: JwsAlg) -> Option<&dyn JwsVerifier> {
-        match alg {
-            JwsAlg::Es256 => Some(&ES256),
-            JwsAlg::Ps256 => Some(&PS256),
-            _ => None,
-        }
+    busbar_engine::impl_one! {
+        fn validate(&self) -> Result<(), CryptoError> { busbar_crypto::self_test().map_err(|e| match e { busbar_crypto::Error::Unsupported(u) => CryptoError::UnsupportedAlgorithm(u.alg), _ => CryptoError::MissingProvider }) }
+        fn sha256(&self, input: &[u8]) -> [u8; 32] { busbar_crypto::sha256(input) }
+        fn hmac_sha256(&self, key: &[u8], message: &[u8]) -> [u8; 32] { busbar_crypto::hmac_sha256(key, message).unwrap_or_else(|e| panic!("crypto backend {} refused HMAC-SHA256: {e}", busbar_crypto::BACKEND)) }
+        fn fill_random(&self, output: &mut [u8]) -> Result<(), CryptoError> { busbar_crypto::fill(output).map_err(|_| CryptoError::EntropyUnavailable) }
+        fn ct_eq(&self, a: &[u8], b: &[u8]) -> bool { busbar_crypto::ct_eq(a, b) }
+        fn verifier(&self, alg: JwsAlg) -> Option<&dyn JwsVerifier> { match alg { JwsAlg::Es256 => Some(&ES256), JwsAlg::Ps256 => Some(&PS256), _ => None } }
     }
 }
 
@@ -80,11 +56,7 @@ impl Es256Key {
         Ok(Self { pair, jwk })
     }
 
-    /// A new PKCS#8 P-256 document.
-    pub(crate) fn generate_pkcs8() -> Result<Vec<u8>, String> {
-        ecdsa_p256::generate_pkcs8()
-            .map_err(|e| format!("the platform random number generator failed: {e}"))
-    }
+    busbar_engine::impl_one! { pub(crate) fn generate_pkcs8() -> Result<Vec<u8>, String> { ecdsa_p256::generate_pkcs8().map_err(|e| format!("the platform random number generator failed: {e}")) } }
 }
 
 impl JwsSigner for Es256Key {

@@ -243,7 +243,7 @@ pub mod prelude {
 /// - a byte order mark inside a document: content (`bom_inside_document_as_content`);
 /// - implicit typing: `yes`/`no`/`on`/`off` are strings (`strict_booleans`), `0644` is a string
 ///   and never octal (`leading_zero_numbers_as_strings`, `legacy_octal_numbers: false`), `1_000`
-///   is a string (`underscored_numbers_as_strings`), `0XFF` is a string
+///   is a string (`allow_numeric_underscores: false`), `0XFF` is a string
 ///   (`lowercase_radix_prefixes_only`), a quoted scalar is never a number or a boolean;
 /// - application tags are accepted (`reject_unsupported_tags: false`);
 /// - the alias and anchor expansion limits of [`alias_limits`] and the depth, size and count
@@ -257,15 +257,12 @@ pub mod prelude {
 pub fn options() -> serde_saphyr::Options {
     use serde_saphyr::{DuplicateKeyPolicy, MergeKeyPolicy, NonFiniteFloatPolicy};
     serde_saphyr::options! {
-        null_scalars_as_text: true,
-        // serde_yaml's rule: a quoted scalar is a string, never a number or a boolean.
-        quoted_scalars_are_strings: true,
-        // serde_yaml's rule: a unit struct reads only from null, never from `{}`.
-        unit_structs_refuse_mappings: true,
-        // serde_yaml's rule: `!!null` with non-null text (`!!null str`) is refused.
-        null_tag_requires_null_text: true,
-        // serde_yaml's placement: a missing field is reported at its mapping's start.
-        missing_field_at_mapping_start: true,
+        // serde_yaml's rule: a plain null-like scalar reads into a string as its text, an omitted
+        // value is an empty collection, and a null-like key compares by its spelling. (A quoted
+        // scalar is never a number or a boolean, a unit struct reads only from null, `!!null`
+        // needs null text, and a missing field is placed at its mapping's start: serde-saphyr
+        // 3.0's own rules, no option.)
+        null_as_string: true,
         // SECURITY: `0XFF` is a string when inferred and refused for an integer field.
         lowercase_radix_prefixes_only: true,
         // SECURITY: a byte order mark after the first character is content, as libyaml read it.
@@ -285,8 +282,8 @@ pub fn options() -> serde_saphyr::Options {
         legacy_octal_numbers: false,
         // SECURITY: `0644` is a string when inferred.
         leading_zero_numbers_as_strings: true,
-        // SECURITY: `1_000` is a string when inferred.
-        underscored_numbers_as_strings: true,
+        // SECURITY: `1_000` is a string when inferred and refused for an integer field.
+        allow_numeric_underscores: false,
         ignore_binary_tag_for_string: true,
         // SECURITY: an application tag (`!Tag value`) is accepted, as 1.5.5 accepted it.
         reject_unsupported_tags: false,
@@ -298,8 +295,6 @@ pub fn options() -> serde_saphyr::Options {
         no_schema: false,
         // `deg(180)` and the like are never evaluated (the `robotics` feature is off too).
         angle_conversions: false,
-        // A null is not read into a string field as text.
-        null_as_string: false,
         // `.inf`, `-.inf` and `.nan` are floats when read untyped.
         reject_non_finite_typeless_float: true,
         // A tagged field name is not refused.
@@ -307,6 +302,10 @@ pub fn options() -> serde_saphyr::Options {
         // Indentation is not policed beyond YAML's own rules.
         strict_indentation: false,
         require_indent: serde_saphyr::RequireIndent::Unchecked,
+        // Comments are not captured (the `comments` feature is off too).
+        emit_comments: false,
+        // A local tag (`!Tag v`) is not turned into a single-entry map when read untyped.
+        local_tags_as_maps: false,
         // Unused while `with_snippet` is false.
         crop_radius: 64,
         // SECURITY: alias replay limits.
@@ -701,6 +700,8 @@ fn category_of(error: &serde_saphyr::Error) -> &'static str {
         E::SerdeInvalidType { .. }
         | E::InvalidBooleanStrict { .. }
         | E::InvalidScalar { .. }
+        | E::NumericUnderscoresDisabled { .. }
+        | E::UppercaseRadixPrefixDisabled { .. }
         | E::NullIntoString { .. }
         | E::InvalidCharNull { .. }
         | E::InvalidCharNotSingleScalar { .. }

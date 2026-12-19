@@ -494,3 +494,63 @@ fn a_body_source_is_an_ipv4_address_or_an_ipv6_slash_64() {
     assert_eq!(key("::ffff:192.0.2.1"), key("192.0.2.1"));
     assert_ne!(key("192.0.2.1"), key("192.0.2.2"));
 }
+
+#[test]
+fn collect_worker_ready_fails_when_any_worker_errors_or_drops() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    tx.send(Ok(())).expect("send ok");
+    tx.send(Err("bind failed".to_owned())).expect("send err");
+    let err = collect_worker_ready(2, &rx).expect_err("worker error must fail serve");
+    assert!(err.contains("bind failed"), "{err}");
+
+    let (tx2, rx2) = std::sync::mpsc::channel();
+    let tx2_ok = tx2.clone();
+    let tx2_silent = tx2;
+    tx2_ok.send(Ok(())).expect("send ok");
+    drop(tx2_ok);
+    drop(tx2_silent);
+    assert!(collect_worker_ready(2, &rx2).is_err());
+
+    let (tx3, rx3) = std::sync::mpsc::channel();
+    tx3.send(Ok(())).expect("send ok");
+    tx3.send(Ok(())).expect("send ok");
+    assert!(collect_worker_ready(2, &rx3).is_ok());
+}
+
+#[test]
+fn background_waits_for_runtime_readiness_and_runs_task() {
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    };
+    let (polled, (tx, rx)) = (
+        Arc::new(AtomicBool::new(false)),
+        std::sync::mpsc::sync_channel(1),
+    );
+    let polled_chk = Arc::clone(&polled);
+    let running = background("test-bg-ready", move || {
+        vec![Box::pin(async move {
+            polled_chk.store(
+                tokio::runtime::Handle::try_current().is_ok(),
+                Ordering::Release,
+            );
+            tokio::task::yield_now().await;
+            let _ = tx.send(true);
+        })]
+    })
+    .expect("background carrier must signal runtime readiness");
+    assert!(polled.load(Ordering::Acquire), "spawned local task must be registered and polled on worker LocalSet before background() returns");
+    assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(true));
+    running.stop();
+}
+
+#[test]
+fn background_reports_error_when_task_panics_on_first_poll() {
+    let err = background("test-bg-panic", || {
+        vec![Box::pin(async {
+            panic!("boom on first poll");
+        })]
+    })
+    .expect_err("first-poll panic must fail startup instead of hanging");
+    assert!(err.text.contains("failed before startup"), "{err}");
+}

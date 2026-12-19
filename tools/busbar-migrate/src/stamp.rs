@@ -464,9 +464,13 @@ fn carry_acceptances(resolved: &Value, new: &mut Value) {
     }
 }
 
-/// What boot read, as [`write_back`] compares it under the lock (rc1's plan digest, kept as the bytes): config.yaml's
-/// text, then the 1.5.5 overlay the plan of an unstamped `doc` folds.
-pub fn read_set(config: &Path, raw: &str, doc: &Value) -> String {
+fn read_set_with_cat(
+    config: &Path,
+    raw: &str,
+    doc: &Value,
+    cat_path: &Path,
+    cat_text: Option<&str>,
+) -> String {
     let mut read = raw.to_owned();
     if !crate::upgrade::stamped(doc) {
         if let Some(overlay) = crate::upgrade::folded(doc, config) {
@@ -474,8 +478,24 @@ pub fn read_set(config: &Path, raw: &str, doc: &Value) -> String {
             let source = crate::upgrade::source(&overlay);
             read.push_str(&fs::read_to_string(source).unwrap_or_default());
         }
+        read.push('\0');
+        read.push_str(&cat_path.to_string_lossy());
+        read.push('\0');
+        if let Some(text) = cat_text {
+            read.push_str(text);
+        }
     }
     read
+}
+
+/// What boot read, as [`write_back`] compares it under the lock (rc1's plan digest, kept as the bytes): config.yaml's
+/// text, the 1.5.5 overlay the plan of an unstamped `doc` folds, and the resolved provider catalog path + bytes (`H38`).
+pub fn read_set(config: &Path, raw: &str, doc: &Value) -> String {
+    let env_cat = busbar_config::retired::providers_path();
+    let named = doc.get("providers_file").and_then(Value::as_str);
+    let cat_path = resolve_catalog_path(config, env_cat.as_deref(), named);
+    let cat_text = fs::read_to_string(&cat_path).ok();
+    read_set_with_cat(config, raw, doc, &cat_path, cat_text.as_deref())
 }
 
 fn invalid(path: &Path) -> Refusal {
@@ -766,36 +786,19 @@ fn resolve_catalog_path(config: &Path, env_override: Option<&str>, named: Option
 /// `config.yaml` and updating `providers_file:` so the original catalog stays intact for rollback.
 fn sanitize_providers_file(
     doc: &mut Value,
-    resolved: &Value,
+    source: &Path,
+    raw_opt: Option<&str>,
     config: &Path,
 ) -> Result<Option<(PathBuf, PathBuf, String)>, Refusal> {
     let dir = directory(config);
     let env_override = busbar_config::retired::providers_path();
-    let source = resolve_catalog_path(
-        config,
-        env_override.as_deref(),
-        resolved.get("providers_file").and_then(Value::as_str),
-    );
-    let Ok(raw) = fs::read_to_string(&source) else {
+    let Some(raw) = raw_opt else {
         return Ok(None);
     };
-    let Ok(catalog) = busbar_plugin_sdk::yaml::from_str::<Value>(&raw) else {
+    let Ok(mut catalog) = busbar_plugin_sdk::yaml::from_str::<Value>(raw) else {
         return Ok(None);
     };
-    let Value::Map(entries) = catalog else {
-        return Ok(None);
-    };
-    let mut changed = false;
-    let mut cleaned = Vec::with_capacity(entries.len());
-    for (k, mut v) in entries {
-        if let Value::Map(ref mut fields) = v {
-            if fields.remove_key("notes").is_some() {
-                changed = true;
-            }
-        }
-        cleaned.push((k, v));
-    }
-    if !changed {
+    if !busbar_config::load::strip_legacy_catalog_notes(&mut catalog) {
         return Ok(None);
     }
     if env_override.is_some() {
@@ -807,7 +810,7 @@ fn sanitize_providers_file(
     }
     let out_name = "providers.busbar-1.6.yaml";
     let out_path = dir.join(out_name);
-    let rendered = busbar_plugin_sdk::yaml::to_string(&Value::Map(cleaned))
+    let rendered = busbar_plugin_sdk::yaml::to_string(&catalog)
         .map_err(|e| fatal(format!("CATALOG: cannot serialize cleaned catalog: {e}")))?;
     if let Some(root) = doc.as_mapping_mut() {
         root.insert_key(
@@ -815,7 +818,7 @@ fn sanitize_providers_file(
             Value::Text(out_name.into()),
         );
     }
-    Ok(Some((source, out_path, rendered)))
+    Ok(Some((source.to_path_buf(), out_path, rendered)))
 }
 
 /// Converts 1.5.5 `jwt-bearer` provider credentials whose `api_key: { env: VAR }` resolves to a
@@ -891,6 +894,24 @@ pub fn write_back<S: Seal>(
     read: &str,
     open: impl FnOnce(&Path, &Path) -> Result<S, Refusal>,
 ) -> Result<Wrote, Refusal> {
+    write_back_committed(config, config_only, read, open).map(|r| {
+        if r.is_some() {
+            Wrote::Stamped
+        } else {
+            Wrote::Nothing
+        }
+    })
+}
+
+/// Like [`write_back`], returning `Ok(Some((committed_config, committed_catalog, committed_catalog_path)))` when stamped (`H37`/`H38`).
+#[cold]
+#[inline(never)]
+pub fn write_back_committed<S: Seal>(
+    config: &Path,
+    config_only: bool,
+    read: &str,
+    open: impl FnOnce(&Path, &Path) -> Result<S, Refusal>,
+) -> Result<Option<(String, String, PathBuf)>, Refusal> {
     let key = || {
         std::env::var_os(RECOVERY_KEY_ENV).ok_or_else(|| {
             fatal(format!(
@@ -902,22 +923,43 @@ pub fn write_back<S: Seal>(
     // overlay held beside it; an unstamped one is re-read under the lock, where a peer may have stamped it meanwhile.
     if unstamped(config)?.is_none() {
         let Some(overlay) = held_overlay(config) else {
-            return Ok(Wrote::Nothing);
+            return Ok(None);
         };
         let _held = lock(config)?;
         let sealer = open(config, Path::new(&key()?))?;
         retire_held(&sealer, &overlay)?;
-        return Ok(Wrote::Nothing);
+        return Ok(None);
     }
     let _held = lock(config)?;
     let Some((text, old)) = unstamped(config)? else {
-        return Ok(Wrote::Nothing);
+        return Ok(None);
     };
     let (interpolated, _) = busbar_config::load::interpolate(&text)?;
     let mut resolved = busbar_config::load::document(&interpolated)?;
-    if read_set(config, &text, &resolved) != read {
+    let env_cat = busbar_config::retired::providers_path();
+    let named_cat = resolved.get("providers_file").and_then(Value::as_str);
+    let explicit_cat = env_cat.is_some() || named_cat.is_some();
+    let snap_cat_path = resolve_catalog_path(config, env_cat.as_deref(), named_cat);
+    let snap_cat_raw = match fs::read_to_string(&snap_cat_path) {
+        Ok(t) => Some(t),
+        Err(e) if e.kind() == ErrorKind::NotFound && !explicit_cat => None,
+        Err(e) => {
+            return Err(fatal(format!(
+                "VERIFY: cannot read provider catalog {}: {e}; nothing was written",
+                snap_cat_path.display()
+            )))
+        }
+    };
+    if read_set_with_cat(
+        config,
+        &text,
+        &resolved,
+        &snap_cat_path,
+        snap_cat_raw.as_deref(),
+    ) != read
+    {
         return Err(fatal(format!(
-            "LIVE_WRITER: {} or the 1.5.5 overlay changed between the plan and the write: stop every 1.5.5 instance \
+            "LIVE_WRITER: {} or the 1.5.5 overlay/catalog changed between the plan and the write: stop every 1.5.5 instance \
              and every other writer of these files, then boot again; nothing was written",
             config.display()
         )));
@@ -934,26 +976,11 @@ pub fn write_back<S: Seal>(
     carry_acceptances(&resolved, &mut new);
     written_moves(&mut new);
     convert_legacy_key_files(&mut new, &resolved, config)?;
-    let staged_catalog = sanitize_providers_file(&mut new, &resolved, config)?;
+    let staged_catalog =
+        sanitize_providers_file(&mut new, &snap_cat_path, snap_cat_raw.as_deref(), config)?;
     let (check_cat_text, check_cat_path) = match &staged_catalog {
         Some((_, p, t)) => (t.clone(), p.clone()),
-        None => {
-            let env_cat = busbar_config::retired::providers_path();
-            let named = resolved.get("providers_file").and_then(Value::as_str);
-            let explicit = env_cat.is_some() || named.is_some();
-            let p = resolve_catalog_path(config, env_cat.as_deref(), named);
-            let text = match fs::read_to_string(&p) {
-                Ok(t) => t,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound && !explicit => String::new(),
-                Err(e) => {
-                    return Err(fatal(format!(
-                        "VERIFY: cannot read provider catalog {}: {e}; nothing was written",
-                        p.display()
-                    )))
-                }
-            };
-            (text, p)
-        }
+        None => (snap_cat_raw.unwrap_or_default(), snap_cat_path),
     };
     let preview = crate::edit::patch(&text, &old, &new, Some(FORMAT))
         .map_err(|why| fatal(format!("VERIFY: {why}; nothing was written")))?;
@@ -985,11 +1012,13 @@ pub fn write_back<S: Seal>(
     seal_lifted_credentials(&mut new, config, &sealer)?;
     let stamped = crate::edit::patch(&text, &old, &new, Some(FORMAT))
         .map_err(|why| fatal(format!("VERIFY: {why}; nothing was written")))?;
-    busbar_config::load::read_with(&stamped, &check_cat_text, check_cat_path).map_err(|r| {
-        fatal(format!(
-            "VERIFY: migrated config fails to parse: {r}; nothing was written"
-        ))
-    })?;
+    busbar_config::load::read_with(&stamped, &check_cat_text, check_cat_path.clone()).map_err(
+        |r| {
+            fatal(format!(
+                "VERIFY: migrated config fails to parse: {r}; nothing was written"
+            ))
+        },
+    )?;
     let fresh = create_like(config, config, stamped.as_bytes())?;
     let kept =
         keep(&sealer, &CONFIG, config, &backup, text.as_bytes()).and_then(|()| match &overlay {
@@ -1018,7 +1047,7 @@ pub fn write_back<S: Seal>(
     if let Some((path, _)) = &overlay {
         retire_held(&sealer, path)?;
     }
-    Ok(Wrote::Stamped)
+    Ok(Some((stamped, check_cat_text, check_cat_path)))
 }
 
 /// Seals any plaintext password lifted by `upgrade::provider_userinfo` into a `0o600` `.busbar-sealed` file beside
@@ -1381,7 +1410,9 @@ mod tests {
         let prior_key = std::env::var_os(RECOVERY_KEY_ENV);
         std::env::set_var("BUSBAR_PROVIDERS", "fleet-providers.yaml");
         std::env::set_var(RECOVERY_KEY_ENV, &key);
-        let res = write_back(&cfg, false, raw, |_, _| Ok(PassSeal));
+        let doc = busbar_config::load::document(raw).expect("doc");
+        let rs = read_set(&cfg, raw, &doc);
+        let res = write_back(&cfg, false, &rs, |_, _| Ok(PassSeal));
         match prior_prov {
             Some(v) => std::env::set_var("BUSBAR_PROVIDERS", v),
             None => std::env::remove_var("BUSBAR_PROVIDERS"),

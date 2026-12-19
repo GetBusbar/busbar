@@ -70,6 +70,23 @@ pub(crate) struct LaneStats {
     /// Trips since the last success: each doubles the cooldown.
     pub benched: AtomicU64,
     pub trips: AtomicU64,
+    pub last_trip_s: AtomicU64,
+    pub ewma_latency_us: AtomicU64,
+}
+
+/// Live per-lane routing status snapshot for admin views (`M7`).
+#[derive(Clone, Copy, Debug)]
+pub struct LaneStatus {
+    pub usable: bool,
+    pub cooldown_s: u64,
+    pub available_concurrency: Option<u64>,
+    pub inflight: usize,
+    pub latency_us: Option<u64>,
+    pub ok: u64,
+    pub err: u64,
+    pub dead: bool,
+    pub trips: u64,
+    pub last_trip_ms: Option<u64>,
 }
 
 impl LaneStats {
@@ -94,6 +111,7 @@ impl LaneStats {
             if until.compare_exchange(prev, next, won, lost).is_ok() {
                 self.benched.fetch_add(1, Ordering::Relaxed);
                 self.trips.fetch_add(1, Ordering::Relaxed);
+                self.last_trip_s.store(now / 1000, Ordering::Relaxed);
             }
         }
     }
@@ -456,6 +474,10 @@ impl Serving {
         pub(crate) fn lane_usable(&self, at: usize) -> bool { self.within_budget(at) && self.lane_open(at) && self.lanes.get(at).is_none_or(|lane| !lane.unhealthy.load(Ordering::Acquire)) }
         /// Whether member `at`'s circuit breaker is closed or past its cooldown (ready for a half-open trial).
         pub(crate) fn lane_open(&self, at: usize) -> bool { let Some(lane) = self.lanes.get(at) else { return true; }; let until = lane.cooldown_until_ms.load(Ordering::Acquire); until == 0 || lane_now_ms() >= until }
+        /// Live lane routing status for admin routing views (`M7`).
+        pub fn lane_status(&self, at: usize, set_cap: Option<u64>, node_avail: Option<u64>) -> LaneStatus { let mcap = self.snapshot.members.get(at).and_then(|m| m.max_concurrent); let eff_cap = match (mcap, set_cap) { (Some(a), Some(b)) => Some(a.min(b)), (a, b) => a.or(b) }; let avail_of = |inf: u64| match (eff_cap.map(|c| c.saturating_sub(inf)), node_avail) { (Some(a), Some(b)) => Some(a.min(b)), (a, b) => a.or(b) }; let Some(l) = self.lanes.get(at) else { return LaneStatus { usable: self.within_budget(at), cooldown_s: 0, available_concurrency: avail_of(0), inflight: 0, latency_us: None, ok: 0, err: 0, dead: !self.within_budget(at), trips: 0, last_trip_ms: None }; }; let u = l.cooldown_until_ms.load(Ordering::Acquire); let cd = u.saturating_sub(lane_now_ms()).div_ceil(1000); let ewma = l.ewma_latency_us.load(Ordering::Relaxed); let ts = l.last_trip_s.load(Ordering::Relaxed); let inf = l.inflight.load(Ordering::Relaxed); LaneStatus { usable: self.lane_usable(at), cooldown_s: cd, available_concurrency: avail_of(inf as u64), inflight: inf, latency_us: (ewma > 0).then_some(ewma), ok: l.ok.load(Ordering::Relaxed), err: l.err.load(Ordering::Relaxed), dead: l.unhealthy.load(Ordering::Acquire) || !self.within_budget(at), trips: l.trips.load(Ordering::Relaxed), last_trip_ms: (ts > 0).then_some(ts.saturating_mul(1000)) } }
+        /// Records one upstream attempt's duration in microseconds into the lane's EWMA latency.
+        pub(crate) fn record_lane_latency(&self, at: usize, us: u64) { if let Some(l) = self.lanes.get(at) { let s = us.max(1); let p = l.ewma_latency_us.load(Ordering::Relaxed); l.ewma_latency_us.store(if p == 0 { s } else { p.saturating_mul(3).saturating_add(s) / 4 }, Ordering::Relaxed); } }
         /// Marks one in-flight attempt on member `at`.
         pub(crate) fn enter_lane(&self, at: usize) { if let Some(lane) = self.lanes.get(at) { lane.inflight.fetch_add(1, Ordering::Relaxed); } }
     }
@@ -692,8 +714,16 @@ pub trait Door: crate::authn::SenderConstraint + Send + Sync + std::fmt::Debug {
 
 /// The group tree a self-serve mint provisions its `user:<sub>` group in: the admin side's, so the ledger judges it.
 pub trait GroupTree: Send + Sync + std::fmt::Debug {
-    /// `leaf` as a group under `parent` (kept when it is one already; one under another parent refuses).
-    fn ensure_leaf(&self, leaf: &str, parent: &str) -> Result<(), String>;
+    /// Ensures `leaf` under `parent` and holds its pin across `run`, passing its group generation guard.
+    fn with_leaf(
+        &self,
+        leaf: &str,
+        parent: &str,
+        keys: &crate::authn::Keys,
+        run: &mut dyn FnMut(
+            Option<crate::store::HostCasGuard<'_>>,
+        ) -> Result<(), crate::authn::SelfMint>,
+    ) -> Result<(), crate::authn::SelfMint>;
 }
 
 /// A door's whole answer: its status, content type, extra fields and body.
@@ -804,7 +834,7 @@ impl Node {
 
     impl_one! {
         /// A node serving the plane routes of `servings`.
-        pub fn new(servings: Vec<Serving>) -> Self { let connections = servings.iter().find_map(|s| s.connections.clone()); Self { servings: ArcSwap::from_pointee(ServingSet(servings)), connections: ArcSwap::from_pointee(connections),..Self::default() } }
+        pub fn new(servings: Vec<Serving>) -> Self { let connections = servings.iter().find_map(|s| s.connections.clone()); let active: Vec<String> = servings.iter().map(|s| crate::audit::instance_of(&s.snapshot.term).to_owned()).collect(); let node = Self { servings: ArcSwap::from_pointee(ServingSet(servings)), connections: ArcSwap::from_pointee(connections), ..Self::default() }; node.ledger.set_instances(active); node }
         /// Attaches the directory provisioning hold set (`CA-5`) to reject held subjects on inbound auth.
         #[must_use]
         pub fn holding(mut self, holds: Option<Arc<crate::directory::HoldSet>>) -> Self { self.holds = holds; self }
@@ -844,7 +874,7 @@ impl Node {
         pub(crate) fn bound(&self, member: &str, roles: &[String]) -> Option<(Grants, Vec<String>)> { let bindings = self.bindings.load(); let granting = granting(&bindings, member, roles); let names = granting.iter().map(|(_, role, _)| role.clone()).collect(); let grants: Vec<Grants> = granting.into_iter().map(|(_, _, g)| g.clone()).collect(); (!grants.is_empty()).then(|| (Grants::union(grants), names)) }
         /// This node's key tokens signed by `signer` (`auth.signing_key`).
         #[must_use]
-        pub fn signing(mut self, signer: crate::tokens::Signer) -> Self { self.keys = Arc::new(Keys::signed_by(Some(signer))); self }
+        pub fn signing(mut self, signer: crate::tokens::Signer) -> Self { self.ledger.set_cursor_keys(Some(signer.cursor_keys())); self.keys = Arc::new(Keys::signed_by(Some(signer))); self }
         /// This node stating `Server-Timing: busbar;dur=<ms>` on every answer when `on`.
         #[must_use]
         pub fn timed(self, on: bool) -> Self { self.retime(on); self }
@@ -869,11 +899,11 @@ impl Node {
         /// This node pricing its units on each opened plane's rate card in `settled`, holding them to its `groups:`
         /// limits and sealing them.
         #[must_use]
-        pub fn metering(mut self, settled: &busbar_config::Settled) -> Self { self.node_id = settled.node_id(); self.ledger = Arc::new(crate::audit::Ledger::new(Vec::new(), Vec::new())); self.apply_pricing(settled, "boot"); self.ledger.govern(0, settled.limit_groups(), settled.frozen_groups()); self }
+        pub fn metering(mut self, settled: &busbar_config::Settled) -> Self { self.node_id = settled.node_id(); let prev_ckeys = self.ledger.configured_cursor_keys(); let active: Vec<String> = self.servings.load().iter().map(|s| crate::audit::instance_of(&s.snapshot.term).to_owned()).collect(); self.ledger = Arc::new(crate::audit::Ledger::new(Vec::new(), Vec::new())); if let Some(ks) = prev_ckeys { self.ledger.set_cursor_keys(Some(&ks)); } self.ledger.set_instances(active); self.apply_pricing(settled, "boot"); self.ledger.govern(0, settled.limit_groups(), settled.frozen_groups()); self }
         /// An apply or reload: units sealed from now on are priced on the rate cards `settled` states for the planes in
         /// force (call after [`Node::swap`]); the sealed units and the counters are kept.
         pub fn remeter(&self, settled: &busbar_config::Settled) { self.apply_pricing(settled, "config"); }
-        fn apply_pricing(&self, settled: &busbar_config::Settled, who: &str) { let (cards, sums, attributes, things) = self.pricing(settled); self.ledger.recard(cards, sums, attributes); self.ledger.declare(things); self.ledger.set_expected(self.expected_units(settled)); self.ledger.rated(&self.resolved(settled), who); }
+        fn apply_pricing(&self, settled: &busbar_config::Settled, who: &str) { let (cards, sums, attributes, things) = self.pricing(settled); self.ledger.recard(cards, sums, attributes); self.ledger.declare(things); self.ledger.set_expected(self.expected_units(settled)); let member_sets = self.servings.load().iter().flat_map(|s| s.snapshot.sets.iter().map(|set| (set.name.clone(), set.members.iter().filter_map(|&idx| s.snapshot.members.get(idx).map(|m| m.name.clone())).collect()))).collect(); self.ledger.set_member_sets(member_sets); self.ledger.rated(&self.resolved(settled), who); }
         fn expected_units(&self, settled: &busbar_config::Settled) -> Vec<(String, u64)> { let mut out = Vec::new(); for serving in self.servings.load().iter() { out.extend(settled.expected_units(&serving.snapshot.term)); } out }
         /// The rate cards `settled` resolves for the opened planes' root terms (C's canonical bytes).
         fn resolved(&self, settled: &busbar_config::Settled) -> Vec<u8> { let servings = self.servings.load(); let terms: Vec<&str> = servings.iter().map(|serving| serving.snapshot.term.as_str()).collect(); settled.rate_card_bytes(&terms) }
@@ -887,10 +917,10 @@ impl Node {
         pub(crate) fn ledger_arc(&self) -> Arc<crate::audit::Ledger> { Arc::clone(&self.ledger) }
         /// Shutdown began: readiness closes and `/healthz` says the node is draining.
         pub fn stop(&self) { self.stopping.store(true, Ordering::Release); }
-        /// Whether shutdown began.
-        pub(crate) fn stopping(&self) -> bool { self.stopping.load(Ordering::Acquire) }
         /// The inbound cap in force.
         fn cap(&self) -> usize { match self.cap.load(Ordering::Acquire) { 0 => INBOUND_MAX, stated => stated - 1 } }
+        /// Remaining node inbound concurrency slots matching admission's effective `self.cap()` (`0` = unlimited; `M7`).
+        pub fn inbound_available(&self) -> Option<u64> { let cap = self.cap(); (cap > 0).then(|| cap.saturating_sub(self.inflight.load(Ordering::Acquire)) as u64) }
         /// What every opened plane's routes are served with, in the generation in force.
         pub fn servings(&self) -> Arc<ServingSet> { self.servings.load_full() }
         /// Publishes `next` as the generation in force (an apply or reload; requests already admitted finish on the one
@@ -1211,9 +1241,14 @@ impl Node {
                 legacy.snapshot.term,
             );
         }
+        let active: Vec<String> = next
+            .iter()
+            .map(|s| crate::audit::instance_of(&s.snapshot.term).to_owned())
+            .collect();
         let connections = next.iter().find_map(|s| s.connections.clone());
         self.connections.store(Arc::new(connections));
         self.servings.store(Arc::new(ServingSet(next)));
+        self.ledger.set_instances(active);
     }
 
     /// A delegated token's grant on `route`: the names its scope of the route's walk kind lists that its root key's
@@ -1438,6 +1473,11 @@ impl Node {
             Principal::Key { .. } | Principal::Delegate { .. } => None,
         };
         Cow::Owned(found.unwrap_or_default())
+    }
+
+    /// Whether shutdown began.
+    pub fn is_stopping(&self) -> bool {
+        self.stopping.load(Ordering::Acquire)
     }
 
     /// Conditions currently holding this node back from readiness (empty iff `GET /readyz` returns 200).

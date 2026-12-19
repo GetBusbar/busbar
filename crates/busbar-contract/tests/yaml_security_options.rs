@@ -133,11 +133,13 @@ fn security_leading_zero_numbers_are_strings_never_octal() {
     assert!(yaml::from_str::<Port>("port: 0644\n").is_err());
 }
 
-/// `1_000` is a string when read untyped (`underscored_numbers_as_strings`).
+/// `1_000` is a string when read untyped and an integer field refuses it
+/// (`allow_numeric_underscores: false`).
 #[test]
 fn security_underscored_numbers_are_strings() {
-    assert!(yaml::options().underscored_numbers_as_strings);
+    assert!(!yaml::options().allow_numeric_underscores);
     assert_eq!(tree("n: 1_000\n").at("n"), &text("1_000"));
+    assert!(yaml::from_str::<Port>("port: 1_000\n").is_err());
 }
 
 /// `0XFF` is a string and an integer field refuses it; `0xFF` is the integer 255
@@ -151,10 +153,9 @@ fn security_uppercase_radix_prefixes_are_strings() {
 }
 
 /// A quoted scalar is a string: an integer or boolean field refuses `'7'` and `"true"`
-/// (`quoted_scalars_are_strings`).
+/// (serde-saphyr 3.0's own rule; no option).
 #[test]
 fn security_quoted_scalars_are_never_numbers_or_booleans() {
-    assert!(yaml::options().quoted_scalars_are_strings);
     assert!(yaml::from_str::<Port>("port: '7'\n").is_err());
     assert!(yaml::from_str::<Flag>("flag: \"true\"\n").is_err());
     assert_eq!(tree("k: '7'\n").at("k"), &text("7"));
@@ -371,10 +372,20 @@ fn security_angle_conversions_are_off() {
     assert_eq!(tree("k: deg(180)\n").at("k"), &text("deg(180)"));
 }
 
-/// A null is not turned into the text of a string field (`null_as_string: false`).
+/// A plain null-like scalar reads into a `String` field as its text (`null_as_string: true`),
+/// matching serde_yaml 1.5.5 (`Option<String>` still reads null as `None`).
 #[test]
-fn security_null_as_string_is_off() {
-    assert!(!yaml::options().null_as_string);
+fn security_null_as_string_is_on() {
+    #[derive(Debug, Deserialize)]
+    struct OptionalName {
+        name: Option<String>,
+    }
+
+    assert!(yaml::options().null_as_string);
+    let read: Named = yaml::from_str("name: ~\n").expect("tilde reads into String");
+    assert_eq!(read.name, "~");
+    let opt: OptionalName = yaml::from_str("name: ~\n").expect("tilde reads into Option");
+    assert_eq!(opt.name, None);
 }
 
 /// `reject_non_finite_typeless_float: true` (the crate default); it applies only under the

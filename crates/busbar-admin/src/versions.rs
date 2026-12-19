@@ -11,7 +11,7 @@
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
-use busbar_plugin_sdk::yaml::prelude::*;
+use busbar_plugin_sdk::yaml::{self, prelude::*};
 
 use crate::{object, quote, Admin, Answer, Who};
 
@@ -61,39 +61,56 @@ impl Versions {
         if let Some(at) = kept.iter().position(|v| v.version == version) {
             kept.remove(at);
         }
-        while kept.len() >= MAX_VERSIONS {
+        let pos = kept.partition_point(|v| v.version < version);
+        kept.insert(
+            pos,
+            Version {
+                version,
+                ts,
+                principal: principal.to_owned(),
+                summary: summary.to_owned(),
+                hooks,
+                global_hooks,
+            },
+        );
+        while kept.len() > MAX_VERSIONS {
             kept.pop_front();
         }
-        kept.push_back(Version {
-            version,
-            ts,
-            principal: principal.to_owned(),
-            summary: summary.to_owned(),
-            hooks,
-            global_hooks,
-        });
     }
 
-    /// Records `version`, preserving the previous recorded hook snapshot.
-    pub(crate) fn record(&self, version: u64, principal: &str, summary: &str) {
-        let (hooks, global_hooks) = {
-            let kept = crate::lock_of(&self.0);
-            kept.back()
-                .map(|v| (v.hooks.clone(), v.global_hooks.clone()))
-                .unwrap_or_default()
+    busbar_engine::impl_one! {
+        #[cfg(test)]
+        pub(crate) fn record(&self, version: u64, principal: &str, summary: &str) { let (hooks, global_hooks) = { let kept = crate::lock_of(&self.0); kept.iter().rev().find(|v| v.version < version).map(|v| (v.hooks.clone(), v.global_hooks.clone())).unwrap_or_default() }; self.record_with(version, principal, summary, hooks, global_hooks); }
+        pub(crate) fn get(&self, version: u64) -> Option<Version> { crate::lock_of(&self.0).iter().find(|v| v.version == version).cloned() }
+    }
+
+    pub(crate) fn list_query(&self, query: &str) -> Answer {
+        const PREFIX: &str = "k1.config-versions..";
+        let (limit, cursor) = match crate::parse_page_query(query, PREFIX, 100, &[]) {
+            Ok(v) => v,
+            Err(e) => return e,
         };
-        self.record_with(version, principal, summary, hooks, global_hooks);
-    }
-
-    pub(crate) fn get(&self, version: u64) -> Option<Version> {
+        let after = match cursor {
+            Some(raw) => match raw.parse::<u64>() {
+                Ok(n) => Some(n),
+                Err(_) => return Answer::bad("malformed_cursor", "invalid pagination cursor"),
+            },
+            None => None,
+        };
         let kept = crate::lock_of(&self.0);
-        kept.iter().find(|v| v.version == version).cloned()
-    }
-
-    pub(crate) fn list(&self) -> Answer {
-        let kept = crate::lock_of(&self.0);
-        let items: Vec<_> = kept.iter().rev().map(|v| v.json("")).collect();
-        Answer::page(&items)
+        let rows: Vec<_> = kept
+            .iter()
+            .rev()
+            .filter(|v| after.is_none_or(|a| v.version < a))
+            .take(limit.saturating_add(1))
+            .collect();
+        crate::finish_keyset_page(
+            rows,
+            limit,
+            PREFIX,
+            |v| v.version.to_string(),
+            |v| v.json(""),
+        )
     }
 
     pub(crate) fn one(&self, v: &str) -> Answer {
@@ -154,7 +171,7 @@ impl Versions {
         for (name, b_cfg) in &b.hooks {
             match a.hooks.iter().find(|(n, _)| n == name) {
                 None => added.push(quote(name)),
-                Some((_, a_cfg)) if !busbar_plugin_sdk::yaml::same_tree(a_cfg, b_cfg) => {
+                Some((_, a_cfg)) if !yaml::same_tree(a_cfg, b_cfg) => {
                     changed.push(quote(name));
                 }
                 _ => {}
@@ -190,59 +207,59 @@ impl Versions {
     }
 }
 
-fn unknown(version: u64) -> Answer {
-    let what = format!("config version {version} (pruned or never recorded)");
-    Answer::unknown(what)
+busbar_engine::impl_one! {
+    fn unknown(version: u64) -> Answer { Answer::unknown(format!("config version {version} (pruned or never recorded)")) }
 }
 
 impl Admin {
-    pub(crate) fn recorded(&self, who: &Who, answer: Answer, summary: &str) -> Answer {
+    pub(crate) fn recorded_at(&self, who: &Who, answer: Answer, summary: &str, ver: u64) -> Answer {
         if answer.status < 300 {
             let hooks = crate::rlock(&self.hooks_store).clone();
             let globals = crate::control::global_hooks_of(&self.live().source.0);
-            self.versions.record_with(
-                self.groups.generation(),
-                &who.principal,
-                summary,
-                hooks,
-                globals,
-            );
+            self.versions
+                .record_with(ver, &who.principal, summary, hooks, globals);
         }
         answer
     }
 
-    pub(crate) async fn rollback(&self, who: &Who, body: &[u8]) -> Answer {
-        let invalid = |why: &str| Answer::bad("malformed_body", format!("invalid body: {why}"));
-        let Some(doc) = object(body) else {
-            return invalid("expected a JSON object");
+    busbar_engine::impl_one! {
+    pub(crate) async fn rollback(
+        &self,
+        who: &Who,
+        request: &busbar_host::carriers::Request,
+        expected_gen: Option<u64>,
+        meta: (Option<&str>, Option<&str>, Option<&str>, Option<bool>),
+    ) -> Answer {
+        let body = request.body.as_slice();
+        let resource = crate::control::rollback_audit_resource(body);
+        let bad_why = match object(body) {
+            None => Some("expected a JSON object".to_owned()),
+            Some(ref doc) => if let Some(k) = crate::control::unknown_field(doc, &["version"]) {
+                Some(format!("unknown field `{k}`, expected `version`"))
+            } else if let Some(v) = doc.get("version") {
+                if v.as_u64().is_none() { Some("invalid type for `version`: expected a non-negative integer".to_owned()) } else { None }
+            } else {
+                Some("missing field `version`".to_owned())
+            }
         };
-        if let Some(k) = crate::control::unknown_field(&doc, &["version"]) {
-            return invalid(&format!("unknown field `{k}`, expected `version`"));
+        if let Some(why) = bad_why {
+            self.node.ledger().admin_config_meta_async("config.rollback", &resource, "rejected", &who.principal, None, meta).await;
+            return Answer::bad("malformed_body", format!("invalid body: {why}"));
         }
-        let Some(v) = doc.get("version") else {
-            return invalid("missing field `version`");
-        };
-        let Some(version) = v.as_u64() else {
-            return invalid("invalid type for `version`: expected a non-negative integer");
-        };
-        let resource = format!("config:v{version}");
-        let audit = |out| {
-            self.node
-                .ledger()
-                .admin("config.rollback", &resource, out, &who.principal)
-        };
+        let version = object(body).and_then(|d| d.get("version")?.as_u64()).unwrap_or(0);
         let Some(target) = self.versions.get(version) else {
-            audit("rejected");
+            self.node.ledger().admin_config_meta_async("config.rollback", &resource, "rejected", &who.principal, None, meta).await;
             return unknown(version);
         };
-        let next = match Box::pin(self.restore_hooks(&target.hooks)).await {
+        let (gen, next) = match Box::pin(self.restore_hooks(&target.hooks, &target.global_hooks, Some(request), expected_gen)).await {
             Ok(v) => v,
             Err(refused) => {
-                audit("rejected");
+                let out = if crate::keys::is_indeterminate(&refused) { "degraded" } else { "rejected" };
+                self.node.ledger().admin_config_meta_async("config.rollback", &resource, out, &who.principal, None, meta).await;
                 return refused;
             }
         };
-        audit("applied");
+        self.node.ledger().admin_config_meta_async("config.rollback", &resource, "applied", &who.principal, Some(gen), meta).await;
         self.versions.record_with(
             next,
             &who.principal,
@@ -251,15 +268,10 @@ impl Admin {
             target.global_hooks,
         );
         let body = format!(r#"{{"restored_version":{version},"config_version":{next}}}"#);
-        Answer::new(200, body).tagged(self.etag())
+        Answer::new(200, body).tagged(self.etag_of(gen))
     }
 
-    pub(crate) fn hooks(&self) -> Answer {
-        let items: Vec<_> = crate::rlock(&self.hooks_store)
-            .iter()
-            .map(|(n, c)| crate::control::hook_item_json(n, c))
-            .collect();
-        Answer::page(&items)
+        pub(crate) fn hooks(&self, query: &str) -> Answer { const PREFIX: &str = "k1.hooks.."; let (limit, cursor) = match crate::parse_page_query(query, PREFIX, 200, &[]) { Ok(v) => v, Err(e) => return e }; let live_doc = yaml::from_str::<Value>(&self.live().source.0).unwrap_or(Value::Null); let store = crate::rlock(&self.hooks_store); let mut items: Vec<(&String, &Value)> = store.iter().filter(|(n, _)| cursor.as_deref().is_none_or(|a| n.as_str() > a)).map(|(n, c)| (n, c)).collect(); items.sort_by(|a, b| a.0.cmp(b.0)); items.truncate(limit.saturating_add(1)); crate::finish_keyset_page(items, limit, PREFIX, |(n, _)| (*n).clone(), |(n, c)| crate::control::hook_item_json_in(n, c, &live_doc)) }
     }
 }
 

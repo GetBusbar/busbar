@@ -49,24 +49,11 @@ pub struct BrowserAnswer {
 }
 
 impl BrowserAnswer {
-    fn new(status: u16, location: Option<String>, body: &'static str) -> Self {
-        let cookie = None;
-        Self {
-            status,
-            location,
-            body,
-            cookie,
-        }
-    }
-
     impl_one! {
+        fn new(status: u16, location: Option<String>, body: &'static str) -> Self { Self { status, location, body, cookie: None } }
         fn redirect(location: String) -> Self { Self::new(303, Some(location), "") }
         fn security_check() -> Self { Self::new(400, None, "The connection couldn't be verified (the security check didn't match). Start the connection again.") }
-    }
-
-    fn failed() -> Self {
-        let body = "The connection couldn't be completed. Start the connection again.";
-        Self::new(502, None, body)
+        fn failed() -> Self { Self::new(502, None, "The connection couldn't be completed. Start the connection again.") }
     }
 }
 
@@ -91,12 +78,7 @@ pub struct Connections {
 }
 
 impl std::fmt::Debug for Connections {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Connections")
-            .field("seats", &self.seats.len())
-            .field("callbacks", &self.callbacks.len())
-            .finish_non_exhaustive()
-    }
+    impl_one! { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.debug_struct("Connections").field("seats", &self.seats.len()).field("callbacks", &self.callbacks.len()).finish_non_exhaustive() } }
 }
 
 impl Connections {
@@ -138,11 +120,8 @@ impl Connections {
         }
     }
 
-    fn seat(&self, plugin: &str, instance: &str, upstream: &str) -> Option<&Seat> {
-        self.seats
-            .iter()
-            .find(|s| &*s.plugin == plugin && &*s.instance == instance && &*s.upstream == upstream)
-            .filter(|s| s.minter.facts() & FB_LOGIN_REDIRECT != 0)
+    impl_one! {
+        fn seat(&self, plugin: &str, instance: &str, upstream: &str) -> Option<&Seat> { self.seats.iter().find(|s| &*s.plugin == plugin && &*s.instance == instance && &*s.upstream == upstream).filter(|s| s.minter.facts() & FB_LOGIN_REDIRECT != 0) }
     }
 
     /// Reads the stored grant for `(plugin, instance, subject, upstream)`: `Some(None)` when there is none or its row
@@ -631,15 +610,6 @@ fn challenge_row(ids: Ids<'_>, word: &[u8], extra: &[u8]) -> Option<(String, Vec
     Some((format!("{instance}:connect"), key))
 }
 
-/// C3: a fresh epoch for a caller's connection: its row key and value.
-fn new_epoch(ids: Ids<'_>) -> Option<(Vec<u8>, [u8; 16])> {
-    Some((
-        challenge_row(ids, b"epoch", &[])?.1,
-        busbar_crypto::random::<16>().ok()?,
-    ))
-}
-
-/// C3: the sealed instance-scoped PUT of a fresh epoch, for a grant deletion's own commit.
 fn epoch_op<'a>(key: &'a [u8], epoch: &'a [u8]) -> RecOp<'a> {
     RecOp::Put {
         key,
@@ -650,26 +620,12 @@ fn epoch_op<'a>(key: &'a [u8], epoch: &'a [u8]) -> RecOp<'a> {
     }
 }
 
-fn grant_key(upstream: &str) -> Vec<u8> {
-    [b"grant/".as_slice(), upstream.as_bytes()].concat()
-}
-
-fn grant_binding(plugin: &str, instance: &str, subject: &str, upstream: &str) -> Option<Vec<u8>> {
-    framed_fields(&[
-        b"grant",
-        plugin.as_bytes(),
-        instance.as_bytes(),
-        subject.as_bytes(),
-        upstream.as_bytes(),
-    ])
-}
-
 impl_one! {
+    fn new_epoch(ids: Ids<'_>) -> Option<(Vec<u8>, [u8; 16])> { Some((challenge_row(ids, b"epoch", &[])?.1, busbar_crypto::random::<16>().ok()?)) }
+    fn grant_key(upstream: &str) -> Vec<u8> { [b"grant/".as_slice(), upstream.as_bytes()].concat() }
+    fn grant_binding(plugin: &str, instance: &str, subject: &str, upstream: &str) -> Option<Vec<u8>> { framed_fields(&[b"grant", plugin.as_bytes(), instance.as_bytes(), subject.as_bytes(), upstream.as_bytes()]) }
     fn url_binding(id: &str) -> Option<Vec<u8>> { framed_fields(&[b"connect-url", id.as_bytes()]) }
     fn login_binding(state_key: &str) -> Option<Vec<u8>> { framed_fields(&[b"login", state_key.as_bytes()]) }
-    /// rc1's `Bearer::parse`: whether a member's `Bearer` challenge names `error="insufficient_scope"` (the 403 step-up);
-    /// `None` for any other scheme or past `L_CHALLENGE_MAX`. Core reads only its `error` (RFC 9110 s11.2 auth-params,
-    /// a malformed tail ends the walk); the plugin's BEGIN reads the rest (L_CHALLENGE). Never logged.
     #[must_use]
     pub fn bearer_step_up(challenge: &str) -> Option<bool> { Some(bearer_param(challenge, "error")?.as_deref() == Some("insufficient_scope")) }
 }
@@ -713,13 +669,8 @@ fn bearer_param(challenge: &str, want: &str) -> Option<Option<String>> {
     Some(None)
 }
 
-/// C3's key: SHA-256 of the scope set a challenge demands, its tokens sorted and de-duplicated, space-joined.
-fn scope_digest(challenge: &str) -> [u8; 32] {
-    let scope = bearer_param(challenge, "scope")
-        .flatten()
-        .unwrap_or_default();
-    let set: BTreeSet<&str> = scope.split_ascii_whitespace().collect();
-    busbar_crypto::sha256(set.into_iter().collect::<Vec<_>>().join(" ").as_bytes())
+impl_one! {
+    fn scope_digest(challenge: &str) -> [u8; 32] { let scope = bearer_param(challenge, "scope").flatten().unwrap_or_default(); let set: BTreeSet<&str> = scope.split_ascii_whitespace().collect(); busbar_crypto::sha256(set.into_iter().collect::<Vec<_>>().join(" ").as_bytes()) }
 }
 
 /// IF §12.12 C1, C2 (rc1's `challenged`, less its forced refresh and C3 cap): what a member's FC_AUTH refusal and its

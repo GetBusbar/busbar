@@ -199,7 +199,26 @@ fn removed_id_and_newly_required_body_are_reported() {
     let old = r#"{"paths":{"/x":{"post":{"operationId":"PostX"}}}}"#;
     let new = r#"{"paths":{"/x":{"post":{"requestBody":{"required":true}}}}}"#;
     assert_eq!(changes(old, new).len(), 2);
-    assert!(changes(new, old).is_empty());
+    let reverse = changes(new, old);
+    assert!(
+        reverse.iter().any(|c| c.contains("request body removed")),
+        "{reverse:?}"
+    );
+}
+
+#[test]
+fn a_removed_request_body_is_found() {
+    let new = BASE.replace(
+        r##""requestBody":{"content":{"application/json":{"schema":{"$ref":"#/components/schemas/In"}}}},"##,
+        "",
+    );
+    let found = changes(BASE, &new);
+    assert!(
+        found
+            .iter()
+            .any(|c| c.contains("post /a") && c.contains("request body removed")),
+        "{found:?}"
+    );
 }
 
 #[test]
