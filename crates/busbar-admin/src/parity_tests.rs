@@ -46,8 +46,7 @@ fn admin(source: &str) -> Admin {
         live: RwLock::new(Arc::new(Live {
             source: busbar_config::Source(source.to_owned()),
             configured: String::from(r#""planes":[]"#),
-            root_settings: settings,
-            root_settings_json: settings_json,
+            root_settings_json: settings_json.into(),
             ..Live::default()
         })),
         config_version: AtomicU64::new(0),
